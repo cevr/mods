@@ -2,8 +2,9 @@
 // notes on what happened to the kernel, then the cell's output and display,
 // or the reason the worker was lost.
 import type { Fold } from "@dotfiles/decider/decider"
+import { Match, Option } from "effect"
 import { viewOf } from "./output.ts"
-import type { Event } from "./session.ts"
+import type { CutNote, Event } from "./session.ts"
 
 /** How the call ended: the cell ran (and threw or not), or the worker was lost under it. */
 export type Outcome =
@@ -14,6 +15,7 @@ export type Outcome =
       readonly output: string
       readonly display: string
       readonly attached: ReadonlyArray<string>
+      readonly cut: Option.Option<CutNote>
     }
   | { readonly _tag: "Lost"; readonly message: string }
 
@@ -64,31 +66,68 @@ export const unkeptNote = (unkept: ReadonlyArray<{ readonly name: string; readon
   return `[not kept across restarts: ${named.join(", ")}${more(unkept.length - named.length, " … ")}]`
 }
 
+/** Why a cell was cut, as its answer's first line says it. */
+const WHY = {
+  waiting: "its calls waited the kernel's waiting bound",
+  idle: "it was asleep when its compute ran out",
+  started: "a call it awaited answered with work still running",
+  asking: "a permission ask stood open past its limit",
+} as const
+
+/** Calls by name, with the handle each became when it has one. */
+const named = (calls: ReadonlyArray<{ readonly name: string; readonly handle?: string }>) =>
+  calls.map((call) => Option.match(Option.fromUndefinedOr(call.handle), { onNone: () => call.name, onSome: (handle) => `${call.name} → ${handle}` })).join(", ")
+
+/** A map's items in flight: how many, and each by its handle or item. */
+const runningOf = (running: ReadonlyArray<string>) => {
+  if (running.length === 0) return "0 running"
+  return `${running.length} running (${running.join(", ")})`
+}
+
+/**
+ * A cut cell's lines, after its output (spec "How a cell ends"): why it ended and that the code after did not run,
+ * then each kind of call the cut names, each `tools.map` in flight, and what a poll should be instead. Nothing for a
+ * cell that ran to its end.
+ */
+export const cutLines = (cut: Option.Option<CutNote>): ReadonlyArray<string> => Option.match(cut, { onNone: () => [], onSome: linesOf })
+
+const linesOf = (cut: CutNote): ReadonlyArray<string> => {
+  const lines = [`[cut: ${WHY[cut.reason]}; the code after it did not run. Bindings kept; this kernel was retired, and kernel.cut lists the ${plural(cut.calls, "call")} it made]`]
+  if (cut.detached.length > 0) lines.push(`[still running, each a handle whose end wakes this session: ${named(cut.detached)}]`)
+  if (cut.interrupted.length > 0) lines.push(`[stopped at the bound; each may have run, and nothing will wake for it: ${named(cut.interrupted)}]`)
+  if (cut.finished.length > 0) lines.push(`[finished before the cut: ${named(cut.finished)}]`)
+  if (cut.started.length > 0)
+    lines.push(`[started, still running; each tells its own end: ${named(cut.started)}. To start several and go on, write tools.start.<tool>(…) or tools.map(items, fn)]`)
+  for (const map of cut.maps) {
+    lines.push(`[map of ${map.items}: ${map.finished} finished, ${runningOf(map.running)}, ${map.notStarted} not started; tools.map(kernel.cut.maps[i].remaining, fn) runs the rest]`)
+  }
+  if (cut.sleeps > 0) lines.push(`[it awaited ${plural(cut.sleeps, "timer")}: one call watches and wakes you, tools.start.job({ command, until })]`)
+  return lines
+}
+
 export const CellAnswer: Fold<CellAnswerState, Event> = {
   initial: { notes: [], outcome: { _tag: "Pending" } },
-  evolve: (state, event) => {
-    switch (event._tag) {
-      case "KernelReset":
-        return note(state, "[kernel reset]")
-      case "KernelStarted": {
-        // A start that lost nothing is no news.
-        const lost = event.lost || []
-        if (lost.length === 0) return state
-        return note(state, startNotice((event.restored || []).length, lost))
-      }
-      case "CellRan": {
-        const noted = event.unkept.length === 0 ? state : note(state, unkeptNote(event.unkept))
-        return {
-          ...noted,
-          outcome: { _tag: "Ran", ok: event.ok, output: event.output, display: event.display, attached: event.attached ?? [] },
-        }
-      }
-      case "KernelLost":
-        return { ...state, outcome: { _tag: "Lost", message: event.message } }
-      case "KernelStopped":
-        return state
-    }
-  },
+  evolve: (state, event) =>
+    Match.value(event).pipe(
+      Match.tagsExhaustive({
+        KernelReset: () => note(state, "[kernel reset]"),
+        KernelStarted: (event): CellAnswerState => {
+          // A start that lost nothing is no news.
+          const lost = event.lost || []
+          if (lost.length === 0) return state
+          return note(state, startNotice((event.restored || []).length, lost))
+        },
+        CellRan: (event): CellAnswerState => {
+          const noted = event.unkept.length === 0 ? state : note(state, unkeptNote(event.unkept))
+          return {
+            ...noted,
+            outcome: { _tag: "Ran", ok: event.ok, output: event.output, display: event.display, attached: event.attached ?? [], cut: Option.fromUndefinedOr(event.cut) },
+          }
+        },
+        KernelLost: (event): CellAnswerState => ({ ...state, outcome: { _tag: "Lost", message: event.message } }),
+        KernelStopped: () => state,
+      }),
+    ),
 }
 
 /**
@@ -110,7 +149,7 @@ export interface Answer {
 export const read = (state: CellAnswerState, viewChars: number): Answer => {
   const { notes, outcome } = state
   if (outcome._tag === "Lost") return { ok: false, text: [...notes, outcome.message].join("\n") }
-  const parts = outcome._tag === "Ran" ? [...notes, outcome.output.trimEnd(), outcome.display] : [...notes]
+  const parts = outcome._tag === "Ran" ? [...notes, outcome.output.trimEnd(), outcome.display, ...cutLines(outcome.cut)] : [...notes]
   const text = parts.filter((part) => part !== "").join("\n")
   const ok = outcome._tag === "Ran" ? outcome.ok : true
   const attached = outcome._tag === "Ran" && ok && outcome.attached.length > 0 ? { attached: outcome.attached } : {}

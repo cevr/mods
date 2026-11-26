@@ -5,14 +5,15 @@
 // recorded, with the images its cell attached read through Files. The
 // aggregate is the one decision entry point, so the stories run exactly what
 // these do. The plugin calls these and nothing else.
-import { Clock, Context, Effect, FiberMap, Layer, Option, Semaphore, SynchronizedRef } from "effect"
+import { Array as Arr, Cause, Clock, Context, Effect, Exit, FiberMap, Layer, Option, Predicate, Semaphore, Stream, SynchronizedRef } from "effect"
 import { fold } from "@dotfiles/decider/decider"
 import { CellAnswer, read, type Answer } from "./answer.ts"
 import { imageOf, MAX_IMAGE_BYTES, replyOf, type Reply } from "./attachment.ts"
-import type { SnapshotBinding } from "./frame.ts"
+import type { Json, SnapshotBinding } from "./frame.ts"
 import { answerOf, CellTime, CellTimed, CellTimeNoticed, NOTICE_DESCRIPTION, noticeDue, noticeText, type CellTimeState, type TimeAnswer } from "./cell-time.ts"
-import { KernelSession, LoseKernel, RecordCell, ResetKernel, StartKernel, StopKernel, type Command, type Event, KernelSessionId, type KernelSessionState, type StopReason } from "./session.ts"
-import { CellTimes, Files, Notices, Sessions, Snapshots, Toolbox, Workers, type SessionUnreadable } from "./service.ts"
+import { type CutNote, KernelSession, LoseKernel, RecordCell, ResetKernel, StartKernel, StopKernel, type Command, type Event, KernelSessionId, type KernelSessionState, type StopReason } from "./session.ts"
+import { CallHandles, CellTimes, Files, HANDLE_ACTIONS, Notices, Sessions, Snapshots, Toolbox, Workers, settleOf, type CellTools, type Cut, type Detached, type HandleAction, type SessionUnreadable } from "./service.ts"
+import { CallFailed } from "./tools.ts"
 
 /** The kernel's settings, from the plugin's options. */
 export interface Config {
@@ -21,6 +22,21 @@ export interface Config {
   /** The characters of output the model sees per call. */
   readonly viewChars: number
 }
+
+/** What `tools.handles.<action>` does, as `tools.list()` shows it. */
+const HANDLE_WORDS: Record<HandleAction, string> = {
+  get: "tools.handles.get({ id }): a handle of this session at once: { state: \"open\" }, or { state: \"settled\", disposition, value }. There is no wait to call: its end wakes this session.",
+  list: "tools.handles.list(): this session's handles, each { id, kind, state, tool }.",
+  cancel: "tools.handles.cancel({ id }): stops an open handle's work; no letter follows.",
+}
+
+/** A cut's record as the next cell reads it at `kernel.cut`: why, each call and how it stands, the maps in flight and the timers awaited. */
+const recordOf = (cut: Cut): Json => ({
+  reason: cut.reason,
+  calls: cut.calls.map((call) => ({ ...call })),
+  maps: cut.maps.map((map) => ({ ...map })),
+  sleeps: cut.sleeps,
+})
 
 /** What a call interrupted under its cell records: the worker was killed with it. */
 export const ABORTED = "Aborted: the kernel worker was stopped and its state since the last call is lost"
@@ -43,6 +59,10 @@ export interface Call {
   readonly reset: boolean
   /** The cell's header, when the call gave one: the hour's longest cells are named by it. */
   readonly description: Option.Option<string>
+  /** An automation's call: no session waits on it, so its cell is never cut (spec "How a cell ends", rule 5). */
+  readonly automation?: boolean
+  /** Whether one of the session's permission asks is open now: the waiting clock stands still while it is. */
+  readonly asking?: Effect.Effect<boolean>
 }
 
 /** A call's time, named by its header when it had one. */
@@ -73,6 +93,8 @@ export class Kernel extends Context.Service<
 interface Entry {
   readonly state: SynchronizedRef.SynchronizedRef<KernelSessionState>
   readonly calls: Semaphore.Semaphore
+  /** The last cut's record, which the next cell reads as `kernel.cut`. */
+  lastCut: Option.Option<Json>
 }
 
 export const layer = (config: Config) =>
@@ -85,6 +107,7 @@ export const layer = (config: Config) =>
       const files = yield* Files
       const cellTimes = yield* CellTimes
       const notices = yield* Notices
+      const handles = yield* CallHandles
       /** Each session's last hour in cells, read from the store at its first use: a restart keeps it. */
       const times = yield* SynchronizedRef.make<ReadonlyMap<KernelSessionId, CellTimeState>>(new Map())
       /** The sessions' views, each read once; the map with any read now. */
@@ -128,7 +151,7 @@ export const layer = (config: Config) =>
         Effect.gen(function* () {
           const existing = entries.get(session)
           if (existing !== undefined) return existing
-          const created: Entry = { state: yield* SynchronizedRef.make(KernelSession.initial), calls: yield* Semaphore.make(1) }
+          const created: Entry = { state: yield* SynchronizedRef.make(KernelSession.initial), calls: yield* Semaphore.make(1), lastCut: Option.none() }
           entries.set(session, created)
           return created
         })
@@ -141,6 +164,108 @@ export const layer = (config: Config) =>
             Effect.map((events): readonly [ReadonlyArray<Event>, KernelSessionState] => [events, fold(KernelSession, events, state)]),
           ),
         )
+
+      // ── the calls a cut kept running ──
+
+      /** Each kept call by its handle: its session, and the call itself, to stop it. */
+      const kept = new Map<string, { readonly session: KernelSessionId; readonly call: Detached }>()
+      /** Each kept call's observer, in the plugin's scope: it tells the registry the call's end. */
+      const observers = yield* FiberMap.make<string>()
+
+      /** The call's end, observed from the call itself (spec rule 3), told to the registry once; a stopped call tells nothing. */
+      const observe = (id: string, call: Detached) =>
+        Effect.exit(call.result).pipe(
+          Effect.flatMap((exit) => {
+            if (Exit.isSuccess(exit)) {
+              const settled = settleOf(exit.value)
+              if (settled.disposition === "started") return handles.settle(id, "started", Option.none(), Option.some(settled.to))
+              return handles.settle(id, "succeeded", Option.some(settled.value), Option.none())
+            }
+            if (Cause.hasInterruptsOnly(exit.cause)) return Effect.void
+            const failed = Option.getOrElse(Cause.findErrorOption(exit.cause), () => new CallFailed({ message: Cause.pretty(exit.cause) }))
+            // The owner's no is final (H10): told as `declined`, which starts no turn.
+            if (failed.declined === true) return handles.settle(id, "declined", Option.some(failed.message), Option.none())
+            return handles.settle(id, "failed", Option.some(failed.message), Option.none())
+          }),
+          Effect.ensuring(Effect.sync(() => void kept.delete(id))),
+        )
+
+      /** Stops a kept call and its observer: a cancel, the owner's stop, or its session's end. */
+      const cancel = (id: string) =>
+        Effect.suspend(() => {
+          const found = kept.get(id)
+          kept.delete(id)
+          return Effect.all([FiberMap.remove(observers, id), Option.match(Option.fromUndefinedOr(found), { onNone: () => Effect.void, onSome: (each) => each.call.interrupt })], { discard: true })
+        })
+
+      // The plugin ends (a reload, a shutdown) with calls kept: each is lost (H4: it may have run, it is never run
+      // again), told once by the registry, before the workers' end stops them. Another location's kernel keeps its own.
+      yield* Effect.addFinalizer(() =>
+        Effect.suspend(() => {
+          const ids = [...kept.keys()]
+          kept.clear()
+          return Effect.forEach(ids, (id) => handles.settle(id, "lost", Option.none(), Option.none()), { discard: true })
+        }),
+      )
+      // The registry tells which handles' work is to stop.
+      yield* Effect.forkScoped(Stream.runForEach(handles.cancelled, (ids) => Effect.forEach(ids, cancel, { discard: true })))
+
+      /**
+       * Records each call a cut kept running as a `call` handle, then observes it (record, then observe: spec rule
+       * 3); one the registry did not record is stopped, as it could tell no one its end. Marks the calls in the
+       * kernel call's record, and answers what the cut note says.
+       */
+      const detach = (session: KernelSessionId, cut: Cut, tools: CellTools) =>
+        Effect.gen(function* () {
+          const handed: Array<{ readonly name: string; readonly handle: string }> = []
+          const stopped = cut.interrupted.map((call) => ({ name: call.name }))
+          for (const call of cut.detached) {
+            if (!(yield* handles.open(session, call.handle, call.name))) {
+              yield* call.interrupt
+              stopped.push({ name: call.name })
+              continue
+            }
+            kept.set(call.handle, { session, call })
+            handed.push({ name: call.name, handle: call.handle })
+            yield* FiberMap.run(observers, call.handle, observe(call.handle, call))
+          }
+          const recorded = new Set(handed.map((each) => each.handle))
+          const marks = cut.calls
+            .filter((each) => each.state === "pending" || each.state === "interrupted")
+            .map((each) => Option.match(Option.filter(Option.fromUndefinedOr(each.handle), (handle) => recorded.has(handle)), { onNone: () => "may have run", onSome: (handle) => `→ ${handle}` }))
+          yield* Option.match(Option.fromUndefinedOr(tools.cut), { onNone: () => Effect.void, onSome: (mark) => mark(marks) })
+          const note: CutNote = {
+            reason: cut.reason,
+            detached: handed,
+            interrupted: stopped,
+            finished: cut.finished.map((call) => ({ name: call.name })),
+            started: cut.started,
+            calls: cut.calls.length,
+            maps: cut.maps.map((map) => ({
+              items: map.items,
+              finished: map.finished.length,
+              running: [...map.started.map((each) => each.handle), ...map.pending.map((index) => `item ${index}`)],
+              notStarted: map.notStarted.length,
+            })),
+            sleeps: cut.sleeps,
+          }
+          return note
+        })
+
+      /** A cell's tools, and `tools.handles.get/list/cancel`, which read the session's handles at once. */
+      const withHandles = (session: KernelSessionId, tools: CellTools): CellTools => {
+        const own = new Set(tools.listing.map((tool) => tool.id))
+        // A tool of the agent's own by the same name stays its own.
+        const added = HANDLE_ACTIONS.filter((action) => !own.has(`handles.${action}`))
+        return {
+          listing: [...tools.listing, ...added.map((action) => ({ id: `handles.${action}`, description: HANDLE_WORDS[action] }))],
+          call: (id, input) =>
+            Option.match(
+              Arr.findFirst(added, (action) => `handles.${action}` === id),
+              { onNone: () => tools.call(id, input), onSome: (action) => handles.read(session, action, input) },
+            ),
+        }
+      }
 
       const stop = (session: KernelSessionId, reason: StopReason) =>
         Effect.gen(function* () {
@@ -166,6 +291,7 @@ export const layer = (config: Config) =>
               yield* workers.stop(session)
               yield* snapshots.drop(session)
               yield* record(ResetKernel.make({ session }))
+              entry.lastCut = Option.none()
             }
             const scope = yield* sessions.scope(session, call.agent)
             const tools = yield* toolbox.reach(scope.rules)
@@ -177,8 +303,19 @@ export const layer = (config: Config) =>
                 const restored = stored.length === 0 ? [] : yield* workers.restore(session, stored)
                 yield* record(StartKernel.make({ session, stored: stored.length, restored, lost: lostOf(stored, restored) }))
               }
+              const reached = withHandles(session, tools)
+              // The last cut's record is the next cell's alone.
+              const lastCut = entry.lastCut
+              entry.lastCut = Option.none()
               const result = yield* workers
-                .evaluate(session, { source: call.code, tools: tools.listing, call: tools.call })
+                .evaluate(session, {
+                  source: call.code,
+                  tools: reached.listing,
+                  call: reached.call,
+                  ...Option.match(Option.fromUndefinedOr(call.asking), { onNone: () => ({}), onSome: (asking) => ({ asking }) }),
+                  ...Option.match(lastCut, { onNone: () => ({}), onSome: (cut) => ({ cut }) }),
+                  automation: call.automation === true,
+                })
                 .pipe(Effect.onInterrupt(() => record(LoseKernel.make({ session, message: ABORTED }))))
               const cell = {
                 session,
@@ -187,6 +324,16 @@ export const layer = (config: Config) =>
                 display: result.display,
                 bindings: result.bindings,
                 attached: result.attached,
+              }
+              // A cut retired the worker: its calls in flight become handles (or were stopped), its bindings are stored.
+              if (Predicate.isNotUndefined(result.cut)) {
+                const note = yield* detach(session, result.cut, tools)
+                entry.lastCut = Option.some(recordOf(result.cut))
+                const omitted = yield* Option.match(Option.fromUndefinedOr(result.snapshot), {
+                  onNone: () => Effect.succeed([]),
+                  onSome: (snapshot) => snapshots.save(session, snapshot.bindings).pipe(Effect.as(snapshot.omitted)),
+                })
+                return yield* record(RecordCell.make({ ...cell, omitted, cut: note }))
               }
               if (!(yield* workers.alive(session))) return yield* record(RecordCell.make(cell))
               const snapshot = yield* workers.snapshot(session)
@@ -237,6 +384,10 @@ export const layer = (config: Config) =>
       const deleted = Effect.fn("Kernel.deleted")(function* (session: KernelSessionId) {
         yield* FiberMap.remove(idle, session)
         yield* stop(session, "deleted")
+        // Nothing follows a deleted session (H5): the calls its cuts kept stop.
+        const mine: Array<string> = []
+        for (const [id, each] of kept) if (each.session === session) mine.push(id)
+        yield* Effect.forEach(mine, cancel, { discard: true })
         entries.delete(session)
         yield* snapshots.drop(session)
         yield* SynchronizedRef.update(times, (held) => {

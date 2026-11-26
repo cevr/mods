@@ -16,7 +16,7 @@ import * as FileStoreFiles from "@dotfiles/opencode-kernel/filestore/files"
 import * as OpenCodeCellTimes from "@dotfiles/opencode-kernel/opencode/cell-times"
 import * as OpenCodeSessions from "@dotfiles/opencode-kernel/opencode/sessions"
 import * as OpenCodeSnapshots from "@dotfiles/opencode-kernel/opencode/snapshots"
-import { Workers } from "@dotfiles/opencode-kernel/service"
+import { Unfinished, Workers } from "@dotfiles/opencode-kernel/service"
 import type { CallFailed } from "@dotfiles/opencode-kernel/tools"
 import { Plugin, Tool } from "@opencode/plugin/effect"
 import { DateTime, Effect, FiberSet, Layer, Option, Schema, Stream } from "effect"
@@ -91,7 +91,8 @@ const handleWorkers = Layer.sync(Workers, () => {
       Effect.scoped(Effect.gen(function* () {
         // The worker's handle code calls its tools as promises, as in the worker process.
         const promised = yield* FiberSet.makeRuntimePromise<never, Json, CallFailed>()
-        const bridge = (name: string, input: Json) => promised(call(name, input))
+        const bridge = (name: string, input: Json) =>
+          promised(call(name, input, { explicit: true, remainingMs: Number.POSITIVE_INFINITY }).pipe(Effect.map((answer) => (Unfinished.is(answer) ? answer.value : answer))))
         const asked = decodeSource(source)
         const handle = yield* Effect.promise(() => {
           if ("read" in asked) return subagentHandleOf(asked.read, bridge)

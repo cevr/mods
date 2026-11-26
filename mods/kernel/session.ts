@@ -9,9 +9,9 @@
 // The state lives in memory, as the worker does. What a restart keeps is not
 // this history but the worker's bindings, stored as its snapshot (service.ts,
 // `Snapshots`).
-import { Effect, Schema } from "effect"
+import { Effect, Option, Predicate, Schema } from "effect"
 import type { Decider } from "@dotfiles/decider/decider"
-import { Omission } from "./frame.ts"
+import { CutReason, Omission } from "./frame.ts"
 
 /** One OpenCode session's kernel: the session's id. */
 export const KernelSessionId = Schema.String.pipe(Schema.brand("KernelSessionId"))
@@ -60,6 +60,30 @@ export declare namespace StartKernel {
   export type Rejections = never
 }
 
+// ── A cut: the host ended the cell at a bound, or where a call answered with work still running ──
+
+/** A call the cut names. */
+const Named = Schema.Struct({ name: Schema.String })
+const NamedHandle = Schema.Struct({ name: Schema.String, handle: Schema.String })
+
+/**
+ * How the cell was cut (spec "How a cell ends"), as its answer tells it: why, the calls kept running as handles,
+ * those stopped (they may have run), those that had finished, those that answered with work still running, how
+ * many calls it made, each `tools.map` in flight, and the timers it awaited. Its worker was retired; its bindings
+ * were stored.
+ */
+export const CutNote = Schema.Struct({
+  reason: CutReason,
+  detached: Schema.Array(NamedHandle),
+  interrupted: Schema.Array(Named),
+  finished: Schema.Array(Named),
+  started: Schema.Array(NamedHandle),
+  calls: Schema.Number,
+  maps: Schema.Array(Schema.Struct({ items: Schema.Number, finished: Schema.Number, running: Schema.Array(Schema.String), notStarted: Schema.Number })),
+  sleeps: Schema.Number,
+})
+export interface CutNote extends Schema.Schema.Type<typeof CutNote> {}
+
 // ── RecordCell: a cell ran to its end in the worker ──
 
 /**
@@ -76,6 +100,7 @@ export const RecordCell = Schema.TaggedStruct("RecordCell", {
   bindings: Schema.Array(Schema.String),
   attached: Schema.optional(Schema.Array(Schema.String)),
   omitted: Schema.optional(Schema.Array(Omission)),
+  cut: Schema.optional(CutNote),
 })
 export interface RecordCell extends Schema.Schema.Type<typeof RecordCell> {}
 
@@ -92,6 +117,7 @@ export const CellRan = Schema.TaggedStruct("CellRan", {
   unkept: Schema.Array(Omission),
   stored: Schema.Boolean,
   attached: Schema.optional(Schema.Array(Schema.String)),
+  cut: Schema.optional(CutNote),
 })
 export interface CellRan extends Schema.Schema.Type<typeof CellRan> {}
 
@@ -167,6 +193,7 @@ export const KernelSession: Decider<KernelSessionState, Command, Event> = {
             unkept: (command.omitted ?? []).filter((item) => command.bindings.includes(item.name)),
             stored: command.omitted !== undefined,
             ...(command.attached !== undefined && command.attached.length > 0 ? { attached: command.attached } : {}),
+            ...Option.match(Option.fromUndefinedOr(command.cut), { onNone: () => ({}), onSome: (cut) => ({ cut }) }),
           }),
         ])
       case "LoseKernel":
@@ -181,7 +208,8 @@ export const KernelSession: Decider<KernelSessionState, Command, Event> = {
       case "KernelStarted":
         return LiveKernel.make({})
       case "CellRan":
-        return event.stored ? LiveKernel.make({}) : NoKernel.make({})
+        // A cut retires the worker: its bindings are stored, and the next call starts a new one.
+        return event.stored && Predicate.isUndefined(event.cut) ? LiveKernel.make({}) : NoKernel.make({})
       case "KernelReset":
       case "KernelLost":
       case "KernelStopped":

@@ -2,10 +2,10 @@
 // of each session's bindings, OpenCode's sessions and agents, the tools of the
 // call at hand, and the files a cell attaches. Each states its failures;
 // `laws.ts` states what every implementation owes.
-import { Context, type Effect, Schema } from "effect"
+import { Context, type Effect, type Option, Schema, type Stream } from "effect"
 import type { FileTooLarge, FileUnreadable } from "./attachment.ts"
 import type { CellTimeState } from "./cell-time.ts"
-import type { Evaluation, Json, Listing, Snapshot, SnapshotBinding } from "./frame.ts"
+import type { CallState, CutReason, Evaluation, Json, Listing, MapRecord, Snapshot, SnapshotBinding } from "./frame.ts"
 import type { KernelSessionId } from "./session.ts"
 import type { CallFailed, Rule } from "./tools.ts"
 
@@ -14,16 +14,80 @@ import type { CallFailed, Rule } from "./tools.ts"
 /** The session's worker is gone: it exited, used its compute, did not start, broke the protocol or was stopped. */
 export class WorkerLost extends Schema.TaggedError<WorkerLost>()("WorkerLost", { message: Schema.String }) {}
 
+/**
+ * A call's answer whose work goes on after it: a shell still running at its limit, a job started, a subagent
+ * running. `handle` names the work, which its own deliverer tells the end of; `value` is what the call answered.
+ */
+export class Unfinished extends Schema.TaggedClass<Unfinished>()("Unfinished", { handle: Schema.String, value: Schema.Json }) {
+  static readonly is = (value: unknown): value is Unfinished => Schema.is(Unfinished)(value)
+}
+
+/** What one call answers: a value, or work still running. */
+export type Answer = Json | Unfinished
+
+/**
+ * How a call's answer settles its handle: a value, or `started` with what it started, which hands the handle on
+ * (handle.ts `Handed`): what it started is told by its own deliverer, once, and no letter is the handle's.
+ */
+export type Settled = { readonly disposition: "succeeded"; readonly value: Json } | { readonly disposition: "started"; readonly to: string }
+export const settleOf = (answer: Answer): Settled => {
+  if (Unfinished.is(answer)) return { disposition: "started", to: answer.handle }
+  return { disposition: "succeeded", value: answer }
+}
+
+/** What the worker tells a call beside its input: whether the cell asked for its handle, and the cell's waiting budget left (ms). */
+export interface How {
+  readonly explicit: boolean
+  readonly remainingMs: number
+}
+
 /** One cell to run: its source, the tools it may call, and how a call runs. */
 export interface Cell {
   readonly source: string
   readonly tools: ReadonlyArray<Listing>
-  readonly call: (name: string, input: Json) => Effect.Effect<Json, CallFailed>
+  readonly call: (name: string, input: Json, how: How) => Effect.Effect<Answer, CallFailed>
+  /** An automation's cell: no session waits on it, so it is never cut and a call's unfinished answer is only its value. */
+  readonly automation?: boolean
+  /** Whether one of the session's permission asks is open now: the waiting clock stands still while it is, for at most `askMs`. */
+  readonly asking?: Effect.Effect<boolean>
+  /** The last cut's record, which the cell reads as `kernel.cut`. */
+  readonly cut?: Json
 }
 
-/** One cell's outcome: what it wrote outside `console`, and its evaluation. */
+/** One of a cut cell's calls in flight, kept running: a handle by `handle`, and its own answer when it ends. */
+export interface Detached {
+  readonly name: string
+  readonly input: Json
+  readonly handle: string
+  /** Its answer, the moment it ends; an interrupted call's never comes. */
+  readonly result: Effect.Effect<Answer, CallFailed>
+  /** Stops the call: a cancel, the owner's stop, or a handle that could not be recorded. */
+  readonly interrupt: Effect.Effect<void>
+}
+
+/** How a cell was cut short (spec "How a cell ends"), each of its calls in exactly one list. */
+export interface Cut {
+  readonly reason: CutReason
+  /** In flight, kept running, each a handle. */
+  readonly detached: ReadonlyArray<Detached>
+  /** Stopped at the bound (`atBound: "interrupt"`): its effect may have happened. */
+  readonly interrupted: ReadonlyArray<{ readonly name: string; readonly input: Json; readonly mayHaveRun: true }>
+  /** Ended before the cut was decided, while the cell still waited on its fellows. */
+  readonly finished: ReadonlyArray<{ readonly name: string; readonly input: Json; readonly value: Json }>
+  /** Every call that answered with work still running. */
+  readonly started: ReadonlyArray<{ readonly name: string; readonly handle: string }>
+  /** The cell's journal: each call it made, in order. */
+  readonly calls: ReadonlyArray<{ readonly name: string; readonly input: Json; readonly state: CallState; readonly handle?: string }>
+  readonly maps: ReadonlyArray<MapRecord>
+  /** The timers the cell awaited: the sign of a poll. */
+  readonly sleeps: number
+}
+
+/** One cell's outcome: what it wrote outside `console`, and its evaluation; a cut cell's cut, and its bindings as stored, since its worker is retired. */
 export interface CellResult extends Evaluation {
   readonly output: string
+  readonly cut?: Cut
+  readonly snapshot?: Snapshot
 }
 
 /**
@@ -90,12 +154,42 @@ export class Sessions extends Context.Service<
   }
 >()("dotfiles-opencode/kernel/Sessions") {}
 
+// ── Call handles ──
+
+/** How a detached call ended, as the registry is told it (mods/wake/handle.ts `Outcome`). */
+export type CallOutcome = "succeeded" | "failed" | "lost" | "declined" | "started"
+
+/**
+ * The handle registry, as the kernel reaches it (the wakes' HANDLES RPC): it records each call a cut left in flight
+ * before the call's end is observed, is told that end once, and tells which handles' work is to stop (a cancel, the
+ * owner's stop). A cell reads it through `tools.handles`. A registry that cannot be reached opens nothing.
+ */
+export class CallHandles extends Context.Service<
+  CallHandles,
+  {
+    /** Records a `call` handle of `session`; false when it was not recorded. */
+    readonly open: (session: KernelSessionId, id: string, tool: string) => Effect.Effect<boolean>
+    /** Its end, once: a value, the reason it failed, or what it started. */
+    readonly settle: (id: string, outcome: CallOutcome, value: Option.Option<Json>, to: Option.Option<string>) => Effect.Effect<void>
+    /** The handles whose work is to be interrupted, as the registry tells them. */
+    readonly cancelled: Stream.Stream<ReadonlyArray<string>>
+    /** `tools.handles.<action>(input)` in a cell of `session`: `get`, `list` or `cancel`, answered at once. */
+    readonly read: (session: KernelSessionId, action: HandleAction, input: Json) => Effect.Effect<Json, CallFailed>
+  }
+>()("dotfiles-opencode/kernel/CallHandles") {}
+
+/** What a cell asks of its handles. */
+export const HANDLE_ACTIONS = ["get", "list", "cancel"] as const
+export type HandleAction = (typeof HANDLE_ACTIONS)[number]
+
 // ── Toolbox ──
 
 /** The tools one cell may call: what `tools.list()` shows, and the call itself. */
 export interface CellTools {
   readonly listing: ReadonlyArray<Listing>
   readonly call: (id: string, input: Json) => Effect.Effect<Json, CallFailed>
+  /** The cell was cut: the calls still running are marked in the call's record (operations.ts `Journal.cut`). */
+  readonly cut?: (marks: ReadonlyArray<string>) => Effect.Effect<void>
 }
 
 /**

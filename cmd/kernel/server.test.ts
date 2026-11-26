@@ -22,6 +22,7 @@ import * as OpenCodeCellTimes from "@dotfiles/opencode-kernel/opencode/cell-time
 import * as OpenCodeSnapshots from "@dotfiles/opencode-kernel/opencode/snapshots"
 import * as ProcessWorkers from "@dotfiles/opencode-kernel/worker/workers"
 import Kernel, { make } from "./server.ts"
+import { hangGuard } from "../../tests/hang-guard.ts"
 
 /** The session's directory: a scratch directory of the scenario's own, removed when its scope closes. */
 const scratchWork = Effect.acquireRelease(
@@ -55,6 +56,13 @@ interface Listed {
 }
 
 /** The outside systems' state for one test. */
+/** How a call of the kernel tool is made: a reset, the runtime it is, and whether an automation makes it. */
+interface Extra {
+  readonly reset?: boolean
+  readonly runtime?: Runtime
+  readonly automation?: boolean
+}
+
 interface World {
   readonly tools?: ReadonlyArray<Listed>
   /** The host knows no session, so none can be read. */
@@ -127,7 +135,7 @@ const start = (options: Record<string, unknown> = {}, world: World = {}, stored:
     })
     yield* make((_ctx, decoded) =>
       Layer.mergeAll(
-        ProcessWorkers.layer({ timeoutMs: decoded.timeoutMs }),
+        ProcessWorkers.layer({ timeoutMs: decoded.timeoutMs, waitMs: decoded.waitMs, askMs: decoded.askMs, atBound: decoded.atBound }),
         snapshots,
         MemorySessions.layer({ sessions: world.noSessions ? {} : { ses_1: { directory: work } }, agents: {} }),
         FileStoreFiles.layer,
@@ -144,7 +152,7 @@ const start = (options: Record<string, unknown> = {}, world: World = {}, stored:
     const tool = added
 
     /** The kernel tool's answer to `code` in session ses_1: its text, or the error's message. */
-    const run = (code: string, extra: { readonly reset?: boolean; readonly runtime?: Runtime } = {}) =>
+    const run = (code: string, extra: Extra = {}) =>
       Effect.suspend(() =>
         tool === undefined
           ? Effect.die("the kernel tool was not added")
@@ -157,16 +165,17 @@ const start = (options: Record<string, unknown> = {}, world: World = {}, stored:
                 id: "call_1",
                 progress: () => Effect.void,
                 ...(extra.runtime === undefined ? {} : { runtime: extra.runtime }),
+                ...Option.match(Option.liftPredicate(extra, (made) => made.automation === true), { onNone: () => ({}), onSome: () => ({ automation: { id: "aut_1" } }) }),
               },
             ),
       )
     /** The answer's content parts: a string answer is one text part. */
-    const parts = (code: string, extra: { readonly reset?: boolean; readonly runtime?: Runtime } = {}) =>
+    const parts = (code: string, extra: Extra = {}) =>
       run(code, extra).pipe(
         Effect.map((result): ReadonlyArray<Tool.Content> => (typeof result.content === "string" ? [{ type: "text", text: result.content }] : result.content)),
       )
     /** The answer's text: its text parts joined. */
-    const call = (code: string, extra: { readonly reset?: boolean; readonly runtime?: Runtime } = {}) =>
+    const call = (code: string, extra: Extra = {}) =>
       parts(code, extra).pipe(Effect.map((content) => content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")))
     const fail = (code: string, extra: { readonly runtime?: Runtime } = {}) =>
       Effect.flip(run(code, extra)).pipe(Effect.map((error) => error.message))
@@ -249,7 +258,7 @@ describe("the kernel tool", () => {
         yield* Effect.promise(() => Bun.write(file, "kept text"))
         expect(yield* call(`const text = await tools.read({ path: ${JSON.stringify(file)} }); text.length`)).toBe("9")
         expect(yield* fail("await tools.read({ path: 1 })")).toContain("Invalid input for read")
-        expect(yield* fail("await tools.kernel({ code: '1' })")).toContain("Tools: tools.read")
+        expect(yield* fail("await tools.kernel({ code: '1' })")).toContain("Tools: tools.handles.cancel, tools.handles.get, tools.handles.list, tools.read")
       }),
     ))
 
@@ -257,8 +266,8 @@ describe("the kernel tool", () => {
     scenario(
       Effect.gen(function* () {
         const { call, fail } = yield* start({}, { tools: [readTool, subagentTool] })
-        expect(yield* fail("await tools.subagent({ prompt: 'x' })")).toContain("Tools: tools.read")
-        expect(yield* call("tools.list().map((tool) => tool.id).join()")).toBe("read")
+        expect(yield* fail("await tools.subagent({ prompt: 'x' })")).toContain("Tools: tools.handles.cancel, tools.handles.get, tools.handles.list, tools.read")
+        expect(yield* call("tools.list().map((tool) => tool.id).join()")).toBe("read,handles.get,handles.list,handles.cancel")
       }),
     ))
 
@@ -486,6 +495,24 @@ describe("as the runtime", () => {
       }),
     ))
 
+  test("counterexample 35: an automation's cell is never cut, it has no session to wake; a session's cell is cut at the waiting bound", () =>
+    scenario(
+      Effect.gen(function* () {
+        const runtime: Runtime = {
+          tools: [{ name: "slow", description: "Takes 400 ms", input: {} }],
+          call: () => Effect.sleep("400 millis").pipe(Effect.as({ output: "done" })),
+        }
+        const { call } = yield* start({ waitMs: 100, atBound: "interrupt" })
+        expect(yield* call("await tools.slow({})", { runtime, automation: true })).toBe("done")
+        const cut = yield* call("const before = 1; await tools.slow({}); 'never shown'", { runtime })
+        expect(cut).toContain("[cut: its calls waited the kernel's waiting bound; the code after it did not run.")
+        expect(cut).toContain("[stopped at the bound; each may have run, and nothing will wake for it: slow]")
+        expect(cut).not.toContain("never shown")
+        // The bindings the cut kept are stored: the next call, in a new worker, reads them.
+        expect(yield* call("before", { runtime })).toBe("1")
+      }),
+    ), hangGuard("process-fixture"))
+
   test("a cell reaches every tool through it, subagent included, and a refusal throws", () =>
     scenario(
       Effect.gen(function* () {
@@ -506,7 +533,7 @@ describe("as the runtime", () => {
         const { call, fail } = yield* start({}, { tools: [readTool] })
         // The subagent tool's result reaches the cell as its handle (mods/kernel/worker/subagent-handle.ts).
         expect(yield* call("const h = await tools.subagent({ prompt: 'x' }); [h.sessionID, h.state]", { runtime })).toBe('[ "ses_child", "running" ]')
-        expect(yield* call("tools.list().map((tool) => tool.id).join()", { runtime })).toBe("read,subagent")
+        expect(yield* call("tools.list().map((tool) => tool.id).join()", { runtime })).toBe("read,subagent,handles.get,handles.list,handles.cancel")
         expect(yield* fail("await tools.read({ path: 'a' })", { runtime })).toContain("It is the Sabbath")
         expect(calls).toEqual([
           ["subagent", { prompt: "x" }],

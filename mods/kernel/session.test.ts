@@ -2,7 +2,7 @@
 // stored bindings, runs its cell, names what a restart would lose, resets, and
 // loses its worker; an idle or deleted session's worker stops.
 import { describe, test } from "bun:test"
-import { Effect } from "effect"
+import { Effect, Option } from "effect"
 import * as Story from "@dotfiles/decider/story"
 import { CellAnswer } from "./answer.ts"
 import {
@@ -73,7 +73,7 @@ describe("a call", () => {
       Story.then(cell({ attached: ["/w/a.png", "/w/b.jpg"] })),
       Story.view(CellAnswer, {
         notes: [],
-        outcome: { _tag: "Ran", ok: true, output: "", display: "", attached: ["/w/a.png", "/w/b.jpg"] },
+        outcome: { _tag: "Ran", ok: true, output: "", display: "", attached: ["/w/a.png", "/w/b.jpg"], cut: Option.none() },
       }),
     ))
 

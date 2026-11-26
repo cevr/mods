@@ -28,17 +28,20 @@ export type Encoded =
   | { readonly _tag: "Encoded"; readonly bytes: Uint8Array }
   | { readonly _tag: "Oversized"; readonly size: number }
 
+/** The frames that may be as large as a snapshot. */
+const SNAPSHOT_SIZED: ReadonlySet<string> = new Set(["snapshot", "restore", "cut"])
+
 /** The words for a frame past its limit. */
 export const oversized = (size: number) => `frame of ${size} bytes is over the limit`
 
 /**
- * One frame as bytes, ending in a newline. A snapshot or restore over
- * `MAX_FRAME_BYTES` goes as pieces, one line each; past its own limit a frame
- * is `Oversized`.
+ * One frame as bytes, ending in a newline. A snapshot, a restore or a cut's
+ * answer (which carries the cut cell's snapshot) over `MAX_FRAME_BYTES` goes as
+ * pieces, one line each; past its own limit a frame is `Oversized`.
  */
 export const encodeFrame = (frame: Request | Response): Encoded => {
   const json = encoder.encode(JSON.stringify(frame))
-  const limit = frame.type === "snapshot" || frame.type === "restore" ? MAX_SNAPSHOT_FRAME_BYTES : MAX_FRAME_BYTES
+  const limit = SNAPSHOT_SIZED.has(frame.type) ? MAX_SNAPSHOT_FRAME_BYTES : MAX_FRAME_BYTES
   if (json.byteLength > limit) return { _tag: "Oversized", size: json.byteLength + 1 }
   const piece = MAX_FRAME_BYTES - 1
   const pieces = Math.max(1, Math.ceil(json.byteLength / piece))

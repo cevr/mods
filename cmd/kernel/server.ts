@@ -51,7 +51,7 @@
  * - `direct`: with `codeOnly`, the tool ids offered beside the kernel; default the memory tools (`DIRECT`).
  */
 import { Plugin, Tool } from "@opencode/plugin/effect"
-import { Context, Effect, Layer, Option, Schema, Scope, Stream } from "effect"
+import { Context, Effect, Layer, Option, Predicate, Schema, Scope, Stream } from "effect"
 import { description, KernelInput } from "@dotfiles/opencode-kernel/description"
 import * as Frozen from "@dotfiles/opencode-kernel/frozen"
 import type { Reply } from "@dotfiles/opencode-kernel/attachment"
@@ -68,6 +68,8 @@ import * as OpenCodeChildLifecycle from "@dotfiles/opencode-kernel/opencode/chil
 import * as OpenCodeSubagents from "@dotfiles/opencode-kernel/opencode/subagents"
 import * as OpenCodeToolbox from "@dotfiles/opencode-kernel/opencode/toolbox"
 import * as ProcessWorkers from "@dotfiles/opencode-kernel/worker/workers"
+import * as OpenCodeCallHandles from "./call-handles.ts"
+import { ASK_MS, AT_BOUND, type AtBound, WAIT_MS } from "@dotfiles/opencode-kernel/waiting"
 
 /**
  * An option that takes `fallback` when absent. A present value must decode.
@@ -94,6 +96,9 @@ const Positive = Schema.Finite.check(Schema.isGreaterThan(0))
 export const Options = Schema.Struct({
   idleMs: Positive.pipe(withDefault(30 * 60_000)),
   timeoutMs: Positive.pipe(withDefault(30_000)),
+  waitMs: Positive.pipe(withDefault(WAIT_MS)),
+  askMs: Positive.pipe(withDefault(ASK_MS)),
+  atBound: Schema.Literals(["detach", "interrupt"]).pipe(withDefault<AtBound>(AT_BOUND)),
   viewChars: Positive.pipe(withDefault(8_000)),
   codeOnly: Schema.Boolean.pipe(withDefault(true)),
   denyExecute: Schema.Boolean.pipe(withDefault(true)),
@@ -107,7 +112,7 @@ export type Contracts = Workers | Snapshots | Sessions | Files | CellTimes | Not
 /** One implementation of each contract, as OpenCode and Bun provide them. */
 export const live = (ctx: Plugin.Context, options: Options): Layer.Layer<Contracts> =>
   Layer.mergeAll(
-    ProcessWorkers.layer({ timeoutMs: options.timeoutMs }),
+    ProcessWorkers.layer({ timeoutMs: options.timeoutMs, waitMs: options.waitMs, askMs: options.askMs, atBound: options.atBound }),
     OpenCodeSnapshots.layer(ctx.storage),
     OpenCodeSessions.fromContext(ctx),
     FileStoreFiles.layer,
@@ -142,7 +147,10 @@ export const make = (
         Effect.orDie,
       )
       const services = yield* Layer.build(
-        Model.layer({ idleMs: options.idleMs, viewChars: options.viewChars }).pipe(Layer.provideMerge(externals(ctx, options))),
+        Model.layer({ idleMs: options.idleMs, viewChars: options.viewChars }).pipe(
+          Layer.provideMerge(externals(ctx, options)),
+          Layer.provide(OpenCodeCallHandles.fromContext(ctx)),
+        ),
       )
       const kernel = Context.get(services, Model.Kernel)
       // Each session's runtime description, frozen at its first request (../../mods/kernel/frozen.ts).
@@ -169,6 +177,12 @@ export const make = (
                 code: input.code,
                 reset: input.reset === true,
                 description: Option.fromUndefinedOr(input.description),
+                automation: Predicate.isNotUndefined(context.automation),
+                // Read while the cell's calls wait, in interrupt mode; a host that cannot say has no ask open.
+                asking: Effect.suspend(() => ctx.permission.list({ sessionID: context.sessionID })).pipe(
+                  Effect.map((asks) => asks.length > 0),
+                  Effect.catchCause(() => Effect.succeed(false)),
+                ),
               })
               .pipe(
                 Effect.provide(OpenCodeToolbox.forCall(ctx, context, journal)),

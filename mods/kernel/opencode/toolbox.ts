@@ -19,7 +19,7 @@ import { Cause, Effect, JsonSchema, Layer, Schema, SchemaRepresentation } from "
 import type { Json, Listing } from "../frame.ts"
 import { silent, type Journal } from "../operations.ts"
 import { Toolbox, type CellTools } from "../service.ts"
-import { CallFailed, callable, cellValue, docsOf, messageOf, notATool, reachable, type ContentPart, type Reached, type Registered } from "../tools.ts"
+import { CallFailed, callable, cellValue, docsOf, isDeclined, messageOf, notATool, reachable, type ContentPart, type Reached, type Registered } from "../tools.ts"
 
 /** A tool result as the host gives it. */
 export interface ToolResult {
@@ -48,11 +48,20 @@ export type Source =
   | { readonly _tag: "Runtime"; readonly runtime: Runtime }
   | { readonly _tag: "Registry"; readonly list: Effect.Effect<ReadonlyArray<RegistryTool>> }
 
+/** What a call failed with, as the cell reads it; marked when it is the owner's decline. */
+const failedOf = <E>(error: E) => {
+  if (isDeclined(error)) return new CallFailed({ message: messageOf(error), declined: true })
+  return new CallFailed({ message: messageOf(error) })
+}
+
 /** Any failure of a tool call, as the words the cell's `await` throws; an interruption stays one. */
 const asCallFailed = <A, R>(effect: Effect.Effect<A, unknown, R>): Effect.Effect<A, CallFailed, R> =>
   effect.pipe(
     Effect.catchCause((cause) =>
-      Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.fail(new CallFailed({ message: messageOf(Cause.squash(cause)) })),
+      Cause.hasInterruptsOnly(cause)
+        ? Effect.interrupt
+        : // Marked when it is the owner's decline of its permission ask.
+          Effect.fail(failedOf(Cause.squash(cause))),
     ),
   )
 
@@ -139,6 +148,7 @@ const listed = (id: string, description: string, input: unknown): Listing => {
 /** A cell's tools without the runtime: each registered tool's own `execute`. */
 const fromRegistry = (tools: ReadonlyMap<string, RegistryTool>, journal: Journal): CellTools => ({
   listing: [...tools.values()].map((tool) => listed(tool.id, tool.description, tool.input)),
+  cut: journal.cut,
   call: (id, input) => {
     const tool = tools.get(id)
     if (tool === undefined) return Effect.fail(new CallFailed({ message: notATool(id, tools.keys()) }))
@@ -157,6 +167,7 @@ const fromRuntime = (runtime: Runtime, journal: Journal): CellTools => {
   const names = new Set(tools.map((tool) => tool.name))
   return {
     listing: tools.map((tool) => listed(tool.name, tool.description, tool.input)),
+    cut: journal.cut,
     call: (id, input) => {
       if (!names.has(id)) return Effect.fail(new CallFailed({ message: notATool(id, names) }))
       return asCallFailed(

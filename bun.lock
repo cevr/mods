@@ -105,6 +105,7 @@
       "version": "0.0.0",
       "dependencies": {
         "@dotfiles/opencode-kernel": "workspace:*",
+        "@dotfiles/opencode-wake": "workspace:*",
         "oxc-parser": "0.157.0",
       },
     },

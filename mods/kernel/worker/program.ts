@@ -29,12 +29,13 @@
  *
  * @module
  */
-import { Effect, Option, Schema, Semaphore } from "effect"
+import { Array as Arr, Effect, Option, Predicate, Schema } from "effect"
+import { AsyncLocalStorage } from "node:async_hooks"
 import { createRequire } from "node:module"
 import * as TuiDirs from "@dotfiles/decider/tui-dirs"
 import { resolve } from "node:path"
 import { types } from "node:util"
-import type { Evaluation, Json, Listing, Request, Response, Snapshot, SnapshotBinding } from "../frame.ts"
+import type { Evaluation, Json, Listing, MapRecord, Request, Response, Snapshot, SnapshotBinding } from "../frame.ts"
 import {
   MAX_ATTACHMENTS_PER_CELL,
   MAX_CALLS_PER_CELL,
@@ -58,8 +59,60 @@ const MAX_STRAY_ERRORS = 20
 
 /** What the evaluator asks of the host. */
 export interface Host {
-  /** Runs tool `name`; rejects with the host's message. */
-  readonly call: (name: string, input: Json) => Promise<Json>
+  /** Runs tool `name` for the call `mark` describes; rejects with the host's message. */
+  readonly call: (name: string, input: Json, mark: Mark) => Promise<Json>
+}
+
+// ── calls and their marks ───────────────────────────────────────────────────
+
+/**
+ * One call as the cell made it: `explicit` when the cell wrote `tools.start.<tool>`, `awaited` once the cell
+ * awaited its promise (or handed it to `tools.all` or `tools.map`), and the `tools.map` item it was made for. The
+ * host is told the call is explicit unless it was awaited in the tick it was made (spec W2b).
+ */
+export interface Mark {
+  readonly explicit: boolean
+  awaited: boolean
+  readonly item: Option.Option<Item>
+}
+
+/** A `tools.map` item a call is made for. */
+export interface Item {
+  readonly ledger: Ledger
+  readonly index: number
+}
+
+/** Where each item of one `tools.map` stands, for the record a cut makes of a map in flight. */
+export interface Ledger {
+  readonly items: ReadonlyArray<unknown>
+  readonly states: Array<{ readonly kind: "notStarted" } | { readonly kind: "running" } | { readonly kind: "finished"; readonly value: unknown }>
+  done: boolean
+}
+
+/** A call's promise, as the cell gets it: awaiting it, or reading it with `then`, marks the call awaited. */
+class CallPromise<T> extends Promise<T> {
+  static override get [Symbol.species]() {
+    return Promise
+  }
+  mark: Mark = { explicit: false, awaited: true, item: Option.none() }
+  override then<A = T, B = never>(onFulfilled?: ((value: T) => A | PromiseLike<A>) | null, onRejected?: ((reason: unknown) => B | PromiseLike<B>) | null): Promise<A | B> {
+    this.mark.awaited = true
+    return super.then(onFulfilled, onRejected)
+  }
+}
+
+const markedOf = <T>(mark: Mark, inner: Promise<T>): CallPromise<T> => {
+  const promise = new CallPromise<T>((resolve, reject) => {
+    inner.then(resolve, reject)
+  })
+  promise.mark = mark
+  return promise
+}
+
+/** Marks a call's promise awaited: `tools.all` and `tools.map` await what they are given. */
+const markAwaited = <A>(value: A): A => {
+  if (value instanceof CallPromise) value.mark.awaited = true
+  return value
 }
 
 // ── tool namespace ──────────────────────────────────────────────────────────
@@ -85,9 +138,10 @@ const RESERVED = new Set([
  * `tools.docs(id)` (a tool's full description and input schema),
  * `tools.docs.search(query, limit?)` (the tools that match, best first, each
  * with its first sentence; ../summary.ts), and the fan-out helpers
- * `tools.all(calls)` and `tools.map(items, fn, { concurrency? })`.
+ * `tools.all(calls)` and `tools.map(items, fn, { concurrency? })`, and
+ * `tools.start.<tool>(input)`, a call whose handle the cell asked for.
  */
-const ROOT = new Set(["list", "docs", "all", "map"])
+const ROOT = new Set(["list", "docs", "all", "map", "start"])
 
 /** The source that reaches `id`: `tools.read`, `tools["x-y"]`, or `tools("list")` for a reserved name. */
 export const toolPath = (id: string): string => {
@@ -124,20 +178,40 @@ type ToolNode = (...args: unknown[]) => unknown
  * `tools.subagent.handle(sessionID)` and `tools.subagent.list()` build them
  * for the session's subagents.
  */
-const makeTools = (listing: () => ReadonlyArray<Listing>, callHost: (id: string, input: unknown) => Promise<Json>): ToolNode => {
-  const callShell = (input: unknown) => callHost("shell", input)
-  const call = (id: string, input: unknown): Promise<unknown> => {
-    if (id === "shell") return runShell(input, callShell)
-    if (id === "subagent") return runSubagent(jsonInput(input), callHost)
-    return callHost(id, input)
+const makeTools = (
+  listing: () => ReadonlyArray<Listing>,
+  callHost: (id: string, input: unknown, mark: Mark) => Promise<Json>,
+  onMap: (ledger: Ledger) => void,
+): ToolNode => {
+  /** The `tools.map` item whose function runs, across its awaits. */
+  const mapping = new AsyncLocalStorage<Item>()
+  /** A host call no call of the cell's own made (a handle's later `check`): the cell's, awaited where it reads it. */
+  const later = (): Mark => ({ explicit: false, awaited: true, item: Option.fromUndefinedOr(mapping.getStore()) })
+  const callShell = (input: unknown) => callHost("shell", input, later())
+  const callTool = (id: string, input: Json) => callHost(id, input, later())
+  /**
+   * One call: marked, so the host knows whether the cell asked for its handle and which map item it is for. The
+   * mark goes with the first host call the tool's own code makes (a shell handle's start); its later ones are the cell's.
+   */
+  const call = (id: string, input: unknown, explicit = false): Promise<unknown> => {
+    const mark: Mark = { explicit, awaited: false, item: Option.fromUndefinedOr(mapping.getStore()) }
+    let first = Option.some(mark)
+    const own = () => {
+      const used = Option.getOrElse(first, later)
+      first = Option.none()
+      return used
+    }
+    if (id === "shell") return markedOf(mark, runShell(input, (value) => callHost("shell", value, own())))
+    if (id === "subagent") return markedOf(mark, runSubagent(jsonInput(input), (tool, value) => callHost(tool, value, own())))
+    return markedOf(mark, callHost(id, input, own()))
   }
   const shellNamespace: Record<string, unknown> = {
     handle: (id: unknown) => handleOf(id, callShell),
     list: () => listShells(callShell),
   }
   const subagentNamespace = {
-    handle: (sessionID: Json) => subagentHandleOf(jsonInput(sessionID), callHost),
-    list: () => listSubagents(callHost),
+    handle: (sessionID: Json) => subagentHandleOf(jsonInput(sessionID), callTool),
+    list: () => listSubagents(callTool),
   }
   // The functions a tool's path holds beside the tool itself, while the tool is offered.
   const namespaces = new Map<string, typeof shellNamespace>([
@@ -150,8 +224,9 @@ const makeTools = (listing: () => ReadonlyArray<Listing>, callHost: (id: string,
   const join = (path: string, key: string) => (path === "" ? key : `${path}.${key}`)
   const isPathKey = (path: string, key: string | symbol): key is string =>
     typeof key === "string" && !RESERVED.has(key) && !(path === "" && ROOT.has(key))
-  const unknown = (path: string) =>
-    new Error(`${toolPath(path)} is not a tool here. Tools: ${ids().map(toolPath).sort().join(", ") || "none"}`)
+  /** An error the cell reads, naming the tools it has. */
+  const told = (words: string) => new Error(`${words}. Tools: ${ids().map(toolPath).sort().join(", ") || "none"}`)
+  const unknown = (path: string) => told(`${toolPath(path)} is not a tool here`)
   // The search index, built at the first search and kept while the tools stay the same: each cell
   // brings its listing anew, but a session's tools rarely change, so a search is a walk over postings.
   let indexed: { readonly listing: ReadonlyArray<Listing>; readonly key: string; readonly search: Searcher } | undefined
@@ -174,12 +249,72 @@ const makeTools = (listing: () => ReadonlyArray<Listing>, callHost: (id: string,
         searchOf()(String(query ?? ""), typeof limit === "number" ? limit : undefined).map(({ name, summary }) => ({ name, summary })),
     },
   )
+  /**
+   * `tools.start.<tool>(input)`: the call, marked explicit, so its handle is the cell's value and the cell goes on
+   * whatever it answers.
+   */
+  /** Why `tools.start.<path>(…)` is no call: the path is no tool's, or names none (a namespace, or `tools.start` alone). */
+  const startFailure = (path: string) => {
+    if (path !== "" && !isPrefix(path)) return unknown(path)
+    return told("tools.start takes a tool: tools.start.<tool>(input)")
+  }
+  const starts = new Map<string, ToolNode>()
+  const startNode = (path: string): ToolNode => {
+    const existing = starts.get(path)
+    if (existing) return existing
+    const target = Object.defineProperty(() => {}, "name", { value: ["tools", "start", path].filter((part) => part !== "").join(".") })
+    const created = new Proxy(target, {
+      get: (target, key, receiver) => {
+        if (!Predicate.isString(key) || RESERVED.has(key)) return Reflect.get(target, key, receiver)
+        // A path that leads to no tool fails where it is called, naming it.
+        return startNode(join(path, key))
+      },
+      apply: (_target, _this, args: unknown[]) => {
+        if (ids().includes(path)) return call(path, args[0], true)
+        throw startFailure(path)
+      },
+    })
+    starts.set(path, created)
+    return created
+  }
+  /** A call `tools.all` takes, so the calls it is handed count as awaited in the tick they were made. */
+  const awaitedCall = <A>(each: Fanout.Call<A>): Fanout.Call<A> => {
+    if (!Predicate.isFunction(each)) return markAwaited(each)
+    return () => markAwaited(each())
+  }
+  const awaitedCalls = <A>(calls: Fanout.Calls<A>): Fanout.Calls<A> => {
+    if (Array.isArray(calls)) return calls.map(awaitedCall)
+    if (!Predicate.isObject(calls)) return calls
+    const prototype = Object.getPrototypeOf(calls)
+    if (prototype !== Object.prototype && !Predicate.isNull(prototype)) return calls
+    return Object.fromEntries(Object.entries(calls).map(([key, each]) => [key, awaitedCall(each)]))
+  }
+  /** `tools.map`, keeping where each item stands for the record a cut makes of it. */
+  const mapped = <T, A>(items: Iterable<T>, fn: (item: T, index: number) => PromiseLike<A> | A, options: Fanout.MapOptions) => {
+    if (!Predicate.isIterable(items) || Predicate.isString(items) || !Predicate.isFunction(fn)) return Fanout.map(items, fn, options, errorText)
+    const list = Array.from(items)
+    const ledger: Ledger = { items: list, states: list.map(() => ({ kind: "notStarted" })), done: false }
+    onMap(ledger)
+    const each = (item: T, index: number): PromiseLike<A> | A => {
+      ledger.states[index] = { kind: "running" }
+      // The item's calls are its own across the function's awaits.
+      const result = markAwaited(mapping.run({ ledger, index }, () => fn(item, index)))
+      const finished = (value: A) => void (ledger.states[index] = { kind: "finished", value })
+      if (!Predicate.isPromiseLike(result)) finished(result)
+      else result.then(finished, (cause: unknown) => void (ledger.states[index] = { kind: "finished", value: errorText(cause) }))
+      return result
+    }
+    const done = () => void (ledger.done = true)
+    const out = Fanout.map(list, each, options, errorText)
+    out.then(done, done)
+    return out
+  }
   const root = {
     list: () => listing().map(({ id, description }) => ({ id, description })),
     docs,
-    all: <A>(calls: Fanout.Calls<A>) => Fanout.all(calls, errorText),
-    map: <T, A>(items: Iterable<T>, fn: (item: T, index: number) => PromiseLike<A> | A, options: Fanout.MapOptions = {}) =>
-      Fanout.map(items, fn, options, errorText),
+    all: <A>(calls: Fanout.Calls<A>) => Fanout.all(awaitedCalls(calls), errorText),
+    map: <T, A>(items: Iterable<T>, fn: (item: T, index: number) => PromiseLike<A> | A, options: Fanout.MapOptions = {}) => mapped(items, fn, options),
+    start: startNode(""),
   }
   const node = (path: string): ToolNode => {
     const existing = nodes.get(path)
@@ -230,7 +365,7 @@ const makeTools = (listing: () => ReadonlyArray<Listing>, callHost: (id: string,
  * that is not configurable and whose setter throws, so no cell can rebind,
  * delete or shadow it.
  */
-const installHostGlobal = (name: string, value: unknown, what: string) => {
+const installHostGlobal = <A>(name: string, value: A, what: string) => {
   if (Object.getOwnPropertyDescriptor(globalThis, name)?.configurable === false) return
   Object.defineProperty(globalThis, name, {
     get: () => value,
@@ -316,9 +451,8 @@ export const errorText = (cause: unknown): string => {
     if (Array.isArray(inner))
       for (const item of inner.slice(0, 3))
         lines.push(`  ${typeof item === "object" && item !== null ? errorHead(item) : String(item)}`)
-    const nested: unknown = Reflect.get(cause, "cause")
-    if (nested !== undefined)
-      lines.push(`caused by ${typeof nested === "object" && nested !== null && nested instanceof Error ? errorHead(nested) : inspect(nested)}`)
+    const nested = cause.cause
+    if (Predicate.isNotUndefined(nested)) lines.push(`caused by ${nested instanceof Error ? errorHead(nested) : inspect(nested)}`)
     return lines.join("\n")
   } catch {
     return "A thrown value that cannot be read"
@@ -349,21 +483,34 @@ export const makeEvaluator = (host: Host, workingDirectory: string) => {
   /** The files the running cell attached, each once. */
   let attached: string[] = []
 
+  /** The running cell's maps, for the record a cut makes of those in flight. */
+  let maps: Ledger[] = []
+  /** The timers the running cell awaited. */
+  let sleeps = 0
+  /** The last cut's record, as `kernel.cut` reads it. */
+  let lastCut = Option.none<Json>()
   installHostGlobal(
     "tools",
     makeTools(
       () => listing,
-      (id, input) => {
+      (id, input, mark) => {
         if (!running) return Promise.reject(new Error("A tool call from a cell that has ended"))
         try {
-          return host.call(id, jsonInput(input))
+          return host.call(id, jsonInput(input), mark)
         } catch (cause) {
           return Promise.reject(cause)
         }
       },
+      (ledger) => void maps.push(ledger),
     ),
     "the host tool namespace",
   )
+  // `await Bun.sleep(ms)` in a cell is counted: the sign of a poll, which a cut names.
+  const sleep = Bun.sleep
+  Bun.sleep = (ms: number | Date) => {
+    if (running) sleeps++
+    return sleep(ms)
+  }
   installHostGlobal(
     "attach",
     makeAttach(
@@ -382,11 +529,19 @@ export const makeEvaluator = (host: Host, workingDirectory: string) => {
   let bindingsOf: (filter: string) => ReadonlyArray<BindingInfo> = () => []
   installHostGlobal(
     "kernel",
-    /** `kernel.bindings(filter?)`: every binding, or those whose name contains `filter`, by name. */
-    Object.freeze({ bindings: (filter = "") => bindingsOf(filter) }),
+    /**
+     * `kernel.bindings(filter?)`: every binding, or those whose name contains `filter`, by name. `kernel.cut`: the
+     * last cut's record (`calls`, `maps`, `sleeps`), so a cell can run what a cut map left: `tools.map(kernel.cut.maps[0].remaining, fn)`.
+     */
+    Object.freeze({
+      bindings: (filter = "") => bindingsOf(filter),
+      get cut() {
+        return Option.getOrUndefined(lastCut)
+      },
+    }),
     "the kernel's own namespace",
   )
-  if (typeof Reflect.get(globalThis, "require") !== "function")
+  if (!Predicate.isFunction(Reflect.get(globalThis, "require")))
     Object.defineProperty(globalThis, "require", {
       value: createRequire(`${workingDirectory}/`),
       writable: true,
@@ -511,21 +666,43 @@ export const makeEvaluator = (host: Host, workingDirectory: string) => {
     }
   }
 
+  let declared: ReadonlyArray<Declared> = []
+  /** The names the running cell bound; what it declared among them is kept as source. */
+  const bound = (ok: boolean) => {
+    const names = newBindings()
+    declarations.record(declared, names, ok, valueOf)
+    return names
+  }
+
   return {
+    /**
+     * The running cell as it stands, for the host's cut: what it showed and bound so far (kept as a cell that
+     * ran, so the store has them), its maps still in flight and the timers it awaited. The cell runs no further:
+     * its worker is retired.
+     */
+    cut: () => {
+      running = false
+      setConsole(hostConsole)
+      // A declaration the cell had not reached yet is hoisted, unset: it was never bound, so it is not kept.
+      const before = reported
+      for (const name of newBindings()) if (Predicate.isUndefined(valueOf(name))) Reflect.deleteProperty(globalThis, name)
+      reported = before
+      const evaluation: Evaluation = { ok: true, display: output.read(), truncated: output.truncated(), bindings: bound(true), attached }
+      return { evaluation, ledgers: maps.filter((ledger) => !ledger.done), sleeps }
+    },
+    /** A moment, on the realm's own timer: the continuations of what already settled run in it. */
+    moment: () => sleep(0),
     /** Runs one cell to its end, its promise included. */
-    evaluate: async (source: string, tools: ReadonlyArray<Listing>): Promise<Evaluation> => {
+    evaluate: async (source: string, tools: ReadonlyArray<Listing>, cut?: Json): Promise<Evaluation> => {
       output.reset()
       for (const text of strays) output.append(text)
       strays = []
       attached = []
+      maps = []
+      sleeps = 0
+      lastCut = Option.fromUndefinedOr(cut)
       listing = tools
-      let declared: ReadonlyArray<Declared> = []
-      /** The names the cell bound; what it declared among them is kept as source. */
-      const bound = (ok: boolean) => {
-        const names = newBindings()
-        declarations.record(declared, names, ok, valueOf)
-        return names
-      }
+      declared = []
       const failed = (cause: unknown): Evaluation => {
         output.append(errorText(cause))
         return { ok: false, display: output.read(), truncated: output.truncated(), bindings: bound(false), attached }
@@ -623,30 +800,93 @@ export interface Transport {
   readonly endOutput: (token: string) => Promise<void>
 }
 
+/** A value as JSON for a cut's record: what JSON cannot hold, as its text. */
+const jsonOf = <A>(value: A): Json =>
+  Effect.runSync(Effect.try(() => jsonInput(value)).pipe(Effect.orElseSucceed(() => String(value))))
+
+/**
+ * The record of one `tools.map` in flight at a cut: each item finished (with its value), started (its call answered
+ * with work still running: a handle), pending (its call in flight, kept or stopped by the cut) or not started; and
+ * the values of those left to run, so `tools.map(kernel.cut.maps[0].remaining, fn)` runs them and nothing that finished.
+ */
+const mapRecord = (ledger: Ledger, calls: ReadonlyArray<{ readonly index: number; readonly started: Option.Option<string> }>): MapRecord => {
+  const finished: Array<MapRecord["finished"][number]> = []
+  const pending: Array<number> = []
+  const started: Array<MapRecord["started"][number]> = []
+  const notStarted: Array<number> = []
+  const remaining: Array<Json> = []
+  ledger.states.forEach((state, index) => {
+    if (state.kind === "finished") return void finished.push({ index, value: jsonOf(state.value) })
+    const handed = Arr.findFirst(calls, (each) => each.index === index && Option.isSome(each.started))
+    if (state.kind === "running" && Option.isSome(handed)) return void started.push({ index, handle: Option.getOrElse(handed.value.started, () => "") })
+    if (state.kind === "running") pending.push(index)
+    else notStarted.push(index)
+    remaining.push(jsonOf(ledger.items[index]))
+  })
+  return { items: ledger.items.length, finished, pending, started, notStarted, remaining }
+}
+
+/** The running cell: its id and output token; its result once it ended (it may wait on its calls after). */
+interface Cell {
+  readonly id: string
+  readonly token: string
+  result: Option.Option<Evaluation>
+}
+
 /** Serves requests until the host closes the request pipe. */
 export const runWorker = async (transport: Transport, workingDirectory: string, onUncaught: (report: (cause: unknown) => void) => void) => {
-  const pending = new Map<string, { resolve: (value: Json) => void; reject: (error: Error) => void }>()
+  /** A call the host has, or one waiting for a free slot: its mark, and how it settles. */
+  interface Pending {
+    readonly name: string
+    readonly input: Json
+    readonly mark: Mark
+    readonly resolve: (value: Json) => void
+    readonly reject: (error: Error) => void
+  }
+  const pending = new Map<string, Pending>()
+  /** Every call of the running cell by its id, for the record a cut makes of its maps. */
+  const made = new Map<string, Mark>()
   let sequence = 0
   let calls = 0
-  let active = false
+  let active = Option.none<Cell>()
+  /** Set by a cut: the cell runs no further, and no call of it reaches the host. */
+  let retired = false
   const inflight = new Set<Promise<Json>>()
-  // At most `MAX_PENDING_CALLS` calls reach the host at once; a call past them waits for a free slot.
-  const slots = Semaphore.makeUnsafe(MAX_PENDING_CALLS)
-  const send = (name: string, input: Json) =>
-    Effect.callback<Json, Error>((resume) => {
-      const call = String(++sequence)
-      pending.set(call, { resolve: (value) => resume(Effect.succeed(value)), reject: (error) => resume(Effect.fail(error)) })
-      transport.send({ type: "call", call, name, input }).catch((cause: unknown) => {
-        pending.delete(call)
-        resume(Effect.fail(cause instanceof Error ? cause : new Error(String(cause))))
-      })
-    })
+  // Calls made in one tick go to the host together, after the tick: by then the cell has awaited each one it
+  // awaits, so the host is told which ones it did not (spec W2b), and sees siblings as siblings. At most
+  // `MAX_PENDING_CALLS` reach the host at once; a call past them waits for a free slot.
+  const queued: Array<readonly [string, Pending]> = []
+  let flushing = false
+  const flush = () => {
+    flushing = false
+    while (queued.length > 0 && pending.size < MAX_PENDING_CALLS && !retired) {
+      const [call, entry] = queued.shift()!
+      pending.set(call, entry)
+      transport
+        .send({ type: "call", call, name: entry.name, input: entry.input, explicit: entry.mark.explicit || !entry.mark.awaited })
+        .catch((cause: unknown) => {
+          pending.delete(call)
+          entry.reject(cause instanceof Error ? cause : new Error(String(cause)))
+        })
+    }
+  }
   const evaluator = makeEvaluator(
     {
-      call: (name, input) => {
+      call: (name, input, mark) => {
         if (calls >= MAX_CALLS_PER_CELL) return Promise.reject(new Error(`More than ${MAX_CALLS_PER_CELL} tool calls in one cell`))
         calls++
-        const reply = Effect.runPromise(slots.withPermits(1)(send(name, input)))
+        const reply = Effect.runPromise(
+          Effect.callback<Json, Error>((resume) => {
+            if (retired) return
+            const call = String(++sequence)
+            made.set(call, mark)
+            queued.push([call, { name, input, mark, resolve: (value) => resume(Effect.succeed(value)), reject: (error) => resume(Effect.fail(error)) }])
+            if (!flushing) {
+              flushing = true
+              setImmediate(flush)
+            }
+          }),
+        )
         inflight.add(reply)
         const forget = () => void inflight.delete(reply)
         reply.then(forget, forget)
@@ -661,13 +901,57 @@ export const runWorker = async (transport: Transport, workingDirectory: string, 
     while (inflight.size > 0) await Promise.allSettled([...inflight])
   }
   const evaluate = async (request: Extract<Request, { type: "evaluate" }>) => {
-    active = true
+    const cell: Cell = { id: request.id, token: request.token, result: Option.none() }
+    active = Option.some(cell)
     calls = 0
-    const result = await evaluator.evaluate(request.source, request.tools)
+    made.clear()
+    const result = await evaluator.evaluate(request.source, request.tools, request.cut)
+    if (retired) return
+    cell.result = Option.some(result)
     await transport.endOutput(request.token)
     await settled()
-    active = false
+    if (retired) return
+    active = Option.none()
     await transport.send({ type: "evaluated", id: request.id, ...result })
+  }
+  /** The handle a call the cut names as `started` handed on. */
+  const startedOf = (told: Map<string, Extract<Request, { type: "cut" }>["calls"][number]>, call: string) =>
+    Option.fromUndefinedOr(told.get(call)).pipe(
+      Option.filter((each) => each.state === "started"),
+      Option.map((each) => Option.getOrElse(Option.fromUndefinedOr(each.handle), () => "")),
+    )
+  /** The host cut the running cell: it answers with the cell as it stands, and runs no further. */
+  const cut = (request: Extract<Request, { type: "cut" }>) => {
+    const cell = active
+    // Heard at once: the host's grace is for a worker that does not yield, not for the snapshot that follows.
+    return (
+      transport
+        .send({ type: "cutting", id: request.id })
+        // What the replies already in settled is the cell's before it is read: a moment, then nothing more of it runs.
+        .then(evaluator.moment)
+        .then(() => {
+          retired = true
+          queued.length = 0
+          const stood = evaluator.cut()
+          const evaluation = Option.getOrElse(
+            Option.flatMap(cell, (each) => each.result),
+            () => stood.evaluation,
+          )
+          const snapshot = evaluator.snapshot()
+          const told = new Map(request.calls.map((each) => [each.call, each]))
+          const itemsOf = (ledger: Ledger) =>
+            [...made].flatMap(([call, mark]) =>
+              Option.toArray(Option.filter(mark.item, (item) => item.ledger === ledger)).map((item) => ({ index: item.index, started: startedOf(told, call) })),
+            )
+          const maps = stood.ledgers.map((ledger) => mapRecord(ledger, itemsOf(ledger)))
+          const answer = () => transport.send({ type: "cut", id: request.id, ...evaluation, snapshot, maps, sleeps: stood.sleeps })
+          // A cell still running closes its output first; one that ended (and waits on its calls) closed it then.
+          return Option.match(
+            Option.filter(cell, (each) => Option.isNone(each.result)),
+            { onNone: answer, onSome: (each) => transport.endOutput(each.token).then(answer) },
+          )
+        })
+    )
   }
   await transport.send({ type: "ready" })
   for await (const request of transport.requests) {
@@ -677,20 +961,25 @@ export const runWorker = async (transport: Transport, workingDirectory: string, 
       pending.delete(request.call)
       if (request.ok) entry.resolve(request.value)
       else entry.reject(new Error(request.message))
+      if (queued.length > 0) flush()
       continue
     }
-    if (active) throw new Error(`a ${request.type} request while a cell runs`)
-    if (request.type === "evaluate")
-      evaluate(request).catch((cause: unknown) => {
-        process.stderr.write(`kernel worker: ${errorText(cause)}\n`)
-        process.exit(1)
-      })
+    // Not awaited: the host sends no reply past its cut, and the worker is retired once it answers.
+    if (request.type === "cut") cut(request).catch(die)
+    else if (Option.isSome(active)) die(new Error(`a ${request.type} request while a cell runs`))
+    else if (request.type === "evaluate") evaluate(request).catch(die)
     else if (request.type === "snapshot") await transport.send({ type: "snapshot", id: request.id, ...evaluator.snapshot() })
     else await transport.send({ type: "restored", id: request.id, names: await evaluator.restore(request.bindings) })
   }
 }
 
 // ── process entry ───────────────────────────────────────────────────────────
+
+/** The worker's end on a fault: its words on stderr, the host's diagnostics, and exit 1. */
+const die = (cause: unknown): never => {
+  process.stderr.write(`kernel worker: ${errorText(cause)}\n`)
+  return process.exit(1)
+}
 
 /** Frames on fd 3 and 4; stdout carries the cell's own output and the end markers. */
 const descriptorTransport = (): Transport => {
@@ -703,17 +992,15 @@ const descriptorTransport = (): Transport => {
         const read = reader.push(chunk)
         // The host encoded each frame from `Request`, so its JSON is one.
         for (const text of read.frames) yield JSON.parse(text) as Request
-        if (read.error !== undefined) {
-          process.stderr.write(`kernel worker: ${read.error}\n`)
-          process.exit(1)
-        }
+        for (const error of Option.toArray(Option.fromUndefinedOr(read.error))) die(error)
       }
     })(),
     send: (response) => {
       const encoded = encodeFrame(response)
       if (encoded._tag === "Oversized") return Promise.reject(new Error(oversized(encoded.size)))
+      // Written now, flushed after: frames sent in one tick (a tick's calls) reach the host together.
+      writer.write(encoded.bytes)
       queue = queue.then(async () => {
-        writer.write(encoded.bytes)
         await writer.flush()
       })
       return queue
@@ -748,11 +1035,5 @@ if (import.meta.main) {
   await runWorker(descriptorTransport(), process.cwd(), (handler) => {
     report = handler
     for (const cause of stray.splice(0)) handler(cause)
-  }).then(
-    () => process.exit(0),
-    (cause: unknown) => {
-      process.stderr.write(`kernel worker: ${errorText(cause)}\n`)
-      process.exit(1)
-    },
-  )
+  }).then(() => process.exit(0), die)
 }

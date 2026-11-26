@@ -79,6 +79,9 @@ export const LAW_MOVED = "-moved"
 
 export const LAW = {
   stop: "session.stop answers interrupted only for a live turn, drops the queued input and leaves a stopped session ready for a fresh prompt",
+  idleStop: "session.stop of an idle session that ran a turn publishes no execution or inbox event: a plugin cannot see the stop (HL1c)",
+  detached: "work a plugin tool forks into the plugin's own scope runs on after the call finished, and its late progress changes nothing of the finished call (HL1a)",
+  detachedAsk: "a permission ask made from the plugin's own scope stays pending and answerable through permission.list and permission.reply, and a plain rejection reaches the asker as the defect Permission.DeclinedError (HL1b)",
   permission: "permission.assert returns void for an allowed resource and fails with a Tool.Error carrying the denied resource and rules",
   skills: "skill.list reads the location's catalog, a skill.transform registers entries until disposed, and skill.reload refreshes a cached entry",
   storage: "storage keeps a plugin's values, pages a scan in key order, and forgets a removed key",
