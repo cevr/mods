@@ -48,6 +48,14 @@ export default OpenCodeDriver.use(
     config: {
       autoupdate: false,
       username: "Demo",
+      // Not a Codex model (Drive's default `gpt-sim-model` is one by its family): Codex never implements, and with no
+      // Opus offered here the root's implementor start would be refused and never run.
+      model: "simulation/sim-model",
+      providers: {
+        simulation: {
+          models: { "sim-model": { name: "Simulated Model", capabilities: { tools: true, input: ["text"], output: ["text"] }, limit: { context: 128_000, output: 16_000 } } },
+        },
+      },
       plugins: [
         // A Wednesday afternoon, so the Sabbath never holds a start.
         { package: `${root}/cmd/orchestrate`, options: { now: "2026-11-04T15:00:00Z", log: `${out}/${label}-agents.jsonl` } },
