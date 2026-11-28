@@ -348,12 +348,45 @@ export const writeAtomic = <A>(file: string, value: A, mode = 0o600, disk: Disk 
   void writeDurable(file, value, { mode, disk, root })
 
 /** A process's start time as `ps -o lstart=` prints it (by its own path, in the C locale); none when `ps` could not say (no such process, or no `ps`). */
-export const processStart = (pid: number): Option.Option<string> =>
+const psStart = (pid: number): Option.Option<string> =>
   ranOf(["/bin/ps", "-o", "lstart=", "-p", String(pid)], { LC_ALL: "C" }).pipe(
     Option.filter((ran) => ran.exitCode === 0),
     Option.map((ran) => ran.stdout.toString().trim()),
     Option.filter((start) => start !== ""),
   )
+
+/**
+ * A process's start in clock ticks since boot, field 22 of `/proc/<pid>/stat` (after the command's closing
+ * parenthesis); none without `/proc` (macOS) or once the process is gone. With the pid it names one process.
+ */
+export const procTicks = (pid: number): Option.Option<string> =>
+  Option.flatMap(Option.liftThrowable(() => readFileSync(`/proc/${pid}/stat`, "utf8"))(), ticksIn)
+
+/** The start ticks of a `/proc/<pid>/stat` line: the 20th field after the command, whose name may hold spaces and parentheses. */
+export const ticksIn = (stat: string): Option.Option<string> =>
+  Option.filter(Option.fromUndefinedOr(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]), (ticks) => /^\d+$/.test(ticks))
+
+/**
+ * `ps`'s start for a pid, run again only when the process at the pid may differ: a start is kept with the
+ * process's start ticks, read before and after `ps`, and given back while the pid's ticks are still those.
+ * Without ticks (no `/proc`) every call runs `ps`.
+ */
+export const startReader = (ps: (pid: number) => Option.Option<string>, ticks: (pid: number) => Option.Option<string>) => {
+  const known = new Map<number, { readonly ticks: string; readonly start: string }>()
+  return (pid: number): Option.Option<string> => {
+    const now = ticks(pid)
+    if (Option.isNone(now)) return ps(pid)
+    const kept = Option.filter(Option.fromUndefinedOr(known.get(pid)), (entry) => entry.ticks === now.value)
+    if (Option.isSome(kept)) return Option.some(kept.value.start)
+    known.delete(pid)
+    const start = ps(pid)
+    if (Option.isSome(start) && Option.contains(ticks(pid), now.value)) known.set(pid, { ticks: now.value, start: start.value })
+    return start
+  }
+}
+
+/** A process's start time as `ps -o lstart=` prints it; none when `ps` could not say. Read once per process where `/proc` names it. */
+export const processStart: (pid: number) => Option.Option<string> = startReader(psStart, procTicks)
 
 /** A short program run to its end, its output kept; none when it could not start. `env` set replaces the runner's. */
 export const ranOf = (argv: ReadonlyArray<string>, env?: Record<string, string>) =>

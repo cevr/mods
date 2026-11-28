@@ -21,7 +21,7 @@ import * as MemoryStore from "../memory/store.ts"
 import * as Model from "../model.ts"
 import { type CallAnswer, Changes, Runner, WakeStore } from "../service.ts"
 import * as ProcessRunner from "./runner.ts"
-import { argvOf, claim, type Disk, FILES, NODE_DISK, processStart, ranOf, removeDurable, UNSEALED_ROOT, writeAtomic, writeDurable, writeExit } from "./supervise.ts"
+import { argvOf, claim, type Disk, FILES, NODE_DISK, processStart, procTicks, ranOf, removeDurable, startReader, ticksIn, UNSEALED_ROOT, writeAtomic, writeDurable, writeExit } from "./supervise.ts"
 import type { Ran } from "../cron/backstop.ts"
 import { bounded, notYet, type Observation, type Policy, ready, type TestBounds, waitFor } from "./readiness.ts"
 import { hangGuard, stamp } from "../../../tests/hang-guard.ts"
@@ -573,6 +573,40 @@ describe("the runner's claim and its exit", () => {
       ProcessRunner.claimed({ pid: OTHER_LIVE, startedAt: 1 }, () => Option.some("anything")),
       ProcessRunner.claimed({ pid: NO_PROCESS, startedAt: 1, start: "then" }, () => Option.some("then")),
     ]).toEqual([true, false, true, true, false])
+  })
+
+  test("a process's start runs ps once per process: again only when the pid's start ticks change, or with no ticks to read", () => {
+    const runs: Array<number> = []
+    const ticks = new Map<number, ReadonlyArray<string>>([[11, ["100", "100", "100", "100", "200", "200"]], [12, ["300", "301", "301", "301"]]])
+    const read = (pid: number) => {
+      const left = ticks.get(pid) ?? []
+      ticks.set(pid, left.slice(1))
+      return Option.fromUndefinedOr(left[0])
+    }
+    const start = startReader((pid) => {
+      runs.push(pid)
+      return Option.some(`start ${pid} #${runs.length}`)
+    }, read)
+    expect([
+      start(11), start(11), start(11), // ps once; the ticks stay 100
+      start(11), // the pid now names another process (ticks 200): ps again
+      start(12), start(12), // the ticks moved during ps: not kept, so ps again; then kept
+      start(13), start(13), // no ticks (no /proc): ps every time
+    ]).toEqual([
+      Option.some("start 11 #1"), Option.some("start 11 #1"), Option.some("start 11 #1"),
+      Option.some("start 11 #2"),
+      Option.some("start 12 #3"), Option.some("start 12 #4"),
+      Option.some("start 13 #5"), Option.some("start 13 #6"),
+    ])
+    expect(runs).toEqual([11, 11, 12, 12, 13, 13])
+    // Field 22 of a Linux stat line, past a command named with spaces and parentheses.
+    expect([
+      ticksIn("4242 (bun (x) y) S 1 4242 4242 0 -1 4194560 100 0 0 0 5 3 0 0 20 0 1 0 987654 12345 67 18446744073709551615"),
+      ticksIn("4242 (gone) S 1"),
+    ]).toEqual([Option.some("987654"), Option.none()])
+    // On this host: ticks where /proc has them, and the same start read twice.
+    expect(Option.isSome(procTicks(process.pid))).toBe(existsSync(`/proc/${process.pid}/stat`))
+    expect(processStart(process.pid)).toEqual(processStart(process.pid))
   })
 
   fixtureTest("a process out of open files: the real fs.watch refuses with EMFILE, the job is not watched and the refusal is logged with that code; with files again it is", ({ scratch, runner, specOf }) =>
