@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// Writes the orchestrate roles (planner, implementor, verifier) and the lean
+// Writes the orchestrate roles (implementor, verifier) and the lean
 // worker as OpenCode agents, from the same source as Claude Code's: the
 // orchestrate skill's protocol.md and loop/safety.md, through its own
 // scripts/agents.ts, so the prompt text is the Claude Code agents' word for
@@ -104,7 +104,7 @@ export const OUT = "mods/orchestrate/agents.json"
 /** The primary agent a new session opens with: build's tools, permissions and prompt, with `section` after the prompt. */
 export const ORCHESTRATOR = "orchestrator"
 const ORCHESTRATOR_DESCRIPTION =
-  "The default agent: build with the orchestrate rules. Coordinates a run's units through planner, implementor and verifier subagents; answers a plain question or makes a small edit directly."
+  "The default agent: build with the orchestrate rules. Coordinates a run's units through implementor and verifier subagents; answers a plain question or makes a small edit directly."
 /** The skill line the orchestrator carries word for word: SKILL.md's rule under "Between messages". */
 export const NO_BLOCK = "- **Never block on the shell.**"
 
@@ -117,7 +117,7 @@ export const orchestratorSection = (skill: string) => {
   return [
     "# Orchestrator",
     "",
-    "When the owner gives you a run, you are its root: you coordinate it through planner, implementor and verifier subagents and write no product code yourself. Load the `orchestrate` skill before you coordinate; it is the source of truth, and this section only repeats one of its rules. A plain question or a small edit needs no run: answer it or make it directly, without ceremony.",
+    "When the owner gives you a run, you are its root: you coordinate it through implementor and verifier subagents and write no product code yourself; you plan each unit yourself, writing its goal and Done line. Load the `orchestrate` skill before you coordinate; it is the source of truth, and this section only repeats one of its rules. A plain question or a small edit needs no run: answer it or make it directly, without ceremony.",
     "",
     rule.slice(2).trim(),
   ].join("\n")

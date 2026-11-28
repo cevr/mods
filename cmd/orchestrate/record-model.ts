@@ -4,7 +4,7 @@
 // (the SQLite file) and the plugin's handlers, with `World` standing in for git, the clock and the sessions.
 // Reasons (r4): a follow-up, a deferral and a decision each carry a class and a pointer, checked against the record (a
 // dependency's chain) and the world (the committed documents an invariant declares, the receipts the reader finds).
-// Moved from the planner's acceptance/model.ts and rewritten within the effect-debt rules (Option for a missing root,
+// Moved from an earlier unit's acceptance/model.ts and rewritten within the effect-debt rules (Option for a missing root,
 // owner or head; no class), its behaviour the same: a differential run compared the two on every observable.
 import { Array as Arr, Match, Option, Order } from "effect"
 

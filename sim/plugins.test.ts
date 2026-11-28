@@ -51,7 +51,7 @@ runTablesLaws("the world's status script's RunTables", (runs: ReadonlyArray<RunT
 stepLogLaws("the world's call log's StepLog", (steps) =>
   stepLogOf(
     Object.entries(steps).flatMap(([sessionID, units]) =>
-      units.map((unit, index) => ({ kind: "call", at: "2026-11-04T15:00:00.000Z", sessionID, callID: `call-${index}`, agent: "planner", description: `planner ${unit} r1` })),
+      units.map((unit, index) => ({ kind: "call", at: "2026-11-04T15:00:00.000Z", sessionID, callID: `call-${index}`, agent: "implementor", description: `implementor ${unit} r1` })),
     ),
   ),
 )

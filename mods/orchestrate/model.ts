@@ -3,24 +3,15 @@
 // outcome to the call log. The aggregate is the one decision entry point, so
 // the stories run exactly what these do. The plugin calls these and nothing else.
 //
-// Opus first, Codex second: a new agent the pace holds on its model, that
-// named no model of its own, is offered the newest Codex model for its role
-// when the host offers one, with the Codex pace's hold on it. Only the
-// planning policy offers it. A verifier runs only on Opus and latches
-// when held. A new implementor whose model is a Codex one (named, or its
-// parent's) runs on the newest Opus instead (`offCodex`), and a latch an older
-// build kept for one opens on Opus; with no Opus offered it never starts.
-//
-// The planner goes first on its own first model (the `planner` option, the
-// newest Fable: the owner's call, 2026-11-12): a new planner start that names
-// no model of its own runs on it at the planner's effort while the host offers
-// it and its pace has room; otherwise it takes the chain above (the role's own
-// model, Opus, then Codex) and its line says why (`first`). No other role has
-// a first model, so an implementor or verifier never starts on it.
+// A new agent the pace holds on its model latches on it: no role falls back
+// to another model. A verifier runs only on Opus. A new implementor whose
+// model is a Codex one (named, or its parent's) runs on the newest Opus
+// instead (`offCodex`), and a latch an older build kept for one opens on Opus;
+// with no Opus offered it never starts.
 //
 // A held start, new or a follow-up continuing its child, latches: the wakes
 // keep it (Latches), and at its time they ask `openLatch`, which decides it
-// again, its first model before its fallback, earliest held first, and,
+// again on its model, earliest held first, and,
 // admitted, starts it. With no wakes to keep it, the call is refused with the
 // hold's reason and time and why no latch was kept.
 //
@@ -35,7 +26,6 @@
 import { Array as Arr, Clock, Context, Deferred, Duration, Effect, Layer, Match, Option, Predicate, Schema, Semaphore } from "effect"
 import { fold } from "@dotfiles/decider/decider"
 import * as CallLine from "./call-line.ts"
-import type { FirstRecord } from "./call-line.ts"
 import {
   type Command as IdleCommand,
   GoIdle,
@@ -75,7 +65,6 @@ import { handBackOf, startOf, type Transition, unitDirsIn } from "./unit-log.ts"
 import { isStep } from "./described.ts"
 import {
   type CodexNeverImplements,
-  type Fallback,
   FinishSubagent,
   type Hold,
   OpenLatch,
@@ -112,8 +101,6 @@ export interface Config {
    * admission script. Without it the script alone answers.
    */
   readonly codex?: { readonly providers: ReadonlyArray<string>; readonly pool?: boolean }
-  /** The planner's first model (`provider/id`, no variant), tried before the role's own on a new planner start. */
-  readonly planner?: { readonly model: string }
 }
 
 /** A held start the wakes keep: the latch's id and child, with the decision. */
@@ -124,23 +111,11 @@ export interface LatchedStart {
   readonly latched: SubagentLatched
 }
 
-/**
- * The effort `level` that `model` (`provider/id[#variant]`) does not run at: none when it names `#level`, or when
- * there is no effort to run at (none, or the worker's empty one).
- */
-const lackedEffort = (model: string, level: Option.Option<string>): Option.Option<string> =>
-  Option.filter(level, (wanted) => wanted !== "" && !model.endsWith(`#${wanted}`))
 /** Where a start runs, Codex never implementing (`offCodex`): its model, and the Codex model it is refused on with no Opus offered. */
 interface OffCodex {
   readonly model: Option.Option<string>
   readonly refused: Option.Option<string>
 }
-
-/** A latch's models, kept in its context: the first it is decided on, and the Codex fallback. */
-const LatchModels = Schema.Struct({ primary: Schema.String, fallback: Schema.String })
-
-/** Why a latched planner left its first model, kept in the latch's context, so the line its open writes records it too. */
-const LatchFirst = Schema.Struct({ model: Schema.String, fellBack: Schema.String })
 
 /** What `startSubagent` may refuse: the Sabbath or a still-latched child for a follow-up, a held start no latch could be kept for, and an implementor with no Opus to run on. */
 export type StartRefusal = SabbathRest | PaceHeld | StillLatched | CodexNeverImplements | VerificationRequiresOpus
@@ -242,8 +217,6 @@ export const layer = (config: Config) =>
       const codex = yield* CodexAdmission
       const latches = yield* Latches
       const units = yield* UnitLogs
-      /** The planner's first model, when set. */
-      const firstModel = Option.fromNullishOr(config.planner).pipe(Option.flatMap((planner) => Option.fromNullishOr(parseModel(planner.model))))
       /** The providers a model counts as Codex's on, beside role.ts `CODEX_PROVIDERS`: the `codex` option's. */
       const codexProviders = config.codex?.providers ?? []
 
@@ -287,13 +260,13 @@ export const layer = (config: Config) =>
        * was refused. Every command is decided on its own inputs against the
        * aggregate's initial state (see tool-call.ts).
        */
-      const decide = (command: Command, now: number, tool: string, asked?: Asked, first?: FirstRecord, fast: Option.Option<boolean> = Option.none(), unasked: Option.Option<string> = Option.none()) =>
+      const decide = (command: Command, now: number, tool: string, asked?: Asked, fast: Option.Option<boolean> = Option.none(), unasked: Option.Option<string> = Option.none()) =>
         ToolCall.decide(ToolCall.initial, command, now).pipe(
           Effect.flatMap((events) => Effect.forEach(events, (event) => saidFast(command.call.sessionID, event, fast, unasked))),
           // A latch is logged once the wakes keep it, with its child; or as the call's refusal when they cannot.
           Effect.tap((events) =>
             Effect.forEach(events, (event) =>
-              event._tag === "SubagentLatched" ? Effect.void : Effect.flatMap(at, (time) => log.append(lineOf(event, time, asked, first))),
+              event._tag === "SubagentLatched" ? Effect.void : Effect.flatMap(at, (time) => log.append(lineOf(event, time, asked))),
             ),
           ),
           Effect.tapError((rejection) => deny(command.call, tool, whyOf(rejection))),
@@ -327,14 +300,6 @@ export const layer = (config: Config) =>
         if (!Option.contains(fast, true)) return Option.some(standard)
         return Option.some(Option.getOrElse(yield* models.fast(sessionID, standard), () => standard))
       })
-
-      /** A held start's fallback as it asked (`asAsked`), its pace's hold unchanged. */
-      const fastFallback = (sessionID: string, fallback: Option.Option<Fallback>, fast: Option.Option<boolean>, fresh: boolean) =>
-        Option.match(fallback, {
-          onNone: () => Effect.succeed(fallback),
-          onSome: (each) =>
-            Effect.map(asAsked(sessionID, Option.some(each.model), fast, fresh), (moved) => Option.some<Fallback>({ ...each, model: Option.getOrElse(moved, () => each.model) })),
-        }).pipe(Effect.map(Option.getOrUndefined))
 
       /**
        * What a start that did not ask fast says of a fast mode it would have run on: a new one that dropped it (the
@@ -407,32 +372,6 @@ export const layer = (config: Config) =>
         return { hold, replies }
       })
 
-      /** A fallback's replies, as its line keeps them. */
-      const fallbackAsked = (replies: { readonly pool?: PaceReply; readonly codex?: PaceReply }): Asked => ({
-        ...(replies.pool === undefined ? {} : { fallbackPace: replies.pool }),
-        ...(replies.codex === undefined ? {} : { fallbackCodex: replies.codex }),
-      })
-
-      /**
-       * The Codex model a held agent falls back to: the newest of its role's
-       * family on a Codex provider, with the Codex pace's hold on it. None
-       * when no Codex provider is set, the first model is Codex's own, or the
-       * host offers no such model.
-       */
-      const fallbackOf = Effect.fnUntraced(function* (sessionID: string, ref: ModelRef, agent: string) {
-        const providers = config.codex?.providers
-        const policy = roleModels(agent)
-        if (policy.kind !== "planning") return undefined
-        if (providers === undefined || providers.includes(ref.providerID)) return undefined
-        const { family, variant } = policy.fallback
-        const model = yield* models.newest(sessionID, providers, family, variant)
-        const at = parseModel(model)
-        if (model === undefined || at === undefined) return undefined
-        const { hold, replies } = yield* holdOf(at, agent, sessionID)
-        const fallback: Fallback = { model, ...(hold === undefined ? {} : { hold }) }
-        return { fallback, asked: fallbackAsked(replies) }
-      })
-
       /**
        * What a new implementor runs on, given the model it `named` (or was given): that model, else its role's
        * or its parent's, unless that is a Codex one. Then the newest Opus offered, at the role's effort; with
@@ -475,44 +414,6 @@ export const layer = (config: Config) =>
         const newest = yield* models.newest(parent, providers, family, level)
         if (newest && allowed(newest)) return newest
         return yield* new VerificationRequiresOpus({})
-      })
-
-      /**
-       * A new planner start on the planner's first model (`config.planner`),
-       * when it names no model of its own: at the role's effort, with its pace
-       * as asked, when the host offers that model and its pace has room;
-       * otherwise it takes the role's chain (its own model, then Codex) and
-       * `first` says why. Over the Sabbath it does what every role does there:
-       * it latches on its own model, the first one, asking no pace, and its
-       * open takes the chain (`openLatch`). None for any other start.
-       */
-      const firstOf = Effect.fnUntraced(function* (
-        sessionID: string,
-        start: {
-          readonly agent: string
-          readonly followUp: boolean
-          readonly namedModel: boolean
-          readonly level: string | undefined
-          readonly resting: boolean
-        },
-      ) {
-        const first = config.planner?.model
-        if (first === undefined || start.agent !== "planner" || start.followUp || start.namedModel) return undefined
-        const fell = (fellBack: string) => ({ first: { model: first, fellBack } satisfies FirstRecord, model: undefined, paced: undefined })
-        const model = yield* models.at(sessionID, first, start.level === "" ? undefined : start.level)
-        const ref = parseModel(model)
-        if (model === undefined || ref === undefined) return fell(`${first} is not offered`)
-        // Offered without the planner's effort, it would run at the model's own default: the chain runs at it instead.
-        const lacks = lackedEffort(model, Option.fromNullishOr(start.level))
-        if (Option.isSome(lacks)) return fell(`${first} offers no ${lacks.value}`)
-        if (start.resting) return { first: undefined, model, paced: undefined }
-        const { hold, replies } = yield* holdOf(ref, start.agent, sessionID)
-        if (hold !== undefined) return fell(`${model} held: ${hold.reason}`)
-        const asked: Asked = {
-          ...(replies.pool === undefined ? {} : { pace: replies.pool }),
-          ...(replies.codex === undefined ? {} : { codex: replies.codex }),
-        }
-        return { first: undefined, model, paced: { ref, hold: undefined, asked } }
       })
 
       const startSubagent = Effect.fn("Orchestrate.startSubagent")(function* ({
@@ -558,45 +459,22 @@ export const layer = (config: Config) =>
         )
         const asks = fastAsk.asks
         // A new role start naming the role's own model (any variant or none) runs as if it named none: the
-        // orchestrator meant the role, and only an unnamed start gets the role's effort, the fallback and the latch.
+        // orchestrator meant the role, and only an unnamed start gets the role's effort and the latch.
         const bound = policy.kind !== "verification" && asks !== undefined && child === undefined && isRole(routed.agent) ? yield* models.base(call.sessionID, routed.agent) : undefined
         // An implementor naming a Codex model runs on its role's model instead, a follow-up on the one it has: Codex never
-        // implements, whether the Codex fallback is on or off (no-codex-impl r1 M1).
+        // implements (no-codex-impl r1 M1).
         const codexNamed = asks !== undefined && routed.agent === IMPLEMENTOR && isCodexModel(asks, codexProviders)
-        // A new planner naming its first model (any variant or none) is the planner's start too: named, it ran at the
-        // model's default effort (the workbox's Ergo root, 2026-11-12: 11 Fable plans at 4x the cost of medium).
         const fresh = Option.isNone(Option.fromNullishOr(child))
-        const firstNamed = Option.exists(Option.fromNullishOr(asks), (asked) => fresh && routed.agent === "planner" && Option.exists(firstModel, (first) => namesModel(asked, first)))
-        const dropped = asks !== undefined && ((bound !== undefined && namesModel(asks, bound)) || codexNamed || firstNamed) ? asks : undefined
+        const dropped = asks !== undefined && ((bound !== undefined && namesModel(asks, bound)) || codexNamed) ? asks : undefined
         const level = isRole(routed.agent) ? effort(routed.agent) : undefined
         const followUp = child !== undefined
-        const onFirst = yield* firstOf(call.sessionID, {
-          agent: routed.agent,
-          followUp,
-          namedModel: asks !== undefined && dropped === undefined,
-          level,
-          resting,
-        })
-        // A new role subagent runs at the role's effort, as a variant of the model it would run on; a planner on its first model, at it.
-        let model = onFirst?.model ?? (dropped === undefined ? asks : undefined)
+        // A new role subagent runs at the role's effort, as a variant of the model it would run on.
+        let model = dropped === undefined ? asks : undefined
         if (policy.kind === "verification") {
           let prior = Option.none<string>()
           if (child) prior = Option.map(yield* models.current(child), formatRef)
           model = yield* verifierModelOf(call.sessionID, policy, prior, Option.fromUndefinedOr(asks)).pipe(
             Effect.tapError((rejection) => deny(call, SUBAGENT, verificationRefusal(rejection))),
-          )
-        }
-        // A new planner naming another model with no variant runs it at the planner's effort, when that model offers it.
-        const bareNamed = Option.all({
-          named: Option.filter(Option.fromNullishOr(model), (named) => !named.includes("#")),
-          wanted: Option.filter(Option.fromNullishOr(level), (wanted) => wanted !== ""),
-        }).pipe(Option.filter(() => fresh && routed.agent === "planner"))
-        if (Option.isSome(bareNamed)) {
-          const { named, wanted } = bareNamed.value
-          const at = Option.fromNullishOr(yield* models.at(call.sessionID, named, wanted))
-          model = Option.getOrElse(
-            Option.filter(at, (offered) => Option.isNone(lackedEffort(offered, Option.some(wanted)))),
-            () => named,
           )
         }
         if (child === undefined && level !== undefined && level !== "" && model === undefined) {
@@ -610,15 +488,14 @@ export const layer = (config: Config) =>
         const runsOn = child === undefined && model === undefined && routed.agent === WORKER ? yield* models.base(call.sessionID, routed.agent) : undefined
         const inherited = runsOn === undefined ? undefined : formatRef(runsOn)
         // A new agent's pace; over the Sabbath only its model, for the latch.
-        // A first-model start's pace was asked when it was tried.
         const paced =
           child === undefined
             ? resting
               ? { ref: parseModel(model) ?? (yield* models.base(call.sessionID, routed.agent)), hold: undefined, asked: {} }
-              : (onFirst?.paced ?? (yield* paceOf(call.sessionID, routed.agent, model)))
+              : yield* paceOf(call.sessionID, routed.agent, model)
             : undefined
         // A follow-up asks its model's pace too: held, it is refused with when it opens (its requests would be held at
-        // the pool's dispatch anyway). It counts no new start, and takes no fallback: its child keeps its model.
+        // the pool's dispatch anyway). It counts no new start: its child keeps its model.
         // Only the pool's pace: a Codex follow-up keeps the Codex admission's own boundary.
         const following = Option.filter(Option.fromUndefinedOr(child), () => !resting)
         const followed = yield* Option.match(following, {
@@ -626,15 +503,10 @@ export const layer = (config: Config) =>
           onSome: () => followUpOf(call.sessionID, routed.agent, model),
         })
         const hold = Option.getOrUndefined(Option.orElse(Option.fromUndefinedOr(paced?.hold), () => Option.flatMap(followed, (each) => Option.fromUndefinedOr(each.hold))))
-        // The model it would run on, named; with a fallback the command names it so the log says what was held.
+        // The model it would run on, named.
         const primary = model ?? (paced?.ref === undefined ? undefined : `${paced.ref.providerID}/${paced.ref.id}`)
-        // A model the call named is kept as asked: only a role's own model falls back.
-        const named = asks !== undefined && dropped === undefined
-        const offered =
-          hold !== undefined && !named && paced?.ref !== undefined ? yield* fallbackOf(call.sessionID, paced.ref, routed.agent) : undefined
-        const fallback = offered?.fallback
         // What each pace asked said, for the line.
-        let asked: Asked = { ...paced?.asked, ...Option.match(followed, { onNone: () => ({}), onSome: (each) => each.asked }), ...offered?.asked }
+        let asked: Asked = { ...paced?.asked, ...Option.match(followed, { onNone: () => ({}), onSome: (each) => each.asked }) }
         // The model it runs on, as this start asked (`asAsked`): its pace and latch were decided on the model it
         // resolved, as any start's. One that names no model takes the one it would run on: a new start's (a new
         // worker's inherited one, so the host never falls back to a fast parent's), or a follow-up's child's.
@@ -651,12 +523,10 @@ export const layer = (config: Config) =>
         // A start keeps the model it named or its route chose; it names one it did not only where this start's ask moved it.
         const runs = Option.getOrUndefined(Option.orElse(Option.filter(resolved, (each) => Option.isSome(Option.fromUndefinedOr(model)) || Option.isSome(fastAsk.fast) || !Option.contains(wouldRun, each)), () => Option.fromUndefinedOr(model)))
         const unasked = yield* unaskedFast(call.sessionID, wouldRun, fastAsk.fast, fresh)
-        const runsFirst = Option.getOrUndefined(yield* asAsked(call.sessionID, Option.fromUndefinedOr(primary), fastAsk.fast, fresh))
-        const runsFallback = yield* fastFallback(call.sessionID, Option.fromUndefinedOr(fallback), fastAsk.fast, fresh)
         let command = StartSubagent.make({
           ...base,
           ...(childAgent ? { childAgent } : {}),
-          ...(runsFallback !== undefined && runsFirst !== undefined ? { model: runsFirst, fallback: runsFallback } : runs === undefined ? {} : { model: runs }),
+          ...(runs === undefined ? {} : { model: runs }),
           ...(dropped === undefined ? {} : { dropped }),
           ...(inherited === undefined ? {} : { inherited }),
           ...(hold === undefined ? {} : { hold }),
@@ -666,13 +536,9 @@ export const layer = (config: Config) =>
         const agreement = yield* negotiate(yield* ToolCall.decide(ToolCall.initial, command, now), call, fresh, Option.fromUndefinedOr(paced?.ref))
         if (Option.isSome(agreement)) {
           asked = { ...asked, pace: agreement.value.reply }
-          if (Option.isSome(agreement.value.hold)) {
-            const { fallback: _fallback, ...selected } = command
-            command = StartSubagent.make({ ...selected, model: agreement.value.model, hold: agreement.value.hold.value })
-          }
+          if (Option.isSome(agreement.value.hold)) command = StartSubagent.make({ ...command, model: agreement.value.model, hold: agreement.value.hold.value })
         }
-        const first = onFirst?.first
-        const events = yield* decide(command, now, SUBAGENT, asked, first, fastAsk.fast, unasked)
+        const events = yield* decide(command, now, SUBAGENT, asked, fastAsk.fast, unasked)
         const latched = events.find((event) => event._tag === "SubagentLatched")
         if (latched !== undefined) {
           // The host checks ownership before prompting an existing child; check it here too before marking a latch.
@@ -681,7 +547,7 @@ export const layer = (config: Config) =>
             yield* deny(call, SUBAGENT, whyOf(rejection))
             return yield* rejection
           }
-          // The child is made on the model it latched on, and opened on whichever model admits it first.
+          // The child is made on the model it latched on, and opened on it.
           const on = latched.model ?? primary
           const ahead = yield* skew
           const kept = yield* latches
@@ -702,8 +568,6 @@ export const layer = (config: Config) =>
               context: {
                 reason: latched.reason,
                 ...Option.match(Option.fromUndefinedOr(child), { onNone: () => ({}), onSome: () => ({ continuation: true }) }),
-                ...(fallback === undefined || primary === undefined ? {} : { models: { primary, fallback: fallback.model } }),
-                ...(first === undefined ? {} : { first }),
                 // A latch keeps its fast ask: its open runs on the fast mode of the model it opens on.
                 ...Option.match(fastAsk.fast, { onNone: () => ({}), onSome: (fast) => ({ fast }) }),
               },
@@ -719,7 +583,7 @@ export const layer = (config: Config) =>
               ),
             )
           const event: SubagentLatched = { ...latched, child: kept.child, ...(on === undefined ? {} : { model: on }) }
-          yield* log.append(CallLine.latched(event, yield* at, asked, first))
+          yield* log.append(CallLine.latched(event, yield* at, asked))
           return Option.some({ _tag: "LatchedStart" as const, id: kept.id, child: kept.child, latched: event })
         }
         const started = events.find((event) => event._tag === "SubagentStarted")
@@ -764,27 +628,14 @@ export const layer = (config: Config) =>
         const ran = yield* sessions.startedOf(latch.child, since)
         const now = yield* sabbathNow
         const resting = resumesAt(now, config.place) !== undefined
-        // Its first model before its fallback; a latch with no fallback is decided on the model it was made on.
-        // Only a planner keeps a Codex fallback: one an older build kept for another agent is dropped,
-        // and that latch is decided on the model it was made on (codex-no-implement).
+        // A latch is decided on the model it was made on; a Codex fallback an older build kept with it is dropped.
         const policy = roleModels(latch.agent)
         let agent = latch.agent
         if (policy.kind === "verification") agent = "verifier"
-        const kept = Option.getOrUndefined(Option.filter(Schema.decodeUnknownOption(LatchModels)(latch.context.models), () => policy.kind === "planning"))
-        // A planner latched on its first model (over the Sabbath) takes the planner's chain at its open, as a new
-        // start would: the first model, else its own at its effort, then Codex.
-        const firstRef = parseModel(config.planner?.model)
-        const onFirstModel = latch.agent === "planner" && firstRef !== undefined && latch.model !== undefined && namesModel(latch.model, firstRef)
-        const level = isRole(latch.agent) ? effort(latch.agent) : undefined
-        const tried =
-          !resting && !ran && kept === undefined && onFirstModel
-            ? yield* firstOf(latch.parent, { agent: latch.agent, followUp: false, namedModel: false, level, resting: false })
-            : undefined
-        const own = tried !== undefined && tried.model === undefined && level !== undefined && level !== "" ? yield* models.variant(latch.parent, latch.agent, level) : undefined
         // Codex never implements: an implementor latched on a Codex model (an older build's) opens on Opus, or not at all.
         // A continued round keeps its child's model, as its follow-up would.
         const continued = latch.context.continuation === true
-        const off = yield* offCodex(latch.parent, { agent: latch.agent, followUp: ran || continued }, Option.fromNullishOr(tried?.model ?? own ?? kept?.primary ?? latch.model))
+        const off = yield* offCodex(latch.parent, { agent: latch.agent, followUp: ran || continued }, Option.fromNullishOr(latch.model))
         if (Option.isSome(off.refused))
           return { outcome: "failed", message: `orchestrate: Codex never implements, and no Opus is offered for this implementor (it latched on ${off.refused.value}). Start it again once an Opus model is offered.` }
         let primary = Option.getOrUndefined(off.model)
@@ -796,24 +647,13 @@ export const layer = (config: Config) =>
         // A continued round asks its follow-up's pace (the pool's, counting no new start), a new one a new agent's.
         let paced: Effect.Success<ReturnType<typeof paceOf>> | undefined
         if (!resting && !ran && continued) paced = Option.getOrUndefined(yield* followUpOf(latch.parent, latch.agent, primary))
-        if (!resting && !ran && !continued) paced = tried?.paced ?? (yield* paceOf(latch.parent, latch.agent, primary))
-        // The chain's Codex fallback, offered as a new start's is; a latch made with one keeps its own.
-        const offered =
-          tried !== undefined && paced?.hold !== undefined && paced.ref !== undefined ? yield* fallbackOf(latch.parent, paced.ref, latch.agent) : undefined
-        const fallbackAt = parseModel(kept?.fallback)
-        const fallbackPaced = paced?.hold !== undefined && fallbackAt !== undefined ? yield* holdOf(fallbackAt, latch.agent, latch.parent) : undefined
-        const fallbackHold = fallbackPaced?.hold
-        let asked: Asked = { ...paced?.asked, ...(fallbackPaced === undefined ? {} : fallbackAsked(fallbackPaced.replies)), ...offered?.asked }
-        const fallback: Fallback | undefined =
-          offered?.fallback ??
-          (kept === undefined || paced?.hold === undefined ? undefined : { model: kept.fallback, ...(fallbackHold === undefined ? {} : { hold: fallbackHold }) })
+        if (!resting && !ran && !continued) paced = yield* paceOf(latch.parent, latch.agent, primary)
+        let asked: Asked = { ...paced?.asked }
         const reason = Schema.decodeUnknownOption(Reason)(latch.context.reason)
-        const first = tried?.first ?? Option.getOrUndefined(Schema.decodeUnknownOption(LatchFirst)(latch.context.first))
         // A latch opens on the model that admits it as its start asked (`asAsked`): fast only when that start asked fast.
         const fast = Option.liftPredicate(latch.context.fast, Predicate.isBoolean)
         const fresh = !continued
         const opensOn = Option.getOrUndefined(yield* asAsked(latch.parent, Option.fromUndefinedOr(primary), fast, fresh))
-        const opensFallback = yield* fastFallback(latch.parent, Option.fromUndefinedOr(fallback), fast, fresh)
         const unasked = yield* unaskedFast(latch.parent, Option.fromUndefinedOr(primary), fast, fresh)
         let command = OpenLatch.make({
             call,
@@ -825,16 +665,12 @@ export const layer = (config: Config) =>
             child: latch.child,
             place: config.place,
             ...(paced?.hold === undefined ? {} : { hold: paced.hold }),
-            ...(opensFallback === undefined ? {} : { fallback: opensFallback }),
             started: ran,
           })
         const agreement = yield* negotiate(yield* ToolCall.decide(ToolCall.initial, command, now).pipe(Effect.orDie), call, fresh, Option.fromUndefinedOr(paced?.ref))
         if (Option.isSome(agreement)) {
           asked = { ...asked, pace: agreement.value.reply }
-          if (Option.isSome(agreement.value.hold)) {
-            const { fallback: _fallback, ...selected } = command
-            command = OpenLatch.make({ ...selected, model: agreement.value.model, hold: agreement.value.hold.value })
-          }
+          if (Option.isSome(agreement.value.hold)) command = OpenLatch.make({ ...command, model: agreement.value.model, hold: agreement.value.hold.value })
         }
         const events = yield* ToolCall.decide(ToolCall.initial, command, now).pipe(
           Effect.orDie, // The model has already been checked; the open latches again or starts.
@@ -842,13 +678,13 @@ export const layer = (config: Config) =>
         )
         const latched = events.find((event) => event._tag === "SubagentLatched")
         if (latched !== undefined) {
-          yield* log.append(CallLine.latched(latched, yield* at, asked, first))
+          yield* log.append(CallLine.latched(latched, yield* at, asked))
           const ahead = yield* skew
           return { outcome: "held", hold: latched.hold, reason: latched.why, opensAt: latched.opensAt + ahead, recheckAt: latched.recheckAt + ahead }
         }
         const started = events.find((event) => event._tag === "SubagentStarted")
         if (started === undefined) return { outcome: "opened" }
-        yield* log.append(CallLine.started(started, yield* at, asked, first))
+        yield* log.append(CallLine.started(started, yield* at, asked))
         const on = started.model ?? latch.model
         const failed = yield* latches
           .start({
@@ -904,11 +740,11 @@ export const layer = (config: Config) =>
     }),
   )
 
-const lineOf = (event: Event, at: string, asked: Asked | undefined, first: FirstRecord | undefined) =>
+const lineOf = (event: Event, at: string, asked: Asked | undefined) =>
   event._tag === "SubagentStarted"
-    ? CallLine.started(event, at, asked, first)
+    ? CallLine.started(event, at, asked)
     : event._tag === "SubagentLatched"
-      ? CallLine.latched(event, at, asked, first)
+      ? CallLine.latched(event, at, asked)
       : CallLine.finished(event, at)
 
 /** A held start that could not latch, as the call's refusal: the Sabbath's rest, or the pace's hold until it opens. */

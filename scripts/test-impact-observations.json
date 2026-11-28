@@ -160,7 +160,6 @@
     "tests/prime-composer.test.ts": "Checkout children (sh): the historical trace logged the launch, not all argv and descendant inputs.",
     "tests/prime-emphasis.test.ts": "Checkout children (sh): the historical trace logged the launch, not all argv and descendant inputs.",
     "tests/prime-escape.test.ts": "Checkout children (sh): the historical trace logged the launch, not all argv and descendant inputs.",
-    "tests/prime-fallback.test.ts": "Checkout children (sh): the historical trace logged the launch, not all argv and descendant inputs.",
     "tests/prime-goal.test.ts": "Checkout children (sh): the historical trace logged the launch, not all argv and descendant inputs.",
     "tests/prime-idle-send.test.ts": "Checkout children (sh): the historical trace logged the launch, not all argv and descendant inputs.",
     "tests/prime-indent.test.ts": "Checkout children (sh): the historical trace logged the launch, not all argv and descendant inputs.",

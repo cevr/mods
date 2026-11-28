@@ -145,7 +145,7 @@ const entryOf = (entry: Entry) => Match.value(Rec.isEmptyRecord(entry.options)).
 const projectConfig = (plugins: ReadonlyArray<string>, home: string, modelPort: number) => {
   const model = { model: MODEL }
   const agents = Object.fromEntries(
-    ["build", "plan", "compaction", "general", "explore", "worker", "implementor", "planner", "verifier", "title", "summary"].map((name) => [name, model]),
+    ["build", "plan", "compaction", "general", "explore", "worker", "implementor", "verifier", "title", "summary"].map((name) => [name, model]),
   )
   return {
     model: MODEL,

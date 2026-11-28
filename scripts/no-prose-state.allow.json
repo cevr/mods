@@ -7,7 +7,7 @@
   },
   {
     "file": "opencode/mods/orchestrate/described.ts",
-    "source": "/^([a-z0-9#][a-z0-9._#/-]*)((?: r\\d+)?) (planner|implementor|verifier)((?: r\\d+)?)((?: \\([^()]*\\))?)$/",
+    "source": "/^([a-z0-9#][a-z0-9._#/-]*)((?: r\\d+)?) (implementor|verifier)((?: r\\d+)?)((?: \\([^()]*\\))?)$/",
     "why": "reads role, unit and round from a call's description: replaced by `orchestrate` action `step`, deleted with the file",
     "until": "parsers-out"
   },
@@ -25,7 +25,7 @@
   },
   {
     "file": "opencode/mods/orchestrate/digest.ts",
-    "source": "/^(planner|implementor|verifier) ([a-z0-9][a-z0-9._-]*) r(\\d+)\\b/",
+    "source": "/^(implementor|verifier) ([a-z0-9][a-z0-9._-]*) r(\\d+)\\b/",
     "why": "reads descriptions, findings tables and post-land lines; becomes the rows, post-land's outcome from `accept.ts --json`",
     "until": "verdict-tools"
   },
@@ -481,7 +481,7 @@
   },
   {
     "file": "opencode/mods/orchestrate/unit-log.ts",
-    "source": "/^[`*\\s]*(planner|implementor|verifier) ([a-z0-9][a-z0-9._-]*) r(\\d+):\\s*(ready|blocked|accepted|changes|stuck)\\b[`*]*\\s*([^\\s`*]*)/i",
+    "source": "/^[`*\\s]*(implementor|verifier) ([a-z0-9][a-z0-9._-]*) r(\\d+):\\s*(ready|blocked|pass|issues|accepted|changes|stuck)\\b[`*]*\\s*([^\\s`*]*)/i",
     "why": "unit-log.ts parses a hand-back's first line, a call's description and unit dirs from prose: replaced by the hand_back, step and unit rows, deleted with the file",
     "until": "parsers-out"
   },
@@ -619,7 +619,7 @@
   },
   {
     "file": "skills/orchestrate/scripts/budget/burn.ts",
-    "source": "/\\b(planner|implementor|reviewer|verifier)\\b/i",
+    "source": "/\\b(implementor|reviewer|verifier)\\b/i",
     "why": "reads a provider's or a host tool's own output (usage, limits, costs): not run state",
     "until": "stays"
   },
@@ -715,7 +715,7 @@
   },
   {
     "file": "skills/orchestrate/scripts/budget/host.ts",
-    "source": "/^(?:orchestrate-)?(planner|implementor|reviewer|verifier)$/",
+    "source": "/^(?:orchestrate-)?(implementor|reviewer|verifier)$/",
     "why": "reads a provider's or a host tool's own output (usage, limits, costs): not run state",
     "until": "stays"
   },
@@ -768,24 +768,6 @@
     "until": "parsers-out"
   },
   {
-    "file": "skills/orchestrate/scripts/models/experiment.ts",
-    "source": "/\\s+/",
-    "why": "reads a provider's or a host tool's own output (models, limits, outcomes): not run state",
-    "until": "stays"
-  },
-  {
-    "file": "skills/orchestrate/scripts/models/experiment.ts",
-    "source": "/^r\\d+$/",
-    "why": "reads a provider's or a host tool's own output (models, limits, outcomes): not run state",
-    "until": "stays"
-  },
-  {
-    "file": "skills/orchestrate/scripts/models/experiment.ts",
-    "source": "/^[\\w-]+\\//",
-    "why": "reads a provider's or a host tool's own output (models, limits, outcomes): not run state",
-    "until": "stays"
-  },
-  {
     "file": "skills/orchestrate/scripts/models/limits.ts",
     "source": "/^claude-([a-z]+)/",
     "why": "reads a provider's or a host tool's own output (models, limits, outcomes): not run state",
@@ -817,7 +799,7 @@
   },
   {
     "file": "skills/orchestrate/scripts/models/opencode.ts",
-    "source": "/^(?:planner|implementor|reviewer|verifier)\\s+(\\S+)\\s+r(\\d+)\\b/",
+    "source": "/^(?:implementor|reviewer|verifier)\\s+(\\S+)\\s+r(\\d+)\\b/",
     "why": "reads a provider's or a host tool's own output (models, limits, outcomes): not run state",
     "until": "stays"
   },
@@ -841,7 +823,7 @@
   },
   {
     "file": "skills/orchestrate/scripts/models/outcomes.ts",
-    "source": "/\\b(planner|implementor|reviewer|verifier) \\S+ r(\\d+): ([a-z()]+) (\\S+\\.md)/g",
+    "source": "/\\b(implementor|reviewer|verifier) \\S+ r(\\d+): ([a-z()]+) (\\S+\\.md)/g",
     "why": "reads a provider's or a host tool's own output (models, limits, outcomes): not run state",
     "until": "stays"
   },
@@ -961,37 +943,25 @@
   },
   {
     "file": "skills/orchestrate/scripts/models/sources.ts",
-    "source": "/^(?:status:)?(?:orchestrate-)?(planner|implementor|reviewer|verifier)$/",
+    "source": "/^(?:status:)?(?:orchestrate-)?(implementor|reviewer|verifier)$/",
     "why": "reads a provider's or a host tool's own output (models, limits, outcomes): not run state",
     "until": "stays"
   },
   {
     "file": "skills/orchestrate/scripts/models/sources.ts",
-    "source": "/^(planner|implementor|reviewer|verifier)\\b/i",
+    "source": "/^(implementor|reviewer|verifier)\\b/i",
     "why": "reads a provider's or a host tool's own output (models, limits, outcomes): not run state",
     "until": "stays"
   },
   {
     "file": "skills/orchestrate/scripts/models/sources.ts",
-    "source": "/\\b(planner|implementor|reviewer|verifier)\\b/i",
+    "source": "/\\b(implementor|reviewer|verifier)\\b/i",
     "why": "reads a provider's or a host tool's own output (models, limits, outcomes): not run state",
     "until": "stays"
   },
   {
     "file": "skills/orchestrate/scripts/models/sources.ts",
     "source": "/\\breview|counsel|findings|\\bverif/",
-    "why": "reads a provider's or a host tool's own output (models, limits, outcomes): not run state",
-    "until": "stays"
-  },
-  {
-    "file": "skills/orchestrate/scripts/models/sources.ts",
-    "source": "/\\bplanner|\\bplan\\b|write spec/",
-    "why": "reads a provider's or a host tool's own output (models, limits, outcomes): not run state",
-    "until": "stays"
-  },
-  {
-    "file": "skills/orchestrate/scripts/models/sources.ts",
-    "source": "/implement/",
     "why": "reads a provider's or a host tool's own output (models, limits, outcomes): not run state",
     "until": "stays"
   },
@@ -1027,7 +997,7 @@
   },
   {
     "file": "skills/orchestrate/scripts/models/sources.ts",
-    "source": "/^You are the (planner|implementor|reviewer|verifier) of one orchestrate unit\\./",
+    "source": "/^You are the (implementor|reviewer|verifier) of one orchestrate unit\\./",
     "why": "reads a provider's or a host tool's own output (models, limits, outcomes): not run state",
     "until": "stays"
   },
@@ -1039,7 +1009,7 @@
   },
   {
     "file": "skills/orchestrate/scripts/models/sources.ts",
-    "source": "/^(?:planner|implementor|reviewer|verifier)\\s+(\\S+)\\s+r(\\d+)\\b/",
+    "source": "/^(?:implementor|reviewer|verifier)\\s+(\\S+)\\s+r(\\d+)\\b/",
     "why": "reads a provider's or a host tool's own output (models, limits, outcomes): not run state",
     "until": "stays"
   },

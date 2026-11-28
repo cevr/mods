@@ -120,7 +120,7 @@ seeded("a subagent's commitments call is refused, and its follow_up makes one un
   ),
 )
 
-// The reasons at the plugin's tools (moved from the planner's public-red probes): no reason, no filing and no close; a
+// The reasons at the plugin's tools (moved from an earlier unit's public-red probes): no reason, no filing and no close; a
 // reason the plugin cannot check is refused by name. This host's evidence reader reads nothing (the simulated record),
 // so a receipt and a declaration are refused here; record-cli.test.ts proves them on real files.
 seeded("a worker cannot file a follow-up without a checked reason, nor the root close by prose alone", ({ seed, expect }) =>

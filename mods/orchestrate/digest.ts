@@ -1,5 +1,5 @@
 // The run's facts for the digest, as the orchestrate plugin sees them happen: a run's record and a unit's lane when the
-// root lanes it; a step's start; a planner's or implementor's hand-back, and a verifier's verdict with its findings'
+// root lanes it; a step's start; an implementor's hand-back, and a verifier's verdict with its findings'
 // rows, each with the `Digest:` line it carried; a land; a land's failed check, from the work plugin's notice. Pure:
 // the plugin (cmd/orchestrate/digest.ts) reads the clock, the host and the findings file, and appends each line.
 import { Array as Arr, Option } from "effect"
@@ -32,7 +32,7 @@ export const laneFacts = (root: string, unit: string, lane: Lane, place: Place, 
 ]
 
 /** A step's call description: `<role> <unit> r<N>`. */
-const STEP = /^(planner|implementor|verifier) ([a-z0-9][a-z0-9._-]*) r(\d+)\b/
+const STEP = /^(implementor|verifier) ([a-z0-9][a-z0-9._-]*) r(\d+)\b/
 
 /** A role's start, from its call's description; none for a call that is not a step's. */
 export const startFact = (root: string, session: string, agent: string, description: string, t: number): Option.Option<DigestEvent> =>
@@ -57,7 +57,7 @@ export const findingsRowsOf = (findings: string): ReadonlyArray<UnitVerdict> =>
   )
 
 /**
- * A step's hand-back, from its last words: a planner's or implementor's, or a verifier's verdict with the rows of the
+ * A step's hand-back, from its last words: an implementor's, or a verifier's verdict with the rows of the
  * findings it names (`findings`, its text when read). None for words that open with no hand-back line of its role.
  */
 export const handBackFact = (root: string, session: string, agent: string, words: string, findings: Option.Option<string>, t: number): Option.Option<DigestEvent> =>

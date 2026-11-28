@@ -95,7 +95,7 @@ describe("footerOf", () => {
   test("footerFor: a heavy role's footer at its share of the host; none for any other agent", () => {
     expect(footerFor("implementor", 12, 1)).toEqual(Option.some(footerOf("implementor", 4, 12)))
     expect(footerFor("verifier", 12, 0)).toEqual(Option.some(footerOf("verifier", 6, 12)))
-    for (const agent of ["planner", "worker", "explore", "build", "general"]) expect(Option.isNone(footerFor(agent, 12, 0))).toBe(true)
+    for (const agent of ["worker", "explore", "build", "general"]) expect(Option.isNone(footerFor(agent, 12, 0))).toBe(true)
   })
 })
 

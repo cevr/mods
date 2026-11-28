@@ -5,7 +5,7 @@
 // worker that's fast or not based on the owner's discretion". A start asks it
 // with the subagent tool's `fast` field, or by naming a fast mode as its
 // model (the same ask in another spelling); it then runs on the fast mode of
-// the model it would have run on, its fallback's when held, and says so on
+// the model it would have run on, and says so on
 // its call line and first in its answer. A start that does not ask never
 // runs on a mode. The orchestrate and wakes plugins are their composition
 // roots on the world (sim/plugins.ts); the pool is a stand-in that admits,
@@ -230,23 +230,6 @@ seeded("asked fast on a model with no fast mode, it runs standard and its answer
   }),
 )
 
-seeded("a held planner asked fast falls back to the fast mode of the newest sol", ({ seed, expect }) =>
-  Effect.gen(function* () {
-    const { calls, worker } = yield* boot(seed, { start: { agent: "planner", description: "Plan the export", prompt: BRIEF, fast: true } }, "holds-first")
-    expect(started(calls)[0]).toMatchObject({ agent: "planner", model: "codex/gpt-6.1-sol-fast#high", fast: FAST_AS_ASKED })
-    expect(started(calls)[0]).toMatchObject({ fallback: expect.stringContaining("held: scripted 5h window is full") })
-    expect(worker(BRIEF)).toContainEqual({ providerID: "codex", id: "gpt-6.1-sol-fast", variant: "high" })
-  }),
-)
-
-seeded("a held planner that does not ask fast falls back to the standard sol", ({ seed, expect }) =>
-  Effect.gen(function* () {
-    const { calls } = yield* boot(seed, { start: { agent: "planner", description: "Plan the export", prompt: BRIEF } }, "holds-first")
-    expect(started(calls)[0]).toMatchObject({ model: "codex/gpt-6.1-sol#high" })
-    expect(started(calls)[0]).not.toHaveProperty("fast")
-  }),
-)
-
 seeded("a follow-up keeps the fast mode its child started on, and goes standard when it says not fast", ({ seed, expect }) =>
   Effect.gen(function* () {
     const kept = yield* boot(seed, { start: { ...WORKER, fast: true }, followUp: { ...WORKER, prompt: AGAIN } })
@@ -272,7 +255,6 @@ seeded("a fast start the pace holds latches as any start does, and opens on the 
 
 /** Each agent a start can ask for, by name or by none (`general` runs as the worker); a reviewer is a verifier. */
 const UNASKED: ReadonlyArray<{ readonly start: SubagentCall; readonly runs: string }> = [
-  { start: { agent: "planner", description: "Plan the export", prompt: BRIEF }, runs: "gpt-sim-model" },
   { start: { agent: "implementor", description: "Fix the export", prompt: BRIEF }, runs: "claude-opus-5-5" },
   { start: WORKER, runs: "gpt-sim-model" },
   { start: { ...WORKER, agent: "general" }, runs: "gpt-sim-model" },
@@ -304,7 +286,7 @@ seeded("under a parent on a fast mode, a start that asks fast runs fast", ({ see
 seeded("at depth 2, a child of a worker started fast runs standard unless it asks fast itself", ({ seed, expect }) =>
   Effect.gen(function* () {
     const nested = { agent: "worker", description: "Check the header", prompt: GRAND }
-    for (const agent of ["worker", "planner"]) {
+    for (const agent of ["worker", "general"]) {
       const quiet = yield* boot(seed, { start: { ...WORKER, fast: true }, nested: { ...nested, agent } })
       for (const model of quiet.worker(BRIEF)) expect(model.id).toBe("gpt-sim-model-fast")
       expect(quiet.grand.length).toBeGreaterThan(0)

@@ -24,7 +24,7 @@ const fallback = { providerID: "google", id: "gemini" }
 
 const base = (port: Partial<OpenCodeModels.Port>) =>
   Effect.runPromise(
-    Models.use((models) => models.base("ses_a", "planner")).pipe(
+    Models.use((models) => models.base("ses_a", "implementor")).pipe(
       Effect.provide(
         OpenCodeModels.layer({
           session: () => Effect.succeed({ directory: "/work", model: session }),

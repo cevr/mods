@@ -6,7 +6,7 @@
 // checks the prompt the host's subagent tool receives: a new implementor's,
 // a follow-up's, a verifier's, and a latched
 // implementor's as its latch opens, each ending with exactly one footer at
-// the share of the moment it is sent; a planner's and a worker's untouched.
+// the share of the moment it is sent; an explorer's and a worker's untouched.
 // A kernel cell's `tools.subagent` call reaches the same `execute.before` hook
 // with the same input, so it gets the same footer: the hook reads the agent
 // and the prompt, never the call id cells share. Its tests register through
@@ -307,18 +307,18 @@ describe("the heavy footer", () => {
   )
 
   scenario(
-    "a planner's and a worker's prompt are unchanged, byte for byte, started or latched",
+    "an explorer's and a worker's prompt are unchanged, byte for byte, started or latched",
     Effect.gen(function* () {
       const heavy = HeavyHostTest.host(12, 0)
       const prompt = "Plan it.\n\n  Keep the trailing space. "
       const plugin = yield* start({ heavy, sessions: { root: {}, kid: { parentID: "root", agent: "worker" } } })
-      expect((yield* plugin.call("subagent", { agent: "planner", description: "planner alpha r1", prompt })).input.prompt).toBe(prompt)
+      expect((yield* plugin.call("subagent", { agent: "explore", description: "explore alpha r1", prompt })).input.prompt).toBe(prompt)
       expect((yield* plugin.call("subagent", { agent: "worker", description: "Survey the call sites", prompt })).input.prompt).toBe(prompt)
       expect((yield* plugin.call("subagent", { description: "Survey the call sites", prompt })).input.prompt).toBe(prompt)
       expect((yield* plugin.call("subagent", { sessionID: "kid", prompt })).input.prompt).toBe(prompt)
       const kept: Array<LatchAsk & { readonly child: string }> = []
       const held = yield* start({ heavy, pool: HELD, kept })
-      yield* held.call("subagent", { agent: "planner", description: "planner beta r1", prompt })
+      yield* held.call("subagent", { agent: "explore", description: "explore beta r1", prompt })
       const later = yield* start({ heavy })
       yield* later.open(kept[0]!)
       expect(later.ran.map((input) => input.prompt)).toEqual([`${SPAWNED}\n${prompt}`])

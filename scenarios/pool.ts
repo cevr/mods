@@ -58,7 +58,7 @@ export default OpenCodeDriver.use({
     const text = JSON.stringify(request)
     if (text.includes("You name conversations")) return Stream.make(Llm.text("Pool status"), Llm.finish())
     if (!text.includes("show-pool-fixture")) return Stream.fromEffect(Deferred.await(child)).pipe(Stream.drain, Stream.concat(Stream.make(Llm.text("agent done"), Llm.finish())))
-    // The fake GPT model may run a planner, not a verifier or an implementor.
+    // The fake GPT model may run a worker, not a verifier or an implementor.
     if (!text.includes("call_worker")) return Stream.make(Llm.toolCall({ index: 0, id: "call_worker", name: "subagent", input: { description: "planner pane r1", prompt: "wait in fixture", agent: "worker", background: true } }), Llm.finish("tool-calls"))
     return Stream.make(Llm.text("Status fixture ready"), Llm.finish())
   })

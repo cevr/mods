@@ -16,14 +16,11 @@ export type Admission =
 
 /**
  * The paces asked for a new agent, each only when asked: the pool's (`pace`)
- * and the Codex admission script's (`codex`) on its model, and the same on
- * its Codex fallback when it was offered one.
+ * and the Codex admission script's (`codex`) on its model.
  */
 export interface Asked {
   readonly pace?: PaceReply
   readonly codex?: PaceReply
-  readonly fallbackPace?: PaceReply
-  readonly fallbackCodex?: PaceReply
 }
 
 /** One reply as the log keeps it. */
@@ -34,36 +31,15 @@ export const admissionOf = (reply: PaceReply): Admission =>
 const admissions = (asked: Asked | undefined) => ({
   ...(asked?.pace === undefined ? {} : { pace: admissionOf(asked.pace) }),
   ...(asked?.codex === undefined ? {} : { codex: admissionOf(asked.codex) }),
-  ...(asked?.fallbackPace === undefined ? {} : { fallbackPace: admissionOf(asked.fallbackPace) }),
-  ...(asked?.fallbackCodex === undefined ? {} : { fallbackCodex: admissionOf(asked.fallbackCodex) }),
 })
 
-/**
- * Why a new planner start runs on the role's chain (its own model, then Codex)
- * instead of the planner's first model (the plugin's `planner` option): that
- * model, and why (`<model> held: <reason>`, `<model> is not offered`). A
- * type, not an interface, so a latch's JSON context can keep it.
- */
-export type FirstRecord = {
-  readonly model: string
-  readonly fellBack: string
-}
-
-/** A line's admission fields, and why a new planner start left the planner's first model. */
+/** A line's admission fields. */
 interface Admissions {
   /** The pool's pace on its model. */
   readonly pace?: Admission
   /** The Codex admission on its model. */
   readonly codex?: Admission
-  /** The pool's pace on its Codex fallback. */
-  readonly fallbackPace?: Admission
-  /** The Codex admission on its Codex fallback. */
-  readonly fallbackCodex?: Admission
-  /** The planner's first model, and why this planner start does not run on it. */
-  readonly first?: FirstRecord
 }
-
-const firstOf = (first: FirstRecord | undefined) => (first === undefined ? {} : { first })
 
 /** What a start that asked fast says when it runs on a fast mode: the owner's word, carried out. */
 export const FAST_AS_ASKED = "fast, as asked"
@@ -98,8 +74,6 @@ export type CallLine =
       readonly child?: string
       readonly background?: boolean
       readonly description?: string
-      /** It runs on the Codex fallback, and why: `<first model> held: <reason>`. */
-      readonly fallback?: string
       /** A worker asked for this variant (`max`) and runs at its model's default. */
       readonly lowered?: string
       /** It asked fast: `fast, as asked`, or why it runs standard. */
@@ -125,8 +99,6 @@ export type CallLine =
       readonly model?: string
       readonly child?: string
       readonly description?: string
-      /** It latched on the Codex fallback, which opens first, and why. */
-      readonly fallback?: string
       /** A worker asked for this variant (`max`) and latched at its model's default. */
       readonly lowered?: string
       /** It asked fast: `fast, as asked`, or why it runs standard. */
@@ -146,8 +118,8 @@ export type CallLine =
       readonly why: string
     }
 
-/** A started subagent's line, at `at` (ISO 8601), with the paces `asked` for it and why it left the planner's first model. */
-export const started = (event: SubagentStarted, at: string, asked?: Asked, first?: FirstRecord): CallLine => ({
+/** A started subagent's line, at `at` (ISO 8601), with the paces `asked` for it. */
+export const started = (event: SubagentStarted, at: string, asked?: Asked): CallLine => ({
   kind: "call",
   at,
   sessionID: event.call.sessionID,
@@ -160,15 +132,13 @@ export const started = (event: SubagentStarted, at: string, asked?: Asked, first
   ...(event.child === undefined ? {} : { child: event.child }),
   ...(event.background === undefined ? {} : { background: event.background }),
   ...(event.description === undefined ? {} : { description: event.description }),
-  ...(event.fallback === undefined ? {} : { fallback: event.fallback }),
   ...(event.lowered === undefined ? {} : { lowered: event.lowered }),
   ...fastOf(event.fast),
   ...admissions(asked),
-  ...firstOf(first),
 })
 
-/** A latched subagent's line: the paces `asked` for it, why it left the planner's first model, what holds it, why, and when it opens. */
-export const latched = (event: SubagentLatched, at: string, asked?: Asked, first?: FirstRecord): CallLine => ({
+/** A latched subagent's line: the paces `asked` for it, what holds it, why, and when it opens. */
+export const latched = (event: SubagentLatched, at: string, asked?: Asked): CallLine => ({
   kind: "latched",
   at,
   sessionID: event.call.sessionID,
@@ -180,11 +150,9 @@ export const latched = (event: SubagentLatched, at: string, asked?: Asked, first
   ...(event.model === undefined ? {} : { model: event.model }),
   ...(event.child === undefined ? {} : { child: event.child }),
   ...(event.description === undefined ? {} : { description: event.description }),
-  ...(event.fallback === undefined ? {} : { fallback: event.fallback }),
   ...(event.lowered === undefined ? {} : { lowered: event.lowered }),
   ...fastOf(event.fast),
   ...admissions(asked),
-  ...firstOf(first),
   hold: event.hold,
   why: event.why,
   opens: new Date(event.opensAt).toISOString(),

@@ -255,13 +255,13 @@ seeded("worker ceiling: under a root at max, the untyped worker runs at its mode
   }),
 )
 
-seeded("compaction: on a 1M model, a planner session at 350k compacts at the 400k window; a worker session at 200k does not", ({ seed, expect }) =>
+seeded("compaction: on a 1M model, a implementor session at 350k compacts at the 400k window; a worker session at 200k does not", ({ seed, expect }) =>
   Effect.gen(function* () {
-    // The 400k window's ceiling is 340k (less its 15% reserve): the planner's 350k is over it, far under the model's
+    // The 400k window's ceiling is 340k (less its 15% reserve): the implementor's 350k is over it, far under the model's
     // own 850k; the worker's 200k is under it, and over the 170k a 200k window would compact at.
-    const run = yield* boot(seed, { now: WEDNESDAY, pace: "none", codex: "unpaced", tokens: { planner: 350_000, worker: 200_000 } })
+    const run = yield* boot(seed, { now: WEDNESDAY, pace: "none", codex: "unpaced", tokens: { implementor: 350_000, worker: 200_000 } })
     const sessions: Record<string, string> = {}
-    for (const agent of ["planner", "worker"]) {
+    for (const agent of ["implementor", "worker"]) {
       const id = yield* run.world.session(WORK, { agent })
       yield* run.world.prompt(id, `${agent}: first`)
       yield* run.world.until(run.rested, 60_000)
@@ -271,11 +271,11 @@ seeded("compaction: on a 1M model, a planner session at 350k compacts at the 400
     }
     const messages = (agent: string) => run.world.messages(sessions[agent] ?? "")
     const compactions = (agent: string) => messages(agent).filter((message): message is Extract<World.Message, { readonly type: "compaction" }> => message.type === "compaction")
-    expect(run.world.sessions.get(sessions.planner ?? "")?.agent).toBe("planner")
-    expect(compactions("planner").map(({ status, reason }) => ({ status, reason }))).toEqual([{ status: "completed", reason: "auto" }])
-    // The planner's second turn went on from the summary: its answer follows the compaction.
-    expect(messages("planner").at(-1)?.type).toBe("assistant")
-    expect(messages("planner").findIndex((message) => message.type === "compaction")).toBeLessThan(messages("planner").length - 1)
+    expect(run.world.sessions.get(sessions.implementor ?? "")?.agent).toBe("implementor")
+    expect(compactions("implementor").map(({ status, reason }) => ({ status, reason }))).toEqual([{ status: "completed", reason: "auto" }])
+    // The implementor's second turn went on from the summary: its answer follows the compaction.
+    expect(messages("implementor").at(-1)?.type).toBe("assistant")
+    expect(messages("implementor").findIndex((message) => message.type === "compaction")).toBeLessThan(messages("implementor").length - 1)
     expect(compactions("worker")).toEqual([])
     // The compaction request carried the keep-list after the conversation, right before the summary prompt, not in
     // its system, so its prefix is the normal request's and stays cached; no other request carried it.
@@ -283,16 +283,16 @@ seeded("compaction: on a 1M model, a planner session at 350k compacts at the 400
     const keeping = run.seen.filter((request) => request.text.includes(KEEP))
     expect(keeping.length).toBe(1)
     const compaction = keeping[0]
-    expect(compaction?.task).toBe("planner: first")
+    expect(compaction?.task).toBe("implementor: first")
     expect(compaction?.last).toContain(SUMMARIZE)
-    // Every message the planner's request before it sent opens the compaction request unchanged, and the keep-list
+    // Every message the implementor's request before it sent opens the compaction request unchanged, and the keep-list
     // comes after them, right before the summary prompt.
     const asked = run.seen.filter((request) => request.kind !== "title")
     const before = asked[asked.indexOf(compaction ?? asked[0]!) - 1]
-    expect(before?.task).toBe("planner: first")
+    expect(before?.task).toBe("implementor: first")
     expect(compaction?.text.startsWith(before?.text ?? "-")).toBe(true)
     expect(compaction?.text.slice((before?.text ?? "").length, -SUMMARIZE.length)).toContain(KEEP)
-    expect(jsonOf(messages("planner"))).toContain(SUMMARY.split("\n")[1])
+    expect(jsonOf(messages("implementor"))).toContain(SUMMARY.split("\n")[1])
   }),
 )
 

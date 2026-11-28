@@ -47,10 +47,10 @@ describe("the guard's routing", () => {
     for (const name of ["general", "general-purpose", "claude", "status:general"])
       expect(route(name)).toEqual({ agent: "worker", reason: "general" })
     expect(route("orchestrate-reviewer")).toEqual({ agent: "verifier", reason: "renamed" })
-    for (const role of ["planner", "implementor", "verifier", "worker"])
+    for (const role of ["implementor", "verifier", "worker"])
       expect(route(`orchestrate-${role}`)).toEqual({ agent: role, reason: "renamed" })
     expect(route("explore")).toEqual({ agent: "explore", reason: "kept" })
-    expect(route("planner")).toEqual({ agent: "planner", reason: "kept" })
+    expect(route("implementor")).toEqual({ agent: "implementor", reason: "kept" })
   })
 
   test("with the full-agent escape, a general call runs as asked", () => {
@@ -64,19 +64,19 @@ describe("the guard's routing", () => {
       expect(route(asked, false, "verifier bite-19493 r3")).toEqual({ agent: "verifier", reason: "described" })
       expect(route(asked, false, "pkg-lower implementor")).toEqual({ agent: "implementor", reason: "described" })
       expect(route(asked, false, "closure-flake verifier r1 (Opus)")).toEqual({ agent: "verifier", reason: "described" })
-      expect(route(asked, false, "planner hsdaily r1")).toEqual({ agent: "planner", reason: "described" })
+      expect(route(asked, false, "implementor hsdaily r1")).toEqual({ agent: "implementor", reason: "described" })
     }
   })
 
   test("a role only mentioned in prose stays with the worker", () => {
     expect(route("general", false, "Fix the verifier's timeout")).toEqual({ agent: "worker", reason: "general" })
-    expect(route(undefined, false, "Ask the planner about X")).toEqual({ agent: "worker", reason: "untyped" })
-    expect(route("worker", false, "std-1 wave planner (read-only)")).toEqual({ agent: "worker", reason: "kept" })
+    expect(route(undefined, false, "Ask the verifier about X")).toEqual({ agent: "worker", reason: "untyped" })
+    expect(route("worker", false, "std-1 wave verifier (read-only)")).toEqual({ agent: "worker", reason: "kept" })
   })
 
   test("an agent asked by name stays as asked, whatever the description says; so does the full-agent escape's general", () => {
     expect(route("implementor", false, "verifier pkg-lower r1")).toEqual({ agent: "implementor", reason: "kept" })
-    expect(route("explore", false, "planner hsdaily r1")).toEqual({ agent: "explore", reason: "kept" })
+    expect(route("explore", false, "implementor hsdaily r1")).toEqual({ agent: "explore", reason: "kept" })
     expect(route("orchestrate-reviewer", false, "implementor x r1")).toEqual({ agent: "verifier", reason: "renamed" })
     expect(route("general", true, "verifier pkg-lower r1")).toEqual({ agent: "general", reason: "kept" })
     expect(route(undefined, true, "verifier pkg-lower r1")).toEqual({ agent: "general", reason: "kept" })
@@ -84,14 +84,15 @@ describe("the guard's routing", () => {
 
   test("a call names no particular agent when untyped, general or the worker", () => {
     for (const asked of [undefined, null, "", "general", "claude", "status:general", "worker"]) expect(unspecific(asked)).toBe(true)
-    for (const asked of ["planner", "verifier", "explore", "orchestrate-reviewer"]) expect(unspecific(asked)).toBe(false)
+    for (const asked of ["implementor", "verifier", "explore", "orchestrate-reviewer"]) expect(unspecific(asked)).toBe(false)
   })
 })
 
-describe("the Codex fallback", () => {
-  test("only a planner has a fallback: sol at high; verification admits only Opus", () => {
+describe("the role models", () => {
+  test("no role has a fallback; verification admits only Opus", () => {
     expect(roleModels("verifier")).toEqual({ kind: "verification", primary: { providers: ["anthropic"], family: "claude-opus" } })
     expect(roleModels("orchestrate-reviewer")).toEqual(roleModels("verifier"))
-    expect(roleModels("planner")).toEqual({ kind: "planning", fallback: { family: "gpt-sol", variant: "high" } })
+    expect(roleModels("implementor")).toEqual({ kind: "implementation", offCodex: { providers: ["anthropic"], family: "claude-opus" } })
+    expect(roleModels("worker")).toEqual({ kind: "inherited" })
   })
 })

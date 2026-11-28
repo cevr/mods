@@ -231,8 +231,8 @@ export const modelsLaws = (name: string, layer: (world: ModelsWorld) => Layer.La
         layer({ model, variants: ["high", "low"] }),
         Effect.gen(function* () {
           const models = yield* Models
-          expect(yield* models.base("ses_law", "planner")).toEqual(model)
-          expect(yield* models.variant("ses_law", "planner", "high")).toBe("anthropic/claude-haiku#high")
+          expect(yield* models.base("ses_law", "implementor")).toEqual(model)
+          expect(yield* models.variant("ses_law", "implementor", "high")).toBe("anthropic/claude-haiku#high")
         }),
       ))
 
@@ -248,7 +248,7 @@ export const modelsLaws = (name: string, layer: (world: ModelsWorld) => Layer.La
       check(
         layer({ model, variants: ["low"] }),
         Effect.gen(function* () {
-          expect(yield* (yield* Models).variant("ses_law", "planner", "high")).toBeUndefined()
+          expect(yield* (yield* Models).variant("ses_law", "implementor", "high")).toBeUndefined()
         }),
       ))
 
@@ -257,8 +257,8 @@ export const modelsLaws = (name: string, layer: (world: ModelsWorld) => Layer.La
         layer({ variants: ["high"] }),
         Effect.gen(function* () {
           const models = yield* Models
-          expect(yield* models.base("ses_law", "planner")).toBeUndefined()
-          expect(yield* models.variant("ses_law", "planner", "high")).toBeUndefined()
+          expect(yield* models.base("ses_law", "implementor")).toBeUndefined()
+          expect(yield* models.variant("ses_law", "implementor", "high")).toBeUndefined()
         }),
       ))
 
@@ -429,7 +429,7 @@ export type CodexWorld = ReadonlyArray<{ readonly model: string; readonly role: 
 export const codexAdmissionLaws = (name: string, layer: (world: CodexWorld) => Layer.Layer<CodexAdmission>) =>
   describe(`${name} keeps the CodexAdmission laws`, () => {
     const world: CodexWorld = [
-      { model: "gpt-5", role: "planner", answer: { ok: true, measured: true, reason: "room for 3" } },
+      { model: "gpt-5", role: "implementor", answer: { ok: true, measured: true, reason: "room for 3" } },
       {
         model: "gpt-5",
         role: "none",
@@ -456,7 +456,7 @@ export const codexAdmissionLaws = (name: string, layer: (world: CodexWorld) => L
       check(
         layer(world),
         Effect.gen(function* () {
-          const reply = yield* (yield* CodexAdmission).admit("gpt-5-unlisted", "planner")
+          const reply = yield* (yield* CodexAdmission).admit("gpt-5-unlisted", "implementor")
           expect(reply._tag).toBe("FailedOpen")
           expect(reply._tag === "FailedOpen" ? reply.why : "").not.toBe("")
         }),
@@ -613,15 +613,13 @@ export const unitLogsLaws = (name: string, make: Effect.Effect<UnitLogsProbe, ne
         Effect.gen(function* () {
           const logs = yield* UnitLogs
           const dir = yield* probe.make("tmp/orchestrate/web/auth")
-          yield* logs.append(dir, { unit: "auth", to: "plan", round: 1, note: "" })
           yield* logs.append(dir, { unit: "auth", to: "implement", round: 1, note: "spec.md" })
           yield* logs.append(dir, { unit: "auth", to: "implement", round: 1, note: "spec.md" })
           yield* logs.append(dir, { unit: "auth", to: "ready", round: 1, note: "round-1-request.md ready" })
           yield* logs.append(dir, { unit: "auth", to: "implement", round: 2, note: "round-1-findings.md" })
           yield* logs.append(dir, { unit: "auth", to: "ready", round: 1, note: "late" })
           expect(yield* probe.moves(dir)).toEqual([
-            "new → plan r1",
-            "plan → implement r1 spec.md",
+            "new → implement r1 spec.md",
             "implement → ready r1 round-1-request.md ready",
             "ready → implement r2 round-1-findings.md",
           ])
@@ -631,7 +629,7 @@ export const unitLogsLaws = (name: string, make: Effect.Effect<UnitLogsProbe, ne
     test("a move for a dir that is gone fails nothing", () =>
       scoped(() =>
         Effect.gen(function* () {
-          yield* (yield* UnitLogs).append("/nonexistent/loop-probe-x/auth", { unit: "auth", to: "plan", round: 1, note: "" })
+          yield* (yield* UnitLogs).append("/nonexistent/loop-probe-x/auth", { unit: "auth", to: "implement", round: 1, note: "" })
         }),
       ))
   })
@@ -743,10 +741,10 @@ export const steerLaws = (
       await check(
         probe.layer,
         Effect.gen(function* () {
-          yield* (yield* Steer).nudge("root", "idle with units in plan, implement or verify: alpha; start them or name what you wait on.")
+          yield* (yield* Steer).nudge("root", "idle with units in implement or verify: alpha; start them or name what you wait on.")
         }),
       )
-      expect(probe.sent()).toEqual([{ sessionID: "root", line: "idle with units in plan, implement or verify: alpha; start them or name what you wait on." }])
+      expect(probe.sent()).toEqual([{ sessionID: "root", line: "idle with units in implement or verify: alpha; start them or name what you wait on." }])
     })
 
     test("a nudge the host refuses fails, saying why", () =>

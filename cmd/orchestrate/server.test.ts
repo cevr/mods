@@ -42,9 +42,6 @@ import * as OpenCodePoolPace from "@dotfiles/opencode-orchestrate/opencode/pool-
 import * as OpenCodeRuns from "@dotfiles/opencode-orchestrate/opencode/runs"
 import * as OpenCodeSteer from "@dotfiles/opencode-orchestrate/opencode/steer"
 import { parseModel, type Pace } from "@dotfiles/opencode-orchestrate/pace"
-import { NO_INFLIGHT, poolPace } from "@dotfiles/opencode-pool/pace"
-import type { AccountStatus } from "@dotfiles/opencode-pool/status"
-import { formatNotificationTime } from "@dotfiles/decider/notification-time"
 import { definitions, ORCHESTRATOR, orchestrator } from "@dotfiles/opencode-orchestrate/role"
 import { KNOWLTON, rest } from "@dotfiles/opencode-orchestrate/sabbath"
 import { type Offered, RootHolds } from "@dotfiles/opencode-orchestrate/service"
@@ -396,20 +393,20 @@ describe("the guard", () => {
       Effect.gen(function* () {
         const model = { providerID: "anthropic", id: "claude" }
         const offered = yield* start({ now: WEDNESDAY }, { model, variants: ["medium"] })
-        expect((yield* offered.call("subagent", "root", { agent: "orchestrate-planner", model: "" })).input).toEqual({
-          agent: "planner",
+        expect((yield* offered.call("subagent", "root", { agent: "orchestrate-implementor", model: "" })).input).toEqual({
+          agent: "implementor",
           model: "anthropic/claude#medium",
         })
         expect(offered.logged()).toEqual([
-          '{"kind":"call","sessionID":"root","callID":"call","from":"build","asked":"orchestrate-planner","agent":"planner","reason":"renamed","model":"anthropic/claude#medium","pace":{"ok":true,"measured":false,"reason":"provider is not pooled"}}',
+          '{"kind":"call","sessionID":"root","callID":"call","from":"build","asked":"orchestrate-implementor","agent":"implementor","reason":"renamed","model":"anthropic/claude#medium","pace":{"ok":true,"measured":false,"reason":"provider is not pooled"}}',
         ])
         // A model the call names is kept; so is the model's own effort when it has no such variant.
-        expect((yield* offered.call("subagent", "root", { agent: "planner", model: "openai/gpt#low" })).input).toEqual({
-          agent: "planner",
-          model: "openai/gpt#low",
+        expect((yield* offered.call("subagent", "root", { agent: "implementor", model: "google/gemini#low" })).input).toEqual({
+          agent: "implementor",
+          model: "google/gemini#low",
         })
         const plain = yield* start({ now: WEDNESDAY }, { model })
-        expect((yield* plain.call("subagent", "root", { agent: "planner" })).input).toEqual({ agent: "planner" })
+        expect((yield* plain.call("subagent", "root", { agent: "implementor" })).input).toEqual({ agent: "implementor" })
       }),
     ))
 
@@ -573,15 +570,15 @@ describe("the pace", () => {
           return { ok: false, measured: true, reason: "weekly pace" }
         }
         const plugin = yield* start({ now: WEDNESDAY }, { codex, refuse: "no wakes" })
-        const held = yield* plugin.call("subagent", "root", { agent: "planner", model: "openai/gpt-5#high" })
+        const held = yield* plugin.call("subagent", "root", { agent: "worker", model: "openai/gpt-5#high" })
         expect(held.refused?.message).toStartWith(
           `orchestrate: the Codex account's pace holds this agent. weekly pace. It opens about Nov 4, 2026, 10:01:00 AM EST [2026-11-04T15:01:00Z];`,
         )
         expect((yield* plugin.call("subagent", "root", { agent: "explore", model: "openai/gpt-5" })).refused).toBeDefined()
-        expect(asked).toEqual(["gpt-5 planner", "gpt-5 none"])
+        expect(asked).toEqual(["gpt-5 worker", "gpt-5 none"])
         // With `codex: false` the pool answers for every provider; it has no hold here.
         const pooled = yield* start({ now: WEDNESDAY, codex: false }, { codex })
-        expect((yield* pooled.call("subagent", "root", { agent: "planner", model: "openai/gpt-5" })).refused).toBeUndefined()
+        expect((yield* pooled.call("subagent", "root", { agent: "worker", model: "openai/gpt-5" })).refused).toBeUndefined()
         expect(asked).toHaveLength(2)
       }),
     ))
@@ -599,20 +596,20 @@ describe("the pace", () => {
           { now: WEDNESDAY, codex: { pool: true } },
           { codex, pool: { openai: { ok: false, measured: true, reason, retryAt: now + 120_000 } }, refuse: "no wakes" },
         )
-        const refused = (yield* held.call("subagent", "root", { agent: "planner", model: "openai/gpt-5#high" })).refused
+        const refused = (yield* held.call("subagent", "root", { agent: "worker", model: "openai/gpt-5#high" })).refused
         expect(refused?.message).toStartWith(
           `orchestrate: the Codex account's pace holds this agent. ${reason}. It opens about Nov 4, 2026, 10:02:00 AM EST [2026-11-04T15:02:00Z];`,
         )
         // A pool that has no measure of it (no ChatGPT login read) leaves it to the script.
         const unmeasured = yield* start({ now: WEDNESDAY, codex: { pool: true } }, { codex, pool: { openai: { ok: true, measured: false, reason: "no pooled account readings" } } })
-        expect((yield* unmeasured.call("subagent", "root", { agent: "planner", model: "openai/gpt-5" })).refused).toBeUndefined()
+        expect((yield* unmeasured.call("subagent", "root", { agent: "worker", model: "openai/gpt-5" })).refused).toBeUndefined()
         const open = yield* start({ now: WEDNESDAY, codex: { pool: true } }, { codex, pool: { openai: { ok: true, measured: true, reason: "within" } } })
-        expect((yield* open.call("subagent", "root", { agent: "planner", model: "openai/gpt-5" })).refused).toBeUndefined()
-        expect(asked).toEqual(["gpt-5 planner"])
+        expect((yield* open.call("subagent", "root", { agent: "worker", model: "openai/gpt-5" })).refused).toBeUndefined()
+        expect(asked).toEqual(["gpt-5 worker"])
         // Without `codex.pool` the script alone answers: the pool's hold is not asked.
         const scripted = yield* start({ now: WEDNESDAY }, { codex, pool: { openai: { ok: false, measured: true, reason, retryAt: now + 120_000 } } })
-        expect((yield* scripted.call("subagent", "root", { agent: "planner", model: "openai/gpt-5" })).refused).toBeUndefined()
-        expect(asked).toEqual(["gpt-5 planner", "gpt-5 planner"])
+        expect((yield* scripted.call("subagent", "root", { agent: "worker", model: "openai/gpt-5" })).refused).toBeUndefined()
+        expect(asked).toEqual(["gpt-5 worker", "gpt-5 worker"])
       }),
     ))
 
@@ -630,7 +627,7 @@ describe("the pace", () => {
           },
         )
         expect((yield* plugin.call("subagent", "root", { agent: "explore" })).refused).toBeUndefined()
-        expect((yield* plugin.call("subagent", "root", { agent: "planner", model: "openai/gpt-5" })).refused).toBeUndefined()
+        expect((yield* plugin.call("subagent", "root", { agent: "worker", model: "openai/gpt-5" })).refused).toBeUndefined()
         const held = yield* plugin.call("subagent", "root", { agent: "explore", model: "sim/model" })
         expect(held.refused).toBeUndefined()
         expect(held.input).toMatchObject({ sessionID: "ses_latched1" })
@@ -648,8 +645,8 @@ describe("the call line's admission", () => {
   /** The admission fields of the log's one line. */
   const admission = (logged: ReadonlyArray<string>) => {
     expect(logged).toHaveLength(1)
-    const { pace, codex, fallbackPace, fallbackCodex } = JSON.parse(logged[0]!) as Record<string, unknown>
-    return Object.fromEntries(Object.entries({ pace, codex, fallbackPace, fallbackCodex }).filter(([, value]) => value !== undefined))
+    const { pace, codex } = JSON.parse(logged[0]!) as Record<string, unknown>
+    return Object.fromEntries(Object.entries({ pace, codex }).filter(([, value]) => value !== undefined))
   }
 
   test("a start a measured pace admitted says so", () =>
@@ -685,13 +682,13 @@ describe("the call line's admission", () => {
     scenario(
       Effect.gen(function* () {
         const silent = yield* start({ now: WEDNESDAY }, {})
-        expect((yield* silent.call("subagent", "root", { agent: "planner", model: "openai/gpt-5" })).refused).toBeUndefined()
+        expect((yield* silent.call("subagent", "root", { agent: "worker", model: "openai/gpt-5" })).refused).toBeUndefined()
         expect(admission(silent.logged())).toEqual({ codex: { failOpen: "no admission line (exit 2)" } })
         const unmeasured = yield* start(
           { now: WEDNESDAY, codex: { pool: true } },
           { pool: { openai: { ok: true, measured: false, reason: "no pooled account readings" } }, codex: () => ({ ok: true, measured: true, reason: "room for 3" }) },
         )
-        expect((yield* unmeasured.call("subagent", "root", { agent: "planner", model: "openai/gpt-5" })).refused).toBeUndefined()
+        expect((yield* unmeasured.call("subagent", "root", { agent: "worker", model: "openai/gpt-5" })).refused).toBeUndefined()
         expect(admission(unmeasured.logged())).toEqual({
           pace: { ok: true, measured: false, reason: "no pooled account readings" },
           codex: { ok: true, measured: true, reason: "room for 3" },
@@ -955,7 +952,7 @@ describe("a latch", () => {
     ))
 })
 
-describe("Opus first, Codex second", () => {
+describe("a held start latches on its own model; Codex never implements", () => {
   const now = Date.parse(WEDNESDAY)
   const model = { providerID: "anthropic", id: "claude-opus" }
   const held = { anthropic: { ok: false, measured: true, reason: "all pool accounts are held", retryAt: now + 600_000 } }
@@ -968,8 +965,6 @@ describe("Opus first, Codex second", () => {
     asked.push(`${id} ${role}`)
     return { ok: true, measured: true, reason: "scripted room" }
   }
-  const NOTE = "orchestrate: this agent runs on openai/gpt-6.1-sol#high, the Codex fallback (anthropic/claude-opus#medium held: all pool accounts are held)."
-
   const SOL_MODEL = "openai/gpt-6.1-sol#high"
   const EXPLICIT_OPUS = "anthropic/claude-opus#high"
   const SOL_PARENT = { providerID: "openai", id: "gpt-6.1-sol" }
@@ -1086,37 +1081,6 @@ describe("Opus first, Codex second", () => {
       }),
     ))
 
-  test("a held planner with room on Codex starts on newest sol at high, logged and told to the parent", () =>
-    scenario(
-      Effect.gen(function* () {
-        const asked: Array<string> = []
-        const started: Array<string> = []
-        const plugin = yield* start({ now: WEDNESDAY }, { model, variants: ["medium"], others: codexOffered, codex: admits(asked), pool: held, started })
-        const call = yield* plugin.call("subagent", "root", { agent: "planner", description: "planner sso r1", prompt: "plan it", background: true })
-        expect(call).toEqual({
-          refused: undefined,
-          input: { agent: "planner", description: "planner sso r1", prompt: "plan it", background: true, model: "openai/gpt-6.1-sol#high" },
-        })
-        expect(asked).toEqual(["gpt-6.1-sol planner"])
-        expect(plugin.kept).toEqual([])
-        // The pool counts it on the provider it started on.
-        expect(started).toEqual(["openai"])
-        expect(plugin.logged()).toEqual([
-          '{"kind":"call","sessionID":"root","callID":"call","from":"build","asked":"planner","agent":"planner","reason":"kept","model":"openai/gpt-6.1-sol#high","background":true,"description":"planner sso r1","fallback":"anthropic/claude-opus#medium held: all pool accounts are held","pace":{"ok":false,"measured":true,"reason":"all pool accounts are held"},"fallbackCodex":{"ok":true,"measured":true,"reason":"scripted room"}}',
-        ])
-        // The parent reads where it ran and why first, once.
-        const answer = yield* plugin.runTool(call.input)
-        expect(plugin.ran).toHaveLength(1)
-        expect(answer.content).toBe(`${NOTE}\nworking`)
-        // A kernel cell's handle reads the note and the model as data (mods/kernel/worker/subagent-handle.ts).
-        expect(answer.output).toEqual({ sessionID: "ses_ran", status: "running", output: `${NOTE}\nworking`, note: NOTE, model: "openai/gpt-6.1-sol#high" })
-        // The tool's output schema keeps them: the kernel encodes a result by it before a cell reads it.
-        const output = plugin.subagent.output
-        expect(output && Schema.encodeUnknownSync(output)(answer.output)).toEqual(answer.output)
-        expect((yield* plugin.runTool(call.input)).content).toBe("working")
-      }),
-    ), hangGuard("short-fixture"))
-
   test("Codex never implements: a held implementor latches on Opus, mechanical or not, and Codex is never asked", () =>
     scenario(
       Effect.gen(function* () {
@@ -1140,7 +1104,7 @@ describe("Opus first, Codex second", () => {
       }),
     ))
 
-  test("Codex never implements, whatever the codex option says: over fallback on, off or on other providers, a new or continued implementor naming any Codex model runs off it", () =>
+  test("Codex never implements, whatever the codex option says: with Codex on, off or on other providers, a new or continued implementor naming any Codex model runs off it", () =>
     scenario(
       Effect.gen(function* () {
         // no-codex-impl r1 M1 (batch c): with `codex: false` the prohibition read an empty provider list.
@@ -1252,7 +1216,7 @@ describe("Opus first, Codex second", () => {
       }),
     ))
 
-  test("a verifier naming its own Opus latches on exactly that model; a planner keeps its old chain", () =>
+  test("a verifier naming its own Opus latches on exactly that model; one naming its role's own model latches as an unnamed start does", () =>
     scenario(
       Effect.gen(function* () {
         const asked: Array<string> = []
@@ -1262,10 +1226,10 @@ describe("Opus first, Codex second", () => {
         expect(asked).toEqual([])
         expect(plugin.kept[0]?.context).toEqual({ reason: "kept" })
         expect(plugin.logged()[0]).toContain('"kind":"latched"')
-        // Held on both, it latches as an unnamed start does, and the latch keeps the reason.
+        // A role naming its own model latches as an unnamed start does, and the latch keeps the reason.
         const both = yield* start({ now: WEDNESDAY }, { model, others: codexOffered, codex: () => ({ ok: false, measured: true, reason: "5h pace", retryAt: now + 900_000 }), pool: held })
-        yield* both.call("subagent", "root", { agent: "planner", model: "claude-opus#high", prompt: "x" })
-        expect(both.kept[0]!.context).toEqual({ reason: "model-dropped", models: { primary: "anthropic/claude-opus", fallback: "openai/gpt-6.1-sol#high" } })
+        yield* both.call("subagent", "root", { agent: "implementor", model: "claude-opus#high", prompt: "x" })
+        expect(both.kept[0]!.context).toEqual({ reason: "model-dropped" })
       }),
     ), hangGuard("short-fixture"))
 
@@ -1274,9 +1238,9 @@ describe("Opus first, Codex second", () => {
       Effect.gen(function* () {
         const asked: Array<string> = []
         const off = yield* start({ now: WEDNESDAY, codex: false }, { model, others: codexOffered, codex: admits(asked), pool: held })
-        expect((yield* off.call("subagent", "root", { agent: "planner", prompt: "x" })).input).toMatchObject({ sessionID: "ses_latched1" })
+        expect((yield* off.call("subagent", "root", { agent: "implementor", prompt: "x" })).input).toMatchObject({ sessionID: "ses_latched1" })
         const none = yield* start({ now: WEDNESDAY }, { model, codex: admits(asked), pool: held })
-        expect((yield* none.call("subagent", "root", { agent: "planner", prompt: "x" })).input).toMatchObject({ sessionID: "ses_latched1" })
+        expect((yield* none.call("subagent", "root", { agent: "implementor", prompt: "x" })).input).toMatchObject({ sessionID: "ses_latched1" })
         expect(asked).toEqual([])
       }),
     ))
@@ -1286,373 +1250,10 @@ describe("Opus first, Codex second", () => {
       Effect.gen(function* () {
         const asked: Array<string> = []
         const friday = yield* start({ now: FRIDAY_EVENING }, { model, others: codexOffered, codex: admits(asked), pool: held })
-        const call = yield* friday.call("subagent", "root", { agent: "planner", prompt: "x" })
+        const call = yield* friday.call("subagent", "root", { agent: "implementor", prompt: "x" })
         expect(call.input).toMatchObject({ model: "anthropic/claude-opus", sessionID: "ses_latched1" })
         expect(friday.kept[0]).toMatchObject({ hold: "sabbath" })
         expect(asked).toEqual([])
-      }),
-    ))
-
-  test("held on both, it latches on whichever opens first; each open tries Opus before Codex", () =>
-    scenario(
-      Effect.gen(function* () {
-        const kept: Array<LatchAsk & { readonly child: string }> = []
-        const codexHeld = (): Pace => ({ ok: false, measured: true, reason: "5h pace", retryAt: now + 300_000 })
-        const plugin = yield* start({ now: WEDNESDAY }, { model, others: codexOffered, codex: codexHeld, pool: held, kept })
-        const call = yield* plugin.call("subagent", "root", { agent: "planner", description: "plan", prompt: "x" })
-        // Codex opens at +5 min, before the pool's +10: the child is made on sol and latched on Codex's hold.
-        expect(call.input).toMatchObject({ model: "openai/gpt-6.1-sol#high", sessionID: "ses_latched1" })
-        expect(kept[0]).toMatchObject({
-          hold: "pace",
-          reason: "5h pace",
-          subagent: { model: "openai/gpt-6.1-sol#high" },
-          context: { reason: "kept", models: { primary: "anthropic/claude-opus", fallback: "openai/gpt-6.1-sol#high" } },
-        })
-        expect(plugin.logged()[0]).toContain(
-          '"fallback":"anthropic/claude-opus held: all pool accounts are held","pace":{"ok":false,"measured":true,"reason":"all pool accounts are held"},"fallbackCodex":{"ok":false,"measured":true,"reason":"5h pace"},"hold":"pace","why":"5h pace"',
-        )
-        const latch = { kind: "latch", id: "w000001", directory: "/work", setAt: now, ...kept[0]!, child: "ses_latched1" }
-        // At its time Claude has room: it opens on Opus, switching the child's model.
-        const started: Array<string> = []
-        const later = yield* start({ now: WEDNESDAY }, { model, others: codexOffered, codex: codexHeld, started })
-        expect(yield* later.open(latch)).toEqual({ outcome: "opened" })
-        expect(later.ran[0]!.input).toMatchObject({ model: "anthropic/claude-opus", sessionID: "ses_latched1", background: true })
-        expect(started).toEqual(["anthropic"])
-        // Claude still held and Codex with room: it opens on Codex.
-        const codexStarted: Array<string> = []
-        const codexLater = yield* start({ now: WEDNESDAY }, { model, others: codexOffered, codex: admits([]), pool: held, started: codexStarted })
-        expect(yield* codexLater.open(latch)).toEqual({ outcome: "opened" })
-        expect(codexLater.ran[0]!.input).toMatchObject({ model: "openai/gpt-6.1-sol#high" })
-        expect(codexStarted).toEqual(["openai"])
-        expect(codexLater.logged()[0]).toContain('"fallback":"anthropic/claude-opus held: all pool accounts are held"')
-      }),
-    ))
-})
-
-describe("the planner's first model", () => {
-  const now = Date.parse(WEDNESDAY)
-  const model = { providerID: "anthropic", id: "claude-opus" }
-  const fable: Offered = { providerID: "anthropic", id: "claude-fable", family: "claude-fable", variants: [{ id: "medium" }, { id: "max" }] }
-  const sol: Offered = { providerID: "openai", id: "gpt-6.1-sol", family: "gpt-sol", time: { released: 2 }, variants: [{ id: "high" }] }
-  const options = { now: WEDNESDAY, planner: { model: "anthropic/claude-fable" } }
-  const room = () => ({ ok: true, measured: true, reason: "scripted room" })
-  const line = (logged: ReadonlyArray<string>) => JSON.parse(logged[0]!) as Record<string, unknown>
-  const day = 86_400_000
-  /** The pool's own pace over one account: room in its 5-hour and weekly windows, and Fable's week `fableUsed`; each ask recorded in `asked`. */
-  const fablePool = (fableUsed: number, asked: Array<unknown>): OpenCodePoolPace.Ask => {
-    const account: AccountStatus = {
-      credentialID: "a",
-      load: 0,
-      live: 0,
-      noRoom: false,
-      reading: {
-        at: now,
-        windows: [
-          { name: "5h", utilization: 0.1, resetAt: now + 3_600_000 },
-          { name: "7d", utilization: 0.1, resetAt: now + 3 * day },
-          { name: "7d:Fable", utilization: fableUsed, resetAt: now + 2 * day },
-        ],
-      },
-    }
-    return (input) =>
-      Effect.sync(() => {
-        asked.push(input)
-        return poolPace([account], now, NO_INFLIGHT, input.model)
-      })
-  }
-  const FABLE_SPENT =
-    "anthropic/claude-fable#medium held: every pool account is held or has claude-fable's own weekly window (7d:Fable) at 100% used of 100%: " +
-    `a claude-fable start holds at 100% used of 100% there; the first resets ${formatNotificationTime(now + 2 * day)}`
-
-  test("every new planner start runs on the first model at the planner's effort, whatever its description, and its line names it", () =>
-    scenario(
-      Effect.gen(function* () {
-        const plugin = yield* start(options, { model, variants: ["medium"], others: [fable, sol] })
-        const calls = [
-          { agent: "planner", description: "planner billing r1", prompt: "x" },
-          { agent: "planner", description: "planner auth r2", prompt: "x" },
-          { agent: "planner", description: "Plan the export", prompt: "x" },
-          { agent: "planner", prompt: "x" },
-          // Described as a planner, asked as the worker: routed to the role, so it is a planner start.
-          { agent: "worker", description: "planner search r1", prompt: "x" },
-          // Naming the role's own model is naming none.
-          { agent: "planner", description: "planner pay r1", model: "anthropic/claude-opus", prompt: "x" },
-        ]
-        for (const input of calls) expect((yield* plugin.call("subagent", "root", input)).input).toMatchObject({ model: "anthropic/claude-fable#medium" })
-        for (const text of plugin.logged()) {
-          const started = JSON.parse(text) as Record<string, unknown>
-          expect(started).toMatchObject({ agent: "planner", model: "anthropic/claude-fable#medium" })
-          expect(started.first).toBeUndefined()
-          expect(started.fallback).toBeUndefined()
-        }
-      }),
-    ))
-
-  test("an implementor, a verifier or a worker never starts on the planner's first model, nor its follow-up", () =>
-    scenario(
-      Effect.gen(function* () {
-        const plugin = yield* start(options, {
-          model,
-          variants: ["high", "medium"],
-          others: [fable, sol],
-          sessions: { impl: { parentID: "root", agent: "implementor" }, check: { parentID: "root", agent: "verifier" } },
-        })
-        const calls = [
-          { agent: "implementor", description: "implementor billing r1", prompt: "x" },
-          { agent: "verifier", description: "verifier batch-1 r1", prompt: "x" },
-          { agent: "worker", description: "implementor auth r1", prompt: "x" },
-          { agent: "worker", description: "verifier batch-2 r1", prompt: "x" },
-          { agent: "worker", description: "Survey the call sites", prompt: "x" },
-          { agent: "general", prompt: "x" },
-          { agent: "implementor", description: "implementor billing r2", prompt: "go on", sessionID: "impl" },
-          { agent: "verifier", description: "verifier batch-1 r1", prompt: "go on", sessionID: "check" },
-        ]
-        for (const input of calls) {
-          const started = yield* plugin.call("subagent", "root", input)
-          expect(String((started.input as Record<string, unknown>).model ?? "")).not.toContain("fable")
-        }
-        for (const text of plugin.logged()) {
-          expect(JSON.parse(text).model ?? "").not.toContain("fable")
-          expect(JSON.parse(text).first).toBeUndefined()
-        }
-      }),
-    ))
-
-  test("a resumed planner keeps its child's model, and a planner naming a model of its own runs on it", () =>
-    scenario(
-      Effect.gen(function* () {
-        const plugin = yield* start(options, { model, variants: ["medium"], others: [fable, sol], sessions: { child: { parentID: "root", agent: "planner" } } })
-        const resumed = yield* plugin.call("subagent", "root", { agent: "planner", description: "planner billing r2", prompt: "go on", sessionID: "child" })
-        expect(resumed.input).toEqual({ agent: "planner", description: "planner billing r2", prompt: "go on", sessionID: "child" })
-        const named = yield* plugin.call("subagent", "root", { agent: "planner", description: "planner billing r1", model: "openai/gpt-6.1-sol", prompt: "x" })
-        expect(named.input).toMatchObject({ model: "openai/gpt-6.1-sol" })
-        for (const text of plugin.logged()) expect(JSON.parse(text).first).toBeUndefined()
-      }),
-    ))
-
-  // The workbox's Ergo root named `model: "anthropic/claude-fable-5-2"` on 11 planner starts (2026-11-12/13): kept as
-  // asked, they ran at Fable's default effort, $20.6 a plan against $5 at medium (dream 2026-11-13, candidate 5).
-  test("a planner naming its first model, at any variant or none, runs on it at the planner's effort; its line says model-dropped", () =>
-    scenario(
-      Effect.gen(function* () {
-        for (const asked of ["anthropic/claude-fable", "anthropic/claude-fable#max", "anthropic/claude-fable#medium", "claude-fable", "claude-fable#max"]) {
-          const plugin = yield* start(options, { model, variants: ["medium"], others: [fable, sol] })
-          const call = yield* plugin.call("subagent", "root", { agent: "planner", description: "planner billing r1", model: asked, prompt: "x" })
-          expect(call.input, asked).toMatchObject({ model: "anthropic/claude-fable#medium" })
-          expect(line(plugin.logged()), asked).toMatchObject({ agent: "planner", reason: "model-dropped", model: "anthropic/claude-fable#medium" })
-        }
-      }),
-    ))
-
-  test("a planner naming another model with no variant runs it at the planner's effort when that model offers it", () =>
-    scenario(
-      Effect.gen(function* () {
-        const sage: Offered = { providerID: "anthropic", id: "claude-sage", family: "claude-sage", variants: [{ id: "medium" }, { id: "high" }] }
-        const plugin = yield* start(options, { model, variants: ["medium"], others: [fable, sol, sage] })
-        const bare = yield* plugin.call("subagent", "root", { agent: "planner", description: "planner billing r1", model: "anthropic/claude-sage", prompt: "x" })
-        expect(bare.input).toMatchObject({ model: "anthropic/claude-sage#medium" })
-        // A variant it names is kept: the orchestrator chose it.
-        const high = yield* plugin.call("subagent", "root", { agent: "planner", description: "planner billing r1", model: "anthropic/claude-sage#high", prompt: "x" })
-        expect(high.input).toMatchObject({ model: "anthropic/claude-sage#high" })
-        // Any other role naming a model keeps it as named.
-        const verifier = yield* plugin.call("subagent", "root", { agent: "verifier", description: "verifier batch-1 r1", model: "anthropic/claude-sage", prompt: "x" })
-        expect(verifier.input).toMatchObject({ model: "anthropic/claude-sage" })
-      }),
-    ))
-
-  test("a host offering the first model without the planner's effort starts the planner on Opus at it, and its line says why", () =>
-    scenario(
-      Effect.gen(function* () {
-        const noMedium: Offered = { ...fable, variants: [{ id: "high" }, { id: "max" }] }
-        for (const asked of [{}, { model: "anthropic/claude-fable" }]) {
-          const plugin = yield* start(options, { model, variants: ["medium"], others: [noMedium, sol] })
-          const call = yield* plugin.call("subagent", "root", { agent: "planner", description: "planner billing r1", prompt: "x", ...asked })
-          expect(call.input).toMatchObject({ model: "anthropic/claude-opus#medium" })
-          expect(line(plugin.logged())).toMatchObject({
-            model: "anthropic/claude-opus#medium",
-            first: { model: "anthropic/claude-fable", fellBack: "anthropic/claude-fable offers no medium" },
-          })
-        }
-      }),
-    ))
-
-  test("every new planner start carries the planner's effort, or its line names why it could not: over what it names and what the host offers", () =>
-    scenario(
-      Effect.gen(function* () {
-        const offers: ReadonlyArray<ReadonlyArray<string>> = [["medium", "max"], ["max"], [], ["low", "medium", "high", "xhigh", "max"]]
-        const names = ["", "anthropic/claude-opus", "anthropic/claude-opus#max", "anthropic/claude-fable", "anthropic/claude-fable#high", "claude-fable"]
-        const onFable = { model: "anthropic/claude-fable#medium" }
-        const onOpus = { model: "anthropic/claude-opus#medium", first: { model: "anthropic/claude-fable", fellBack: "anthropic/claude-fable offers no medium" } }
-        for (const variants of offers)
-          for (const asked of names) {
-            const host: Offered = { ...fable, variants: variants.map((id) => ({ id })) }
-            const plugin = yield* start(options, { model, variants: ["medium"], others: [host, sol] })
-            // An empty model is no model.
-            const call = yield* plugin.call("subagent", "root", { agent: "planner", description: "planner billing r1", prompt: "x", model: asked })
-            const at = `"${asked}" on a Fable offering [${variants.join(",")}]`
-            const ran = Option.match(Option.liftPredicate(variants, (offered) => offered.includes("medium")), { onNone: () => onOpus, onSome: () => onFable })
-            expect(call.input, at).toMatchObject({ model: ran.model })
-            expect(line(plugin.logged()), at).toMatchObject(ran)
-          }
-      }),
-    ))
-
-  test("the account's Fable week is spent and its main windows are free: the planner starts on Opus, and its line says why", () =>
-    scenario(
-      Effect.gen(function* () {
-        const asked: Array<unknown> = []
-        const plugin = yield* start(options, { model, variants: ["medium"], others: [fable, sol], poolAsk: fablePool(1, asked), codex: room })
-        const planner = yield* plugin.call("subagent", "root", { agent: "planner", description: "planner billing r1", prompt: "x" })
-        expect(planner.input).toMatchObject({ model: "anthropic/claude-opus#medium" })
-        const started = line(plugin.logged())
-        expect(started).toMatchObject({
-          model: "anthropic/claude-opus#medium",
-          pace: { ok: true, measured: true },
-          first: { model: "anthropic/claude-fable", fellBack: FABLE_SPENT },
-        })
-        expect(started.fallback).toBeUndefined()
-        // The pool is asked of each model by its bare id, as its windows name models, from the session whose start would wait.
-        expect(asked).toEqual([
-          { providerID: "anthropic", model: "claude-fable", sessionID: "root" },
-          { providerID: "anthropic", model: "claude-opus", sessionID: "root" },
-        ])
-      }),
-    ))
-
-  test("Fable and Opus both held: the planner starts on sol, and its line says why it left each", () =>
-    scenario(
-      Effect.gen(function* () {
-        const held = { anthropic: { ok: false, measured: true, reason: "all pool accounts are held", retryAt: now + 600_000 } }
-        const plugin = yield* start(options, { model, variants: ["medium"], others: [fable, sol], pool: held, codex: room })
-        const planner = yield* plugin.call("subagent", "root", { agent: "planner", description: "planner billing r1", prompt: "x" })
-        expect(planner.input).toMatchObject({ model: "openai/gpt-6.1-sol#high" })
-        expect(line(plugin.logged())).toMatchObject({
-          model: "openai/gpt-6.1-sol#high",
-          fallback: "anthropic/claude-opus#medium held: all pool accounts are held",
-          first: { model: "anthropic/claude-fable", fellBack: "anthropic/claude-fable#medium held: all pool accounts are held" },
-        })
-      }),
-    ))
-
-  test("all three held: the planner latches on Opus with its Codex fallback, and the latch keeps why it left Fable for the line its open writes", () =>
-    scenario(
-      Effect.gen(function* () {
-        const held = { anthropic: { ok: false, measured: true, reason: "all pool accounts are held", retryAt: now + 600_000 } }
-        const codexHeld = () => ({ ok: false, measured: true, reason: "codex week spent", retryAt: now + 900_000 })
-        const plugin = yield* start(options, { model, variants: ["medium"], others: [fable, sol], pool: held, codex: codexHeld })
-        yield* plugin.call("subagent", "root", { agent: "planner", description: "planner auth r1", prompt: "x" })
-        const first = { model: "anthropic/claude-fable", fellBack: "anthropic/claude-fable#medium held: all pool accounts are held" }
-        expect(plugin.kept[0]!.context).toEqual({ reason: "kept", models: { primary: "anthropic/claude-opus#medium", fallback: "openai/gpt-6.1-sol#high" }, first })
-        expect(line(plugin.logged())).toMatchObject({ kind: "latched", model: "anthropic/claude-opus#medium", first })
-        // Opus opens first: the open starts it there, and its line keeps why it left Fable.
-        const later = yield* start(options, { model, variants: ["medium"], others: [fable, sol], codex: codexHeld })
-        const latch = { kind: "latch", id: "w000001", directory: "/work", setAt: now, ...plugin.kept[0]!, child: "ses_latched1" }
-        expect(yield* later.open(latch)).toEqual({ outcome: "opened" })
-        expect(line(later.logged())).toMatchObject({ kind: "call", model: "anthropic/claude-opus#medium", first })
-      }),
-    ))
-
-  test("over the Sabbath a planner latches on its first model until work resumes, as every role latches on its own: no pace asked, never moved to Opus", () =>
-    scenario(
-      Effect.gen(function* () {
-        const asked: Array<unknown> = []
-        const codexAsked: Array<string> = []
-        // Fable's week is spent too: still no pace is asked, and the planner is not moved to Opus.
-        const friday = yield* start(
-          { ...options, now: FRIDAY_EVENING },
-          { model, variants: ["medium"], others: [fable, sol], poolAsk: fablePool(1, asked), codex: (id) => (codexAsked.push(id), room()) },
-        )
-        const call = yield* friday.call("subagent", "root", { agent: "planner", description: "planner billing r1", prompt: "x" })
-        expect(call.input).toMatchObject({ model: "anthropic/claude-fable#medium", sessionID: "ses_latched1" })
-        expect(friday.kept[0]).toMatchObject({ hold: "sabbath", subagent: { model: "anthropic/claude-fable#medium" }, context: { reason: "kept" } })
-        expect(friday.kept[0]!.context).toEqual({ reason: "kept" })
-        const latched = line(friday.logged())
-        expect(latched).toMatchObject({ kind: "latched", agent: "planner", model: "anthropic/claude-fable#medium", hold: "sabbath" })
-        expect(latched.first).toBeUndefined()
-        expect(latched.fallback).toBeUndefined()
-        expect(asked).toEqual([])
-        expect(codexAsked).toEqual([])
-        // An implementor and a verifier latch on their own model the same way.
-        for (const [agent, description] of [["implementor", "implementor billing r1"], ["verifier", "verifier batch-1 r1"]] as const) {
-          const role = yield* friday.call("subagent", "root", { agent, description, prompt: "x" })
-          expect(role.refused, String(role.refused?.message)).toBeUndefined()
-          expect(role.input).toMatchObject({ model: "anthropic/claude-opus#medium" })
-        }
-        expect(friday.kept.map((kept) => kept.hold)).toEqual(["sabbath", "sabbath", "sabbath"])
-        expect(asked).toEqual([])
-      }),
-    ))
-
-  test("once work resumes, a planner latched over the Sabbath opens on its first model, or takes the chain (Opus, then sol) when the pool holds it", () =>
-    scenario(
-      Effect.gen(function* () {
-        const friday = yield* start({ ...options, now: FRIDAY_EVENING }, { model, variants: ["medium"], others: [fable, sol] })
-        yield* friday.call("subagent", "root", { agent: "planner", description: "planner billing r1", prompt: "x" })
-        const latch = { kind: "latch", id: "w000001", directory: "/work", setAt: now, ...friday.kept[0]!, child: "ses_latched1" }
-        // Fable has room: it opens on Fable, with nothing to explain.
-        const free = yield* start(options, { model, variants: ["medium"], others: [fable, sol], poolAsk: fablePool(0.2, []), codex: room })
-        expect(yield* free.open(latch)).toEqual({ outcome: "opened" })
-        expect(free.ran[0]!.input).toMatchObject({ model: "anthropic/claude-fable#medium", sessionID: "ses_latched1" })
-        expect(line(free.logged())).toMatchObject({ kind: "call", model: "anthropic/claude-fable#medium" })
-        expect(line(free.logged()).first).toBeUndefined()
-        // Fable's week spent: it opens on Opus at the planner's effort, and the line says why.
-        const spent = yield* start(options, { model, variants: ["medium"], others: [fable, sol], poolAsk: fablePool(1, []), codex: room })
-        expect(yield* spent.open(latch)).toEqual({ outcome: "opened" })
-        expect(spent.ran[0]!.input).toMatchObject({ model: "anthropic/claude-opus#medium" })
-        expect(line(spent.logged())).toMatchObject({ kind: "call", model: "anthropic/claude-opus#medium", first: { model: "anthropic/claude-fable", fellBack: FABLE_SPENT } })
-        // Fable and Opus held, Codex with room: it opens on sol.
-        const held = { anthropic: { ok: false, measured: true, reason: "all pool accounts are held", retryAt: now + 600_000 } }
-        const both = yield* start(options, { model, variants: ["medium"], others: [fable, sol], pool: held, codex: room })
-        expect(yield* both.open(latch)).toEqual({ outcome: "opened" })
-        expect(both.ran[0]!.input).toMatchObject({ model: "openai/gpt-6.1-sol#high" })
-        expect(line(both.logged())).toMatchObject({
-          model: "openai/gpt-6.1-sol#high",
-          fallback: "anthropic/claude-opus#medium held: all pool accounts are held",
-          first: { model: "anthropic/claude-fable", fellBack: "anthropic/claude-fable#medium held: all pool accounts are held" },
-        })
-      }),
-    ))
-
-  test("a Sabbath planner latch rechecked while the Sabbath still holds latches again on Fable: no pace asked, never moved to Opus", () =>
-    scenario(
-      Effect.gen(function* () {
-        const friday = yield* start({ ...options, now: FRIDAY_EVENING }, { model, variants: ["medium"], others: [fable, sol] })
-        yield* friday.call("subagent", "root", { agent: "planner", description: "planner billing r1", prompt: "x" })
-        const latch = { kind: "latch", id: "w000001", directory: "/work", setAt: now, ...friday.kept[0]!, child: "ses_latched1" }
-        const asked: Array<unknown> = []
-        const codexAsked: Array<string> = []
-        const still = yield* start(
-          { ...options, now: FRIDAY_EVENING },
-          { model, variants: ["medium"], others: [fable, sol], poolAsk: fablePool(1, asked), codex: (id) => (codexAsked.push(id), room()) },
-        )
-        expect(yield* still.open(latch)).toMatchObject({ outcome: "held", hold: "sabbath" })
-        expect(still.ran).toEqual([])
-        const relatched = line(still.logged())
-        expect(relatched).toMatchObject({ kind: "latched", agent: "planner", model: "anthropic/claude-fable#medium", hold: "sabbath" })
-        expect(relatched.first).toBeUndefined()
-        expect(relatched.fallback).toBeUndefined()
-        expect(asked).toEqual([])
-        expect(codexAsked).toEqual([])
-      }),
-    ))
-
-  test("a host that does not offer the first model starts the planner on Opus, saying so", () =>
-    scenario(
-      Effect.gen(function* () {
-        const plugin = yield* start(options, { model, variants: ["medium"] })
-        const call = yield* plugin.call("subagent", "root", { agent: "planner", description: "planner billing r1", prompt: "x" })
-        expect(call.input).toMatchObject({ model: "anthropic/claude-opus#medium" })
-        expect(line(plugin.logged())).toMatchObject({ first: { model: "anthropic/claude-fable", fellBack: "anthropic/claude-fable is not offered" } })
-      }),
-    ))
-
-  test("with no first model set, every planner starts on the role's own model and no line names one", () =>
-    scenario(
-      Effect.gen(function* () {
-        const plugin = yield* start({ now: WEDNESDAY }, { model, variants: ["medium"], others: [fable] })
-        const call = yield* plugin.call("subagent", "root", { agent: "planner", description: "planner billing r1", prompt: "x" })
-        expect(call.input).toMatchObject({ model: "anthropic/claude-opus#medium" })
-        expect(line(plugin.logged()).first).toBeUndefined()
       }),
     ))
 })
@@ -1672,7 +1273,7 @@ describe("the units' logs", () => {
           .map((line) => line.replace(/^\S+Z /, ""))
       : []
 
-  test("a planner's and an implementor's start and hand-back move its unit in the run's log, once each; a verifier's move nothing", () =>
+  test("an implementor's start and hand-back move its unit in the run's log, once each; a verifier's move nothing", () =>
     scenario(
       Effect.gen(function* () {
         const work = yield* checkout
@@ -1685,7 +1286,6 @@ describe("the units' logs", () => {
           {
             sessions: {
               root: { directory: work },
-              planner: handBack("planner", `planner auth r1: ready ${auth}/spec.md`),
               implementor: handBack("implementor", `implementor auth r1: ready ${auth}/round-1-request.md`),
               verifier: handBack("verifier", `verifier auth r1: changes ${auth}/round-1-findings.md`),
               worker: handBack("worker", `implementor auth r1: blocked ${auth}/blocked.md`),
@@ -1694,9 +1294,7 @@ describe("the units' logs", () => {
             },
           },
         )
-        // The planner's prompt names the unit dir; the implementor's names none, so the checkout's runs are searched.
-        yield* plugin.call("subagent", "root", { agent: "planner", description: "planner auth r1", prompt: `Write ${auth}/spec.md from the template.` })
-        yield* plugin.idle("planner")
+        // The implementor's prompt names no unit dir, so the checkout's runs are searched.
         yield* plugin.call("subagent", "root", { agent: "implementor", description: "implementor auth r1", prompt: "Build the spec." })
         yield* plugin.idle("busy")
         yield* plugin.idle("implementor")
@@ -1714,8 +1312,7 @@ describe("the units' logs", () => {
         // The next round, after its batch's verifier asked for changes, moves it on to r2.
         yield* plugin.call("subagent", "root", { sessionID: "implementor", description: "implementor auth r2", prompt: `Fix ${auth}/round-1-findings.md.` })
         expect(moves(auth)).toEqual([
-          "new → plan r1",
-          "plan → implement r1 spec.md",
+          "new → implement r1 spec.md",
           "implement → ready r1 round-1-request.md ready",
           "ready → implement r1 spec.md",
           "implement → implement r2 round-1-findings.md",
@@ -1779,18 +1376,18 @@ describe("the units' logs", () => {
         const kept: Array<LatchAsk & { readonly child: string }> = []
         const sessions = { root: { directory: work } }
         const plugin = yield* start({ now: WEDNESDAY }, { model, pool: held, kept, sessions })
-        yield* plugin.call("subagent", "root", { agent: "planner", description: "planner auth r1", prompt: "Plan it." })
+        yield* plugin.call("subagent", "root", { agent: "implementor", description: "implementor auth r1", prompt: "Build it." })
         expect(moves(auth)).toEqual([])
         const later = yield* start({ now: WEDNESDAY }, { model, sessions })
         const latch = { kind: "latch", id: "w000001", directory: work, setAt: now, ...kept[0]!, child: kept[0]!.child }
         expect(yield* later.open(latch)).toEqual({ outcome: "opened" })
-        expect(moves(auth)).toEqual(["new → plan r1"])
+        expect(moves(auth)).toEqual(["new → implement r1 spec.md"])
       }),
     ))
 })
 
 describe("an idle root with units to move or to land", () => {
-  const LINE = "idle with units in plan, implement or verify: closure-flake, pkg-lower; start them or name what you wait on."
+  const LINE = "idle with units in implement or verify: closure-flake, pkg-lower; start them or name what you wait on."
   const world = {
     sessions: { root: {}, child: { parentID: "root" } },
     steps: { root: ["closure-flake"] },
@@ -1799,11 +1396,11 @@ describe("an idle root with units to move or to land", () => {
         name: "p5",
         units: [
           { unit: "closure-flake", state: "implement" },
-          { unit: "pkg-lower", state: "plan" },
+          { unit: "pkg-lower", state: "implement" },
           { unit: "parser", state: "merged abc1234" },
         ],
       },
-      { name: "theirs", units: [{ unit: "audio", state: "plan" }] },
+      { name: "theirs", units: [{ unit: "audio", state: "implement" }] },
     ],
   }
 
@@ -2074,7 +1671,7 @@ describe("the agents", () => {
         // The roles' transform alone: the question tools' swap is a second one (cmd/orchestrate/asking.sim.test.ts).
         const plugin = yield* start({ now: WEDNESDAY, subagents: "owner" })
         const agents: Record<string, EditedAgent> = {}
-        for (const [id, mode] of [["build", "primary"], ["explore", "subagent"], ["planner", "subagent"], ["worker", "subagent"]] as const)
+        for (const [id, mode] of [["build", "primary"], ["explore", "subagent"], ["verifier", "subagent"], ["worker", "subagent"]] as const)
           agents[id] = { id, mode, permissions: [], request: { settings: {} } }
         agents.hidden = { id: "hidden", mode: "primary", hidden: true, permissions: [], request: { settings: {} } }
         agents.build!.permissions.push({ action: "question", resource: "*", effect: "allow" })
@@ -2103,11 +1700,11 @@ describe("the agents", () => {
         expect(agents.orchestrator!.permissions).not.toBe(agents.build!.permissions)
         expect(agents.hidden!.request.settings.compactionWindow).toBeUndefined()
         expect(agents.explore!.request.settings.compactionWindow).toBeUndefined()
-        expect(agents.planner).toMatchObject({
-          description: definitions.planner.description,
-          system: definitions.planner.system,
+        expect(agents.verifier).toMatchObject({
+          description: definitions.verifier.description,
+          system: definitions.verifier.system,
           mode: "subagent",
-          permissions: definitions.planner.permissions,
+          permissions: definitions.verifier.permissions,
           request: { settings: { compactionWindow: 400_000, cacheTTL: "5m" } },
         })
         expect(agents.worker!.request.settings.compactionWindow).toBe(400_000)
@@ -2437,9 +2034,6 @@ describe("the options", () => {
     expect(decode({ skill: "/s" }).skill).toBe("/s")
     expect(decode({ codex: false }).codex).toBe(false)
     expect(decode({ codex: { pool: true } }).codex).toEqual({ ...defaults.codex, pool: true })
-    expect(decode({ planner: { model: "anthropic/claude-fable-5-2" } }).planner).toEqual({ model: "anthropic/claude-fable-5-2" })
-    // The A/B's option an earlier install wrote is ignored: the planner has a first model only by `planner`.
-    expect(decode({ experiment: { role: "planner", model: "anthropic/claude-fable-5-2", share: 0.5 } }).planner).toBeUndefined()
     // The batch machine's options an older install wrote are ignored: no ledger, cadence, guard or drops journal is kept.
     expect(decode({ ledger: "/m.jsonl", cadence: { ready: 0, waitMs: 1 }, guard: "loud", drops: "/d.jsonl" })).toEqual(defaults)
   })
@@ -2454,9 +2048,6 @@ describe("the options", () => {
       [{ codex: true }, '["codex"]'],
       [{ codex: { providers: ["openai", 7] } }, '["codex"]["providers"][1]'],
       [{ skill: 7 }, '["skill"]'],
-      [{ planner: { model: "claude-fable" } }, '["planner"]["model"]'],
-      [{ planner: { model: "anthropic/claude-fable#medium" } }, '["planner"]["model"]'],
-      [{ planner: "anthropic/claude-fable" }, '["planner"]'],
     ]
     for (const [options, path] of malformed) {
       const exit = await Effect.runPromise(Effect.exit(Effect.scoped(start(options))))

@@ -10,7 +10,7 @@
  * Scenarios:
  * - `subagents`: the root session runs the sim's `orchestrate` task, which
  *   calls `subagent` with no agent and then with `orchestrate-reviewer`.
- * - `compaction`: a planner session and a worker session, two prompts each.
+ * - `compaction`: an implementor session and a worker session, two prompts each.
  * - `units`: the root starts the implementor of `work/tmp/orchestrate/web/auth`,
  *   which hands back; the result carries that unit's `log.md`.
  * - `lane`: one root, each turn one `probe:` call, starts three implementors
@@ -38,7 +38,7 @@ export interface Spec {
   readonly pace?: boolean
   /** The Codex admission's answer: the sim provider is paced as Codex, and each call's arguments land in codex-args.jsonl. */
   readonly codex?: "admit" | "hold"
-  /** The input tokens every reply reports, or per agent: by the task's text before its `:` (`planner: first`). */
+  /** The input tokens every reply reports, or per agent: by the task's text before its `:` (`implementor: first`). */
   readonly promptTokens?: number | Readonly<Record<string, number>>
   /** The root session's model, such as the sim model at `max`; the config's default when absent. */
   readonly rootModel?: Child["model"]
@@ -327,7 +327,7 @@ try {
     }
   } else {
     const sessions: Result["sessions"] = {}
-    for (const agent of ["planner", "worker"]) {
+    for (const agent of ["implementor", "worker"]) {
       const session = await opencode.sessions.create({ location, agent })
       await turn(session.id, `${agent}: first`)
       await turn(session.id, `${agent}: second`)

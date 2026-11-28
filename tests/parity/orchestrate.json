@@ -47,12 +47,6 @@
           "why": "a model asked with no variant is stored at `default`, as the fork's session create does (host law: subagent)"
         },
         {
-          "name": "compaction: on a 1M model, a planner session at 350k compacts at the 400k window; a worker session at 200k does not",
-          "expects": 12,
-          "carried": "simulated",
-          "why": "the world's automatic compaction keeps the fork's window and ceiling (host law: window) and runs the `compaction` hooks before the summary prompt (host law: compaction)"
-        },
-        {
           "name": "units: an implementor's start and its hand-back move its unit in the run's log.md",
           "expects": 2,
           "carried": "real",
@@ -103,44 +97,19 @@
     },
     "tests/idle-root.test.ts": {
       "simulated": "cmd/orchestrate/idle-root.sim.test.ts",
-      "tests": [
-        {
-          "name": "is steered once, after its planner ends and the owner's draft clears, and names its wait",
-          "expects": 11,
-          "carried": "both",
-          "why": "the nudges, the holds and the requests on the world: the running planner is the root's idle background (host law: idleBackground), the draft is the TUI's IDLE.draft report from a client of the world, the runs are the status script's table in the world's shell (the RunTables laws on both adapters), the wait is the queue's item over its RPC; the root's answer, the draft in the composer and the sidebar's wait stay real, read off the TUI's frames: sim-tui's to move"
-        }
-      ]
-    },
-    "tests/prime-fallback.test.ts": {
-      "simulated": "cmd/orchestrate/orchestrate-fallback.sim.test.ts",
-      "tests": [
-        {
-          "name": "the pool holds the first model, and the admission script is asked about the newest sol for the role",
-          "expects": 2,
-          "carried": "simulated",
-          "why": "the scenario's stand-in pool on the world's RPC; the admission is asked at the CodexAdmission port, whose memory double records the model and the role the plugin asks with, where the real run read the script's `--model <m> --role <r>` args (the argv is mods/orchestrate/codex/admission.ts's); the sols' family and release on the world's catalog (host law: catalog)"
-        },
-        {
-          "name": "it starts at once on sol, never latched, and the call log says why",
-          "expects": 3,
-          "carried": "simulated",
-          "why": "the call log is the memory double the plugin writes; the child's model as the world's subagent tool takes it (host law: subagent)"
-        },
-        {
-          "name": "the worker's request goes to sol",
-          "expects": 1,
-          "carried": "simulated",
-          "why": "the request's model is the child session's, as the world's provider receives it"
-        },
-        {
-          "name": "the parent reads where it ran and why, first in the call's result, then the answer, and its row shows sol",
-          "expects": 4,
-          "carried": "both",
-          "why": "the call's result and the completion notice in the parent's request on the world (host law: subagent); the parent's answer on screen and the planner's row stay real, read off the TUI's frame: sim-tui's to move"
-        }
-      ]
+      "tests": []
     }
   },
-  "retired": []
+  "retired": [
+    {
+      "file": "tests/orchestrate.test.ts",
+      "name": "compaction: on a 1M model, a planner session at 350k compacts at the 400k window; a worker session at 200k does not",
+      "by": "compaction: on a 1M model, an implementor session at 350k compacts at the 400k window; a worker session at 200k does not"
+    },
+    {
+      "file": "tests/idle-root.test.ts",
+      "name": "is steered once, after its planner ends and the owner's draft clears, and names its wait",
+      "by": "is steered once, after its implementor ends and the owner's draft clears, and names its wait"
+    }
+  ]
 }

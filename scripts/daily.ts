@@ -113,9 +113,7 @@ export const residentConfig: Json = { experimental: { location_idle_timeout: fal
 
 /**
  * Each role's default model: the newest Opus. A verifier waits on Opus;
- * no role is bound to Codex. The planner goes
- * on the newest Fable first (`plannerModel`, the orchestrate entry's `planner`): its Opus here is
- * the second step of its chain, and what it runs on without the orchestrate mod.
+ * no role is bound to Codex.
  */
 export const roleModels = (catalog: Catalog): Record<string, string> => {
   const newest = (provider: string, family: string) => {
@@ -124,7 +122,7 @@ export const roleModels = (catalog: Catalog): Record<string, string> => {
     return `${provider}/${model}`
   }
   const claude = newest("anthropic", "claude-opus")
-  return { planner: claude, implementor: claude, verifier: claude, worker: claude }
+  return { implementor: claude, verifier: claude, worker: claude }
 }
 
 /** The prompt-cache lifetimes Anthropic offers, as `settings.cache.ttl` writes them, in ms. */
@@ -179,25 +177,14 @@ export const poolEntry = (pool: string, store: string | undefined, fleet?: { rea
 })
 
 /**
- * The planner's first model: the newest Fable release (the owner's call, 2026-11-12: "Fable is
- * our planner"). Orchestrate starts every new planner on it at the planner's effort, and on the
- * role's own model (Opus), then Codex, when the pool holds it. None when the catalog has no
- * Fable release: the planner then runs on Opus like every role.
- */
-export const plannerModel = (catalog: Catalog): string | undefined => {
-  const fable = newestRelease(catalog, "anthropic", "claude-fable")
-  return fable === undefined ? undefined : `anthropic/${fable}`
-}
-
-/**
  * Orchestrate's plugin entry: a Codex provider's new agents take the pool's pace first, which
  * paces OpenAI on the ChatGPT account (`poolEntry`'s `paced`); the admission script answers only
- * when the pool has no measure of it. With `planner`, the planner's first model. `fleet` names the
+ * when the pool has no measure of it. `fleet` names the
  * dotfiles and fork checkouts an accepted verdict records the verified target from (mods/update).
  */
-export const orchestrateEntry = (orchestrate: string, fleet: { readonly dotfiles: string; readonly fork: string }, planner?: string): PluginEntry => ({
+export const orchestrateEntry = (orchestrate: string, fleet: { readonly dotfiles: string; readonly fork: string }): PluginEntry => ({
   package: orchestrate,
-  options: { codex: { pool: true }, fleet, ...(planner === undefined ? {} : { planner: { model: planner } }) },
+  options: { codex: { pool: true }, fleet },
 })
 
 /**
@@ -478,7 +465,7 @@ const hostFacts = (home: string, fork: string, where: Where = HERE) =>
 /** The entries of the plugins daily gives options, by name, from the plugin's directory and the host's facts. */
 const OPTIONED = new Map<string, (dir: string, facts: HostFacts) => PluginEntry>([
   ["pool", (dir, facts) => poolEntry(dir, Option.getOrUndefined(facts.store), { host: facts.host })],
-  ["orchestrate", (dir, facts) => orchestrateEntry(dir, facts.fleet, plannerModel(facts.catalog))],
+  ["orchestrate", (dir, facts) => orchestrateEntry(dir, facts.fleet)],
   ["digest", (dir, facts) => digestEntry(dir, { host: facts.host })],
   ["mail", (dir, facts) => mailEntry(dir, { host: facts.host, tailscale: Option.getOrUndefined(facts.tailscale) })],
   ["update", (dir, facts) => updateEntry(dir, facts.settings)],
@@ -511,21 +498,17 @@ const settingsByHand = (home: string) => writeSettings(home)
 
 const RoleOverlay = Schema.Struct({ agents: Schema.Record(Schema.String, Schema.Struct({ model: Schema.String })), plugins: Schema.Array(Schema.Unknown) })
 const decodeRoleOverlay = Schema.decodeUnknownOption(Schema.fromJsonString(RoleOverlay))
-const decodePlanner = Schema.decodeUnknownOption(Schema.Struct({ options: Schema.Struct({ planner: Schema.Struct({ model: Schema.String }) }) }))
 
 /**
- * The stage's lines (the update's stage log) naming the role models the build's tree carries and the
- * planner's first model, read from its overlay (`<tree>/config/opencode.json`): the one place an update
+ * The stage's lines (the update's stage log) naming the role models the build's tree carries, read from its overlay (`<tree>/config/opencode.json`): the one place an update
  * says that a role model set by hand in the global config loses to the build's.
  */
 export const roleLines = (overlay: string): ReadonlyArray<string> =>
   Option.match(decodeRoleOverlay(overlay), {
     onNone: () => ["roles: the tree's overlay names none"],
     onSome: (config) => {
-      const planner = Option.firstSomeOf(config.plugins.map((entry) => Option.map(decodePlanner(entry), (each) => each.options.planner.model)))
       return [
         `roles (this build's, over a role model set by hand in ~/.config/opencode/opencode.json): ${Object.entries(config.agents).map(([role, agent]) => `${role} ${agent.model}`).join(", ")}`,
-        Option.match(planner, { onNone: () => "planner first: none (no Fable in the catalog), so Opus", onSome: (model) => `planner first: ${model}, then Opus, then Codex when the pool holds it` }),
       ]
     },
   })

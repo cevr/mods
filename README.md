@@ -86,12 +86,12 @@ and background questions.
 The settings that belong to a build follow each update in its own tree,
 beside its plugin entries (`scripts/daily.ts` `treeSettings`, derived when the
 tree is made from the model catalog read then): each role agent's model
-(planner, implementor, verifier, worker: the newest Opus) and a one-hour prompt
+(implementor, verifier, worker: the newest Opus) and a one-hour prompt
 cache for Claude (`providers.anthropic.settings.cache.ttl: "1h"`), in the
 tree's `config/opencode.json`. So a new Opus release reaches the role agents
 with the next update, and no update writes `~/.config/opencode`. The rule for
 a key set by hand: for the keys a build names
-(`agents.{planner,implementor,verifier,worker}.model`,
+(`agents.{implementor,verifier,worker}.model`,
 `providers.anthropic.settings.cache.ttl`) the build's value wins over the
 owner's global `opencode.json`, as daily overwrote them at every install
 before; no TUI or command writes either (the TUI's model picker keeps its
@@ -258,7 +258,7 @@ only the resident location's copy acts, so a host runs one updater.
   plugin loaded in the resident location, the pool's status answering
   accounts, which spends nothing, and a login, a pool account or a stored
   credential, for each provider the configured models use: the default
-  model, each agent's and the planner's; on Linux, the service in its own
+  model and each agent's; on Linux, the service in its own
   scope, below; how it reads, below). A provider that had a login before the
   restart and has none after it fails like a plugin; one that had none before
   either is reported (`no anthropic login: sign in with opencode auth login`,
@@ -919,10 +919,9 @@ their five-minute prompt cache (`ROLE_CACHE_TTL`, the per-agent
 `request.settings.cacheTTL` that `cmd/anthropic-auth`'s `http.request` hook
 writes over the provider-configured lifetime, raised by the pool to the provider's hour once a
 role's session outlives it; the main session keeps the provider's hour),
-routes each subagent call to a role, starts a new planner on the newest Fable first, starts a new Opus start the pace holds on
-Codex instead, latches one both hold, writes each role's start and hand-back to its unit's
+routes each subagent call to a role, latches a new start the pace holds, writes each role's start and hand-back to its unit's
 `log.md`, and stops agent work over the Sabbath. Its
-options are `log`, `now`, `place`, `fullAgent`, `codex`, `planner`, `unitLog`, `skill` and `fleet` (the checkouts an accepted verdict records the verified target from; The update).
+options are `log`, `now`, `place`, `fullAgent`, `codex`, `unitLog`, `skill` and `fleet` (the checkouts an accepted verdict records the verified target from; The update).
 An absent option takes its default. A
 malformed one stops the plugin at setup, with a message that names it. An
 older config's `ledger`, `cadence`, `guard` and `drops` are ignored.
@@ -1049,17 +1048,17 @@ go to this location's work plugin over the rift RPC
 The model (the domain files at `mods/orchestrate/`):
 
 - Facts: `SubagentStarted` (the agent, why it was routed there, its
-  model, `fallback`, why it runs on Codex, when it does, and `lowered`, the
+  model, and `lowered`, the
   variant a worker asked for and does not run at, and `fast`, what came of
   a start's fast ask),
   `SubagentLatched` (a held start kept to start later: what holds it, why,
-  when it opens, when it is decided again, and the fallback's hold) and
+  when it opens and when it is decided again) and
   `SubagentFinished` (the child session and how it ended).
 - Commands: `StartSubagent`, `OpenLatch` (a latched start decided again at
   its time), `UseTool` (any other tool call) and `FinishSubagent`. Each one
   is decided only from inputs gathered beforehand: the clock, the place, the
   asked agent, the child's agent and latch, the role's model and the pace
-  hold, and the Codex fallback with its own hold.
+  hold.
 - Rejections: `SabbathRest` (when work resumes) and `StillLatched` (a
   follow-up to a child whose latch has not opened). `PaceHeld` (whose pace,
   the reason, and when it opens) refuses a held start only when no latch can
@@ -1098,7 +1097,7 @@ and only the role agent carries the protocol and the effort. The form
 (`described.ts`) is the skill's, the role first (`verifier auth r1`), or the
 role after a one-word lowercase unit slug with only a round and a note
 behind it (`pkg-lower implementor`, `closure-flake verifier r1 (Opus)`).
-A role mentioned in prose (`Fix the verifier's timeout`, `Planner prompt
+A role mentioned in prose (`Fix the verifier's timeout`, `Implementor prompt
 rewrite`) names none. A follow-up asking no particular agent (none, a
 general one, or `worker`) keeps its child's agent (`continued`), and a
 follow-up never changes agent by its description.
@@ -1106,14 +1105,14 @@ follow-up never changes agent by its description.
 A new start routed to a role (asked by name or described) whose `model` is
 the role's own (the model it would run on, at any variant or none, with or
 without its provider) runs as if it named none, reason `model-dropped`: at
-the role's effort, with the Codex fallback and the latch. Any other model a
-call names runs as named, with no fallback.
+the role's effort, with the latch. Any other model a
+call names runs as named.
 
 Fast is asked per start, only when the owner asked for fast for that work:
 the subagent tool's optional `fast: true` (the plugin adds the field to the
 host's input and takes it out before the host's tool runs). The start then
 runs on the fast mode of the model it would run on (`<id>-fast` in the
-catalog, same variant), its Codex fallback's when held. Naming a fast mode
+catalog, same variant). Naming a fast mode
 as the model is the same ask, through the same path. With no fast mode
 offered it runs standard. Either way its `call` (or `latched`) line carries
 `fast` (`fast, as asked`, or that the model has none), and the parent's
@@ -1129,12 +1128,12 @@ says `fast: false`, and its line says `fast, as it started`; a latch opens
 on its own start's ask. A row
 draws a fast mode as its model with `fast` (`sol 6.1 fast`).
 
-The units' logs (`unit-log.ts`): a planner's or implementor's start moves
-its unit, by the call's `<role> <unit> r<N>` description, to `plan` or
+The units' logs (`unit-log.ts`): an implementor's start moves
+its unit, by the call's `<role> <unit> r<N>` description, to
 `implement`; its hand-back, the first line of its last answer when its
 session goes idle (the fork's `experimental.idle` hook), moves it as the
 skill says (implementor `ready` to `ready`, where it waits to land;
-`blocked` to `blocked`; a planner's `ready` waits for the orchestrator). A
+`blocked` to `blocked`). A
 verifier moves nothing: it verifies a batch (`verifier batch-<k> r1`), and
 the orchestrator logs each landed unit's moves from the batch's findings
 (`ready → verify` at the land, then `merged`, `waiting(pr)` or the next
@@ -1220,7 +1219,7 @@ The aggregate is `IdleRoot` in `idle.ts` (commands `GoIdle`, `Hear`,
 started units, `filestore/`), `Runs` (`opencode/runs.ts`), `RootHolds`
 (the wakes, questions and queue RPCs, `opencode/holds.ts`) and `Steer`
 (`opencode/steer.ts`). `tests/idle-root.test.ts` runs
-`scenarios/idle-root.ts`: no nudge while the planner runs or a draft stays,
+`scenarios/idle-root.ts`: no nudge while the implementor runs or a draft stays,
 one after the draft clears, the named wait in the queue (read off the
 scenario's Queue sidebar, which `bun run daily` does not install), no second
 nudge.
@@ -2726,7 +2725,7 @@ This repository's base sets:
 git config rift.gate 'cd opencode && OPENCODE_DEV=$HOME/Developer/personal/.rifts/opencode/prime-look bun run gate'
 git config rift.accept 'cd opencode && env -u ANTHROPIC_BASE_URL OPENCODE_DEV=$HOME/Developer/personal/.rifts/opencode/prime-look bun run accept:affected "$RIFT_LAND_BASE"'
 git config rift.generated opencode/mods/orchestrate/agents.json
-for role in planner implementor verifier; do
+for role in implementor verifier; do
   git config --add rift.generated agents/$role.md
   git config --add rift.generated codex/agents/$role.toml
 done
@@ -3679,7 +3678,7 @@ session), and its question shows in its root's tray and form; ids are per sessio
 not `<call>:<n>`, since every call from one kernel cell shares the cell's id;
 `withdraw` is new; questions outlive a restart.
 
-Orchestrate's roles (planner, implementor, verifier, worker) are allowed
+Orchestrate's roles (implementor, verifier, worker) are allowed
 `ask_user_async` beside their deny-all rule (`PERMISSIONS` in
 `scripts/agents.ts`): a role's question shows in the orchestrator's tray and
 form, its answer wakes the role, and the orchestrator reads the notice.
@@ -3858,9 +3857,7 @@ checks), `cron/` (Bun.cron and the job's side) and `memory/`.
 a cancel and a plugin reload) and `scenarios/wake-downtime.ts` (an alarm due
 while the server was stopped) in real OpenCode; `tests/prime-latch.test.ts`
 runs `scenarios/prime-latch.ts` (a latch held, held again, opened, and its
-result waking the parent); `tests/prime-fallback.test.ts` runs
-`scenarios/prime-fallback.ts` (a worker the pace holds starts at once on the
-Codex fallback, and the call log says why).
+result waking the parent).
 
 A fire that went late still starts a turn and says how late; there is no
 automatic resume of the turn the alarm interrupted; the monitor's period is
@@ -4223,44 +4220,29 @@ earlier version wrote, so stored sessions keep restoring. A deleted
 session's entry is removed. The compute limit and the idle timer read
 Effect's `Clock`; the worker's own clock stops while its tool calls run.
 
-## Opus first, Codex second
+## Opus, latched when held
 
 Every role is an OpenCode subagent; its model is the config's.
-`bun run daily` binds every role (planner, implementor, verifier, worker)
-to the newest Claude Opus, and puts the planner on the newest Fable first (below). Codex is the planner's fallback, on the ChatGPT
-subscription OpenCode signs in to itself (`opencode auth login openai`),
-used only when the pace holds a new Opus start.
+`bun run daily` binds every role (implementor, verifier, worker)
+to the newest Claude Opus. No role has a fallback: a new start the pace
+holds latches on its own model and opens on it.
 
-| Opus | Codex | The start |
-| --- | --- | --- |
-| admitted | (not asked) | starts on Opus |
-| held | admitted | starts at once on Codex; the answer and the call log say why |
-| held | held | latches, and opens on whichever opens first (Opus on a tie) |
-| Sabbath | (not asked) | latches until work resumes |
+| Opus | The start |
+| --- | --- |
+| admitted | starts on Opus |
+| held | latches, and opens when Opus opens |
+| Sabbath | latches until work resumes |
 
-The planner's fallback is Codex's newest sol at `high` (`roleModels` in `role.ts`).
 Verification runs only on Claude Opus. The guard honors an explicit Opus
 model, refuses Codex with the allowed form, and never inherits Codex from a
 parent. A held verifier latches on Opus, including a follow-up to its existing
-child. The parent's answer for a planner fallback
-starts with `orchestrate: this agent runs on <model>, the Codex fallback
-(<why>).`, and the call log's `call` line carries the same `fallback`.
+child.
 No Codex bridge, MCP server or thread tools are involved.
 
-The planner goes on the newest Fable first (the owner's call, 2026-11-12:
-"Fable is our planner"). `bun run daily` writes it from the model catalog,
-never a pinned id, as orchestrate's `planner: { model }` option. A new
-planner start that names no model of its own runs on it at the planner's
-effort (medium); a follow-up keeps its model. When the host does not offer
-it, or its pace holds it (Fable's own week spent, or the pool's pace), the
-start takes the chain above, Opus then Codex, and its line carries
-`first: { model, fellBack }` saying why. Over the Sabbath the planner does
-what every role does: it latches on its own model, Fable, asking no pace, and
-when work resumes its open takes the same chain. No other role has a first
-model, so an implementor, verifier or worker never starts on Fable. The
-option replaced the planner A/B of 2026-11-10 (`experiment`, half the
-planner units on Fable); `models.ts --experiment` still reads that run's
-lines, which carry an arm.
+The planner role is retired (owner, 2026-11-28): the orchestrator plans each
+unit itself, writing its goal and Done line, and a unit goes straight from
+implement to verify. A config an older install wrote with orchestrate's
+`planner: { model }` option still loads; the option is ignored.
 
 ## Pace and effort
 
@@ -4269,7 +4251,7 @@ A new subagent passes `dotfiles-opencode.pool`'s `pace` RPC in the
 pool and unavailable pace RPCs fail open, as the Claude hook does for an
 unreachable host.
 
-To see what admitted a start, read its line in `~/.cache/orchestrate/opencode-agents.jsonl`. A new subagent's `call` or `latched` line carries the pool's answer as `pace: { ok, measured, reason }`, or the cause as `pace: { failOpen: "no pool: …" | "timeout: …" | "error: …" | "undecodable: …" }`. When the Codex admission is asked, its answer goes in `codex` the same way, and a fallback's answers go in `fallbackPace` and `fallbackCodex`. A follow-up asks no pace and records none.
+To see what admitted a start, read its line in `~/.cache/orchestrate/opencode-agents.jsonl`. A new subagent's `call` or `latched` line carries the pool's answer as `pace: { ok, measured, reason }`, or the cause as `pace: { failOpen: "no pool: …" | "timeout: …" | "error: …" | "undecodable: …" }`. When the Codex admission is asked, its answer goes in `codex` the same way. A follow-up asks no pace and records none.
 
 The shared Claude `budget.ts` scans `~/.claude/projects` transcripts, so it
 cannot measure OpenCode's load or estimate its agent costs. Instead, this
@@ -4300,8 +4282,8 @@ several accounts their average. Never a bare `X%`, and never room, left or
 remaining as a percent. `mods/pool/usage-text.ts` holds the wording, and
 `cmd/pool/usage-wording.test.ts` lists every kind of message with its text.
 
-A held start falls back to Codex first (see
-[Opus first, Codex second](#opus-first-codex-second)); one both hold latches,
+A held start latches (see
+[Opus, latched when held](#opus-latched-when-held));
 it is not refused. The wakes keep the latch (a
 `latch` entry, see [Wakes](#wakes)) and make its child session at once,
 with the agent and the description as its title, but send it nothing. The
@@ -4309,8 +4291,7 @@ call answers at once, foreground or background, and a kernel cell's
 `tools.subagent` gets the same answer as a value: the subagent is latched,
 why, when it opens (UTC and local time), its session and latch ids, and
 that its result will wake the parent. At its time the wakes ask
-`openLatch`, which decides it again on the same rules: Opus first, then the
-fallback. Still held, it
+`openLatch`, which decides it again on the same rules. Still held, it
 latches again with the hold's new reason and time. Admitted, it starts in
 the background on the child, with the original agent, description, prompt
 and model, and its result wakes the parent as a background subagent's
@@ -4431,7 +4412,7 @@ OpenCode-signed login has a different connection id on each host. A ChatGPT
 header reading is credited to the provider's active connection.
 
 `bun run agents` copies role prompts from the orchestrate skill and reads
-the Claude-family effort from its role table: planner `high`, implementor
+the Claude-family effort from its role table: implementor
 `medium`, verifier `medium`. The orchestrate mod runs each role at that
 effort on whichever model it gets. No generated prompt is edited by hand.
 

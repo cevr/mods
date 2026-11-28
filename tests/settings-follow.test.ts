@@ -30,7 +30,7 @@ import { forkRuns, keptScratch } from "./scratch.ts"
 import { freePort, ready, type Service } from "./service.ts"
 import { hangGuard } from "./hang-guard.ts"
 
-const ROLES = ["planner", "implementor", "verifier", "worker"]
+const ROLES = ["implementor", "verifier", "worker"]
 const writeSettings = (home: string) =>
   writeSettingsFrom(scratchInput(home),
     (file) => Option.map(Option.liftPredicate(file, (at) => scratchExistsSync(at)), (at) => readScratchFileSync(at, "utf8")),

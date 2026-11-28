@@ -3,7 +3,7 @@
 // A generated property over faults, on the simulated host at 20 seeds: the
 // orchestrate plugin with the pool's pace (a fixture plugin's, as the real
 // run's) and no wakes, the seed choosing up to 16 commands: a root's subagent
-// call (untyped, `orchestrate-reviewer`, `planner` or `worker`), the pool's
+// call (untyped, `orchestrate-reviewer`, `implementor` or `worker`), the pool's
 // answer (open, held, held softly: its spend-evenly target only), a fault on
 // the pool's `pace` (its handler dies, or never answers), the clock moving on,
 // and a restart of every plugin.
@@ -35,7 +35,7 @@ const CALL = "call "
 const ASKED = [
   { asked: Option.none<string>(), role: "worker" },
   { asked: Option.some("orchestrate-reviewer"), role: "verifier" },
-  { asked: Option.some("planner"), role: "planner" },
+  { asked: Option.some("implementor"), role: "implementor" },
   { asked: Option.some("worker"), role: "worker" },
 ] as const
 type Answer = "open" | "held" | "soft"

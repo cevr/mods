@@ -13,11 +13,11 @@
 // word must be the first word, or the word after a one-word unit with only an
 // optional round and parenthetical behind it, and it must be the role's own
 // lowercase name, as the agent is named. `Fix the verifier's timeout`,
-// `Ask the planner about X`, `Fix verifier` and `Planner prompt rewrite`
+// `Ask the verifier about X`, `Fix verifier` and `Implementor prompt rewrite`
 // name none.
 
-/** The orchestrate roles a unit's machine steps run as: plan, implement, verify. */
-export const STEPS = ["planner", "implementor", "verifier"] as const
+/** The orchestrate roles a unit's one machine steps run as: implement, verify. */
+export const STEPS = ["implementor", "verifier"] as const
 export type Step = (typeof STEPS)[number]
 
 export const isStep = (word: string): word is Step => (STEPS as readonly string[]).includes(word)
@@ -30,7 +30,7 @@ const ROUND = /^r\d+$/
  * `<unit>[ rN] <role>[ rN][ (note)]`: a one-word unit slug (lowercase, as the skill's slugs are, so a
  * capitalised word such as `Fix` is prose), the role, and only a round and a note after it.
  */
-const SUFFIX = /^([a-z0-9#][a-z0-9._#/-]*)((?: r\d+)?) (planner|implementor|verifier)((?: r\d+)?)((?: \([^()]*\))?)$/
+const SUFFIX = /^([a-z0-9#][a-z0-9._#/-]*)((?: r\d+)?) (implementor|verifier)((?: r\d+)?)((?: \([^()]*\))?)$/
 
 /** The step `description` names in the skill's form, if any (see above). */
 export function described(description: string | undefined): Described | undefined {

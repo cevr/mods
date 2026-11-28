@@ -55,7 +55,7 @@ codexAdmissionLaws("the budget script's CodexAdmission", (world) =>
   ),
 )
 
-const admit = CodexAdmission.use((codex) => codex.admit("gpt-5", "planner"))
+const admit = CodexAdmission.use((codex) => codex.admit("gpt-5", "implementor"))
 
 test("no script fails open, saying the exit code", () =>
   Effect.runPromise(

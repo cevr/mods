@@ -87,7 +87,7 @@ describe.skipIf(!forkRuns)("a build's plugin tree, loaded by real OpenCode", () 
         expect(tui.every((entry) => entry.startsWith(`${tree}/opencode/cmd/`))).toBe(true)
         // Beside the entries, the settings the build carries (scripts/daily.ts `treeSettings`; tests/settings-follow.test.ts folds them).
         const settings = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ agents: Schema.Record(Schema.String, Schema.Struct({ model: Schema.String })), providers: Schema.Unknown })))(yield* fs.readFileString(`${tree}/config/opencode.json`))
-        expect(Object.keys(settings.agents).toSorted()).toEqual(["implementor", "planner", "verifier", "worker"])
+        expect(Object.keys(settings.agents).toSorted()).toEqual(["implementor", "verifier", "worker"])
         expect(settings.providers).toEqual({ anthropic: { settings: { cache: { ttl: "1h" } } } })
         // The TUI overlay lists plugins alone: the theme and the tab scope are the owner's, picked in the TUI.
         expect(Object.keys(Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)))(cli))).toEqual(["plugins"])

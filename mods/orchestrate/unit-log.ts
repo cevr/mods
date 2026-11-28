@@ -2,15 +2,14 @@
 // (the orchestrate skill's log.ts, `--current`): a role's start, read from its
 // call's description (`<role> <unit> r<N>`, described.ts), and its hand-back,
 // read from the first line of its last answer (`<role> <unit> r<N>: <verdict>
-// <path>`, protocol.md, Ending a step). The moves are the skill's machine:
+// <path>`, protocol.md, Ending a step). The moves are the skill's one machine
+// (log.ts STATES):
 //
-//   planner starts               → plan       r<N>
 //   implementor starts           → implement  r<N>   spec.md, or the last round's findings
 //   implementor ready            → ready      r<N>   (waits for its batch)
-//   planner, implementor blocked → blocked    r<N>
+//   implementor blocked          → blocked    r<N>
 //
-// A planner's `ready` moves nothing: the spec waits for the orchestrator's
-// approval, and the implementor's start moves the unit on. A verifier moves
+// A verifier moves
 // nothing: it verifies a batch (`verifier batch-<k> r1`), not a unit, and the
 // orchestrator logs each landed unit's moves (ready → verify at the land,
 // then merged, waiting(pr) or the next round) from the batch's findings.
@@ -27,20 +26,20 @@ import { described, isStep, type Step } from "./described.ts"
 export interface Transition {
   readonly unit: string
   /** `merged` is the land's move (its note the pushed commit first); a role's start and hand-back move to the others. */
-  readonly to: "plan" | "implement" | "ready" | "blocked" | "merged"
+  readonly to: "implement" | "ready" | "blocked" | "merged"
   readonly round: number
   readonly note: string
 }
 
 /** The state a role's start moves its unit to; a verifier's moves none. */
-const STARTS: Readonly<Record<Step, Transition["to"] | undefined>> = { planner: "plan", implementor: "implement", verifier: undefined }
+const STARTS: Readonly<Record<Step, Transition["to"] | undefined>> = { implementor: "implement", verifier: undefined }
 
 /** A unit slug as the skill writes it: one lowercase word. */
 const UNIT = /^[a-z0-9][a-z0-9._-]*$/
 const ROUND = /^r(\d+)$/i
 
 /** The cause a start's line names: the file the role starts from. */
-const startCause = (role: Step, round: number) => (role === "planner" ? "" : round > 1 ? `round-${round - 1}-findings.md` : "spec.md")
+const startCause = (round: number) => (round > 1 ? `round-${round - 1}-findings.md` : "spec.md")
 
 /**
  * The move a role's start makes, from its call's description; none for an
@@ -55,11 +54,11 @@ export const startOf = (agent: string, description: string | undefined): Transit
   const [unit, ...rest] = step.rest.split(" ")
   const round = rest.map((word) => ROUND.exec(word)?.[1]).find((n) => n !== undefined)
   if (unit === undefined || !UNIT.test(unit) || ROUND.test(unit) || round === undefined) return undefined
-  return { unit, to, round: Number(round), note: startCause(agent, Number(round)) }
+  return { unit, to, round: Number(round), note: startCause(Number(round)) }
 }
 
 /** The hand-back line: `<role> <unit> r<N>: <verdict> <path>`, maybe in backticks or bold. */
-const HAND_BACK = /^[`*\s]*(planner|implementor|verifier) ([a-z0-9][a-z0-9._-]*) r(\d+):\s*(ready|blocked|pass|issues|accepted|changes|stuck)\b[`*]*\s*([^\s`*]*)/i
+const HAND_BACK = /^[`*\s]*(implementor|verifier) ([a-z0-9][a-z0-9._-]*) r(\d+):\s*(ready|blocked|pass|issues|accepted|changes|stuck)\b[`*]*\s*([^\s`*]*)/i
 
 /** The skill's verifier words as the record's verdicts: `pass` is `accepted`, `issues` is `changes`. */
 const VERDICT_OF: Readonly<Record<string, string>> = Object.freeze({ pass: "accepted", issues: "changes" })
@@ -74,8 +73,8 @@ export interface HandBack {
 
 /**
  * The hand-back a role's last answer opens with, read only for the role it
- * names being the agent's own; none for any other answer. A planner's
- * `ready` and every verifier's hand-back move nothing.
+ * names being the agent's own; none for any other answer. A verifier's
+ * hand-back moves nothing.
  */
 export const handBackOf = (agent: string, text: string | undefined): HandBack | undefined => {
   const first = (text ?? "").split("\n").find((line) => line.trim() !== "") ?? ""

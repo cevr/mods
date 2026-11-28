@@ -6,7 +6,6 @@ describe("the step a description names", () => {
   test("the hand-back form: the role first, then the unit", () => {
     expect(described("verifier bite-19493 r3")).toEqual({ role: "verifier", rest: "bite-19493 r3" })
     expect(described("implementor sso-layer3-v3 rewrite r3")).toEqual({ role: "implementor", rest: "sso-layer3-v3 rewrite r3" })
-    expect(described("planner hsdaily r1")).toEqual({ role: "planner", rest: "hsdaily r1" })
     expect(described("verifier PR #21380 round 2")).toEqual({ role: "verifier", rest: "PR #21380 round 2" })
     expect(described("  verifier   sso r3 (resume) ")).toEqual({ role: "verifier", rest: "sso r3 (resume)" })
   })
@@ -31,11 +30,11 @@ describe("the step a description names", () => {
   test("a role mentioned in prose, a capitalised one, or one with no unit names no step", () => {
     for (const prose of [
       "Fix the verifier's timeout",
-      "Ask the planner about X",
+      "Ask the verifier about X",
       "Fix verifier",
-      "Planner prompt rewrite",
+      "Verifier prompt rewrite",
       "Implementor pkg-lower r1",
-      "std-1 wave planner (read-only)",
+      "std-1 wave verifier (read-only)",
       "r2 verifier",
       "pkg-lower verifier r1 then merge",
       "verifier",

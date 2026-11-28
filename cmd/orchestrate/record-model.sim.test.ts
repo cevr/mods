@@ -18,7 +18,7 @@
 //      SUBJECT=model bun test …         (the test checking itself: green)
 //      SUBJECT=wakes-twice bun test …   (a mutant: red; record-subject.ts names the nine)
 //      SIM_SEED=<n> replays one seed.
-// Moved from the planner's acceptance/record-model.test.ts: the generator rewritten within the effect-debt rules on the
+// Moved from an earlier unit's acceptance/record-model.test.ts: the generator rewritten within the effect-debt rules on the
 // seed runner's generator, the assertions the same.
 import { expect } from "bun:test"
 import { Array as Arr, Config, Effect, Layer, Match, Option, type Random } from "effect"

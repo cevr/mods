@@ -6,7 +6,6 @@ import { handBackOf, startOf, unitDirsIn } from "./unit-log.ts"
 
 describe("a role's start", () => {
   test("moves its unit to the role's state in the round its description names, citing the file it starts from", () => {
-    expect(startOf("planner", "planner auth r1")).toEqual({ unit: "auth", to: "plan", round: 1, note: "" })
     expect(startOf("implementor", "implementor auth r1")).toEqual({ unit: "auth", to: "implement", round: 1, note: "spec.md" })
     expect(startOf("implementor", "implementor auth r3 (fresh)")).toEqual({ unit: "auth", to: "implement", round: 3, note: "round-2-findings.md" })
     // The lane tool's form, with a purpose (whose words may look like a round) and without, and the old (rift: …) form.
@@ -47,8 +46,7 @@ describe("a role's hand-back", () => {
       transition: { unit: "auth", to: "ready", round: 1, note: "round-1-request.md ready" },
       file: `${dir}/round-1-request.md`,
     })
-    for (const role of ["planner", "implementor"])
-      expect(handBackOf(role, `${role} auth r1: blocked ${dir}/blocked.md`)?.transition).toEqual({ unit: "auth", to: "blocked", round: 1, note: "blocked.md blocked" })
+    expect(handBackOf("implementor", `implementor auth r1: blocked ${dir}/blocked.md`)?.transition).toEqual({ unit: "auth", to: "blocked", round: 1, note: "blocked.md blocked" })
   })
 
   test("a verifier's hand-back moves nothing, whatever its verdict: the orchestrator routes each unit from the batch's findings", () => {
@@ -61,8 +59,7 @@ describe("a role's hand-back", () => {
     expect(handBackOf("verifier", `verifier batch-2 r1: issues ${run}/batch-2-findings.md`)?.verdict).toBe("changes")
   })
 
-  test("a planner's ready moves nothing; the line may sit after blank lines, in backticks or bold", () => {
-    expect(handBackOf("planner", `planner auth r1: ready ${dir}/spec.md`)).toEqual({ unit: "auth", verdict: "ready", transition: undefined, file: `${dir}/spec.md` })
+  test("the line may sit after blank lines, in backticks or bold", () => {
     expect(handBackOf("implementor", `\n\n\`implementor auth r1: ready ${dir}/round-1-request.md\``)?.file).toBe(`${dir}/round-1-request.md`)
     expect(handBackOf("implementor", `**implementor auth r1: blocked** ${dir}/blocked.md`)?.transition?.to).toBe("blocked")
     expect(handBackOf("implementor", "implementor auth r1: ready")).toEqual({ unit: "auth", verdict: "ready", transition: { unit: "auth", to: "ready", round: 1, note: "ready" }, file: undefined })

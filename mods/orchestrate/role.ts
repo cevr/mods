@@ -43,7 +43,7 @@ const Orchestrator = Schema.Struct({ description: text, section: text })
 
 /** agents.json as the plugin ships it: every role's definition and the orchestrator's section. */
 export const Generated = immutable(Schema.Struct({
-  agents: Schema.Struct({ planner: Definition, implementor: Definition, verifier: Definition, worker: Definition }),
+  agents: Schema.Struct({ implementor: Definition, verifier: Definition, worker: Definition }),
   orchestrator: Orchestrator,
 }))
 
@@ -85,7 +85,6 @@ const FULL = new Set(["", "general", "general-purpose", "claude"])
 /** Former agent names → current: the roles dropped their orchestrate- prefix; the reviewer is the verifier's former name. */
 export const RENAMED: Readonly<Record<string, Role>> = Object.freeze({
   "orchestrate-worker": "worker",
-  "orchestrate-planner": "planner",
   "orchestrate-implementor": "implementor",
   "orchestrate-verifier": "verifier",
   "orchestrate-reviewer": "verifier",
@@ -198,14 +197,12 @@ export const isVerifying = (agent: string): boolean => {
 }
 
 const verification = immutable({ kind: "verification", primary: OPUS } as const)
-const planning = immutable({ kind: "planning", fallback: { family: "gpt-sol", variant: "high" } } as const)
 const implementation = immutable({ kind: "implementation", offCodex: OPUS } as const)
 const inherited = immutable({ kind: "inherited" } as const)
 
-/** The family's constraints after routing. Only the planning policy has a fallback. */
+/** The family's constraints after routing. No role has a fallback. */
 export const roleModels = (agent: string) => {
   if (isVerifying(agent)) return verification
-  if (agent === "planner") return planning
   if (agent === IMPLEMENTOR) return implementation
   return inherited
 }

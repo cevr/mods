@@ -13,7 +13,7 @@ import { keptScratch, scratch as scratchDir } from "../tests/scratch.ts"
 import { hostLocks } from "../mods/work/process/landing.ts"
 import { SERVER_PLUGINS } from "../mods/update/trees.ts"
 import { settingsFor } from "../mods/update/process/install.ts"
-import { BUILTIN_BTW_OFF, BUILTIN_AUTOMATION_OFF, CLAUDE_CACHE_TTL, digestEntry, DOTFILES, fleetOthersOf, forkOf, forkSteps, hostCli, hostServer, installDotfiles, installedFile, lacksCliDefault, mailEntry, moveFork, orchestrateEntry, peersOf, plannerModel, pluginDir, poolEntry, residentConfig, residentDir, roleLines, roleModels, serverEntries, treeSettings, writeSettings } from "./daily.ts"
+import { BUILTIN_BTW_OFF, BUILTIN_AUTOMATION_OFF, CLAUDE_CACHE_TTL, digestEntry, DOTFILES, fleetOthersOf, forkOf, forkSteps, hostCli, hostServer, installDotfiles, installedFile, lacksCliDefault, mailEntry, moveFork, orchestrateEntry, peersOf, pluginDir, poolEntry, residentConfig, residentDir, roleLines, roleModels, serverEntries, treeSettings, writeSettings } from "./daily.ts"
 import type { PluginEntry } from "./daily.ts"
 import { NO_FORK } from "./fork.ts"
 import { ATTEMPTS, type CheckResult, exposedTests, HELD_BRANCH, mergeUpstream, syncFork, type Options as UpstreamOptions, unlocked } from "./upstream.ts"
@@ -69,7 +69,7 @@ const leaves = (value: Json, path: ReadonlyArray<string> = []): Array<[string, J
 const fold = (owner: Json, tree: Json): ReadonlyMap<string, Json> => new Map([...leaves(owner), ...leaves(tree)])
 const valueAt = (config: Json, path: string): Option.Option<Json> => Option.fromIterable(leaves(config).filter(([at]) => at === path).map(([, value]) => value))
 
-const ROLES = ["planner", "implementor", "verifier", "worker"]
+const ROLES = ["implementor", "verifier", "worker"]
 /** The keys a build names, and wins: each role's model and Claude's cache lifetime. */
 const SERVER_NAMED = [...ROLES.map((role) => `agents.${role}.model`), "providers.anthropic.settings.cache.ttl"]
 /** The keys by-hand daily sets in the owner's TUI config only where it has none. */
@@ -89,7 +89,7 @@ const ownerServer = (next: () => number): Json => {
     autoupdate: pick([false, true, "notify"]),
     mcp: { local: { type: "local", command: ["x"] } },
     plugins: ["/elsewhere/plugin"],
-    agents: some({ planner: agent(), implementor: agent(), verifier: agent(), worker: agent(), build: agent(), orchestrator: agent() }),
+    agents: some({ implementor: agent(), verifier: agent(), worker: agent(), build: agent(), orchestrator: agent() }),
     providers: some({
       anthropic: some({ name: "Claude", settings: some({ timeout: 60_000, cache: some({ ttl: pick(["5m", "1h"]), other: 1 }) }) }),
       openai: { settings: { reasoningEffort: "high" } },
@@ -129,7 +129,7 @@ describe("the settings a build carries in its tree", () => {
 
   test("are each role's newest Opus and Claude's hour-long cache, and nothing else: no theme, no tab scope", () => {
     const opus = { model: "anthropic/claude-opus-5-5" }
-    expect(treeSettings(CATALOG)).toEqual({ agents: { planner: opus, implementor: opus, verifier: opus, worker: opus }, providers: { anthropic: { settings: { cache: { ttl: "1h" } } } } })
+    expect(treeSettings(CATALOG)).toEqual({ agents: { implementor: opus, verifier: opus, worker: opus }, providers: { anthropic: { settings: { cache: { ttl: "1h" } } } } })
   })
 
   test("follow a new Opus release: two catalogs that differ in the newest Opus give two builds two role models", () => {
@@ -140,7 +140,7 @@ describe("the settings a build carries in its tree", () => {
   test("today's host config: folding the build's overlay over it changes no effective value, and by-hand daily adds nothing to its cli.json", () => {
     // The Mac's global configs as they stand (their shape, read 2026-11-20; no secret in them).
     const opus = { model: "anthropic/claude-opus-5-5" }
-    const server = { agents: { planner: opus, implementor: opus, verifier: opus, worker: opus }, autoupdate: false, mcp: { local: { type: "local" } }, model: "anthropic/claude-opus-5-5#medium", plugins: ["/elsewhere/plugin"], providers: { anthropic: { settings: { cache: { ttl: "1h" } } } } }
+    const server = { agents: { implementor: opus, verifier: opus, worker: opus }, autoupdate: false, mcp: { local: { type: "local" } }, model: "anthropic/claude-opus-5-5#medium", plugins: ["/elsewhere/plugin"], providers: { anthropic: { settings: { cache: { ttl: "1h" } } } } }
     const cli = { $schema: "https://opencode.ai/tui.json", session: { sidebar: "auto" }, tabs: { scope: "window" }, theme: { name: "prime" } }
     expect([...fold(server, treeSettings(CATALOG))]).toEqual([...leaves(server)])
     expect([lacksCliDefault(cli), cliWith(cli)]).toEqual([false, cli])
@@ -151,10 +151,9 @@ describe("the settings a build carries in its tree", () => {
   })
 
   test("the stage says which role models the build carries, and that they win over a hand-set one", () => {
-    const overlay = jsonOf({ ...treeSettings(CATALOG), plugins: [orchestrateEntry("/t/orchestrate", CHECKOUTS, plannerModel(CATALOG))] })
+    const overlay = jsonOf({ ...treeSettings(CATALOG), plugins: [orchestrateEntry("/t/orchestrate", CHECKOUTS)] })
     expect(roleLines(overlay)).toEqual([
-      "roles (this build's, over a role model set by hand in ~/.config/opencode/opencode.json): planner anthropic/claude-opus-5-5, implementor anthropic/claude-opus-5-5, verifier anthropic/claude-opus-5-5, worker anthropic/claude-opus-5-5",
-      "planner first: anthropic/claude-fable-5-2, then Opus, then Codex when the pool holds it",
+      "roles (this build's, over a role model set by hand in ~/.config/opencode/opencode.json): implementor anthropic/claude-opus-5-5, verifier anthropic/claude-opus-5-5, worker anthropic/claude-opus-5-5",
     ])
     expect(roleLines("")).toEqual(["roles: the tree's overlay names none"])
   })
@@ -378,21 +377,6 @@ describe("the pool's fleet", () => {
     const entry = orchestrateEntry(`${MODS}/orchestrate`, CHECKOUTS)
     expect(entry).toEqual({ package: `${MODS}/orchestrate`, options: { codex: { pool: true }, fleet: CHECKOUTS } })
   })
-
-  test("orchestrate's entry names the newest Fable as the planner's first model, and replaces an earlier run's options whole", () => {
-    const catalog = { anthropic: { models: {
-      "claude-fable-5-1": { family: "claude-fable", release_date: "2026-09-01" },
-      "claude-fable-5-2": { family: "claude-fable", release_date: "2026-11-09" },
-      "claude-opus-5-5": { family: "claude-opus", release_date: "2026-09-22" },
-    } } }
-    const planner = plannerModel(catalog as never)
-    expect(planner).toBe("anthropic/claude-fable-5-2")
-    const entry = orchestrateEntry(`${MODS}/orchestrate`, CHECKOUTS, planner)
-    expect(entry).toEqual({ package: `${MODS}/orchestrate`, options: { codex: { pool: true }, fleet: CHECKOUTS, planner: { model: "anthropic/claude-fable-5-2" } } })
-    // A catalog with no Fable names no first model, and the entry names none: the planner runs on Opus.
-    expect(plannerModel({ anthropic: { models: {} } } as never)).toBeUndefined()
-    expect(orchestrateEntry(`${MODS}/orchestrate`, CHECKOUTS, undefined)).toEqual({ package: `${MODS}/orchestrate`, options: { codex: { pool: true }, fleet: CHECKOUTS } })
-  })
 })
 
 describe("the TUI config's defaults", () => {
@@ -432,7 +416,6 @@ describe("the role models", () => {
   }
   test("the newest Opus runs every role, the verifier too", () => {
     expect(roleModels(catalog as never)).toEqual({
-      planner: "anthropic/claude-opus-5-5",
       implementor: "anthropic/claude-opus-5-5",
       verifier: "anthropic/claude-opus-5-5",
       worker: "anthropic/claude-opus-5-5",

@@ -7,10 +7,10 @@ const BEFORE = "2026-11-13T03:59:59.999Z"
 const lines = (...each: ReadonlyArray<string>) => each.join("\n")
 
 describe("heavyChildrenIn", () => {
-  test("names each implementor's and verifier's child, from its line or its call's done line, once; not a planner's or a worker's", () => {
+  test("names each implementor's and verifier's child, from its line or its call's done line, once; not an explorer's or a worker's", () => {
     const text = lines(
       `{"kind":"call","at":"${NOW}","sessionID":"rootA","callID":"c1","from":"build","agent":"implementor","reason":"kept"}`,
-      `{"kind":"call","at":"${NOW}","sessionID":"rootA","callID":"c2","from":"build","agent":"planner","reason":"kept"}`,
+      `{"kind":"call","at":"${NOW}","sessionID":"rootA","callID":"c2","from":"build","agent":"explore","reason":"kept"}`,
       `{"kind":"done","at":"${NOW}","sessionID":"rootA","callID":"c2","child":"plan","status":"running"}`,
       `{"kind":"done","at":"${NOW}","sessionID":"rootA","callID":"c1","child":"impl","status":"running"}`,
       `{"kind":"call","at":"${NOW}","sessionID":"rootB","callID":"c1","from":"build","agent":"verifier","reason":"kept","child":"check"}`,

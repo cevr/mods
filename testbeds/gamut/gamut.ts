@@ -374,7 +374,6 @@ export const projectConfig = (preset: ResolvedPreset, simPort?: number, plugins:
       explore: worker,
       worker,
       implementor: worker,
-      planner: orchestrator,
       verifier: { model: selection(preset.verifier) },
       title: helper,
       summary: helper,

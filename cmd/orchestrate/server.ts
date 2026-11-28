@@ -5,7 +5,7 @@
  * `filestore/`, `opencode/` and `codex/` implementations), and answers
  * OpenCode's hooks with it.
  *
- * - Roles: the planner, implementor, verifier and worker agents, from
+ * - Roles: the implementor, verifier and worker agents, from
  *   agents.json (the orchestrate skill's prompts, written by `bun run agents`).
  * - Orchestrator: the default primary agent, build's fields under its own name,
  *   with agents.json's section (the skill's no-block rule) after build's prompt.
@@ -52,15 +52,6 @@
  *   An accepted verdict whose verifier ran in a checkout of either records
  *   the verified target every host's update plugin installs
  *   (`refs/fleet/verified`, git/fleet.ts). Without it nothing is recorded.
- * - `planner`: `{ model }`, the planner's first model (`provider/id`, no
- *   variant; `bun run daily` writes the newest Fable). A new planner start
- *   that names no model of its own (or the role's) runs on it at the
- *   planner's effort; a follow-up keeps its model. One the host does not
- *   offer `model` for, or whose pace holds it, takes the role's chain (its
- *   own model, then Codex), and its line records `first: { model, fellBack }`.
- *   Over the Sabbath it latches on `model` as every role latches on its own,
- *   and its open takes the same chain. Only the planner has a first model. Absent,
- *   the planner starts on its own model like every role.
  *
  * - Skill drift: when a root that owns a run goes idle and the installed
  *   skill is newer than the version the run last saw (`<run dir>/skill-version`),
@@ -68,7 +59,7 @@
  *   from" lines, and to reconcile its rules files (mods/orchestrate/skill-drift.ts).
  *   Once per version per run; a run seen first records its version silently.
  *
- * - Unit logs: a role's start (planner, implementor, verifier, by its call's
+ * - Unit logs: a role's start (implementor, verifier, by its call's
  *   `<role> <unit> r<N>` description) and its hand-back (the first line of its
  *   last answer when its session goes idle) move its unit in
  *   `<run dir>/<unit>/log.md` through log.ts `--current`. The unit dir is the
@@ -87,12 +78,8 @@
  *   the parent. A pace hold is decided again at least every two minutes,
  *   since a pace may open early. With no wakes plugin the held call is
  *   refused with the hold's reason and the time it opens.
- * - Only a held planner can move from Opus to the newest Codex sol at high.
+ * - No role falls back to another model: a held start latches on its own.
  *   A verifier runs on Claude Opus only and latches if held, even when continued.
- *   The call log's planner fallback line says
- *   `fallback: <first model> held: <reason>`, and the parent reads that line
- *   first in the subagent call's result. Held on both, it latches on whichever
- *   opens first, and each open tries the first model before the fallback.
  *
  * - The `orchestrate` tool (mods/orchestrate/tools.ts): lane, land, verify
  *   and status for a root that runs units. The plugin keeps no state of a run:
@@ -266,17 +253,12 @@ const Codex = Schema.Struct({
   pool: Schema.optional(Schema.Boolean),
 })
 
-const Planner = Schema.Struct({
-  model: Schema.String.check(Schema.isPattern(/^[^/#\s]+\/[^#\s]+$/)),
-})
-
 /** Who a subagent asks unless the options say: its orchestrator. */
 export const SUBAGENTS: Subagents = "orchestrator"
 
-/** The options. An older config's `ledger`, `cadence`, `guard` and `drops` are extra keys, ignored as any is. */
+/** The options. An older config's `ledger`, `cadence`, `guard`, `drops` and its retired role's first-model key are extra keys, ignored as any is. */
 export const Options = Schema.Struct({
   log: Schema.String.pipe(withDefault(DEFAULT_LOG)),
-  planner: Schema.optional(Planner),
   now: Schema.optional(Instant),
   place: Place.pipe(withDefault<Place>(KNOWLTON)),
   fullAgent: Schema.Boolean.pipe(withDefault(false)),
@@ -655,16 +637,12 @@ const SubagentOutput = Schema.Struct({
       local: Schema.String,
     }),
   ),
-  /** What the parent is told first of where it runs (a fallback, a lowered effort, a latch), as data for a kernel cell's handle. */
+  /** What the parent is told first of where it runs (a lowered effort, a latch), as data for a kernel cell's handle. */
   note: Schema.optionalKey(Schema.String),
   /** The model it runs on, when the guard chose one. */
   model: Schema.optionalKey(Schema.String),
   observation: Schema.optionalKey(Observation),
 })
-
-/** What the parent reads first in a fallback agent's answer: where it ran, and why. */
-const fallbackNote = (started: { readonly model?: string; readonly fallback?: string }) =>
-  `orchestrate: this agent runs on ${started.model ?? "its fallback model"}, the Codex fallback (${started.fallback}).`
 
 /** What the parent reads first in a lowered worker's answer: the effort it runs at, and why. */
 const effortNote = (started: { readonly model?: string; readonly lowered?: string }) =>
@@ -692,7 +670,7 @@ const withFast = (input: Tool.Info["input"]): Tool.Info["input"] => {
   return input
 }
 
-/** A started fallback's note, by the call it answers: a kernel cell's calls share one id, so the description is part of the key. */
+/** A started call's note, by the call it answers: a kernel cell's calls share one id, so the description is part of the key. */
 const noteKey = (sessionID: string, callID: string, input: unknown) =>
   `${sessionID}/${callID}/${isObject(input) && typeof input.description === "string" ? input.description : ""}`
 
@@ -810,7 +788,6 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
         fullAgent: options.fullAgent,
         ...(options.now === undefined ? {} : { now: options.now }),
         ...(options.codex === false ? {} : { codex: { providers: options.codex.providers, ...(options.codex.pool === undefined ? {} : { pool: options.codex.pool }) } }),
-        ...(options.planner === undefined ? {} : { planner: options.planner }),
       }
       const services = yield* Layer.build(
         Layer.mergeAll(
@@ -1276,7 +1253,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
       // subagent tool answers it from here instead of starting it. A kernel cell's calls
       // share one call id, so the child, not the call, is the key.
       const latched = new Map<string, Model.LatchedStart>()
-      // What a started call's answer tells, by its call (noteKey): a fallback's or lowered worker's note, put first in
+      // What a started call's answer tells, by its call (noteKey): a lowered worker's or a fast note, put first in
       // the subagent tool's answer, and the model it runs on; both also as fields of its output.
       const tellings = new Map<string, Telling>()
       // A step's start, by its call, from the guard's answer until the host has run the call (execute.after); a call
@@ -1683,11 +1660,10 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
             // A named model was dropped (the role's own, or a Codex model an implementor named): with no variant chosen,
             // the role runs on its own model, a follow-up on its child's.
             else if (routed.reason === "model-dropped" || routed.dropped !== undefined) delete input.model
-            // A fallback's answer tells the parent where it ran and why; a lowered worker's, at what effort and why; and
+            // A lowered worker's answer tells the parent at what effort it runs and why; and
             // every start's names the model it runs on, as data.
             if (outcome.value._tag === "SubagentStarted") {
               const said = [
-                ...(outcome.value.fallback === undefined ? [] : [fallbackNote(outcome.value)]),
                 ...(outcome.value.lowered === undefined ? [] : [effortNote(outcome.value)]),
                 ...Option.match(Option.fromUndefinedOr(outcome.value.fast), { onNone: () => [], onSome: (fast) => [fastNote(Option.fromUndefinedOr(routed.model), fast)] }),
               ]

@@ -26,7 +26,7 @@ stepLogLaws("the call log file's StepLog", (world) =>
   FileStepLog.layer(
     fileWith(
       Object.entries(world).flatMap(([sessionID, units]) =>
-        units.map((unit, index) => ({ kind: "call", at: "2026-11-04T15:00:00.000Z", sessionID, callID: `call-${index}`, agent: "planner", description: `planner ${unit} r1` })),
+        units.map((unit, index) => ({ kind: "call", at: "2026-11-04T15:00:00.000Z", sessionID, callID: `call-${index}`, agent: "implementor", description: `implementor ${unit} r1` })),
       ),
     ),
   ),
@@ -41,9 +41,9 @@ test("both step forms count, latched starts too; prose, other kinds, other sessi
       { kind: "latched", sessionID: "root", description: "pkg-lower r1 verifier (Opus)" },
       { kind: "call", sessionID: "root", description: "Fix the verifier's timeout" },
       { kind: "call", sessionID: "root" },
-      { kind: "done", sessionID: "root", description: "planner done-unit r1" },
-      { kind: "denied", sessionID: "root", description: "planner denied-unit r1" },
-      { kind: "call", sessionID: "other", description: "planner theirs r1" },
+      { kind: "done", sessionID: "root", description: "implementor done-unit r1" },
+      { kind: "denied", sessionID: "root", description: "implementor denied-unit r1" },
+      { kind: "call", sessionID: "other", description: "implementor theirs r1" },
       "not a line",
     ],
     '{"kind":"call","sessionID":"root","descr',

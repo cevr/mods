@@ -25,7 +25,7 @@ bun run gamut login anthropic            # add one Claude subscription login (on
 2. Writes the run's `opencode.json` (the preset's models per agent; the
    orchestrate (`cmd/orchestrate`), status (`cmd/status`) and queue
    (`cmd/queue`, its store under the run's home) plugins,
-   with worker/implementor/planner/verifier models bound to the preset;
+   with worker/implementor/verifier models bound to the preset;
    for a Claude preset, the Anthropic auth plugin and
    then `cmd/pool` as server plugins; other presets load an empty pool), `config/cli.json` (our TUI
    plugins, those in `cmd/` whose `package.json` exports `./tui`, by

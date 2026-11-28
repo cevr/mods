@@ -1,6 +1,6 @@
 # Nothing is hard, in the role prompts
 
-The owner's standing rule, "nothing is hard", reaches every orchestrate role agent (planner, implementor, verifier) and the lean worker in its prompt. The prompts are short (about 5k characters for the implementor and the verifier): the safety rules, protocol.md's Every role section (the brief is the whole bar, finish every item, the hand-back stat block, questions to the orchestrator, refusals) and the role's own section. A verifier runs what was built and files only failures a run proves, in three verdict words: `pass`, `issues`, `blocked`.
+The owner's standing rule, "nothing is hard", reaches every orchestrate role agent (implementor, verifier) and the lean worker in its prompt. The prompts are short (about 5k characters for the implementor and the verifier): the safety rules, protocol.md's Every role section (the brief is the whole bar, finish every item, the hand-back stat block, questions to the orchestrator, refusals) and the role's own section. A verifier runs what was built and files only failures a run proves, in three verdict words: `pass`, `issues`, `blocked`.
 
 ## Sub-features
 
@@ -13,7 +13,7 @@ The owner's standing rule, "nothing is hard", reaches every orchestrate role age
 
 ## How to get to it (user POV)
 
-- An orchestrator starts a role agent: `subagent({ agent: "implementor", ... })` (also `planner`, `verifier`); an untyped or general call runs as `worker`. The prompt it runs on is `mods/orchestrate/agents.json`'s `system` for that agent.
+- An orchestrator starts a role agent: `subagent({ agent: "implementor", ... })` (also `verifier`); an untyped or general call runs as `worker`. The prompt it runs on is `mods/orchestrate/agents.json`'s `system` for that agent.
 - On Claude Code and Codex the same text is the dotfiles' `agents/<role>.md` and `codex/agents/<role>.toml`.
 
 ## Driving it with the world
@@ -24,7 +24,7 @@ The owner's standing rule, "nothing is hard", reaches every orchestrate role age
 - **Code:** `mods/orchestrate/agents.json`, `mods/orchestrate/role.ts`, `scripts/agents.ts`
 - **Regression:** `scripts/agents.test.ts` (`--check` red on an unregenerated source), `mods/orchestrate/role.test.ts` (each role and the worker go on after a compaction; agents.json decodes with every role), and from the dotfiles root `skills/orchestrate/scripts/agents.test.ts` (NIH1, NIH2 per role, each prompt within its size bound) and `skills/orchestrate/scripts/skill.test.ts` (the owner's kept rules in SKILL.md).
 
-1. **NIH6.** `nothing-is-hard.sim.test.ts`: the default root is offered `subagent` and `principles`; both lookups answer the principle; the planner, implementor and verifier children's requests carry their prompts, the finish-every-item line and the principle's name.
+1. **NIH6.** `nothing-is-hard.sim.test.ts`: the default root is offered `subagent` and `principles`; both lookups answer the principle; the implementor and verifier children's requests carry their prompts, the finish-every-item line and the principle's name.
 2. **NIH8.** `nothing-is-hard.sim.test.ts`: a child of each role and the worker; each request's system carries its own role's prompt.
 3. **NIH1, NIH4.** `orchestrator.sim.test.ts`: each role and the worker is defined with `agents.json`'s `system`, word for word.
 4. **NIH1, NIH4.** `orchestrate.sim.test.ts`: the untyped call's requests carry the worker's prompt, the review call's the verifier's.

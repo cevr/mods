@@ -11,7 +11,6 @@ import { then as thenEvents } from "@dotfiles/decider/story"
 import { explain, KNOWLTON, resumesAt, SabbathRest } from "./sabbath.ts"
 import {
   CodexNeverImplements,
-  type Fallback,
   FinishSubagent,
   Finished,
   Latched,
@@ -43,26 +42,26 @@ const start = (asked: unknown, fields: Partial<StartSubagent> = {}) =>
   StartSubagent.make({ call, from: "build", asked, background: false, fullAgent: false, place: KNOWLTON, ...fields })
 const started = (fields: Omit<SubagentStarted, "_tag" | "call" | "from">) => SubagentStarted.make({ call, from: "build", ...fields })
 const latched = (fields: Omit<SubagentLatched, "_tag" | "call" | "from">) => SubagentLatched.make({ call, from: "build", ...fields })
-/** The latch for a planner's start, at its time, with what the guard gathered then. */
+/** The latch for an implementor's start, at its time, with what the guard gathered then. */
 const open = (fields: Partial<OpenLatch> = {}) =>
-  OpenLatch.make({ call, from: "build", agent: "planner", reason: "kept", child: "child-1", place: KNOWLTON, started: false, ...fields })
+  OpenLatch.make({ call, from: "build", agent: "implementor", reason: "kept", child: "child-1", place: KNOWLTON, started: false, ...fields })
 
 describe("a subagent starts", () => {
   test("as the role it asks for, on its model, and finishes", () =>
     run(
       Story.clock(WEDNESDAY),
-      Story.when(start("planner", { model: "anthropic/claude-opus#high", description: "plan the unit", background: true })),
+      Story.when(start("implementor", { model: "anthropic/claude-opus#high", description: "implement the unit", background: true })),
       Story.then(
         started({
-          asked: "planner",
-          agent: "planner",
+          asked: "implementor",
+          agent: "implementor",
           reason: "kept",
           model: "anthropic/claude-opus#high",
           background: true,
-          description: "plan the unit",
+          description: "implement the unit",
         }),
       ),
-      Story.state(Started.make({ agent: "planner" })),
+      Story.state(Started.make({ agent: "implementor" })),
       Story.when(FinishSubagent.make({ call, child: "child-1", status: "running" })),
       Story.then(SubagentFinished.make({ call, child: "child-1", status: "running" })),
       Story.state(Finished.make({ status: "running" })),
@@ -143,7 +142,7 @@ describe("a subagent starts", () => {
 
   test("a kernel cell's calls share its id, so a second start on the call is decided on its own", () =>
     run(
-      Story.given(started({ asked: "planner", agent: "planner", reason: "kept" })),
+      Story.given(started({ asked: "implementor", agent: "implementor", reason: "kept" })),
       Story.clock(WEDNESDAY),
       Story.when(start("verifier")),
       Story.then(started({ asked: "verifier", agent: "verifier", reason: "kept" })),
@@ -201,8 +200,8 @@ describe("the guard's routing", () => {
   test("a follow-up naming an agent is routed as any call", () =>
     run(
       Story.clock(WEDNESDAY),
-      Story.when(start("planner", { child: "child-1", childAgent: "worker" })),
-      Story.then(started({ asked: "planner", agent: "planner", reason: "kept", child: "child-1" })),
+      Story.when(start("implementor", { child: "child-1", childAgent: "worker" })),
+      Story.then(started({ asked: "implementor", agent: "implementor", reason: "kept", child: "child-1" })),
     ))
 
   test("a follow-up whose child's agent is unknown never changes agent by its description", () =>
@@ -235,11 +234,11 @@ describe("the Sabbath", () => {
   test("a new subagent latches until work resumes, whatever its pace says", () =>
     run(
       Story.clock(FRIDAY_EVENING),
-      Story.when(start("planner", { hold: { whose: "pool", reason: "held" }, description: "plan" })),
+      Story.when(start("implementor", { hold: { whose: "pool", reason: "held" }, description: "implement" })),
       Story.then(
-        latched({ asked: "planner", agent: "planner", reason: "kept", description: "plan", hold: "sabbath", why: rest.why, opensAt: rest.resumesAt, recheckAt: rest.resumesAt }),
+        latched({ asked: "implementor", agent: "implementor", reason: "kept", description: "implement", hold: "sabbath", why: rest.why, opensAt: rest.resumesAt, recheckAt: rest.resumesAt }),
       ),
-      Story.state(Latched.make({ agent: "planner", opensAt: rest.resumesAt })),
+      Story.state(Latched.make({ agent: "implementor", opensAt: rest.resumesAt })),
     ))
 
   test("a follow-up is refused, not latched", () =>
@@ -250,7 +249,7 @@ describe("the Sabbath", () => {
       Story.clock(FRIDAY_EVENING),
       Story.when(open()),
       Story.then(
-        latched({ agent: "planner", reason: "kept", child: "child-1", background: true, hold: "sabbath", why: rest.why, opensAt: rest.resumesAt, recheckAt: rest.resumesAt }),
+        latched({ agent: "implementor", reason: "kept", child: "child-1", background: true, hold: "sabbath", why: rest.why, opensAt: rest.resumesAt, recheckAt: rest.resumesAt }),
       ),
     ))
 
@@ -274,11 +273,11 @@ describe("the pace", () => {
   test("the pool's hold latches a new agent until the time it names, asked again every two minutes", () =>
     run(
       Story.clock(now),
-      Story.when(start("planner", { hold: { whose: "pool", reason: "all pool accounts are held", retryAt: now + 300_000 } })),
+      Story.when(start("implementor", { hold: { whose: "pool", reason: "all pool accounts are held", retryAt: now + 300_000 } })),
       Story.then(
         latched({
-          asked: "planner",
-          agent: "planner",
+          asked: "implementor",
+          agent: "implementor",
           reason: "kept",
           hold: "pace",
           whose: "pool",
@@ -292,9 +291,9 @@ describe("the pace", () => {
   test("the Codex account's hold, past its time, opens in a second", () =>
     run(
       Story.clock(now),
-      Story.when(start("planner", { hold: { whose: "codex", reason: "weekly pace", retryAt: now - 5_000 } })),
+      Story.when(start("implementor", { hold: { whose: "codex", reason: "weekly pace", retryAt: now - 5_000 } })),
       Story.then(
-        latched({ asked: "planner", agent: "planner", reason: "kept", hold: "pace", whose: "codex", why: "weekly pace", opensAt: now + 1_000, recheckAt: now + 1_000 }),
+        latched({ asked: "implementor", agent: "implementor", reason: "kept", hold: "pace", whose: "codex", why: "weekly pace", opensAt: now + 1_000, recheckAt: now + 1_000 }),
       ),
     ))
 
@@ -315,7 +314,7 @@ describe("a latch", () => {
       Story.when(open({ model: "anthropic/claude-opus#high", hold: { whose: "pool", reason: "anthropic is at 95%", retryAt: now + 900_000 } })),
       Story.then(
         latched({
-          agent: "planner",
+          agent: "implementor",
           reason: "kept",
           model: "anthropic/claude-opus#high",
           child: "child-1",
@@ -332,9 +331,9 @@ describe("a latch", () => {
   test("admitted when it opens, it starts on its child in the background", () =>
     run(
       Story.clock(now),
-      Story.when(open({ model: "anthropic/claude-opus#high", description: "plan the unit" })),
-      Story.then(started({ agent: "planner", reason: "kept", model: "anthropic/claude-opus#high", child: "child-1", background: true, description: "plan the unit" })),
-      Story.state(Started.make({ agent: "planner" })),
+      Story.when(open({ model: "anthropic/claude-opus#high", description: "implement the unit" })),
+      Story.then(started({ agent: "implementor", reason: "kept", model: "anthropic/claude-opus#high", child: "child-1", background: true, description: "implement the unit" })),
+      Story.state(Started.make({ agent: "implementor" })),
     ))
 
   test("a child that already ran starts nothing again", () => run(Story.clock(now), Story.when(open({ started: true })), Story.then()))
@@ -342,51 +341,35 @@ describe("a latch", () => {
   test("a follow-up to a child still latched is refused, with when it opens", () =>
     run(
       Story.clock(now),
-      Story.when(start("planner", { child: "child-1", childLatched: now + 300_000 })),
+      Story.when(start("implementor", { child: "child-1", childLatched: now + 300_000 })),
       Story.rejected(new StillLatched({ child: "child-1", opensAt: now + 300_000 })),
     ))
 })
 
-describe("Opus first, Codex second", () => {
+describe("a held start latches on its own model", () => {
   const now = Date.parse(WEDNESDAY)
   const OPUS = "anthropic/claude-opus#medium"
   const SOL = "openai/gpt-sol#medium"
   const poolHold = { whose: "pool" as const, reason: "anthropic is at 95%", retryAt: now + 900_000 }
 
-  test("the pool admits it: it starts on Opus, and the fallback is never used", () =>
+  test("the pool admits it: it starts on Opus", () =>
     run(
       Story.clock(now),
-      Story.when(start("verifier", { model: OPUS, fallback: { model: SOL } })),
+      Story.when(start("verifier", { model: OPUS })),
       Story.then(started({ asked: "verifier", agent: "verifier", reason: "kept", model: OPUS })),
     ))
 
-  test("the pool holds Opus and Codex has room: it starts on Codex at once, saying why", () =>
+  test("the pool holds Opus: it latches on Opus until the hold opens", () =>
     run(
       Story.clock(now),
-      Story.when(start("planner", { model: OPUS, hold: poolHold, fallback: { model: SOL }, description: "planner sso r1" })),
-      Story.then(
-        started({
-          asked: "planner",
-          agent: "planner",
-          reason: "kept",
-          model: SOL,
-          description: "planner sso r1",
-          fallback: `${OPUS} held: anthropic is at 95%`,
-        }),
-      ),
-      Story.state(Started.make({ agent: "planner" })),
-    ))
-
-  test("held on both, it latches on Opus when Opus opens first", () =>
-    run(
-      Story.clock(now),
-      Story.when(start("planner", { model: OPUS, hold: poolHold, fallback: { model: SOL, hold: { whose: "codex", reason: "weekly pace", retryAt: now + 3_600_000 } } })),
+      Story.when(start("implementor", { model: OPUS, hold: poolHold, description: "implementor sso r1" })),
       Story.then(
         latched({
-          asked: "planner",
-          agent: "planner",
+          asked: "implementor",
+          agent: "implementor",
           reason: "kept",
           model: OPUS,
+          description: "implementor sso r1",
           hold: "pace",
           whose: "pool",
           why: "anthropic is at 95%",
@@ -396,41 +379,21 @@ describe("Opus first, Codex second", () => {
       ),
     ))
 
-  test("held on both, it latches on Codex when Codex opens first, saying why", () =>
-    run(
-      Story.clock(now),
-      Story.when(start("planner", { model: OPUS, hold: poolHold, fallback: { model: SOL, hold: { whose: "codex", reason: "5h pace", retryAt: now + 300_000 } } })),
-      Story.then(
-        latched({
-          asked: "planner",
-          agent: "planner",
-          reason: "kept",
-          model: SOL,
-          fallback: `${OPUS} held: anthropic is at 95%`,
-          hold: "pace",
-          whose: "codex",
-          why: "5h pace",
-          opensAt: now + 300_000,
-          recheckAt: now + PACE_POLL_MS,
-        }),
-      ),
-    ))
-
-  test("over the Sabbath it latches on Opus until work resumes, whatever Codex says", () => {
+  test("over the Sabbath it latches on Opus until work resumes", () => {
     const friday = Date.parse(FRIDAY_EVENING)
     const rest = new SabbathRest({ resumesAt: resumesAt(friday, KNOWLTON)!, place: KNOWLTON })
     return run(
       Story.clock(friday),
-      Story.when(start("planner", { model: OPUS, hold: poolHold, fallback: { model: SOL } })),
-      Story.then(latched({ asked: "planner", agent: "planner", reason: "kept", model: OPUS, hold: "sabbath", why: rest.why, opensAt: rest.resumesAt, recheckAt: rest.resumesAt })),
+      Story.when(start("implementor", { model: OPUS, hold: poolHold })),
+      Story.then(latched({ asked: "implementor", agent: "implementor", reason: "kept", model: OPUS, hold: "sabbath", why: rest.why, opensAt: rest.resumesAt, recheckAt: rest.resumesAt })),
     )
   })
 
-  test("a follow-up the pace holds never falls back nor makes a new agent: it latches on its own child until it opens", () =>
+  test("a follow-up the pace holds makes no new agent: it latches on its own child until it opens", () =>
     run(
       Story.clock(now),
-      Story.when(start("planner", { child: "child-1", hold: poolHold, fallback: { model: SOL } })),
-      thenEvents(latched({ asked: "planner", agent: "planner", reason: "kept", child: "child-1", hold: "pace", whose: "pool", why: "anthropic is at 95%", opensAt: now + 900_000, recheckAt: now + PACE_POLL_MS })),
+      Story.when(start("implementor", { child: "child-1", hold: poolHold })),
+      thenEvents(latched({ asked: "implementor", agent: "implementor", reason: "kept", child: "child-1", hold: "pace", whose: "pool", why: "anthropic is at 95%", opensAt: now + 900_000, recheckAt: now + PACE_POLL_MS })),
     ))
 
   test("a held follow-up whose pace names no time opens a minute from now", () =>
@@ -447,44 +410,26 @@ describe("Opus first, Codex second", () => {
       thenEvents(latched({ asked: "implementor", agent: "implementor", reason: "kept", child: "child-1", hold: "pace", whose: "pool", why: "over pace", opensAt: now + 1_000, recheckAt: now + 1_000 })),
     ))
 
-  test("a latch tries Opus first when it opens", () =>
+  test("a latch opens on its model", () =>
     run(
       Story.clock(now),
-      Story.when(open({ model: OPUS, fallback: { model: SOL } })),
-      Story.then(started({ agent: "planner", reason: "kept", model: OPUS, child: "child-1", background: true })),
+      Story.when(open({ model: OPUS })),
+      Story.then(started({ agent: "implementor", reason: "kept", model: OPUS, child: "child-1", background: true })),
     ))
 
-  // The aggregate keeps the Codex fallback from any agent but a planner,
-  // whatever the handlers gathered (the workbox ran 66 implementors on Codex on 11-10 and 11-11).
-  const codexHold = { whose: "codex" as const, reason: "5h pace", retryAt: now + 300_000 }
-  const fallbacks: ReadonlyArray<Fallback> = [{ model: SOL }, { model: SOL, hold: codexHold }]
   /** A held agent's two decisions, a new start and a latch's open, each with the fields its event carries. */
-  const heldOn = (agent: string, fallback: Fallback) => [
-    { command: start(agent, { model: OPUS, hold: poolHold, fallback }), fields: { asked: agent, ...routeOf(start(agent)) } },
-    { command: open({ agent, model: OPUS, hold: poolHold, fallback }), fields: { agent, reason: "kept" as const, child: "child-1", background: true as const } },
+  const heldOn = (agent: string) => [
+    { command: start(agent, { model: OPUS, hold: poolHold }), fields: { asked: agent, ...routeOf(start(agent)) } },
+    { command: open({ agent, model: OPUS, hold: poolHold }), fields: { agent, reason: "kept" as const, child: "child-1", background: true as const } },
   ]
+  const cases = ["verifier", "implementor", "orchestrate-implementor", "worker", "general", "explore", "build", ""].flatMap((agent) =>
+    heldOn(agent).map(({ command, fields }) => ({
+      command,
+      event: latched({ ...fields, model: OPUS, hold: "pace", whose: "pool", why: poolHold.reason, opensAt: now + 900_000, recheckAt: now + PACE_POLL_MS }),
+    })),
+  )
 
-  const moved = `${OPUS} held: ${poolHold.reason}`
-  /** Each held decision with the event it must make: only a planner moves to Codex. */
-  const cases = [
-    ...["verifier", "implementor", "orchestrate-implementor", "worker", "general", "explore", "build", ""].flatMap((agent) =>
-      fallbacks.flatMap((fallback) =>
-        heldOn(agent, fallback).map(({ command, fields }) => ({
-          command,
-          event: latched({ ...fields, model: OPUS, hold: "pace", whose: "pool", why: poolHold.reason, opensAt: now + 900_000, recheckAt: now + PACE_POLL_MS }),
-        })),
-      ),
-    ),
-    ...["planner"].flatMap((agent) => [
-      ...heldOn(agent, { model: SOL }).map(({ command, fields }) => ({ command, event: started({ ...fields, model: SOL, fallback: moved }) })),
-      ...heldOn(agent, { model: SOL, hold: codexHold }).map(({ command, fields }) => ({
-        command,
-        event: latched({ ...fields, model: SOL, fallback: moved, hold: "pace", whose: "codex", why: "5h pace", opensAt: now + 300_000, recheckAt: now + PACE_POLL_MS }),
-      })),
-    ]),
-  ]
-
-  test("only a held planner takes a supplied Codex fallback, on start or open; verification latches on Opus", () =>
+  test("every held agent latches on its own model, on start or open: no role falls back", () =>
     run(Story.clock(now), ...cases.map(({ command }) => Story.when(command)), Story.then(...cases.map(({ event }) => event))))
 
   test("Codex never implements: an implementor start on a Codex model is refused", () =>

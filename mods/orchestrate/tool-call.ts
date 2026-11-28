@@ -7,12 +7,8 @@
 // call answers at once, the wakes keep the latch (mods/wake latch.ts), and at
 // its time OpenLatch decides it again, to latch once more or to start.
 //
-// Opus first, Codex second: a new start the pace holds on its model, with a
-// Codex fallback whose pace admits it, starts at once on the fallback and says
-// why (`fallback`). Only when both are held does it latch, on whichever opens
-// first. The Sabbath holds both: it latches on the first model. Only a planner
-// ever takes the fallback (role.ts `roleModels`): any other held agent
-// latches on its own model, and a new implementor whose model is a Codex one is
+// A new start the pace holds latches on its own model: no role falls back to
+// another (role.ts `roleModels`), and a new implementor whose model is a Codex one is
 // refused (CodexNeverImplements). Codex never implements.
 //
 // `decide` never reads the state. A kernel cell's tool calls share the cell's
@@ -40,24 +36,13 @@ export const streamOf = (id: ToolCallId) => `${id.sessionID}/${id.callID}`
 
 // ── StartSubagent ──
 // Starting a subagent: a new one latches over the Sabbath or when the pace
-// has no room on its model nor on its fallback; a follow-up is refused over the Sabbath or while its child is
+// has no room on its model; a follow-up is refused over the Sabbath or while its child is
 // still latched, latches on its child while the pace holds its model, and otherwise it runs as the agent the guard routes it to. A
 // worker at max runs at its model's default unless its work is mechanical.
 
 /**
- * The model a held start falls back to: the newest Codex model for its role,
- * and the Codex pace's hold on it, if any.
- */
-export const Fallback = Schema.Struct({
-  model: Schema.String,
-  hold: Schema.optionalKey(PaceHold),
-})
-export interface Fallback extends Schema.Schema.Type<typeof Fallback> {}
-
-/**
  * A subagent call, with what the guard gathered for it: the follow-up's child,
- * its agent and its latch, the model it runs on, the pace's hold, if any, and
- * the fallback gathered when the pace holds a new agent.
+ * its agent and its latch, the model it runs on, and the pace's hold, if any.
  */
 export const StartSubagent = Schema.TaggedStruct("StartSubagent", {
   call: ToolCallId,
@@ -72,8 +57,8 @@ export const StartSubagent = Schema.TaggedStruct("StartSubagent", {
   /** The model it runs on: the input's, else the role's at its effort, when that model offers it. */
   model: Schema.optionalKey(Schema.String),
   /**
-   * The model a new role start named that is the role's own, or a planner's first model (any variant or none): dropped, so the start runs
-   * as if it named none, at the role's effort, with the Codex fallback and the latch. Its reason is `model-dropped`.
+   * The model a new role start named that is the role's own (any variant or none): dropped, so the start runs
+   * as if it named none, at the role's effort, with the latch. Its reason is `model-dropped`.
    */
   dropped: Schema.optionalKey(Schema.String),
   /** The model, with its variant, a new worker that names none runs on (the agent's own, else its parent's): gathered for the worker's ceiling. */
@@ -88,8 +73,6 @@ export const StartSubagent = Schema.TaggedStruct("StartSubagent", {
    * on its own child, its prompt kept with the latch, and its round starts by itself at the opening.
    */
   hold: Schema.optionalKey(PaceHold),
-  /** The Codex model to start on when the pace holds `model`; gathered only for a held new agent that named no model. */
-  fallback: Schema.optionalKey(Fallback),
   /** When the follow-up's child, still latched, opens (epoch ms). */
   childLatched: Schema.optionalKey(Schema.Number),
   /** The Codex model (role.ts `isCodexModel`) a new start would run on, with no Opus offered: a new implementor on it is refused, since Codex never implements. */
@@ -97,7 +80,7 @@ export const StartSubagent = Schema.TaggedStruct("StartSubagent", {
 })
 export interface StartSubagent extends Schema.Schema.Type<typeof StartSubagent> {}
 
-/** The subagent runs: the agent the guard routed it to and why, on its model; on the fallback, why it moved. */
+/** The subagent runs: the agent the guard routed it to and why, on its model. */
 export const SubagentStarted = Schema.TaggedStruct("SubagentStarted", {
   call: ToolCallId,
   from: Schema.String,
@@ -108,8 +91,6 @@ export const SubagentStarted = Schema.TaggedStruct("SubagentStarted", {
   child: Schema.optionalKey(Schema.String),
   background: Schema.optionalKey(Schema.Literal(true)),
   description: Schema.optionalKey(Schema.String),
-  /** It runs on the Codex fallback: `<first model> held: <its hold's reason>`. */
-  fallback: Schema.optionalKey(Schema.String),
   /** A worker asked for this variant (`max`) and runs at its model's default: the worker's ceiling (role.ts `capEffort`). */
   lowered: Schema.optionalKey(Schema.String),
   /** The model the call named and does not run on: the role's own, or a Codex model an implementor named (Codex never implements). */
@@ -138,8 +119,6 @@ export const SubagentLatched = Schema.TaggedStruct("SubagentLatched", {
   child: Schema.optionalKey(Schema.String),
   background: Schema.optionalKey(Schema.Literal(true)),
   description: Schema.optionalKey(Schema.String),
-  /** It latched on the Codex fallback, which opens first: `<first model> held: <its hold's reason>`. */
-  fallback: Schema.optionalKey(Schema.String),
   /** A worker asked for this variant (`max`) and latched at its model's default. */
   lowered: Schema.optionalKey(Schema.String),
   /** The model the call named and does not run on. */
@@ -189,34 +168,28 @@ export const PACE_POLL_MS = 120_000
 const opensOf = (hold: PaceHold, now: number) =>
   hold.retryAt !== undefined && Number.isFinite(hold.retryAt) ? Math.max(now + MIN_WAIT_MS, hold.retryAt) : now + DEFAULT_WAIT_MS
 
-type Routed = Omit<SubagentStarted, "_tag" | "fallback">
+type Routed = Omit<SubagentStarted, "_tag">
 
 /** The latch a pace hold makes of a routed start: until it opens, asked again every PACE_POLL_MS. */
-const pacedOf = (fields: Routed & { readonly fallback?: string }, hold: PaceHold, now: number) => {
+const pacedOf = (fields: Routed, hold: PaceHold, now: number) => {
   const opensAt = opensOf(hold, now)
   return SubagentLatched.make({ ...fields, hold: "pace", whose: hold.whose, why: hold.reason, opensAt, recheckAt: Math.min(opensAt, now + PACE_POLL_MS) })
 }
 
 /**
  * Where a routed start goes. The Sabbath latches it on its model until work
- * resumes. No hold starts it on its model. A hold with a fallback the Codex
- * pace admits starts it on the fallback, saying why. Held on both, it latches
- * on whichever opens first, its own model on a tie; with no fallback, on its own.
+ * resumes. No hold starts it on its model; a hold latches it on its model.
  */
 const admit = (
   fields: Routed,
   now: number,
   rests: { readonly resumes: number; readonly place: Place } | undefined,
   hold: PaceHold | undefined,
-  fallback: Fallback | undefined,
 ): SubagentStarted | SubagentLatched => {
   if (rests !== undefined)
     return SubagentLatched.make({ ...fields, hold: "sabbath", why: explain(rests.resumes, rests.place), opensAt: rests.resumes, recheckAt: rests.resumes })
   if (hold === undefined) return SubagentStarted.make(fields)
-  if (fallback === undefined || roleModels(fields.agent).kind !== "planning") return pacedOf(fields, hold, now)
-  const moved = { ...fields, model: fallback.model, fallback: `${fields.model ?? "its model"} held: ${hold.reason}` }
-  if (fallback.hold === undefined) return SubagentStarted.make(moved)
-  return opensOf(fallback.hold, now) < opensOf(hold, now) ? pacedOf(moved, fallback.hold, now) : pacedOf(fields, hold, now)
+  return pacedOf(fields, hold, now)
 }
 
 /**
@@ -276,7 +249,7 @@ const decideStart = (
     ...(command.dropped === undefined ? {} : { dropped: command.dropped }),
   }
   const rests = resumes === undefined ? undefined : { resumes, place: command.place }
-  return Effect.succeed([admit(fields, now, rests, command.hold, command.child === undefined ? command.fallback : undefined)])
+  return Effect.succeed([admit(fields, now, rests, command.hold)])
 }
 
 /** A new implementor that would run on a Codex model is refused: Codex never implements. Any other start is decided. */
@@ -290,24 +263,23 @@ const decideStartOnModel = (command: StartSubagent, now: number) =>
   )
 
 // ── OpenLatch ──
-// A latch's time came: the start is decided again on its own terms, its first
-// model before its fallback. Still held, it latches again with the new reason
+// A latch's time came: the start is decided again on its own terms, on its
+// model. Still held, it latches again with the new reason
 // and time; admitted, it starts in the background on its child, on the model
 // that admitted it. A child that already ran records nothing.
 
-/** A latched start at its time, with the pace's hold now, if any, on its first model and on its fallback. */
+/** A latched start at its time, with the pace's hold now on its model, if any. */
 export const OpenLatch = Schema.TaggedStruct("OpenLatch", {
   call: ToolCallId,
   from: Schema.String,
   agent: Schema.String,
   reason: Reason,
-  /** Its first model, the one it latched on unless the fallback opened first. */
+  /** The model it latched on. */
   model: Schema.optionalKey(Schema.String),
   description: Schema.optionalKey(Schema.String),
   child: Schema.String,
   place: Place,
   hold: Schema.optionalKey(PaceHold),
-  fallback: Schema.optionalKey(Fallback),
   /** The child has run already: an earlier open started it. */
   started: Schema.Boolean,
 })
@@ -333,7 +305,7 @@ const decideOpen = (command: OpenLatch, now: number): Effect.Effect<ReadonlyArra
     ...(command.description === undefined ? {} : { description: command.description }),
   }
   const rests = resumes === undefined ? undefined : { resumes, place: command.place }
-  return Effect.succeed([admit(fields, now, rests, command.hold, command.fallback)])
+  return Effect.succeed([admit(fields, now, rests, command.hold)])
 }
 
 // ── UseTool ──

@@ -24,11 +24,10 @@ const ROOT_TASK = "start each role"
 const NAME = "principle-nothing-is-hard"
 /** Each role's own line that its work is whole (protocol.md, Every role). */
 const ENDING = {
-  planner: "Finish every item; difficulty is never a reason to stop short",
   implementor: "Finish every item; difficulty is never a reason to stop short",
   verifier: "Finish every item; difficulty is never a reason to stop short",
 } as const
-const ROLES = ["planner", "implementor", "verifier"] as const
+const ROLES = ["implementor", "verifier"] as const
 
 /** The root's calls, in order: the two lookups, then a child of each role. */
 const STEPS: ReadonlyArray<readonly [string, Record<string, string>]> = [
@@ -90,7 +89,7 @@ seeded("the root is offered subagent and principles; each role's child runs on i
     ])
     // One child per role, each request on its role's generated prompt.
     const children = [...world.sessions.values()].filter((session) => session.parentID._tag === "Some" && session.parentID.value === root)
-    expect(children.map((child) => child.agent).toSorted()).toEqual(["implementor", "planner", "verifier"])
+    expect(children.map((child) => child.agent).toSorted()).toEqual(["implementor", "verifier"])
     for (const role of ROLES) {
       // The child's first request, as the scripted model received it; an empty system when none reached it.
       const system = Option.getOrElse(
@@ -105,7 +104,7 @@ seeded("the root is offered subagent and principles; each role's child runs on i
   }),
 )
 
-/** NIH8's roles: the three named roles and the lean worker, each a child the owner opens on that agent. */
+/** NIH8's roles: the two named roles and the lean worker, each a child the owner opens on that agent. */
 const DELIVERED = [...ROLES, "worker"] as const
 
 /** The system each child's first model request carries, as the scripted model receives it: the delivery NIH8 decodes. */
@@ -131,6 +130,6 @@ seeded("NIH8: each role's model request carries its own generated prompt, and no
     const systems = yield* delivery(seed)
     const of = (role: (typeof DELIVERED)[number]) => Option.getOrElse(Option.map(Arr.findFirst(systems, ([one]) => one === role), ([, system]) => system), () => "")
     for (const role of DELIVERED) expect([role, of(role).includes(definitions[role].system)]).toEqual([role, true])
-    expect(of("planner").includes(definitions.implementor.system)).toBe(false)
+    expect(of("verifier").includes(definitions.implementor.system)).toBe(false)
   }),
 )
