@@ -42,7 +42,7 @@ describe.skipIf(!skill)("the role agents", () => {
       expect(built.agents[role]!.description).toBe(claude.fields.description!)
     }
     // Claude-family efforts from the skill role table; the worker uses the model default.
-    expect(ROLES.map((role) => effort(role))).toEqual(["medium", "medium", "medium", undefined])
+    expect(ROLES.map((role) => effort(role))).toEqual(["medium", "medium", undefined])
   })
 
   test("every role may ask the owner in the background: ask_user_async is not denied under the deny-all rule", () => {
@@ -70,7 +70,10 @@ describe.skipIf(!skill)("the role agents", () => {
     expect(check().exitCode).toBe(1)
     cpSync(matchingInput(OUT), file)
     expect(check().exitCode).toBe(0)
-    writeFileSync(file, readScratchFileSync(file, "utf8").replace("Writes one orchestrate unit", "Writes an orchestrate unit"))
+    const written = readScratchFileSync(file, "utf8")
+    const handEdited = written.replace("The sole writer of one orchestrate unit", "The sole writer of an orchestrate unit")
+    expect(handEdited).not.toBe(written)
+    writeFileSync(file, handEdited)
     const edited = check()
     expect(edited.exitCode).toBe(1)
     expect(edited.stderr.toString()).toContain(`stale: ${file}`)
