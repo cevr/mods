@@ -67,6 +67,13 @@ export const OFFSETS: ReadonlyArray<number> = [0, 1, 5, 26, 27, 31, 32, 33, 53, 
 /** The redactor's shortest run: an encoding shorter than it (a 20-character AKIA key's base64url) is outside the rule. */
 const RUN_MIN = 32
 
+/**
+ * An encoding the rule reads: 32 characters or more, mixing letters and digits (redact.ts `isRandom`). A base64url
+ * of a bearer token can draw no digit at all (SIM_SEED=145483870: 63 characters, letters only), a run the rule
+ * leaves by its own "Not caught", so it is not placed.
+ */
+const encodingReads = (encoded: string): boolean => encoded.length >= RUN_MIN && /[0-9]/.test(encoded)
+
 /** A shape the URL-encoding leaves one run (the rule still reads it): not a private key block, whose lines it splits. */
 const urlReads = (each: Token): boolean => each.kind !== "private key"
 
@@ -83,7 +90,7 @@ export const placements = (each: Token): ReadonlyArray<readonly [string, Placed]
     ["twice", one(`${each.text} and again ${each.text}`)],
     ["inside JSON", one(`{"token":"${each.text}","n":1}`)],
     ["quoted", one(`"${each.text}"`)],
-    ...Arr.filter([Base64Url.encode(each.text)], (encoded) => encoded.length >= RUN_MIN).map((encoded): readonly [string, Placed] => ["base64url", { value: encoded, secrets: [each.secret, encoded] }]),
+    ...Arr.filter([Base64Url.encode(each.text)], encodingReads).map((encoded): readonly [string, Placed] => ["base64url", { value: encoded, secrets: [each.secret, encoded] }]),
     ...Arr.filter([each], urlReads).map((reads): readonly [string, Placed] => ["URL-encoded", one(encodeURIComponent(reads.text))]),
   ]
 }
