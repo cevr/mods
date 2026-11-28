@@ -1,5 +1,5 @@
 import type { Plugin } from "@opencode/plugin/effect"
-import { Array as Arr, DateTime, Effect, Match, Option, Predicate, Ref, Result, Schema, Semaphore, Stream, type Types } from "effect"
+import { Array as Arr, DateTime, Effect, Match, Option, Order, Predicate, Ref, Result, Schema, Semaphore, Stream, type Types } from "effect"
 import { Diagnostic, Fact, Hold, Phase, Terminal, Undetermined, decide, evolve, executionActive, forIncarnation, initial, needsPositions, present, Projection, workEvidence, type Cause, type Snapshot, type WorkEvidence } from "../child-lifecycle.ts"
 import { RowFact } from "../child-row.ts"
 import { Observation } from "../child-lifecycle.ts"
@@ -218,9 +218,13 @@ const sameLocation = (actual: { readonly directory: string; readonly workspaceID
 
 type Work = typeof Fact.cases.Work.Type.work
 
-/** A stored projection another read can draw on: a live descendant's, or a shell's owner. */
-const matters = (state: Projection) =>
-  executionActive(state) || Option.isSome(workEvidence(state)) || Object.keys(state.shellOwners ?? {}).length > 0
+/** A stored projection that may be a live descendant's: an open execution or work evidence. */
+const liveable = (state: Projection) => executionActive(state) || Option.isSome(workEvidence(state))
+/** The shells a stored projection answers for: those it runs, and those it owns. */
+const shellsOf = (state: Projection) => new Set([
+  ...Object.entries(state.work ?? {}).flatMap(([id, item]) => Option.toArray(Option.liftPredicate(id, () => item.running))),
+  ...Object.keys(state.shellOwners ?? {}),
+])
 
 const oldFact = (view: Observation) => {
   const { phase } = view
@@ -270,28 +274,51 @@ export const make = Effect.fn("ChildLifecycle.make")(function* (ctx: Plugin.Cont
     stored(child).pipe(
       Effect.map((value) => forIncarnation(Option.getOrElse(value, () => initial(child, parent)), parent, markerOf(info))),
     )
-  // The stored projections a read can draw on beside its own: an open
-  // execution, work evidence, or an owned shell. Built from one scan at first
-  // use and kept by every save, so a row never scans the location's records.
+  // The stored projections a read can draw on beside its own, built from one
+  // scan at first use and kept by every save, so a row never scans the
+  // location's records: `shells` holds the keys that answer for each shell,
+  // `lineage` the liveable projections under each stored parent. A finished
+  // child is in neither, so it costs a read nothing.
   const index = new Map<string, Projection>()
+  const shells = new Map<string, Set<string>>()
+  const lineage = new Map<string, Map<string, Projection>>()
   const built = yield* Ref.make(false)
+  const forget = (key: string) => Option.match(Option.fromUndefinedOr(index.get(key)), {
+    onNone: () => {},
+    onSome: (prior) => {
+      index.delete(key)
+      for (const id of shellsOf(prior)) {
+        const keys = shells.get(id)
+        keys?.delete(key)
+        if (keys?.size === 0) shells.delete(id)
+      }
+      const kin = lineage.get(prior.parent)
+      kin?.delete(key)
+      if (kin?.size === 0) lineage.delete(prior.parent)
+    },
+  })
+  const remember = (key: string, state: Projection) => {
+    const owned = shellsOf(state)
+    const live = liveable(state)
+    if (!live && owned.size === 0) return
+    index.set(key, state)
+    for (const id of owned) shells.set(id, (shells.get(id) ?? new Set<string>()).add(key))
+    if (live) lineage.set(state.parent, (lineage.get(state.parent) ?? new Map<string, Projection>()).set(key, state))
+  }
   const note = (key: string, state: Option.Option<Projection>) => Effect.sync(() => {
-    const kept = Option.filter(state, matters)
-    if (Option.isSome(kept)) index.set(key, kept.value)
-    else index.delete(key)
+    forget(key)
+    if (Option.isSome(state)) remember(key, state.value)
   })
   const indexed = Effect.fn("ChildLifecycle.indexed")(function* () {
-    if (!(yield* Ref.get(built))) {
-      let page = yield* ctx.storage.scan({ prefix: locationPrefix, limit: 128 })
-      while (true) {
-        for (const entry of page.entries) yield* note(entry.key, readProjection(entry.value))
-        const after = Option.fromUndefinedOr(page.next)
-        if (Option.isNone(after)) break
-        page = yield* ctx.storage.scan({ prefix: locationPrefix, after: after.value, limit: 128 })
-      }
-      yield* Ref.set(built, true)
+    if (yield* Ref.get(built)) return
+    let page = yield* ctx.storage.scan({ prefix: locationPrefix, limit: 128 })
+    while (true) {
+      for (const entry of page.entries) yield* note(entry.key, readProjection(entry.value))
+      const after = Option.fromUndefinedOr(page.next)
+      if (Option.isNone(after)) break
+      page = yield* ctx.storage.scan({ prefix: locationPrefix, after: after.value, limit: 128 })
     }
-    return [...index.keys()].toSorted().flatMap((key) => Option.toArray(Option.fromUndefinedOr(index.get(key))))
+    yield* Ref.set(built, true)
   })
   const save = (current: Projection, next: Projection) =>
     Option.match(Option.filter(Option.some(current.rev), (rev) => rev > 0), {
@@ -308,38 +335,44 @@ export const make = Effect.fn("ChildLifecycle.make")(function* (ctx: Plugin.Cont
     return info
   })
 
-  const ownerOfShell = (id: string) => indexed().pipe(Effect.map(Arr.findFirst(({ work, shellOwners }) =>
-    Boolean(work?.[id]?.running || (shellOwners && Object.hasOwn(shellOwners, id))),
+  /** The first stored projection, in key order, that runs or owns the shell `id`. */
+  const ownerOfShell = (id: string) => indexed().pipe(Effect.map(() => Option.flatMap(
+    Option.flatMap(Option.fromUndefinedOr(shells.get(id)), (keys) => Arr.head([...keys].toSorted())),
+    (key) => Option.fromUndefinedOr(index.get(key)),
   )))
 
-  const ownedBy = Effect.fn("ChildLifecycle.ownedBy")(function* (parent: string, child: string) {
-    let id = parent
-    for (let depth = 0; depth < 32; depth++) {
-      if (id === child) return true
-      const found = yield* infoOf(id).pipe(Effect.option)
-      if (Option.isNone(found) || !found.value.parentID) return false
-      id = found.value.parentID
-    }
-    return false
-  })
   const isLive = Predicate.or(Predicate.isTagged("Running"), Predicate.isTagged("Continuing"))
-  const liveDescendant = Effect.fn("ChildLifecycle.liveDescendant")(function* (candidate: Projection, child: string) {
-    const work = workEvidence(candidate)
-    if (candidate.child === child || !(executionActive(candidate) || Option.isSome(work))) return Option.none<WorkEvidence>()
-    // Liveness first: it costs one read, the ancestry walk up to 32.
-    const info = yield* infoOf(candidate.child).pipe(Effect.option)
-    if (Option.isNone(info) || !info.value.parentID) return Option.none<WorkEvidence>()
-    const current = forIncarnation(candidate, info.value.parentID, markerOf(info.value))
-    const snapshot = snapshotOf(info.value, readMark(info.value.metadata))
-    const choice = decide(current, snapshot, activation)
-    if (!isLive(choice.phase)) return Option.none<WorkEvidence>()
-    if (!(yield* ownedBy(candidate.parent, child))) return Option.none<WorkEvidence>()
-    return Option.some<WorkEvidence>({ kind: "Child", facts: choice.facts })
-  })
+  /**
+   * The first liveable projection in key order whose session runs or continues and whose stored parent's
+   * ancestry (32 deep) reaches `child`. Ancestry comes first, once per stored parent, so a child's
+   * finished siblings and cousins cost no read; each session is read at most once per call.
+   */
   const childWork = Effect.fn("ChildLifecycle.childWork")(function* (child: string) {
-    for (const candidate of yield* indexed()) {
-      const live = yield* liveDescendant(candidate, child)
-      if (Option.isSome(live)) return live
+    yield* indexed()
+    const read = new Map<string, Option.Option<Info>>()
+    const info = (id: string) => Option.match(Option.fromUndefinedOr(read.get(id)), {
+      onSome: Effect.succeed,
+      onNone: () => infoOf(id).pipe(Effect.option, Effect.tap((found) => Effect.sync(() => void read.set(id, found)))),
+    })
+    const ownedBy = Effect.fn("ChildLifecycle.ownedBy")(function* (parent: string) {
+      let id = parent
+      for (let depth = 0; depth < 32; depth++) {
+        if (id === child) return true
+        const found = yield* info(id)
+        if (Option.isNone(found) || !found.value.parentID) return false
+        id = found.value.parentID
+      }
+      return false
+    })
+    const candidates: Array<readonly [string, Projection]> = []
+    for (const [parent, kin] of lineage) if (yield* ownedBy(parent)) for (const entry of kin) candidates.push(entry)
+    for (const [, candidate] of candidates.toSorted(([left], [right]) => Order.String(left, right))) {
+      if (candidate.child === child) continue
+      const found = yield* info(candidate.child)
+      if (Option.isNone(found) || !found.value.parentID) continue
+      const current = forIncarnation(candidate, found.value.parentID, markerOf(found.value))
+      const choice = decide(current, snapshotOf(found.value, readMark(found.value.metadata)), activation)
+      if (isLive(choice.phase)) return Option.some<WorkEvidence>({ kind: "Child", facts: choice.facts })
     }
     return Option.none<WorkEvidence>()
   })

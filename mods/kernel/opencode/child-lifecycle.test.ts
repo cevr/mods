@@ -2,7 +2,7 @@
 // never every record of the location, and answers as the full scan did.
 import { describe, expect } from "bun:test"
 import type { Plugin } from "@opencode/plugin/effect"
-import { DateTime, Effect, Option, Order, Predicate, Queue, Schema, Stream } from "effect"
+import { DateTime, Effect, Match, Option, Order, Predicate, Queue, Schema, Stream } from "effect"
 import { it } from "effect-bun-test"
 import { Fact, Projection, Terminal, decide, evolve, executionActive, forIncarnation, initial, present, workEvidence, type Snapshot, type WorkEvidence } from "../child-lifecycle.ts"
 import { make } from "./child-lifecycle.ts"
@@ -19,11 +19,14 @@ interface Session {
   idle: Option.Option<number>
 }
 type Stored = Projection | number
-type Kind = "done" | "running" | "stale" | "shell" | "owner" | "child"
-const KINDS: ReadonlyArray<Kind> = ["done", "running", "stale", "shell", "owner", "child"]
+// "halted" and "superseded" are finished children whose records still look live: an interrupted round with
+// its child job still marked running, and an open round the session has since moved past.
+type Kind = "done" | "running" | "stale" | "shell" | "owner" | "child" | "halted" | "superseded"
+const KINDS: ReadonlyArray<Kind> = ["done", "running", "stale", "shell", "owner", "child", "halted", "superseded"]
 
-const point = (seq: number, at: number) => ({ id: `evt_${seq}`, seq, at })
 const factsOf = (kind: Kind, child: string, parent: string): ReadonlyArray<Fact> => {
+  // Each child's own event IDs, so the evidence names which live record a row drew on.
+  const point = (seq: number, at: number) => ({ id: `evt_${child}_${seq}`, seq, at })
   const start = Fact.cases.Execution.make({ child, parent, segment: { point: point(1, 10) } })
   const end = Fact.cases.Execution.make({ child, parent, segment: { point: point(2, 20), terminal: Terminal.cases.Ended.make({ outcome: "succeeded", cause: "Unknown" }) } })
   const shell = `sh_${child}`
@@ -34,10 +37,23 @@ const factsOf = (kind: Kind, child: string, parent: string): ReadonlyArray<Fact>
     case "shell": return [start, end, Fact.cases.Work.make({ child, parent, id: shell, work: { kind: "Shell", running: true, at: 15, native: true, backgrounded: true } })]
     case "owner": return [start, end, Fact.cases.ShellObserved.make({ child, parent, id: shell, startedAt: 15 })]
     case "child": return [start, end, Fact.cases.Work.make({ child, parent, id: `job_${child}`, work: { kind: "Child", running: true, at: 15, native: false, backgrounded: false, startEvent: "evt_job" } })]
+    case "halted": return [
+      start,
+      Fact.cases.Work.make({ child, parent, id: `job_${child}`, work: { kind: "Child", running: true, at: 15, native: false, backgrounded: false, startEvent: "evt_job" } }),
+      Fact.cases.Execution.make({ child, parent, segment: { point: point(2, 20), terminal: Terminal.cases.Ended.make({ outcome: "interrupted", cause: "UserStop" }) } }),
+    ]
+    case "superseded": return [start]
   }
 }
-const busyOf = (kind: Kind) => Option.some(Option.match(Option.liftPredicate(kind, (each) => each === "running"), { onNone: () => 10, onSome: () => 30 }))
-const idleOf = (kind: Kind) => Option.filter(Option.some(20), () => kind !== "running")
+const busyOf = (kind: Kind) => Option.some(Match.value(kind).pipe(
+  Match.when("running", () => 30),
+  Match.when("superseded", () => 25),
+  Match.orElse(() => 10),
+))
+const idleOf = (kind: Kind) => Option.map(Option.filter(Option.some(kind), (each) => each !== "running"), (each) => Match.value(each).pipe(
+  Match.when("superseded", () => 35),
+  Match.orElse(() => 20),
+))
 
 /** A host over memory: its storage, its sessions, and how often a read scanned or got a session. */
 const host = () => {
@@ -91,12 +107,15 @@ const host = () => {
       register: () => Effect.succeed({ events: { emit: (_name: string, data: { readonly child: string }) => Effect.sync(() => void changed.push(data.child)) } }),
     },
   })
-  const add = (id: string, parentID: string, kind: Kind, created: number) => {
+  const add = (id: string, parentID: string, kind: Kind, created: number, seenIn = 1) => {
     sessions.set(id, { id, parentID, created, busy: busyOf(kind), idle: idleOf(kind) })
     const fresh = forIncarnation(initial(id, parentID), parentID, Option.some(created))
-    store.set(`${PREFIX}${id}`, factsOf(kind, id, parentID).reduce((state, fact) => evolve(state, { ...fact, seenIn: 1 }), fresh))
+    store.set(`${PREFIX}${id}`, factsOf(kind, id, parentID).reduce((state, fact) => evolve(state, { ...fact, seenIn }), fresh))
   }
-  return { ctx, store, sessions, calls, changed, add }
+  /** `id`'s stored record also owns `shell`. */
+  const own = (id: string, shell: string) => Option.map(readStored(store.get(`${PREFIX}${id}`)), (state) =>
+    store.set(`${PREFIX}${id}`, evolve(state, Fact.cases.ShellObserved.make({ child: id, parent: state.parent, id: shell, startedAt: 15 }))))
+  return { ctx, store, sessions, calls, changed, add, own }
 }
 type Host = ReturnType<typeof host>
 
@@ -198,9 +217,10 @@ describe("a child's row", () => {
       world.calls.scan = 0
       world.calls.get = 0
       for (let index = 1; index <= read; index++) yield* row(`ses_idle_${String(index).padStart(4, "0")}`)
-      // Per child: its own session, then one read per live record indexed (4 here) and an ancestry
-      // walk only for one that is live (from its parent up: 2 here); never a scan.
-      expect({ scans: world.calls.scan / read, gets: world.calls.get / read }).toEqual({ scans: 0, gets: 1 + 4 * (1 + 2) })
+      // Per child: its own session, then one ancestry walk per stored parent of live records (the
+      // four share one: from it up, 2 reads), and no read of a record that parent does not reach
+      // to the child; never a scan.
+      expect({ scans: world.calls.scan / read, gets: world.calls.get / read }).toEqual({ scans: 0, gets: 1 + 2 })
     })),
   )
 
@@ -222,37 +242,109 @@ describe("a child's row", () => {
           world.add(id, parent, KINDS[next(KINDS.length)], 5)
           ids.push(id)
         }
-        const { fold, row } = yield* start(world)
-        const compare = Effect.fn("ChildLifecycleTest.compare")(function* () {
-          for (const id of ids) {
-            const expected = fullScanRow(world, id)
-            const actual = yield* row(id)
-            expect(actual).toEqual({ ...expected, revision: actual.revision })
-          }
-        })
-        yield* compare()
         expect(fullScanRow(world, "ses_a_idle").phase._tag).toBe("Continuing")
-        // A shell's exit reaches the first owner in key order, and only it.
-        for (const shell of ["sh_ses_c_owner", ...ids.flatMap((id) => Option.toArray(Option.liftPredicate(`sh_${id}`, () => next(3) === 0)))]) {
-          const owner = fullScanOwner(world, shell)
-          const before = new Map(stored(world).map(({ key, state }) => [key, state.rev]))
-          yield* fold({ id: `evt_exit_${shell}`, created: 50, type: "shell.exited", location: { directory: DIRECTORY }, data: { id: shell } })
-          const moved = stored(world).flatMap(({ key, state }) =>
-            Option.toArray(Option.liftPredicate(key, () => key !== `${PREFIX}ses_flush` && !Option.contains(Option.fromUndefinedOr(before.get(key)), state.rev))))
-          expect(moved.every((key) => Option.contains(owner, key))).toBe(true)
-          if (shell === "sh_ses_c_owner") expect(moved).toEqual(Option.toArray(owner))
-        }
-        // Running work that ends leaves the index; the rows still answer as the full scan does.
-        for (const id of ids.filter((each) => Option.isNone(Option.filter(Option.fromUndefinedOr(world.sessions.get(each)), (session) => Option.isNone(session.idle))))) {
-          const session = Option.getOrThrow(Option.fromUndefinedOr(world.sessions.get(id)))
-          session.idle = Option.some(40)
-          yield* fold({
-            id: `evt_end_${id}`, created: 40, type: "session.execution.succeeded", location: { directory: DIRECTORY },
-            durable: { aggregateID: id, seq: 3, version: 1 }, data: { sessionID: id },
-          })
-        }
-        yield* compare()
+        yield* agree(world, ids, next)
       }
     })),
   )
+
+  it.effect("and agree with the full scan in trees nested past the 32-deep ancestry walk, with sessions gone", () =>
+    Effect.scoped(Effect.gen(function* () {
+      for (let seed = 1; seed <= 20; seed++) {
+        const next = random(seed * 104729)
+        const world = host()
+        world.sessions.set(ROOT, { id: ROOT, parentID: "", created: 1, busy: Option.none(), idle: Option.none() })
+        const ids: Array<string> = []
+        // A spine 40 deep: finished above, any kind from 34 down, live at its foot, so the top's
+        // rows hang on whether a walk of 32 reaches the live records below. Facts seen by this
+        // server or an earlier one (seenIn 1 or 0) make a row's basis name which live record it drew on.
+        for (let depth = 0; depth < 40; depth++) {
+          const id = `ses_${String(next(1000)).padStart(3, "0")}_s${depth}`
+          const kind = Match.value(depth).pipe(
+            Match.when(39, (): Kind => "running"),
+            Match.when((at) => at >= 34, (): Kind => KINDS[next(KINDS.length)]),
+            Match.orElse((): Kind => "done"),
+          )
+          world.add(id, Option.getOrElse(Option.fromUndefinedOr(ids[depth - 1]), () => ROOT), kind, 5, next(2))
+          ids.push(id)
+        }
+        // Branches off the spine's lower part, or off one another, or off the root.
+        for (let index = 0; index < 40; index++) {
+          const id = `ses_${String(next(1000)).padStart(3, "0")}_${index}`
+          const parent = Option.getOrElse(Option.filter(Option.fromUndefinedOr(ids[34 + next(ids.length - 34)]), () => next(4) > 0), () => ROOT)
+          world.add(id, parent, KINDS[next(KINDS.length)], 5, next(2))
+          ids.push(id)
+        }
+        // A few sessions gone with their records kept: a walk through them stops.
+        for (let gone = 0; gone < 3; gone++) world.sessions.delete(ids[40 + next(ids.length - 40)])
+        // One shell three spine records claim (their sessions kept): its exit reaches the first in key order.
+        for (let owners = 0; owners < 3; owners++) world.own(ids[next(40)], "sh_shared")
+        yield* agree(world, ids, next, ["sh_shared"])
+      }
+    })),
+  )
+
+  it.effect("reads no session of a finished record its parent's ancestry does not reach to the child", () =>
+    Effect.scoped(Effect.gen(function* () {
+      const finished = 5000
+      const world = host()
+      world.sessions.set(ROOT, { id: ROOT, parentID: "", created: 1, busy: Option.none(), idle: Option.none() })
+      world.add("ses_p", ROOT, "done", 5)
+      // Finished siblings whose records still look live (their job marked running, or their round
+      // superseded), so the full scan reads every one; and three live records.
+      const kinds: ReadonlyArray<Kind> = ["halted", "superseded"]
+      for (let index = 0; index < finished; index++) world.add(`ses_f_${String(index).padStart(4, "0")}`, "ses_p", kinds[index % 2], 5)
+      world.add("ses_l_0", "ses_p", "running", 5)
+      world.add("ses_l_1", "ses_p", "child", 5)
+      world.add("ses_x", "ses_p", "done", 5)
+      world.add("ses_x_live", "ses_x", "running", 5)
+      const { row } = yield* start(world)
+      yield* row("ses_l_0")
+      const reads = 20
+      world.calls.get = 0
+      for (let index = 0; index < reads; index++) {
+        const view = yield* row("ses_x")
+        expect(view).toEqual({ ...fullScanRow(world, "ses_x"), revision: view.revision })
+        expect(view.phase._tag).toBe("Continuing")
+      }
+      // Per read: ses_x itself (1); the walk from the finished records' parent up (ses_p, root: 2),
+      // once for all 5,000; ses_x reaches itself with no read; then its one live descendant (1).
+      // Bounded by 1 + the ancestry of the stored parents + the live records under the child (≤ 3).
+      expect(world.calls.get / reads).toBe(1 + 2 + 1)
+    })),
+  )
+})
+
+/** The rows, and a shell exit's owner, of the lifecycle on `world` against the full scan, before and after running work ends. */
+const agree = Effect.fn("ChildLifecycleTest.agree")(function* (world: Host, ids: ReadonlyArray<string>, next: (below: number) => number, shared: ReadonlyArray<string> = []) {
+  const { fold, row } = yield* start(world)
+  const present = ids.filter((id) => world.sessions.has(id))
+  const compare = Effect.fn("ChildLifecycleTest.compare")(function* () {
+    for (const id of present) {
+      const expected = fullScanRow(world, id)
+      const actual = yield* row(id)
+      expect(actual).toEqual({ ...expected, revision: actual.revision })
+    }
+  })
+  yield* compare()
+  // A shell's exit reaches the first owner in key order, and only it.
+  for (const shell of ["sh_ses_c_owner", ...shared, ...ids.flatMap((id) => Option.toArray(Option.liftPredicate(`sh_${id}`, () => next(3) === 0)))]) {
+    const owner = fullScanOwner(world, shell)
+    const before = new Map(stored(world).map(({ key, state }) => [key, state.rev]))
+    yield* fold({ id: `evt_exit_${shell}`, created: 50, type: "shell.exited", location: { directory: DIRECTORY }, data: { id: shell } })
+    const moved = stored(world).flatMap(({ key, state }) =>
+      Option.toArray(Option.liftPredicate(key, () => key !== `${PREFIX}ses_flush` && !Option.contains(Option.fromUndefinedOr(before.get(key)), state.rev))))
+    expect(moved.every((key) => Option.contains(owner, key))).toBe(true)
+    if (shell === "sh_ses_c_owner" || shared.includes(shell)) expect(moved).toEqual(Option.toArray(owner))
+  }
+  // Running work that ends leaves the index; the rows still answer as the full scan does.
+  for (const id of present.filter((each) => Option.isNone(Option.filter(Option.fromUndefinedOr(world.sessions.get(each)), (session) => Option.isNone(session.idle))))) {
+    const session = Option.getOrThrow(Option.fromUndefinedOr(world.sessions.get(id)))
+    session.idle = Option.some(40)
+    yield* fold({
+      id: `evt_end_${id}`, created: 40, type: "session.execution.succeeded", location: { directory: DIRECTORY },
+      durable: { aggregateID: id, seq: 3, version: 1 }, data: { sessionID: id },
+    })
+  }
+  yield* compare()
 })
