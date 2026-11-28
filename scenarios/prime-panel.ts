@@ -36,7 +36,7 @@ const LANES = [
   { id: "call_lane_a", description: "implementor Corpus HP r1", prompt: "Lane brief A.", look: "call_look_a", unit: "Corpus HP" },
   { id: "call_lane_b", description: "implementor EX3 later clauses r1", prompt: "Lane brief B.", look: "call_look_b", unit: "EX3 later clauses" },
   { id: "call_lane_c", description: "verifier Corpus MD r2", prompt: "Lane brief C.", look: "call_look_c", unit: "Corpus MD" },
-  { id: "call_lane_d", description: "planner port phase d r1", prompt: "Lane brief D.", look: "call_look_d", unit: "port phase d" },
+  { id: "call_lane_d", description: "verifier port phase d r1", prompt: "Lane brief D.", look: "call_look_d", unit: "port phase d" },
   { id: "call_lane_e", description: "Fold the MONO1 IR-G pass", prompt: "Lane brief E.", look: "call_look_e", unit: "Fold the MONO1" },
 ]
 const SHELLS = ["printf 'serving on :4000\\n'; sleep 600", "printf 'watching src\\n'; sleep 600"]

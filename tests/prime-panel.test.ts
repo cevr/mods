@@ -26,7 +26,7 @@ const LANES = [
   { role: "implementor", unit: "Corpus HP r1" },
   { role: "implementor", unit: "EX3 later clauses r1" },
   { role: "verifier", unit: "Corpus MD r2" },
-  { role: "planner", unit: "port phase d r1" },
+  { role: "verifier", unit: "port phase d r1" },
   { role: "general", unit: "Fold the MONO1 IR-G pass" },
 ]
 const NAMES = ["subagents", "tick", "shell", "terminals", "wakes", "monitors"] as const
