@@ -1,9 +1,9 @@
 // An idle root with work to do: the IdleRoot aggregate, one per root
 // session that owns an orchestrate run. When such a root ends its turn with
 // nothing of its own still going (no subagent or shell running under it, no
-// wake, monitor or latch set), while its runs hold units in plan, implement
+// wake, monitor or latch set), while its runs hold units in implement
 // or verify, or units in `ready`, it is steered once with one line
-// (`lineOf`): `idle with units in plan, implement or verify: <units>; start
+// (`lineOf`): `idle with units in implement or verify: <units>; start
 // them or name what you wait on.`, and for the ready units `… ready to land:
 // <units>; land them with orchestrate({ action: "land" }).` No cadence: a
 // ready unit is ready to land.
@@ -28,7 +28,7 @@ import { landCallOf } from "./tools.ts"
 // ── The facts ──
 
 /** The unit states a root moves on its own: a unit in one of them that nothing works on waits for the root. */
-export const MOVING_STATES = ["plan", "implement", "verify"] as const
+export const MOVING_STATES = ["implement", "verify"] as const
 
 /** The state an accepted unit waits in until it lands. */
 export const READY = "ready"
@@ -123,7 +123,7 @@ export interface Due {
 
 /** The one line the root is steered with. */
 export const lineOf = ({ moving, ready }: Due): string => {
-  const move = `units in plan, implement or verify: ${unitList(moving)}; start them or name what you wait on.`
+  const move = `units in implement or verify: ${unitList(moving)}; start them or name what you wait on.`
   const land = `ready to land: ${unitList(ready)}; land them with ${landCallOf([])}.`
   if (moving.length === 0) return `idle with units ${land}`
   return ready.length === 0 ? `idle with ${move}` : `idle with ${move} Units ${land}`
@@ -219,7 +219,7 @@ export const dueOf = (nudge: Pick<Nudge, "moving" | "ready">): Due | undefined =
   nudge.moving.length === 0 && nudge.ready.length === 0 ? undefined : { moving: nudge.moving, ready: nudge.ready }
 
 /** Why nothing is due: no unit to move or land. */
-const NOTHING_DUE = new NotNudged({ why: "nothing-due", detail: "no run of its holds a unit in plan, implement, verify or ready" })
+const NOTHING_DUE = new NotNudged({ why: "nothing-due", detail: "no run of its holds a unit in implement, verify or ready" })
 
 /** What holds the nudge back in what was gathered. */
 const heldBy = (nudge: Nudge, due: Due | undefined): NotNudged | undefined => {

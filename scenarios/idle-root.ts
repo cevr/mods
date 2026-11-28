@@ -1,10 +1,10 @@
 // An idle root with units to move, in real OpenCode with the orchestrate,
 // status and queue plugins and a scripted model. The project holds an
 // orchestrate run `p1` with two units: `alpha` in implement and `beta` in
-// plan. The root starts `planner alpha r1` in the background, which makes the
-// run its own, and ends its turn: the planner still runs, so no nudge. While
-// the planner works, the owner types into the composer and leaves it there;
-// the planner finishes, its notice wakes the root, the root answers and goes
+// plan (an old log's state, read as implement). The root starts `implementor alpha r1` in the background, which makes the
+// run its own, and ends its turn: the implementor still runs, so no nudge. While
+// the implementor works, the owner types into the composer and leaves it there;
+// the implementor finishes, its notice wakes the root, the root answers and goes
 // idle, and the draft holds the nudge. The owner clears the composer: the
 // root is steered with one line, and answers it by naming its wait as a
 // queue item, which the sidebar shows. Going idle after that does not nudge
@@ -13,7 +13,7 @@
 // Run: OPENCODE_DEV=<opencode checkout> SCENARIO_OUT=out bunx opencode-drive run scenarios/idle-root.ts
 //
 // It writes, under SCENARIO_OUT:
-// - `idle-root-started.txt`: the root idle with its planner running;
+// - `idle-root-started.txt`: the root idle with its implementor running;
 // - `idle-root-drafted.txt`: the root idle again after the notice, the draft in the composer;
 // - `idle-root-nudged.txt`: after the draft cleared, the nudge and the root's answer;
 // - `idle-root-final.txt`: after the owner's next prompt;
@@ -28,8 +28,8 @@ const root = process.cwd()
 const out = process.env.SCENARIO_OUT ?? "out"
 const label = "idle-root"
 
-export const LINE = "idle with units in plan, implement or verify: alpha, beta; start them or name what you wait on."
-const PLANNER = { agent: "planner", description: "planner alpha r1", prompt: "Plan alpha now.", background: true }
+export const LINE = "idle with units in implement or verify: alpha, beta; start them or name what you wait on."
+const IMPLEMENTOR = { agent: "implementor", description: "implementor alpha r1", prompt: "Plan alpha now.", background: true }
 const DRAFT = "half a thought"
 const WAIT = { set: [{ id: "owner-review", text: "Owner review of alpha", state: "waiting", detail: "owner" }] }
 
@@ -79,8 +79,8 @@ export default OpenCodeDriver.use(
       yield* llm.serve((request) => {
         const s = JSON.stringify(request)
         if (s.includes("You name conversations")) return Stream.make(Llm.text("Idle fixture"), Llm.finish())
-        // The planner works until the scenario lets it finish.
-        if (s.includes(PLANNER.prompt) && !s.includes("idle-fixture"))
+        // The implementor works until the scenario lets it finish.
+        if (s.includes(IMPLEMENTOR.prompt) && !s.includes("idle-fixture"))
           return Stream.fromEffect(Deferred.await(finished)).pipe(Stream.drain, Stream.concat(Stream.make(Llm.text("alpha planned"), Llm.finish())))
         const last = lastOf(request)
         requests.push(last)
@@ -89,10 +89,10 @@ export default OpenCodeDriver.use(
           return s.includes("call_wait")
             ? Stream.make(Llm.text("Named the wait."), Llm.finish())
             : Stream.make(Llm.toolCall({ index: 0, id: "call_wait", name: "queue", input: WAIT }), Llm.finish("tool-calls"))
-        // The planner's notice.
+        // The implementor's notice.
         if (last.includes("alpha planned")) return Stream.make(Llm.text("Alpha's plan is in."), Llm.finish())
-        if (!s.includes("call_start")) return Stream.make(Llm.toolCall({ index: 0, id: "call_start", name: "subagent", input: PLANNER }), Llm.finish("tool-calls"))
-        return Stream.make(Llm.text("Started alpha's planner."), Llm.finish())
+        if (!s.includes("call_start")) return Stream.make(Llm.toolCall({ index: 0, id: "call_start", name: "subagent", input: IMPLEMENTOR }), Llm.finish("tool-calls"))
+        return Stream.make(Llm.text("Started alpha's implementor."), Llm.finish())
       })
       const until = (ready: (frame: string) => boolean, times = 300) =>
         ui.capture().pipe(
@@ -103,8 +103,8 @@ export default OpenCodeDriver.use(
       const save = (name: string) => ui.capture().pipe(Effect.map((frame) => writeFileSync(`${out}/${label}-${name}.txt`, text(frame))))
 
       yield* ui.submit("idle-fixture")
-      yield* until((frame) => frame.includes("Started alpha's planner."))
-      // Long enough for a nudge to land, were the running planner not holding it.
+      yield* until((frame) => frame.includes("Started alpha's implementor."))
+      // Long enough for a nudge to land, were the running implementor not holding it.
       yield* Effect.sleep("3 seconds")
       yield* save("started")
 

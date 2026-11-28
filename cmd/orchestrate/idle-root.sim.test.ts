@@ -2,14 +2,14 @@
 // @reads-reason computed read at mods/guard/filesystem/repo-roots.ts: return yield* Effect.tryPromise({ try: () => stat(join(path, ".git")), catch: (cause) => cause
 // An idle root with units to move, on the simulated host (sim/world.ts) at 20
 // seeds: tests/idle-root.test.ts's server claims under its name, moved off
-// real OpenCode (scenarios/idle-root.ts waited out a planner and the owner's
+// real OpenCode (scenarios/idle-root.ts waited out an implementor and the owner's
 // draft in real time). The orchestrate, status and queue plugins are their
 // composition roots on the world (sim/plugins.ts); the status script runs in
 // the world's shell and prints the table the skill's status.ts prints for the
-// scenario's logs (run `p1`: alpha in implement, beta in plan, gamma merged);
+// scenario's logs (run `p1`: alpha in implement, beta in implement, gamma merged);
 // the orchestrate TUI's draft reports come from a client of the world
 // (`draftClient`), as the TUI sends them. The model answers by the scenario's
-// rules; its planner works for twenty seconds (a foreground shell) where the
+// rules; its implementor works for twenty seconds (a foreground shell) where the
 // scenario's waited on a deferred. What the TUI draws (the draft in the
 // composer, the sidebar's wait) stays in tests/idle-root.test.ts.
 import { QUEUE, Snapshot } from "@dotfiles/opencode-queue/queue"
@@ -30,7 +30,7 @@ const TABLE = [
   "| Unit | State | Round | Since | Cause | Cadence |",
   "| ---- | ----- | ----- | ----- | ----- | ------- |",
   "| alpha | implement | 1 | 2026-11-04T15:00Z | spec.md | 3 ready or 30 min |",
-  "| beta | plan | 1 | 2026-11-04T15:00Z | plan.md | 3 ready or 30 min |",
+  "| beta | implement | 1 | 2026-11-04T15:00Z | plan.md | 3 ready or 30 min |",
   "| gamma | merged abcdef1 | 1 | 2026-11-04T15:00Z | accept.log | 3 ready or 30 min |",
   "",
 ].join("\n")
@@ -42,14 +42,14 @@ const processes = (command: string): World.Process => {
   return World.PROCESSES(command)
 }
 
-const LINE = "idle with units in plan, implement or verify: alpha, beta; start them or name what you wait on."
-const PLANNER = { agent: "planner", description: "planner alpha r1", prompt: "Plan alpha now.", background: true }
-/** How long the planner works: a foreground shell that long. */
+const LINE = "idle with units in implement or verify: alpha, beta; start them or name what you wait on."
+const IMPLEMENTOR = { agent: "implementor", description: "implementor alpha r1", prompt: "Plan alpha now.", background: true }
+/** How long the implementor works: a foreground shell that long. */
 const PLAN = "sleep 20"
 const DRAFT = "half a thought"
 const WAIT = { set: [{ id: "owner-review", text: "Owner review of alpha", state: "waiting", detail: "owner" }] }
 
-const STARTED = "Started alpha's planner."
+const STARTED = "Started alpha's implementor."
 const PLANNED = "Alpha's plan is in."
 const NAMED = "Named the wait."
 const STILL = "Still waiting on the owner's review."
@@ -58,15 +58,15 @@ const STILL = "Still waiting on the owner's review."
 const model: World.Script = (request) => {
   const s = request.text
   if (request.kind === "title") return World.say("Idle fixture")
-  // The planner works until its shell ends, then hands back.
-  if (request.agent === "planner" && s.includes("tool call_plan")) return World.say("alpha planned")
-  if (request.agent === "planner") return World.call("call_plan", "shell", { command: PLAN })
+  // The implementor works until its shell ends, then hands back.
+  if (request.agent === "implementor" && s.includes("tool call_plan")) return World.say("alpha planned")
+  if (request.agent === "implementor") return World.call("call_plan", "shell", { command: PLAN })
   if (s.endsWith("user: status-check")) return World.say(STILL)
   if (s.includes(LINE) && s.includes("call_wait")) return World.say(NAMED)
   if (s.includes(LINE)) return World.call("call_wait", "queue", WAIT)
-  // The planner's notice.
+  // The implementor's notice.
   if (s.includes("alpha planned")) return World.say(PLANNED)
-  if (!s.includes("call_start")) return World.call("call_start", "subagent", PLANNER)
+  if (!s.includes("call_start")) return World.call("call_start", "subagent", IMPLEMENTOR)
   return World.say(STARTED)
 }
 
@@ -102,7 +102,7 @@ const boot = (seed: number) =>
     yield* tui.show(root, "")
     yield* world.prompt(root, "idle-fixture")
     yield* world.until(() => said(STARTED), 60_000)
-    // Long enough for a nudge to land, were the running planner not holding it.
+    // Long enough for a nudge to land, were the running implementor not holding it.
     yield* world.advance(3_000)
     const started = { ...moment(), planning: planning() }
 
@@ -126,16 +126,16 @@ const boot = (seed: number) =>
     return { started, drafted, nudged, queue, final, requests }
   })
 
-seeded("is steered once, after its planner ends and the owner's draft clears, and names its wait", ({ seed, expect }) =>
+seeded("is steered once, after its implementor ends and the owner's draft clears, and names its wait", ({ seed, expect }) =>
   Effect.gen(function* () {
     const { started, drafted, nudged, queue, final, requests } = yield* boot(seed)
 
-    // Idle with its planner running: no nudge.
+    // Idle with its implementor running: no nudge.
     expect(started.said(STARTED)).toBe(true)
     expect(started.planning).toBe(true)
     expect(started.nudges).toBe(0)
 
-    // Idle again after the planner's notice, with a draft in the composer: no nudge.
+    // Idle again after the implementor's notice, with a draft in the composer: no nudge.
     expect(drafted.said(PLANNED)).toBe(true)
     expect(drafted.nudges).toBe(0)
 

@@ -3,8 +3,8 @@
 // A generated property of the idle-root rules (mods/orchestrate/idle.ts), on
 // the simulated host at 20 seeds: the orchestrate, status and queue plugins
 // on the world, the status script printing run `p1` (alpha in implement, beta
-// in plan), and the orchestrate TUI's draft reports from a client of the
-// world. The seed chooses up to 14 commands: the owner's prompt, a planner
+// in implement), and the orchestrate TUI's draft reports from a client of the
+// world. The seed chooses up to 14 commands: the owner's prompt, an implementor
 // start (it works 1 to 40 s), a draft shown or cleared in the composer, a
 // wait named or cleared in the root's queue, and the clock moving on. Behind
 // a prompt the owner may queue more while the root works: one prompt taken
@@ -12,7 +12,7 @@
 // cancels the originals either way.
 //
 // Over the whole run, the root is nudged only once it owns the run, never
-// while the owner's draft shows, a planner of its runs or a named wait holds
+// while the owner's draft shows, an implementor of its runs or a named wait holds
 // it, and at most once between two inputs (the owner's prompt, a notice).
 // Then, with nothing holding it, the owner's next prompt brings exactly one
 // nudge.
@@ -32,10 +32,10 @@ const TABLE = [
   "| Unit | State | Round | Since | Cause | Cadence |",
   "| ---- | ----- | ----- | ----- | ----- | ------- |",
   "| alpha | implement | 1 | 2026-11-04T15:00Z | spec.md | 3 ready or 30 min |",
-  "| beta | plan | 1 | 2026-11-04T15:00Z | plan.md | 3 ready or 30 min |",
+  "| beta | implement | 1 | 2026-11-04T15:00Z | plan.md | 3 ready or 30 min |",
   "",
 ].join("\n")
-const LINE = "idle with units in plan, implement or verify: alpha, beta; start them or name what you wait on."
+const LINE = "idle with units in implement or verify: alpha, beta; start them or name what you wait on."
 
 const processes = (command: string): World.Process => {
   if (command === `ls -1 ${WORK}/tmp/orchestrate`) return { exitCode: 0, stdout: "p1\n", ms: 5 }
@@ -79,7 +79,7 @@ const commandsOf = (seed: number): ReadonlyArray<Command> => {
 
 /**
  * What the model answers in a request: the owner's newest prompt since its last answer, else the request's last line.
- * A prompt and a planner's notice can reach it in one turn; it acts on the prompt.
+ * A prompt and an implementor's notice can reach it in one turn; it acts on the prompt.
  */
 const inputOf = (text: string) => {
   const lines = text.split("\n")
@@ -87,24 +87,24 @@ const inputOf = (text: string) => {
   return Option.getOrElse(Option.fromUndefinedOr(fresh.findLast((line) => line.startsWith("user: "))), () => lines.at(-1) ?? "")
 }
 
-/** A planner's work: a foreground shell as long as its prompt says. */
-const planner = (text: string) => {
+/** A implementor's work: a foreground shell as long as its prompt says. */
+const implementor = (text: string) => {
   if (text.includes("tool call_plan")) return World.say("planned")
   const seconds = Option.getOrElse(Option.fromNullishOr(/for (\d+) s/.exec(text)?.[1]), () => "1")
   return World.call("call_plan", "shell", { command: `sleep ${seconds}` })
 }
 
 /**
- * The root's model: `start <unit> <s>` starts a planner of the unit that works `s` seconds, `wait` names a wait and
+ * The root's model: `start <unit> <s>` starts an implementor of the unit that works `s` seconds, `wait` names a wait and
  * `unwait` clears it; anything else (a prompt, a notice, the nudge, a tool's answer) it answers in a line.
  */
 const model: World.Script = (request) => {
   if (request.kind === "title") return World.say("Idle property")
-  if (request.agent === "planner") return planner(request.text)
+  if (request.agent === "implementor") return implementor(request.text)
   const last = inputOf(request.text)
   const id = `${request.text.split("\n").length}`
   const start = /^user: start (\w+) (\d+)$/.exec(last)
-  if (start) return World.call(`call_start_${id}`, "subagent", { agent: "planner", description: `planner ${start[1]} r1`, prompt: `Plan ${start[1]} for ${start[2]} s.`, background: true })
+  if (start) return World.call(`call_start_${id}`, "subagent", { agent: "implementor", description: `implementor ${start[1]} r1`, prompt: `Plan ${start[1]} for ${start[2]} s.`, background: true })
   if (last === "user: wait") return World.call(`call_wait_${id}`, "queue", { set: [{ id: "owner-review", text: "Owner review", state: "waiting" }] })
   if (last === "user: unwait") return World.call(`call_unwait_${id}`, "queue", { set: [] })
   return World.say("ok")
@@ -169,7 +169,7 @@ const run = (seed: number) =>
     }
 
     for (const command of commandsOf(seed)) yield* apply(command)
-    // Nothing holds it now: the draft cleared, the wait cleared, every planner done.
+    // Nothing holds it now: the draft cleared, the wait cleared, every implementor done.
     yield* apply({ type: "show", composer: "" })
     yield* apply({ type: "prompt", text: "unwait" })
     yield* world.until(() => children().every((child) => !child.running), 120_000).pipe(Effect.ignore)
@@ -181,8 +181,8 @@ const run = (seed: number) =>
 
     const messages = world.messages(root)
     const nudges = messages.filter((message) => message.type === "synthetic" && message.text === LINE).map((message) => message.created)
-    // Each planner's span: from its first message to its last.
-    const planners = children().flatMap((child): ReadonlyArray<Span> => {
+    // Each implementor's span: from its first message to its last.
+    const implementors = children().flatMap((child): ReadonlyArray<Span> => {
       const times = world.messages(child.id).map((message) => message.created)
       return Option.toArray(Option.map(Option.liftPredicate(times, (all) => all.length > 0), (all) => ({ from: Math.min(...all), to: Math.max(...all) })))
     })
@@ -193,22 +193,22 @@ const run = (seed: number) =>
       .map((message) => ({ at: message.created, on: message.callID.startsWith("call_wait_") }))
     return {
       nudges,
-      planners,
-      owned: Math.min(...planners.map((span) => span.from)),
+      implementors,
+      owned: Math.min(...implementors.map((span) => span.from)),
       drafts: spansOf(shown, world.now()),
       waits: spansOf(queued, world.now()),
       between: nudgesBetween(messages),
       last: nudges.filter((at) => at > before).length,
-      owns: Number(planners.length > 0),
+      owns: Number(implementors.length > 0),
     }
   })
 
 seeded("an idle root is nudged at most once per idle period, only when it owns a run and nothing holds it, and always then", ({ seed, expect }) =>
   Effect.gen(function* () {
-    const { nudges, planners, owned, drafts, waits, between, last, owns } = yield* run(seed)
+    const { nudges, implementors, owned, drafts, waits, between, last, owns } = yield* run(seed)
     expect(nudges.filter((at) => at < owned)).toEqual([])
     expect(nudges.filter((at) => drafts.some((span) => within(at, span)))).toEqual([])
-    expect(nudges.filter((at) => planners.some((span) => within(at, span)))).toEqual([])
+    expect(nudges.filter((at) => implementors.some((span) => within(at, span)))).toEqual([])
     expect(nudges.filter((at) => waits.some((span) => within(at, span)))).toEqual([])
     expect(between.filter((count) => count > 1)).toEqual([])
     expect(last).toBe(owns)

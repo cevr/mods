@@ -37,9 +37,9 @@ const run = (...steps: Parameters<typeof story>) => Effect.runPromise(story(...s
 
 const MOVING: ReadonlyArray<MovingUnit> = [
   { run: "p5", unit: "closure-flake", state: "implement" },
-  { run: "p5", unit: "pkg-lower", state: "plan" },
+  { run: "p5", unit: "pkg-lower", state: "implement" },
 ]
-const LINE = "idle with units in plan, implement or verify: closure-flake, pkg-lower; start them or name what you wait on."
+const LINE = "idle with units in implement or verify: closure-flake, pkg-lower; start them or name what you wait on."
 const nudge = (
   fields: { readonly moving?: ReadonlyArray<MovingUnit>; readonly ready?: ReadonlyArray<ReadyUnit>; readonly holds?: Partial<Holds>; readonly resting?: boolean } = {},
 ) =>
@@ -102,7 +102,7 @@ describe("what holds the nudge back", () => {
   test("the Sabbath, nothing to move or land, a wake, a question to the owner, a named wait", async () => {
     const cases: ReadonlyArray<readonly [Nudge, NotNudged]> = [
       [nudge({ resting: true }), new NotNudged({ why: "sabbath", detail: "no agent starts over the Sabbath" })],
-      [nudge({ moving: [] }), new NotNudged({ why: "nothing-due", detail: "no run of its holds a unit in plan, implement, verify or ready" })],
+      [nudge({ moving: [] }), new NotNudged({ why: "nothing-due", detail: "no run of its holds a unit in implement, verify or ready" })],
       [nudge({ holds: { wakes: 1 } }), new NotNudged({ why: "wake", detail: "1 wake, monitor or latch set" })],
       [nudge({ holds: { questions: 1 } }), new NotNudged({ why: "question", detail: "1 open question" })],
       [nudge({ holds: { needsYou: ["Pick the export format"] } }), new NotNudged({ why: "question", detail: "Pick the export format" })],
@@ -183,7 +183,7 @@ describe("the units and the line", () => {
       name: "p5",
       units: [
         { unit: "closure-flake", state: "implement" },
-        { unit: "pkg-lower", state: "plan" },
+        { unit: "pkg-lower", state: "implement" },
         { unit: "lexer", state: "verify" },
         { unit: "parser", state: "merged abc1234" },
         { unit: "docs", state: "waiting(pr)" },
@@ -195,11 +195,11 @@ describe("the units and the line", () => {
     { name: "hymnapp", units: [{ unit: "audio", state: "implement" }] },
   ]
 
-  test("a run is the root's once it started a step of any of its units; plan, implement and verify move, ready waits to land", () => {
+  test("a run is the root's once it started a step of any of its units; implement and verify move, ready waits to land", () => {
     expect(unitsOf(runs, ["parser"])).toEqual({
       moving: [
         { run: "p5", unit: "closure-flake", state: "implement" },
-        { run: "p5", unit: "pkg-lower", state: "plan" },
+        { run: "p5", unit: "pkg-lower", state: "implement" },
         { run: "p5", unit: "lexer", state: "verify" },
       ],
       ready: [
@@ -213,14 +213,14 @@ describe("the units and the line", () => {
 
   test("names the units, by run when they come from more than one, and counts past eight", () => {
     expect(lineOf({ moving: unitsOf(runs, ["parser"]).moving, ready: [] })).toBe(
-      "idle with units in plan, implement or verify: closure-flake, pkg-lower, lexer; start them or name what you wait on.",
+      "idle with units in implement or verify: closure-flake, pkg-lower, lexer; start them or name what you wait on.",
     )
     expect(lineOf({ moving: unitsOf(runs, ["parser", "audio"]).moving, ready: [] })).toBe(
-      "idle with units in plan, implement or verify: p5/closure-flake, p5/pkg-lower, p5/lexer, hymnapp/audio; start them or name what you wait on.",
+      "idle with units in implement or verify: p5/closure-flake, p5/pkg-lower, p5/lexer, hymnapp/audio; start them or name what you wait on.",
     )
-    const many = Array.from({ length: 10 }, (_, n) => ({ run: "r", unit: `u${n}`, state: "plan" }))
+    const many = Array.from({ length: 10 }, (_, n) => ({ run: "r", unit: `u${n}`, state: "implement" }))
     expect(lineOf({ moving: many, ready: [] })).toBe(
-      "idle with units in plan, implement or verify: u0, u1, u2, u3, u4, u5, u6, u7 and 2 more; start them or name what you wait on.",
+      "idle with units in implement or verify: u0, u1, u2, u3, u4, u5, u6, u7 and 2 more; start them or name what you wait on.",
     )
   })
 
