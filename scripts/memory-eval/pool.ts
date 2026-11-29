@@ -20,7 +20,9 @@
 // - A 401 or 429 holds its account as the plugin's refusal does
 //   (`refusalOf` over the response's quota headers) and fails over to another
 //   account when the pool says to (`shouldFailOver`); with none left the
-//   request throws `PoolLimit`.
+//   request throws `PoolLimit`. A 429 that rejects no account window holds the
+//   model alone on its login, for its `retry-after` (`refusalScope`, as the
+//   plugin passes it), and the pinned session throws `PoolLimit` until then.
 // - The request shape: the plugin's body rewrite (billing stamp, Claude Code's
 //   identity, tool names under their `mcp_` aliases), its OAuth headers and
 //   session header; a response's tool names are turned back.
@@ -30,7 +32,7 @@
 // its service file, never printed. No token is ever printed or written.
 import { homedir } from "node:os"
 import { join } from "node:path"
-import { Effect, Result } from "./effect.ts"
+import { Effect, Option, Result } from "./effect.ts"
 import { fold } from "../../decider/decider.ts"
 import { OFFICIAL_API } from "../../mods/anthropic-auth/endpoint.ts"
 import { setOAuthHeaders } from "../../mods/anthropic-auth/fetch/request.ts"
@@ -41,10 +43,10 @@ import { CLAUDE_CODE_SESSION_HEADER, claudeCodeSessionID } from "../../mods/anth
 import { stripToolPrefix, ToolNameAliasTable } from "../../mods/anthropic-auth/tool-alias.ts"
 import { CLAUDE_CODE_VERSION, compareClaudeCodeVersions, parseClaudeCodeVersionRejection } from "../../mods/anthropic-auth/version.ts"
 import { AccountPool, type AccountPoolState, type Command, empty } from "../../mods/pool/account-pool.ts"
-import { DEFAULT_RULES, held, type Mark, placedOn, type Rules, shouldFailOver, status, type Step } from "../../mods/pool/accounts.ts"
+import { DEFAULT_RULES, held, type Mark, modelHold, placedOn, type Rules, shouldFailOver, status, type Step } from "../../mods/pool/accounts.ts"
 import { StoreSource } from "../../mods/pool/store/store.ts"
 import { type Pace, poolPace } from "../../mods/pool/pace.ts"
-import type { QuotaReading } from "../../mods/pool/quota.ts"
+import { type QuotaReading, refusalScope, retryAfterMs } from "../../mods/pool/quota.ts"
 import type { AccountStatus, Hold } from "../../mods/pool/status.ts"
 
 /** The login store the owner's pool plugin reads (its `sources` option in ~/.config/opencode/opencode.json). */
@@ -320,10 +322,30 @@ export class Pool {
           credentialID,
           reading: { ...(quota ?? { at: now, windows: this.state.readings[credentialID]?.windows ?? [] }), refusal },
         })
-      this.apply({ _tag: "RefuseRequest", credentialID, status: response.status })
-      if (!shouldFailOver(this.state, sessionID, this.now())) {
-        const untils = this.state.credentials.flatMap((id) => (held(this.state, id, this.now()) ? [this.state.holds[id]!.until] : []))
-        throw new PoolLimit(`${response.status} on ${credentialID} and no other eval account is free`, untils.length === 0 ? undefined : Math.min(...untils))
+      // The plugin's scope: a 429 that rejects no account window refuses the model alone, held on this login for as
+      // long as the provider said (`retry-after`), or not at all when it named no end.
+      const scope = refusalScope(response.status, (name) => Option.fromNullishOr(response.headers.get(name)))
+      const lasts = retryAfterMs(Option.fromNullishOr(response.headers.get("retry-after")), now)
+      this.apply({
+        _tag: "RefuseRequest",
+        credentialID,
+        status: response.status,
+        model,
+        scope,
+        ...Option.match(lasts, { onNone: () => ({}), onSome: (retryAfterMs) => ({ retryAfterMs }) }),
+      })
+      // The session is pinned to its login, so a refusal of its model there is waited out, never failed over.
+      const modelRefused = Option.liftPredicate(model, () => scope === "model")
+      if (Option.isSome(modelRefused) || !shouldFailOver(this.state, sessionID, this.now())) {
+        const untils = Option.match(modelRefused, {
+          onSome: (refused) => Option.toArray(Option.map(modelHold(this.state, credentialID, refused, this.now()), (hold) => hold.until)),
+          onNone: () => this.state.credentials.flatMap((id) => (held(this.state, id, this.now()) ? [this.state.holds[id]!.until] : [])),
+        })
+        const why = Option.match(modelRefused, {
+          onSome: (refused) => `429 of ${refused} on ${credentialID}`,
+          onNone: () => `${response.status} on ${credentialID} and no other eval account is free`,
+        })
+        throw new PoolLimit(why, untils.length === 0 ? undefined : Math.min(...untils))
       }
     }
   }

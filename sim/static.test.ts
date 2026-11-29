@@ -204,9 +204,12 @@ simulationTest("the git-listed guard catches an arbitrary production helper, but
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
-    const candidates = (yield* names(ROOT)).filter((file) => file.startsWith("cmd/") && !testFile.test(file) && !/(?:^|\/)(?:server\.ts|tui\.tsx)$/.test(file))
+    const helpers = (yield* names(ROOT)).filter((file) => file.startsWith("cmd/") && !testFile.test(file) && !/(?:^|\/)(?:server\.ts|tui\.tsx)$/.test(file))
+    // A production helper is clean: the sim helpers tests import (a `*.fixture.ts`, a world adapter) reach the driver by design.
+    const candidates = (yield* Effect.filter(helpers, (file) => fs.readFileString(path.join(ROOT, file)).pipe(Effect.map((text) => !driverAccess.test(text))))).toSorted()
     expect(candidates.length).toBeGreaterThan(10)
-    const file = candidates[Math.floor(candidates.length / 2)]
+    // The pick: the first clean helper, sorted.
+    const file = candidates[0]
     if (!file) return yield* Effect.die("no tracked production helper")
     const scratch = yield* fs.makeTempDirectoryScoped({ prefix: "sim-driver-guard-" })
     yield* Effect.sync(() => gitInit(scratch, ["-q"]))
