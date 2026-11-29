@@ -15,6 +15,7 @@ import { Effect, Option, Schema } from "effect"
 import type { JobShown } from "@dotfiles/opencode-wake/job"
 import { WAKES } from "@dotfiles/opencode-wake/wake"
 import * as App from "../../sim-tui/app.ts"
+import { litWords } from "./dock-lit.ts"
 import { MODEL_REF, type Model, type Rpc, stall, subagent, text } from "../../sim-tui/server.ts"
 
 const FILE = "cmd/prime/prime-dock-narrow.sim.test.tsx"
@@ -70,12 +71,15 @@ const tabLine = (frame: ReadonlyArray<string>) => frame.find((line) => /◆ \d+ 
 const dock = (frame: ReadonlyArray<string>) => frame.slice(Math.max(0, frame.indexOf(tabLine(frame))))
 /** The composer's rows: the rail's run above the dock. */
 const composer = (frame: ReadonlyArray<string>) => frame.filter((line) => line.startsWith(" ┃")).join("\n")
-/** A caret-led dock row (the tab line among them when the caret is on it). */
-const caretRows = (frame: ReadonlyArray<string>) => dock(frame).filter((line) => /^\s*› /.test(line))
+/** The dock's lit words (its caret's tab or row) at a seed's named frame. */
+const lits = new Map<string, ReadonlyArray<string>>()
+const lit = (seed: number, name: string) => Option.getOrElse(Option.fromUndefinedOr(lits.get(`${seed}:${name}`)), () => [])
+/** The dock holding the keys: its hints show. */
+const holds = (frame: ReadonlyArray<string>) => dock(frame).some((line) => /Down rows|Enter open|Esc back/.test(line))
 /** The workers whose rows the dock draws. */
 const rows = (frame: ReadonlyArray<string>) => WORKERS.filter((worker) => has(worker.title)(dock(frame)))
-/** The hint line: the dock's line with `Esc back`. */
-const hints = (frame: ReadonlyArray<string>) => dock(frame).find((line) => line.includes("Esc back")) ?? ""
+/** The line with the dock's hints: their first keys, which a phone's width still shows. */
+const hints = (frame: ReadonlyArray<string>) => dock(frame).find((line) => /Down rows|Enter open/.test(line)) ?? ""
 const jobRow = (frame: ReadonlyArray<string>) => dock(frame).some((line) => line.includes(JOB.id))
 
 const NAMES = ["tabs", "rows", "shells", "jobs", "back"] as const
@@ -85,7 +89,11 @@ const play = (seed: number) =>
   App.seed(BOOT, { key: "prime-dock-narrow", seed, model, title: () => "parsers", rpc: wakes }, (tui) =>
     Effect.gen(function* () {
       const shots = new Map<Name, ReadonlyArray<string>>()
-      const save = (name: Name) => Effect.sync(() => shots.set(name, tui.text()))
+      const save = (name: Name) =>
+        Effect.sync(() => {
+          shots.set(name, tui.text())
+          lits.set(`${seed}:${name}`, litWords(tui.frame()))
+        })
       yield* tui.type(ASK)
       yield* tui.press({ name: "enter" })
       yield* tui.until("started", (frame) => has(STARTED)(frame) && has("8 subagents")(frame) && has("1 job")(frame))
@@ -93,11 +101,11 @@ const play = (seed: number) =>
       yield* tui.until("drafted", (frame) => composer(frame).includes(DRAFT))
       // Down: the caret on the tab line; the dock still collapsed.
       yield* tui.press({ name: "down" })
-      yield* tui.until("the tab line", (frame) => /^\s*› ◆ 8 subagents/.test(tabLine(frame)))
+      yield* tui.until("the tab line", (frame) => holds(frame) && /^\s*◆ 8 subagents/.test(tabLine(frame)))
       yield* save("tabs")
       // Down again: the rows open, the caret on the first.
       yield* tui.press({ name: "down" })
-      yield* tui.until("the first row", (frame) => caretRows(frame).some((line) => line.includes(WORKERS[0]!.title)))
+      yield* tui.until("the first row", (frame) => dock(frame).some((line) => line.includes("Enter open")))
       yield* save("rows")
       // →: Shells, open with its empty line; → again: Jobs, its row.
       yield* tui.press({ name: "right" })
@@ -123,13 +131,11 @@ const scenario = (seed: number) =>
     onNone: () => play(seed).pipe(Effect.tap((run) => Effect.sync(() => played.set(seed, run)))),
   })
 
-/** In every frame: the keys in one place (one caret, or none in the prompt), and a caret only on a line drawn. */
-const oneCaret = (frame: ReadonlyArray<string>) => caretRows(frame).length <= 1
 
 seeded("on a phone, Down puts the caret on the collapsed dock's tab line: no rows under it", ({ seed, expect }) =>
   Effect.gen(function* () {
     const shots = yield* scenario(seed)
-    expect(caretRows(shots("tabs"))).toEqual([tabLine(shots("tabs"))])
+    expect(lit(seed, "tabs")).toEqual(["◆ 8 subagents"])
     expect(rows(shots("tabs"))).toEqual([])
     expect(hints(shots("tabs"))).toContain("Down rows")
   }),
@@ -139,9 +145,9 @@ seeded("Down from the tab line opens the rows, the caret on the first: six of th
   Effect.gen(function* () {
     const shots = yield* scenario(seed)
     expect(rows(shots("rows")).map((worker) => worker.title)).toEqual(WORKERS.slice(0, 6).map((worker) => worker.title))
-    expect(caretRows(shots("rows"))).toEqual([expect.stringContaining(WORKERS[0]!.title)])
+    expect(lit(seed, "rows")).toEqual([expect.stringContaining(WORKERS[0]!.title)])
     expect(dock(shots("rows")).join("\n")).toContain("1 of 8")
-    expect(hints(shots("rows"))).toContain("Esc back")
+    expect(hints(shots("rows"))).toContain("Enter open")
   }),
 )
 
@@ -158,7 +164,7 @@ seeded("Escape gives the prompt its keys back, the draft whole, and collapses th
   Effect.gen(function* () {
     const shots = yield* scenario(seed)
     expect(composer(shots("back"))).toContain(`${DRAFT}!`)
-    expect(caretRows(shots("back"))).toEqual([])
+    expect(lit(seed, "back")).toEqual([])
     expect(tabLine(shots("back"))).toMatch(/◆ 8 subagents/)
     expect(rows(shots("back"))).toEqual([])
     expect(jobRow(shots("back"))).toBe(false)
@@ -168,10 +174,10 @@ seeded("Escape gives the prompt its keys back, the draft whole, and collapses th
 seeded("in every frame the keys are in one place, and the caret is only on a line the dock draws", ({ seed, expect }) =>
   Effect.gen(function* () {
     const shots = yield* scenario(seed)
-    for (const name of NAMES) expect(oneCaret(shots(name)), name).toBe(true)
+    for (const name of NAMES) expect(lit(seed, name).length, name).toBeLessThanOrEqual(1)
     // While collapsed no row is drawn, so the caret is on the tab line; open, it is on a row drawn.
-    expect(caretRows(shots("tabs"))).toEqual([tabLine(shots("tabs"))])
-    expect(rows(shots("rows")).some((worker) => caretRows(shots("rows")).some((line) => line.includes(worker.title)))).toBe(true)
+    expect(lit(seed, "tabs")).toEqual(["◆ 8 subagents"])
+    expect(rows(shots("rows")).some((worker) => lit(seed, "rows").some((line) => line.includes(worker.title)))).toBe(true)
   }),
 )
 

@@ -50,6 +50,7 @@ export function WakeTab(props: BodyProps & { readonly tab: Tab }) {
   return (
     <CaretRows
       host={props.host}
+      foot={props.foot}
       caret={props.caret}
       total={entries().length}
       empty={EMPTY[props.tab]}

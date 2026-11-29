@@ -1,6 +1,8 @@
 // The keys of the dock under the composer (tui/chrome.tsx `Dock`), its
 // caret's state (../dock.ts) put against what the dock shows, the rows of the
-// tab the caret is on, and the hint line under them. Down from the prompt
+// tab the caret is on, and its hints: on the line under the shown tab's rows
+// while it has one (`+2 more`, `5 of 10`), else at the tab line's right end,
+// never on a line of their own. Down from the prompt
 // (once the prompt declines it: no line below, no history to walk) gives the
 // dock the keys; ←/→ walk the tabs, ↑/↓ the tab line and the rows, Enter and
 // the row's other keys act on the caret's row, Escape (or ↑ from the tab
@@ -9,14 +11,14 @@
 // the keys on their tab (Host `openTab`).
 import { Array as Arr, Match as M, Option } from "effect"
 import { useTerminalDimensions } from "@opentui/solid"
-import { createEffect, createMemo, createSignal, Index, Match, on, Show, Switch, type Accessor } from "solid-js"
+import { createEffect, createMemo, createSignal, Match, on, onCleanup, Show, Switch, type Accessor, type Setter } from "solid-js"
 import { caretRow, COMPOSER, enter, focused, HOME_TAB, opened, RESTING, rowsShown, settle, SHELL_TAB, step, type DockKey as Move, type DockState, type DockView } from "../dock.ts"
 import { JOBS_TAB, jobsOf, type Jobs } from "../jobs.ts"
-import { footer } from "../panel.ts"
+import { footer, type HintCell } from "../panel.ts"
 import { compact } from "../rows.ts"
 import { TAB_ID as WAKE_TAB_ID, type WakeTab as WakeKind } from "../wakes.ts"
 import { WakeTab } from "./composer.tsx"
-import { shellsOf, ShellTab, type BodyProps, type DockAction } from "./dock.tsx"
+import { shellsOf, ShellTab, type BodyProps, type DockAction, type DockFoot } from "./dock.tsx"
 import type { DockKey, Host, QueueReading } from "./host.ts"
 import { JobTab } from "./jobs.tsx"
 import type { Caret } from "./live.tsx"
@@ -162,8 +164,31 @@ export function useDockNav(
     ),
   )
 
-  const subagentCaret: Caret = { row, on: isFocused, rows: setSubagentIds, shows }
-  return { state, focused: isFocused, tabs: input.tabs, body, row, shows, hints, leave, setActions: setBodyActions, subagentCaret }
+  // The hints while the dock holds the keys, in the hint line's words; none while the prompt has them.
+  const cells = createMemo((): ReadonlyArray<HintCell> => {
+    if (!isFocused()) return []
+    return footer(hints(), input.tabs().length)
+  })
+  // The lines under the rows that show now, the subagents' and the other tab's: the hints go on the shown tab's.
+  const [subagentFeet, setSubagentFeet] = createSignal(0)
+  const [bodyFeet, setBodyFeet] = createSignal(0)
+  const slot = (set: Setter<number>): DockFoot => ({
+    hints: cells,
+    mount: () => {
+      set((count) => count + 1)
+      onCleanup(() => set((count) => count - 1))
+    },
+  })
+  const footed = () => {
+    if (body() === HOME_TAB) return subagentFeet() > 0
+    return bodyFeet() > 0
+  }
+  /** The hints at the tab line's right end: while no line under the shown rows takes them. */
+  const tabLineHints = createMemo(() => Arr.filter(cells(), () => !footed()))
+
+  const subagentCaret: Caret = { row, on: isFocused, rows: setSubagentIds, shows, foot: slot(setSubagentFeet) }
+  const bodyFoot = slot(setBodyFeet)
+  return { state, focused: isFocused, tabs: input.tabs, body, row, shows, leave, setActions: setBodyActions, subagentCaret, bodyFoot, tabLineHints }
 }
 
 /** The rows of the tab the caret is on, while it is not the subagents (live.tsx draws theirs). */
@@ -176,6 +201,7 @@ export function DockBody(props: { readonly host: Host; readonly sessionID: strin
     caret: () => props.nav.row(),
     actions: (actions) => props.nav.setActions(actions),
     leave: () => props.nav.leave(),
+    foot: props.nav.bodyFoot,
   }
   return (
     <Show when={props.nav.shows()}>
@@ -197,23 +223,5 @@ export function DockBody(props: { readonly host: Host; readonly sessionID: strin
         </Match>
       </Switch>
     </Show>
-  )
-}
-
-/** The hint line at the dock's foot while it holds the keys: the caret's row's keys, ←/→ tabs, Esc back; in Prime's hint words. */
-export function DockHints(props: { readonly host: Host; readonly hints: ReadonlyArray<{ readonly label: string; readonly shortcut: string }>; readonly tabs: number }) {
-  const theme = () => props.host.theme()
-  const cells = createMemo(() => footer(props.hints, props.tabs))
-  const color = (kind: string) =>
-    M.value(kind).pipe(
-      M.when("key", () => theme().text.muted),
-      M.orElse(() => theme().text.faint),
-    )
-  return (
-    <box flexDirection="row" height={1} flexShrink={0}>
-      <text wrapMode="none" truncate>
-        <Index each={cells()}>{(cell) => <span style={{ fg: color(cell().kind) }}>{cell().text}</span>}</Index>
-      </text>
-    </box>
   )
 }

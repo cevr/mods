@@ -14,9 +14,8 @@ import { plan, planText, segments, type ItemLine, type Tone } from "@dotfiles/op
 import type { RGBA } from "@opentui/core"
 import { Array as Arr, Option } from "effect"
 import { createEffect, createMemo, Index, Show } from "solid-js"
-import { NO_CARET } from "../dock.ts"
 import { CAP } from "../rows.ts"
-import { caretEntry, CaretMark, useWindow, Where, type BodyProps } from "./dock.tsx"
+import { caretEntry, groundOf, useWindow, Where, type BodyProps } from "./dock.tsx"
 import type { QueueReading } from "./host.ts"
 
 /** The tab's id among the dock's. */
@@ -113,18 +112,17 @@ export function QueueTab(props: BodyProps) {
 
   return (
     <box flexDirection="column" flexShrink={0}>
-      <Show when={lines().length > 0} fallback={<text fg={theme().text.muted}>{`${NO_CARET}${EMPTY}`}</text>}>
+      <Show when={lines().length > 0} fallback={<text fg={theme().text.muted}>{EMPTY}</text>}>
         <Index each={shown()}>
           {(line, index) => (
-            <box flexDirection="row" height={1}>
-              <CaretMark host={props.host} on={first() + index === at()} />
+            <box flexDirection="row" height={1} backgroundColor={groundOf(props.host, first() + index === at())}>
               <text wrapMode="none" truncate>
                 <Index each={segments(line())}>{(segment) => <span style={{ fg: color(segment().tone) }}>{segment().text}</span>}</Index>
               </text>
             </box>
           )}
         </Index>
-        <Where host={props.host} caret={props.caret()} total={items().length} hidden={lines().length - shown().length} />
+        <Where host={props.host} caret={props.caret()} total={items().length} hidden={lines().length - shown().length} foot={props.foot} />
       </Show>
     </box>
   )

@@ -37,8 +37,8 @@ import { useNow } from "./clock.ts"
 import { useWorking, working } from "./family.ts"
 import type { Host } from "./host.ts"
 import { HOME_TAB, SHELL_TAB } from "../dock.ts"
-import { CaretMark } from "./dock.tsx"
-import { DockBody, DockHints, useDockNav } from "./dock-nav.tsx"
+import { groundOf, HintText } from "./dock.tsx"
+import { DockBody, useDockNav } from "./dock-nav.tsx"
 import { SubagentRows } from "./live.tsx"
 import { toneColor } from "./tone.ts"
 import { QUEUE_TAB } from "./queue.tsx"
@@ -78,7 +78,7 @@ export function useFamily(host: Host, sessionID: () => string | undefined) {
  * A run of text a click acts on: brighter while the pointer is over it, the
  * same cells either way. A drag that selected text is a copy, not a click.
  */
-function Pressable(props: { host: Host; text: string; fg: RGBA; shrink: number; press: () => void }) {
+function Pressable(props: { host: Host; text: string; fg: RGBA; ground: RGBA | "transparent"; shrink: number; press: () => void }) {
   const [hover, setHover] = createSignal(false)
   const fg = () => {
     if (hover()) return props.host.theme().text.base
@@ -93,7 +93,7 @@ function Pressable(props: { host: Host; text: string; fg: RGBA; shrink: number; 
         if (!props.host.selecting()) props.press()
       }}
     >
-      <text wrapMode="none" truncate fg={fg()}>
+      <text wrapMode="none" truncate fg={fg()} bg={props.ground}>
         {props.text}
       </text>
     </box>
@@ -117,6 +117,7 @@ export function TopBar(props: { host: Host; sessionID: string }) {
               host={props.host}
               text={parentTitle()}
               fg={props.host.theme().text.muted}
+              ground="transparent"
               shrink={1}
               press={() => {
                 const shown = parent()
@@ -392,17 +393,20 @@ export function Dock(props: { host: Host; sessionID?: string }) {
   })
   // The job item: running jobs counted; while the dock holds the keys, `0 jobs` for a tab of ended ones only.
   const jobTab = createMemo(() => Option.orElse(jobText(), () => Option.liftPredicate(plural(0, "job"), () => nav.focused() && nav.tabs().includes(JOBS_TAB))))
+  /** Whether the caret is on the tab line, on `tab`: the one tab drawn otherwise than at rest. */
+  const caretOn = (tab: string) => nav.state().focus.at === "tabs" && nav.state().tab === tab
   const tabColor = (tab: string, count: number) => {
-    if (nav.focused() && nav.state().tab === tab) return theme().text.base
-    if (nav.focused()) return theme().text.faint
+    if (caretOn(tab)) return theme().text.action.primary.focused
     if (count > 0) return theme().text.feedback.success.base
     return theme().text.muted
   }
-  // While the dock holds the keys a wake item's part is drawn as a tab, else in its tone.
+  // A wake item's part in its tone, highlighted as a tab under the caret.
   const wakeColor = (tab: string, tone: Parameters<typeof toneColor>[1]) => {
-    if (nav.focused()) return tabColor(tab, 1)
+    if (caretOn(tab)) return theme().text.action.primary.focused
     return toneColor(theme(), tone)
   }
+  /** A tab's ground: highlighted while the caret is on the tab line on it. */
+  const tabGround = (tab: string) => groundOf(props.host, caretOn(tab))
   const queueColor = () => {
     if (queueHover()) return theme().text.base
     return tabColor(QUEUE_TAB, 0)
@@ -423,7 +427,7 @@ export function Dock(props: { host: Host; sessionID?: string }) {
                   </text>
                 }
               >
-                {(to) => <Pressable host={props.host} text={part.text} fg={theme().text.faint} shrink={0} press={() => move(to())} />}
+                {(to) => <Pressable host={props.host} text={part.text} fg={theme().text.faint} ground="transparent" shrink={0} press={() => move(to())} />}
               </Show>
             )}
           </For>
@@ -443,15 +447,12 @@ export function Dock(props: { host: Host; sessionID?: string }) {
           queueMicrotask(() => setMeasured(value))
         }}
       >
-        {/* While the dock holds the keys the caret's column leads the line, the caret on it while it is on the tab line. */}
-        <Show when={nav.focused()}>
-          <CaretMark host={props.host} on={nav.state().focus.at === "tabs"} />
-        </Show>
-        <Pressable host={props.host} text={subagentText()} fg={tabColor(HOME_TAB, subagents())} shrink={0} press={() => props.host.openTab(HOME_TAB)} />
+        {/* With the caret on the tab line its tab is highlighted, in place: the line's words never move. */}
+        <Pressable host={props.host} text={subagentText()} fg={tabColor(HOME_TAB, subagents())} ground={tabGround(HOME_TAB)} shrink={0} press={() => props.host.openTab(HOME_TAB)} />
         <text wrapMode="none" flexShrink={0}>
           {sep()}
         </text>
-        <Pressable host={props.host} text={shellText()} fg={tabColor(SHELL_TAB, shells())} shrink={0} press={() => props.host.openTab(SHELL_TAB)} />
+        <Pressable host={props.host} text={shellText()} fg={tabColor(SHELL_TAB, shells())} ground={tabGround(SHELL_TAB)} shrink={0} press={() => props.host.openTab(SHELL_TAB)} />
         <Show when={Option.getOrUndefined(queueText())}>
           {(item) => (
             <>
@@ -465,7 +466,7 @@ export function Dock(props: { host: Host; sessionID?: string }) {
                 onMouseUp={() => props.host.openTab(QUEUE_TAB)}
               >
                 <text wrapMode="none">
-                  <span style={{ fg: queueColor() }}>{item().text}</span>
+                  <span style={{ fg: queueColor(), bg: tabGround(QUEUE_TAB) }}>{item().text}</span>
                   <Show when={Option.getOrUndefined(item().needs)}>{(needs) => <span style={{ fg: theme().text.feedback.warning.base }}>{`, ${needs()}`}</span>}</Show>
                 </text>
               </box>
@@ -478,7 +479,7 @@ export function Dock(props: { host: Host; sessionID?: string }) {
               <text wrapMode="none" flexShrink={0}>
                 {sep()}
               </text>
-              <Pressable host={props.host} text={text()} fg={tabColor(JOBS_TAB, 1)} shrink={0} press={() => props.host.openTab(JOBS_TAB)} />
+              <Pressable host={props.host} text={text()} fg={tabColor(JOBS_TAB, 1)} ground={tabGround(JOBS_TAB)} shrink={0} press={() => props.host.openTab(JOBS_TAB)} />
             </>
           )}
         </Show>
@@ -510,6 +511,7 @@ export function Dock(props: { host: Host; sessionID?: string }) {
                           host={props.host}
                           text={part.text}
                           fg={wakeColor(WAKE_TAB_ID[tab()], item().tone)}
+                          ground={tabGround(WAKE_TAB_ID[tab()])}
                           shrink={1}
                           press={() => props.host.openTab(WAKE_TAB_ID[tab()])}
                         />
@@ -520,6 +522,11 @@ export function Dock(props: { host: Host; sessionID?: string }) {
               </For>
             </box>
           )}
+        </Show>
+        {/* The dock's hints, at the line's right end while no line under the rows takes them; they give way first. */}
+        <box flexGrow={1} flexShrink={1} />
+        <Show when={nav.tabLineHints().length > 0}>
+          <HintText host={props.host} cells={nav.tabLineHints()} />
         </Show>
       </box>
       </Show>
@@ -535,9 +542,6 @@ export function Dock(props: { host: Host; sessionID?: string }) {
             <DockBody host={props.host} sessionID={id()} nav={nav} />
           </>
         )}
-      </Show>
-      <Show when={nav.focused()}>
-        <DockHints host={props.host} hints={nav.hints()} tabs={nav.tabs().length} />
       </Show>
     </box>
   )

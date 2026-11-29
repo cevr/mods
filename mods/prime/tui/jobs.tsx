@@ -7,7 +7,6 @@ import * as TuiClock from "@dotfiles/decider/tui-clock"
 import { spinner } from "@dotfiles/opencode-subagents/line"
 import { Array as Arr, Option } from "effect"
 import { createEffect, createMemo, For, Show } from "solid-js"
-import { NO_CARET } from "../dock.ts"
 import { jobDetail, jobsOf, logLines, NO_JOBS, runs } from "../jobs.ts"
 import { jobLine, widths } from "../panel.ts"
 import { caretEntry, CaretRows, type BodyProps } from "./dock.tsx"
@@ -61,6 +60,7 @@ export function JobTab(props: BodyProps) {
     <box flexDirection="column" flexShrink={0}>
       <CaretRows
         host={props.host}
+        foot={props.foot}
         caret={props.caret}
         total={entries().length}
         empty={NO_JOBS}
@@ -68,7 +68,7 @@ export function JobTab(props: BodyProps) {
       />
       {/* The caret's job's log tail, while the caret is on a job. */}
       <Show when={Option.isSome(current())}>
-        <box flexDirection="column" paddingLeft={NO_CARET.length + 2}>
+        <box flexDirection="column" paddingLeft={2}>
           <Show when={tail().length > 0} fallback={<text fg={theme().text.faint}>{quiet()}</text>}>
             <For each={tail()}>
               {(line) => (

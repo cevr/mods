@@ -16,6 +16,7 @@ import { Effect, Option, Schema } from "effect"
 import type { JobShown } from "@dotfiles/opencode-wake/job"
 import { WAKES } from "@dotfiles/opencode-wake/wake"
 import * as App from "../../sim-tui/app.ts"
+import { litWords } from "./dock-lit.ts"
 import { MODEL_REF, type Model, type Rpc, stall, subagent, text } from "../../sim-tui/server.ts"
 
 const FILE = "cmd/prime/prime-dock-nav.sim.test.tsx"
@@ -72,8 +73,11 @@ const dock = (frame: ReadonlyArray<string>) => frame.slice(Math.max(0, frame.ind
 const popup = (frame: ReadonlyArray<string>) => frame.some((line) => /┃\s+Subagents(\s|$)/.test(line))
 /** The composer's rows: the rail's run above the dock. */
 const composer = (frame: ReadonlyArray<string>) => frame.filter((line) => line.startsWith(" ┃")).join("\n")
-/** A caret-led dock row. */
-const caretRows = (frame: ReadonlyArray<string>) => dock(frame).filter((line) => /^\s*› /.test(line))
+/** The dock's lit words (its caret's tab or row) at a seed's named frame. */
+const lits = new Map<string, ReadonlyArray<string>>()
+const lit = (seed: number, name: string) => Option.getOrElse(Option.fromUndefinedOr(lits.get(`${seed}:${name}`)), () => [])
+/** The dock holding the keys: its hints show. */
+const holds = (frame: ReadonlyArray<string>) => dock(frame).some((line) => /Down rows|Enter open|Esc back/.test(line))
 /** A subagent's view: its title behind its parent's on the top bar. */
 const inside = (frame: ReadonlyArray<string>) => (frame[0] ?? "").includes(" › ")
 /** The hint line: the dock's last row with `Esc back`. */
@@ -86,7 +90,11 @@ const play = (seed: number) =>
   App.seed(BOOT, { key: "prime-dock-nav", seed, model, title: () => "parsers", rpc: wakes }, (tui) =>
     Effect.gen(function* () {
       const shots = new Map<Name, ReadonlyArray<string>>()
-      const save = (name: Name) => Effect.sync(() => shots.set(name, tui.text()))
+      const save = (name: Name) =>
+        Effect.sync(() => {
+          shots.set(name, tui.text())
+          lits.set(`${seed}:${name}`, litWords(tui.frame()))
+        })
       yield* tui.type(ASK)
       yield* tui.press({ name: "enter" })
       yield* tui.until("started", (frame) => has(STARTED)(frame) && has("8 subagents")(frame) && has("1 job")(frame) && WORKERS.slice(0, 6).every((worker) => has(worker.working)(frame)))
@@ -94,7 +102,7 @@ const play = (seed: number) =>
       yield* tui.until("drafted", (frame) => composer(frame).includes(DRAFT))
       // Down: the caret on the tab line, on Subagents; no panel.
       yield* tui.press({ name: "down" })
-      yield* tui.until("the tab line", (frame) => /^\s*› ◆ 8 subagents/.test(tabLine(frame)))
+      yield* tui.until("the tab line", (frame) => holds(frame) && /^\s*◆ 8 subagents/.test(tabLine(frame)))
       yield* save("tabs")
       // → →: Jobs, its row under the line.
       yield* tui.press({ name: "right" })
@@ -105,7 +113,7 @@ const play = (seed: number) =>
       yield* tui.press({ name: "left" })
       yield* tui.press({ name: "left" })
       yield* tui.press({ name: "down" })
-      yield* tui.until("the first row", (frame) => caretRows(frame).some((line) => line.includes(WORKERS[0]!.title)))
+      yield* tui.until("the first row", (frame) => dock(frame).some((line) => line.includes("Enter open")))
       yield* save("rows")
       for (let step = 0; step < 9; step++) yield* tui.press({ name: "down" })
       yield* tui.until("scrolled", has("8 of 8"))
@@ -117,9 +125,9 @@ const play = (seed: number) =>
       yield* save("back")
       // In the dock again, a typed character goes to the prompt, and the prompt has the keys.
       yield* tui.press({ name: "down" })
-      yield* tui.until("the tab line again", (frame) => /^\s*› /.test(tabLine(frame)))
+      yield* tui.until("the tab line again", holds)
       yield* tui.type("?")
-      yield* tui.until("typed", (frame) => composer(frame).includes(`${DRAFT}!?`) && !/^\s*› /.test(tabLine(frame)))
+      yield* tui.until("typed", (frame) => composer(frame).includes(`${DRAFT}!?`) && !holds(frame))
       yield* save("typed")
       // Enter on a worker's row opens it.
       yield* tui.press({ name: "down" })
@@ -144,9 +152,9 @@ seeded("Down from the prompt puts the caret on the dock's tab line, and no panel
   Effect.gen(function* () {
     const shots = yield* scenario(seed)
     expect(popup(shots("tabs"))).toBe(false)
-    expect(tabLine(shots("tabs"))).toMatch(/^\s*› ◆ 8 subagents\s+·\s+0 shells\s+·\s+1 job/)
-    // Only the tab line has the caret; the rows keep its column blank.
-    expect(caretRows(shots("tabs"))).toEqual([tabLine(shots("tabs"))])
+    expect(tabLine(shots("tabs"))).toMatch(/^\s*◆ 8 subagents\s+·\s+0 shells\s+·\s+1 job/)
+    // Only the caret's tab is lit; the line's words and the rows keep their columns.
+    expect(lit(seed, "tabs")).toEqual(["◆ 8 subagents"])
     expect(hints(shots("tabs"))).toContain("Down rows · ←/→ tabs · Esc back")
   }),
 )
@@ -164,12 +172,12 @@ seeded("→ → makes the third tab, Jobs, the active one, its rows under the li
 seeded("↓ walks the rows past the dock's limit: the window follows the caret and says where it is", ({ seed, expect }) =>
   Effect.gen(function* () {
     const shots = yield* scenario(seed)
-    expect(caretRows(shots("rows"))).toHaveLength(1)
+    expect(lit(seed, "rows")).toHaveLength(1)
     const rows = (frame: ReadonlyArray<string>) => WORKERS.filter((worker) => has(worker.title)(dock(frame)))
     expect(rows(shots("rows")).map((worker) => worker.title)).toEqual(WORKERS.slice(0, 6).map((worker) => worker.title))
     // ↓ nine times from the first row stops on the last: the window shows the last six, the caret on the eighth.
     expect(rows(shots("scrolled")).map((worker) => worker.title)).toEqual(WORKERS.slice(2).map((worker) => worker.title))
-    expect(caretRows(shots("scrolled"))).toEqual([expect.stringContaining(WORKERS[7]!.title)])
+    expect(lit(seed, "scrolled")).toEqual([expect.stringContaining(WORKERS[7]!.title)])
     expect(dock(shots("scrolled")).join("\n")).toContain("8 of 8")
   }),
 )
@@ -186,10 +194,10 @@ seeded("Escape gives the prompt its keys back, the draft whole; a typed characte
   Effect.gen(function* () {
     const shots = yield* scenario(seed)
     expect(composer(shots("back"))).toContain(`${DRAFT}!`)
-    expect(caretRows(shots("back"))).toEqual([])
+    expect(lit(seed, "back")).toEqual([])
     expect(hints(shots("back"))).toBe("")
     expect(composer(shots("typed"))).toContain(`${DRAFT}!?`)
-    expect(caretRows(shots("typed"))).toEqual([])
+    expect(lit(seed, "typed")).toEqual([])
   }),
 )
 

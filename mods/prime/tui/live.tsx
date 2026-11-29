@@ -18,6 +18,7 @@ import { wholeSecond } from "../clock.ts"
 import { follow, position } from "../dock.ts"
 import { CAP, countLine, scrolled, windowed } from "../rows.ts"
 import { useNow } from "./clock.ts"
+import { FootLine, groundOf, type DockFoot } from "./dock.tsx"
 import type { Host } from "./host.ts"
 import { useSessionLink } from "./link.ts"
 import { roleColor } from "./tone.ts"
@@ -25,23 +26,20 @@ import { roleColor } from "./tone.ts"
 /**
  * The dock's caret over the rows (tui/chrome.tsx): the row it is on, none on
  * the tab line; whether the dock holds the keys, when every row leads with the
- * caret's column; where the rows' ids go as they change; and whether they are
- * drawn (not on a collapsed dock).
+ * caret's highlight; where the rows' ids go as they change; whether they are
+ * drawn (not on a collapsed dock); and where the line under them takes the
+ * dock's hints.
  */
 export type Caret = {
   readonly row: Accessor<Option.Option<number>>
   readonly on: Accessor<boolean>
   readonly rows: (ids: ReadonlyArray<string>) => void
   readonly shows: Accessor<boolean>
+  readonly foot: DockFoot
 }
 
-/** Where the dock's caret is for one row: the dock without the keys, on this row, or on another. */
-type RowCaret = "off" | "here" | "away"
-
-/** A row's mark column: the dock's caret while it holds the keys, else the shown subagent's mark inside a subagent. */
-function markOf(caret: RowCaret, marking: boolean, marked: boolean) {
-  if (caret === "here") return MARKS.marked
-  if (caret === "away") return MARKS.unmarked
+/** A row's mark column, inside a subagent only: the shown subagent's mark. The dock's caret is a highlight, never a column. */
+function markOf(marking: boolean, marked: boolean) {
   if (!marking) return MARKS.none
   if (marked) return MARKS.marked
   return MARKS.unmarked
@@ -106,18 +104,15 @@ function Strip(props: {
   // The window follows the caret, moved as little as holds it.
   createEffect(() => Option.map(props.caret.row(), (row) => setOffset((at) => follow(at, row, props.list().length, CAP))))
   const shown = createMemo(() => windowed(props.list(), offset()))
-  const caretAt = (index: number): RowCaret => {
-    if (!props.caret.on()) return "off"
-    if (Option.contains(props.caret.row(), shown().offset + index)) return "here"
-    return "away"
-  }
+  const caretAt = (index: number) => props.caret.on() && Option.contains(props.caret.row(), shown().offset + index)
   const footLine = () =>
     Option.getOrElse(
       Option.map(
         Option.filter(props.caret.row(), () => shown().total > CAP),
         (row) => position(row, shown().total),
       ),
-      () => countLine(shown(), props.child),
+      // While the dock holds the keys its hints take the place of the way down.
+      () => countLine(shown(), props.child || props.caret.on()),
     )
   // Kept clamped, so a step after rows left starts from the window drawn.
   createEffect(() => {
@@ -158,13 +153,7 @@ function Strip(props: {
           />
         )}
       </Index>
-      <Show when={footLine()}>
-        {(line) => (
-          <text wrapMode="none" truncate fg={props.host.theme().text.faint}>
-            {line()}
-          </text>
-        )}
-      </Show>
+      <Show when={footLine()}>{(line) => <FootLine host={props.host} text={line()} foot={props.caret.foot} />}</Show>
     </box>
   )
 }
@@ -192,8 +181,8 @@ function Row(props: {
   marked: boolean
   marking: boolean
   paneWorker?: PaneWorkerView
-  /** While the dock holds the keys: whether the caret is on this row. */
-  caret: RowCaret
+  /** While the dock holds the keys: whether the caret is on this row, which it highlights. */
+  caret: boolean
 }) {
   const paneWorker = () => Option.fromUndefinedOr(props.paneWorker)
   // Demand follows the rendered child, not the family, a timer tick, or a
@@ -233,8 +222,7 @@ function Row(props: {
         columns: props.columns,
         // One clock for every spinner, so the rows turn together.
         spinner: spinner(props.now()),
-        // The dock's caret takes the mark column while the dock holds the keys.
-        ...markOf(props.caret, props.marking, props.marked),
+        ...markOf(props.marking, props.marked),
       }),
     sameSegments,
   )
@@ -247,7 +235,7 @@ function Row(props: {
     if (tone === "info") return theme().text.feedback.info.base
     return theme().text.muted
   }
-  const bright = () => link.hover() || paneHover() || props.marked || props.caret === "here"
+  const bright = () => link.hover() || paneHover() || props.marked || props.caret
   const color = (kind: Kind): RGBA => {
     if (kind === "lead") return stateColor()
     if (kind === "role") return roleColor(theme(), props.row.tone)
@@ -259,7 +247,7 @@ function Row(props: {
     return bright() ? theme().text.base : theme().text.muted
   }
   return (
-    <box height={1} flexShrink={0} {...handlers()}>
+    <box height={1} flexShrink={0} backgroundColor={groundOf(props.host, props.caret)} {...handlers()}>
       <text wrapMode="none" truncate>
         <Index each={segments()}>
           {(segment) => {

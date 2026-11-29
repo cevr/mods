@@ -5,8 +5,8 @@
 // first row and on down the rows, Up back up them to the tab line and on to
 // the composer; Escape returns to the composer from anywhere in the dock. A
 // tab or a row that leaves takes the caret to the nearest one still there.
-// The tab line and every row show a caret column only while the dock has the
-// keys (tui/chrome.tsx draws it). On a terminal too small for the rows
+// The caret is a highlight on its tab or row (tui/chrome.tsx and the bodies
+// draw it), never a column: the dock's words keep their place either way. On a terminal too small for the rows
 // (rows.ts, `compact`) the dock is its tab line alone until the caret goes down
 // into a tab's rows: they stay open across ←/→ and back up on the tab line,
 // and close with the keys back in the composer (`opened`).
@@ -29,11 +29,6 @@ export type DockKey = "down" | "up" | "left" | "right" | "escape"
 export const HOME_TAB = "subagents"
 /** The Shells tab's id. */
 export const SHELL_TAB = "shell"
-
-/** The caret: the mark the look leads a marked row with (@dotfiles/opencode-subagents/line's mark column). */
-export const CARET = "› "
-/** A row without the caret, in the caret's column. */
-export const NO_CARET = "  "
 
 export const COMPOSER: Focus = { at: "composer" }
 export const RESTING: DockState = { focus: COMPOSER, tab: HOME_TAB }
