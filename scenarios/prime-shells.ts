@@ -5,18 +5,19 @@
 // starts a second command in the background, and kills both through their
 // handles (`shell({ action: "kill", id })`). The reader moves a
 // blocking call (`timeout: 0`, no limit) to the background with ctrl+b, opens
-// the dock's shell list with a click and kills it there with ctrl+k.
+// the dock's Shells tab with a click on its count, goes Down to the row and
+// kills it there with ctrl+d.
 // Run: OPENCODE_DEV=<opencode checkout> SCENARIO_OUT=out bunx opencode-drive run scenarios/prime-shells.ts
 //
 // It writes, under SCENARIO_OUT, `prime-shells-<name>.txt` and `.json` for
 // the frames
 // - `moved`: the long call moved to the background, listed, checked and
 //   waited on, and a second started in the background; `2 shells`;
-// - `list`: the dock's shell list, opened by a click on `2 shells`;
+// - `list`: the dock's Shells tab, opened by a click on `2 shells`;
 // - `killed`: the agent killed both; no count line;
 // - `blocking`: the blocking call runs, the host offering ctrl+b;
 // - `user`: the reader's ctrl+b moved the blocking call; `1 shell`;
-// - `user-list`: the list after ctrl+k killed it there;
+// - `user-list`: the dock after ctrl+d on its row killed it: the shell gone, no count line, the prompt with the keys;
 // - `user-killed`: the agent heard the kill; no count line;
 // a screenshot of each, `prime-shells-timeout.txt` when a wait times out and
 // `prime-shells-requests.json` (each root model request).
@@ -117,6 +118,10 @@ export default OpenCodeDriver.use(
           yield* ui.mouse({ action: "up", x, y, button: "left" })
         })
       const idle = (frame: string) => !frame.includes("Executing")
+      // The dock holding the keys: its hint line shows.
+      const holds = (frame: string) => frame.includes("Esc back")
+      // A shell's row in the Shells tab: its title, its last line, then its state and time.
+      const shellRow = (title: string, state: string) => new RegExp(`${title}  .+  ${state} +\\d+s$`, "m")
       // With no shell left (and no subagent or wake), the dock's count line is not drawn at all.
       const dock = (count: string) => (frame: string) =>
         count === "0 shells" ? !/◆ \d+ subagents?  ·/.test(frame) : frame.includes(`◆ 0 subagents  ·  ${count}`)
@@ -127,12 +132,12 @@ export default OpenCodeDriver.use(
       yield* Effect.sleep("500 millis")
       yield* keep("moved")
 
-      // The dock's count opens the session's shell list.
+      // The dock's count gives the dock the keys on its Shells tab, the session's shells under the tab line.
       yield* click("2 shells")
-      yield* until((frame) => frame.includes("Long sleeper") && frame.includes("Background sleeper") && frame.includes("running · "))
+      yield* until((frame) => holds(frame) && shellRow("Long sleeper", "running").test(frame) && shellRow("Background sleeper", "running").test(frame))
       yield* keep("list")
       yield* ui.press("escape")
-      yield* until((frame) => !frame.includes("kill ctrl+k"))
+      yield* until((frame) => !holds(frame))
 
       // The agent kills both through their handles: no stop notice comes back, and the dock counts none.
       phase = "kill"
@@ -159,14 +164,16 @@ export default OpenCodeDriver.use(
       yield* Effect.sleep("500 millis")
       yield* keep("user")
 
-      // The reader kills it from the list; the agent hears of it.
+      // The reader kills it on its row in the Shells tab; the agent hears of it.
       phase = "heard"
       yield* click("1 shell")
-      yield* until((frame) => frame.includes("Blocking sleeper") && frame.includes("running · "))
-      yield* ui.press("k", { ctrl: true })
-      yield* until((frame) => frame.includes("Blocking sleeper killed · "))
+      yield* until((frame) => holds(frame) && shellRow("Blocking sleeper", "running").test(frame))
+      yield* ui.press("down")
+      yield* until((frame) => frame.includes("Ctrl+D kill") && /^ › /m.test(frame.split("\n").filter((line) => line.includes("Blocking sleeper")).join("\n")))
+      yield* ui.press("d", { ctrl: true })
+      // The dock lists work in flight: the killed shell leaves it, and with it the last tab, so the prompt has the keys.
+      yield* until((frame) => !holds(frame) && dock("0 shells")(frame))
       yield* keep("user-list")
-      yield* ui.press("escape")
       yield* until((frame) => frame.includes("Heard the blocking sleeper was killed.") && dock("0 shells")(frame) && idle(frame))
       yield* Effect.sleep("500 millis")
       yield* keep("user-killed")

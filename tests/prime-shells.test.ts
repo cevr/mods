@@ -5,7 +5,7 @@
 // and its row says so; the agent lists the shells, checks, waits on and kills
 // it through its handle, and starts one in the background; the reader's
 // ctrl+b moves a blocking
-// call; the dock's count opens the shell list, where ctrl+k kills one; the
+// call; the dock's count opens its Shells tab, where ctrl+d on a row kills one; the
 // dock's count follows each move and kill, and its line goes once none runs.
 import { readScratchFileSync } from "./read-path.ts"
 import { beforeAll, describe, expect, test } from "bun:test"
@@ -107,12 +107,11 @@ describe.skipIf(!fork)("background shells in Prime", () => {
     expect(requests.some((request) => shellNotices(request).length > 0)).toBe(true)
   }))
 
-  test("a click on the dock's count lists the session's shells: state, runtime and last line, and the kill key", kept.test(() => {
-    const list = transcript(frames.list).join("\n")
-    expect(list).toContain("Shells")
-    expect(list).toMatch(/Running\s*\n(.*\n)*.*Long sleeper running · \d+s · tick 1/)
-    expect(list).toMatch(/Background sleeper running · \d+s · bg/)
-    expect(list).toContain("kill ctrl+k")
+  test("a click on the dock's count gives the dock the keys on its Shells tab: each shell's title, last line, state and time, newest first", kept.test(() => {
+    const list = frames.list.join("\n")
+    expect(list).toMatch(/^ › ◆ 0 subagents  ·  2 shells$/m)
+    expect(list).toMatch(/^ {3}[◇◈◆] Background sleeper  bg +running +\d+s\n {3}[◇◈◆] Long sleeper +tick 1 +running +\d+s$/m)
+    expect(list).toContain("Down rows · ←/→ tabs · Esc back")
   }))
 
   test("a blocking call has no limit; ctrl+b moves it, and the agent hears the reader did", kept.test(() => {
@@ -124,11 +123,9 @@ describe.skipIf(!fork)("background shells in Prime", () => {
     expect(lineOf(user, DOCK)).toBe("◆ 0 subagents  ·  1 shell")
   }))
 
-  test("ctrl+k in the list kills the shell; the list shows it ended; the agent is told with its final handle; the dock's count line goes", kept.test(() => {
-    const list = transcript(frames["user-list"]).join("\n")
-    expect(list).toMatch(/Ended\s*\n(.*\n)*.*Blocking sleeper killed · \d+s · no output/)
-    expect(list).toMatch(/Long sleeper killed · \d+s · tick 1/)
-    expect(list).toMatch(/Background sleeper killed · \d+s · bg/)
+  test("ctrl+d on the shell's row kills it; it leaves the dock with the count line; the agent is told with its final handle", kept.test(() => {
+    expect(lineOf(frames["user-list"], DOCK)).toBeUndefined()
+    expect(frames["user-list"].join("\n")).not.toContain("Esc back")
     expect(lineOf(frames["user-killed"], "Heard the blocking sleeper was killed.")).toBeDefined()
     expect(
       requests.some((request) => shellNotices(request).some((each) => each.attributes.command === "sleep 300" && /^sh_\w+ · killed SIGTERM · /.test(each.body))),
