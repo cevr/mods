@@ -114,7 +114,8 @@ export default OpenCodeDriver.use(
       yield* save("waiting-panel")
       yield* ui.press("escape")
       // The short shell woke it, it killed the proof wait and stopped; the parent heard.
-      yield* until("ended-rows", (frame) => frame.includes(HEARD) && !counted(frame) && row(frame, "◆", "5 steps"))
+      // Nothing of it is in flight: its row leaves with the count line, at once (no linger).
+      yield* until("ended-rows", (frame) => frame.includes(HEARD) && !counted(frame) && !frame.includes("worker gpt  Run the proof"))
       yield* save("ended-rows")
       yield* ui.press("down")
       yield* until("ended-panel", (frame) => frame.includes("No active subagents") && tab(/Subagents {2}·/)(frame), 50)

@@ -8,8 +8,7 @@
 // It writes, under SCENARIO_OUT:
 // - `rows-thinking`: both workers are mid-thought;
 // - `rows-shell`: one works on its described shell command, side by side with one waiting on its poll loop;
-// - `rows-done`: the first has finished, the second waits;
-// - `rows-dropped`: the finished one's row has gone, past its linger.
+// - `rows-done`: the first has finished and its row has gone at once, the second waits.
 // Each frame is a `.txt` of its text and a `.json` of its styled lines. A
 // wait that times out writes `<frame>.timeout.txt` and keeps the run's server
 // and TUI logs in `<frame>.logs`.
@@ -148,12 +147,9 @@ export default OpenCodeDriver.use(
       )
       yield* save("rows-shell")
 
-      yield* until("rows-done", (frame) => rows(frame, /◆ worker .+  2 steps$/) === 1)
+      // A finished row has no work in flight, so it leaves at once (no linger); the other stays, still going.
+      yield* until("rows-done", (frame) => rows(frame, /[◇◈◆] worker .+  Fix money parsing/) === 0 && frame.includes("Worker finished · Fix money parsing") && rows(frame, /[◇◈◆] worker .+  Fix CSV quoting  .+ · \d+s$/) === 1)
       yield* save("rows-done")
-
-      // A finished row lingers for 30 seconds, then drops.
-      yield* until("rows-dropped", (frame) => rows(frame, /  2 steps$/) === 0, 450)
-      yield* save("rows-dropped")
 
       yield* Deferred.succeed(end, undefined)
       yield* until("rows-end", (frame) => frame.includes("Noted."))

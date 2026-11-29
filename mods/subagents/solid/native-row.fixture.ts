@@ -126,7 +126,8 @@ export const replayRows = (
     if (host.type === "session.execution.started") running = true
     const view = present(state, { running }, 1)
     const row = ownedSessionOf(failed.id, { messages: [] }, failed, rowView(ownerAnswer(view, readMark(failed.metadata), host.created, state.rev)))
-    return visible(subagents({ root, sessions: [row] }, root), host.created + 1).map(({ state, update }) => {
+    // The row's words at each boundary, drawn in the dock or not: the dock shows only work in flight.
+    return subagents({ root, sessions: [row] }, root).map(({ state, update }) => {
       if (update.startsWith("Undetermined:")) return "undetermined"
       return state
     })

@@ -83,8 +83,8 @@ describe.skipIf(!fork)("a waiting subagent's wait ends with no notice (OPENCODE_
     expect(envelopesInJson(last).filter((each) => each.kind === "shell")).toHaveLength(1)
   }))
 
-  test("once it stopped, its row is no longer live, the dock's count line goes and the panel lists none: both agree", kept.test(() => {
-    expect(dock(frames["ended-rows"])).toEqual({ count: undefined, rows: ["◆ worker gpt  Run the proof  5 steps"] })
+  test("once it stopped, its row leaves with the dock's count line and the panel lists none: all agree", kept.test(() => {
+    expect(dock(frames["ended-rows"])).toEqual({ count: undefined, rows: [] })
     expect(panel(frames["ended-panel"])).toEqual({ tab: "Subagents", rows: ["No active subagents"] })
   }))
 })

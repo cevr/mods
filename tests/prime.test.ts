@@ -217,9 +217,10 @@ describe.skipIf(!fork)("the Prime look on the demo scenario (OPENCODE_DEV)", () 
       " ┃",
       expect.stringMatching(/^ {20,}gpt-sim-model · 64k \(24%\)$/),
       ` ${"─".repeat(104)}`,
-      // Nothing works, runs or is pending: no count line, the finished reviewer's lingering row sits right under the rule.
-      " ◆ general gpt  code-reviewer  1 step",
+      // Nothing works, runs or is pending: no count line and no row; the finished reviewer left the dock at once (no linger).
+      "",
     ])
+    expect(details.text).not.toContain("code-reviewer  1 step")
     expect(details.text).not.toMatch(/◆ \d+ subagents?|\d+ shells?\b/)
     // The composer is fx's bare rail: drawn in the text colour, with no fill behind it.
     expect(cellAt(details, hint + 1, 1).fg).toBe(TEXT)

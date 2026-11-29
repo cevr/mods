@@ -6,7 +6,7 @@
 // now and for how long; the update follows a worker from thinking to a shell
 // command; a worker running a command that works turns, with the command's
 // description, beside one polling a file, which waits, still, with what it
-// polls; a finished worker reads done by a muted diamond, then its row drops.
+// polls; a finished worker leaves the rows at once.
 // It needs OPENCODE_DEV, the fork with the plugin hook points.
 import { readScratchFileSync } from "./read-path.ts"
 import { beforeAll, describe, expect, test } from "bun:test"
@@ -19,8 +19,8 @@ const fork = process.env.OPENCODE_DEV
 if (!fork) console.warn("tests/prime-rows.test.ts: skipped. Set OPENCODE_DEV to the prime-look fork to run it.")
 
 const root = join(import.meta.dir, "..")
-const names = ["thinking", "shell", "done", "dropped"] as const
-const frames: Record<(typeof names)[number], ReadonlyArray<string>> = { thinking: [], shell: [], done: [], dropped: [] }
+const names = ["thinking", "shell", "done"] as const
+const frames: Record<(typeof names)[number], ReadonlyArray<string>> = { thinking: [], shell: [], done: [] }
 
 /** The row lines beneath the dock's count line, up to the first blank line. */
 function rows(frame: ReadonlyArray<string>): ReadonlyArray<string> {
@@ -38,11 +38,10 @@ const WORDS = /(^|\s)(working|waiting|blocked|idle|cancelled|done|failed)(\s|$)/
 
 type Rgba = readonly [number, number, number, number]
 type Styled = { lines: ReadonlyArray<{ spans: ReadonlyArray<{ text: string; fg: Rgba }> }> }
-const styled: { thinking?: Styled; shell?: Styled; done?: Styled } = {}
-/** The theme's success, warning and muted colours. */
+const styled: { thinking?: Styled; shell?: Styled } = {}
+/** The theme's success and warning colours. */
 const SUCCESS = "#7da876"
 const WARNING = "#f59e0b"
-const MUTED = "#a1a1aa"
 const hex = (rgba: Rgba) => `#${rgba.slice(0, 3).map((value) => value.toString(16).padStart(2, "0")).join("")}`
 
 /** The foreground of the first cell of `needle` on the first row line that contains `line`. */
@@ -83,7 +82,7 @@ describe.skipIf(!fork)("the live subagent rows in the Prime look (OPENCODE_DEV)"
     ])
     if (code !== 0) throw new Error(`the scenario exited ${code} (its frames and logs: ${out}):\n${(stdout + stderr).slice(-4000)}`)
     for (const name of names) frames[name] = readScratchFileSync(join(out, `rows-${name}.txt`), "utf8").split("\n")
-    for (const name of ["thinking", "shell", "done"] as const) styled[name] = JSON.parse(readScratchFileSync(join(out, `rows-${name}.json`), "utf8"))
+    for (const name of ["thinking", "shell"] as const) styled[name] = JSON.parse(readScratchFileSync(join(out, `rows-${name}.json`), "utf8"))
   }), hangGuard("acceptance"))
 
   test("each working worker has a row: its turning diamond, its role from orchestrate, its model, its unit, its first thought and its time working; no state word", kept.test(() => {
@@ -113,15 +112,9 @@ describe.skipIf(!fork)("the live subagent rows in the Prime look (OPENCODE_DEV)"
     expect(colour(styled.shell, "◈ worker gpt  Fix CSV", "polling")).not.toBe(WARNING)
   }))
 
-  test("a finished worker reads done by a muted ◆, with its steps, beside the one still going", kept.test(() => {
+  // The dock shows exactly the children with work in flight: a finished one leaves at once, with no linger.
+  test("a finished worker's row leaves at once, and the one still going stays", kept.test(() => {
     const shown = rows(frames.done)
-    expect(shown).toContain("◆ worker gpt  Fix money parsing  2 steps")
-    expect(lead(styled.done, "Fix money parsing")).toBe(`◆ ${MUTED}`)
-    expect(shown.find((line) => line.includes("Fix CSV quoting"))).toMatch(new RegExp(`^${SPIN} worker gpt  Fix CSV quoting  .+ · \\d+s$`))
-  }))
-
-  test("past its linger, the finished worker's row drops and the working one stays", kept.test(() => {
-    const shown = rows(frames.dropped)
     expect(shown).toHaveLength(1)
     expect(shown[0]).toMatch(new RegExp(`^${SPIN} worker gpt  Fix CSV quoting  .+ · \\d+s$`))
   }))

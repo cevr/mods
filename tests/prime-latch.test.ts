@@ -56,9 +56,12 @@ describe.skipIf(!fork)("a subagent latched on the pace (OPENCODE_DEV)", () => {
     expect(frames["latch-latched"].some((line) => line.includes("◆ 1 subagent  ·"))).toBe(true)
   }))
 
-  test("its answer wakes the parent, and its row reads done", kept.test(() => {
+  // A finished subagent has no work in flight, so it leaves the dock at once and the count goes with it
+  // (the dock shows exactly the children with work in flight; no linger). The transcript carries its answer.
+  test("its answer wakes the parent, and its row leaves the dock with its count", kept.test(() => {
     const frame = frames["latch-done"]
     expect(frame.join("\n")).toContain("Root heard: the export check passed.")
-    expect(rows(frame)).toContainEqual(expect.stringMatching(/^◆ worker gpt  Check the export  /))
+    expect(rows(frame)).not.toContainEqual(expect.stringMatching(/worker gpt  Check the export/))
+    expect(frame.some((line) => / ◆ \d+ subagents?  ·/.test(line))).toBe(false)
   }))
 })

@@ -857,7 +857,7 @@ const verifyLife = Effect.fn("LifecycleFixture.verifyLife")(function* (result: E
   expect(result.traceRows).toEqual(["waiting", "undetermined", "waiting", "working", "working"])
   expect(result.earlier.exit <= result.earlier.terminal.at).toBe(true)
   expect(result.earlier.row).toBe("failed")
-  expect(result.earlier.shown).toEqual(["failed"])
+  expect(result.earlier.shown).toEqual([]) // settled: its row reads failed (above) and leaves the dock, no linger
   expect(result.earlier.ended).toBe(result.earlier.terminal.at)
   expect(result.earlier.remount).toEqual({ same: true, beforeLinger: [], afterLinger: [], afterClose: 0, afterSecondClose: 0 })
   const failed = yield* parse(lastLine(result.earlier.observation))
@@ -877,9 +877,9 @@ const verifyLife = Effect.fn("LifecycleFixture.verifyLife")(function* (result: E
   expect(result.silent.killed).toContain(result.silent.shellID)
   expect(result.silent.direct).toContain("undetermined (background command ended")
   expect(result.silent.rows).toEqual(["waiting", "undetermined"])
-  expect(result.silent.suppressed.visible).toEqual(["waiting"])
-  const undetermined = [{ state: "waiting", update: expect.stringContaining("Undetermined:") }]
-  expect(result.silent.suppressed.remount).toEqual({ same: true, beforeLinger: undetermined, afterLinger: undetermined, afterClose: 0, afterSecondClose: 0 })
+  expect(result.silent.suppressed.visible).toEqual([]) // nothing in flight: the dock leaves it (its words below, read off every row)
+  const undetermined = [{ state: "unknown", update: expect.stringContaining("Undetermined:") }]
+  expect(result.silent.suppressed.remount).toEqual({ same: true, beforeLinger: [], afterLinger: [], afterClose: 0, afterSecondClose: 0 })
   const previous = yield* parse(lastLine(result.silent.previous))
   const current = yield* parse(lastLine(result.silent.current))
   expect(previous).toMatchObject({ child: result.silent.child, phase: Phase.cases.Continuing.make({ on: "Shell" }) })
@@ -905,14 +905,14 @@ const verifyLife = Effect.fn("LifecycleFixture.verifyLife")(function* (result: E
   const retained = yield* parse(lastLine(result.retained))
   expect(retained).toMatchObject({ phase: Phase.cases.Continuing.make({ on: "Wake" }), basis: "as-of-last-observation" })
   expect(result.retainedDirect).toContain("continuing (awaiting host wake) (as of last observation)")
-  expect(result.retainedRows).toEqual(["waiting"])
+  expect(result.retainedRows).toEqual([]) // as of before the reload: not in flight, so not in the dock
   const cancelled = yield* parse(lastLine(result.cancelled))
   expect(cancelled).toMatchObject({ basis: "current", phase: Phase.cases.Settled.make({ outcome: "failed", cause: "PolicyDenied" }) })
   const unrelated = yield* parse(lastLine(result.unrelated.direct))
   const related = yield* parse(lastLine(result.related.direct))
   expect(unrelated).toMatchObject({ basis: "as-of-last-observation", phase: Phase.cases.Continuing.make({ on: "Wake" }) })
   expect(related).toEqual(cancelled)
-  expect(result.unrelated.shown).toEqual([{ state: "waiting", update: expect.stringContaining("since before reload") }])
+  expect(result.unrelated.shown).toEqual([{ state: "unknown", update: expect.stringContaining("since before reload") }])
   expect(result.related.shown.map(({ state }) => state)).toEqual(["failed"])
   for (const cut of [result.unrelated, result.related]) {
     // The superseded read answered below the revision the notification named: the answer shown stays, nothing in between.
