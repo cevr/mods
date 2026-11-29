@@ -1109,7 +1109,7 @@ describe("a held start latches on its own model; Codex never implements", () => 
         expect(yield* later.open(implementorLatch("openai/gpt-6.1-sol#high", { reason: "kept", named: true }))).toEqual({ outcome: "opened" })
         expect(later.ran).toMatchObject([{ input: { model: "openai/gpt-6.1-sol#high" } }])
       }),
-    ))
+    ), hangGuard("short-fixture"))
 
   test("whatever the codex option says (on, off or on other providers), a new or continued implementor runs on a model it names, and one naming none never runs on Codex", () =>
     scenario(
@@ -1135,7 +1135,7 @@ describe("a held start latches on its own model; Codex never implements", () => 
               })
             }
       }),
-    ))
+    ), hangGuard("short-fixture"))
 
   /** An implementor's latch as the wakes hand it to the opener: made on `model`, with the opener's `context`. */
   const implementorLatch = (model: string, context: Latch["context"]): Latch => ({
@@ -1327,7 +1327,7 @@ describe("the units' logs", () => {
           "implement → implement r2 round-1-findings.md",
         ])
       }),
-    ))
+    ), hangGuard("short-fixture"))
 
   test("a start whose unit dir is not found, or names no round, writes nothing and runs as ever", () =>
     scenario(
@@ -2199,7 +2199,7 @@ describe("no start runs Claude in fast mode; a Sol start asked fast still does",
         expect((yield* follow.call("subagent", "root", { agent: "worker", prompt: "x", sessionID: "ses_c" })).input).toMatchObject({ model: "anthropic/claude-opus-5-5#high" })
         expect(lineOf(follow.logged())).toMatchObject({ fast: expect.stringContaining("standard") })
       }),
-    ))
+    ), hangGuard("short-fixture"))
 
   test("a Claude start asked fast asks the pool's pace of the plain model, and latches on the pool's model-limit reason with its fast line", () =>
     scenario(
@@ -2219,7 +2219,7 @@ describe("no start runs Claude in fast mode; a Sol start asked fast still does",
           expect(latched).toMatchObject({ model: "anthropic/claude-opus-5-5#high", fast: "fast asked, but anthropic/claude-opus-5-5#high has no fast mode: it runs standard", why: reason, pace: { reason } })
         }
       }),
-    ))
+    ), hangGuard("short-fixture"))
 
   test("a latch an earlier build kept on Claude's fast mode opens on the plain model; a Sol start asked fast still runs Sol's fast mode", () =>
     scenario(
@@ -2237,5 +2237,5 @@ describe("no start runs Claude in fast mode; a Sol start asked fast still does",
         expect(yield* latched.open(latchOn("worker", "openai/gpt-6.1-sol#high", { reason: "kept", fast: true }))).toEqual({ outcome: "opened" })
         expect(latched.ran).toMatchObject([{ input: { model: "openai/gpt-6.1-sol-fast#high" } }])
       }),
-    ))
+    ), hangGuard("short-fixture"))
 })

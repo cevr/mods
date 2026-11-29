@@ -22,7 +22,7 @@ The `kernel` tool runs the agent's TypeScript in one persistent Bun process per 
 
 - **Preconditions:** none.
 - **States:** default, error (a cell that throws), refused (a tool not offered). Loading and empty are `n/a`.
-- **World suites:** `cmd/kernel/settle-child-attempts.sim.test.ts`. This drives the direct child observation tool; a cell runs in a real Bun worker process, so drive the cell checks with --real. `cmd/kernel/cell-time.sim.test.ts` (`kernel-time`): its cells sleep in virtual time on a stand-in worker; the notice once an hour and the hour kept across a restart.
+- **World suites:** `cmd/kernel/settle-child-attempts.sim.test.ts`. This drives the direct child observation tool; a cell runs in a real Bun worker process, so drive the cell checks with --real. `cmd/kernel/cell-time.sim.test.ts` (kernel-time): its cells sleep in virtual time on a stand-in worker; the notice once an hour and the hour kept across a restart.
 - **Code:** `mods/kernel/`, `cmd/kernel/`, `tests/kernel.test.ts`, `tests/kernel/` (its real check); `tests/owned.ts`, `tests/scratch.ts` (the spawn helper and scratch folders its real checks run through: a change to them is due on every such check)
 - **Regression:** `mods/kernel/worker/workers.test.ts` (a real worker: bindings, restarts, handles, calls in parallel and their overlap), `mods/kernel/operations.test.ts` (the journal and its overlap count), `mods/kernel/description.test.ts` (the words the model reads), `cmd/kernel/server.test.ts` (the plugin's seam).
 

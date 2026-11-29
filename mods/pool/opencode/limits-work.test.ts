@@ -1,3 +1,6 @@
+// @reads all
+// @reads-reason computed read at mods/pool/opencode/limits.ts: return renameValue(JSON.parse(readFileSync(path, "utf8")))
+// @reads-reason computed read at mods/pool/opencode/limits.ts: Effect.try({ try: () => statSync(path, { bigint: true }), catch: (cause) => cause }).pipe(
 // The limit store's per-call cost does not grow with the requests it keeps: a
 // tally, a report, a flush or a forecast with nothing new counts no request
 // again, and a new request is counted once by each open row of its account.

@@ -1,3 +1,5 @@
+// @reads all
+// @reads-reason subprocess reads at cmd/wake/handle-model.test.ts: ChildProcess.make("quint", ["run", model, `--step=${step}`, `--invariant=${invariant}`, "--max-samples=20000", "--max-steps=40"], {
 // The registry's Quint model (handle.qnt, a copy of the run's acceptance model) checked with its mutants:
 // the model holds `safe`; each mutant breaks it (a race that loses a result, a restart that loses another
 // owner's call, a late letter); and the witness shows the race is reached. Needs `quint` on PATH.

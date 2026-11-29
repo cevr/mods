@@ -255,7 +255,7 @@ seeded("worker ceiling: under a root at max, the untyped worker runs at its mode
   }),
 )
 
-seeded("compaction: on a 1M model, a implementor session at 350k compacts at the 400k window; a worker session at 200k does not", ({ seed, expect }) =>
+seeded("compaction: on a 1M model, an implementor session at 350k compacts at the 400k window; a worker session at 200k does not", ({ seed, expect }) =>
   Effect.gen(function* () {
     // The 400k window's ceiling is 340k (less its 15% reserve): the implementor's 350k is over it, far under the model's
     // own 850k; the worker's 200k is under it, and over the 170k a 200k window would compact at.

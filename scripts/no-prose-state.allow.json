@@ -427,13 +427,13 @@
   },
   {
     "file": "opencode/mods/orchestrate/tools.ts",
-    "source": "/\\b(accepted|changes|stuck)\\b/i",
+    "source": "/\\b(pass|issues|accepted|changes|stuck)\\b/i",
     "why": "a verdict in findings and batch files; becomes the `batch` and `unit_verdict` rows",
     "until": "verdict-tools"
   },
   {
     "file": "opencode/mods/orchestrate/tools.ts",
-    "source": "/^[\\s>*#`_-]*(?:verifier\\s+\\S+\\s+r\\d+:\\s*|verdict:\\s*)?[*`_]*(accepted|changes|stuck)\\b/im",
+    "source": "/^[\\s>*#`_-]*(?:verifier\\s+\\S+\\s+r\\d+:\\s*|verdict:\\s*)?[*`_]*(pass|issues|accepted|changes|stuck)\\b/im",
     "why": "a verdict in findings and batch files; becomes the `batch` and `unit_verdict` rows",
     "until": "verdict-tools"
   },
@@ -567,12 +567,6 @@
     "file": "skills/orchestrate/scripts/agents.ts",
     "source": "/^[a-z-]+\\.(md|toml)$/",
     "why": "reads the agent definitions' own files to build agents.json: reading a document as a document",
-    "until": "stays"
-  },
-  {
-    "file": "skills/orchestrate/scripts/agents.ts",
-    "source": "new RegExp(BLOCK)",
-    "why": "replaces the generated policy block when writing prompts: a generated-document marker, not run state",
     "until": "stays"
   },
   {
@@ -1027,36 +1021,6 @@
   },
   {
     "file": "skills/orchestrate/scripts/request.ts",
-    "source": "/[.*+?^${}()|[\\]\\\\]/g",
-    "why": "findings headings and ids, the head and the digest line from prose; become `hand_back` fields (`head`, `digest`, `fixes`), deleted with the file",
-    "until": "parsers-out"
-  },
-  {
-    "file": "skills/orchestrate/scripts/request.ts",
-    "source": "/^#{1,6}\\s*\\**\\s*(blockers?|majors?|minor|optional|test strength|unproven|on base|rejected|receipts)\\b/i",
-    "why": "findings headings and ids, the head and the digest line from prose; become `hand_back` fields (`head`, `digest`, `fixes`), deleted with the file",
-    "until": "parsers-out"
-  },
-  {
-    "file": "skills/orchestrate/scripts/request.ts",
-    "source": "/^(blocker|major)/i",
-    "why": "findings headings and ids, the head and the digest line from prose; become `hand_back` fields (`head`, `digest`, `fixes`), deleted with the file",
-    "until": "parsers-out"
-  },
-  {
-    "file": "skills/orchestrate/scripts/request.ts",
-    "source": "/repeat of r\\d+/i",
-    "why": "findings headings and ids, the head and the digest line from prose; become `hand_back` fields (`head`, `digest`, `fixes`), deleted with the file",
-    "until": "parsers-out"
-  },
-  {
-    "file": "skills/orchestrate/scripts/request.ts",
-    "source": "/\\b([A-Z]{1,2}\\d+)\\b/",
-    "why": "findings headings and ids, the head and the digest line from prose; become `hand_back` fields (`head`, `digest`, `fixes`), deleted with the file",
-    "until": "parsers-out"
-  },
-  {
-    "file": "skills/orchestrate/scripts/request.ts",
     "source": "/\\bhead\\b[^\\n]*?\\b([0-9a-f]{7,40})\\b/i",
     "why": "findings headings and ids, the head and the digest line from prose; become `hand_back` fields (`head`, `digest`, `fixes`), deleted with the file",
     "until": "parsers-out"
@@ -1076,12 +1040,6 @@
   {
     "file": "skills/orchestrate/scripts/request.ts",
     "source": "/\\bhead\\b[^\\n]*\\b[0-9a-f]{7,40}\\b|\\b[0-9a-f]{7,40}\\.\\.[0-9a-f]{7,40}\\b/i",
-    "why": "findings headings and ids, the head and the digest line from prose; become `hand_back` fields (`head`, `digest`, `fixes`), deleted with the file",
-    "until": "parsers-out"
-  },
-  {
-    "file": "skills/orchestrate/scripts/request.ts",
-    "source": "new RegExp(String.raw`^[\\s>*-]*repeat\\s+${escape(id)}\\**:\\s*\\S.*?\\bred at\\s+\\`?([0-9a-f]{7,40})\\b`, 'im')",
     "why": "findings headings and ids, the head and the digest line from prose; become `hand_back` fields (`head`, `digest`, `fixes`), deleted with the file",
     "until": "parsers-out"
   },
@@ -1135,7 +1093,7 @@
   },
   {
     "file": "skills/orchestrate/scripts/status.ts",
-    "source": "/\\b(accepted|changes|stuck)\\b/i",
+    "source": "/\\b(pass|issues|blocked|accepted|changes|stuck)\\b/i",
     "why": "`log.md` lines and findings verdicts; replaced by `record.ts list`, deleted with the file",
     "until": "parsers-out"
   },
