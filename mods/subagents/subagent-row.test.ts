@@ -23,6 +23,7 @@ const session = (id: string, over: Partial<Session> = {}): Session => ({
   time: { created: 0 },
   running: false,
   shells: [],
+  shellsRead: true,
   permissions: [],
   questions: [],
   messages: [],

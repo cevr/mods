@@ -35,9 +35,11 @@ function shellsOf(call: Call): ReadonlyArray<string> {
 /**
  * Whether the work `session`'s answer stands on is gone: its live call waits on a shell the registry no longer
  * lists, or (`onShell`, a session continuing on its shells) the registry lists none of its. A call that has not
- * named its shell yet is still starting it, so it stands.
+ * named its shell yet is still starting it, so it stands; and a registry the host has not answered yet
+ * (`shellsRead`) says nothing is gone.
  */
 export function lostShell(session: Session, onShell: boolean): boolean {
+  if (!session.shellsRead) return false
   if (onShell && session.shells.length === 0) return true
   const awaited = [liveCall(session.messages)].filter((call): call is Call => Boolean(call)).flatMap(shellsOf)
   return awaited.some((id) => !session.shells.some((shell) => shell.id === id))

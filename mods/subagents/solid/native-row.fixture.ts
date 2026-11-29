@@ -107,16 +107,19 @@ export const replayRows = (
 ): ReadonlyArray<string> => {
   let state = initial(failed.id, root)
   let running = false
+  let listed = false
   return Arr.flatMap(events, (event) => {
     const decoded = decodeEvent(event)
     if (Result.isFailure(decoded)) return ["invalid native event"]
     const host = decoded.success
     Option.map(durableFact(host, root), (fact) => { state = evolve(state, { ...fact, seenIn: 1 }) })
     if (host.type === "shell.exited" && host.data.id === shell.id) {
+      listed = false
       const reason = Undetermined.make({ shellID: shell.id, exit: { id: host.id, at: host.created } })
       state = evolve(state, { ...Fact.cases.Exit.make({ child: failed.id, parent: root, reason }), seenIn: 1 })
     }
     if (host.type === "shell.created") {
+      listed = true
       state = evolve(state, { ...Fact.cases.Work.make({
         child: failed.id, parent: root, id: shell.id,
         work: { kind: "Shell", native: true, backgrounded: true, running: true, at: host.created },
@@ -125,7 +128,9 @@ export const replayRows = (
     }
     if (host.type === "session.execution.started") running = true
     const view = present(state, { running }, 1)
-    const row = ownedSessionOf(failed.id, { messages: [] }, failed, rowView(ownerAnswer(view, readMark(failed.metadata), host.created, state.rev)))
+    // The registry as the host holds it at this boundary: the child's shell listed from its start to its exit.
+    const registry = { shells: Arr.filter([{ id: shell.id, command: shell.command }], () => listed), read: true }
+    const row = ownedSessionOf(failed.id, { messages: [] }, failed, rowView(ownerAnswer(view, readMark(failed.metadata), host.created, state.rev)), registry)
     // The row's words at each boundary, drawn in the dock or not: the dock shows only work in flight.
     return subagents({ root, sessions: [row] }, root).map(({ state, update }) => {
       if (update.startsWith("Undetermined:")) return "undetermined"

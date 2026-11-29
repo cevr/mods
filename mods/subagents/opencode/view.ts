@@ -48,8 +48,11 @@ export interface Reads<Location = unknown> {
     }
     readonly form: { list(sessionID: string): ReadonlyArray<{ readonly title: string }> | undefined }
   }
-  /** The shell commands the host's registry holds for a location: only those in flight, each tagged with its session. */
-  readonly shell: { list(location?: Location): ReadonlyArray<ShellInfo> }
+  /**
+   * The shell commands the host's registry holds for a location: only those in flight, each tagged with its session.
+   * `list` holds no answer until `sync` has read the registry: only a resolved `sync` makes an empty list mean none.
+   */
+  readonly shell: { list(location?: Location): ReadonlyArray<ShellInfo>; sync?(location?: Location): Promise<void> }
 }
 
 type PendingInput = { readonly type: string; readonly payload: object }
@@ -193,6 +196,12 @@ export const stepModel = (items: ReadonlyArray<unknown>): string | undefined => 
 }
 
 /** The running shells of the registry, by the session that started each. */
+/**
+ * A session's running shells as the host's registry lists them, and whether the host has answered a read of it
+ * (`Session.shellsRead`): before that the list is no answer.
+ */
+export type Registry = { readonly shells: ReadonlyArray<Shell>; readonly read: boolean }
+
 export function shellsBySession(listed: ReadonlyArray<ShellInfo>): ReadonlyMap<string, ReadonlyArray<Shell>> {
   const by = new Map<string, Shell[]>()
   for (const shell of listed) {
@@ -223,18 +232,19 @@ export const transcript = (items: ReadonlyArray<unknown>, convert: Convert): Tra
 }
 
 /**
- * Presentation inputs only; this function cannot read client lifecycle state. `shells` is the host's registry of
+ * Presentation inputs only; this function cannot read client lifecycle state. `registry` is the host's registry of
  * the session's running shells (`shellsBySession`), a host fact beside the owner's answer: a turn the answer says
- * runs on a shell the registry no longer lists stands on work that has gone (works.ts `lostWork`).
+ * runs on a shell the read registry no longer lists stands on work that has gone (works.ts `lostWork`); an unread
+ * registry says nothing is.
  */
-export function ownedSessionOf(id: string, told: Transcript, info: ReturnType<Reads["session"]["get"]>, owner: OwnedRow, shells: ReadonlyArray<Shell> = []): Session {
+export function ownedSessionOf(id: string, told: Transcript, info: ReturnType<Reads["session"]["get"]>, owner: OwnedRow, registry: Registry): Session {
   const model = told.model ?? info?.model?.id
   const { child: _child, ...phase } = owner
   return {
     id,
     ...identityOf(model, info),
     time: { created: info?.time?.created || 0 },
-    running: false, shells, permissions: [], questions: [],
+    running: false, shells: registry.shells, shellsRead: registry.read, permissions: [], questions: [],
     messages: told.messages,
     ...phase,
   }
@@ -259,7 +269,7 @@ const identityOf = (model?: string, info?: SessionInfo) => {
 export function sessionOf(
   reads: Pick<Reads, "session">,
   id: string,
-  shells: ReadonlyArray<Shell>,
+  registry: Registry,
   { messages, model: stepped }: Transcript,
 ): Session {
   const info = reads.session.get(id)
@@ -278,7 +288,8 @@ export function sessionOf(
     },
     running: reads.session.status(id) === "running",
     wakePending: shellWakePending(reads, id),
-    shells,
+    shells: registry.shells,
+    shellsRead: registry.read,
     permissions: (reads.session.permission.list(id) ?? []).map((request) =>
       [request.action, request.resources[0]].filter(Boolean).join(" "),
     ),
@@ -314,8 +325,10 @@ export const read = <Location>(
     sessions: familyOf(reads, root).map((id) => {
       const told = transcript(reads.session.message.list(id), convert)
       const owner = ownerRows && ownerRows.get(id)
-      if (owner) return ownedSessionOf(id, told, reads.session.get(id), owner)
-      return sessionOf(reads, id, shells.get(id) ?? [], told)
+      // A plain read cannot tell an answered registry from an unread one, so it judges no shell gone.
+      const registry = { shells: shells.get(id) ?? [], read: false }
+      if (owner) return ownedSessionOf(id, told, reads.session.get(id), owner, registry)
+      return sessionOf(reads, id, registry, told)
     }),
   }
 }

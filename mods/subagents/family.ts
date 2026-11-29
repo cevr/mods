@@ -42,6 +42,12 @@ export type Session = {
    */
   readonly shells: ReadonlyArray<Shell>
   /**
+   * Whether `shells` is the registry's answer: true once the host has answered a read of it. An unread registry
+   * lists nothing or only what events added since, which is no answer, so until then no shell counts as gone
+   * (works.ts `lostShell`).
+   */
+  readonly shellsRead: boolean
+  /**
    * The latch a held start waits on, when the session is a latched child (the
    * wakes' mark in its metadata, mods/wake latch.ts): what holds it, why, when
    * it opens and when it latched (epoch ms), and, once it will not open, when

@@ -13,9 +13,9 @@
 // - the family of a root is one memo, shared by every computation in the
 //   process that reads it, and disposed once none reads it.
 import { createComputed, createMemo, createRoot, createSignal, getOwner, onCleanup, type Accessor } from "solid-js"
-import { Option } from "effect"
+import { Effect, Option } from "effect"
 import type { Family, Latch, Lifecycle, Message, OwnedRow, Session, Shell } from "../family.ts"
-import { familyOf, message, ownedSessionOf, read, sessionOf, shellsBySession, transcript, type Reads, type Transcript } from "../opencode/view.ts"
+import { familyOf, message, ownedSessionOf, read, sessionOf, shellsBySession, transcript, type Reads, type Registry, type Transcript } from "../opencode/view.ts"
 import { fields, is, list } from "../same.ts"
 import { keptMemo } from "./kept.ts"
 
@@ -64,6 +64,7 @@ export const sameSession = fields<Session>({
   agent: is(),
   model: is(),
   outcome: is(),
+  shellsRead: is(),
   time: fields<Session["time"]>({ created: is(), busy: is(), idle: is(), updated: is() }),
   running: is(),
   wakePending: is(),
@@ -181,9 +182,8 @@ function cachedReader(source: Source, bare: (reads: Reads, root: string, locatio
 
 export const readerWithOwner = (follow: FollowRows): FamilyReader => cachedReader((reads, root, location, ids) => {
   const [owned, setOwned] = createSignal(new Map<string, OwnedRow>())
-  // The registry's running shells by session, read once for the native rows and the owned ones alike.
-  const shells = createMemo(() => shellsBySession(reads.shell.list(location)))
-  const native = nativeSource(reads, shells)
+  const registry = registryOf(reads, location)
+  const native = nativeSource(reads, registry)
   createComputed(() => {
     const children = ids().filter((id) => id !== root)
     setOwned(new Map())
@@ -192,14 +192,27 @@ export const readerWithOwner = (follow: FollowRows): FamilyReader => cachedReade
   })
   return (id, told) => Option.match(Option.fromUndefinedOr(owned().get(id)), {
     onNone: () => native(id, told),
-    onSome: (row) => ownedSessionOf(id, told, reads.session.get(id), row, shells().get(id) ?? NONE),
+    onSome: (row) => ownedSessionOf(id, told, reads.session.get(id), row, registry(id)),
   })
 }, read)
 
-const nativeSource = (reads: Reads, shells: () => ReadonlyMap<string, ReadonlyArray<Shell>>): SessionReader => {
-  return (id, told) => sessionOf(reads, id, shells().get(id) ?? NONE, told)
+/**
+ * The registry's running shells by session, read once for the native rows and the owned ones alike, and `read` once
+ * the host has answered a read of it (`shell.sync`, which the host's data answers at once when it already holds
+ * the registry). Reads with no `sync`, or a read that fails, leave it unread: an unread list is no answer.
+ */
+const registryOf = (reads: Reads, location: Location): ((id: string) => Registry) => {
+  const [read, setRead] = createSignal(false)
+  const sync = reads.shell.sync
+  if (sync) Effect.runFork(Effect.tryPromise(() => sync.call(reads.shell, location)).pipe(Effect.tap(() => Effect.sync(() => setRead(true))), Effect.ignore))
+  const shells = createMemo(() => shellsBySession(reads.shell.list(location)))
+  return (id) => ({ shells: shells().get(id) || NONE, read: read() })
 }
-const shared = cachedReader((reads, _root, location) => nativeSource(reads, createMemo(() => shellsBySession(reads.shell.list(location)))), read)
+
+const nativeSource = (reads: Reads, registry: (id: string) => Registry): SessionReader => {
+  return (id, told) => sessionOf(reads, id, registry(id), told)
+}
+const shared = cachedReader((reads, _root, location) => nativeSource(reads, registryOf(reads, location)), read)
 
 /**
  * Host snapshot without an owner. The owner reader uses this same source while

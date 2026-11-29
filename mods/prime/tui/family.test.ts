@@ -13,11 +13,12 @@ const child = (id: string, running: boolean, words = ""): Session => ({
   time: { created: 0 },
   running,
   shells: [],
+  shellsRead: true,
   permissions: [],
   questions: [],
   messages: [{ type: "assistant", parts: [{ type: "words", text: words }] }],
 })
-const root: Session = { id: "root", time: { created: 0 }, running: false, shells: [], permissions: [], questions: [], messages: [] }
+const root: Session = { id: "root", time: { created: 0 }, running: false, shells: [], shellsRead: true, permissions: [], questions: [], messages: [] }
 const family = (...children: Session[]): Family => ({ root: "root", sessions: [root, ...children] })
 
 describe("the subagents of a family that work", () => {

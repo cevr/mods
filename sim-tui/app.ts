@@ -826,6 +826,8 @@ export interface SeedOptions {
   readonly rpc?: Server.Rpc
   /** The double answers session.messages a page at a time, as the real server does (the double's `pagedMessages`). */
   readonly pagedMessages?: boolean
+  /** Whether the double answers shell.list or refuses it (the double's `shellList`). */
+  readonly shellList?: Server.Options["shellList"]
   /** The root session's metadata as the server holds it when the TUI first reads it (a plugin's value on it, such as a queued model switch). */
   readonly metadata?: (sessionID: string) => Readonly<Record<string, Schema.Json>>
 }
@@ -914,6 +916,7 @@ export const seed = <A, E>(options: BootOptions, seedOptions: SeedOptions, body:
         model: seedOptions.model,
         rpc: Option.getOrElse(Option.fromUndefinedOr(seedOptions.rpc), () => Server.noRpc),
         pagedMessages: seedOptions.pagedMessages ?? false,
+        shellList: seedOptions.shellList ?? "answered",
       })
       Option.map(Option.fromUndefinedOr(seedOptions.title), server.retitle)
       const sessionID = server.session({ metadata: seedOptions.metadata })
