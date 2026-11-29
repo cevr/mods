@@ -362,11 +362,14 @@ export const layer = (config: Config) =>
             return unread("decode")
           }
           // A usage read says nothing of a refusal: a held credential stays
-          // held until its refusal ends.
+          // held until its refusal ends. One that names no end (kept from an
+          // older reading) ends at a fresh usage read, never lasting for good.
           const previous = readings.get(credentialID)?.refusal
           const measured = { ...reading, usage: { at: now, samples: 1 } } satisfies QuotaReading
-          const read =
-            previous && (previous.until === undefined || previous.until > now) ? { ...measured, refusal: previous } : measured
+          const read = Option.match(Option.filter(Option.fromUndefinedOr(previous), (refusal) => Option.exists(Option.fromUndefinedOr(refusal.until), (until) => until > now)), {
+            onNone: (): QuotaReading => measured,
+            onSome: (refusal): QuotaReading => ({ ...measured, refusal }),
+          })
           yield* publish(credentialID, read)
           return Result.succeed(read)
         }).pipe(

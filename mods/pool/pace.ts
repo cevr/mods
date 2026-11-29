@@ -254,8 +254,33 @@ const blockedUntil = (account: AccountStatus, now: number, model: string | undef
   const untils = [
     ...Option.toArray(Option.map(liveHold(account, now), (hold) => hold.until)),
     ...spentOwn(account, now, model).map((w) => w.resetAt),
+    ...Option.toArray(refusedModel(account, now, model)),
   ]
   return untils.length ? Math.max(...untils) : undefined
+}
+
+/** Until when the provider refused `model` on the account alone (`AccountStatus.modelHolds`); none when it did not. */
+const refusedModel = (account: AccountStatus, now: number, model?: string): Option.Option<number> =>
+  Option.fromUndefinedOr(model).pipe(
+    Option.flatMap((id) => Option.fromUndefinedOr(account.modelHolds?.[id])),
+    Option.map((hold) => hold.until),
+    Option.filter((until) => until > now),
+  )
+
+/**
+ * Why every account that is not held refuses a start of `model`: its own weekly window spent there, or the provider's
+ * refusal of that model there alone (`AccountStatus.modelHolds`); and when the first opens.
+ */
+const modelHeldReason = (accounts: ReadonlyArray<AccountStatus>, now: number, retryAt: number, model?: string): string => {
+  const names = [...new Set(accounts.flatMap((a) => spentOwn(a, now, model).map((w) => w.name)))]
+  const refused = Arr.filter([`was refused ${model} by the provider (its other models still go out)`], () =>
+    accounts.some((a) => Option.isSome(refusedModel(a, now, model))))
+  const causes = [
+    ...Arr.match(names, { onEmpty: () => [], onNonEmpty: (names) => [`has ${model}'s own weekly window (${names.join(", ")}) at ${used(1)}`] }),
+    ...refused,
+  ]
+  const [waits, opens] = Arr.match(refused, { onEmpty: () => [holdsAt(1), "resets"], onNonEmpty: () => ["waits", "opens"] })
+  return `every pool account is held or ${causes.join(" or ")}: a ${model} start ${waits} there; the first ${opens} ${formatNotificationTime(retryAt)}`
 }
 
 /** The windows of `model`'s own on an account (`7d:Fable`) that are spent now, by name, with when each resets. */
@@ -388,13 +413,10 @@ function budgetPace(
     })
     const scoped = accounts.some((a) => a.hold === undefined || a.hold.until <= now)
     const retryAt = nextRetryAt(now, untils)
-    const names = [...new Set(accounts.flatMap((a) => spentOwn(a, now, model).map((w) => w.name)))]
     return {
       ok: false,
       measured: true,
-      reason: scoped
-        ? `every pool account is held or has ${model}'s own weekly window (${names.join(", ")}) at ${used(1)}: a ${model} start ${holdsAt(1)} there; the first resets ${formatNotificationTime(retryAt)}`
-        : "all pool accounts are held",
+      reason: scoped ? modelHeldReason(accounts, now, retryAt, model) : "all pool accounts are held",
       retryAt,
       reasonCode: Match.value(scoped).pipe(Match.when(true, () => "model-limit" as const), Match.orElse(() => "account-held" as const)),
       admission: "held",

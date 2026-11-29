@@ -157,7 +157,7 @@ import { PUSH_DESCRIPTION, PushRequest, PushToolInput } from "@dotfiles/opencode
 import * as QuotaLive from "@dotfiles/opencode-pool/opencode/quota"
 import * as ResetsStoreLive from "@dotfiles/opencode-pool/opencode/resets"
 import * as Records from "@dotfiles/opencode-pool/opencode/records"
-import { quotaProtocol, type QuotaReading } from "@dotfiles/opencode-pool/quota"
+import { quotaProtocol, type QuotaReading, refusalScope } from "@dotfiles/opencode-pool/quota"
 import type { ResetProvider } from "@dotfiles/opencode-pool/resets"
 import { LeaseMessage } from "@dotfiles/opencode-pool/lease"
 import type { Tokens } from "@dotfiles/opencode-pool/limits"
@@ -1163,7 +1163,8 @@ export const make = <R = never,>(
       // end on the provider's refusal, with no time to try again. Its hold is recorded, so the session wakes when the
       // first account opens.
       const answerHeld = (event: { readonly sessionID: string; readonly kind: Model.PlaceInput["kind"]; readonly model: { readonly providerID: string; readonly id: string }; response: Response }, held: AccountsHeld) =>
-        recordHeld({ sessionID: event.sessionID, providerID: event.model.providerID, kind: event.kind, model: event.model.id }, heldMessage(held), "account-held", held.retryAt).pipe(
+        recordHeld({ sessionID: event.sessionID, providerID: event.model.providerID, kind: event.kind, model: event.model.id }, heldMessage(held),
+          Option.match(Option.fromUndefinedOr(held.model), { onNone: (): HoldReason => "account-held", onSome: (): HoldReason => "model-limit" }), held.retryAt).pipe(
           Effect.tap(() => Option.match(Option.fromNullishOr(event.response.body), {
             onNone: () => Effect.void,
             onSome: (body) => Effect.promise(() => body.cancel()),
@@ -1180,6 +1181,12 @@ export const make = <R = never,>(
             kind: event.kind,
             status: event.response.status,
             credentialID: Option.getOrUndefined(Option.map(sentPlacementOf(event.request), (sent) => sent.credentialID)),
+            // A refusal of the request's model alone holds that model on the login, as long as the provider said.
+            model: event.model.id,
+            scope: refusalScope(event.response.status, (name) => Option.fromNullishOr(event.response.headers.get(name))),
+            ...Option.match(Option.fromNullishOr(event.response.headers.get("retry-after")), {
+              onNone: () => ({}), onSome: (retryAfter) => ({ retryAfter }),
+            }),
           }),
         ).pipe(
             Effect.flatMap(Option.match({ onNone: () => Effect.void, onSome: (held) => answerHeld(event, held) })),
@@ -1195,7 +1202,7 @@ export const make = <R = never,>(
         )
 
       yield* ctx.session.hook("retry", (event) =>
-        withPool((pool) => pool.retry({ providerID: event.model.providerID, sessionID: event.sessionID, error: event.error.type })).pipe(
+        withPool((pool) => pool.retry({ providerID: event.model.providerID, sessionID: event.sessionID, error: event.error.type, model: event.model.id })).pipe(
           Effect.map((failOver) => {
             if (failOver) event.decision = { retry: true, delay: 0 }
           }),

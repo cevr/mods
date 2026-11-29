@@ -26,9 +26,10 @@ import {
   TakeReading,
   type AccountPoolState,
   type Command,
+  type Event as PoolEvent,
   PoolId,
 } from "./account-pool.ts"
-import { answeredOn, held, lastPlacedAt, placedOn, sessionAccount, status, type RequestKind, type Rules } from "./accounts.ts"
+import { answeredOn, held, heldFor, lastPlacedAt, placedOn, sessionAccount, status, type RequestKind, type Rules } from "./accounts.ts"
 import * as Burn from "./burn.ts"
 import * as FleetModel from "./fleet.ts"
 import * as FleetPlans from "./fleet-plans.ts"
@@ -38,7 +39,7 @@ import { dispatchPace, type HoldReason, LACKS_LOGIN, needsSignIn, needsUsageRefr
 import { type Hold, holdRecheckAt, type RecoveryAttempt, UNREADABLE_HOLD_MS } from "./hold.ts"
 import { limitsLine, weeklyRatios, type Tally, type Tokens } from "./limits.ts"
 import type { AccountStatus } from "./status.ts"
-import { asReading, ClaimAnswer, QuotaWindow, USAGE_TIMEOUT_MS, UsageUnread, type QuotaReading, type UsageRead } from "./quota.ts"
+import { asReading, ClaimAnswer, QuotaWindow, USAGE_TIMEOUT_MS, UsageUnread, type QuotaReading, type RefusalScope, retryAfterMs, type UsageRead } from "./quota.ts"
 import * as Lease from "./lease.ts"
 import type { LeaseAnswer, LeaseMessage } from "./lease.ts"
 import * as ResetsModel from "./resets.ts"
@@ -223,12 +224,18 @@ export class Pool extends Context.Service<
       readonly kind: RequestKind
       readonly status: number
       readonly credentialID?: string
+      /** The request's model: a refusal of `scope` "model" holds it alone on the login. */
+      readonly model?: string
+      /** What the response refused (`refusalScope`); absent: the login. */
+      readonly scope?: RefusalScope
+      /** The response's `retry-after` header, as it came. */
+      readonly retryAfter?: string
     }) => Effect.Effect<Option.Option<AccountsHeld>>
     /**
      * A primary request failed: whether it should go again at once, on another login. `error` is the failure's type
-     * as OpenCode names it (`Authentication`, `RateLimit`, `QuotaExceeded`, ...).
+     * as OpenCode names it (`Authentication`, `RateLimit`, `QuotaExceeded`, ...); `model`, the request's model.
      */
-    readonly retry: (input: { readonly providerID: string; readonly sessionID: string; readonly error?: string }) => Effect.Effect<boolean>
+    readonly retry: (input: { readonly providerID: string; readonly sessionID: string; readonly error?: string; readonly model?: string }) => Effect.Effect<boolean>
     /** A session went idle: its run ends in every pool. */
     readonly release: (sessionID: string) => Effect.Effect<void>
     /**
@@ -425,6 +432,9 @@ export const layer = (config: Config) =>
           : apply(pool, id, TakeReading.make({ credentialID, reading, freshUsage,
               ...Option.match(Option.fromUndefinedOr(recovery), { onNone: () => ({}), onSome: (recovery) => ({ recovery }) }),
             })).pipe(
+              Effect.flatMap((events) => logHolds({ id, pool }, events, Option.match(Option.fromUndefinedOr(reading.refusal), {
+                onNone: () => "its reading", onSome: (refusal) => `its reading's refusal (${refusal.kind})`,
+              }))),
               Effect.andThen(logins.markSignIn(id, credentialID, reading.refusal?.kind === "signin")),
               Effect.andThen(limits?.observe(id, credentialID, reading) ?? Effect.void),
               Effect.andThen(observeClaim(id, credentialID, reading)),
@@ -723,6 +733,9 @@ export const layer = (config: Config) =>
         readonly kind: RequestKind
         readonly status: number
         readonly credentialID?: string
+        readonly model?: string
+        readonly scope?: RefusalScope
+        readonly retryAfter?: string
       }) {
         if (input.status !== 401 && input.status !== 429) return Option.none<AccountsHeld>()
         const where = pooled(input.providerID)
@@ -736,11 +749,18 @@ export const layer = (config: Config) =>
         // The reading says for how long; without one (or with one that holds
         // nothing) the refusal holds the login for the default time.
         yield* pull(where, credentialID)
-        yield* apply(where.pool, where.id, RefuseRequest.make({ credentialID, status: input.status }))
-        return everyHeld(yield* SynchronizedRef.get(where.pool), input.sessionID, input.kind, yield* Clock.currentTimeMillis)
+        const lasts = retryAfterMs(Option.fromUndefinedOr(input.retryAfter), yield* Clock.currentTimeMillis)
+        const refused = yield* apply(where.pool, where.id, RefuseRequest.make({
+          credentialID, status: input.status,
+          ...Option.match(Option.fromUndefinedOr(input.model), { onNone: () => ({}), onSome: (model) => ({ model }) }),
+          ...Option.match(Option.fromUndefinedOr(input.scope), { onNone: () => ({}), onSome: (scope) => ({ scope }) }),
+          ...Option.match(lasts, { onNone: () => ({}), onSome: (retryAfterMs) => ({ retryAfterMs }) }),
+        }))
+        yield* logHolds(where, refused, `the provider answered ${input.status}`)
+        return everyHeld(yield* SynchronizedRef.get(where.pool), input.sessionID, input.kind, yield* Clock.currentTimeMillis, Option.fromUndefinedOr(input.model))
       })
 
-      const retry = Effect.fn("Pool.retry")(function* (input: { readonly providerID: string; readonly sessionID: string; readonly error?: string }) {
+      const retry = Effect.fn("Pool.retry")(function* (input: { readonly providerID: string; readonly sessionID: string; readonly error?: string; readonly model?: string }) {
         const where = pooled(input.providerID)
         if (where === undefined) return false
         // A request placed before a restart is answered after it: the ledger's mark names its account.
@@ -751,17 +771,44 @@ export const layer = (config: Config) =>
         // afresh it could go out again on the login that just refused it.
         if (Option.isNone(answered)) return input.error === "Authentication"
         const credentialID = answered.value
+        // Held for the request's model: the login's own hold, or one the provider put on that model there alone.
+        const model = Option.fromUndefinedOr(input.model)
+        const heldNow = Effect.gen(function* () {
+          return heldFor(yield* SynchronizedRef.get(where.pool), credentialID, yield* Clock.currentTimeMillis, model)
+        })
         // A refusal that never reached a response (a sign-in that failed before
         // the request went out) is only in the provider's reading.
-        if (!held(yield* SynchronizedRef.get(where.pool), credentialID, yield* Clock.currentTimeMillis))
-          yield* pull(where, credentialID)
+        if (!(yield* heldNow)) yield* pull(where, credentialID)
         // A refusal whose response this copy never saw (it came back to the copy a restart closed) holds the login
-        // here, as `responded` would have.
+        // here, as `responded` would have with no headers to scope it: the login. One `responded` saw is held
+        // already, for its model or the login.
         const status = Option.fromNullishOr(REFUSED_STATUS.get(input.error ?? ""))
-        if (Option.isSome(status) && !held(yield* SynchronizedRef.get(where.pool), credentialID, yield* Clock.currentTimeMillis))
-          yield* apply(where.pool, where.id, RefuseRequest.make({ credentialID, status: status.value }))
-        return held(yield* SynchronizedRef.get(where.pool), credentialID, yield* Clock.currentTimeMillis)
+        if (Option.isSome(status) && !(yield* heldNow)) {
+          const refused = yield* apply(where.pool, where.id, RefuseRequest.make({ credentialID, status: status.value }))
+          yield* logHolds(where, refused, `the host reported ${input.error}`)
+        }
+        return yield* heldNow
       })
+
+      /**
+       * One log line per hold a refusal set: the pool, the login by its label (never a token), the model it holds
+       * (or every model), the kind, until when, and what the provider answered.
+       */
+      const logHolds = (where: Pooled, events: ReadonlyArray<PoolEvent>, cause: string) =>
+        Effect.forEach(events, (event) => {
+          const held = Match.value(event).pipe(
+            Match.tag("RequestRefused", ({ credentialID, hold }) => Option.some({ credentialID, hold, what: "every model" })),
+            Match.tag("ModelRefused", ({ credentialID, hold, model }) => Option.some({ credentialID, hold, what: `${model} alone` })),
+            Match.tag("ReadingTaken", ({ credentialID, hold }) =>
+              Option.map(Option.fromUndefinedOr(hold), (hold) => ({ credentialID, hold, what: "every model" }))),
+            Match.orElse(() => Option.none()),
+          )
+          return Option.match(held, {
+            onNone: () => Effect.void,
+            onSome: ({ credentialID, hold, what }) => logins.label(where.id, credentialID).pipe(Effect.flatMap((label) =>
+              Effect.logWarning(`pool: held ${label} on ${where.id} for ${what} (${hold.kind}) until ${DateTime.formatIso(DateTime.makeUnsafe(hold.until))}: ${cause}`))),
+          })
+        }, { discard: true })
 
       /**
        * The sessions busy on this host, by id: the provider of the newest step

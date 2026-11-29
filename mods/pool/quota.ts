@@ -100,6 +100,32 @@ export const QuotaWindow = Schema.Struct({
 export type QuotaWindow = typeof QuotaWindow.Type
 
 export const RefusalKind = Schema.Literals(["usage-limit", "rate-limit", "unauthorized", "signin"])
+
+/** What a refusal holds: the whole account, or the request's model on it alone. */
+export const RefusalScope = Schema.Literals(["account", "model"])
+export type RefusalScope = typeof RefusalScope.Type
+
+/** The account windows a plan refusal names (`anthropic-ratelimit-unified-representative-claim`), by their header name. */
+const ACCOUNT_CLAIMS = new Map([["five_hour", "5h"], ["seven_day", "7d"]])
+
+/**
+ * What a refused response holds, from its status and headers (`header`: one by name, none when absent): a 401 the
+ * login; a 429 that reports the account's status (Anthropic's unified headers) the login only when that status is
+ * `rejected` on the account's own window (its claim the five-hour or weekly window, that window not read under 100%
+ * in the same headers); any other such 429 (a per-model or per-minute limit, a model's own window) the request's model
+ * on that login alone. A 429 with no account status says nothing of its scope and holds the login. A plan limit the
+ * headers miss still holds the login through the account's reading, which the pool takes before the refusal.
+ */
+export const refusalScope = (status: number, header: (name: string) => Option.Option<string>): RefusalScope => {
+  const unified = header("anthropic-ratelimit-unified-status")
+  if (status !== 429 || Option.isNone(unified)) return "account"
+  if (unified.value !== "rejected") return "model"
+  const window = Option.flatMap(header("anthropic-ratelimit-unified-representative-claim"), (claim) => Option.fromUndefinedOr(ACCOUNT_CLAIMS.get(claim)))
+  if (Option.isNone(window)) return "model"
+  const room = Option.exists(header(`anthropic-ratelimit-unified-${window.value}-utilization`), (text) => Number.isFinite(Number(text)) && Number(text) < 1)
+  return Match.value(room).pipe(Match.when(true, (): RefusalScope => "model"), Match.orElse((): RefusalScope => "account"))
+}
+
 export type RefusalKind = typeof RefusalKind.Type
 
 /** Why an account cannot take a request now, and until when (epoch ms). */

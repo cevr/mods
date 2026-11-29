@@ -169,6 +169,18 @@ export const held = (state: AccountPoolState, credentialID: string, now: number)
   return hold !== undefined && liveHold(hold, now)
 }
 
+/** The live hold of `model` alone on an account: a refusal of that model there, never of the account's other models. */
+export const modelHold = (state: Pick<AccountPoolState, "modelHolds">, credentialID: string, model: string, now: number): Option.Option<Hold> =>
+  Option.filter(Option.fromUndefinedOr(state.modelHolds[credentialID]?.[model]), (hold) => hold.until > now)
+
+/** Whether a request of `model` is held on the account: the account's own hold, or one of that model's there. */
+export const heldFor = (state: AccountPoolState, credentialID: string, now: number, model: Option.Option<string>): boolean =>
+  held(state, credentialID, now) || Option.exists(model, (id) => Option.isSome(modelHold(state, credentialID, id, now)))
+
+/** The models held on an account now, each with its hold; none when no model is. */
+const liveModelHolds = (state: AccountPoolState, credentialID: string, now: number): Record<string, Hold> =>
+  Object.fromEntries(Object.entries(state.modelHolds[credentialID] ?? {}).filter(([, hold]) => hold.until > now))
+
 /** A sign-in's date is an appointment to check again, not an expiry. */
 export const liveHold = (hold: Hold, now: number): boolean =>
   hold.kind === "signin" || hold.kind === "record-unreadable" || hold.until > now
@@ -320,9 +332,11 @@ export const status = (state: AccountPoolState, now: number, rules: Rules): Read
   return state.credentials.map((credentialID) => {
     const hold = state.holds[credentialID]
     const reading = state.readings[credentialID]
+    const modelHolds = liveModelHolds(state, credentialID, now)
     return {
       credentialID,
       ...(hold !== undefined && liveHold(hold, now) ? { hold } : {}),
+      ...Option.match(Option.liftPredicate(modelHolds, (held) => Object.keys(held).length > 0), { onNone: () => ({}), onSome: (modelHolds) => ({ modelHolds }) }),
       ...(reading === undefined ? {} : { reading }),
       ...Option.match(Option.fromUndefinedOr(state.usageReadFailures[credentialID]), {
         onNone: () => ({}),

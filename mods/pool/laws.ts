@@ -1,10 +1,11 @@
 // What every implementation of a contract in service.ts owes, as shared test
 // suites. Each implementation's test beside it runs the suite over its Layer.
 import { describe, expect, test } from "bun:test"
-import { Effect, Layer, Queue, Result, Stream } from "effect"
+import { Clock, Effect, Layer, Queue, Result, Stream } from "effect"
 import {
   LedgerPruned,
   LoginsListed,
+  ModelRefused,
   PoolId,
   ReadingTaken,
   RequestPlaced,
@@ -150,6 +151,23 @@ export const ledgerLaws = (name: string, layer: () => Layer.Layer<Ledger>) =>
           const ledger = yield* Ledger
           yield* ledger.record(pool, [RequestRefused.make({ credentialID: "cred-a", hold }), StepRecorded.make({ step: step(1_000) })])
           expect(yield* ledger.restore(other)).toEqual(EMPTY)
+        }),
+      ))
+
+    test("a model's own hold on a login is restored for that model alone, and pruned once it has passed", () =>
+      check(
+        layer(),
+        Effect.gen(function* () {
+          const ledger = yield* Ledger
+          const model = "claude-opus-5-5-fast"
+          const now = yield* Clock.currentTimeMillis
+          const live = { kind: "rate-limit", at: now, until: now + 60_000 } as const
+          yield* ledger.record(pool, [ModelRefused.make({ credentialID: "cred-a", model, hold: live })])
+          const restored = yield* ledger.restore(pool)
+          expect(restored.holds).toEqual({})
+          expect(restored.modelHolds).toEqual({ "cred-a": { [model]: live } })
+          yield* ledger.record(pool, [LedgerPruned.make({ steps: [], holds: [], runs: [], caches: [], models: [{ credentialID: "cred-a", model }] })])
+          expect(yield* ledger.restore(pool)).toEqual(EMPTY)
         }),
       ))
   })

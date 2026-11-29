@@ -84,6 +84,8 @@ export const POOL_STATUS = {
 export const AccountStatus = Schema.Struct({
   credentialID: Schema.String,
   hold: Schema.optionalKey(Hold),
+  /** The models the provider refused on this account alone, by model id, each until its hold ends; the account serves its other models. */
+  modelHolds: Schema.optionalKey(Schema.Record(Schema.String, Hold)),
   reading: Schema.optionalKey(QuotaReading),
   measurement: Schema.optionalKey(Schema.Literals(["measured", "unmeasured"])),
   usageReadFailure: Schema.optionalKey(UsageReadFailure),

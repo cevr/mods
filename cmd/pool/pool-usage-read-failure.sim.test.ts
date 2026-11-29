@@ -232,7 +232,8 @@ seeded("a 429 refusal still holds with a finite retry even when usage reads fail
     yield* world.until(() => primary().length === 1, 25_000)
     yield* world.advance(1_000)
     const held = yield* askPace()
-    expect(held).toMatchObject({ ok: false, reasonCode: "account-held" })
+    // A per-minute 429 whose headers say the account is allowed holds the model it refused on the login.
+    expect(held).toMatchObject({ ok: false, reasonCode: "model-limit" })
     const retryAt = Option.getOrThrow(
       Match.value(held).pipe(
         Match.when({ ok: false }, (entry) => Option.some(entry.retryAt)),

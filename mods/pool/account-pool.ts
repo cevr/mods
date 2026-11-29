@@ -14,8 +14,10 @@ import type { Decider } from "@dotfiles/decider/decider"
 import {
   DEFAULT_HOLD_MS,
   held,
+  heldFor,
   liveHold,
   Mark,
+  modelHold,
   markKept,
   PIN_IDLE_MS,
   placedKey,
@@ -29,7 +31,7 @@ import {
   stepIdentity,
   WINDOW_MS,
 } from "./accounts.ts"
-import { carryOver, FIRST_USAGE_RETRY_MS, QuotaReading, TRACKED_WINDOWS, UsageReadFailure, windowReading } from "./quota.ts"
+import { carryOver, FIRST_USAGE_RETRY_MS, QuotaReading, RefusalScope, TRACKED_WINDOWS, UsageReadFailure, windowReading } from "./quota.ts"
 import { signInReason, tryAgainAt } from "./usage-text.ts"
 import { Hold } from "./status.ts"
 import { clampHoldEnd, holdRecheckAt, pendingRecoveryAt, RecoveryAttempt, recoveryDelay } from "./hold.ts"
@@ -42,6 +44,8 @@ export const AccountPoolState = Schema.Struct({
   /** Accounts in pool order: the provider's logins, as its integration lists them, then each outside store's. */
   credentials: Schema.Array(Schema.String),
   holds: Schema.Record(Schema.String, Hold),
+  /** The models the provider refused on an account alone, by account then model: the account serves its other models. */
+  modelHolds: Schema.Record(Schema.String, Schema.Record(Schema.String, Hold)),
   readings: Schema.Record(Schema.String, QuotaReading),
   /** Latest failed bounded usage read per login (in-memory, cleared by a newer successful usage read). */
   usageReadFailures: Schema.Record(Schema.String, UsageReadFailure),
@@ -57,9 +61,9 @@ export const AccountPoolState = Schema.Struct({
 export type AccountPoolState = typeof AccountPoolState.Type
 
 /** The part of the state the ledger keeps between processes. */
-export type LedgerState = Pick<AccountPoolState, "holds" | "readings" | "steps" | "recent">
+export type LedgerState = Pick<AccountPoolState, "holds" | "readings" | "steps" | "recent"> & Partial<Pick<AccountPoolState, "modelHolds">>
 
-export const empty: AccountPoolState = { credentials: [], holds: {}, readings: {}, usageReadFailures: {}, steps: [], runs: {}, recent: {}, placed: {} }
+export const empty: AccountPoolState = { credentials: [], holds: {}, modelHolds: {}, readings: {}, usageReadFailures: {}, steps: [], runs: {}, recent: {}, placed: {} }
 
 /**
  * A pool that starts from the ledger a previous process wrote, each session's
@@ -70,6 +74,7 @@ export const empty: AccountPoolState = { credentials: [], holds: {}, readings: {
 export const restored = (ledger: LedgerState): AccountPoolState => ({
   ...empty,
   holds: ledger.holds,
+  modelHolds: ledger.modelHolds ?? {},
   readings: ledger.readings,
   steps: [...ledger.steps].sort((left, right) => left.at - right.at),
   recent: ledger.recent,
@@ -158,34 +163,55 @@ export class AccountsHeld extends Schema.TaggedError<AccountsHeld>()("AccountsHe
   retryAt: Schema.Finite,
   /** When every account is held for a new sign-in, those accounts (no time opens them; only a sign-in does); else none. */
   signIn: Schema.Array(Schema.String),
+  /** The model every account refused, when some account is held for it alone: the others serve its other models. */
+  model: Schema.optionalKey(Schema.String),
 }) {}
 
 /**
  * The turn's end a held pool names: the pace's words, and when the first account opens; or, when every account
- * needs a new sign-in, which ones.
+ * needs a new sign-in, which ones; or, when the provider refused only the request's model somewhere, that model.
  */
 export const heldMessage = (error: AccountsHeld): string => {
   if (error.signIn.length > 0)
     return `dotfiles-opencode.pool: ${signInReason(error.signIn)}; ${tryAgainAt(error.retryAt)} if a login is signed in.`
-  return `dotfiles-opencode.pool: all pool accounts are held; ${tryAgainAt(error.retryAt)}`
-}
-
-/** The refusal of a pool whose every account is held: the first to open, or the sign-ins every one needs. */
-const heldPool = (state: AccountPoolState, sessionID: string, kind: RequestKind, now: number): AccountsHeld => {
-  const everySignIn = state.credentials.every((credentialID) =>
-    Option.exists(Option.fromNullishOr(state.holds[credentialID]), (hold) => hold.kind === "signin"))
-  return new AccountsHeld({
-    sessionID,
-    kind,
-    retryAt: Math.min(...state.credentials.map((credentialID) => state.holds[credentialID]?.until ?? now)),
-    signIn: [...state.credentials].sort().filter(() => everySignIn),
+  return Option.match(Option.fromUndefinedOr(error.model), {
+    onNone: () => `dotfiles-opencode.pool: all pool accounts are held; ${tryAgainAt(error.retryAt)}`,
+    onSome: (model) =>
+      `dotfiles-opencode.pool: every pool account is held or refused ${model} (the provider's refusal of that model; its other models still go out); ${tryAgainAt(error.retryAt)}`,
   })
 }
 
-/** The pool's refusal when every account is held now, as placing a request would fail; none while one is free. */
-export const everyHeld = (state: AccountPoolState, sessionID: string, kind: RequestKind, now: number): Option.Option<AccountsHeld> =>
-  Option.liftPredicate(state.credentials, (credentials) => credentials.length > 0 && credentials.every((credentialID) => held(state, credentialID, now))).pipe(
-    Option.map(() => heldPool(state, sessionID, kind, now)),
+/** Until when a request of `model` is held on an account: the later of its own hold and the model's there; none when it is not. */
+const heldUntil = (state: AccountPoolState, credentialID: string, now: number, model: Option.Option<string>): Option.Option<number> => {
+  const own = Option.filter(Option.fromUndefinedOr(state.holds[credentialID]), (hold) => liveHold(hold, now)).pipe(Option.map((hold) => hold.until))
+  const scoped = Option.flatMap(model, (id) => modelHold(state, credentialID, id, now)).pipe(Option.map((hold) => hold.until))
+  return Arr.match([...Option.toArray(own), ...Option.toArray(scoped)], {
+    onEmpty: () => Option.none(),
+    onNonEmpty: (untils) => Option.some(Math.max(...untils)),
+  })
+}
+
+/** The refusal of a pool whose every account is held (for `model`): the first to open, or the sign-ins every one needs. */
+const heldPool = (state: AccountPoolState, sessionID: string, kind: RequestKind, now: number, model = Option.none<string>()): AccountsHeld => {
+  const everySignIn = state.credentials.every((credentialID) =>
+    Option.exists(Option.fromNullishOr(state.holds[credentialID]), (hold) => hold.kind === "signin"))
+  const scoped = Option.filter(model, () => state.credentials.some((credentialID) => !held(state, credentialID, now)))
+  return new AccountsHeld({
+    sessionID,
+    kind,
+    retryAt: Math.min(...state.credentials.map((credentialID) => Option.getOrElse(heldUntil(state, credentialID, now, model), () => now))),
+    signIn: [...state.credentials].sort().filter(() => everySignIn),
+    ...Option.match(scoped, { onNone: () => ({}), onSome: (model) => ({ model }) }),
+  })
+}
+
+/**
+ * The pool's refusal when every account is held now for a request of `model`, as placing it would fail; none while
+ * one is free. An account the provider refused that model on alone is held for it, and only for it.
+ */
+export const everyHeld = (state: AccountPoolState, sessionID: string, kind: RequestKind, now: number, model = Option.none<string>()): Option.Option<AccountsHeld> =>
+  Option.liftPredicate(state.credentials, (credentials) => credentials.length > 0 && credentials.every((credentialID) => heldFor(state, credentialID, now, model))).pipe(
+    Option.map(() => heldPool(state, sessionID, kind, now, model)),
   )
 
 export declare namespace PlaceRequest {
@@ -375,11 +401,22 @@ const reserveRecovery = (state: AccountPoolState, command: ReserveRecovery, now:
 // ── RefuseRequest ──
 // A request on an account was refused (401 or 429) and no reading said for
 // how long: the account is held for the default time, unless it already is.
+// A refusal of the request's model alone (`scope: "model"`: a 429 that does not
+// report the account's own window rejected) holds that model on the account,
+// for as long as the provider said (`retryAfterMs`), else the default; the
+// account serves its other models. A live hold is never extended by another
+// refusal: only a later one, after it lapses, holds again.
 
 export const RefuseRequest = Schema.TaggedStruct("RefuseRequest", {
   credentialID: Schema.String,
   /** The response's HTTP status. */
   status: Schema.Number,
+  /** The request's model; a refusal of `scope` "model" holds it alone. */
+  model: Schema.optionalKey(Schema.String),
+  /** Absent: the account, as before. */
+  scope: Schema.optionalKey(RefusalScope),
+  /** How long the provider said the refusal lasts (its `retry-after`), in ms. */
+  retryAfterMs: Schema.optionalKey(Schema.Finite),
 })
 export interface RefuseRequest extends Schema.Schema.Type<typeof RefuseRequest> {}
 
@@ -389,15 +426,36 @@ export const RequestRefused = Schema.TaggedStruct("RequestRefused", {
 })
 export interface RequestRefused extends Schema.Schema.Type<typeof RequestRefused> {}
 
+/** The provider refused `model` on the account alone: it is held there for that model until `hold.until`. */
+export const ModelRefused = Schema.TaggedStruct("ModelRefused", {
+  credentialID: Schema.String,
+  model: Schema.String,
+  hold: Hold,
+})
+export interface ModelRefused extends Schema.Schema.Type<typeof ModelRefused> {}
+
 export declare namespace RefuseRequest {
   export type Rejections = never
 }
+
+/** The shortest hold a model refusal sets, so a `retry-after: 0` does not send the request straight back to it. */
+const MIN_MODEL_HOLD_MS = 1_000
 
 const refuseRequest = (
   state: AccountPoolState,
   command: RefuseRequest,
   now: number,
-): Effect.Effect<ReadonlyArray<RequestRefused>> => {
+): Effect.Effect<ReadonlyArray<RequestRefused | ModelRefused>> => {
+  const scoped = Option.filter(Option.fromUndefinedOr(command.model), () => command.scope === "model")
+  if (Option.isSome(scoped)) {
+    const model = scoped.value
+    if (held(state, command.credentialID, now) || Option.isSome(modelHold(state, command.credentialID, model, now))) return Effect.succeed([])
+    const lasts = Option.getOrElse(Option.fromUndefinedOr(command.retryAfterMs), () => DEFAULT_HOLD_MS)
+    const until = clampHoldEnd(now + Math.max(MIN_MODEL_HOLD_MS, lasts), now)
+    return Effect.succeed([ModelRefused.make({
+      credentialID: command.credentialID, model, hold: { kind: "rate-limit", until, at: now, refusedUntil: until },
+    })])
+  }
   const current = Option.filter(Option.fromUndefinedOr(state.holds[command.credentialID]), (hold) => liveHold(hold, now))
   if (Option.isSome(current)) {
     const hold = current.value
@@ -504,6 +562,8 @@ export const LedgerPruned = Schema.TaggedStruct("LedgerPruned", {
    * may hold a newer mark of the session, which the ledger keeps.
    */
   caches: Schema.Array(Schema.Struct({ sessionID: Schema.String, at: Schema.Number })),
+  /** Models whose hold on an account has passed. */
+  models: Schema.optionalKey(Schema.Array(Schema.Struct({ credentialID: Schema.String, model: Schema.String }))),
 })
 export interface LedgerPruned extends Schema.Schema.Type<typeof LedgerPruned> {}
 
@@ -526,8 +586,10 @@ const pruneLedger = (
   ).map(([id]) => id)
   const runs = Object.entries(state.runs).flatMap(([sessionID, mark]) => (now - mark.at >= PIN_IDLE_MS ? [sessionID] : []))
   const caches = Object.entries(state.recent).flatMap(([sessionID, mark]) => (markKept(rules, mark, now) ? [] : [{ sessionID, at: mark.at }]))
-  if (steps.length + holds.length + runs.length + caches.length === 0) return Effect.succeed([])
-  return Effect.succeed([LedgerPruned.make({ steps, holds, runs, caches })])
+  const models = Object.entries(state.modelHolds).flatMap(([credentialID, byModel]) =>
+    Object.entries(byModel).filter(([, hold]) => hold.until <= now).map(([model]) => ({ credentialID, model })))
+  if (steps.length + holds.length + runs.length + caches.length + models.length === 0) return Effect.succeed([])
+  return Effect.succeed([LedgerPruned.make({ steps, holds, runs, caches, ...Arr.match(models, { onEmpty: () => ({}), onNonEmpty: (models) => ({ models }) }) })])
 }
 
 // ── ClearHold ──
@@ -583,7 +645,7 @@ const failUsageRead = (command: FailUsageRead, now: number): Effect.Effect<Reado
 // ── The aggregate ──
 
 export type Command = ListLogins | PlaceRequest | TakeReading | FailUsageRead | RefuseRequest | RecordStep | ReleaseRun | PruneLedger | ClearHold | ReserveRecovery
-export type Event = LoginsListed | RequestPlaced | ReadingTaken | UsageReadFailed | RequestRefused | StepRecorded | RunReleased | LedgerPruned | HoldCleared | RecoveryScheduled
+export type Event = LoginsListed | RequestPlaced | ReadingTaken | UsageReadFailed | RequestRefused | ModelRefused | StepRecorded | RunReleased | LedgerPruned | HoldCleared | RecoveryScheduled
 export type Rejection = NoAccount | AccountsHeld
 
 const without = <A>(record: Readonly<Record<string, A>>, keys: ReadonlyArray<string>): Record<string, A> => {
@@ -666,6 +728,11 @@ export const AccountPool = (rules: Rules): Decider<AccountPoolState, Command, Ev
       case "RequestRefused":
       case "RecoveryScheduled":
         return { ...state, holds: { ...state.holds, [event.credentialID]: event.hold } }
+      case "ModelRefused":
+        return {
+          ...state,
+          modelHolds: { ...state.modelHolds, [event.credentialID]: { ...state.modelHolds[event.credentialID], [event.model]: event.hold } },
+        }
       case "StepRecorded":
         return {
           ...state,
@@ -679,8 +746,13 @@ export const AccountPool = (rules: Rules): Decider<AccountPoolState, Command, Ev
         return { ...state, runs: without(state.runs, [event.sessionID]) }
       case "LedgerPruned": {
         const pruned = new Set(event.steps.map(stepIdentity))
+        const lapsed = Option.getOrElse(Option.fromUndefinedOr(event.models), () => [])
+        const modelHolds = Object.fromEntries(Object.entries(state.modelHolds)
+          .map(([credentialID, byModel]) => [credentialID, without(byModel, lapsed.filter((entry) => entry.credentialID === credentialID).map((entry) => entry.model))] as const)
+          .filter(([, left]) => Object.keys(left).length > 0))
         return {
           ...state,
+          modelHolds,
           steps: state.steps.filter((step) => !pruned.has(stepIdentity(step))),
           holds: without(state.holds, event.holds),
           runs: without(state.runs, event.runs),

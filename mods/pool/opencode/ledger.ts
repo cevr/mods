@@ -1,6 +1,8 @@
 // The pools' ledger in the plugin's storage, one key per hold, reading and
 // session cache under the pool's integration id:
-// `<pool>/hold/<credentialID>`, `<pool>/reading/<credentialID>` and
+// `<pool>/hold/<credentialID>`, `<pool>/model-hold/<credentialID>/<model>` (a
+// model the provider refused on that account alone; best-effort, as a reading),
+// `<pool>/reading/<credentialID>` and
 // `<pool>/cache/<sessionID>` (where the session last sent a request, and when,
 // with its agent's own cache lifetime when it has one and whether the session
 // outlived it); and the priced steps in chunks, `chunk/step/<pool>/…`
@@ -36,6 +38,8 @@ export const PAGE = 500
 const holdKey = (credentialID: string) => `hold/${credentialID}`
 const readingKey = (credentialID: string) => `reading/${credentialID}`
 const cacheKey = (sessionID: string) => `cache/${sessionID}`
+/** A model's own hold on an account (`ModelRefused`): `model-hold/<credentialID>/<model, URI-encoded>`. */
+const modelHoldKey = (credentialID: string, model: string) => `model-hold/${credentialID}/${encodeURIComponent(model)}`
 
 /** A step in a chunk: time, session, login, cost, and the message when the host named it. */
 const StepRow = Schema.Union([
@@ -101,6 +105,8 @@ const writesOf = (event: Event): ReadonlyArray<Write> => {
     case "RequestRefused":
     case "RecoveryScheduled":
       return [put(holdKey(event.credentialID), event.hold)]
+    case "ModelRefused":
+      return [put(modelHoldKey(event.credentialID, event.model), event.hold)]
     case "RequestPlaced":
       return [put(cacheKey(event.sessionID), cacheMark({ credentialID: event.credentialID, at: event.at }, event))]
     case "StepRecorded":
@@ -109,6 +115,7 @@ const writesOf = (event: Event): ReadonlyArray<Write> => {
       return [
         ...event.holds.map((credentialID) => remove(holdKey(credentialID))),
         ...event.caches.map((cache) => removeExpiredMark(cache.sessionID, cache.at)),
+        ...(event.models ?? []).map((entry) => remove(modelHoldKey(entry.credentialID, entry.model))),
       ]
     case "HoldCleared":
       return [remove(holdKey(event.credentialID))]
@@ -346,10 +353,18 @@ const ledgerOf = (entries: ReadonlyArray<{ readonly key: string; readonly value:
   const holds: Record<string, Hold> = {}
   const readings: Record<string, QuotaReading> = {}
   const recent: Record<string, Mark> = {}
+  const modelHolds: Record<string, Record<string, Hold>> = {}
   for (const { key, value } of entries) {
-    const [kind, id] = key.split("/", 2)
+    const [kind, id, model] = key.split("/", 3)
     if (id === undefined) continue
-    if (kind === "hold") {
+    if (kind === "model-hold") {
+      // A model hold is only ever a timed refusal: one that does not decode, or has passed, holds nothing.
+      const hold = Option.filter(decodeHold(value), (entry) => entry.until > now && withinBound(entry, now))
+      Option.match(Option.all([Option.fromUndefinedOr(model), hold]), {
+        onNone: () => {},
+        onSome: ([model, hold]) => { modelHolds[id] = { ...modelHolds[id], [decodeURIComponent(model)]: hold } },
+      })
+    } else if (kind === "hold") {
       Object.defineProperty(holds, id, { value: storedHold({ value }, now).hold, configurable: true, enumerable: true, writable: true })
     } else if (kind === "reading") {
       const reading = Option.getOrUndefined(decodeReading(value))
@@ -359,7 +374,10 @@ const ledgerOf = (entries: ReadonlyArray<{ readonly key: string; readonly value:
       if (mark !== undefined) recent[id] = mark
     }
   }
-  return { holds, readings, steps: [...steps], recent }
+  return {
+    holds, readings, steps: [...steps], recent,
+    ...Option.match(Option.liftPredicate(modelHolds, (held) => Object.keys(held).length > 0), { onNone: () => ({}), onSome: (modelHolds) => ({ modelHolds }) }),
+  }
 }
 
 /** A steps store per pool, for one layer's own use: a test's, or a host that passes none. */
@@ -460,7 +478,7 @@ export const layer = (storage: Storage, steps: Steps = ownSteps(storage), author
     restore: Effect.fn("Ledger.restore")(
       function* (pool: PoolId) {
         const entries: Array<{ key: string; value: unknown }> = []
-        for (const kind of ["hold/", "reading/", "cache/"]) {
+        for (const kind of ["hold/", "model-hold/", "reading/", "cache/"]) {
           const prefix = `${pool}/${kind}`
           let after: string | undefined
           do {

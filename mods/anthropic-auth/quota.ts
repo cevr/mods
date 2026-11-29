@@ -11,7 +11,7 @@
  * its reset.
  */
 import type { ClaimAnswer, QuotaReading, QuotaRefusal, QuotaResets, QuotaStatus, QuotaWindow, ResetCredit } from "@dotfiles/opencode-pool/quota"
-import { Absent, grantKind, Reported, Unknown, type WindowReading } from "@dotfiles/opencode-pool/quota"
+import { Absent, grantKind, refusalScope, Reported, Unknown, type WindowReading } from "@dotfiles/opencode-pool/quota"
 import { Array as Arr, Match, Option, Schema } from "effect"
 import { isRecord } from "./json.ts"
 import type { RateLimitCategory } from "./rate-limit.ts"
@@ -366,15 +366,21 @@ export function refusalOf(input: {
     }
   }
   if (input.status !== 429) return undefined
+  // A 429 that does not report the account's own window rejected refuses the request's model, not the login: the
+  // pool holds that model on the login alone (its `refusalScope`), and the login serves its other models.
+  if (input.category !== "subscription-usage" && refusalScope(429, (name) => Option.fromNullishOr(input.headers.get(name))) === "model") return undefined
   const rejected = rejectedUntil(input.headers, input.quota)
   const retryAfter = retryAfterUntil(input.headers, input.now)
-  if (input.category === "subscription-usage" || input.quota?.status === "rejected") {
-    const until = rejected ?? retryAfter
-    return { kind: "usage-limit", ...(until === undefined ? {} : { until }) }
-  }
-  const until = retryAfter ?? rejected
-  return { kind: "rate-limit", ...(until === undefined ? {} : { until }) }
+  // A refusal that names no end lasts the default time, never for good: a usage read keeps a live refusal, and one
+  // with no end would hold the login at every reading after it (workbox, 2026-11-28).
+  const undated = input.now + UNDATED_REFUSAL_MS
+  if (input.category === "subscription-usage" || input.quota?.status === "rejected")
+    return { kind: "usage-limit", until: rejected ?? retryAfter ?? undated }
+  return { kind: "rate-limit", until: retryAfter ?? rejected ?? undated }
 }
+
+/** How long a 429 that names no end (no `retry-after`, no rejected window's reset) refuses its login: the pool's default hold. */
+export const UNDATED_REFUSAL_MS = 5 * 60_000
 
 /**
  * The soonest a refused login is free again: `until`, or an earlier end of
