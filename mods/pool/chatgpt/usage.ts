@@ -287,7 +287,36 @@ export interface Source {
   readonly observe: (credentialID: string, reading: QuotaReading) => Effect.Effect<void>
 }
 
+/**
+ * The refused token of each login, by its digest: one record for every copy of the plugin on the host (the host's
+ * storage), so a dead token is sent and its renew line logged once in all, not once per copy.
+ */
+export interface RefusedTokens {
+  /** The digest of the login's refused token, if one is recorded. */
+  readonly get: (credentialID: string) => Effect.Effect<Option.Option<number>>
+  /** Records `token` (a digest) as the login's refused one: whether this call recorded it, first of every copy. */
+  readonly refuse: (credentialID: string, token: number) => Effect.Effect<boolean>
+  /** The login reads again: its refused token is forgotten. */
+  readonly clear: (credentialID: string) => Effect.Effect<void>
+}
+
+/** A record of refused tokens one copy keeps alone: a test's, or a host with no storage. */
+export const ownRefusedTokens = (): RefusedTokens => {
+  const refused = new Map<string, number>()
+  return {
+    get: (credentialID) => Effect.sync(() => Option.fromUndefinedOr(refused.get(credentialID))),
+    refuse: (credentialID, token) => Effect.sync(() => {
+      if (refused.get(credentialID) === token) return false
+      refused.set(credentialID, token)
+      return true
+    }),
+    clear: (credentialID) => Effect.sync(() => void refused.delete(credentialID)),
+  }
+}
+
 export interface Options {
+  /** Where the refused tokens are kept: shared by every copy of the plugin on the host; default this copy's own. */
+  readonly refused?: RefusedTokens
   /** The login a credential id names, refreshed when it is about to expire; none when it is not a ChatGPT login. */
   readonly login: (credentialID: string) => Effect.Effect<Login | undefined, unknown>
   /** The usage endpoint; another one for tests. */
@@ -319,7 +348,7 @@ export const make = (options: Options) =>
     })
 
     /** The digest of each login's refused token: its sign-in hold stands until the token the host resolves changes. */
-    const refused = new Map<string, number>()
+    const refused = options.refused ?? ownRefusedTokens()
 
     /** A GET of `url` with the login's token and account: its JSON, or why there is none (no answer, a status and its error type). */
     const get = (url: string, login: Login): Effect.Effect<Result.Result<unknown, UnreadAnswer>> =>
@@ -350,9 +379,9 @@ export const make = (options: Options) =>
     /** A refused sign-in: the login is held for one (`signin`) until its token changes, its windows kept. */
     const refuseSignIn = (credentialID: string, login: Login, unread: UnreadAnswer) =>
       Effect.gen(function* () {
-        // Said once per dead token: every later read of it is answered from here, never sent.
-        yield* Effect.logWarning(`dotfiles-opencode.pool: ${renewLine(options.host ?? "this host")} (the usage read of ${credentialID} came back ${unread.httpStatus ?? "refused"}${Option.match(Option.fromUndefinedOr(unread.errorType), { onNone: () => "", onSome: (type) => ` (${type})` })})`)
-        refused.set(credentialID, digest(login.access))
+        // Said once per dead token, by the copy that recorded it first: every later read of it, in any copy, is
+        // answered from the record, never sent.
+        if (yield* refused.refuse(credentialID, digest(login.access))) yield* Effect.logWarning(`dotfiles-opencode.pool: ${renewLine("Codex", options.host ?? "this host")} (the usage read of ${credentialID} came back ${unread.httpStatus ?? "refused"}${Option.match(Option.fromUndefinedOr(unread.errorType), { onNone: () => "", onSome: (type) => ` (${type})` })})`)
         yield* holdSignIn(credentialID)
       })
 
@@ -379,7 +408,8 @@ export const make = (options: Options) =>
         if (Option.isNone(found)) return Result.fail(unreadAnswer("signed-out"))
         const login = found.value
         // A sign-in refused on this very token is not asked again: a request on it would be refused the same.
-        if (refused.get(credentialID) === digest(login.access)) {
+        const dead = yield* refused.get(credentialID)
+        if (Option.contains(dead, digest(login.access))) {
           yield* holdSignIn(credentialID)
           return Result.fail(unreadAnswer("signed-out"))
         }
@@ -389,7 +419,7 @@ export const make = (options: Options) =>
           if (answer.failure.cause === "signed-out") yield* refuseSignIn(credentialID, login, answer.failure)
           return Result.fail(answer.failure)
         }
-        refused.delete(credentialID)
+        if (Option.isSome(dead)) yield* refused.clear(credentialID)
         const raw = Option.some(answer.success)
         const now = yield* Clock.currentTimeMillis
         const usage = Option.fromUndefinedOr(fromUsage(answer.success, now))
@@ -406,8 +436,8 @@ export const make = (options: Options) =>
       }).pipe(Effect.catchCause(() => Effect.succeed(Result.fail(unreadAnswer("unknown")))))
 
     /** Whether the login's sign-in was refused and its token has changed since: a new sign-in to read at once. */
-    const signedInAgain = (credentialID: string) =>
-      Option.match(Option.fromUndefinedOr(refused.get(credentialID)), {
+    const signedInAgain = (credentialID: string, dead: Option.Option<number>) =>
+      Option.match(dead, {
         onNone: () => Effect.succeed(false),
         onSome: (dead) => options.login(credentialID).pipe(
           Effect.map((login) => Option.exists(Option.fromUndefinedOr(login), (found) => digest(found.access) !== dead)),
@@ -442,9 +472,10 @@ export const make = (options: Options) =>
       reading: ({ credentialID }) =>
         Effect.gen(function* () {
           const before = held.get(credentialID)
-          const again = yield* signedInAgain(credentialID)
+          const dead = yield* refused.get(credentialID)
+          const again = yield* signedInAgain(credentialID, dead)
           const now = yield* Clock.currentTimeMillis
-          const kept = Option.filter(Option.fromUndefinedOr(before), (reading) => !again && (refused.has(credentialID) || now - reading.at < FRESH_MS))
+          const kept = Option.filter(Option.fromUndefinedOr(before), (reading) => !again && (Option.isSome(dead) || now - reading.at < FRESH_MS))
           if (Option.isSome(kept)) return { reading: kept.value }
           const reading = Result.getOrUndefined(yield* fetchUsage(credentialID)) ?? held.get(credentialID)
           return reading === undefined ? {} : { reading }

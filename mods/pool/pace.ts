@@ -159,12 +159,12 @@ const unreadablePace = (now: number, times: ReadonlyArray<number>): HeldPace => 
   retryAt: nextRetryAt(now, times),
 })
 
-const fromAccountHolds = (accounts: ReadonlyArray<AccountStatus>, now: number, required: ReadonlyArray<string> = []): Option.Option<HeldPace> => {
+const fromAccountHolds = (accounts: ReadonlyArray<AccountStatus>, now: number, required: ReadonlyArray<string> = [], renew = Option.none<string>()): Option.Option<HeldPace> => {
   if (accounts.length === 0) return Option.none()
   const signIn = accounts.values().filter((a) => a.hold?.kind !== "record-unreadable" && needsSignIn(a)).map((a) => a.credentialID).toArray().sort()
   if (signIn.length === accounts.length) return Option.some({
     ok: false, measured: false, admission: "held", eligible: [], reasonCode: "account-held", signIn,
-    reason: `${signInReason(signIn)}; time alone will not clear this hold`,
+    reason: `${Option.getOrElse(renew, () => signInReason(signIn))}; time alone will not clear this hold`,
     retryAt: nextRetryAt(now, []),
   })
   const ends: Array<number> = []
@@ -530,7 +530,7 @@ export function poolPace(
   policy: DispatchPolicy = {},
 ): Pace {
   return Option.match(Option.fromUndefinedOr(model), {
-    onNone: () => Option.getOrElse(fromAccountHolds(accounts, now), (): Pace => budgetPace(accounts.filter((a) => !needsSignIn(a)), now, inflight, model, plans)),
+    onNone: () => Option.getOrElse(fromAccountHolds(accounts, now, [], Option.fromUndefinedOr(policy.renew)), (): Pace => budgetPace(accounts.filter((a) => !needsSignIn(a)), now, inflight, model, plans)),
     onSome: (id) => dispatchPace(accounts, now, plans, inflight.cost, id, { ...policy, inflight }),
   })
 }
@@ -696,6 +696,8 @@ export interface DispatchPolicy {
   readonly liftEvenLine?: boolean
   /** Fleet starts not yet visible in the readings, when quoting a new start; an existing request already counted its launch. */
   readonly inflight?: Inflight
+  /** What a hold for a sign-in says, when every login needs one: the pool's renew line (quota.ts `renewLine`). */
+  readonly renew?: string
 }
 
 const splitEvidence = (accounts: ReadonlyArray<AccountStatus>, now: number, required: ReadonlyArray<string>) => {
@@ -789,7 +791,7 @@ export function dispatchPace(
   policy: DispatchPolicy = {},
 ): Pace {
   const required = requiredScopes(accounts, model)
-  const refusal = fromAccountHolds(accounts, now, required)
+  const refusal = fromAccountHolds(accounts, now, required, Option.fromUndefinedOr(policy.renew))
   if (Option.isSome(refusal)) return refusal.value
   const { fresh, gaps, heldUnread } = splitEvidence(accounts, now, required)
   const scoped = Arr.match(required, { onEmpty: () => "", onNonEmpty: (names) => `, and ${names.join(", ")} read as freshly` })

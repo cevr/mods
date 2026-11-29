@@ -39,7 +39,7 @@ import { dispatchPace, type HoldReason, LACKS_LOGIN, needsSignIn, needsUsageRefr
 import { type Hold, holdRecheckAt, type RecoveryAttempt, UNREADABLE_HOLD_MS } from "./hold.ts"
 import { limitsLine, weeklyRatios, type Tally, type Tokens } from "./limits.ts"
 import type { AccountStatus } from "./status.ts"
-import { asReading, ClaimAnswer, QuotaWindow, renewLine, USAGE_TIMEOUT_MS, UsageUnread, type QuotaReading, type RefusalScope, retryAfterMs, type UsageRead } from "./quota.ts"
+import { asReading, ClaimAnswer, QuotaWindow, renewLine, type SignInProvider, USAGE_TIMEOUT_MS, UsageUnread, type QuotaReading, type RefusalScope, retryAfterMs, type UsageRead } from "./quota.ts"
 import * as Lease from "./lease.ts"
 import type { LeaseAnswer, LeaseMessage } from "./lease.ts"
 import * as ResetsModel from "./resets.ts"
@@ -605,15 +605,21 @@ export const layer = (config: Config) =>
         })
       })
 
+      /** The renew line of a pool on this host: Claude's for a placed pool, Codex's for one it only paces. */
+      const renewOf = (pool: PoolId) => renewLine(
+        Option.match(Option.liftPredicate(pool, (id) => placedPools.has(id)), { onSome: (): SignInProvider => "Claude", onNone: (): SignInProvider => "Codex" }),
+        fleetConfig.host,
+      )
+
       const rejectActive = (input: PlaceInput, hold: Option.Option<Hold>, now: number, ends: ReadonlyArray<number>) =>
         RequestHeld.make({
           sessionID: input.sessionID,
           reason: Option.match(hold, {
             onNone: () => "the active login has a spent window",
-            // A paced pool's login is a ChatGPT sign-in only the owner can renew: the start says how, in one line.
-            onSome: ({ kind }) => Option.match(Option.liftPredicate(kind, (held) => held === "signin" && Object.hasOwn(config.paced ?? {}, input.providerID) && !Object.hasOwn(config.providers, input.providerID)), {
+            // A sign-in only the owner can renew: the request says how, in the one line a latched start says too.
+            onSome: ({ kind }) => Option.match(Option.filter(Option.fromUndefinedOr(measuredBy(config, input.providerID)), () => kind === "signin"), {
               onNone: () => `the active login is held (${kind})`,
-              onSome: () => renewLine((config.fleet ?? DEFAULT_FLEET).host),
+              onSome: renewOf,
             }),
           }),
           reasonCode: Option.getOrElse(Option.map(Option.filter(hold, ({ kind }) => kind === "record-unreadable"), () => "record-unreadable" as const), () => "account-held"),
@@ -1746,8 +1752,9 @@ export const layer = (config: Config) =>
           cost: fleetConfig.startCost, settleMs: fleetConfig.settleMs,
           nextCost: Option.match(Option.filter(Option.some(quote.cost), () => work === "new-work"), { onNone: () => 0, onSome: (cost) => cost }),
         }
-        if (dispatch === true && Option.isNone(Option.fromUndefinedOr(model))) return dispatchPace(accounts, now, plans, fleetConfig.startCost, model, { ...policy, inflight })
-        const answer = poolPace(accounts, now, inflight, model, plans, policy)
+        const renew = renewOf(paced.id)
+        if (dispatch === true && Option.isNone(Option.fromUndefinedOr(model))) return dispatchPace(accounts, now, plans, fleetConfig.startCost, model, { ...policy, inflight, renew })
+        const answer = poolPace(accounts, now, inflight, model, plans, { ...policy, renew })
         if (work === "new-work") return { ...answer, forecast: quote }
         return answer
       })

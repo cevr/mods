@@ -334,15 +334,41 @@ const chatgptLogin = (ctx: Plugin.Context, pool: PoolId) => (credentialID: strin
   )
 
 /** The ChatGPT quota sources of the paced pools, by pool. */
+/** A ChatGPT login's refused token as the host's storage keeps it, for every copy: its digest, and the row's rev. */
+const RefusedToken = Schema.Struct({ token: Schema.Finite, rev: Schema.Finite })
+const readRefusedToken = Schema.decodeUnknownOption(RefusedToken)
+const REFUSED_TOKEN_PREFIX = "codex-refused/"
+
+/** The refused tokens in the host's storage: one record for every copy of the plugin, written once (`setIf`). */
+const sharedRefusedTokens = (storage: Plugin.Context["storage"]): ChatGPT.RefusedTokens => {
+  const keyOf = (credentialID: string) => `${REFUSED_TOKEN_PREFIX}${credentialID}`
+  const read = (credentialID: string) => Effect.map(storage.get(keyOf(credentialID)), readRefusedToken)
+  return {
+    get: (credentialID) => Effect.map(read(credentialID), Option.map((row) => row.token)),
+    refuse: (credentialID, token) =>
+      Effect.flatMap(read(credentialID), (row) => {
+        if (Option.exists(row, (kept) => kept.token === token)) return Effect.succeed(false)
+        // Written only into an absent row, or over the rev read: of copies racing, one records it.
+        return Option.match(row, {
+          onNone: () => storage.setIf(keyOf(credentialID), { token, rev: 1 }),
+          onSome: (kept) => storage.setIf(keyOf(credentialID), { token, rev: kept.rev + 1 }, kept.rev),
+        })
+      }),
+    clear: (credentialID) => storage.remove(keyOf(credentialID)),
+  }
+}
+
 const chatgptSources = (ctx: Plugin.Context, options: Options, host: StoreHost) =>
   Effect.gen(function* () {
     const sources = new Map<PoolId, ChatGPT.Source>()
+    const refused = sharedRefusedTokens(ctx.storage)
     for (const pool of chatgptPools(options))
       sources.set(
         pool,
         yield* ChatGPT.make({
           login: chatgptLogin(ctx, pool),
           host: options.fleet.host,
+          refused,
           ...(options.usageURL === undefined ? {} : { url: options.usageURL }),
           ...Option.match(Option.fromNullishOr(host.source.fetch), { onNone: () => ({}), onSome: (send) => ({ fetch: send }) }),
         }),

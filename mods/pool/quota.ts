@@ -34,8 +34,14 @@ export const UnreadAnswer = Schema.Struct({
 })
 export type UnreadAnswer = typeof UnreadAnswer.Type
 
-/** What a dead Codex sign-in asks of the owner, on `host`: the one line a latched start and the log both say. */
-export const renewLine = (host: string) => `the Codex sign-in on ${host} must be renewed: opencode auth login`
+/** Whose sign-in a pool's logins are: Claude's (a placed pool) or Codex's (a ChatGPT pool the pool only paces). */
+export type SignInProvider = "Claude" | "Codex"
+
+/**
+ * What a dead sign-in asks of the owner, on `host`: the provider, the host and the command that renews it, never a
+ * credential id. The one line a held request, a latched start and the log all say.
+ */
+export const renewLine = (provider: SignInProvider, host: string) => `the ${provider} sign-in on ${host} must be renewed: opencode auth login`
 
 /** A usage read that came back with no reading (`UnreadAnswer`). */
 export const UsageUnread = Schema.TaggedStruct("UsageUnread", UnreadAnswer.fields)
