@@ -17,7 +17,8 @@
  *   unless its description ends `(mechanical)`, and its answer says so. A
  *   start with `fast: true` (a field this plugin adds to the subagent tool,
  *   for when the owner asked fast), or naming a fast mode, runs on the fast
- *   mode of the model it would run on, when there is one; its answer says
+ *   mode of the model it would run on, when there is one (a Codex Sol
+ *   model's; never a Claude one's, owner 2026-11-28); its answer says
  *   which. Each
  *   call is a line in a JSONL log a status pane can read.
  * - Compaction: each role and each primary agent compacts at one fixed
@@ -657,7 +658,7 @@ const fastNote = (model: Option.Option<string>, fast: string) => `orchestrate: t
  */
 const FastField = Schema.optionalKey(Schema.Boolean).annotate({
   description:
-    "Only when the owner asked for fast for this work: true runs it on the fast mode of the model it would run on. A follow-up keeps its mode unless set.",
+    "Only when the owner asked for fast for this work: true runs it on the fast mode of the model it would run on, a Codex Sol model's only (Claude never runs fast). A follow-up keeps its mode unless set.",
 })
 
 /** A tool's input that is a struct schema (the host's subagent input is one), which fields can be added to. */

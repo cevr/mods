@@ -10,7 +10,7 @@ import { describe, expect, test } from "bun:test"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
-import { Clock, DateTime, Deferred, Effect, Fiber, FiberSet, Layer, Match, Option, Queue, Schema, Stream } from "effect"
+import { Array as Arr, Clock, DateTime, Deferred, Effect, Fiber, FiberSet, Layer, Match, Option, Queue, Schema, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { RESTART_NOTICE } from "@dotfiles/opencode-orchestrate/restart-hold"
 import { Hold, Phase } from "../../mods/kernel/child-lifecycle.ts"
@@ -18,7 +18,7 @@ import { RowFact } from "../../mods/kernel/child-row.ts"
 import type { OwnerAnswer } from "../../mods/kernel/opencode/child-row.ts"
 import { MarkRead } from "../../mods/wake/latch.ts"
 import { type Latch, type LatchAsk, Opened } from "@dotfiles/opencode-wake/latch"
-import type { CallLine } from "@dotfiles/opencode-orchestrate/call-line"
+import { type CallLine, FAST_AS_ASKED } from "@dotfiles/opencode-orchestrate/call-line"
 import { KEEP } from "@dotfiles/opencode-orchestrate/compaction"
 import * as CallLogTest from "@dotfiles/opencode-orchestrate/memory/call-log"
 import * as CodexAdmissionTest from "@dotfiles/opencode-orchestrate/memory/codex-admission"
@@ -2090,4 +2090,143 @@ describe("the server's runtime graph", () => {
   test("the record CLI composes that platform itself, so the walk would see one", () => {
     expect([...reachOf(join(HERE, "record.ts"))].filter((each) => each.startsWith("@effect/platform"))).toEqual(["@effect/platform-bun/BunServices"])
   })
+})
+
+// Fast is Codex Sol's only (owner, 2026-11-28: "I don't want Opus in fast mode … I want Codex Sol in fast mode").
+describe("no start runs Claude in fast mode; a Sol start asked fast still does", () => {
+  const now = Date.parse(WEDNESDAY)
+  const opus = (id: string, modelID = id): Offered => ({ providerID: "anthropic", id, modelID, family: "claude-opus", time: { released: 2 }, variants: [{ id: "medium" }, { id: "high" }] })
+  const sol = (id: string, modelID = id): Offered => ({ providerID: "openai", id, modelID, family: "gpt-sol", time: { released: 2 }, variants: [{ id: "high" }] })
+  const catalog = [opus("claude-opus-5-5"), opus("claude-opus-5-5-fast", "claude-opus-5-5"), sol("gpt-6.1-sol"), sol("gpt-6.1-sol-fast", "gpt-6.1-sol")]
+  const CLAUDE_FAST = { providerID: "anthropic", id: "claude-opus-5-5-fast", variant: "high" }
+  const CLAUDE_FAST_REF = "anthropic/claude-opus-5-5-fast#high"
+  const SOL_PARENT = { providerID: "openai", id: "gpt-6.1-sol", variant: "high" }
+  /** Each parent, with the model a start that names none runs on under it. */
+  const parents = [{ ref: CLAUDE_FAST, name: CLAUDE_FAST_REF }, { ref: SOL_PARENT, name: "openai/gpt-6.1-sol#high" }]
+  /** The oracle: an Anthropic model whose id ends in `-fast`, at any variant. */
+  const claudeFast = (model: string) => /^anthropic\/claude-[^#]*-fast(#|$)/.test(model)
+  interface Ask {
+    readonly model?: string
+    readonly fast?: boolean
+  }
+  const asks: ReadonlyArray<Ask> = [
+    {},
+    { fast: true },
+    { model: CLAUDE_FAST_REF },
+    { model: "anthropic/claude-opus-5-5-fast" },
+    { model: "anthropic/claude-opus-5-5#high", fast: true },
+  ]
+  const followUps: ReadonlyArray<Ask> = [{}, { fast: true }, { fast: false }, { model: CLAUDE_FAST_REF }]
+  const RanModel = Schema.Struct({ model: Schema.optionalKey(Schema.String) })
+  /** The model a run's input names, else `otherwise`: the one its child runs on already. */
+  const ranOn = (run: { readonly input: unknown }, otherwise: string) => Option.getOrElse(Option.fromUndefinedOr(Schema.decodeUnknownSync(RanModel)(run.input).model), () => otherwise)
+  const LoggedLine = Schema.fromJsonString(Schema.Struct({ kind: Schema.String, model: Schema.optionalKey(Schema.String), fast: Schema.optionalKey(Schema.String) }))
+  /** A latch an earlier build kept, made on `model`, with the opener's `context`. */
+  const latchOn = (agent: string, model: string, context: Latch["context"]): Latch => ({
+    kind: "latch",
+    id: "w000001",
+    sessionID: "root",
+    directory: "/work",
+    setAt: now,
+    child: "ses_latched1",
+    subagent: { agent, description: "Check the export", prompt: "x", model, from: "build", messageID: "msg", callID: "call" },
+    hold: "pace",
+    reason: "all pool accounts are held",
+    opensAt: now,
+    recheckAt: now,
+    context,
+  })
+  const contexts: ReadonlyArray<Latch["context"]> = [{ reason: "kept" }, { reason: "kept", fast: true }, { reason: "kept", continuation: true }, { reason: "kept", continuation: true, fast: true }]
+  /** The last start's call line. */
+  const lineOf = (logged: ReadonlyArray<string>) => Option.getOrUndefined(Arr.findLast(logged.map((line) => Schema.decodeUnknownSync(LoggedLine)(line)), (line) => line.kind === "call"))
+
+  test("over agents, parents and start kinds (new, follow-up, latched open), no start runs an Anthropic -fast model", () =>
+    scenario(
+      Effect.gen(function* () {
+        for (const parent of parents)
+          for (const agent of ["worker", "implementor", "verifier"]) {
+            for (const input of asks) {
+              const plugin = yield* start({ now: WEDNESDAY }, { model: parent.ref, others: catalog })
+              const call = yield* plugin.call("subagent", "root", { agent, prompt: "x", ...input })
+              const runs = ranOn(call, parent.name)
+              const where = { parent: parent.name, agent, input, runs }
+              if (Option.isNone(Option.fromUndefinedOr(call.refused))) expect([where, claudeFast(runs)]).toEqual([where, false])
+            }
+            for (const input of followUps) {
+              const sessions = { root: {}, ses_c: { parentID: "root", agent } }
+              const plugin = yield* start({ now: WEDNESDAY }, { model: parent.ref, others: catalog, sessions, childModels: { ses_c: CLAUDE_FAST } })
+              const call = yield* plugin.call("subagent", "root", { agent, prompt: "x", sessionID: "ses_c", ...input })
+              const runs = ranOn(call, CLAUDE_FAST_REF)
+              const where = { parent: parent.name, agent, followUp: input, runs }
+              if (Option.isNone(Option.fromUndefinedOr(call.refused))) expect([where, claudeFast(runs)]).toEqual([where, false])
+            }
+          }
+        // An open waits out its gathering window, so the latches open side by side, each on its own host.
+        const latches = parents.flatMap((parent) => ["worker", "implementor", "verifier"].flatMap((agent) => contexts.map((context) => ({ parent, agent, context }))))
+        yield* Effect.forEach(latches, Effect.fnUntraced(function* ({ parent, agent, context }) {
+          const plugin = yield* start({ now: WEDNESDAY }, { model: parent.ref, others: catalog })
+          const opened = yield* plugin.open(latchOn(agent, CLAUDE_FAST_REF, context))
+          for (const ran of plugin.ran) {
+            const runs = ranOn(ran, CLAUDE_FAST_REF)
+            const where = { parent: parent.name, agent, context, opened, runs }
+            expect([where, claudeFast(runs)]).toEqual([where, false])
+          }
+        }), { concurrency: latches.length })
+      }),
+    ), hangGuard("short-fixture"))
+
+  test("a worker naming Claude's fast mode, or asking fast on Claude, runs the plain model at the same effort, and its line says why", () =>
+    scenario(
+      Effect.gen(function* () {
+        for (const input of [{ model: "anthropic/claude-opus-5-5-fast#high" }, { model: "anthropic/claude-opus-5-5#high", fast: true }]) {
+          const plugin = yield* start({ now: WEDNESDAY }, { model: SOL_PARENT, others: catalog })
+          const call = yield* plugin.call("subagent", "root", { agent: "worker", prompt: "x", ...input })
+          expect(call.input).toMatchObject({ model: "anthropic/claude-opus-5-5#high" })
+          expect(lineOf(plugin.logged())).toMatchObject({ model: "anthropic/claude-opus-5-5#high", fast: expect.stringContaining("runs standard") })
+        }
+        // A follow-up to a child already on Claude's fast mode runs it plain, and says so.
+        const sessions = { root: {}, ses_c: { parentID: "root", agent: "worker" } }
+        const follow = yield* start({ now: WEDNESDAY }, { model: SOL_PARENT, others: catalog, sessions, childModels: { ses_c: CLAUDE_FAST } })
+        expect((yield* follow.call("subagent", "root", { agent: "worker", prompt: "x", sessionID: "ses_c" })).input).toMatchObject({ model: "anthropic/claude-opus-5-5#high" })
+        expect(lineOf(follow.logged())).toMatchObject({ fast: expect.stringContaining("standard") })
+      }),
+    ))
+
+  test("a Claude start asked fast asks the pool's pace of the plain model, and latches on the pool's model-limit reason with its fast line", () =>
+    scenario(
+      Effect.gen(function* () {
+        const reason = "every pool account is held or was refused claude-opus-5-5 by the provider (its other models still go out): a claude-opus-5-5 start waits there; the first opens at 10:10 AM"
+        for (const input of [{ model: CLAUDE_FAST_REF }, { model: "anthropic/claude-opus-5-5#high", fast: true }]) {
+          const asked: Array<string> = []
+          const poolAsk: OpenCodePoolPace.Ask = ({ model }) => Effect.sync(() => {
+            asked.push(Option.getOrElse(Option.fromUndefinedOr(model), () => ""))
+            return { ok: false, measured: true, reason, reasonCode: "model-limit", retryAt: now + 600_000 }
+          })
+          const plugin = yield* start({ now: WEDNESDAY }, { model: SOL_PARENT, others: catalog, poolAsk })
+          yield* plugin.call("subagent", "root", { agent: "worker", prompt: "x", ...input })
+          expect(asked.length).toBeGreaterThan(0)
+          for (const model of asked) expect([input, model]).toEqual([input, "claude-opus-5-5"])
+          const latched = Option.getOrUndefined(Arr.findLast(plugin.logged().map((line) => Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown))(line)), (line) => Schema.is(Schema.Struct({ kind: Schema.Literal("latched") }))(line)))
+          expect(latched).toMatchObject({ model: "anthropic/claude-opus-5-5#high", fast: "fast asked, but anthropic/claude-opus-5-5#high has no fast mode: it runs standard", why: reason, pace: { reason } })
+        }
+      }),
+    ))
+
+  test("a latch an earlier build kept on Claude's fast mode opens on the plain model; a Sol start asked fast still runs Sol's fast mode", () =>
+    scenario(
+      Effect.gen(function* () {
+        for (const context of contexts) {
+          const plugin = yield* start({ now: WEDNESDAY }, { model: SOL_PARENT, others: catalog })
+          expect(yield* plugin.open(latchOn("worker", CLAUDE_FAST_REF, context))).toEqual({ outcome: "opened" })
+          expect(plugin.ran).toMatchObject([{ input: { model: "anthropic/claude-opus-5-5#high" } }])
+        }
+        const plugin = yield* start({ now: WEDNESDAY }, { model: SOL_PARENT, others: catalog })
+        const call = yield* plugin.call("subagent", "root", { agent: "worker", prompt: "x", model: "openai/gpt-6.1-sol#high", fast: true })
+        expect(call.input).toMatchObject({ model: "openai/gpt-6.1-sol-fast#high" })
+        expect(lineOf(plugin.logged())).toMatchObject({ fast: FAST_AS_ASKED })
+        const latched = yield* start({ now: WEDNESDAY }, { model: SOL_PARENT, others: catalog })
+        expect(yield* latched.open(latchOn("worker", "openai/gpt-6.1-sol#high", { reason: "kept", fast: true }))).toEqual({ outcome: "opened" })
+        expect(latched.ran).toMatchObject([{ input: { model: "openai/gpt-6.1-sol-fast#high" } }])
+      }),
+    ))
 })

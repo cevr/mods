@@ -343,6 +343,24 @@ export const modelsLaws = (name: string, layer: (world: ModelsWorld) => Layer.La
         }),
       ))
 
+    // Fast is Codex Sol's only (owner, 2026-11-28: "I don't want Opus in fast mode").
+    test("a Claude model has no fast mode, though the catalog offers one, nor is its fast mode its own; that mode's standard model is still read", () =>
+      check(
+        layer({
+          model,
+          variants: [],
+          others: [
+            { providerID: "anthropic", id: "claude-opus-5-5", family: "claude-opus", variants: [{ id: "high" }] },
+            { providerID: "anthropic", id: "claude-opus-5-5-fast", modelID: "claude-opus-5-5", family: "claude-opus", variants: [{ id: "high" }] },
+          ],
+        }),
+        Effect.gen(function* () {
+          expect(yield* fastOf("anthropic/claude-opus-5-5#high")).toEqual(Option.none())
+          expect(yield* fastOf("anthropic/claude-opus-5-5-fast#high")).toEqual(Option.none())
+          expect(yield* standardOf("anthropic/claude-opus-5-5-fast#high")).toEqual(Option.some("anthropic/claude-opus-5-5#high"))
+        }),
+      ))
+
     test("a fast mode's standard model is the model it asks, at the same variant; any other model has none", () =>
       check(
         layer({ model, variants: [], others: [sol("gpt-6.2-sol", 5), fast("gpt-6.2-sol", 5), sol("gpt-6.2-sol-ultrafast", 5, { modelID: "gpt-6.2-sol" })] }),

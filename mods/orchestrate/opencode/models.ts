@@ -38,6 +38,12 @@ const FAST = "fast"
 /** Whether `item` is the fast mode of the model it asks (the catalog's `<id>-fast`, models-dev.ts). */
 const isFast = (item: Offered) => !standard(item) && item.id === `${baseOf(item)}-${FAST}`
 
+/**
+ * Whether a start may run `item` in its fast mode: never a Claude model (owner, 2026-11-28: "I don't want Opus in
+ * fast mode … I want Codex SOL in fast mode"). A Claude start asked fast, or on a fast mode already, runs standard.
+ */
+const runsFast = (item: Offered) => !item.id.startsWith("claude-") && !(item.family ?? "").startsWith("claude")
+
 /** `provider/id[#variant]`, split; none without a provider. */
 const partsOf = (model: string) => {
   const [ref = "", variant] = model.split("#")
@@ -101,6 +107,7 @@ export const layer = (port: Port) => {
       return variant !== undefined && found.variants.some((item) => item.id === variant) ? `${model}#${variant}` : model
     }, orNone),
     fast: (sessionID, model) => offeredAs(sessionID, model, (item, offered, variant) => {
+      if (!runsFast(item)) return Option.none()
       if (isFast(item)) return Option.some(named(item, variant))
       const mode = offered.find((each) => each.providerID === item.providerID && each.id === `${item.id}-${FAST}` && baseOf(each) === item.id && each.status !== "deprecated")
       return Option.map(Option.fromUndefinedOr(mode), (found) => named(found, variant))

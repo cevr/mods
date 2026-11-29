@@ -18,7 +18,8 @@ export const layer = (model: ModelRef | undefined, variants: ReadonlyArray<strin
     },
     agentModel: () => Effect.succeed(undefined),
     defaultModel: () => Effect.succeed(undefined),
-    offered: () => Effect.succeed([...(model === undefined ? [] : [{
+    // The sessions' model is offered too, unless `others` offers it already (a fast mode, say, with the model it asks).
+    offered: () => Effect.succeed([...(model === undefined || others.some((each) => each.providerID === model.providerID && each.id === model.id) ? [] : [{
       ...model,
       ...Option.match(Option.liftPredicate(model, (ref) => ref.providerID === "anthropic" && ref.id.startsWith("claude-opus")), {
         onNone: () => ({}),

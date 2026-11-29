@@ -287,16 +287,27 @@ export const layer = (config: Config) =>
         return { asks: Option.getOrUndefined(Option.orElse(mode, () => named)), fast: Option.orElse(field, () => Option.as(mode, true)) }
       })
 
+      /** Whether `model` is a fast mode no start runs on (a Claude one: fast is Codex Sol's only, owner 2026-11-28). */
+      const runsNoFast = Effect.fnUntraced(function* (sessionID: string, model: string) {
+        if (Option.isNone(yield* models.standardOf(sessionID, model))) return false
+        return Option.isNone(yield* models.fast(sessionID, model))
+      })
+
       /**
        * The model a start runs on, as THIS start asked: a start is fast only because it asked (owner, 2026-11-24). Every
        * start, new, followed up or opened from a latch, goes through it, so no other path decides a mode. A new start's
        * model, wherever it came from (named, the parent's, the default, an agent's config, a latch's), is first reduced
        * to its standard model (the catalog's `modelID`); then, asked fast, it runs on that model's fast mode (none
-       * offered: standard). A follow-up keeps its child's model unless it asks: fast, or not fast.
+       * offered: standard). A follow-up keeps its child's model unless it asks: fast, or not fast; or its child runs on
+       * a fast mode no start runs any more (a Claude one, `runsNoFast`), which it leaves for the standard model.
        */
       const asAsked = Effect.fnUntraced(function* (sessionID: string, model: Option.Option<string>, fast: Option.Option<boolean>, fresh: boolean) {
-        if (Option.isNone(model) || (!fresh && Option.isNone(fast))) return model
+        if (Option.isNone(model)) return model
         const standard = Option.getOrElse(yield* models.standardOf(sessionID, model.value), () => model.value)
+        if (!fresh && Option.isNone(fast)) {
+          if (yield* runsNoFast(sessionID, model.value)) return Option.some(standard)
+          return model
+        }
         if (!Option.contains(fast, true)) return Option.some(standard)
         return Option.some(Option.getOrElse(yield* models.fast(sessionID, standard), () => standard))
       })
@@ -308,6 +319,7 @@ export const layer = (config: Config) =>
       const unaskedFast = Effect.fnUntraced(function* (sessionID: string, wouldRun: Option.Option<string>, fast: Option.Option<boolean>, fresh: boolean) {
         if (Option.isSome(fast) || Option.isNone(wouldRun) || Option.isNone(yield* models.standardOf(sessionID, wouldRun.value))) return Option.none<string>()
         if (fresh) return Option.some(CallLine.fastNotAsked(wouldRun.value))
+        if (yield* runsNoFast(sessionID, wouldRun.value)) return Option.some(CallLine.fastOff(wouldRun.value))
         return Option.some(CallLine.FAST_AS_STARTED)
       })
 

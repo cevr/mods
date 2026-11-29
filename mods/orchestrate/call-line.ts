@@ -53,6 +53,9 @@ export const fastLine = (onFast: boolean, model: Option.Option<string>): string 
 /** What a follow-up that did not ask says when its child runs on a fast mode: it keeps the mode it started on. */
 export const FAST_AS_STARTED = "fast, as it started"
 
+/** What a follow-up says when its child ran on a fast mode no start runs any more (a Claude one): it runs standard now. */
+export const fastOff = (model: string): string => `standard: ${model} is a fast mode, and fast runs on Codex Sol only`
+
 /** What a new start that did not ask fast says when the model it would run on (a parent's, a default, a config's) is a fast mode. */
 export const fastNotAsked = (model: string): string => `standard: ${model} is a fast mode, and this start did not ask fast`
 

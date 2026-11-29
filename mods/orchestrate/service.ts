@@ -109,7 +109,8 @@ export class Models extends Context.Service<
     /**
      * The fast mode of `model` (`provider/id[#variant]`) the session's host offers: the catalog's `<id>-fast`, a mode
      * of the same model, at `model`'s variant when the mode offers it, bare when it does not. A fast mode is its own.
-     * None when the host offers no fast mode of it (or not `model`). Only a start that asks fast runs on one.
+     * None when the host offers no fast mode of it (or not `model`), and for every Claude model, its fast modes too:
+     * fast is Codex Sol's only (owner, 2026-11-28). Only a start that asks fast runs on one.
      */
     readonly fast: (sessionID: string, model: string) => Effect.Effect<Option.Option<string>>
     /** The model a fast mode `model` is a mode of (`provider/<its modelID>[#variant]`); none for any other model. */
