@@ -72,7 +72,8 @@ const manualTransport = (client: RowsClient, base: string, root: string, child: 
         status: () => "idle", message: { list: () => [] },
         permission: { list: () => [] }, form: { list: () => [] },
       },
-      shell: { list: processes },
+      // The host's registry, read: the shells the fixture lists.
+      shell: { list: processes, sync: () => Effect.runPromise(Effect.void) },
       listen: (take) => { listeners.add(take); return () => { listeners.delete(take) } },
     }
     const view = mountRows(reads, base, root, child, transport)

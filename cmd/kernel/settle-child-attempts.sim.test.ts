@@ -9,6 +9,8 @@ import * as World from "../../sim/world.ts"
 import { CHILD_ROWS, readRows } from "../../mods/kernel/opencode/child-row.ts"
 import { rowView } from "../../mods/subagents/solid/owner-rows.ts"
 import { activeOf } from "../../mods/subagents/works.ts"
+import { ownedSessionOf, type Registry } from "../../mods/subagents/opencode/view.ts"
+import { subagents } from "../../mods/subagents/subagent-row.ts"
 import { lifecycleEnvelope, routedDelete } from "./lifecycle-envelope.fixture.ts"
 
 const { seeded } = simulationRunner("cmd/kernel/settle-child-attempts.sim.test.ts")
@@ -139,6 +141,20 @@ seeded("the direct tool distinguishes live work, diagnostics and ordered settlem
     const shell = (type: string, data: FixtureEvent["data"]) =>
       Queue.offer(events, lifecycleEnvelope(type, "evt_shell", world.now(), "", 0, { directory: WORK }, data)).pipe(Effect.andThen(world.advance(0)))
     const continued: string[][] = []
+    // The child's dock row at each boundary, as the real test replays it (its `traceRows`): with the registry read,
+    // the shell listed from its start to its exit, and with a registry the client has not read, which says no shell
+    // is gone.
+    const listed = new Set<string>()
+    const docked = { read: new Array<string>(), unread: new Array<string>() }
+    const dockOf = (answer: Parameters<typeof rowView>[0], registry: Registry) =>
+      subagents({ root, sessions: [ownedSessionOf(withShell, { messages: [] }, { id: withShell, parentID: root, time: { created: 1 } }, rowView(answer), registry)] }, root)
+        .map(({ state, update }) => Option.getOrElse(Option.liftPredicate("undetermined", () => update.startsWith("Undetermined:")), () => state))
+        .join(" ")
+    const dockPoint = Effect.gen(function* () {
+      const answer = yield* Effect.fromOption(Option.flatMap(yield* readOwned(withShell), ({ rows }) => Option.fromUndefinedOr(rows[0])))
+      docked.read.push(dockOf(answer, { shells: [...listed].map((id) => ({ id, command: "fixture" })), read: true }))
+      docked.unread.push(dockOf(answer, { shells: [], read: false }))
+    })
     const earlier: string[][] = []
     const readPoint = (trace: string[][], child: string, step: string, phase: string) => Effect.gen(function* () {
       const output = (yield* readChild(child)).output
@@ -161,25 +177,34 @@ seeded("the direct tool distinguishes live work, diagnostics and ordered settlem
     }
     yield* emit(type.start, 1, {}, WORK, withShell)
     yield* shell("shell.created", { info: { id: shellID, status: "running", metadata: { sessionID: withShell, background: true }, time: { started: world.now() } } })
+    listed.add(shellID)
     yield* readPoint(continued, withShell, "started", "Active/NoEnd")
     yield* emit(type.step, 2, { error: { type: "provider.content-filter" } }, WORK, withShell)
     yield* readPoint(continued, withShell, "diagnostic", "Active/NoEnd")
     yield* emit(type.fail, 3, { error: { type: "provider.content-filter" } }, WORK, withShell)
     yield* readPoint(continued, withShell, "failed", "ShellWork/Failed")
+    yield* dockPoint
     yield* shell("experimental.job.updated", { info: {
       id: "job_fixture", sessionID: withShell, kind: "shell", status: "completed", shellID, time: { started: world.now() },
     } })
     expect((yield* readChild(withShell)).output).toContain("continuing (shell still running)")
     yield* shell("shell.exited", { id: shellID })
+    listed.delete(shellID)
     yield* readPoint(continued, withShell, "exited", "ResultUndetermined/Failed")
+    yield* dockPoint
     expect((yield* readChild(withShell)).output).not.toContain("settled")
     const notice = { inboxID: "msg_shell", item: { type: "synthetic", payload: { metadata: { source: "shell", shellID } } } }
     yield* emit("session.inbox.enqueued", 4, notice, WORK, withShell)
     yield* readPoint(continued, withShell, "enqueued", "WakePending/Failed")
+    yield* dockPoint
     yield* emit(type.start, 5, {}, WORK, withShell)
     yield* readPoint(continued, withShell, "resumed", "Active/NoEnd")
+    yield* dockPoint
     yield* emit("session.inbox.delivered", 6, { inboxID: notice.inboxID }, WORK, withShell)
     yield* readPoint(continued, withShell, "delivered", "Active/NoEnd")
+    yield* dockPoint
+    // The child waits on its live shell, and the dock reads it so whether or not the registry was read.
+    expect(docked).toEqual({ read: ["waiting", "undetermined", "waiting", "working", "working"], unread: ["waiting", "undetermined", "waiting", "working", "working"] })
     yield* emit(type.end, 7, {}, WORK, withShell)
     yield* readPoint(continued, withShell, "succeeded", "Settled/Ok")
     yield* emit("session.inbox.enqueued", 4, notice, WORK, withShell)

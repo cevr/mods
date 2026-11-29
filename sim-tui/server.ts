@@ -550,8 +550,6 @@ export interface Options {
    * opens a session on its newest page; off by default, where it answers every message at once.
    */
   readonly pagedMessages?: boolean
-  /** shell.list answers a 503 to every read when "refused": a registry the client cannot read. Answered by default. */
-  readonly shellList?: "answered" | "refused"
 }
 
 /** How a played step ends: a step before the turn's last calls on, the last stops. */
@@ -1231,10 +1229,8 @@ export const make = (options: Options) => {
       ),
     "session.view": ({ sessionID, body }) => Effect.succeed(withSession(sessionID, (info) => view(sessionID, info, body.idle ?? -1))),
     // The running shells; with `exited=true`, the ended ones too (server/src/handlers/shell.ts).
-    "shell.list": ({ query }) => {
-      if (options.shellList === "refused") return Effect.succeed(failure(503, "SimTuiRefusedError", "the double refuses the shell registry"))
-      return Effect.succeed(json("shell.list", { location: catalogLocation, data: Array.from(shells.values()).filter((info) => info.status === "running" || query.get("exited") === "true") }))
-    },
+    "shell.list": ({ query }) =>
+      Effect.succeed(json("shell.list", { location: catalogLocation, data: Array.from(shells.values()).filter((info) => info.status === "running" || query.get("exited") === "true") })),
     // The background jobs (server/src/handlers/persistent-pty.ts → core job/list.ts): by owning session, with
     // `descendants` its subagents' too, by kind and by status; none until a background subagent starts.
     "job.list": ({ query }) => {

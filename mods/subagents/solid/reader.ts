@@ -12,7 +12,7 @@
 //   other session's object (and its `messages` array) as it was;
 // - the family of a root is one memo, shared by every computation in the
 //   process that reads it, and disposed once none reads it.
-import { createComputed, createMemo, createRoot, createSignal, getOwner, onCleanup, type Accessor } from "solid-js"
+import { createComputed, createMemo, createRoot, createSignal, getOwner, onCleanup, untrack, type Accessor } from "solid-js"
 import { Effect, Option } from "effect"
 import type { Family, Latch, Lifecycle, Message, OwnedRow, Session, Shell } from "../family.ts"
 import { familyOf, message, ownedSessionOf, read, sessionOf, shellsBySession, transcript, type Reads, type Registry, type Transcript } from "../opencode/view.ts"
@@ -180,21 +180,41 @@ function cachedReader(source: Source, bare: (reads: Reads, root: string, locatio
   }
 }
 
+/** An owner's answer and the shells the registry listed for its child when the answer first arrived. */
+type Answered = { readonly row: OwnedRow; readonly listed: ReadonlyArray<Shell> }
+
 export const readerWithOwner = (follow: FollowRows): FamilyReader => cachedReader((reads, root, location, ids) => {
-  const [owned, setOwned] = createSignal(new Map<string, OwnedRow>())
+  const [owned, setOwned] = createSignal(new Map<string, Answered>())
   const registry = registryOf(reads, location)
   const native = nativeSource(reads, registry)
+  // Each answer keeps the registry as it stood when it first arrived; a republished answer (its revision the same)
+  // keeps what its first arrival saw.
+  const answered = (held: ReadonlyMap<string, Answered>, row: OwnedRow): Answered =>
+    Option.getOrElse(
+      Option.filter(Option.fromUndefinedOr(held.get(row.child)), (kept) => kept.row.lifecycle?.revision === row.lifecycle?.revision),
+      () => ({ row, listed: untrack(() => registry(row.child).shells) }),
+    )
   createComputed(() => {
     const children = ids().filter((id) => id !== root)
     setOwned(new Map())
     if (children.length === 0) return
-    onCleanup(follow(reads, children, (next) => setOwned(new Map(next.map((row) => [row.child, row])))))
+    onCleanup(follow(reads, children, (next) => setOwned((held) => new Map(next.map((row) => [row.child, answered(held, row)])))))
   })
   return (id, told) => Option.match(Option.fromUndefinedOr(owned().get(id)), {
     onNone: () => native(id, told),
-    onSome: (row) => ownedSessionOf(id, told, reads.session.get(id), row, registry(id)),
+    onSome: ({ row, listed }) => ownedSessionOf(id, told, reads.session.get(id), row, standing(registry(id), listed)),
   })
 }, read)
+
+/**
+ * The registry an owner's answer is judged by: the shells it lists now, and those it listed when the answer arrived.
+ * A shell that leaves the registry after the answer is the answer's until a newer one replaces it (the answer shown
+ * stays through a refetch); one missing then and now is gone, once the registry is read.
+ */
+const standing = (now: Registry, listed: ReadonlyArray<Shell>): Registry => ({
+  shells: [...now.shells, ...listed.filter((shell) => !now.shells.some((current) => current.id === shell.id))],
+  read: now.read,
+})
 
 /**
  * The registry's running shells by session, read once for the native rows and the owned ones alike, and `read` once

@@ -1,7 +1,6 @@
 // The world the dock's lost-shell laws play on the simulated TUI (sim-tui/): a worker whose turn waits on a
 // blocking shell call, the owner's answer (the server's child-rows RPC) a stand-in that claims what each case says,
-// and what the dock shows of the worker once it read it (cmd/prime/prime-dock-lost-shell.sim.test.tsx,
-// cmd/prime/prime-dock-registry-unread.sim.test.tsx).
+// and what the dock shows of the worker once it read it (cmd/prime/prime-dock-lost-shell.sim.test.tsx).
 import { expect } from "bun:test"
 import { Effect, Option, Schema } from "effect"
 import { Phase } from "../../mods/kernel/child-lifecycle.ts"
@@ -28,18 +27,21 @@ export const HOUR = 3_600_000
 
 const read = Schema.decodeUnknownOption(Schema.Struct({ children: Schema.Array(Schema.String) }))
 /**
- * The owner's stand-in: every child answered with `claim`, a revision more on each read, never noticing the shell's
- * end; the run dated `age` before the double says it started.
+ * The owner's stand-in: every child answered with `claim`, a revision more on each read (or, `steady`, one revision
+ * until `restart`: an owner that observed nothing since), never noticing the shell's end; the run dated `age` before
+ * the double says it started.
  */
-const owner = (first: Claim, age = 0) => {
+const owner = (first: Claim, age = 0, steady = false) => {
   let revision = 0
+  let fresh = true
   let claim = first
   let source = Option.none<Double>()
   const startOf = (child: string) =>
     Option.getOrElse(Option.flatMap(Option.flatMap(source, (server) => server.info(child)), ({ time }) => Option.fromUndefinedOr(time.busy)), () => 0)
   const rpc: Rpc = (call) => {
     if (call.rpcID !== CHILD_ROWS.id || call.method !== "read") return Option.none()
-    revision += 1
+    revision += Number(fresh)
+    fresh = !steady
     return Option.map(read(call.input), ({ children }): RowsReply => ({
       rows: children.map((child) => ({
         child, at: startOf(child) - age, mark: MarkRead.cases.Unreadable.make({}), fact: RowFact.cases.NoFact.make({}),
@@ -55,6 +57,7 @@ const owner = (first: Claim, age = 0) => {
     // A restarted server's answer in place of the last: read afresh, a new revision.
     restart: (next: Claim) => {
       claim = next
+      fresh = true
     },
   }
 }
@@ -71,14 +74,12 @@ export type Play = {
   readonly lose: boolean
   readonly age?: number
   readonly restart?: Claim
-  /** Whether the double answers the shell registry's reads (`shellList`); answered by default. */
-  readonly shellList?: "answered" | "refused"
 }
 
 /** Starts the worker, its shell running; then, when `lose`, loses the shell's end. What the dock shows once it read it. */
 export const play = (boot: App.BootOptions, key: string, claim: Claim, options: Play) => {
   const stand = owner(claim, options.age)
-  return App.seed(boot, { key, seed: 1, model, title: () => "proof", rpc: stand.rpc, shellList: options.shellList }, (tui) =>
+  return App.seed(boot, { key, seed: 1, model, title: () => "proof", rpc: stand.rpc }, (tui) =>
     Effect.gen(function* () {
       stand.attach(tui.server)
       yield* tui.type("go")
@@ -94,6 +95,37 @@ export const play = (boot: App.BootOptions, key: string, claim: Claim, options: 
       // The turn still runs on its call: only the shell is gone.
       expect(tui.server.running(child)).toBe(true)
       return { ...shown(tui.text()), row: rowOf(tui.text()) }
+    }),
+  )
+}
+
+/**
+ * Starts the worker, its shell running, under an owner that answers one revision (`steady`); loses the shell's end;
+ * what the dock shows while the owner's answer stands, and once a newer answer (the same claim) replaces it.
+ */
+export const playRefetch = (boot: App.BootOptions, key: string, claim: Claim) => {
+  const stand = owner(claim, 0, true)
+  return App.seed(boot, { key, seed: 1, model, title: () => "proof", rpc: stand.rpc }, (tui) =>
+    Effect.gen(function* () {
+      stand.attach(tui.server)
+      const look = Effect.gen(function* () {
+        yield* tui.advance(1_000)
+        yield* tui.settle
+        return { ...shown(tui.text()), row: rowOf(tui.text()) }
+      })
+      yield* tui.type("go")
+      yield* tui.press({ name: "enter" })
+      yield* tui.until("the worker's shell runs", (frame) => shown(frame).listed)
+      const child = Option.getOrElse(Option.fromUndefinedOr(tui.server.children(tui.sessionID)[0]), () => "")
+      tui.server.lose(child)
+      const standing = yield* look
+      stand.restart(claim)
+      // A newer answer is read on the next host event: a prompt the root queues behind its running turn.
+      yield* tui.type("and then")
+      yield* tui.press({ name: "enter" })
+      const answered = yield* look
+      expect(tui.server.running(child)).toBe(true)
+      return { standing, answered }
     }),
   )
 }

@@ -5,12 +5,15 @@
 // whose shell still runs stays, its run thirty hours old. The owner's answer (the server's child-rows RPC) is the
 // test's stand-in, so each case says what that answer claims; after a restart the new server's answer is read afresh
 // (the sim cannot drop its client's event stream, so the restart is the owner's new answer and the registry's loss).
-// A registry the client cannot read is no answer: cmd/prime/prime-dock-registry-unread.sim.test.tsx.
+// An answer is judged by the registry as it stood when it arrived: a shell lost after it stays the answer's until a
+// newer answer replaces it (the answer shown stays through a refetch). A registry the client has not read is no
+// answer (mods/subagents works.ts `lostShell`); the TUI cannot show the dock before its location's registry is read,
+// so that case is read off the owner's rows in cmd/kernel/settle-child-attempts.sim.test.ts.
 // The stale row this answers: a worker listed `running bash …` 432 hours after its shell was gone.
 import { expect } from "bun:test"
 import { Effect } from "effect"
 import * as App from "../../sim-tui/app.ts"
-import { CONTINUES, GONE, HOUR, play, RUNS } from "./lost-shell-world.ts"
+import { CONTINUES, GONE, HOUR, play, playRefetch, RUNS } from "./lost-shell-world.ts"
 
 const FILE = "cmd/prime/prime-dock-lost-shell.sim.test.tsx"
 const { seeded } = App.runner(FILE, 1)
@@ -33,6 +36,17 @@ seeded("a worker whose shell still runs stays counted and listed, its run thirty
   play(BOOT, "long-shell", RUNS, { lose: false, age: 30 * HOUR }).pipe(
     Effect.tap((seen) =>
       Effect.sync(() => expect(seen).toEqual({ counted: true, listed: true, row: expect.stringMatching(/running bash b17-m2b\.sh · 30h/) })),
+    ),
+  ),
+)
+
+seeded("the answer shown stays through its shell's loss until a newer answer replaces it, which then drops the worker", () =>
+  playRefetch(BOOT, "refetch", CONTINUES).pipe(
+    Effect.tap((seen) =>
+      Effect.sync(() => {
+        expect(seen.standing).toMatchObject({ counted: true, listed: true })
+        expect(seen.answered).toEqual(GONE)
+      }),
     ),
   ),
 )
