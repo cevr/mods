@@ -768,6 +768,8 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
             messageID: request.messageID as ToolContext["messageID"],
             id: request.callID as ToolContext["id"],
             progress: () => Effect.void,
+            // A latched start runs the subagent tool alone, outside the registry: it has no other tool to call.
+            tool: { call: (name) => Effect.fail(new Tool.Error({ message: `orchestrate: a latched start cannot call ${name}` })) },
           }
           return subagent(
             {

@@ -229,13 +229,6 @@
     {
       "package": "packages/core",
       "file": "test/tool-shell.test.ts",
-      "test": "ShellTool conditional process substitution > conditional substitutions respect once",
-      "host": { "bash": "3.2.57" },
-      "reason": "`wait \"$!\"` on a process substitution needs bash 4.4 or later (tool-shell.test.ts `waits`, fork 20c90af2ce); the first bash on the Mac's PATH is 3.2.57"
-    },
-    {
-      "package": "packages/core",
-      "file": "test/tool-shell.test.ts",
       "test": "ShellTool conditional process substitution > conditional substitutions respect always",
       "host": { "bash": "3.2.57" },
       "reason": "`wait \"$!\"` on a process substitution needs bash 4.4 or later (tool-shell.test.ts `waits`, fork 20c90af2ce); the first bash on the Mac's PATH is 3.2.57"
@@ -250,42 +243,7 @@
     {
       "package": "packages/core",
       "file": "test/tool-shell.test.ts",
-      "test": "ShellTool ordinary shell syntax > PowerShell: ordinary syntax reuses approvals: $value = \"hello\"; Write-Output $value",
-      "host": { "missing": ["pwsh", "powershell"] },
-      "reason": "needs PowerShell: the test skips without pwsh or powershell on PATH (or SHELL_SCAN_PWSH); neither the Mac nor the workbox has one (measured 2026-11-22), so this PowerShell coverage runs on no host the gate runs on"
-    },
-    {
-      "package": "packages/core",
-      "file": "test/tool-shell.test.ts",
-      "test": "ShellTool ordinary shell syntax > PowerShell: ordinary syntax reuses approvals: if ($true) { Write-Output hello } else { Write-Output other }",
-      "host": { "missing": ["pwsh", "powershell"] },
-      "reason": "needs PowerShell: the test skips without pwsh or powershell on PATH (or SHELL_SCAN_PWSH); neither the Mac nor the workbox has one (measured 2026-11-22), so this PowerShell coverage runs on no host the gate runs on"
-    },
-    {
-      "package": "packages/core",
-      "file": "test/tool-shell.test.ts",
-      "test": "ShellTool ordinary shell syntax > PowerShell: ordinary syntax reuses approvals: foreach ($value in @('hello')) { Write-Output $value }",
-      "host": { "missing": ["pwsh", "powershell"] },
-      "reason": "needs PowerShell: the test skips without pwsh or powershell on PATH (or SHELL_SCAN_PWSH); neither the Mac nor the workbox has one (measured 2026-11-22), so this PowerShell coverage runs on no host the gate runs on"
-    },
-    {
-      "package": "packages/core",
-      "file": "test/tool-shell.test.ts",
-      "test": "ShellTool ordinary shell syntax > PowerShell: ordinary syntax reuses approvals: ForEach-Object { Write-Output hello }",
-      "host": { "missing": ["pwsh", "powershell"] },
-      "reason": "needs PowerShell: the test skips without pwsh or powershell on PATH (or SHELL_SCAN_PWSH); neither the Mac nor the workbox has one (measured 2026-11-22), so this PowerShell coverage runs on no host the gate runs on"
-    },
-    {
-      "package": "packages/core",
-      "file": "test/tool-shell.test.ts",
       "test": "ShellTool ordinary shell syntax > PowerShell: ordinary syntax reuses approvals: function Show-Value { Write-Output hello }; Show-Value",
-      "host": { "missing": ["pwsh", "powershell"] },
-      "reason": "needs PowerShell: the test skips without pwsh or powershell on PATH (or SHELL_SCAN_PWSH); neither the Mac nor the workbox has one (measured 2026-11-22), so this PowerShell coverage runs on no host the gate runs on"
-    },
-    {
-      "package": "packages/core",
-      "file": "test/tool-shell.test.ts",
-      "test": "ShellTool ordinary shell syntax > PowerShell: ordinary syntax reuses approvals: Write-Output `\n  hello",
       "host": { "missing": ["pwsh", "powershell"] },
       "reason": "needs PowerShell: the test skips without pwsh or powershell on PATH (or SHELL_SCAN_PWSH); neither the Mac nor the workbox has one (measured 2026-11-22), so this PowerShell coverage runs on no host the gate runs on"
     },

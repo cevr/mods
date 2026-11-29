@@ -1342,6 +1342,8 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
     messageID: SessionMessage.ID.make(messageID),
     id: Tool.CallID.make(call.id),
     progress: () => Effect.void,
+    // The host's `tool.call` (a tool calling another through the registry) is not modelled in the world.
+    tool: { call: (name) => Effect.fail(toolError(`sim: ${call.tool}'s call of ${name} is not modelled in the world`)) },
   })
 
   /** A plugin's tool (or a built-in one the world defines as a tool): its input decoded with its own schema, then its execute on the call's context. */
