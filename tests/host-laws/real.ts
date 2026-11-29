@@ -243,6 +243,7 @@ interface Embedded {
 const ClientAsk = Schema.fromJsonString(
   Schema.Union([
     Schema.Struct({ action: Schema.Literal("archive"), sessionID: Schema.String }),
+    Schema.Struct({ action: Schema.Literal("unarchive"), sessionID: Schema.String }),
     Schema.Struct({ action: Schema.Literal("form"), sessionID: Schema.String, key: Schema.String, value: Schema.String }),
     Schema.Struct({ action: Schema.Literal("cancel"), sessionID: Schema.String, inboxID: Schema.String }),
     Schema.Struct({ action: Schema.Literal("revert"), sessionID: Schema.String, messageID: Schema.String }),
@@ -254,6 +255,7 @@ type ClientAsk = typeof ClientAsk.Type
 const act = (opencode: Embedded, ask: ClientAsk) => {
   const client = <A>(request: () => Promise<A>) => Effect.tryPromise({ try: request, catch: (cause) => new RealRunFailed({ message: `the client did not ${ask.action}`, cause }) })
   if (ask.action === "archive") return client(() => opencode.session.update({ sessionID: ask.sessionID, archived: true }))
+  if (ask.action === "unarchive") return client(() => opencode.session.update({ sessionID: ask.sessionID, archived: false }))
   if (ask.action === "cancel") return client(() => opencode.session.inbox.cancel({ sessionID: ask.sessionID, inboxID: ask.inboxID }))
   if (ask.action === "revert") {
     return client(() => opencode.session.revert.stage({ sessionID: ask.sessionID, messageID: ask.messageID, files: false })).pipe(

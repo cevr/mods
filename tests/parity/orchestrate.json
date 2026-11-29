@@ -86,12 +86,6 @@
           "expects": 9,
           "carried": "simulated",
           "why": "the scenario's stand-in pool on the world's RPC and clock; the wakes' latch re-decides on the world's timers (host laws: rpc, subagent)"
-        },
-        {
-          "name": "its answer wakes the parent, and its row reads done",
-          "expects": 2,
-          "carried": "real",
-          "why": "the done row, read off the TUI's frame: sim-tui's to move"
         }
       ]
     },
@@ -110,6 +104,12 @@
       "file": "tests/idle-root.test.ts",
       "name": "is steered once, after its planner ends and the owner's draft clears, and names its wait",
       "by": "is steered once, after its implementor ends and the owner's draft clears, and names its wait"
+    },
+    {
+      "file": "tests/prime-latch.test.ts",
+      "name": "its answer wakes the parent, and its row reads done",
+      "by": "its answer wakes the parent, and its row leaves the dock with its count",
+      "why": "62873115: a done row no longer lingers (the owner's dock shows only work in flight); the renamed real test reads the answer and that the row and its count leave the dock (3 expects, the baseline's 2)"
     }
   ]
 }

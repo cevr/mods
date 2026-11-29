@@ -105,6 +105,8 @@ export const LAW = {
   removed: "a removed session publishes session.deleted once and is gone",
   archived:
     "a plugin's update does not archive a session (the plugin host drops `archived`); a client's archive publishes session.archived once, and archiving it again publishes nothing; a list with archived: false leaves it out and archived: true lists it",
+  unarchived:
+    "a client's unarchive of an archived session publishes session.unarchived once, and unarchiving it again publishes nothing; a list with archived: false lists it again",
   form: "a form a client creates for a session and answers publishes form.replied with the session and the answer",
   agent:
     "an agent a transform adds publishes agent.updated and is in the catalog; a session created with it and a model answers both, and its requests run on them",
@@ -185,7 +187,7 @@ export const DONE = "sim-law: done"
 
 /**
  * The probe's line asking the host's client (the TUI, the owner) to act, as only a client can: then the ask as
- * JSON, `{ "action": "archive", "sessionID" }`, `{ "action": "cancel", "sessionID", "inboxID" }` (take an inbox item back)
+ * JSON, `{ "action": "archive", "sessionID" }`, `{ "action": "unarchive", "sessionID" }`, `{ "action": "cancel", "sessionID", "inboxID" }` (take an inbox item back)
  * or `{ "action": "form", "sessionID", "key", "value" }` (create a
  * form of one string field `key` for the session and answer it `value`). The world's law run does it with the
  * world's own driver, the real run with the fork's SDK; the law waits for what the host does after.

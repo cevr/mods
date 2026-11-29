@@ -13,7 +13,9 @@
 //    what stays real are at least the baseline's.
 // 3. A name leaves its real file only in the commit that adds it to its
 //    simulated file, and a baseline name is retired only by a manifest line
-//    naming the law or the test that now carries its claim.
+//    naming the law or the test that now carries its claim: a law, a
+//    simulated test, or a test its own real file declares today with at
+//    least the baseline's expect() calls (a claim the product changed).
 //
 // A baseline count is the `expect(` calls in the test's body in the real file
 // at the baseline commit; this test checks the manifest's against it.
@@ -40,8 +42,16 @@ const Manifest = Schema.Struct({
       tests: Schema.Array(Schema.Struct({ name: Schema.String, expects: Schema.Number, carried: Carried, why: Schema.optional(Schema.String) })),
     }),
   ),
-  retired: Schema.Array(Schema.Struct({ file: Schema.String, name: Schema.String, by: Schema.String })),
+  retired: Schema.Array(Schema.Struct({ file: Schema.String, name: Schema.String, by: Schema.String, why: Schema.optional(Schema.String) })),
 })
+
+/**
+ * Whether a retired baseline name is carried: by a law or a simulated test (`carriers`), or by a test its own real
+ * file declares today (`real`, its names and their `expect()` calls) with at least the `recorded` calls the name had
+ * at the baseline, so a renamed real test never hides a dropped assertion.
+ */
+export const carried = (by: string, carriers: ReadonlySet<string>, real: ReadonlyMap<string, number>, recorded: number) =>
+  carriers.has(by) || (real.get(by) ?? -1) >= recorded
 
 /** A file's text, from opencode/. */
 const read = (file: string) =>
@@ -183,6 +193,19 @@ describe("no assertion lost", () => {
     }),
   )
 
+  it.live.layer(BunServices.layer)("a retired name is carried by a law or a simulated test, or by its real file's test today with at least its expect() calls", () =>
+    Effect.sync(() => {
+      const carriers = new Set(["a law", "a simulated test"])
+      const real = new Map([["renamed", 3], ["thinner", 1]])
+      expect(carried("a law", carriers, new Map(), 5)).toBe(true)
+      expect(carried("a simulated test", carriers, new Map(), 5)).toBe(true)
+      expect(carried("renamed", carriers, real, 2)).toBe(true)
+      expect(carried("renamed", carriers, real, 3)).toBe(true)
+      expect(carried("thinner", carriers, real, 2)).toBe(false)
+      expect(carried("missing", carriers, real, 0)).toBe(false)
+    }),
+  )
+
   it.live.layer(BunServices.layer)("every baseline name exists today where the manifest says", () =>
     Effect.gen(function* () {
       for (const manifest of yield* manifests) expect(yield* misplaced(manifest)).toEqual([])
@@ -230,7 +253,6 @@ describe("no assertion lost", () => {
       Effect.gen(function* () {
         const all = yield* manifests
         const entries = all.flatMap((manifest) => manifest.entries)
-        const retired = all.flatMap((manifest) => manifest.retired)
         for (const { baseline, entries: own } of all)
         for (const [file, entry] of own)
           for (const item of entry.tests.filter((each) => each.carried === "simulated")) {
@@ -248,7 +270,12 @@ describe("no assertion lost", () => {
           }
         const simulatedNames = yield* Effect.forEach(entries, ([, entry]) => read(entry.simulated).pipe(Effect.map(declared)))
         const carriers = new Set([...NAMES, ...simulatedNames.flat()])
-        for (const item of retired) expect({ name: item.name, carriedBy: carriers.has(item.by) }).toEqual({ name: item.name, carriedBy: true })
+        for (const { baseline, retired } of all)
+          for (const item of retired) {
+            const recorded = expects(yield* at(baseline, item.file)).get(item.name) ?? 0
+            const real = expects(yield* readReal(item.file))
+            expect({ name: item.name, carriedBy: carried(item.by, carriers, real, recorded) }).toEqual({ name: item.name, carriedBy: true })
+          }
       }),
     hangGuard("process-fixture"),
   )

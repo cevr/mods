@@ -17,6 +17,7 @@ import { type RunTable, unitsOf } from "../run-table.ts"
 import { RunTables } from "../service.ts"
 import * as RunScript from "./run-tables.ts"
 import { hangGuard } from "../../../tests/hang-guard.ts"
+import { RENAMED } from "../../../../skills/orchestrate/scripts/transition.ts"
 
 /** `parts` joined as one path. */
 const join = (...parts: ReadonlyArray<string>) => parts.join("/")
@@ -185,6 +186,7 @@ const plumbing = (repo: string) => {
 
 type Graph = ReturnType<typeof plumbing>
 
+/** The states a log holds: `plan` only in an old run's log, read through the skill's renamed table. */
 const STATES = ["plan", "implement", "ready", "verify", "merged", "blocked", "dropped"]
 const VERDICTS = ["accepted", "changes", "stuck"]
 /** The merged state a log writes, with its commit. */
@@ -208,7 +210,8 @@ const newestOf = <A extends { readonly round: number }>(entries: ReadonlyArray<A
 
 /** Done 1's rule: the reference model of a unit's state and verdict, from its history and what the default branch holds. */
 const expected = (history: History, reach: ReadonlySet<string>) => {
-  const logged = Option.match(Arr.last(history.log), { onNone: () => "?", onSome: (last) => writtenState(last.state) })
+  // An old run's retired state (`plan`) reads as the state it was renamed to.
+  const logged = Option.match(Arr.last(history.log), { onNone: () => "?", onSome: (last) => writtenState(RENAMED[last.state] ?? last.state) })
   const verdict = Option.match(newestOf(history.findings), { onNone: () => "", onSome: (found) => `${found.verdict} r${found.round}` })
   if (logged === "dropped" || logged.startsWith("merged")) return { state: logged, verdict }
   const merged = Option.filter(newestOf(history.requests), (request) => reach.has(request.full))

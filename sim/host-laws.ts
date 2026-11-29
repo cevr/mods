@@ -84,6 +84,7 @@ export interface Probe {
 /** What a law asks the host's client to do. */
 export const ClientAsk = Schema.Union([
   Schema.Struct({ action: Schema.Literal("archive"), sessionID: Schema.String }),
+  Schema.Struct({ action: Schema.Literal("unarchive"), sessionID: Schema.String }),
   Schema.Struct({ action: Schema.Literal("form"), sessionID: Schema.String, key: Schema.String, value: Schema.String }),
   Schema.Struct({ action: Schema.Literal("cancel"), sessionID: Schema.String, inboxID: Schema.String }),
   Schema.Struct({ action: Schema.Literal("revert"), sessionID: Schema.String, messageID: Schema.String }),
@@ -794,6 +795,33 @@ export const LAWS: ReadonlyArray<Law> = [
         yield* ensure(live.includes(kept.id) && !live.includes(session.id), "a list with archived: false did not leave out only the archived session")
         const gone = yield* listed(true)
         yield* ensure(gone.includes(session.id) && !gone.includes(kept.id), "a list with archived: true did not list only the archived session")
+      }),
+  },
+  {
+    name: LAW.unarchived,
+    operations: ["event.subscribe", "session.list"],
+    // Wakes owes an archived session's parked letters again once a client brings it back (session.unarchived).
+    check: (ctx, probe) =>
+      Effect.gen(function* () {
+        const session = yield* fresh(ctx)
+        const archived = yield* Ref.make(0)
+        const unarchived = yield* Ref.make(0)
+        const count = (ref: Ref.Ref<number>) => (event: { readonly data: { readonly sessionID: string } }) =>
+          Effect.when(Ref.update(ref, (n) => n + 1), Effect.succeed(event.data.sessionID === session.id))
+        yield* Effect.forkScoped(ctx.event.subscribe({ types: ["session.archived"] }).pipe(Stream.runForEach(count(archived))), { startImmediately: true })
+        yield* Effect.forkScoped(ctx.event.subscribe({ types: ["session.unarchived"] }).pipe(Stream.runForEach(count(unarchived))), { startImmediately: true })
+        yield* probe.client({ action: "unarchive", sessionID: session.id })
+        yield* settle
+        yield* ensure((yield* Ref.get(unarchived)) === 0, "unarchiving a session never archived published session.unarchived")
+        yield* probe.client({ action: "archive", sessionID: session.id })
+        yield* waitFor(Ref.get(archived).pipe(Effect.map((n) => n > 0)), "the client's archive published no session.archived")
+        yield* probe.client({ action: "unarchive", sessionID: session.id })
+        yield* waitFor(Ref.get(unarchived).pipe(Effect.map((n) => n > 0)), "the client's unarchive published no session.unarchived")
+        yield* probe.client({ action: "unarchive", sessionID: session.id })
+        yield* settle
+        yield* ensure((yield* Ref.get(unarchived)) === 1, `unarchiving twice published session.unarchived ${yield* Ref.get(unarchived)} times`)
+        const live = yield* ctx.session.list({ archived: false, order: "desc", limit: 100 }).pipe(Effect.map((page) => page.data.map((info) => info.id)))
+        yield* ensure(live.includes(session.id), "a list with archived: false did not list the unarchived session")
       }),
   },
   {
