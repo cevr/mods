@@ -1,0 +1,244 @@
+// A reply's table on a narrow pane, on the pinned opentui: a MarkdownRenderable
+// in opentui's test renderer, fitted by `fitTables` and hooked by `attach` as
+// Prose fits and hooks the host's Markdown. A table whose grid does not fit
+// draws as one entry per row, a cell per line after its header; a table that
+// fits draws the grid exactly as an unfitted Markdown does; a resize switches
+// the form in the very frame that shows the new width; a streamed table never
+// shows its grid while narrow; the list's text copies as it reads.
+import { describe, expect } from "bun:test"
+import {
+  createMarkdownCodeBlockRenderer,
+  MarkdownRenderable,
+  RGBA,
+  SyntaxStyle,
+  TextAttributes,
+  TextRenderable,
+  type CapturedSpan,
+} from "@opentui/core"
+import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing"
+import { Effect, Option, Schedule } from "effect"
+import { effectTest } from "../../../sim-tui/effect-test.ts"
+import { hangGuard } from "../../../tests/hang-guard.ts"
+import { attach, type Look } from "./emphasis.ts"
+import { fitTables, naturalWidth } from "./table.ts"
+
+const PASSES = 400
+const POLL = "20 millis"
+
+const SUCCESS = RGBA.fromHex("#22aa44")
+const ERROR = RGBA.fromHex("#dd3333")
+const GROUND = RGBA.fromHex("#113322")
+const CODE = RGBA.fromHex("#00ff00")
+
+const look: Look = {
+  chip: (pill) => ({ fg: Option.getOrElse(Option.as(Option.filter(Option.some(pill.word.tone), (tone) => tone === "error"), ERROR), () => SUCCESS), bg: GROUND, attributes: 0 }),
+  mark: () => SUCCESS,
+}
+
+const TABLE = [
+  "Before the table.",
+  "",
+  "| unit | state | note |",
+  "|---|---|---|",
+  "| **draw** | [[Failed: 3 tests]] | see `bun test` output |",
+  "| lint | [[Done]] | clean |",
+  "",
+  "After the table.",
+].join("\n")
+
+/** The list the table draws as on a narrow pane, line by line. */
+const LIST = [
+  "Before the table.",
+  "",
+  "unit: draw",
+  "state:  ✗ Failed: 3 tests",
+  "note: see bun test output",
+  "",
+  "unit: lint",
+  "state:  ✓ Done",
+  "note: clean",
+  "",
+  "After the table.",
+]
+
+const NARROW = 40
+const WIDE = 90
+
+const renderer = (width: number) =>
+  Effect.acquireRelease(
+    Effect.promise(() => createTestRenderer({ width, height: 24 })),
+    (setup) => Effect.promise(() => setup.dispose()),
+  )
+
+/** A Markdown as the host's ui.Markdown makes it; `fit` fits its tables and draws its emphasis, as Prose does. */
+const markdown = (setup: TestRendererSetup, options: { readonly content: string; readonly streaming: boolean; readonly fit: boolean }) => {
+  const syntaxStyle = SyntaxStyle.fromStyles(
+    {
+      default: { fg: RGBA.fromHex("#ffffff") },
+      "markup.raw": { fg: CODE },
+      "markup.strong": { fg: RGBA.fromHex("#ffffff"), bold: true },
+      "markup.heading": { fg: RGBA.fromHex("#ffffff"), bold: true },
+    },
+    setup.renderer.nativeScene,
+  )
+  const made = new MarkdownRenderable(setup.renderer, {
+    syntaxStyle,
+    conceal: true,
+    streaming: options.streaming,
+    content: options.content,
+    tableOptions: { style: "grid", cellPaddingX: 1 },
+  })
+  setup.renderer.root.add(made)
+  attach(made, look)
+  if (options.fit) fitTables(made)
+  return made
+}
+
+const until = (setup: TestRendererSetup, ready: (frame: string) => boolean) =>
+  Effect.promise(() => setup.renderOnce()).pipe(
+    Effect.map(() => setup.captureCharFrame()),
+    Effect.filterOrFail(ready, () => "the frame never showed it"),
+    Effect.retry({ schedule: Schedule.spaced(POLL), times: PASSES }),
+    Effect.orDie,
+  )
+
+const lines = (frame: string) => {
+  const all = frame.split("\n").map((line) => line.trimEnd())
+  while (all.at(-1) === "") all.pop()
+  return all
+}
+
+/** Whether a frame draws a grid: any box-drawing border. */
+const grid = (frame: string) => /[┌┐└┘│─├┤┬┴┼]/.test(frame)
+
+const spanOf = (setup: TestRendererSetup, text: string) =>
+  Option.fromNullishOr(
+    setup
+      .captureSpans()
+      .lines.flatMap((line): ReadonlyArray<CapturedSpan> => line.spans)
+      .find((span) => span.text.includes(text)),
+  )
+const channels = (color: { readonly r: number; readonly g: number; readonly b: number }) => [color.r, color.g, color.b].map((value) => Math.round(value * 255))
+
+describe("a reply's table fits its pane", () => {
+  effectTest(
+    "the rule: the grid's natural width is its widest cells, their padding and the vertical borders",
+    Effect.sync(() => {
+      const cell = (text: string) => [{ __isChunk: true as const, text }]
+      const content = [
+        [cell("a"), cell("bbb")],
+        [cell("cc"), cell("d")],
+      ]
+      expect(naturalWidth(content, { paddingX: 1, borders: true, outerBorder: true, columnGap: 0 })).toBe(2 + 2 + 3 + 2 + 3)
+      expect(naturalWidth(content, { paddingX: 0, borders: false, outerBorder: false, columnGap: 2 })).toBe(2 + 3 + 2)
+    }),
+    hangGuard("unit-law"),
+  )
+
+  effectTest(
+    "narrow: one entry per row, each cell on its line after its header, a blank line between rows, styling kept",
+    Effect.gen(function* () {
+      const setup = yield* renderer(NARROW)
+      markdown(setup, { content: TABLE, streaming: false, fit: true })
+      const frame = yield* until(setup, (shown) => shown.includes("After") && shown.includes("Done"))
+      expect(lines(frame)).toEqual(LIST)
+      expect(grid(frame)).toBe(false)
+      const bold = (text: string) => Option.map(spanOf(setup, text), (span) => (span.attributes & TextAttributes.BOLD) !== 0)
+      expect(bold("state:")).toEqual(Option.some(true))
+      expect(bold("draw")).toEqual(Option.some(true))
+      expect(Option.map(spanOf(setup, "bun test"), (span) => channels(span.fg))).toEqual(Option.some(channels(CODE)))
+      const pill = spanOf(setup, " ✗ Failed: 3 tests ")
+      expect(Option.map(pill, (span) => [channels(span.fg), channels(span.bg)])).toEqual(Option.some([channels(ERROR), channels(GROUND)]))
+    }).pipe(Effect.scoped),
+    hangGuard("local-pair"),
+  )
+
+  effectTest(
+    "wide: the grid exactly as an unfitted Markdown draws it",
+    Effect.gen(function* () {
+      const fitted = yield* renderer(WIDE)
+      markdown(fitted, { content: TABLE, streaming: false, fit: true })
+      const plain = yield* renderer(WIDE)
+      markdown(plain, { content: TABLE, streaming: false, fit: false })
+      const ready = (shown: string) => shown.includes("After") && shown.includes("Done")
+      const want = yield* until(plain, ready)
+      const got = yield* until(fitted, ready)
+      expect(grid(got)).toBe(true)
+      expect(got).toBe(want)
+    }).pipe(Effect.scoped),
+    hangGuard("local-pair"),
+  )
+
+  effectTest(
+    "a resize switches the form in the first frame at the new width, both ways",
+    Effect.gen(function* () {
+      const setup = yield* renderer(WIDE)
+      markdown(setup, { content: TABLE, streaming: false, fit: true })
+      const wide = yield* until(setup, (shown) => shown.includes("After") && shown.includes("Done"))
+      expect(grid(wide)).toBe(true)
+      for (const _ of [1, 2]) {
+        setup.resize(NARROW, 24)
+        yield* Effect.promise(() => setup.renderOnce())
+        expect(lines(setup.captureCharFrame())).toEqual(LIST)
+        setup.resize(WIDE, 24)
+        yield* Effect.promise(() => setup.renderOnce())
+        expect(setup.captureCharFrame()).toBe(wide)
+      }
+    }).pipe(Effect.scoped),
+    hangGuard("local-pair"),
+  )
+
+  effectTest(
+    "streamed while narrow: the grid while it fits, the list from the first frame it does not, never the grid again",
+    Effect.gen(function* () {
+      const setup = yield* renderer(NARROW)
+      const made = markdown(setup, { content: "", streaming: true, fit: true })
+      // The first row's grid is 6 + 21 + 2 + 4 wide plus its note: it outgrows 40 cells once the note reads "see `bun t".
+      const overflows = (shown: string) => shown.includes("see `bun t")
+      const wrong: Array<string> = []
+      for (let end = 1; end <= TABLE.length; end += 3) {
+        const shown = TABLE.slice(0, end)
+        made.content = shown
+        yield* Effect.promise(() => setup.renderOnce())
+        const frame = setup.captureCharFrame()
+        // The list, and no grid, exactly when the grid would overflow.
+        const listed = frame.includes("unit: draw") && !grid(frame)
+        if (listed !== overflows(shown)) wrong.push(`${end}: listed ${listed}`)
+      }
+      made.content = TABLE
+      made.streaming = false
+      const frame = yield* until(setup, (shown) => lines(shown).join("\n") === LIST.join("\n"))
+      expect(wrong).toEqual([])
+      expect(lines(frame)).toEqual(LIST)
+    }).pipe(Effect.scoped),
+    hangGuard("local-pair"),
+  )
+
+  effectTest(
+    "a block renderer the host sets later is wrapped, so the tables stay fitted and its code blocks still render",
+    Effect.gen(function* () {
+      const setup = yield* renderer(NARROW)
+      const made = markdown(setup, { content: `${TABLE}\n\n\`\`\`demo\nx\n\`\`\``, streaming: false, fit: true })
+      const host = createMarkdownCodeBlockRenderer({ demo: () => new TextRenderable(setup.renderer, { content: "DEMO BLOCK" }) })
+      made.renderBlock = host
+      expect(made.renderBlock).toBe(host)
+      const frame = yield* until(setup, (shown) => shown.includes("DEMO BLOCK") && shown.includes("After"))
+      expect(lines(frame)).toEqual([...LIST, "", "DEMO BLOCK"])
+    }).pipe(Effect.scoped),
+    hangGuard("local-pair"),
+  )
+
+  effectTest(
+    "the list copies as it reads",
+    Effect.gen(function* () {
+      const setup = yield* renderer(NARROW)
+      markdown(setup, { content: TABLE, streaming: false, fit: true })
+      yield* until(setup, (shown) => shown.includes("After") && shown.includes("Done"))
+      yield* Effect.promise(() => setup.mockMouse.drag(0, 2, 12, 4))
+      yield* Effect.promise(() => setup.renderOnce())
+      const text = Option.map(Option.fromNullishOr(setup.renderer.getSelection()), (selection) => selection.getSelectedText())
+      expect(text).toEqual(Option.some("unit: draw\nstate:  ✗ Failed: 3 tests \nnote: see bun"))
+    }).pipe(Effect.scoped),
+    hangGuard("local-pair"),
+  )
+})
