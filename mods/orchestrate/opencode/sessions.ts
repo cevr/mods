@@ -80,6 +80,10 @@ export const layer = (get: Get, messages: Messages, inDirectory: InDirectory = (
       if (result._tag === "Unreadable" || result.mark.cancelledAt !== undefined || result.mark.failed !== undefined) return undefined
       return result.mark.opensAt
     }, orNone),
+    withdrawnOf: Effect.fn("Sessions.withdrawnOf")(function* (sessionID: string) {
+      const result = readMark({ [MARK_KEY]: (yield* get(sessionID)).latch })
+      return result._tag === "Readable" && Option.isSome(Option.fromUndefinedOr(result.mark.cancelledAt))
+    }, Effect.catchCause(() => Effect.succeed(false))),
     directoryOf: Effect.fn("Sessions.directoryOf")(function* (sessionID: string) {
       return (yield* get(sessionID)).directory || undefined
     }, orNone),

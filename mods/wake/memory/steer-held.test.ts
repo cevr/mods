@@ -3,7 +3,7 @@
 // for steering"): a latched subagent start whose parent is itself held can be
 // withdrawn or moved to another model by its parent, by any session above
 // it, and by the owner (a root session, or no session at all: the TUI and
-// `opencode api`), from this directory's server or another's over the shared
+// `bun cmd/wake/steer.ts`), from this directory's server or another's over the shared
 // store; a sibling, a cousin, the child itself or a child of the parent's
 // cannot. Model-based: random sequences of steps (start latched, parent held,
 // an ancestor withdraws, the owner withdraws from another session, a
@@ -105,6 +105,9 @@ const world = () => {
     opened: new Array<Latch>(),
   }
   w.opener.answer = (latch): Opened => {
+    // As orchestrate's opener: the child's mark is read again just before the start, so a withdrawal that landed
+    // while it decided never lets it run (mods/orchestrate/model.ts `decideOpen`).
+    if (Option.isSome(Option.fromNullishOr(w.sessions.children.get(latch.child)?.mark?.cancelledAt))) return { outcome: "failed", message: "withdrawn before it opened" }
     if (w.pool.open || latch.subagent.model === OPUS) {
       w.opened.push(latch)
       return { outcome: "opened" }
@@ -289,6 +292,33 @@ describe("a held start steered from outside", () => {
       const again = yield* Effect.flip(servers.here.model.withdraw(latched.child, PARENT))
       expect(again.reason).toContain("has no waiting start")
       expect(withdrawals(w)).toHaveLength(1)
+    }).pipe(Effect.scoped),
+  )
+
+  it.effect("a withdrawal landing while the opener decides its start never lets it run, and the parent hears once", () =>
+    Effect.gen(function* () {
+      const { w, servers, latched } = yield* host
+      w.pool.open = true
+      const steered = new Array<unknown>()
+      // The owner's call lands from the other server while the opener is still deciding this start.
+      w.opener.deciding = () =>
+        Effect.suspend(() => {
+          w.opener.deciding = () => Effect.void
+          return Effect.map(Effect.exit(servers.there.model.withdraw(latched.child, OTHER_ROOT)), (exit) => void steered.push(exit))
+        })
+      yield* TestClock.adjust(3 * MINUTE)
+      yield* settle
+      expect(w.opener.asked).toHaveLength(1)
+      expect(steered).toEqual([Exit.succeed({ id: latched.id, parent: PARENT })])
+      expect(w.opened).toEqual([])
+      expect(w.store.entries.has(latched.id)).toBe(false)
+      expect(w.jobs.jobs.has(titleOf(latched.id))).toBe(false)
+      expect(w.sessions.children.get(latched.child)?.mark?.cancelledAt).toBeNumber()
+      expect(withdrawals(w)).toHaveLength(1)
+      // Nothing asks again: the latch went with the withdrawal.
+      yield* TestClock.adjust(30 * MINUTE)
+      expect(w.opener.asked).toHaveLength(1)
+      expect(w.opened).toEqual([])
     }).pipe(Effect.scoped),
   )
 

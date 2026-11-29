@@ -700,6 +700,9 @@ export const layer = (config: Config) =>
         }
         const started = events.find((event) => event._tag === "SubagentStarted")
         if (started === undefined) return { outcome: "opened" }
+        // A withdrawal that landed while this start was decided (the wakes dropped its latch and marked its child
+        // cancelled) never lets it run: the mark is read again here, just before the start.
+        if (yield* sessions.withdrawnOf(latch.child)) return { outcome: "failed", message: "orchestrate: its start was withdrawn before it opened" }
         yield* log.append(CallLine.started(started, yield* at, asked))
         const on = started.model ?? latch.model
         const failed = yield* latches

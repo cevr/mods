@@ -58,6 +58,8 @@ export class Sessions extends Context.Service<
     readonly stoppedOf: (sessionID: string) => Effect.Effect<boolean>
     /** When the session, a latched child that will still open, opens (epoch ms); none once it opened, was cancelled or failed. */
     readonly latchOf: (sessionID: string) => Effect.Effect<number | undefined>
+    /** Whether the session is a latched child whose start was withdrawn: its mark reads cancelled. A session it cannot read was not. */
+    readonly withdrawnOf: (sessionID: string) => Effect.Effect<boolean>
     /** The directory the session works in. */
     readonly directoryOf: (sessionID: string) => Effect.Effect<string | undefined>
     /** The text of the session's last answer: its newest assistant message's text parts, joined. */

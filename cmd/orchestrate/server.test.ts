@@ -916,6 +916,21 @@ describe("a latch", () => {
       }),
     ))
 
+  test("a child whose start was withdrawn while it was decided is never started", () =>
+    scenario(
+      Effect.gen(function* () {
+        const kept: Array<LatchAsk & { readonly child: string }> = []
+        const plugin = yield* start({ now: WEDNESDAY }, { model, pool: held, kept })
+        yield* plugin.call("subagent", "root", { agent: "explore", description: "look", prompt: "find it" })
+        // The wakes dropped the latch and marked its child cancelled (a withdrawal) after they asked this open.
+        const withdrawn = { parentID: "root", latch: { hold: "pace", reason: "held", opensAt: now + 600_000, at: now, cancelledAt: now + 1 } }
+        const later = yield* start({ now: WEDNESDAY }, { model, sessions: { ses_latched1: withdrawn } })
+        expect(yield* later.open(latchOf(kept[0]!))).toEqual({ outcome: "failed", message: "orchestrate: its start was withdrawn before it opened" })
+        expect(later.ran).toEqual([])
+        expect(later.logged()).toEqual([])
+      }),
+    ))
+
   test("a child that already started is not started twice; one that will not start fails the latch; a malformed latch fails", () =>
     scenario(
       Effect.gen(function* () {
