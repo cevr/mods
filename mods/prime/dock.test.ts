@@ -2,7 +2,8 @@
 // and, over random key sequences with tabs and rows coming and going, that the
 // keys are always in exactly one place that exists.
 import { describe, expect, test } from "bun:test"
-import { enter, follow, position, RESTING, settle, step, type DockKey, type DockState, type DockView } from "./dock.ts"
+import { Array as Arr, Option } from "effect"
+import { caretRow, enter, follow, position, RESTING, settle, step, type DockKey, type DockState, type DockView } from "./dock.ts"
 
 const view = (rows: Record<string, number>): DockView => ({ tabs: Object.keys(rows), rows: (tab) => rows[tab] ?? 0 })
 const SIX = view({ subagents: 3, shells: 0, queue: 10, jobs: 1, wakes: 2, monitors: 0 })
@@ -15,6 +16,12 @@ describe("the dock's caret", () => {
     expect(step(tabs, "up", SIX).focus).toEqual({ at: "composer" })
     expect(step(tabs, "escape", SIX).focus).toEqual({ at: "composer" })
     expect(enter(RESTING, view({}))).toEqual(RESTING)
+  })
+
+  test("Down again after Escape starts on the subagents, the rows the dock showed meanwhile, whatever tab was left", () => {
+    const left = press(enter(RESTING, SIX), ["left", "escape"])
+    expect(left.tab).toBe("monitors")
+    expect(enter(left, SIX)).toEqual({ focus: { at: "tabs" }, tab: "subagents" })
   })
 
   test("←/→ walk the tabs, round from either end; the rows below are the tab's", () => {
@@ -61,15 +68,17 @@ const random = (seed: number) => () => {
   return ((t ^ (t >>> 14)) >>> 0) / 4294967296
 }
 
-const KEYS: ReadonlyArray<DockKey | "enter" | "change"> = ["down", "up", "left", "right", "escape", "enter", "change"]
+const KEYS: Arr.NonEmptyReadonlyArray<DockKey | "enter" | "change"> = ["down", "up", "left", "right", "escape", "enter", "change"]
 const ALL_TABS = ["subagents", "shells", "queue", "jobs", "wakes", "monitors"]
 
 describe("the dock's caret over random key sequences", () => {
   test("is always in exactly one of the composer, the tab line of a tab that shows, or a row that exists", () => {
     for (let seed = 1; seed <= 300; seed++) {
       const next = random(seed)
-      const pick = <T,>(items: ReadonlyArray<T>): T => items[Math.floor(next() * items.length)] as T
-      const fresh = () => view(Object.fromEntries(ALL_TABS.filter(() => next() < 0.7).map((tab) => [tab, Math.floor(next() * 12)])))
+      const pick = <T,>(items: Arr.NonEmptyReadonlyArray<T>): T => Option.getOrElse(Arr.get(items, Math.floor(next() * items.length)), () => Arr.headNonEmpty(items))
+      const entry = (tab: string): ReadonlyArray<readonly [string, number]> =>
+        Option.match(Option.liftPredicate(tab, () => next() < 0.7), { onNone: () => [], onSome: (shown) => [[shown, Math.floor(next() * 12)]] })
+      const fresh = () => view(Object.fromEntries(ALL_TABS.flatMap(entry)))
       let shown = fresh()
       let state = RESTING
       for (let move = 0; move < 60; move++) {
@@ -81,7 +90,7 @@ describe("the dock's caret over random key sequences", () => {
         const drawn = settle(state, shown)
         if (key !== "change") expect(drawn, `seed ${seed} move ${move} ${key}`).toEqual(state)
         const where = drawn.focus
-        const context = `seed ${seed} move ${move} ${JSON.stringify({ drawn, tabs: shown.tabs })}`
+        const context = `seed ${seed} move ${move}: ${where.at} ${String(caretRow(drawn))} on ${drawn.tab} of [${shown.tabs.join(", ")}]`
         if (where.at !== "composer") expect(shown.tabs, context).toContain(drawn.tab)
         if (where.at === "row") {
           expect(where.row, context).toBeGreaterThanOrEqual(0)

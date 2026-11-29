@@ -16,7 +16,7 @@ import { Array as Arr, Option } from "effect"
 import { createEffect, createMemo, Index, Show } from "solid-js"
 import { NO_CARET } from "../dock.ts"
 import { CAP } from "../rows.ts"
-import { CaretMark, useWindow, Where, type BodyProps } from "./dock.tsx"
+import { caretEntry, CaretMark, useWindow, Where, type BodyProps } from "./dock.tsx"
 import type { QueueReading } from "./host.ts"
 
 /** The tab's id among the dock's. */
@@ -38,11 +38,13 @@ export function QueueTab(props: BodyProps) {
   const reading = props.host.queue(() => Option.some(props.sessionID))
   const lines = createMemo(() => planOf(reading()))
   const items = createMemo(() => itemLines(lines()))
-  const at = () => Option.getOrElse(Option.flatMap(Option.fromUndefinedOr(props.caret()), (selected) => Arr.get(items(), selected)), () => -1)
+  /** The caret's item's own line. */
+  const caretLine = () => caretEntry(props.caret(), items())
+  const at = () => Option.getOrElse(caretLine(), () => -1)
 
   const highlighted = () => Option.filter(Arr.get(lines(), at()), (line): line is ItemLine => line.kind === "item")
 
-  // The highlighted item's answer form, with its block whole; the panel steps aside for it.
+  // The highlighted item's answer form, with its block whole; the dock gives the keys back for it.
   const answer = () =>
     Option.map(
       Option.flatMap(reading(), (shown) =>
@@ -80,14 +82,14 @@ export function QueueTab(props: BodyProps) {
         onNone: () => [],
         onSome: (line) => [
           { label: "answer", shortcut: "enter", bind: "return", run: () => void answer() },
-          ...(Option.isSome(line.session) ? [{ label: "session", shortcut: "ctrl+o", bind: "ctrl+o", run: session }] : []),
+          ...Arr.filter([{ label: "session", shortcut: "ctrl+o", bind: "ctrl+o", run: session }], () => Option.isSome(line.session)),
         ],
       }),
     ),
   )
 
   // The window of CAP lines that holds the caret's item line.
-  const first = useWindow(() => (at() < 0 ? undefined : at()), () => lines().length)
+  const first = useWindow(caretLine, () => lines().length)
   const shown = createMemo(() => lines().slice(first(), first() + CAP))
 
   const color = (tone: Tone): RGBA => {

@@ -7,18 +7,18 @@
 // - `<label>-started`: the three workers run, the parent waits;
 // - `<label>-clicked`: after a click on the `├ Started Fix money parsing` row;
 // - `<label>-returned`: after Up from there;
-// - `<label>-picker`: after Down on the empty prompt;
-// - `<label>-child`: after Enter in the picker;
+// - `<label>-picker`: after Down twice on the empty prompt (the dock's caret on the first worker's row);
+// - `<label>-child`: after Enter on that row;
 // - `<label>-sibling`: after Right in that subagent;
 // - `<label>-parent`: after Up from there;
-// - `<label>-dock`: after a click on the dock's `◆ 3 subagents`;
-// - `<label>-phone`: the picker closed, resized to a portrait phone's 48 columns;
+// - `<label>-dock`: after a click on the dock's `◆ 3 subagents` (the caret on its tab line);
+// - `<label>-phone`: the prompt holding the keys again, resized to a portrait phone's 48 columns;
 // - `<label>-restored`: resized back to 106 columns.
 // Each frame is a `.txt` of its text and a `.json` of its styled lines.
 import { Deferred, Effect, Schedule, Stream } from "effect"
 import { readFileSync, writeFileSync } from "node:fs"
 import { Llm, OpenCodeDriver } from "./test-driver.ts"
-import { DOCK_COUNT, dockRows, listsWorking } from "./prime-subagents-rows.ts"
+import { CARET_ROW, caretOnTabs, DOCK_COUNT, dockRows, holds, listsWorking, workingRow } from "./prime-subagents-rows.ts"
 
 const out = process.env.SCENARIO_OUT ?? "out"
 const label = process.env.SCENARIO_LABEL ?? "subagents"
@@ -130,8 +130,8 @@ export default OpenCodeDriver.use(
 
       yield* ui.submit(ASK)
       const titles = WORKERS.map((worker) => worker.description)
-      // A frame of the picker once it lists every worker working; the dock once its rows are in, in order.
-      const picker = (frame: string) => frame.includes("Subagents 3") && listsWorking(titles, frame)
+      // A frame of the dock holding the keys once it lists every worker working; the dock once its rows are in, in order.
+      const picker = (frame: string) => listsWorking(titles, frame)
       yield* until(`${label}-started`, (frame) => frame.includes(STARTED) && dockRows(titles, frame))
       yield* Effect.sleep("500 millis")
       yield* save(`${label}-started`)
@@ -144,8 +144,10 @@ export default OpenCodeDriver.use(
       yield* until(`${label}-returned`, (frame) => !top(frame).includes(" › ") && frame.includes("◆ 3 subagents"))
       yield* save(`${label}-returned`)
 
+      // Down twice: the dock's caret on its tab line, then on the first worker's row.
       yield* ui.arrow("down")
-      yield* until(`${label}-picker`, picker)
+      yield* ui.arrow("down")
+      yield* until(`${label}-picker`, (frame) => picker(frame) && workingRow(titles[0]!, CARET_ROW).test(frame))
       yield* save(`${label}-picker`)
 
       yield* ui.enter()
@@ -162,11 +164,11 @@ export default OpenCodeDriver.use(
       yield* save(`${label}-parent`)
 
       yield* click("◆ 3 subagents")
-      yield* until(`${label}-dock`, (frame) => picker(frame) && !top(frame).includes("›"))
+      yield* until(`${label}-dock`, (frame) => picker(frame) && caretOnTabs(frame) && !top(frame).includes("›"))
       yield* save(`${label}-dock`)
 
       yield* ui.press("escape")
-      yield* until(`${label}-closed`, (frame) => !frame.includes("Subagents 3") && dockRows(titles, frame))
+      yield* until(`${label}-closed`, (frame) => !holds(frame) && dockRows(titles, frame))
       // On a phone-sized terminal the count line stays and the rows under it go; resized back, they return.
       yield* ui.resize(PHONE)
       yield* until(

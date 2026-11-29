@@ -1,19 +1,19 @@
 // A worker whose wait ends with no stop notice, in the Prime look with the
 // orchestrate plugin: it moves a long `sleep 600` (the proof wait) and a short
 // `sleep 6` to the background and ends its turn. While both run its row waits
-// and the host's Subagents panel (↓ on an empty prompt) lists it as active,
-// waiting. The short shell's notice wakes it; it kills the long one with
+// and the dock (↓ twice on an empty prompt: its caret on the worker's row)
+// lists it as active, waiting. The short shell's notice wakes it; it kills the long one with
 // shell({ action: "kill", id }), which sends no notice, and ends its turn. Its row then leaves
-// the live rows and the panel lists it no more: the host's shell registry no
+// the live rows and the dock counts it no more: the host's shell registry no
 // longer runs the shell, notice or not. Replayed against OpenCode with a
 // scripted model.
 // Run: OPENCODE_DEV=<opencode checkout> OPENCODE_DRIVE_MEDIA_DIR=<dir> bunx opencode-drive run scenarios/prime-waiting.ts
 //
 // It writes, under SCENARIO_OUT:
 // - `waiting-rows`: the worker has ended its turn and waits on both shells;
-// - `waiting-panel`: the same, with the Subagents panel open;
-// - `ended-rows`: it killed the proof wait and ended its turn;
-// - `ended-panel`: the same, with the Subagents panel open;
+// - `waiting-panel`: the same, the dock's caret on its row;
+// - `ended-rows`: it killed the proof wait and ended its turn, its row gone with nothing in flight;
+// - `ended-panel`: the same, after Down and a `z` typed into the prompt (the dock has nothing to give the caret);
 // - `prime-waiting-requests.json`: each model request.
 // Each frame is a `.txt` of its text and a `.json` of its styled lines.
 import { Effect, Schedule, Stream } from "effect"
@@ -96,12 +96,11 @@ export default OpenCodeDriver.use(
           writeFileSync(`${out}/${name}.json`, JSON.stringify(frame))
           console.log("screenshot:", yield* ui.screenshot(name))
         })
-      // The count line under the dock's rule, and the Subagents tab with its count; the test asserts both on these frames.
+      // The count line under the dock's rule, and the dock holding the keys (its hint line ends `Esc back`); the test asserts both on these frames.
       const lines = (frame: string) => frame.split("\n")
+      const holds = (frame: string) => frame.includes("Esc back")
       const counted = (frame: string) => lines(frame).some((line) => /^ ◆ \d+ subagents?  ·/.test(line))
       const countLine = (count: string) => (frame: string) => lines(frame).some((line) => line.trim() === count)
-      const tab = (name: RegExp) => (frame: string) =>
-        lines(frame).some((line) => /^ ┃\s+Subagents\b/.test(line) && line.includes("Monitors") && name.test(line))
       const row = (frame: string, symbol: string, update: string) =>
         frame.split("\n").some((line) => line.includes(`${symbol} worker gpt  Run the proof  ${update}`))
 
@@ -109,16 +108,22 @@ export default OpenCodeDriver.use(
       // It has said it waits and ended its turn; both shells still run.
       yield* until("waiting-rows", (frame) => frame.includes(STARTED) && row(frame, "◈", WAITING) && countLine("◆ 1 subagent  ·  0 shells")(frame))
       yield* save("waiting-rows")
+      // Down twice: the dock's caret on its tab line, then on the worker's row.
       yield* ui.press("down")
-      yield* until("waiting-panel", (frame) => /Run the proof .* waiting +\d+s/.test(frame) && tab(/Subagents 1 /)(frame), 50)
+      yield* ui.press("down")
+      yield* until("waiting-panel", (frame) => holds(frame) && lines(frame).some((line) => /^ › ◈ worker gpt  Run the proof  /.test(line)), 50)
       yield* save("waiting-panel")
       yield* ui.press("escape")
+      yield* until("waiting-away", (frame) => !holds(frame), 50)
       // The short shell woke it, it killed the proof wait and stopped; the parent heard.
       // Nothing of it is in flight: its row leaves with the count line, at once (no linger).
       yield* until("ended-rows", (frame) => frame.includes(HEARD) && !counted(frame) && !frame.includes("worker gpt  Run the proof"))
       yield* save("ended-rows")
       yield* ui.press("down")
-      yield* until("ended-panel", (frame) => frame.includes("No active subagents") && tab(/Subagents {2}·/)(frame), 50)
+      // Nothing counted, so the dock has no tab to give the caret: Down leaves the frame as it was, no panel popping up.
+      // A key typed after it reaching the prompt shows Down was taken first.
+      yield* ui.type("z")
+      yield* until("ended-panel", (frame) => lines(frame).some((line) => /^ ┃ +z$/.test(line)), 50)
       yield* save("ended-panel")
       yield* dump
     }),

@@ -48,7 +48,7 @@ export function host(
   const family = ownerRows(context)
   const queue = queues(context, family)
   const answerForms = answerFormsOf(context)
-  // The tab openTab asked for, until the panel's tab bar shows it.
+  // The tab openTab asked for, until the dock takes it.
   const [wantedTab, setWantedTab] = createSignal<Option.Option<string>>(Option.none())
   return {
     theme: () => context.theme,
@@ -114,8 +114,9 @@ export function host(
     wantedTab,
     tookTab: () => setWantedTab(Option.none()),
     showShell: (sessionID, id) => void showShell(context, sessionID, id),
-    killShell: (id) => void context.client.shell.kill({ id, location: context.location }).catch(() => undefined),
-    interrupt: (sessionID) => void context.client.session.interrupt({ sessionID }).catch(() => undefined),
+    // A kill or an interrupt that fails leaves the row as it was, which says so.
+    killShell: (id) => void context.client.shell.kill({ id, location: context.location }).catch(() => {}),
+    interrupt: (sessionID) => void context.client.session.interrupt({ sessionID }).catch(() => {}),
     cancelWake: (sessionID, id) => cancelWake(context, sessionID, id),
     jobs: (sessionID) => readJobs(context, sessionID),
     killJob: (sessionID, id) => killJob(context, sessionID, id),
@@ -127,9 +128,8 @@ export function host(
     dockKeys: (layer) =>
       context.keymap.layer(() => {
         const shown = layer()
-        return shown.where === "prompt"
-          ? { priority: 0.5, commands: [...shown.keys] }
-          : { mode: DOCK_MODE, priority: 10, commands: [...shown.keys] }
+        if (shown.where === "prompt") return { priority: 0.5, commands: [...shown.keys] }
+        return { mode: DOCK_MODE, priority: 10, commands: [...shown.keys] }
       }),
     holdKeys: (on) =>
       createEffect(() => {

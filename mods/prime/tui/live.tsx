@@ -28,13 +28,30 @@ import { roleColor } from "./tone.ts"
  * caret's column; and where the rows' ids go as they change.
  */
 export type Caret = {
-  readonly row: Accessor<number | undefined>
+  readonly row: Accessor<Option.Option<number>>
   readonly on: Accessor<boolean>
   readonly rows: (ids: ReadonlyArray<string>) => void
 }
 
+/** Where the dock's caret is for one row: the dock without the keys, on this row, or on another. */
+type RowCaret = "off" | "here" | "away"
+
+/** A row's mark column: the dock's caret while it holds the keys, else the shown subagent's mark inside a subagent. */
+function markOf(caret: RowCaret, marking: boolean, marked: boolean) {
+  if (caret === "here") return MARKS.marked
+  if (caret === "away") return MARKS.unmarked
+  if (!marking) return MARKS.none
+  if (marked) return MARKS.marked
+  return MARKS.unmarked
+}
+const MARKS = {
+  marked: { mark: "marked" },
+  unmarked: { mark: "unmarked" },
+  none: {},
+} satisfies Record<string, { readonly mark?: "marked" | "unmarked" }>
+
 /** The rows for `sessionID`'s family; `child` when the route is one of the subagents, which is then marked. */
-export function SubagentRows(props: { host: Host; sessionID: string; child: boolean; caret?: Caret }) {
+export function SubagentRows(props: { host: Host; sessionID: string; child: boolean; caret: Caret }) {
   const terminal = useTerminalDimensions()
   // Unmounted while compact, so no clock ticks for rows that are not drawn.
   return (
@@ -44,7 +61,7 @@ export function SubagentRows(props: { host: Host; sessionID: string; child: bool
   )
 }
 
-function Rows(props: { host: Host; sessionID: string; child: boolean; caret?: Caret | undefined }) {
+function Rows(props: { host: Host; sessionID: string; child: boolean; caret: Caret }) {
   const paneWorkers = props.host.paneAgents(() => Option.some(props.sessionID))
   const paneById = createMemo(() => new Map(paneWorkers().map((worker) => [worker.id, worker] as const)))
   const all = createMemo(() => {
@@ -67,8 +84,8 @@ function Rows(props: { host: Host; sessionID: string; child: boolean; caret?: Ca
   const current = () => (props.child ? { current: props.sessionID } : {})
   const list = createMemo(() => visible(all(), now(), current()))
   // The caret walks the rows drawn; none once they are not.
-  createEffect(() => props.caret?.rows(list().map((row) => row.id)))
-  onCleanup(() => props.caret?.rows([]))
+  createEffect(() => props.caret.rows(list().map((row) => row.id)))
+  onCleanup(() => props.caret.rows([]))
   // The strip mounts again when it was hidden (no rows) and comes back, so its scroll starts at the top then.
   return (
     <Show when={list().length > 0}>
@@ -90,20 +107,25 @@ function Strip(props: {
   list: Accessor<ReadonlyArray<SubagentRow>>
   now: Accessor<number>
   paneById: Accessor<ReadonlyMap<string, PaneWorkerView>>
-  caret?: Caret | undefined
+  caret: Caret
 }) {
   const [offset, setOffset] = createSignal(0)
   // The window follows the caret, moved as little as holds it.
-  createEffect(() => {
-    const row = props.caret?.row()
-    if (row !== undefined) setOffset((at) => follow(at, row, props.list().length, CAP))
-  })
+  createEffect(() => Option.map(props.caret.row(), (row) => setOffset((at) => follow(at, row, props.list().length, CAP))))
   const shown = createMemo(() => windowed(props.list(), offset()))
-  const caretAt = (index: number) => (props.caret?.on() ? props.caret.row() === shown().offset + index : undefined)
-  const footLine = () => {
-    const row = props.caret?.row()
-    return row !== undefined && shown().total > CAP ? position(row, shown().total) : countLine(shown(), props.child)
+  const caretAt = (index: number): RowCaret => {
+    if (!props.caret.on()) return "off"
+    if (Option.contains(props.caret.row(), shown().offset + index)) return "here"
+    return "away"
   }
+  const footLine = () =>
+    Option.getOrElse(
+      Option.map(
+        Option.filter(props.caret.row(), () => shown().total > CAP),
+        (row) => position(row, shown().total),
+      ),
+      () => countLine(shown(), props.child),
+    )
   // Kept clamped, so a step after rows left starts from the window drawn.
   createEffect(() => {
     const clamped = shown().offset
@@ -178,7 +200,7 @@ function Row(props: {
   marking: boolean
   paneWorker?: PaneWorkerView
   /** While the dock holds the keys: whether the caret is on this row. */
-  caret?: boolean | undefined
+  caret: RowCaret
 }) {
   const paneWorker = () => Option.fromUndefinedOr(props.paneWorker)
   // Demand follows the rendered child, not the family, a timer tick, or a
@@ -219,7 +241,7 @@ function Row(props: {
         // One clock for every spinner, so the rows turn together.
         spinner: spinner(props.now()),
         // The dock's caret takes the mark column while the dock holds the keys.
-        ...(props.caret !== undefined ? { mark: props.caret ? "marked" : "unmarked" } : props.marking ? { mark: props.marked ? "marked" : "unmarked" } : {}),
+        ...markOf(props.caret, props.marking, props.marked),
       }),
     sameSegments,
   )
@@ -232,7 +254,7 @@ function Row(props: {
     if (tone === "info") return theme().text.feedback.info.base
     return theme().text.muted
   }
-  const bright = () => link.hover() || paneHover() || props.marked || props.caret === true
+  const bright = () => link.hover() || paneHover() || props.marked || props.caret === "here"
   const color = (kind: Kind): RGBA => {
     if (kind === "lead") return stateColor()
     if (kind === "role") return roleColor(theme(), props.row.tone)

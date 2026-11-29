@@ -1,13 +1,13 @@
 // accept: deep (16.1 s alone on a quiet host: 1-minute load 13.7–14.0 on 12 cores; it boots real OpenCode and drives its scenario through events that take that long)
 // Runs scenarios/prime-waiting.ts with the Prime look and the orchestrate
 // plugin against an OpenCode checkout: a worker backgrounds a long shell and a
-// short one and ends its turn, so its row waits and the host's Subagents
-// panel lists it as active, waiting; woken by the short one's notice, it
+// short one and ends its turn, so its row waits and the dock (Down twice:
+// its caret on the row) lists it as active, waiting; woken by the short one's notice, it
 // kills the long one with shell({ action: "kill", id }), which sends no notice, and stops. Its
-// row then leaves the live rows, the dock's count line goes and the panel
-// lists no active subagent: whether it works is the host's live state, never
-// a notice that did not come. It needs OPENCODE_DEV, the fork whose panel
-// counts a subagent waiting on its own running work as active.
+// row then leaves the live rows, the dock's count line goes and Down's tab
+// line counts no active subagent: whether it works is the host's live state, never
+// a notice that did not come. It needs OPENCODE_DEV, the fork whose live
+// state counts a subagent waiting on its own running work as active.
 import { readScratchFileSync } from "./read-path.ts"
 import { beforeAll, describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
@@ -34,16 +34,17 @@ function dock(frame: ReadonlyArray<string>) {
   const end = after.findIndex((line) => !/^ [◆◇◈] /.test(line))
   return { count: counted ? frame[rule + 1]!.trim() : undefined, rows: (end < 0 ? after : after.slice(0, end)).map((line) => line.trim()) }
 }
-/** The Subagents panel in Prime's look (mods/prime/panel.ts): its tab bar's Subagents tab (`Subagents 1` counts the active ones), and its entries up to its footer. */
+/** The dock holding the keys (mods/prime/tui/chrome.tsx): its tab line (the caret's column cut) and its rows, up to its hint line ending `Esc back`. */
 function panel(frame: ReadonlyArray<string>) {
-  const at = frame.findIndex((line) => /^ ┃\s+Subagents\b/.test(line) && line.includes("Monitors"))
-  const end = frame.findIndex((line, index) => index > at && line.includes("show inactive"))
+  const at = frame.findIndex((line) => /^ (?:› | {2})◆ \d+ subagents?  ·/.test(line))
+  const end = frame.findIndex((line, index) => index > at && line.includes("Esc back"))
+  if (at < 0 || end < 0) return { tab: "", rows: [] }
   return {
-    tab: /Subagents(?: \d+)?/.exec(frame[at] ?? "")?.[0],
+    tab: frame[at]!.slice(3).trim(),
     rows: frame
       .slice(at + 1, end)
-      .map((line) => line.replace(/^ ┃/, "").trim())
-      .filter(Boolean),
+      .map((line) => line.trimEnd().slice(1))
+      .filter((line) => line.trim() !== ""),
   }
 }
 
@@ -70,11 +71,11 @@ describe.skipIf(!fork)("a waiting subagent's wait ends with no notice (OPENCODE_
     })
   }))
 
-  test("the host's Subagents panel lists it as active, waiting, as the dock counts it", kept.test(() => {
-    // One active row, in the waiting state: its still `◈` and the state word `waiting`, with its time; the tab counts it as the dock does.
+  test("the dock, Down giving it the keys, lists it as active, waiting, the caret on its row", kept.test(() => {
+    // One active row, in the waiting state: its still `◈`, with its time; the tab line counts it as the closed dock does.
     expect(panel(frames["waiting-panel"])).toEqual({
-      tab: "Subagents 1",
-      rows: [expect.stringMatching(/^◈ worker gpt  Run the proof  Waiting for the proof\. +waiting +\d+s$/)],
+      tab: "◆ 1 subagent  ·  0 shells",
+      rows: [expect.stringMatching(/^› ◈ worker gpt  Run the proof  Waiting for the proof\. · \d+s$/)],
     })
   }))
 
@@ -83,8 +84,10 @@ describe.skipIf(!fork)("a waiting subagent's wait ends with no notice (OPENCODE_
     expect(envelopesInJson(last).filter((each) => each.kind === "shell")).toHaveLength(1)
   }))
 
-  test("once it stopped, its row leaves with the dock's count line and the panel lists none: all agree", kept.test(() => {
+  test("once it stopped, its row is no longer live and the dock's count line goes: Down then finds nothing to put the caret on", kept.test(() => {
     expect(dock(frames["ended-rows"])).toEqual({ count: undefined, rows: [] })
-    expect(panel(frames["ended-panel"])).toEqual({ tab: "Subagents", rows: ["No active subagents"] })
+    expect(dock(frames["ended-panel"])).toEqual(dock(frames["ended-rows"]))
+    expect(panel(frames["ended-panel"]).tab).toBe("")
+    expect(frames["ended-panel"].some((line) => /^\s*┃\s+Subagents(\s|$)/.test(line))).toBe(false)
   }))
 })

@@ -2,14 +2,16 @@
 // a scripted model keeps the queue through the `queue` tool (an item that
 // needs the owner, a running unit whose outcomes lead on, a verifier after
 // it, a next step) and answers in one line. The dock under the composer then
-// counts `4 queued, 1 needs you`; `/queue` opens the composer panel's Queue
-// tab, which draws the plan (each item, its outcomes, what waits on it nested
-// under it); Escape puts it away; a click on the dock's count opens it again.
-// Then Enter on the first item (no choices) opens the host's question form
-// with the queue's own (done, still needed) and the owner types an answer;
+// counts `4 queued, 1 needs you`; `/queue` gives the dock the keys on its
+// Queue tab, which draws the plan (each item, its outcomes, what waits on it
+// nested under it) in the dock's row limit; Escape gives the prompt the keys
+// back; a click on the dock's count gives them to the tab again. Then ↓ and
+// Enter on the first item (no choices) opens the host's question form with
+// the queue's own (done, still needed) and the owner types an answer;
 // /queue, ↓ to the last item and Enter opens its own choices and the first is
 // picked. Each answer reaches the model as one message, which it replies to,
-// and the tab marks the item answered.
+// and the tab marks the item answered (`answered`, the caret on the tab line;
+// `answered-last`, on the last item, the window following it).
 // Run: OPENCODE_DEV=<opencode checkout> SCENARIO_OUT=out bunx opencode-drive run scenarios/queue-panel.ts
 //
 // It writes, under SCENARIO_OUT, `queue-panel-<name>.txt` for each frame:
@@ -104,10 +106,12 @@ export default OpenCodeDriver.use(
       yield* until("closed", (frame) => !frame.includes("on accepted ⇥"))
       yield* save("closed")
       yield* click("4 queued")
-      yield* until("clicked", (frame) => frame.includes("on accepted ⇥ ○ Verify money parsing"))
+      yield* until("clicked", (frame) => frame.includes("on accepted ⇥ ○ Verify money parsing") && frame.includes("Esc back"))
       yield* save("clicked")
 
-      // Enter on the first item, which has no choices: the queue's own, and an answer typed, which wakes the agent.
+      // ↓ puts the caret on the first item; Enter on it, which has no choices: the queue's own, and an answer typed, which wakes the agent.
+      yield* ui.press("down")
+      yield* until("first", (frame) => frame.includes(" › ! Close old Claude panes"))
       yield* ui.press("return")
       yield* until("builtins", (frame) => frame.includes("Done / no longer needed") && frame.includes("Type your own answer"))
       yield* save("builtins")
@@ -123,9 +127,9 @@ export default OpenCodeDriver.use(
       // The last item's own choices: the first picked.
       yield* ui.submit("/queue")
       yield* until("reopened", (frame) => frame.includes("answered: Keep the two newest"))
-      yield* ui.press("down")
-      yield* ui.press("down")
-      yield* ui.press("down")
+      // ↓ from the tab line to the first item, then three items on to the last.
+      for (let step = 0; step < 4; step++) yield* ui.press("down")
+      yield* until("last", (frame) => frame.includes(" › ○ Merge workers, run daily"))
       yield* ui.press("return")
       yield* until("choices", (frame) => frame.includes("Skip today") && frame.includes("After the merge"))
       yield* save("choices")
@@ -134,7 +138,11 @@ export default OpenCodeDriver.use(
       yield* until("picked", (frame) => frame.includes(PICKED.reply))
       yield* save("picked")
       yield* ui.submit("/queue")
-      yield* until("answered", (frame) => frame.includes("answered: Run it tonight"))
+      yield* until("answered", (frame) => frame.includes("answered: Keep the two newest") && frame.includes("Esc back"))
       yield* save("answered")
+      // The last item past the dock's row limit: ↓ to it, the window following the caret.
+      for (let step = 0; step < 4; step++) yield* ui.press("down")
+      yield* until("answered-last", (frame) => frame.includes("answered: Run it tonight"))
+      yield* save("answered-last")
     }),
 )

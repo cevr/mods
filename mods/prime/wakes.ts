@@ -1,7 +1,7 @@
 // A session's wakes as Prime shows them, plain values. The dock's wake item
 // while the session has wakes pending or notices unread, counts only:
 // `2 wakes · 1 monitor · 1 notice`, alarms counted as wakes, parts dropping
-// from the right as the width shrinks. And the composer panel's Wakes and
+// from the right as the width shrinks. And the dock's Wakes and
 // Monitors tabs (tui/composer.tsx): one row per alarm or monitor, the detail
 // Enter shows, and what an empty tab says. The reading comes from the wake
 // mod's RPC (opencode/wakes.ts). A click on the dock's wake or monitor count
@@ -42,7 +42,7 @@ export type Wakes = {
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`
 
-/** One count of the wake item, and the panel tab a click on it opens: none for the notices, which no tab lists. */
+/** One count of the wake item, and the dock's tab a click on it gives the keys to: none for the notices, which no tab lists. */
 export type WakePart = { readonly text: string; readonly tab: Option.Option<WakeTab> }
 
 /** The dock's wake item: its words, its counts one by one, and their tone. */
@@ -77,12 +77,12 @@ export const wakeItem = (wakes: Wakes, max: number): WakeItem | undefined => {
   return { text: textOf(shown), parts: shown, tone: wakes.entries.length > 0 ? "success" : "warning" }
 }
 
-// ── The composer panel's tabs ──
+// ── The dock's tabs ──
 
 /** The two tabs: alarms under Wakes, monitors under Monitors. */
 export type WakeTab = "alarm" | "monitor"
 
-/** Each tab's id in the composer panel (cmd/prime registers them; a click on the dock's count opens one). */
+/** Each tab's id among the dock's tabs (a click on the dock's count gives the dock the keys on one). */
 export const TAB_ID: Record<WakeTab, string> = { alarm: "wakes", monitor: "monitors" }
 
 /** What an empty tab says. */

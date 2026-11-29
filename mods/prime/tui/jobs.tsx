@@ -1,23 +1,23 @@
 // The dock's Jobs tab (tui/chrome.tsx `Dock`): the session's jobs, running
-// first and then those that ended lately, one row each in the panel's columns
+// first and then those that ended lately, one row each in the dock's columns
 // (tui/panel.tsx), the time live, and under them the caret's job's log tail.
 // On the caret's row Enter shows the whole job, ctrl+d kills a running one,
 // as the Shells tab kills a shell. The words are ../jobs.ts.
 import * as TuiClock from "@dotfiles/decider/tui-clock"
 import { spinner } from "@dotfiles/opencode-subagents/line"
-import { Option } from "effect"
+import { Array as Arr, Option } from "effect"
 import { createEffect, createMemo, For, Show } from "solid-js"
 import { NO_CARET } from "../dock.ts"
 import { jobDetail, jobsOf, logLines, NO_JOBS, runs } from "../jobs.ts"
 import { jobLine, widths } from "../panel.ts"
-import { CaretRows, type BodyProps } from "./dock.tsx"
+import { caretEntry, CaretRows, type BodyProps } from "./dock.tsx"
 import { PanelLine, useSeconds } from "./panel.tsx"
 
 export function JobTab(props: BodyProps) {
   const reading = props.host.jobs(() => Option.some(props.sessionID))
   const entries = createMemo(() => jobsOf(reading()))
   const theme = () => props.host.theme()
-  const current = createMemo(() => Option.flatMap(Option.fromUndefinedOr(props.caret()), (at) => Option.fromNullishOr(entries()[at])))
+  const current = createMemo(() => caretEntry(props.caret(), entries()))
 
   createEffect(() =>
     props.actions(
@@ -33,17 +33,18 @@ export function JobTab(props: BodyProps) {
               props.host.showDetail(shown.title, shown.message)
             },
           },
-          ...(runs(job)
-            ? [
-                {
-                  label: "kill",
-                  shortcut: "ctrl+d",
-                  bind: "ctrl+d",
-                  run: () =>
-                    void props.host.killJob(props.sessionID, job.id).then(Option.map((refused) => props.host.notify(`Not killed: ${refused}`, "error"))),
-                },
-              ]
-            : []),
+          ...Arr.filter(
+            [
+              {
+                label: "kill",
+                shortcut: "ctrl+d",
+                bind: "ctrl+d",
+                run: () =>
+                  void props.host.killJob(props.sessionID, job.id).then(Option.map((refused) => props.host.notify(`Not killed: ${refused}`, "error"))),
+              },
+            ],
+            () => runs(job),
+          ),
         ],
       }),
     ),

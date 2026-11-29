@@ -463,53 +463,62 @@ The job item (`1 job`, `2 jobs`, after the shells) counts the session's jobs
 colour, and goes once none runs, as an ended shell leaves the shell count. It
 is read over the wake mod's `jobs` RPC on the same `changed` event and poll.
 
-↓ on an empty prompt opens the host's background-work panel. After the
-host's Subagents, Shell and Terminals tabs, Prime adds Wakes, Monitors and
-Jobs (through the fork's `ui.composerTab`; `tui/composer.tsx`,
-`tui/jobs.tsx`). The Jobs tab lists the session's jobs, running first, then
-those that ended in the last 30 minutes: the id, the note, the command, its
-state (`running`, `exited 2`, `killed`, `timed out`, `lost`) and how long it
-ran, with the highlighted job's last log lines under the rows; Enter shows the
-whole job, ctrl+d kills a running one (its end letter still wakes the
-session). Prime draws the
-whole panel through the fork's `session.composer.panel.tabs`, `.row` and
-`.footer` slots (`tui/panel.tsx`, the words and columns in `panel.ts`); the
-host keeps its keys, scrolling and highlight. The tab bar counts what each tab
-lists, the footer words keys as the hint line does, and every row of every
-tab has the same columns: the state's diamond, a subagent's role and model,
-the name, what it last did, its state in a word, a live time and, where the
-data says, how long since it was last heard from:
+The dock's line is also its tab line. ↓ on an empty prompt (the cursor on
+its last line, no history to walk) gives the dock the keys: a caret (`› `,
+the subagent line's mark column) leads the tab line, on the active tab, and
+a hint line under the dock names the keys of what the caret is on, in the
+hint line's words. ←/→ move between the tabs (Subagents, Shells, then Queue,
+Jobs, Wakes and Monitors where the line counts them), the rows under the
+line switching with them; ↓ moves the caret onto the rows and down them, ↑
+back up to the tab line and on to the prompt; Escape returns to the prompt
+from anywhere, and a printable key types there. No panel pops up
+(`dock.ts` holds the caret's state, `tui/dock-nav.tsx` its keys, a keymap
+layer the Host binds, `dockKeys`, and `tui/chrome.tsx` `Dock` draws it). A
+click on a count gives the dock the keys on its tab.
 
 ```
-Subagents 5  ·  Shell 2  ·  Terminals  ·  Wakes 1  ·  Monitors 1                    esc
-◆ implementor gpt  Corpus HP r1           Porting Corpus HP              working  1s
-◇ printf 'serving on :4000\n'; sl…  serving on :4000                    running  12s
-$ server  sh -c sleep 600                                              running
-◇ Check the deploy: the canary  wake · once                            pending  in 9m 59s
-◆ echo still-waiting  still-waiting                          watching  40s  checked 0s ago
-Ctrl+D interrupt · Ctrl+A show inactive · ←/→ tabs
+ › ◆ 5 subagents  ·  2 shells  ·  1 wake · 1 monitor
+   ◆ implementor gpt  Corpus HP r1  Porting Corpus HP · 12s
+   ...
+ Down rows · ←/→ tabs · Esc back
+
+   ◆ 5 subagents  ·  2 shells  ·  1 wake · 1 monitor
+ › ◇ printf 'serving on :4000\n'; sl…  serving on :4000  running  12s
+   ◇ printf 'watching src\n'; sleep…   watching src      running  12s
+ Enter output · Ctrl+D kill · ←/→ tabs · Esc back
 ```
 
-As the panel narrows the parts drop in turn: the last-heard age, the model's
-version, the model, the state's word, then what it last did; the name is cut,
-then the role drops, and the name and the time go last.
+Each tab shows the dock's row limit (six) at a time; past it the window
+follows the caret and the line under the rows says where (`5 of 10`), or how
+many more with the caret on the tab line (`+4 more · ↓ to see all`). On a
+row: a subagent opens with Enter and a running one interrupts with ctrl+d;
+a shell shows its output with Enter and dies with ctrl+d; the Queue tab
+answers an item with Enter (ctrl+o opens a linked subagent's session); the
+Jobs tab lists the session's jobs, running first, then those that ended in
+the last 30 minutes (the id, the note, the command, its state, `running`,
+`exited 2`, `killed`, `timed out`, `lost`, and how long it ran), the caret's
+job's last log lines under the rows, Enter the whole job, ctrl+d kills a
+running one (its end letter still wakes the session); the Wakes and
+Monitors tabs list a row per pending alarm (`◇ <note>  wake · once  pending
+in 9m 59s`) or monitor (`◆ <command>  <newest output line>  watching  40s
+checked 0s ago`), soonest first, Enter shows the whole entry (its full note,
+a monitor's newest output in full) and ctrl+d cancels it as `wake_cancel`
+does. A tab that empties goes from the line, the caret moving to the first
+tab; with none left the prompt has the keys. A monitor's newest output is
+the wake server's memory of its last check since that server started.
 
-A Terminals row has its terminal from the row slot's input (the host's
-persistent PTY record): its title, what runs in front (else its command) and
-its state in a shell row's words, `running` or `exited 3` (in the error
-colour unless it exited 0). It has no time: the PTY service keeps no start
-time for a terminal.
+The Shells, Jobs, Wakes and Monitors rows share their tab's columns
+(`panel.ts`, `tui/panel.tsx`): the state's diamond, the name, what it last
+did, its state in a word, a live time and, where the data says, how long
+since it was last heard from. As the dock narrows the parts drop in turn:
+the last-heard age, the state's word, then what it last did; the name is
+cut, and the name and the time go last.
 
 `tests/prime-panel.test.ts` runs `scenarios/prime-panel.ts` at 160 and 80
-columns (needs the fork's `panel-slots` and `panel-terminal-state`
-branches); the rows it asserts and the scenario waits for are one list,
-`ROWS` in `scenarios/prime-panel-rows.ts`.
-
-↑/↓ move the highlight, Enter shows the whole entry (its full note, a
-monitor's newest output in full), ctrl+d cancels it as `wake_cancel` does,
-and ←/→ move between tabs. An empty tab says `No pending wakes` or
-`No monitors`. A monitor's newest output is the wake server's memory of
-its last check since that server started.
+columns; the rows it asserts and the scenario waits for are one list,
+`ROWS` in `scenarios/prime-panel-rows.ts`. The host's own background-work
+panel is no longer opened by ↓; only the command palette's "Toggle subagent
+picker" (the host's `session.child.first`) still opens it.
 
 A session goal (the fork's `/goal`) shows only as one line right above the
 composer, in its state's colour, and nowhere while there is no goal
@@ -558,8 +567,8 @@ whole thought hangs under it. A step that only thinks is a one-node group
 headed `Thought` (`Thinking` while it streams, the glyph blinking in the
 accent). The Overview shows no thoughts. A finished worker's notice is a
 group too, its result the body; below All it is its header alone until a
-click opens the whole answer in place (the next click closes it; the
-Subagents picker opens the worker's session), and All hangs every body:
+click opens the whole answer in place (the next click closes it; Enter on
+the worker's row in the dock opens its session), and All hangs every body:
 
 ```
 ● Read 1 file · ran 1 command
@@ -1808,10 +1817,11 @@ option is `dir`, default `$XDG_STATE_HOME/opencode-queue`. A deleted
 session's queue goes.
 
 The owner reads the queue in Prime's Queue tab (`mods/prime/tui/queue.tsx`),
-a tab of the composer panel that Prime registers once the queue RPC answers.
-The dock under the composer counts it (`4 queued, 1 needs you`, the second
-part in the warning colour); `/queue` (or `/ledger`) and a click on the count
-open the tab. It draws `plan.ts`'s projection, one line each:
+one of the dock's tabs under the composer once the queue RPC answers. The
+dock counts it (`4 queued, 1 needs you`, the second part in the warning
+colour); `/queue` (or `/ledger`) and a click on the count give the dock the
+keys on the tab. It draws `plan.ts`'s projection, one line each, in the
+dock's row limit (the window following the caret):
 
 ```
 ! Close old Claude panes · needs you
@@ -1826,8 +1836,9 @@ open the tab. It draws `plan.ts`'s projection, one line each:
 An item that waits on another, or that one of another's outcomes leads to,
 nests under it; the rest stand at the left in the board's order. `after …`
 names what an item waits on besides the item it is drawn under. Each item is
-drawn once, a cycle from its first item. ↑/↓ move between items; Enter opens
-a linked subagent's session or shows the item whole.
+drawn once, a cycle from its first item. ↑/↓ move the caret between items;
+Enter answers the caret's item in the host's question form, ctrl+o opens a
+linked subagent's session.
 `tests/queue-panel.test.ts` runs `scenarios/queue-panel.ts` for it.
 
 The TUI plugin appends the Queue section to `sidebar.content`. It is not
@@ -2192,14 +2203,14 @@ host's own `Connection lost…` overlay covers a dropped event stream. A draft i
 into an empty composer. A permission request or a question keeps its own
 Escape, an idle session's Escape is the host's, and a second Escape for the
 prompt being taken back does nothing for 10 s but say
-`Still taking the prompt back`. Escape is layered: an open panel (the
-host's composer panel with its Subagents, Shell, Wakes, Monitors and Jobs tabs, a
-dialog, the autocomplete) owns it and only puts itself away. With Prime, a
+`Still taking the prompt back`. Escape is layered: what holds the keys (Prime's
+dock with its caret, the host's composer panel, a dialog, the autocomplete)
+owns it and only gives the keys back. With Prime, a
 subagent's view opens on its prompt, the composer panel closed (the fork's
 layout `composer.subagentPicker: "closed"`; without it the view opens on the
 Subagents picker, which the first Escape puts away), the subagent still
 running, so a message sent there steers that subagent (as its own agent; ↓ on
-the empty prompt opens the picker). Escape,
+the empty prompt gives the dock the keys). Escape,
 nothing open, goes back to the parent session (the host's `session.parent`;
 Prime's ↑ on the empty prompt does the same) and never interrupts the subagent: it keeps running, and a message sent
 to it still reaches it when its turn takes it. Ctrl+Enter is what interrupts
@@ -3687,7 +3698,7 @@ form, its answer wakes the role, and the orchestrator reads the notice.
 
 `mods/wake` lets a session set itself an alarm or poll a command and be woken
 by it. Its plugin is `cmd/wake` (`server.ts`;
-Prime's dock draws the pending wakes, and its composer panel's Wakes and
+Prime's dock draws the pending wakes, and its Wakes and
 Monitors tabs list and cancel them over the `pending` and `cancel` RPCs,
 a monitor's row with its newest check's output; the dock's job count and the
 Jobs tab read the session's jobs over `jobs`, and kill one over `kill`). The server takes options: `backstop` (`"cron"`, the default, or

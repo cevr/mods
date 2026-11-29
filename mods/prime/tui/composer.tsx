@@ -1,40 +1,46 @@
 // The dock's Wakes and Monitors tabs (tui/chrome.tsx `Dock`): the session's
-// pending alarms, or its monitors, one row each in the panel's columns
+// pending alarms, or its monitors, one row each in the dock's columns
 // (tui/panel.tsx), soonest first, the time live. On the caret's row Enter
 // shows the entry whole, ctrl+d cancels it as `wake_cancel` does. The words
 // are ../wakes.ts.
 import * as TuiClock from "@dotfiles/decider/tui-clock"
 import { spinner } from "@dotfiles/opencode-subagents/line"
+import { Option } from "effect"
 import { createEffect, createMemo, Show } from "solid-js"
 import { wakeLine, widths } from "../panel.ts"
-import { EMPTY, tabEntries, wakeDetail, type WakeTab as Tab } from "../wakes.ts"
-import { CaretRows, type BodyProps } from "./dock.tsx"
+import { EMPTY, tabEntries, wakeDetail, type WakeEntry, type WakeTab as Tab } from "../wakes.ts"
+import { caretEntry, CaretRows, type BodyProps, type DockAction } from "./dock.tsx"
 import { PanelLine, useSeconds } from "./panel.tsx"
 
 export function WakeTab(props: BodyProps & { readonly tab: Tab }) {
   const reading = props.host.wakes(() => props.sessionID)
   const entries = createMemo(() => tabEntries(reading(), props.tab))
-  const current = () => {
-    const at = props.caret()
-    return at === undefined ? undefined : entries()[at]
-  }
-
-  createEffect(() => {
-    const entry = current()
-    if (entry === undefined) return props.actions([])
-    const detail = () => {
-      const shown = wakeDetail(entry, reading()?.now ?? TuiClock.now())
-      props.host.showDetail(shown.title, shown.message)
-    }
-    const cancel = () =>
-      void props.host.cancelWake(props.sessionID, entry.id).then((refused) => {
-        if (refused !== undefined) props.host.notify(`Not cancelled: ${refused}`, "error")
-      })
-    props.actions([
-      { label: "detail", shortcut: "enter", bind: "return", run: detail },
-      { label: "cancel", shortcut: "ctrl+d", bind: "ctrl+d", run: cancel },
-    ])
-  })
+  const readAt = () =>
+    Option.match(Option.fromNullishOr(reading()), {
+      onNone: TuiClock.now,
+      onSome: (shown) => shown.now,
+    })
+  const actionsOf = (entry: WakeEntry): ReadonlyArray<DockAction> => [
+    {
+      label: "detail",
+      shortcut: "enter",
+      bind: "return",
+      run: () => {
+        const shown = wakeDetail(entry, readAt())
+        props.host.showDetail(shown.title, shown.message)
+      },
+    },
+    {
+      label: "cancel",
+      shortcut: "ctrl+d",
+      bind: "ctrl+d",
+      run: () =>
+        void props.host
+          .cancelWake(props.sessionID, entry.id)
+          .then((refused) => Option.map(Option.fromNullishOr(refused), (why) => props.host.notify(`Not cancelled: ${why}`, "error"))),
+    },
+  ]
+  createEffect(() => props.actions(Option.match(caretEntry(props.caret(), entries()), { onNone: () => [], onSome: actionsOf })))
 
   // Every row's time turns once a second while the tab lists any, in columns the tab's rows share.
   const now = useSeconds(() => entries().length > 0)

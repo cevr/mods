@@ -1,10 +1,11 @@
-// The composer panel's Wakes and Monitors tabs, in the Prime look with the
-// wakes plugin: the root sets a 10-minute alarm and a monitor and ends its
-// turn; ↓ on the empty prompt opens the host's panel (Subagents first), → moves
-// to Wakes, which lists the alarm, Enter shows it whole, ctrl+d cancels it and the tab says it has
-// none; → moves to Monitors, which lists the monitor with its last output;
-// Escape closes the panel, and the dock counts the monitor and no wake. Then
-// ctrl+d cancels the monitor, and with nothing active the dock's count line is
+// The dock's Wakes and Monitors tabs, in the Prime look with the wakes
+// plugin: the root sets a 10-minute alarm and a monitor and ends its turn; ↓
+// on the empty prompt puts the dock's caret on its tab line (Subagents
+// first), → moves to Wakes, which lists the alarm, ↓ onto its row, Enter
+// shows it whole, ctrl+d cancels it and its tab goes; → moves to Monitors,
+// which lists the monitor with its last output; Escape gives the prompt the
+// keys, and the dock counts the monitor and no wake. Then ctrl+d on the
+// monitor's row cancels it, and with nothing active the dock's count line is
 // gone; a second turn sets one alarm alone, and the line is back counting it.
 // Run: OPENCODE_DEV=<opencode checkout> SCENARIO_OUT=out bunx opencode-drive run scenarios/prime-composer.ts
 //
@@ -16,7 +17,7 @@
 import { Effect, Schedule, Stream } from "effect"
 import { readFileSync, writeFileSync } from "node:fs"
 import { Llm, OpenCodeDriver } from "./test-driver.ts"
-import { alarmShows, CLOSED, closedDock, detailShows, noneShows, panelShows, type PanelFrame } from "./prime-composer-frames.ts"
+import { alarmShows, CLOSED, closedDock, detailShows, noneShows, panel, panelShows, type PanelFrame } from "./prime-composer-frames.ts"
 
 const root = process.cwd()
 const out = process.env.SCENARIO_OUT ?? "out"
@@ -79,50 +80,50 @@ export default OpenCodeDriver.use(
       yield* ui.submit("Set an alarm and a monitor.")
       yield* until((frame) => frame.includes("Both set.") && frame.includes("1 wake") && frame.includes("1 monitor"))
       yield* keep("set")
-      // ↓ on the empty prompt opens the panel on its first tab.
+      /** Presses → until the dock's rows hold `row` (the active tab is drawn only by its colour). */
+      const tabTo = (row: string) =>
+        Effect.gen(function* () {
+          for (let step = 0; step < 6; step++) {
+            if (panel(lines(text(yield* ui.capture()))).rows.some((each) => each.includes(row))) return
+            yield* ui.press("right")
+            yield* Effect.sleep("150 millis")
+          }
+        })
+      // ↓ on the empty prompt puts the dock's caret on its tab line, on the first tab.
       yield* ui.press("down")
       yield* until(shows("panel"), 50)
       yield* keep("panel", true)
-      // → past Shell reaches Wakes. The note shows in the transcript too: the tab's row is what follows it.
+      // → past Shells reaches Wakes; ↓ puts the caret on its row.
       const alarmRow = "ALPHA: check the deploy  wake · once"
-      for (let step = 0; step < 6; step++) {
-        const frame = text(yield* ui.capture())
-        if (frame.includes(alarmRow)) break
-        yield* ui.press("right")
-        yield* Effect.sleep("150 millis")
-      }
+      yield* tabTo(alarmRow)
+      yield* ui.press("down")
       yield* until(shows("wakes"), 50)
       yield* keep("wakes", true)
-      // Enter shows the alarm whole; Escape closes that and leaves the tab open.
+      // Enter shows the alarm whole; Escape closes that and leaves the caret on the row.
       yield* ui.press("return")
       yield* until((frame) => detailShows(lines(frame)), 50)
       yield* keep("detail", true)
       yield* ui.press("escape")
-      yield* until((frame) => !frame.includes("Repeat: once") && frame.includes(alarmRow), 50)
+      yield* until((frame) => !frame.includes("Repeat: once") && panel(lines(frame)).caret === "row 0", 50)
       yield* ui.press("d", { ctrl: true })
       yield* until(shows("cancelled"), 80)
       yield* keep("cancelled", true)
-      yield* ui.press("right")
+      const monitorRow = "echo still-waiting  still-waiting"
+      yield* tabTo(monitorRow)
       yield* until(shows("monitors"), 80)
       yield* keep("monitors", true)
-      // Escape closes the panel: the dock is back, counting the monitor and no wake.
+      // Escape gives the prompt the keys: the dock counts the monitor and no wake.
       yield* ui.press("escape")
-      yield* until((frame) => closedDock(lines(frame)) === CLOSED && !frame.includes("Monitors"), 50)
+      yield* until((frame) => closedDock(lines(frame)) === CLOSED && !frame.includes("Esc back"), 50)
       yield* keep("closed")
-      // Cancel the monitor too: with no subagent, shell, wake or monitor, the dock's count line is gone.
+      // Cancel the monitor too: with no subagent, shell, wake or monitor, the dock's count line is gone, and the prompt has the keys.
       yield* ui.press("down")
-      yield* until((frame) => frame.includes("Wakes") && frame.includes("Monitors"), 50)
-      for (let step = 0; step < 8; step++) {
-        const frame = text(yield* ui.capture())
-        if (frame.includes("echo still-waiting  still-waiting")) break
-        yield* ui.press("right")
-        yield* Effect.sleep("150 millis")
-      }
-      yield* until((frame) => frame.includes("echo still-waiting  still-waiting"), 50)
+      yield* until((frame) => panel(lines(frame)).caret === "tabs", 50)
+      yield* tabTo(monitorRow)
+      yield* ui.press("down")
+      yield* until((frame) => panel(lines(frame)).caret === "row 0" && frame.includes(monitorRow), 50)
       yield* ui.press("d", { ctrl: true })
-      yield* until((frame) => frame.includes("No monitors"), 80)
-      yield* ui.press("escape")
-      yield* until((frame) => !frame.includes("No monitors") && !frame.includes("Monitors") && noneShows(lines(frame)), 50)
+      yield* until((frame) => !frame.includes(monitorRow) && !frame.includes("Esc back") && noneShows(lines(frame)), 80)
       yield* keep("none")
       // A turn that sets one alarm alone: the line is back, counting the wake.
       yield* ui.submit("Set one alarm.")

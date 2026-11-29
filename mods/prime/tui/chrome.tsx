@@ -12,7 +12,7 @@ import { tally } from "@dotfiles/opencode-queue/plan"
 import { keptMemo } from "@dotfiles/opencode-subagents/solid/kept"
 import type { BoxRenderable, RGBA } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
-import { Option } from "effect"
+import { Array as Arr, Option } from "effect"
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, type Accessor } from "solid-js"
 import {
   cost,
@@ -32,7 +32,7 @@ import { startingLine } from "../starting.ts"
 import { JOBS_TAB, jobItem, jobsOf, runningJobs } from "../jobs.ts"
 import { type HintMove, navigationHint, neighbour, othersWorking, subagentOrder, topTitle } from "../subagent.ts"
 import { UPDATE_LEAD, UPDATE_REST, upstreamNotice } from "../update.ts"
-import { PART_SEP as WAKE_PART_SEP, sameWakeItem, TAB_ID as WAKE_TAB_ID, wakeItem } from "../wakes.ts"
+import { PART_SEP as WAKE_PART_SEP, sameWakeItem, TAB_ID as WAKE_TAB_ID, tabEntries, wakeItem } from "../wakes.ts"
 import { useNow } from "./clock.ts"
 import { useWorking, working } from "./family.ts"
 import type { Host } from "./host.ts"
@@ -373,8 +373,8 @@ export function Dock(props: { host: Host; sessionID?: string }) {
   // Each count is a tab of the dock, and a click on it gives the dock the keys there (Pressable, brighter under the
   // pointer), as Down from the prompt and ←/→ do.
   const nav = useDockNav(props.host, {
-    sessionID: () => props.sessionID,
-    wakes,
+    sessionID: () => Option.fromNullishOr(props.sessionID),
+    wakeRows: (tab) => tabEntries(wakes(), tab).length,
     jobs: jobReading,
     queue,
     tabs: () => {
@@ -385,7 +385,7 @@ export function Dock(props: { host: Host; sessionID?: string }) {
         HOME_TAB,
         SHELL_TAB,
         ...Option.toArray(Option.map(queueText(), () => QUEUE_TAB)),
-        ...(Option.isSome(jobText()) || jobsOf(jobReading()).length > 0 ? [JOBS_TAB] : []),
+        ...Arr.filter([JOBS_TAB], () => Option.isSome(jobText()) || jobsOf(jobReading()).length > 0),
         ...wakeTabs,
       ]
     },
@@ -393,8 +393,19 @@ export function Dock(props: { host: Host; sessionID?: string }) {
   // The job item: running jobs counted; while the dock holds the keys, `0 jobs` for a tab of ended ones only.
   const jobTab = createMemo(() => Option.orElse(jobText(), () => Option.liftPredicate(plural(0, "job"), () => nav.focused() && nav.tabs().includes(JOBS_TAB))))
   const tabColor = (tab: string, count: number) => {
-    if (nav.focused()) return nav.state().tab === tab ? theme().text.base : theme().text.faint
-    return count ? theme().text.feedback.success.base : theme().text.muted
+    if (nav.focused() && nav.state().tab === tab) return theme().text.base
+    if (nav.focused()) return theme().text.faint
+    if (count > 0) return theme().text.feedback.success.base
+    return theme().text.muted
+  }
+  // While the dock holds the keys a wake item's part is drawn as a tab, else in its tone.
+  const wakeColor = (tab: string, tone: Parameters<typeof toneColor>[1]) => {
+    if (nav.focused()) return tabColor(tab, 1)
+    return toneColor(theme(), tone)
+  }
+  const queueColor = () => {
+    if (queueHover()) return theme().text.base
+    return tabColor(QUEUE_TAB, 0)
   }
   return (
     <box flexDirection="column" flexGrow={1} flexShrink={1}>
@@ -454,7 +465,7 @@ export function Dock(props: { host: Host; sessionID?: string }) {
                 onMouseUp={() => props.host.openTab(QUEUE_TAB)}
               >
                 <text wrapMode="none">
-                  <span style={{ fg: queueHover() ? theme().text.base : tabColor(QUEUE_TAB, 0) }}>{item().text}</span>
+                  <span style={{ fg: queueColor() }}>{item().text}</span>
                   <Show when={Option.getOrUndefined(item().needs)}>{(needs) => <span style={{ fg: theme().text.feedback.warning.base }}>{`, ${needs()}`}</span>}</Show>
                 </text>
               </box>
@@ -498,7 +509,7 @@ export function Dock(props: { host: Host; sessionID?: string }) {
                         <Pressable
                           host={props.host}
                           text={part.text}
-                          fg={nav.focused() ? tabColor(WAKE_TAB_ID[tab()], 1) : toneColor(theme(), item().tone)}
+                          fg={wakeColor(WAKE_TAB_ID[tab()], item().tone)}
                           shrink={1}
                           press={() => props.host.openTab(WAKE_TAB_ID[tab()])}
                         />

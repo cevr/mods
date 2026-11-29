@@ -7,6 +7,7 @@
 // Wakes and Monitors (composer.tsx) are beside it. The caret is the dock's
 // (../dock.ts); a body only draws it.
 import { spinner } from "@dotfiles/opencode-subagents/line"
+import { Array as Arr, Match, Option } from "effect"
 import { createEffect, createMemo, createSignal, For, on, Show, type Accessor, type JSX } from "solid-js"
 import { CARET, follow, NO_CARET, position } from "../dock.ts"
 import { shellLine, widths } from "../panel.ts"
@@ -23,34 +24,51 @@ export type BodyProps = {
   readonly host: Host
   readonly sessionID: string
   /** The row the caret is on; none while it is on the tab line. */
-  readonly caret: Accessor<number | undefined>
+  readonly caret: Accessor<Option.Option<number>>
   /** Where the body hands the keys its caret's row takes. */
   readonly actions: (actions: ReadonlyArray<DockAction>) => void
   /** Gives the keys back to the composer, as an action that opens something over the dock does. */
   readonly leave: () => void
 }
 
+/** The entry of `entries` the caret is on. */
+export const caretEntry = <A,>(caret: Option.Option<number>, entries: ReadonlyArray<A>): Option.Option<A> => Option.flatMap(caret, (at) => Arr.get(entries, at))
+
 /** The first of `total` rows a window of CAP shows, following the caret. */
-export function useWindow(caret: Accessor<number | undefined>, total: Accessor<number>): Accessor<number> {
+export function useWindow(caret: Accessor<Option.Option<number>>, total: Accessor<number>): Accessor<number> {
   const [first, setFirst] = createSignal(0)
-  createEffect(() => setFirst((at) => follow(at, caret() ?? at, total(), CAP)))
+  createEffect(() =>
+    setFirst((at) =>
+      follow(
+        at,
+        Option.getOrElse(caret(), () => at),
+        total(),
+        CAP,
+      ),
+    ),
+  )
   return first
 }
 
 /** The caret's column, in the text colour on its row, blank on the others. */
 export function CaretMark(props: { readonly host: Host; readonly on: boolean }) {
+  const mark = () =>
+    Match.value(props.on).pipe(
+      Match.when(true, () => CARET),
+      Match.orElse(() => NO_CARET),
+    )
   return (
     <text wrapMode="none" flexShrink={0} fg={props.host.theme().text.base}>
-      {props.on ? CARET : NO_CARET}
+      {mark()}
     </text>
   )
 }
 
 /** Where the caret is among the rows once `hidden` lines do not show (`5 of 10`); with the caret on the tab line, how many more lines there are. */
-export function Where(props: { readonly host: Host; readonly caret: number | undefined; readonly total: number; readonly hidden: number }) {
+export function Where(props: { readonly host: Host; readonly caret: Option.Option<number>; readonly total: number; readonly hidden: number }) {
   const text = () => {
     if (props.hidden <= 0) return ""
-    return props.caret === undefined ? `+${props.hidden} more` : position(props.caret, props.total)
+    return Option.match(props.caret, { onNone: () => `+${props.hidden} more`, onSome: (at) => position(at, props.total) })
   }
   return (
     <Show when={text()}>
@@ -64,7 +82,7 @@ export function Where(props: { readonly host: Host; readonly caret: number | und
 /** A body's rows: each in the window with the caret's column before it, a click making it the caret's and running its first key. */
 export function CaretRows(props: {
   readonly host: Host
-  readonly caret: Accessor<number | undefined>
+  readonly caret: Accessor<Option.Option<number>>
   readonly total: number
   readonly empty: string
   readonly row: (index: number) => JSX.Element
@@ -77,7 +95,7 @@ export function CaretRows(props: {
         <For each={indexes()}>
           {(index) => (
             <box flexDirection="row" height={1} paddingRight={1}>
-              <CaretMark host={props.host} on={props.caret() === index} />
+              <CaretMark host={props.host} on={Option.contains(props.caret(), index)} />
               {props.row(index)}
             </box>
           )}
@@ -109,23 +127,20 @@ export function ShellTab(props: BodyProps) {
         }),
     ),
   )
-  const lines = createMemo(() => shells().map((shell) => shellLine(shell, now(), outputs().get(shell.id) ?? "", spinner(now()))))
+  const output = (id: string) => Option.getOrElse(Option.fromUndefinedOr(outputs().get(id)), () => "")
+  const lines = createMemo(() => shells().map((shell) => shellLine(shell, now(), output(shell.id), spinner(now()))))
   const cols = createMemo(() => widths(lines()))
-  const current = () => {
-    const at = props.caret()
-    return at === undefined ? undefined : shells()[at]
-  }
-  createEffect(() => {
-    const shell = current()
+  createEffect(() =>
     props.actions(
-      shell === undefined
-        ? []
-        : [
-            { label: "output", shortcut: "enter", bind: "return", run: () => props.host.showShell(props.sessionID, shell.id) },
-            ...(shell.status === "running" ? [{ label: "kill", shortcut: "ctrl+d", bind: "ctrl+d", run: () => props.host.killShell(shell.id) }] : []),
-          ],
-    )
-  })
+      Option.match(caretEntry(props.caret(), shells()), {
+        onNone: () => [],
+        onSome: (shell) => [
+          { label: "output", shortcut: "enter", bind: "return", run: () => props.host.showShell(props.sessionID, shell.id) },
+          ...Arr.filter([{ label: "kill", shortcut: "ctrl+d", bind: "ctrl+d", run: () => props.host.killShell(shell.id) }], () => shell.status === "running"),
+        ],
+      }),
+    ),
+  )
   return (
     <CaretRows
       host={props.host}

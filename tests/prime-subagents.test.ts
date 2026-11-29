@@ -8,7 +8,7 @@ import { readScratchFileSync } from "./read-path.ts"
 import { beforeAll, describe, expect, test } from "bun:test"
 import { join } from "node:path"
 import { Array as Arr, Option } from "effect"
-import { DOCK_COUNT, dockRow, workingRow } from "../scenarios/prime-subagents-rows.ts"
+import { CARET_ROW, caretOnTabs, DOCK_COUNT, dockRow, workingRow } from "../scenarios/prime-subagents-rows.ts"
 import { owned } from "./owned.ts"
 import { keptScratch } from "./scratch.ts"
 import { hangGuard } from "./hang-guard.ts"
@@ -121,13 +121,15 @@ describe.skipIf(!fork)("moving between subagents in the Prime look (OPENCODE_DEV
     }
   }))
 
-  test("Down on the empty prompt opens the Subagents picker, listing the running workers", kept.test(() => {
+  test("Down twice on the empty prompt gives the dock the keys, its caret on the first running worker, listing them all", kept.test(() => {
     const text = frames.picker.join("\n")
-    expect(text).toContain("Subagents")
+    expect(text).toContain("Esc back")
+    expect(text).not.toMatch(/^\s*┃\s+Subagents(\s|$)/m)
+    expect(text).toMatch(workingRow(WORKERS[0]!.title, CARET_ROW))
     for (const worker of WORKERS) expect(text).toMatch(workingRow(worker.title))
   }))
 
-  test("Enter in the picker opens a subagent, with its brief and its loader", kept.test(() => {
+  test("Enter on its row opens a subagent, with its brief and its loader", kept.test(() => {
     const worker = shown(frames.child)
     expect(worker).toBeDefined()
     if (worker) expectSubagent(frames.child, worker)
@@ -143,9 +145,10 @@ describe.skipIf(!fork)("moving between subagents in the Prime look (OPENCODE_DEV
     expectSubagent(frames.sibling, to)
   }))
 
-  test("a click on the dock's subagent count opens the Subagents picker", kept.test(() => {
+  test("a click on the dock's subagent count gives the dock the keys, its caret on the tab line", kept.test(() => {
     const text = frames.dock.join("\n")
     expect(frames.dock[0]).not.toContain("›")
+    expect(caretOnTabs(text)).toBe(true)
     for (const worker of WORKERS) expect(text).toMatch(workingRow(worker.title))
   }))
 

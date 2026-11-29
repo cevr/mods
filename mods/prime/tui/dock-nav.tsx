@@ -7,12 +7,12 @@
 // line, or a typed character, which types in the prompt) gives them back. A
 // click on a count, the hint line's `↓ subagents` and /queue give the dock
 // the keys on their tab (Host `openTab`).
-import { Option } from "effect"
+import { Array as Arr, Match as M, Option } from "effect"
 import { createEffect, createMemo, createSignal, Index, Match, on, Switch, type Accessor } from "solid-js"
 import { caretRow, COMPOSER, enter, focused, HOME_TAB, RESTING, settle, SHELL_TAB, step, type DockKey as Move, type DockState, type DockView } from "../dock.ts"
 import { JOBS_TAB, jobsOf, type Jobs } from "../jobs.ts"
 import { footer } from "../panel.ts"
-import { tabEntries, TAB_ID as WAKE_TAB_ID, type Wakes } from "../wakes.ts"
+import { TAB_ID as WAKE_TAB_ID, type WakeTab as WakeKind } from "../wakes.ts"
 import { WakeTab } from "./composer.tsx"
 import { shellsOf, ShellTab, type BodyProps, type DockAction } from "./dock.tsx"
 import type { DockKey, Host, QueueReading } from "./host.ts"
@@ -35,11 +35,11 @@ const MOVES: ReadonlyArray<readonly [Move, string]> = [
 export function useDockNav(
   host: Host,
   input: {
-    readonly sessionID: Accessor<string | undefined>
+    readonly sessionID: Accessor<Option.Option<string>>
     /** The tabs the dock's line shows, in order. */
     readonly tabs: Accessor<ReadonlyArray<string>>
     /** The readings the line counts from, which the tabs' rows count from too. */
-    readonly wakes: Accessor<Wakes | undefined>
+    readonly wakeRows: (tab: WakeKind) => number
     readonly jobs: Accessor<Option.Option<Jobs>>
     readonly queue: Accessor<Option.Option<QueueReading>>
   },
@@ -47,16 +47,16 @@ export function useDockNav(
   const [raw, setRaw] = createSignal<DockState>(RESTING)
   const [subagentIds, setSubagentIds] = createSignal<ReadonlyArray<string>>([])
   const [bodyActions, setBodyActions] = createSignal<ReadonlyArray<DockAction>>([])
-  const counts = (tab: string): number => {
-    const sessionID = input.sessionID()
-    if (tab === HOME_TAB) return subagentIds().length
-    if (tab === SHELL_TAB) return sessionID ? shellsOf(host, sessionID).length : 0
-    if (tab === QUEUE_TAB) return itemLines(planOf(input.queue())).length
-    if (tab === JOBS_TAB) return jobsOf(input.jobs()).length
-    if (tab === WAKE_TAB_ID.alarm) return tabEntries(input.wakes(), "alarm").length
-    if (tab === WAKE_TAB_ID.monitor) return tabEntries(input.wakes(), "monitor").length
-    return 0
-  }
+  const counts = (tab: string): number =>
+    M.value(tab).pipe(
+      M.when(HOME_TAB, () => subagentIds().length),
+      M.when(SHELL_TAB, () => Option.match(input.sessionID(), { onNone: () => 0, onSome: (id) => shellsOf(host, id).length })),
+      M.when(QUEUE_TAB, () => itemLines(planOf(input.queue())).length),
+      M.when(JOBS_TAB, () => jobsOf(input.jobs()).length),
+      M.when(WAKE_TAB_ID.alarm, () => input.wakeRows("alarm")),
+      M.when(WAKE_TAB_ID.monitor, () => input.wakeRows("monitor")),
+      M.orElse(() => 0),
+    )
   const view: DockView = { tabs: [], rows: counts }
   const current = (): DockView => ({ ...view, tabs: input.tabs() })
   // What the dock draws: the state put right against what it shows now (a tab or a row that left).
@@ -65,36 +65,51 @@ export function useDockNav(
   const move = (key: Move) => void setRaw(step(state(), key, current()))
   const leave = () => void setRaw({ focus: COMPOSER, tab: state().tab })
   /** The tab whose rows show under the line: the caret's while the dock holds the keys, else the subagents. */
-  const body = createMemo(() => (isFocused() ? state().tab : HOME_TAB))
+  const body = createMemo(() =>
+    Option.getOrElse(
+      Option.map(Option.liftPredicate(state(), focused), (shown) => shown.tab),
+      () => HOME_TAB,
+    ),
+  )
   const row = createMemo(() => caretRow(state()))
 
+  // Every tab gone gives the prompt the keys for good: a tab that comes back later finds the prompt holding them.
+  createEffect(() => {
+    const settled = state()
+    if (!focused(settled) && focused(raw())) setRaw(settled)
+  })
   // A new session on screen starts from the prompt.
   createEffect(on(input.sessionID, () => setRaw(RESTING), { defer: true }))
 
   // The subagents' keys on the caret's row: Enter opens it, ctrl+d interrupts a running one.
   const subagentActions = createMemo((): ReadonlyArray<DockAction> => {
-    const at = row()
-    const id = at === undefined ? undefined : subagentIds()[at]
-    if (id === undefined || host.session(id) === undefined) return []
-    return [
-      {
-        label: "open",
-        shortcut: "enter",
-        bind: "return",
-        run: () => {
-          leave()
-          host.open(id)
+    const shown = Option.filter(
+      Option.flatMap(row(), (at) => Arr.get(subagentIds(), at)),
+      (id) => Option.isSome(Option.fromNullishOr(host.session(id))),
+    )
+    return Option.match(shown, {
+      onNone: () => [],
+      onSome: (id) => [
+        {
+          label: "open",
+          shortcut: "enter",
+          bind: "return",
+          run: () => {
+            leave()
+            host.open(id)
+          },
         },
-      },
-      ...(host.status(id) === "running" ? [{ label: "interrupt", shortcut: "ctrl+d", bind: "ctrl+d", run: () => host.interrupt(id) }] : []),
-    ]
+        ...Arr.filter([{ label: "interrupt", shortcut: "ctrl+d", bind: "ctrl+d", run: () => host.interrupt(id) }], () => host.status(id) === "running"),
+      ],
+    })
   })
-  const actions = createMemo(() => {
-    if (row() === undefined) return []
-    return body() === HOME_TAB ? subagentActions() : bodyActions()
+  const actions = createMemo((): ReadonlyArray<DockAction> => {
+    if (Option.isNone(row())) return []
+    if (body() === HOME_TAB) return subagentActions()
+    return bodyActions()
   })
   const hints = createMemo(() => {
-    if (state().focus.at === "tabs") return counts(state().tab) > 0 ? [{ label: "rows", shortcut: "down" }] : []
+    if (state().focus.at === "tabs") return Arr.filter([{ label: "rows", shortcut: "down" }], () => counts(state().tab) > 0)
     return actions().map((action) => ({ label: action.label, shortcut: action.shortcut }))
   })
 
@@ -106,33 +121,24 @@ export function useDockNav(
         bind: "down",
         run: () => {
           // Off a session the key goes on; in one it is the dock's, even with nothing to show.
-          if (input.sessionID() === undefined) return false
+          if (Option.isNone(input.sessionID())) return false
           void setRaw(enter(state(), current()))
         },
       },
     ],
   }))
-  host.dockKeys(() => ({
-    where: "dock",
-    keys: isFocused()
-      ? [
-          ...MOVES.map(([key, title]): DockKey => ({ title, bind: key, run: () => move(key) })),
-          {
-            title: "Dock: act on the row",
-            bind: "return",
-            run: () => {
-              if (row() === undefined) return move("down")
-              actions()
-                .find((action) => action.bind === "return")
-                ?.run()
-            },
-          },
-          ...actions()
-            .filter((action) => action.bind !== "return")
-            .map((action): DockKey => ({ title: `Dock: ${action.label}`, bind: action.bind, run: action.run })),
-        ]
-      : [],
-  }))
+  /** Enter: the caret's row's own Enter; on the tab line, as Down. */
+  const act = () =>
+    Option.match(row(), {
+      onNone: () => move("down"),
+      onSome: () => Option.map(Arr.findFirst(actions(), (action) => action.bind === "return"), (action) => action.run()),
+    })
+  const dockKeys = (): ReadonlyArray<DockKey> => [
+    ...MOVES.map(([key, title]): DockKey => ({ title, bind: key, run: () => move(key) })),
+    { title: "Dock: act on the row", bind: "return", run: () => void act() },
+    ...actions().flatMap((action): ReadonlyArray<DockKey> => Arr.filter([{ title: `Dock: ${action.label}`, bind: action.bind, run: action.run }], () => action.bind !== "return")),
+  ]
+  host.dockKeys(() => ({ where: "dock", keys: Arr.filter(dockKeys(), () => isFocused()) }))
   host.holdKeys(isFocused)
   // A typed character goes to the prompt, and so do the keys.
   host.onTyped(() => {
@@ -190,10 +196,15 @@ export function DockBody(props: { readonly host: Host; readonly sessionID: strin
 export function DockHints(props: { readonly host: Host; readonly hints: ReadonlyArray<{ readonly label: string; readonly shortcut: string }>; readonly tabs: number }) {
   const theme = () => props.host.theme()
   const cells = createMemo(() => footer(props.hints, props.tabs))
+  const color = (kind: string) =>
+    M.value(kind).pipe(
+      M.when("key", () => theme().text.muted),
+      M.orElse(() => theme().text.faint),
+    )
   return (
     <box flexDirection="row" height={1} flexShrink={0}>
       <text wrapMode="none" truncate>
-        <Index each={cells()}>{(cell) => <span style={{ fg: cell().kind === "key" ? theme().text.muted : theme().text.faint }}>{cell().text}</span>}</Index>
+        <Index each={cells()}>{(cell) => <span style={{ fg: color(cell().kind) }}>{cell().text}</span>}</Index>
       </text>
     </box>
   )

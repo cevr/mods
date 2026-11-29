@@ -1,8 +1,8 @@
 // A session's jobs (the wake mod's long commands, run outside the server) as
 // Prime shows them, plain values. The dock's job item while any runs
 // (`2 jobs`, gone once none runs, as the shells' count drops an ended shell),
-// and the composer panel's Jobs tab (tui/jobs.tsx): one row per job, running
-// first, the selected one's log tail under the rows, the detail Enter shows,
+// and the dock's Jobs tab (tui/jobs.tsx): one row per job, running
+// first, the caret's one's log tail under the rows, the detail Enter shows,
 // and what an empty tab says. The reading comes from the wake mod's `jobs`
 // RPC (opencode/jobs.ts), its kill from `kill`.
 import { duration } from "@dotfiles/opencode-subagents/line"
@@ -29,7 +29,7 @@ export type JobEntry = {
 /** What Prime reads of a session's jobs: the wake server's clock when it answered, and the jobs, running first. */
 export type Jobs = { readonly now: number; readonly jobs: ReadonlyArray<JobEntry> }
 
-/** The Jobs tab's id in the composer panel: cmd/prime registers it, a click on the dock's job item opens it. */
+/** The Jobs tab's id among the dock's tabs: a click on the dock's job item gives the dock the keys on it. */
 export const JOBS_TAB = "jobs"
 
 /** What the Jobs tab says with no job. */

@@ -7,7 +7,7 @@
 // dock's tab line and Down again on its first row (the view stays), ↑ goes
 // back up to the tab line, ↑ from there gives the prompt the keys (the view
 // still stays), and only then ↑ on the empty prompt goes back to the parent.
-import { Effect, Option } from "effect"
+import { Array as Arr, Effect, Option } from "effect"
 import * as App from "../../sim-tui/app.ts"
 import { MODEL_REF, type Model, stall, subagent, text } from "../../sim-tui/server.ts"
 
@@ -36,7 +36,7 @@ const tabLine = (frame: ReadonlyArray<string>) => frame.find((line) => /◆ \d+ 
 /** Whether the dock holds the keys: its hint line shows. */
 const holds = (frame: ReadonlyArray<string>) => frame.some((line) => line.includes("Esc back"))
 /** The dock's rows the caret leads, by the worker each lists. */
-const caretOn = (frame: ReadonlyArray<string>) => WORKERS.filter((worker) => frame.some((line) => /^\s*› /.test(line) && line.includes(worker.title))).map((worker) => worker.title)
+const caretOn = (frame: ReadonlyArray<string>) => WORKERS.flatMap((worker) => Arr.filter([worker.title], () => frame.some((line) => /^\s*› /.test(line) && line.includes(worker.title))))
 /** The dock row that lists `title`, below the tab line. */
 const rowOf = (frame: ReadonlyArray<string>, title: string) => {
   const header = frame.indexOf(tabLine(frame))
@@ -96,7 +96,7 @@ const play = (seed: number) => {
       yield* tui.until("parent", (frame) => !inside(frame) && has(ASK)(frame), 10_000)
       yield* save("parent")
       const shot = (name: Name) => shots.get(name) ?? []
-      return { second, shots: Object.fromEntries(NAMES.map((name) => [name, shot(name)])) as Record<Name, ReadonlyArray<string>> }
+      return { second, shots: { entered: shot("entered"), tabs: shot("tabs"), row: shot("row"), moved: shot("moved"), closed: shot("closed"), parent: shot("parent") } }
     }),
   )
 }

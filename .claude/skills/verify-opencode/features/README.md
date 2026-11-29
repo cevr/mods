@@ -59,7 +59,7 @@ Name user paths, tool calls, keys, commands and observable words. Keep source se
 - [Work](work.md): the `work` tool and its alias `rift`: create, list, remove and land a workspace, with no worktree tools.
 - [Guard](guard.md): refused destructive commands, a subagent's long sleep, every command spawned as written.
 - [Queue](queue.md): the agent's live queue, the tool, the RPC, the sidebar.
-- [Prime's panel](prime-panel.md): the background-work panel and its tabs.
+- [Prime's panel](prime-panel.md): the dock's tabs under the composer, inline, and its caret.
 - [Prime's reply emphasis](prime-emphasis.md): `[[Word]]` chips and the queue's labels in a reply.
 - [Escape and waiting prompts](escape.md): Escape, Up and Ctrl+Enter on a busy session, prompts queued behind a turn.
 - [Kernel](kernel.md): the persistent TypeScript kernel, its tool calls, calls in parallel.

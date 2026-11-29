@@ -13,8 +13,6 @@
 // draft whole; a typed character in the dock goes to the prompt too; Enter on
 // a worker's row opens it.
 import { Effect, Option, Schema } from "effect"
-import { mkdirSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
 import type { JobShown } from "@dotfiles/opencode-wake/job"
 import { WAKES } from "@dotfiles/opencode-wake/wake"
 import * as App from "../../sim-tui/app.ts"
@@ -129,90 +127,77 @@ const play = (seed: number) =>
       yield* tui.press({ name: "enter" })
       yield* tui.until("opened", (frame) => inside(frame) && has(WORKERS[0]!.working)(frame))
       yield* save("opened")
-      return Object.fromEntries(NAMES.map((name) => [name, shots.get(name) ?? []])) as Record<Name, ReadonlyArray<string>>
+      return (name: Name): ReadonlyArray<string> => Option.getOrElse(Option.fromUndefinedOr(shots.get(name)), () => [])
     }),
   )
 
 /** The scenario at `seed`, played once a seed (the tests read the same run). */
-const played = new Map<number, Record<Name, ReadonlyArray<string>>>()
+const played = new Map<number, (name: Name) => ReadonlyArray<string>>()
 const scenario = (seed: number) =>
   Option.match(Option.fromUndefinedOr(played.get(seed)), {
     onSome: Effect.succeed,
     onNone: () =>
-      play(seed).pipe(
-        Effect.tap((run) =>
-          Effect.sync(() => {
-            played.set(seed, run)
-            // The owner's snapshots of the dock: the tab line focused, a row focused.
-            const out = process.env["DOCK_SNAPSHOTS"]
-            if (out === undefined || seed !== 1) return
-            mkdirSync(out, { recursive: true })
-            const shot = (frame: ReadonlyArray<string>) => `${dock(frame).slice(0, dock(frame).indexOf(hints(frame)) + 1).map((line) => line.trimEnd()).join("\n")}\n`
-            writeFileSync(join(out, "dock-tab-line.txt"), shot(run.tabs))
-            writeFileSync(join(out, "dock-row.txt"), shot(run.scrolled))
-          }),
-        ),
-      ),
+      play(seed).pipe(Effect.tap((run) => Effect.sync(() => played.set(seed, run)))),
   })
 
 seeded("Down from the prompt puts the caret on the dock's tab line, and no panel pops up", ({ seed, expect }) =>
   Effect.gen(function* () {
     const shots = yield* scenario(seed)
-    expect(popup(shots.tabs)).toBe(false)
-    expect(tabLine(shots.tabs)).toMatch(/^\s*› ◆ 8 subagents\s+·\s+0 shells\s+·\s+1 job/)
+    expect(popup(shots("tabs"))).toBe(false)
+    expect(tabLine(shots("tabs"))).toMatch(/^\s*› ◆ 8 subagents\s+·\s+0 shells\s+·\s+1 job/)
     // Only the tab line has the caret; the rows keep its column blank.
-    expect(caretRows(shots.tabs)).toEqual([tabLine(shots.tabs)])
-    expect(hints(shots.tabs)).toContain("Down rows · ←/→ tabs · Esc back")
+    expect(caretRows(shots("tabs"))).toEqual([tabLine(shots("tabs"))])
+    expect(hints(shots("tabs"))).toContain("Down rows · ←/→ tabs · Esc back")
   }),
 )
 
 seeded("→ → makes the third tab, Jobs, the active one, its rows under the line", ({ seed, expect }) =>
   Effect.gen(function* () {
     const shots = yield* scenario(seed)
-    expect(popup(shots.jobs)).toBe(false)
-    expect(dock(shots.jobs).join("\n")).toMatch(new RegExp(`${JOB.id} +${JOB.note.replaceAll(".", "\\.")} +${JOB.command} +running`))
+    expect(popup(shots("jobs"))).toBe(false)
+    expect(dock(shots("jobs")).join("\n")).toMatch(new RegExp(`${JOB.id} +${JOB.note.replaceAll(".", "\\.")} +${JOB.command} +running`))
     // The workers' rows give way to the tab's.
-    expect(dock(shots.jobs).join("\n")).not.toContain(WORKERS[0]!.title)
+    expect(dock(shots("jobs")).join("\n")).not.toContain(WORKERS[0]!.title)
   }),
 )
 
 seeded("↓ walks the rows past the dock's limit: the window follows the caret and says where it is", ({ seed, expect }) =>
   Effect.gen(function* () {
     const shots = yield* scenario(seed)
-    expect(caretRows(shots.rows)).toHaveLength(1)
+    expect(caretRows(shots("rows"))).toHaveLength(1)
     const rows = (frame: ReadonlyArray<string>) => WORKERS.filter((worker) => has(worker.title)(dock(frame)))
-    expect(rows(shots.rows).map((worker) => worker.title)).toEqual(WORKERS.slice(0, 6).map((worker) => worker.title))
+    expect(rows(shots("rows")).map((worker) => worker.title)).toEqual(WORKERS.slice(0, 6).map((worker) => worker.title))
     // ↓ nine times from the first row stops on the last: the window shows the last six, the caret on the eighth.
-    expect(rows(shots.scrolled).map((worker) => worker.title)).toEqual(WORKERS.slice(2).map((worker) => worker.title))
-    expect(caretRows(shots.scrolled)).toEqual([expect.stringContaining(WORKERS[7]!.title)])
-    expect(dock(shots.scrolled).join("\n")).toContain("8 of 8")
+    expect(rows(shots("scrolled")).map((worker) => worker.title)).toEqual(WORKERS.slice(2).map((worker) => worker.title))
+    expect(caretRows(shots("scrolled"))).toEqual([expect.stringContaining(WORKERS[7]!.title)])
+    expect(dock(shots("scrolled")).join("\n")).toContain("8 of 8")
   }),
 )
 
 seeded("the hint line names the keys of the caret's row", ({ seed, expect }) =>
   Effect.gen(function* () {
     const shots = yield* scenario(seed)
-    expect(hints(shots.scrolled)).toContain("Enter open · Ctrl+D interrupt · ←/→ tabs · Esc back")
-    expect(dock(shots.scrolled).filter((line) => line.includes("Esc back"))).toHaveLength(1)
+    expect(hints(shots("scrolled"))).toContain("Enter open · Ctrl+D interrupt · ←/→ tabs · Esc back")
+    expect(dock(shots("scrolled")).filter((line) => line.includes("Esc back"))).toHaveLength(1)
   }),
 )
 
 seeded("Escape gives the prompt its keys back, the draft whole; a typed character in the dock types in the prompt", ({ seed, expect }) =>
   Effect.gen(function* () {
     const shots = yield* scenario(seed)
-    expect(composer(shots.back)).toContain(`${DRAFT}!`)
-    expect(caretRows(shots.back)).toEqual([])
-    expect(hints(shots.back)).toBe("")
-    expect(composer(shots.typed)).toContain(`${DRAFT}!?`)
-    expect(caretRows(shots.typed)).toEqual([])
+    expect(composer(shots("back"))).toContain(`${DRAFT}!`)
+    expect(caretRows(shots("back"))).toEqual([])
+    expect(hints(shots("back"))).toBe("")
+    expect(composer(shots("typed"))).toContain(`${DRAFT}!?`)
+    expect(caretRows(shots("typed"))).toEqual([])
   }),
 )
 
 seeded("Enter on a worker's row opens it", ({ seed, expect }) =>
   Effect.gen(function* () {
     const shots = yield* scenario(seed)
-    expect(inside(shots.opened)).toBe(true)
-    expect(shots.opened[0]).toContain(WORKERS[0]!.title)
+    expect(inside(shots("opened"))).toBe(true)
+    expect(shots("opened")[0]).toContain(WORKERS[0]!.title)
   }),
 )
 

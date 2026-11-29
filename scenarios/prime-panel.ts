@@ -1,31 +1,27 @@
-// The background-work panel (Down on an empty prompt) in the Prime look, with
-// the wake plugin, against OpenCode with a scripted model: the root starts five
-// background subagents (each runs one command, then works on), two background
-// shells, an alarm and a monitor, and ends its turn. Then, at 160 columns and
-// again at 80, Down opens the panel and → walks it: Subagents, Shell, then past
-// Terminals to Wakes and Monitors.
+// The dock under the composer holding the keys (Down on an empty prompt) in
+// the Prime look, with the wake plugin, against OpenCode with a scripted
+// model: the root starts five background subagents (each runs one command,
+// then works on), two background shells, an alarm and a monitor, and ends its
+// turn. Then, at 160 columns and again at 80, Down puts the dock's caret on
+// its tab line (the Subagents tab) and → walks it: Shells (Down onto its
+// first row), Wakes and Monitors, the caret on each one's first row.
 // Run: OPENCODE_DEV=<opencode checkout> SCENARIO_OUT=out OPENCODE_DRIVE_MEDIA_DIR=<dir> bunx opencode-drive run scenarios/prime-panel.ts
 //
 // It writes, under SCENARIO_OUT, `panel-<cols>-<tab>.txt` and `.json` for each
-// tab at each width (`subagents`, `shell`, `terminals`, `wakes`, `monitors`),
-// `panel-<cols>-dock`: the session with the panel closed, its `↓ subagents`
-// hint and dock, and `panel-160-tick`: the Subagents tab again once its rows'
-// times moved on.
-// `BEFORE=1` runs it against a look without the panel slots: it keeps the same
-// frames, but waits on no time moving and on the host's words. It waits on
-// what the frame shows, never on a clock: Shell, Terminals, Wakes and Monitors
-// are kept only once their rows match `ROWS` (scenarios/prime-panel-rows.ts),
-// what tests/prime-panel.test.ts asserts; a wait that runs out writes
-// `panel-<name>.timeout.txt`. Before the walk it opens two terminals in the
-// session over the server's API: `server` runs `sleep 600`, `failed` exits 3.
+// tab at each width (`subagents`, `shell`, `wakes`, `monitors`),
+// `panel-<cols>-dock`: the session with the prompt holding the keys, its
+// `↓ subagents` hint and dock, and `panel-160-tick`: the Subagents tab again
+// once its rows' times moved on. It waits on what the frame shows, never on a
+// clock: Shell, Wakes and Monitors are kept only once their rows match `ROWS`
+// (scenarios/prime-panel-rows.ts), what tests/prime-panel.test.ts asserts; a
+// wait that runs out writes `panel-<name>.timeout.txt`.
 import { Deferred, Effect, Option, Schedule, Stream } from "effect"
 import { readFileSync, writeFileSync } from "node:fs"
 import { Llm, OpenCodeDriver } from "./test-driver.ts"
-import { type Cols, FOOTERS, panelOf, shows as listed, subagentsShow, type Tab } from "./prime-panel-rows.ts"
+import { type Cols, FOOTERS, panelOf, shows as listed, subagentsShow } from "./prime-panel-rows.ts"
 
 const root = process.cwd()
 const out = process.env.SCENARIO_OUT || "out"
-const before = process.env.BEFORE === "1"
 type Frame = { lines: ReadonlyArray<{ spans: ReadonlyArray<{ text: string }> }> }
 const text = (frame: Frame) => frame.lines.map((line) => line.spans.map((span) => span.text).join("").trimEnd()).join("\n")
 
@@ -55,16 +51,12 @@ const STEPS: ReadonlyArray<{ readonly id: string; readonly name: string; readonl
   { id: "call_monitor", name: "monitor", input: { command: MONITOR, intervalSeconds: 1, until: "^READY$", note: "the service is up" } },
 ]
 
-/** The time the Corpus HP row shows, as the Prime row ends: `working  12s`. */
+/** The time the dock's Corpus HP row shows, as a Prime row ends: `· 12s`. */
 const corpusTime = (frame: string) =>
-  Option.fromNullishOr(/Corpus HP r1 .* working +(\S+)/.exec(frame)).pipe(Option.flatMap((match) => Option.fromNullishOr(match[1])), Option.getOrElse(() => ""))
-
-/** The lines under the panel's tab bar: the tab's rows and its footer. */
-const panel = (frame: string) => {
-  const lines = frame.split("\n")
-  const bar = lines.findIndex((line) => line.includes("Subagents") && line.includes("Monitors"))
-  return lines.slice(Math.max(0, bar)).join("\n")
-}
+  Option.fromNullishOr(panelOf(frame).rows.find((row) => row.includes("Corpus HP"))).pipe(
+    Option.flatMap((row) => Option.fromNullishOr(/ (\d+s)$/.exec(row)?.[1])),
+    Option.getOrElse(() => ""),
+  )
 
 export default OpenCodeDriver.use(
   {
@@ -79,7 +71,7 @@ export default OpenCodeDriver.use(
     tui: { viewport: { cols: 160, rows: 40 } },
     project: { git: true, files: { ".opencode/themes/prime.json": readFileSync(`${root}/themes/prime.json`, "utf8") } },
   },
-  ({ ui, llm, opencode }) =>
+  ({ ui, llm }) =>
     Effect.gen(function* () {
       // The lanes work on until the scenario is done, so every row stays live.
       const release = yield* Deferred.make<boolean>()
@@ -118,57 +110,42 @@ export default OpenCodeDriver.use(
           console.log("screenshot:", yield* ui.screenshot(`panel-${name}`))
           return text(frame)
         })
-      const shows = (needles: ReadonlyArray<string>) => (frame: string) => needles.every((needle) => panel(frame).includes(needle))
+      const lanesIn = (frame: string) => LANES.every((lane) => panelOf(frame).rows.some((row) => row.includes(lane.unit.slice(0, 6))))
 
-      /** Ready to keep a tab: its rows as ROWS has them; before the slots, the host's rows with `needles` in them. */
-      const ready = (tab: Tab, needles: ReadonlyArray<string>) => (frame: string) =>
-        (before && shows(needles)(frame)) || (!before && listed(tab, frame))
-
-      /** Opens the panel at `cols` columns and keeps each tab. */
+      /** Gives the dock the keys at `cols` columns and keeps each tab. */
       const walk = (cols: Cols) =>
         Effect.gen(function* () {
           yield* ui.resize({ cols, rows: 40 })
-          yield* until(`${cols}-resized`, (frame) => frame.split("\n").every((line) => Array.from(line).length <= cols) && !frame.includes("Subagents"))
-          yield* until(`${cols}-dock`, (frame) => frame.includes("↓ subagents") && frame.includes("5 subagents"))
+          yield* until(`${cols}-resized`, (frame) => frame.split("\n").every((line) => Array.from(line).length <= cols) && !frame.includes("Esc back"))
+          yield* until(`${cols}-dock`, (frame) => frame.includes("↓ subagents") && frame.includes("5 subagents") && frame.includes("1 monitor"))
           yield* keep(`${cols}-dock`)
+          // Down: the caret on the tab line, the Subagents tab's rows under it, kept once all five are in.
           yield* ui.press("down")
-          // Kept once the bar is the width's (at 160 it counts every tab: the wake and the monitor reach it after the
-          // subagents) and all five rows are in.
-          const lanes = shows(["Monitors", ...LANES.map((lane) => lane.unit.slice(0, 6))])
-          yield* until(`${cols}-subagents`, (frame) => lanes(frame) && (before || subagentsShow(frame, cols)))
+          yield* until(`${cols}-subagents`, (frame) => lanesIn(frame) && subagentsShow(frame, cols))
           const first = yield* keep(`${cols}-subagents`)
           // The rows' times move on with the clock, the rows redrawn in place.
-          if (cols === 160 && !before) {
-            const was = corpusTime(panel(first))
-            yield* until("160-tick", (frame) => corpusTime(panel(frame)) !== "" && corpusTime(panel(frame)) !== was)
+          if (cols === 160) {
+            const was = corpusTime(first)
+            yield* until("160-tick", (frame) => corpusTime(frame) !== "" && corpusTime(frame) !== was)
             yield* keep("160-tick")
           }
+          // → to Shells, Down onto its first row; → on to Wakes and Monitors, the caret on their first row.
           yield* ui.press("right")
-          const shellRows = ready("shell", ["serving on :4000", "watching src"].map((line) => line.slice(0, 7)))
-          yield* until(`${cols}-shell`, (frame) => shellRows(frame) && (before || panelOf(frame).footer === FOOTERS.shell))
+          yield* ui.press("down")
+          yield* until(`${cols}-shell`, (frame) => listed("shell", frame) && panelOf(frame).footer === FOOTERS.shell)
           yield* keep(`${cols}-shell`)
           yield* ui.press("right")
-          yield* until(`${cols}-terminals`, ready("terminals", ["failed", "New terminal"]))
-          yield* keep(`${cols}-terminals`)
-          yield* ui.press("right")
-          yield* until(`${cols}-wakes`, ready("wakes", [ALARM]))
+          yield* until(`${cols}-wakes`, (frame) => listed("wakes", frame))
           yield* keep(`${cols}-wakes`)
           yield* ui.press("right")
-          yield* until(`${cols}-monitors`, ready("monitors", [MONITOR, "still-waiting  still-waiting"]))
+          yield* until(`${cols}-monitors`, (frame) => listed("monitors", frame))
           yield* keep(`${cols}-monitors`)
           yield* ui.press("escape")
-          yield* until(`${cols}-closed`, (frame) => !frame.includes("Monitors"))
+          yield* until(`${cols}-closed`, (frame) => !frame.includes("Esc back"))
         })
 
       yield* ui.submit(ASK)
       yield* until("set", (frame) => frame.includes(DONE) && frame.includes("5 subagents") && frame.includes("2 shells") && frame.includes("1 monitor"))
-      // Two terminals in the root session: one runs a command in front, one has exited 3.
-      const [root] = (yield* opencode.session.list()).data.filter((session) => !session.parentID)
-      if (!root) return yield* Effect.fail("no root session")
-      const terminal = (title: string, script: string) =>
-        opencode.experimental.persistentPty.create({ sessionID: root.id, command: "sh", args: ["-c", script], title, env: {} })
-      yield* terminal("server", "sleep 600")
-      yield* terminal("failed", "exit 3")
       yield* walk(160)
       yield* walk(80)
       yield* Deferred.succeed(release, true)

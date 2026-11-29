@@ -1,15 +1,13 @@
 // accept: one at a time (its scenario drives a real TUI and waits on its frames under a deadline).
 // Runs scenarios/prime-panel.ts with the Prime look and the wake plugin against
 // an OpenCode checkout: five background subagents, two background shells, an
-// alarm, a monitor and two terminals, then the background-work panel (Down on
-// an empty prompt) at 160 and at 80 columns. Each row of every tab says its
-// name, what it last did and its state, and a time that moves on with the
-// clock where one exists (a terminal has none: the PTY service keeps no start
-// time), in columns the tab's rows share; the tab bar counts each tab and the
-// footer words its keys as Prime's hint line does. The rows are asserted
-// through `ROWS` in scenarios/prime-panel-rows.ts, which the scenario's waits
-// read too. Needs OPENCODE_DEV, a fork with the `session.composer.panel.*`
-// slots and a Terminals row's terminal in its input (panel-terminal-state).
+// alarm and a monitor, then the dock under the composer holding the keys (Down
+// on an empty prompt) at 160 and at 80 columns, → walking its tabs. Each row
+// of every tab says its name, what it last did and its state, and a time that
+// moves on with the clock, in columns the tab's rows share; the tab line
+// counts each tab and the hint line words the keys of what the caret is on.
+// The rows are asserted through `ROWS` in scenarios/prime-panel-rows.ts, which
+// the scenario's waits read too. Needs OPENCODE_DEV, the fork.
 import { describe, expect, test } from "bun:test"
 import { readScratchFileSync as readFileSync, scratchExistsSync } from "./read-path.ts"
 import { join } from "node:path"
@@ -29,10 +27,10 @@ const LANES = [
   { role: "verifier", unit: "port phase d r1" },
   { role: "general", unit: "Fold the MONO1 IR-G pass" },
 ]
-const NAMES = ["subagents", "tick", "shell", "terminals", "wakes", "monitors"] as const
+const NAMES = ["subagents", "tick", "shell", "wakes", "monitors"] as const
 /** At 80 columns the scenario keeps no tick frame. */
-const NARROW = ["subagents", "shell", "terminals", "wakes", "monitors"] as const
-const OTHER_TABS: ReadonlyArray<Tab> = ["shell", "terminals", "wakes", "monitors"]
+const NARROW = ["subagents", "shell", "wakes", "monitors"] as const
+const OTHER_TABS: ReadonlyArray<Tab> = ["shell", "wakes", "monitors"]
 
 /** Runs the scenario and reads each tab's frame at each width. */
 const scenario = async (dir: string) => {
@@ -55,14 +53,14 @@ const scenario = async (dir: string) => {
   }
 }
 
-/** A subagent's row: diamond, role, model, unit, what it last did, `working` and its time. */
-const lane = (row: string) => /^[◆◇◈] (\S+) +(\S+) +(.+?) {2,}(\S.*?) +working +(\d+s)$/.exec(row)
+/** A subagent's row as the dock draws it: diamond, role, model, unit, what it last did, and its time after `·`. */
+const lane = (row: string) => /^[◆◇◈] (\S+) +(\S+) +(.+?) {2,}(\S.*?) · (\d+s)$/.exec(row)
 const cellsOf = (line: string) => Array.from(line).length
 
 type Panel = ReturnType<typeof panel>
 type Shown = Readonly<Partial<Record<string, Panel>>>
 
-/** Subagents: the role, the model, the unit, what it last did, `working` and its time, each lane once, in shared columns. */
+/** Subagents: the role, the model, the unit, what it last did and its time, each lane once, its unit in one column. */
 function expectSubagents(wide: Shown, narrow: Shown) {
   const rows = wide.subagents?.rows ?? []
   for (const { role, unit } of LANES) {
@@ -70,26 +68,22 @@ function expectSubagents(wide: Shown, narrow: Shown) {
     expect(lane(row)?.slice(1, 4), row).toEqual([role, "gpt", unit])
     expect(lane(row)?.[4], row).toStartWith("Porting ")
   }
-  // The columns line up: every unit starts, and every time ends, in one column.
+  // The columns line up: every unit starts in one column.
   expect(new Set(LANES.map(({ unit }) => (rows.find((each) => each.includes(unit)) ?? "").indexOf(unit))).size).toBe(1)
-  expect(new Set(rows.map(cellsOf)).size).toBe(1)
   // The time moves on with the clock, the row redrawn in place.
   const time = (frame?: Panel) => lane(frame?.rows.find((each) => each.includes("Corpus HP")) ?? "")?.[5] ?? ""
   expect(time(wide.subagents)).toMatch(/^\d+s$/)
   expect(time(wide.tick)).toMatch(/^\d+s$/)
   expect(Number.parseInt(time(wide.tick), 10)).toBeGreaterThan(Number.parseInt(time(wide.subagents), 10))
-  // At 80 columns what each did is cut first; the name and the time stay.
-  for (const row of narrow.subagents?.rows ?? []) {
-    expect(cellsOf(row)).toBeLessThanOrEqual(76)
-    expect(row).toMatch(/ working +\d+s$/)
-  }
+  // At 80 columns every row fits; the name stays.
+  for (const row of narrow.subagents?.rows ?? []) expect(cellsOf(row)).toBeLessThanOrEqual(77)
   for (const { unit } of LANES) expect(narrow.subagents?.rows.join("\n")).toContain(unit.slice(0, 12))
 }
 
 /**
- * The closed panel's frame: `↓ subagents` is the dock's first line, right
- * under the composer's rail with the model at its right, and the line above
- * the composer no longer holds it.
+ * The frame with the prompt holding the keys: `↓ subagents` is the dock's
+ * first line, right under the composer's rail with the model at its right,
+ * the line above the composer no longer holds it, and no hint line shows.
  */
 function expectDownUnder(frame: string) {
   const lines = frame.split("\n")
@@ -99,25 +93,25 @@ function expectDownUnder(frame: string) {
   expect(lines[first - 1]?.trim()).toBe("")
   expect(lines.filter((line) => line.includes("↓ subagents"))).toHaveLength(1)
   expect(lines[rail + 3]?.trim()).toStartWith("◆ 5 subagents  ·  2 shells")
+  expect(frame).not.toContain("Esc back")
 }
 
 /**
- * Shell, Terminals, Wakes and Monitors at one width: each tab's rows as ROWS
- * has them (the scenario kept the frame on the same rows). Shell: the command,
- * its last output line, `running` and how long. Terminals: the title, what runs
- * in it, `running` or `exited 3`. Wakes: the note, mode and repeat, `pending`
- * and how long until due. Monitors: the command, its newest output,
- * `watching`, how long, and when it last checked.
+ * Shell, Wakes and Monitors at one width: each tab's rows as ROWS has them
+ * (the scenario kept the frame on the same rows), the caret on the first.
+ * Shell: the command, its last output line, `running` and how long. Wakes:
+ * the note, mode and repeat, `pending` and how long until due. Monitors: the
+ * command, its newest output, `watching`, how long, and when it last checked.
  */
 function expectOtherTabs(shown: Shown) {
-  for (const tab of OTHER_TABS) expect(shown[tab]?.rows, tab).toEqual(ROWS[tab].map((row) => expect.stringMatching(row)))
+  for (const tab of OTHER_TABS) {
+    expect(shown[tab]?.rows, tab).toEqual(ROWS[tab].map((row) => expect.stringMatching(row)))
+    expect(shown[tab]?.carets, tab).toBe(1)
+  }
   expect(shown.shell?.footer).toBe(FOOTERS.shell)
-  // The Terminals rows line their columns up: the commands start in one column.
-  const terminals = shown.terminals?.rows.slice(0, 2) ?? []
-  expect(new Set(terminals.map((row) => row.indexOf("sh -c"))).size).toBe(1)
 }
 
-describe.skipIf(!fork)("the background-work panel in the Prime look (OPENCODE_DEV)", () => {
+describe.skipIf(!fork)("the dock holding the keys in the Prime look (OPENCODE_DEV)", () => {
   const kept = keptScratch(Boolean(fork), "prime-panel-")
 
   test(
@@ -128,6 +122,7 @@ describe.skipIf(!fork)("the background-work panel in the Prime look (OPENCODE_DE
       for (const cols of [160, 80]) expectDownUnder(readFileSync(join(dir, `panel-${cols}-dock.txt`), "utf8"))
       for (const [cols, shown] of [[160, wide], [80, narrow]] as const) {
         expect(shown.subagents?.bar).toMatch(BAR[cols])
+        expect(shown.subagents?.onBar).toBe(true)
         expect(shown.subagents?.footer).toBe(FOOTERS.subagents)
         expect(shown.subagents?.rows).toHaveLength(SUBAGENTS)
         expectOtherTabs(shown)

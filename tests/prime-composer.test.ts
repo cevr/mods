@@ -1,11 +1,11 @@
 // Runs scenarios/prime-composer.ts with the Prime look and the wake plugin
 // against an OpenCode checkout: the root sets an alarm and a monitor; ↓ on the
-// empty prompt opens the host's composer panel, whose tab row ends with
-// Prime's Wakes and Monitors; → reaches Wakes, which lists the alarm; Enter
-// shows it whole; ctrl+d cancels it and the tab says it has none; Monitors
-// lists the monitor with its newest output; closed, the dock counts the
-// monitor and no wake; with the monitor cancelled too the count line is gone,
-// and a turn that sets one alarm alone brings it back. It needs OPENCODE_DEV, the fork with `ui.composerTab`.
+// empty prompt puts the dock's caret on its tab line, which counts the Wakes
+// and Monitors; → reaches Wakes, which lists the alarm; Enter on its row
+// shows it whole; ctrl+d cancels it and its tab goes; Monitors lists the
+// monitor with its newest output; with the prompt holding the keys again the
+// dock counts the monitor and no wake; with the monitor cancelled too the
+// count line is gone, and a turn that sets one alarm alone brings it back. It needs OPENCODE_DEV, the fork.
 import { readScratchFileSync } from "./read-path.ts"
 import { beforeAll, describe, expect, test } from "bun:test"
 import { join } from "node:path"
@@ -39,15 +39,18 @@ describe.skipIf(!fork)("the composer panel's Wakes and Monitors tabs (OPENCODE_D
     for (const name of names) frames[name] = readScratchFileSync(join(out, `composer-${name}.txt`), "utf8").split("\n")
   }), hangGuard("acceptance"))
 
-  test("↓ on the empty prompt opens the panel, its host tabs first, then Wakes and Monitors", kept.test(() => {
-    // Prime's tab bar: the names between faint dots, with how many each lists; the alarm and the monitor are pending.
+  test("↓ on the empty prompt puts the caret on the dock's tab line, which counts the Wakes and Monitors", kept.test(() => {
+    // The tab line: each tab with how many it lists between faint dots; the alarm and the monitor are pending.
     expect(panel(frames.panel).tabs).toMatch(PANEL.panel.tabs)
     expect(panel(frames.panel).rows).toEqual(PANEL.panel.rows.map(matcher))
+    expect(panel(frames.panel).caret).toBe("tabs")
+    expect(frames.panel.some((line) => /^\s*┃\s+Subagents(\s|$)/.test(line))).toBe(false)
   }))
 
-  test("Wakes lists the alarm in the panel's columns: its note, its mode and repeat, pending, and how long until it is due", kept.test(() => {
+  test("Wakes lists the alarm in the dock's columns: its note, its mode and repeat, pending, and how long until it is due", kept.test(() => {
     expect(panel(frames.wakes).rows).toEqual(PANEL.wakes.rows.map(matcher))
     expect(panel(frames.wakes).hints).toMatch(PANEL.wakes.hints)
+    expect(panel(frames.wakes).caret).toBe("row 0")
   }))
 
   test("Enter shows the alarm whole", kept.test(() => {
@@ -55,15 +58,17 @@ describe.skipIf(!fork)("the composer panel's Wakes and Monitors tabs (OPENCODE_D
     for (const want of DETAIL) expect(frames.detail.join("\n")).toMatch(want)
   }))
 
-  test("ctrl+d cancels it: the tab says it has none", kept.test(() => {
+  test("ctrl+d cancels it: its tab goes and the caret goes to the tab line", kept.test(() => {
+    expect(panel(frames.cancelled).tabs).toMatch(PANEL.cancelled.tabs)
     expect(panel(frames.cancelled).rows).toEqual(PANEL.cancelled.rows.map(matcher))
+    expect(panel(frames.cancelled).caret).toBe("tabs")
   }))
 
   test("Monitors lists the monitor with its newest output, how long it has watched and when it last checked", kept.test(() => {
     expect(panel(frames.monitors).rows).toEqual(PANEL.monitors.rows.map(matcher))
   }))
 
-  test("closed, the dock counts the monitor and no wake", kept.test(() => {
+  test("with the prompt holding the keys, the dock counts the monitor and no wake", kept.test(() => {
     expect(closedDock(frames.closed)).toBe(CLOSED)
   }))
 

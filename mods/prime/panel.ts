@@ -1,5 +1,5 @@
-// The background-work panel (Down on an empty prompt) in the Prime look, as
-// plain values: its tab bar, its footer, and one line per row in every tab,
+// The dock's tabs under the composer in the Prime look (tui/chrome.tsx `Dock`,
+// the keys once Down gives them to it), as plain values: its hint line, and one line per row in every tab,
 // each in the same columns, as Prime Agent's agents view lays a session out.
 //
 //   ◈ implementor opus 5.5  Corpus HP   editing src/corpus.ts   working   3h 40m  updated 13m ago

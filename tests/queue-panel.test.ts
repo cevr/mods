@@ -3,18 +3,20 @@
 // sidebar hidden, a scripted model that keeps the queue through the `queue`
 // tool and answers in one line (scenarios/queue-panel.ts). The queue shows
 // where the owner looks and nowhere in the transcript: the dock under the
-// composer counts it (`4 queued, 1 needs you`), `/queue` opens the composer
-// panel's Queue tab with the plan (each item with its state, a unit's
-// outcomes, the verifier after it nested under it), Escape puts it away, and a
-// click on the dock's count opens it again. Enter on an item opens the host's
-// question form with its choices (the queue's own when the agent gave none)
-// and a line of one's own; a pick or an answer typed reaches the agent as one
-// message, and the tab marks the item answered.
+// composer counts it (`4 queued, 1 needs you`), `/queue` gives the dock the
+// keys on its Queue tab with the plan (each item with its state, a unit's
+// outcomes, the verifier after it nested under it) in the dock's row limit,
+// Escape gives them back, and a click on the dock's count gives them to the
+// tab again. Enter on an item opens the host's question form with its choices
+// (the queue's own when the agent gave none) and a line of one's own; a pick
+// or an answer typed reaches the agent as one message, and the tab marks the
+// item answered; the last item, past the limit, shows once the caret is on it.
 import { readScratchFileSync } from "./read-path.ts"
 import { describe, expect, test } from "bun:test"
 import { readdirSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { CAP } from "../mods/prime/rows.ts"
 import { PICKED, REPLY, TYPED } from "../scenarios/queue-panel.ts"
 import { owned } from "./owned.ts"
 import { keptScratch } from "./scratch.ts"
@@ -37,12 +39,15 @@ const TEXTS = ["Close old Claude panes", "Money parsing r1", "Verify money parsi
 /** A frame's lines above the dock's rule: the transcript and the composer. */
 const above = (frame: string) => frame.split("\n").slice(0, frame.split("\n").findIndex((line) => line.includes("────")))
 
-/** The panel's lines, without its left bar. */
-const panel = (frame: string) =>
-  frame
-    .split("\n")
-    .filter((line) => line.startsWith(" ┃  "))
-    .map((line) => line.slice(" ┃  ".length).trimEnd())
+/** The dock's lines while it holds the keys, its tab line to its hint line, the caret's column cut. */
+const panel = (frame: string) => {
+  const lines = frame.split("\n")
+  const at = lines.findIndex((line) => /^ (?:› | {2})◆ \d+ subagents?  ·/.test(line))
+  const end = lines.findIndex((line, index) => at >= 0 && index > at && line.includes("Esc back"))
+  if (at < 0 || end < 0) return []
+  const hint = (lines[end] ?? "").trim().split(/ {2,}/)[0] ?? ""
+  return [...lines.slice(at, end).map((line) => line.replace(/^ (?:› | {2})/, "").trimEnd()), hint]
+}
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url))
 
@@ -74,16 +79,18 @@ describe.skipIf(!fork)("the Queue tab", () => {
     for (const text of TEXTS) expect({ text, shown: above(bar).some((line) => line.includes(text)) }).toEqual({ text, shown: false })
 
     const tab = frame("tab")
-    const lines = panel(tab)
-    expect(lines.find((line) => line.startsWith("Subagents"))).toMatch(/· {2}Queue 4 +esc$/)
-    const first = lines.indexOf(PLAN[0])
-    expect(lines.slice(first, first + PLAN.length)).toEqual([...PLAN])
-    expect(lines).toContain("Enter answer · Ctrl+O session · ←/→ tabs")
-    // The transcript above the panel holds none of the queue.
-    const transcript = tab.split("\n").slice(0, tab.split("\n").findIndex((line) => line.startsWith(" ┃  Subagents")))
-    for (const text of TEXTS) expect({ text, shown: transcript.some((line) => line.includes(text)) }).toEqual({ text, shown: false })
+    // The dock's tab line, the plan's first lines up to the dock's row limit, how many more, and the tab line's keys.
+    expect(panel(tab)).toEqual([
+      expect.stringMatching(/^◆ 0 subagents {2}· {2}0 shells {2}· {2}4 queued, 1 needs you$/),
+      ...PLAN.slice(0, CAP),
+      `+${PLAN.length - CAP} more`,
+      "Down rows · ←/→ tabs · Esc back",
+    ])
+    // The transcript above the dock holds none of the queue.
+    for (const text of TEXTS) expect({ text, shown: above(tab).some((line) => line.includes(text)) }).toEqual({ text, shown: false })
 
     expect(frame("closed")).not.toContain("on accepted ⇥")
+    expect(frame("closed")).not.toContain("Esc back")
     expect(panel(frame("clicked"))).toContain(PLAN[2])
 
     // Enter answers an item: the agent's choices, else the queue's own, and a line of one's own; each answer reaches the agent as one message.
@@ -91,8 +98,11 @@ describe.skipIf(!fork)("the Queue tab", () => {
     for (const shown of ["Merge workers, run daily", "Run it tonight", "After the merge", "Skip today", "Type your own answer"]) expect(frame("choices")).toContain(shown)
     expect(frame("typed")).toContain(TYPED.reply)
     expect(frame("picked")).toContain(PICKED.reply)
-    const answered = panel(frame("answered"))
-    expect(answered).toContain("! Close old Claude panes · needs you · answered: Keep the two newest")
-    expect(answered).toContain("○ Merge workers, run daily · next · answered: Run it tonight")
+    expect(panel(frame("answered"))).toContain("! Close old Claude panes · needs you · answered: Keep the two newest")
+    // The last item, past the row limit: the window follows the caret onto it and says where it is.
+    const last = panel(frame("answered-last"))
+    expect(last).toContain("○ Merge workers, run daily · next · answered: Run it tonight")
+    expect(last).toContain("4 of 4")
+    expect(last.at(-1)).toStartWith("Enter answer · ")
   }), hangGuard("fork-turn"))
 })
