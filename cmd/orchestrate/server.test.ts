@@ -1092,19 +1092,26 @@ describe("a held start latches on its own model; Codex never implements", () => 
       }),
     ))
 
-  test("Codex never implements: an implementor naming a Codex model runs on its role's model, its line says model-dropped", () =>
+  test("an implementor naming a Codex model runs on it, and a held one latches on it and opens on it", () =>
     scenario(
       Effect.gen(function* () {
         const asked: Array<string> = []
         const plugin = yield* start({ now: WEDNESDAY }, { model, variants: ["medium"], others: codexOffered, codex: admits(asked) })
         const call = yield* plugin.call("subagent", "root", { agent: "implementor", model: "openai/gpt-6.1-sol", prompt: "x" })
-        expect(call.input).toEqual({ agent: "implementor", prompt: "x", model: "anthropic/claude-opus#medium" })
-        expect(asked).toEqual([])
-        expect(plugin.logged()[0]).toContain('"reason":"model-dropped"')
+        expect(call.input).toEqual({ agent: "implementor", prompt: "x", model: "openai/gpt-6.1-sol" })
+        expect(plugin.logged()[0]).not.toContain('"reason":"model-dropped"')
+        // Held by the Codex pace, it latches on the Codex model it named, and the latch opens on it.
+        const codexHeld = (): Pace => ({ ok: false, measured: true, reason: "the Codex 5h window is full", retryAt: now + 600_000 })
+        const held = yield* start({ now: WEDNESDAY }, { model, variants: ["medium"], others: codexOffered, codex: codexHeld })
+        expect((yield* held.call("subagent", "root", { agent: "implementor", model: "openai/gpt-6.1-sol#high", prompt: "x" })).input).toMatchObject({ model: "openai/gpt-6.1-sol#high", sessionID: "ses_latched1" })
+        expect(held.kept.map((each) => each.context)).toEqual([{ reason: "kept", named: true }])
+        const later = yield* start({ now: WEDNESDAY }, { model, variants: ["medium"], others: codexOffered })
+        expect(yield* later.open(implementorLatch("openai/gpt-6.1-sol#high", { reason: "kept", named: true }))).toEqual({ outcome: "opened" })
+        expect(later.ran).toMatchObject([{ input: { model: "openai/gpt-6.1-sol#high" } }])
       }),
     ))
 
-  test("Codex never implements, whatever the codex option says: with Codex on, off or on other providers, a new or continued implementor naming any Codex model runs off it", () =>
+  test("whatever the codex option says (on, off or on other providers), a new or continued implementor runs on a model it names, and one naming none never runs on Codex", () =>
     scenario(
       Effect.gen(function* () {
         // no-codex-impl r1 M1 (batch c): with `codex: false` the prohibition read an empty provider list.
@@ -1120,10 +1127,12 @@ describe("a held start latches on its own model; Codex never implements", () => 
               const runs = (call.input as { model?: string }).model
               const where = JSON.stringify({ option, asks, followUp, runs })
               expect([where, call.refused]).toEqual([where, undefined])
-              // The oracle: a Codex model is one of its gpt- families, on any provider.
-              expect([where, runs !== undefined && /(^|\/)gpt-/.test(runs)]).toEqual([where, false])
-              // A model that is no Codex model, named, is kept as named.
-              if (asks === "anthropic/claude-opus-4") expect([where, runs]).toEqual([where, asks])
+              // The oracle: a model the start names, a Codex one too, is kept as named (owner, 2026-11-28: "use codec
+              // sol fast 6.2 for our sub-agents in ergo"); one that names none never runs on Codex (a gpt- family, on any provider).
+              Option.match(Option.fromUndefinedOr(asks), {
+                onNone: () => expect([where, runs !== undefined && /(^|\/)gpt-/.test(runs)]).toEqual([where, false]),
+                onSome: (named) => expect([where, runs]).toEqual([where, named]),
+              })
             }
       }),
     ))
@@ -1181,7 +1190,7 @@ describe("a held start latches on its own model; Codex never implements", () => 
         expect(verifier.refused).toBeUndefined()
         // With no Opus offered, the start is refused: it never runs on Codex.
         const bare = yield* start({ now: WEDNESDAY }, { model: sol, variants: ["high"], others: codexOffered, codex: admits(asked) })
-        expect(yield* bare.call("subagent", "root", { agent: "implementor", prompt: "x" })).toMatchObject({ refused: { message: expect.stringContaining("Codex never implements") } })
+        expect(yield* bare.call("subagent", "root", { agent: "implementor", prompt: "x" })).toMatchObject({ refused: { message: expect.stringContaining("an implementor that names no model never runs on Codex") } })
         // A latch made on Codex opens on Opus, or fails with no Opus offered.
         const latch = implementorLatch("openai/gpt-6.1-sol-ultrafast#high", { reason: "kept" })
         expect(yield* plugin.open(latch)).toEqual({ outcome: "opened" })

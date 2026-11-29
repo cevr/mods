@@ -483,7 +483,7 @@ const refusal = (tool: string, rejection: Model.StartRefusal, place: Place): Too
     return new Tool.Error({ message: `orchestrate: ${Model.verificationRefusal(rejection)}`, error: rejection })
   if (rejection._tag === "CodexNeverImplements")
     return new Tool.Error({
-      message: `orchestrate: Codex never implements. This ${rejection.agent} would run on ${rejection.model}, and the host offers no Opus model for it. Do not name another model: start it again once an Opus model is offered.`,
+      message: `orchestrate: an implementor that names no model never runs on Codex. This ${rejection.agent} would run on ${rejection.model}, and the host offers no Opus model for it. Start it again once an Opus model is offered, or name the model it should run on.`,
       error: rejection,
     })
   if (rejection._tag === "SabbathRest") {

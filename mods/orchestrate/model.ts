@@ -4,10 +4,11 @@
 // the stories run exactly what these do. The plugin calls these and nothing else.
 //
 // A new agent the pace holds on its model latches on it: no role falls back
-// to another model. A verifier runs only on Opus. A new implementor whose
-// model is a Codex one (named, or its parent's) runs on the newest Opus
-// instead (`offCodex`), and a latch an older build kept for one opens on Opus;
-// with no Opus offered it never starts.
+// to another model. A verifier runs only on Opus. A new implementor that
+// names no model and would run on a Codex one (its parent's) runs on the newest
+// Opus instead (`offCodex`), as does a latch it kept on one; with no Opus offered
+// it never starts. A start that names a model, a Codex one too, runs on it
+// (owner, 2026-11-28: "use codec sol fast 6.2 for our sub-agents in ergo").
 //
 // A held start, new or a follow-up continuing its child, latches: the wakes
 // keep it (Latches), and at its time they ask `openLatch`, which decides it
@@ -385,19 +386,20 @@ export const layer = (config: Config) =>
       })
 
       /**
-       * What a new implementor runs on, given the model it `named` (or was given): that model, else its role's
-       * or its parent's, unless that is a Codex one. Then the newest Opus offered, at the role's effort; with
-       * none offered, it is `refused` on the Codex model, which the aggregate refuses. Any other start, and a
-       * follow-up, keeps `named`.
+       * What a new implementor runs on, given the model it was given (`named`): that model, else its role's or its
+       * parent's, unless that is a Codex one the start did not name itself. Then the newest Opus offered, at the
+       * role's effort; with none offered, it is `refused` on the Codex model, which the aggregate refuses. A start
+       * that named its model (`start.named`, a Codex one too: owner, 2026-11-28), any other agent, and a follow-up
+       * keep `named`.
        */
       const offCodex = Effect.fnUntraced(function* (
         sessionID: string,
-        start: { readonly agent: string; readonly followUp: boolean },
+        start: { readonly agent: string; readonly followUp: boolean; readonly named: boolean },
         named: Option.Option<string>,
       ): Effect.fn.Return<OffCodex> {
         const kept: OffCodex = { model: named, refused: Option.none() }
         const policy = roleModels(start.agent)
-        if (start.followUp || policy.kind !== "implementation") return kept
+        if (start.followUp || start.named || policy.kind !== "implementation") return kept
         const base = Option.map(Option.fromNullishOr(yield* models.base(sessionID, IMPLEMENTOR)), formatRef)
         const codex = Option.filter(Option.orElse(named, () => base), (model) => isCodexModel(model, codexProviders))
         if (Option.isNone(codex)) return kept
@@ -473,11 +475,11 @@ export const layer = (config: Config) =>
         // A new role start naming the role's own model (any variant or none) runs as if it named none: the
         // orchestrator meant the role, and only an unnamed start gets the role's effort and the latch.
         const bound = policy.kind !== "verification" && asks !== undefined && child === undefined && isRole(routed.agent) ? yield* models.base(call.sessionID, routed.agent) : undefined
-        // An implementor naming a Codex model runs on its role's model instead, a follow-up on the one it has: Codex never
-        // implements (no-codex-impl r1 M1).
-        const codexNamed = asks !== undefined && routed.agent === IMPLEMENTOR && isCodexModel(asks, codexProviders)
         const fresh = Option.isNone(Option.fromNullishOr(child))
-        const dropped = asks !== undefined && ((bound !== undefined && namesModel(asks, bound)) || codexNamed) ? asks : undefined
+        const dropped = asks !== undefined && bound !== undefined && namesModel(asks, bound) ? asks : undefined
+        // A start that names a model runs on it, a Codex one too, an implementor's as well (owner, 2026-11-28: "use
+        // codec sol fast 6.2 for our sub-agents in ergo"); only a start that names none is moved off Codex (`offCodex`).
+        const named = Option.isSome(Option.fromUndefinedOr(asks)) && Option.isNone(Option.fromUndefinedOr(dropped))
         const level = isRole(routed.agent) ? effort(routed.agent) : undefined
         const followUp = child !== undefined
         // A new role subagent runs at the role's effort, as a variant of the model it would run on.
@@ -493,8 +495,8 @@ export const layer = (config: Config) =>
           const variant = yield* models.variant(call.sessionID, routed.agent, level)
           if (variant) model = variant
         }
-        // Codex never implements: a new implementor whose model is a Codex one (its parent's, say) runs on the newest Opus.
-        const off = yield* offCodex(call.sessionID, { agent: routed.agent, followUp }, Option.fromNullishOr(model))
+        // A new implementor that names no model and would run on a Codex one (its parent's, say) runs on the newest Opus.
+        const off = yield* offCodex(call.sessionID, { agent: routed.agent, followUp, named }, Option.fromNullishOr(model))
         model = Option.getOrUndefined(off.model)
         // A new worker that names no model runs on the one it inherits, at that model's variant: the aggregate caps it.
         const runsOn = child === undefined && model === undefined && routed.agent === WORKER ? yield* models.base(call.sessionID, routed.agent) : undefined
@@ -582,6 +584,8 @@ export const layer = (config: Config) =>
                 ...Option.match(Option.fromUndefinedOr(child), { onNone: () => ({}), onSome: () => ({ continuation: true }) }),
                 // A latch keeps its fast ask: its open runs on the fast mode of the model it opens on.
                 ...Option.match(fastAsk.fast, { onNone: () => ({}), onSome: (fast) => ({ fast }) }),
+                // A latch of a start that named a Codex model opens on it (`offCodex`); any other keeps its model anyway.
+                ...Option.match(Option.filter(Option.fromUndefinedOr(asks), (each) => named && isCodexModel(each, codexProviders)), { onNone: () => ({}), onSome: () => ({ named: true }) }),
               },
             })
             .pipe(
@@ -644,12 +648,12 @@ export const layer = (config: Config) =>
         const policy = roleModels(latch.agent)
         let agent = latch.agent
         if (policy.kind === "verification") agent = "verifier"
-        // Codex never implements: an implementor latched on a Codex model (an older build's) opens on Opus, or not at all.
-        // A continued round keeps its child's model, as its follow-up would.
+        // An implementor latched on a Codex model it did not name (an older build's latch, or its parent's model) opens on
+        // Opus, or not at all; one that named it opens on it. A continued round keeps its child's model, as its follow-up would.
         const continued = latch.context.continuation === true
-        const off = yield* offCodex(latch.parent, { agent: latch.agent, followUp: ran || continued }, Option.fromNullishOr(latch.model))
+        const off = yield* offCodex(latch.parent, { agent: latch.agent, followUp: ran || continued, named: latch.context.named === true }, Option.fromNullishOr(latch.model))
         if (Option.isSome(off.refused))
-          return { outcome: "failed", message: `orchestrate: Codex never implements, and no Opus is offered for this implementor (it latched on ${off.refused.value}). Start it again once an Opus model is offered.` }
+          return { outcome: "failed", message: `orchestrate: an implementor that names no model never runs on Codex, and no Opus is offered for this implementor (it latched on ${off.refused.value}). Start it again once an Opus model is offered.` }
         let primary = Option.getOrUndefined(off.model)
         if (policy.kind === "verification" && !ran) {
           const chosen = yield* Effect.result(verifierModelOf(latch.parent, policy, off.model, Option.none()))
@@ -1037,7 +1041,7 @@ const whyOf = (rejection: Rejection | PaceHeld): string =>
     Match.tagsExhaustive({
       SabbathRest: (rest) => rest.why,
       PaceHeld: (held) => held.reason,
-      CodexNeverImplements: (codex) => `Codex never implements: the ${codex.agent} would run on ${codex.model} and no Opus is offered`,
+      CodexNeverImplements: (codex) => `an implementor that names no model never runs on Codex: the ${codex.agent} would run on ${codex.model} and no Opus is offered`,
       VerificationRequiresOpus: verificationRefusal,
       StillLatched: (still) => `subagent ${still.child} is latched until ${new Date(still.opensAt).toISOString()}`,
     }),

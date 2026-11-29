@@ -112,7 +112,7 @@ seeded("A4: the harm rules still refuse: a subagent's land, an implementor on Co
     const codex = yield* boot(seed, true, { models: [SOL] })
     const onSol = yield* codex.world.session(WORK, { model: { providerID: SOL.providerID, id: SOL.id } })
     const implementor = yield* codex.probe(onSol, "subagent", { agent: "implementor", description: "implementor a r1", prompt: "Build it.", background: true })
-    expect([implementor.error, implementor.text]).toEqual([true, expect.stringContaining("Codex never implements")])
+    expect([implementor.error, implementor.text]).toEqual([true, expect.stringContaining("an implementor that names no model never runs on Codex")])
 
     const sabbath = yield* boot(seed, true, { now: FRIDAY_EVENING })
     const resting = yield* sabbath.world.session(WORK)

@@ -8,8 +8,8 @@
 // its time OpenLatch decides it again, to latch once more or to start.
 //
 // A new start the pace holds latches on its own model: no role falls back to
-// another (role.ts `roleModels`), and a new implementor whose model is a Codex one is
-// refused (CodexNeverImplements). Codex never implements.
+// another (role.ts `roleModels`), and a new implementor that names no model and would run on a
+// Codex one with no Opus offered is refused (CodexNeverImplements). One that names a Codex model runs on it.
 //
 // `decide` never reads the state. A kernel cell's tool calls share the cell's
 // call id, so one call can start several subagents, and a finish can arrive
@@ -75,7 +75,7 @@ export const StartSubagent = Schema.TaggedStruct("StartSubagent", {
   hold: Schema.optionalKey(PaceHold),
   /** When the follow-up's child, still latched, opens (epoch ms). */
   childLatched: Schema.optionalKey(Schema.Number),
-  /** The Codex model (role.ts `isCodexModel`) a new start would run on, with no Opus offered: a new implementor on it is refused, since Codex never implements. */
+  /** The Codex model (role.ts `isCodexModel`) a new start would run on, with no Opus offered: a new implementor that named no model is refused on it. */
   codex: Schema.optionalKey(Schema.String),
 })
 export interface StartSubagent extends Schema.Schema.Type<typeof StartSubagent> {}
@@ -93,7 +93,7 @@ export const SubagentStarted = Schema.TaggedStruct("SubagentStarted", {
   description: Schema.optionalKey(Schema.String),
   /** A worker asked for this variant (`max`) and runs at its model's default: the worker's ceiling (role.ts `capEffort`). */
   lowered: Schema.optionalKey(Schema.String),
-  /** The model the call named and does not run on: the role's own, or a Codex model an implementor named (Codex never implements). */
+  /** The model the call named and does not run on: the role's own model. */
   dropped: Schema.optionalKey(Schema.String),
   /** The start asked fast, and what came of it (`fastLine`): `fast, as asked`, or why it runs standard. */
   fast: Schema.optionalKey(Schema.String),
@@ -143,7 +143,7 @@ export class StillLatched extends Schema.TaggedError<StillLatched>()("StillLatch
   opensAt: Schema.Number,
 }) {}
 
-/** A new implementor would run on a Codex model and no Opus is offered for it: Codex never implements. */
+/** A new implementor that named no model would run on a Codex model, and no Opus is offered for it. */
 export class CodexNeverImplements extends Schema.TaggedError<CodexNeverImplements>()("CodexNeverImplements", {
   agent: Schema.String,
   model: Schema.String,
@@ -252,7 +252,7 @@ const decideStart = (
   return Effect.succeed([admit(fields, now, rests, command.hold)])
 }
 
-/** A new implementor that would run on a Codex model is refused: Codex never implements. Any other start is decided. */
+/** A new implementor that named no model and would run on a Codex model is refused. Any other start is decided. */
 const decideStartOnModel = (command: StartSubagent, now: number) =>
   Option.match(
     Option.filter(Option.fromNullishOr(command.codex), () => routeOf(command).agent === IMPLEMENTOR),

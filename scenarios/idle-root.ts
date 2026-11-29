@@ -48,8 +48,8 @@ export default OpenCodeDriver.use(
     config: {
       autoupdate: false,
       username: "Demo",
-      // Not a Codex model (Drive's default `gpt-sim-model` is one by its family): Codex never implements, and with no
-      // Opus offered here the root's implementor start would be refused and never run.
+      // Not a Codex model (Drive's default `gpt-sim-model` is one by its family): an implementor that names no model never
+      // runs on Codex, and with no Opus offered here the root's implementor start would be refused and never run.
       model: "simulation/sim-model",
       providers: {
         simulation: {

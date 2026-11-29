@@ -8,7 +8,7 @@ import { immutable } from "./immutable.ts"
 import { parseModel } from "./pace.ts"
 
 export const WORKER = "worker"
-/** The role whose inherited Codex model is replaced with Opus. */
+/** The role whose inherited Codex model (one it did not name) is replaced with Opus. */
 export const IMPLEMENTOR = "implementor"
 export const ROLES = immutable([...STEPS, WORKER] as const)
 export type Role = (typeof ROLES)[number]
@@ -179,7 +179,7 @@ export const CODEX_PROVIDERS: ReadonlyArray<string> = Object.freeze(["openai"])
  * Whether a model reference (`provider/model#variant`) is a Codex model: on
  * a Codex provider (`CODEX_PROVIDERS`, or one the `codex` option names), or
  * of a Codex family (`gpt-…`) on any provider. It reads no fallback setting:
- * Codex never implements, whether the fallback is on or off.
+ * an implementor that names no model never runs on Codex, whether the fallback is on or off.
  */
 export const isCodexModel = (ref: string, providers: ReadonlyArray<string> = []): boolean => {
   const at = ref.indexOf("/")
