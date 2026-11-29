@@ -1,3 +1,5 @@
+// @reads all
+// @reads-reason native TUI plugin loader reads at sim-tui/app.ts: createAppFixture({
 // The dock counts and lists what is alive now, on the simulated TUI (sim-tui/): a worker whose turn waits on a
 // blocking shell call stands on that shell. When the shell's end is lost (it leaves the host's shell registry, as a
 // shell that died does, or one a restarted server never had, while its call is never answered and the owner's answer
