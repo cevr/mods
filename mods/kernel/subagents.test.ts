@@ -5,7 +5,7 @@
 import { describe, expect, test } from "bun:test"
 import { Deferred, Effect, Fiber, Option } from "effect"
 import { TestClock } from "effect/testing"
-import { Phase } from "./child-lifecycle.ts"
+import { Hold, Phase } from "./child-lifecycle.ts"
 import { make, type Host, type Outcome, type Session, stateOf } from "./subagents.ts"
 
 /** A session the host holds: as the tool reads it, with its last words. */
@@ -174,6 +174,80 @@ describe("a read", () => {
       Effect.gen(function* () {
         const world = memory(tree())
         expect((yield* refusal(world.subagents.get("root", "other")))[0]).toBe("SubagentRefused")
+      }),
+    ))
+})
+
+describe("a latched start", () => {
+  /** The tree with `l` latched under `a`, and wakes that allow an ancestor of the child or a root, as mods/wake's do. */
+  const latched = () => {
+    const sessions = tree()
+    sessions.set("l", stored("l", Option.some("a"), NONE, Option.none(), ""))
+    const held = sessions.get("l")
+    if (held) held.session = { ...held.session, observation: { version: 1, child: "l", phase: Phase.cases.Latched.make({ hold: Hold.cases.Pace.make({}) }) } }
+    const world = memory(sessions)
+    const steered: Array<readonly [string, string, string]> = []
+    const allows = (child: string, by: string) => {
+      let above = sessions.get(child)?.session.parentID ?? Option.none<string>()
+      while (Option.isSome(above)) {
+        if (above.value === by) return true
+        above = sessions.get(above.value)?.session.parentID ?? Option.none<string>()
+      }
+      return Option.isNone(sessions.get(by)?.session.parentID ?? Option.some("unknown"))
+    }
+    const answer = (child: string, by: string) =>
+      Option.liftPredicate(`session ${by} may not steer ${child}'s start`, () => !allows(child, by))
+    const host: Host = {
+      ...world.host,
+      withdraw: (child, by) => Effect.sync(() => (steered.push(["withdraw", child, by]), answer(child, by))),
+      remodel: (child, model, by) => Effect.sync(() => (steered.push([model, child, by]), answer(child, by))),
+    }
+    return { ...world, steered, subagents: make(host) }
+  }
+
+  test("a stop by its parent's ancestor withdraws it instead of leaving it latched", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const world = latched()
+        const stopped = yield* world.subagents.stop("root", "l")
+        expect(stopped.note).toContain("its latched start was withdrawn: it will never run")
+        expect(world.steered).toEqual([["withdraw", "l", "root"]])
+        expect(world.stopped).not.toContain("l")
+      }),
+    ))
+
+  test("a stop of its parent withdraws it as one of the parent's own", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const world = latched()
+        const stopped = yield* world.subagents.stop("root", "a")
+        expect(stopped.note).toContain("withdrew 1 latched start(s) below it, which will never run")
+        expect(world.steered).toContainEqual(["withdraw", "l", "root"])
+      }),
+    ))
+
+  test("the owner's root session withdraws another tree's latched start; a sibling or a child below cannot", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const world = latched()
+        expect((yield* world.subagents.stop("elsewhere", "l")).note).toContain("withdrawn")
+        for (const caller of ["b", "g", "other"])
+          expect(yield* refusal(world.subagents.stop(caller, "l"))).toEqual(["SubagentRefused", "l is not a subagent of this session: a session reaches only its own subagents."])
+      }),
+    ))
+
+  test("model moves it through the wakes, and their refusal is the tool's", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const world = latched()
+        expect((yield* world.subagents.remodel("a", "l", "anthropic/claude-opus-4-5")).note).toBe(
+          "its start moves to anthropic/claude-opus-4-5 and is decided on that model now",
+        )
+        expect((yield* refusal(world.subagents.remodel("b", "l", "anthropic/claude-opus-4-5")))[1]).toBe("l's start was not moved: session b may not steer l's start")
+        expect(world.steered).toEqual([
+          ["anthropic/claude-opus-4-5", "l", "a"],
+          ["anthropic/claude-opus-4-5", "l", "b"],
+        ])
       }),
     ))
 })

@@ -30,6 +30,11 @@
  * - `latch(LatchAsk)` for orchestrate: a held subagent start kept as a latch
  *   of its parent, its child made unprompted; at its time the wakes ask
  *   orchestrate's opener (`OPENER`) to decide it again.
+ * - `withdraw({ child, by? })` and `remodel({ child, model, by? })` for the
+ *   subagents tool and the owner (`opencode api POST
+ *   /api/rpc/dotfiles-opencode.wake/withdraw`, from any host that reaches
+ *   this server): a latched start withdrawn, or moved to another model and
+ *   decided at once, by an ancestor of its child or the owner.
  * - On start it arms this directory's entries (one past due fires now, and
  *   says how late) and drops OS jobs whose entry went; a deleted session's
  *   entries go; a notice goes once the session's turn takes it.
@@ -70,7 +75,20 @@ import {
   WAKE_DESCRIPTION,
   WakeInput,
 } from "@dotfiles/opencode-wake/tools"
-import { type Armed, type Board, type Cancelled, type Due, type Killed, type Pending, SetAsk, WAKES, type WakeRejected } from "@dotfiles/opencode-wake/wake"
+import {
+  type Armed,
+  type Board,
+  type Cancelled,
+  type Due,
+  type Killed,
+  type Pending,
+  RemodelAsk,
+  SetAsk,
+  type Steered,
+  WAKES,
+  type WakeRejected,
+  WithdrawAsk,
+} from "@dotfiles/opencode-wake/wake"
 
 export const Options = Schema.Struct({
   /** `cron` (default): an OS job per entry through Bun.cron. `off`: jobs held in memory, for a server whose wakes must not outlive it. */
@@ -350,6 +368,20 @@ export const make = (externals: (ctx: Plugin.Context, options: Options) => Layer
               Effect.flatMap(({ sessionID, id }) => wakes.cancel(sessionID, id)),
               Effect.map((ids): Cancelled => ({ outcome: "cancelled", ids })),
               Effect.catch((failure) => Effect.succeed<Cancelled>({ outcome: "refused", reason: failure.reason })),
+            ),
+          withdraw: (input) =>
+            Schema.decodeUnknownEffect(WithdrawAsk)(input).pipe(
+              Effect.mapError((error) => ({ reason: `not a withdrawal: ${error.message}` })),
+              Effect.flatMap(({ child, by }) => wakes.withdraw(child, by)),
+              Effect.map((steered): Steered => ({ outcome: "steered", ...steered })),
+              Effect.catch((failure) => Effect.succeed<Steered>({ outcome: "refused", reason: failure.reason })),
+            ),
+          remodel: (input) =>
+            Schema.decodeUnknownEffect(RemodelAsk)(input).pipe(
+              Effect.mapError((error) => ({ reason: `not a remodel: ${error.message}` })),
+              Effect.flatMap(({ child, model, by }) => wakes.remodel(child, model, by)),
+              Effect.map((steered): Steered => ({ outcome: "steered", ...steered })),
+              Effect.catch((failure) => Effect.succeed<Steered>({ outcome: "refused", reason: failure.reason })),
             ),
           jobs: (input) =>
             Schema.decodeUnknownEffect(SessionAsk)(input).pipe(

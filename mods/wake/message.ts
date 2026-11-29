@@ -311,6 +311,27 @@ export const latchFailedLetter = (latch: Latch, message: string, now: number): L
   metadata: { source: "wake", id: latch.id, kind: "latch", mode: "wake", setAt: latch.setAt, tick: now, firedAt: now, lateMs: 0, child: latch.child },
 })
 
+/** Told the parent once when another withdrew its latched start: who, and that it never runs. */
+export const latchWithdrawnLetter = (latch: Latch, by: string, now: number): Letter => ({
+  text: [
+    `⏰ Latch ${latch.id} was withdrawn by ${by}: its subagent will not start.`,
+    `The ${latch.subagent.agent} subagent "${latch.subagent.description}" (sessionID: ${latch.child}) latched at ${formatNotificationTime(latch.setAt)}, held by ${holdOf(latch)}; it never ran.`,
+    "Do not start it again unless you are asked to.",
+  ].join("\n"),
+  description: `latch ${latch.id} withdrawn by ${by} · ${excerpt(latch.subagent.description, LINE_NOTE)}`,
+  metadata: { source: "wake", id: latch.id, kind: "latch", mode: "wake", setAt: latch.setAt, tick: now, firedAt: now, lateMs: 0, child: latch.child },
+})
+
+/** Told the parent once when another moved its latched start to another model. */
+export const latchRemodelledLetter = (latch: Latch, by: string, now: number): Letter => ({
+  text: [
+    `⏰ Latch ${latch.id} was moved to ${latch.subagent.model ?? "its default model"} by ${by}: it is decided on that model now.`,
+    `The ${latch.subagent.agent} subagent "${latch.subagent.description}" (sessionID: ${latch.child}) reports to you as before.`,
+  ].join("\n"),
+  description: `latch ${latch.id} moved to ${latch.subagent.model ?? "its default model"} by ${by} · ${excerpt(latch.subagent.description, LINE_NOTE)}`,
+  metadata: { source: "wake", id: latch.id, kind: "latch", mode: "wake", setAt: latch.setAt, tick: now, firedAt: now, lateMs: 0, child: latch.child },
+})
+
 const holdOf = (latch: Latch) => (latch.hold === "sabbath" ? "the Sabbath" : "the pace")
 
 // ── Receipts ──

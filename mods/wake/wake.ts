@@ -453,6 +453,11 @@ const text = { type: "string" } as const
  * - `set({ sessionID, wake } | { sessionID, monitor } | { sessionID, job })`: set an alarm, a monitor or a job for that session, as its own `wake`, `monitor` or `job` call would (scripts/migrate-schedules.ts and the image plugin use it). `Armed` says its id, or why not.
  * - `jobs({ sessionID })`: the session's jobs, running and recently ended (`Board`).
  * - `kill({ sessionID, id })`: the owner stops one of the session's running jobs; its end letter still wakes the session. `Killed` says whether, or why not.
+ * - `withdraw({ child, by? })`: a latched start withdrawn before it opens, by `by` (a session) or, with none, the owner
+ *   (the TUI, `opencode api`). Only an ancestor of the child or a root session (the owner's) may; the parent is told once
+ *   unless it withdrew it itself. `Steered` says which latch went, or why not.
+ * - `remodel({ child, model, by? })`: a latched start moved to `model` (`provider/id#variant`) and decided on it at once,
+ *   by the same callers. `Steered` says which latch moved, or why not.
  * - `changed({ sessionID })`: published after every change to a session's wakes.
  */
 export const WAKES = {
@@ -464,6 +469,8 @@ export const WAKES = {
     due: { input: object({ id: text }, ["id"]), output: { type: "object" } },
     latch: { input: { type: "object" }, output: { type: "object" } },
     cancel: { input: object({ sessionID: text, id: text }, ["sessionID", "id"]), output: { type: "object" } },
+    withdraw: { input: object({ child: text, by: text }, ["child"]), output: { type: "object" } },
+    remodel: { input: object({ child: text, model: text, by: text }, ["child", "model"]), output: { type: "object" } },
     set: { input: object({ sessionID: text, wake: { type: "object" }, monitor: { type: "object" }, job: { type: "object" } }, ["sessionID"]), output: { type: "object" } },
   },
   events: {
@@ -551,6 +558,21 @@ export const Cancelled = Schema.Union([
   Schema.Struct({ outcome: Schema.Literal("refused"), reason: Schema.String }),
 ])
 export type Cancelled = typeof Cancelled.Type
+
+/** What `withdraw` takes: the latched child, and the session that asks (none: the owner). */
+export const WithdrawAsk = Schema.Struct({ child: Schema.String, by: Schema.optional(Schema.String) })
+export type WithdrawAsk = typeof WithdrawAsk.Type
+
+/** What `remodel` takes: the latched child, the model it starts on now, and the session that asks (none: the owner). */
+export const RemodelAsk = Schema.Struct({ child: Schema.String, model: Schema.String, by: Schema.optional(Schema.String) })
+export type RemodelAsk = typeof RemodelAsk.Type
+
+/** What `withdraw` and `remodel` answer: the latch steered and its parent, or why not. */
+export const Steered = Schema.Union([
+  Schema.Struct({ outcome: Schema.Literal("steered"), id: Schema.String, parent: Schema.String }),
+  Schema.Struct({ outcome: Schema.Literal("refused"), reason: Schema.String }),
+])
+export type Steered = typeof Steered.Type
 
 /** What `jobs` answers: the server's clock, and the session's jobs, running first, then ended, newest first within each. */
 export const Board = Schema.Struct({ now: Schema.Number, jobs: Schema.Array(JobShown) })

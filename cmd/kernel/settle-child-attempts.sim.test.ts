@@ -126,7 +126,7 @@ seeded("the direct tool distinguishes live work, diagnostics and ordered settlem
     expect((yield* readChild(held)).output).toContain(`${held} latched (pace)`)
     expect(yield* readOwned(held)).toMatchObject({ value: { rows: [{ child: held, mark: { mark: { hold: "pace", at: 1 } } }] } })
     const stopped = yield* world.tool(root, "subagents", { action: "stop", sessionID: held })
-    expect(stopped.output).toContain("still latched; cancel with wake_cancel")
+    expect(stopped.output).toContain("still latched; its start could not be withdrawn")
     yield* latch(held, "opened")
     yield* emit(type.start, 1, {}, WORK, held)
     expect((yield* readChild(held)).output).toContain(`${held} running`)

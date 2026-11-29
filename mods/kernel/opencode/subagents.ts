@@ -40,11 +40,13 @@ const sessionIDOf = (sessionID: string): HostSessionID => SessionID.make(session
 export const NO_WAIT = "A finished subagent's report arrives as your next message. Keep working or end your turn; don't wait."
 
 export const Input = Schema.Struct({
-  action: Schema.Literals(["list", "get", "stop"]).annotate({
-    description: 'What to do: "list" this session\'s subagents, "get" one (its state and last message), or "stop" one.',
-    message: `Expected "list", "get" or "stop"; there is no "wait". ${NO_WAIT}`,
+  action: Schema.Literals(["list", "get", "stop", "model"]).annotate({
+    description:
+      'What to do: "list" this session\'s subagents, "get" one (its state and last message), "stop" one (a latched one\'s start is withdrawn), or "model": move a latched one\'s start to another model.',
+    message: `Expected "list", "get", "stop" or "model"; there is no "wait". ${NO_WAIT}`,
   }),
-  sessionID: Schema.optionalKey(SessionID).annotate({ description: "Get, stop: the subagent's sessionID, as the subagent tool returned it." }),
+  sessionID: Schema.optionalKey(SessionID).annotate({ description: "Get, stop, model: the subagent's sessionID, as the subagent tool returned it." }),
+  model: Schema.optionalKey(Schema.String).annotate({ description: "Model: the model its latched start runs on instead, as provider/id, e.g. anthropic/claude-opus-4-5." }),
 })
 export interface Input extends Schema.Schema.Type<typeof Input> {}
 
@@ -53,7 +55,9 @@ export const Output = Listed
 export const description = [
   "List, read and stop this session's descendants.",
   '{ action: "list" } lists them. { action: "get", sessionID } reads one\'s observation and last message. A notice is not settlement.',
-  '{ action: "stop", sessionID } stops its descendants first, then its turn, shells and queued prompts. Cancel a latch with wake_cancel.',
+  '{ action: "stop", sessionID } stops its descendants first, then its turn, shells and queued prompts; a latched one\'s start is withdrawn and never runs.',
+  '{ action: "model", sessionID, model } moves a latched one\'s start to that model, decided on it at once.',
+  "From the owner's own root session, stop and model reach any latched start on this host, not only your own; its parent is told once.",
   NO_WAIT,
   "To give a subagent more work, call subagent with its sessionID.",
 ].join("\n")
@@ -117,7 +121,44 @@ export const hostOf = (ctx: Plugin.Context, lifecycle: ChildLifecycle): Host => 
       Effect.orElseSucceed(() => ""),
     ),
   stopUncertain: lifecycle.stopUncertain,
+  withdraw: (child, by) => steered(ctx.rpc(WAKES_STEER).withdraw({ child, by })),
+  remodel: (child, model, by) => steered(ctx.rpc(WAKES_STEER).remodel({ child, model, by })),
 })
+
+/**
+ * The two methods of the wakes' RPC (mods/wake wake.ts `WAKES`) the tool calls, as it defines them: the kernel
+ * depends on no wake package, as the queue's host (mods/queue/opencode/host.ts `WAKES_PENDING`) does not.
+ */
+const text = { type: "string" } as const
+export const WAKES_STEER = {
+  id: "dotfiles-opencode.wake",
+  methods: {
+    withdraw: { input: { type: "object", properties: { child: text, by: text }, required: ["child"] }, output: { type: "object" } },
+    remodel: { input: { type: "object", properties: { child: text, model: text, by: text }, required: ["child", "model"] }, output: { type: "object" } },
+  },
+  events: {},
+} as const
+
+const Steered = Schema.Union([
+  Schema.Struct({ outcome: Schema.Literal("steered") }),
+  Schema.Struct({ outcome: Schema.Literal("refused"), reason: Schema.String }),
+])
+const decodeSteered = Schema.decodeUnknownOption(Steered)
+
+/** The wakes' answer as the subagents host reads it: none once steered, else why not. */
+export const steered = (call: Effect.Effect<unknown, unknown>): Effect.Effect<Option.Option<string>> =>
+  call.pipe(
+    Effect.map((answer) =>
+      Option.match(decodeSteered(answer), {
+        onNone: () => Option.some("the wakes' answer did not read"),
+        onSome: (read) => {
+          if (read.outcome === "refused") return Option.some(read.reason)
+          return Option.none()
+        },
+      }),
+    ),
+    Effect.catchCause(() => Effect.succeed(Option.some("the wakes could not be asked"))),
+  )
 
 const phaseOf = Match.type<Phase>().pipe(Match.tagsExhaustive({
   Latched: (phase) => {
@@ -177,6 +218,12 @@ export const run = (subagents: Subagents, caller: string, input: Input): Effect.
     onSome: (target) =>
       Match.value(input.action).pipe(
         Match.when("get", () => one(refused(subagents.get(caller, target)))),
+        Match.when("model", () =>
+          Option.match(Option.fromNullishOr(input.model), {
+            onNone: () => Effect.fail(new Tool.Error({ message: "Give the model its latched start moves to, as provider/id." })),
+            onSome: (model) => one(refused(subagents.remodel(caller, target, model))),
+          }),
+        ),
         Match.orElse(() => one(refused(subagents.stop(caller, target)))),
       ),
   })

@@ -70,6 +70,8 @@ import {
   jobTick,
   type JobView,
   latchFailedLetter,
+  latchRemodelledLetter,
+  latchWithdrawnLetter,
   type Letter,
   monitorLetter,
   type Outcome,
@@ -251,6 +253,17 @@ export class WakesModel extends Context.Service<
     readonly recheckOwner: (sessionID: string) => Effect.Effect<void>
     /** Cancel `id`, or every entry of the session when none is named; an unread notice named goes too, and a latch's child reads cancelled. A job is not cancelled: it is killed. The ids that went. */
     readonly cancel: (sessionID: string, id?: string) => Effect.Effect<ReadonlyArray<string>, WakeRejected>
+    /**
+     * Withdraw the latched start of `child` before it opens: its latch and OS job go, its child reads cancelled, and
+     * the parent is told once who withdrew it, unless it was the parent. `by` is the session that asks; none is the
+     * owner. Only an ancestor of the child or a root session (the owner's) may. The latch withdrawn, and its parent.
+     */
+    readonly withdraw: (child: string, by?: string) => Effect.Effect<{ readonly id: string; readonly parent: string }, WakeRejected>
+    /**
+     * Move the latched start of `child` to `model` and decide it on that model at once; this server arms it from now
+     * on. The parent is told once, unless it moved it itself. The same callers as `withdraw`.
+     */
+    readonly remodel: (child: string, model: string, by?: string) => Effect.Effect<{ readonly id: string; readonly parent: string }, WakeRejected>
     readonly list: (sessionID: string) => Effect.Effect<Listed>
     /** What the trays of `sessionIDs` show. */
     readonly pending: (sessionIDs: ReadonlyArray<string>) => Effect.Effect<Pending>
@@ -282,6 +295,9 @@ const SUBAGENT =
 
 /** How far up its ancestors a session's job is reached from: a parent reads its subagent's job, so does the parent's parent. */
 const MAX_ANCESTORS = 8
+
+/** How far above a latch's parent a session that steers it is looked for. */
+const MAX_STEER_HOPS = 32
 
 /** A call waiting on a job's end; `takes` when it is the owner's call on a managed job, which takes the end itself. */
 /** Whether a job is managed (this build started it): its record, not its entry, decides its end. */
@@ -1163,7 +1179,12 @@ export const layer = (config: Config) =>
             const entry = yield* store.read(id)
             if (entry?.kind !== "latch") return
             yield* sleepUntil(entry.recheckAt)
-            const opened = yield* opener.open(entry).pipe(
+            // Read again before the opener is asked: a withdrawal or a move another directory's server made in the
+            // shared store meanwhile is seen here, never opened from the stale copy.
+            const due = yield* store.read(id)
+            if (due?.kind !== "latch" || due.directory !== entry.directory) return
+            if (due.recheckAt > entry.recheckAt) continue
+            const opened = yield* opener.open(due).pipe(
               Effect.catchTag("OpenerUnavailable", (unavailable) =>
                 Effect.logWarning("wake: the opener could not be asked; the latch asks again", { id, message: unavailable.message }).pipe(Effect.as(undefined)),
               ),
@@ -1175,7 +1196,7 @@ export const layer = (config: Config) =>
             const settled = yield* locked(
               Effect.gen(function* (): Effect.fn.Return<Settled> {
                 const current = yield* store.read(id)
-                if (current?.kind !== "latch") return { outcome: "gone" }
+                if (current?.kind !== "latch" || current.directory !== due.directory) return { outcome: "gone" }
                 if (opened.outcome === "held") {
                   const now = yield* Clock.currentTimeMillis
                   const next: Latch = {
@@ -1276,6 +1297,48 @@ export const layer = (config: Config) =>
           }
           for (const notice of notices) yield* store.removeNotice(notice.delivery)
           return [...entries.map((entry) => entry.id), ...notices.map((notice) => notice.wakeID)]
+        })
+
+      // ── Steering a latched start from outside ──
+
+      /** The latch waiting to start `child`, read now. */
+      const latchOf = (child: string) =>
+        Effect.gen(function* () {
+          const found = Option.fromUndefinedOr((yield* store.entries).find((entry): entry is Latch => entry.kind === "latch" && entry.child === child))
+          if (Option.isNone(found)) return yield* new WakeRejected({ reason: `${child} has no waiting start: it opened, was withdrawn, or never latched.` })
+          return found.value
+        })
+
+      const parentOf = (sessionID: string) => Effect.map(courier.parentOf(sessionID), Option.fromUndefinedOr)
+
+      /**
+       * Who steers `latch`, in the parent's words, or why `by` may not: the parent itself, a session above it, or the
+       * owner (no session: the TUI or `opencode api`; or a root session, the owner's own). A sibling, the child, or any
+       * session below the parent's line is refused.
+       */
+      const steererOf = (latch: Latch, asker: Option.Option<string>) =>
+        Effect.gen(function* () {
+          if (Option.isNone(asker)) return { words: "the owner", parent: false }
+          const by = asker.value
+          if (by === latch.sessionID) return { words: "you", parent: true }
+          let above = yield* parentOf(latch.sessionID)
+          for (let hops = 0; Option.isSome(above) && hops < MAX_STEER_HOPS; hops += 1) {
+            if (above.value === by) return { words: `session ${by}, above you`, parent: false }
+            above = yield* parentOf(above.value)
+          }
+          if (Option.isNone(yield* parentOf(by))) return { words: `the owner, from session ${by}`, parent: false }
+          return yield* new WakeRejected({
+            reason: `session ${by} may not steer ${latch.child}'s start: a session steers only its own subagents'; another's is withdrawn or moved from the owner's own session.`,
+          })
+        })
+
+      /** Tell the parent once what another did to its latched start; `resume` wakes it to read it. */
+      const tellParent = (latch: Latch, letter: Letter, resume: boolean) =>
+        Effect.gen(function* () {
+          const delivery = yield* courier.newDelivery
+          yield* courier.deliver(latch.sessionID, delivery, letter, resume).pipe(
+            Effect.catchTag("DeliveryRefused", (refused) => Effect.logWarning("wake: a latch's steering did not reach its parent", { id: latch.id, message: refused.message })),
+          )
         })
 
       // The sweep's one fiber, for this server's life.
@@ -1487,6 +1550,42 @@ export const layer = (config: Config) =>
             )
             if (gone.length > 0) yield* changes.changed(sessionID)
             return [...new Set(gone)]
+          }),
+        withdraw: (child, by) =>
+          Effect.gen(function* () {
+            const who = yield* steererOf(yield* latchOf(child), Option.fromUndefinedOr(by))
+            const gone = yield* locked(
+              Effect.gen(function* () {
+                // Read under the lock: it may have opened or gone meanwhile.
+                const current = yield* latchOf(child)
+                yield* drop([current], [], yield* Clock.currentTimeMillis)
+                return current
+              }),
+            )
+            yield* changes.changed(gone.sessionID)
+            if (!who.parent) yield* tellParent(gone, latchWithdrawnLetter(gone, who.words, yield* Clock.currentTimeMillis), true)
+            return { id: gone.id, parent: gone.sessionID }
+          }),
+        remodel: (child, model, by) =>
+          Effect.gen(function* () {
+            if (!/^[^/\s]+\/\S+$/.test(model)) return yield* new WakeRejected({ reason: `${model} is not a model: name it as provider/id, e.g. anthropic/claude-opus-4-5.` })
+            const who = yield* steererOf(yield* latchOf(child), Option.fromUndefinedOr(by))
+            const moved = yield* locked(
+              Effect.gen(function* () {
+                const current = yield* latchOf(child)
+                // Decided at once, and armed by this server from now on: another directory's server, whose copy this
+                // was, sees it moved and lets it go (`runLatch`).
+                const next: Latch = { ...current, directory: config.directory, subagent: { ...current.subagent, model }, recheckAt: yield* Clock.currentTimeMillis }
+                yield* store.write(next)
+                return { next, before: current }
+              }),
+            )
+            yield* changes.changed(moved.next.sessionID)
+            yield* courier.mark(child, markOf(moved.next)).pipe(Effect.ignore)
+            if (moved.before.directory !== moved.next.directory) yield* guard(moved.next)
+            yield* arm(moved.next)
+            if (!who.parent) yield* tellParent(moved.next, latchRemodelledLetter(moved.next, who.words, moved.next.recheckAt), false)
+            return { id: moved.next.id, parent: moved.next.sessionID }
           }),
         list: (sessionID) =>
           Effect.gen(function* () {
