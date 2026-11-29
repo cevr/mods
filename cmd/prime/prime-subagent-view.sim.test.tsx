@@ -2,9 +2,9 @@
 // @reads-reason native TUI plugin loader reads at sim-tui/app.ts: createAppFixture({
 // A subagent's view in the Prime look, on the simulated TUI (sim-tui/): the
 // fork's real TUI with Prime and the escape plugin loaded by path, in front of
-// the server double. Entering a subagent from the parent's open Subagents
-// panel shows the subagent's view alone (no panel under its rows, the prompt
-// has the keyboard); there ↑ on the empty prompt goes back to the parent, as
+// the server double. Entering a subagent from the parent's dock (Down twice:
+// the caret on its row, then Enter) shows the subagent's view alone (no panel,
+// the prompt has the keyboard); there ↑ on the empty prompt goes back to the parent, as
 // Escape does, while ↑ on a draft keeps the view; and in the parent ↑ still
 // walks the prompt history.
 import { Array as Arr, Effect, Option } from "effect"
@@ -28,10 +28,10 @@ const DRAFT = "Check the cents"
 const NAMES = ["panel", "entered", "typed", "drafted-up", "parent", "history"] as const
 type Name = (typeof NAMES)[number]
 
-/** The composer panel's header row, its Subagents tab first. */
+/** The host's composer panel's header row, its Subagents tab first: Prime never opens it. */
 const isPanel = (frame: ReadonlyArray<string>) => frame.some((line) => /^\s*┃\s+Subagents(\s|$)/.test(line))
-/** The parent's panel lists the worker working. */
-const listed = (frame: ReadonlyArray<string>) => /┃\s+Subagents 1\s/.test(frame.join("\n")) && /Fix money parsing .* working +\d+s/.test(frame.join("\n"))
+/** The parent's dock, its caret on the worker's row. */
+const listed = (frame: ReadonlyArray<string>) => frame.some((line) => /^\s*› .*Fix money parsing/.test(line))
 const has = (shown: string) => (frame: ReadonlyArray<string>) => frame.join("\n").includes(shown)
 /** A subagent's view: its title behind its parent's on the top bar. */
 const inside = (frame: ReadonlyArray<string>) => (frame[0] ?? "").includes(" › ")
@@ -53,7 +53,8 @@ const play = (seed: number) => {
       yield* tui.type(ASK)
       yield* tui.press({ name: "enter" })
       yield* tui.until("started", (frame) => has(STARTED)(frame) && has("1 subagent")(frame))
-      // The parent's panel open, the subagent entered from it.
+      // The parent's dock, the caret on the subagent's row, the subagent entered from it.
+      yield* tui.press({ name: "down" })
       yield* tui.press({ name: "down" })
       yield* tui.until("panel", listed)
       yield* save("panel")
@@ -61,11 +62,6 @@ const play = (seed: number) => {
       yield* tui.until("entered", (frame) => inside(frame) && has(WORKING)(frame))
       yield* tui.advance(1_500)
       yield* save("entered")
-      // A panel left open (as the view opened before) is put away, as the user would, so ↑ is tried on the prompt.
-      if (isPanel(tui.text())) {
-        yield* tui.press({ name: "escape" })
-        yield* tui.until("dismissed", (frame) => !isPanel(frame))
-      }
       // What is typed lands in the prompt; ↑ on that draft keeps the view.
       yield* tui.type(DRAFT)
       yield* tui.until("typed", (frame) => composer(frame).includes(DRAFT))
@@ -108,10 +104,11 @@ const scenario = (seed: number) =>
     onNone: () => play(seed).pipe(Effect.tap((run) => Effect.sync(() => played.set(seed, run)))),
   })
 
-seeded("entering a subagent from the parent's open panel closes the panel: the subagent's view shows alone", ({ seed, expect }) =>
+seeded("entering a subagent from the parent's dock gives the prompt the keys: the subagent's view shows alone", ({ seed, expect }) =>
   Effect.gen(function* () {
     const frames = yield* scenario(seed)
-    expect(isPanel(frames.panel)).toBe(true)
+    expect(listed(frames.panel)).toBe(true)
+    expect(isPanel(frames.panel)).toBe(false)
     expect(inside(frames.entered)).toBe(true)
     expect(isPanel(frames.entered)).toBe(false)
     expect(joined(frames.entered)).toContain(WORKING)

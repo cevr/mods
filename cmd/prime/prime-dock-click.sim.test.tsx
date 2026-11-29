@@ -1,13 +1,13 @@
 // @reads all
 // @reads-reason native TUI plugin loader reads at sim-tui/app.ts: createAppFixture({
-// Every count on the dock's line opens the composer panel on its own tab, on
+// Every count on the dock's line gives the dock the keys on its own tab, on
 // the simulated TUI (sim-tui/): the fork's real TUI with Prime loaded by path,
 // in front of the server double. The wake server and the queue are stand-ins
 // on the double (`rpc`): one pending wake, one monitor, one running job and
 // one queue item, so the dock reads `◆ 0 subagents · 0 shells · 1 queued ·
-// 1 job · 1 wake · 1 monitor`. A click on the subagents count opens the panel
-// on Subagents, on `1 queued` on Queue, on `1 job` on Jobs, on `1 wake` on
-// Wakes and on `1 monitor` on Monitors; Escape puts it away between them. The
+// 1 job · 1 wake · 1 monitor`. A click on the subagents count makes
+// Subagents the active tab, on `1 queued` Queue, on `1 job` Jobs, on `1 wake`
+// Wakes and on `1 monitor` Monitors; Escape gives the keys back between them. The
 // pointer over a count brightens it in place, as it does the others.
 import { Effect, Option, Schema } from "effect"
 import type { JobShown } from "@dotfiles/opencode-wake/job"
@@ -78,10 +78,8 @@ const SEGMENTS = [
 type Shot = { readonly text: ReadonlyArray<string>; readonly frame: App.Frame }
 
 const DOCK = "◆ 0 subagents"
-/** The composer panel's header row, its Subagents tab first. */
-const PANEL = /^\s*┃\s+Subagents(\s|$)/
-const panelRow = (frame: ReadonlyArray<string>) => frame.findIndex((line) => PANEL.test(line))
-const isPanel = (frame: ReadonlyArray<string>) => panelRow(frame) >= 0
+/** Whether the dock holds the keys: its hint line shows. */
+const isPanel = (frame: ReadonlyArray<string>) => frame.some((line) => line.includes("Esc back"))
 const has = (shown: string) => (frame: ReadonlyArray<string>) => frame.join("\n").includes(shown)
 const dock = (frame: ReadonlyArray<string>) => frame.find((line) => line.includes(DOCK)) ?? ""
 /** The cell `shown` starts at on the dock's line, counted in characters (every glyph here takes one cell). */
@@ -95,10 +93,10 @@ const colorOf = (shot: Shot, shown: string) => {
   const { y } = dockCell(shot.text, shown)
   return (shot.frame.lines[y]?.spans ?? []).find((span) => span.text.includes(shown))?.fg ?? "none"
 }
-/** The tabs the panel's tab bar draws in a colour no other of them has: the active one, alone. */
+/** The tabs the dock's line draws in a colour no other of them has: the active one, alone. */
 const activeTabs = (shot: Shot) => {
-  const spans = shot.frame.lines[panelRow(shot.text)]?.spans ?? []
-  const colors = SEGMENTS.map(({ tab }) => ({ tab, fg: String(spans.find((span) => span.text.trim().startsWith(tab))?.fg) }))
+  const spans = shot.frame.lines[dockCell(shot.text, DOCK).y]?.spans ?? []
+  const colors = SEGMENTS.map(({ tab, shown }) => ({ tab, fg: String(spans.find((span) => span.text.includes(shown))?.fg) }))
   const alone = (fg: string) => colors.filter((other) => other.fg === fg).length === 1
   return colors.flatMap(({ tab, fg }) => Option.toArray(Option.liftPredicate(tab, () => alone(fg))))
 }
@@ -124,7 +122,7 @@ const play = (seed: number) =>
         yield* save(`${segment.name}-hover`)
         yield* tui.mouse({ action: "down", ...over })
         yield* tui.mouse({ action: "up", ...over })
-        // A count that opens nothing leaves the panel away: wait a while, then read what is on screen.
+        // A count that opens nothing leaves the dock without the keys: wait a while, then read what is on screen.
         yield* tui.until(`${segment.name} opened`, (frame) => isPanel(frame) && (segment.marker === "" || has(segment.marker)(frame)), 3_000).pipe(Effect.ignore)
         yield* tui.advance(500)
         yield* save(segment.name)
@@ -152,7 +150,7 @@ seeded("the dock counts the subagents, shells, queue, job, wake and monitor on o
 )
 
 for (const segment of SEGMENTS)
-  seeded(`a click on the dock's ${segment.shown} opens the panel on its ${segment.tab} tab`, ({ seed, expect }) =>
+  seeded(`a click on the dock's ${segment.shown} makes ${segment.tab} the dock's active tab`, ({ seed, expect }) =>
     Effect.gen(function* () {
       const shots = yield* scenario(seed)
       const opened = shot(shots, segment.name)

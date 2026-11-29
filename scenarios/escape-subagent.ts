@@ -1,7 +1,7 @@
 // Escape in a running subagent's view, with the escape TUI plugin (cmd/escape)
 // beside Prime, against OpenCode with a scripted model. The parent starts one
-// background worker, whose answer stalls after its first words. Down on the
-// empty prompt opens the Subagents picker and Enter goes into the worker,
+// background worker, whose answer stalls after its first words. Down twice on
+// the empty prompt puts the dock's caret on its row and Enter goes into the worker,
 // whose view opens on its prompt, the picker closed (Prime's layout), the
 // worker running; a message typed there and sent is a steer to the worker.
 // Escape, nothing open, goes back to the
@@ -46,8 +46,8 @@ const SHIPPED = "Shipped the fix."
 const STALL = 20_000
 /** The picker's header row: the host's composer panel, its Subagents tab first. */
 const picker = (frame: string) => frame.split("\n").some((line) => /^\s*┃\s+Subagents(\s|$)/.test(line))
-/** The root's picker lists the worker as Prime's panel rows read (mods/prime/panel.ts): its tab counts it, its row ends `working  12s`. */
-const listed = (frame: string) => /┃\s+Subagents 1\s/.test(frame) && /Fix money parsing .* working +\d+s/.test(frame)
+/** The dock's caret on the worker's row (Down twice from the prompt: the tab line, then the first row). */
+const listed = (frame: string) => frame.split("\n").some((line) => /^\s*› .*Fix money parsing/.test(line))
 
 export default OpenCodeDriver.use(
   {
@@ -109,6 +109,7 @@ export default OpenCodeDriver.use(
       yield* until("started", (frame) => frame.includes(STARTED) && frame.includes("1 subagent"))
 
       yield* ui.arrow("down")
+      yield* ui.arrow("down")
       yield* until("root-picker", listed)
       yield* ui.enter()
       yield* until("entered", (frame) => frame.includes(WORKING) && frame.includes("back to parent"))
@@ -132,6 +133,7 @@ export default OpenCodeDriver.use(
       yield* Effect.sleep("500 millis")
       yield* save("parent-steered")
 
+      yield* ui.arrow("down")
       yield* ui.arrow("down")
       yield* until("back-picker", listed)
       yield* ui.enter()

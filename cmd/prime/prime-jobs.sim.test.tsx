@@ -1,14 +1,14 @@
 // @reads all
 // @reads-reason native TUI plugin loader reads at sim-tui/app.ts: createAppFixture({
-// A session's jobs in the dock and the composer panel, on the simulated TUI
+// A session's jobs in the dock and its Jobs tab, on the simulated TUI
 // (sim-tui/): the fork's real TUI in this process with Prime loaded by path,
 // in front of the server double, on a virtual clock. The wake server plugin is
 // a stand-in on the double (`rpc`): its `jobs` answers the seed's one job,
 // running until the seed ends it or kills it, its `kill` ends it as killed,
 // and its `pending` answers no wakes. While the job runs the dock counts
-// `1 job` beside the shells; the panel's Jobs tab (↓ on an empty composer,
-// then → to it) lists it with its id, note, command, state and time, and its
-// log tail under the row. Once it exits the dock drops it and the tab says
+// `1 job` beside the shells; the dock's Jobs tab (↓ on an empty composer,
+// then → to it, ↓ onto its row) lists it with its id, note, command, state
+// and time, and its log tail under the row. Once it exits the dock drops it and the tab says
 // `exited 3`; ctrl+d on a running one asks the server to kill it, and the tab
 // says `killed`.
 import { Effect, Option, Schema } from "effect"
@@ -88,9 +88,10 @@ const play = (seed: number, end: "exit" | "kill") => {
       yield* tui.until("the dock's job", (frame) => dock(frame).includes("1 job"))
       const running = tui.text()
       yield* tui.press({ name: "down" })
-      yield* tui.until("the panel", has("Subagents"))
+      yield* tui.until("the dock", has("Esc back"))
       for (let step = 0; step < 8 && !has(NOTE)(tui.text()); step++) yield* tui.press({ name: "right" })
-      yield* tui.until("the Jobs tab's row", (frame) => row(frame).includes("running"))
+      yield* tui.press({ name: "down" })
+      yield* tui.until("the Jobs tab's row", (frame) => row(frame).includes("running") && has("LAST-LOG-LINE")(frame))
       yield* tui.advance(1000)
       const tab = tui.text()
       if (end === "kill") yield* tui.press({ name: "d", ctrl: true })
@@ -110,7 +111,9 @@ seeded("a running job shows in the dock and in the Jobs tab with its id, note, c
     expect(dock(seen.running)).toMatch(/◆ 0 subagents\s+·\s+0 shells\s+·\s+1 job\b/)
     expect(row(seen.tab)).toMatch(new RegExp(`${ID} +${NOTE.replaceAll(".", "\\.")} +${COMMAND} +running +\\d+s`))
     expect(seen.tab.join("\n")).toContain("LAST-LOG-LINE")
-    expect(seen.tab.some((line) => /Jobs 1/.test(line))).toBe(true)
+    // The tab line, its caret's column leading it while the dock holds the keys, counts the job.
+    expect(dock(seen.tab)).toMatch(/^\s+◆ 0 subagents\s+·\s+0 shells\s+·\s+1 job\b/)
+    expect(row(seen.tab)).toMatch(/^\s*› /)
   }),
 )
 

@@ -76,7 +76,7 @@ export function CaretRows(props: {
       <Show when={props.total > 0} fallback={<text fg={props.host.theme().text.muted}>{`${NO_CARET}${props.empty}`}</text>}>
         <For each={indexes()}>
           {(index) => (
-            <box flexDirection="row" height={1}>
+            <box flexDirection="row" height={1} paddingRight={1}>
               <CaretMark host={props.host} on={props.caret() === index} />
               {props.row(index)}
             </box>

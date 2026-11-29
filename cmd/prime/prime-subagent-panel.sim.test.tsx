@@ -1,12 +1,12 @@
 // @reads all
 // @reads-reason native TUI plugin loader reads at sim-tui/app.ts: createAppFixture({
-// The composer panel opened inside a subagent's view, in the Prime look, on the
-// simulated TUI (sim-tui/): the fork's real TUI with Prime and the escape plugin
-// loaded by path, in front of the server double. Two workers run; the second
-// is entered from the parent's panel. There Down opens the panel on the worker
-// shown, ↑ moves up the panel's list (the view stays), ↑ at the list's top
-// closes the panel back to the prompt (the view still stays), and only then ↑
-// on the empty prompt goes back to the parent.
+// The dock's keys inside a subagent's view, in the Prime look, on the
+// simulated TUI (sim-tui/): the fork's real TUI with Prime and the escape
+// plugin loaded by path, in front of the server double. Two workers run; the
+// second is entered from the parent's dock. There Down puts the caret on the
+// dock's tab line and Down again on its first row (the view stays), ↑ goes
+// back up to the tab line, ↑ from there gives the prompt the keys (the view
+// still stays), and only then ↑ on the empty prompt goes back to the parent.
 import { Effect, Option } from "effect"
 import * as App from "../../sim-tui/app.ts"
 import { MODEL_REF, type Model, stall, subagent, text } from "../../sim-tui/server.ts"
@@ -25,25 +25,22 @@ const WORKERS = [
   { id: "call_money", title: "Fix money parsing", brief: "Worker brief: fix money parsing.", working: "Reading the parser" },
   { id: "call_dates", title: "Fix date parsing", brief: "Worker brief: fix date parsing.", working: "Reading the calendar" },
 ] as const
-const NAMES = ["entered", "panel", "moved", "closed", "parent"] as const
+const NAMES = ["entered", "tabs", "row", "moved", "closed", "parent"] as const
 type Name = (typeof NAMES)[number]
-type Shot = { readonly text: ReadonlyArray<string>; readonly frame: App.Frame }
 
-/** The composer panel's header row, its Subagents tab first. */
-const isPanel = (frame: ReadonlyArray<string>) => frame.some((line) => /^\s*┃\s+Subagents(\s|$)/.test(line))
 const has = (shown: string) => (frame: ReadonlyArray<string>) => frame.join("\n").includes(shown)
 /** A subagent's view: its title behind its parent's on the top bar. */
 const inside = (frame: ReadonlyArray<string>) => (frame[0] ?? "").includes(" › ")
-/** The panel row that lists `title`: under the panel's header, before the family's rows under the composer. */
+/** The dock's tab line. */
+const tabLine = (frame: ReadonlyArray<string>) => frame.find((line) => /◆ \d+ subagents?\s+·/.test(line)) ?? ""
+/** Whether the dock holds the keys: its hint line shows. */
+const holds = (frame: ReadonlyArray<string>) => frame.some((line) => line.includes("Esc back"))
+/** The dock's rows the caret leads, by the worker each lists. */
+const caretOn = (frame: ReadonlyArray<string>) => WORKERS.filter((worker) => frame.some((line) => /^\s*› /.test(line) && line.includes(worker.title))).map((worker) => worker.title)
+/** The dock row that lists `title`, below the tab line. */
 const rowOf = (frame: ReadonlyArray<string>, title: string) => {
-  const header = frame.findIndex((line) => /^\s*┃\s+Subagents(\s|$)/.test(line))
-  if (header < 0) return -1
-  return frame.findIndex((line, y) => y > header && line.includes(title))
-}
-/** The colour a panel row's title is drawn in: the selected row's differs from the others'. */
-const titleColor = (shot: Shot, title: string) => {
-  const spans = shot.frame.lines[rowOf(shot.text, title)]?.spans ?? []
-  return spans.find((span) => span.text.includes(title.slice(0, 8)))?.fg ?? "none"
+  const header = frame.indexOf(tabLine(frame))
+  return frame.findIndex((line, y) => header >= 0 && y > header && line.includes(title))
 }
 
 const play = (seed: number) => {
@@ -63,31 +60,34 @@ const play = (seed: number) => {
   }
   return App.seed(BOOT, { key: "prime-subagent-panel", seed, model, title: () => "parsing" }, (tui) =>
     Effect.gen(function* () {
-      const shots = new Map<Name, Shot>()
-      const save = (name: Name) => Effect.sync(() => shots.set(name, { text: tui.text(), frame: tui.frame() }))
+      const shots = new Map<Name, ReadonlyArray<string>>()
+      const save = (name: Name) => Effect.sync(() => shots.set(name, tui.text()))
       yield* tui.type(ASK)
       yield* tui.press({ name: "enter" })
       yield* tui.until("started", (frame) => has(STARTED)(frame) && has("2 subagents")(frame))
-      // The parent's panel, its second worker entered.
+      // The parent's dock, its second worker entered.
       yield* tui.press({ name: "down" })
-      yield* tui.until("the parent's panel", (frame) => isPanel(frame) && WORKERS.every((worker) => has(worker.title)(frame)))
+      yield* tui.until("the parent's dock", (frame) => holds(frame) && WORKERS.every((worker) => rowOf(frame, worker.title) >= 0))
       const listed = tui.text()
       const second = WORKERS.toSorted((a, b) => rowOf(listed, a.title) - rowOf(listed, b.title))[1]!
       yield* tui.press({ name: "down" })
+      yield* tui.press({ name: "down" })
       yield* tui.press({ name: "enter" })
-      yield* tui.until("entered", (frame) => inside(frame) && has(second.working)(frame) && !isPanel(frame))
+      yield* tui.until("entered", (frame) => inside(frame) && has(second.working)(frame) && !holds(frame))
       yield* tui.advance(1_000)
       yield* save("entered")
-      // Down opens the panel on the worker shown, the second row.
+      // Down: the caret on the tab line; Down again: on the first row.
       yield* tui.press({ name: "down" })
-      yield* tui.until("the subagent's panel", (frame) => isPanel(frame) && WORKERS.every((worker) => rowOf(frame, worker.title) >= 0))
-      yield* tui.advance(500)
-      yield* save("panel")
-      // ↑ moves up the list.
+      yield* tui.until("the subagent's dock", (frame) => holds(frame) && /^\s*› ◆/.test(tabLine(frame)))
+      yield* save("tabs")
+      yield* tui.press({ name: "down" })
+      yield* tui.until("the first row", (frame) => caretOn(frame).length === 1)
+      yield* save("row")
+      // ↑ goes back up to the tab line.
       yield* tui.press({ name: "up" })
       yield* tui.advance(500)
       yield* save("moved")
-      // ↑ at the top closes the panel.
+      // ↑ from the tab line gives the prompt the keys.
       yield* tui.press({ name: "up" })
       yield* tui.advance(500)
       yield* save("closed")
@@ -95,9 +95,8 @@ const play = (seed: number) => {
       yield* tui.press({ name: "up" })
       yield* tui.until("parent", (frame) => !inside(frame) && has(ASK)(frame), 10_000)
       yield* save("parent")
-      const shot = (name: Name) => shots.get(name) ?? { text: [], frame: { lines: [] } }
-      const taken = { entered: shot("entered"), panel: shot("panel"), moved: shot("moved"), closed: shot("closed"), parent: shot("parent") } satisfies Record<Name, Shot>
-      return { second, shots: taken }
+      const shot = (name: Name) => shots.get(name) ?? []
+      return { second, shots: Object.fromEntries(NAMES.map((name) => [name, shot(name)])) as Record<Name, ReadonlyArray<string>> }
     }),
   )
 }
@@ -110,31 +109,30 @@ const scenario = (seed: number) =>
     onNone: () => play(seed).pipe(Effect.tap((run) => Effect.sync(() => played.set(seed, run)))),
   })
 
-seeded("↑ in a subagent's open panel moves up its list, and the view stays", ({ seed, expect }) =>
+seeded("Down in a subagent's view gives the dock the keys, its caret on the tab line, then on the first row; the view stays", ({ seed, expect }) =>
   Effect.gen(function* () {
     const { second, shots } = yield* scenario(seed)
-    const first = WORKERS.find((worker) => worker !== second)!
-    expect(inside(shots.entered.text)).toBe(true)
-    expect(isPanel(shots.panel.text)).toBe(true)
-    // The panel opens on the worker shown: its row is drawn apart from the other's.
-    expect(titleColor(shots.panel, second.title)).not.toBe(titleColor(shots.panel, first.title))
-    // After ↑ the view and the panel stay, and the selection is on the first row: drawn as the second was.
-    expect(inside(shots.moved.text)).toBe(true)
-    expect(has(second.working)(shots.moved.text)).toBe(true)
-    expect(isPanel(shots.moved.text)).toBe(true)
-    expect(titleColor(shots.moved, first.title)).toBe(titleColor(shots.panel, second.title))
-    expect(titleColor(shots.moved, second.title)).toBe(titleColor(shots.panel, first.title))
+    expect(inside(shots.entered)).toBe(true)
+    expect(holds(shots.tabs)).toBe(true)
+    expect(caretOn(shots.tabs)).toEqual([])
+    expect(inside(shots.row)).toBe(true)
+    expect(has(second.working)(shots.row)).toBe(true)
+    const first = WORKERS.toSorted((a, b) => rowOf(shots.row, a.title) - rowOf(shots.row, b.title))[0]!
+    expect(caretOn(shots.row)).toEqual([first.title])
+    // ↑ from the first row: the tab line again, the view still the subagent's.
+    expect(/^\s*› ◆/.test(tabLine(shots.moved))).toBe(true)
+    expect(inside(shots.moved)).toBe(true)
   }),
 )
 
-seeded("↑ at the top of a subagent's panel closes the panel and keeps the view; ↑ again goes to the parent", ({ seed, expect }) =>
+seeded("↑ from the dock's tab line gives the prompt the keys and keeps the view; ↑ again goes to the parent", ({ seed, expect }) =>
   Effect.gen(function* () {
     const { second, shots } = yield* scenario(seed)
-    expect(inside(shots.closed.text)).toBe(true)
-    expect(has(second.working)(shots.closed.text)).toBe(true)
-    expect(isPanel(shots.closed.text)).toBe(false)
-    expect(inside(shots.parent.text)).toBe(false)
-    expect(has(STARTED)(shots.parent.text)).toBe(true)
+    expect(inside(shots.closed)).toBe(true)
+    expect(has(second.working)(shots.closed)).toBe(true)
+    expect(holds(shots.closed)).toBe(false)
+    expect(inside(shots.parent)).toBe(false)
+    expect(has(STARTED)(shots.parent)).toBe(true)
   }),
 )
 

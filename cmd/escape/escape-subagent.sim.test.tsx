@@ -38,10 +38,10 @@ const STALL = 20_000
 const NAMES = ["entered", "typed", "steered", "parent", "parent-steered", "back", "drafted", "sent", "answered"] as const
 type Name = (typeof NAMES)[number]
 
-/** The picker's header row: the host's composer panel, its Subagents tab first. */
+/** The host's composer panel's header row, its Subagents tab first: Prime never opens it. */
 const isPicker = (frame: ReadonlyArray<string>) => frame.some((line) => /^\s*┃\s+Subagents(\s|$)/.test(line))
-/** The root's picker lists the worker as Prime's panel rows read (mods/prime/panel.ts): its tab counts it, its row ends `working  12s`. */
-const listed = (frame: ReadonlyArray<string>) => /┃\s+Subagents 1\s/.test(frame.join("\n")) && /Fix money parsing .* working +\d+s/.test(frame.join("\n"))
+/** The dock's caret on the worker's row (Down twice from the prompt: the tab line, then the first row). */
+const listed = (frame: ReadonlyArray<string>) => frame.some((line) => /^\s*› .*Fix money parsing/.test(line))
 const has = (shown: string) => (frame: ReadonlyArray<string>) => frame.join("\n").includes(shown)
 
 interface Played {
@@ -86,6 +86,7 @@ const play = (seed: number) => {
       yield* tui.press({ name: "enter" })
       yield* tui.until("started", (frame) => has(STARTED)(frame) && has("1 subagent")(frame))
       yield* tui.press({ name: "down" })
+      yield* tui.press({ name: "down" })
       yield* tui.until("root-picker", listed)
       yield* tui.press({ name: "enter" })
       yield* tui.until("entered", (frame) => has(WORKING)(frame) && has("back to parent")(frame))
@@ -109,6 +110,7 @@ const play = (seed: number) => {
       yield* tui.until("parent-steered", () => requests.includes("steer"), 40_000)
       yield* tui.advance(500)
       yield* save("parent-steered")
+      yield* tui.press({ name: "down" })
       yield* tui.press({ name: "down" })
       yield* tui.until("back-picker", listed)
       yield* tui.press({ name: "enter" })

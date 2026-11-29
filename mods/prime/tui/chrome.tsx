@@ -378,17 +378,20 @@ export function Dock(props: { host: Host; sessionID?: string }) {
     jobs: jobReading,
     queue,
     tabs: () => {
-      if (!shown()) return []
+      // A job that ended lately keeps a tab to read it in, its line drawn while the dock holds the keys.
+      if (!shown() && jobsOf(jobReading()).length === 0) return []
       const wakeTabs = (wake()?.parts ?? []).flatMap((part) => Option.toArray(Option.map(part.tab, (tab) => WAKE_TAB_ID[tab])))
       return [
         HOME_TAB,
         SHELL_TAB,
         ...Option.toArray(Option.map(queueText(), () => QUEUE_TAB)),
-        ...Option.toArray(Option.map(jobText(), () => JOBS_TAB)),
+        ...(Option.isSome(jobText()) || jobsOf(jobReading()).length > 0 ? [JOBS_TAB] : []),
         ...wakeTabs,
       ]
     },
   })
+  // The job item: running jobs counted; while the dock holds the keys, `0 jobs` for a tab of ended ones only.
+  const jobTab = createMemo(() => Option.orElse(jobText(), () => Option.liftPredicate(plural(0, "job"), () => nav.focused() && nav.tabs().includes(JOBS_TAB))))
   const tabColor = (tab: string, count: number) => {
     if (nav.focused()) return nav.state().tab === tab ? theme().text.base : theme().text.faint
     return count ? theme().text.feedback.success.base : theme().text.muted
@@ -420,7 +423,7 @@ export function Dock(props: { host: Host; sessionID?: string }) {
         </text>
       </box>
       <box height={1} border={["top"]} borderColor={theme().border.base} />
-      <Show when={shown()}>
+      <Show when={shown() || nav.focused()}>
       <box
         flexDirection="row"
         height={1}
@@ -458,7 +461,7 @@ export function Dock(props: { host: Host; sessionID?: string }) {
             </>
           )}
         </Show>
-        <Show when={Option.getOrUndefined(jobText())}>
+        <Show when={Option.getOrUndefined(jobTab())}>
           {(text) => (
             <>
               <text wrapMode="none" flexShrink={0}>

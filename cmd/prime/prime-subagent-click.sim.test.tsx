@@ -7,7 +7,7 @@
 // on the top bar's parent segment goes to its direct parent, the money worker;
 // there a click on the dock's → moves to another subagent and ← back, as the
 // keys do, and a click on the dock's way back goes to the session. There a
-// click on the way down opens the Subagents panel, as ↓ does. Entered again,
+// click on the way down gives the dock the keys, as ↓ does. Entered again,
 // the dates worker's top bar parent segment goes back to the session too. The
 // pointer over the way back or the way down brightens it, in place.
 import { Effect, Option } from "effect"
@@ -33,17 +33,17 @@ const NAMES = ["grandchild", "grandchild-up", "next", "previous", "hover", "pare
 type Name = (typeof NAMES)[number]
 type Shot = { readonly text: ReadonlyArray<string>; readonly frame: App.Frame }
 
-/** The composer panel's header row, its Subagents tab first. */
-const PANEL = /^\s*┃\s+Subagents(\s|$)/
-const isPanel = (frame: ReadonlyArray<string>) => frame.some((line) => PANEL.test(line))
+/** The dock's tab line, and whether the dock holds the keys: its hint line shows. */
+const tabLine = (frame: ReadonlyArray<string>) => frame.findIndex((line) => /◆ \d+ subagents?\s+·/.test(line))
+const isPanel = (frame: ReadonlyArray<string>) => frame.some((line) => line.includes("Esc back"))
 const has = (shown: string) => (frame: ReadonlyArray<string>) => frame.join("\n").includes(shown)
 /** A subagent's view: its title behind its parent's on the top bar. */
 const inside = (frame: ReadonlyArray<string>) => (frame[0] ?? "").includes(" › ")
 /** The subagent whose view this is: the top bar ends its breadcrumb with its title. */
 const viewing = (title: string) => (frame: ReadonlyArray<string>) => (frame[0] ?? "").includes(`› ${title}`)
-/** The panel rows under its header that list a worker, top to bottom. */
+/** The dock's rows under its tab line that list a worker, top to bottom. */
 const listed = (frame: ReadonlyArray<string>) => {
-  const header = frame.findIndex((line) => PANEL.test(line))
+  const header = tabLine(frame)
   return [MONEY, DATES, CENTS].map((worker) => ({ worker, row: frame.findIndex((line, y) => header >= 0 && y > header && line.includes(worker.title)) }))
 }
 /** The cell `shown` starts at on the first row holding it, counted in characters (every glyph here takes one cell). */
@@ -79,14 +79,14 @@ const play = (seed: number) => {
           yield* tui.mouse({ action: "down", ...at })
           yield* tui.mouse({ action: "up", ...at })
         })
-      /** Enters `worker` from the session's panel: Down opens it on its first row, Down again moves a row. */
+      /** Enters `worker` from the session's dock: Down puts the caret on its tab line, Down again on its first row, and on a row each. */
       const enter = (worker: typeof MONEY) =>
         Effect.gen(function* () {
           yield* tui.press({ name: "down" })
-          yield* tui.until("the session's panel", (frame) => isPanel(frame) && listed(frame).every((each) => each.row >= 0))
+          yield* tui.until("the session's dock", (frame) => isPanel(frame) && listed(frame).every((each) => each.row >= 0))
           const rows = listed(tui.text()).toSorted((a, b) => a.row - b.row)
           const at = rows.findIndex((each) => each.worker === worker)
-          for (let step = 0; step < at; step++) yield* tui.press({ name: "down" })
+          for (let step = 0; step <= at; step++) yield* tui.press({ name: "down" })
           yield* tui.press({ name: "enter" })
           yield* tui.until(`in ${worker.title}`, (frame) => viewing(worker.title)(frame) && has(worker.working)(frame) && !isPanel(frame), 10_000)
           yield* tui.advance(1_000)
@@ -124,8 +124,8 @@ const play = (seed: number) => {
       yield* tui.until("parent", (frame) => !inside(frame) && has(ASK)(frame), 10_000)
       yield* tui.advance(1_000)
       yield* save("parent")
-      // In the session, the pointer off the way down and then over it brightens it; a click opens the Subagents
-      // panel, as ↓ does there. Escape puts it away.
+      // In the session, the pointer off the way down and then over it brightens it; a click gives the dock the keys,
+      // as ↓ does there. Escape gives them back.
       yield* tui.mouse({ action: "move", x: 0, y: 3 })
       yield* tui.advance(200)
       yield* save("down-rest")
@@ -205,7 +205,7 @@ seeded("a click on the dock's way back goes to the session, the pointer over it 
   }),
 )
 
-seeded("a click on the session's way down opens its Subagents panel, as ↓ does, the pointer over it brightening it in place", ({ seed, expect }) =>
+seeded("a click on the session's way down gives its dock the keys, as ↓ does, the pointer over it brightening it in place", ({ seed, expect }) =>
   Effect.gen(function* () {
     const shots = yield* scenario(seed)
     expect(has(DOWN)(shots["down-rest"].text)).toBe(true)
