@@ -154,12 +154,13 @@ describe("AnswerQuestions, Dismiss and Delivered", () => {
         Story.given<Event>(QuestionOpened.make({ question: port })),
         Story.when(answer("msg_1", ["q1", " 3000 "])),
         Story.then<Event>(QuestionAnswered.make({ id: "q1", answer: "3000", delivery: "msg_1", at: 0 })),
-        Story.state({ next: 2, rows: [{ ...port, answered: { answer: "3000", delivery: "msg_1", at: 0 } }] }),
+        Story.state({ next: 2, rows: [{ ...port, answered: { answer: "3000", delivery: "msg_1", at: 0 } }], kept: [{ id: "q1", question: port.question, answer: "3000", at: 0 }] }),
         Story.when(answer("msg_2", ["q1", "8080"])),
         Story.rejected(new NotOpen({ id: "q1" })),
         Story.when(Delivered.make({ delivery: "msg_1" })),
         Story.then<Event>(QuestionClosed.make({ id: "q1", reason: "delivered" })),
-        Story.state({ next: 2, rows: [] }),
+        // The row goes; the owner's answer is kept, as it was given.
+        Story.state({ next: 2, rows: [], kept: [{ id: "q1", question: port.question, answer: "3000", at: 0 }] }),
         Story.when(Delivered.make({ delivery: "msg_1" })),
         Story.then<Event>(),
       ),
@@ -188,7 +189,7 @@ describe("AnswerQuestions, Dismiss and Delivered", () => {
         Story.when(Delivered.make({ delivery: "msg_1" })),
         Story.then<Event>(QuestionClosed.make({ id: "q1", reason: "delivered" }), QuestionClosed.make({ id: "q3", reason: "delivered" })),
         // The one left blank stays open.
-        Story.state({ next: 4, rows: [flag] }),
+        Story.state({ next: 4, rows: [flag], kept: [{ id: "q1", question: port.question, answer: "3000", at: 0 }, { id: "q3", question: "Third?", answer: "yes", at: 0 }] }),
       ),
     ))
 
@@ -244,10 +245,12 @@ describe("AnswerQuestions, Dismiss and Delivered", () => {
         Story.state({
           next: 4,
           rows: [{ ...port, answered: { answer: "3000", delivery: "msg_1", at: 0 } }, flag, { ...asked("q3", "Third?"), answered: { answer: "no", delivery: "msg_1", dismissed: true, at: 0 } }],
+          // A dismissal is no answer: only q1's is kept.
+          kept: [{ id: "q1", question: port.question, answer: "3000", at: 0 }],
         }),
         Story.when(Delivered.make({ delivery: "msg_1" })),
         Story.then<Event>(QuestionClosed.make({ id: "q1", reason: "delivered" }), QuestionClosed.make({ id: "q3", reason: "dismissed" })),
-        Story.state({ next: 4, rows: [flag] }),
+        Story.state({ next: 4, rows: [flag], kept: [{ id: "q1", question: port.question, answer: "3000", at: 0 }] }),
       ),
     ))
 

@@ -50,6 +50,8 @@ import {
   type Event,
   type Given,
   openOf,
+  type OwnerQuestion,
+  ownerQuestionOf,
   type Question,
   questionOf,
   Questions,
@@ -119,6 +121,8 @@ export class QuestionsModel extends Context.Service<
     readonly asked: (plugin: string) => Effect.Effect<ReadonlyArray<PluginQuestion>>
     /** The plugin's question under `key` goes, open or answered, from every session that has it. */
     readonly withdrawFor: (from: From) => Effect.Effect<void>
+    /** The owner question `id` of `sessionID`: answered (its kept answer), open, or unknown; a sheet that cannot be read, unknown. */
+    readonly answered: (sessionID: string, id: string) => Effect.Effect<OwnerQuestion>
   }
 >()("dotfiles-opencode/questions/QuestionsModel") {}
 
@@ -384,6 +388,11 @@ export const layer = Layer.effect(
         for (const sessionID of yield* store.sessions)
           yield* apply(sessionID, (sheet) => decideWithdrawFor(sheet, WithdrawFor.make({ from }))).pipe(Effect.ignore)
       }),
+      answered: (sessionID, id) =>
+        store.read(sessionID).pipe(
+          Effect.map((sheet) => ownerQuestionOf(sheet, id)),
+          Effect.orElseSucceed((): OwnerQuestion => ({ state: "unknown", id })),
+        ),
     }
   }),
 )

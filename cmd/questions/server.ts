@@ -27,7 +27,10 @@
  *   action): beside answers the message names it; alone, nothing is sent.
  *   Answers recorded but not delivered go with the session's next answer, and
  *   when the plugin starts.
- * - A deleted or archived session's questions go.
+ * - `answered({ sessionID, id })` for the orchestrate plugin: the owner
+ *   question as a decision reads it; the sheet keeps the owner's answers
+ *   (id, question, answer, time; the newest `MAX_KEPT`) after they are sent.
+ * - A deleted or archived session's questions go, its kept answers with them.
  */
 import { Plugin, Tool } from "@opencode/plugin/effect"
 import { Context, Effect, Layer, Match, Option, Ref, Schema, Stream } from "effect"
@@ -39,7 +42,7 @@ import * as OpenCodeCourier from "@dotfiles/opencode-questions/opencode/courier"
 import * as OpenCodeFamily from "@dotfiles/opencode-questions/opencode/family"
 import * as OpenCodeStore from "@dotfiles/opencode-questions/opencode/store"
 import { replyOf } from "@dotfiles/opencode-questions/form"
-import { AskFor, Choice, Given, Via, type Open, type PluginAsked, type Put, QUESTIONS, type Rejection, type Reply } from "@dotfiles/opencode-questions/question"
+import { AskFor, Choice, Given, Via, type Open, type OwnerQuestion, type PluginAsked, type Put, QUESTIONS, type Rejection, type Reply } from "@dotfiles/opencode-questions/question"
 import { Changes, type Courier, type DeliveryRefused, type Family, type QuestionStore, type QuestionsUnreadable } from "@dotfiles/opencode-questions/service"
 
 /** The live externals: the plugin's storage, the session inbox, and who each session is. */
@@ -60,6 +63,8 @@ const messageOf = (failure: Rejection | QuestionsUnreadable | DeliveryRefused) =
 const OpenInput = Schema.Struct({ sessionIDs: Schema.Array(Schema.String) })
 const AnswerInput = Schema.Struct({ sessionID: Schema.String, answers: Schema.Array(Given), via: Schema.optional(Via) })
 const DismissInput = Schema.Struct({ sessionID: Schema.String, id: Schema.String })
+/** One question of one session, by its id: what `answered` reads. */
+const AnsweredInput = DismissInput
 const AskForInput = Schema.Struct({
   sessionID: Schema.String,
   plugin: Schema.String,
@@ -207,6 +212,13 @@ export const make = (externals: (ctx: Plugin.Context) => Layer.Layer<QuestionSto
               Effect.flatMap(({ plugin }) => questions.asked(plugin)),
               Effect.map((asked): PluginAsked => ({ questions: [...asked] })),
               Effect.orElseSucceed((): PluginAsked => ({ questions: [] })),
+            ),
+          answered: (input) =>
+            Schema.decodeUnknownEffect(AnsweredInput)(input).pipe(
+              Effect.matchEffect({
+                onFailure: () => Effect.succeed<OwnerQuestion>({ state: "unknown", id: "" }),
+                onSuccess: ({ sessionID, id }) => questions.answered(sessionID, id),
+              }),
             ),
           withdrawFor: (input) =>
             Schema.decodeUnknownEffect(WithdrawForInput)(input).pipe(

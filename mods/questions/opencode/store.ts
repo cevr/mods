@@ -13,8 +13,8 @@
 // both close a question. A fork without `setIf` cannot run this plugin: its
 // start fails and says so, rather than write racily.
 import type { Plugin } from "@opencode/plugin/effect"
-import { Effect, Layer, Option, Predicate, Schema } from "effect"
-import { EMPTY, type Row, Sheet } from "../question.ts"
+import { Array as Arr, Effect, Layer, Option, Predicate, Schema } from "effect"
+import { EMPTY, type Kept, type Row, Sheet } from "../question.ts"
 import { QuestionStore, QuestionsUnreadable } from "../service.ts"
 
 /** The plugin's storage, as the plugin context provides it. */
@@ -57,7 +57,17 @@ const rowJson = (row: Row): Schema.Json => {
   return json
 }
 
-const jsonOf = (sheet: Sheet, rev: number): Schema.Json => ({ next: sheet.next, rows: sheet.rows.map(rowJson), rev })
+/** The JSON a kept answer is stored as: its id, question, answer and time, nothing more. */
+const keptJson = (kept: Kept): Schema.Json => ({ id: kept.id, question: kept.question, answer: kept.answer, at: kept.at })
+
+/** The sheet's JSON: its counter, rows and rev, and its kept answers when it has any. */
+const jsonOf = (sheet: Sheet, rev: number): Schema.Json => {
+  const base = { next: sheet.next, rows: sheet.rows.map(rowJson), rev }
+  return Option.match(Option.filter(Option.fromUndefinedOr(sheet.kept), Arr.isReadonlyArrayNonEmpty), {
+    onNone: () => base,
+    onSome: (kept) => ({ ...base, kept: kept.map(keptJson) }),
+  })
+}
 
 export const layer = (storage: Storage) =>
   Layer.succeed(QuestionStore, {

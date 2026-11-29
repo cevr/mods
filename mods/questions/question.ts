@@ -91,10 +91,22 @@ export type Row = typeof Row.Type
  * (a sheet stored before it counts as 0; one not stored has none): the store writes a sheet only over the rev it was
  * read at, so two writers (the tray's copy and the page's, or two servers) never both close a question.
  */
-export const Sheet = Schema.Struct({ next: Schema.Number, rows: Schema.Array(Row), rev: Schema.optional(Schema.Number) })
+/**
+ * An owner's answer the sheet keeps after its question closes (the row goes once its answer is delivered): the
+ * question's id and text, the answer and when it was given; nothing else of the session. Only the owner's own
+ * questions (put to no session, asked by no plugin) answered, not dismissed; the newest `MAX_KEPT` per session.
+ * A decision that rests on the owner's word reads it here (`ownerQuestionOf`), however long after the answer.
+ */
+export const Kept = Schema.Struct({ id: Schema.String, question: Schema.String, answer: Schema.String, at: Schema.Number })
+export type Kept = typeof Kept.Type
+
+export const Sheet = Schema.Struct({ next: Schema.Number, rows: Schema.Array(Row), rev: Schema.optional(Schema.Number), kept: Schema.optional(Schema.Array(Kept)) })
 export type Sheet = typeof Sheet.Type
 
 export const EMPTY: Sheet = { next: 1, rows: [] }
+
+/** At most this many owner's answers a session's sheet keeps (`Kept`); a newer one drops the oldest. */
+export const MAX_KEPT = 200
 
 /** At most this many questions stay open in a session; a new one past it drops the oldest. */
 export const MAX_OPEN = 8
@@ -491,6 +503,48 @@ const answerOf = (event: QuestionAnswered): Answer => {
   return answer
 }
 
+/** The owner's own question: put to no session, asked by no plugin. */
+const isOwners = (row: Row): boolean => Predicate.isUndefined(row.to) && Predicate.isUndefined(row.from)
+
+/** The sheet's kept answers after `event`: the owner's own answer joins them, the newest `MAX_KEPT` kept; else no change. */
+const keptOf = (state: Sheet, event: QuestionAnswered): Pick<Sheet, "kept"> =>
+  Option.match(
+    Option.all([
+      Arr.findFirst(state.rows, (candidate) => candidate.id === event.id && isOwners(candidate) && event.dismissed !== true),
+      Option.fromUndefinedOr(event.at),
+    ]),
+    {
+      onNone: (): Pick<Sheet, "kept"> => ({}),
+      onSome: ([row, at]): Pick<Sheet, "kept"> => ({
+        kept: [...keptIn(state).filter((each) => each.id !== row.id), Kept.make({ id: row.id, question: row.question, answer: event.answer, at })].slice(-MAX_KEPT),
+      }),
+    },
+  )
+
+/** The sheet's kept answers, none for a sheet stored before it kept any. */
+const keptIn = (sheet: Sheet): ReadonlyArray<Kept> => Option.getOrElse(Option.fromUndefinedOr(sheet.kept), (): ReadonlyArray<Kept> => [])
+
+/**
+ * An owner question as a decision reads it (the RPC's `answered`): answered, with its text, the answer and when; open,
+ * not answered yet; or unknown: never asked here, withdrawn, dismissed, put to a session, or past the kept bound.
+ */
+export const OwnerQuestion = Schema.Union([
+  Schema.Struct({ state: Schema.Literal("answered"), id: Schema.String, question: Schema.String, answer: Schema.String, at: Schema.Number }),
+  Schema.Struct({ state: Schema.Literal("open"), id: Schema.String, question: Schema.String }),
+  Schema.Struct({ state: Schema.Literal("unknown"), id: Schema.String }),
+])
+export type OwnerQuestion = typeof OwnerQuestion.Type
+
+/** What the sheet says of the owner question `id`. */
+export const ownerQuestionOf = (sheet: Sheet, id: string): OwnerQuestion =>
+  Option.getOrElse(
+    Option.orElse(
+      Option.map(Arr.findFirst(keptIn(sheet), (each) => each.id === id), (kept): OwnerQuestion => ({ state: "answered", ...kept })),
+      () => Option.map(Arr.findFirst(openOf(sheet.rows), (row) => row.id === id && isOwners(row)), (open): OwnerQuestion => ({ state: "open", id, question: open.question })),
+    ),
+    (): OwnerQuestion => ({ state: "unknown", id }),
+  )
+
 export const Questions: Decider<Sheet, Command, Event, Rejection> = {
   initial: EMPTY,
   decide: (state, command, now) => {
@@ -515,7 +569,7 @@ export const Questions: Decider<Sheet, Command, Event, Rejection> = {
     switch (event._tag) {
       case "QuestionOpened": {
         const number = Number(event.question.id.slice(1))
-        return { next: Math.max(state.next, Number.isInteger(number) ? number + 1 : state.next), rows: [...state.rows, rowOf(event)] }
+        return { ...state, next: Math.max(state.next, Number.isInteger(number) ? number + 1 : state.next), rows: [...state.rows, rowOf(event)] }
       }
       case "QuestionClosed":
         return { ...state, rows: state.rows.filter((row) => row.id !== event.id) }
@@ -527,6 +581,7 @@ export const Questions: Decider<Sheet, Command, Event, Rejection> = {
               ? { ...row, answered: answerOf(event) }
               : row,
           ),
+          ...keptOf(state, event),
         }
       case "LetterSent":
         return { ...state, rows: state.rows.map((row) => sentOf(row, event.delivery)) }
@@ -551,6 +606,9 @@ const text = { type: "string" } as const
  *   root shows it), once per key; `Reply`.
  * - `asked({ plugin })`: that plugin's questions, open and answered, each with
  *   its key and, once given, its answer (`Asked`).
+ * - `answered({ sessionID, id })`: the owner question `id` of that session as
+ *   a decision reads it, answered (kept after it closes), open or unknown
+ *   (`OwnerQuestion`). The orchestrate plugin's `commitments` decide calls it.
  * - `withdrawFor({ plugin, key })`: the plugin's question under `key` goes,
  *   open or answered (the plugin read its answer); `Reply`.
  * - `put({ sessionID, to, nudge, questions?, withdraw? })`: a subagent asks as
@@ -582,6 +640,7 @@ export const QUESTIONS = {
       output: { type: "object" },
     },
     asked: { input: object({ plugin: text }, ["plugin"]), output: { type: "object" } },
+    answered: { input: object({ sessionID: text, id: text }, ["sessionID", "id"]), output: { type: "object" } },
     withdrawFor: { input: object({ plugin: text, key: text }, ["plugin", "key"]), output: { type: "object" } },
     open: { input: object({ sessionIDs: { type: "array", items: text } }, ["sessionIDs"]), output: { type: "object" } },
     answer: {

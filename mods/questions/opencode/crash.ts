@@ -14,7 +14,7 @@
 // after-letter (the letter went, the sheet not told), close (writing the close).
 import { appendFileSync } from "node:fs"
 import { join } from "node:path"
-import { Console, Effect, Layer, Option, Ref, Schema } from "effect"
+import { Console, Effect, Layer, Option, Predicate, Ref, Schema } from "effect"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { KV } from "@opencode/core/kv"
@@ -41,8 +41,9 @@ const PORT = { question: "Which port?", header: "Port", options: [{ label: "8080
 const killedAt = (asked: Option.Option<Step>, step: Step) =>
   Effect.sync(() => void Option.map(Option.filter(asked, (each) => each === step), () => process.kill(process.pid, "SIGKILL")))
 
-/** Whether a stored sheet holds q1 still: a sheet without it is the close. */
-const holdsQ1 = (value: Schema.Json) => encodeJson(value).includes('"id":"q1"')
+/** Whether a stored sheet's rows hold q1 still: a sheet without it is the close (its kept answer is no row). */
+const holdsQ1 = (value: Schema.Json) =>
+  encodeJson(Option.getOrElse(Option.map(Option.liftPredicate(value, Predicate.hasProperty("rows")), (sheet) => sheet.rows), () => value)).includes('"id":"q1"')
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))
 
 /** The plugin's storage over the real table, killed at the store steps. */

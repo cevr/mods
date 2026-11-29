@@ -2,6 +2,7 @@
 // its scans one key at a time, as the host's key-value table pages by `next`.
 import { expect, test } from "bun:test"
 import { Effect, Equal, Option, Schema } from "effect"
+import { simulationTest } from "../../../sim/seed.ts"
 import { storeLaws } from "../laws.ts"
 import { QuestionStore } from "../service.ts"
 import { keyOf, layer, type Storage } from "./store.ts"
@@ -65,3 +66,18 @@ test("a plugin's question keeps who asked it, and under which key, across a read
   )
   expect(read.rows).toEqual([row])
 })
+
+const entries = new Map<string, Schema.Json>()
+const kept = [{ id: "q1", question: "Drop part 2?", answer: "Drop it", at: 5 }, { id: "q2", question: "And 3?", answer: "Yes", at: 6 }]
+
+/** One store writes the kept answers; a fresh one over the same storage, as after a restart, reads them. */
+const written = QuestionStore.use((store) => store.writeIf("ses_a", { next: 3, rows: [], kept }, Option.none())).pipe(Effect.provide(layer(storage(entries))))
+const readBack = QuestionStore.use((store) => store.read("ses_a")).pipe(Effect.provide(layer(storage(entries))))
+
+simulationTest(
+  "the owner's kept answers outlive the store: a fresh store over the same storage reads them, stored as their four fields",
+  Effect.map(Effect.andThen(written, readBack), (read) => {
+    expect(read.kept).toEqual(kept)
+    expect(entries.get(keyOf("ses_a"))).toEqual({ next: 3, rows: [], rev: 1, kept })
+  }),
+)
