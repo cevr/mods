@@ -23,6 +23,8 @@
 // `queue-panel-<name>.timeout.txt` when a wait times out.
 import { Effect, Schedule, Stream } from "effect"
 import { readFileSync, writeFileSync } from "node:fs"
+import { litWords, type LitFrame } from "../cmd/prime/dock-lit.ts"
+import { dockOf } from "./dock-frame.ts"
 import { Llm, OpenCodeDriver } from "./test-driver.ts"
 
 const root = process.cwd()
@@ -43,7 +45,7 @@ export const ITEMS: Array<Record<string, string | Array<string> | Record<string,
 export const TYPED = { said: "Owner on queue item panes (Close old Claude panes): Keep the two newest", reply: "Keeping the two newest panes." } as const
 export const PICKED = { said: "Owner on queue item daily (Merge workers, run daily): Run it tonight", reply: "Running the merge tonight." } as const
 
-type Frame = { lines: ReadonlyArray<{ spans: ReadonlyArray<{ text: string }> }> }
+type Frame = LitFrame
 const text = (frame: Frame) => frame.lines.map((line) => line.spans.map((span) => span.text).join("").trimEnd()).join("\n")
 
 export default OpenCodeDriver.use(
@@ -72,13 +74,15 @@ export default OpenCodeDriver.use(
         if (s.includes(TYPED.said)) return Stream.make(Llm.text(TYPED.reply), Llm.finish())
         return Stream.make(Llm.text(REPLY), Llm.finish())
       })
-      const until = (name: string, ready: (frame: string) => boolean) =>
+      // `ready` reads the frame's text and the dock's lit words (its caret's highlight, cmd/prime/dock-lit.ts).
+      const until = (name: string, ready: (frame: string, lit: ReadonlyArray<string>) => boolean) =>
         ui.capture().pipe(
-          Effect.map(text),
-          Effect.filterOrFail(ready, () => "pending"),
+          Effect.filterOrFail((frame) => ready(text(frame), litWords(frame)), () => "pending"),
           Effect.retry({ schedule: Schedule.spaced("100 millis"), times: 300 }),
           Effect.tapError(() => ui.capture().pipe(Effect.map((frame) => writeFileSync(`${out}/queue-panel-${name}.timeout.txt`, text(frame))))),
         )
+      // The dock holding the keys: its hints show (scenarios/dock-frame.ts).
+      const holds = (frame: string) => dockOf(frame.split("\n")).open
       const save = (name: string) =>
         Effect.gen(function* () {
           writeFileSync(`${out}/queue-panel-${name}.txt`, text(yield* ui.capture()))
@@ -106,12 +110,12 @@ export default OpenCodeDriver.use(
       yield* until("closed", (frame) => !frame.includes("on accepted ⇥"))
       yield* save("closed")
       yield* click("4 queued")
-      yield* until("clicked", (frame) => frame.includes("on accepted ⇥ ○ Verify money parsing") && frame.includes("Esc back"))
+      yield* until("clicked", (frame) => frame.includes("on accepted ⇥ ○ Verify money parsing") && holds(frame))
       yield* save("clicked")
 
-      // ↓ puts the caret on the first item; Enter on it, which has no choices: the queue's own, and an answer typed, which wakes the agent.
+      // ↓ puts the caret (a highlight) on the first item; Enter on it, which has no choices: the queue's own, and an answer typed, which wakes the agent.
       yield* ui.press("down")
-      yield* until("first", (frame) => frame.includes(" › ! Close old Claude panes"))
+      yield* until("first", (_frame, lit) => lit.some((words) => words.startsWith("! Close old Claude panes")))
       yield* ui.press("return")
       yield* until("builtins", (frame) => frame.includes("Done / no longer needed") && frame.includes("Type your own answer"))
       yield* save("builtins")
@@ -129,7 +133,7 @@ export default OpenCodeDriver.use(
       yield* until("reopened", (frame) => frame.includes("answered: Keep the two newest"))
       // ↓ from the tab line to the first item, then three items on to the last.
       for (let step = 0; step < 4; step++) yield* ui.press("down")
-      yield* until("last", (frame) => frame.includes(" › ○ Merge workers, run daily"))
+      yield* until("last", (_frame, lit) => lit.some((words) => words.startsWith("○ Merge workers, run daily")))
       yield* ui.press("return")
       yield* until("choices", (frame) => frame.includes("Skip today") && frame.includes("After the merge"))
       yield* save("choices")
@@ -138,7 +142,7 @@ export default OpenCodeDriver.use(
       yield* until("picked", (frame) => frame.includes(PICKED.reply))
       yield* save("picked")
       yield* ui.submit("/queue")
-      yield* until("answered", (frame) => frame.includes("answered: Keep the two newest") && frame.includes("Esc back"))
+      yield* until("answered", (frame) => frame.includes("answered: Keep the two newest") && holds(frame))
       yield* save("answered")
       // The last item past the dock's row limit: ↓ to it, the window following the caret.
       for (let step = 0; step < 4; step++) yield* ui.press("down")

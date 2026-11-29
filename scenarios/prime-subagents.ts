@@ -18,7 +18,9 @@
 import { Deferred, Effect, Schedule, Stream } from "effect"
 import { readFileSync, writeFileSync } from "node:fs"
 import { Llm, OpenCodeDriver } from "./test-driver.ts"
-import { CARET_ROW, caretOnTabs, DOCK_COUNT, dockRows, holds, listsWorking, workingRow } from "./prime-subagents-rows.ts"
+import { litWords } from "../cmd/prime/dock-lit.ts"
+import { litText } from "./dock-frame.ts"
+import { caretOnRow, caretOnTabs, DOCK_COUNT, dockRows, holds, listsWorking } from "./prime-subagents-rows.ts"
 
 const out = process.env.SCENARIO_OUT ?? "out"
 const label = process.env.SCENARIO_LABEL ?? "subagents"
@@ -97,9 +99,10 @@ export default OpenCodeDriver.use(
           Stream.concat(Stream.make(Llm.finish())),
         )
       })
-      const until = (name: string, ready: (frame: string) => boolean) =>
+      // `ready` reads the frame's text and the dock's lit words (its caret's highlight, cmd/prime/dock-lit.ts).
+      const until = (name: string, ready: (frame: string, lit: ReadonlyArray<string>) => boolean) =>
         ui.capture().pipe(
-          Effect.flatMap((frame) => (ready(text(frame)) ? Effect.void : Effect.fail("pending"))),
+          Effect.flatMap((frame) => (ready(text(frame), litWords(frame)) ? Effect.void : Effect.fail("pending"))),
           Effect.retry({ schedule: Schedule.spaced("100 millis"), times: 300 }),
           Effect.tapError(() =>
             ui.capture().pipe(Effect.map((frame) => writeFileSync(`${out}/${name}.timeout.txt`, text(frame)))),
@@ -110,6 +113,7 @@ export default OpenCodeDriver.use(
           const { images: _, ...frame } = yield* ui.capture()
           writeFileSync(`${out}/${name}.txt`, text(frame))
           writeFileSync(`${out}/${name}.json`, JSON.stringify(frame))
+          writeFileSync(`${out}/${name}.lit.txt`, litText(litWords(frame)))
           console.log("screenshot:", yield* ui.screenshot(name))
         })
       // A left click on the first cell of `needle` in the current frame.
@@ -144,10 +148,10 @@ export default OpenCodeDriver.use(
       yield* until(`${label}-returned`, (frame) => !top(frame).includes(" › ") && frame.includes("◆ 3 subagents"))
       yield* save(`${label}-returned`)
 
-      // Down twice: the dock's caret on its tab line, then on the first worker's row.
+      // Down twice: the dock's caret (a highlight) on its tab line, then on the first worker's row.
       yield* ui.arrow("down")
       yield* ui.arrow("down")
-      yield* until(`${label}-picker`, (frame) => picker(frame) && workingRow(titles[0]!, CARET_ROW).test(frame))
+      yield* until(`${label}-picker`, (frame, lit) => picker(frame) && caretOnRow(titles[0]!, lit))
       yield* save(`${label}-picker`)
 
       yield* ui.enter()
@@ -164,7 +168,7 @@ export default OpenCodeDriver.use(
       yield* save(`${label}-parent`)
 
       yield* click("◆ 3 subagents")
-      yield* until(`${label}-dock`, (frame) => picker(frame) && caretOnTabs(frame) && !top(frame).includes("›"))
+      yield* until(`${label}-dock`, (frame, lit) => picker(frame) && caretOnTabs(frame, lit) && !top(frame).includes("›"))
       yield* save(`${label}-dock`)
 
       yield* ui.press("escape")

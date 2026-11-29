@@ -464,10 +464,14 @@ colour, and goes once none runs, as an ended shell leaves the shell count. It
 is read over the wake mod's `jobs` RPC on the same `changed` event and poll.
 
 The dock's line is also its tab line. ↓ on an empty prompt (the cursor on
-its last line, no history to walk) gives the dock the keys: a caret (`› `,
-the subagent line's mark column) leads the tab line, on the active tab, and
-a hint line under the dock names the keys of what the caret is on, in the
-hint line's words. ←/→ move between the tabs (Subagents, Shells, then Queue,
+its last line, no history to walk) gives the dock the keys: the caret is a
+highlight (the theme's focused-row ground, as the palette's), on the active
+tab or on a row, never a column of its own, and the hints name the keys of
+what it is on on a line the dock already draws: the line under the rows
+(`+4 more`, `5 of 10`) when there is one, else the tab line's right end, cut
+at their end before any tab gives way. Nothing moves when the dock takes the
+keys: its height and every cell outside the highlight stay as they were
+(`cmd/prime/prime-dock-still.sim.test.tsx`). ←/→ move between the tabs (Subagents, Shells, then Queue,
 Jobs, Wakes and Monitors where the line counts them), the rows under the
 line switching with them; ↓ moves the caret onto the rows and down them, ↑
 back up to the tab line and on to the prompt; Escape returns to the prompt
@@ -477,26 +481,27 @@ layer the Host binds, `dockKeys`, and `tui/chrome.tsx` `Dock` draws it). A
 click on a count gives the dock the keys on its tab. On a phone-sized
 terminal (`rows.ts` `compact`: under 60 columns or 30 rows) the dock is its
 tab line alone; ↓ from the tab line into a tab's rows opens them (the same
-six-row limit, `k of n` and hint line), they stay open across ←/→ and back
+six-row limit, `k of n` and hints), they stay open across ←/→ and back
 up on the tab line, and the dock collapses again once the prompt has the
 keys (Escape, a typed key) (`dock.ts` `opened`;
 `cmd/prime/prime-dock-narrow.sim.test.tsx`).
 
 ```
- › ◆ 5 subagents  ·  2 shells  ·  1 wake · 1 monitor
-   ◆ implementor gpt  Corpus HP r1  Porting Corpus HP · 12s
-   ...
- Down rows · ←/→ tabs · Esc back
+ [◆ 5 subagents]  ·  2 shells  ·  1 wake · 1 monitor   Down rows · ←/→ tabs · Esc back
+ ◆ implementor gpt  Corpus HP r1  Porting Corpus HP · 12s
+ ...
 
-   ◆ 5 subagents  ·  2 shells  ·  1 wake · 1 monitor
- › ◇ printf 'serving on :4000\n'; sl…  serving on :4000  running  12s
-   ◇ printf 'watching src\n'; sleep…   watching src      running  12s
- Enter output · Ctrl+D kill · ←/→ tabs · Esc back
+ ◆ 5 subagents  ·  2 shells  ·  1 wake · 1 monitor   Enter output · Ctrl+D kill · ←/→ tabs · Esc back
+[◇ printf 'serving on :4000\n'; sl…  serving on :4000  running  12s]
+ ◇ printf 'watching src\n'; sleep…   watching src      running  12s
 ```
+
+(`[…]` marks the highlight here.)
 
 Each tab shows the dock's row limit (six) at a time; past it the window
 follows the caret and the line under the rows says where (`5 of 10`), or how
-many more with the caret on the tab line (`+4 more · ↓ to see all`). On a
+many more (`+4 more · ↓ to see all`, the way down giving its place to the
+hints while the dock holds the keys). On a
 row: a subagent opens with Enter and a running one interrupts with ctrl+d;
 a shell shows its output with Enter and dies with ctrl+d; the Queue tab
 answers an item with Enter (ctrl+o opens a linked subagent's session); the

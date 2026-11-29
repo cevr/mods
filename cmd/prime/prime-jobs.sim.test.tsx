@@ -14,6 +14,8 @@
 import { Effect, Option, Schema } from "effect"
 import type { JobShown } from "@dotfiles/opencode-wake/job"
 import { WAKES } from "@dotfiles/opencode-wake/wake"
+import { dockOf } from "../../scenarios/dock-frame.ts"
+import { litWords } from "./dock-lit.ts"
 import * as App from "../../sim-tui/app.ts"
 import { type Model, type Rpc, text } from "../../sim-tui/server.ts"
 
@@ -88,19 +90,20 @@ const play = (seed: number, end: "exit" | "kill") => {
       yield* tui.until("the dock's job", (frame) => dock(frame).includes("1 job"))
       const running = tui.text()
       yield* tui.press({ name: "down" })
-      yield* tui.until("the dock", has("Esc back"))
+      yield* tui.until("the dock", (frame) => dockOf(frame).open)
       for (let step = 0; step < 8 && !has(NOTE)(tui.text()); step++) yield* tui.press({ name: "right" })
       yield* tui.press({ name: "down" })
       yield* tui.until("the Jobs tab's row", (frame) => row(frame).includes("running") && has("LAST-LOG-LINE")(frame))
       yield* tui.advance(1000)
       const tab = tui.text()
+      const tabLit = litWords(tui.frame())
       if (end === "kill") yield* tui.press({ name: "d", ctrl: true })
       else Object.assign(job, { state: "exited", exitCode: 3, endedAt: App.EPOCH + 7000 })
       yield* tui.until("the ended row", (frame) => row(frame).includes(ENDED[end]))
       const ended = tui.text()
       yield* tui.press({ name: "escape" })
       yield* tui.advance(500)
-      return { running, tab, ended, closed: tui.text(), killed }
+      return { running, tab, tabLit, ended, closed: tui.text(), killed }
     }),
   )
 }
@@ -111,9 +114,9 @@ seeded("a running job shows in the dock and in the Jobs tab with its id, note, c
     expect(dock(seen.running)).toMatch(/◆ 0 subagents\s+·\s+0 shells\s+·\s+1 job\b/)
     expect(row(seen.tab)).toMatch(new RegExp(`${ID} +${NOTE.replaceAll(".", "\\.")} +${COMMAND} +running +\\d+s`))
     expect(seen.tab.join("\n")).toContain("LAST-LOG-LINE")
-    // The tab line, its caret's column leading it while the dock holds the keys, counts the job.
-    expect(dock(seen.tab)).toMatch(/^\s+◆ 0 subagents\s+·\s+0 shells\s+·\s+1 job\b/)
-    expect(row(seen.tab)).toMatch(/^\s*› /)
+    // The tab line, as it was before the dock held the keys, counts the job; the caret lights the job's row.
+    expect(dock(seen.tab)).toMatch(/^ ◆ 0 subagents\s+·\s+0 shells\s+·\s+1 job\b/)
+    expect(seen.tabLit.some((words) => words.includes(ID) && words.includes(NOTE))).toBe(true)
   }),
 )
 

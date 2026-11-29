@@ -23,6 +23,8 @@
 // `prime-shells-requests.json` (each root model request).
 import { Effect, Schedule, Stream } from "effect"
 import { readFileSync, writeFileSync } from "node:fs"
+import { litWords, type LitFrame } from "../cmd/prime/dock-lit.ts"
+import { dockOf, litText } from "./dock-frame.ts"
 import { Llm, OpenCodeDriver } from "./test-driver.ts"
 
 const root = process.cwd()
@@ -85,12 +87,13 @@ export default OpenCodeDriver.use(
         return say("Heard the blocking sleeper was killed.")
       })
 
-      type Frame = { lines: ReadonlyArray<{ spans: ReadonlyArray<{ text: string }> }> }
+      type Frame = LitFrame
       const text = (frame: Frame) => frame.lines.map((line) => line.spans.map((span) => span.text).join("").trimEnd()).join("\n")
       const dump = Effect.sync(() => writeFileSync(`${out}/${label}-requests.json`, JSON.stringify(requests, null, 2)))
-      const until = (ready: (frame: string) => boolean) =>
+      // `ready` reads the frame's text and the dock's lit words (its caret's highlight, cmd/prime/dock-lit.ts).
+      const until = (ready: (frame: string, lit: ReadonlyArray<string>) => boolean) =>
         ui.capture().pipe(
-          Effect.flatMap((frame) => (ready(text(frame)) ? Effect.void : Effect.fail("pending"))),
+          Effect.flatMap((frame) => (ready(text(frame), litWords(frame)) ? Effect.void : Effect.fail("pending"))),
           Effect.retry({ schedule: Schedule.spaced("100 millis"), times: 300 }),
           Effect.tapError(() =>
             ui.capture().pipe(
@@ -104,6 +107,7 @@ export default OpenCodeDriver.use(
           const { images: _, ...frame } = yield* ui.capture()
           writeFileSync(`${out}/${label}-${name}.txt`, text(frame))
           writeFileSync(`${out}/${label}-${name}.json`, JSON.stringify(frame))
+          writeFileSync(`${out}/${label}-${name}.lit.txt`, litText(litWords(frame)))
           console.log("screenshot:", yield* ui.screenshot(`${label}-${name}`))
         })
       // A left click on the first cell of `needle` in the current frame.
@@ -118,10 +122,13 @@ export default OpenCodeDriver.use(
           yield* ui.mouse({ action: "up", x, y, button: "left" })
         })
       const idle = (frame: string) => !frame.includes("Executing")
-      // The dock holding the keys: its hint line shows.
-      const holds = (frame: string) => frame.includes("Esc back")
-      // A shell's row in the Shells tab: its title, its last line, then its state and time.
-      const shellRow = (title: string, state: string) => new RegExp(`${title}  .+  ${state} +\\d+s$`, "m")
+      // The dock holding the keys: its hints show (scenarios/dock-frame.ts).
+      const holds = (frame: string) => dockOf(frame.split("\n")).open
+      // A shell's row in the Shells tab: its title, its last line, then its state and time; read from the dock's rows
+      // (scenarios/dock-frame.ts), the host's directory beside the last one left out.
+      const shellRow = (title: string, state: string) => ({
+        test: (frame: string) => dockOf(frame.split("\n")).rows.some((row) => new RegExp(`${title}  .+  ${state} +\\d+s$`).test(row)),
+      })
       // With no shell left (and no subagent or wake), the dock's count line is not drawn at all.
       const dock = (count: string) => (frame: string) =>
         count === "0 shells" ? !/◆ \d+ subagents?  ·/.test(frame) : frame.includes(`◆ 0 subagents  ·  ${count}`)
@@ -169,7 +176,7 @@ export default OpenCodeDriver.use(
       yield* click("1 shell")
       yield* until((frame) => holds(frame) && shellRow("Blocking sleeper", "running").test(frame))
       yield* ui.press("down")
-      yield* until((frame) => frame.includes("Ctrl+D kill") && /^ › /m.test(frame.split("\n").filter((line) => line.includes("Blocking sleeper")).join("\n")))
+      yield* until((frame, lit) => frame.includes("Ctrl+D kill") && lit.some((words) => words.includes("Blocking sleeper")))
       yield* ui.press("d", { ctrl: true })
       // The dock lists work in flight: the killed shell leaves it, and with it the last tab, so the prompt has the keys.
       yield* until((frame) => !holds(frame) && dock("0 shells")(frame))

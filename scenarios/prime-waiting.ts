@@ -18,12 +18,14 @@
 // Each frame is a `.txt` of its text and a `.json` of its styled lines.
 import { Effect, Schedule, Stream } from "effect"
 import { readFileSync, writeFileSync } from "node:fs"
+import { litWords, type LitFrame } from "../cmd/prime/dock-lit.ts"
+import { dockOf, litText } from "./dock-frame.ts"
 import { Llm, OpenCodeDriver } from "./test-driver.ts"
 import { envelopesInJson } from "../sim/envelopes.ts"
 
 const root = process.cwd()
 const out = process.env.SCENARIO_OUT ?? "out"
-type Frame = { lines: ReadonlyArray<{ spans: ReadonlyArray<{ text: string }> }> }
+type Frame = LitFrame
 const text = (frame: Frame) => frame.lines.map((l) => l.spans.map((s) => s.text).join("").trimEnd()).join("\n")
 
 type ToolInput = Parameters<typeof Llm.toolCall>[0]["input"]
@@ -82,9 +84,12 @@ export default OpenCodeDriver.use(
         return say(STARTED)
       })
       const dump = Effect.sync(() => writeFileSync(`${out}/prime-waiting-requests.json`, JSON.stringify(requests, null, 2)))
-      const until = (name: string, ready: (frame: string) => boolean, times = 400) =>
+      // `ready` reads the frame's text and the dock's lit words (its caret's highlight, cmd/prime/dock-lit.ts).
+      const until = (name: string, ready: (frame: string, lit: ReadonlyArray<string>) => boolean, times = 400) =>
         ui.capture().pipe(
-          Effect.flatMap((frame) => (ready(text(frame)) && !text(frame).includes("Finishing startup") ? Effect.void : Effect.fail("pending"))),
+          Effect.flatMap((frame) =>
+            ready(text(frame), litWords(frame)) && !text(frame).includes("Finishing startup") ? Effect.void : Effect.fail("pending"),
+          ),
           Effect.retry({ schedule: Schedule.spaced("100 millis"), times }),
           Effect.tapError(() => ui.capture().pipe(Effect.map((frame) => writeFileSync(`${out}/${name}.timeout.txt`, text(frame))))),
           Effect.tapError(() => dump),
@@ -94,11 +99,12 @@ export default OpenCodeDriver.use(
           const { images: _, ...frame } = yield* ui.capture()
           writeFileSync(`${out}/${name}.txt`, text(frame))
           writeFileSync(`${out}/${name}.json`, JSON.stringify(frame))
+          writeFileSync(`${out}/${name}.lit.txt`, litText(litWords(frame)))
           console.log("screenshot:", yield* ui.screenshot(name))
         })
-      // The count line under the dock's rule, and the dock holding the keys (its hint line ends `Esc back`); the test asserts both on these frames.
+      // The count line under the dock's rule, and the dock holding the keys (its hints show, scenarios/dock-frame.ts); the test asserts both on these frames.
       const lines = (frame: string) => frame.split("\n")
-      const holds = (frame: string) => frame.includes("Esc back")
+      const holds = (frame: string) => dockOf(lines(frame)).open
       const counted = (frame: string) => lines(frame).some((line) => /^ ◆ \d+ subagents?  ·/.test(line))
       const countLine = (count: string) => (frame: string) => lines(frame).some((line) => line.trim() === count)
       const row = (frame: string, symbol: string, update: string) =>
@@ -108,10 +114,10 @@ export default OpenCodeDriver.use(
       // It has said it waits and ended its turn; both shells still run.
       yield* until("waiting-rows", (frame) => frame.includes(STARTED) && row(frame, "◈", WAITING) && countLine("◆ 1 subagent  ·  0 shells")(frame))
       yield* save("waiting-rows")
-      // Down twice: the dock's caret on its tab line, then on the worker's row.
+      // Down twice: the dock's caret (a highlight) on its tab line, then on the worker's row.
       yield* ui.press("down")
       yield* ui.press("down")
-      yield* until("waiting-panel", (frame) => holds(frame) && lines(frame).some((line) => /^ › ◈ worker gpt  Run the proof  /.test(line)), 50)
+      yield* until("waiting-panel", (frame, lit) => holds(frame) && lit.some((words) => words.startsWith("◈ worker gpt  Run the proof  ")), 50)
       yield* save("waiting-panel")
       yield* ui.press("escape")
       yield* until("waiting-away", (frame) => !holds(frame), 50)

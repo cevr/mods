@@ -12,7 +12,8 @@ import { describe, expect, test } from "bun:test"
 import { readScratchFileSync as readFileSync, scratchExistsSync } from "./read-path.ts"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { BAR, FOOTERS, panelOf as panel, ROWS, SUBAGENTS, type Tab } from "../scenarios/prime-panel-rows.ts"
+import { dockOf, litLines } from "../scenarios/dock-frame.ts"
+import { BAR, type Cols, FOOTERS, hintsFit, panelOf as panel, ROWS, SUBAGENTS, type Tab } from "../scenarios/prime-panel-rows.ts"
 import { owned } from "./owned.ts"
 import { keptScratch } from "./scratch.ts"
 import { hangGuard } from "./hang-guard.ts"
@@ -46,7 +47,7 @@ const scenario = async (dir: string) => {
   const code = await run.exited
   const last = join(dir, "panel-80-monitors.txt")
   expect({ code, ran: scratchExistsSync(last) }, `${output}${errors}`.slice(-4000)).toEqual({ code: 0, ran: true })
-  const read = (name: string) => panel(readFileSync(join(dir, `panel-${name}.txt`), "utf8"))
+  const read = (name: string) => panel(readFileSync(join(dir, `panel-${name}.txt`), "utf8"), litLines(readFileSync(join(dir, `panel-${name}.lit.txt`), "utf8")))
   return {
     wide: Object.fromEntries(NAMES.map((name) => [name, read(`160-${name}`)])),
     narrow: Object.fromEntries(NARROW.map((name) => [name, read(`80-${name}`)])),
@@ -93,7 +94,7 @@ function expectDownUnder(frame: string) {
   expect(lines[first - 1]?.trim()).toBe("")
   expect(lines.filter((line) => line.includes("↓ subagents"))).toHaveLength(1)
   expect(lines[rail + 3]?.trim()).toStartWith("◆ 5 subagents  ·  2 shells")
-  expect(frame).not.toContain("Esc back")
+  expect(dockOf(lines).open).toBe(false)
 }
 
 /**
@@ -103,12 +104,12 @@ function expectDownUnder(frame: string) {
  * the note, mode and repeat, `pending` and how long until due. Monitors: the
  * command, its newest output, `watching`, how long, and when it last checked.
  */
-function expectOtherTabs(shown: Shown) {
+function expectOtherTabs(shown: Shown, cols: Cols) {
   for (const tab of OTHER_TABS) {
     expect(shown[tab]?.rows, tab).toEqual(ROWS[tab].map((row) => expect.stringMatching(row)))
     expect(shown[tab]?.carets, tab).toBe(1)
   }
-  expect(shown.shell?.footer).toBe(FOOTERS.shell)
+  expect(hintsFit(shown.shell?.footer ?? "", FOOTERS.shell, cols), shown.shell?.footer).toBe(true)
 }
 
 describe.skipIf(!fork)("the dock holding the keys in the Prime look (OPENCODE_DEV)", () => {
@@ -123,9 +124,9 @@ describe.skipIf(!fork)("the dock holding the keys in the Prime look (OPENCODE_DE
       for (const [cols, shown] of [[160, wide], [80, narrow]] as const) {
         expect(shown.subagents?.bar).toMatch(BAR[cols])
         expect(shown.subagents?.onBar).toBe(true)
-        expect(shown.subagents?.footer).toBe(FOOTERS.subagents)
+        expect(hintsFit(shown.subagents?.footer ?? "", FOOTERS.subagents, cols), shown.subagents?.footer).toBe(true)
         expect(shown.subagents?.rows).toHaveLength(SUBAGENTS)
-        expectOtherTabs(shown)
+        expectOtherTabs(shown, cols)
       }
       expectSubagents(wide, narrow)
     }),

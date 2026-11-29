@@ -4,6 +4,8 @@
 // names alone kept the panel before the pending alarm and monitor reached its
 // tab bar, `Wakes  ·  Monitors` without their counts, on a loaded host.)
 
+import { dockOf } from "./dock-frame.ts"
+
 /** A line as expected, as a pattern it matches whole or in part. */
 export type Want = RegExp
 
@@ -25,26 +27,16 @@ const caretOf = (onTabs: boolean, row: number) => {
   return "none"
 }
 
-/** The dock's caret, or the column it takes on a line without it (mods/prime/dock.ts). */
-const CARET_COLUMN = /^ (?:› | {2})/
-
 /**
- * The dock holding the keys (mods/prime/tui/chrome.tsx): its tab line, then its rows up to its hint line (ending
- * `Esc back`), the caret's column cut from each; `caret` is where the caret is: `tabs`, the row it leads, or none.
+ * The dock holding the keys (mods/prime/tui/chrome.tsx, read by scenarios/dock-frame.ts): its tab line's words, its
+ * rows and its hints; `caret` is where the caret's highlight is (`lit`, cmd/prime/dock-lit.ts): `tabs`, the row it
+ * lights, or none.
  */
-export function panel(frame: ReadonlyArray<string>) {
-  const at = frame.findIndex((line) => /^ (?:› | {2})◆ \d+ subagents?  ·/.test(line))
-  const end = frame.findIndex((line, index) => at >= 0 && index > at && line.includes("Esc back"))
-  const clean = (line = "") => line.replace(CARET_COLUMN, "").trim()
-  const body = frame.slice(at + 1, Math.max(at + 1, end))
-  const row = body.filter((line) => line.trim() !== "").findIndex((line) => line.startsWith(" › "))
-  return {
-    open: at >= 0 && end > at,
-    tabs: clean(frame[at]),
-    caret: caretOf((frame[at] ?? "").startsWith(" › "), row),
-    rows: body.flatMap((line) => [clean(line)].filter(Boolean)),
-    hints: (frame[end] ?? "").trim().split(/ {2,}/)[0] ?? "",
-  }
+export function panel(frame: ReadonlyArray<string>, lit: ReadonlyArray<string>) {
+  const dock = dockOf(frame)
+  const onTabs = lit.some((words) => dock.tabs.includes(words))
+  const row = dock.rows.findIndex((line) => lit.some((words) => line.includes(words) || words.includes(line)))
+  return { open: dock.open, tabs: dock.tabs, caret: caretOf(onTabs, row), rows: dock.rows, hints: dock.hints }
 }
 
 interface PanelWant {
@@ -73,8 +65,8 @@ export const PANEL = {
 export type PanelFrame = keyof typeof PANEL
 
 /** Whether the dock in `frame` shows all `PANEL[name]` asserts. */
-export function panelShows(name: PanelFrame, frame: ReadonlyArray<string>) {
-  const shown = panel(frame)
+export function panelShows(name: PanelFrame, frame: ReadonlyArray<string>, lit: ReadonlyArray<string>) {
+  const shown = panel(frame, lit)
   const want: PanelWant = PANEL[name]
   return shown.open && shown.caret === want.caret && fitsAll(want.rows, shown.rows) && fits(want.tabs, shown.tabs) && fits(want.hints, shown.hints)
 }

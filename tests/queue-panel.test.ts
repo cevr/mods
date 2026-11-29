@@ -18,6 +18,7 @@ import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { CAP } from "../mods/prime/rows.ts"
 import { PICKED, REPLY, TYPED } from "../scenarios/queue-panel.ts"
+import { dockOf } from "../scenarios/dock-frame.ts"
 import { owned } from "./owned.ts"
 import { keptScratch } from "./scratch.ts"
 import { hangGuard } from "./hang-guard.ts"
@@ -39,14 +40,14 @@ const TEXTS = ["Close old Claude panes", "Money parsing r1", "Verify money parsi
 /** A frame's lines above the dock's rule: the transcript and the composer. */
 const above = (frame: string) => frame.split("\n").slice(0, frame.split("\n").findIndex((line) => line.includes("────")))
 
-/** The dock's lines while it holds the keys, its tab line to its hint line, the caret's column cut. */
+/**
+ * The dock's lines while it holds the keys (scenarios/dock-frame.ts): its tab line's words, its rows down to the line
+ * under them (`+2 more`, `4 of 4`), then its hints, which share that last line.
+ */
 const panel = (frame: string) => {
-  const lines = frame.split("\n")
-  const at = lines.findIndex((line) => /^ (?:› | {2})◆ \d+ subagents?  ·/.test(line))
-  const end = lines.findIndex((line, index) => at >= 0 && index > at && line.includes("Esc back"))
-  if (at < 0 || end < 0) return []
-  const hint = (lines[end] ?? "").trim().split(/ {2,}/)[0] ?? ""
-  return [...lines.slice(at, end).map((line) => line.replace(/^ (?:› | {2})/, "").trimEnd()), hint]
+  const dock = dockOf(frame.split("\n"))
+  if (!dock.open) return []
+  return [dock.tabs, ...dock.rows, dock.hints]
 }
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url))
@@ -90,7 +91,7 @@ describe.skipIf(!fork)("the Queue tab", () => {
     for (const text of TEXTS) expect({ text, shown: above(tab).some((line) => line.includes(text)) }).toEqual({ text, shown: false })
 
     expect(frame("closed")).not.toContain("on accepted ⇥")
-    expect(frame("closed")).not.toContain("Esc back")
+    expect(dockOf(frame("closed").split("\n")).open).toBe(false)
     expect(panel(frame("clicked"))).toContain(PLAN[2])
 
     // Enter answers an item: the agent's choices, else the queue's own, and a line of one's own; each answer reaches the agent as one message.

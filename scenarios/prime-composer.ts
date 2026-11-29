@@ -17,6 +17,8 @@
 import { Effect, Schedule, Stream } from "effect"
 import { readFileSync, writeFileSync } from "node:fs"
 import { Llm, OpenCodeDriver } from "./test-driver.ts"
+import { litWords, type LitFrame } from "../cmd/prime/dock-lit.ts"
+import { dockOf, litText } from "./dock-frame.ts"
 import { alarmShows, CLOSED, closedDock, detailShows, noneShows, panel, panelShows, type PanelFrame } from "./prime-composer-frames.ts"
 
 const root = process.cwd()
@@ -58,22 +60,24 @@ export default OpenCodeDriver.use(
         return s.includes("You name conversations") ? say("Composer fixture") : reply(s)
       })
 
-      type Frame = { lines: ReadonlyArray<{ spans: ReadonlyArray<{ text: string }> }> }
+      type Frame = LitFrame
       const text = (frame: Frame) => frame.lines.map((line) => line.spans.map((span) => span.text).join("").trimEnd()).join("\n")
-      const until = (ready: (frame: string) => boolean, times = 300) =>
+      // `ready` reads the frame's text and the dock's lit words (its caret's highlight, cmd/prime/dock-lit.ts).
+      const until = (ready: (frame: string, lit: ReadonlyArray<string>) => boolean, times = 300) =>
         ui.capture().pipe(
-          Effect.flatMap((frame) => (ready(text(frame)) && !text(frame).includes("Finishing startup") ? Effect.void : Effect.fail("pending"))),
+          Effect.flatMap((frame) => (ready(text(frame), litWords(frame)) && !text(frame).includes("Finishing startup") ? Effect.void : Effect.fail("pending"))),
           Effect.retry({ schedule: Schedule.spaced("100 millis"), times }),
           Effect.tapError(() => ui.capture().pipe(Effect.map((frame) => writeFileSync(`${out}/composer-timeout.txt`, text(frame))))),
         )
       const lines = (frame: string) => frame.split("\n")
       /** Ready to keep `name`: the open panel shows all the test asserts of it. */
-      const shows = (name: PanelFrame) => (frame: string) => panelShows(name, lines(frame))
+      const shows = (name: PanelFrame) => (frame: string, lit: ReadonlyArray<string>) => panelShows(name, lines(frame), lit)
       const keep = (name: string, screenshot = false) =>
         Effect.gen(function* () {
           const { images: _, ...frame } = yield* ui.capture()
           writeFileSync(`${out}/composer-${name}.txt`, text(frame))
           writeFileSync(`${out}/composer-${name}.json`, JSON.stringify(frame))
+          writeFileSync(`${out}/composer-${name}.lit.txt`, litText(litWords(frame)))
           if (screenshot) console.log("screenshot:", yield* ui.screenshot(`composer-${name}`))
         })
 
@@ -84,7 +88,7 @@ export default OpenCodeDriver.use(
       const tabTo = (row: string) =>
         Effect.gen(function* () {
           for (let step = 0; step < 6; step++) {
-            if (panel(lines(text(yield* ui.capture()))).rows.some((each) => each.includes(row))) return
+            if (panel(lines(text(yield* ui.capture())), []).rows.some((each) => each.includes(row))) return
             yield* ui.press("right")
             yield* Effect.sleep("150 millis")
           }
@@ -104,7 +108,7 @@ export default OpenCodeDriver.use(
       yield* until((frame) => detailShows(lines(frame)), 50)
       yield* keep("detail", true)
       yield* ui.press("escape")
-      yield* until((frame) => !frame.includes("Repeat: once") && panel(lines(frame)).caret === "row 0", 50)
+      yield* until((frame, lit) => !frame.includes("Repeat: once") && panel(lines(frame), lit).caret === "row 0", 50)
       yield* ui.press("d", { ctrl: true })
       yield* until(shows("cancelled"), 80)
       yield* keep("cancelled", true)
@@ -114,16 +118,16 @@ export default OpenCodeDriver.use(
       yield* keep("monitors", true)
       // Escape gives the prompt the keys: the dock counts the monitor and no wake.
       yield* ui.press("escape")
-      yield* until((frame) => closedDock(lines(frame)) === CLOSED && !frame.includes("Esc back"), 50)
+      yield* until((frame) => closedDock(lines(frame)) === CLOSED && !dockOf(lines(frame)).open, 50)
       yield* keep("closed")
       // Cancel the monitor too: with no subagent, shell, wake or monitor, the dock's count line is gone, and the prompt has the keys.
       yield* ui.press("down")
-      yield* until((frame) => panel(lines(frame)).caret === "tabs", 50)
+      yield* until((frame, lit) => panel(lines(frame), lit).caret === "tabs", 50)
       yield* tabTo(monitorRow)
       yield* ui.press("down")
-      yield* until((frame) => panel(lines(frame)).caret === "row 0" && frame.includes(monitorRow), 50)
+      yield* until((frame, lit) => panel(lines(frame), lit).caret === "row 0" && frame.includes(monitorRow), 50)
       yield* ui.press("d", { ctrl: true })
-      yield* until((frame) => !frame.includes(monitorRow) && !frame.includes("Esc back") && noneShows(lines(frame)), 80)
+      yield* until((frame) => !frame.includes(monitorRow) && !dockOf(lines(frame)).open && noneShows(lines(frame)), 80)
       yield* keep("none")
       // A turn that sets one alarm alone: the line is back, counting the wake.
       yield* ui.submit("Set one alarm.")

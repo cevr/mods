@@ -1,7 +1,7 @@
 // Escape in a running subagent's view, with the escape TUI plugin (cmd/escape)
 // beside Prime, against OpenCode with a scripted model. The parent starts one
 // background worker, whose answer stalls after its first words. Down twice on
-// the empty prompt puts the dock's caret on its row and Enter goes into the worker,
+// the empty prompt puts the dock's caret (a highlight) on its row and Enter goes into the worker,
 // whose view opens on its prompt, the picker closed (Prime's layout), the
 // worker running; a message typed there and sent is a steer to the worker.
 // Escape, nothing open, goes back to the
@@ -25,12 +25,13 @@
 // `steer` when it carries the steer, `now` when it carries the second message.
 import { Effect, Schedule, Stream } from "effect"
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs"
+import { litWords, type LitFrame } from "../cmd/prime/dock-lit.ts"
 import { Llm, OpenCodeDriver } from "./test-driver.ts"
 import { stamp } from "../tests/hang-guard.ts"
 
 const root = process.cwd()
 const out = process.env.SCENARIO_OUT ?? "out"
-type Frame = { lines: ReadonlyArray<{ spans: ReadonlyArray<{ text: string }> }> }
+type Frame = LitFrame
 const text = (frame: Frame) => frame.lines.map((l) => l.spans.map((s) => s.text).join("").trimEnd()).join("\n")
 
 const ASK = "Fix the money parsing in a worker."
@@ -46,8 +47,8 @@ const SHIPPED = "Shipped the fix."
 const STALL = 20_000
 /** The picker's header row: the host's composer panel, its Subagents tab first. */
 const picker = (frame: string) => frame.split("\n").some((line) => /^\s*┃\s+Subagents(\s|$)/.test(line))
-/** The dock's caret on the worker's row (Down twice from the prompt: the tab line, then the first row). */
-const listed = (frame: string) => frame.split("\n").some((line) => /^\s*› .*Fix money parsing/.test(line))
+/** The dock's caret, a highlight (cmd/prime/dock-lit.ts), on the worker's row (Down twice from the prompt: the tab line, then the first row). */
+const listed = (_frame: string, lit: ReadonlyArray<string>) => lit.some((words) => words.includes("Fix money parsing"))
 
 export default OpenCodeDriver.use(
   {
@@ -93,9 +94,10 @@ export default OpenCodeDriver.use(
           Llm.finish("tool-calls"),
         )
       })
-      const until = (name: string, ready: (frame: string) => boolean, times = 200) =>
+      // `ready` reads the frame's text and the dock's lit words (its caret's highlight).
+      const until = (name: string, ready: (frame: string, lit: ReadonlyArray<string>) => boolean, times = 200) =>
         ui.capture().pipe(
-          Effect.flatMap((frame) => (ready(text(frame)) ? Effect.void : Effect.fail("pending"))),
+          Effect.flatMap((frame) => (ready(text(frame), litWords(frame)) ? Effect.void : Effect.fail("pending"))),
           Effect.retry({ schedule: Schedule.spaced("100 millis"), times }),
           Effect.tapError(() =>
             ui.capture().pipe(Effect.map((frame) => writeFileSync(`${out}/${name}.timeout.txt`, text(frame)))),

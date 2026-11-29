@@ -18,11 +18,13 @@
 import { Deferred, Effect, Option, Schedule, Stream } from "effect"
 import { readFileSync, writeFileSync } from "node:fs"
 import { Llm, OpenCodeDriver } from "./test-driver.ts"
-import { type Cols, FOOTERS, panelOf, shows as listed, subagentsShow } from "./prime-panel-rows.ts"
+import { litWords, type LitFrame } from "../cmd/prime/dock-lit.ts"
+import { dockOf, litText } from "./dock-frame.ts"
+import { type Cols, FOOTERS, hintsFit, panelOf, shows as listed, subagentsShow } from "./prime-panel-rows.ts"
 
 const root = process.cwd()
 const out = process.env.SCENARIO_OUT || "out"
-type Frame = { lines: ReadonlyArray<{ spans: ReadonlyArray<{ text: string }> }> }
+type Frame = LitFrame
 const text = (frame: Frame) => frame.lines.map((line) => line.spans.map((span) => span.text).join("").trimEnd()).join("\n")
 
 const ASK = "Start the five lanes, two servers, an alarm and a monitor."
@@ -53,7 +55,7 @@ const STEPS: ReadonlyArray<{ readonly id: string; readonly name: string; readonl
 
 /** The time the dock's Corpus HP row shows, as a Prime row ends: `· 12s`. */
 const corpusTime = (frame: string) =>
-  Option.fromNullishOr(panelOf(frame).rows.find((row) => row.includes("Corpus HP"))).pipe(
+  Option.fromNullishOr(panelOf(frame, []).rows.find((row) => row.includes("Corpus HP"))).pipe(
     Option.flatMap((row) => Option.fromNullishOr(/ (\d+s)$/.exec(row)?.[1])),
     Option.getOrElse(() => ""),
   )
@@ -95,10 +97,10 @@ export default OpenCodeDriver.use(
         return say(DONE)
       })
 
-      const until = (name: string, ready: (frame: string) => boolean) =>
+      // `ready` reads the frame's text and the dock's lit words (its caret's highlight, cmd/prime/dock-lit.ts).
+      const until = (name: string, ready: (frame: string, lit: ReadonlyArray<string>) => boolean) =>
         ui.capture().pipe(
-          Effect.map(text),
-          Effect.filterOrFail(ready, () => "pending"),
+          Effect.filterOrFail((frame) => ready(text(frame), litWords(frame)), () => "pending"),
           Effect.retry({ schedule: Schedule.spaced("100 millis"), times: 300 }),
           Effect.tapError(() => ui.capture().pipe(Effect.map((frame) => writeFileSync(`${out}/panel-${name}.timeout.txt`, text(frame))))),
         )
@@ -107,21 +109,22 @@ export default OpenCodeDriver.use(
           const { images: _, ...frame } = yield* ui.capture()
           writeFileSync(`${out}/panel-${name}.txt`, text(frame))
           writeFileSync(`${out}/panel-${name}.json`, JSON.stringify(frame))
+          writeFileSync(`${out}/panel-${name}.lit.txt`, litText(litWords(frame)))
           console.log("screenshot:", yield* ui.screenshot(`panel-${name}`))
           return text(frame)
         })
-      const lanesIn = (frame: string) => LANES.every((lane) => panelOf(frame).rows.some((row) => row.includes(lane.unit.slice(0, 6))))
+      const lanesIn = (frame: string) => LANES.every((lane) => panelOf(frame, []).rows.some((row) => row.includes(lane.unit.slice(0, 6))))
 
       /** Gives the dock the keys at `cols` columns and keeps each tab. */
       const walk = (cols: Cols) =>
         Effect.gen(function* () {
           yield* ui.resize({ cols, rows: 40 })
-          yield* until(`${cols}-resized`, (frame) => frame.split("\n").every((line) => Array.from(line).length <= cols) && !frame.includes("Esc back"))
+          yield* until(`${cols}-resized`, (frame) => frame.split("\n").every((line) => Array.from(line).length <= cols) && !dockOf(frame.split("\n")).open)
           yield* until(`${cols}-dock`, (frame) => frame.includes("↓ subagents") && frame.includes("5 subagents") && frame.includes("1 monitor"))
           yield* keep(`${cols}-dock`)
-          // Down: the caret on the tab line, the Subagents tab's rows under it, kept once all five are in.
+          // Down: the caret's highlight on the tab line, the Subagents tab's rows under it, kept once all five are in.
           yield* ui.press("down")
-          yield* until(`${cols}-subagents`, (frame) => lanesIn(frame) && subagentsShow(frame, cols))
+          yield* until(`${cols}-subagents`, (frame, lit) => lanesIn(frame) && subagentsShow(frame, lit, cols))
           const first = yield* keep(`${cols}-subagents`)
           // The rows' times move on with the clock, the rows redrawn in place.
           if (cols === 160) {
@@ -132,16 +135,16 @@ export default OpenCodeDriver.use(
           // → to Shells, Down onto its first row; → on to Wakes and Monitors, the caret on their first row.
           yield* ui.press("right")
           yield* ui.press("down")
-          yield* until(`${cols}-shell`, (frame) => listed("shell", frame) && panelOf(frame).footer === FOOTERS.shell)
+          yield* until(`${cols}-shell`, (frame, lit) => listed("shell", frame, lit) && hintsFit(panelOf(frame, lit).footer, FOOTERS.shell, cols))
           yield* keep(`${cols}-shell`)
           yield* ui.press("right")
-          yield* until(`${cols}-wakes`, (frame) => listed("wakes", frame))
+          yield* until(`${cols}-wakes`, (frame, lit) => listed("wakes", frame, lit))
           yield* keep(`${cols}-wakes`)
           yield* ui.press("right")
-          yield* until(`${cols}-monitors`, (frame) => listed("monitors", frame))
+          yield* until(`${cols}-monitors`, (frame, lit) => listed("monitors", frame, lit))
           yield* keep(`${cols}-monitors`)
           yield* ui.press("escape")
-          yield* until(`${cols}-closed`, (frame) => !frame.includes("Esc back"))
+          yield* until(`${cols}-closed`, (frame) => !dockOf(frame.split("\n")).open)
         })
 
       yield* ui.submit(ASK)

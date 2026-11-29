@@ -13,6 +13,8 @@ import { Effect, Option, Schema } from "effect"
 import type { JobShown } from "@dotfiles/opencode-wake/job"
 import { WAKES } from "@dotfiles/opencode-wake/wake"
 import { QUEUE } from "../../mods/queue/queue.ts"
+import { dockOf } from "../../scenarios/dock-frame.ts"
+import { litWords } from "./dock-lit.ts"
 import * as App from "../../sim-tui/app.ts"
 import { type Model, type Rpc, text } from "../../sim-tui/server.ts"
 
@@ -79,7 +81,7 @@ type Shot = { readonly text: ReadonlyArray<string>; readonly frame: App.Frame }
 
 const DOCK = "◆ 0 subagents"
 /** Whether the dock holds the keys: its hint line shows. */
-const isPanel = (frame: ReadonlyArray<string>) => frame.some((line) => line.includes("Esc back"))
+const isPanel = (frame: ReadonlyArray<string>) => dockOf(frame).open
 const has = (shown: string) => (frame: ReadonlyArray<string>) => frame.join("\n").includes(shown)
 const dock = (frame: ReadonlyArray<string>) => frame.find((line) => line.includes(DOCK)) ?? ""
 /** The cell `shown` starts at on the dock's line, counted in characters (every glyph here takes one cell). */
@@ -93,12 +95,10 @@ const colorOf = (shot: Shot, shown: string) => {
   const { y } = dockCell(shot.text, shown)
   return (shot.frame.lines[y]?.spans ?? []).find((span) => span.text.includes(shown))?.fg ?? "none"
 }
-/** The tabs the dock's line draws in a colour no other of them has: the active one, alone. */
+/** The tabs the caret lights on the dock's line (its highlight, cmd/prime/dock-lit.ts): the active one, alone. */
 const activeTabs = (shot: Shot) => {
-  const spans = shot.frame.lines[dockCell(shot.text, DOCK).y]?.spans ?? []
-  const colors = SEGMENTS.map(({ tab, shown }) => ({ tab, fg: String(spans.find((span) => span.text.includes(shown))?.fg) }))
-  const alone = (fg: string) => colors.filter((other) => other.fg === fg).length === 1
-  return colors.flatMap(({ tab, fg }) => Option.toArray(Option.liftPredicate(tab, () => alone(fg))))
+  const lit = litWords(shot.frame)
+  return SEGMENTS.flatMap(({ tab, shown }) => Option.toArray(Option.liftPredicate(tab, () => lit.some((words) => words.includes(shown.replace(/^◆ /, ""))))))
 }
 
 const play = (seed: number) =>

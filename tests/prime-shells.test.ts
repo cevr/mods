@@ -12,6 +12,7 @@ import { beforeAll, describe, expect, test } from "bun:test"
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { envelopesInJson } from "../sim/envelopes.ts"
+import { dockOf, litLines } from "../scenarios/dock-frame.ts"
 import { owned } from "./owned.ts"
 import { keptScratch } from "./scratch.ts"
 import { hangGuard } from "./hang-guard.ts"
@@ -20,6 +21,8 @@ const label = "prime-shells"
 const names = ["moved", "list", "killed", "blocking", "user", "user-list", "user-killed"] as const
 const frames = {} as Record<(typeof names)[number], ReadonlyArray<string>>
 let requests: ReadonlyArray<string> = []
+/** The list frame's lit words: the dock's caret, a highlight (cmd/prime/dock-lit.ts). */
+let listLit: ReadonlyArray<string> = []
 /** The shell stop notices a model request (as JSON) carries, in either envelope (envelope.ts). */
 const shellNotices = (request: string) => envelopesInJson(request).filter((each) => each.kind === "shell")
 
@@ -60,6 +63,7 @@ describe.skipIf(!fork)("background shells in Prime", () => {
     if (code !== 0) throw new Error(`prime-shells scenario exited ${code}:\n${(stdout + stderr).slice(-5000)}\n${existsSync(timeout) ? readFileSync(timeout, "utf8") : ""}`)
     for (const name of names) frames[name] = readScratchFileSync(join(out, `${label}-${name}.txt`), "utf8").split("\n")
     requests = JSON.parse(readFileSync(join(out, `${label}-requests.json`), "utf8"))
+    listLit = litLines(readScratchFileSync(join(out, `${label}-list.lit.txt`), "utf8"))
   }), hangGuard("generated-schedule"))
 
   test("past its limit, a foreground call moves to the background: its row says so, and the dock counts it", kept.test(() => {
@@ -108,10 +112,12 @@ describe.skipIf(!fork)("background shells in Prime", () => {
   }))
 
   test("a click on the dock's count gives the dock the keys on its Shells tab: each shell's title, last line, state and time, newest first", kept.test(() => {
-    const list = frames.list.join("\n")
-    expect(list).toMatch(/^ › ◆ 0 subagents  ·  2 shells$/m)
-    expect(list).toMatch(/^ {3}[◇◈◆] Background sleeper  bg +running +\d+s\n {3}[◇◈◆] Long sleeper +tick 1 +running +\d+s$/m)
-    expect(list).toContain("Down rows · ←/→ tabs · Esc back")
+    const list = dockOf(transcript(frames.list))
+    expect(list.tabs).toBe("◆ 0 subagents  ·  2 shells")
+    // The caret's highlight on the tab line, on its Shells tab.
+    expect(listLit).toEqual(["2 shells"])
+    expect(list.rows).toEqual([expect.stringMatching(/^[◇◈◆] Background sleeper  bg +running +\d+s$/), expect.stringMatching(/^[◇◈◆] Long sleeper +tick 1 +running +\d+s$/)])
+    expect(list.hints).toBe("Down rows · ←/→ tabs · Esc back")
   }))
 
   test("a blocking call has no limit; ctrl+b moves it, and the agent hears the reader did", kept.test(() => {
@@ -125,7 +131,7 @@ describe.skipIf(!fork)("background shells in Prime", () => {
 
   test("ctrl+d on the shell's row kills it; it leaves the dock with the count line; the agent is told with its final handle", kept.test(() => {
     expect(lineOf(frames["user-list"], DOCK)).toBeUndefined()
-    expect(frames["user-list"].join("\n")).not.toContain("Esc back")
+    expect(dockOf(transcript(frames["user-list"])).open).toBe(false)
     expect(lineOf(frames["user-killed"], "Heard the blocking sleeper was killed.")).toBeDefined()
     expect(
       requests.some((request) => shellNotices(request).some((each) => each.attributes.command === "sleep 300" && /^sh_\w+ · killed SIGTERM · /.test(each.body))),

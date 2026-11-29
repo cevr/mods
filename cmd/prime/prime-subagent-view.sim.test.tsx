@@ -8,6 +8,7 @@
 // Escape does, while ↑ on a draft keeps the view; and in the parent ↑ still
 // walks the prompt history.
 import { Array as Arr, Effect, Option } from "effect"
+import { litWords } from "./dock-lit.ts"
 import * as App from "../../sim-tui/app.ts"
 import { MODEL_REF, type Model, stall, subagent, text } from "../../sim-tui/server.ts"
 import { composerRow } from "../../tests/composer.ts"
@@ -30,8 +31,8 @@ type Name = (typeof NAMES)[number]
 
 /** The host's composer panel's header row, its Subagents tab first: Prime never opens it. */
 const isPanel = (frame: ReadonlyArray<string>) => frame.some((line) => /^\s*┃\s+Subagents(\s|$)/.test(line))
-/** The parent's dock, its caret on the worker's row. */
-const listed = (frame: ReadonlyArray<string>) => frame.some((line) => /^\s*› .*Fix money parsing/.test(line))
+/** The parent's dock, its caret (a highlight: its lit words, cmd/prime/dock-lit.ts) on the worker's row. */
+const listed = (lit: ReadonlyArray<string>) => lit.some((words) => words.includes("Fix money parsing"))
 const has = (shown: string) => (frame: ReadonlyArray<string>) => frame.join("\n").includes(shown)
 /** A subagent's view: its title behind its parent's on the top bar. */
 const inside = (frame: ReadonlyArray<string>) => (frame[0] ?? "").includes(" › ")
@@ -56,7 +57,7 @@ const play = (seed: number) => {
       // The parent's dock, the caret on the subagent's row, the subagent entered from it.
       yield* tui.press({ name: "down" })
       yield* tui.press({ name: "down" })
-      yield* tui.until("panel", listed)
+      yield* tui.until("panel", () => listed(litWords(tui.frame())))
       yield* save("panel")
       yield* tui.press({ name: "enter" })
       yield* tui.until("entered", (frame) => inside(frame) && has(WORKING)(frame))
@@ -107,7 +108,8 @@ const scenario = (seed: number) =>
 seeded("entering a subagent from the parent's dock gives the prompt the keys: the subagent's view shows alone", ({ seed, expect }) =>
   Effect.gen(function* () {
     const frames = yield* scenario(seed)
-    expect(listed(frames.panel)).toBe(true)
+    // Kept once the caret lit the worker's row (`listed`): the row is in the parent's dock.
+    expect(frames.panel.some((line) => line.includes("Fix money parsing"))).toBe(true)
     expect(isPanel(frames.panel)).toBe(false)
     expect(inside(frames.entered)).toBe(true)
     expect(isPanel(frames.entered)).toBe(false)

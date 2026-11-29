@@ -8,7 +8,8 @@ import { readScratchFileSync } from "./read-path.ts"
 import { beforeAll, describe, expect, test } from "bun:test"
 import { join } from "node:path"
 import { Array as Arr, Option } from "effect"
-import { CARET_ROW, caretOnTabs, DOCK_COUNT, dockRow, workingRow } from "../scenarios/prime-subagents-rows.ts"
+import { litLines } from "../scenarios/dock-frame.ts"
+import { caretOnRow, caretOnTabs, DOCK_COUNT, dockRow, holds, workingRow } from "../scenarios/prime-subagents-rows.ts"
 import { owned } from "./owned.ts"
 import { keptScratch } from "./scratch.ts"
 import { hangGuard } from "./hang-guard.ts"
@@ -19,6 +20,10 @@ if (!fork) console.warn("tests/prime-subagents.test.ts: skipped. Set OPENCODE_DE
 const root = join(import.meta.dir, "..")
 const names = ["started", "clicked", "returned", "picker", "child", "sibling", "parent", "dock", "phone", "restored"] as const
 const frames: Record<(typeof names)[number], ReadonlyArray<string>> = {} as never
+/** The frames with the dock holding the keys, and their lit words: its caret, a highlight (cmd/prime/dock-lit.ts). */
+const LIT = ["picker", "dock"] as const
+const lits = new Map<string, ReadonlyArray<string>>()
+const litOf = (name: (typeof LIT)[number]) => lits.get(name) || []
 
 const WORKERS = [
   { title: "Fix money parsing", brief: "Worker brief A." },
@@ -81,6 +86,7 @@ describe.skipIf(!fork)("moving between subagents in the Prime look (OPENCODE_DEV
     ])
     if (code !== 0) throw new Error(`the scenario exited ${code}:\n${(stdout + stderr).slice(-4000)}`)
     for (const name of names) frames[name] = readScratchFileSync(join(out, `subagents-${name}.txt`), "utf8").split("\n")
+    for (const name of LIT) lits.set(name, litLines(readScratchFileSync(join(out, `subagents-${name}.lit.txt`), "utf8")))
   }), hangGuard("acceptance"))
 
   test("while subagents run, the main session says Down reaches them, under the composer", kept.test(() => {
@@ -123,10 +129,10 @@ describe.skipIf(!fork)("moving between subagents in the Prime look (OPENCODE_DEV
 
   test("Down twice on the empty prompt gives the dock the keys, its caret on the first running worker, listing them all", kept.test(() => {
     const text = frames.picker.join("\n")
-    expect(text).toContain("Esc back")
+    expect(holds(text)).toBe(true)
     expect(text).not.toMatch(/^\s*┃\s+Subagents(\s|$)/m)
-    expect(text).toMatch(workingRow(WORKERS[0]!.title, CARET_ROW))
-    for (const worker of WORKERS) expect(text).toMatch(workingRow(worker.title))
+    expect(caretOnRow(WORKERS[0]!.title, litOf("picker")), litOf("picker").join(" | ")).toBe(true)
+    for (const worker of WORKERS) expect(workingRow(worker.title, text), worker.title).toBe(true)
   }))
 
   test("Enter on its row opens a subagent, with its brief and its loader", kept.test(() => {
@@ -148,8 +154,8 @@ describe.skipIf(!fork)("moving between subagents in the Prime look (OPENCODE_DEV
   test("a click on the dock's subagent count gives the dock the keys, its caret on the tab line", kept.test(() => {
     const text = frames.dock.join("\n")
     expect(frames.dock[0]).not.toContain("›")
-    expect(caretOnTabs(text)).toBe(true)
-    for (const worker of WORKERS) expect(text).toMatch(workingRow(worker.title))
+    expect(caretOnTabs(text, litOf("dock")), litOf("dock").join(" | ")).toBe(true)
+    for (const worker of WORKERS) expect(workingRow(worker.title, text), worker.title).toBe(true)
   }))
 
   test("on a phone-sized terminal the count line stays and no row is drawn under it; resized back, the rows return", kept.test(() => {

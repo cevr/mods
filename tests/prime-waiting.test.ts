@@ -13,6 +13,7 @@ import { beforeAll, describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { envelopesInJson } from "../sim/envelopes.ts"
+import { dockOf, litLines } from "../scenarios/dock-frame.ts"
 import { owned } from "./owned.ts"
 import { keptScratch } from "./scratch.ts"
 import { hangGuard } from "./hang-guard.ts"
@@ -24,6 +25,8 @@ const root = join(import.meta.dir, "..")
 const names = ["waiting-rows", "waiting-panel", "ended-rows", "ended-panel"] as const
 const frames = {} as Record<(typeof names)[number], ReadonlyArray<string>>
 let requests: ReadonlyArray<string> = []
+/** The waiting-panel frame's lit words: the dock's caret, a highlight (cmd/prime/dock-lit.ts). */
+let panelLit: ReadonlyArray<string> = []
 
 /** Under the dock's rule: its count line (undefined while nothing is active) and the row lines beneath, up to the first line that is no row. */
 function dock(frame: ReadonlyArray<string>) {
@@ -34,18 +37,11 @@ function dock(frame: ReadonlyArray<string>) {
   const end = after.findIndex((line) => !/^ [◆◇◈] /.test(line))
   return { count: counted ? frame[rule + 1]!.trim() : undefined, rows: (end < 0 ? after : after.slice(0, end)).map((line) => line.trim()) }
 }
-/** The dock holding the keys (mods/prime/tui/chrome.tsx): its tab line (the caret's column cut) and its rows, up to its hint line ending `Esc back`. */
+/** The dock holding the keys (mods/prime/tui/chrome.tsx, read by scenarios/dock-frame.ts): its tab line's words and its rows. */
 function panel(frame: ReadonlyArray<string>) {
-  const at = frame.findIndex((line) => /^ (?:› | {2})◆ \d+ subagents?  ·/.test(line))
-  const end = frame.findIndex((line, index) => index > at && line.includes("Esc back"))
-  if (at < 0 || end < 0) return { tab: "", rows: [] }
-  return {
-    tab: frame[at]!.slice(3).trim(),
-    rows: frame
-      .slice(at + 1, end)
-      .map((line) => line.trimEnd().slice(1))
-      .filter((line) => line.trim() !== ""),
-  }
+  const shown = dockOf(frame)
+  if (!shown.open) return { tab: "", rows: [] }
+  return { tab: shown.tabs, rows: shown.rows.filter((line) => line !== "") }
 }
 
 describe.skipIf(!fork)("a waiting subagent's wait ends with no notice (OPENCODE_DEV)", () => {
@@ -62,6 +58,7 @@ describe.skipIf(!fork)("a waiting subagent's wait ends with no notice (OPENCODE_
     if (code !== 0) throw new Error(`the scenario exited ${code}:\n${(stdout + stderr).slice(-4000)}`)
     for (const name of names) frames[name] = readScratchFileSync(join(out, `${name}.txt`), "utf8").split("\n")
     requests = JSON.parse(readFileSync(join(out, "prime-waiting-requests.json"), "utf8"))
+    panelLit = litLines(readScratchFileSync(join(out, "waiting-panel.lit.txt"), "utf8"))
   }), hangGuard("acceptance"))
 
   test("while its shells run, its row waits and the dock counts it", kept.test(() => {
@@ -75,8 +72,10 @@ describe.skipIf(!fork)("a waiting subagent's wait ends with no notice (OPENCODE_
     // One active row, in the waiting state: its still `◈`, with its time; the tab line counts it as the closed dock does.
     expect(panel(frames["waiting-panel"])).toEqual({
       tab: "◆ 1 subagent  ·  0 shells",
-      rows: [expect.stringMatching(/^› ◈ worker gpt  Run the proof  Waiting for the proof\. · \d+s$/)],
+      rows: [expect.stringMatching(/^◈ worker gpt  Run the proof  Waiting for the proof\. · \d+s$/)],
     })
+    // The caret's highlight on that row.
+    expect(panelLit).toEqual([expect.stringMatching(/^◈ worker gpt  Run the proof  Waiting for the proof\. · \d+s$/)])
   }))
 
   test("killed through its handle, the proof wait sends no notice: the worker only ever heard of the short shell", kept.test(() => {

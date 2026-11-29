@@ -10,6 +10,7 @@
 // 20 s after their first words (the double holds them; the test ends each
 // stall 20 s of virtual time after it began, as the real model's pause does).
 import { Effect, Option } from "effect"
+import { litWords } from "../prime/dock-lit.ts"
 import * as App from "../../sim-tui/app.ts"
 import * as Golden from "../../sim-tui/golden.ts"
 import { MODEL_REF, type Model, stall, subagent, text } from "../../sim-tui/server.ts"
@@ -40,8 +41,8 @@ type Name = (typeof NAMES)[number]
 
 /** The host's composer panel's header row, its Subagents tab first: Prime never opens it. */
 const isPicker = (frame: ReadonlyArray<string>) => frame.some((line) => /^\s*┃\s+Subagents(\s|$)/.test(line))
-/** The dock's caret on the worker's row (Down twice from the prompt: the tab line, then the first row). */
-const listed = (frame: ReadonlyArray<string>) => frame.some((line) => /^\s*› .*Fix money parsing/.test(line))
+/** The dock's caret, a highlight (its lit words, cmd/prime/dock-lit.ts), on the worker's row (Down twice from the prompt: the tab line, then the first row). */
+const listed = (lit: ReadonlyArray<string>) => lit.some((words) => words.includes("Fix money parsing"))
 const has = (shown: string) => (frame: ReadonlyArray<string>) => frame.join("\n").includes(shown)
 
 interface Played {
@@ -87,7 +88,7 @@ const play = (seed: number) => {
       yield* tui.until("started", (frame) => has(STARTED)(frame) && has("1 subagent")(frame))
       yield* tui.press({ name: "down" })
       yield* tui.press({ name: "down" })
-      yield* tui.until("root-picker", listed)
+      yield* tui.until("root-picker", () => listed(litWords(tui.frame())))
       yield* tui.press({ name: "enter" })
       yield* tui.until("entered", (frame) => has(WORKING)(frame) && has("back to parent")(frame))
       yield* tui.advance(1_500)
@@ -112,7 +113,7 @@ const play = (seed: number) => {
       yield* save("parent-steered")
       yield* tui.press({ name: "down" })
       yield* tui.press({ name: "down" })
-      yield* tui.until("back-picker", listed)
+      yield* tui.until("back-picker", () => listed(litWords(tui.frame())))
       yield* tui.press({ name: "enter" })
       yield* tui.until("back", (frame) => has(STEERED)(frame) && !has(ASK)(frame) && !isPicker(frame))
       yield* save("back")

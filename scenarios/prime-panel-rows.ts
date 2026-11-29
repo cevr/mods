@@ -4,34 +4,24 @@
 // (a wait on `serving` alone matched the command's own text before the row's
 // output was read, and kept a frame that still said `no output yet`).
 
-import { Array as Arr, Option } from "effect"
-
-/** The dock's caret, or the column it takes on a line without it (mods/prime/dock.ts). */
-const CARET_COLUMN = /^ (?:› | {2})/
+import { dockOf } from "./dock-frame.ts"
 
 /**
- * The dock holding the keys, in a frame (mods/prime/tui/chrome.tsx): its tab line, its rows and its hint line, the
- * caret's column cut from each and the frame's right-hand words (the directory beside the hint line) left out.
+ * The dock holding the keys, in a frame (mods/prime/tui/chrome.tsx, read by scenarios/dock-frame.ts): its tab line,
+ * its rows and its hints, the host's directory left out. `lit` is the frame's lit words (cmd/prime/dock-lit.ts): the
+ * caret is a highlight, on the tab line or on a row.
  */
-export function panelOf(frame: string) {
-  const lines = frame.split("\n")
-  const bar = lines.findIndex((line) => CARET_COLUMN.test(line) && /^ (?:› | {2})◆ \d+ subagents?  ·/.test(line))
-  const footer = lines.findIndex((line, at) => bar >= 0 && at > bar && line.includes("Esc back"))
-  const clean = (line: string) => line.replace(CARET_COLUMN, "").trimEnd()
+export function panelOf(frame: string, lit: ReadonlyArray<string>) {
+  const dock = dockOf(frame.split("\n"))
+  const lights = (line: string) => lit.some((words) => line.includes(words) || words.includes(line))
   return {
-    bar: Option.getOrElse(Option.map(Arr.get(lines, bar), clean), () => ""),
+    bar: dock.tabs,
     /** Whether the caret is on the tab line. */
-    onBar: (lines[bar] ?? "").startsWith(" › "),
-    rows: lines
-      .slice(bar + 1, Math.max(bar + 1, footer))
-      .map(clean)
-      .filter((line) => line !== ""),
-    /** The rows the caret leads. */
-    carets: lines.slice(bar + 1, Math.max(bar + 1, footer)).filter((line) => line.startsWith(" › ")).length,
-    footer: Option.getOrElse(
-      Option.flatMap(Arr.get(lines, footer), (line) => Arr.head(line.trim().split(/ {2,}/))),
-      () => "",
-    ),
+    onBar: lit.some((words) => dock.tabs.includes(words)),
+    rows: dock.rows.filter((line) => line !== ""),
+    /** The rows the caret lights. */
+    carets: dock.rows.filter((line) => line !== "" && lights(line)).length,
+    footer: dock.hints,
   }
 }
 
@@ -59,21 +49,31 @@ export const BAR = {
 /** A width the scenario walks the dock at. */
 export type Cols = keyof typeof BAR
 
-/** The hint line with the caret on the tab line, and on a Shells row, in Prime's words for their keys. */
+/** The hints with the caret on the tab line, and on a Shells row, in Prime's words for their keys. */
 export const FOOTERS = { subagents: "Down rows · ←/→ tabs · Esc back", shell: "Enter output · Ctrl+D kill · ←/→ tabs · Esc back" } as const
+
+/**
+ * Whether `shown` is the hints `want` as a width shows them: whole at 160 columns; at 80 cut at their end, where the
+ * tab line leaves them no room (they give way before any tab), their first key still whole.
+ */
+const FITS: Record<Cols, (shown: string, want: string) => boolean> = {
+  160: (shown, want) => shown === want,
+  80: (shown, want) => shown.length >= want.split(" · ")[0]!.length && want.startsWith(shown),
+}
+export const hintsFit = (shown: string, want: string, cols: Cols) => FITS[cols](shown, want)
 
 /** The five subagent lanes the scenario starts. */
 export const SUBAGENTS = 5
 
-/** Whether a frame's dock at `cols` is the Subagents tab as the test asserts it: the width's tab line under the caret, the hint line, five rows. */
-export function subagentsShow(frame: string, cols: Cols) {
-  const shown = panelOf(frame)
-  return shown.onBar && BAR[cols].test(shown.bar) && shown.footer === FOOTERS.subagents && shown.rows.length === SUBAGENTS
+/** Whether a frame's dock at `cols` is the Subagents tab as the test asserts it: the width's tab line lit, its hints, five rows. */
+export function subagentsShow(frame: string, lit: ReadonlyArray<string>, cols: Cols) {
+  const shown = panelOf(frame, lit)
+  return shown.onBar && BAR[cols].test(shown.bar) && hintsFit(shown.footer, FOOTERS.subagents, cols) && shown.rows.length === SUBAGENTS
 }
 
 /** Whether a frame's dock lists exactly the tab's rows, the caret on the first. */
-export function shows(tab: Tab, frame: string) {
-  const { rows, carets } = panelOf(frame)
+export function shows(tab: Tab, frame: string, lit: ReadonlyArray<string>) {
+  const { rows, carets } = panelOf(frame, lit)
   const want = ROWS[tab]
-  return carets === 1 && rows.length === want.length && want.every((pattern, at) => pattern.test(rows[at] ?? ""))
+  return carets === 1 && lit.some((words) => (rows[0] ?? "").includes(words)) && rows.length === want.length && want.every((pattern, at) => pattern.test(rows[at] ?? ""))
 }
