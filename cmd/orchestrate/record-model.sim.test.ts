@@ -153,7 +153,7 @@ const maybePick = (run: Run, from: ReadonlyArray<string>, p: number, otherwise: 
 const reasonOf = (run: Run): Reason => {
   const kind = pick(run, ["guarantee", "guarantee", "dependency", "dependency", "measured", "unshipped"] as const)
   if (kind === "guarantee") return { class: "guarantee", ref: `invariant/${pick(run, INVARIANTS)}` }
-  if (kind === "unshipped") return { class: pick(run, ["guarantee", "dependency"] as const), ref: pick(run, ["spec-item/s1", "unit/u1", "owner-question/q1"] as const) }
+  if (kind === "unshipped") return { class: pick(run, ["guarantee", "dependency"] as const), ref: pick(run, ["spec-item/s1", "unit/u1", "owner-question/ses-sim:q1"] as const) }
   // Mostly an open commitment (a dependency that may hold), else any promised one (perhaps closed) or a ghost.
   const open = openIds(run)
   if (kind === "dependency") return { class: "dependency", ref: `commitment/${maybePick(run, open, 0.7, () => maybePick(run, run.books.promised, 0.8, () => "ghost"))}` }
@@ -510,6 +510,8 @@ const crossProduct = (opened: Opened, world: World): Map<string, number> => {
       Match.when("invariant", () => `invariant/${INVARIANT[existence]}`),
       Match.when("commitment", () => `commitment/${Match.value(existence).pipe(Match.when("missing", () => "ghost"), Match.orElse(() => dependency))}`),
       Match.when("receipt", () => `receipt/${RECEIPT[existence]}`),
+      // An owner question is the questions plugin's: this host holds none, so one is never there and always refused.
+      Match.when("owner-question", () => "owner-question/ses-sim:x1"),
       Match.orElse(() => `${kind}/x1`),
     )
     const reason: Reason = { class: klass, ref }

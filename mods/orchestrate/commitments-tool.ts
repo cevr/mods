@@ -10,6 +10,7 @@ import {
   AfterItem,
   Command,
   type Commitment,
+  EvidenceData,
   PartInput,
 
   msOf,
@@ -26,7 +27,7 @@ import {
   type StoredEvent,
 } from "./record.ts"
 import { CommitmentRecord, Evidence, type EvidenceRefused, type MainLine, type RecordFailed } from "./service.ts"
-import { dataOf, EVIDENCE_ROOT, lineOf, type Reason, REASON_CLASSES, type ReasonData, type ReceiptSeen, ReferentInput, reasonFrom } from "./reasons.ts"
+import { dataOf, EVIDENCE_ROOT, lineOf, type QuestionSeen, type Reason, REASON_CLASSES, type ReasonData, type ReceiptSeen, ReferentInput, reasonFrom } from "./reasons.ts"
 import { type Lane, lanesOf } from "./tools.ts"
 import { asked, type Facts, LISTED, ownersOf, type Standing, STANDINGS, standingOf, standingsOf, unroutedOf } from "./standing.ts"
 
@@ -129,7 +130,7 @@ export const CommitmentsInput = exactInput(
   Schema.Struct({
     action: Schema.Literals(ACTIONS).annotate({
       description:
-        "add: N commitments from an approval or a plan, one per part (the call that records an owner's approval). assign: own or re-own one, with its waits and review-by time. order: start an owner's commitments; answers all its open ones. release: give one up. decide: close one by decision, with why and a guarantee (reason_class guarantee, referent an invariant). defer: keep one open with why it waits (a dependency or a measurement); it closes nothing. reopen: undo a decision; its reason is cleared, its history kept. invariant: declare a named invariant of this repository (id, doc_path of a committed document, anchor), which a guarantee then names. word: give a manual wait's word. route: answer a hand-back. landed: the commit on the default branch that holds one's work, when no land recorded it (a land by hand, another tool's). list, history: read. import: an Ergo register, table to table.",
+        "add: N commitments from an approval or a plan, one per part (the call that records an owner's approval). assign: own or re-own one, with its waits and review-by time. order: start an owner's commitments; answers all its open ones. release: give one up. decide: close one by decision, with why and a guarantee (reason_class guarantee, referent an invariant, or an owner question the owner answered). defer: keep one open with why it waits (a dependency, an open owner question, or a measurement); it closes nothing. reopen: undo a decision; its reason is cleared, its history kept. invariant: declare a named invariant of this repository (id, doc_path of a committed document, anchor), which a guarantee then names. word: give a manual wait's word. route: answer a hand-back. landed: the commit on the default branch that holds one's work, when no land recorded it (a land by hand, another tool's). list, history: read. import: an Ergo register, table to table.",
     }),
     run: Schema.optional(Schema.String).annotate({ description: `add, word, list: the run (default "${DEFAULT_RUN}").` }),
     source_kind: Schema.optional(Schema.Literals(SOURCE_KINDS)).annotate({ description: "add: where the commitments come from. owner-answer and owner-ask are the owner's: closing one by decision tells the owner." }),
@@ -150,10 +151,10 @@ export const CommitmentsInput = exactInput(
     ids: Schema.optional(Schema.Array(Schema.String)).annotate({ description: "order: the commitments to start." }),
     why: Schema.optional(Schema.String).annotate({ description: "decide: the reason, one line." }),
     reason_class: Schema.optional(Schema.Literals(REASON_CLASSES)).annotate({
-      description: "decide, defer: guarantee (decide: a declared invariant the close rests on), dependency (defer: an open commitment it waits on), measured (defer: a receipt that orders it; never closes).",
+      description: "decide, defer: guarantee (decide: a declared invariant, or the owner's answer, the close rests on), dependency (defer: an open commitment or an open owner question it waits on), measured (defer: a receipt that orders it; never closes).",
     }),
     referent: Schema.optional(ReferentInput).annotate({
-      description: `decide, defer: what the reason points at, checked by the plugin: { kind: "invariant", id } | { kind: "commitment", id } | { kind: "receipt", path } (a receipt envelope under ${EVIDENCE_ROOT}/ of this checkout). spec-item, unit and owner-question are refused until their units ship.`,
+      description: `decide, defer: what the reason points at, checked by the plugin: { kind: "invariant", id } | { kind: "commitment", id } | { kind: "owner-question", id } (id "q<n>" for a question asked in this session with ask_user_async, else "<session>:q<n>"; a guarantee needs the owner's answer, kept with the decision; a dependency needs it open; an unknown, withdrawn or dismissed one is refused) | { kind: "receipt", path } (a receipt envelope under ${EVIDENCE_ROOT}/ of this checkout). spec-item and unit are refused until their units ship.`,
     }),
     doc_path: Schema.optional(Schema.String).annotate({ description: "invariant: the document that states it, a path in this checkout committed at HEAD." }),
     anchor: Schema.optional(Schema.String).annotate({ description: "invariant: its heading's anchor in that document (a slug)." }),
@@ -218,7 +219,7 @@ export const COMMITMENTS_DESCRIPTION = [
   "The record of what this repository's runs owe: one commitment per promised outcome, kept in a SQLite file on this host, never in prose.",
   `Record an owner's approval in the same turn: ${callOf("add", [["source_kind", '"owner-answer"'], ["source_ref", '"<session>:<q id>"'], ["quote", '"<their words>"'], ["parts", '[{ id: "auth-1", title: "…" }, …]']])}: one commitment per part, so no later part is lost.`,
   "Each open commitment has one standing, computed at each read: unowned, orphaned (its owner's lane is gone), overdue (past its review-by time), due (every wait met, not started) or held. orchestrate status, every land and the queue check list all but held.",
-  "assign owns it (re-owning keeps it open; every owned one has a review-by time, 7 days by default). order starts an owner's and answers all its open ones. decide closes one with a reason; one the owner approved tells the owner, who can have it reopened. A unit's commitment lands when a land (orchestrate land, the work tool's) or the root's landed names the commit that holds its work, and git has that commit on the default branch; no read claims a commit. A lane removed with no land is orphaned until the root says landed, decide or assign.",
+  "assign owns it (re-owning keeps it open; every owned one has a review-by time, 7 days by default). order starts an owner's and answers all its open ones. decide closes one with a reason; one the owner approved tells the owner, who can have it reopened. One the owner dropped closes on his answer: reason_class guarantee, referent { kind: 'owner-question', id: 'q<n>' }. A unit's commitment lands when a land (orchestrate land, the work tool's) or the root's landed names the commit that holds its work, and git has that commit on the default branch; no read claims a commit. A lane removed with no land is orphaned until the root says landed, decide or assign.",
   "The root's tool: a subagent files what it finds with follow_up instead.",
 ].join("\n")
 
@@ -314,15 +315,25 @@ export const commandOf = (input: CommitmentsInput, action: Exclude<Action, "list
   )
 }
 
-/** A call's `{ reason_class, referent }`, checked and canonicalised (reasons.ts `reasonFrom`), or why not; a call with neither has none. */
-const reasonOfInput = (tool: string, input: Pick<CommitmentsInput, "reason_class" | "referent">): Result.Result<Reason, string> =>
+/**
+ * A call's `{ reason_class, referent }`, checked and canonicalised (reasons.ts `reasonFrom`; a bare owner question id is
+ * `asker`'s), or why not; a call with neither has none.
+ */
+const reasonOfInput = (tool: string, input: Pick<CommitmentsInput, "reason_class" | "referent">, asker: Option.Option<string> = Option.none()): Result.Result<Reason, string> =>
   Result.mapError(
     Result.flatMap(
       Result.fromOption(Option.all([Option.fromUndefinedOr(input.reason_class), Option.fromUndefinedOr(input.referent)]), () => "a reason names both reason_class and referent"),
-      ([reasonClass, referent]) => reasonFrom(reasonClass, referent),
+      ([reasonClass, referent]) => reasonFrom(reasonClass, referent, asker),
     ),
     (why) => `${tool}: ${why}`,
   )
+
+/** The owner question a reason names, as the questions plugin answers for it now (none: it holds no such question); none for another kind. */
+const askedOf = (reason: Reason, reads: Reads): Effect.Effect<Option.Option<QuestionSeen>, Printable> => {
+  const referent = reason.referent
+  if (referent.kind !== "owner-question") return Effect.succeed(Option.none())
+  return Effect.mapError(reads.question(referent.id), (why) => printed`${TOOL}: ${why}`)
+}
 
 /** A reason the record keeps, and the receipt the evidence reader read when it is a measurement: never a caller's word. */
 export const observedReason = (tool: string, reason: Reason, checkout: string) =>
@@ -656,7 +667,13 @@ const eventLine = (event: StoredEvent): Printable => {
       return printed`; ${lineOf(each)}`
     },
   })
-  return printed`${count(event.seq)} ${printable(event.at)} ${printable(event.happening._tag)}${states} by ${printable(event.actor.role)} ${printable(event.actor.id)}${note}${why}`
+  // Whose word closed it: the owner's answer the decision kept, as it stood.
+  const word = Match.value(happened).pipe(
+    Match.tag("decided", (each) => Option.flatMap(each.evidence, (evidence) => Option.map(Option.liftPredicate(evidence, EvidenceData.guards.answer), (given) => given.answer))),
+    Match.orElse(() => Option.none<string>()),
+  )
+  const answered = Option.match(word, { onNone: () => EMPTY_LINE, onSome: (answer) => printed`; the owner answered: ${printableJson(answer)}` })
+  return printed`${count(event.seq)} ${printable(event.at)} ${printable(event.happening._tag)}${states} by ${printable(event.actor.role)} ${printable(event.actor.id)}${note}${why}${answered}`
 }
 
 /** The history action's answer: every event of the commitment, oldest first. */
@@ -713,6 +730,11 @@ export interface Reads {
   readonly register: (from: string, run: string, now: number) => Effect.Effect<{ readonly command: Command; readonly counts: string }, Printable>
   /** The checkout the call runs in: where the evidence reader looks for a receipt or a declared document. */
   readonly checkout: string
+  /**
+   * The owner question `ref` (`<session>:<q id>`) as the questions plugin answers for it now: answered (with the answer),
+   * open, or none when it holds no such question; why not when this host cannot ask (the CLI).
+   */
+  readonly question: (ref: string) => Effect.Effect<Option.Option<QuestionSeen>, Printable>
 }
 
 /** Why a record call failed, in its words. */
@@ -756,11 +778,15 @@ export const answerOf = (input: CommitmentsInput, actor: Actor, now: number, rea
       const done = yield* record.run(mapped.command, { actor: { id: map, role: "import" }, now })
       return printed`${TOOL}: imported ${count(imported(done.events))} rows into ${printable(run)}; the rest were held already. Counts out from in: ${printable(mapped.counts)}.`
     }
-    if (action === "defer") {
-      // The receipt a measurement names is read here, before the record's transaction; the record checks the rest inside it.
-      const reason = yield* Result.match(reasonOfInput(COMMITMENTS, input), { onFailure: (why) => Effect.fail(printable(why)), onSuccess: (each) => Effect.succeed(each) })
-      const seen = yield* observedReason(COMMITMENTS, reason, reads.checkout)
-      const command = Command.cases.defer.make({ id, reason: seen.reason, observed: seen.observed })
+    if (action === "defer" || action === "decide") {
+      // The receipt a measurement names and the owner question a reason names are read here, before the record's
+      // transaction; the record checks the rest inside it. A bare question id is the calling session's.
+      const reason = yield* Result.match(reasonOfInput(COMMITMENTS, input, Option.some(actor.id)), { onFailure: (why) => Effect.fail(printable(why)), onSuccess: (each) => Effect.succeed(each) })
+      const asked = yield* askedOf(reason, reads)
+      const command: Command = yield* Match.value(action).pipe(
+        Match.when("decide", () => Effect.succeed(Command.cases.decide.make({ id, why: input.why ?? "", reason: dataOf(reason), asked }))),
+        Match.orElse(() => Effect.map(observedReason(COMMITMENTS, reason, reads.checkout), (seen) => Command.cases.defer.make({ id, reason: seen.reason, observed: seen.observed, asked }))),
+      )
       const done = yield* record.run(command, { actor, now })
       return doneAnswer(command, done.events, done.snapshot)
     }

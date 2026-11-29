@@ -175,7 +175,7 @@ import { platform } from "@dotfiles/opencode-orchestrate/node/platform"
 import * as SqliteRecord from "@dotfiles/opencode-orchestrate/sqlite/record"
 import { failureText, printed, type Printable, printable } from "@dotfiles/opencode-orchestrate/printable"
 import * as Reasons from "@dotfiles/opencode-orchestrate/reasons"
-import { Subagents } from "@dotfiles/opencode-orchestrate/asking"
+import { answeredInput, decodeAnswered, questionSeenOf, Subagents } from "@dotfiles/opencode-orchestrate/asking"
 import * as Asking from "@dotfiles/opencode-orchestrate/opencode/asking"
 import * as DocumentsLive from "@dotfiles/opencode-orchestrate/node/documents"
 import { Created, Inspected, LandAnswered, Listed, RIFT_RPC, workriftName } from "@dotfiles/opencode-work/rpc"
@@ -1516,6 +1516,13 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
         facts: (snapshot) => factsNow(sessionID, snapshot),
         register: ErgoRegister.registerReads,
         checkout,
+        // The owner question a reason names, as the questions plugin holds it now; a plugin that does not answer reads nothing.
+        question: (ref) =>
+          ctx.rpc(QUESTIONS).answered(answeredInput(ref)).pipe(
+            Effect.timeout("5 seconds"),
+            Effect.map((output) => Option.flatMap(decodeAnswered(output), (read) => questionSeenOf(ref, read))),
+            Effect.mapError(() => printable("the questions plugin did not answer, so the owner question cannot be read now; try again")),
+          ),
       })
       /** The lane hook: the unit's commitment got or made, owned by the unit and started; its open ones named after the lane's answer. */
       const laneRecorded = (input: Tools.OrchestrateInput, sessionID: string, made: { readonly answer: string; readonly start: Option.Option<string>; readonly path: string }) => recordProblem(

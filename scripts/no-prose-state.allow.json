@@ -1153,7 +1153,7 @@
   },
   {
     "file": "opencode/mods/orchestrate/reasons.ts",
-    "source": "new RegExp(`^(?:(?:invariant|spec-item|commitment|unit|owner-question)/${SLUG}|receipt/${EVIDENCE_ROOT}/(?!(?:${SEGMENT}/)*\\\\.{1,2}(?:/|$))${SEGMENT}(?:/${SEGMENT})*)$`)",
+    "source": "new RegExp(`^(?:(?:invariant|spec-item|commitment|unit)/${SLUG}|owner-question/${SLUG}:${SLUG}|receipt/${EVIDENCE_ROOT}/(?!(?:${SEGMENT}/)*\\\\.{1,2}(?:/|$))${SEGMENT}(?:/${SEGMENT})*)$`)",
     "why": "validates a reason's pointer, a receipt envelope's fields and a git object id the evidence reader reads: validating a field, never run state",
     "until": "stays"
   },

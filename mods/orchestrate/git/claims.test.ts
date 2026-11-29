@@ -106,7 +106,7 @@ const recordOf = (repo: Repository) => {
     status: (gone: ReadonlyArray<string> = []) => passed({ id: "orchestrate-pass", role: "plugin" }, T0 + 2000, facts(gone)),
     /** The root's `landed`, as the commitments tool answers it. */
     explicitly: (id: string, head: string, gone: ReadonlyArray<string> = []) =>
-      answerOf({ action: "landed", id, head }, ROOT, T0 + 3000, { facts: facts(gone), register: () => Effect.fail(printable("no register")), checkout: repo.path }),
+      answerOf({ action: "landed", id, head }, ROOT, T0 + 3000, { facts: facts(gone), register: () => Effect.fail(printable("no register")), checkout: repo.path, question: () => Effect.fail(printable("no questions")) }),
     history: (id: string) =>
       Effect.gen(function* () {
         return yield* (yield* CommitmentRecord).history("commitment", id)

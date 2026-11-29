@@ -12,15 +12,25 @@ describe("the reason payload", () => {
     const cases: ReadonlyArray<readonly ["guarantee" | "dependency" | "measured", ReferentInput, string]> = [
       ["guarantee", { kind: "invariant", id: "one-writer" }, "taken"],
       ["guarantee", { kind: "spec-item", id: "s1" }, "a spec-item referent is not available yet: it ships with spec-items (unit C)"],
-      ["guarantee", { kind: "commitment", id: "a" }, "a guarantee reason takes a referent of kind invariant or spec-item; commitment is not one"],
+      ["guarantee", { kind: "commitment", id: "a" }, "a guarantee reason takes a referent of kind invariant or spec-item or owner-question; commitment is not one"],
+      ["guarantee", { kind: "owner-question", id: "ses_a:q1" }, "taken"],
+      ["guarantee", { kind: "owner-question", id: "q1" }, "the owner-question id is not a question's ref (<session>:<question id>) or, for one asked in this session, its id (q<n>); the value is not repeated"],
       ["dependency", { kind: "commitment", id: "a" }, "taken"],
       ["dependency", { kind: "unit", id: "u1" }, "a unit referent is not available yet: it ships with hand-back-tools (unit D)"],
-      ["dependency", { kind: "owner-question", id: "q1" }, "a owner-question referent is not available yet: it ships with hand-back-tools and question-reasons (units D, E)"],
+      ["dependency", { kind: "owner-question", id: "ses_a:q1" }, "taken"],
+      ["measured", { kind: "owner-question", id: "ses_a:q1" }, "a measured reason takes a referent of kind receipt; owner-question is not one"],
       ["dependency", { kind: "receipt", path: `${EVIDENCE_ROOT}/r/x.json` }, "a dependency reason takes a referent of kind commitment or unit or owner-question; receipt is not one"],
       ["measured", { kind: "receipt", path: `${EVIDENCE_ROOT}/r/x.json` }, "taken"],
       ["measured", { kind: "invariant", id: "x" }, "a measured reason takes a referent of kind receipt; invariant is not one"],
     ]
     expect(cases.map(([reasonClass, referent]) => why(reasonFrom(reasonClass, referent)))).toEqual(cases.map(([, , expected]) => expected))
+  })
+
+  test("a bare owner question id is the asking session's; a ref names its own", () => {
+    const asker = Option.some("ses_root")
+    const inputs: ReadonlyArray<ReferentInput> = [{ kind: "owner-question", id: "q282" }, { kind: "owner-question", id: "ses_other:q3" }]
+    const pointers = inputs.map((each) => Result.map(reasonFrom("guarantee", each, asker), (reason) => pointerOf(reason.referent)))
+    expect(pointers).toEqual([Result.succeed("owner-question/ses_root:q282"), Result.succeed("owner-question/ses_other:q3")])
   })
 
   test("an id is a slug and a receipt a normalised path under the evidence root; neither is repeated in a refusal", () => {
@@ -42,11 +52,12 @@ describe("the reason payload", () => {
     const referents: ReadonlyArray<Referent> = [
       { kind: "invariant", id: "one-writer" },
       { kind: "commitment", id: "a.b_c-1" },
+      { kind: "owner-question", id: "ses_a:q1" },
       { kind: "receipt", path: `${EVIDENCE_ROOT}/run-1/check.json` },
     ]
     expect(referents.map((each) => referentOf(pointerOf(each)))).toEqual(referents.map(Option.some))
-    expect(referents.map(pointerOf)).toEqual(["invariant/one-writer", "commitment/a.b_c-1", `receipt/${EVIDENCE_ROOT}/run-1/check.json`])
-    const malformed = ["", "invariant/", "invariant/has space", "nothing/x", "ask/q1", " invariant/x", "commitment/a/b", "receipt/elsewhere/x", `receipt/${EVIDENCE_ROOT}/../x`, `invariant/${"x".repeat(600)}`]
+    expect(referents.map(pointerOf)).toEqual(["invariant/one-writer", "commitment/a.b_c-1", "owner-question/ses_a:q1", `receipt/${EVIDENCE_ROOT}/run-1/check.json`])
+    const malformed = ["", "invariant/", "invariant/has space", "nothing/x", "ask/q1", "owner-question/q1", "commitment/a:b", " invariant/x", "commitment/a/b", "receipt/elsewhere/x", `receipt/${EVIDENCE_ROOT}/../x`, `invariant/${"x".repeat(600)}`]
     expect(malformed.map(referentOf)).toEqual(malformed.map(() => Option.none()))
   })
 })
