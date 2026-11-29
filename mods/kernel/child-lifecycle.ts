@@ -444,8 +444,14 @@ export interface WorkEvidence {
   readonly facts: ReadonlyArray<Evidence>
 }
 const entries = <A>(items?: Readonly<Record<string, A>>) => Object.entries(Option.getOrElse(Option.fromUndefinedOr(items), () => ({})))
-export const workEvidence = (state: Projection): Option.Option<WorkEvidence> => {
-  const work = entries(state.work).find(([, item]) => item.running)
+/**
+ * The work a child still has, as its first running item; read at `activation`, one this server saw
+ * start comes first, so a shell an earlier server left marked running (its end never seen, as at a
+ * restart) never shadows one that runs now.
+ */
+export const workEvidence = (state: Projection, activation: Option.Option<number> = Option.none()): Option.Option<WorkEvidence> => {
+  const running = entries(state.work).filter(([, item]) => item.running)
+  const work = running.find(([, item]) => Option.exists(activation, (now) => item.seenIn === now) && !item.ambiguous) ?? running[0]
   if (work) {
     const [id, item] = work
     let stamp: Stamp = item
@@ -489,7 +495,7 @@ export const observe = (state: Projection, snapshot: Snapshot, current: boolean)
 }
 
 /** Phase and its witnesses are decided together; the wire exposes only the derived basis. */
-export const decide = (state: Projection, snapshot: Snapshot, activation: number, background = workEvidence(state)) => {
+export const decide = (state: Projection, snapshot: Snapshot, activation: number, background = workEvidence(state, Option.some(activation))) => {
   const superseded = snapshotIsNewer(state, snapshot)
   const result = phaseOf(state, snapshot, !superseded && Boolean(state.segment), Option.filter(background, () => !superseded), { seenIn: activation })
   const attention = entries(state.attention).find(([, item]) => item.open)
@@ -497,7 +503,7 @@ export const decide = (state: Projection, snapshot: Snapshot, activation: number
   return { ...result, facts: [...result.facts, attentionEvidence(attention[0], attention[1])] }
 }
 
-export const present = (state: Projection, snapshot: Snapshot, activation: number, background = workEvidence(state)): Observation => {
+export const present = (state: Projection, snapshot: Snapshot, activation: number, background = workEvidence(state, Option.some(activation))): Observation => {
   const { phase, facts } = decide(state, snapshot, activation, background)
   const basisOf = (): typeof Basis.Type => {
     if (facts.every(({ seenIn }) => Option.contains(seenIn, activation))) return "current"

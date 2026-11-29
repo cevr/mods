@@ -13,7 +13,9 @@
 // not an observed exit, and stopping a local child cannot stop remote work.
 //
 // The typed observation preserves phases the historical state enum cannot
-// express. Its compatibility projection never makes a live phase terminal.
+// express. Its compatibility projection never makes a current live phase
+// terminal; a phase as of an earlier server's observation defers to the host's
+// session record.
 import { Duration, Effect, Option, Schema } from "effect"
 import { Observation, Phase, type Outcome } from "./child-lifecycle.ts"
 export type { Outcome } from "./child-lifecycle.ts"
@@ -73,19 +75,33 @@ export const MAX_MESSAGE_CHARS = 20_000
 
 const OUTCOMES: Readonly<Record<Outcome, State>> = { succeeded: "done", failed: "failed", interrupted: "stopped" }
 
-export const observedState = ({ phase, basis }: Observation): State => {
-  if (basis === "as-of-last-observation" || phase._tag !== "Settled") return "running"
+/**
+ * The state an observation says: running in any phase but Settled, else its
+ * outcome. One as of an earlier server's observation says nothing of now (a
+ * restart ends the shells it saw running, and the settlement it saw is not
+ * re-witnessed), so `record`, the state the host's own session record gives
+ * (`recordState`), decides: a child that settled before a restart reads
+ * settled, not running, at the first read after it.
+ */
+export const observedState = ({ phase, basis }: Observation, record: State): State => {
+  if (basis === "as-of-last-observation") return record
+  if (phase._tag !== "Settled") return "running"
   return OUTCOMES[phase.outcome]
 }
 
 /** Whether the session's newest execution still runs: it started after the last one ended, or none ended yet. */
 const busy = (session: Session) => Option.exists(session.busy, (busyAt) => Option.match(session.idle, { onNone: () => true, onSome: (idleAt) => busyAt > idleAt }))
 
-/** A session's state: running, else what its last execution came to; one that never ran yet is about to. */
-export const stateOf = (session: Session): State => {
-  if (session.observation) return observedState(session.observation)
+/** The host record's state: running, else what its last execution came to; one that never ran yet is about to. */
+const recordState = (session: Session): State => {
   if (busy(session)) return "running"
   return Option.match(session.outcome, { onNone: (): State => "running", onSome: (outcome) => OUTCOMES[outcome] })
+}
+
+/** A session's state: its current observation's, else its host record's. */
+export const stateOf = (session: Session): State => {
+  if (session.observation) return observedState(session.observation, recordState(session))
+  return recordState(session)
 }
 
 /** The words of a view of `session` with its last words and a note. */

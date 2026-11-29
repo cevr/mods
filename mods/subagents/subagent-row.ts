@@ -17,7 +17,9 @@
 // run status, its running shells, its waiting permissions and questions, its
 // messages, and the parent's subagent call and stop notice. Whether a row is
 // live is the host's live state alone (works.ts, as the dock's count and the
-// host's Subagents panel read it); the transcript only supplies the words.
+// host's Subagents panel read it): a row whose words would say live while
+// that state has nothing of it in flight reads `unknown`, so the dock's rows
+// and its count are one answer. The transcript only supplies the words.
 // Nothing is guessed: a stopped row with no evidence of how it ended reads
 // `idle`.
 //
@@ -359,7 +361,25 @@ export function subagents(family: Family, rootSessionID: string, options: ReadOp
   return rows
 }
 
+/**
+ * A row whose words say it is live while the host's live state (`worksNow`)
+ * has nothing of it in flight: an owner's phase as of an earlier server's
+ * observation, or an undetermined end. Its state is not known now, so it
+ * reads `unknown` and has no clock; the dock's count and its rows then read
+ * one answer.
+ */
+const atRest = ({ since: _since, heard: _heard, ...row }: Row): Row => ({ ...row, state: "unknown" })
+
 function rowsOf(family: Family, rootSessionID: string, options: ReadOptions): ReadonlyArray<Row> {
+  const now = worksNow(family)
+  const settled = (row: Row): Row => {
+    if (!live(row.state) || now(row.id)) return row
+    return atRest(row)
+  }
+  return wordedRows(family, rootSessionID, options).map(settled)
+}
+
+function wordedRows(family: Family, rootSessionID: string, options: ReadOptions): ReadonlyArray<Row> {
   const byID = new Map(family.sessions.map((session) => [session.id, session]))
   const children = childrenOf(family.sessions)
   const now = worksNow(family)
@@ -469,24 +489,15 @@ function ownedRow(session: Session, base: Omit<Row, "state" | "update">, options
   return view.kind satisfies never
 }
 
-/** How long a stopped subagent's row stays after it stopped. */
-export const LINGER_MS = 30_000
-
 /**
- * The rows worth showing at `now`: every live one (working, waiting,
- * blocked), with how long it has been in its state and since it last said
- * anything, and each stopped one for `LINGER_MS` after it stopped; a stopped
- * one whose end time the data does not say never shows. Unknown has neither
- * live nor stop evidence: it leaves the strip immediately unless it is
- * `current` (the viewed child), which always has a row. A child that ended
- * before `now - linger` is never a row unless it is `current`.
+ * The rows worth showing at `now`: exactly the live ones (working, waiting,
+ * blocked, latched), the ones the host has work of in flight and the dock
+ * counts, each with how long it has been in its state and since it last said
+ * anything. A stopped, failed, cancelled, idle or unknown one leaves at the
+ * read after it stopped (the transcript says it finished), unless it is
+ * `current` (the viewed child), which always has its row, with no clock.
  */
-export function visible(
-  all: ReadonlyArray<Row>,
-  now: number,
-  options: { readonly current?: string; readonly linger?: number } = {},
-): Row[] {
-  const linger = options.linger ?? LINGER_MS
+export function visible(all: ReadonlyArray<Row>, now: number, options: { readonly current?: string } = {}): Row[] {
   return all.flatMap((row) => {
     if (live(row.state))
       return [
@@ -497,9 +508,6 @@ export function visible(
         },
       ]
     if (row.id === options.current) return [row]
-    if (row.state === "unknown") return []
-    if (row.ended !== undefined && now - row.ended < linger) return [row]
-    if (row.state === "idle" && Number.isFinite(row.heard) && now - Number(row.heard) < linger) return [row]
     return []
   })
 }
@@ -513,7 +521,7 @@ export function rows(
   family: Family,
   rootSessionID: string,
   now: number,
-  options: { readonly current?: string; readonly linger?: number } = {},
+  options: { readonly current?: string } = {},
 ): Row[] {
   return visible(subagents(family, rootSessionID), now, options)
 }

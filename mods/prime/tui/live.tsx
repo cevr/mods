@@ -42,7 +42,7 @@ function Rows(props: { host: Host; sessionID: string; child: boolean }) {
     if (paneRows.length === 0) return subagentList
     return [...subagentList, ...paneRows]
   })
-  // The clock ticks while a row works, waits or lingers in view, and settles once none does.
+  // The clock ticks while a row works or waits, and settles once none does.
   // Whether rows are live depends on the clock, so the clock follows a signal set after both
   // exist: Solid may run useNow's effect at once, before a later `const` is initialised.
   const [active, setActive] = createSignal(false)

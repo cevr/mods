@@ -5,6 +5,7 @@
 import { describe, expect, test } from "bun:test"
 import { Deferred, Effect, Fiber, Option } from "effect"
 import { TestClock } from "effect/testing"
+import { Phase } from "./child-lifecycle.ts"
 import { make, type Host, type Outcome, type Session, stateOf } from "./subagents.ts"
 
 /** A session the host holds: as the tool reads it, with its last words. */
@@ -86,6 +87,17 @@ describe("a subagent's state", () => {
     expect(stateOf(session({ busy: Option.some(1), idle: Option.some(3), outcome: Option.some("succeeded") }))).toBe("done")
     expect(stateOf(session({ busy: Option.some(1), idle: Option.some(3), outcome: Option.some("failed") }))).toBe("failed")
     expect(stateOf(session({ busy: Option.some(1), idle: Option.some(3), outcome: Option.some("interrupted") }))).toBe("stopped")
+  })
+
+  test("follows a current observation; one as of an earlier server's defers to the session's record", () => {
+    const ended = { busy: Option.some(1), idle: Option.some(3), outcome: Option.some<Outcome>("succeeded") }
+    const observed = (basis: "current" | "as-of-last-observation", phase: Phase) => ({ version: 1 as const, child: "s", revision: 2, basis, phase })
+    const settled = Phase.cases.Settled.make({ outcome: "succeeded", cause: "Unknown" })
+    const continuing = Phase.cases.Continuing.make({ on: "Shell" })
+    expect(stateOf(session({ ...ended, observation: observed("current", continuing) }))).toBe("running")
+    expect(stateOf(session({ ...ended, observation: observed("as-of-last-observation", continuing) }))).toBe("done")
+    expect(stateOf(session({ ...ended, observation: observed("as-of-last-observation", settled) }))).toBe("done")
+    expect(stateOf(session({ busy: Option.some(5), observation: observed("as-of-last-observation", settled) }))).toBe("running")
   })
 })
 

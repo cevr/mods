@@ -101,7 +101,7 @@ const shouldReplace = (
 export const makeSubagentHandle = (data: SubagentHandleData, call: CallTool): SubagentHandle => {
   const latestState = (view: SubagentHandleData): SubagentHandleData => {
     if (view.observation && Option.isSome(revisionOf(Option.some(view.observation)))) {
-      return { ...view, state: observedState(view.observation) }
+      return { ...view, state: observedState(view.observation, view.state) }
     }
     return view
   }

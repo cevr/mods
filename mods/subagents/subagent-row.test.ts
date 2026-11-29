@@ -2,7 +2,7 @@
 import { describe, expect, test } from "bun:test"
 import type { Call, Message, Part, Session } from "./family.ts"
 import { columns, format } from "./line.ts"
-import { latchUpdate, LINGER_MS, rows, subagents, visible, type Row } from "./subagent-row.ts"
+import { latchUpdate, rows, subagents, visible, type Row } from "./subagent-row.ts"
 
 const call = (tool: string, input: Record<string, unknown>, over: Partial<Call> = {}): Call => ({
   type: "call",
@@ -90,7 +90,8 @@ describe("a row's role, unit and order", () => {
     expect(subagents(world, "root").map((row) => [row.role, row.tone, row.unit])).toEqual([
       ["implementor", "implementor", "pkg-lower"],
       ["verifier", "verifier", "closure-flake r1 (Opus)"],
-      ["planner", "planner", "hsdaily r1"],
+      // The planner role is gone from orchestrate (53e68e7f): its word names no step.
+      ["general", "general", "planner hsdaily r1"],
       ["implementor", "implementor", "hsdaily r2"],
       ["worker", "worker", "Fix the verifier's timeout"],
       ["worker", "worker", "Fix money parsing"],
@@ -250,10 +251,10 @@ describe("a latched subagent", () => {
     expect(latchUpdate(pace, "UTC")).toBe("pace · opens 14:30")
   })
 
-  test("a cancelled latch reads cancelled and a failed one failed, then they linger and go like other stopped rows", () => {
+  test("a cancelled latch reads cancelled and a failed one failed, and leaves the strip like other stopped rows", () => {
     const cancelled = latched({ ...pace, cancelledAt: AT + 60_000 })
     expect(cancelled).toMatchObject({ state: "cancelled", update: "", ended: AT + 60_000 })
-    expect(visible([cancelled!], AT + 60_000 + LINGER_MS).map((row) => row.id)).toEqual([])
+    expect(visible([cancelled!], AT + 60_000).map((row) => row.id)).toEqual([])
     expect(latched({ ...pace, failed: "the subagent tool is not loaded. More." })).toMatchObject({
       state: "failed",
       update: "the subagent tool is not loaded.",
@@ -295,16 +296,13 @@ describe("which rows show", () => {
     row({ id: "unknown", state: "idle", since: undefined }),
   ]
 
-  test("working, waiting and blocked always, with their time in that state and since last heard from; a stopped one lingers, then drops; one with no end time never shows", () => {
-    const now = 1_000 + LINGER_MS - 1
+  test("working, waiting and blocked, with their time in that state and since last heard from; a stopped one leaves at once, however fresh", () => {
+    const now = 1_001
     expect(visible(all, now).map((value) => [value.id, value.elapsed, value.quiet])).toEqual([
       ["run", now - 400, undefined],
       ["wait", now, now - 10],
       ["ask", now, undefined],
-      ["fresh", undefined, undefined],
     ])
-    expect(visible(all, 1_000 + LINGER_MS).map((value) => value.id)).toEqual(["run", "wait", "ask"])
-    expect(visible(all, 1_500, { linger: 100 }).map((value) => value.id)).toEqual(["run", "wait", "ask"])
   })
 
   test("the current session always shows", () => {
@@ -324,11 +322,18 @@ describe("which rows show", () => {
       session("a", { parentID: "root", time: { created: 1 }, running: true }),
       session("b", { parentID: "root", time: { created: 2 } }),
     )
-    expect(rows(world, "root", 20).map((value) => [value.id, value.state, value.elapsed])).toEqual([
-      ["a", "working", 19],
-      ["b", "idle", undefined],
-    ])
-    expect(rows(world, "root", 10 + LINGER_MS).map((value) => value.id)).toEqual(["a"])
+    expect(rows(world, "root", 20).map((value) => [value.id, value.state, value.elapsed])).toEqual([["a", "working", 19]])
+  })
+
+  test("a row says live only while the host has work of it in flight: an owner's phase from before a reload or an undetermined end reads unknown, with no clock", () => {
+    const view = { revision: 2, at: 100, sinceReload: true, diagnostic: false } as const
+    const stale = session("child", { parentID: "root", lifecycle: { ...view, kind: "continuing", waitingOn: "Shell" } })
+    expect(rows(family(stale), "root", 200 * 3_600_000)).toEqual([])
+    const [row] = subagents(family(stale), "root")
+    expect(row).toMatchObject({ state: "unknown" })
+    expect(row).not.toHaveProperty("since")
+    const undetermined = session("child", { parentID: "root", lifecycle: { ...view, sinceReload: false, kind: "undetermined", waitingOn: "" } })
+    expect(rows(family(undetermined), "root", 1_000)).toEqual([])
   })
 })
 
@@ -352,7 +357,7 @@ describe("a subagent waiting on its own background work", () => {
     // Killed by PID or through its handle, or lost to a restart: no notice ever comes.
     const killed = one({ outcome: "succeeded", time: { created: 1, busy: 100, idle: 200 }, messages: [step([backgrounded("sleep 999", "sh_1")])] })
     expect(killed).toMatchObject({ state: "done", ended: 200, update: "1 step" })
-    expect(visible(killed ? [killed] : [], 200 + LINGER_MS)).toEqual([])
+    expect(visible(killed ? [killed] : [], 201)).toEqual([])
     // A shell of another session's keeps nothing of this one live.
     expect(one({ outcome: "succeeded", messages: [step([backgrounded("sleep 999", "sh_1")])] }, runs("sh_1"))).toMatchObject({ state: "done" })
   })
@@ -415,10 +420,13 @@ describe("a subagent waiting on its own background work", () => {
     const pending = one({ ...failure, wakePending: true }, root)
     expect(visible([pending], 301)).toMatchObject([{ state: "waiting", update: "Step ended in error; work continues: awaiting host wake" }])
     const unresolved = one({ ...failure, execution: { kind: "undetermined", at: 305 } }, root)
-    expect(visible([unresolved], 1_000_000)).toMatchObject([{
-      state: "waiting", since: 305, update: "Undetermined: a step failed; its background command ended; the host does not say whether a result is still to be delivered",
+    // Nothing of it is in flight (works.ts), so it reads unknown and leaves the strip; the viewed child keeps its words.
+    expect(visible([unresolved], 1_000_000)).toEqual([])
+    expect(visible([unresolved], 1_000_000, { current: "a" })).toMatchObject([{
+      state: "unknown", update: "Undetermined: a step failed; its background command ended; the host does not say whether a result is still to be delivered",
     }])
-    expect(visible([one(failure, root)], 301)).toMatchObject([{ state: "failed", ended: 300 }])
+    expect(visible([one(failure, root)], 301)).toEqual([])
+    expect(one(failure, root)).toMatchObject({ state: "failed", ended: 300 })
     expect(one({ ...failure, running: true }, root)).toMatchObject({ state: "working" })
     expect(one({ outcome: "succeeded", time: { created: 1, busy: 501, idle: 530 } }, root)).toMatchObject({ state: "done", ended: 530 })
   })

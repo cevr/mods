@@ -548,7 +548,7 @@ export const make = Effect.fn("ChildLifecycle.make")(function* (ctx: Plugin.Cont
     const info = yield* infoOf(child)
     if (!info.parentID) return { info, answer: Option.none() }
     const state = yield* load(child, info.parentID, info)
-    let background = workEvidence(state)
+    let background = workEvidence(state, Option.some(activation))
     if (Option.isNone(background) && !executionActive(state)) background = yield* childWork(child)
     const mark = readMark(info.metadata)
     const snapshot = snapshotOf(info, mark)

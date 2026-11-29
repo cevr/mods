@@ -195,3 +195,11 @@ test("a late result or an ambiguous same-clock result cannot close another job i
   expect(present(tied, snap(), 1)).toMatchObject({ phase, basis: "as-of-last-observation" })
   expect(inLifetime(tied, 1, job(102, true, "fourth"), job(102, false)).work?.job_reused?.running).toBe(false)
 })
+
+test("a shell an earlier server left marked running never shadows one this server saw start", () => {
+  const shell = (id: string, at: number) => Fact.cases.Work.make({ child, parent, id, work: { kind: "Shell", running: true, at, native: true, backgrounded: true } })
+  const before = inLifetime(initial(child, parent), 1, start(1), shell("sh_old", 100))
+  const after = inLifetime(reloaded(before), 2, start(2), shell("sh_new", 200), end(3, "succeeded"))
+  expect(present(after, snap(), 2)).toMatchObject({ phase: Phase.cases.Continuing.make({ on: "Shell" }), basis: "current" })
+  expect(present(inLifetime(after, 2, Fact.cases.ShellRemoved.make({ child, parent, id: "sh_new" })), snap(), 2).basis).toBe("as-of-last-observation")
+})
