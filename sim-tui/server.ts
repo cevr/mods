@@ -348,6 +348,7 @@ export const FIXTURE_ROUTES: ReadonlyArray<string> = [
   "/api/config", "/api/permission/request", "/api/form", "/api/agent", "/api/model", "/api/provider",
   "/api/integration", "/api/command", "/api/skill", "/api/reference", "/api/experimental/usage/limits",
   "/api/websearch/provider", "/provider", "/session", "/vcs", "/api/experimental/migration/v1", "/api/event",
+  "/api/experimental/flag",
 ]
 const FIXTURE_PATTERNS = [/^\/api\/session\/[^/]+\/permission$/, /^\/api\/session\/[^/]+\/form$/, /^\/api\/experimental\/session\/[^/]+\/terminal$/]
 
