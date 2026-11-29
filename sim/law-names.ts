@@ -104,7 +104,7 @@ export const LAW = {
   revertCommitted: "a client's committed revert publishes session.revert.committed with the session and boundary ids after the boundary and later messages are gone",
   removed: "a removed session publishes session.deleted once and is gone",
   archived:
-    "a plugin's update does not archive a session (the plugin host drops `archived`); a client's archive publishes session.archived once, and archiving it again publishes nothing; a list with archived: false leaves it out and archived: true lists it",
+    "a plugin's update with archived: true archives a session and publishes session.archived once, one naming no archived leaves it be, and archiving it again, by a client or a plugin, publishes nothing; a list with archived: false leaves it out and archived: true lists it",
   unarchived:
     "a client's unarchive of an archived session publishes session.unarchived once, and unarchiving it again publishes nothing; a list with archived: false lists it again",
   form: "a form a client creates for a session and answers publishes form.replied with the session and the answer",

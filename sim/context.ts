@@ -108,7 +108,7 @@ const CreateInput = Schema.Struct({
   metadata: Schema.optional(Schema.Record(Schema.String, Schema.Json)),
 })
 const PromptInput = Schema.Struct({ sessionID: Schema.String, id: Schema.optional(Schema.String), text: Schema.String })
-// `archived` is taken and dropped, as the fork's plugin host does (packages/core/src/plugin/host.ts `update`): only a client archives.
+// `archived` archives or unarchives, as the fork's plugin host does since upstream 3c019e9199 (packages/core/src/plugin/host.ts `update`).
 const UpdateInput = Schema.Struct({
   sessionID: Schema.String,
   metadata: Schema.optional(Schema.Record(Schema.String, Schema.Json)),
@@ -562,13 +562,19 @@ export const contextFor = (host: Host, loaded: Loaded, instance: number, plugin:
       )(input).pipe(
         Effect.flatMap((parsed) =>
           host.sessionOr(parsed.sessionID).pipe(
-            Effect.map((found) => {
-              // An update naming no metadata changes nothing: the fork's sets only what the input names.
-              if (parsed.metadata === void 0) return host.infoOf(found)
-              found.metadata = { ...parsed.metadata }
-              host.touch(found)
-              host.record("session-updated", { sessionID: found.id, metadata: found.metadata })
-              return host.infoOf(found)
+            Effect.flatMap((found) => {
+              // An update sets only what the input names: the fork's sets metadata, then archives or unarchives.
+              if (parsed.metadata !== void 0) {
+                found.metadata = { ...parsed.metadata }
+                host.touch(found)
+                host.record("session-updated", { sessionID: found.id, metadata: found.metadata })
+              }
+              const archiving = Option.match(Option.fromUndefinedOr(parsed.archived), {
+                onNone: () => Effect.void,
+                onSome: (archived) =>
+                  Effect.asVoid(Effect.all([Effect.when(host.archive(found), Effect.succeed(archived)), Effect.when(host.unarchive(found), Effect.succeed(!archived))])),
+              })
+              return archiving.pipe(Effect.map(() => host.infoOf(found)))
             }),
           ),
         ),

@@ -777,17 +777,20 @@ export const LAWS: ReadonlyArray<Law> = [
             .pipe(Stream.runForEach((event) => Effect.when(Ref.update(archived, (n) => n + 1), Effect.succeed(event.data.sessionID === session.id)))),
           { startImmediately: true },
         )
-        yield* ctx.session.update({ sessionID: session.id, archived: true })
+        // A plugin's update archives it (the fork's plugin host since upstream 3c019e9199); an update with no
+        // `archived` leaves it be.
+        yield* ctx.session.update({ sessionID: session.id, metadata: { kept: true } })
         yield* settle
-        yield* ensure((yield* Ref.get(archived)) === 0, "a plugin's update archived the session")
-        yield* probe.client({ action: "archive", sessionID: session.id })
+        yield* ensure((yield* Ref.get(archived)) === 0, "an update naming no archived archived the session")
+        yield* ctx.session.update({ sessionID: session.id, archived: true })
         yield* waitFor(
           Ref.get(archived).pipe(Effect.map((n) => n > 0)),
-          "the client's archive published no session.archived",
+          "a plugin's update with archived: true published no session.archived",
         )
         yield* probe.client({ action: "archive", sessionID: session.id })
+        yield* ctx.session.update({ sessionID: session.id, archived: true })
         yield* settle
-        yield* ensure((yield* Ref.get(archived)) === 1, `archiving twice published session.archived ${yield* Ref.get(archived)} times`)
+        yield* ensure((yield* Ref.get(archived)) === 1, `archiving an archived session published session.archived ${yield* Ref.get(archived)} times`)
         const kept = yield* fresh(ctx)
         const listed = (archivedOnly: boolean) =>
           ctx.session.list({ archived: archivedOnly, order: "desc", limit: 100 }).pipe(Effect.map((page) => page.data.map((info) => info.id)))

@@ -813,16 +813,16 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
       return publish({ type: "session.deleted", data: { sessionID: session.id } }, session.directory)
     })
 
-  /** The sessions a client archived. A plugin's `session.update` cannot archive one: the fork's plugin host drops `archived`. */
+  /** The sessions archived, by a client or a plugin's `session.update` with `archived` (the fork's plugin host since upstream 3c019e9199). */
   const archived = new Set<string>()
-  /** A client archives the session: `session.archived` once; an archived session's archive is nothing (the fork's Session.archive). */
+  /** A client or a plugin archives the session: `session.archived` once; an archived session's archive is nothing (the fork's Session.archive). */
   const archive = (session: Session) =>
     Effect.suspend(() => {
       if (archived.has(session.id)) return Effect.void
       archived.add(session.id)
       return publish({ type: "session.archived", data: { sessionID: session.id } })
     })
-  /** A client unarchives it: `session.unarchived` once; a session not archived is nothing. */
+  /** A client or a plugin unarchives it: `session.unarchived` once; a session not archived is nothing. */
   const unarchive = (session: Session) =>
     Effect.suspend(() => {
       if (!archived.delete(session.id)) return Effect.void
