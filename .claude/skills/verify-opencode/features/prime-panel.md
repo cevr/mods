@@ -34,10 +34,10 @@ The dock under the composer is the background-work panel, inline: no panel pops 
 - **Real:** `tests/prime-panel.test.ts`, `scenarios/prime-panel.ts`, `tests/tui-paint.test.ts`, `tests/tui-cpu.test.ts`, `tests/herdr.test.ts`, `tests/prime-subagents.test.ts`, `scenarios/prime-subagents.ts`
 
 1. **A wake to list.** Type `verify: call wake {"afterSeconds":600,"note":"verify panel wake"}`, Enter. Wait for `the alarm starts a new turn`: the turn's last line is the tool answer's last (the call itself shows folded as `+ 1 tool`).
-2. **Open.** With the composer empty, `pilotty key -s verify-$PORT Down`. Wait for `Esc back`: the caret's highlight lights the dock's line's first tab (`◆ 0 subagents  ·  0 shells  ·  1 wake`), every glyph where it was, and the line's right end reads `←/→ tabs · Esc back`; no panel pops up and no line is added.
-3. **Tabs.** `pilotty key -s verify-$PORT Right` until the Wakes tab's row shows under the line, then Down: the caret's highlight lights the row, which reads `verify panel wake`, `wake · once`, `pending`, `in 9m …`.
+2. **Open.** With the composer empty, `pilotty key -s verify-$PORT Down`. Wait for `Esc back`: the caret underlines the first tab's label (`0 subagents` in `◆ 0 subagents  ·  0 shells  ·  1 wake`), no cell takes a fill, every glyph where it was, and the line's right end reads `←/→ tabs · Esc back`; no panel pops up and no line is added.
+3. **Tabs.** `pilotty key -s verify-$PORT Right` until the Wakes tab's row shows under the line, then Down: the caret underlines the row's first words, no fill, and the row reads `verify panel wake`, `wake · once`, `pending`, `in 9m …`.
 4. **Hints.** The tab line's right end reads `Enter detail · Ctrl+D cancel · ←/→ tabs · Esc back`.
-5. **Close.** `pilotty key -s verify-$PORT Escape`: the highlight and the hints go and the composer has the keys.
+5. **Close.** `pilotty key -s verify-$PORT Escape`: the underline and the hints go and the composer has the keys.
 6. **Narrow.** `pilotty resize -s verify-$PORT 80 30`, then Down again: the row keeps the name and the time, dropping the parts in order.
 7. **Proof.** Snapshot after steps 2, 3, 4 and 6 into `$EVIDENCE/prime-panel/`.
 8. **Jobs.** Type `verify: call job {"command":"sleep 120","note":"verify panel job"}`, Enter, wait for `started`. The dock reads `1 job`. Down, then Right until the Jobs tab's row shows, then Down: its row reads the job's id, `verify panel job`, `sleep 120`, `running` and a live time. ctrl+d: the row reads `killed` and the dock's `1 job` goes; the end letter wakes the session (`was killed`).

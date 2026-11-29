@@ -464,13 +464,14 @@ colour, and goes once none runs, as an ended shell leaves the shell count. It
 is read over the wake mod's `jobs` RPC on the same `changed` event and poll.
 
 The dock's line is also its tab line. ↓ on an empty prompt (the cursor on
-its last line, no history to walk) gives the dock the keys: the caret is a
-highlight (the theme's focused-row ground, as the palette's), on the active
-tab or on a row, never a column of its own, and the hints name the keys of
+its last line, no history to walk) gives the dock the keys: the caret is an
+underline under the active tab's label or under a row's first words (a
+subagent's agent name), in their own colours, never a fill and never a column
+of its own (`tui/words.tsx`), and the hints name the keys of
 what it is on on a line the dock already draws: the line under the rows
 (`+4 more`, `5 of 10`) when there is one, else the tab line's right end, cut
 at their end before any tab gives way. Nothing moves when the dock takes the
-keys: its height and every cell outside the highlight stay as they were
+keys: its height and every cell's character, ground and colour stay as they were, the underline the one change
 (`cmd/prime/prime-dock-still.sim.test.tsx`). ←/→ move between the tabs (Subagents, Shells, then Queue,
 Jobs, Wakes and Monitors where the line counts them), the rows under the
 line switching with them; ↓ moves the caret onto the rows and down them, ↑
@@ -487,16 +488,16 @@ keys (Escape, a typed key) (`dock.ts` `opened`;
 `cmd/prime/prime-dock-narrow.sim.test.tsx`).
 
 ```
- [◆ 5 subagents]  ·  2 shells  ·  1 wake · 1 monitor   Down rows · ←/→ tabs · Esc back
+ ◆ [5 subagents]  ·  2 shells  ·  1 wake · 1 monitor   Down rows · ←/→ tabs · Esc back
  ◆ implementor gpt  Corpus HP r1  Porting Corpus HP · 12s
  ...
 
  ◆ 5 subagents  ·  2 shells  ·  1 wake · 1 monitor   Enter output · Ctrl+D kill · ←/→ tabs · Esc back
-[◇ printf 'serving on :4000\n'; sl…  serving on :4000  running  12s]
+ ◇ [printf 'serving on :4000\n'; sl…]  serving on :4000  running  12s
  ◇ printf 'watching src\n'; sleep…   watching src      running  12s
 ```
 
-(`[…]` marks the highlight here.)
+(`[…]` marks the underline here.)
 
 Each tab shows the dock's row limit (six) at a time; past it the window
 follows the caret and the line under the rows says where (`5 of 10`), or how

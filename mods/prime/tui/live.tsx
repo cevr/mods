@@ -18,7 +18,8 @@ import { wholeSecond } from "../clock.ts"
 import { follow, position } from "../dock.ts"
 import { CAP, countLine, scrolled, windowed } from "../rows.ts"
 import { useNow } from "./clock.ts"
-import { FootLine, groundOf, type DockFoot } from "./dock.tsx"
+import { FootLine, type DockFoot } from "./dock.tsx"
+import { markAt, Words } from "./words.tsx"
 import type { Host } from "./host.ts"
 import { useSessionLink } from "./link.ts"
 import { roleColor } from "./tone.ts"
@@ -26,7 +27,7 @@ import { roleColor } from "./tone.ts"
 /**
  * The dock's caret over the rows (tui/chrome.tsx): the row it is on, none on
  * the tab line; whether the dock holds the keys, when every row leads with the
- * caret's highlight; where the rows' ids go as they change; whether they are
+ * caret's underline; where the rows' ids go as they change; whether they are
  * drawn (not on a collapsed dock); and where the line under them takes the
  * dock's hints.
  */
@@ -38,7 +39,7 @@ export type Caret = {
   readonly foot: DockFoot
 }
 
-/** A row's mark column, inside a subagent only: the shown subagent's mark. The dock's caret is a highlight, never a column. */
+/** A row's mark column, inside a subagent only: the shown subagent's mark. The dock's caret is an underline, never a column. */
 function markOf(marking: boolean, marked: boolean) {
   if (!marking) return MARKS.none
   if (marked) return MARKS.marked
@@ -181,7 +182,7 @@ function Row(props: {
   marked: boolean
   marking: boolean
   paneWorker?: PaneWorkerView
-  /** While the dock holds the keys: whether the caret is on this row, which it highlights. */
+  /** While the dock holds the keys: whether the caret is on this row, which underlines its agent's name. */
   caret: boolean
 }) {
   const paneWorker = () => Option.fromUndefinedOr(props.paneWorker)
@@ -235,7 +236,9 @@ function Row(props: {
     if (tone === "info") return theme().text.feedback.info.base
     return theme().text.muted
   }
-  const bright = () => link.hover() || paneHover() || props.marked || props.caret
+  const bright = () => link.hover() || paneHover() || props.marked
+  // The caret's mark: the agent's name, the row's first words (not its mark or its state's glyph).
+  const mark = createMemo(() => markAt(segments(), props.caret, (segment) => segment.kind !== "mark" && segment.kind !== "lead"))
   const color = (kind: Kind): RGBA => {
     if (kind === "lead") return stateColor()
     if (kind === "role") return roleColor(theme(), props.row.tone)
@@ -247,13 +250,13 @@ function Row(props: {
     return bright() ? theme().text.base : theme().text.muted
   }
   return (
-    <box height={1} flexShrink={0} backgroundColor={groundOf(props.host, props.caret)} {...handlers()}>
+    <box height={1} flexShrink={0} {...handlers()}>
       <text wrapMode="none" truncate>
         <Index each={segments()}>
-          {(segment) => {
+          {(segment, index) => {
             // A segment whose words change keeps its colour, and sets no style again.
             const kind = createMemo(() => segment().kind)
-            return <span style={{ fg: color(kind()) }}>{segment().text}</span>
+            return <Words text={segment().text} fg={color(kind())} on={index === mark()} />
           }}
         </Index>
       </text>

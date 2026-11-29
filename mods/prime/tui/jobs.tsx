@@ -64,7 +64,7 @@ export function JobTab(props: BodyProps) {
         caret={props.caret}
         total={entries().length}
         empty={NO_JOBS}
-        row={(index) => <Show when={lines()[index]}>{(line) => <PanelLine host={props.host} line={line()} widths={cols()} />}</Show>}
+        row={(index, on) => <Show when={lines()[index]}>{(line) => <PanelLine host={props.host} line={line()} widths={cols()} on={on} />}</Show>}
       />
       {/* The caret's job's log tail, while the caret is on a job. */}
       <Show when={Option.isSome(current())}>

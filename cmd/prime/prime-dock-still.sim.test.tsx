@@ -2,16 +2,17 @@
 // @reads-reason native TUI plugin loader reads at sim-tui/app.ts: createAppFixture({
 // The dock holds still when it takes the keys, on the simulated TUI (sim-tui/):
 // the fork's real TUI in this process with Prime and the escape plugin loaded
-// by path, in front of the server double, on a virtual clock. The caret is a
-// highlight on its tab or row, never a column of its own, and the hints share
-// a line the dock already draws: the line under the rows (`+2 more`, `1 of 8`)
-// while it has one, else the tab line's right end. So with the caret on the
-// tab line and on a row, against the dock with the prompt holding the keys,
-// the frame has as many lines, and every cell outside the highlight holds the
-// same character in the same colours, save the hints' own place; a
-// highlighted cell keeps its character. It plays three workers (no line under
-// the rows), then five more (a `+2 more` line), then a phone's width, where
-// the dock is its tab line alone (rows.ts, `compact`).
+// by path, in front of the server double, on a virtual clock. The caret is an
+// underline under its tab's label or its row's first words (the agent's name),
+// never a fill and never a column of its own, and the hints share a line the
+// dock already draws: the line under the rows (`+2 more`, `1 of 8`) while it
+// has one, else the tab line's right end. So with the caret on the tab line and
+// on a row, against the dock with the prompt holding the keys, the frame has as
+// many lines, and every cell holds the same character on the same ground in
+// the same colour, save the hints' own place; the underline is the one change,
+// on exactly the label's or the name's cells. It plays three workers (no line
+// under the rows), then five more (a `+2 more` line), then a phone's width,
+// where the dock is its tab line alone (rows.ts, `compact`).
 import { Effect, Option } from "effect"
 import * as App from "../../sim-tui/app.ts"
 import { MODEL_REF, type Model, stall, subagent, text } from "../../sim-tui/server.ts"
@@ -58,18 +59,28 @@ const HINTS = /(?:Down rows|Enter open|←\/→ tabs|Esc back)/
 /** The dock's tab line. */
 const TAB_LINE = /◆ \d+ subagents?\s+·\s+\d+ shells?/
 
+/** OpenTUI's underline attribute (TextAttributes.UNDERLINE). */
+const UNDERLINE = 1 << 3
+/** Whether `cell` is underlined. */
+const underlined = (cell: Cell) => (cell.attributes & UNDERLINE) !== 0
+
 /** A cell past a line's end. */
 const BLANK: Cell = { ch: "", fg: "", bg: "", attributes: 0 }
 const cellAt = (row: ReadonlyArray<Cell>, x: number): Cell => row[x] ?? BLANK
 
-/** The first of `row`'s cells before `end` that moved from `before`'s: another character, or outside the highlight (the same ground) another colour. */
+/**
+ * The first of `row`'s cells before `end` that moved from `before`'s: another character, another ground (the
+ * caret fills nothing), another colour, or another attribute than the underline (the caret's one mark).
+ */
 function firstMove(before: ReadonlyArray<Cell>, row: ReadonlyArray<Cell>, end: number, y: number): Option.Option<string> {
   for (let x = 0; x < end; x++) {
     const now = cellAt(row, x)
     const was = cellAt(before, x)
-    if (now.ch !== was.ch) return Option.some(`line ${y} col ${x}: '${now.ch}' was '${was.ch}' in "${textOf(row).trimEnd()}"`)
-    if (now.bg === was.bg && (now.fg !== was.fg || now.attributes !== was.attributes))
-      return Option.some(`line ${y} col ${x}: '${now.ch}' changed colour outside the highlight in "${textOf(row).trimEnd()}"`)
+    const at = `line ${y} col ${x}: '${now.ch}'`
+    if (now.ch !== was.ch) return Option.some(`${at} was '${was.ch}' in "${textOf(row).trimEnd()}"`)
+    if (now.bg !== was.bg) return Option.some(`${at} took another ground in "${textOf(row).trimEnd()}"`)
+    if (now.fg !== was.fg) return Option.some(`${at} changed colour in "${textOf(row).trimEnd()}"`)
+    if ((now.attributes | UNDERLINE) !== (was.attributes | UNDERLINE)) return Option.some(`${at} changed attributes in "${textOf(row).trimEnd()}"`)
   }
   return Option.none()
 }
@@ -79,10 +90,10 @@ const hintStart = (row: ReadonlyArray<Cell>): Option.Option<number> =>
   Option.map(Option.fromNullishOr(HINTS.exec(textOf(row))), (found) => Math.max(0, found.index - 3))
 
 /**
- * Every cell of `focused` against the same cell of `rest`: outside the hints' place and the
- * highlight, the same character in the same colours; in the highlight (a ground the rest did not
- * have), the same character. The line under the rows is the hints' when they are on it: there
- * its words (`+2 more` to `1 of 8`) may change, from the same column.
+ * Every cell of `focused` against the same cell of `rest`: outside the hints' place, the same
+ * character on the same ground in the same colour, only the underline free to change (`marked`
+ * says where). The line under the rows is the hints' when they are on it: there its words
+ * (`+2 more` to `1 of 8`) may change, from the same column.
  */
 const moved = (rest: ReadonlyArray<ReadonlyArray<Cell>>, focused: ReadonlyArray<ReadonlyArray<Cell>>): ReadonlyArray<string> => {
   const found: Array<string> = []
@@ -101,16 +112,15 @@ const moved = (rest: ReadonlyArray<ReadonlyArray<Cell>>, focused: ReadonlyArray<
   return found
 }
 
-/** The text of the lit cells (a ground the rest did not have), line by line. */
-const lit = (rest: ReadonlyArray<ReadonlyArray<Cell>>, focused: ReadonlyArray<ReadonlyArray<Cell>>): ReadonlyArray<string> =>
-  focused.flatMap((row, y) => {
-    const shown = row
-      .filter((cell, x) => cell.bg !== (rest[y] ?? [])[x]?.bg)
-      .map((cell) => cell.ch)
+/** The runs of cells the caret marked (underlined, where the rest was not), each run's text, line by line. */
+const marked = (rest: ReadonlyArray<ReadonlyArray<Cell>>, focused: ReadonlyArray<ReadonlyArray<Cell>>): ReadonlyArray<string> =>
+  focused.flatMap((row, y) =>
+    row
+      .map((cell, x) => [cell.ch, "\u0000"][Number(!underlined(cell) || underlined(cellAt(rest[y] ?? [], x)))])
       .join("")
-      .trim()
-    return [shown].filter((words) => words !== "")
-  })
+      .split("\u0000")
+      .filter((run) => run !== ""),
+  )
 
 const has = (shown: string) => (frame: ReadonlyArray<string>) => frame.join("\n").includes(shown)
 const holds = (frame: ReadonlyArray<string>) => /Down rows|Enter open/.test(frame.join("\n"))
@@ -176,8 +186,10 @@ seeded("three rows: the caret on the tab line and on a row moves nothing, the hi
     const shots = yield* scenario(seed)
     expect(moved(shots("few"), shots("few-tabs"))).toEqual([])
     expect(moved(shots("few"), shots("few-row"))).toEqual([])
-    expect(lit(shots("few"), shots("few-tabs"))).toEqual(["◆ 3 subagents"])
-    expect(lit(shots("few"), shots("few-row"))).toEqual([expect.stringContaining(WORKERS[0]!.title)])
+    // The tab's label alone, not its diamond; the row's agent name alone, not its glyph or the padding after it.
+    expect(marked(shots("few"), shots("few-tabs"))).toEqual(["3 subagents"])
+    expect(marked(shots("few"), shots("few-row"))).toEqual(["general"])
+    expect(shots("few-row").find((row) => textOf(row).includes(WORKERS[0]!.title) && row.some(underlined))).toBeDefined()
     expect(shots("few-tabs").map(textOf).find((line) => TAB_LINE.test(line))).toMatch(/◆ 3 subagents\s+·\s+0 shells\s+Down rows · ←\/→ tabs · Esc back/)
   }),
 )
@@ -187,6 +199,8 @@ seeded("eight rows: the hints take the line under them, which still starts where
     const shots = yield* scenario(seed)
     expect(moved(shots("many"), shots("many-tabs"))).toEqual([])
     expect(moved(shots("many"), shots("many-row"))).toEqual([])
+    expect(marked(shots("many"), shots("many-tabs"))).toEqual(["8 subagents"])
+    expect(marked(shots("many"), shots("many-row"))).toEqual(["general"])
     const lines = (name: Name) => shots(name).map((row) => textOf(row).trim())
     // The host's directory shares the line's row, at its right.
     expect(lines("many").some((line) => line.startsWith("+2 more · ↓ to see all "))).toBe(true)
@@ -199,7 +213,7 @@ seeded("on a phone the collapsed dock holds still too: the hints at its tab line
   Effect.gen(function* () {
     const shots = yield* scenario(seed)
     expect(moved(shots("narrow"), shots("narrow-tabs"))).toEqual([])
-    expect(lit(shots("narrow"), shots("narrow-tabs"))).toEqual(["◆ 8 subagents"])
+    expect(marked(shots("narrow"), shots("narrow-tabs"))).toEqual(["8 subagents"])
     expect(shots("narrow-tabs").map(textOf).find((line) => TAB_LINE.test(line))).toMatch(/◆ 8 subagents\s+·\s+0 shells\s+Down/)
   }),
 )

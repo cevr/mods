@@ -29,7 +29,7 @@ const caretOf = (onTabs: boolean, row: number) => {
 
 /**
  * The dock holding the keys (mods/prime/tui/chrome.tsx, read by scenarios/dock-frame.ts): its tab line's words, its
- * rows and its hints; `caret` is where the caret's highlight is (`lit`, cmd/prime/dock-lit.ts): `tabs`, the row it
+ * rows and its hints; `caret` is where the caret's underline is (`lit`, cmd/prime/dock-lit.ts): `tabs`, the row it
  * lights, or none.
  */
 export function panel(frame: ReadonlyArray<string>, lit: ReadonlyArray<string>) {

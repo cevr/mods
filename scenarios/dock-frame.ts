@@ -3,7 +3,7 @@
 // end (a blank line), the line under them (`+2 more`, `5 of 10`) among them, and the hints while it holds the keys.
 // The hints share a line the dock already draws, never one of their own: the line under the rows while there is
 // one, else the tab line's right end; and the host's directory sits at the right of the dock's last line. The
-// caret is a highlight (cmd/prime/dock-lit.ts reads it from a frame's spans), so no column is cut from a line; a
+// caret is an underline (cmd/prime/dock-lit.ts reads it from a frame's spans), so no column is cut from a line; a
 // scenario keeps a frame's lit words beside it as lines (`litText`), a test reads them back (`litLines`).
 
 import { Array as Arr, Option } from "effect"

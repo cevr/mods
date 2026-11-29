@@ -10,6 +10,7 @@ import { wholeSecond } from "../clock.ts"
 import { layout, sameCells, type Kind, type Line, type Widths } from "../panel.ts"
 import { useNow } from "./clock.ts"
 import type { Host } from "./host.ts"
+import { markAt, Words } from "./words.tsx"
 import { roleColor, toneColor } from "./tone.ts"
 
 /** A width read from the box that draws it, the terminal's less the dock's caret column until the first layout. */
@@ -31,11 +32,16 @@ function useWidth() {
  * role in its role's, the name in the text colour, what it last did muted,
  * the model faint, a stale age in the warning colour.
  */
-export function PanelLine(props: { readonly host: Host; readonly line: Line; readonly widths: Widths }) {
+/** The cells a row's own words are in: not its glyph or the padding after it (what the caret marks, `markAt`). */
+const TEXT_KINDS: ReadonlyArray<Kind> = ["role", "name", "state", "time", "status", "stale", "model"]
+
+/** A dock row; `on` while the caret is on it, which underlines its first words. */
+export function PanelLine(props: { readonly host: Host; readonly line: Line; readonly widths: Widths; readonly on: boolean }) {
   const theme = () => props.host.theme()
   const { width, measure } = useWidth()
   // A reading that draws the same words keeps the cells, so it requests no frame.
   const cells = keptMemo(() => layout(props.line, props.widths, width()), sameCells)
+  const mark = createMemo(() => markAt(cells(), props.on, (cell) => TEXT_KINDS.includes(cell.kind)))
   const color = (kind: Kind): RGBA => {
     if (kind === "lead" || kind === "state") return toneColor(theme(), props.line.tone)
     if (kind === "role") return roleColor(theme(), props.line.roleTone)
@@ -48,10 +54,10 @@ export function PanelLine(props: { readonly host: Host; readonly line: Line; rea
     <box flexGrow={1} minWidth={0} height={1} onSizeChange={measure}>
       <text wrapMode="none" truncate>
         <Index each={cells()}>
-          {(cell) => {
+          {(cell, index) => {
             // A cell whose words change keeps its colour, and sets no style again.
             const kind = createMemo(() => cell().kind)
-            return <span style={{ fg: color(kind()) }}>{cell().text}</span>
+            return <Words text={cell().text} fg={color(kind())} on={index === mark()} />
           }}
         </Index>
       </text>

@@ -54,7 +54,7 @@ export function WakeTab(props: BodyProps & { readonly tab: Tab }) {
       caret={props.caret}
       total={entries().length}
       empty={EMPTY[props.tab]}
-      row={(index) => <Show when={lines()[index]}>{(line) => <PanelLine host={props.host} line={line()} widths={cols()} />}</Show>}
+      row={(index, on) => <Show when={lines()[index]}>{(line) => <PanelLine host={props.host} line={line()} widths={cols()} on={on} />}</Show>}
     />
   )
 }

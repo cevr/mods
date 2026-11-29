@@ -15,7 +15,8 @@ import type { RGBA } from "@opentui/core"
 import { Array as Arr, Option } from "effect"
 import { createEffect, createMemo, Index, Show } from "solid-js"
 import { CAP } from "../rows.ts"
-import { caretEntry, groundOf, useWindow, Where, type BodyProps } from "./dock.tsx"
+import { caretEntry, useWindow, Where, type BodyProps } from "./dock.tsx"
+import { markAt, Words } from "./words.tsx"
 import type { QueueReading } from "./host.ts"
 
 /** The tab's id among the dock's. */
@@ -115,9 +116,14 @@ export function QueueTab(props: BodyProps) {
       <Show when={lines().length > 0} fallback={<text fg={theme().text.muted}>{EMPTY}</text>}>
         <Index each={shown()}>
           {(line, index) => (
-            <box flexDirection="row" height={1} backgroundColor={groundOf(props.host, first() + index === at())}>
+            <box flexDirection="row" height={1}>
               <text wrapMode="none" truncate>
-                <Index each={segments(line())}>{(segment) => <span style={{ fg: color(segment().tone) }}>{segment().text}</span>}</Index>
+                <Index each={segments(line())}>
+                  {(segment, cell) => (
+                    // The caret marks the item's own words, its first text: not its guide, its glyph or its time.
+                    <Words text={segment().text} fg={color(segment().tone)} on={cell === markAt(segments(line()), first() + index === at(), (each) => each.tone === "text")} />
+                  )}
+                </Index>
               </text>
             </box>
           )}

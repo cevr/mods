@@ -154,7 +154,7 @@ seeded("Down from the prompt puts the caret on the dock's tab line, and no panel
     expect(popup(shots("tabs"))).toBe(false)
     expect(tabLine(shots("tabs"))).toMatch(/^\s*◆ 8 subagents\s+·\s+0 shells\s+·\s+1 job/)
     // Only the caret's tab is lit; the line's words and the rows keep their columns.
-    expect(lit(seed, "tabs")).toEqual(["◆ 8 subagents"])
+    expect(lit(seed, "tabs")).toEqual(["8 subagents"])
     expect(hints(shots("tabs"))).toContain("Down rows · ←/→ tabs · Esc back")
   }),
 )

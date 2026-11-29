@@ -3,13 +3,13 @@
 // rows in a window of the dock's row limit (rows.ts CAP) that follows the
 // caret, says where the caret is once they do not all show (`5 of 10`), and
 // hands the dock the keys its caret's row takes, which the dock binds and its
-// hints name. The caret is a highlight, never a column of its own, and the
+// hints name. The caret is an underline under its tab's label or its row's
+// first words, never a fill and never a column of its own, and the
 // hints share a line the dock already draws (`FootLine`, or the tab line's
 // right end): the dock's text keeps its place whether it holds the keys or not. The Shells tab is here; Queue (queue.tsx), Jobs (jobs.tsx),
 // Wakes and Monitors (composer.tsx) are beside it. The caret is the dock's
 // (../dock.ts); a body only draws it.
 import { spinner } from "@dotfiles/opencode-subagents/line"
-import type { RGBA } from "@opentui/core"
 import { Array as Arr, Match, Option } from "effect"
 import { createEffect, createMemo, createSignal, For, on, Show, type Accessor, type JSX } from "solid-js"
 import { follow, position } from "../dock.ts"
@@ -42,16 +42,6 @@ export type BodyProps = {
  * so the dock draws them there and not at the tab line's end.
  */
 export type DockFoot = { readonly hints: Accessor<ReadonlyArray<HintCell>>; readonly mount: () => void }
-
-/** The ground of the caret's tab or row: the host's highlighted list row. */
-export const highlight = (host: Host): RGBA => host.theme().background.action.primary.focused
-
-/** The ground of a row or a tab: highlighted under the caret, else none. */
-export const groundOf = (host: Host, on: boolean): RGBA | "transparent" =>
-  Match.value(on).pipe(
-    Match.when(true, () => highlight(host)),
-    Match.orElse(() => "transparent" as const),
-  )
 
 /** The entry of `entries` the caret is on. */
 export const caretEntry = <A,>(caret: Option.Option<number>, entries: ReadonlyArray<A>): Option.Option<A> => Option.flatMap(caret, (at) => Arr.get(entries, at))
@@ -123,14 +113,14 @@ export function Where(props: { readonly host: Host; readonly caret: Option.Optio
   )
 }
 
-/** A body's rows: each in the window, the caret's highlighted. */
+/** A body's rows: each in the window, told whether the caret is on it (`row`'s `on`), which it marks. */
 export function CaretRows(props: {
   readonly host: Host
   readonly caret: Accessor<Option.Option<number>>
   readonly total: number
   readonly empty: string
   readonly foot: DockFoot
-  readonly row: (index: number) => JSX.Element
+  readonly row: (index: number, on: boolean) => JSX.Element
 }) {
   const first = useWindow(props.caret, () => props.total)
   const indexes = createMemo(() => Array.from({ length: Math.max(0, Math.min(CAP, props.total - first())) }, (_, at) => first() + at))
@@ -139,8 +129,8 @@ export function CaretRows(props: {
       <Show when={props.total > 0} fallback={<text fg={props.host.theme().text.muted}>{props.empty}</text>}>
         <For each={indexes()}>
           {(index) => (
-            <box flexDirection="row" height={1} paddingRight={1} backgroundColor={groundOf(props.host, Option.contains(props.caret(), index))}>
-              {props.row(index)}
+            <box flexDirection="row" height={1} paddingRight={1}>
+              {props.row(index, Option.contains(props.caret(), index))}
             </box>
           )}
         </For>
@@ -192,7 +182,7 @@ export function ShellTab(props: BodyProps) {
       caret={props.caret}
       total={shells().length}
       empty="No shell commands"
-      row={(index) => <Show when={lines()[index]}>{(line) => <PanelLine host={props.host} line={line()} widths={cols()} />}</Show>}
+      row={(index, on) => <Show when={lines()[index]}>{(line) => <PanelLine host={props.host} line={line()} widths={cols()} on={on} />}</Show>}
     />
   )
 }

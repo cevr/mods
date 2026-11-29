@@ -40,7 +40,7 @@ const holds = (frame: ReadonlyArray<string>) => dockOf(frame).open
 /** The dock's rows the caret lights (its lit words, cmd/prime/dock-lit.ts), by the worker each lists. */
 const caretOn = (lit: ReadonlyArray<string>) => WORKERS.flatMap((worker) => Arr.filter([worker.title], () => lit.some((words) => words.includes(worker.title))))
 /** Whether the caret lights the tab line's Subagents tab. */
-const onTabs = (lit: ReadonlyArray<string>) => lit.some((words) => /^◆ \d+ subagents?$/.test(words))
+const onTabs = (lit: ReadonlyArray<string>) => lit.some((words) => /^\d+ subagents?$/.test(words))
 /** The dock row that lists `title`, below the tab line. */
 const rowOf = (frame: ReadonlyArray<string>, title: string) => {
   const header = frame.indexOf(tabLine(frame))

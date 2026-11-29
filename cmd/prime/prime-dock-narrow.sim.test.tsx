@@ -135,7 +135,7 @@ const scenario = (seed: number) =>
 seeded("on a phone, Down puts the caret on the collapsed dock's tab line: no rows under it", ({ seed, expect }) =>
   Effect.gen(function* () {
     const shots = yield* scenario(seed)
-    expect(lit(seed, "tabs")).toEqual(["◆ 8 subagents"])
+    expect(lit(seed, "tabs")).toEqual(["8 subagents"])
     expect(rows(shots("tabs"))).toEqual([])
     expect(hints(shots("tabs"))).toContain("Down rows")
   }),
@@ -176,7 +176,7 @@ seeded("in every frame the keys are in one place, and the caret is only on a lin
     const shots = yield* scenario(seed)
     for (const name of NAMES) expect(lit(seed, name).length, name).toBeLessThanOrEqual(1)
     // While collapsed no row is drawn, so the caret is on the tab line; open, it is on a row drawn.
-    expect(lit(seed, "tabs")).toEqual(["◆ 8 subagents"])
+    expect(lit(seed, "tabs")).toEqual(["8 subagents"])
     expect(rows(shots("rows")).some((worker) => lit(seed, "rows").some((line) => line.includes(worker.title)))).toBe(true)
   }),
 )

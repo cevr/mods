@@ -9,7 +9,7 @@ import { dockOf } from "./dock-frame.ts"
 /**
  * The dock holding the keys, in a frame (mods/prime/tui/chrome.tsx, read by scenarios/dock-frame.ts): its tab line,
  * its rows and its hints, the host's directory left out. `lit` is the frame's lit words (cmd/prime/dock-lit.ts): the
- * caret is a highlight, on the tab line or on a row.
+ * caret is an underline, on the tab line or on a row.
  */
 export function panelOf(frame: string, lit: ReadonlyArray<string>) {
   const dock = dockOf(frame.split("\n"))
