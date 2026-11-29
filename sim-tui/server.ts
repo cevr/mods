@@ -1341,6 +1341,14 @@ export const make = (options: Options) => {
       run.shell = Option.none()
       endStep(run, "tool-calls")
     },
+    /**
+     * A held shell call's end is lost: its shell leaves the registry (`shell.exited`, as a shell that died does, or
+     * one a restarted server never had) while its call is never answered, so the turn still runs on it.
+     */
+    lose: (sessionID: string) => {
+      const found = Option.fromUndefinedOr(running.get(sessionID)).pipe(Option.filter((run) => run.hold === "shell"))
+      Option.map(Option.flatMap(Option.flatMap(found, (run) => run.shell), shellOf), exitShell)
+    },
     /** The server stops answering: requests from now on stay open until `answer`. */
     silence: () => {
       state.silent = true

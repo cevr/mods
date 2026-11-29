@@ -13,7 +13,8 @@ export function canonical(name: string): string {
   return name
 }
 
-const text = (value: unknown) => (typeof value === "string" ? value : undefined)
+/** `value` when it is a string. */
+export const text = (value: unknown) => (typeof value === "string" ? value : undefined)
 
 /** The one input field that best stands for the call. */
 function source(tool: string, input: Readonly<Record<string, unknown>>): string {

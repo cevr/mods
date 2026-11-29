@@ -157,7 +157,8 @@ class World {
         root,
         ...this.children.flatMap((child, index) =>
           Option.toArray(Option.map(Option.fromUndefinedOr(this.shown.get(child.id)), (owned) =>
-            ownedSessionOf(child.id, { messages: [] }, { id: child.id, parentID: ROOT, time: { created: index + 1 } }, owned)))),
+            // The host's shell registry lists the shells the world runs for the child.
+            ownedSessionOf(child.id, { messages: [] }, { id: child.id, parentID: ROOT, time: { created: index + 1 } }, owned, [...child.shells].map((id) => ({ id, command: "sleep 600" })))))),
       ],
     }
   }

@@ -181,7 +181,9 @@ function cachedReader(source: Source, bare: (reads: Reads, root: string, locatio
 
 export const readerWithOwner = (follow: FollowRows): FamilyReader => cachedReader((reads, root, location, ids) => {
   const [owned, setOwned] = createSignal(new Map<string, OwnedRow>())
-  const native = nativeSource(reads, location)
+  // The registry's running shells by session, read once for the native rows and the owned ones alike.
+  const shells = createMemo(() => shellsBySession(reads.shell.list(location)))
+  const native = nativeSource(reads, shells)
   createComputed(() => {
     const children = ids().filter((id) => id !== root)
     setOwned(new Map())
@@ -190,15 +192,14 @@ export const readerWithOwner = (follow: FollowRows): FamilyReader => cachedReade
   })
   return (id, told) => Option.match(Option.fromUndefinedOr(owned().get(id)), {
     onNone: () => native(id, told),
-    onSome: (row) => ownedSessionOf(id, told, reads.session.get(id), row),
+    onSome: (row) => ownedSessionOf(id, told, reads.session.get(id), row, shells().get(id) ?? NONE),
   })
 }, read)
 
-const nativeSource = (reads: Reads, location: Location): SessionReader => {
-  const shells = createMemo(() => shellsBySession(reads.shell.list(location)))
+const nativeSource = (reads: Reads, shells: () => ReadonlyMap<string, ReadonlyArray<Shell>>): SessionReader => {
   return (id, told) => sessionOf(reads, id, shells().get(id) ?? NONE, told)
 }
-const shared = cachedReader((reads, _root, location) => nativeSource(reads, location), read)
+const shared = cachedReader((reads, _root, location) => nativeSource(reads, createMemo(() => shellsBySession(reads.shell.list(location)))), read)
 
 /**
  * Host snapshot without an owner. The owner reader uses this same source while

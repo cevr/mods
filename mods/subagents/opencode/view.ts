@@ -222,15 +222,19 @@ export const transcript = (items: ReadonlyArray<unknown>, convert: Convert): Tra
   return { messages: items.flatMap((item) => convert(item) ?? []), ...(model ? { model } : {}) }
 }
 
-/** Presentation inputs only; this function cannot read client lifecycle state. */
-export function ownedSessionOf(id: string, told: Transcript, info: ReturnType<Reads["session"]["get"]>, owner: OwnedRow): Session {
+/**
+ * Presentation inputs only; this function cannot read client lifecycle state. `shells` is the host's registry of
+ * the session's running shells (`shellsBySession`), a host fact beside the owner's answer: a turn the answer says
+ * runs on a shell the registry no longer lists stands on work that has gone (works.ts `lostWork`).
+ */
+export function ownedSessionOf(id: string, told: Transcript, info: ReturnType<Reads["session"]["get"]>, owner: OwnedRow, shells: ReadonlyArray<Shell> = []): Session {
   const model = told.model ?? info?.model?.id
   const { child: _child, ...phase } = owner
   return {
     id,
     ...identityOf(model, info),
     time: { created: info?.time?.created || 0 },
-    running: false, shells: [], permissions: [], questions: [],
+    running: false, shells, permissions: [], questions: [],
     messages: told.messages,
     ...phase,
   }

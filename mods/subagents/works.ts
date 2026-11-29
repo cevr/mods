@@ -12,14 +12,47 @@
 // notice is not work once the registry no longer lists its shell or its child
 // stopped. A notice that never comes (a shell killed by PID or by the agent through its handle,
 // a server restart) leaves nothing behind.
-import type { Family, Lifecycle, Session } from "./family.ts"
+//
+// The owner's answer (`lifecycle`) is read the same way: a turn it says runs
+// while its live call waits on a shell the registry no longer lists, or a
+// session it says continues on a shell when the registry lists none of its,
+// stands on work that has gone, its end lost (a shell that died with a
+// server, an exit the projection never folded). The registry is the host's
+// live state, read again on every reconnect, so a restart re-checks it.
+import { liveCall, running, text } from "./activity.ts"
+import type { Call, Family, Lifecycle, Session } from "./family.ts"
 
 export type Works = "running" | "waiting" | "blocked" | "latched"
 type Activity = Works | undefined
 
-/** Row visibility is not evidence of activity. Historical and unconfirmed rows stay visible without counting. */
-export function activeOf(state: Lifecycle): Activity {
-  if (state.sinceReload) return
+/** The shells a call names once its command started (tool/plugin/shell.ts `progress`): its own, else a kernel cell's running call's. */
+function shellsOf(call: Call): ReadonlyArray<string> {
+  const own = [text(call.metadata.shellID)].filter((id): id is string => Boolean(id))
+  if (own.length > 0) return own
+  return (call.calls || []).filter(running).slice(-1).flatMap(shellsOf)
+}
+
+/**
+ * Whether the work `session`'s answer stands on is gone: its live call waits on a shell the registry no longer
+ * lists, or (`onShell`, a session continuing on its shells) the registry lists none of its. A call that has not
+ * named its shell yet is still starting it, so it stands.
+ */
+export function lostShell(session: Session, onShell: boolean): boolean {
+  if (onShell && session.shells.length === 0) return true
+  const awaited = [liveCall(session.messages)].filter((call): call is Call => Boolean(call)).flatMap(shellsOf)
+  return awaited.some((id) => !session.shells.some((shell) => shell.id === id))
+}
+
+/** Whether `session`'s owner answer claims work the registry no longer has: a turn on a lost shell, or a wait on none. */
+export const lostWork = (session: Session, state: Lifecycle) =>
+  (state.kind === "running" || state.kind === "continuing") && lostShell(session, state.kind === "continuing" && state.waitingOn === "Shell")
+
+/**
+ * Row visibility is not evidence of activity. Historical and unconfirmed rows stay visible without counting, and an
+ * answer whose work is `lost` (`lostWork`: the registry no longer has it) counts nothing.
+ */
+export function activeOf(state: Lifecycle, lost = false): Activity {
+  if (state.sinceReload || lost) return
   switch (state.kind) {
     case "running": return "running"
     case "blocked": return "blocked"
@@ -82,12 +115,12 @@ function worksOf(family: Family): (id: string) => Activity {
     if (known.has(id)) return known.get(id)
     const session = byID.get(id)
     if (session === undefined || path.has(id)) return undefined
-    if (session.lifecycle) return activeOf(session.lifecycle)
+    if (session.lifecycle) return activeOf(session.lifecycle, lostWork(session, session.lifecycle))
     const inner = new Set([...path, id])
     const works: Activity =
       session.permissions.length > 0 || session.questions.length > 0
         ? "blocked"
-        : session.running
+        : session.running && !lostShell(session, false)
           ? "running"
           : latched(session)
             ? "latched"
