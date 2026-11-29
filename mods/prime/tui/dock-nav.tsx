@@ -8,10 +8,12 @@
 // click on a count, the hint line's `↓ subagents` and /queue give the dock
 // the keys on their tab (Host `openTab`).
 import { Array as Arr, Match as M, Option } from "effect"
-import { createEffect, createMemo, createSignal, Index, Match, on, Switch, type Accessor } from "solid-js"
-import { caretRow, COMPOSER, enter, focused, HOME_TAB, RESTING, settle, SHELL_TAB, step, type DockKey as Move, type DockState, type DockView } from "../dock.ts"
+import { useTerminalDimensions } from "@opentui/solid"
+import { createEffect, createMemo, createSignal, Index, Match, on, Show, Switch, type Accessor } from "solid-js"
+import { caretRow, COMPOSER, enter, focused, HOME_TAB, opened, RESTING, rowsShown, settle, SHELL_TAB, step, type DockKey as Move, type DockState, type DockView } from "../dock.ts"
 import { JOBS_TAB, jobsOf, type Jobs } from "../jobs.ts"
 import { footer } from "../panel.ts"
+import { compact } from "../rows.ts"
 import { TAB_ID as WAKE_TAB_ID, type WakeTab as WakeKind } from "../wakes.ts"
 import { WakeTab } from "./composer.tsx"
 import { shellsOf, ShellTab, type BodyProps, type DockAction } from "./dock.tsx"
@@ -72,6 +74,10 @@ export function useDockNav(
     ),
   )
   const row = createMemo(() => caretRow(state()))
+  // On a phone-sized terminal the dock is its tab line until the caret goes down into a tab's rows.
+  const terminal = useTerminalDimensions()
+  const open = createMemo((was: boolean) => opened(was, state()), false)
+  const shows = createMemo(() => rowsShown(compact(terminal()), open()))
 
   // Every tab gone gives the prompt the keys for good: a tab that comes back later finds the prompt holding them.
   createEffect(() => {
@@ -156,8 +162,8 @@ export function useDockNav(
     ),
   )
 
-  const subagentCaret: Caret = { row, on: isFocused, rows: setSubagentIds }
-  return { state, focused: isFocused, tabs: input.tabs, body, row, hints, leave, setActions: setBodyActions, subagentCaret }
+  const subagentCaret: Caret = { row, on: isFocused, rows: setSubagentIds, shows }
+  return { state, focused: isFocused, tabs: input.tabs, body, row, shows, hints, leave, setActions: setBodyActions, subagentCaret }
 }
 
 /** The rows of the tab the caret is on, while it is not the subagents (live.tsx draws theirs). */
@@ -172,23 +178,25 @@ export function DockBody(props: { readonly host: Host; readonly sessionID: strin
     leave: () => props.nav.leave(),
   }
   return (
-    <Switch>
-      <Match when={props.nav.body() === SHELL_TAB}>
-        <ShellTab {...body} />
-      </Match>
-      <Match when={props.nav.body() === QUEUE_TAB}>
-        <QueueTab {...body} />
-      </Match>
-      <Match when={props.nav.body() === JOBS_TAB}>
-        <JobTab {...body} />
-      </Match>
-      <Match when={props.nav.body() === WAKE_TAB_ID.alarm}>
-        <WakeTab {...body} tab="alarm" />
-      </Match>
-      <Match when={props.nav.body() === WAKE_TAB_ID.monitor}>
-        <WakeTab {...body} tab="monitor" />
-      </Match>
-    </Switch>
+    <Show when={props.nav.shows()}>
+      <Switch>
+        <Match when={props.nav.body() === SHELL_TAB}>
+          <ShellTab {...body} />
+        </Match>
+        <Match when={props.nav.body() === QUEUE_TAB}>
+          <QueueTab {...body} />
+        </Match>
+        <Match when={props.nav.body() === JOBS_TAB}>
+          <JobTab {...body} />
+        </Match>
+        <Match when={props.nav.body() === WAKE_TAB_ID.alarm}>
+          <WakeTab {...body} tab="alarm" />
+        </Match>
+        <Match when={props.nav.body() === WAKE_TAB_ID.monitor}>
+          <WakeTab {...body} tab="monitor" />
+        </Match>
+      </Switch>
+    </Show>
   )
 }
 

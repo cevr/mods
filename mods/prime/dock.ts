@@ -6,7 +6,10 @@
 // the composer; Escape returns to the composer from anywhere in the dock. A
 // tab or a row that leaves takes the caret to the nearest one still there.
 // The tab line and every row show a caret column only while the dock has the
-// keys (tui/chrome.tsx draws it).
+// keys (tui/chrome.tsx draws it). On a terminal too small for the rows
+// (rows.ts, `compact`) the dock is its tab line alone until the caret goes down
+// into a tab's rows: they stay open across ←/→ and back up on the tab line,
+// and close with the keys back in the composer (`opened`).
 
 import { Array as Arr, Match, Option } from "effect"
 
@@ -105,6 +108,16 @@ export function step(state: DockState, key: DockKey, view: DockView): DockState 
   if (focus.row === 0) return { focus: { at: "tabs" }, tab }
   return { focus: { at: "row", row: focus.row - 1 }, tab }
 }
+
+/** Whether a collapsed dock's rows are open after `state`, they were (`was`) before: a row reached opens them, the tab line keeps them as they were, the composer closes them. */
+export function opened(was: boolean, state: DockState): boolean {
+  if (state.focus.at === "composer") return false
+  if (state.focus.at === "row") return true
+  return was
+}
+
+/** Whether the dock draws its tab's rows: always on a terminal with room for them, on a collapsed one once opened. */
+export const rowsShown = (collapsed: boolean, open: boolean): boolean => !collapsed || open
 
 /** The first row a window of `cap` rows shows so it holds the caret, moved as little as it can from `offset`. */
 export function follow(offset: number, caret: number, total: number, cap: number): number {

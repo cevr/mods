@@ -3,8 +3,8 @@
 // row opens its session on click and brightens under the pointer; inside a
 // subagent the current one is marked. They show whether or not the host shows
 // the session's sidebar, which carries only the queue. A phone-sized terminal
-// (rows.ts, `compact`) draws none, the count line above them still opening
-// every one; resized back, they return. Past six rows the wheel over them
+// (rows.ts, `compact`) draws none until the dock's caret goes down into them
+// (dock.ts, `opened`); resized back, they return. Past six rows the wheel over them
 // scrolls them in place, the count line under them saying where they are.
 import { rowOf, type PaneWorkerView } from "@dotfiles/opencode-pane-agent/worker"
 import { columns, format, sameSegments, spinner, stateTone, type Columns, type Kind } from "@dotfiles/opencode-subagents/line"
@@ -16,7 +16,7 @@ import { Option } from "effect"
 import { createEffect, createMemo, createSignal, Index, on, onCleanup, Show, type Accessor } from "solid-js"
 import { wholeSecond } from "../clock.ts"
 import { follow, position } from "../dock.ts"
-import { CAP, compact, countLine, scrolled, windowed } from "../rows.ts"
+import { CAP, countLine, scrolled, windowed } from "../rows.ts"
 import { useNow } from "./clock.ts"
 import type { Host } from "./host.ts"
 import { useSessionLink } from "./link.ts"
@@ -25,12 +25,14 @@ import { roleColor } from "./tone.ts"
 /**
  * The dock's caret over the rows (tui/chrome.tsx): the row it is on, none on
  * the tab line; whether the dock holds the keys, when every row leads with the
- * caret's column; and where the rows' ids go as they change.
+ * caret's column; where the rows' ids go as they change; and whether they are
+ * drawn (not on a collapsed dock).
  */
 export type Caret = {
   readonly row: Accessor<Option.Option<number>>
   readonly on: Accessor<boolean>
   readonly rows: (ids: ReadonlyArray<string>) => void
+  readonly shows: Accessor<boolean>
 }
 
 /** Where the dock's caret is for one row: the dock without the keys, on this row, or on another. */
@@ -52,16 +54,6 @@ const MARKS = {
 
 /** The rows for `sessionID`'s family; `child` when the route is one of the subagents, which is then marked. */
 export function SubagentRows(props: { host: Host; sessionID: string; child: boolean; caret: Caret }) {
-  const terminal = useTerminalDimensions()
-  // Unmounted while compact, so no clock ticks for rows that are not drawn.
-  return (
-    <Show when={!compact(terminal())}>
-      <Rows host={props.host} sessionID={props.sessionID} child={props.child} caret={props.caret} />
-    </Show>
-  )
-}
-
-function Rows(props: { host: Host; sessionID: string; child: boolean; caret: Caret }) {
   const paneWorkers = props.host.paneAgents(() => Option.some(props.sessionID))
   const paneById = createMemo(() => new Map(paneWorkers().map((worker) => [worker.id, worker] as const)))
   const all = createMemo(() => {
@@ -86,9 +78,10 @@ function Rows(props: { host: Host; sessionID: string; child: boolean; caret: Car
   // The caret walks the rows drawn; none once they are not.
   createEffect(() => props.caret.rows(list().map((row) => row.id)))
   onCleanup(() => props.caret.rows([]))
-  // The strip mounts again when it was hidden (no rows) and comes back, so its scroll starts at the top then.
+  // The strip mounts again when it was hidden (no rows, or a collapsed dock) and comes back, so its scroll starts at
+  // the top then. The rows' ids go to the caret while hidden too: Down into a collapsed dock opens them.
   return (
-    <Show when={list().length > 0}>
+    <Show when={list().length > 0 && props.caret.shows()}>
       <Strip host={props.host} sessionID={props.sessionID} child={props.child} list={list} now={now} paneById={paneById} caret={props.caret} />
     </Show>
   )

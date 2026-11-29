@@ -3,7 +3,7 @@
 // keys are always in exactly one place that exists.
 import { describe, expect, test } from "bun:test"
 import { Array as Arr, Option } from "effect"
-import { caretRow, enter, follow, position, RESTING, settle, step, type DockKey, type DockState, type DockView } from "./dock.ts"
+import { caretRow, enter, follow, opened, position, RESTING, rowsShown, settle, step, type DockKey, type DockState, type DockView } from "./dock.ts"
 
 const view = (rows: Record<string, number>): DockView => ({ tabs: Object.keys(rows), rows: (tab) => rows[tab] ?? 0 })
 const SIX = view({ subagents: 3, shells: 0, queue: 10, jobs: 1, wakes: 2, monitors: 0 })
@@ -51,6 +51,24 @@ describe("the dock's caret", () => {
     expect(settle(row, view({}))).toEqual({ focus: { at: "composer" }, tab: "subagents" })
   })
 
+  test("collapsed, the rows open once the caret goes down into them, stay open across ←/→ and on the tab line, and close in the composer", () => {
+    const walk = (keys: ReadonlyArray<DockKey>) =>
+      keys.reduce((at, key) => {
+        const state = step(at.state, key, SIX)
+        return { state, open: opened(at.open, state) }
+      }, { state: enter(RESTING, SIX), open: false })
+    expect(rowsShown(true, walk([]).open)).toBe(false)
+    expect(walk(["down"])).toEqual({ state: { focus: { at: "row", row: 0 }, tab: "subagents" }, open: true })
+    // Shells has no rows: → from a row lands on its tab line, open.
+    expect(walk(["down", "right"])).toEqual({ state: { focus: { at: "tabs" }, tab: "shells" }, open: true })
+    expect(walk(["down", "right", "right"])).toEqual({ state: { focus: { at: "tabs" }, tab: "queue" }, open: true })
+    expect(walk(["down", "up", "left"]).open).toBe(true)
+    expect(walk(["down", "escape"]).open).toBe(false)
+    expect(walk(["right", "left"]).open).toBe(false)
+    // A terminal with room draws them whatever the caret did.
+    expect(rowsShown(false, false)).toBe(true)
+  })
+
   test("the window follows the caret and says where it is", () => {
     expect(follow(0, 5, 10, 6)).toBe(0)
     expect(follow(0, 6, 10, 6)).toBe(1)
@@ -71,8 +89,21 @@ const random = (seed: number) => () => {
 const KEYS: Arr.NonEmptyReadonlyArray<DockKey | "enter" | "change"> = ["down", "up", "left", "right", "escape", "enter", "change"]
 const ALL_TABS = ["subagents", "shells", "queue", "jobs", "wakes", "monitors"]
 
+/** One place for the keys that exists: the composer, a shown tab's line, or a row of it that is drawn; a collapsed dock in the composer is its tab line again. */
+function expectInPlace(drawn: DockState, shown: DockView, rowsDrawn: boolean, collapsed: boolean, at: string) {
+  const where = drawn.focus
+  const context = `${at}: ${where.at} ${String(caretRow(drawn))} on ${drawn.tab} of [${shown.tabs.join(", ")}]`
+  expect(["composer", "tabs", "row"], context).toContain(where.at)
+  if (where.at !== "composer") expect(shown.tabs, context).toContain(drawn.tab)
+  if (where.at === "composer") expect(rowsDrawn, context).toBe(!collapsed)
+  if (where.at !== "row") return
+  expect(where.row, context).toBeGreaterThanOrEqual(0)
+  expect(where.row, context).toBeLessThan(shown.rows(drawn.tab))
+  expect(rowsDrawn, context).toBe(true)
+}
+
 describe("the dock's caret over random key sequences", () => {
-  test("is always in exactly one of the composer, the tab line of a tab that shows, or a row that exists", () => {
+  test("is always in exactly one of the composer, the tab line of a tab that shows, or a row that exists and is drawn, wide or collapsed", () => {
     for (let seed = 1; seed <= 300; seed++) {
       const next = random(seed)
       const pick = <T,>(items: Arr.NonEmptyReadonlyArray<T>): T => Option.getOrElse(Arr.get(items, Math.floor(next() * items.length)), () => Arr.headNonEmpty(items))
@@ -81,6 +112,9 @@ describe("the dock's caret over random key sequences", () => {
       const fresh = () => view(Object.fromEntries(ALL_TABS.flatMap(entry)))
       let shown = fresh()
       let state = RESTING
+      let open = false
+      // Half the seeds on a phone, where the dock collapses to its tab line.
+      const collapsed = seed % 2 === 0
       for (let move = 0; move < 60; move++) {
         const key = pick(KEYS)
         if (key === "change") shown = fresh()
@@ -89,14 +123,8 @@ describe("the dock's caret over random key sequences", () => {
         // What the dock draws is the state put right against what it shows now; a key never needs putting right.
         const drawn = settle(state, shown)
         if (key !== "change") expect(drawn, `seed ${seed} move ${move} ${key}`).toEqual(state)
-        const where = drawn.focus
-        const context = `seed ${seed} move ${move}: ${where.at} ${String(caretRow(drawn))} on ${drawn.tab} of [${shown.tabs.join(", ")}]`
-        if (where.at !== "composer") expect(shown.tabs, context).toContain(drawn.tab)
-        if (where.at === "row") {
-          expect(where.row, context).toBeGreaterThanOrEqual(0)
-          expect(where.row, context).toBeLessThan(shown.rows(drawn.tab))
-        }
-        expect(["composer", "tabs", "row"], context).toContain(where.at)
+        open = opened(open, drawn)
+        expectInPlace(drawn, shown, rowsShown(collapsed, open), collapsed, `seed ${seed} move ${move}`)
         state = drawn
       }
     }

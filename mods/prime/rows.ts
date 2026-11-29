@@ -63,8 +63,8 @@ export const COMPACT_WIDTH = 60
 export const COMPACT_HEIGHT = 30
 
 /**
- * Whether a terminal this size is too small for the rows: the count line
- * above them stays, and Down or a click on it lists every subagent.
+ * Whether a terminal this size is too small for the rows: the dock is its tab
+ * line, and Down into a tab's rows opens them (dock.ts, `opened`).
  */
 export function compact(size: { readonly width: number; readonly height: number }): boolean {
   return size.width < COMPACT_WIDTH || size.height < COMPACT_HEIGHT

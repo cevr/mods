@@ -474,7 +474,13 @@ back up to the tab line and on to the prompt; Escape returns to the prompt
 from anywhere, and a printable key types there. No panel pops up
 (`dock.ts` holds the caret's state, `tui/dock-nav.tsx` its keys, a keymap
 layer the Host binds, `dockKeys`, and `tui/chrome.tsx` `Dock` draws it). A
-click on a count gives the dock the keys on its tab.
+click on a count gives the dock the keys on its tab. On a phone-sized
+terminal (`rows.ts` `compact`: under 60 columns or 30 rows) the dock is its
+tab line alone; ↓ from the tab line into a tab's rows opens them (the same
+six-row limit, `k of n` and hint line), they stay open across ←/→ and back
+up on the tab line, and the dock collapses again once the prompt has the
+keys (Escape, a typed key) (`dock.ts` `opened`;
+`cmd/prime/prime-dock-narrow.sim.test.tsx`).
 
 ```
  › ◆ 5 subagents  ·  2 shells  ·  1 wake · 1 monitor
