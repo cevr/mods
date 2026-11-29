@@ -16,17 +16,18 @@ const versions = {
 
 const versionOf = new Map(Object.entries(versions))
 // Unlocated paths are threaded through the pin's session routes, not a
-// fabricated envelope location. The native matrix checks this inventory.
-const routed = new Set([
+// fabricated envelope location; the pin's host-wide Job registry publishes
+// experimental.job.updated with none either. The native matrix checks this inventory.
+const unlocated = new Set([
   "session.execution.started", "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted",
-  "session.deleted", "session.revert.committed", "session.inbox.cancelled",
+  "session.deleted", "session.revert.committed", "session.inbox.cancelled", "experimental.job.updated",
 ])
 const placement = (type: string, child: string, seq: number, location: Location) => {
   const version = Option.getOrElse(Option.fromUndefinedOr(versionOf.get(type)), () => Number(seq > 0))
   const durable = Option.match(Option.filter(Option.some(version), (value) => value > 0), {
     onNone: () => ({}), onSome: (version) => ({ durable: { aggregateID: child, seq, version } }),
   })
-  const where = Option.map(Option.filter(Option.fromUndefinedOr(location), () => !routed.has(type)), (location) => ({ location }))
+  const where = Option.map(Option.filter(Option.fromUndefinedOr(location), () => !unlocated.has(type)), (location) => ({ location }))
   return { ...durable, ...Option.getOrElse(where, () => ({})) }
 }
 
