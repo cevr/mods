@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { SHELLS_SHOWN, lastLine, sessionShells, shellOption, shellState, type ShellEntry } from "./shells.ts"
+import { SHELLS_SHOWN, lastLine, sessionShells, shellState, shellTitle, type ShellEntry } from "./shells.ts"
 
 const shell = (over: Partial<ShellEntry> = {}): ShellEntry => ({
   id: "sh_1",
@@ -47,28 +47,8 @@ describe("the dock's shell list", () => {
     expect(lastLine("x".repeat(200))).toHaveLength(72)
   })
 
-  test("an option: the description as title, then state, runtime and last line, under its category", () => {
-    const option = shellOption(
-      shell({ metadata: { sessionID: "ses_a", description: "Dev server" } }),
-      66_000,
-      "ready on :3000\n",
-    )
-    expect(option).toEqual({
-      title: "Dev server",
-      value: "sh_1",
-      description: "running · 1m 05s · ready on :3000",
-      category: "Running",
-    })
-  })
-
-  test("with no description, the command's first line; with no output, says so", () => {
-    const option = shellOption(
-      shell({ command: "sleep 5\necho done", status: "killed", signal: "SIGTERM", time: { started: 0, completed: 2_000 } }),
-      99_000,
-      "",
-    )
-    expect(option.title).toBe("sleep 5")
-    expect(option.description).toBe("killed · 2s · no output")
-    expect(option.category).toBe("Ended")
+  test("the title is the description, else the command's first line", () => {
+    expect(shellTitle(shell({ metadata: { sessionID: "ses_a", description: "Dev server" } }))).toBe("Dev server")
+    expect(shellTitle(shell({ command: "sleep 5\necho done" }))).toBe("sleep 5")
   })
 })

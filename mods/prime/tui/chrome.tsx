@@ -36,6 +36,9 @@ import { PART_SEP as WAKE_PART_SEP, sameWakeItem, TAB_ID as WAKE_TAB_ID, wakeIte
 import { useNow } from "./clock.ts"
 import { useWorking, working } from "./family.ts"
 import type { Host } from "./host.ts"
+import { HOME_TAB, SHELL_TAB } from "../dock.ts"
+import { CaretMark } from "./dock.tsx"
+import { DockBody, DockHints, useDockNav } from "./dock-nav.tsx"
 import { SubagentRows } from "./live.tsx"
 import { toneColor } from "./tone.ts"
 import { QUEUE_TAB } from "./queue.tsx"
@@ -317,10 +320,10 @@ export function Dock(props: { host: Host; sessionID?: string }) {
   // A subagent's view keeps the session's layout: its way back and across, and its family's rows, sit where a session's way down and rows do.
   const child = createMemo(() => Boolean(props.sessionID && props.host.session(props.sessionID)?.parentID))
   // Where a click on the hint goes: the parent, as ↑ and Escape do there, or the subagent ← / → moves to; in a
-  // session, what ↓ does there (the host's Subagents picker).
+  // session, what ↓ does there (the caret on the dock's Subagents tab).
   const family = useFamily(props.host, () => props.sessionID)
   const move = (to: HintMove) => {
-    if (to === "subagents") return props.host.openSubagents()
+    if (to === "subagents") return props.host.openTab(HOME_TAB)
     const target = { parent: family.parentID, previous: () => family.step(-1), next: () => family.step(1) }[to]()
     if (target) props.host.open(target)
   }
@@ -353,10 +356,6 @@ export function Dock(props: { host: Host; sessionID?: string }) {
     const others = cellsOf(subagentText()) + DOCK_SEP.length * 2 + cellsOf(shellText()) + job + queue
     return wakeItem(reading, (measured() ?? terminal().width - 2) - others)
   }, sameWakeItem)
-  // Each count opens where its items are, brighter under the pointer (Pressable): the subagents the host's Subagents
-  // picker, as Down on an empty prompt does; the shells the session's shell list, where one can be read or killed;
-  // the queue, the jobs, the wakes and the monitors their own tab of the composer panel.
-  const active = (count: number) => (count ? theme().text.feedback.success.base : theme().text.muted)
   const sep = () => <span style={{ fg: theme().text.faint }}>{DOCK_SEP}</span>
   // The count line shows only while something is active (chrome.ts `dockShown`), read from the same live values it draws.
   const shown = createMemo(() => {
@@ -371,6 +370,29 @@ export function Dock(props: { host: Host; sessionID?: string }) {
       queued: queued().open,
     })
   })
+  // Each count is a tab of the dock, and a click on it gives the dock the keys there (Pressable, brighter under the
+  // pointer), as Down from the prompt and ←/→ do.
+  const nav = useDockNav(props.host, {
+    sessionID: () => props.sessionID,
+    wakes,
+    jobs: jobReading,
+    queue,
+    tabs: () => {
+      if (!shown()) return []
+      const wakeTabs = (wake()?.parts ?? []).flatMap((part) => Option.toArray(Option.map(part.tab, (tab) => WAKE_TAB_ID[tab])))
+      return [
+        HOME_TAB,
+        SHELL_TAB,
+        ...Option.toArray(Option.map(queueText(), () => QUEUE_TAB)),
+        ...Option.toArray(Option.map(jobText(), () => JOBS_TAB)),
+        ...wakeTabs,
+      ]
+    },
+  })
+  const tabColor = (tab: string, count: number) => {
+    if (nav.focused()) return nav.state().tab === tab ? theme().text.base : theme().text.faint
+    return count ? theme().text.feedback.success.base : theme().text.muted
+  }
   return (
     <box flexDirection="column" flexGrow={1} flexShrink={1}>
       {/* Right under the composer: the way to move (in a session down to its subagents, in a subagent back to its parent and across), then the model and usage at the right. */}
@@ -407,19 +429,15 @@ export function Dock(props: { host: Host; sessionID?: string }) {
           queueMicrotask(() => setMeasured(value))
         }}
       >
-        <Pressable host={props.host} text={subagentText()} fg={active(subagents())} shrink={0} press={() => props.host.openSubagents()} />
+        {/* While the dock holds the keys the caret's column leads the line, the caret on it while it is on the tab line. */}
+        <Show when={nav.focused()}>
+          <CaretMark host={props.host} on={nav.state().focus.at === "tabs"} />
+        </Show>
+        <Pressable host={props.host} text={subagentText()} fg={tabColor(HOME_TAB, subagents())} shrink={0} press={() => props.host.openTab(HOME_TAB)} />
         <text wrapMode="none" flexShrink={0}>
           {sep()}
         </text>
-        <Pressable
-          host={props.host}
-          text={shellText()}
-          fg={active(shells())}
-          shrink={0}
-          press={() => {
-            if (props.sessionID) props.host.openShells(props.sessionID)
-          }}
-        />
+        <Pressable host={props.host} text={shellText()} fg={tabColor(SHELL_TAB, shells())} shrink={0} press={() => props.host.openTab(SHELL_TAB)} />
         <Show when={Option.getOrUndefined(queueText())}>
           {(item) => (
             <>
@@ -433,7 +451,7 @@ export function Dock(props: { host: Host; sessionID?: string }) {
                 onMouseUp={() => props.host.openTab(QUEUE_TAB)}
               >
                 <text wrapMode="none">
-                  <span style={{ fg: [theme().text.muted, theme().text.base][Number(queueHover())] }}>{item().text}</span>
+                  <span style={{ fg: queueHover() ? theme().text.base : tabColor(QUEUE_TAB, 0) }}>{item().text}</span>
                   <Show when={Option.getOrUndefined(item().needs)}>{(needs) => <span style={{ fg: theme().text.feedback.warning.base }}>{`, ${needs()}`}</span>}</Show>
                 </text>
               </box>
@@ -446,7 +464,7 @@ export function Dock(props: { host: Host; sessionID?: string }) {
               <text wrapMode="none" flexShrink={0}>
                 {sep()}
               </text>
-              <Pressable host={props.host} text={text()} fg={theme().text.feedback.success.base} shrink={0} press={() => props.host.openTab(JOBS_TAB)} />
+              <Pressable host={props.host} text={text()} fg={tabColor(JOBS_TAB, 1)} shrink={0} press={() => props.host.openTab(JOBS_TAB)} />
             </>
           )}
         </Show>
@@ -473,7 +491,15 @@ export function Dock(props: { host: Host; sessionID?: string }) {
                         </text>
                       }
                     >
-                      {(tab) => <Pressable host={props.host} text={part.text} fg={toneColor(theme(), item().tone)} shrink={1} press={() => props.host.openTab(WAKE_TAB_ID[tab()])} />}
+                      {(tab) => (
+                        <Pressable
+                          host={props.host}
+                          text={part.text}
+                          fg={nav.focused() ? tabColor(WAKE_TAB_ID[tab()], 1) : toneColor(theme(), item().tone)}
+                          shrink={1}
+                          press={() => props.host.openTab(WAKE_TAB_ID[tab()])}
+                        />
+                      )}
                     </Show>
                   </>
                 )}
@@ -483,9 +509,21 @@ export function Dock(props: { host: Host; sessionID?: string }) {
         </Show>
       </box>
       </Show>
-      {/* A row per subagent of the family under the count, sidebar open or closed; inside a subagent the one shown is marked. */}
+      {/* A row per subagent of the family under the count, sidebar open or closed; inside a subagent the one shown is
+          marked. While the dock holds the keys on another tab, that tab's rows show in their place; the subagent rows
+          stay mounted, so the caret knows them. */}
       <Show when={props.sessionID}>
-        {(id) => <SubagentRows host={props.host} sessionID={id()} child={child()} />}
+        {(id) => (
+          <>
+            <box flexDirection="column" flexShrink={0} visible={nav.body() === HOME_TAB}>
+              <SubagentRows host={props.host} sessionID={id()} child={child()} caret={nav.subagentCaret} />
+            </box>
+            <DockBody host={props.host} sessionID={id()} nav={nav} />
+          </>
+        )}
+      </Show>
+      <Show when={nav.focused()}>
+        <DockHints host={props.host} hints={nav.hints()} tabs={nav.tabs().length} />
       </Show>
     </box>
   )

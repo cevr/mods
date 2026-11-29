@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import type { Row } from "@dotfiles/opencode-subagents/subagent-row"
-import { alarmLine, footer, labelLine, layout, monitorLine, shellLine, subagentLine, tabBar, terminalLine, widths, type Cell, type Line, type Terminal } from "./panel.ts"
+import { alarmLine, footer, layout, monitorLine, shellLine, subagentLine, widths, type Cell, type Line } from "./panel.ts"
 import type { ShellEntry } from "./shells.ts"
 import type { WakeEntry } from "./wakes.ts"
 
@@ -125,56 +125,14 @@ describe("the other tabs' rows", () => {
   })
 })
 
-describe("a terminal's row", () => {
-  const server: Terminal = { title: "server", command: "/bin/zsh -l", status: "running", foregroundProcess: "bun" }
-
-  test("its title, what runs in front, and running, in the shell rows' words; no time, as the PTY service keeps no start", () => {
-    const line = terminalLine(server)
-    expect(line).toMatchObject({ glyph: "$", tone: "success", name: "server", status: "bun", state: "running", time: "" })
-    expect(text(layout(line, widths([line]), 80))).toMatch(/^\$ server {2}bun +running$/)
-    // With only its shell in front, the row says the command it runs.
-    expect(terminalLine({ ...server, foregroundProcess: "" })).toMatchObject({ status: "/bin/zsh -l" })
-  })
-
-  test("exited: its command and its exit code, in the error colour unless it exited 0", () => {
-    expect(terminalLine({ ...server, status: "exited", exitCode: 1 })).toMatchObject({ tone: "error", status: "/bin/zsh -l", state: "exited 1" })
-    expect(terminalLine({ ...server, status: "exited", exitCode: 0 })).toMatchObject({ tone: "muted", state: "exited 0" })
-    expect(terminalLine({ title: "zsh", command: "/bin/zsh", status: "exited" })).toMatchObject({ state: "exited ?" })
-  })
-
-  test("the tab's rows share their columns, the new-terminal row the name alone", () => {
-    const lines = [terminalLine(server), terminalLine({ title: "zsh", command: "/bin/zsh -l", status: "exited", exitCode: 1 }), labelLine("+ New terminal")]
-    expect(drawn(lines, 60)).toEqual([
-      expect.stringMatching(/^\$ server {10}bun +running$/),
-      expect.stringMatching(/^\$ zsh {13}\/bin\/zsh -l +exited 1$/),
-      "$ + New terminal",
-    ])
-  })
-})
-
-describe("the tab bar and the footer", () => {
-  const tabs = [
-    { id: "subagents", label: "Subagents" },
-    { id: "shell", label: "Shell" },
-    { id: "terminals", label: "Terminals" },
-    { id: "wakes", label: "Wakes" },
-  ]
-  const counts = new Map([["subagents", 5], ["shell", 2], ["wakes", 1]])
-
-  test("each tab with how many it lists, between dots; narrower, the counts drop, then the dots", () => {
-    expect(text(tabBar(tabs, "shell", counts, 80))).toBe("Subagents 5  ·  Shell 2  ·  Terminals  ·  Wakes 1")
-    expect(tabBar(tabs, "shell", counts, 80).filter((cell) => cell.kind === "active")).toEqual([{ text: "Shell", kind: "active", id: "shell" }])
-    expect(text(tabBar(tabs, "shell", counts, 45))).toBe("Subagents  ·  Shell  ·  Terminals  ·  Wakes")
-    expect(text(tabBar(tabs, "shell", counts, 30))).toBe("Subagents  Shell  Terminals  …")
-  })
-
-  test("the footer names each key the way Prime's hint line does", () => {
+describe("the dock's hint line", () => {
+  test("names each key the way Prime's hint line does, then the tabs and the way back", () => {
     const hints = [
       { label: "interrupt", shortcut: "ctrl+d" },
-      { label: "show inactive", shortcut: "ctrl+a" },
+      { label: "open", shortcut: "enter" },
       { label: "unbound", shortcut: "" },
     ]
-    expect(text(footer(hints, 5))).toBe("Ctrl+D interrupt · Ctrl+A show inactive · ←/→ tabs")
-    expect(text(footer([], 1))).toBe("")
+    expect(text(footer(hints, 5))).toBe("Ctrl+D interrupt · Enter open · ←/→ tabs · Esc back")
+    expect(text(footer([], 1))).toBe("Esc back")
   })
 })

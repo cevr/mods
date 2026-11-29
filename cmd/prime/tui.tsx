@@ -19,20 +19,15 @@ import { host } from "@dotfiles/opencode-prime/opencode/host"
 import { inboxOf, isWaiting, waitingPrompts } from "@dotfiles/opencode-prime/pending"
 import { arrowMoves } from "@dotfiles/opencode-prime/subagent"
 import { Compaction } from "@dotfiles/opencode-prime/tui/compaction"
-import { hints as wakeHints, WakeTab } from "@dotfiles/opencode-prime/tui/composer"
-import { hints as jobHints, JobTab } from "@dotfiles/opencode-prime/tui/jobs"
-import { JOBS_TAB } from "@dotfiles/opencode-prime/jobs"
-import { TAB_ID as WAKE_TAB_ID } from "@dotfiles/opencode-prime/wakes"
-import { hints as queueHints, QUEUE_TAB, QueueTab } from "@dotfiles/opencode-prime/tui/queue"
+import { QUEUE_TAB } from "@dotfiles/opencode-prime/tui/queue"
 import { Dock, GoalLine, HintLine, Queued, Splash, StartingNotice, TopBar, UpdateNotice, useFamily, Working } from "@dotfiles/opencode-prime/tui/chrome"
-import { PanelFooter, PanelRow, PanelTabs } from "@dotfiles/opencode-prime/tui/panel"
 import { Completion, StepEnd } from "@dotfiles/opencode-prime/tui/notice"
 import { MapRow } from "@dotfiles/opencode-prime/tui/map"
 import { GroupRow, ToolRow } from "@dotfiles/opencode-prime/tui/tools"
 import { AssistantText, GUTTER, PinnedAsk, UserBand } from "@dotfiles/opencode-prime/tui/transcript"
 import { ownerZone } from "@dotfiles/opencode-prime/turn-time"
 import { Option } from "effect"
-import { createEffect, createRoot, createSignal, onCleanup, untrack } from "solid-js"
+import { createSignal } from "solid-js"
 
 export default Plugin.define({
   id: "dotfiles-opencode.prime",
@@ -58,7 +53,7 @@ export default Plugin.define({
       // The host's own rows (a program's notice, a `+ N commands` summary, an error) start where Prime's do (the fork's layout `gutter`).
       gutter: GUTTER,
       // A subagent's view opens on its prompt, as a session's does: the family's rows under it already list what the
-      // Subagents picker would (the fork's layout `composer.subagentPicker`; Down still opens the panel).
+      // Subagents picker would (the fork's layout `composer.subagentPicker`; Down gives the dock the keys).
       composer: { chrome: "rail", subagentPicker: "closed" },
       rowGap: (row) => (hidden(row.messageID) ? 0 : rowGap(detail(), row)),
       // Prime shows every tool call and thought on its own row.
@@ -152,57 +147,8 @@ export default Plugin.define({
       render: () => <StartingNotice host={h} />,
     })
 
-    // The background-work panel (Down on an empty prompt) in the Prime look: its tab bar, each
-    // row of the host's tabs in shared columns with a live time, and its footer (the fork's
-    // session.composer.panel.* slots; the host keeps the panel's keys).
-    context.ui.slot({
-      replace: "session.composer.panel.tabs",
-      render: (input) => <PanelTabs host={h} input={input} />,
-    })
-    context.ui.slot({
-      replace: "session.composer.panel.row",
-      render: (input) => <PanelRow host={h} input={input} />,
-    })
-    context.ui.slot({
-      replace: "session.composer.panel.footer",
-      render: (input) => <PanelFooter host={h} input={input} />,
-    })
-
-    // The composer panel's Wakes and Monitors tabs, after the host's own (the fork's ui.composerTab; an older build has none).
-    for (const [title, tab] of [["Wakes", "alarm"], ["Monitors", "monitor"]] as const)
-      context.ui.composerTab?.({
-        id: WAKE_TAB_ID[tab],
-        title,
-        hints: () => wakeHints,
-        render: (input) => <WakeTab host={h} sessionID={input.sessionID} tab={tab} close={input.close} />,
-      })
-    // The Jobs tab: the session's jobs (the wake mod's long commands), running and lately ended, the highlighted one's log tail, kill.
-    context.ui.composerTab?.({
-      id: JOBS_TAB,
-      title: "Jobs",
-      hints: () => jobHints,
-      render: (input) => <JobTab host={h} sessionID={input.sessionID} close={input.close} />,
-    })
-
-    // The Queue tab: the root session's queue as a plan (tui/queue.tsx), registered once a queue plugin answers a
-    // read (the dock's count reads it), so a TUI without one has no such tab. /queue (or /ledger) and a click on the
-    // dock's `N queued` open it.
-    const stopQueue = createRoot((dispose) => {
-      createEffect(() => {
-        if (!h.queueServed()) return
-        // Untracked: registering reads the host's plugin registry, which must not run this again.
-        const remove = untrack(() =>
-          context.ui.composerTab?.({
-            id: QUEUE_TAB,
-            title: "Queue",
-            hints: () => queueHints,
-            render: (input) => <QueueTab host={h} sessionID={input.sessionID} close={input.close} />,
-          }),
-        )
-        onCleanup(() => remove?.())
-      })
-      return dispose
-    })
+    // The dock under the composer holds its tabs inline (tui/dock-nav.tsx): Down from the prompt gives it the keys, so
+    // nothing here opens the host's background-work panel. /queue (or /ledger) gives the dock the keys on its Queue tab.
     context.keymap.layer(() => ({
       mode: "global",
       commands: [
@@ -237,8 +183,7 @@ export default Plugin.define({
 
     // In a subagent's view ↑ goes back to the parent (as Escape does there) and
     // ←/→ move to the other running subagents; with none running, ←/→ fall
-    // through. With the composer panel open (Down), ←/→ stay above its tabs,
-    // whose ←/→ switch tabs then; ↑ is the panel's.
+    // through. While the dock holds the keys (Down), ←/→ switch its tabs.
     const family = useFamily(h, h.route)
     const go = (sessionID: string | undefined) => {
       if (!sessionID) return false
@@ -280,33 +225,10 @@ export default Plugin.define({
         },
       ],
     }))
-    // ↑ stays the panel's: it moves up its list and, at the top, closes the panel back to the prompt.
-    context.keymap.layer(() => ({
-      mode: "composer",
-      priority: 2,
-      enabled: family.child,
-      commands: [
-        {
-          id: "prime.subagent.next",
-          title: "Go to next subagent",
-          group: "Session",
-          bind: "right",
-          run: () => go(family.step(1)),
-        },
-        {
-          id: "prime.subagent.previous",
-          title: "Go to previous subagent",
-          group: "Session",
-          bind: "left",
-          run: () => go(family.step(-1)),
-        },
-      ],
-    }))
     return () => {
       goal.stop()
       build.stop()
       prompts.stop()
-      stopQueue()
     }
   },
 })

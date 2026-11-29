@@ -13,26 +13,38 @@ import { subagents, visible, type Row as SubagentRow } from "@dotfiles/opencode-
 import type { BoxRenderable, MouseEvent, RGBA } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
 import { Option } from "effect"
-import { createEffect, createMemo, createSignal, Index, on, Show, type Accessor } from "solid-js"
+import { createEffect, createMemo, createSignal, Index, on, onCleanup, Show, type Accessor } from "solid-js"
 import { wholeSecond } from "../clock.ts"
-import { compact, countLine, scrolled, windowed } from "../rows.ts"
+import { follow, position } from "../dock.ts"
+import { CAP, compact, countLine, scrolled, windowed } from "../rows.ts"
 import { useNow } from "./clock.ts"
 import type { Host } from "./host.ts"
 import { useSessionLink } from "./link.ts"
 import { roleColor } from "./tone.ts"
 
+/**
+ * The dock's caret over the rows (tui/chrome.tsx): the row it is on, none on
+ * the tab line; whether the dock holds the keys, when every row leads with the
+ * caret's column; and where the rows' ids go as they change.
+ */
+export type Caret = {
+  readonly row: Accessor<number | undefined>
+  readonly on: Accessor<boolean>
+  readonly rows: (ids: ReadonlyArray<string>) => void
+}
+
 /** The rows for `sessionID`'s family; `child` when the route is one of the subagents, which is then marked. */
-export function SubagentRows(props: { host: Host; sessionID: string; child: boolean }) {
+export function SubagentRows(props: { host: Host; sessionID: string; child: boolean; caret?: Caret }) {
   const terminal = useTerminalDimensions()
   // Unmounted while compact, so no clock ticks for rows that are not drawn.
   return (
     <Show when={!compact(terminal())}>
-      <Rows host={props.host} sessionID={props.sessionID} child={props.child} />
+      <Rows host={props.host} sessionID={props.sessionID} child={props.child} caret={props.caret} />
     </Show>
   )
 }
 
-function Rows(props: { host: Host; sessionID: string; child: boolean }) {
+function Rows(props: { host: Host; sessionID: string; child: boolean; caret?: Caret | undefined }) {
   const paneWorkers = props.host.paneAgents(() => Option.some(props.sessionID))
   const paneById = createMemo(() => new Map(paneWorkers().map((worker) => [worker.id, worker] as const)))
   const all = createMemo(() => {
@@ -54,10 +66,13 @@ function Rows(props: { host: Host; sessionID: string; child: boolean }) {
   createEffect(() => setActive(live()))
   const current = () => (props.child ? { current: props.sessionID } : {})
   const list = createMemo(() => visible(all(), now(), current()))
+  // The caret walks the rows drawn; none once they are not.
+  createEffect(() => props.caret?.rows(list().map((row) => row.id)))
+  onCleanup(() => props.caret?.rows([]))
   // The strip mounts again when it was hidden (no rows) and comes back, so its scroll starts at the top then.
   return (
     <Show when={list().length > 0}>
-      <Strip host={props.host} sessionID={props.sessionID} child={props.child} list={list} now={now} paneById={paneById} />
+      <Strip host={props.host} sessionID={props.sessionID} child={props.child} list={list} now={now} paneById={paneById} caret={props.caret} />
     </Show>
   )
 }
@@ -75,9 +90,20 @@ function Strip(props: {
   list: Accessor<ReadonlyArray<SubagentRow>>
   now: Accessor<number>
   paneById: Accessor<ReadonlyMap<string, PaneWorkerView>>
+  caret?: Caret | undefined
 }) {
   const [offset, setOffset] = createSignal(0)
+  // The window follows the caret, moved as little as holds it.
+  createEffect(() => {
+    const row = props.caret?.row()
+    if (row !== undefined) setOffset((at) => follow(at, row, props.list().length, CAP))
+  })
   const shown = createMemo(() => windowed(props.list(), offset()))
+  const caretAt = (index: number) => (props.caret?.on() ? props.caret.row() === shown().offset + index : undefined)
+  const footLine = () => {
+    const row = props.caret?.row()
+    return row !== undefined && shown().total > CAP ? position(row, shown().total) : countLine(shown(), props.child)
+  }
   // Kept clamped, so a step after rows left starts from the window drawn.
   createEffect(() => {
     const clamped = shown().offset
@@ -103,8 +129,9 @@ function Strip(props: {
     >
       {/* By place, not by object: a tick gives every live row a new object, and a row kept in place only redraws what changed. */}
       <Index each={shown().rows}>
-        {(row) => (
+        {(row, index) => (
           <Row
+            caret={caretAt(index)}
             host={props.host}
             row={row()}
             width={width()}
@@ -116,7 +143,7 @@ function Strip(props: {
           />
         )}
       </Index>
-      <Show when={countLine(shown(), props.child)}>
+      <Show when={footLine()}>
         {(line) => (
           <text wrapMode="none" truncate fg={props.host.theme().text.faint}>
             {line()}
@@ -150,6 +177,8 @@ function Row(props: {
   marked: boolean
   marking: boolean
   paneWorker?: PaneWorkerView
+  /** While the dock holds the keys: whether the caret is on this row. */
+  caret?: boolean | undefined
 }) {
   const paneWorker = () => Option.fromUndefinedOr(props.paneWorker)
   // Demand follows the rendered child, not the family, a timer tick, or a
@@ -189,7 +218,8 @@ function Row(props: {
         columns: props.columns,
         // One clock for every spinner, so the rows turn together.
         spinner: spinner(props.now()),
-        ...(props.marking ? { mark: props.marked ? "marked" : "unmarked" } : {}),
+        // The dock's caret takes the mark column while the dock holds the keys.
+        ...(props.caret !== undefined ? { mark: props.caret ? "marked" : "unmarked" } : props.marking ? { mark: props.marked ? "marked" : "unmarked" } : {}),
       }),
     sameSegments,
   )
@@ -202,7 +232,7 @@ function Row(props: {
     if (tone === "info") return theme().text.feedback.info.base
     return theme().text.muted
   }
-  const bright = () => link.hover() || paneHover() || props.marked
+  const bright = () => link.hover() || paneHover() || props.marked || props.caret === true
   const color = (kind: Kind): RGBA => {
     if (kind === "lead") return stateColor()
     if (kind === "role") return roleColor(theme(), props.row.tone)

@@ -295,79 +295,18 @@ export function jobLine(job: JobEntry, now: number, frame: string): Line {
   return { ...row, glyph: glyph("done"), tone: "error" }
 }
 
-/** A terminal as the host's Terminals tab knows it (its persistent PTY record). */
-export type Terminal = {
-  readonly title: string
-  readonly command: string
-  readonly status: "running" | "exited"
-  readonly exitCode?: number
-  /** The process in front, while one other than its shell runs. */
-  readonly foregroundProcess?: string
-}
-
-/**
- * A terminal's row: its title, what runs in it (the process in front, else its
- * command), and its state in the words a shell's row uses (`running`,
- * `exited 1`). No time: the PTY service keeps no start time for a terminal.
- */
-export function terminalLine(terminal: Terminal): Line {
-  const row: Line = { ...blank, glyph: "$", tone: "success", name: terminal.title, status: terminal.foregroundProcess || terminal.command, state: "running" }
-  if (terminal.status === "running") return row
-  const code = terminal.exitCode ?? "?"
-  const exited: Line = { ...row, tone: "error", status: terminal.command, state: `exited ${code}` }
-  if (code === 0) return { ...exited, tone: "muted" }
-  return exited
-}
-
-/** A row the host words and the panel knows nothing more of: the Terminals tab's `+ New terminal`, a row whose subject is not read yet. */
-export function labelLine(label: string): Line {
-  return { ...blank, glyph: "$", tone: "muted", name: label }
-}
-
-// ── The tab bar and the footer ──
-
-export type TabCell = { readonly text: string; readonly kind: "active" | "tab" | "count" | "faint"; readonly id: string }
-
-const TAB_SEP = "  ·  "
-
-const tabKind = (active: boolean): TabCell["kind"] => {
-  if (active) return "active"
-  return "tab"
-}
-
-/**
- * The tab bar in at most `width` cells: each tab's name, the active one
- * bright, with how many it lists beside it when that is known (`counts`),
- * between faint dots. Narrower, the counts drop, then the dots, then the bar
- * is cut.
- */
-export function tabBar(
-  tabs: ReadonlyArray<{ readonly id: string; readonly label: string }>,
-  active: string,
-  counts: ReadonlyMap<string, number>,
-  width: number,
-): TabCell[] {
-  const draw = (counted: boolean, sep: string) =>
-    tabs.flatMap((tab, at): TabCell[] => {
-      const count = counts.get(tab.id) ?? 0
-      return [
-        ...[{ text: sep, kind: "faint" as const, id: "" }].filter(() => at > 0),
-        { text: tab.label, kind: tabKind(tab.id === active), id: tab.id },
-        ...[{ text: ` ${count}`, kind: "count" as const, id: tab.id }].filter(() => counted && count > 0),
-      ]
-    })
-  const size = (all: ReadonlyArray<TabCell>) => all.reduce((sum, cell) => sum + cells(cell.text), 0)
-  const fits = [draw(true, TAB_SEP), draw(false, TAB_SEP)].find((all) => size(all) <= width)
-  return fits ?? cut(draw(false, GAP), width)
-}
-
 export type HintCell = { readonly text: string; readonly kind: "key" | "label" | "faint" }
 
-/** The footer, as Prime's hint line words a key: `Ctrl+D interrupt · Ctrl+A show inactive · ←/→ tabs`. */
+/**
+ * The dock's hint line while it holds the keys, as Prime's hint line words a
+ * key: the caret's row's keys, then ←/→ between the tabs and Esc back to the
+ * composer: `Enter open · Ctrl+D interrupt · ←/→ tabs · Esc back`.
+ */
 export function footer(hints: ReadonlyArray<{ readonly label: string; readonly shortcut: string }>, tabs: number): HintCell[] {
   const all = [
     ...hints.flatMap((hint) => [{ key: keyLabel(hint.shortcut), label: hint.label }].filter(() => hint.shortcut !== "")),
     ...[{ key: "←/→", label: "tabs" }].filter(() => tabs > 1),
+    { key: keyLabel("esc"), label: "back" },
   ]
   return all.flatMap((hint, at): HintCell[] => [
     ...[{ text: " · ", kind: "faint" as const }].filter(() => at > 0),

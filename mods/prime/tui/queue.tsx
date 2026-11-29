@@ -1,50 +1,44 @@
-// The composer panel's Queue tab (cmd/prime registers it with the host's
-// `ui.composerTab` once a queue plugin answers): the root session's queue as
-// a plan, the queue mod's `plan` (../../queue/plan.ts), one line each: every
-// item a block with its outcomes, what waits on it nested under it. ↑/↓ move
-// the highlight between items (↑ on the first closes the panel, as the host's
-// tabs do); Enter (or a click) answers the item: it opens the host's question
-// form with the item's whole block, the choices the agent gave it (or the
-// queue mod's own: done, still needed) and a line to type one's own, and the
-// submit goes to the agent as one message (../../queue/answer.ts). ctrl+o
-// opens a linked subagent's session. The tab mounts only while it is the
-// active one, so its keys bind only then.
+// The dock's Queue tab (tui/chrome.tsx `Dock`, once a queue plugin answers):
+// the root session's queue as a plan, the queue mod's `plan`
+// (../../queue/plan.ts), one line each: every item a block with its outcomes,
+// what waits on it nested under it, in a window of the dock's row limit. The
+// caret moves between items; Enter answers the caret's item: it opens the
+// host's question form with the item's whole block, the choices the agent
+// gave it (or the queue mod's own: done, still needed) and a line to type
+// one's own, and the submit goes to the agent as one message
+// (../../queue/answer.ts). ctrl+o opens a linked subagent's session.
 import * as TuiClock from "@dotfiles/decider/tui-clock"
 import { formOf } from "@dotfiles/opencode-queue/answer"
 import type { Mark } from "@dotfiles/opencode-queue/board"
 import { plan, planText, segments, type ItemLine, type Tone } from "@dotfiles/opencode-queue/plan"
 import type { RGBA } from "@opentui/core"
 import { Array as Arr, Option } from "effect"
-import { createEffect, createMemo, createSignal, Index, Show } from "solid-js"
-import type { Host } from "./host.ts"
+import { createEffect, createMemo, Index, Show } from "solid-js"
+import { NO_CARET } from "../dock.ts"
+import { CAP } from "../rows.ts"
+import { CaretMark, useWindow, Where, type BodyProps } from "./dock.tsx"
+import type { QueueReading } from "./host.ts"
 
-/** The tab's id among the panel's. */
+/** The tab's id among the dock's. */
 export const QUEUE_TAB = "queue"
-
-/** The keys the tab binds, and the footer's hints for them. */
-export const KEYS = { answer: "return", session: "ctrl+o" } as const
-export const hints = [
-  { label: "answer", shortcut: "enter" },
-  { label: "session", shortcut: KEYS.session },
-] as const
-
-/** How many lines show before the plan scrolls. */
-const LINES = 14
 
 /** What an empty queue says. */
 export const EMPTY = "Nothing queued."
 
-export function QueueTab(props: { readonly host: Host; readonly sessionID: string; readonly close: () => void }) {
+/** The queue as the tab lays it out: one line each. */
+export const planOf = (reading: Option.Option<QueueReading>) =>
+  Option.match(reading, { onNone: () => [], onSome: (shown) => plan(shown.items, shown.live, TuiClock.now()) })
+
+/** The index of each item's own line: the lines the caret moves between. */
+export const itemLines = (lines: ReturnType<typeof planOf>): ReadonlyArray<number> =>
+  Arr.filter(Arr.map(lines, (line, index) => [line.kind, index] as const), ([kind]) => kind === "item").map(([, index]) => index)
+
+export function QueueTab(props: BodyProps) {
   const theme = () => props.host.theme()
   const reading = props.host.queue(() => Option.some(props.sessionID))
-  const lines = createMemo(() => Option.match(reading(), { onNone: () => [], onSome: (shown) => plan(shown.items, shown.live, TuiClock.now()) }))
-  // The highlight moves between items: the index of each item's own line.
-  const items = createMemo(() => Arr.filter(Arr.map(lines(), (line, index) => [line.kind, index] as const), ([kind]) => kind === "item").map(([, index]) => index))
-  const [selected, setSelected] = createSignal(0)
-  createEffect(() => {
-    if (selected() >= items().length) setSelected(Math.max(0, items().length - 1))
-  })
-  const at = () => Option.getOrElse(Arr.get(items(), selected()), () => -1)
+  const lines = createMemo(() => planOf(reading()))
+  const items = createMemo(() => itemLines(lines()))
+  const at = () => Option.getOrElse(Option.flatMap(Option.fromUndefinedOr(props.caret()), (selected) => Arr.get(items(), selected)), () => -1)
 
   const highlighted = () => Option.filter(Arr.get(lines(), at()), (line): line is ItemLine => line.kind === "item")
 
@@ -60,7 +54,7 @@ export function QueueTab(props: { readonly host: Host; readonly sessionID: strin
       (form) =>
         props.host.answerQueue(props.sessionID, form).then((opened) => {
           if (opened === "failed") return props.host.notify("The answer form did not open", "error")
-          props.close()
+          props.leave()
         }),
     )
   /** An item's block whole, as the tab draws it. */
@@ -80,34 +74,24 @@ export function QueueTab(props: { readonly host: Host; readonly sessionID: strin
       },
     )
 
-  props.host.composerKeys(() => [
-    {
-      title: "Previous item",
-      bind: "up",
-      run: () => {
-        if (selected() === 0) return props.close()
-        setSelected((index) => index - 1)
-      },
-    },
-    {
-      title: "Next item",
-      bind: "down",
-      run: () => {
-        const count = items().length
-        if (count > 0) setSelected((index) => (index + 1) % count)
-      },
-    },
-    { title: "Answer the item", bind: KEYS.answer, run: () => void answer() },
-    { title: "Open the item's session", bind: KEYS.session, run: session },
-  ])
+  createEffect(() =>
+    props.actions(
+      Option.match(highlighted(), {
+        onNone: () => [],
+        onSome: (line) => [
+          { label: "answer", shortcut: "enter", bind: "return", run: () => void answer() },
+          ...(Option.isSome(line.session) ? [{ label: "session", shortcut: "ctrl+o", bind: "ctrl+o", run: session }] : []),
+        ],
+      }),
+    ),
+  )
 
-  // The window of lines that holds the highlighted item's line.
-  const first = createMemo(() => Math.min(Math.max(0, at() - LINES + 2), Math.max(0, lines().length - LINES)))
-  const shown = createMemo(() => lines().slice(first(), first() + LINES))
+  // The window of CAP lines that holds the caret's item line.
+  const first = useWindow(() => (at() < 0 ? undefined : at()), () => lines().length)
+  const shown = createMemo(() => lines().slice(first(), first() + CAP))
 
-  const color = (tone: Tone, highlighted: boolean): RGBA => {
+  const color = (tone: Tone): RGBA => {
     const text = theme().text
-    if (highlighted && tone !== "guide") return text.action.primary.focused
     const marks: Readonly<Record<Mark, RGBA>> = {
       "needs-you": text.feedback.warning.base,
       blocked: text.feedback.warning.base,
@@ -126,36 +110,19 @@ export function QueueTab(props: { readonly host: Host; readonly sessionID: strin
   }
 
   return (
-    <box flexDirection="column">
-      <Show when={lines().length > 0} fallback={<text fg={theme().text.muted}> {EMPTY}</text>}>
+    <box flexDirection="column" flexShrink={0}>
+      <Show when={lines().length > 0} fallback={<text fg={theme().text.muted}>{`${NO_CARET}${EMPTY}`}</text>}>
         <Index each={shown()}>
-          {(line, index) => {
-            const highlighted = () => first() + index === at()
-            return (
-              <box
-                flexDirection="row"
-                paddingLeft={1}
-                paddingRight={1}
-                height={1}
-                backgroundColor={[theme().background.action.primary.base, theme().background.action.primary.focused][Number(highlighted())]}
-                onMouseMove={() => {
-                  const item = items().indexOf(first() + index)
-                  if (item >= 0) setSelected(item)
-                }}
-                onMouseUp={() => {
-                  const item = items().indexOf(first() + index)
-                  if (item < 0) return
-                  setSelected(item)
-                  void answer()
-                }}
-              >
-                <text wrapMode="none" truncate>
-                  <Index each={segments(line())}>{(segment) => <span style={{ fg: color(segment().tone, highlighted()) }}>{segment().text}</span>}</Index>
-                </text>
-              </box>
-            )
-          }}
+          {(line, index) => (
+            <box flexDirection="row" height={1}>
+              <CaretMark host={props.host} on={first() + index === at()} />
+              <text wrapMode="none" truncate>
+                <Index each={segments(line())}>{(segment) => <span style={{ fg: color(segment().tone) }}>{segment().text}</span>}</Index>
+              </text>
+            </box>
+          )}
         </Index>
+        <Where host={props.host} caret={props.caret()} total={items().length} hidden={lines().length - shown().length} />
       </Show>
     </box>
   )

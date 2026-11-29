@@ -1,8 +1,7 @@
-// The dock's shell list as plain values: which of the host's shell commands
-// belong to a session, the order they list in, and the words each option
-// shows (its state, how long it has run, its last line of output). The
-// dialog that draws them and the reads behind it are opencode/shells.ts.
-import { elapsed } from "./clock.ts"
+// The dock's Shells tab as plain values: which of the host's shell commands
+// belong to a session, the order they list in, and the words a row reads
+// (its state, its title, its last line of output). The rows are drawn by
+// tui/panel.tsx, and the output view behind Enter is opencode/shells.ts.
 
 /** A shell command as the host's shell routes report it, narrowed to what the list reads. */
 export type ShellEntry = {
@@ -39,11 +38,6 @@ export function shellState(shell: ShellEntry) {
   return "killed"
 }
 
-/** How long the command has run, or ran. */
-export function shellRuntime(shell: ShellEntry, now: number) {
-  return elapsed((shell.time.completed ?? now) - shell.time.started)
-}
-
 const clip = (text: string) => (text.length > LINE_CHARS ? `${text.slice(0, LINE_CHARS - 1)}…` : text)
 
 /** The output's last line with text in it, on one line. */
@@ -62,13 +56,3 @@ export function shellTitle(shell: ShellEntry) {
   return clip(shell.command.split("\n")[0]?.trim() ?? "")
 }
 
-/** One option of the list: the title, then `state · runtime · last line` under it. */
-export function shellOption(shell: ShellEntry, now: number, output: string | undefined) {
-  const last = output === undefined ? undefined : lastLine(output)
-  return {
-    title: shellTitle(shell),
-    value: shell.id,
-    description: [shellState(shell), shellRuntime(shell, now), last ?? "no output"].join(" · "),
-    category: shell.status === "running" ? "Running" : "Ended",
-  }
-}

@@ -11,7 +11,7 @@ import type { Goal } from "../goal.ts"
 import { partOf } from "../session.ts"
 import type { Host } from "../tui/host.ts"
 import { Effect, Option } from "effect"
-import { createSignal } from "solid-js"
+import { createEffect, createSignal, onCleanup } from "solid-js"
 import type { Starting } from "../starting.ts"
 import { updateAvailable, type UpstreamReading } from "../update.ts"
 import { contextUsage, effectiveWindow } from "../usage.ts"
@@ -21,8 +21,11 @@ import { readPaneAgents } from "./pane-agent.ts"
 import { pendingLeader } from "../pending.ts"
 import { openPending } from "./pending.ts"
 import { queues } from "./queue.ts"
-import { openShells, shellTail } from "./shells.ts"
+import { shellTail, showShell } from "./shells.ts"
 import { cancelWake, readWakes } from "./wakes.ts"
+
+/** The keymap mode the dock holds the keys in. */
+const DOCK_MODE = "prime.dock"
 
 /**
  * The Host over `context`, with each session's goal read through `goal`
@@ -107,20 +110,42 @@ export function host(
     },
     open: (sessionID) => context.ui.router.navigate({ type: "session", sessionID }),
     selecting: () => Boolean(context.renderer.getSelection()?.getSelectedText()),
-    openSubagents: () => {
-      context.keymap.dispatch("session.child.first")
-    },
     openTab: (id) => setWantedTab(Option.some(id)),
     wantedTab,
     tookTab: () => setWantedTab(Option.none()),
-    openShells: (sessionID) => void openShells(context, sessionID),
+    showShell: (sessionID, id) => void showShell(context, sessionID, id),
+    killShell: (id) => void context.client.shell.kill({ id, location: context.location }).catch(() => undefined),
+    interrupt: (sessionID) => void context.client.session.interrupt({ sessionID }).catch(() => undefined),
     cancelWake: (sessionID, id) => cancelWake(context, sessionID, id),
     jobs: (sessionID) => readJobs(context, sessionID),
     killJob: (sessionID, id) => killJob(context, sessionID, id),
     showDetail: (title, message) => void context.ui.dialog.alert({ title, message }),
     notify: (message, tone) => context.ui.toast.show({ message, variant: tone }),
-    // Priority 1, as the host's own tabs bind theirs; the tab mounts only while it is the active one.
-    composerKeys: (commands) => context.keymap.layer(() => ({ mode: "composer", priority: 1, commands: [...commands()] })),
+    // On the prompt the dock's keys sit between the prompt's (priority 1: a line below, its history) and the
+    // session's (priority 0: the host's panel on Down), so Down reaches the dock only where the prompt declines it.
+    // Holding the keys, the dock's mode rests every layer of the prompt's and the session's but the global ones.
+    dockKeys: (layer) =>
+      context.keymap.layer(() => {
+        const shown = layer()
+        return shown.where === "prompt"
+          ? { priority: 0.5, commands: [...shown.keys] }
+          : { mode: DOCK_MODE, priority: 10, commands: [...shown.keys] }
+      }),
+    holdKeys: (on) =>
+      createEffect(() => {
+        if (on()) onCleanup(context.keymap.mode.push(DOCK_MODE))
+      }),
+    onTyped: (typed) => {
+      const key = (event: { readonly sequence: string; readonly ctrl: boolean; readonly meta: boolean }) => {
+        if (!event.ctrl && !event.meta && [...event.sequence].length === 1 && event.sequence >= " " && event.sequence !== "\x7f") typed()
+      }
+      context.renderer.keyInput.on("keypress", key)
+      context.renderer.keyInput.on("paste", typed)
+      onCleanup(() => {
+        context.renderer.keyInput.off("keypress", key)
+        context.renderer.keyInput.off("paste", typed)
+      })
+    },
     shortcut: (commandID) => context.keymap.shortcuts(commandID)[0],
     leader: () => pendingLeader(context.keymap.pending()),
     Markdown: context.ui.Markdown,

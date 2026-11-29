@@ -72,8 +72,15 @@ export type QueueReading = {
   readonly live: ReadonlyMap<string, Live>
 }
 
-/** A key a composer tab binds: what it does, in the host's key syntax (`ctrl+d`). */
-export type ComposerKey = { readonly title: string; readonly bind: string; readonly run: () => void }
+/** A key the dock binds: what it does, in the host's key syntax (`ctrl+d`); a run that answers false hands the key on. */
+export type DockKey = { readonly title: string; readonly bind: string; readonly run: () => void | false }
+
+/**
+ * A set of keys the dock binds: on the prompt (`prompt`, below the prompt's
+ * own keys and above the session's), or while the dock holds the keys
+ * (`dock`, above everything the prompt binds).
+ */
+export type DockLayer = { readonly where: "prompt" | "dock"; readonly keys: ReadonlyArray<DockKey> }
 
 export interface Host {
   /** The colours of the theme in use. */
@@ -164,28 +171,35 @@ export interface Host {
   open(sessionID: string): void
   /** Whether the reader has text selected: a drag that selected text is a copy, not a click. */
   selecting(): boolean
-  /** Opens the host's Subagents picker, as Down on an empty prompt does. */
-  openSubagents(): void
   /**
-   * Opens the composer panel on the tab `id`, or moves the open panel to it:
-   * the panel's tab bar takes the request (`wantedTab`) and says when it did (`tookTab`).
+   * Gives the dock under the composer the keys, its caret on the tab `id`'s
+   * name: the dock takes the request (`wantedTab`) and says when it did (`tookTab`).
    */
   openTab(id: string): void
-  /** The tab `openTab` asked for that the panel has not shown yet. */
+  /** The tab `openTab` asked for that the dock has not shown yet. */
   wantedTab(): Option.Option<string>
-  /** The panel shows the tab `openTab` asked for. */
+  /** The dock shows the tab `openTab` asked for. */
   tookTab(): void
-  /** Opens the list of the session's shell commands, where the reader can read or kill one. */
-  openShells(sessionID: string): void
+  /** Shows a shell command's output in the host's alert dialog. */
+  showShell(sessionID: string, id: string): void
+  /** Kills a running shell command; its record and output stay. */
+  killShell(id: string): void
+  /** Interrupts a session's running turn. */
+  interrupt(sessionID: string): void
   /** Shows text in the host's alert dialog until the reader closes it. */
   showDetail(title: string, message: string): void
   /** A brief note at the screen's edge, as the host's toasts show. */
   notify(message: string, tone: "info" | "error"): void
+  /** Binds the dock's keys, for as long as the calling component lives. */
+  dockKeys(layer: Accessor<DockLayer>): void
   /**
-   * Binds keys while the composer panel has the input, for as long as the
-   * calling component lives: a composer tab's own keys.
+   * Holds the keys for the dock while `on` is true, for as long as the calling
+   * component lives: the prompt's own keys (send, history, interrupt) rest,
+   * and a key the dock does not bind still types in the prompt.
    */
-  composerKeys(commands: Accessor<ReadonlyArray<ComposerKey>>): void
+  holdKeys(on: Accessor<boolean>): void
+  /** Calls `typed` on each key that types a character, for as long as the calling component lives. */
+  onTyped(typed: () => void): void
   /** The first key bound to a keymap command, in the host's words (`ctrl+return`), or undefined when none is. */
   shortcut(commandID: string): string | undefined
   /**
