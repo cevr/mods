@@ -342,6 +342,7 @@ const chatgptSources = (ctx: Plugin.Context, options: Options, host: StoreHost) 
         pool,
         yield* ChatGPT.make({
           login: chatgptLogin(ctx, pool),
+          host: options.fleet.host,
           ...(options.usageURL === undefined ? {} : { url: options.usageURL }),
           ...Option.match(Option.fromNullishOr(host.source.fetch), { onNone: () => ({}), onSome: (send) => ({ fetch: send }) }),
         }),

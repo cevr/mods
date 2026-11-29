@@ -12,11 +12,14 @@
 // - A `codex.rate_limits` frame on the Responses websocket, the transport
 //   OpenCode uses for ChatGPT (rate_limits.rs `parse_rate_limit_event`).
 // It serves the pool what an auth plugin's quota RPC would (opencode/quota.ts's
-// QuotaRpc), since OpenCode's ChatGPT login has none. A failed or refused read
-// is no reading: the pace fails open, never holds. No token is kept or logged.
-import { Array as Arr, Cause, Clock, Effect, Option, PubSub, Schema, Stream } from "effect"
+// QuotaRpc), since OpenCode's ChatGPT login has none. A failed read is no
+// reading, with its cause (status, error type): the pace fails open, never
+// holds. A refused one (401, 403: the sign-in is dead, OpenCode's own refresh
+// did not renew it) holds the login for a sign-in until its token changes. No
+// token is kept or logged: only a digest of the refused one, to see it change.
+import { Array as Arr, Cause, Clock, Effect, Hash, Option, PubSub, Result, Schema, Stream } from "effect"
 import type { QuotaRpc } from "../opencode/quota.ts"
-import { accountWide, tracked, TRACKED_WINDOWS, USAGE_TIMEOUT_MS, type ClaimAnswer, type QuotaReading, type QuotaWindow, type ResetCredit } from "../quota.ts"
+import { accountWide, renewLine, tracked, TRACKED_WINDOWS, unreadAnswer, unreadOfStatus, USAGE_TIMEOUT_MS, type ClaimAnswer, type QuotaReading, type QuotaWindow, type ResetCredit, type UnreadAnswer } from "../quota.ts"
 
 export const USAGE_URL = "https://chatgpt.com/backend-api/wham/usage"
 
@@ -59,6 +62,29 @@ export const claimOf = (status: number, body: unknown): ClaimAnswer => {
 
 /** A held reading younger than this answers `reading` without asking the endpoint again. */
 export const FRESH_MS = 60_000
+
+/**
+ * A refused sign-in's appointment: when the pool looks at the login's token again. The same dead token renews the
+ * hold from here, never sent; a new one (the owner signed in again) is read, and a reading lifts the hold.
+ */
+export const SIGNIN_HOLD_MS = 60_000
+
+/** The error type a refusal's body names (`{ error: { code, type } }` or `{ detail: { code } }`): its code, else its type; never its message. */
+const ErrorBody = Schema.Struct({
+  error: Schema.optionalKey(Schema.Struct({ code: Schema.optionalKey(Schema.String), type: Schema.optionalKey(Schema.String) })),
+  detail: Schema.optionalKey(Schema.Struct({ code: Schema.optionalKey(Schema.String) })),
+})
+const decodeErrorBody = Schema.decodeUnknownOption(Schema.fromJsonString(ErrorBody))
+export const errorTypeOf = (text: string): Option.Option<string> =>
+  Option.flatMap(decodeErrorBody(text), (body) =>
+    Option.firstSomeOf([
+      Option.fromUndefinedOr(body.error?.code),
+      Option.fromUndefinedOr(body.error?.type),
+      Option.fromUndefinedOr(body.detail?.code),
+    ]))
+
+/** A 32-bit hash of an access token: enough to see it change, nothing to use. */
+const digest = (access: string) => Hash.string(access)
 
 /** What a read of the usage endpoint needs of one login: its access token and its ChatGPT account. */
 export interface Login {
@@ -253,7 +279,7 @@ export interface Source {
   /** A QuotaRpc, typed as it answers. */
   readonly rpc: {
     readonly reading: (input: { readonly credentialID: string }) => Effect.Effect<{ readonly reading?: QuotaReading }>
-    readonly usage: (input: { readonly credentialID: string }) => Effect.Effect<{ readonly reading?: QuotaReading }>
+    readonly usage: (input: { readonly credentialID: string }) => Effect.Effect<{ readonly reading?: QuotaReading; readonly unread?: UnreadAnswer }>
     readonly claim: (input: { readonly credentialID: string; readonly creditID: string; readonly requestID: string }) => Effect.Effect<ClaimAnswer>
     readonly published: Stream.Stream<{ readonly credentialID: string; readonly reading: QuotaReading }>
   }
@@ -268,6 +294,8 @@ export interface Options {
   readonly url?: string
   /** How a request reaches the endpoint: the platform's `fetch`, or a test's network. */
   readonly fetch?: (url: string, init: RequestInit) => Promise<Response>
+  /** This host's name, as the renew line says it. */
+  readonly host?: string
 }
 
 export const make = (options: Options) =>
@@ -290,8 +318,11 @@ export const make = (options: Options) =>
       "user-agent": "codex-cli",
     })
 
-    /** A GET of `url` with the login's token and account: its JSON, or none on a refusal. */
-    const get = (url: string, login: Login) =>
+    /** The digest of each login's refused token: its sign-in hold stands until the token the host resolves changes. */
+    const refused = new Map<string, number>()
+
+    /** A GET of `url` with the login's token and account: its JSON, or why there is none (no answer, a status and its error type). */
+    const get = (url: string, login: Login): Effect.Effect<Result.Result<unknown, UnreadAnswer>> =>
       Effect.gen(function* () {
         const response = yield* Effect.tryPromise((signal) =>
           send(url, {
@@ -299,9 +330,42 @@ export const make = (options: Options) =>
             signal: AbortSignal.any([signal, AbortSignal.timeout(USAGE_TIMEOUT_MS)]),
           }),
         )
-        if (!response.ok) return undefined
-        const body: unknown = yield* Effect.tryPromise(() => response.json())
-        return body
+        if (!response.ok) {
+          const errorType = errorTypeOf(yield* Effect.tryPromise(() => response.text()).pipe(Effect.orElseSucceed(() => "")))
+          const cause = Option.match(Option.liftPredicate(response.status, (status) => status === 401 || status === 403), {
+            onNone: () => unreadOfStatus(response.status), onSome: () => "signed-out" as const,
+          })
+          return Result.fail<UnreadAnswer>({
+            ...unreadAnswer(cause),
+            httpStatus: response.status,
+            ...Option.match(errorType, { onNone: () => ({}), onSome: (type) => ({ errorType: type }) }),
+          })
+        }
+        return yield* Effect.tryPromise(() => response.json()).pipe(
+          Effect.map((body): Result.Result<unknown, UnreadAnswer> => Result.succeed(body)),
+          Effect.orElseSucceed(() => Result.fail(unreadAnswer("decode"))),
+        )
+      }).pipe(Effect.orElseSucceed(() => Result.fail(unreadAnswer("network"))))
+
+    /** A refused sign-in: the login is held for one (`signin`) until its token changes, its windows kept. */
+    const refuseSignIn = (credentialID: string, login: Login, unread: UnreadAnswer) =>
+      Effect.gen(function* () {
+        // Said once per dead token: every later read of it is answered from here, never sent.
+        yield* Effect.logWarning(`dotfiles-opencode.pool: ${renewLine(options.host ?? "this host")} (the usage read of ${credentialID} came back ${unread.httpStatus ?? "refused"}${Option.match(Option.fromUndefinedOr(unread.errorType), { onNone: () => "", onSome: (type) => ` (${type})` })})`)
+        refused.set(credentialID, digest(login.access))
+        yield* holdSignIn(credentialID)
+      })
+
+    /** The login's sign-in hold, until the next appointment, its windows kept. */
+    const holdSignIn = (credentialID: string) =>
+      Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis
+        const before = Option.fromUndefinedOr(held.get(credentialID))
+        yield* keep(credentialID, {
+          at: now,
+          windows: Option.match(before, { onNone: () => [], onSome: (reading) => reading.windows }),
+          refusal: { kind: "signin", until: now + SIGNIN_HOLD_MS },
+        })
       })
 
     /**
@@ -309,26 +373,47 @@ export const make = (options: Options) =>
      * malformed answer. An account with reset credits has their list read too,
      * for what a claim needs; a failed list read keeps the count alone.
      */
-    const fetchUsage = (credentialID: string) =>
+    const fetchUsage = (credentialID: string): Effect.Effect<Result.Result<QuotaReading, UnreadAnswer>> =>
       Effect.gen(function* () {
-        const login = yield* options.login(credentialID)
-        if (login === undefined) return undefined
+        const found = Option.fromUndefinedOr(yield* options.login(credentialID))
+        if (Option.isNone(found)) return Result.fail(unreadAnswer("signed-out"))
+        const login = found.value
+        // A sign-in refused on this very token is not asked again: a request on it would be refused the same.
+        if (refused.get(credentialID) === digest(login.access)) {
+          yield* holdSignIn(credentialID)
+          return Result.fail(unreadAnswer("signed-out"))
+        }
         const url = options.url ?? USAGE_URL
-        const raw = Option.fromUndefinedOr(yield* get(url, login))
-        if (Option.isNone(raw)) return undefined
+        const answer = yield* get(url, login)
+        if (Result.isFailure(answer)) {
+          if (answer.failure.cause === "signed-out") yield* refuseSignIn(credentialID, login, answer.failure)
+          return Result.fail(answer.failure)
+        }
+        refused.delete(credentialID)
+        const raw = Option.some(answer.success)
         const now = yield* Clock.currentTimeMillis
-        const usage = Option.fromUndefinedOr(fromUsage(raw.value, now))
+        const usage = Option.fromUndefinedOr(fromUsage(answer.success, now))
         if (Option.isNone(usage)) {
           yield* Effect.logWarning(`dotfiles-opencode.pool: the ChatGPT usage answer did not read (${usageKeys(raw)}); the read counts as failed`)
-          return undefined
+          return Result.fail(unreadAnswer("decode"))
         }
         const reading =
           (usage.value.resets?.available ?? 0) > 0
-            ? withCredits(usage.value, yield* get(creditsUrl(url), login).pipe(Effect.orElseSucceed(() => undefined)))
+            ? withCredits(usage.value, Result.getOrUndefined(yield* get(creditsUrl(url), login)))
             : usage.value
         yield* keep(credentialID, reading)
-        return reading
-      }).pipe(Effect.catchCause(() => Effect.succeed(undefined)))
+        return Result.succeed(reading)
+      }).pipe(Effect.catchCause(() => Effect.succeed(Result.fail(unreadAnswer("unknown")))))
+
+    /** Whether the login's sign-in was refused and its token has changed since: a new sign-in to read at once. */
+    const signedInAgain = (credentialID: string) =>
+      Option.match(Option.fromUndefinedOr(refused.get(credentialID)), {
+        onNone: () => Effect.succeed(false),
+        onSome: (dead) => options.login(credentialID).pipe(
+          Effect.map((login) => Option.exists(Option.fromUndefinedOr(login), (found) => digest(found.access) !== dead)),
+          Effect.orElseSucceed(() => false),
+        ),
+      })
 
     /** Consume one credit; never fails, a failure is its outcome. */
     const claim = (input: { readonly credentialID: string; readonly creditID: string; readonly requestID: string }) =>
@@ -357,11 +442,17 @@ export const make = (options: Options) =>
       reading: ({ credentialID }) =>
         Effect.gen(function* () {
           const before = held.get(credentialID)
-          if (before !== undefined && (yield* Clock.currentTimeMillis) - before.at < FRESH_MS) return { reading: before }
-          const reading = (yield* fetchUsage(credentialID)) ?? before
+          const again = yield* signedInAgain(credentialID)
+          const now = yield* Clock.currentTimeMillis
+          const kept = Option.filter(Option.fromUndefinedOr(before), (reading) => !again && (refused.has(credentialID) || now - reading.at < FRESH_MS))
+          if (Option.isSome(kept)) return { reading: kept.value }
+          const reading = Result.getOrUndefined(yield* fetchUsage(credentialID)) ?? held.get(credentialID)
           return reading === undefined ? {} : { reading }
         }),
-      usage: ({ credentialID }) => fetchUsage(credentialID).pipe(Effect.map((reading) => (reading === undefined ? {} : { reading }))),
+      usage: ({ credentialID }) =>
+        fetchUsage(credentialID).pipe(
+          Effect.map(Result.match({ onSuccess: (reading) => ({ reading }), onFailure: (unread) => ({ unread }) })),
+        ),
       published: Stream.fromPubSub(published),
     }
 

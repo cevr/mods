@@ -218,9 +218,12 @@ describe("the ChatGPT quota source", () => {
             yield* source.rpc.reading({ credentialID: "chatgpt" })
             expect(seen).toEqual([{ authorization: "Bearer good", account: "acct-1" }])
             expect([...(yield* Fiber.join(first))].map((published) => published.credentialID)).toEqual(["chatgpt"])
-            // A refused token, or a login that is not ChatGPT's, is no reading: the pace fails open.
-            expect(yield* source.rpc.usage({ credentialID: "expired" })).toEqual({})
-            expect(yield* source.rpc.usage({ credentialID: "elsewhere" })).toEqual({})
+            // A refused token, or a login that is not ChatGPT's, is no reading, with its cause.
+            expect(yield* source.rpc.usage({ credentialID: "expired" })).toEqual({ unread: { cause: "signed-out", httpStatus: 401 } })
+            expect(yield* source.rpc.usage({ credentialID: "elsewhere" })).toEqual({ unread: { cause: "signed-out" } })
+            expect(seen.length).toBe(2)
+            // The refused token is not sent again.
+            expect(yield* source.rpc.usage({ credentialID: "expired" })).toEqual({ unread: { cause: "signed-out" } })
             expect(seen.length).toBe(2)
           }),
         ),

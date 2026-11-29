@@ -24,8 +24,18 @@ export type UnreadCause = typeof UnreadCause.Type
  * beside `reading: null` (`unread`): its cause, and the wait the endpoint
  * asked for (its `retry-after`), when it named one.
  */
-export const UnreadAnswer = Schema.Struct({ cause: UnreadCause, retryAfterMs: Schema.optionalKey(Schema.Finite) })
+export const UnreadAnswer = Schema.Struct({
+  cause: UnreadCause,
+  retryAfterMs: Schema.optionalKey(Schema.Finite),
+  /** The endpoint's HTTP status, when it answered one. */
+  httpStatus: Schema.optionalKey(Schema.Finite),
+  /** The error type its body named (`token_expired`), never its message. */
+  errorType: Schema.optionalKey(Schema.String),
+})
 export type UnreadAnswer = typeof UnreadAnswer.Type
+
+/** What a dead Codex sign-in asks of the owner, on `host`: the one line a latched start and the log both say. */
+export const renewLine = (host: string) => `the Codex sign-in on ${host} must be renewed: opencode auth login`
 
 /** A usage read that came back with no reading (`UnreadAnswer`). */
 export const UsageUnread = Schema.TaggedStruct("UsageUnread", UnreadAnswer.fields)

@@ -20,7 +20,7 @@ import { Hold } from "@dotfiles/opencode-pool/status"
 import { sentPlacementOf } from "@dotfiles/opencode-pool/handoff"
 import { contextFor, isContext, type Loaded } from "./context.ts"
 import * as Forms from "./forms.ts"
-import { type Asked, type Message, makeHost, type ModelRef, type RpcFault, type Session, type Options, type Process, type Spawned, START } from "./host.ts"
+import { type Asked, type Login, type Message, makeHost, type ModelRef, type RpcFault, type Session, type Options, type Process, type Spawned, START } from "./host.ts"
 import * as Provider from "./provider.ts"
 import { type JsonObject, type LogLine, makeRuntime, Owner, type Runtime, SimError } from "./runtime.ts"
 
@@ -232,6 +232,11 @@ export const make = (worldOptions: WorldOptions) => {
     /** The world's Anthropic: what it received, each account's tokens. Fails a world made without one. */
     provider: () => Option.getOrThrowWith(provider, () => new SimError({ message: "this world has no provider: make it with `anthropic`" })),
     sessions: host.sessions,
+    /** The owner signs a login in again: the integration's login of the same id now holds these tokens. */
+    signIn: (integrationID: string, login: Login) => {
+      for (const held of Option.toArray(Option.fromNullishOr(host.integrations.get(integrationID))))
+        host.integrations.set(integrationID, { ...held, logins: [...held.logins.filter((each) => each.id !== login.id), login] })
+    },
     storage: host.storage,
     /** Faults to put into the host: a storage write that fails (sim/faults.ts). */
     faults: host.faults,

@@ -5,7 +5,7 @@
 // that fails or answers what does not read is `failed`.
 import { Cause, Effect, Layer, Option, Result, Schedule, Schema, Stream } from "effect"
 import type { PoolId } from "../account-pool.ts"
-import { asReading, ClaimAnswer, UnreadAnswer, unread, type UsageRead } from "../quota.ts"
+import { asReading, ClaimAnswer, UnreadAnswer, unread, UsageUnread, type UsageRead } from "../quota.ts"
 import { Quota, type PublishedReading } from "../service.ts"
 
 /** A claim as the quota RPC's `claim` takes it. */
@@ -52,7 +52,7 @@ const usageOf = (answer: Option.Option<UsageAnswer>): UsageRead =>
         onNone: () =>
           Option.match(Option.flatMap(answer, (said) => decodeUnread(said.unread)), {
             onNone: () => unread("unknown"),
-            onSome: (said) => unread(said.cause, Option.fromUndefinedOr(said.retryAfterMs)),
+            onSome: (said) => Result.fail(UsageUnread.make(said)),
           }),
       }),
   })

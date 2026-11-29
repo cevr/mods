@@ -39,7 +39,7 @@ import { dispatchPace, type HoldReason, LACKS_LOGIN, needsSignIn, needsUsageRefr
 import { type Hold, holdRecheckAt, type RecoveryAttempt, UNREADABLE_HOLD_MS } from "./hold.ts"
 import { limitsLine, weeklyRatios, type Tally, type Tokens } from "./limits.ts"
 import type { AccountStatus } from "./status.ts"
-import { asReading, ClaimAnswer, QuotaWindow, USAGE_TIMEOUT_MS, UsageUnread, type QuotaReading, type RefusalScope, retryAfterMs, type UsageRead } from "./quota.ts"
+import { asReading, ClaimAnswer, QuotaWindow, renewLine, USAGE_TIMEOUT_MS, UsageUnread, type QuotaReading, type RefusalScope, retryAfterMs, type UsageRead } from "./quota.ts"
 import * as Lease from "./lease.ts"
 import type { LeaseAnswer, LeaseMessage } from "./lease.ts"
 import * as ResetsModel from "./resets.ts"
@@ -608,7 +608,14 @@ export const layer = (config: Config) =>
       const rejectActive = (input: PlaceInput, hold: Option.Option<Hold>, now: number, ends: ReadonlyArray<number>) =>
         RequestHeld.make({
           sessionID: input.sessionID,
-          reason: Option.match(hold, { onNone: () => "the active login has a spent window", onSome: ({ kind }) => `the active login is held (${kind})` }),
+          reason: Option.match(hold, {
+            onNone: () => "the active login has a spent window",
+            // A paced pool's login is a ChatGPT sign-in only the owner can renew: the start says how, in one line.
+            onSome: ({ kind }) => Option.match(Option.liftPredicate(kind, (held) => held === "signin" && Object.hasOwn(config.paced ?? {}, input.providerID) && !Object.hasOwn(config.providers, input.providerID)), {
+              onNone: () => `the active login is held (${kind})`,
+              onSome: () => renewLine((config.fleet ?? DEFAULT_FLEET).host),
+            }),
+          }),
           reasonCode: Option.getOrElse(Option.map(Option.filter(hold, ({ kind }) => kind === "record-unreadable"), () => "record-unreadable" as const), () => "account-held"),
           retryAt: nextRetryAt(now, ends),
         })

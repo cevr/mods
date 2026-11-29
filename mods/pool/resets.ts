@@ -199,8 +199,13 @@ const CAUSES: Readonly<Record<UnreadCause, string>> = {
 }
 
 /** An unread read's cause as a log line or the pane says it: `rate limited, retry-after 30 s`. */
-export const unreadText = (unread: { readonly cause: UnreadCause; readonly retryAfterMs?: number }): string =>
-  `${CAUSES[unread.cause]}${Option.match(Option.fromUndefinedOr(unread.retryAfterMs), { onNone: () => "", onSome: (wait) => `, retry-after ${Math.round(wait / 1000)} s` })}`
+export const unreadText = (unread: { readonly cause: UnreadCause; readonly retryAfterMs?: number; readonly httpStatus?: number; readonly errorType?: string }): string =>
+  [
+    CAUSES[unread.cause],
+    ...Option.toArray(Option.map(Option.fromUndefinedOr(unread.httpStatus), (status) =>
+      `status ${status}${Option.match(Option.fromUndefinedOr(unread.errorType), { onNone: () => "", onSome: (type) => ` (${type})` })}`)),
+    ...Option.toArray(Option.map(Option.fromUndefinedOr(unread.retryAfterMs), (wait) => `retry-after ${Math.round(wait / 1000)} s`)),
+  ].join(", ")
 
 /** The outcomes worth sending the same claim again for, later. */
 export const retryable = (outcome: ClaimOutcome): boolean =>
