@@ -454,7 +454,7 @@ const text = { type: "string" } as const
  * - `jobs({ sessionID })`: the session's jobs, running and recently ended (`Board`).
  * - `kill({ sessionID, id })`: the owner stops one of the session's running jobs; its end letter still wakes the session. `Killed` says whether, or why not.
  * - `withdraw({ child, by? })`: a latched start withdrawn before it opens, by `by` (a session) or, with none, the owner
- *   (the TUI, `opencode api`). Only an ancestor of the child or a root session (the owner's) may; the parent is told once
+ *   (the TUI, `bun cmd/wake/steer.ts`, which asks the child's own location). Only an ancestor of the child or a root session (the owner's) may; the parent is told once
  *   unless it withdrew it itself. `Steered` says which latch went, or why not.
  * - `remodel({ child, model, by? })`: a latched start moved to `model` (`provider/id#variant`) and decided on it at once,
  *   by the same callers. `Steered` says which latch moved, or why not.

@@ -185,6 +185,15 @@ export const COMMANDS: ReadonlyArray<Command> = [
   // A backstop job's entry file calls it; on its own it only loads.
   { path: "cmd/wake/backstop.ts", packages: ["effect"], probes: [{ args: [], exit: 0, says: "" }] },
   { path: "cmd/wake/job.ts", packages: ["effect"], probes: [{ args: [], exit: 2, says: "usage: bun job.ts <job dir>" }] },
+  // The owner's steer of a latched start; with no service it steers nothing.
+  {
+    path: "cmd/wake/steer.ts",
+    packages: ["effect"],
+    probes: [
+      { args: [], exit: 2, says: "usage: steer.ts withdraw <child session id>" },
+      { args: ["withdraw", "ses_probe"], exit: 1, says: "not steered: no OpenCode service answered" },
+    ],
+  },
   // Its requests (fd 4, `mods/kernel/wire.ts`) end at once: the loop ends and it exits.
   { path: "mods/kernel/worker/program.ts", packages: ["effect", "oxc-parser"], probes: [{ args: [], exit: 0, says: "" }] },
 ]

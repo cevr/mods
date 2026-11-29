@@ -74,13 +74,13 @@ export const environmentOf = (descriptor: Descriptor): Record<string, string> =>
   ...descriptor.env,
 })
 
-const headersOf = (service: Service): Record<string, string> => ({
+export const headersOf = (service: Service): Record<string, string> => ({
   "content-type": "application/json",
   ...(service.password === undefined ? {} : { authorization: `Basic ${btoa(`opencode:${service.password}`)}` }),
 })
 
 /** The registered service when it answers. */
-const find = (reach: Reach, file: string) =>
+export const find = (reach: Reach, file: string) =>
   Effect.gen(function* () {
     const text = yield* reach.readText(file)
     const service = text === undefined ? Option.none<Service>() : decodeService(text)
@@ -90,7 +90,7 @@ const find = (reach: Reach, file: string) =>
   })
 
 /** `body` until it gives something, every `pollMs` for `ms`. */
-const poll = <A,>(body: Effect.Effect<A | undefined>, ms: number, pollMs: number): Effect.Effect<A | undefined> =>
+export const poll = <A,>(body: Effect.Effect<A | undefined>, ms: number, pollMs: number): Effect.Effect<A | undefined> =>
   Effect.gen(function* () {
     const tries = Math.max(1, Math.ceil(ms / pollMs))
     for (let attempt = 0; attempt < tries; attempt += 1) {

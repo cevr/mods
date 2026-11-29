@@ -1313,7 +1313,7 @@ export const layer = (config: Config) =>
 
       /**
        * Who steers `latch`, in the parent's words, or why `by` may not: the parent itself, a session above it, or the
-       * owner (no session: the TUI or `opencode api`; or a root session, the owner's own). A sibling, the child, or any
+       * owner (no session: the TUI or `bun cmd/wake/steer.ts`; or a root session, the owner's own). A sibling, the child, or any
        * session below the parent's line is refused.
        */
       const steererOf = (latch: Latch, asker: Option.Option<string>) =>

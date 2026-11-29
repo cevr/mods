@@ -31,10 +31,12 @@
  *   of its parent, its child made unprompted; at its time the wakes ask
  *   orchestrate's opener (`OPENER`) to decide it again.
  * - `withdraw({ child, by? })` and `remodel({ child, model, by? })` for the
- *   subagents tool and the owner (`opencode api POST
- *   /api/rpc/dotfiles-opencode.wake/withdraw`, from any host that reaches
- *   this server): a latched start withdrawn, or moved to another model and
- *   decided at once, by an ancestor of its child or the owner.
+ *   subagents tool and the owner (`bun cmd/wake/steer.ts withdraw <child>` or
+ *   `… model <child> <provider/model>` on the server's host, over ssh for the
+ *   workbox; it asks the child's own location, again while its plugins load,
+ *   since a call naming no location reaches the service's working directory,
+ *   whose plugins may not run yet): a latched start withdrawn, or moved to
+ *   another model and decided at once, by an ancestor of its child or the owner.
  * - On start it arms this directory's entries (one past due fires now, and
  *   says how late) and drops OS jobs whose entry went; a deleted session's
  *   entries go; a notice goes once the session's turn takes it.
