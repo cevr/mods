@@ -157,7 +157,7 @@ import { PUSH_DESCRIPTION, PushRequest, PushToolInput } from "@dotfiles/opencode
 import * as QuotaLive from "@dotfiles/opencode-pool/opencode/quota"
 import * as ResetsStoreLive from "@dotfiles/opencode-pool/opencode/resets"
 import * as Records from "@dotfiles/opencode-pool/opencode/records"
-import { quotaProtocol, type QuotaReading, refusalScope } from "@dotfiles/opencode-pool/quota"
+import { quotaProtocol, type QuotaReading, rateLimitHeaderNames, refusalScope } from "@dotfiles/opencode-pool/quota"
 import type { ResetProvider } from "@dotfiles/opencode-pool/resets"
 import { LeaseMessage } from "@dotfiles/opencode-pool/lease"
 import type { Tokens } from "@dotfiles/opencode-pool/limits"
@@ -241,6 +241,8 @@ export const Options = Schema.Struct({
 export type Options = typeof Options.Type
 
 const SEND_HOLD_PREFIX = "held-send/"
+/** A refusal's body as Anthropic writes it, read for its error type alone. */
+const readErrorType = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ error: Schema.Struct({ type: Schema.String }) })))
 const SEND_HOLD_RETENTION_MS = 24 * 60 * 60 * 1000
 const sendHoldKey = (sessionID: string) => `${SEND_HOLD_PREFIX}${sessionID}`
 const decodeSendHold = Schema.decodeUnknownEffect(HeldSend)
@@ -1173,8 +1175,18 @@ export const make = <R = never,>(
             event.response = heldResponse(event.response.status, hold.reason)
           }),
         )
+      // The provider's error type of a refusal (`rate_limit_error`), read from a copy of its body: the type alone,
+      // never its message. None for an answer that is not a refusal or whose body does not read.
+      const errorTypeOf = (response: Response): Effect.Effect<Option.Option<string>> =>
+        Option.match(Option.liftPredicate(response, (answer) => answer.status === 401 || answer.status === 429), {
+          onNone: () => Effect.succeed(Option.none()),
+          onSome: (refused) => Effect.tryPromise(() => refused.clone().text()).pipe(
+            Effect.map((text) => Option.map(readErrorType(text), (body) => body.error.type)),
+            Effect.orElseSucceed(() => Option.none<string>()),
+          ),
+        })
       yield* ctx.session.hook("http.response", (event) =>
-        withPool((pool) =>
+        Effect.flatMap(errorTypeOf(event.response), (errorType) => withPool((pool) =>
           pool.responded({
             providerID: event.model.providerID,
             sessionID: event.sessionID,
@@ -1187,8 +1199,10 @@ export const make = <R = never,>(
             ...Option.match(Option.fromNullishOr(event.response.headers.get("retry-after")), {
               onNone: () => ({}), onSome: (retryAfter) => ({ retryAfter }),
             }),
+            rateLimitHeaders: rateLimitHeaderNames(event.response.headers.keys()),
+            ...Option.match(errorType, { onNone: () => ({}), onSome: (errorType) => ({ errorType }) }),
           }),
-        ).pipe(
+        )).pipe(
             Effect.flatMap(Option.match({ onNone: () => Effect.void, onSome: (held) => answerHeld(event, held) })),
             Effect.andThen(
               observe(event.model.providerID, (now) => ChatGPT.fromHeaders((name) => event.response.headers.get(name), now)),

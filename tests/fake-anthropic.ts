@@ -56,6 +56,8 @@ export type FakeAnswer =
   | { readonly kind: "ok"; readonly text?: string; readonly tool?: { readonly name: string; readonly input: unknown } }
   /** A transient rate limit (requests per minute), with `retry-after`. */
   | { readonly kind: "transient-429"; readonly retryAfterSeconds: number }
+  /** A rate limit that names no end and no account status: generic rate-limit headers, no `retry-after`, no unified headers (workbox, 2026-11-29). */
+  | { readonly kind: "bare-429" }
   /** The plan refuses the account until `resetAt` (epoch ms) on the window `claim` names. */
   | { readonly kind: "usage-429"; readonly claim: "five_hour" | "seven_day"; readonly resetAt: number }
   /** The access token is not (or no longer) valid. */
@@ -381,6 +383,12 @@ export const startFakeAnthropic = (options: FakeAnthropicOptions): FakeAnthropic
           headers: { ...base, "content-type": reply.type, ...unifiedHeaders(quota, "allowed", "five_hour") },
         })
       }
+      case "bare-429":
+        record(request, path, account, 429, model, body)
+        return new Response(errorBody("rate_limit_error", "Rate limited."), {
+          status: 429,
+          headers: { ...base, "content-type": "application/json", "anthropic-ratelimit-requests-remaining": "0" },
+        })
       case "transient-429": {
         record(request, path, account, 429, model, body)
         const reset = new Date(now() + answer.retryAfterSeconds * 1000).toISOString()

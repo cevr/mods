@@ -56,6 +56,8 @@ const live = () => liveWith(PeersLive.layer)
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
 const ANTHROPIC = PoolId.make("anthropic")
+/** A 429's headers when it rejects the account's own five-hour window: a plan limit, which holds the login. */
+const PLAN_LIMIT = { "anthropic-ratelimit-unified-status": "rejected", "anthropic-ratelimit-unified-representative-claim": "five_hour" }
 
 type Host = Parameters<(typeof Pool)["effect"]>[0]
 type Hook = (event: Record<string, unknown>) => Effect.Effect<void>
@@ -501,14 +503,15 @@ const start = <R = never,>(
     })
     /** One model request of a session: the login the pool names on it. */
     const request = (...args: Parameters<typeof send>) => send(...args).pipe(Effect.map((headers) => headers[CREDENTIAL_HEADER]))
-    const respond = Effect.fn("PoolServerTest.respond")(function* (status: number, sessionID = "ses_1") {
+    /** A refused answer: its headers reject the account's own five-hour window, as a plan limit does, unless `headers` say otherwise. */
+    const respond = Effect.fn("PoolServerTest.respond")(function* (status: number, sessionID = "ses_1", headers: Record<string, string> = PLAN_LIMIT) {
       yield* (yield* registered(hooks, "http.response"))({
         sessionID,
         agent: "build",
         model,
         kind: "primary",
         request: new Request("https://api.anthropic.com/v1/messages"),
-        response: new Response(null, { status }),
+        response: new Response(null, { status, headers }),
       })
     })
     /** The host's retry decision after the pool saw the failed request. */
@@ -1141,7 +1144,7 @@ describe("the hooks", () => {
       }),
     ))
 
-  test("a 429 without a reading still holds the login for the default time", () =>
+  test("a plan-limit 429 without a reading still holds the login for the default time", () =>
     scenario(
       Effect.gen(function* () {
         const plugin = yield* start()

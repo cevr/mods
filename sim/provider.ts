@@ -87,6 +87,8 @@ export interface Options {
   readonly quota?: (account: string) => FakeQuota
   /** The answer to each refresh of a known refresh token. Default: rotate at once; a `delayMs` is waited on the world's clock. */
   readonly token?: (account: string) => FakeTokenAnswer
+  /** Whether the usage endpoint answers an account's read with a 429 that names no end. Default never. */
+  readonly usageRefused?: (account: string) => boolean
   /** The reset grants the usage endpoint lists for an account (asked with `?cedar_ember=1`). Default none. */
   readonly grants?: (account: string) => ReadonlyArray<FakeGrant>
   /** The answer to a claim of a grant. Default `reset`, and `already_used` for a request id claimed before. */
@@ -304,6 +306,9 @@ export const make = (options: Options, world: Pick<Runtime, "now" | "fork">) => 
         const message = reply(answer, model, body["stream"] === true)
         return new Response(message.body, { headers: { ...base, "content-type": message.type, ...unifiedHeaders(quota, "allowed", "five_hour") } })
       }
+      case "bare-429":
+        record(request, path, account, 429, body)
+        return json(errorBody("rate_limit_error", "Rate limited."), 429, { ...base, "anthropic-ratelimit-requests-remaining": "0" })
       case "transient-429": {
         record(request, path, account, 429, body)
         const reset = iso(at + answer.retryAfterSeconds * 1000)
@@ -354,6 +359,10 @@ export const make = (options: Options, world: Pick<Runtime, "now" | "fork">) => 
     if (account === "") {
       record(request, path, account, 401)
       return plainText(errorBody("authentication_error", "invalid token"), 401)
+    }
+    if (options.usageRefused?.(account) === true) {
+      record(request, path, account, 429)
+      return json(errorBody("rate_limit_error", "Rate limited."), 429, { "anthropic-ratelimit-requests-remaining": "0" })
     }
     record(request, path, account, 200)
     const quota = quotaOf(account)

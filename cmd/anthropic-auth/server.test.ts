@@ -4046,7 +4046,7 @@ describe('credential choice, wire extras and quota readings', () => {
     })
   })
 
-  test('a transient 429 refuses the credential for its retry-after', async () => {
+  test('a transient 429 with no account status refuses the request, not the credential', async () => {
     const { ctx, sessionHooks, rpcEvents } = twoAccounts()
     await plugin.setup(ctx)
     const sent = await send(sessionHooks, {
@@ -4070,10 +4070,11 @@ describe('credential choice, wire extras and quota readings', () => {
       ),
     )
 
-    const refusal = lastOf(rpcEvents).payload.reading.refusal
-    expect<unknown>(refusal.kind).toBe('rate-limit')
-    expect(refusal.until).toBeGreaterThanOrEqual(before + 20_000)
-    expect(refusal.until).toBeLessThanOrEqual(stamp() + 20_000)
+    // It marks no account window rejected: the pool holds at most the model, for its retry-after; the login stays.
+    expect(rpcEvents).not.toContainEqual(
+      expect.objectContaining({ payload: expect.objectContaining({ reading: expect.objectContaining({ refusal: expect.anything() }) }) }),
+    )
+    expect(stamp()).toBeGreaterThanOrEqual(before)
   })
 
   test('a 401 refuses the credential until the host refreshes its token', async () => {
@@ -4145,7 +4146,14 @@ describe('credential choice, wire extras and quota readings', () => {
           type: 'error',
           error: { type: 'rate_limit_error', message: 'Rate limited.' },
         },
-        { status: 429, headers: { 'retry-after': '600' } },
+        {
+          status: 429,
+          headers: {
+            'retry-after': '600',
+            'anthropic-ratelimit-unified-status': 'rejected',
+            'anthropic-ratelimit-unified-representative-claim': 'five_hour',
+          },
+        },
       ),
     )
     const fiveHourReset = new Date(stamp() + HOUR).toISOString()
@@ -4173,7 +4181,7 @@ describe('credential choice, wire extras and quota readings', () => {
         { name: '5h', utilization: 0.62, resetAt: Date.parse(fiveHourReset) },
         { name: '7d', utilization: 0.15 },
       ])
-      expect<unknown>(answered.reading.refusal.kind).toBe('rate-limit')
+      expect<unknown>(answered.reading.refusal.kind).toBe('usage-limit')
       expect(lastOf(rpcEvents).payload.reading).toEqual(answered.reading)
     } finally {
       network.fetch = originalFetch

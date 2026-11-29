@@ -230,6 +230,10 @@ export class Pool extends Context.Service<
       readonly scope?: RefusalScope
       /** The response's `retry-after` header, as it came. */
       readonly retryAfter?: string
+      /** The NAMES of the response's rate-limit headers (`rateLimitHeaderNames`), never their values: the hold's log line. */
+      readonly rateLimitHeaders?: ReadonlyArray<string>
+      /** The provider's error type in the refusal's body (`rate_limit_error`); never its message. */
+      readonly errorType?: string
     }) => Effect.Effect<Option.Option<AccountsHeld>>
     /**
      * A primary request failed: whether it should go again at once, on another login. `error` is the failure's type
@@ -425,16 +429,19 @@ export const layer = (config: Config) =>
           }
         })))
 
-      /** Take a reading in, and mark the login as needing a sign-in exactly when the reading says so. */
-      const take = ({ id, pool }: Pooled, credentialID: string, reading: QuotaReading | undefined, freshUsage = false, recovery?: RecoveryAttempt) =>
+      /** Take a reading in, and mark the login as needing a sign-in exactly when the reading says so; a hold it makes is logged with `cause`. */
+      const take = ({ id, pool }: Pooled, credentialID: string, reading: QuotaReading | undefined, freshUsage = false, more: { readonly recovery?: RecoveryAttempt; readonly cause?: string } = {}) =>
         reading === undefined
           ? Effect.void
           : apply(pool, id, TakeReading.make({ credentialID, reading, freshUsage,
-              ...Option.match(Option.fromUndefinedOr(recovery), { onNone: () => ({}), onSome: (recovery) => ({ recovery }) }),
+              ...Option.match(Option.fromUndefinedOr(more.recovery), { onNone: () => ({}), onSome: (recovery) => ({ recovery }) }),
             })).pipe(
-              Effect.flatMap((events) => logHolds({ id, pool }, events, Option.match(Option.fromUndefinedOr(reading.refusal), {
-                onNone: () => "its reading", onSome: (refusal) => `its reading's refusal (${refusal.kind})`,
-              }))),
+              Effect.flatMap((events) => {
+                const cause = Option.getOrElse(Option.fromUndefinedOr(more.cause), () => "its reading")
+                return logHolds({ id, pool }, events, Option.match(Option.fromUndefinedOr(reading.refusal), {
+                  onNone: () => cause, onSome: (refusal) => `${cause}; the reading refuses the login (${refusal.kind})`,
+                }))
+              }),
               Effect.andThen(logins.markSignIn(id, credentialID, reading.refusal?.kind === "signin")),
               Effect.andThen(limits?.observe(id, credentialID, reading) ?? Effect.void),
               Effect.andThen(observeClaim(id, credentialID, reading)),
@@ -469,7 +476,7 @@ export const layer = (config: Config) =>
           if (Option.isNone(reserved)) return
           const at = yield* Clock.currentTimeMillis
           const usage = yield* quota.usage(where.id, credentialID).pipe(Effect.timeoutOption(UNREADABLE_HOLD_MS))
-          if (Option.isSome(usage)) yield* take(where, credentialID, Result.getOrUndefined(usage.value), true, { at, until: holdRecheckAt(reserved.value.hold) })
+          if (Option.isSome(usage)) yield* take(where, credentialID, Result.getOrUndefined(usage.value), true, { recovery: { at, until: holdRecheckAt(reserved.value.hold) } })
         })
       }
 
@@ -504,8 +511,8 @@ export const layer = (config: Config) =>
         })
 
       /** The provider's newest reading of one login, as its auth plugin holds it now. */
-      const pull = (where: Pooled, credentialID: string) =>
-        quota.reading(where.id, credentialID).pipe(Effect.flatMap((reading) => take(where, credentialID, reading)))
+      const pull = (where: Pooled, credentialID: string, cause = "its reading") =>
+        quota.reading(where.id, credentialID).pipe(Effect.flatMap((reading) => take(where, credentialID, reading, false, { cause })))
 
       // The request's admission, at its dispatch: the pace a request of its model gets on the readings now
       // (`dispatchPace`). Held, it goes out on no login; asked through `pace`, the review has heard of the held work,
@@ -736,6 +743,8 @@ export const layer = (config: Config) =>
         readonly model?: string
         readonly scope?: RefusalScope
         readonly retryAfter?: string
+        readonly rateLimitHeaders?: ReadonlyArray<string>
+        readonly errorType?: string
       }) {
         if (input.status !== 401 && input.status !== 429) return Option.none<AccountsHeld>()
         const where = pooled(input.providerID)
@@ -748,7 +757,13 @@ export const layer = (config: Config) =>
         const credentialID = answered.value
         // The reading says for how long; without one (or with one that holds
         // nothing) the refusal holds the login for the default time.
-        yield* pull(where, credentialID)
+        // What the line says of the refusal: the request, its model, the status, the scope decided, the headers' names.
+        const cause = [
+          `a messages request of ${Option.getOrElse(Option.fromUndefinedOr(input.model), () => "an unnamed model")} answered ${input.status} (${Option.getOrElse(Option.fromUndefinedOr(input.errorType), () => "no error type")})`,
+          `scope ${Option.getOrElse(Option.fromUndefinedOr(input.scope), (): RefusalScope => "account")}`,
+          `rate-limit headers [${Option.getOrElse(Option.fromUndefinedOr(input.rateLimitHeaders), () => []).join(", ")}]`,
+        ].join(", ")
+        yield* pull(where, credentialID, cause)
         const lasts = retryAfterMs(Option.fromUndefinedOr(input.retryAfter), yield* Clock.currentTimeMillis)
         const refused = yield* apply(where.pool, where.id, RefuseRequest.make({
           credentialID, status: input.status,
@@ -756,7 +771,7 @@ export const layer = (config: Config) =>
           ...Option.match(Option.fromUndefinedOr(input.scope), { onNone: () => ({}), onSome: (scope) => ({ scope }) }),
           ...Option.match(lasts, { onNone: () => ({}), onSome: (retryAfterMs) => ({ retryAfterMs }) }),
         }))
-        yield* logHolds(where, refused, `the provider answered ${input.status}`)
+        yield* logHolds(where, refused, cause)
         return everyHeld(yield* SynchronizedRef.get(where.pool), input.sessionID, input.kind, yield* Clock.currentTimeMillis, Option.fromUndefinedOr(input.model))
       })
 
@@ -783,7 +798,8 @@ export const layer = (config: Config) =>
         // here, as `responded` would have with no headers to scope it: the login. One `responded` saw is held
         // already, for its model or the login.
         const status = Option.fromNullishOr(REFUSED_STATUS.get(input.error ?? ""))
-        if (Option.isSome(status) && !(yield* heldNow)) {
+        // A plain rate limit (`RateLimit`) with no headers marks no account window rejected: it holds nothing here.
+        if (Option.isSome(status) && input.error !== "RateLimit" && !(yield* heldNow)) {
           const refused = yield* apply(where.pool, where.id, RefuseRequest.make({ credentialID, status: status.value }))
           yield* logHolds(where, refused, `the host reported ${input.error}`)
         }

@@ -403,8 +403,8 @@ const reserveRecovery = (state: AccountPoolState, command: ReserveRecovery, now:
 // how long: the account is held for the default time, unless it already is.
 // A refusal of the request's model alone (`scope: "model"`: a 429 that does not
 // report the account's own window rejected) holds that model on the account,
-// for as long as the provider said (`retryAfterMs`), else the default; the
-// account serves its other models. A live hold is never extended by another
+// for as long as the provider said (`retryAfterMs`), and not at all when it
+// said no end; the account serves its other models. A live hold is never extended by another
 // refusal: only a later one, after it lapses, holds again.
 
 export const RefuseRequest = Schema.TaggedStruct("RefuseRequest", {
@@ -449,9 +449,12 @@ const refuseRequest = (
   const scoped = Option.filter(Option.fromUndefinedOr(command.model), () => command.scope === "model")
   if (Option.isSome(scoped)) {
     const model = scoped.value
-    if (held(state, command.credentialID, now) || Option.isSome(modelHold(state, command.credentialID, model, now))) return Effect.succeed([])
-    const lasts = Option.getOrElse(Option.fromUndefinedOr(command.retryAfterMs), () => DEFAULT_HOLD_MS)
-    const until = clampHoldEnd(now + Math.max(MIN_MODEL_HOLD_MS, lasts), now)
+    // A refusal of the model that names no end holds nothing: the pool never holds longer than the provider said,
+    // and the host's own retry waits out a passing limit (workbox, 2026-11-29).
+    const lasts = Option.fromUndefinedOr(command.retryAfterMs)
+    if (Option.isNone(lasts) || held(state, command.credentialID, now) || Option.isSome(modelHold(state, command.credentialID, model, now)))
+      return Effect.succeed([])
+    const until = clampHoldEnd(now + Math.max(MIN_MODEL_HOLD_MS, lasts.value), now)
     return Effect.succeed([ModelRefused.make({
       credentialID: command.credentialID, model, hold: { kind: "rate-limit", until, at: now, refusedUntil: until },
     })])
