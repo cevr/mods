@@ -401,11 +401,14 @@ describe.skipIf(!fork)("the dock after a service restart ends a subagent's turn"
 
   it.live("they leave it when the TUI's first read of what runs after the reconnect fails", () => scenario("failed-read", { failActiveReads: 1 }), hangGuard("fork-session"))
 
-  it.live("a fresh TUI reads the finished and running children's words from the same service", () => Effect.gen(function* () {
+  // The dock shows exactly the children with work in flight, its count equal to its rows: the finished child
+  // has no row, and its end reads in the parent's transcript ("Subagent finished · …"); the running one's row
+  // carries words only its history gives (its role and model). A fresh TUI reads both from the same service.
+  it.live("a fresh TUI reads the running child's row and the finished child's end from the same service", () => Effect.gen(function* () {
     yield* Effect.promise(kept.test(() => {}))
     const { client, service, title, parent } = yield* parentOf("mixed")
     const showsBoth = (text: string, activity: string) =>
-      /orchestrator\s+sim\s+Streaming child one\s+1 step\b/.test(text) &&
+      !/orchestrator\s+sim\s+Streaming child one/.test(text) && text.includes("Subagent finished · Streaming child one") &&
       text.split("\n").some((line) => /orchestrator\s+sim\s+Streaming child two\b/.test(line) && line.includes(`${activity} ·`)) &&
       /◆ 1 subagent\b/.test(text) && !text.includes("Checking")
     yield* withTui("mixed-first", service, parent.id, (screen) => Effect.gen(function* () {
@@ -423,7 +426,7 @@ describe.skipIf(!fork)("the dock after a service restart ends a subagent's turn"
       yield* Effect.promise(() => until(screen, (text) => showsBoth(text, "starting") || showsBoth(text, "holding"),
         (last) => `wrong dock after TUI restart:\n${last}`, SETTLE_MS))
       endHolds()
-      yield* Effect.promise(() => until(screen, (text) => text.includes(title) && !/◆ \d+ subagents?/.test(text),
+      yield* Effect.promise(() => until(screen, (text) => text.includes(title) && !/◆ \d+ subagents?/.test(text) && !/orchestrator\s+sim\s+Streaming child two/.test(text),
         (last) => `dock still counts a finished child:\n${last}`, SETTLE_MS))
     }))
   }).pipe(Effect.ensuring(Effect.sync(endHolds))), hangGuard("fork-session"))
