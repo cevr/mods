@@ -41,7 +41,10 @@
  * A failed refresh writes nothing: the refresh token in the file is still the
  * one to retry with, unless the endpoint refused it: then it is never traded
  * again, and every resolve fails `rejected` with the endpoint's words, until
- * the file holds another login. A refresh that worked but whose write failed keeps the
+ * the file holds another login. The refusal is kept beside the slot
+ * (`.<label>.refused`: the refused token's digest, never the token), so a
+ * process started later on the host, a restarted server, holds the login
+ * too instead of presenting the refused token again. A refresh that worked but whose write failed keeps the
  * new tokens in memory, and keeps the store's lock: the refresh token in the
  * file is spent, so no other holder may read it and trade it again (the
  * endpoint would refuse it and sign the login out). The next resolve, of any
@@ -123,6 +126,25 @@ export const REFRESH_GAP_MS = 3_000
 /** A slot label; `default` is the default entry, never a slot. */
 const SLOT = /^[a-z0-9_-]{1,32}$/
 const STAGING_TAG = ".store-write-"
+/** The suffix of the dotfile beside a slot that keeps the endpoint's refusal of its refresh token (`.<label>.refused`). */
+const REFUSED_TAG = ".refused"
+
+/** A refusal as kept beside its slot: the refused refresh token's digest (never the token), since when, and the endpoint's words. */
+interface KeptRefusal {
+  readonly digest: string
+  readonly since: number
+  readonly message: string
+}
+
+/** A refresh token's digest: what a kept refusal names it by. */
+const digestOf = (refresh: string) => createHash("sha256").update(refresh).digest("hex")
+
+const decodeRefusal = (text: string): Option.Option<KeptRefusal> => {
+  const value = parseJson(text)?.value
+  return isRecord(value) && typeof value.digest === "string" && finite(value.since) && typeof value.message === "string"
+    ? Option.some({ digest: value.digest, since: value.since, message: value.message })
+    : Option.none()
+}
 
 /** A stored OAuth sign-in, as the store's slot file holds it. */
 export interface StoredOAuth {
@@ -766,6 +788,15 @@ export class SlotStoreSource {
    */
   readonly lost: Effect.Effect<ReadonlyArray<StoreLostLogin>> = Effect.suspend(() =>
     Effect.gen({ self: this }, function* (this: StoreSource) {
+      // A refusal another process on the host kept (one before a restart) is taken in while its slot still holds that token.
+      const names = yield* this.files.names(this.slots).pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []))
+      for (const name of names) {
+        if (!name.startsWith(".") || !name.endsWith(REFUSED_TAG)) continue
+        const label = this.decodeName(name.slice(1, -REFUSED_TAG.length))
+        if (label === undefined || !SLOT.test(label) || this.state.refused.has(label)) continue
+        const stored = yield* this.read(label).pipe(Effect.orElseSucceed((): Stored => null))
+        if (stored && isStoreOwned(stored)) yield* this.refusalOf(label, stored)
+      }
       const lost: Array<StoreLostLogin> = []
       for (const [label, refused] of [...this.state.refused].sort(([a], [b]) => a.localeCompare(b))) {
         const stored = yield* this.read(label).pipe(Effect.orElseSucceed((): Stored | "unread" => "unread"))
@@ -883,7 +914,7 @@ export class SlotStoreSource {
 
       // A refresh token the endpoint refused is never traded again: the login fails as its refusal did, until a new
       // sign-in (another login in its file).
-      const lost = Option.filter(Option.fromNullishOr(this.state.refused.get(label)), (refused) => refused.refresh === stored.refresh)
+      const lost = yield* this.refusalOf(label, stored)
       if (Option.isSome(lost))
         return yield* failure("rejected", lost.value.message || `The store account "${label}" needs a new sign-in. Sign in to it again.`)
 
@@ -1010,13 +1041,55 @@ export class SlotStoreSource {
       )
     }).pipe(
       Effect.tap(() => Effect.sync(() => this.answered(label, undefined))),
-      Effect.tapError((error) =>
-        Effect.sync(() => {
-          if (error.kind === "unavailable") this.failed()
-          else if (error.kind === "rejected") this.answered(label, refreshToken, error.message)
-        }),
-      ),
+      Effect.tapError((error) => {
+        if (error.kind === "unavailable") return Effect.sync(() => this.failed())
+        if (error.kind !== "rejected") return Effect.void
+        return Effect.suspend(() => {
+          this.answered(label, refreshToken, error.message)
+          return this.markRefused(label)
+        })
+      }),
     )
+  }
+
+  /** The file beside `label`'s slot that keeps its refusal for every process on the host: a dotfile, so no listing reads it. */
+  private refusalFile(label: string) {
+    return join(this.slots, `.${encodeURIComponent(label)}${REFUSED_TAG}`)
+  }
+
+  /**
+   * The refusal this process holds for `label`, written beside its slot (the refused token's digest, never the token),
+   * so a process started later (a restart) holds the login too and never presents that token again. A write that
+   * fails keeps the refusal in this process only, as before.
+   */
+  private markRefused(label: string): Effect.Effect<void> {
+    return Option.match(Option.fromNullishOr(this.state.refused.get(label)), {
+      onNone: () => Effect.void,
+      onSome: ({ refresh, since, message }) =>
+        this.files.write(this.refusalFile(label), JSON.stringify({ digest: digestOf(refresh), since, message })).pipe(Effect.ignore),
+    })
+  }
+
+  /**
+   * The refusal standing for the login `stored` holds: this process's, else one another process on the host kept
+   * beside the slot for the same refresh token (taken into this process's). None once the file holds another login.
+   */
+  private refusalOf(label: string, stored: StoredOAuth): Effect.Effect<Option.Option<{ readonly refresh: string; readonly since: number; readonly message: string }>> {
+    return Effect.suspend(() => {
+      const held = this.state.refused.get(label)
+      if (held !== undefined && held.refresh === stored.refresh) return Effect.succeed(Option.some(held))
+      return this.files.read(this.refusalFile(label)).pipe(
+        Effect.map((text) => Option.filter(decodeRefusal(text), (kept) => kept.digest === digestOf(stored.refresh))),
+        Effect.orElseSucceed(() => Option.none<KeptRefusal>()),
+        Effect.map(
+          Option.map((kept) => {
+            const refusal = { refresh: stored.refresh, since: kept.since, message: kept.message }
+            this.state.refused.set(label, refusal)
+            return refusal
+          }),
+        ),
+      )
+    })
   }
 
   /**

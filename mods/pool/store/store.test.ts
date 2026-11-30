@@ -23,6 +23,7 @@ import {
   REFRESH_GAP_MS,
   REFRESH_JITTER_MS,
   refreshJitter,
+  storeProcess,
   withStoreLock,
 } from "./store.ts"
 
@@ -346,6 +347,60 @@ describe("a login whose refresh token the endpoint refused is lost until its fil
     signIn("beta", clock.now + 8 * HOUR)
     rmSync(join(dir, ".slots/anthropic/gamma"))
     expect(await lost(source)).toEqual([])
+  })
+
+  test("a restarted process never trades a refresh token the endpoint refused, and still holds the login for a sign-in", async () => {
+    // A token endpoint that rotates: each refresh token trades once, and a spent or unknown one answers 400.
+    const live = new Set<string>()
+    const presented: Array<string> = []
+    const fetch = async (_url: string, init: RequestInit): Promise<Response> => {
+      const refresh = new URLSearchParams(String(init.body)).get("refresh_token") ?? ""
+      presented.push(refresh)
+      if (!live.delete(refresh)) return Response.json({ error: "invalid_grant" }, { status: 400 })
+      const next = { access_token: token("access"), refresh_token: token("refresh"), expires_in: 8 * 3600 }
+      live.add(next.refresh_token)
+      return Response.json(next)
+    }
+    const dir = mkdtempSync(join(root, "store-"))
+    const slots = join(dir, ".slots/anthropic")
+    mkdirSync(slots, { recursive: true })
+    const clock = { now: 1_800_000_000_000 }
+    const signIn = (label: string, refresh: string) =>
+      writeFileSync(
+        join(slots, label),
+        JSON.stringify({ _tag: "Oauth", type: "oauth", access: token("access"), refresh, expires: clock.now - 1000, accountId: null, metadata: { owner: "store" } }),
+        { mode: 0o600 },
+      )
+    // Each source is a process of its own over the same store, as the server before and after a restart.
+    const process = () =>
+      new StoreSource({ dir, tokenURL: "http://token.invalid/v1/oauth/token", fetch, now: () => clock.now, process: storeProcess() })
+
+    // alpha's refresh token was spent elsewhere: the endpoint refuses it.
+    const spent = token("refresh")
+    signIn("alpha", spent)
+    const before = process()
+    const refusal = await failure(before.resolve(id("alpha")))
+    expect(refusal.kind).toBe("rejected")
+    const since = clock.now
+    expect(presented).toEqual([spent])
+
+    // The server restarts: the new process holds alpha for a sign-in as the old one did, and presents nothing.
+    clock.now += 7 * MINUTE
+    const after = process()
+    expect(await failure(after.resolve(id("alpha")))).toMatchObject({ kind: "rejected", message: refusal.message })
+    expect(await lost(after)).toEqual([{ credentialID: id("alpha"), label: "alpha", since, slot: join(slots, "alpha") }])
+    expect(presented).toEqual([spent])
+    // The store lists no new account for the refusal it keeps.
+    expect(after.list().accounts).toEqual([id("alpha")])
+
+    // A new sign-in clears it: the next refresh trades the new token.
+    const fresh = token("refresh")
+    live.add(fresh)
+    signIn("alpha", fresh)
+    await after.resolve(id("alpha"))
+    expect(presented).toEqual([spent, fresh])
+    expect(await lost(after)).toEqual([])
+    expect(await lost(process())).toEqual([])
   })
 
   test("the slot file names the home directory as ~", () => {
