@@ -24,12 +24,22 @@
 // own terminal, so this holds attached to another machine too. A stop signal
 // clears it at once, ahead of the teardown, and closing the plugin clears it
 // and hands the program status back. Outside Rex nothing is written.
+//
+// It tells the terminal how to resume the TUI after a restart, in any
+// terminal that gives it a token (OSC7577_TOKEN): `opencode -s <root>` for
+// the session on screen, again on each switch, signed with the token, which
+// it takes out of the environment its children inherit
+// (`@dotfiles/opencode-rex/opencode/resume`). Quitting clears the record; a
+// SIGTERM or SIGHUP (the terminal ending) leaves it. Attached to another
+// machine's server, or with output that is no terminal, it reports nothing.
 import { followAsked, keptView } from "@dotfiles/opencode-rex/opencode/asked"
 import { membersOf } from "@dotfiles/opencode-rex/opencode/view"
 import { QUESTIONS } from "@dotfiles/opencode-questions/question"
 import { handFamily } from "@dotfiles/opencode-rex/opencode/family"
 import { type Clock, fromClient } from "@dotfiles/opencode-rex/opencode/hand"
+import { reportResume } from "@dotfiles/opencode-rex/opencode/resume"
 import { reportState, seenOf } from "@dotfiles/opencode-rex/opencode/state"
+import { TOKEN_VARIABLE } from "@dotfiles/opencode-rex/resume"
 import { sessionVariables } from "@dotfiles/opencode-rex/pane"
 import { inRex } from "@dotfiles/opencode-rex/state"
 import { Plugin } from "@opencode/plugin/tui"
@@ -98,19 +108,60 @@ const showState = (context: Plugin.Context) => {
   }
 }
 
+/** The signals that end the TUI with its terminal: the record stays, for the terminal to resume. The host turns SIGHUP into SIGTERM. */
+const TERMINAL_ENDS = ["SIGTERM", "SIGHUP"] as const
+
+/**
+ * Reports how to resume the TUI (the root session on screen) to its terminal
+ * with the terminal's token until the root is disposed; returns its signal
+ * handlers' removal. The token is read once, taken out of the environment
+ * the TUI's children inherit, and kept only in the reporter's closure.
+ */
+const reportResumable = (context: Plugin.Context, token: Option.Option<string>) => {
+  const route = () => context.ui.router.current()
+  const reporter = reportResume({
+    token,
+    sha256: (text) => new Bun.CryptoHasher("sha256").update(text).digest("hex"),
+    pid: process.pid,
+    now: () => Date.now(),
+    write: (report) => void process.stdout.write(report),
+    root: () => Option.fromUndefinedOr(membersOf(context.data, route())[0]),
+  })
+  const ended = () => reporter.exit("signal")
+  for (const signal of TERMINAL_ENDS) process.on(signal, ended)
+  process.on("SIGCONT", reporter.again)
+  return () => {
+    for (const signal of TERMINAL_ENDS) process.off(signal, ended)
+    process.off("SIGCONT", reporter.again)
+    reporter.exit("user")
+  }
+}
+
+/** The terminal's resume token, taken out of this process's environment so nothing the TUI starts inherits it. */
+const takeToken = (): Option.Option<string> => {
+  const token = Option.filter(Option.fromUndefinedOr(process.env[TOKEN_VARIABLE]), (value) => value !== "")
+  Reflect.deleteProperty(process.env, TOKEN_VARIABLE)
+  return token
+}
+
 export default Plugin.define({
   id: "dotfiles-opencode.rex",
   setup(context) {
     const family = !attached(process.argv.slice(2))
     // A host without `ui.programStatus` (a fork older than the claim) keeps its own records.
     const state = inRex(process.env) && "programStatus" in context.ui
+    // Attached to another machine's server, `opencode -s <id>` here would not bring it back; nor can a report reach a terminal through a pipe.
+    const token = Option.filter(takeToken(), () => family && process.stdout.isTTY === true)
+    const resume = Option.isSome(token)
     if (!family && !state) return
     return createRoot((dispose) => {
       const stopHands = Option.map(Option.liftPredicate(context, () => family), handTheFamily)
       const stopState = Option.map(Option.liftPredicate(context, () => state), showState)
+      const stopResume = Option.map(Option.liftPredicate(context, () => resume), (it) => reportResumable(it, token))
       return () => {
         Option.map(stopHands, (stop) => stop())
         Option.map(stopState, (stop) => stop())
+        Option.map(stopResume, (stop) => stop())
         dispose()
       }
     })

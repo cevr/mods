@@ -5,8 +5,12 @@
 // they inherited (`outsidePanes`) and keep the ones a test sets for its child: a scenario that wants
 // a pane sets it itself.
 
-/** Whether `name` is a variable a multiplexer pane sets. */
-export const isPaneVariable = (name: string): boolean => /^REX_/.test(name) || name === "TERM_PROGRAM"
+/**
+ * Whether `name` is a variable a multiplexer pane sets: Rex's, `TERM_PROGRAM`, and the terminal's
+ * resume token (`OSC7577_TOKEN`), which a run's TUI would otherwise sign reports with for a pane it
+ * does not draw in.
+ */
+export const isPaneVariable = (name: string): boolean => /^REX_/.test(name) || name === "TERM_PROGRAM" || name === "OSC7577_TOKEN"
 
 /**
  * `env` without the pane variables it inherited from `parent`: one whose value is the parent's own

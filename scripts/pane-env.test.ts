@@ -12,13 +12,14 @@ const PANE = {
   REX_SESSION: "session:01a1",
   REX_BLOCK: "block:01a1",
   TERM_PROGRAM: "rex",
+  OSC7577_TOKEN: "loop-probe-x-not-a-token",
 }
 
 /** The names of `env`'s output lines (`NAME=value`). */
 const names = (text: string) => text.split("\n").filter((line) => line !== "").map((line) => line.slice(0, line.indexOf("=")))
 
 describe("a multiplexer pane's variables", () => {
-  it.effect("Rex's and TERM_PROGRAM are a pane's; others are not", () =>
+  it.effect("Rex's, TERM_PROGRAM and the resume token are a pane's; others are not", () =>
     Effect.sync(() => {
       expect(Object.keys(PANE).filter((name) => !isPaneVariable(name))).toEqual([])
       expect(["PATH", "HOME", "TERM", "REX", "REXX", "OPENCODE_DEV"].filter(isPaneVariable)).toEqual([])
