@@ -2,6 +2,7 @@
 // step was billed for again although the previous request had cached them,
 // each with its cause over the cache lifetime, folded over OpenCode's
 // session messages.
+import { Option } from "effect"
 
 /** A miss at or under this is cache breakpoint granularity, not a lost prefix. */
 export const NOISE_FLOOR_TOKENS = 1024
@@ -92,8 +93,12 @@ export type Cause =
    * it, whose prefix is the new summary.
    */
   | { readonly _tag: "Compaction"; readonly request: boolean }
-  /** Inside the lifetime, the pool sent the step on another login than the cached one: a cache belongs to one login. */
-  | { readonly _tag: "LoginMoved" }
+  /**
+   * Inside the lifetime, the pool sent the step on another login than the cached one: a cache belongs to one login.
+   * `compacted` when the session compacted just before (the step's prefix is the new summary: what the move cost
+   * after compacting first); `midTurn` when the step went on with a turn the previous step was in, not a new turn.
+   */
+  | { readonly _tag: "LoginMoved"; readonly compacted: boolean; readonly midTurn: boolean }
   /** The previous response itself took most of the lifetime. */
   | { readonly _tag: "Response"; readonly ms: number }
   /** The cache expired while one tool call ran between two steps of a turn. */
@@ -127,12 +132,14 @@ export interface Scanned {
   readonly compaction?: "request" | "after"
   /** The step went out on another pool login than the request that cached the prefix. */
   readonly loginMoved: boolean
+  /** The step went on with the turn of the request that cached the prefix. */
+  readonly midTurn: boolean
   /** What took the time since the previous request started, if it outlived the lifetime. */
   readonly lapse: Cause
 }
 
 /** A miss with its cause. */
-export interface Miss extends Omit<Scanned, "sinceRefreshMs" | "modelSwitch" | "explicitCache" | "lapse" | "agent" | "compaction" | "loginMoved"> {
+export interface Miss extends Omit<Scanned, "sinceRefreshMs" | "modelSwitch" | "explicitCache" | "lapse" | "agent" | "compaction" | "loginMoved" | "midTurn"> {
   readonly cause: Cause
 }
 
@@ -169,6 +176,8 @@ interface Cached {
   readonly promptTokens: number
   readonly model: string
   readonly login?: string
+  /** What opened its turn. */
+  readonly opener: string
   /** Some request since the last compaction reported cache activity. */
   readonly reportedCache: boolean
 }
@@ -204,10 +213,16 @@ export const scan = (timeline: Timeline, waits: ReadonlyArray<Span> = []): Reado
     if (step.compaction !== true) compacted = false
     const reported = usage.cacheReadTokens + usage.cacheWriteTokens > 0
     if (usage.cacheWriteTokens > 0) writers.add(step.model)
+    // A summary request names no login (the pool records the conversation's steps): it read the cache where the
+    // request before it left it, so a step after it that goes elsewhere moved.
+    const login = Option.orElse(Option.fromUndefinedOr(step.login), () =>
+      Option.filter(Option.fromUndefinedOr(prior?.login), () => step.compaction === true),
+    )
     previous = {
       promptTokens: usage.promptTokens,
       model: step.model,
-      ...(step.login === undefined ? {} : { login: step.login }),
+      ...Option.match(login, { onNone: () => ({}), onSome: (id) => ({ login: id }) }),
+      opener: step.opener.id,
       reportedCache: reported || (prior?.reportedCache ?? false),
     }
     if (prior === undefined || refresh === undefined || (!reported && !prior.reportedCache)) continue
@@ -226,7 +241,8 @@ export const scan = (timeline: Timeline, waits: ReadonlyArray<Span> = []): Reado
       lapse: expiredCause(refresh, step, sinceRefreshMs, waits),
       ...(refresh.agent === undefined ? {} : { agent: refresh.agent }),
       ...(compaction === undefined ? {} : { compaction }),
-      loginMoved: step.login !== undefined && prior.login !== undefined && step.login !== prior.login,
+      loginMoved: Option.exists(Option.all([login, Option.fromUndefinedOr(prior.login)]), ([now, before]) => now !== before),
+      midTurn: step.opener.id === prior.opener,
     })
   }
   return found
@@ -246,13 +262,13 @@ export const scan = (timeline: Timeline, waits: ReadonlyArray<Span> = []): Reado
  * no lifetime only a model switch counts.
  */
 export const resolve = (scanned: Scanned, lifetimeMs: number | undefined): Miss | undefined => {
-  const { sinceRefreshMs, modelSwitch, explicitCache, lapse, agent: _agent, compaction, loginMoved, ...miss } = scanned
+  const { sinceRefreshMs, modelSwitch, explicitCache, lapse, agent: _agent, compaction, loginMoved, midTurn, ...miss } = scanned
   const expired = sinceRefreshMs > (lifetimeMs ?? Number.POSITIVE_INFINITY)
   if (modelSwitch && compaction !== "after" && !expired) return { ...miss, cause: { _tag: "ModelSwitch" } }
   if (lifetimeMs === undefined) return undefined
   if (expired) return { ...miss, cause: lapse }
   if (!explicitCache) return undefined
-  if (loginMoved) return { ...miss, cause: { _tag: "LoginMoved" } }
+  if (loginMoved) return { ...miss, cause: { _tag: "LoginMoved", compacted: compaction === "after", midTurn } }
   if (compaction !== undefined) return { ...miss, cause: { _tag: "Compaction", request: compaction === "request" } }
   return { ...miss, cause: { _tag: "PrefixChanged" } }
 }

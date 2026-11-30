@@ -14,7 +14,7 @@ import { agentLifetimeMs, type CacheFamily, type ModelLifetime } from "./ttl.ts"
  */
 export const refine = (cause: Cause, server: StepCause | undefined): Cause => {
   if (cause._tag !== "PrefixChanged" || server === undefined) return cause
-  if (server.cause === "login") return { _tag: "LoginMoved" }
+  if (server.cause === "login") return { _tag: "LoginMoved", compacted: false, midTurn: false }
   if (server.cause === "unchanged") return { _tag: "Lost" }
   if (server.cause === "prefix" && server.change !== undefined)
     return { _tag: "PrefixChanged", change: { segment: server.change.segment, offsetTokens: server.change.offsetTokens } }

@@ -5,6 +5,13 @@ const MINUTE = 60_000
 const FIVE_MINUTES = 5 * MINUTE
 const PROMPT: Opener = { id: "msg_prompt", kind: "prompt" }
 
+/** The pool's move to another login: after a compaction (`compacted`), within one turn (`midTurn`). */
+const moved = (flags: { readonly compacted?: boolean; readonly midTurn?: boolean }): Cause => ({
+  _tag: "LoginMoved",
+  compacted: flags.compacted ?? false,
+  midTurn: flags.midTurn ?? false,
+})
+
 /** A step at `at` (ms) on `model`, with this prompt and cache use; it answers in 2 s. */
 const step = (
   id: string,
@@ -174,15 +181,34 @@ describe("causes", () => {
       step("a", 0, { prompt: 40_000, read: 0, write: 40_000 }, { login: "cred_1" }),
       step("b", MINUTE, { prompt: 40_000, read: 0, write: 40_000 }, { login: "cred_2" }),
     ]
-    expect(causeOf(timeline)).toEqual({ _tag: "LoginMoved" })
-    // The login moved across a compaction: the move is the cause named.
-    expect(causeOf([timeline[0] ?? expect.unreachable(), { type: "compaction" }, timeline[1] ?? expect.unreachable()])).toEqual({ _tag: "LoginMoved" })
+    // Both steps of one turn: the pool moved it mid-turn.
+    expect(causeOf(timeline)).toEqual(moved({ midTurn: true }))
+    // A new turn's first step: moved as the turn started.
+    const next: Opener = { id: "msg_next", kind: "prompt" }
+    const turnStart = [timeline[0] ?? expect.unreachable(), step("b", MINUTE, { prompt: 40_000, read: 0, write: 40_000 }, { login: "cred_2", opener: next })]
+    expect(causeOf(turnStart)).toEqual(moved({}))
+    // The login moved across a compaction: the move is the cause named, and that it compacted first.
+    expect(causeOf([turnStart[0] ?? expect.unreachable(), { type: "compaction" }, turnStart[1] ?? expect.unreachable()])).toEqual(moved({ compacted: true }))
     // Past the lifetime the cache was gone on either login: the lapse says why.
     expect(causeOf(timeline, 30_000)).toEqual({ _tag: "Paused", ms: MINUTE })
     // A step whose login the pool did not record is no evidence of a move.
     expect(causeOf([step("a", 0, { prompt: 40_000, read: 0, write: 40_000 }, { login: "cred_1" }), step("b", MINUTE, { prompt: 40_000, read: 0, write: 40_000 })])).toEqual({
       _tag: "PrefixChanged",
     })
+  })
+
+  test("compacted on the warm login before a move: the summary request reads the cache there, the step after it on the new login names both", () => {
+    const next: Opener = { id: "msg_next", kind: "prompt" }
+    const timeline: Timeline = [
+      step("a", 0, { prompt: 211_000, read: 205_000, write: 6_000 }, { login: "cred_1" }),
+      // The summary request names no login: it went where the cache was.
+      step("summary", MINUTE, { prompt: 211_000, read: 211_000, write: 0 }, { compaction: true }),
+      { type: "compaction" },
+      step("b", MINUTE + 30_000, { prompt: 30_000, read: 0, write: 30_000 }, { login: "cred_2", opener: next }),
+    ]
+    expect(scan(timeline).map((miss) => [miss.stepID, miss.missedTokens, resolve(miss, FIVE_MINUTES)?.cause])).toEqual([
+      ["b", 30_000, moved({ compacted: true })],
+    ])
   })
 
   test("a model switch outranks a login move", () => {

@@ -68,7 +68,7 @@ describe("judge", () => {
       change: { segment: "system[1] ¶4", offsetTokens: 3_100 },
     })
     expect(causeOf({ b: { messageID: "b", cause: "unchanged" } })?.cause).toEqual({ _tag: "Lost" })
-    expect(causeOf({ b: { messageID: "b", cause: "login" } })?.cause).toEqual({ _tag: "LoginMoved" })
+    expect(causeOf({ b: { messageID: "b", cause: "login" } })?.cause).toEqual({ _tag: "LoginMoved", compacted: false, midTurn: false })
     // The row reads the server's segment.
     expect(judge(TIMELINE, [], hour, () => undefined, (stepID) => (stepID === "b" ? { messageID: "b", cause: "prefix", change } : undefined))[0]?.row).toBe(
       "cache miss · 48k tokens · $0.27 · prefix changed at system[1] ¶4, 3k tokens in",

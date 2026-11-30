@@ -11,6 +11,9 @@ const miss = (missedTokens: number, cause: Cause): Miss => ({
   cause,
 })
 
+/** The pool's move to another login: after a compaction, within one turn. */
+const moved = (compacted: boolean, midTurn: boolean): Cause => ({ _tag: "LoginMoved", compacted, midTurn })
+
 describe("formatting", () => {
   test("tokens and ages", () => {
     expect([850, 1_400, 48_000, 1_200_000, 2_000_000].map(formatTokens)).toEqual(["850", "1k", "48k", "1.2M", "2M"])
@@ -26,7 +29,9 @@ describe("missText", () => {
         [{ _tag: "PrefixChanged" }, "cache miss · 48k tokens · $0.31 · prefix changed inside the cache lifetime"],
         [{ _tag: "Compaction", request: false }, "cache miss · 48k tokens · $0.31 · a compaction rewrote the prefix"],
         [{ _tag: "Compaction", request: true }, "cache miss · 48k tokens · $0.31 · the compaction request missed the cached prefix"],
-        [{ _tag: "LoginMoved" }, "cache miss · 48k tokens · $0.31 · the pool moved it to another login"],
+        [moved(false, false), "cache miss · 48k tokens · $0.31 · the pool moved it to another login"],
+        [moved(false, true), "cache miss · 48k tokens · $0.31 · the pool moved it to another login mid-turn"],
+        [moved(true, false), "cache miss · 48k tokens · $0.31 · compacted before the pool moved it to another login"],
         [{ _tag: "Response", ms: 360_000 }, "cache miss · 48k tokens · $0.31 · expired during a 6m response"],
         [{ _tag: "Tool", toolName: "shell", ms: 360_000 }, "cache miss · 48k tokens · $0.31 · expired during a 6m shell call"],
         [{ _tag: "Approval", ms: 420_000 }, "cache miss · 48k tokens · $0.31 · expired waiting 7m for approval"],
@@ -57,7 +62,7 @@ describe("shortCause", () => {
       [{ _tag: "PrefixChanged", change: { segment: "tool shell", offsetTokens: 0 } }, "prefix at tool shell"],
       [{ _tag: "Lost" }, "cache lost"],
       [{ _tag: "Compaction", request: true }, "compaction"],
-      [{ _tag: "LoginMoved" }, "login moved"],
+      [moved(false, false), "login moved"],
       [{ _tag: "Response", ms: 1 }, "expired"],
       [{ _tag: "Tool", toolName: "shell", ms: 1 }, "expired"],
       [{ _tag: "Approval", ms: 1 }, "expired"],

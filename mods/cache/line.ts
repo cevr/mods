@@ -46,6 +46,8 @@ export const causeText = (cause: Cause): string => {
     case "Compaction":
       return cause.request ? "the compaction request missed the cached prefix" : "a compaction rewrote the prefix"
     case "LoginMoved":
+      if (cause.compacted) return "compacted before the pool moved it to another login"
+      if (cause.midTurn) return "the pool moved it to another login mid-turn"
       return "the pool moved it to another login"
     case "Response":
       return `expired during a ${formatAge(cause.ms)} response`

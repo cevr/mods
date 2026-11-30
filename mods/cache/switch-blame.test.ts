@@ -52,6 +52,7 @@ describe("miss.ts resolve: the step after a compaction", () => {
         explicitCache: pick(true, false),
         compaction: "after",
         loginMoved: pick(true, false),
+        midTurn: false,
         lapse: Causes.Idle({ ms: 0 }),
       }
       const lifetime = pick(Option.none<number>(), Option.some(5 * MINUTE), Option.some(HOUR))
@@ -70,6 +71,7 @@ describe("miss.ts resolve: the step after a compaction", () => {
       modelSwitch: true,
       explicitCache: true,
       loginMoved: false,
+      midTurn: false,
       lapse: Causes.Idle({ ms: 0 }),
     }
     expect(resolve(base, HOUR)?.cause._tag).toBe("ModelSwitch")
@@ -115,6 +117,7 @@ describe("miss.ts resolve: a switch past the cache's lifetime", () => {
         modelSwitch: true,
         explicitCache: pick(true, false),
         loginMoved: pick(true, false),
+        midTurn: false,
         lapse: pick<Cause>(Causes.Idle({ ms: lifetime }), Causes.Paused({ ms: lifetime }), Causes.Child({ ms: lifetime })),
         ...pick({}, { compaction: "request" as const }, { compaction: "after" as const }),
       }
@@ -139,6 +142,7 @@ describe("miss.ts resolve: a switch past the cache's lifetime", () => {
       modelSwitch: true,
       explicitCache: true,
       loginMoved: false,
+      midTurn: false,
       lapse: Causes.Idle({ ms: 2 * HOUR }),
     }
     expect(resolveOver(base, Option.none())?.cause._tag).toBe("ModelSwitch")
