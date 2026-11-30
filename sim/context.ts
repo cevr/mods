@@ -66,6 +66,7 @@ export const OPERATIONS = [
   "session.update",
   "session.move",
   "session.switchModel",
+  "session.switchAgent",
   "model.list",
   "model.default",
   "provider.list",
@@ -119,6 +120,7 @@ const SwitchModelInput = Schema.Struct({
   sessionID: Schema.String,
   model: Schema.Struct({ providerID: Schema.String, id: Schema.String, variant: Schema.optional(Schema.String) }),
 })
+const SwitchAgentInput = Schema.Struct({ sessionID: Schema.String, agent: Schema.String })
 const ListInput = Schema.Struct({
   parentID: Schema.optional(Schema.NullOr(Schema.String)),
   directory: Schema.optional(Schema.String),
@@ -589,6 +591,11 @@ export const contextFor = (host: Host, loaded: Loaded, instance: number, plugin:
         SwitchModelInput,
         "session.switchModel",
       )(input).pipe(Effect.flatMap((parsed) => host.sessionOr(parsed.sessionID).pipe(Effect.flatMap((found) => host.switchModel(found, parsed.model))))),
+    switchAgent: <I>(input: I) =>
+      parse(
+        SwitchAgentInput,
+        "session.switchAgent",
+      )(input).pipe(Effect.flatMap((parsed) => host.sessionOr(parsed.sessionID).pipe(Effect.flatMap((found) => host.switchAgent(found, parsed.agent))))),
   }
 
   /** The directory a catalog read is of: the one it names, else the plugin's. */

@@ -9,8 +9,10 @@
 // The system parts start as the host's instructions, then the session's
 // agent's own prompt when it has one. A compaction's event carries its
 // conversation as `messages`: a hook may add messages after it, which the
-// request reads before its summary prompt (`LAW.compaction`). The other
-// requests' conversation, and every request's generation options and tool
+// request reads before its summary prompt (`LAW.compaction`). A primary
+// request's `context` event carries its conversation too, for a hook to read
+// or put back as it was; a change to it is not modelled (`editedOf`). A
+// title's conversation, and every request's generation options and tool
 // definitions, are not modelled: a hook that reads one is an unmodelled reach,
 // so the world's next operation fails naming it.
 
@@ -34,7 +36,7 @@ export interface SystemInput {
   readonly agent: string
   readonly model: { readonly providerID: string; readonly id: string }
   system: Array<SystemPart>
-  /** A compaction's conversation, in the wire's form, and the messages its hooks add after it; on no other event. */
+  /** A compaction's or a primary request's conversation, in the wire's form, and the messages a compaction's hooks add after it; on no title. */
   messages?: Array<unknown>
 }
 
@@ -54,7 +56,7 @@ export const eventOf = (
   conversation: ReadonlyArray<unknown>,
 ): SystemInput => {
   const event: SystemInput = { ...scope, system: [BASE_SYSTEM, prompt].values().filter((text) => text !== "").map((text) => ({ type: "text" as const, text })).toArray() }
-  if (hook === "compaction") event.messages = [...conversation]
+  if (hook === "compaction" || hook === "context") event.messages = [...conversation]
   for (const [field, empty] of Object.entries(UNMODELLED).filter(([field]) => !(field in event)))
     Object.defineProperty(event, field, {
       enumerable: false,
@@ -64,6 +66,12 @@ export const eventOf = (
       },
     })
   return event
+}
+
+/** Whether a primary request's hooks changed its conversation (a message replaced, added or removed): the world does not model that. */
+export const editedOf = (event: SystemInput, conversation: ReadonlyArray<unknown>): boolean => {
+  const messages = event.messages ?? []
+  return messages.length !== conversation.length || messages.some((message, index) => message !== conversation[index])
 }
 
 /** The system parts' texts, as a request carries them. */

@@ -1193,6 +1193,7 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
       const conversation = contextOf(session).flatMap(wireOf)
       const prompted = System.eventOf(scope, System.HOOK_OF[kind], reached, agentFor(session).system ?? "", conversation)
       yield* runRequestHooks(System.HOOK_OF[kind], session, prompted)
+      if (kind === "primary" && System.editedOf(prompted, conversation)) reached("session.hook(context).messages edited")
       const system = System.textsOf(prompted)
       const added = Arr.filter([prompted], () => kind === "compaction")
         .flatMap((event) => event.messages ?? [])
@@ -1854,6 +1855,26 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
       return publish({ type: "session.model.selected", data: { sessionID: session.id, model: next, previous: { ...previous } } })
     })
 
+  /**
+   * The session's agent selected (packages/core/src/session/session.ts `switchAgent`): the agent it runs as already
+   * changes nothing; another publishes `session.agent.selected` with the one before, `session.get` names it from then
+   * on, and the next request runs as it. Its model stays. The catalog is not checked.
+   */
+  const switchAgent = (session: Session, agent: string) =>
+    Effect.suspend(() => {
+      const previous = requestAgent(session)
+      if (previous === agent) return Effect.void
+      const data = Option.match(Option.liftPredicate(session.agent, () => session.named), {
+        onNone: () => ({ sessionID: session.id, agent }),
+        onSome: (stored) => ({ sessionID: session.id, agent, previous: stored }),
+      })
+      session.agent = agent
+      session.named = true
+      touch(session)
+      record("agent-selected", { sessionID: session.id, agent, previous })
+      return publish({ type: "session.agent.selected", data })
+    })
+
   /** The session's next compaction fails after its request (a world fault). */
   const failNextCompaction = (session: Session) =>
     Effect.sync(() => {
@@ -2154,6 +2175,7 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
     skills,
     compact,
     switchModel,
+    switchAgent,
     failNextCompaction,
     forgetLifetime,
     createSession,

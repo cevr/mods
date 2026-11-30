@@ -1559,6 +1559,52 @@ export const LAWS: ReadonlyArray<Law> = [
       }),
   },
   {
+    name: LAW.switchAgent,
+    operations: ["agent.transform", "session.switchAgent", "session.create", "session.get", "session.prompt", "session.hook", "event.subscribe"],
+    check: (ctx, probe) =>
+      Effect.gen(function* () {
+        const agent = "law-switched"
+        yield* ctx.agent.transform((editor) =>
+          editor.update(agent, (entry) => {
+            entry.description = "law: an agent a session switches to"
+            entry.mode = "primary"
+          }),
+        )
+        yield* settle
+        const sol = { providerID: Provider.ID.make("sim"), id: Model.ID.make(LAW_SOL.id) }
+        const session = yield* ctx.session.create({ title: "law", model: sol })
+        const asked = yield* Ref.make<ReadonlyArray<string>>([])
+        yield* ctx.session.hook("model.request", (event) =>
+          Effect.when(
+            Ref.update(asked, (all) => [...all, `${event.agent} ${event.model.id}`]),
+            Effect.succeed(event.sessionID === session.id && event.kind === "primary"),
+          ),
+        )
+        const selected = yield* Ref.make<ReadonlyArray<string>>([])
+        yield* Effect.forkScoped(
+          ctx.event.subscribe({ types: ["session.agent.selected"] }).pipe(
+            Stream.runForEach((event) =>
+              Effect.when(Ref.update(selected, (all) => [...all, String(event.data.agent)]), Effect.succeed(event.data.sessionID === session.id)),
+            ),
+          ),
+          { startImmediately: true },
+        )
+        yield* ctx.session.switchAgent({ sessionID: session.id, agent: Agent.ID.make(agent) })
+        yield* waitFor(Ref.get(selected).pipe(Effect.map((all) => all.length > 0)), "switchAgent published no session.agent.selected")
+        const info = yield* ctx.session.get({ sessionID: session.id })
+        yield* ensure(info.agent === agent, `get answers the agent ${String(info.agent)}`)
+        yield* ensure(info.model?.id === LAW_SOL.id, `the switch changed the model to ${info.model?.providerID}/${info.model?.id}`)
+        // The same agent again changes nothing.
+        yield* ctx.session.switchAgent({ sessionID: session.id, agent: Agent.ID.make(agent) })
+        yield* settle
+        const events = (yield* Ref.get(selected)).join(",")
+        yield* ensure(events === agent, `the selections published were ${events}`)
+        yield* probe.turn(session.id, ctx.session.prompt({ sessionID: session.id, text: "law: after the switch" }))
+        const requests = (yield* Ref.get(asked)).join(",")
+        yield* ensure(requests === `${agent} ${LAW_SOL.id}`, `the requests went as ${requests}`)
+      }),
+  },
+  {
     name: LAW.wake,
     operations: ["session.hook", "session.prompt", "session.synthetic", "session.switchModel"],
     check: (ctx, probe) =>
