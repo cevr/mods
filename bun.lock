@@ -164,6 +164,7 @@
       "name": "@dotfiles/opencode-cmd-pool",
       "version": "0.0.0",
       "dependencies": {
+        "@dotfiles/opencode-anthropic-auth": "workspace:*",
         "@dotfiles/opencode-pool": "workspace:*",
         "@dotfiles/opencode-questions": "workspace:*",
         "@dotfiles/opencode-status": "workspace:*",

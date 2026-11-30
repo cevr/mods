@@ -1515,7 +1515,11 @@ The model, in the domain files at `mods/pool`'s root:
   refreshes a token five minutes (plus up to two, fixed per label) before
   it expires, serves a still-good token when the refresh cannot happen
   now, spaces trades from one store three seconds apart, and gives the
-  usage sweep a read that never refreshes (`peek`).
+  usage sweep a read that never refreshes (`peek`). A login whose refresh
+  token was refused is signed in again with `bun opencode/cmd/pool/signin.ts
+  [label]` (from the dotfiles checkout, on each host; no gent): it lists the
+  accounts that need it by email and writes each new sign-in through the
+  store.
 
 The aggregate stores folded state, not events: no one reads its history.
 The ledger keeps its holds, readings and session caches under

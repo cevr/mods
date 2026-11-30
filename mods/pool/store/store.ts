@@ -189,6 +189,58 @@ export class StoreUnreadable extends Schema.TaggedError<StoreUnreadable>()("Stor
   message: Schema.String,
 }) {}
 
+/** A sign-in of another account than the one the label holds: nothing was written. Names emails, never a token. */
+export class StoreWrongAccount extends Schema.TaggedError<StoreWrongAccount>()("StoreWrongAccount", {
+  label: Schema.String,
+  expected: Schema.String,
+  signedIn: Schema.String,
+}) {}
+
+/** A store account as a sign-in shows it: its label, the email its sign-in named, its stamps and refusal; never a token. */
+export interface StoreAccount {
+  readonly label: string
+  readonly email: Option.Option<string>
+  readonly signedInAt: Option.Option<number>
+  readonly expires: number
+  /** Since when the token endpoint has refused its refresh token, while the slot still holds it. */
+  readonly refused: Option.Option<number>
+}
+
+/** A new sign-in's login, as the token endpoint granted it, and the account the grant named, when it named one. */
+export interface StoreSignIn {
+  readonly access: string
+  readonly refresh: string
+  readonly expires: number
+  readonly accountId: Option.Option<string>
+  readonly email: Option.Option<string>
+  /** When it signed in (epoch ms): the slot's `signedInAt`. */
+  readonly signedInAt: number
+}
+
+/** The metadata of an account the store holds the tokens of, as gent writes it. */
+const STORE_OWNED = { owner: "gent" }
+
+/** A sign-in's slot file, in the field order gent writes; `accountId` is null when the grant named none, as a refresh writes it. */
+const SignInSlot = Schema.TaggedStruct("Oauth", {
+  type: Schema.Literal("oauth"),
+  access: Schema.String,
+  refresh: Schema.String,
+  expires: Schema.Finite,
+  accountId: Schema.NullOr(Schema.String),
+  metadata: Schema.Record(Schema.String, Schema.String),
+  signedInAt: Schema.Finite,
+})
+const encodeSignIn = Schema.encodeSync(Schema.fromJsonString(SignInSlot))
+
+/** The email a sign-in named, kept in its metadata. */
+const emailOf = (stored: StoredOAuth): Option.Option<string> =>
+  Option.filter(
+    Option.flatMap(Option.fromNullishOr(stored.metadata), (metadata) => Option.fromNullishOr(metadata["email"])),
+    (email) => email !== "",
+  )
+
+const sameEmail = (left: string, right: string) => left.trim().toLowerCase() === right.trim().toLowerCase()
+
 const failure = (kind: StoreFailureKind, message: string, retryAt?: number) =>
   new StoreCredentialError({ kind, message, ...(retryAt === undefined ? {} : { retryAt }) })
 
@@ -800,6 +852,80 @@ export class SlotStoreSource {
       return lost
     }),
   )
+
+  /**
+   * Every account signed in to the store, by label: the email its sign-in named (`metadata.email`), when it signed in,
+   * when its token expires, and since when the endpoint has refused its refresh token. Never a token.
+   */
+  readonly accounts: Effect.Effect<ReadonlyArray<StoreAccount>, StoreUnreadable> = Effect.suspend(() =>
+    Effect.gen({ self: this }, function* (this: StoreSource) {
+      const listed = yield* this.listing
+      const labels = listed.accounts.flatMap((credentialID) => Option.toArray(Option.fromNullishOr(this.labelOf(credentialID))))
+      const accounts: Array<StoreAccount> = []
+      for (const label of labels) {
+        const held = yield* this.owned(label, yield* this.read(label)).pipe(Effect.option)
+        if (Option.isNone(held)) continue
+        const stored = held.value
+        const refused = yield* this.refusalOf(label, stored)
+        accounts.push({
+          label,
+          email: emailOf(stored),
+          signedInAt: Option.fromNullishOr(stored.signedInAt),
+          expires: stored.expires,
+          refused: Option.map(refused, (refusal) => refusal.since),
+        })
+      }
+      return accounts
+    }),
+  )
+
+  /**
+   * Write a new sign-in to `label` under the store's lock, in the store's format: its tokens, the account the grant
+   * named, the label's metadata (an owner, and the grant's email) and `signedInAt`. A running server reads it at its
+   * next request, and the label's refusal no longer stands (the file holds another refresh token). When the label
+   * already names an email and the grant names another, nothing is written: `StoreWrongAccount`. A label that holds
+   * a login the store does not own (Claude Code's) is left alone.
+   */
+  signInEffect(label: string, login: StoreSignIn): Effect.Effect<void, StoreCredentialError | StoreUnreadable | StoreWrongAccount> {
+    return serialized(
+      this.state,
+      this.locked(
+        Effect.gen({ self: this }, function* (this: StoreSource) {
+          if (!SLOT.test(label) || label === "default") return yield* failure("not-owned", `"${label}" is not a store label`)
+          const prior = yield* this.owned(label, yield* this.read(label)).pipe(
+            Effect.map(Option.some),
+            Effect.catchIf(
+              (error): error is StoreCredentialError => error._tag === "StoreCredentialError" && error.kind === "signed-out",
+              () => Effect.succeed(Option.none<StoredOAuth>()),
+            ),
+          )
+          const known = Option.flatMap(prior, emailOf)
+          const wrong = Option.filter(
+            Option.zipWith(known, login.email, (expected, signedIn) => ({ expected, signedIn })),
+            ({ expected, signedIn }) => !sameEmail(expected, signedIn),
+          )
+          if (Option.isSome(wrong)) return yield* new StoreWrongAccount({ label, ...wrong.value })
+          const kept = Option.getOrElse(Option.flatMap(prior, (stored) => Option.fromNullishOr(stored.metadata)), () => STORE_OWNED)
+          const metadata = Option.match(login.email, { onNone: () => kept, onSome: (email) => ({ ...kept, email }) })
+          const content = encodeSignIn(SignInSlot.make({
+            type: "oauth",
+            access: login.access,
+            refresh: login.refresh,
+            expires: login.expires,
+            accountId: Option.getOrNull(login.accountId),
+            metadata,
+            signedInAt: login.signedInAt,
+          }))
+          yield* this.files.write(this.file(label), content).pipe(
+            Effect.mapError(() => failure("persist", `The store account "${label}" signed in but its file could not be written; sign in again`)),
+          )
+          this.state.pending.delete(label)
+          this.state.rejected.delete(label)
+          this.state.refused.delete(label)
+        }),
+      ),
+    )
+  }
 
   /** How this store's trades have gone since the endpoint last answered one. */
   readonly refreshes: Effect.Effect<StoreRefreshRecord> = Effect.sync(() => ({

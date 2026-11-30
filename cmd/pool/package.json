@@ -8,6 +8,7 @@
     "./server": "./server.ts"
   },
   "dependencies": {
+    "@dotfiles/opencode-anthropic-auth": "workspace:*",
     "@dotfiles/opencode-pool": "workspace:*",
     "@dotfiles/opencode-questions": "workspace:*",
     "@dotfiles/opencode-status": "workspace:*"

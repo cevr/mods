@@ -176,6 +176,15 @@ export const COMMANDS: ReadonlyArray<Command> = [
       },
     ],
   },
+  // A sign-in reads a pasted code: on an empty store it signs nothing in and says so.
+  {
+    path: "cmd/pool/signin.ts",
+    packages: ["effect", "@effect/platform-bun"],
+    probes: [
+      { args: ["--nope"], exit: 2, says: "usage: bun cmd/pool/signin.ts" },
+      { args: ["--dir", "$SCRATCH/pool-auth"], exit: 0, says: "No store account needs a sign-in." },
+    ],
+  },
   // Its commands drive Rex, a separate prerequisite: outside a Rex pane it refuses.
   { path: "cmd/rex/show.ts", packages: ["effect", "pele"], probes: [{ args: [], exit: 2, says: "rex-show: no command" }] },
   // Without its settings it gives up before any step.
