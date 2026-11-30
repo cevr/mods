@@ -411,6 +411,8 @@ interface ModelResolveInput {
   readonly kind: Kind
   readonly step?: RouteStep
   defer?: Refusal
+  /** Compact before this Step's request (the fork's `SessionModelResolve.compact`): once per Step. */
+  compact?: true
 }
 
 interface SocketSendInput {
@@ -793,6 +795,8 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
   const models: Array<CatalogModel> = [...(options.models ?? [SIM_MODEL])]
   /** The sessions whose next compaction fails (a world fault), by id. */
   const failing = new Set<string>()
+  /** The Steps a routing hook's `compact` was honored for: the fork's runner honors it once per Step. */
+  const forced = new Set<string>()
   const model = options.model ?? MODEL
   const state = { up: true, counter: 0 }
   /** The faults a test put into the host (sim/faults.ts). */
@@ -1077,7 +1081,7 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
 
   /** Keep the same primary Step across the unsent retries of one turn. */
   const routeStep = (session: Session, kind: Kind, attempt: number) => Option.filter(
-    Option.some({ id: `${session.id}:${session.messages.length}`, attempt }),
+    Option.some({ id: `${session.id}:${session.messages.filter((message) => message.type !== "compaction").length}`, attempt }),
     () => options.sendRefusal === true && kind === "primary",
   )
   const stepField = (session: Session, kind: Kind, attempt: number) =>
@@ -1169,11 +1173,20 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
    */
   const attempt = (session: Session, kind: Kind, extra = "", number = 1) =>
     Effect.gen(function* () {
+      // A Step a hook asks to compact first (`compact`, once per Step): an automatic compaction whatever the context's
+      // size, then routing again on the compacted history; one that fails leaves the request to go uncompacted (the
+      // fork's runner/llm.ts `force`).
+      for (let routing = number; ; routing += 1) {
+        const route: ModelResolveInput = { sessionID: session.id, agent: requestAgent(session), model: requestModel(session), kind, ...stepField(session, kind, routing) }
+        yield* runRequestHooks("experimental.model.resolve", session, route)
+        const hold = Option.filter(Option.fromUndefinedOr(route.defer), () => Option.isSome(Option.fromUndefinedOr(route.step)))
+        if (Option.isSome(hold)) return { outcome: deferred(hold.value), startedAt: runtime.now() }
+        const ask = Option.filter(Option.fromUndefinedOr(route.step), (step) => route.compact === true && !forced.has(step.id))
+        if (Option.isNone(ask)) break
+        forced.add(ask.value.id)
+        yield* compaction(session, { id: mint("msg_"), type: "compaction", reason: Option.some("auto"), resume: true })
+      }
       const scope = { sessionID: session.id, agent: requestAgent(session), model: requestModel(session) }
-      const route: ModelResolveInput = { ...scope, kind, ...stepField(session, kind, number) }
-      yield* runRequestHooks("experimental.model.resolve", session, route)
-      const hold = Option.filter(Option.fromUndefinedOr(route.defer), () => Option.isSome(Option.fromUndefinedOr(route.step)))
-      if (Option.isSome(hold)) return { outcome: deferred(hold.value), startedAt: runtime.now() }
       // A compaction's hooks see the conversation it summarizes and may add messages after it, which the request
       // carries before its own words (the summary prompt); each added message is read as a request message, and one of
       // another shape adds no text.
@@ -1507,7 +1520,7 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
     })
 
   /** A compaction: the held summary, else a `compaction` request (its hook may add messages, `attempt`); then its completed message. */
-  const compaction = (session: Session, item: Extract<InboxItem, { type: "compaction" }>) =>
+  const compaction = (session: Session, item: Extract<InboxItem, { type: "compaction" }>): Effect.Effect<void> =>
     Effect.gen(function* () {
       let reason: Reason = "manual"
       if (options.compactionReason !== false) reason = Option.getOrElse(item.reason, (): Reason => "manual")
