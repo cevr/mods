@@ -41,10 +41,10 @@ const deepReport = (red: number): DeepReport => ({
 /** Steps answering `outcome`, recording each call; the deep run answers `deep` (default green), and a merge moves the fork when `moved`. */
 const stand = (
   outcome: Outcome | undefined,
-  options: { readonly host?: string; readonly work?: ForkWork; readonly deep?: Option.Option<DeepReport>; readonly after?: Option.Option<DeepReport>; readonly moved?: boolean } = {},
+  options: { readonly host?: string; readonly work?: ForkWork; readonly deep?: Option.Option<DeepReport>; readonly after?: Option.Option<DeepReport>; readonly moved?: boolean; readonly laws?: boolean } = {},
 ) => {
   const calls: Array<string> = []
-  const { deep = Option.some(deepReport(0)) } = options
+  const { deep = Option.some(deepReport(0)), laws = true } = options
   // The deep runs' reports in turn: the first `deep`, every later one `after` (default `deep`).
   const after = Option.getOrElse(Option.fromUndefinedOr(options.after), () => deep)
   let runs = 0
@@ -68,6 +68,10 @@ const stand = (
       return { report: (runs === 1 && deep) || after, log: "/logs/head" }
     },
     checkout: () => CHECKOUT,
+    laws: () => {
+      calls.push("laws")
+      return laws
+    },
     refresh: () => {
       calls.push("refresh")
       return "upstream.json: 0 commits past the fork's checkout."
@@ -128,7 +132,7 @@ const expectedOf = (each: Case) => {
     (each.colour === "red" && [HELD]) ||
     afterMerge
   return {
-    calls: [deepCall, ...((merges && upstreamCalls) || []), ...((merges && moved && [deepCall, "head"]) || [])],
+    calls: ["laws", deepCall, ...((merges && upstreamCalls) || []), ...((merges && moved && [deepCall, "head"]) || [])],
     lines: [...{ green: GREEN, red: RED }[each.colour], ...tail],
   }
 }
@@ -149,7 +153,7 @@ describe("the post-land step", () => {
     Effect.gen(function* () {
       const { steps, calls } = stand({ kind: "up-to-date" }, { host: "bite-cristian" })
       expect(afterGreen(yield* report(steps))).toEqual(["post-land: nothing to do on bite-cristian; the fork's owner merges upstream."])
-      expect(calls).toEqual(["deep settled pool"])
+      expect(calls).toEqual(["laws", "deep settled pool"])
     }),
   )
 
@@ -157,7 +161,7 @@ describe("the post-land step", () => {
     Effect.gen(function* () {
       const { steps, calls } = stand({ kind: "up-to-date" })
       expect(afterGreen(yield* report(steps))).toEqual(UP_TO_DATE)
-      expect(calls).toEqual(["deep settled pool", "sync", "head", "merge", "refresh", "work before0000 false", "head"])
+      expect(calls).toEqual(["laws", "deep settled pool", "sync", "head", "merge", "refresh", "work before0000 false", "head"])
     }),
   )
 
@@ -197,7 +201,7 @@ describe("the post-land step", () => {
         "  log: /logs/head",
         HELD,
       ])
-      expect(calls).toEqual(["deep settled pool"])
+      expect(calls).toEqual(["laws", "deep settled pool"])
     }),
   )
 
@@ -251,7 +255,7 @@ describe("the post-land step", () => {
     )
     const held = stand(undefined)
     expect(afterGreen(await postLand(held.steps))).toEqual(["upstream: skipped; bun run daily is merging upstream now, and the next land runs this again."])
-    expect(held.calls).toEqual(["deep settled pool", "sync", "head", "merge"])
+    expect(held.calls).toEqual(["laws", "deep settled pool", "sync", "head", "merge"])
   })
 
   it.effect("only a report that needs action goes to the land, which wakes on it: a red deep run, a conflict, a red or stuck merge, fork work; never a green run", () =>
@@ -287,6 +291,17 @@ describe("the post-land step", () => {
           forkWork: action(MERGED, { work }),
         }),
       ).toEqual({ redDeep: true, noOutcome: true, redLoaded: true, redWorkbox: true, conflict: true, redMerge: true, stuck: true, forkWork: true })
+    }),
+  )
+
+  it.effect("red laws are reported first and need action, but hold nothing: the deep run and the merge still run", () =>
+    Effect.gen(function* () {
+      const { steps, calls } = stand({ kind: "up-to-date" }, { laws: false })
+      const got = yield* Effect.promise(() => reportOf(steps))
+      expect(got.action).toBe(true)
+      expect(got.text.split("\n")[0]).toStartWith("laws: RED at c0ffee000000")
+      expect(calls.slice(0, 2)).toEqual(["laws", "deep settled pool"])
+      expect(calls).toContain("merge")
     }),
   )
 

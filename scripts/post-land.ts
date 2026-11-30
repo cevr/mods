@@ -1,4 +1,5 @@
-// The dotfiles' post-land step (`rift.postLand`): after every pushed land, run the owed acceptance
+// The post-land step (`rift.postLand`): after every pushed land, run the repo laws (`gate.ts --laws`, which a
+// land's merge check never runs; a red is reported, never a block) and the owed acceptance
 // files (the deep run, `accept.ts --owed`), then merge upstream OpenCode into the fork and report the
 // fork-update work that calls for.
 //
@@ -47,6 +48,8 @@ export interface Steps {
   readonly deep: (ask: DeepAsk) => Promise<DeepRun>
   /** The commit of the checkout the step runs in (the post-land workspace at main). */
   readonly checkout: () => string
+  /** The repo laws (`bun scripts/gate.ts --laws`): whether they passed. Their output goes to the step's log. */
+  readonly laws: () => boolean
 }
 
 /** What the step asks of a deep run: the files that bound a time too (`--settled`), and how wide. */
@@ -192,10 +195,12 @@ export const reportOf = (steps: Steps, load: Load = "settled"): Promise<Report> 
 const redOf = (report: Option.Option<DeepReport>) => Option.match(report, { onNone: () => true, onSome: (read) => failedOf(read).length > 0 })
 
 const step = Effect.fn("PostLand.step")(function* (steps: Steps, load: Load) {
+  const lawsGreen = steps.laws()
+  const laws = Arr.filter([`laws: RED at ${short(steps.checkout())}: \`bun scripts/gate.ts --laws\` failed (its output is in this step's log). Reported, not a block.`], () => !lawsGreen)
   const deep = yield* Effect.promise(() => steps.deep(deepOf(load)))
   const block = Option.match(deep.report, { onNone: () => missingBlock(steps.checkout(), steps.host, deep.log), onSome: deepBlock })
   const red = redOf(deep.report)
-  const report = (lines: ReadonlyArray<string>, action: boolean): Report => ({ text: lines.join("\n"), action })
+  const report = (lines: ReadonlyArray<string>, action: boolean): Report => ({ text: [...laws, ...lines].join("\n"), action: action || !lawsGreen })
   if (load === "loaded") {
     if (!red && !Option.exists(deep.report, ranAny)) return report([], false)
     return report([...block, "upstream: waits for a settled host"], red)
@@ -263,12 +268,17 @@ if (import.meta.main) {
         })
       // Red when it wrote no outcome, as the deep block reads it.
       const code = Option.match({ onNone: () => 1, onSome: (report: DeepReport) => Math.min(1, report.files.filter((file) => file.status === "failed").length) })
-      return scriptReceipt(logs, resolve(opencode, ".."), "deep", `bun ${argv.join(" ")}`, deepRun, code).then((read) => ({
+      return scriptReceipt(logs, opencode, "deep", `bun ${argv.join(" ")}`, deepRun, code).then((read) => ({
         report: read,
         log: join(env.ACCEPT_LOGS || join(home, ".cache/opencode-accept/logs"), checkout().slice(0, 12)),
       }))
     },
     checkout,
+    laws: () => {
+      const ran = run([process.execPath, "scripts/gate.ts", "--laws"])
+      log(`${ran.stdout.toString()}${ran.stderr.toString()}`)
+      return ran.exitCode === 0
+    },
     host: hostname(),
     head: () => git("rev-parse", `refs/heads/${BRANCH}`),
     sync: () => checksLock(() => void syncFork({ fork, dryRun: false, log })),

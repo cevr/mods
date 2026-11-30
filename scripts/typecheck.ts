@@ -6,7 +6,7 @@
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs"
 import path from "node:path"
 
-const root = path.resolve(import.meta.dir, "..")
+export const root = path.resolve(import.meta.dir, "..")
 
 /** Every mods/* and cmd/* package with a tsconfig.json, relative to the workspace root. */
 export const projects = () =>
@@ -18,12 +18,12 @@ export const projects = () =>
     .concat(["sim", "sim-tui"])
     .filter((name) => existsSync(path.join(root, name, "tsconfig.json")))
 
-/** The `bun check` command that checks every project; writes the tsconfig it reads. */
-export const checkCommand = (): ReadonlyArray<string> => {
+/** The `bun check` command that checks `list` (the root is "."; by default every project); writes the tsconfig it reads. */
+export const checkCommand = (list: ReadonlyArray<string> = [".", ...projects()]): ReadonlyArray<string> => {
   const dir = path.join(root, "node_modules/.cache/gate")
   mkdirSync(dir, { recursive: true })
   const all = path.join(dir, "tsconfig.json")
-  const references = ["tsconfig.json", ...projects()].map((project) => ({ path: path.relative(dir, path.join(root, project)) }))
+  const references = list.map((project) => ({ path: path.relative(dir, path.join(root, project)) }))
   writeFileSync(all, JSON.stringify({ files: [], references }, null, 2))
   return [process.execPath, "check", "--no-script", "-b", "-p", all]
 }

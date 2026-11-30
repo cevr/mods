@@ -4459,21 +4459,29 @@ effort on whichever model it gets. No generated prompt is edited by hand.
 
 ```sh
 export OPENCODE_DEV=~/Developer/personal/.rifts/opencode/prime-look
-bun run gate              # lint, agents --check, typecheck and unit tests at once
+bun run gate              # lint, debt and typecheck at once, then the tests outside tests/, then the repo laws
 bun run accept:land       # the due land files, within 60 s; the rest owed by name (accept:affected is the same)
 bun run accept:owed       # every due file, deep ones too, no deadline
 bun run accept            # all of them, the ledger ignored
 ```
 
-`bun run gate` (`scripts/gate.ts`) links the fork, then runs five legs at
-once: oxlint, the Effect debt ratchet, `bun run agents -- --check`, `bun check` over the root and
-every `mods/*` and `cmd/*` project, and the unit tests (every `*.test.ts`
-outside `tests/`) with `bun test --parallel`. A unit test file that passed is
-skipped while the key over what it reaches is unchanged: its package, the
-packages its `package.json` depends on, and the shared inputs (the root
-manifest, lock file, bunfig, tsconfig, the lint policy, the gate's scripts, Bun's version and
-the fork's commit, diff and lock file). `scripts/reach.ts` derives that
-reach; `bun scripts/gate.ts --all` ignores the cache.
+`bun run gate` (`scripts/gate.ts`) links the fork, then runs oxlint, the
+Effect debt ratchet and `bun check` over the root and every project at once,
+then every `*.test.ts` outside `tests/` with `bun test --parallel=4`, then the
+repo laws (`bun scripts/gate.ts --laws`): the tests about the repository or
+about other tests, listed in `bunfig.toml`'s `pathIgnorePatterns`, so a plain
+`bun test` never runs them.
+
+A land's merge check, `bun scripts/gate.ts --merge <base>`
+(`scripts/merge-check.ts`), checks what changed: oxlint and the debt ratchet
+over the changed files, the typecheck of the changed packages and of those
+that depend on them, and only the tests the change affects:
+`bun test --changed=<base>` (the tests whose imports reach a changed file),
+then the tests that cannot be seen by import: every test of a package that
+depends, through `package.json`, on a changed package; every `// @reads all`
+test of a changed package; every test whose narrow `// @reads <glob>` matches
+a changed path. A docs-only change runs no test. The laws never run there;
+the post-land step runs them, and a red law is reported, never a block.
 
 The acceptance tests in `tests/` run real OpenCode, so they are not in the
 gate. Each file runs as its own `bun test`, in a process group of its own, and
@@ -4493,9 +4501,6 @@ flags. A skipped test means no pass unless the file declares it with
 tests may skip, as long as one ran (`tests/idle-compact.test.ts` runs one of
 two cases by the fork's version). An undeclared skip, or any skip without
 `OPENCODE_DEV`, is owed.
-Inputs outside `opencode/` are in no key: `tests/orchestrate.test.ts` reads
-`../skills/orchestrate`, so a skill change reaches it only through the 24 h
-expiry.
 
 A file's tier is in its own text. A file marked `// accept: one at a time
 (<why>)` (it asserts an upper bound on a time, rate or CPU: a duration, that
@@ -4593,9 +4598,8 @@ real OpenCode. The overrides come out when opencode-drive publishes a peer that
 admits the root's `effect`. The kept rules are the 20 recommended rules it had
 no finding of, and `requireSuppressionReason` (a suppression names its rule
 and gives a reason after ` -- `). Rules enabled since, each once its findings
-were fixed, with a generated test over the real config: `noTestGlobals` (no
-test writes the process's env or globals; `scripts/effect-isolation.test.ts`),
-and `noReduceAccumulatorCopy`, `preferEffectFn`, `preferPredicateIsTagged` and
+were fixed: `noTestGlobals` (no test writes the process's env or globals),
+and, each with a generated test over the real config, `noReduceAccumulatorCopy`, `preferEffectFn`, `preferPredicateIsTagged` and
 `requireNamedEffectFn` (a reducer builds its own local list, a spanned
 generator is a named `Effect.fn`, a check of several tags is
 `Predicate.isTagged`, and every `Effect.fn` has a stable name;
@@ -4678,7 +4682,6 @@ its reason, and only for a capability no installed Effect service offers:
 | --- | --- | --- |
 | `scripts/effect-debt.ts` | `noGlobals`, `noNodeBuiltinImport` | the lint subprocess adapter: the root has no Effect platform layer, so it spawns git and oxlint with `Bun.spawn` and reads and writes files itself |
 | `scripts/effect-debt.test.ts` | `noEffectRunInTests`, `noNodeBuiltinImport` | the Bun test bridge (no Effect test runner is installed) and a real-process harness building throwaway workspaces |
-| `scripts/effect-isolation.test.ts` | `noEffectRunInTests`, `noNodeBuiltinImport` | the Bun test bridge, and a real-process harness building throwaway lint workspaces and child `bun test` runs |
 | `scripts/effect-small-rules.test.ts` | `noEffectRunInTests`, `noNodeBuiltinImport` | the Bun test bridge, and a real-process harness building throwaway lint workspaces for real oxlint runs |
 | `scripts/effect-domain-policy.test.ts` | `noEffectRunInTests`, `noNodeBuiltinImport` | the Bun test bridge, and a real-process harness building throwaway lint workspaces from the real configs and legacy files for real oxlint runs |
 | `scripts/effect-process-policy.test.ts` | `noEffectRunInTests`, `noNodeBuiltinImport` | the Bun test bridge, and a real-process harness building throwaway lint workspaces from the real config for real oxlint runs |

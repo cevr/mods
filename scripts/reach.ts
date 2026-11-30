@@ -38,7 +38,7 @@ import { projectReadChecker } from "./test-read-project.ts"
 import { isAcceptInput, packageOf } from "./test-population.ts"
 export { matchingReads, readsOf } from "./read-declarations.ts"
 export { ACCEPT_SHARED, acceptKey, acceptSharedFrom } from "./accept-key.ts"
-export { acceptanceTests, checkedTests, isAcceptInput, mergeScriptTests, packageOf, unitTests, workboxTestFiles } from "./test-population.ts"
+export { acceptanceTests, isAcceptInput, packageOf } from "./test-population.ts"
 
 export const ROOT = path.resolve(import.meta.dir, "..")
 

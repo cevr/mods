@@ -338,7 +338,7 @@ const assertWitnessCases = <const Key extends string>(
   expect(completed, "witness cases completed").toEqual([...required])
 }
 
-// Mirrors of the coverage registry, checked by scripts/sim-coverage.test.ts.
+// Mirrors of the coverage registry.
 const RENDER_BOUNDS = [0, 199] as const
 const NEXT_LAW = [0, 10, "land", "verify"] as const
 const renderName = (index: number) => `render ${index}: eight land calls and a missing-purpose hint`

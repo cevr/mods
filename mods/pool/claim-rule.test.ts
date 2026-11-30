@@ -35,7 +35,7 @@ const assertWitnessCases = <const Key extends string>(
   expect(completed, "witness cases completed").toEqual([...required])
 }
 
-// Mirrors of the coverage registry, checked by scripts/sim-coverage.test.ts.
+// Mirrors of the coverage registry.
 const POOL_LAW = [[0, 20, "forecast", "expiry"], [0, 100, "room", "exhaustion"]] as const
 const assertPoolWitnessCases = (law: typeof POOL_LAW, table: WitnessTable<string>) =>
   assertWitnessCases(law.flatMap(([first, last, ...kinds]) => Arr.range(first, last).flatMap((index) => kinds.map((kind) => `${kind} ${index}`))), table)
