@@ -9,10 +9,10 @@
 import { Console, Data, Effect } from "effect"
 
 /** The merge drivers' one definition, from the dotfiles checkout's root: install.sh reads it too. */
-export const MERGE_DRIVERS = "opencode/merge-drivers.gitconfig"
+export const MERGE_DRIVERS = "merge-drivers.gitconfig"
 
 /** The files `.gitattributes` routes to the driver, from the dotfiles checkout's root. */
-const ROUTED = ["opencode/effect-debt.json", "opencode/.oxlintrc.effect-debt.json"]
+const ROUTED = ["effect-debt.json", ".oxlintrc.effect-debt.json"]
 
 const KEYS = ["name", "driver"]
 

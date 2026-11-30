@@ -1059,13 +1059,13 @@ describe("merge by key: two units' edits of the policy and its config merge with
 })
 
 describe("the merge driver's registration (bun run daily, and the update plugin's daily --stage)", () => {
-  const DOTFILES = path.dirname(REAL)
+  const DOTFILES = REAL
   /** A dotfiles checkout with the real driver definition; `routed` writes the real `.gitattributes`. */
   const checkout = Effect.fn("EffectDebtTest.checkout")(function* (routed: boolean) {
     const root = yield* scratch
     gitInit(root, ["-q"])
     put(root, MERGE_DRIVERS, readCheckoutFileSync(path.join(DOTFILES, MERGE_DRIVERS), "utf8"))
-    if (routed) put(root, "opencode/.gitattributes", readReal(".gitattributes"))
+    if (routed) put(root, ".gitattributes", readReal(".gitattributes"))
     return root
   })
   const configured = (root: string, key: string) => spawn(["git", "config", "--get", `merge.effect-debt.${key}`], root, CLI_TIMEOUT).pipe(Effect.map((answer) => answer.stdout.trim()))
@@ -1079,7 +1079,7 @@ describe("the merge driver's registration (bun run daily, and the update plugin'
         const root = yield* checkout(true)
         expect(yield* registerMergeDriver(root)).toBe("registered")
         expect(yield* configured(root, "name")).toBe("Effect lint policy, merged by key")
-        expect(yield* configured(root, "driver")).toBe("bun opencode/scripts/effect-debt.ts --merge %O %A %B %P || git merge-file --diff3 -L ours -L base -L theirs %A %O %B")
+        expect(yield* configured(root, "driver")).toBe("bun scripts/effect-debt.ts --merge %O %A %B %P || git merge-file --diff3 -L ours -L base -L theirs %A %O %B")
         expect([yield* configured(root, "name"), yield* configured(root, "driver")]).toEqual([yield* installed("name"), yield* installed("driver")])
         expect(yield* registerMergeDriver(root)).toBe("present")
       }),

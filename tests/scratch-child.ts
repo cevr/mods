@@ -7,7 +7,7 @@ import { checkoutRoot as ROOT, externalInput, matchingInput, scratchInput } from
 import { localTestPaths, localTestProcess, scratchRoot } from "./scratch.ts"
 
 const { resolve } = localTestPaths
-const checkout = resolve(ROOT, "..")
+const checkout = ROOT
 const physicalCheckout = localTestPaths.realpathSync(checkout)
 const gitCommands = new Set([
   "add", "branch", "check-attr", "checkout", "commit", "init", "log", "merge", "merge-base", "rev-list", "rev-parse", "status", "update-ref",

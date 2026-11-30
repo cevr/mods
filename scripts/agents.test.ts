@@ -1,3 +1,5 @@
+// @reads all
+// @reads-reason dynamically loaded module at tests/skills.ts: the installed orchestrate skill (SKILLS_DIR), which the dotfiles repo holds
 // scripts/agents.ts's orchestrator entry: its section carries SKILL.md's no-block rule word for word, and `--check`
 // fails once that line changes in the skill without `bun run agents` writing agents.json again.
 import * as BunServices from "@effect/platform-bun/BunServices"

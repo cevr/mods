@@ -1,16 +1,20 @@
-import { agentFile, ROLES } from "../../skills/orchestrate/scripts/agents.ts"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import type { Path } from "effect"
 import { OUT, renderAgents, ROOT } from "../scripts/agents.ts"
-import { readInputText, readScratchFileSync, scratchInput } from "./read-path.ts"
+import { externalInput, readInputText, readScratchFileSync, scratchInput } from "./read-path.ts"
+import { AGENTS, skillFile, skillModule } from "./skills.ts"
 
-const source = { agentFile, ROLES }
+const source = await skillModule<{ agentFile(role: string, protocol: string, safety: string): string; ROLES: Readonly<Record<string, string>> }>("orchestrate/scripts/agents.ts")
+
+const installed = (file: string) => readFileSync(externalInput(file), "utf8")
 
 /** The checked installed-source case of the same agent compiler. */
 export const checkoutAgents = (root = ROOT) => renderAgents(root, source, {
-  protocol: readInputText("../skills/orchestrate/protocol.md"),
-  safety: readInputText("../skills/loop/safety.md"),
-  skill: readInputText("../skills/orchestrate/SKILL.md"),
-  worker: readInputText("../agents/worker.md"),
+  protocol: installed(skillFile("orchestrate/protocol.md")),
+  safety: installed(skillFile("loop/safety.md")),
+  skill: installed(skillFile("orchestrate/SKILL.md")),
+  worker: installed(join(AGENTS, "worker.md")),
 })
 
 export const writtenAgents = () => readInputText(OUT)

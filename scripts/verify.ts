@@ -90,7 +90,7 @@ const PLUGINS = {
   orchestrate: plain("orchestrate"),
   status: (home: string): Entry => ({
     package: join(CMD, "status"),
-    options: { log: join(home, ".cache/orchestrate/opencode-agents.jsonl"), statusScript: resolve(OPENCODE, "../skills/orchestrate/scripts/status.ts") },
+    options: { log: join(home, ".cache/orchestrate/opencode-agents.jsonl"), statusScript: join(home, ".claude/skills/orchestrate/scripts/status.ts") },
   }),
   queue: (home: string): Entry => ({ package: join(CMD, "queue"), options: { dir: join(home, ".local/state/opencode-queue") } }),
   wake: (_home: string): Entry => ({ package: join(CMD, "wake"), options: { backstop: "off" } }),

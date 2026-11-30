@@ -19,6 +19,7 @@
 //
 // Usage: bun scripts/agents.ts [--check] [--root <dir>] [--source <orchestrate skill dir>]
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { homedir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { Array as Arr, Data, Option } from "effect"
 import { immutable } from "../mods/orchestrate/immutable.ts"
@@ -34,7 +35,8 @@ interface Compiler {
 }
 
 export const ROOT = resolve(import.meta.dir, "..")
-export const DEFAULT_SOURCE = resolve(ROOT, "../skills/orchestrate")
+/** The installed orchestrate skill (`SKILLS_DIR`, else `~/.claude/skills`), which the dotfiles repo holds. */
+export const DEFAULT_SOURCE = resolve(process.env.SKILLS_DIR || join(homedir(), ".claude/skills"), "orchestrate")
 export const WORKER = "worker"
 const WRITTEN = "Written by dotfiles opencode/scripts/agents.ts from the orchestrate skill. Edit the skill, then run `bun run agents`."
 

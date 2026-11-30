@@ -1,4 +1,5 @@
-// @reads ../agents/*.md ../skills/orchestrate/scripts/log.ts cmd/orchestrate
+// @reads all
+// @reads-reason dynamically loaded module at tests/skills.ts: the installed orchestrate skill (SKILLS_DIR), which the dotfiles repo holds
 // accept: deep (36.5 s alone on a quiet host: 1-minute load 5.3–6.2 on 12 cores; it boots real OpenCode and drives its scenario through events that take that long)
 // The orchestrate port: the role agents against the orchestrate skill they
 // come from, and a run of real OpenCode (the fork, through its SDK) on

@@ -161,7 +161,7 @@ const gate = () =>
 
 /** The whole repository's diff, expressed from opencode/ (including sibling inputs). */
 const changesSince = (base: string) =>
-  $`git -C ${path.dirname(ROOT)} diff --name-status -z -M -C ${base} HEAD --`.quiet().arrayBuffer().then((out) =>
+  $`git -C ${ROOT} diff --name-status -z -M -C ${base} HEAD --`.quiet().arrayBuffer().then((out) =>
     parseNameStatus(decodeGitPaths(out)).map(({ status, paths }) => ({ status, paths: paths.map(fromRepository) })))
 
 /** The environment the merge check's legs run in: the unit leg's, without ANTHROPIC_BASE_URL, so its tests ask no model. */
@@ -242,7 +242,7 @@ const planned = (base: string, analyzed: Option.Option<MergeAnalysis>) =>
 const fullGate = () =>
   Option.match(Option.fromUndefinedOr(ENV.RIFT_LAND_CHECK), {
     onSome: gate,
-    onNone: () => scriptReceipt(landLogs(ENV), path.resolve(ROOT, ".."), "round", "bun run gate", gate, (code) => code),
+    onNone: () => scriptReceipt(landLogs(ENV), ROOT, "round", "bun run gate", gate, (code) => code),
   })
 
 /** The argv command used by the executable and by read-only counterfactual plans. */

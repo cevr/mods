@@ -21,7 +21,7 @@ export type LinkInputs = ReadonlyMap<string, Link>
 const indexName = (entry: string) => nonempty(entry.slice(entry.indexOf("\t") + 1))
 
 const inside = (file: string) => file !== ".." && !file.startsWith("../") && !file.startsWith("/")
-const opencode = (path: Path.Path, file: string) => path.relative("opencode", file) || "."
+const opencode = (path: Path.Path, file: string) => path.normalize(file || ".")
 
 /** Read only tracked aliases. Inspect their resolution in the checked-out filesystem, not their spelling. */
 const checkoutIndex = (root: string) => Effect.gen(function* () {

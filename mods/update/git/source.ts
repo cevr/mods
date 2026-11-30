@@ -45,11 +45,7 @@ export const WORKBOX_BIN: BinScript = { path: "workbox/install-bin.sh", args: ["
 export const MAC_BIN: BinScript = { path: "local-bin.sh", args: [], from: "checkout" }
 
 /** The script a host runs once a build is proven: the workbox's on Linux, the Mac's on macOS. A checkout without it runs nothing. */
-export const binScript = (platform: string): Option.Option<BinScript> => {
-  if (platform === "linux") return Option.some(WORKBOX_BIN)
-  if (platform === "darwin") return Option.some(MAC_BIN)
-  return Option.none()
-}
+export const binScript = (_platform: string): Option.Option<BinScript> => Option.none()
 
 /** The Source contract over git in the checkout. */
 export const layer = (checkout: Checkout) => {

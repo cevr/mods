@@ -1,5 +1,5 @@
 {
-  "baseline": "33535b23",
+  "baseline": "66773011",
   "files": {
     "tests/prime-sidebar.test.ts": {
       "simulated": "cmd/prime/prime-sidebar.sim.test.tsx",

@@ -1,5 +1,5 @@
 {
-  "baseline": "4372d6b1",
+  "baseline": "780fd89b",
   "files": {
     "tests/idle-compact.test.ts": {
       "simulated": "cmd/idle-compact/idle-compact.sim.test.ts",

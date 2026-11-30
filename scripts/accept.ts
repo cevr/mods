@@ -297,8 +297,8 @@ const gitPaths = (args: ReadonlyArray<string>) => Effect.promise(() => $`git ${a
 /** The files changed since the base (committed or not, untracked too), or in the range `A..B`. */
 const changedSince = Effect.fn("Accept.changedSince")(function* (args: ReadonlyArray<string>) {
   const base = yield* baseOf(args)
-  const diff = yield* gitPaths(["-C", path.dirname(ROOT), "diff", "--name-status", "-z", "-M", "-C", base, "--"])
-  const untracked = (!base.includes("..") && (yield* gitPaths(["-C", path.dirname(ROOT), "ls-files", "-z", "--others", "--exclude-standard"]))) || ""
+  const diff = yield* gitPaths(["-C", ROOT, "diff", "--name-status", "-z", "-M", "-C", base, "--"])
+  const untracked = (!base.includes("..") && (yield* gitPaths(["-C", ROOT, "ls-files", "-z", "--others", "--exclude-standard"]))) || ""
   return { files: [...new Set([...parseNameStatus(diff).flatMap(({ paths }) => paths), ...nulFields(untracked)].map(fromRepository))], base: base.split("..")[0] || "HEAD" }
 })
 

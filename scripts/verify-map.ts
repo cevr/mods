@@ -88,8 +88,8 @@ export const undriven = (feature: Feature, suites: ReadonlyArray<string>): Reado
 /** A changed path from the repository's root, as one from opencode/; none outside opencode/. */
 export const underOpencode = (path: string): Option.Option<string> =>
   Option.map(
-    Option.filter(Option.some(path), (each) => each.startsWith("opencode/")),
-    (each) => each.slice("opencode/".length),
+    Option.some(path),
+    (each) => each,
   )
 
 /** The seeds a drive plays first: a number from the head's hash, so a head always plays the same fresh seeds and another head others. */

@@ -12,11 +12,16 @@ import { it } from "effect-bun-test"
 import agentsJson from "../../mods/orchestrate/agents.json"
 import { STEPS } from "@dotfiles/opencode-orchestrate/described"
 import { definitions, RENAMED, roleModels, ROLES } from "@dotfiles/opencode-orchestrate/role"
-import { ROLES as SKILL_ROLES } from "../../../skills/orchestrate/scripts/agents.ts"
-import { STATES, transitionLine } from "../../../skills/orchestrate/scripts/log.ts"
-import { logRow } from "../../../skills/orchestrate/scripts/status.ts"
-import { transitions } from "../../../skills/orchestrate/scripts/transition.ts"
+import { skillModule } from "../../tests/skills.ts"
 import { Options } from "./server.ts"
+
+const { ROLES: SKILL_ROLES } = await skillModule<{ ROLES: Readonly<Record<string, string>> }>("orchestrate/scripts/agents.ts")
+const { STATES, transitionLine } = await skillModule<{
+  STATES: ReadonlyArray<string>
+  transitionLine(log: string, asked: string, askedTo: string, round: string, note: string): { line: string } | { refused: string }
+}>("orchestrate/scripts/log.ts")
+const { logRow } = await skillModule<{ logRow(unit: string, log: string): Record<string, unknown> }>("orchestrate/scripts/status.ts")
+const { transitions } = await skillModule<{ transitions(log: string): ReadonlyArray<{ from: string; to: string }> }>("orchestrate/scripts/transition.ts")
 
 /** The retired role's name, spelled so this file is the one source that holds it. */
 const RETIRED_ROLE = ["plan", "ner"].join("")

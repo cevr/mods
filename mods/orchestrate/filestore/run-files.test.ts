@@ -5,11 +5,13 @@
 import { file, spawnSync, write } from "bun"
 import { expect, test } from "bun:test"
 import { DateTime, Effect, Option } from "effect"
-import { headOf } from "../../../../skills/orchestrate/scripts/request.ts"
+import { skillModule } from "../../../tests/skills.ts"
 import { scratch } from "../../../tests/scratch.ts"
 import { runFilesLaws } from "../laws.ts"
 import { requestHeadOf } from "../tools.ts"
 import * as FileRunFiles from "./run-files.ts"
+
+const { headOf } = await skillModule<{ headOf(request: string): string | undefined }>("orchestrate/scripts/request.ts")
 
 runFilesLaws(
   "the disk's RunFiles",

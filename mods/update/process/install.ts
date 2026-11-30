@@ -69,7 +69,7 @@ export const treeOptions = (settings: Settings, stepVariables: Readonly<globalTh
 /** The global configs as the update keeps, restores and strips them (`filestore/configs.ts`): the server config is the first, the TUI's the one named `cli.json`. */
 export const configPaths = (settings: Settings, home: string) => ({
   server: Option.getOrElse(Arr.head(settings.config), () => `${home}/.config/opencode/opencode.json`),
-  under: `${settings.checkout}/opencode`,
+  under: settings.checkout,
   owned: oursOf(settings.checkout, shareDir(home)),
 })
 
@@ -121,9 +121,9 @@ export const builtForTree = (from: StageFrom, version: string): ReadonlyArray<st
 /** The commit a checkout is on, in full. */
 export const headOf = (directory: string): string => spawnSync(["git", "-C", directory, "rev-parse", "HEAD"]).stdout.toString().trim()
 
-/** How many files under the checkout's `opencode/` differ from its commit, git's way (`status --porcelain`). */
+/** How many files in the checkout differ from its commit, git's way (`status --porcelain`). */
 const uncommitted = (checkout: string): number =>
-  spawnSync(["git", "-C", checkout, "status", "--porcelain", "--", "opencode"])
+  spawnSync(["git", "-C", checkout, "status", "--porcelain"])
     .stdout.toString()
     .split("\n")
     .filter((line) => line !== "").length
@@ -135,7 +135,7 @@ const uncommitted = (checkout: string): number =>
 export const notInstalledLine = (commit: string, dirty: number): string =>
   [
     `daily: installing commit ${commit.slice(0, 10)}; uncommitted edits in this checkout are not installed (to run them: bun run verify:launch)`,
-    ...[dirty].flatMap((count) => [`; ${count} files under opencode/ differ from it`].filter(() => count > 0)),
+    ...[dirty].flatMap((count) => [`; ${count} files in this checkout differ from it`].filter(() => count > 0)),
   ].join("")
 
 /**

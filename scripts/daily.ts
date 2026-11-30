@@ -403,8 +403,8 @@ export const forkSteps = <I, C>(locks: ForkLocks, work: ForkWork<I, C>) => ({
   reinstall: () => locks.move(() => Effect.runPromise(work.install)),
 })
 
-/** The dotfiles checkout daily runs from: its git config gets the merge driver, its workspace the install. */
-export const DOTFILES = resolve(MODS, "../..")
+/** The mods checkout daily runs from: its git config gets the merge driver, its workspace the install. */
+export const DOTFILES = ROOT
 
 /**
  * Registers the merge driver in `checkout`, daily's own dotfiles checkout, then runs `install`. A checkout

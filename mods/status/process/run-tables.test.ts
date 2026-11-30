@@ -17,7 +17,9 @@ import { type RunTable, unitsOf } from "../run-table.ts"
 import { RunTables } from "../service.ts"
 import * as RunScript from "./run-tables.ts"
 import { hangGuard } from "../../../tests/hang-guard.ts"
-import { RENAMED } from "../../../../skills/orchestrate/scripts/transition.ts"
+import { skillModule } from "../../../tests/skills.ts"
+
+const { RENAMED } = await skillModule<{ RENAMED: Readonly<Record<string, string>> }>("orchestrate/scripts/transition.ts")
 
 /** `parts` joined as one path. */
 const join = (...parts: ReadonlyArray<string>) => parts.join("/")

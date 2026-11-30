@@ -88,7 +88,7 @@ export interface Workspace {
 
 const NO_LINKS: LinkInputs = new Map()
 const NO_SPELLINGS = trackedSpellings([], () => "")
-const repoRoot = path.dirname(ROOT)
+const repoRoot = ROOT
 const workspaceFiles = (workspace: Workspace) => [...workspace.files, ...(workspace.siblings ?? [])]
 export const selectionPaths = (workspace: Workspace, base: string, changed: ReadonlyArray<string>) =>
   predecessorLinks(repoRoot, base, changed).then((prior) =>
@@ -116,7 +116,7 @@ interface Package {
 }
 
 export const load = async (): Promise<Workspace> => {
-  const cwd = path.dirname(ROOT)
+  const cwd = ROOT
   const { listed, head } = await $`git ls-files -co --exclude-standard -z`.cwd(cwd).quiet().arrayBuffer().then((listed) =>
     $`git rev-parse HEAD`.cwd(cwd).quiet().nothrow().text().then((head) => ({ listed, head })),
   )
@@ -151,7 +151,7 @@ export const load = async (): Promise<Workspace> => {
 }
 
 /** A path from the repository's root expressed from opencode/. */
-export const fromRepository = (file: string): string => path.posix.relative("opencode", file)
+export const fromRepository = (file: string): string => file
 
 export const sourceText = (file: string) => {
   try {
