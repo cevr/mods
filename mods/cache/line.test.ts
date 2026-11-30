@@ -32,6 +32,7 @@ describe("missText", () => {
         [moved(false, false), "cache miss · 48k tokens · $0.31 · the pool moved it to another login"],
         [moved(false, true), "cache miss · 48k tokens · $0.31 · the pool moved it to another login mid-turn"],
         [moved(true, false), "cache miss · 48k tokens · $0.31 · compacted before the pool moved it to another login"],
+        [moved(true, true), "cache miss · 48k tokens · $0.31 · compacted before the pool moved it to another login mid-turn"],
         [{ _tag: "Response", ms: 360_000 }, "cache miss · 48k tokens · $0.31 · expired during a 6m response"],
         [{ _tag: "Tool", toolName: "shell", ms: 360_000 }, "cache miss · 48k tokens · $0.31 · expired during a 6m shell call"],
         [{ _tag: "Approval", ms: 420_000 }, "cache miss · 48k tokens · $0.31 · expired waiting 7m for approval"],

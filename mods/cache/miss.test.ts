@@ -209,6 +209,12 @@ describe("causes", () => {
     expect(scan(timeline).map((miss) => [miss.stepID, miss.missedTokens, resolve(miss, FIVE_MINUTES)?.cause])).toEqual([
       ["b", 30_000, moved({ compacted: true })],
     ])
+    // Inside a turn (the runner's Step compacted before its request): the step after the summary goes on its opener.
+    const inside = timeline.map((entry) => {
+      if (entry.type === "step" && entry.id === "b") return { ...entry, opener: PROMPT }
+      return entry
+    })
+    expect(scan(inside).map((miss) => resolve(miss, FIVE_MINUTES)?.cause)).toEqual([moved({ compacted: true, midTurn: true })])
   })
 
   test("a model switch outranks a login move", () => {

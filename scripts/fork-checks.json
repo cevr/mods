@@ -183,6 +183,14 @@
       "files": ["test/session-execution.test.ts", "test/restart-wake-schedule.test.ts", "test/restart-wake-schedule-owner.test.ts", "test/restart-wake-schedule-sessions.test.ts"],
       "proved": "unit shell-restart-wake round 3, on origin prime-look as a07b45b22d, 6c842e9557, 28cd613f90 and 031c85db38 (its request's \"Test files that prove the feature\")",
       "since": "031c85db38090adac72f24660817b12f80e68c64"
+    },
+    {
+      "id": "resolve-compact-first",
+      "feature": "A model.resolve hook may set compact on a runner Step: the runner compacts before the Step's request (once per Step; a failed compaction sends it uncompacted)",
+      "package": "packages/core",
+      "files": ["test/session-runner.test.ts", "test/location-layer.test.ts"],
+      "proved": "move-compacts-first r2-fork (fork 54f51c3aa6a7c81bf4dba4da5155eb23684182d4): session-runner.test.ts \"compacts before a Step's request when its route asks, and the request carries the summary\"",
+      "since": "b40b19ceab9f562df80b002faa6ccb2a098eaf85"
     }
   ],
   "expectations": [

@@ -2998,11 +2998,18 @@ cache, 211k tokens moved as they are write $1.69 again; compacted on the old
 login first they cost $1.19, on the new one $2.00 (no compaction then); 20k
 is under the threshold and just moves. A refused or failed compaction leaves
 the turn to go uncompacted, and the cache counts as compacted, so a move gets
-one attempt. The cache line names it: "compacted before the pool moved it to
-another login", and "the pool moved it to another login mid-turn" for a move
-inside a turn (a held pin or a 429 failover), which this does not reach yet:
-it waits on the fork's model-resolve hook asking for a compaction.
-`cmd/pool/pool-move-compact.sim.test.ts` proves it on two simulated logins.
+one attempt. A move decided inside a turn (the pinned login held, out of the
+pace, or refusing with a 429) comes to the same decision at the Step's
+`experimental.model.resolve`: the plugin sets the fork's `compact` on the
+Step, and the host compacts before the Step's request and routes it again
+(once per Step; a compaction that fails sends the request uncompacted). The
+wake and the Step ask the pool first and read nothing of the session when it
+answers no move (no pool, no cache on a login). The cache line names it:
+"compacted before the pool moved it to another login" (with "mid-turn" for a
+move inside a turn), and "the pool moved it to another login mid-turn" for a
+move that did not compact. `cmd/pool/pool-move-compact.sim.test.ts` proves
+the turn's start and `cmd/pool/pool-move-compact-midturn.sim.test.ts` the
+turn's inside on two simulated logins.
 
 The model (the domain files at the root of `mods/idle-compact`): `idle.ts`
 decides from a session's facts (`due`, `beforeMove`), `cache.ts` holds the providers'

@@ -146,7 +146,27 @@ export const make = (externals: (ctx: Plugin.Context, options: Options) => Layer
       // A title request runs on its own small prompt and leaves the session's cache as it was.
       // A compaction request (the host's background summary of an idle session among them) refreshes it, waking nothing.
       yield* ctx.session.hook("model.request", (event) =>
-        event.kind === "title" ? Effect.void : event.kind === "compaction" ? compactor.refreshed(event.sessionID) : compactor.requestStarted(event.sessionID),
+        event.kind === "title"
+          ? Effect.void
+          : event.kind === "compaction"
+            ? compactor.refreshed(event.sessionID)
+            : compactor.requestStarted(event.sessionID, { providerID: event.model.providerID, model: event.model.id, agent: event.agent }),
+      )
+      // A runner Step resolving its model, inside a turn as at its start: one the pool is about to send to another
+      // login than its cache's asks the host to compact first when that is worth it (the fork compacts, then routes
+      // the Step again, once per Step).
+      yield* ctx.session.hook("experimental.model.resolve", (event) =>
+        Option.match(Option.filter(Option.fromUndefinedOr(event.step), () => event.kind === "primary"), {
+          onNone: () => Effect.void,
+          onSome: (step) =>
+            compactor
+              .resolving(event.sessionID, step.id, { providerID: event.model.providerID, model: event.model.id, agent: event.agent })
+              .pipe(
+                Effect.map((compact) => {
+                  if (compact) event.compact = true
+                }),
+              ),
+        }),
       )
       // An execution starting on input, before anything is built for it: a session the pool is about to move to
       // another login compacts first when that is worth it, ahead of the input (the fork's inbox runs a steered

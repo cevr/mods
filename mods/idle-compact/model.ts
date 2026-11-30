@@ -42,13 +42,13 @@
 import { Clock, Context, Effect, Fiber, Layer, Match, Option, Scope } from "effect"
 import { beforeMove, billFor, Decision, due, type Facts, MoveDecision, type Policy, type Reason, ruledOut, thresholdOf } from "./idle.ts"
 import type { Bill } from "./price.ts"
-import { Moves, Sessions } from "./service.ts"
+import { type MoveQuestion, Moves, Sessions } from "./service.ts"
 
 export class IdleCompactor extends Context.Service<
   IdleCompactor,
   {
-    /** A model request of the session starts: it refreshes the cache. */
-    readonly requestStarted: (sessionID: string) => Effect.Effect<void>
+    /** A model request of the session starts on `route`: it refreshes the cache. */
+    readonly requestStarted: (sessionID: string, route: Route) => Effect.Effect<void>
     /**
      * A compaction request of the session starts: it reads the prefix from cache, so it refreshes it, but it wakes
      * nothing. The host's background summary of an idle session is one, outside any execution, so no settle follows
@@ -65,6 +65,13 @@ export class IdleCompactor extends Context.Service<
      * (`beforeMove`), the session compacts now, ahead of the input, so the moved request carries the summary.
      */
     readonly waking: (sessionID: string) => Effect.Effect<void>
+    /**
+     * A runner Step of the session resolves its model (`experimental.model.resolve`, a primary request with a step):
+     * when the pool would send it to another login than the one its cache lives on (inside a turn: its login was
+     * held, left the pace, or refused it) and compacting first is worth it (`beforeMove`), true: the host compacts
+     * before the request and routes the Step again. At most once per Step.
+     */
+    readonly resolving: (sessionID: string, stepID: string, route: Route) => Effect.Effect<boolean>
     /** An execution of the session ended: decide, and set the timer. */
     readonly settled: (sessionID: string) => Effect.Effect<void>
     /** The session is gone. */
@@ -85,7 +92,14 @@ interface Watch {
   /** Start of the last model request it saw, in epoch ms. */
   startedAt: number | undefined
   jobs: ReadonlyArray<string>
+  /** The provider, model and agent of the last model request it saw: what the pool is asked about at a wake. */
+  route: Option.Option<Route>
+  /** The last runner Step it asked to compact first: never twice in one. */
+  compactedStep: Option.Option<string>
 }
+
+/** Where a session's request goes: the pool's question about it, less the session. */
+export type Route = Omit<MoveQuestion, "sessionID">
 
 const seconds = (ms: number) => Math.round(ms / 1_000)
 /** USD to a hundredth of a cent. */
@@ -123,7 +137,7 @@ export const layer = (policy: Policy) =>
       const watch = (sessionID: string): Watch => {
         const found = watches.get(sessionID)
         if (found !== undefined) return found
-        const made: Watch = { generation: 0, timer: undefined, startedAt: undefined, jobs: [] }
+        const made: Watch = { generation: 0, timer: undefined, startedAt: undefined, jobs: [], route: Option.none(), compactedStep: Option.none() }
         watches.set(sessionID, made)
         return made
       }
@@ -268,49 +282,79 @@ export const layer = (policy: Policy) =>
       /** One attempt per cache: the key it is kept under, as the idle compaction keeps it. */
       const compactedKey = (sessionID: string, facts: Facts) => Option.map(facts.last, (last) => `${sessionID}@${last.startedAt}`)
 
-      const waking = Effect.fn("IdleCompactor.waking")(function* (sessionID: string) {
+      // Only a move compacting would cost more than is worth a line; the rest are routine.
+      const stayed = (reason: string) =>
+        Match.value(reason).pipe(
+          Match.when("costs-more", () => Effect.logInfo),
+          Match.orElse(() => Effect.logDebug),
+        )
+
+      /**
+       * Whether the session's next request on `route` moves and should compact first (`trigger`: at a wake, or at a
+       * Step's resolution inside a turn); true when it should, its cache then counted as compacted (one attempt per
+       * cache). The pool is asked first: no move (no pool, no cache on a login, the request stays), and nothing of
+       * the session is read.
+       */
+      const beforeMoving = Effect.fn("IdleCompactor.beforeMoving")(function* (sessionID: string, route: Route, trigger: "wake" | "step") {
+        const move = yield* moves.quote({ sessionID, ...route })
+        if (Option.isNone(move)) return false
         const standing = yield* Effect.result(sessions.standing(sessionID))
-        // Another location's session wakes its own copy; one that cannot be read moves as it would.
-        if (standing._tag === "Failure" || !standing.success.serves) return
+        // Another location's session moves its own copy; one that cannot be read moves as it would.
+        if (standing._tag === "Failure" || !standing.success.serves) return false
         const read = yield* Effect.result(sessions.facts(sessionID))
-        if (read._tag === "Failure")
-          return yield* Effect.logDebug("idle-compact: not compacting before a move").pipe(
-            Effect.annotateLogs({ sessionID, reason: "unreadable", error: read.failure.message }),
+        if (read._tag === "Failure") {
+          yield* Effect.logDebug("idle-compact: not compacting before a move").pipe(
+            Effect.annotateLogs({ sessionID, trigger, reason: "unreadable", error: read.failure.message }),
           )
+          return false
+        }
         const facts = merge(sessionID, watch(sessionID), read.success)
-        // A session with no request yet has no cache to move.
-        if (Option.isNone(facts.last)) return
-        const last = facts.last.value
-        const move = yield* moves.quote({ sessionID, providerID: last.model.providerID, model: last.model.id, agent: last.agent })
-        if (Option.isNone(move)) return
-        const decision = beforeMove(facts, move.value, policy)
-        const seen = { sessionID, trigger: "move", from: move.value.from, to: move.value.to, tokens: last.prompt }
-        // Only a move compacting would cost more than is worth a line; the rest are routine.
-        const stayed = (reason: string) =>
-          Match.value(reason).pipe(
-            Match.when("costs-more", () => Effect.logInfo),
-            Match.orElse(() => Effect.logDebug),
-          )
-        yield* MoveDecision.$match(decision, {
+        const seen = {
+          sessionID,
+          trigger: `move at ${trigger}`,
+          from: move.value.from,
+          to: move.value.to,
+          tokens: Option.match(facts.last, { onNone: () => 0, onSome: (last) => last.prompt }),
+        }
+        return yield* MoveDecision.$match(beforeMove(facts, move.value, policy), {
           Stay: ({ reason, bill }) =>
-            stayed(reason)("idle-compact: not compacting before a move").pipe(Effect.annotateLogs({ ...seen, reason, ...priced(bill) })),
+            stayed(reason)("idle-compact: not compacting before a move").pipe(
+              Effect.annotateLogs({ ...seen, reason, ...priced(bill) }),
+              Effect.as(false),
+            ),
           Compact: ({ on, threshold, bill }) =>
             Effect.gen(function* () {
               for (const key of Option.toArray(compactedKey(sessionID, facts))) compacted.add(key)
               yield* Effect.logInfo("idle-compact: compacting before the pool moves the session to another login").pipe(
                 Effect.annotateLogs({ ...seen, summaryOn: on, threshold, ...priced(bill) }),
               )
-              // Refused, the turn goes on uncompacted, on the new login as it would have; a compaction that fails
-              // leaves it the same, and its cache counts as compacted, so the move gets one attempt.
-              yield* sessions.compact(sessionID).pipe(
-                Effect.catchTag("CompactionRefused", (error) =>
-                  Effect.logWarning("idle-compact: the host refused the compaction before a move").pipe(
-                    Effect.annotateLogs({ sessionID, error: error.message }),
-                  ),
-                ),
-              )
+              return true
             }),
         })
+      })
+
+      const waking = Effect.fn("IdleCompactor.waking")(function* (sessionID: string) {
+        // A session this copy saw no request of has no cache it knows of to move.
+        const route = Option.flatMap(Option.fromUndefinedOr(watches.get(sessionID)), (state) => state.route)
+        if (Option.isNone(route) || !(yield* beforeMoving(sessionID, route.value, "wake"))) return
+        // Refused, the turn goes on uncompacted, on the new login as it would have; a compaction that fails
+        // leaves it the same, and its cache counts as compacted, so the move gets one attempt.
+        yield* sessions.compact(sessionID).pipe(
+          Effect.catchTag("CompactionRefused", (error) =>
+            Effect.logWarning("idle-compact: the host refused the compaction before a move").pipe(
+              Effect.annotateLogs({ sessionID, error: error.message }),
+            ),
+          ),
+        )
+      })
+
+      const resolving = Effect.fn("IdleCompactor.resolving")(function* (sessionID: string, stepID: string, route: Route) {
+        const state = watch(sessionID)
+        // The host routes the Step again after the compaction it asked for: once is all a Step gets.
+        if (Option.contains(state.compactedStep, stepID)) return false
+        const compact = yield* beforeMoving(sessionID, route, "step")
+        if (compact) state.compactedStep = Option.some(stepID)
+        return compact
       })
 
       const schedule = (sessionID: string, state: Watch, delay: number) =>
@@ -340,10 +384,11 @@ export const layer = (policy: Policy) =>
       let looked: Option.Option<string> = Option.none()
 
       return IdleCompactor.of({
-        requestStarted: (sessionID) =>
+        requestStarted: (sessionID, route) =>
           Effect.gen(function* () {
             const state = watch(sessionID)
             state.startedAt = yield* Clock.currentTimeMillis
+            state.route = Option.some(route)
             yield* wake(sessionID)
           }),
         refreshed: (sessionID) =>
@@ -356,6 +401,7 @@ export const layer = (policy: Policy) =>
           }),
         woke: wake,
         waking,
+        resolving,
         background: (sessionID, jobs) => Effect.sync(() => void (watch(sessionID).jobs = jobs)),
         settled: (sessionID) => decide(sessionID, "settled"),
         forget: drop,
