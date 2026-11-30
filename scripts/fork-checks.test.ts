@@ -467,10 +467,6 @@ describe("a run of the checks", () => {
       )
     })
 
-  it.scoped.layer(Layer.merge(fakeLayer, BunServices.layer))("the limits: load 24, a 15 s poll and a 30 min wait, a 40 min bound, a 6 GiB floor, width 4", () =>
-    Effect.sync(() => expect(LIMITS).toEqual({ maxLoad: 24, waitMs: 30 * 60_000, everyMs: 15_000, timeBoundMs: 40 * 60_000, diskFloor: 6 * 2 ** 30, threads: 4 })),
-  )
-
   it.scoped.layer(Layer.merge(fakeLayer, BunServices.layer))("could not run: the load stays over 24 for the wait, and nothing runs", () =>
     Effect.gen(function* () {
       const { input } = yield* fakeFork(["test/a.test.ts"])

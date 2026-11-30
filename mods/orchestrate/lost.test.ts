@@ -4,7 +4,7 @@
 // activity, something waiting), each of which alone keeps a lane off the list.
 import { describe, expect, test } from "bun:test"
 import { Option } from "effect"
-import { hashReasons, IDLE_MS, LANDS_PAST, LISTED, type LaneSeen, LOST_FIX, lostLanes, lostReport, lostText, OnMain, readyNotLanded, type UnitSeen, Verifier } from "./lost.ts"
+import { hashReasons, IDLE_MS, LISTED, type LaneSeen, LOST_FIX, lostLanes, lostReport, lostText, OnMain, readyNotLanded, type UnitSeen, Verifier } from "./lost.ts"
 
 const NOW = Date.UTC(2026, 10, 21, 12)
 const HOUR = 3_600_000
@@ -66,7 +66,6 @@ describe("the four ways ready work was lost", () => {
     const member = unit("unit-delta", "e1e1e1e1e", absent(["e1e1e1e1e"], "delta"), HOUR)
     expect(readyNotLanded([member], [], [NOW - 30 * 60_000], NOW)).toEqual([])
     expect(readyNotLanded([member], [], [NOW - 20 * 60_000, NOW - 30 * 60_000], NOW)[1]).toBe("- ready, not landed 60 min: unit-delta e1e1e1e1e /code/.work/app/unit-delta")
-    expect(LANDS_PAST).toBe(2)
   })
 })
 

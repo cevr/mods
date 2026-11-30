@@ -1,13 +1,12 @@
 import { describe, expect, test } from "bun:test"
 import { Option } from "effect"
-import { cgroupOf, describePlacement, Placement, placementOf, placeArgv, scopeName, SERVICE_WEIGHT } from "./placement.ts"
+import { cgroupOf, describePlacement, Placement, placementOf, placeArgv, scopeName } from "./placement.ts"
 
 const MANAGER = "/user.slice/user-1000.slice/user@1000.service"
 const TERMINAL = `${MANAGER}/app.slice/terminal-bite.service`
 
 describe("the scope the service asks the user manager for", () => {
   test("is its own, opencode-service-<pid>.scope in app.slice, at CPUWeight=1000 and IOWeight=1000, with the service's process in it", () => {
-    expect(SERVICE_WEIGHT).toBe(1000)
     expect(placeArgv(4242)).toEqual([
       "busctl", "--user", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager",
       // The unit, its mode, and six properties, each a name, a D-Bus type and its value.

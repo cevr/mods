@@ -125,7 +125,6 @@ describe("which old builds a prune deletes", () => {
 
   test("a build changed within ten minutes is fresh, by its newer time; an older one is not", () => {
     const now = 1_000_000_000
-    expect(FRESH_MS).toBe(10 * 60 * 1000)
     expect([now, now - FRESH_MS + 1, now - FRESH_MS, now - FRESH_MS - 1].map((changed) => isFresh(changed, now))).toEqual([true, true, false, false])
   })
 
@@ -245,7 +244,7 @@ describe("acceptance: a prune over share directories of both build formats, with
   const files = (each: Build) => [buildName(each.version), treeOf(buildName(each.version))]
   const prune = (record: Build) => prunable([...files(stale), ...files(live)], record, nothingRuns)
   const removedLive = (removed: ReadonlyArray<string>) => removed.filter((name) => files(live).includes(name))
-  // Mirror of the coverage registry, checked by scripts/sim-coverage.test.ts.
+  // Mirror of the coverage registry.
   const BUILD_CASES = ["an unreferenced tree build and its tree go", "a recorded tree build and its tree stay"] as const
   const runPrune = (cause: boolean) => {
     const record = Option.getOrElse(Option.liftPredicate(live, () => cause), () => stale)

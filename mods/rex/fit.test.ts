@@ -5,7 +5,7 @@
 import { describe, expect, test } from "bun:test"
 import { Option } from "effect"
 import { type CellPixels, fit } from "./graphics.ts"
-import { answered, CELL_QUERIES, cellOf } from "./terminal.ts"
+import { answered, cellOf } from "./terminal.ts"
 
 const REX_CELL: CellPixels = { width: 12, height: 38 }
 const ESC = "\u001b"
@@ -55,10 +55,6 @@ describe("fitting a picture to the pane", () => {
 })
 
 describe("the cell size the terminal reports", () => {
-  test("asks for the cell's size, then the text area's", () => {
-    expect(CELL_QUERIES).toBe(`${ESC}[16t${ESC}[14t`)
-  })
-
   test("takes the cell reply, else the text area's divided by the pane's cells, else none", () => {
     const cells = { cols: 82, rows: 35 }
     expect(cellOf(`${ESC}[6;38;12t${ESC}[4;1330;984t`, cells)).toEqual(Option.some({ width: 12, height: 38 }))

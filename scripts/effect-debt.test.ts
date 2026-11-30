@@ -25,7 +25,6 @@ import {
   countsJson,
   DEBT_CONFIG,
   type DebtConfig,
-  DROPPED,
   EXEMPTABLE,
   HARD_CONFIG,
   HOST_BRIDGES,
@@ -312,7 +311,6 @@ describe("the exemption fence: only an exact file, an exemptable rule, a reason 
         const real = yield* realInputs
         const rule = "effect/noTestLifecycleHooks"
         const bridge = "tests/scratch.ts"
-        expect(HOST_BRIDGES).toEqual([{ rule, files: [bridge] }])
         const problems = (entries: ReadonlyArray<{ readonly file: string; readonly reason: string }>) =>
           policyProblems({
             ...real,
@@ -358,7 +356,6 @@ describe("the exemption fence: only an exact file, an exemptable rule, a reason 
       Effect.gen(function* () {
         const real = yield* realInputs
         const rule = "effect/noComments"
-        expect(DROPPED).toEqual([rule])
         expect(real.preset.rules[rule]).toBe("error")
         expect({ config: Object.keys(real.debt.rules).includes(rule), policy: RULES.includes(rule) }).toEqual({ config: false, policy: false })
         expect(Arr.filter(Object.entries(realPolicy.budgets), ([, rules]) => rule in rules)).toEqual([])

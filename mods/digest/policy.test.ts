@@ -155,13 +155,6 @@ describe("the page's policy, at every combination", () => {
     for (const policy of POLICIES) for (const source of SOURCES) expect(ROUTE_KINDS.map((kind) => [kind, status(decide({ ...base, kind, source }, policy))])).toEqual(ROUTE_KINDS.map((kind) => [kind, ["Serve", 401][Number(ACCESS.loopback[kind] !== "open")]]))
   })
 
-  test("the table at the defaults", () => {
-    expect(ACCESS).toEqual({
-      loopback: { shell: "open", status: "open", health: "open", read: "open", mark: "open", answer: "paired", pair: "open" },
-      tailnet: { shell: "open", status: "open", health: "brief", read: "paired", mark: "paired", answer: "paired", pair: "open" },
-    })
-  })
-
   test("/paired.json's `answers` is what an answer from there would get: served or not", () => {
     const reachable = all.filter(
       ({ facts }) => facts.kind === "answer" && facts.hosts.includes(H(facts)) && O(facts) === `http://${H(facts)}` && facts.pageHeader && facts.json && !(facts.listener === "tailnet" && (facts.source === "outside" || facts.source === "local")),

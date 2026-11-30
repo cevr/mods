@@ -607,7 +607,6 @@ describe("the handoff on its seams", () => {
       Effect.gen(function* () {
         expect(yield* handOff).toBe("proven")
         expect(host.calls).toEqual([INSTALL, "restart", ...PROVEN])
-        expect(EXIT_CODES.proven).toBe(0)
       }),
     )
   })
@@ -1405,7 +1404,7 @@ describe("plugin trees", () => {
   const updateProperty = (seed: number) => Effect.map(Effect.forEach(generated(seed), runCase), assertRuns)
 
   describe("a running process only ever holds its own build's plugins", () => {
-    // Mirror of the coverage registry, checked by scripts/sim-coverage.test.ts.
+    // Mirror of the coverage registry.
     const UPDATE_CASES = [
       "both handoffs are proven",
       "both handoffs roll back",

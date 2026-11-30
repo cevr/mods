@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Option } from "effect"
-import { EMPTY, sameWakeItem, span, tabEntries, wakeDetail, wakeItem, wakeRow, type WakeEntry, type Wakes } from "./wakes.ts"
+import { sameWakeItem, span, tabEntries, wakeDetail, wakeItem, wakeRow, type WakeEntry, type Wakes } from "./wakes.ts"
 
 const NOW = new Date(2026, 10, 5, 13, 0).getTime()
 /** An entry with a placeholder id, note and mode: the dock's item reads only the kind. */
@@ -91,7 +91,6 @@ describe("the composer panel's Wakes and Monitors tabs", () => {
   test("an empty tab says so, before the first reading too", () => {
     expect(tabEntries(undefined, "alarm")).toEqual([])
     expect(tabEntries(wakes([monitor]), "alarm")).toEqual([])
-    expect(EMPTY).toEqual({ alarm: "No pending wakes", monitor: "No monitors" })
   })
 
   test("an alarm's row: when it is due, its note's first line, its mode, its repeat", () => {

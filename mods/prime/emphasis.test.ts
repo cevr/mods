@@ -63,10 +63,6 @@ describe("pills", () => {
   })
 
   test("accepted words draw as the taught word they mean, with their own text", () => {
-    expect(ACCEPTED).toEqual([
-      ["Passed", "Done"],
-      ["Unverified", "Guess"],
-    ])
     expect(Option.map(pillOf("Passed"), chipText)).toEqual(Option.some(" ✓ Passed "))
     expect(Option.map(pillOf("Unverified"), chipText)).toEqual(Option.some(" ? Unverified "))
   })

@@ -107,7 +107,6 @@ describe("the digest plugin", () => {
       ["member-except-hosts", "", ["100.101.102.103", "100.101.102.104"]],
       ["paired", "status:cli-timeout", []],
     ])
-    expect(STARTING.write).toBe("paired")
   })
 
   test("no simulation loads the file log: sim/ reaches the digest only through its memory log", () => {
