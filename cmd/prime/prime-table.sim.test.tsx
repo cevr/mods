@@ -4,8 +4,10 @@
 // Prime loaded by path (its Prose fits tables, mods/prime/tui/table.ts): at 160
 // columns the table is the grid; resized to 45 it is a list, each column's
 // name a heading line with its value below and a rule between rows; back at
-// 160 the grid again.
-import { Effect } from "effect"
+// 160 the grid again. The owner's table, one cell a long sentence, stays a
+// grid at 170 and at 100 columns (the grid wraps the sentence) and is the
+// heading list at 45.
+import { Effect, Option } from "effect"
 import * as App from "../../sim-tui/app.ts"
 import { type Model, text } from "../../sim-tui/server.ts"
 
@@ -33,12 +35,14 @@ const model: Model = ({ step }) => [[text(REPLY)]][step] ?? []
 
 const done = (shown: ReadonlyArray<string>) => shown.join("\n").includes("That is all.") && !shown.join("\n").includes("Executing")
 
-/** The reply's rows, trimmed, from its first line to its last. */
-const reply = (shown: ReadonlyArray<string>) => {
+/** The reply's rows, trimmed, from its first line (`opening`) to its last. */
+const reply = (shown: ReadonlyArray<string>, opening = "Two units ran.") => {
   const rows = shown.map((line) => line.trim())
-  const first = rows.findIndex((line) => line.endsWith("Two units ran."))
+  const first = rows.findIndex((line) => line.endsWith(opening))
   const last = rows.findIndex((line, row) => row > first && line.endsWith("That is all."))
-  return rows.slice(first, last + 1).map((line) => line.replace(/^.*?(Two units ran\.)$/, "$1"))
+  // The opening line without the gutter drawn before it.
+  const bare = (line: string) => Option.getOrElse(Option.as(Option.filter(Option.some(line), (row) => row.endsWith(opening)), opening), () => line)
+  return rows.slice(first, last + 1).map(bare)
 }
 
 const grid = (rows: ReadonlyArray<string>) => rows.some((line) => line.includes("│ unit") && line.includes("│ owner"))
@@ -61,6 +65,47 @@ seeded("a reply's table: the grid at 160 columns, headings and rules at 45, the 
       yield* tui.resize(160, 60)
       yield* tui.until("grid", (shown) => grid(reply(shown)))
       expect(reply(tui.text())).toEqual(wide)
+    }),
+  ),
+)
+
+/** The owner's table (2026-11-30): a wide Rex pane drew it as a list for its one long-sentence cell. */
+const SENTENCE = "74% of 21.5 GB allocated is per-test keys, each rebuilding one memo; garbage collection is 51% of CPU"
+const OWNER = [
+  "The costs:",
+  "",
+  "| Command | Instructions | Memory | Where it goes |",
+  "|---|---|---|---|",
+  `| \`ergo graph export\` on the compiler | 1,146.5 G | 919 MB | ${SENTENCE} |`,
+  "| `ergo check` on the compiler | 412.0 G | 610 MB | parsing dominates: 38% in the lexer's token table |",
+  "",
+  "That is all.",
+].join("\n")
+const ownerModel: Model = ({ step }) => [[text(OWNER)]][step] ?? []
+const costs = (shown: ReadonlyArray<string>) => reply(shown, "The costs:")
+const ownerGrid = (rows: ReadonlyArray<string>) => rows.some((line) => line.includes("│ Command") && line.includes("│ Where it goes"))
+
+seeded("the owner's table with a long-sentence cell: a grid at 170 and at 100 columns, the heading list at 45", ({ seed, expect }) =>
+  App.seed({ ...BOOT, width: 170 }, { key: "prime-table-owner", seed, model: ownerModel, title: () => "costs" }, (tui) =>
+    Effect.gen(function* () {
+      yield* tui.type("Where do the costs go?")
+      yield* tui.press({ name: "enter" })
+      yield* tui.until("reply", done)
+      const wide = costs(tui.text())
+      expect(ownerGrid(wide)).toBe(true)
+      // Every word of the long cell is drawn in the grid, whole, on one line or wrapped.
+      const drawn = wide.join(" ")
+      expect(SENTENCE.split(" ").filter((word) => !drawn.includes(word))).toEqual([])
+      yield* tui.resize(100, 60)
+      yield* tui.until("grid at 100", (shown) => ownerGrid(costs(shown)) && costs(shown).some((line) => line.includes("│ 919 MB")))
+      const mid = costs(tui.text())
+      expect(ownerGrid(mid)).toBe(true)
+      expect(SENTENCE.split(" ").filter((word) => !mid.join(" ").includes(word))).toEqual([])
+      yield* tui.resize(45, 60)
+      yield* tui.until("list", (shown) => costs(shown).includes("Where it goes"))
+      const narrow = costs(tui.text())
+      expect(ownerGrid(narrow)).toBe(false)
+      expect(narrow.filter((line) => /^─{20,}$/.test(line)).length).toBe(1)
     }),
   ),
 )

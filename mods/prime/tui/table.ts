@@ -10,9 +10,11 @@
 // styled and through the inline hook, our pills included) in a box that holds
 // the list beside it and shows one of the two.
 //
-// The fit rule: the grid's natural width (each column as wide as its widest
-// cell, plus the cell padding, plus the vertical borders) against the width
-// the box is laid out at. The box decides when its width changes (in the
+// The fit rule: the grid's workable width (each column as wide as it needs to
+// read with its cells word-wrapped: its widest cell if that is narrower, else
+// its longest word held between 10 and 20 cells; plus the cell padding and the
+// vertical borders) against the width the box is laid out at. A long sentence
+// in a cell never makes a list: the grid (opentui's, word wrap on) wraps it. The box decides when its width changes (in the
 // layout round, so the frame that shows the new width shows the form that
 // suits it) and when Markdown fills the table anew (before the next layout).
 import {
@@ -41,13 +43,25 @@ function isTable(renderable: Renderable): renderable is TextTableRenderable {
 /** A cell's chunks, none for an empty cell. */
 const pieces = (cell: TextTableCellContent): ReadonlyArray<TextChunk> => Option.getOrElse(Option.fromNullishOr(cell), () => [])
 
-/** A cell's chunks' widest line, in terminal cells. */
-function cellWidth(cell: TextTableCellContent): number {
-  const text = pieces(cell)
+/** A cell's text. */
+const textOf = (cell: TextTableCellContent) =>
+  pieces(cell)
     .map((piece) => piece.text)
     .join("")
-  return Math.max(0, ...text.split("\n").map((line) => Bun.stringWidth(line)))
-}
+
+/** The widest of `parts`, in terminal cells. */
+const widest = (parts: ReadonlyArray<string>) => Math.max(0, ...parts.map((part) => Bun.stringWidth(part)))
+
+/** A cell's widest line, in terminal cells. */
+const cellWidth = (cell: TextTableCellContent) => widest(textOf(cell).split("\n"))
+
+/** A cell's longest word: what the grid's word wrap cannot break without breaking the word. */
+const wordWidth = (cell: TextTableCellContent) => widest(textOf(cell).split(/\s+/))
+
+/** The narrowest a wrapping column still reads at, in terminal cells: a column of short words is given this much. */
+export const COLUMN_FLOOR = 10
+/** The most a column's longest word asks for: a longer word (a URL, a path) breaks inside, as it would in a list. */
+export const COLUMN_CAP = 20
 
 /** The shape of a grid: its padding and borders, as the table renderable holds them. */
 export interface Grid {
@@ -57,22 +71,32 @@ export interface Grid {
   readonly columnGap: number
 }
 
-/** The grid's natural width: every column as wide as its widest cell, with its padding, and the borders between. */
-export function naturalWidth(content: TextTableContent, grid: Grid): number {
+/**
+ * The narrowest the grid reads at with its cells wrapping: each column as wide as it needs (its widest cell when that
+ * is narrower than its workable width, else its longest word held between `COLUMN_FLOOR` and `COLUMN_CAP`), with its
+ * padding, and the borders between.
+ */
+export function workableWidth(content: TextTableContent, grid: Grid): number {
   const columns = Math.max(0, ...content.map((row) => row.length))
   if (columns === 0) return 0
   let width = 0
   for (let column = 0; column < columns; column++) {
-    width += Math.max(0, ...content.map((row) => cellWidth(row[column]))) + 2 * grid.paddingX
+    const cells = content.map((row) => row[column])
+    const natural = Math.max(0, ...cells.map(cellWidth))
+    const word = Math.min(COLUMN_CAP, Math.max(COLUMN_FLOOR, ...cells.map(wordWidth)))
+    width += Math.min(natural, word) + 2 * grid.paddingX
   }
   if (!grid.borders) return width + grid.columnGap * (columns - 1)
   // A border between each two columns, and one each side with the outer border.
   return width + columns - 1 + 2 * Number(grid.outerBorder)
 }
 
-/** Whether the table draws as a list at `width`: it has a body row and its grid does not fit. */
+/**
+ * Whether the table draws as a list at `width`: it has a body row and even its workable grid does not fit, so the
+ * list is for a narrow (phone) pane; a wider pane keeps the grid, whose word wrap fits a long cell into it.
+ */
 export function narrow(content: TextTableContent, grid: Grid, width: number): boolean {
-  return content.length > 1 && width > 0 && naturalWidth(content, grid) > width
+  return content.length > 1 && width > 0 && workableWidth(content, grid) > width
 }
 
 const chunk = (text: string, like?: TextChunk): TextChunk => ({ __isChunk: true, text, fg: like?.fg, bg: like?.bg, attributes: like?.attributes })

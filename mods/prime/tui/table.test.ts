@@ -21,7 +21,7 @@ import { Effect, Option, Schedule } from "effect"
 import { effectTest } from "../../../sim-tui/effect-test.ts"
 import { hangGuard } from "../../../tests/hang-guard.ts"
 import { attach, type Look } from "./emphasis.ts"
-import { fitTables, naturalWidth } from "./table.ts"
+import { fitTables, workableWidth } from "./table.ts"
 
 const PASSES = 400
 const POLL = "20 millis"
@@ -44,6 +44,60 @@ const TABLE = [
   "|---|---|---|---|",
   "| **draw** | [[Failed: 3 tests]] | see `bun test` output, then the long tail of the reply's note | [docs](https://example.com/d) |",
   "| lint | [[Done]] | | cvr |",
+  "",
+  "After the table.",
+].join("\n")
+
+/** The owner's long cell (2026-11-30, a 170-column Rex pane drew this table as a list). */
+const SENTENCE = "74% of 21.5 GB allocated is per-test keys, each rebuilding one memo; garbage collection is 51% of CPU"
+
+/** The owner's table: four columns, short cells and one long sentence. */
+const OWNER = [
+  "Before the table.",
+  "",
+  "| Command | Instructions | Memory | Where it goes |",
+  "|---|---|---|---|",
+  `| \`ergo graph export\` on the compiler | 1,146.5 G | 919 MB | ${SENTENCE} |`,
+  "| `ergo check` on the compiler | 412.0 G | 610 MB | parsing dominates: 38% in the lexer's token table |",
+  "",
+  "After the table.",
+].join("\n")
+
+/** The owner's table at 45 columns: the heading list, a rule between its rows. */
+const OWNER_LIST = [
+  "Before the table.",
+  "",
+  "Command",
+  "ergo graph export on the compiler",
+  "Instructions",
+  "1,146.5 G",
+  "Memory",
+  "919 MB",
+  "Where it goes",
+  "74% of 21.5 GB allocated is per-test keys,",
+  "each rebuilding one memo; garbage collection",
+  "is 51% of CPU",
+  "─────────────────────────────────────────────",
+  "Command",
+  "ergo check on the compiler",
+  "Instructions",
+  "412.0 G",
+  "Memory",
+  "610 MB",
+  "Where it goes",
+  "parsing dominates: 38% in the lexer's token",
+  "table",
+  "",
+  "After the table.",
+]
+
+/** Two columns, one long cell. */
+const TWO = [
+  "Before the table.",
+  "",
+  "| who | what |",
+  "|---|---|",
+  `| cvr | ${SENTENCE} |`,
   "",
   "After the table.",
 ].join("\n")
@@ -135,17 +189,58 @@ const channels = (color: { readonly r: number; readonly g: number; readonly b: n
 
 describe("a reply's table fits its pane", () => {
   effectTest(
-    "the rule: the grid's natural width is its widest cells, their padding and the vertical borders",
+    "the rule: each column its widest cell when narrower, else its longest word held to 10..20, plus padding and borders",
     Effect.sync(() => {
       const cell = (text: string) => [{ __isChunk: true as const, text }]
       const content = [
-        [cell("a"), cell("bbb")],
-        [cell("cc"), cell("d")],
+        [cell("a"), cell("bbb"), cell("a long sentence of short words that wraps"), cell("see https://example.com/a/very/long/path")],
+        [cell("cc"), cell("d"), cell("x"), cell("y")],
       ]
-      expect(naturalWidth(content, { paddingX: 1, borders: true, outerBorder: true, columnGap: 0 })).toBe(2 + 2 + 3 + 2 + 3)
-      expect(naturalWidth(content, { paddingX: 0, borders: false, outerBorder: false, columnGap: 2 })).toBe(2 + 3 + 2)
+      expect(workableWidth(content, { paddingX: 1, borders: true, outerBorder: true, columnGap: 0 })).toBe(2 + 2 + 3 + 2 + 10 + 2 + 20 + 2 + 5)
+      expect(workableWidth(content, { paddingX: 0, borders: false, outerBorder: false, columnGap: 2 })).toBe(2 + 3 + 10 + 20 + 3 * 2)
     }),
     hangGuard("unit-law"),
+  )
+
+  effectTest(
+    "the owner's table (one long-sentence cell): a grid at 170 and at 100 columns, the long cell wrapped, the list at 45",
+    Effect.gen(function* () {
+      const ready = (shown: string) => shown.includes("After") && shown.includes("610 MB")
+      const wide = yield* renderer(170)
+      markdown(wide, { content: OWNER, streaming: false, fit: true })
+      const at170 = lines(yield* until(wide, ready))
+      expect(grid(at170.join("\n"))).toBe(true)
+      expect(at170.some((line) => line.includes(SENTENCE))).toBe(true)
+      const mid = yield* renderer(100)
+      markdown(mid, { content: OWNER, streaming: false, fit: true })
+      const at100 = lines(yield* until(mid, ready))
+      expect(grid(at100.join("\n"))).toBe(true)
+      expect(at100.every((line) => line.length <= 100)).toBe(true)
+      // The long cell wraps at word boundaries inside its column: its lines, read in order, are the sentence.
+      const last = (line: string) => Option.getOrElse(Option.fromUndefinedOr(line.split("│").at(-2)), () => "").trim()
+      const column = at100.filter((line) => line.startsWith("│")).map(last)
+      expect(column.join(" ")).toContain(SENTENCE)
+      expect(column.filter((line) => SENTENCE.includes(line) && line !== "").length).toBeGreaterThan(1)
+      const phone = yield* renderer(NARROW)
+      markdown(phone, { content: OWNER, streaming: false, fit: true })
+      const at45 = lines(yield* until(phone, ready))
+      expect(grid(at45.join("\n"))).toBe(false)
+      expect(at45).toEqual(OWNER_LIST)
+    }).pipe(Effect.scoped),
+    hangGuard("local-pair"),
+  )
+
+  effectTest(
+    "a 2-column table with one long cell at 60 columns is a grid, the long cell wrapped",
+    Effect.gen(function* () {
+      const setup = yield* renderer(60)
+      markdown(setup, { content: TWO, streaming: false, fit: true })
+      const frame = lines(yield* until(setup, (shown) => shown.includes("After") && shown.includes("cvr")))
+      expect(grid(frame.join("\n"))).toBe(true)
+      expect(frame.every((line) => line.length <= 60)).toBe(true)
+      expect(frame.filter((line) => line.startsWith("│")).length).toBeGreaterThan(3)
+    }).pipe(Effect.scoped),
+    hangGuard("local-pair"),
   )
 
   effectTest(
@@ -209,8 +304,10 @@ describe("a reply's table fits its pane", () => {
     Effect.gen(function* () {
       const setup = yield* renderer(NARROW)
       const made = markdown(setup, { content: "", streaming: true, fit: true })
-      // The first row's grid is 6 + 21 + 7 wide, 5 borders, plus its note's column: past 45 once the note is 5 wide.
-      const overflows = (shown: string) => shown.includes("| see `b")
+      // The first row's workable grid is 4 + 10 + 10 + the owner column, 8 padding, 5 borders: the open link draws as
+      // "docs" (5); once its row's line ends (streaming holds the undecided last line), "docs (https://example.com/d)"
+      // asks for 20 and the grid (57) no longer fits 45.
+      const overflows = (shown: string) => shown.includes("example.com/d) |\n")
       const wrong: Array<string> = []
       for (let end = 1; end <= TABLE.length; end += 3) {
         const shown = TABLE.slice(0, end)
