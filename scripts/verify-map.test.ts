@@ -1,8 +1,7 @@
 // The feature map's reader (verify-map.ts): a feature file's lists, the features a change touches, a changed
 // path from the repository's root, and the head's fresh seeds.
 import { describe, expect, test } from "bun:test"
-import { Option } from "effect"
-import { listed, noDrive, parseFeature, swarmFrom, touched, uncovered, underOpencode, undriven, unreachableOf } from "./verify-map.ts"
+import { listed, noDrive, parseFeature, swarmFrom, touched, uncovered, undriven, unreachableOf } from "./verify-map.ts"
 
 const FILE = [
   "# Queue",
@@ -78,10 +77,6 @@ describe("the feature map", () => {
     expect(undriven(shared, suites)).toEqual([])
   })
 
-  test("a changed path is read from opencode/, and one outside it is none", () => {
-    expect(underOpencode("opencode/mods/queue/item.ts")).toEqual(Option.some("mods/queue/item.ts"))
-    expect(underOpencode("skills/orchestrate/SKILL.md")).toEqual(Option.none())
-  })
 
   test("a head always plays the same fresh seeds, another head others", () => {
     expect(swarmFrom("7f5120d89d32")).toBe(swarmFrom("7f5120d00000"))

@@ -9,28 +9,13 @@ import { expect, it } from "effect-bun-test"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { hangGuard } from "../tests/hang-guard.ts"
 
-/**
- * Where the words may stay: research history, the measured perf notes, the files the owner's
- * orchestrator edits itself (claude/settings.json, zshrc, codex/config.toml), the vendored and
- * built trees (skills/.system, skills/rex, .build, the digest page's minified bundle) and this law.
- */
-const ALLOWED = [
-  "docs/research/**",
-  "opencode/notes/**",
-  "claude/settings.json",
-  "zshrc",
-  "codex/config.toml",
-  "skills/.system/**",
-  "skills/rex/**",
-  ".build/**",
-  "opencode/mods/digest/page/dist/**",
-  "opencode/scripts/no-herdr.test.ts",
-]
+/** Where the words may stay: the measured perf notes, the digest page's minified bundle, this law and the law list (bunfig.toml). */
+const ALLOWED = ["notes/**", "mods/digest/page/dist/**", "scripts/no-herdr.test.ts", "bunfig.toml"]
 
-/** The repository's root, from this file's URL (opencode/scripts). */
+/** The repository's root, from this file's URL (scripts/). */
 const root = Effect.gen(function* () {
   const path = yield* Path.Path
-  return yield* path.fromFileUrl(new URL("../..", import.meta.url))
+  return yield* path.fromFileUrl(new URL("..", import.meta.url))
 })
 
 /** `git grep` over the tracked text files, less the allowed ones: the matching lines (`file:line:text`). */

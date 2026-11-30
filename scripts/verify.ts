@@ -21,7 +21,7 @@ import { Array as Arr, Clock, Config, Console, Data, Duration, Effect, FileSyste
 import { Argument, Command, Flag } from "effect/cli"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { cliConfig, DEFAULT_FORK, forkLaunch, pluginPaths, runEnv, runPaths, SIM_PROVIDER, simProvider } from "../testbeds/gamut/gamut.ts"
-import { type Feature, FEATURES_DIR, INDEX, noDrive, parseFeature, swarmFrom, touched, underOpencode, unreachableOf } from "./verify-map.ts"
+import { type Feature, FEATURES_DIR, INDEX, noDrive, parseFeature, swarmFrom, touched, unreachableOf } from "./verify-map.ts"
 import { chatResponse } from "../sim/verify-model.ts"
 import { forkLagWith } from "./fork-lag.ts"
 import { NO_FREE_MODELS, releaseFlags } from "./release-flags.ts"
@@ -523,7 +523,7 @@ const changedSince = (base: Option.Option<string>) =>
       const chunks = yield* Stream.runCollect(child.stdout).pipe(Effect.mapError(failed("changed")))
       const code = yield* child.exitCode.pipe(Effect.mapError(failed("changed")))
       if (code !== 0) return yield* new VerifyFailed({ step: "changed", message: `git diff exited ${code}` })
-      return Arr.getSomes(parseNameStatus(decodeGitPathChunks(chunks)).flatMap(({ paths }) => paths).map(underOpencode))
+      return parseNameStatus(decodeGitPathChunks(chunks)).flatMap(({ paths }) => paths)
     })),
   })
 

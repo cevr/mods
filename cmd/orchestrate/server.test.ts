@@ -4,11 +4,9 @@
 // outside system a test layer. It checks what OpenCode sees: the rewritten
 // subagent input, the refusals' words, a latched call's answer and its
 // opening, the call log's lines, the compaction prompt and the agents'
-// windows. tests/orchestrate.test.ts and tests/prime-latch.test.ts run it in
-// OpenCode.
+// windows. tests/prime-latch.test.ts runs it in OpenCode.
 import { describe, expect, test } from "bun:test"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { readFileSync, realpathSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { Array as Arr, Clock, DateTime, Deferred, Effect, Fiber, FiberSet, Layer, Match, Option, Queue, Schema, Stream } from "effect"
 import { TestClock } from "effect/testing"
@@ -51,8 +49,8 @@ import { hangGuard, stamp } from "../../tests/hang-guard.ts"
 /** This test file's folder. */
 const HERE = import.meta.dir
 
-/** The orchestrate skill's log.ts in this checkout: the units' logs are written for real, in scratch dirs. */
-const LOG_SCRIPT = join(HERE, "../../../skills/orchestrate/scripts/log.ts")
+/** No log.ts: the orchestrate skill that writes the units' logs lives in dotfiles, so a move here writes nothing. */
+const LOG_SCRIPT = join(HERE, "no-log-script.ts")
 
 /** Friday 30 October 2026, 19:00 in Knowlton (EDT): after sunset, in the Sabbath. */
 const FRIDAY_EVENING = "2026-10-30T23:00:00Z"
@@ -1278,134 +1276,6 @@ describe("a held start latches on its own model; Codex never implements", () => 
         expect(call.input).toMatchObject({ model: "anthropic/claude-opus", sessionID: "ses_latched1" })
         expect(friday.kept[0]).toMatchObject({ hold: "sabbath" })
         expect(asked).toEqual([])
-      }),
-    ))
-})
-
-describe("the units' logs", () => {
-  /** A scratch checkout, removed with the test's scope. */
-  const checkout = Effect.acquireRelease(
-    Effect.sync(() => mkdtempSync(join(tmpdir(), "orchestrate-checkout-"))),
-    (dir) => Effect.sync(() => rmSync(dir, { recursive: true, force: true })),
-  )
-  /** A unit's moves, without their times. */
-  const moves = (dir: string) =>
-    existsSync(join(dir, "log.md"))
-      ? readFileSync(join(dir, "log.md"), "utf8")
-          .trim()
-          .split("\n")
-          .map((line) => line.replace(/^\S+Z /, ""))
-      : []
-
-  test("an implementor's start and hand-back move its unit in the run's log, once each; a verifier's move nothing", () =>
-    scenario(
-      Effect.gen(function* () {
-        const work = yield* checkout
-        const auth = join(work, "tmp/orchestrate/web/auth")
-        mkdirSync(auth, { recursive: true })
-        writeFileSync(join(work, "tmp/orchestrate/web/plan.md"), "")
-        const handBack = (role: string, line: string) => ({ parentID: "root", agent: role, directory: work, lastWords: `${line}\nGate green; the request names the head.` })
-        const plugin = yield* start(
-          { now: WEDNESDAY },
-          {
-            sessions: {
-              root: { directory: work },
-              implementor: handBack("implementor", `implementor auth r1: ready ${auth}/round-1-request.md`),
-              verifier: handBack("verifier", `verifier auth r1: changes ${auth}/round-1-findings.md`),
-              worker: handBack("worker", `implementor auth r1: blocked ${auth}/blocked.md`),
-              busy: { parentID: "root", agent: "implementor", directory: work, lastWords: "Running the gate now." },
-              lead: { agent: "implementor", directory: work, lastWords: `implementor auth r2: blocked ${auth}/blocked.md` },
-            },
-          },
-        )
-        // The implementor's prompt names no unit dir, so the checkout's runs are searched.
-        yield* plugin.call("subagent", "root", { agent: "implementor", description: "implementor auth r1", prompt: "Build the spec." })
-        yield* plugin.idle("busy")
-        yield* plugin.idle("implementor")
-        // A verifier verifies a batch: neither its start nor its hand-back moves a unit.
-        yield* plugin.call("subagent", "root", { agent: "general", description: "verifier auth r1", prompt: `Verify ${auth}/round-1-request.md.` })
-        yield* plugin.idle("verifier")
-        yield* plugin.idle("verifier")
-        // Neither a main session, even one running as a role, nor a worker moves a unit, whatever it writes.
-        yield* plugin.idle("root")
-        yield* plugin.idle("lead")
-        yield* plugin.idle("worker")
-        // A worker call described as a step runs as that role (role.ts), so its start moves the unit as the
-        // role's would: back to implement r1, as when a refused request goes back to its implementor.
-        yield* plugin.call("subagent", "root", { agent: "worker", description: "implementor auth r1", prompt: "x" })
-        // The next round, after its batch's verifier asked for changes, moves it on to r2.
-        yield* plugin.call("subagent", "root", { sessionID: "implementor", description: "implementor auth r2", prompt: `Fix ${auth}/round-1-findings.md.` })
-        expect(moves(auth)).toEqual([
-          "new → implement r1 spec.md",
-          "implement → ready r1 round-1-request.md ready",
-          "ready → implement r1 spec.md",
-          "implement → implement r2 round-1-findings.md",
-        ])
-      }),
-    ), hangGuard("short-fixture"))
-
-  test("a start whose unit dir is not found, or names no round, writes nothing and runs as ever", () =>
-    scenario(
-      Effect.gen(function* () {
-        const work = yield* checkout
-        const elsewhere = join(work, "notes/auth")
-        for (const run of ["web", "api"]) {
-          mkdirSync(join(work, "tmp/orchestrate", run, "auth"), { recursive: true })
-          writeFileSync(join(work, "tmp/orchestrate", run, "plan.md"), "")
-        }
-        const plugin = yield* start({ now: WEDNESDAY }, { sessions: { root: { directory: work } } })
-        // Two runs hold an `auth` unit: the search finds none.
-        const call = yield* plugin.call("subagent", "root", { agent: "implementor", description: "implementor auth r1", prompt: "x" })
-        expect(call).toEqual({ refused: undefined, input: { agent: "implementor", description: "implementor auth r1", prompt: "x" } })
-        yield* plugin.call("subagent", "root", { agent: "implementor", description: "implementor auth", prompt: `Build ${elsewhere}/spec.md` })
-        for (const dir of ["tmp/orchestrate/web/auth", "tmp/orchestrate/api/auth", "notes/auth"]) expect(existsSync(join(work, dir, "log.md"))).toBe(false)
-        // A directory named for the unit that holds no spec.md, log.md or run's plan.md is no unit dir.
-        mkdirSync(elsewhere, { recursive: true })
-        yield* plugin.call("subagent", "root", { agent: "implementor", description: "implementor auth r1", prompt: `Build ${elsewhere}/spec.md` })
-        expect(existsSync(join(elsewhere, "log.md"))).toBe(false)
-        // A path the prompt names finds it once it holds the unit's spec.
-        writeFileSync(join(elsewhere, "spec.md"), "")
-        yield* plugin.call("subagent", "root", { agent: "implementor", description: "implementor auth r1", prompt: `Build ${elsewhere}/spec.md` })
-        expect(moves(elsewhere)).toEqual(["new → implement r1 spec.md"])
-      }),
-    ))
-
-  test("an implementor started in a Rift named like its unit, with no unit dir, writes no log.md into the Rift", () =>
-    scenario(
-      Effect.gen(function* () {
-        const work = yield* checkout
-        const rift = join(work, ".work/dotfiles/land-fixes")
-        mkdirSync(rift, { recursive: true })
-        writeFileSync(join(rift, "README.md"), "")
-        const plugin = yield* start({ now: WEDNESDAY }, { sessions: { root: { directory: rift } } })
-        yield* plugin.call("subagent", "root", {
-          agent: "implementor",
-          description: "implementor land-fixes r1",
-          prompt: `You work in the Rift ${rift}. Commit there.`,
-        })
-        expect(existsSync(join(rift, "log.md"))).toBe(false)
-      }),
-    ))
-
-  test("a latched role moves its unit when its latch opens and it starts, not when it latches", () =>
-    scenario(
-      Effect.gen(function* () {
-        const work = yield* checkout
-        const auth = join(work, "tmp/orchestrate/web/auth")
-        mkdirSync(auth, { recursive: true })
-        writeFileSync(join(work, "tmp/orchestrate/web/plan.md"), "")
-        const now = Date.parse(WEDNESDAY)
-        const model = { providerID: "anthropic", id: "claude" }
-        const held = { anthropic: { ok: false, measured: true, reason: "all pool accounts are held", retryAt: now + 600_000 } }
-        const kept: Array<LatchAsk & { readonly child: string }> = []
-        const sessions = { root: { directory: work } }
-        const plugin = yield* start({ now: WEDNESDAY }, { model, pool: held, kept, sessions })
-        yield* plugin.call("subagent", "root", { agent: "implementor", description: "implementor auth r1", prompt: "Build it." })
-        expect(moves(auth)).toEqual([])
-        const later = yield* start({ now: WEDNESDAY }, { model, sessions })
-        const latch = { kind: "latch", id: "w000001", directory: work, setAt: now, ...kept[0]!, child: kept[0]!.child }
-        expect(yield* later.open(latch)).toEqual({ outcome: "opened" })
-        expect(moves(auth)).toEqual(["new → implement r1 spec.md"])
       }),
     ))
 })

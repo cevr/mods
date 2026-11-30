@@ -1,7 +1,7 @@
 // @reads all
 // @reads-reason computed read at mods/guard/filesystem/repo-roots.ts: return yield* Effect.tryPromise({ try: () => stat(join(path, ".git")), catch: (cause) => cause
 // The orchestrate plugin on the simulated host (sim/world.ts), each test at 20
-// seeds: tests/orchestrate.test.ts's OpenCode runs under the same names, moved
+// seeds: the old real-OpenCode suite's runs under the same names, moved
 // off real OpenCode (each booted the fork and waited on its events). The
 // plugin is `cmd/orchestrate/server.ts`'s `make` on the world's plugin
 // context, with OpenCode's adapters and memory doubles for what it keeps in
@@ -9,7 +9,7 @@
 // as tests/orchestrate/sim.ts's scripted model does; the pace is a plugin of
 // the test's that answers the pool's `pace` as the real run's fixture does.
 // What only the real host proves (the role agents against the skill, a unit's
-// log.md through log.ts) stays in tests/orchestrate.test.ts.
+// log.md through log.ts) is checked in dotfiles, beside the orchestrate skill's log.ts.
 import { POOL_STATUS } from "@dotfiles/opencode-pool/status"
 import type { CallLine } from "@dotfiles/opencode-orchestrate/call-line"
 import { KEEP } from "@dotfiles/opencode-orchestrate/compaction"

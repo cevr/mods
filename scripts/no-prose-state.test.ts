@@ -1,4 +1,4 @@
-// @reads ../skills/orchestrate/scripts ../skills/orchestrate/scripts/**/!(*.test.ts|*.test.tsx) mods/orchestrate mods/orchestrate/**/!(*.test.ts|*.test.tsx) mods/queue/stale.ts mods/status mods/status/**/!(*.test.ts|*.test.tsx)
+// @reads mods/orchestrate mods/orchestrate/**/!(*.test.ts|*.test.tsx) mods/queue/stale.ts mods/status mods/status/**/!(*.test.ts|*.test.tsx)
 /**
  * The ratchet on parsing run state from prose (the commitments spec, "Parsers of run state"): every regular expression
  * (a literal, `RegExp(…)` with or without `new`, a string `.match`/`.matchAll`/`.search`, a `.split` on a marker line) in a non-test source of orchestrate, status, the queue's stale check and the orchestrate
@@ -15,9 +15,9 @@ import { parseSync, Visitor } from "oxc-parser"
 import { matchingInput } from "../tests/read-path.ts"
 
 
-/** The folders and files the ratchet watches, relative to the repository (the parent of opencode/, where the gate runs the suite). */
-const ROOTS = ["opencode/mods/orchestrate", "opencode/mods/status", "opencode/mods/queue/stale.ts", "skills/orchestrate/scripts"]
-const WATCHED = "{mods/orchestrate,mods/orchestrate/**/!(*.test.ts|*.test.tsx),mods/status,mods/status/**/!(*.test.ts|*.test.tsx),mods/queue/stale.ts,../skills/orchestrate/scripts,../skills/orchestrate/scripts/**/!(*.test.ts|*.test.tsx)}"
+/** The folders and files the ratchet watches, relative to the repository's root, where the gate runs the suite. */
+const ROOTS = ["mods/orchestrate", "mods/status", "mods/queue/stale.ts"]
+const WATCHED = "{mods/orchestrate,mods/orchestrate/**/!(*.test.ts|*.test.tsx),mods/status,mods/status/**/!(*.test.ts|*.test.tsx),mods/queue/stale.ts}"
 
 const Entry = Schema.Struct({
   file: Schema.String,
@@ -36,7 +36,7 @@ const isSource = (name: string) => /\.tsx?$/.test(name) && !isTestSource(name)
 const places = Effect.gen(function* () {
   const path = yield* Path.Path
   const opencode = path.resolve(".")
-  return { repo: path.join(opencode, ".."), opencode }
+  return { repo: opencode, opencode }
 })
 
 /** Every source under `at` (a file or a directory), relative to the repository. */
@@ -141,7 +141,7 @@ describe("no run state parsed from prose", () => {
   it.live.layer(BunServices.layer)("a new expression in record.ts, in a scratch copy, fails until listed; a listed one gone fails too", () =>
     Effect.gen(function* () {
       const { sources: all, allow } = yield* read
-      const record = "opencode/mods/orchestrate/record.ts"
+      const record = "mods/orchestrate/record.ts"
       const text = Option.getOrElse(Option.fromUndefinedOr(all.get(record)), () => "")
       const added = new Map([...all, [record, `${text}\nexport const verdictOf = (line: string) => /verdict: (\\w+)/.exec(line)\n`]])
       expect(ratchet(added, allow)).toEqual({ unlisted: [{ file: record, source: "/verdict: (\\w+)/" }], stale: [] })

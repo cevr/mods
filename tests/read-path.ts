@@ -3,7 +3,7 @@ import { Data, Option, Predicate } from "effect"
 import { ALL_READS, readMatcher } from "../scripts/read-declarations.ts"
 import { localTestPaths, scratchRoot } from "./scratch.ts"
 
-const { existsSync, isAbsolute, join, relative, resolve, readFileSync, readdirSync, readlinkSync, realpathSync, processCwd } = localTestPaths
+const { existsSync, isAbsolute, relative, resolve, readFileSync, readdirSync, readlinkSync, realpathSync, processCwd } = localTestPaths
 export const checkoutRoot = resolve(fileURLToPath(new URL("..", import.meta.url)))
 const workspace = checkoutRoot
 
@@ -22,7 +22,6 @@ const matcher = (pattern: string) => {
 }
 
 const canonicalRoot = realpathSync(workspace)
-const canonicalRepo = resolve(canonicalRoot, "..")
 const existingAncestor = (target: string): string => {
   if (existsSync(target)) return target
   // A dangling symlink is not an ordinary missing leaf: the name that will
@@ -42,11 +41,11 @@ const canonicalPath = (target: string) => {
 }
 const resolvedInput = (target: string) => resolve(workspace, relative(canonicalRoot, canonicalPath(target)))
 
-/** A computed input selected by a known glob, from opencode/. Reject anything outside that set. */
+/** A computed input selected by a known glob, from the checkout's root. Reject anything outside that set. */
 export const matchingInput = (pattern: string, file = pattern) => {
   const target = resolve(workspace, file)
   const declared = matcher(pattern)
-  if (pattern === ALL_READS || outside(resolve(workspace, ".."), target) || !declared(relative(workspace, target))) return denied(file, pattern)
+  if (pattern === ALL_READS || outside(workspace, target) || !declared(relative(workspace, target))) return denied(file, pattern)
   const canonical = resolvedInput(target)
   if (canonical !== target) return denied(file, pattern)
   return target
@@ -78,13 +77,13 @@ const outside = (root: string, target: string) => {
 export const scratchInput = (file: string) => {
   const root = scratchRoot()
   const target = canonicalPath(resolve(file))
-  if (!isAbsolute(file) || outside(root, target) || !outside(canonicalRepo, target)) return denied(file, root)
+  if (!isAbsolute(file) || outside(root, target) || !outside(canonicalRoot, target)) return denied(file, root)
   return file
 }
 
 /** An explicitly supplied alternate checkout/installation, never the test's own checkout. */
 export const externalInput = (file: string) => {
-  if (!outside(realpathSync(join(workspace, "..")), realpathSync(file))) return denied(file, "an external checkout")
+  if (!outside(canonicalRoot, realpathSync(file))) return denied(file, "an external checkout")
   return file
 }
 

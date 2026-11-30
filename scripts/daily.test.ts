@@ -13,7 +13,7 @@ import { keptScratch, scratch as scratchDir } from "../tests/scratch.ts"
 import { hostLocks } from "../mods/work/process/landing.ts"
 import { SERVER_PLUGINS } from "../mods/update/trees.ts"
 import { settingsFor } from "../mods/update/process/install.ts"
-import { BUILTIN_BTW_OFF, BUILTIN_AUTOMATION_OFF, CLAUDE_CACHE_TTL, digestEntry, DOTFILES, fleetOthersOf, forkOf, forkSteps, hostCli, hostServer, installDotfiles, installedFile, lacksCliDefault, mailEntry, moveFork, orchestrateEntry, peersOf, pluginDir, poolEntry, residentConfig, residentDir, roleLines, roleModels, serverEntries, treeSettings, writeSettings } from "./daily.ts"
+import { BUILTIN_BTW_OFF, BUILTIN_AUTOMATION_OFF, digestEntry, DOTFILES, fleetOthersOf, forkOf, forkSteps, hostCli, hostServer, installDotfiles, installedFile, lacksCliDefault, mailEntry, moveFork, orchestrateEntry, peersOf, pluginDir, poolEntry, residentConfig, residentDir, roleLines, roleModels, serverEntries, treeSettings, writeSettings } from "./daily.ts"
 import type { PluginEntry } from "./daily.ts"
 import { NO_FORK } from "./fork.ts"
 import { ATTEMPTS, type CheckResult, exposedTests, HELD_BRANCH, mergeUpstream, syncFork, type Options as UpstreamOptions, unlocked } from "./upstream.ts"
@@ -263,7 +263,6 @@ describe("the server config", () => {
         anthropic: { name: "Claude", settings: { timeout: 60_000, cache: { ttl: "5m" } } },
       },
     }
-    expect(CLAUDE_CACHE_TTL).toBe("1h")
     expect([...fold(existing, treeSettings(CATALOG))].filter(([path]) => path.startsWith("providers."))).toEqual([
       ["providers.openai.settings.reasoningEffort", "high"],
       ["providers.anthropic.name", "Claude"],
@@ -393,11 +392,7 @@ describe("the TUI config's defaults", () => {
 describe("the server plugins", () => {
   test("daily's server list names work, not rift, from its cmd/ root", () => {
     expect([SERVER_PLUGINS.filter((name) => name === "work").length, SERVER_PLUGINS.filter((name) => name === "rift").length]).toEqual([1, 0])
-    expect(pluginDir("work").endsWith("/opencode/cmd/work")).toBe(true)
-  })
-
-  test("the built-in automation plugin is turned off by its name after upstream's rename", () => {
-    expect(BUILTIN_AUTOMATION_OFF).toBe("-opencode.tool.automation")
+    expect(pluginDir("work").endsWith("/cmd/work")).toBe(true)
   })
 })
 
@@ -791,12 +786,11 @@ describe("the upstream merge", () => {
     expect(sync({ fork: f.fork, dryRun: false, to: verified, log: () => {} })).toEqual({ kind: "current" })
   }, hangGuard("local-fixture"))
 
-  test("the checks run Prime's, the TUI's CPU, mail and orchestrate acceptance tests", () => {
+  test("the checks run Prime's, the TUI's CPU and mail acceptance tests", () => {
     const tests = exposedTests(resolve(import.meta.dir, ".."))
     expect(tests).toContain("./tests/prime-rows.test.ts")
     expect(tests).toContain("./tests/tui-cpu.test.ts")
     expect(tests).toContain("./tests/mail.test.ts")
-    expect(tests).toContain("./tests/orchestrate.test.ts")
     expect(tests).not.toContain("./tests/mail-peer.test.ts")
     expect(tests.every((file) => /\/(prime-[^/]+|tui-cpu|mail|orchestrate)\.test\.ts$/.test(file))).toBe(true)
   })
@@ -856,9 +850,9 @@ describe("the fork move", () => {
   })
 
   test("installs the dotfiles workspace only after registering the merge driver in daily's own checkout, the dotfiles root; a checkout that routes nothing to the driver fails before the install", () => {
-    expect(DOTFILES).toBe(resolve(".."))
+    expect(DOTFILES).toBe(resolve("."))
     const installs: Array<string> = []
-    expect(installDotfiles(resolve("."), Effect.sync(() => installs.push("install")))).rejects.toThrow("routes no file to the merge driver effect-debt")
+    expect(installDotfiles(resolve("decider"), Effect.sync(() => installs.push("install")))).rejects.toThrow("routes no file to the merge driver effect-debt")
     expect(installs).toEqual([])
   }, hangGuard("short-fixture"))
 

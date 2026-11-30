@@ -104,11 +104,6 @@ describe("the verify-opencode skill names only what the tree has", () => {
       const exempt = noDrive(yield* fs.readFileString(matchingInput(".claude/skills/verify-opencode/features/*.md", INDEX)))
       const found = [
         "cmd/status/server.test.ts",
-        "formal/check.ts",
-        "formal/itf.ts",
-        "formal/orchestrate/replay.ts",
-        "formal/orchestrate/story.ts",
-        "formal/orchestrate/trace.ts",
         "mods/status/model.ts",
         "mods/status/pane.test.ts",
         "mods/status/pane.ts",
@@ -120,8 +115,6 @@ describe("the verify-opencode skill names only what the tree has", () => {
         "scripts/typecheck.ts",
         "tests/kernel.test.ts",
         "tests/kernel/run.ts",
-        "tests/orchestrate.test.ts",
-        "tests/orchestrate/run.ts",
         "tests/orchestrate/sim.ts",
         // 2026-11-16cv: the gamut testbed.
         "testbeds/gamut/gamut.ts",
@@ -135,7 +128,7 @@ describe("the verify-opencode skill names only what the tree has", () => {
         "tests/service.ts",
       ]
       expect({ exempt, uncovered: uncovered(features, found, exempt) }).toEqual({
-        exempt: ["scripts/", "formal/", "lint/", "tests/accept-clock.test.ts", "testbeds/gamut/", "tests/gamut.test.ts", "tests/gamut-owner.test.ts", "testbeds/reaper/", "tests/reaper.test.ts", "tests/reaper/"],
+        exempt: ["scripts/", "lint/", "tests/accept-clock.test.ts", "testbeds/gamut/", "tests/gamut.test.ts", "tests/gamut-owner.test.ts", "testbeds/reaper/", "tests/reaper.test.ts", "tests/reaper/"],
         uncovered: [],
       })
     }),

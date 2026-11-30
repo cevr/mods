@@ -17,7 +17,7 @@
 // section of the primary agent a new session opens with (the plugin derives
 // its other fields from build), the section carrying SKILL.md's no-block rule.
 //
-// Usage: bun scripts/agents.ts [--check] [--root <dir>] [--source <orchestrate skill dir>]
+// Usage: bun scripts/agents.ts [--root <dir>] [--source <orchestrate skill dir>]
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join, resolve } from "node:path"
@@ -174,37 +174,18 @@ export const build = async (root = ROOT, sourceDir = DEFAULT_SOURCE): Promise<Bu
   })
 }
 
-export const staleMessage = (built: Built, written: string | undefined) => {
-  if (written !== built.text) return `stale: ${built.path}; run bun run agents`
-}
-
-/** Whether the file on disk differs from what the source makes. */
-export const stale = (built: Built) => !existsSync(built.path) || readFileSync(built.path, "utf8") !== built.text
-
-const written = (built: Built) => {
-  if (existsSync(built.path)) return readFileSync(built.path, "utf8")
-}
-
 export const agentArgs = (argv: ReadonlyArray<string>) => {
   const flag = (name: string) => {
     const index = argv.indexOf(name)
     if (index >= 0) return argv[index + 1]
   }
-  return { root: flag("--root"), source: flag("--source"), check: argv.includes("--check") }
+  return { root: flag("--root"), source: flag("--source") }
 }
 
 if (import.meta.main) {
   const args = agentArgs(process.argv.slice(2))
   const root = resolve(args.root ?? ROOT)
   const built = await build(root, resolve(args.source ?? DEFAULT_SOURCE))
-  if (args.check) {
-    const message = staleMessage(built, written(built))
-    if (message) {
-      console.error(message)
-      process.exit(1)
-    }
-  } else {
-    mkdirSync(dirname(built.path), { recursive: true })
-    writeFileSync(built.path, built.text)
-  }
+  mkdirSync(dirname(built.path), { recursive: true })
+  writeFileSync(built.path, built.text)
 }

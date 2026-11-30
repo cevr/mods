@@ -18,9 +18,9 @@ describe("tracked input links", () => {
       const path = yield* Path.Path
       const dir = scratchInput(yield* fs.makeTempDirectoryScoped())
       const repo = path.join(dir, "repo")
-      yield* fs.makeDirectory(path.join(repo, "opencode/values"), { recursive: true })
-      const write = (name: string, text: string) => fs.writeFileString(scratchInput(path.join(repo, "opencode", name)), text)
-      const symlink = (target: string, name: string) => fs.symlink(target, path.join(repo, "opencode", name))
+      yield* fs.makeDirectory(path.join(repo, "values"), { recursive: true })
+      const write = (name: string, text: string) => fs.writeFileString(scratchInput(path.join(repo, name)), text)
+      const symlink = (target: string, name: string) => fs.symlink(target, path.join(repo, name))
       const git = (...args: string[]) => {
         const ran = spawnScratchGitSync(repo, args)
         expect(ran.exitCode, ran.stderr.toString()).toBe(0)
@@ -33,9 +33,9 @@ describe("tracked input links", () => {
       yield* symlink("values/leaf.txt", "file.txt")
       yield* symlink("file.txt", "chain.txt")
       yield* symlink("values", "folder")
-      yield* symlink("../../repo/opencode/values/leaf.txt", "reenter.txt")
+      yield* symlink("../repo/values/leaf.txt", "reenter.txt")
       yield* symlink("missing.txt", "dangling.txt")
-      yield* symlink("../../outside.txt", "external.txt")
+      yield* symlink("../outside.txt", "external.txt")
       git("add", ".")
       git("commit", "-m", "initial links")
       const base = git("rev-parse", "HEAD")
@@ -56,7 +56,7 @@ describe("tracked input links", () => {
         expect(reader.has("next.txt")).toBe(false)
         expect(before.get(unresolved)?.target._tag).toBe("None")
       }
-      yield* fs.remove(path.join(repo, "opencode/file.txt"))
+      yield* fs.remove(path.join(repo, "file.txt"))
       yield* symlink("next.txt", "file.txt")
       const after = yield* Effect.promise(() => checkoutLinks(repo))
       const prior = yield* Effect.promise(() => predecessorLinks(repo, base, ["file.txt"]))

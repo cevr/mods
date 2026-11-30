@@ -21,7 +21,6 @@
 // - `idle-root-timeout.txt` when a wait times out.
 import { Deferred, Effect, Schedule, Stream } from "effect"
 import { readFileSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
 import { Llm, OpenCodeDriver } from "./test-driver.ts"
 
 const root = process.cwd()
@@ -59,7 +58,7 @@ export default OpenCodeDriver.use(
       plugins: [
         // A Wednesday afternoon, so the Sabbath never holds a start.
         { package: `${root}/cmd/orchestrate`, options: { now: "2026-11-04T15:00:00Z", log: `${out}/${label}-agents.jsonl` } },
-        { package: `${root}/cmd/status`, options: { log: `${out}/${label}-agents.jsonl`, statusScript: join(root, "../skills/orchestrate/scripts/status.ts") } },
+        { package: `${root}/cmd/status`, options: { log: `${out}/${label}-agents.jsonl` } },
         { package: `${root}/cmd/queue`, options: { dir: `${out}/${label}-queues` } },
       ],
     },

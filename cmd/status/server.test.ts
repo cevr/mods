@@ -3,8 +3,7 @@
 // The plugin seam: the composition root on a stand-in host. On memory layers it
 // checks the status RPC's answer and its errors; on the live adapters it
 // checks how they read a real call log file and real runs in a git
-// repository through a status script. tests/status.test.ts runs it, with the
-// TUI, in OpenCode.
+// repository through a status script.
 import { describe, expect, test } from "bun:test"
 import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"

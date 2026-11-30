@@ -20,21 +20,21 @@ The owner's standing rule, "nothing is hard", reaches every orchestrate role age
 
 - **Preconditions:** none.
 - **States:** default only; the rest are `n/a` (a prompt has no loading, empty, refused or error state).
-- **World suites:** `cmd/orchestrate/nothing-is-hard.sim.test.ts` (NIH6, NIH8), `cmd/orchestrate/orchestrator.sim.test.ts`, `cmd/orchestrate/orchestrate.sim.test.ts`
+- **World suites:** `cmd/orchestrate/orchestrator.sim.test.ts`, `cmd/orchestrate/orchestrate.sim.test.ts`
 - **Code:** `mods/orchestrate/agents.json`, `mods/orchestrate/role.ts`, `scripts/agents.ts`
 - **Regression:** `scripts/agents.test.ts` (`--check` red on an unregenerated source), `mods/orchestrate/role.test.ts` (each role and the worker go on after a compaction; agents.json decodes with every role), and from the dotfiles root `skills/orchestrate/scripts/agents.test.ts` (NIH1, NIH2 per role, each prompt within its size bound) and `skills/orchestrate/scripts/skill.test.ts` (the owner's kept rules in SKILL.md).
 
-1. **NIH6.** `nothing-is-hard.sim.test.ts`: the default root is offered `subagent` and `principles`; both lookups answer the principle; the implementor and verifier children's requests carry their prompts, the finish-every-item line and the principle's name.
-2. **NIH8.** `nothing-is-hard.sim.test.ts`: a child of each role and the worker; each request's system carries its own role's prompt.
+1. **NIH6.** Checked in dotfiles, beside the orchestrate skill whose prompts it reads: the default root is offered `subagent` and `principles`; both lookups answer the principle; the implementor and verifier children's requests carry their prompts, the finish-every-item line and the principle's name.
+2. **NIH8.** Checked in dotfiles, beside the orchestrate skill: a child of each role and the worker; each request's system carries its own role's prompt.
 3. **NIH1, NIH4.** `orchestrator.sim.test.ts`: each role and the worker is defined with `agents.json`'s `system`, word for word.
 4. **NIH1, NIH4.** `orchestrate.sim.test.ts`: the untyped call's requests carry the worker's prompt, the review call's the verifier's.
-5. **NIH5.** `bun scripts/agents.ts --check` exits 0; remove the `principle-nothing-is-hard` sentence from `agents.json` and it exits 1 with `stale:`; `bun run agents` restores it.
+5. **NIH5.** `bun run agents` writes `agents.json` from the installed orchestrate skill; `scripts/agents.test.ts` decodes the committed file.
 
 `bun run verify:drive --feature nothing-is-hard-rule` runs those suites.
 
 ## Driving it with real OpenCode
 
-- **Real:** `tests/orchestrate.test.ts` (each role's built prompt is the Claude Code agent's body word for word, and a real implementor's requests carry its prompt).
+- **Real:** `tests/idle-root.test.ts` (a real root starts an implementor from the plugin's role agents); the prompts' words are checked in dotfiles, beside the orchestrate skill they come from.
 
 1. **Start a role.** Type `verify: call subagent {"agent":"implementor","description":"implementor alpha r1","prompt":"verify: say alpha ready"}`, Enter. Wait for `alpha ready`.
 2. **Proof.** Snapshot after step 1 into `$EVIDENCE/nothing-is-hard-rule/`. The TUI does not show a request's system prompt: the Real check reads it from the requests the scripted model receives.

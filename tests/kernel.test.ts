@@ -17,7 +17,7 @@ import { join, resolve } from "node:path"
 import { Option, Schema } from "effect"
 import type { Result, Spec } from "./kernel/run.ts"
 import { envelopes } from "../mods/subagents/envelope.ts"
-import { ATTACH_CELL, ATTACH_TASK, cells, DONE, DROP_TASK, HELLO, KERNEL_TASK, MEMORY_TASK, QUEUED_PROMPT, REPORT_HEARD, REPORT_TASK, SELF, SHELL_TASK, STALL_TASK, STOP_TASK, SUBAGENT_TASK, isReport } from "./kernel/sim.ts"
+import { ATTACH_CELL, ATTACH_TASK, cells, DONE, HELLO, KERNEL_TASK, MEMORY_TASK, QUEUED_PROMPT, REPORT_HEARD, REPORT_TASK, SELF, SHELL_TASK, STALL_TASK, STOP_TASK, SUBAGENT_TASK, isReport } from "./kernel/sim.ts"
 import { ownedCheckoutBun } from "./owned.ts"
 import { scratch as scratchDir } from "./scratch.ts"
 import { hangGuard } from "./hang-guard.ts"
@@ -81,12 +81,6 @@ const toolParts = (messages: unknown): ToolPart[] =>
     .flatMap((message) => message.content ?? [])
     .filter((part): part is ToolPart => part.type === "tool")
 
-
-/** The drop run's cell wrote alpha's move to dropped through the skill's log.ts, with the orchestrate plugin loaded. */
-const droppedAlpha = (result: Result) => {
-  const [cell] = toolParts(result.messages)
-  expect((cell!.state.content ?? []).map((part) => part.text ?? "").join("")).toMatch(/implement → dropped r1 superseded/)
-}
 
 /** A message of the session's context that carries text, as a subagent's notice is one. */
 const Notice = Schema.Struct({ type: Schema.Literal("synthetic"), text: Schema.String })
@@ -296,17 +290,6 @@ describe.skipIf(!fork)("in real OpenCode, on the scripted model", () => {
           "completed",
         ])
       }),
-    hangGuard("fork-turn"),
-  )
-
-  test(
-    "a cell's tools.shell that drops a unit by log.ts runs with the orchestrate plugin loaded: the unit's log moves to dropped",
-    () => {
-      // alpha's log made and moved to dropped by the skill's log.ts, relative to the root's directory.
-      const log = `bun ${join(ROOT, "../skills/orchestrate/scripts/log.ts")}`
-      const line = `mkdir -p run/alpha && ${log} run/alpha new implement r1 && ${log} run/alpha implement dropped r1 superseded`
-      return run("drop", { task: `${line}\n${DROP_TASK}`, denyExecute: true, orchestrate: { plugin: join(ROOT, "cmd/orchestrate"), now: "2026-11-04T15:00:00Z" } }, droppedAlpha)
-    },
     hangGuard("fork-turn"),
   )
 })

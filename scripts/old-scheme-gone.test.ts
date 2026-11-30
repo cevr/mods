@@ -1,4 +1,4 @@
-// @reads ../local-bin.sh ../workbox/bin/apply-agent-settings ../workbox/install-bin.sh .claude/skills/verify-opencode/SKILL.md AGENTS.md README.md mods/update/process/advance.test.ts scripts/daily-configure.golden.ts scripts/daily.ts
+// @reads .claude/skills/verify-opencode/SKILL.md AGENTS.md README.md mods/update/process/advance.test.ts scripts/daily-configure.golden.ts scripts/daily.ts
 // @reads-indirect cmd/update/** mods/update/**
 // The guard that the update's old install scheme (the checkout that moves, the global plugin entries,
 // their migration) stays gone from every run-time path and from the docs (plugin-trees U6).
@@ -8,28 +8,19 @@ import { Effect, FileSystem, Path } from "effect"
 import { describe, expect, it } from "effect-bun-test"
 import { matchingInput } from "../tests/read-path.ts"
 
-/** The dotfiles root, from this file's URL (opencode/scripts). */
-const root = Effect.gen(function* () {
-  const path = yield* Path.Path
-  return yield* path.fromFileUrl(new URL("../..", import.meta.url))
-})
-
 const isTest = (path: string): boolean => /\.(test|bench)\.tsx?$/.test(path) || path.endsWith(".golden.ts")
 
-/** What a process of the update runs: the update's own sources, daily, the handoff and the host's command scripts. */
+/** What a process of the update runs: the update's own sources and daily (the host's command scripts live in dotfiles). */
 const RUNTIME = [
   ...[...new Glob("mods/update/**/*.ts").scanSync(), ...new Glob("cmd/update/**/*.ts").scanSync()]
-    .flatMap((file) => (!file.includes("node_modules/") && !isTest(file) && [`opencode/${file}`]) || []),
-  "opencode/scripts/daily.ts",
-  "local-bin.sh",
-  "workbox/install-bin.sh",
-  "workbox/bin/apply-agent-settings",
+    .flatMap((file) => (!file.includes("node_modules/") && !isTest(file) && [file]) || []),
+  "scripts/daily.ts",
 ]
 
-const INPUTS = "{mods/update/**,cmd/update/**,scripts/daily.ts,README.md,AGENTS.md,.claude/skills/verify-opencode/SKILL.md,../local-bin.sh,../workbox/install-bin.sh,../workbox/bin/apply-agent-settings}"
+const INPUTS = "{mods/update/**,cmd/update/**,scripts/daily.ts,README.md,AGENTS.md,.claude/skills/verify-opencode/SKILL.md}"
 
 /** The docs that describe the update. */
-const DOCS = ["opencode/README.md", "opencode/AGENTS.md", "opencode/.claude/skills/verify-opencode/SKILL.md", "opencode/mods/update/package.json"]
+const DOCS = ["README.md", "AGENTS.md", ".claude/skills/verify-opencode/SKILL.md", "mods/update/package.json"]
 
 /** A name of the old scheme, and where it may not appear. */
 const GONE: ReadonlyArray<{ readonly name: string; readonly pattern: RegExp; readonly docs: boolean }> = [
@@ -56,7 +47,7 @@ const GONE: ReadonlyArray<{ readonly name: string; readonly pattern: RegExp; rea
 ]
 
 /** daily's one use of link-fork that stays: the upstream merge's checks, which are tests of the checkout. */
-const ALLOWED: ReadonlyArray<{ readonly file: string; readonly name: string; readonly line: RegExp }> = [{ file: "opencode/scripts/daily.ts", name: "link-fork at run time", line: /upstream|merge/i }]
+const ALLOWED: ReadonlyArray<{ readonly file: string; readonly name: string; readonly line: RegExp }> = [{ file: "scripts/daily.ts", name: "link-fork at run time", line: /upstream|merge/i }]
 
 /** Each line of `files` that names a gone thing (only those of the docs' kind when `docs`), as `file:line: name`. */
 const hits = (files: ReadonlyArray<string>, docs: boolean) =>
@@ -64,7 +55,7 @@ const hits = (files: ReadonlyArray<string>, docs: boolean) =>
     const fs = yield* FileSystem.FileSystem
     const found = yield* Effect.forEach(files, (file) =>
       Effect.gen(function* () {
-        const at = matchingInput(INPUTS, `../${file}`)
+        const at = matchingInput(INPUTS, file)
         if (!(yield* fs.exists(at))) return []
         return (yield* fs.readFileString(at))
           .split("\n")

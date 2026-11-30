@@ -85,12 +85,5 @@ export const undriven = (feature: Feature, suites: ReadonlyArray<string>): Reado
     (suite) => /\.sim\.test\.tsx?$/.test(suite) && feature.code.some((prefix) => prefix !== SHARED && suite.startsWith(prefix)) && !feature.world.includes(suite),
   )
 
-/** A changed path from the repository's root, as one from opencode/; none outside opencode/. */
-export const underOpencode = (path: string): Option.Option<string> =>
-  Option.map(
-    Option.some(path),
-    (each) => each,
-  )
-
 /** The seeds a drive plays first: a number from the head's hash, so a head always plays the same fresh seeds and another head others. */
 export const swarmFrom = (head: string): number => Number.parseInt(head.slice(0, 7) || "0", 16) % 1_000_000_000
