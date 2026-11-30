@@ -23,7 +23,7 @@ import { Array as Arr, Config, Data, Effect, FileSystem, Option, Path, Predicate
 import { HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { orchestrator } from "../../mods/orchestrate/role.ts"
 import { testHostOptions } from "../../scripts/test-host.ts"
-import { externalInput } from "../read-path.ts"
+import { loadKernelSdk } from "../kernel/run.ts"
 import { PICKED, Result } from "./result.ts"
 
 class RunFailed extends Data.TaggedError("RunFailed")<{ readonly message: string; readonly cause?: unknown }> {}
@@ -135,8 +135,10 @@ interface CreateOptions {
 interface Sdk {
   readonly OpenCode: { readonly create: (options: CreateOptions) => Promise<Embedded> }
 }
-const loadSdk = (file: string): Promise<Partial<Sdk>> => import(externalInput(file))
-const isSdk = (value: Partial<Sdk>): value is Sdk => Predicate.isFunction(value.OpenCode?.create)
+/** The fork's SDK as the run uses it, checked at the import boundary. */
+const SdkContract = Schema.declare((input): input is Sdk =>
+  Predicate.isObject(input) && Predicate.isObject(input.OpenCode) && Predicate.isFunction(input.OpenCode.create),
+)
 
 const call = <A>(what: string, request: () => Promise<A>) => Effect.tryPromise({ try: request, catch: (cause) => new RunFailed({ message: what, cause }) })
 
@@ -210,8 +212,7 @@ const run = Effect.gen(function* () {
     config: { directory: config, project: false, content: toJson(content(plugins)) },
   })
 
-  const sdk: Partial<Sdk> = yield* call("the fork's SDK did not load", () => loadSdk(path.join(fork, "packages/sdk/src/index.ts")))
-  if (!isSdk(sdk)) return yield* new RunFailed({ message: "the fork's SDK has no OpenCode.create" })
+  const sdk = yield* loadKernelSdk(fork, SdkContract).pipe(Effect.mapError((cause) => new RunFailed({ message: "the fork's SDK did not load", cause })))
   const planIn = (requests: ReadonlyArray<Seen>) => requests.filter((request) => request.all.includes(PLAN_MODE)).length
 
   // Before the plugin.

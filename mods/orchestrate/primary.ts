@@ -14,20 +14,35 @@ export const movedTo = (session: { readonly parentID?: string; readonly agent?: 
   Option.some(ORCHESTRATOR).pipe(Option.filter(() => Predicate.isUndefined(session.parentID) && Predicate.isString(session.agent) && REPLACED.includes(session.agent)))
 
 /**
- * The plan agent's two texts (the fork's packages/core/src/plugin/plan.ts `selected` and `unselected`): the mode it
- * puts a session in, and the note the host sends when a session leaves it.
+ * The plan agent's two texts, by the fixed words the host's own text holds (the fork's
+ * packages/core/src/plugin/plan.ts `selected` and `unselected`; primary.test.ts fails when the fork's text drifts):
+ * the mode it puts a session in, from its first sentence to its last (a plan directory between them), and the note
+ * the host sends when a session leaves it, whole.
  */
-const PLAN_MODE: ReadonlyArray<RegExp> = [
-  /You are in Plan mode\.[\s\S]*?Tell them they need to switch agents\./g,
-  /You are no longer the Plan agent, so you are NO LONGER in Plan mode\.[^\n]*/g,
-]
+export const PLAN_SELECTED = { from: "You are in Plan mode.", to: "Tell them they need to switch agents." } as const
+export const PLAN_UNSELECTED =
+  "You are no longer the Plan agent, so you are NO LONGER in Plan mode. The previous Plan restrictions no longer apply. Any Plan mode instructions from earlier in this conversation are no longer active."
+
+/** `text` with every span from `from` through the next `to` cut out; a `from` with no `to` after it stays. */
+const cutSpans = (text: string, from: string, to: string): string => {
+  const start = text.indexOf(from)
+  if (start < 0) return text
+  const end = text.indexOf(to, start + from.length)
+  if (end < 0) return text
+  return text.slice(0, start) + cutSpans(text.slice(end + to.length), from, to)
+}
+
+/** `text` with no run of more than one blank line. */
+const oneBlank = (text: string): string => {
+  if (!text.includes("\n\n\n")) return text
+  return oneBlank(text.split("\n\n\n").join("\n\n"))
+}
 
 /** `text` without the plan agent's texts, and the blank lines they leave; the text itself when it holds neither. */
 export const withoutPlanMode = (text: string): string => {
-  if (!PLAN_MODE.some((pattern) => text.search(pattern) >= 0)) return text
-  return PLAN_MODE.reduce((rest, pattern) => rest.replace(pattern, ""), text)
-    .replace(/\n{3,}/g, "\n\n")
-    .trim()
+  const cut = cutSpans(text, PLAN_SELECTED.from, PLAN_SELECTED.to).split(PLAN_UNSELECTED).join("")
+  if (cut === text) return text
+  return oneBlank(cut).trim()
 }
 
 interface TextLike {

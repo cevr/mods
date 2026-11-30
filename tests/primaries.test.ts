@@ -1,3 +1,5 @@
+// @reads all
+// @reads-reason dynamically loaded module at tests/kernel/run.ts: the child tests/primaries/run.ts loads the fork's SDK through loadKernelSdk, the approved loader
 // The orchestrator as the one primary agent, in real OpenCode across a restart that adds the plugin: one run of the
 // fork through its SDK (tests/primaries/run.ts) in a scratch home, on a scripted model. Without the plugin the host
 // offers build and plan, and a root on build, one on plan and one an agent cycle moved to plan each take a turn on a
@@ -9,8 +11,9 @@ import * as BunServices from "@effect/platform-bun/BunServices"
 import { Config, Effect, Fiber, FileSystem, Option, Path, Schema, Stream } from "effect"
 import { describe, expect, it } from "effect-bun-test"
 import { ChildProcessSpawner } from "effect/process"
+import { PLAN_SELECTED, PLAN_UNSELECTED } from "../mods/orchestrate/primary.ts"
 import { ORCHESTRATOR } from "../mods/orchestrate/role.ts"
-import { scratchInput } from "./read-path.ts"
+import { externalInput, scratchInput } from "./read-path.ts"
 import { checkoutBunCommand } from "./scratch-child.ts"
 import { PICKED, Result } from "./primaries/result.ts"
 import { hangGuard } from "./hang-guard.ts"
@@ -75,5 +78,16 @@ describe("the orchestrator, the one primary agent, in real OpenCode", () => {
         expect(result.kept).toEqual({ implementor: "implementor", verifier: "verifier", worker: "worker", general: "general" })
       }),
     hangGuard("fork-turn"),
+  )
+
+  it.live.layer(BunServices.layer)("the plan texts primary.ts cuts are the fork's own, word for word", () =>
+    Effect.gen(function* () {
+      const fork = yield* Config.option(Config.String("OPENCODE_DEV"))
+      if (Option.isNone(fork)) return yield* Effect.logWarning("tests/primaries.test.ts: skipped. Set OPENCODE_DEV to the fork.")
+      const fs = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const plan = yield* fs.readFileString(externalInput(path.join(path.resolve(fork.value), "packages/core/src/plugin/plan.ts")))
+      for (const words of [PLAN_SELECTED.from, PLAN_SELECTED.to, PLAN_UNSELECTED]) expect([words, plan.includes(words)]).toEqual([words, true])
+    }),
   )
 })
