@@ -294,12 +294,12 @@ describe("the post-land step", () => {
     }),
   )
 
-  it.effect("red laws are reported first and need action, but hold nothing: the deep run and the merge still run", () =>
+  it.effect("red tests or laws are reported first and need action, but hold nothing: the deep run and the merge still run", () =>
     Effect.gen(function* () {
       const { steps, calls } = stand({ kind: "up-to-date" }, { laws: false })
       const got = yield* Effect.promise(() => reportOf(steps))
       expect(got.action).toBe(true)
-      expect(got.text.split("\n")[0]).toStartWith("laws: RED at c0ffee000000")
+      expect(got.text.split("\n")[0]).toStartWith("tests and laws: RED at c0ffee000000")
       expect(calls.slice(0, 2)).toEqual(["laws", "deep settled pool"])
       expect(calls).toContain("merge")
     }),

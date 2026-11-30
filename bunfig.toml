@@ -1,8 +1,8 @@
 [test]
 # The gamut fixture's red tests are the exercise, not a regression.
 # The rest are the repo laws: tests about the repository or about other tests. A plain `bun test`, and so a land's
-# merge check, never runs them; the full gate and the deep run after a land do (`bun scripts/gate.ts --laws`), where a red is
-# reported, not a block.
+# merge check, never runs them; the full gate does, and so does the run after a land (`bun scripts/gate.ts --deep`), where a
+# red is reported, not a block.
 pathIgnorePatterns = [
   "testbeds/gamut/fixture/**",
   "scripts/accept.test.ts",

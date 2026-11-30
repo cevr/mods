@@ -7,7 +7,8 @@
 //
 // `--merge <base>` is a land's merge check (`rift.mergeCheck`): the link, then the legs scripts/merge-check.ts names
 // over the paths changed since <base>: lint, debt and typecheck of what changed, and only the tests the change
-// affects (`--tests`). No repo law runs there; they run after the land (scripts/post-land.ts), where a red is reported.
+// affects (`--tests`). No repo law runs there. After the land, scripts/post-land.ts runs `--deep`: every test outside
+// tests/ and every law, where a red is reported, not a block.
 //
 // The repo laws are tests about the repository or about other tests: bunfig.toml's pathIgnorePatterns past the gamut
 // fixture, so a plain `bun test` never runs them. `--laws` runs them.
@@ -18,7 +19,8 @@
 // Usage: bun scripts/gate.ts
 //        bun scripts/gate.ts --merge <base> [--dry-run]   (--dry-run prints each step it would start, runs nothing)
 //        bun scripts/gate.ts --tests <base> [test file …]  (`bun test --changed=<base>` over the roots, then the files)
-//        bun scripts/gate.ts --laws
+//        bun scripts/gate.ts --laws   (the repo laws)
+//        bun scripts/gate.ts --deep   (every test outside tests/, then the laws)
 import { existsSync, readFileSync } from "node:fs"
 import path from "node:path"
 import { $, Glob } from "bun"
@@ -124,6 +126,9 @@ const gate = () =>
 /** The laws' run: the ignore list narrowed to the fixture, so the laws themselves load. */
 const laws = () => inherit([bun, "test", "--parallel=4", "--timeout", "300000", `--path-ignore-patterns=${FIXTURE}`, ...LAWS.map((file) => `./${file}`)])
 
+/** Every test outside tests/, then the laws: what a land leaves to the run after it; non-zero when either fails. */
+const deep = () => Math.max(inherit([bun, "test", "--parallel=4", "--timeout", "300000", ...ROOTS]), laws())
+
 /** The merge check's tests: both runs, one after the other; non-zero when either fails. */
 const tests = (base: string, files: ReadonlyArray<string>) => Math.max(0, ...landRuns(bun, base, files).map(inherit))
 
@@ -186,6 +191,7 @@ const after = (flag: string, fallback: string) => [ARGV[ARGV.indexOf(flag) + 1],
 
 const main = () => {
   if (ARGV.includes("--laws")) return laws()
+  if (ARGV.includes("--deep")) return deep()
   if (ARGV.includes("--tests")) return tests(after("--tests", "HEAD"), ARGV.slice(ARGV.indexOf("--tests") + 2))
   if (ARGV.includes("--merge")) return mergeCheck(after("--merge", "HEAD"), [run, printed][Number(ARGV.includes("--dry-run"))]!)
   return hostLocks(ENV).gate(ROOT)(fullGate)

@@ -4477,11 +4477,14 @@ A land's merge check, `bun scripts/gate.ts --merge <base>`
 over the changed files, the typecheck of the changed packages and of those
 that depend on them, and only the tests the change affects:
 `bun test --changed=<base>` (the tests whose imports reach a changed file),
-then the tests that cannot be seen by import: every test of a package that
-depends, through `package.json`, on a changed package; every `// @reads all`
-test of a changed package; every test whose narrow `// @reads <glob>` matches
-a changed path. A docs-only change runs no test. The laws never run there;
-the post-land step runs them, and a red law is reported, never a block.
+then the tests that cannot be seen by import: every test of a package whose
+`package.json` names a changed package (one step: the graph's cycles make its
+closure nearly every package); every `// @reads all` test of a changed package
+(outside the workspace packages a top folder, such as `scripts/` or `tests/`,
+is a package of its own); every test whose narrow `// @reads <glob>` matches a
+changed path. A docs-only change runs no test. The laws never run there. After
+the land the post-land step runs `bun scripts/gate.ts --deep`, every test
+outside `tests/` and then every law, and a red is reported, never a block.
 
 The acceptance tests in `tests/` run real OpenCode, so they are not in the
 gate. Each file runs as its own `bun test`, in a process group of its own, and

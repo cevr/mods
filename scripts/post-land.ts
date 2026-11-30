@@ -1,5 +1,5 @@
-// The post-land step (`rift.postLand`): after every pushed land, run the repo laws (`gate.ts --laws`, which a
-// land's merge check never runs; a red is reported, never a block) and the owed acceptance
+// The post-land step (`rift.postLand`): after every pushed land, run every test and repo law (`gate.ts --deep`: what a
+// land's merge check leaves out; a red is reported, never a block) and the owed acceptance
 // files (the deep run, `accept.ts --owed`), then merge upstream OpenCode into the fork and report the
 // fork-update work that calls for.
 //
@@ -48,7 +48,7 @@ export interface Steps {
   readonly deep: (ask: DeepAsk) => Promise<DeepRun>
   /** The commit of the checkout the step runs in (the post-land workspace at main). */
   readonly checkout: () => string
-  /** The repo laws (`bun scripts/gate.ts --laws`): whether they passed. Their output goes to the step's log. */
+  /** Every test outside tests/ and every repo law (`bun scripts/gate.ts --deep`): whether they passed. Their output goes to the step's log. */
   readonly laws: () => boolean
 }
 
@@ -196,7 +196,7 @@ const redOf = (report: Option.Option<DeepReport>) => Option.match(report, { onNo
 
 const step = Effect.fn("PostLand.step")(function* (steps: Steps, load: Load) {
   const lawsGreen = steps.laws()
-  const laws = Arr.filter([`laws: RED at ${short(steps.checkout())}: \`bun scripts/gate.ts --laws\` failed (its output is in this step's log). Reported, not a block.`], () => !lawsGreen)
+  const laws = Arr.filter([`tests and laws: RED at ${short(steps.checkout())}: \`bun scripts/gate.ts --deep\` failed (its output is in this step's log). Reported, not a block.`], () => !lawsGreen)
   const deep = yield* Effect.promise(() => steps.deep(deepOf(load)))
   const block = Option.match(deep.report, { onNone: () => missingBlock(steps.checkout(), steps.host, deep.log), onSome: deepBlock })
   const red = redOf(deep.report)
@@ -275,7 +275,7 @@ if (import.meta.main) {
     },
     checkout,
     laws: () => {
-      const ran = run([process.execPath, "scripts/gate.ts", "--laws"])
+      const ran = run([process.execPath, "scripts/gate.ts", "--deep"])
       log(`${ran.stdout.toString()}${ran.stderr.toString()}`)
       return ran.exitCode === 0
     },
