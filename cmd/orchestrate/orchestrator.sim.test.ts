@@ -1,9 +1,9 @@
 // @reads all
 // @reads-reason computed read at mods/guard/filesystem/repo-roots.ts: return yield* Effect.tryPromise({ try: () => stat(join(path, ".git")), catch: (cause) => cause
 // The orchestrator agent on the simulated host (sim/world.ts): the real orchestrate plugin (sim/plugins.ts) defines
-// it from build, makes it the default a new session opens with, and puts its section after build's prompt in its own
-// requests only. The config's `default_agent` (the world's `defaultAgent`, applied after every plugin as the fork's
-// config agent plugin runs last) and a later plugin's override of the agent still win.
+// it from build, hides build, makes it the default a new session opens with, moves a root session still on build to
+// it at its next prompt, and puts its section after build's prompt in its own requests only. A later plugin's
+// override of the agent still wins; the config's `default_agent` naming build no longer does (build is hidden).
 import { Plugin } from "@opencode/plugin/effect"
 import { Effect, Option } from "effect"
 import { WINDOW } from "@dotfiles/opencode-orchestrate/compaction"
@@ -62,6 +62,9 @@ seeded("the orchestrator is a primary agent, the default, with build's permissio
     const build = yield* Effect.fromOption(Option.fromNullishOr(run.agent("build")))
     expect(first?.permissions).toEqual(build.permissions)
     expect(first?.system).toBe(build.system)
+    // Build stays defined, hidden: the orchestrator is the only primary agent the picker and Tab offer.
+    expect(build.hidden).toBe(true)
+    expect(agents.filter((agent) => agent.mode !== "subagent" && !agent.hidden).map((agent) => String(agent.id))).toEqual([ORCHESTRATOR])
     // The roles stay as their definitions make them.
     for (const role of ROLES) {
       const defined = run.agent(role)
@@ -98,29 +101,42 @@ seeded("a new session runs as the orchestrator with its section after build's pr
       expect(request.agent).toBe("implementor")
       expect(request.system).not.toContain(RULE)
     }
-    // A session open on build (one made before the default changed) keeps it.
-    const open = yield* run.world.session(WORK, { agent: "build" })
-    const openAsked = yield* run.turn(open)
-    expect(openAsked.length).toBeGreaterThan(0)
-    for (const request of openAsked) {
-      expect(request.agent).toBe("build")
-      expect(request.system).not.toContain(RULE)
-    }
   }),
 )
 
-seeded("the config's default_agent wins: a new session runs as build, without the section", ({ seed, expect }) =>
+/** A model the session picked that no agent names: a move of agent must keep it. */
+const PICKED = { providerID: "sim", id: "sim-model", variant: "low" }
+
+seeded("a root session on build (one made before the orchestrator) answers its next prompt as the orchestrator, on its own model; a child on a role keeps it", ({ seed, expect }) =>
+  Effect.gen(function* () {
+    const run = yield* boot(seed)
+    const open = yield* run.world.session(WORK, { agent: "build", model: PICKED })
+    const asked = yield* run.turn(open)
+    const primary = asked.filter((request) => request.kind === "primary")
+    expect(primary.length).toBeGreaterThan(0)
+    for (const request of primary) {
+      expect([request.agent, sections(request)]).toEqual([ORCHESTRATOR, 1])
+      expect(request.model).toEqual(PICKED)
+    }
+    // The move is recorded: the session shows the orchestrator from then on, still on its model.
+    const info = run.world.sessions.get(open)
+    expect([info?.agent, info?.model]).toEqual([ORCHESTRATOR, Option.some(PICKED)])
+    // A child is never moved, not even one on build.
+    const child = yield* run.world.session(WORK, { parentID: open, agent: "build" })
+    const childAsked = yield* run.turn(child)
+    expect(childAsked.length).toBeGreaterThan(0)
+    for (const request of childAsked) expect([request.agent, request.system.includes(RULE)]).toEqual(["build", false])
+  }),
+)
+
+seeded("the config's default_agent naming build is not honoured: build is hidden, so a new session opens on the orchestrator", ({ seed, expect }) =>
   Effect.gen(function* () {
     const run = yield* boot(seed, { defaultAgent: "build" })
-    expect(String(run.world.agents(WORK)[0]?.id)).toBe("build")
-    expect(run.agent(ORCHESTRATOR)?.mode).toBe("primary")
+    expect(String(run.world.agents(WORK)[0]?.id)).toBe(ORCHESTRATOR)
     const root = yield* run.world.session(WORK)
     const asked = yield* run.turn(root)
     expect(asked.length).toBeGreaterThan(0)
-    for (const request of asked) {
-      expect(request.agent).toBe("build")
-      expect(request.system).not.toContain(RULE)
-    }
+    for (const request of asked.filter((request) => request.kind === "primary")) expect([request.agent, sections(request)]).toEqual([ORCHESTRATOR, 1])
   }),
 )
 

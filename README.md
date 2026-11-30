@@ -947,6 +947,29 @@ An absent option takes its default. A
 malformed one stops the plugin at setup, with a message that names it. An
 older config's `ledger`, `cadence`, `guard` and `drops` are ignored.
 
+### The orchestrator, the one primary agent
+
+The plugin makes the `orchestrator` agent from build's fields (its prompt,
+permissions and model) under its own name and description, with the skill's
+section after build's prompt in each of its requests, and makes it the
+default a new session opens with. It is the only primary agent (owner,
+2026-11-30: "There shouldn't be a build or plan agent"): build and plan stay
+defined, since the orchestrator is build's copy, but hidden, so the agent
+cycle (Shift+Tab), the agent picker (`/agents`) and the host's default offer
+neither, and a config's `default_agent` naming build no longer wins. A root
+session still on build or plan (one made before the orchestrator, or moved
+to plan by a cycle) runs its next input as the orchestrator: the
+`experimental.wake` hook switches its agent before that input's first
+request, recorded on the session, which shows the orchestrator from then on
+and keeps the model picked for it. A subagent keeps its agent, build
+included; the roles, general and explore are unchanged. Plan's mode texts
+(the host's "You are in Plan mode" and its leaving note), which such a
+session's stored prompt and history still hold, are taken out of every
+request (`mods/orchestrate/primary.ts`). `tests/primaries.test.ts` proves it
+in real OpenCode across a restart that adds the plugin
+(`tests/primaries/run.ts`), and `tests/orchestrator-tab.test.ts` on the
+TUI's pty.
+
 ### The orchestrate tool
 
 The plugin adds one direct tool, `orchestrate` (`mods/orchestrate/tools.ts`:

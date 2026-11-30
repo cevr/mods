@@ -7,8 +7,11 @@
  *
  * - Roles: the implementor, verifier and worker agents, from
  *   agents.json (the orchestrate skill's prompts, written by `bun run agents`).
- * - Orchestrator: the default primary agent, build's fields under its own name,
- *   with agents.json's section (the skill's no-block rule) after build's prompt.
+ * - Orchestrator: the default and only primary agent, build's fields under its
+ *   own name, with agents.json's section (the skill's no-block rule) after
+ *   build's prompt. Build and plan stay defined but hidden; a root session on
+ *   either runs its next input as the orchestrator (the wake hook switches it,
+ *   keeping its model), and plan's mode texts leave every request (primary.ts).
  * - Guard: a subagent call with no agent, or with the general agent, runs as the
  *   lean `worker`; a former role name (`orchestrate-*`, `orchestrate-reviewer`)
  *   runs as the role. A new role subagent runs at the role's reasoning effort,
@@ -138,6 +141,7 @@ import { CHILD_ROWS, readRows, type OwnerAnswer } from "../../mods/kernel/openco
 import { observedPhase } from "../../mods/kernel/opencode/subagents.ts"
 import * as CodexAdmissionLive from "@dotfiles/opencode-orchestrate/codex/admission"
 import { keepMessage, WINDOW } from "@dotfiles/opencode-orchestrate/compaction"
+import { messagesWithoutPlanMode, movedTo, REPLACED, systemWithoutPlanMode } from "@dotfiles/opencode-orchestrate/primary"
 import * as CallLogLive from "@dotfiles/opencode-orchestrate/filestore/call-log"
 import * as HeavyAgentsLive from "@dotfiles/opencode-orchestrate/filestore/heavy-agents"
 import { footerFor, isHeavy, withFooter } from "@dotfiles/opencode-orchestrate/heavy"
@@ -1169,12 +1173,16 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
       // defined only in a config file keeps the model's ceiling.
       // The orchestrator is build as the host's plugins defined it, under
       // its own name and description, and the default a new session opens with. It is defined before the windows, so
-      // it gets its own; the config's plugin runs after, so its `default_agent` and an `orchestrator` file still win.
+      // it gets its own; the config's plugin runs after, so its `default_agent` (naming any agent but the hidden build
+      // or plan) and an `orchestrator` file still win.
       // For the same reason a config's `agents.build` entry does not reach it: the config pins it as `agents.orchestrator`
       // (the host runs transforms in registration order, package plugins before the config's: plugin/supervisor.ts).
       // Its section goes after build's prompt in the context, compaction and generate hooks (`withSection`).
+      // Whether the orchestrator was made (the host defined build): only then does a session move to it.
+      let orchestrating = false
       yield* ctx.agent.transform((editor) => {
         const build = Option.fromUndefinedOr(editor.get(BUILD))
+        orchestrating = Option.isSome(build)
         if (Option.isSome(build)) {
           editor.update(ORCHESTRATOR, (item) => {
             Object.assign(item, structuredClone(build.value))
@@ -1190,6 +1198,15 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
             item.request.settings.compactionWindow = WINDOW
           })
         }
+        // Build and plan stay defined (the orchestrator is build's copy) but hidden: the picker and Tab offer only
+        // the orchestrator, and the host's default skips a hidden agent (packages/core/src/agent.ts `selectable`).
+        if (Option.isSome(build))
+          for (const replaced of REPLACED) {
+            if (Predicate.isUndefined(editor.get(replaced))) continue
+            editor.update(replaced, (item) => {
+              item.hidden = true
+            })
+          }
         for (const role of ROLES) {
           const definition = definitions[role]
           editor.update(role, (item) => {
@@ -1240,9 +1257,26 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
       // path the summary goes without the keep-list.
       // The orchestrator's section goes after build's prompt in every request it makes: the turn's (`context`), the
       // summary's and the host's own (`generate`), so the three keep one cached prefix. Other agents' stay as they are.
-      const sectioned = (event: { readonly agent: string; readonly system: Array<{ type: "text"; text: string }> }) => {
-        event.system.splice(0, event.system.length, ...withSection(event.agent, event.system))
+      // Plan's mode texts, which a session once on plan still holds in its stored prompt and history, go from every
+      // request (primary.ts).
+      const sectioned = <M extends { readonly role: string; readonly content: ReadonlyArray<{ readonly type: string }> }>(event: { readonly agent: string; readonly system: Array<{ type: "text"; text: string }>; readonly messages: Array<M> }) => {
+        event.system.splice(0, event.system.length, ...withSection(event.agent, systemWithoutPlanMode(event.system)))
+        event.messages.splice(0, event.messages.length, ...messagesWithoutPlanMode(event.messages))
       }
+      // A root session on build or plan runs its next input as the orchestrator, recorded on the session, so it shows
+      // the orchestrator after; its model stays (a switch of agent changes no model). The host reads the session as
+      // this hook left it before that input's first request (the fork's wake hook).
+      yield* ctx.session.hook("experimental.wake", (event) =>
+        ctx.session.get({ sessionID: event.sessionID }).pipe(
+          Effect.flatMap((session) =>
+            Option.match(Option.filter(movedTo(session), () => orchestrating), {
+              onNone: () => Effect.void,
+              onSome: (agent) => ctx.session.switchAgent({ sessionID: event.sessionID, agent: Agent.ID.make(agent) }),
+            }),
+          ),
+          Effect.catchCause((cause) => Effect.logWarning("orchestrate: a root session on build or plan could not move to the orchestrator", { cause })),
+        ),
+      )
       yield* ctx.session.hook("context", (event) => Effect.sync(() => sectioned(event)))
       yield* ctx.session.hook("generate", (event) => Effect.sync(() => sectioned(event)))
       yield* ctx.session.hook("compaction", (event) =>
