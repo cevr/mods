@@ -130,21 +130,13 @@ const STAGING_TAG = ".store-write-"
 const REFUSED_TAG = ".refused"
 
 /** A refusal as kept beside its slot: the refused refresh token's digest (never the token), since when, and the endpoint's words. */
-interface KeptRefusal {
-  readonly digest: string
-  readonly since: number
-  readonly message: string
-}
+const KeptRefusal = Schema.fromJsonString(Schema.Struct({ digest: Schema.String, since: Schema.Finite, message: Schema.String }))
+type KeptRefusal = typeof KeptRefusal.Type
+const decodeRefusal = Schema.decodeUnknownOption(KeptRefusal)
+const encodeRefusal = Schema.encodeSync(KeptRefusal)
 
 /** A refresh token's digest: what a kept refusal names it by. */
 const digestOf = (refresh: string) => createHash("sha256").update(refresh).digest("hex")
-
-const decodeRefusal = (text: string): Option.Option<KeptRefusal> => {
-  const value = parseJson(text)?.value
-  return isRecord(value) && typeof value.digest === "string" && finite(value.since) && typeof value.message === "string"
-    ? Option.some({ digest: value.digest, since: value.since, message: value.message })
-    : Option.none()
-}
 
 /** A stored OAuth sign-in, as the store's slot file holds it. */
 export interface StoredOAuth {
@@ -790,12 +782,11 @@ export class SlotStoreSource {
     Effect.gen({ self: this }, function* (this: StoreSource) {
       // A refusal another process on the host kept (one before a restart) is taken in while its slot still holds that token.
       const names = yield* this.files.names(this.slots).pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []))
-      for (const name of names) {
-        if (!name.startsWith(".") || !name.endsWith(REFUSED_TAG)) continue
-        const label = this.decodeName(name.slice(1, -REFUSED_TAG.length))
-        if (label === undefined || !SLOT.test(label) || this.state.refused.has(label)) continue
-        const stored = yield* this.read(label).pipe(Effect.orElseSucceed((): Stored => null))
-        if (stored && isStoreOwned(stored)) yield* this.refusalOf(label, stored)
+      const kept = names.filter((name) => name.startsWith(".") && name.endsWith(REFUSED_TAG))
+      for (const label of kept.flatMap((name) => Option.toArray(Option.fromNullishOr(this.decodeName(name.slice(1, -REFUSED_TAG.length)))))) {
+        if (!SLOT.test(label) || this.state.refused.has(label)) continue
+        const stored = yield* this.read(label).pipe(Effect.option, Effect.map(Option.flatMap(Option.fromNullishOr)))
+        if (Option.isSome(stored) && isStoreOwned(stored.value)) yield* this.refusalOf(label, stored.value)
       }
       const lost: Array<StoreLostLogin> = []
       for (const [label, refused] of [...this.state.refused].sort(([a], [b]) => a.localeCompare(b))) {
@@ -1066,7 +1057,7 @@ export class SlotStoreSource {
     return Option.match(Option.fromNullishOr(this.state.refused.get(label)), {
       onNone: () => Effect.void,
       onSome: ({ refresh, since, message }) =>
-        this.files.write(this.refusalFile(label), JSON.stringify({ digest: digestOf(refresh), since, message })).pipe(Effect.ignore),
+        this.files.write(this.refusalFile(label), encodeRefusal({ digest: digestOf(refresh), since, message })).pipe(Effect.ignore),
     })
   }
 
@@ -1076,8 +1067,8 @@ export class SlotStoreSource {
    */
   private refusalOf(label: string, stored: StoredOAuth): Effect.Effect<Option.Option<{ readonly refresh: string; readonly since: number; readonly message: string }>> {
     return Effect.suspend(() => {
-      const held = this.state.refused.get(label)
-      if (held !== undefined && held.refresh === stored.refresh) return Effect.succeed(Option.some(held))
+      const held = Option.filter(Option.fromNullishOr(this.state.refused.get(label)), (refused) => refused.refresh === stored.refresh)
+      if (Option.isSome(held)) return Effect.succeed(held)
       return this.files.read(this.refusalFile(label)).pipe(
         Effect.map((text) => Option.filter(decodeRefusal(text), (kept) => kept.digest === digestOf(stored.refresh))),
         Effect.orElseSucceed(() => Option.none<KeptRefusal>()),
