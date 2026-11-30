@@ -51,6 +51,8 @@ const owner = (first: Claim, age = 0, steady = false) => {
   }
   return {
     rpc,
+    /** The revision of the last answer the stand-in served (0 before the first). */
+    revision: () => revision,
     attach: (server: Double) => {
       source = Option.some(server)
     },
@@ -115,14 +117,22 @@ export const playRefetch = (boot: App.BootOptions, key: string, claim: Claim) =>
       })
       yield* tui.type("go")
       yield* tui.press({ name: "enter" })
-      yield* tui.until("the worker's shell runs", (frame) => shown(frame).listed)
+      // The answer that stands is the owner's, shown: its row reads the claim (`shell still running`,
+      // mods/subagents/subagent-row.ts), not the host's own row (`running bash …`) drawn before the owner's read lands.
+      // A settle cannot tell that read is due while it waits on the scheduler, before its request opens, so the shell
+      // lost on the host's row alone is lost before the answer arrives, and that answer rightly drops the worker.
+      yield* tui.until("the owner's answer shows the worker on its shell", (frame) => rowOf(frame).includes("shell still running"))
       const child = Option.getOrElse(Option.fromUndefinedOr(tui.server.children(tui.sessionID)[0]), () => "")
       tui.server.lose(child)
       const standing = yield* look
       stand.restart(claim)
-      // A newer answer is read on the next host event: a prompt the root queues behind its running turn.
+      // A newer answer is read on the next host event: a prompt the root queues behind its running turn. It is the
+      // stand-in's next revision, served and read: the law waits on it, not on a second of time (the read may sit on
+      // the scheduler, unseen by a settle, as the first one may).
+      const served = stand.revision()
       yield* tui.type("and then")
       yield* tui.press({ name: "enter" })
+      yield* tui.until("the newer answer drops the worker", (frame) => stand.revision() > served && !shown(frame).listed)
       const answered = yield* look
       expect(tui.server.running(child)).toBe(true)
       return { standing, answered }
