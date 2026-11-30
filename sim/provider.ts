@@ -259,7 +259,7 @@ export const make = (options: Options, world: Pick<Runtime, "now" | "fork">) => 
   const reply = (answer: Extract<FakeAnswer, { kind: "ok" }>, model: string, stream: boolean) => {
     state.served += 1
     const id = `msg_sim_${state.served}`
-    const usage = { input_tokens: 100, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
+    const usage = { input_tokens: answer.usage?.input ?? 100, output_tokens: 10, cache_read_input_tokens: answer.usage?.read ?? 0, cache_creation_input_tokens: answer.usage?.write ?? 0 }
     const blocks = Option.match(Option.fromNullishOr(answer.tool), {
       onNone: () => {
         const text = answer.text ?? "fake: ok"

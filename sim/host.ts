@@ -292,7 +292,13 @@ export interface CatalogModel {
   readonly id: string
   readonly modelID: string
   readonly limit: { readonly context: number; readonly input?: number }
-  readonly cost: ReadonlyArray<{ readonly input: number; readonly output: number; readonly cache: { readonly read: number; readonly write: number } }>
+  /** USD per million tokens, as the fork's `Model.Info.cost` lists them: an entry with `tier` prices a prompt above its size. */
+  readonly cost: ReadonlyArray<{
+    readonly tier?: { readonly size: number }
+    readonly input: number
+    readonly output: number
+    readonly cache: { readonly read: number; readonly write: number }
+  }>
   /** The provider settings the world reads: the cache's TTL, and `transport: "websocket"` for a provider whose turns stream over a socket (sim/socket.ts). */
   readonly settings?: { readonly cache?: { readonly ttl?: string }; readonly transport?: "websocket" }
   /** The reasoning variants it offers; none by default. */
@@ -1671,9 +1677,12 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
   const turn = (session: Session) =>
     Effect.gen(function* () {
       for (let stepped: "control" | "model" = "control"; ;) {
-        const first = session.inbox[0]
+        // A steered compaction goes ahead of every steered prompt waiting before it, so their text stays verbatim
+        // after the checkpoint (the fork's inbox.ts `plan`); every item here is steered.
+        const queued = session.inbox.findIndex((item) => item.type === "compaction")
+        const first = session.inbox[queued]
         if (first?.type === "compaction") {
-          session.inbox.shift()
+          session.inbox.splice(queued, 1)
           yield* publish({ type: "session.inbox.delivered", data: { sessionID: session.id, inboxID: first.id } })
           yield* compaction(session, first)
           if (!session.inbox.some((item) => item.resume)) return stepped

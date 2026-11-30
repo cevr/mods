@@ -52,8 +52,16 @@ export interface FakeQuota {
 
 /** What one request is answered with. */
 export type FakeAnswer =
-  /** A normal reply: `text`, or a call of the request's first tool named in `tool`. */
-  | { readonly kind: "ok"; readonly text?: string; readonly tool?: { readonly name: string; readonly input: unknown } }
+  /**
+   * A normal reply: `text`, or a call of the request's first tool named in `tool`; `usage`, the prompt tokens it
+   * reports (uncached input, cache reads, cache writes), else 100 uncached.
+   */
+  | {
+      readonly kind: "ok"
+      readonly text?: string
+      readonly tool?: { readonly name: string; readonly input: unknown }
+      readonly usage?: { readonly input: number; readonly read: number; readonly write: number }
+    }
   /** A transient rate limit (requests per minute), with `retry-after`. */
   | { readonly kind: "transient-429"; readonly retryAfterSeconds: number }
   /** A rate limit that names no end and no account status: generic rate-limit headers, no `retry-after`, no unified headers (workbox, 2026-11-29). */
@@ -262,7 +270,7 @@ const replyBody = (answer: Extract<FakeAnswer, { kind: "ok" }>, model: string, s
     ? { type: "tool_use", id: `toolu_fake_${served}`, name: answer.tool.name, input: answer.tool.input }
     : { type: "text", text: answer.text ?? "fake: ok" }
   const stop = answer.tool ? "tool_use" : "end_turn"
-  const usage = { input_tokens: 100, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
+  const usage = { input_tokens: answer.usage?.input ?? 100, output_tokens: 10, cache_read_input_tokens: answer.usage?.read ?? 0, cache_creation_input_tokens: answer.usage?.write ?? 0 }
   if (!stream) {
     return {
       type: "application/json",
