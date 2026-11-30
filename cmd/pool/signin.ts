@@ -16,8 +16,8 @@
  *
  * `--dir` names the store, `~/.local/share/opencode-prime/pool-auth` by default (the pool's `sources` option).
  */
-import * as BunStdio from "@effect/platform-bun/BunStdio"
-import { Cause, Clock, Console, DateTime, Effect, Layer, Option, Queue, Schema, Stdio, Stream } from "effect"
+import * as BunTerminal from "@effect/platform-bun/BunTerminal"
+import { type Cause, Clock, Console, DateTime, Effect, Layer, Option, Queue, Schema, Terminal } from "effect"
 import { SecureRandom } from "effect/crypto"
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http"
 import {
@@ -34,7 +34,7 @@ import {
 import { pkceFrom } from "@dotfiles/opencode-anthropic-auth/pkce"
 import { limitDetail, type StoreAccount, StoreSource } from "@dotfiles/opencode-pool/store/store"
 
-export const USAGE = "usage: bun cmd/pool/signin.ts [label] [--dir <store>]"
+export const USAGE = "usage: bun cmd/pool/signin.ts [label] [--dir <store>] [--token-url <url>]"
 
 /** Where the owner answers: a line read for a prompt (none when skipped: Ctrl+C or the end of input), and a line said. */
 export interface Prompter {
@@ -193,38 +193,73 @@ export const run = Effect.fn("signin.run")(function* (source: StoreSource, label
 /** The pool's login store, as its `sources` option names it. */
 export const STORE_DIR = "~/.local/share/opencode-prime/pool-auth"
 
-/** The arguments: an optional label and `--dir <store>`; none when they do not read. */
-export const argsOf = (args: ReadonlyArray<string>): Option.Option<{ readonly label: Option.Option<string>; readonly dir: string }> => {
-  const dirAt = Option.liftPredicate(args.indexOf("--dir"), (index) => index >= 0)
-  const dir = Option.match(dirAt, { onNone: () => Option.some(STORE_DIR), onSome: (index) => Option.fromNullishOr(args[index + 1]) })
-  const rest = args.filter((_, index) => Option.match(dirAt, { onNone: () => true, onSome: (at) => index !== at && index !== at + 1 }))
-  if (rest.length > 1 || rest.some((arg) => arg.startsWith("-"))) return Option.none()
-  return Option.map(dir, (store) => ({ label: Option.fromNullishOr(rest[0]), dir: store }))
+/** What the command runs on: the label to sign in, if one, the store, and the token endpoint. */
+export interface Args {
+  readonly label: Option.Option<string>
+  readonly dir: string
+  readonly tokenURL: string
 }
 
-/** The terminal: lines from standard input, Ctrl+C a skipped answer. */
+/**
+ * The arguments: an optional label, `--dir <store>`, and `--token-url <url>` (the token endpoint, Claude's by default:
+ * a test points it at a fake on loopback); none when they do not read.
+ */
+export const argsOf = (args: ReadonlyArray<string>): Option.Option<Args> => {
+  const at = (flag: string) => Option.liftPredicate(args.indexOf(flag), (index) => index >= 0)
+  const valueOf = (flag: string, fallback: string) =>
+    Option.match(at(flag), { onNone: () => Option.some(fallback), onSome: (index) => Option.fromNullishOr(args[index + 1]) })
+  const taken = [...Option.toArray(at("--dir")), ...Option.toArray(at("--token-url"))].flatMap((index) => [index, index + 1])
+  const rest = args.filter((_, index) => !taken.includes(index))
+  if (rest.length > 1 || rest.some((arg) => arg.startsWith("-"))) return Option.none()
+  return Option.zipWith(valueOf("--dir", STORE_DIR), valueOf("--token-url", TOKEN_URL), (dir, tokenURL) => ({
+    label: Option.fromNullishOr(rest[0]),
+    dir,
+    tokenURL,
+  }))
+}
+
+/**
+ * One answer typed at the terminal, a `*` shown for each character (a pasted code is never printed); none on Ctrl+C or
+ * the end of input. Read from the terminal's key input: on a terminal it is in raw mode, so Ctrl+C is a key, not a
+ * signal, and the command goes on to the next account.
+ */
+const answerFrom = (terminal: Terminal.Terminal, keys: Queue.Dequeue<Terminal.UserInput, Cause.Done>) => {
+  const show = (text: string) => Effect.ignore(terminal.display(text))
+  const typed = (sofar: string): Effect.Effect<Option.Option<string>> =>
+    Queue.take(keys).pipe(
+      Effect.option,
+      Effect.flatMap(
+        Option.match({
+          onNone: () => Effect.as(show("\n"), Option.none<string>()),
+          onSome: ({ input, key }) => {
+            if (key.ctrl && key.name === "c") return Effect.as(show("^C\n"), Option.none<string>())
+            if (key.name === "return" || key.name === "enter") return Effect.as(show("\n"), Option.some(sofar))
+            if (key.name === "backspace") return Effect.andThen(show(Option.match(Option.liftPredicate(sofar, (text) => text !== ""), { onNone: () => "", onSome: () => "\b \b" })), typed(sofar.slice(0, -1)))
+            const text = Option.getOrElse(Option.filter(input, () => !key.ctrl && !key.meta), () => "")
+            return Effect.andThen(show("*".repeat(text.length)), typed(sofar + text))
+          },
+        }),
+      ),
+    )
+  return typed("")
+}
+
+/**
+ * The terminal as the command's prompter. Its key input is read once for the whole run, so keys that arrive together
+ * (a piped answer) are kept for the prompts after; the run's scope closes it, and with it standard input, so the
+ * process exits once the last account is done, however its input stays open.
+ */
 const terminal = Effect.gen(function* () {
-  const stdio = yield* Stdio.Stdio
-  const lines = yield* Queue.unbounded<Option.Option<string>, Cause.Done>()
-  yield* stdio.stdin.pipe(
-    Stream.decodeText(),
-    Stream.splitLines,
-    Stream.runForEach((line) => Queue.offer(lines, Option.some(line))),
-    Effect.ignore,
-    Effect.ensuring(Queue.end(lines)),
-    Effect.forkScoped,
-  )
-  const skip = () => void Queue.offerUnsafe(lines, Option.none())
-  yield* Effect.acquireRelease(
-    Effect.sync(() => process.on("SIGINT", skip)),
-    () => Effect.sync(() => void process.off("SIGINT", skip)),
-  )
+  const term = yield* Terminal.Terminal
+  const keys = yield* term.readInput
   return {
-    ask: (prompt: string) =>
-      Console.log(prompt).pipe(Effect.andThen(Queue.take(lines)), Effect.catch(() => Effect.succeed(Option.none<string>()))),
+    ask: (prompt: string) => Effect.andThen(Effect.ignore(term.display(prompt)), answerFrom(term, keys)),
     say: (line: string) => Console.log(line),
   } satisfies Prompter
 })
+
+/** The terminal of this process: its key input ends on Ctrl+D only, so Ctrl+C skips one account and the next is asked. */
+const TerminalLive = Layer.effect(Terminal.Terminal, BunTerminal.make((input) => input.key.ctrl && input.key.name === "d"))
 
 if (import.meta.main)
   Effect.runFork(
@@ -235,7 +270,7 @@ if (import.meta.main)
         return yield* Effect.sync(() => void (process.exitCode = 2))
       }
       const io = yield* terminal
-      const code = yield* run(new StoreSource({ dir: parsed.value.dir }), parsed.value.label, io, { tokenURL: TOKEN_URL })
+      const code = yield* run(new StoreSource({ dir: parsed.value.dir }), parsed.value.label, io, { tokenURL: parsed.value.tokenURL })
       yield* Effect.sync(() => void (process.exitCode = code))
-    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(BunStdio.layer, SecureRandom.layerWebCrypto, FetchHttpClient.layer))),
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(TerminalLive, SecureRandom.layerWebCrypto, FetchHttpClient.layer))),
   )

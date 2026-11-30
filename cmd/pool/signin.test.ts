@@ -6,9 +6,10 @@
 import * as BunHttpServer from "@effect/platform-bun/BunHttpServer"
 import * as BunServices from "@effect/platform-bun/BunServices"
 import { expect } from "bun:test"
-import { Effect, FileSystem, Layer, Option, Path, Ref, Schema } from "effect"
+import { Clock, Deferred, Effect, FileSystem, Layer, Option, Path, Queue, Ref, Schema, Stream } from "effect"
 import { SecureRandom } from "effect/crypto"
 import { FetchHttpClient, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http"
+import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { TestClock } from "effect/testing"
 import { it } from "effect-bun-test"
 import { decodeStoredOAuth, StoreCredentialError, StoreSource, storeProcess } from "@dotfiles/opencode-pool/store/store"
@@ -117,7 +118,7 @@ const store = Effect.fn("store")(function* (endpoint: Fake) {
   // The server tried alpha's refresh token: the endpoint refused it, so the store holds alpha for a sign-in.
   const refused = yield* Effect.flip(open().resolveEffect("store:alpha"))
   expect(refused instanceof StoreCredentialError && refused.kind).toBe("rejected")
-  return { open, file: (label: string) => fs.readFileString(path.join(slots, label)) }
+  return { dir, open, file: (label: string) => fs.readFileString(path.join(slots, label)) }
 })
 
 const quiet = (lines: ReadonlyArray<string>, secrets: ReadonlyArray<string>) => {
@@ -205,3 +206,115 @@ test("with nothing to sign in, it says so and lists every account's state", () =
     ])
     quiet(lines, endpoint.secrets)
   }))
+
+// The command itself, as the owner runs it: its standard input an open pipe that never ends, or a pseudo-terminal
+// (`script`) on such a pipe. Each run must exit 0 on its own within 5 s of its last line.
+const live = it.scopedLive.layer(Layer.mergeAll(BunServices.layer, SecureRandom.layerWebCrypto, FetchHttpClient.layer))
+
+/** How the command's input reaches it. */
+type Wire = "pipe" | "pty"
+
+/** How long a run may last in all, and how soon after its last line it must exit. */
+const RUN_LIMIT_MS = 30_000
+const EXIT_WITHIN_MS = 5_000
+const TEST_LIMIT_MS = RUN_LIMIT_MS + 15_000
+
+const quoted = (arg: string) => `'${arg.replaceAll("'", "'\\''")}'`
+
+/**
+ * The command line for `args` on `wire`. On a pty it runs under `script` (the BSD form on the Mac, util-linux's
+ * elsewhere), fed by `cat` (BSD `script` cannot read the socket a spawned process's input is), and prints
+ * `EXIT <code>` from inside the pty once the command has exited: `cat` waits on the open input for good.
+ */
+const commandLine = Effect.fn("commandLine")(function* (wire: Wire, args: ReadonlyArray<string>) {
+  const path = yield* Path.Path
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+  const file = yield* path.fromFileUrl(new URL("./signin.ts", import.meta.url))
+  const direct = ["bun", file, ...args]
+  if (wire === "pipe") return direct
+  const inner = `${direct.map(quoted).join(" ")}; echo EXIT $?`
+  const bsd = yield* spawner.exitCode(ChildProcess.make("script", ["-q", "/dev/null", "true"], { stdin: "ignore", stdout: "ignore", stderr: "ignore", forceKillAfter: "1 second" }))
+  const pty = Option.match(Option.liftPredicate(Number(bsd), (code) => code === 0), {
+    onNone: () => `script -qec ${quoted(inner)} /dev/null`,
+    onSome: () => `script -q /dev/null sh -c ${quoted(inner)}`,
+  })
+  return ["sh", "-c", `cat | ${pty}`]
+})
+
+/**
+ * Run the command on `wire` with `args`; `answer` is what to type after a printed line, if anything. Its lines, its exit
+ * code, and how long after its last line it exited.
+ */
+const runCommand = Effect.fn("runCommand")(function* (wire: Wire, args: ReadonlyArray<string>, answer: (line: string) => Option.Option<string>) {
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+  const [bin = "bun", ...rest] = yield* commandLine(wire, args)
+  const typed = yield* Queue.unbounded<string>()
+  const input = Stream.fromQueue(typed).pipe(Stream.encodeText)
+  const handle = yield* spawner.spawn(ChildProcess.make(bin, rest, { stdin: input, stderr: "ignore", forceKillAfter: "1 second" }))
+  const lines = yield* Ref.make<ReadonlyArray<string>>([])
+  const lastAt = yield* Ref.make(yield* Clock.currentTimeMillis)
+  const exited = yield* Deferred.make<number>()
+  yield* handle.stdout.pipe(
+    Stream.decodeText(),
+    Stream.splitLines,
+    Stream.runForEach((raw) =>
+      Effect.gen(function* () {
+        const line = raw.replaceAll("\r", "")
+        const code = Option.map(Option.fromNullishOr(/^EXIT (\d+)$/.exec(line)), (match) => Number(match[1]))
+        if (Option.isSome(code)) return yield* Deferred.succeed(exited, code.value)
+        yield* Ref.update(lines, (all) => [...all, line])
+        yield* Ref.set(lastAt, yield* Clock.currentTimeMillis)
+        yield* Option.match(answer(line), { onNone: () => Effect.void, onSome: (text) => Queue.offer(typed, text) })
+      }),
+    ),
+    Effect.forkScoped,
+  )
+  const code = yield* Effect.raceFirst(Deferred.await(exited), Effect.map(handle.exitCode, Number)).pipe(
+    Effect.timeoutOrElse({ duration: RUN_LIMIT_MS, orElse: () => Effect.succeed(-1) }),
+  )
+  const exitedAfter = (yield* Clock.currentTimeMillis) - (yield* Ref.get(lastAt))
+  return { lines: yield* Ref.get(lines), code, exitedAfter }
+})
+
+/** The state of the authorize URL in `line`, when it is one. */
+const stateIn = (line: string) =>
+  Option.flatMap(Option.liftPredicate(line, (text) => text.startsWith("https://")), (url) => Option.fromNullishOr(new URL(url).searchParams.get("state")))
+
+for (const wire of ["pipe", "pty"] satisfies ReadonlyArray<Wire>) {
+  live(`on an open ${wire}, with nothing to sign in, it lists and exits 0 at once`, () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "pool-signin-" })
+      const ran = yield* runCommand(wire, ["--dir", dir], () => Option.none())
+      expect(ran.lines).toContain("No store account needs a sign-in.")
+      expect(ran.code).toBe(0)
+      expect(ran.exitedAfter).toBeLessThan(EXIT_WITHIN_MS)
+    }), TEST_LIMIT_MS)
+
+  live(`on an open ${wire}, a pasted code signs the refused account in and it exits 0 at once`, () =>
+    Effect.gen(function* () {
+      const endpoint = yield* fake()
+      const { dir, file } = yield* store(endpoint)
+      const ran = yield* runCommand(wire, ["--dir", dir, "--token-url", endpoint.endpoint.tokenURL], (line) =>
+        Option.map(stateIn(line), (state) => `good-code#${state}\n`),
+      )
+      expect(ran.lines).toContain("Signed in alpha@example.test (alpha).")
+      expect(ran.code).toBe(0)
+      expect(ran.exitedAfter).toBeLessThan(EXIT_WITHIN_MS)
+      const written = Option.getOrThrow(Option.fromNullishOr(decodeStoredOAuth(yield* file("alpha"))))
+      expect(endpoint.live.has(written.refresh)).toBe(true)
+      quiet(ran.lines, endpoint.secrets)
+    }), TEST_LIMIT_MS)
+}
+
+live("on a pty, Ctrl+C skips the account and it exits 0 at once", () =>
+  Effect.gen(function* () {
+    const endpoint = yield* fake()
+    const { dir } = yield* store(endpoint)
+    const ran = yield* runCommand("pty", ["beta", "--dir", dir, "--token-url", endpoint.endpoint.tokenURL], (line) =>
+      Option.map(stateIn(line), () => "\u0003"),
+    )
+    expect(ran.lines.some((line) => line.endsWith("Skipped beta@example.test."))).toBe(true)
+    expect(ran.code).toBe(0)
+    expect(ran.exitedAfter).toBeLessThan(EXIT_WITHIN_MS)
+  }), TEST_LIMIT_MS)
