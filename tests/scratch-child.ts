@@ -213,7 +213,7 @@ const servicePathVariables = new Set([
   "HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "OPENCODE_DB", "OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR", "TMPDIR",
 ])
 const serviceValues = new Set([
-  "TERM", "HERDR_ENV", "OPENCODE_PASSWORD", "OPENCODE_DISABLE_FREE_MODELS", "OPENCODE_DISABLE_MODELS_FETCH",
+  "TERM", "TERM_PROGRAM", "OPENCODE_PASSWORD", "OPENCODE_DISABLE_FREE_MODELS", "OPENCODE_DISABLE_MODELS_FETCH",
   ...Object.keys(testHostEnv()), "OPENCODE_FLAGS", "BUN_OPTIONS", "OPENCODE_PRINT_LOGS", "ANTHROPIC_BASE_URL",
   "BUN_RUNTIME_TRANSPILER_CACHE_PATH", "OPENCODE_CLI_CONFIG_CONTENT",
 ])
@@ -712,27 +712,6 @@ export const spawnScratchShellFile = <const In extends "ignore" | "pipe" = "igno
 ) => {
   const { argv, ...options } = scratchProgram("sh", script, args, input)
   return spawn(argv, { ...options, stdin, stdout: "pipe", stderr: "pipe" })
-}
-
-/** Reviewable native tools used only on scratch fixtures. */
-export const scratchArchive = (cwd: string, mode: "list" | "extract", archive: string, dest: string) => {
-  const directory = scratchInput(cwd)
-  const at = scratchInput(archive)
-  const argv: [string, ...Array<string>] = ["/usr/bin/tar", "-tzf", at]
-  if (mode === "extract") argv.splice(1, Infinity, "-xzf", at, "-C", scratchInput(dest))
-  return spawn(argv, { cwd: directory, env: { PATH: "/usr/bin:/bin", HOME: directory, TMPDIR: directory, [marker]: "tar" }, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
-}
-
-export const scratchHostConfig = (cwd: string, tool: string, home: string, input?: { readonly runtime: string; readonly unit: string }) => {
-  const directory = scratchInput(cwd)
-  const exe = externalInput(tool)
-  const kind = exe.split("/").at(-1)
-  const env = { HOME: scratchInput(home), TMPDIR: directory, PATH: "/usr/bin:/bin:/usr/sbin:/sbin", [marker]: "host-config" }
-  if (kind === "herdr" && !input)
-    return spawn([exe, "config", "check"], { cwd: directory, env: { ...env, XDG_CONFIG_HOME: resolve(home, ".config") }, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
-  if (kind === "systemd-analyze" && input)
-    return spawn([exe, "--user", "verify", scratchInput(input.unit)], { cwd: directory, env: { ...env, XDG_RUNTIME_DIR: scratchInput(input.runtime) }, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
-  return reject("not a checked host config tool")
 }
 
 /** Write and launch exactly this fixture script, with no ambient environment. */

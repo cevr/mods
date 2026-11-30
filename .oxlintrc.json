@@ -19,7 +19,6 @@
         "mods/*/laws.ts",
         "**/*.bench.ts",
         "mods/git/process/fake-gh.ts",
-        "mods/herdr/herdr/fake-server.ts",
         "mods/kernel/catalog.fixture.ts",
         "mods/wake/process/readiness.ts",
         "testbeds/gamut/sim-model.ts"
@@ -276,32 +275,6 @@
                   "../memory/**"
                 ],
                 "message": "The status UI fence: the pane's components import the status domain, never an implementation (filestore/, process/, memory/)."
-              }
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "files": [
-        "mods/herdr/*.ts"
-      ],
-      "rules": {
-        "no-restricted-imports": [
-          "error",
-          {
-            "patterns": [
-              {
-                "group": [
-                  "*",
-                  "!effect",
-                  "!effect/*",
-                  "*/**/effect",
-                  "!@dotfiles/decider/*",
-                  "!./*.ts",
-                  "!bun:test"
-                ],
-                "message": "The herdr domain fence: the herdr reporter's domain files import effect, @dotfiles/decider/*, its own root files and bun:test only; never @opencode/*, node:*, bun, a vendor package or one of its folders."
               }
             ]
           }

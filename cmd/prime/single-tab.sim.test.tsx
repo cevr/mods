@@ -3,8 +3,8 @@
 // A window's tab row hides while the window holds only the session it shows
 // (owner, 2026-11-15, q68), on the simulated TUI (sim-tui/): the fork's real
 // TUI with Prime loaded by path, with the `window` scope `bun run daily` writes
-// into cli.json and its tabs on, as outside herdr ("auto" keeps them off inside
-// herdr, the owner's choice). Each seed starts from a window with only its own
+// into cli.json and its tabs on, as outside Rex ("auto" keeps them off inside
+// Rex, the owner's choice). Each seed starts from a window with only its own
 // session open (the others closed): no tab row; a second session opened there
 // shows the row with both; a subagent's view keeps it; closing the second
 // session leaves the first alone again, and the row hides.

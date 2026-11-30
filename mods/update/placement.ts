@@ -3,10 +3,10 @@ import { Option, Schema } from "effect"
 /**
  * Where the OpenCode service runs among the user's processes. On a host whose user processes a user
  * systemd manages (the workbox), every client starts the service from its own cgroup: a TUI's
- * reconnect from its herdr pane, the launcher's restart from wherever it ran. There the service then
+ * reconnect from its Rex pane, the launcher's restart from wherever it ran. There the service then
  * shares one CPU weight with every TUI and every job it starts (perf-load H5). So the service places
  * itself: as its plugins load, it asks the user manager for a scope of its own, `opencode-service-<pid>.scope`
- * in `app.slice`, at `CPUWeight=1000` (the TUIs' herdr unit and the jobs' units stay at 100, the
+ * in `app.slice`, at `CPUWeight=1000` (the TUIs' terminal unit and the jobs' units stay at 100, the
  * heavy commands' scopes at 20), with its process in it. Its later children start there too.
  *
  * Why not a fixed `opencode.service` the launcher restarts with systemctl: the fork's clients start
@@ -74,7 +74,7 @@ export const cgroupOf = (text: string): Option.Option<string> =>
 
 /**
  * Where process `pid` runs, judged from its cgroup text: placed in its own scope; unplaced under the
- * user's logind slice (`user.slice`), where the user manager can take it in from a herdr unit and an
+ * user's logind slice (`user.slice`), where the user manager can take it in from a terminal unit and an
  * SSH session alike (`cause` says why it did not, when the caller knows); else unmanaged.
  */
 export const placementOf = (pid: number, text: string, cause = "it was not placed"): Placement =>

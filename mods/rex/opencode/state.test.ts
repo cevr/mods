@@ -10,8 +10,8 @@
 // never re-runs a computation, so this file hands the reporter the reactive
 // build OpenCode loads.
 import { describe, expect, test } from "bun:test"
-import type { SessionView, View } from "@dotfiles/opencode-herdr/activity"
-import { noView } from "@dotfiles/opencode-herdr/opencode/view"
+import type { SessionView, View } from "../activity.ts"
+import { noView } from "./view.ts"
 import { Equal, Option, Result } from "effect"
 import { createEffect, createRoot, createSignal, onCleanup } from "solid-js/dist/solid.js"
 import { APP, type Event, GAP_MS, type Report, reportOf, type Reporting, type Seen, start, step, THINKING } from "../state.ts"

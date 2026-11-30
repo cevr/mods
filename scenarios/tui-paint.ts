@@ -30,7 +30,7 @@ const out = process.env.SCENARIO_OUT || "out"
 const TRACE = process.env.PAINT_TRACE === "1"
 const SUBAGENTS = 3
 const WINDOW_MS = 10_000
-/** The owner's TUI plugins (his cli.json), less herdr (it needs a herdr pane) and btw (he turns it off). */
+/** The owner's TUI plugins (his cli.json), less rex (it needs a Rex pane) and btw (he turns it off). */
 const PLUGINS = ["prime", "status", "git", "cache", "questions", "skills", "recover", "orchestrate", "escape"]
 
 type Frame = { lines: ReadonlyArray<{ spans: ReadonlyArray<{ text: string }> }> }
@@ -122,7 +122,7 @@ export default OpenCodeDriver.use(
       theme: { name: "prime", mode: "dark" },
       session: { sidebar: "hide" },
       // The owner's tabs (his cli.json): this window's own, so its one session draws no strip. Mode on, not his
-      // "auto": auto turns tabs off inside herdr (HERDR_ENV), which a run from a herdr pane inherits, and a run
+      // "auto": auto turns tabs off inside Rex (REX_SESSION), which a run from a Rex pane inherits, and a run
       // outside one drew a default-scope strip whose busy tab swept at 20 frames a second (red at 2ca504cb).
       tabs: { mode: "on", scope: "window" },
       plugins: [...PLUGINS.map((name) => `${root}/cmd/${name}`), probe],

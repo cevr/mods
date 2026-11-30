@@ -41,7 +41,7 @@ const GROUPS = SESSION === undefined ? Number(env.LAT_GROUPS ?? 20) : 0
 const ROUNDS = Number(env.LAT_ROUNDS ?? 3)
 const PER_STEP = 5
 /** The owner's TUI plugins (the workbox's cli.json). */
-const PLUGINS = ["prime", "status", "herdr", "git", "cache", "questions", "btw", "skills", "recover", "orchestrate", "escape"]
+const PLUGINS = ["prime", "status", "git", "cache", "questions", "btw", "skills", "recover", "orchestrate", "escape"]
 
 type Span = { readonly text: string }
 type Frame = { readonly lines: ReadonlyArray<{ readonly spans: ReadonlyArray<Span> }> }

@@ -392,7 +392,6 @@ const FENCES = [
   "mods/orchestrate/*.ts",
   "mods/status/*.ts",
   "mods/status/tui/**",
-  "mods/herdr/*.ts",
   "mods/escape/*.ts",
   "mods/recover/*.ts",
   "mods/rex/*.ts",

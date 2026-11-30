@@ -19,13 +19,13 @@
 // terminal's program status from the host and writes one OSC 7501 record for
 // the family on screen: working with what runs, blocked on a permission, a
 // question or the owner's background questions (followed over the questions
-// plugin's RPC, as the herdr reporter does), idle, or error
+// plugin's RPC), idle, or error
 // (`@dotfiles/opencode-rex/opencode/state`). The record lives in the TUI's
 // own terminal, so this holds attached to another machine too. A stop signal
 // clears it at once, ahead of the teardown, and closing the plugin clears it
 // and hands the program status back. Outside Rex nothing is written.
-import { followAsked, keptView } from "@dotfiles/opencode-herdr/opencode/asked"
-import { membersOf } from "@dotfiles/opencode-herdr/opencode/view"
+import { followAsked, keptView } from "@dotfiles/opencode-rex/opencode/asked"
+import { membersOf } from "@dotfiles/opencode-rex/opencode/view"
 import { QUESTIONS } from "@dotfiles/opencode-questions/question"
 import { handFamily } from "@dotfiles/opencode-rex/opencode/family"
 import { type Clock, fromClient } from "@dotfiles/opencode-rex/opencode/hand"
@@ -41,8 +41,7 @@ const attached = (argv: ReadonlyArray<string>) => argv.some((arg) => arg === "at
 
 /**
  * The signals that start OpenCode's teardown: OpenCode already listens for
- * both, so a listener here changes no default action (the herdr reporter
- * listens the same way).
+ * both, so a listener here changes no default action.
  */
 const STOP_SIGNALS = ["SIGTERM", "SIGINT"] as const
 

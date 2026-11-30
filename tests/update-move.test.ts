@@ -146,7 +146,7 @@ describe.skipIf(!forkRuns)("an open TUI moves onto a build that differs only in 
         const env = {
           HOME: home,
           TERM: "xterm-256color",
-          HERDR_ENV: "1",
+          TERM_PROGRAM: "rex",
           XDG_CONFIG_HOME: `${home}/.config`,
           XDG_DATA_HOME: `${home}/.local/share`,
           XDG_STATE_HOME: state,

@@ -20,7 +20,7 @@ import * as Strobe from "./strobe.ts"
 
 const TABS = ["ses_e57343009ffebQR5YMhIizQp4p", "ses_e56d092fbffecuJAf4VA7aKc8I", "ses_e56d092fcffez3oEv21QWdVO8W", "ses_e56d56026ffeausgl0ycmBCr56"]
 // The TUI plugins the workbox's cli.json loads, in its order.
-const PLUGINS = ["prime", "status", "herdr", "git", "cache", "questions", "btw", "skills", "recover", "orchestrate", "escape"]
+const PLUGINS = ["prime", "status", "git", "cache", "questions", "btw", "skills", "recover", "orchestrate", "escape"]
 const SERVER = `${homedir()}/Developer/personal/.rifts/opencode/prime-look`
 // The scratch server's own password: a loopback server on a scrubbed copy, never a real one.
 const PASSWORD = "tab-perf-scratch"
@@ -58,7 +58,7 @@ export default bench({
     tui: tty([TUI_BUN, "--conditions=browser", `--preload=./${PRELOAD}`, `./${ENTRY}`, "-s", TABS[0], "--server", "{fixture.url}"], {
       cols: 160,
       rows: 45,
-      unset: ["HERDR_*", "OPENCODE_*"],
+      unset: ["REX_*", "OPENCODE_*"],
       // The tab strip (row 0): its unread tabs' pulse dots blink, so a run's start may catch either phase.
       ignore: [[0, 0, 160, 1]],
       env: {
@@ -71,7 +71,7 @@ export default bench({
         XDG_CACHE_HOME: "{home}/.cache",
       },
       files: {
-        // Mode on: "auto" turns tabs off inside herdr (HERDR_ENV), which a bench run from a herdr pane inherits.
+        // Mode on: "auto" turns tabs off inside Rex (REX_SESSION), which a bench run from a Rex pane inherits.
         // The workbox's TUI config: our 11 TUI plugins (from this checkout), the sidebar hidden.
         ".config/opencode/cli.json": {
           autoupdate: false,

@@ -1,9 +1,9 @@
-// What OpenCode is doing, as herdr shows it: one value decided from the TUI's
+// What OpenCode is doing, as Rex's tab header shows it: one value decided from the TUI's
 // view of the session it shows. The decision is pure; opencode/view.ts reads
-// the view from the TUI's data, and model.ts reports the activity.
+// the view from the TUI's data, and opencode/state.ts writes the record.
 import { clip, oneLine, workingLabel, type RunningTool } from "./label.ts"
 
-/** herdr's semantic agent states (its `PaneAgentState`). */
+/** The agent states a pane can show. */
 export type State = "idle" | "working" | "blocked" | "unknown"
 
 /** One session as the decision reads it. */
@@ -40,7 +40,7 @@ export interface View {
   readonly descendants: ReadonlyArray<SessionView>
 }
 
-/** What herdr is told: the state, why it blocks, the session, and the labels. */
+/** What the pane shows: the state, why it blocks, the session, and the labels. */
 export interface Activity {
   readonly state: State
   /** Why it blocks; only for `blocked`. */
@@ -97,6 +97,6 @@ const blockedMessage = (kind: string, subject: string, empty = `${kind} needs in
   return text ? clip(`${kind}: ${text}`) : empty
 }
 
-/** Two activities herdr would show the same way. */
+/** Two activities a pane would show the same way. */
 export const sameActivity = (a: Activity, b: Activity) =>
   a.state === b.state && a.message === b.message && a.sessionId === b.sessionId && a.title === b.title && a.working === b.working

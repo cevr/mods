@@ -101,7 +101,7 @@ describe("decide, with background questions open", () => {
 })
 
 describe("sameActivity", () => {
-  test("compares every field herdr shows", () => {
+  test("compares every field a pane shows", () => {
     const a = { state: "working" as const, sessionId: "s", title: "t", working: "shell: ls" }
     expect(sameActivity(a, { ...a })).toBe(true)
     expect(sameActivity(a, { ...a, working: "shell: pwd" })).toBe(false)

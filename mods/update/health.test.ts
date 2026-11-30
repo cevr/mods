@@ -66,7 +66,7 @@ describe("the logins the configured models need, after a restart", () => {
 
 describe("where the restarted service runs", () => {
   const ready = { configured: [POOL], listed: [running(POOL)], accounts: Option.some(1), providers: [], logins: [] }
-  const herdr = "/user.slice/user-1000.slice/user@1000.service/app.slice/herdr-bite.service"
+  const terminal = "/user.slice/user-1000.slice/user@1000.service/app.slice/terminal-bite.service"
 
   test("in its own scope, or where no user systemd manages it, or with no answer (a build from before), it is healthy", () => {
     for (const placement of [
@@ -78,8 +78,8 @@ describe("where the restarted service runs", () => {
   })
 
   test("outside its scope under a user manager, it is sick for good, naming where it runs", () => {
-    const health = healthOf({ ...ready, placement: Option.some(Placement.cases.Unplaced.make({ cgroup: herdr, cause: "Access denied" })) }, [])
-    expect(health).toEqual(Health.Sick({ plugin: "placement", cause: `the service runs outside its scope, in ${herdr}: Access denied`, final: true }))
+    const health = healthOf({ ...ready, placement: Option.some(Placement.cases.Unplaced.make({ cgroup: terminal, cause: "Access denied" })) }, [])
+    expect(health).toEqual(Health.Sick({ plugin: "placement", cause: `the service runs outside its scope, in ${terminal}: Access denied`, final: true }))
     expect(final(health)).toBe(true)
     expect(steps([health, health], true)).toEqual(["RollBack", "GaveUp"])
   })

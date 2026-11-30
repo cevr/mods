@@ -346,7 +346,7 @@ only the resident location's copy acts, so a host runs one updater.
   to move it into a transient `opencode-service-<pid>.scope` in `app.slice`
   at `CPUWeight=1000` and `IOWeight=1000` (`mods/update/placement.ts`;
   `busctl --user call … StartTransientUnit` with its pid). A TUI starts the
-  service from its own cgroup (a herdr unit, an SSH login), where it would
+  service from its own cgroup (a terminal unit, an SSH login), where it would
   share its CPU weight with every agent's job; in its own scope it wins the
   CPU under load. A fixed `opencode.service` would not hold: a TUI's
   `service ensure` races any restart for the port. The plugin answers where
@@ -2113,48 +2113,6 @@ plugins register, so the plain id is held for the local copy only when this
 plugin's transform runs last; `$<id>` itself always attaches `<id>:local`.
 `tests/skills.test.ts` runs `scenarios/skills.ts`.
 
-## Herdr
-
-`cmd/herdr` is a TUI plugin that tells [herdr](https://herdr.dev) what the
-session on screen is doing, so its pane shows working, blocked and idle like
-Claude's. It judges the current
-route's root session and every subagent it started:
-
-- `blocked` while a permission (first) or a question form waits, with a
-  short message such as `Permission: shell bun test`;
-- `working` while the root or any subagent runs or holds queued input, so
-  kernel cells and background workers count; an open background question
-  (`ask_user_async`) never stops the agent, so it leaves work `working`;
-- `blocked` when nothing works and background questions are open, since the
-  agent waits on the answers: `Question: <label>`, or `3 questions: <label>`
-  naming the oldest. An answered, dismissed or withdrawn question drops out
-  on the questions plugin's `changed` event;
-- `idle` otherwise, and `unknown` off a session (the home screen).
-
-The background questions live in the questions plugin's server, so the
-reporter reads them over its RPC (`open`) when the session's family changes,
-on every `changed` event for one of its sessions, and every 10 seconds as a
-backstop. A failed read keeps the last one; without the questions plugin none
-are open.
-
-Each state report uses source `dotfiles:opencode` and agent `opencode`. It
-carries the root session's id and `resume_argv`
-`["opencode", "-s", <root id>]`, so herdr reopens the session after a restart.
-A `pane.report_metadata` report sets the pane's title to the session's title.
-It also sets the working label to what runs now, such as
-`kernel: <first line of the cell>`, `shell: <command>` or `3 subagents`, in
-60 characters or fewer. That metadata has a 10-minute ttl and is refreshed
-every 5 minutes. Closing the TUI releases the pane. A SIGTERM or SIGINT
-releases it at once, before OpenCode's own teardown, so a supervisor that
-kills the TUI a second later still sees the pane released.
-
-Reports go straight to `HERDR_SOCKET_PATH` from the TUI process, in the
-background. Each request has a 500 ms timeout and one retry. Only the newest
-state waits, and a failure is never shown. The plugin is inactive (no socket
-and no work) unless `HERDR_ENV=1` and both `HERDR_PANE_ID` and
-`HERDR_SOCKET_PATH` are set. The server runs as a background service outside
-any pane, so only the TUI can report.
-
 ## Recover
 
 `cmd/recover` is a TUI plugin that returns a session whose directory is gone
@@ -2282,8 +2240,8 @@ press while the first still sends says `Still sending the queued prompts`;
 a turn still running 5 s later is the same toast as Escape's.
 
 A terminal tells Ctrl+Enter from Enter only with the kitty keyboard
-protocol on, which OpenTUI asks for: Ghostty sends `ESC [13;5u`, and a herdr
-pane passes it on as the same bytes to a program that asked for the
+protocol on, which OpenTUI asks for: Ghostty sends `ESC [13;5u`, and a multiplexer
+pane must pass it on as the same bytes to a program that asked for the
 protocol (Enter stays `\r`, Shift+Enter `ESC [13;2u`). A terminal without
 the protocol (Terminal.app, tmux without `extended-keys`) sends Ctrl+Enter as
 a plain Enter, which steers. The fallback chord works in every terminal:
@@ -3569,7 +3527,7 @@ one line while the session or any of its subagents has questions open:
 With one question it reads `? 1 open question · <header> · assuming <assume> · shift+← /answer`;
 parts drop from the right as the width shrinks, the hotkey last but one. `/answer`,
 shift+← on an empty composer, or a click on the line (where the terminal
-reports the mouse: the Mac terminal, Herdr.app; `/answer` is underlined and the
+reports the mouse: the Mac terminal, Rex; `/answer` is underlined and the
 line brightens under the pointer to say so) opens OpenCode's own question form (the one
 its built-in `question` tool shows) in the composer's place: one form, in the
 session on screen, holding every question it has open, from all its asks,

@@ -294,7 +294,7 @@ export const treeSettings = (catalog: Catalog) => ({
 /**
  * The owner's TUI config with the host's defaults in what it lacks: the Prime theme, and the fork's `window`
  * tab scope (a window's tabs are the sessions opened in it, never those of the other TUIs on the machine, since
- * herdr gives each session its own space; owner, q61). A value already there stays, whoever wrote it: the
+ * a Rex pane gives each session its own space; owner, q61). A value already there stays, whoever wrote it: the
  * owner picks both in the TUI (`/themes`, `/settings`), which writes them here, and a pick must last.
  */
 export const hostCli = (existing: Json) => ({

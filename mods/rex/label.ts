@@ -1,4 +1,4 @@
-// The working label: what runs now, in a few words, for herdr's state label
+// The working label: what runs now, in a few words, for the pane's state label
 // (`kernel: fetch the docs`, `shell: bun test`, `3 subagents`).
 
 /** One running tool call: its name as the model called it, its input, and when it started (ms). */
@@ -8,7 +8,7 @@ export interface RunningTool {
   readonly at: number
 }
 
-/** The longest label, in characters; herdr itself caps a label at 80. */
+/** The longest label, in characters. */
 export const LABEL_LIMIT = 60
 
 /** The host's name for a tool, whatever the model called it (the host's `canonicalToolName`). */
@@ -19,7 +19,7 @@ export const canonical = (name: string) => {
   return name
 }
 
-/** A C0 or C1 control character, which herdr strips or refuses. */
+/** A C0 or C1 control character, which a terminal strips or refuses. */
 export const isControl = (char: string) => {
   const code = char.codePointAt(0) ?? 0
   return code <= 0x1f || (code >= 0x7f && code <= 0x9f)

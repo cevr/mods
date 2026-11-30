@@ -120,7 +120,7 @@ const tree = Effect.gen(function* () {
     projects: 3,
     exists,
     scripts,
-    workbox: { changes: parseNameStatus(workbox), tests: ["../workbox/test/workrift.test.ts", "../workbox/test/hc.test.ts"] },
+    workbox: { changes: parseNameStatus(workbox), tests: ["../workbox/test/workrift.test.ts", "../workbox/test/install-bin.test.ts"] },
   })
   // The tree's facts, from the parts the selection composes (reachedWithin, @reads), not from scriptTests itself.
   const importers = (file: string) => scripts.files.filter((suite) => reachedWithin(suite, scripts, exists).has(file))
@@ -401,7 +401,7 @@ describe("the merge check's tests", () => {
   it.live.layer(BunServices.layer)("a change under the repository's workbox/ runs every workbox/test/ test, beside what opencode/'s diff selects; none without one (batch 2026-11-16cy)", () =>
     Effect.gen(function* () {
       const { ran, tests } = yield* tree
-      const workbox = ["../workbox/test/hc.test.ts", "../workbox/test/workrift.test.ts"]
+      const workbox = ["../workbox/test/install-bin.test.ts", "../workbox/test/workrift.test.ts"]
       expect(ran("", "M\tworkbox/bin/workrift\n")).toEqual(workbox)
       expect(ran("M\tscripts/link-fork.ts\n", "M\tworkbox/test/workrift.test.ts\n")).toEqual([...tests("M\tscripts/link-fork.ts\n"), ...workbox])
       expect(ran("M\tscripts/link-fork.ts\n")).toEqual([...tests("M\tscripts/link-fork.ts\n")])

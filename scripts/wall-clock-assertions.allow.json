@@ -649,12 +649,6 @@
   },
   {
     "group": "dynamic",
-    "file": "opencode/mods/herdr/opencode/asked.test.ts",
-    "count": 1,
-    "why": "Existing dynamic fixture module loads; exact R4 source sites inventoried in round-5-request.md"
-  },
-  {
-    "group": "dynamic",
     "file": "opencode/mods/prime/tui/clock.test.ts",
     "count": 1,
     "why": "Existing dynamic fixture module loads; exact R4 source sites inventoried in round-5-request.md"

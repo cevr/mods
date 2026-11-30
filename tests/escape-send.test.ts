@@ -7,7 +7,7 @@
 // once (in the transcript and in what the model is sent), with no toast that
 // the turn is still running; nothing waits after, and a second press with nothing waiting interrupts nothing. Before
 // the press the hint line names the key. It runs once with Ctrl+Enter (sent
-// as the kitty keyboard protocol's `ESC [13;5u`, as Ghostty and herdr send
+// as the kitty keyboard protocol's `ESC [13;5u`, as Ghostty sends
 // it) and once with the fallback chord, leader (Ctrl+X) then F. Needs
 // OPENCODE_DEV.
 import { beforeAll, describe, expect, test } from "bun:test"

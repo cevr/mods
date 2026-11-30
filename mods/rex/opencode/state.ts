@@ -6,13 +6,13 @@
 // writes the clearing report at once (the TUI runs it when told to stop,
 // ahead of its teardown); disposing the root runs it too. Create it inside a
 // Solid root.
-import { decide, type View } from "@dotfiles/opencode-herdr/activity"
+import { decide, type View } from "../activity.ts"
 import { Clock as EffectClock, Effect, Fiber, Option, Result } from "effect"
 import { type Accessor, createEffect, onCleanup } from "solid-js"
 import { type BlockedKind, type Event, type Report, reportOf, type Reporting, type Seen, start, step } from "../state.ts"
 
 /**
- * What the record reads of the TUI's view: herdr's decision over the root
+ * What the record reads of the TUI's view: the decision over the root
  * session of the route and its family (any busy member works, any blocked
  * one blocks), blocked on a permission when any member waits on one and on a
  * question otherwise (a form, or the owner's background questions), and

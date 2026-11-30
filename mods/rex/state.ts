@@ -1,7 +1,7 @@
 // OpenCode's own state as a Rex program status record: what the TUI writes
 // to its terminal (OSC 7501) so Rex's tab header and sidebar show the session
 // on screen working, blocked, idle or failed. The state is decided over the
-// TUI's view by opencode/state.ts (herdr's decision: the root session of the
+// TUI's view by opencode/state.ts (the decision of ../activity.ts: the root session of the
 // route and its whole family, so any busy member makes the root's tab working
 // and any blocked one blocked); this file maps it to one record and decides
 // when a record is written. Both are pure: opencode/state.ts feeds them the

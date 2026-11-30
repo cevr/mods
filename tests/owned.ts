@@ -18,12 +18,11 @@
 // `$TMPDIR/opencode-drive` and the driven OpenCode `$TMPDIR/opencode`, and
 // neither removes its folder. A TMPDIR the test chose for the child is kept.
 //
-// Each child runs outside the multiplexer pane the test started in: the pane's variables (herdr's,
-// Rex's, `TERM_PROGRAM`; scripts/pane-env.ts) it inherited leave the environment it is given, and
-// the ones the test set for it stay (the herdr test's `HERDR_FAKE_SOCKET`). A scenario's TUI then
-// draws the same whether the test ran from a herdr pane, a Rex pane or a plain shell (tui-cpu passed
-// or failed by an inherited HERDR_ENV); a scenario that wants a pane sets it in its driver's
-// `opencode.env` (scenarios/herdr.ts).
+// Each child runs outside the multiplexer pane the test started in: the pane's variables (Rex's,
+// `TERM_PROGRAM`; scripts/pane-env.ts) it inherited leave the environment it is given, and the ones
+// the test set for it stay. A scenario's TUI then draws the same whether the test ran from a Rex pane
+// or a plain shell (tui-cpu once passed or failed by an inherited pane variable); a scenario that
+// wants a pane sets it in its driver's `opencode.env`.
 //
 // Each child runs outside the installed build the test started under: the plugin binding a tree
 // build before fork 07bb11e0 set in its shells (scripts/bound-env.ts) leaves the environment it is

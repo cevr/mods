@@ -99,7 +99,7 @@ describe("the acceptance files", () => {
   test("the files the survey judged: those that measure are marked, those that only wait for events are not", () => {
     // Measured: setup CPU, paints a second, the dock's settle time, a stop check's
     // requests within 6.5 s, a 1 s stall under the 2 s threshold. The rest wait for events under
-    // generous deadlines (herdr's release among them, since the scenario waits for it).
+    // generous deadlines.
     const judged = {
       "tests/plugin-start.test.ts": true,
       "tests/tui-paint.test.ts": true,
@@ -108,7 +108,6 @@ describe("the acceptance files", () => {
       "tests/escape-send.test.ts": true,
       "tests/prime-escape.test.ts": true,
       "tests/stall.test.ts": true,
-      "tests/herdr.test.ts": false,
       "tests/reconnect-session.test.ts": false,
       "tests/gamut.test.ts": false,
       "tests/lost-login.test.ts": false,

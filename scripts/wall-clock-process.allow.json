@@ -52,7 +52,6 @@
   "opencode/tests/update-badge.test.ts": ["d5e8b1d2ed43c628"],
   "workbox/test/btrfs-reclaim.test.ts": ["1190d393ebbd53ef","42c36fa2c745e776","fc4af8aec40577ea"],
   "workbox/test/claude-daily.test.ts": ["0fa06064e3f51a17","287f36e346375b81","d777c8bf22e57417"],
-  "workbox/test/hc.test.ts": ["3deafcf9e62362ca","686d764ee0c13875","82ff4a10aac69980","c0218d0c3da0285a","cb89ddf79b5561d0","d40397e4bda896e4"],
   "workbox/test/install-bin.test.ts": ["0f180ef9e1011f5c","4903ddc5e7daadb0","6daf1e34a373849a","9faf8b56c567fa47","a9cc139658821f84","c45c163e75057abe","cc48a79a9474a28f","e560c93680610ff6","f59b0d3efe502a3f"],
   "workbox/test/system-tools.test.ts": ["0d0bfe8371f045e4","102ac62a4e0d4174","21ad81f2085a41ec","251ff7239169e0fe","2ddf801768e13771","3783ba1359cb5361","4e41299bff5fb7d4","57839a6e71dfd98d","73ed135f923a2c4e","808c92f0cbc7c29c","924f64d0cf770f1c","a3088ddefeb19b43","aa5fa8963725cb9f","af37502d46be5fcc","be65d94b75bbd6e4","c4732d6633555420","d4278518b140850e","d74f17c23d9148e7","ffec3387da85bbce"],
   "workbox/test/workbox-run.test.ts": ["53e35850c099c92e","f6ac8776e2c33c7b"],

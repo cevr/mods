@@ -1,4 +1,4 @@
-// The open background questions (`ask_user_async`) of the sessions herdr
+// The open background questions (`ask_user_async`) of the sessions the Rex state
 // reports, as the questions plugin (mods/questions) keeps them. They live in
 // that plugin's server, so they are read over its RPC: when the sessions
 // change, again on every `changed` event naming one of them (an ask, a

@@ -148,7 +148,7 @@ describe.skipIf(!fork)("the dock after a service restart ends a subagent's turn"
   const env: Record<string, string> = {
     HOME: home,
     TERM: "xterm-256color",
-    HERDR_ENV: "1",
+    TERM_PROGRAM: "rex",
     XDG_CONFIG_HOME: join(home, ".config"),
     XDG_DATA_HOME: join(home, ".local/share"),
     XDG_STATE_HOME: join(home, ".local/state"),
@@ -294,7 +294,7 @@ describe.skipIf(!fork)("the dock after a service restart ends a subagent's turn"
           plugins: SERVER_PLUGINS.map((name) => matchingInput("cmd/*", join(ROOT, "cmd", name))),
         }),
       )
-      // The owner's TUI plugins, as daily writes them (herdr left out: it reports to a herdr socket).
+      // The owner's TUI plugins, as daily writes them.
       writeFileSync(
         join(home, ".config/opencode/cli.json"),
         JSON.stringify({ plugins: [...TUI_PLUGINS.map((name) => matchingInput("cmd/*", join(ROOT, "cmd", name))), "-opencode.btw"], session: { sidebar: "hide" }, theme: { name: "prime" } }),

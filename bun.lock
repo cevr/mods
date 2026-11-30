@@ -83,14 +83,6 @@
         "@dotfiles/opencode-guard": "workspace:*",
       },
     },
-    "cmd/herdr": {
-      "name": "@dotfiles/opencode-cmd-herdr",
-      "version": "0.0.0",
-      "dependencies": {
-        "@dotfiles/opencode-herdr": "workspace:*",
-        "@dotfiles/opencode-questions": "workspace:*",
-      },
-    },
     "cmd/idle-compact": {
       "name": "@dotfiles/opencode-cmd-idle-compact",
       "version": "0.0.0",
@@ -208,7 +200,6 @@
       "version": "0.0.0",
       "dependencies": {
         "@dotfiles/decider": "workspace:*",
-        "@dotfiles/opencode-herdr": "workspace:*",
         "@dotfiles/opencode-questions": "workspace:*",
         "@dotfiles/opencode-rex": "workspace:*",
       },
@@ -325,13 +316,6 @@
       "name": "@dotfiles/opencode-guard",
       "version": "0.0.0",
     },
-    "mods/herdr": {
-      "name": "@dotfiles/opencode-herdr",
-      "version": "0.0.0",
-      "dependencies": {
-        "@dotfiles/opencode-questions": "workspace:*",
-      },
-    },
     "mods/idle-compact": {
       "name": "@dotfiles/opencode-idle-compact",
       "version": "0.0.0",
@@ -447,7 +431,7 @@
       "name": "@dotfiles/opencode-rex",
       "version": "0.0.0",
       "dependencies": {
-        "@dotfiles/opencode-herdr": "workspace:*",
+        "@dotfiles/opencode-questions": "workspace:*",
         "pele": "1.13.0",
       },
     },
@@ -577,8 +561,6 @@
 
     "@dotfiles/opencode-cmd-guard": ["@dotfiles/opencode-cmd-guard@workspace:cmd/guard"],
 
-    "@dotfiles/opencode-cmd-herdr": ["@dotfiles/opencode-cmd-herdr@workspace:cmd/herdr"],
-
     "@dotfiles/opencode-cmd-idle-compact": ["@dotfiles/opencode-cmd-idle-compact@workspace:cmd/idle-compact"],
 
     "@dotfiles/opencode-cmd-image": ["@dotfiles/opencode-cmd-image@workspace:cmd/image"],
@@ -628,8 +610,6 @@
     "@dotfiles/opencode-git": ["@dotfiles/opencode-git@workspace:mods/git"],
 
     "@dotfiles/opencode-guard": ["@dotfiles/opencode-guard@workspace:mods/guard"],
-
-    "@dotfiles/opencode-herdr": ["@dotfiles/opencode-herdr@workspace:mods/herdr"],
 
     "@dotfiles/opencode-idle-compact": ["@dotfiles/opencode-idle-compact@workspace:mods/idle-compact"],
 

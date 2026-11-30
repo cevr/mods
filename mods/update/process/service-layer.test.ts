@@ -215,7 +215,7 @@ describe("the service layer's reads of a restarted service (install-health, work
 
 describe("the service layer's reading of where the service runs (the update plugin's placement RPC)", () => {
   const host = { config: { model: "openai/sol-6", plugins: [POOL] }, pool: { openai: { accounts: [account] } }, integrations: [] }
-  const herdr = "/user.slice/user-1000.slice/user@1000.service/app.slice/herdr-bite.service"
+  const terminal = "/user.slice/user-1000.slice/user@1000.service/app.slice/terminal-bite.service"
 
   test("in its own scope it is healthy", () =>
     onHost(
@@ -230,8 +230,8 @@ describe("the service layer's reading of where the service runs (the update plug
 
   test("outside its scope under a user manager it is sick for good", () =>
     onHost(
-      { ...host, placement: Placement.cases.Unplaced.make({ cgroup: herdr, cause: "it was not placed" }) },
-      read.pipe(Effect.map((reading) => expect(healthOf(reading, [])).toEqual(Health.Sick({ plugin: "placement", cause: `the service runs outside its scope, in ${herdr}: it was not placed`, final: true })))),
+      { ...host, placement: Placement.cases.Unplaced.make({ cgroup: terminal, cause: "it was not placed" }) },
+      read.pipe(Effect.map((reading) => expect(healthOf(reading, [])).toEqual(Health.Sick({ plugin: "placement", cause: `the service runs outside its scope, in ${terminal}: it was not placed`, final: true })))),
     ))
 
   test("a service whose plugin does not answer (a build from before the placement) reads none, and is healthy", () =>

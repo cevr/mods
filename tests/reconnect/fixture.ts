@@ -457,7 +457,7 @@ const configure = (home: string, simPort: number) =>
         plugins: SERVER_PLUGINS.map((entry) => matchingInput("cmd/*", entry)),
       }),
     )
-    // The owner's TUI plugins, as daily writes them (herdr left out: it reports to a herdr socket).
+    // The owner's TUI plugins, as daily writes them.
     yield* fs.writeFileString(`${home}/.config/opencode/cli.json`, toJson({ plugins: [...TUI_PLUGINS.map((entry) => matchingInput("cmd/*", entry)), "-opencode.btw"], session: { sidebar: "hide" }, theme: { name: "prime" } }))
   }).pipe(Effect.orDie)
 
@@ -480,8 +480,8 @@ const fixture = (root: string) =>
     const env = {
       HOME: home,
       TERM: "xterm-256color",
-      // The owner's TUIs run in herdr panes, where OpenCode turns session tabs off.
-      HERDR_ENV: "1",
+      // The owner's TUIs run in Rex panes, where OpenCode turns session tabs off.
+      TERM_PROGRAM: "rex",
       XDG_CONFIG_HOME: `${home}/.config`,
       XDG_DATA_HOME: `${home}/.local/share`,
       XDG_STATE_HOME: `${home}/.local/state`,
@@ -587,7 +587,7 @@ export const restart = (fixture: Fixture, name: string, session: Effect.Effect<s
     proxy.bootingUntil(0)
     const sessionID = yield* session
     const socket = `${fixture.root}/${name}.sock`
-    // A herdr pane's directory need not be the session's: the TUI starts in the HOME.
+    // A Rex pane's directory need not be the session's: the TUI starts in the HOME.
     // A booting service is the proxy in front of it: the TUI reaches the service through it.
     const explicit = booting || bootingAll || starting || fixture.oldTui
     const service = yield* fixture.service

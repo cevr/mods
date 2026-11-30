@@ -8,8 +8,7 @@ import { CHANGED, type Question } from "@dotfiles/opencode-questions/question"
 import type { Source } from "./asked.ts"
 import { read, type Reads, type Route } from "./view.ts"
 
-const REACTIVE = "solid-js/dist/solid.js"
-mock.module("solid-js", () => import(REACTIVE))
+mock.module("solid-js", () => import("solid-js/dist/solid.js"))
 const { createRoot, createSignal } = await import("solid-js")
 const { followAsked, keptView } = await import("./asked.ts")
 

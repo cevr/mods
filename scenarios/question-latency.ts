@@ -42,7 +42,7 @@ const WORK_SECONDS = Number(env.LAT_WORK_SECONDS ?? 150)
 const IDLE_MS = Number(env.LAT_IDLE_MS ?? 20_000)
 const PER_STEP = 5
 /** The owner's TUI plugins (the workbox's cli.json). */
-const PLUGINS = ["prime", "status", "herdr", "git", "cache", "questions", "btw", "skills", "recover", "orchestrate", "escape"]
+const PLUGINS = ["prime", "status", "git", "cache", "questions", "btw", "skills", "recover", "orchestrate", "escape"]
 
 type Span = { readonly text: string; readonly fg?: unknown }
 type Frame = { readonly cursor: unknown; readonly lines: ReadonlyArray<{ readonly spans: ReadonlyArray<Span> }> }

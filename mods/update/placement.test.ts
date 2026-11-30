@@ -3,7 +3,7 @@ import { Option } from "effect"
 import { cgroupOf, describePlacement, Placement, placementOf, placeArgv, scopeName, SERVICE_WEIGHT } from "./placement.ts"
 
 const MANAGER = "/user.slice/user-1000.slice/user@1000.service"
-const HERDR = `${MANAGER}/app.slice/herdr-bite.service`
+const TERMINAL = `${MANAGER}/app.slice/terminal-bite.service`
 
 describe("the scope the service asks the user manager for", () => {
   test("is its own, opencode-service-<pid>.scope in app.slice, at CPUWeight=1000 and IOWeight=1000, with the service's process in it", () => {
@@ -30,7 +30,7 @@ describe("where a process runs, from its /proc cgroup text", () => {
   })
 
   test("under a user manager outside its scope it is unplaced, with where it runs and why", () => {
-    expect(placementOf(4242, `0::${HERDR}\n`, "Access denied")).toEqual(Placement.cases.Unplaced.make({ cgroup: HERDR, cause: "Access denied" }))
+    expect(placementOf(4242, `0::${TERMINAL}\n`, "Access denied")).toEqual(Placement.cases.Unplaced.make({ cgroup: TERMINAL, cause: "Access denied" }))
     // Another process's scope is not this one's.
     expect(Placement.guards.Unplaced(placementOf(4242, `0::${MANAGER}/app.slice/${scopeName(7)}\n`))).toBe(true)
     // Started from an SSH login: the user manager takes it in from there too (probed on the workbox).
@@ -45,6 +45,6 @@ describe("where a process runs, from its /proc cgroup text", () => {
 
   test("each reads in the log", () => {
     expect(describePlacement(Placement.cases.Placed.make({ unit: "opencode-service-1.scope" }))).toBe("in opencode-service-1.scope at CPUWeight=1000")
-    expect(describePlacement(Placement.cases.Unplaced.make({ cgroup: HERDR, cause: "boom" }))).toBe(`outside its scope, in ${HERDR}: boom`)
+    expect(describePlacement(Placement.cases.Unplaced.make({ cgroup: TERMINAL, cause: "boom" }))).toBe(`outside its scope, in ${TERMINAL}: boom`)
   })
 })

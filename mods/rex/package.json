@@ -8,7 +8,7 @@
     "./*": "./*.ts"
   },
   "dependencies": {
-    "@dotfiles/opencode-herdr": "workspace:*",
+    "@dotfiles/opencode-questions": "workspace:*",
     "pele": "1.13.0"
   }
 }

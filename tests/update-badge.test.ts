@@ -74,7 +74,7 @@ describe.skipIf(!fork)("the update notice", () => {
   const env: Record<string, string> = {
     HOME: home,
     TERM: "xterm-256color",
-    HERDR_ENV: "1",
+    TERM_PROGRAM: "rex",
     XDG_CONFIG_HOME: join(home, ".config"),
     XDG_DATA_HOME: join(home, ".local/share"),
     XDG_STATE_HOME: join(home, ".local/state"),

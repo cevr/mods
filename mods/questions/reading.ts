@@ -1,6 +1,6 @@
 // How a TUI plugin follows the open questions over the questions RPC: the
 // `open` answer decoded, and the session a `changed` event names. The dock
-// reads with these, and so does the herdr reporter (mods/herdr), which shows a
+// reads with these, and so does the Rex state (mods/rex/opencode/asked.ts), which shows a
 // session idling on open questions as blocked.
 import { Option, Schema } from "effect"
 import { CHANGED, Open, type Question } from "./question.ts"
