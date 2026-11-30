@@ -20,6 +20,25 @@ export const LaunchRequest = Schema.Struct({
 export type LaunchRequest = typeof LaunchRequest.Type
 export { Hold } from "./hold.ts"
 
+/** The move method's question: the session, the provider and model of its next request, and the agent it runs under. */
+export const MoveQuery = Schema.Struct({
+  sessionID: Schema.String,
+  providerID: Schema.String,
+  model: Schema.String,
+  agent: Schema.optionalKey(Schema.String),
+})
+export type MoveQuery = typeof MoveQuery.Type
+
+/**
+ * The move method's answer: `moving` when the request would leave the login its cache lives on (`from`) for `to`;
+ * `fromServes` when `from` is not held, so it can still serve one request (a compaction on its warm cache).
+ */
+export const MoveAnswer = Schema.Union([
+  Schema.Struct({ moving: Schema.Literal(false) }),
+  Schema.Struct({ moving: Schema.Literal(true), from: Schema.String, to: Schema.String, fromServes: Schema.Boolean }),
+])
+export type MoveAnswer = typeof MoveAnswer.Type
+
 /** The pool's own RPC: each pooled provider's accounts, holds and readings. No secrets. */
 export const POOL_STATUS = {
   id: "dotfiles-opencode.pool",
@@ -74,6 +93,11 @@ export const POOL_STATUS = {
     limits: { input: { type: "object" }, output: { type: "object" } },
     /** Start, end, read or plan a push (push.ts `PushRequest`); the answer is a `PushAnswer`. A peer's `pool_push` forwards here over SSH. */
     push: { input: { type: "object" }, output: { type: "object" } },
+    /** Whether a session's next request would leave the login its cache lives on (`MoveQuery`, `MoveAnswer`); asked, nothing taken. */
+    move: {
+      input: Schema.toStandardSchemaV1(MoveQuery),
+      output: Schema.toStandardSchemaV1(MoveAnswer),
+    },
     /** Antigravity's quota as the pool last read it (antigravity/text.ts `statusLines`), `{ lines }`; no lines when this host does not read it. Read only: never waits on Google. */
     antigravity: { input: { type: "object" }, output: { type: "object" } },
   },

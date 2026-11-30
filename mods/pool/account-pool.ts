@@ -12,6 +12,7 @@
 import { Array as Arr, Effect, Match, Option, Schema } from "effect"
 import type { Decider } from "@dotfiles/decider/decider"
 import {
+  cachedOn,
   DEFAULT_HOLD_MS,
   held,
   heldFor,
@@ -127,6 +128,8 @@ export const PlaceRequest = Schema.TaggedStruct("PlaceRequest", {
    * them. Absent: the admission named none (unmeasured), every account is.
    */
   eligible: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** The model it asks for: a compaction stays on its warm login only while that login serves the model. */
+  model: Schema.optionalKey(Schema.String),
 })
 export interface PlaceRequest extends Schema.Schema.Type<typeof PlaceRequest> {}
 
@@ -233,7 +236,13 @@ const placeRequest = (
     Option.match(Option.fromUndefinedOr(command.eligible), { onNone: () => true, onSome: (ids) => ids.includes(pin.credentialID) })
       ? pin.credentialID
       : undefined
-  const choice = pinned ?? rank(state, command.sessionID, now, rules, command.cacheOf, command.eligible)[0]
+  // A compaction reads the session's cached prefix once and writes a short summary: it stays on the login the cache
+  // lives on while that login is not held, even one the admission leaves out for new work (a pace move, not a
+  // refusal). Moved, it would read the whole prefix uncached.
+  const warm = cachedOn(state, command.sessionID, now, rules, Option.fromUndefinedOr(command.cacheOf)).pipe(
+    Option.filter((id) => command.kind === "compaction" && state.credentials.includes(id) && !heldFor(state, id, now, Option.fromUndefinedOr(command.model))),
+  )
+  const choice = Option.getOrUndefined(warm) ?? pinned ?? rank(state, command.sessionID, now, rules, command.cacheOf, command.eligible)[0]
   if (choice === undefined) return Effect.fail(new NoAccount({ sessionID: command.sessionID, kind: command.kind }))
   // Placement ranks held accounts last: a held choice means every account is held.
   if (held(state, choice, now)) return Effect.fail(heldPool(state, command.sessionID, command.kind, now))

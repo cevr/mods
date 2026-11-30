@@ -28,8 +28,9 @@ import {
   type Command,
   type Event as PoolEvent,
   PoolId,
+  type RequestPlaced,
 } from "./account-pool.ts"
-import { answeredOn, held, heldFor, lastPlacedAt, placedOn, sessionAccount, status, type RequestKind, type Rules } from "./accounts.ts"
+import { answeredOn, cachedOn, held, heldFor, lastPlacedAt, placedOn, sessionAccount, status, type RequestKind, type Rules } from "./accounts.ts"
 import * as Burn from "./burn.ts"
 import * as FleetModel from "./fleet.ts"
 import * as FleetPlans from "./fleet-plans.ts"
@@ -145,6 +146,16 @@ export interface Placed {
 }
 
 /**
+ * A session's next request would leave the login its cache lives on: `from` that login, `to` the one it would go
+ * out on, and whether `from` still serves one more request (not held: the move is the pace's, not a refusal's).
+ */
+export interface Move {
+  readonly from: string
+  readonly to: string
+  readonly fromServes: boolean
+}
+
+/**
  * What a step used, for the limit tally: its model, its tokens, and, for a
  * provider only paced (never placed), the login the host sent it on.
  */
@@ -178,6 +189,12 @@ export interface PlaceInput {
   readonly keepalive?: boolean
 }
 
+/** The placement `input` asks of the pool for a request of `kind`, among the logins its admission names (none named: none). */
+const placeRequest = (input: PlaceInput, kind: RequestKind, admitted: { readonly eligible?: ReadonlyArray<string> }) => {
+  const { priority: _priority, providerID: _providerID, keepalive: _keepalive, kind: _kind, ...placement } = input
+  return PlaceRequest.make({ ...placement, kind, eligible: Option.getOrElse(Option.fromUndefinedOr(admitted.eligible), () => []) })
+}
+
 export class Pool extends Context.Service<
   Pool,
   {
@@ -209,6 +226,11 @@ export class Pool extends Context.Service<
      * unpooled provider is admitted. The interim hold wake asks it for a held request on a host with no Step.
      */
     readonly admissionQuote: (input: PlaceInput) => Effect.Effect<void, AccountsHeld | RequestHeld>
+    /**
+     * Whether the session's next primary request would move off the login its cache lives on, asked and not taken
+     * (recording nothing, as `admissionQuote`); none when it stays, has no live cache, or would not go out at all.
+     */
+    readonly moving: (input: PlaceInput) => Effect.Effect<Option.Option<Move>>
     /** Confirm a prepared login from this activation against the current hold store. */
     readonly confirmed: (input: PlaceInput, candidate: string, onAdmission?: Effect.Effect<void>) => Effect.Effect<boolean, RequestHeld>
     /** Admit the actual login of a provider whose credential the host selects. */
@@ -552,13 +574,7 @@ export const layer = (config: Config) =>
         if (where === undefined) return undefined
         const answer = yield* admission(input)
         const now = yield* Clock.currentTimeMillis
-        const command = PlaceRequest.make({
-          sessionID: input.sessionID,
-          kind: input.kind,
-          ...(input.cacheLifeMs === undefined ? {} : { cacheLifeMs: input.cacheLifeMs }),
-          ...(input.cacheOf === undefined ? {} : { cacheOf: input.cacheOf }),
-          eligible: Option.getOrElse(Option.fromUndefinedOr(answer.eligible), () => []),
-        })
+        const command = placeRequest(input, input.kind, answer)
         const events = yield* send(where.pool, where.id, command).pipe(
           Effect.catchTag("NoAccount", () => Effect.succeed([])),
         )
@@ -579,6 +595,27 @@ export const layer = (config: Config) =>
         })
         if (answer.admission === "backed") yield* reserve(where, placed.value.credentialID, input.sessionID)
         return Option.getOrUndefined(placed)
+      }, (effect) => dispatchLock.withPermits(1)(effect))
+
+      // Where the session's next primary request would go now, asked and not taken: the admission `admissionQuote`
+      // gives, and the placement decided on the pool as it stands, nothing recorded. A move when its cache lives on
+      // one login and the request would go to another.
+      const moving = Effect.fn("Pool.moving")(function* (input: PlaceInput) {
+        const where = Option.fromUndefinedOr(pooled(input.providerID))
+        if (Option.isNone(where)) return Option.none<Move>()
+        const answer = yield* Effect.option(admissionBy(quotePace)(input))
+        if (Option.isNone(answer)) return Option.none<Move>()
+        const state = yield* SynchronizedRef.get(where.value.pool)
+        const now = yield* Clock.currentTimeMillis
+        const from = cachedOn(state, input.sessionID, now, rules, Option.fromUndefinedOr(input.cacheOf))
+        if (Option.isNone(from)) return Option.none<Move>()
+        const events = yield* Effect.option(decider.decide(state, placeRequest(input, "primary", answer.value), now))
+        const to = Option.flatMap(events, (placed) => Arr.findFirst(placed, (event): event is RequestPlaced => event._tag === "RequestPlaced")).pipe(
+          Option.map((event) => event.credentialID),
+        )
+        return Option.filter(to, (id) => id !== from.value).pipe(
+          Option.map((id): Move => ({ from: from.value, to: id, fromServes: !heldFor(state, from.value, now, Option.fromUndefinedOr(input.model)) })),
+        )
       }, (effect) => dispatchLock.withPermits(1)(effect))
 
       const currentHolds = ({ id, pool }: Pooled) =>
@@ -2004,6 +2041,7 @@ export const layer = (config: Config) =>
       return {
         place,
         admissionQuote,
+        moving,
         confirmed,
         admitActive,
         responded,

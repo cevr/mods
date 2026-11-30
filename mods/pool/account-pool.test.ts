@@ -48,9 +48,9 @@ const accounts = (...credentials: ReadonlyArray<string>) => Story.given(LoginsLi
 const reading = (fields: Partial<QuotaReading> = {}): QuotaReading => ({ at: T0, windows: [], ...fields })
 
 /** Place a request of `sessionID` and assert the account it goes out on, at `at`. */
-const placed = (sessionID: string, credentialID: string, at: number, kind: RequestKind = "primary") =>
+const placed = (sessionID: string, credentialID: string, at: number, kind: RequestKind = "primary", admitted: { readonly eligible?: ReadonlyArray<string> } = {}) =>
   [
-    Story.when(PlaceRequest.make({ sessionID, kind })),
+    Story.when(PlaceRequest.make({ sessionID, kind, ...admitted })),
     Story.then(RequestPlaced.make({ sessionID, kind, credentialID, at })),
   ] as const
 
@@ -124,6 +124,23 @@ describe("a request is placed", () => {
       // Once the first hold ends, the request goes out there.
       Story.clock(T0 + 30 * MINUTE),
       ...placed("s1", "b", T0 + 30 * MINUTE),
+    )
+  })
+
+  test("a compaction stays on the login its cache lives on while that login is not held, even one the admission leaves out", () => {
+    return run(
+      accounts("a", "b"),
+      Story.clock(T0),
+      ...placed("s1", "a", T0),
+      ...released("s1"),
+      // The pace leaves "a" out of new work: the conversation moves, but its summary is read on the warm cache first.
+      ...placed("s1", "a", T0, "compaction", { eligible: ["b"] }),
+      ...placed("s1", "b", T0, "primary", { eligible: ["b"] }),
+      // Held, the login serves nothing: the compaction goes where the request would.
+      Story.given(
+        ReadingTaken.make({ credentialID: "b", reading: reading({ refusal: { kind: "rate-limit", until: T0 + HOUR } }), hold: { kind: "rate-limit", until: T0 + HOUR, at: T0, refusedUntil: T0 + HOUR } }),
+      ),
+      ...placed("s1", "a", T0, "compaction", { eligible: ["a"] }),
     )
   })
 

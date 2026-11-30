@@ -164,7 +164,7 @@ import type { Tokens } from "@dotfiles/opencode-pool/limits"
 import * as LimitsLive from "@dotfiles/opencode-pool/opencode/limits"
 import { AntigravityReporter, FleetStore, type Ledger, type Limits, type Logins, type Owner, type Peers, type PushStore, type Quota, type ResetsStore, type Workload } from "@dotfiles/opencode-pool/service"
 import * as PeersLive from "@dotfiles/opencode-pool/ssh/peers"
-import { LaunchRequest, LoginsQuery, POOL_STATUS, SessionQuery, StartedQuery } from "@dotfiles/opencode-pool/status"
+import { LaunchRequest, LoginsQuery, type MoveAnswer, POOL_STATUS, SessionQuery, StartedQuery } from "@dotfiles/opencode-pool/status"
 import { QUESTIONS } from "@dotfiles/opencode-questions/question"
 import { STATUS } from "@dotfiles/opencode-status/status"
 
@@ -1443,6 +1443,31 @@ export const make = <R = never,>(
               onSome: (request) => withPool((pool) => pool.push(request)),
             }),
           antigravity: (input) => agy.rpc(Option.getOrUndefined(decodeAgyRpc(input))),
+          // Asked as the session wakes (idle compaction's `experimental.wake`), before its turn builds a request: the
+          // placement its next primary request would get now, with its agent's lifetime, its fork's source and its
+          // priority, recorded nowhere. A pool that cannot answer says it stays.
+          move: (query) => Effect.gen(function* () {
+            const cacheLife = yield* Option.match(Option.fromUndefinedOr(query.agent), {
+              onNone: () => Effect.succeed(Option.none<number>()),
+              onSome: (agent) => agentCacheLife(agent).pipe(Effect.map(Option.fromUndefinedOr)),
+            })
+            const source = yield* Option.match(Schema.decodeUnknownOption(HostSessionID)(query.sessionID), {
+              onNone: () => Effect.succeed(Option.none<string>()),
+              onSome: (sessionID) => cacheOf(sessionID).pipe(Effect.map(Option.fromUndefinedOr)),
+            })
+            const request = { providerID: query.providerID, sessionID: query.sessionID, kind: "primary" as const, model: query.model }
+            const priority = yield* priorityOf(request)
+            const move = yield* withPool((pool) => pool.moving({
+              priority,
+              ...request,
+              ...Option.match(cacheLife, { onNone: () => ({}), onSome: (cacheLifeMs) => ({ cacheLifeMs }) }),
+              ...Option.match(source, { onNone: () => ({}), onSome: (cacheOf) => ({ cacheOf }) }),
+            }))
+            return Option.match(move, {
+              onNone: (): MoveAnswer => ({ moving: false }),
+              onSome: (found): MoveAnswer => ({ moving: true, ...found }),
+            })
+          }),
         })
         .pipe(Effect.orDie)
     }),

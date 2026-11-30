@@ -218,6 +218,19 @@ const liveSessions = (state: AccountPoolState, now: number, rules: Rules): Map<s
 }
 
 /**
+ * The account `sessionID`'s prompt cache lives on now; with none, the one `cacheOf`'s lives on (a fork reads its
+ * source's cache); none when neither lives.
+ */
+export const cachedOn = (state: AccountPoolState, sessionID: string, now: number, rules: Rules, cacheOf: Option.Option<string>): Option.Option<string> => {
+  const liveCache = (owner: string) =>
+    Option.fromUndefinedOr(state.recent[owner]).pipe(
+      Option.filter((cache) => cacheLives(rules, cache, now)),
+      Option.map((cache) => cache.credentialID),
+    )
+  return Option.orElse(liveCache(sessionID), () => Option.flatMap(cacheOf, liveCache))
+}
+
+/**
  * The accounts in placement order for a new run of `sessionID`; none when the
  * pool has no account. The account the session's cache is on comes first
  * while it lives; with none, the account `cacheOf`'s cache is on (a fork
@@ -251,11 +264,7 @@ export const rank = (
       eligible: Option.match(Option.fromUndefinedOr(eligible), { onNone: () => true, onSome: (ids) => ids.includes(credentialID) }),
     }
   }
-  const liveCache = (owner: string | undefined) => {
-    const cache = owner === undefined ? undefined : state.recent[owner]
-    return cache !== undefined && cacheLives(rules, cache, now) ? cache.credentialID : undefined
-  }
-  const preferred = liveCache(sessionID) ?? liveCache(cacheOf)
+  const preferred = Option.getOrUndefined(cachedOn(state, sessionID, now, rules, Option.fromUndefinedOr(cacheOf)))
   return rankPlacement({
     slots: [slot(first), ...others.map(slot)],
     spent,
