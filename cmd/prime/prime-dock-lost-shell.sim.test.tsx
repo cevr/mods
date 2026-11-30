@@ -12,10 +12,146 @@
 // answer (mods/subagents works.ts `lostShell`); the TUI cannot show the dock before its location's registry is read,
 // so that case is read off the owner's rows in cmd/kernel/settle-child-attempts.sim.test.ts.
 // The stale row this answers: a worker listed `running bash …` 432 hours after its shell was gone.
+// The world lives in this file, not beside it: a file of cmd/prime that is no test is part of the plugin's package,
+// and every suite of the package would reach the TUI harness through it (scripts/reach.ts).
 import { expect } from "bun:test"
-import { Effect } from "effect"
+import { Effect, Option, Schema } from "effect"
+import { Phase } from "../../mods/kernel/child-lifecycle.ts"
+import { RowFact } from "../../mods/kernel/child-row.ts"
+import { CHILD_ROWS, type RowsReply } from "../../mods/kernel/opencode/child-row.ts"
+import { MarkRead } from "../../mods/wake/latch.ts"
 import * as App from "../../sim-tui/app.ts"
-import { CONTINUES, GONE, HOUR, play, playRefetch, RUNS } from "./lost-shell-world.ts"
+import { type Double, longShell, MODEL_REF, type Model, type Rpc, stall, subagent, text } from "../../sim-tui/server.ts"
+
+const WORKER = { id: "call_proof", description: "Run the proof", prompt: "Worker brief P.", command: "bash b17-m2b.sh" }
+const model: Model = ({ text: prompt, step }) => {
+  // The worker's turn runs one blocking shell call, held until the test loses its end.
+  if (prompt.includes(WORKER.prompt)) return [longShell({ id: "call_run", command: WORKER.command })]
+  if (step === 0)
+    return [subagent({ id: WORKER.id, input: { description: WORKER.description, prompt: WORKER.prompt, background: true }, title: WORKER.description, agent: "worker", model: MODEL_REF })]
+  return [text("The worker is on it."), stall]
+}
+
+/** What the owner's answer claims of the worker: its phase, and whether this server saw it or an earlier one did. */
+type Claim = { readonly phase: Phase; readonly basis: "current" | "as-of-last-observation" }
+const RUNS: Claim = { phase: Phase.cases.Running.make({}), basis: "current" }
+const CONTINUES: Claim = { phase: Phase.cases.Continuing.make({ on: "Shell" }), basis: "current" }
+const HOUR = 3_600_000
+
+const read = Schema.decodeUnknownOption(Schema.Struct({ children: Schema.Array(Schema.String) }))
+/**
+ * The owner's stand-in: every child answered with `claim`, a revision more on each read (or, `steady`, one revision
+ * until `restart`: an owner that observed nothing since), never noticing the shell's end; the run dated `age` before
+ * the double says it started.
+ */
+const owner = (first: Claim, age = 0, steady = false) => {
+  let revision = 0
+  let fresh = true
+  let claim = first
+  let source = Option.none<Double>()
+  const startOf = (child: string) =>
+    Option.getOrElse(Option.flatMap(Option.flatMap(source, (server) => server.info(child)), ({ time }) => Option.fromUndefinedOr(time.busy)), () => 0)
+  const rpc: Rpc = (call) => {
+    if (call.rpcID !== CHILD_ROWS.id || call.method !== "read") return Option.none()
+    revision += Number(fresh)
+    fresh = !steady
+    return Option.map(read(call.input), ({ children }): RowsReply => ({
+      rows: children.map((child) => ({
+        child, at: startOf(child) - age, mark: MarkRead.cases.Unreadable.make({}), fact: RowFact.cases.NoFact.make({}),
+        observation: { version: 1 as const, child, revision, basis: claim.basis, phase: claim.phase },
+      })),
+    }))
+  }
+  return {
+    rpc,
+    /** The revision of the last answer the stand-in served (0 before the first). */
+    revision: () => revision,
+    attach: (server: Double) => {
+      source = Option.some(server)
+    },
+    // A restarted server's answer in place of the last: read afresh, a new revision.
+    restart: (next: Claim) => {
+      claim = next
+      fresh = true
+    },
+  }
+}
+
+const joined = (frame: ReadonlyArray<string>) => frame.join("\n")
+/** The worker's row under the dock's count, as its line reads. */
+const rowOf = (frame: ReadonlyArray<string>) => frame.find((line) => /^ [◇◈◆] worker gpt  Run the proof  /.test(line)) ?? ""
+/** What the dock shows of the worker: counted (`◆ 1 subagent`) and listed. */
+const shown = (frame: ReadonlyArray<string>) => ({ counted: joined(frame).includes("◆ 1 subagent "), listed: rowOf(frame) !== "" })
+
+const GONE = { counted: false, listed: false, row: "" }
+
+type Play = {
+  readonly lose: boolean
+  readonly age?: number
+  readonly restart?: Claim
+}
+
+/** Starts the worker, its shell running; then, when `lose`, loses the shell's end. What the dock shows once it read it. */
+const play = (boot: App.BootOptions, key: string, claim: Claim, options: Play) => {
+  const stand = owner(claim, options.age)
+  return App.seed(boot, { key, seed: 1, model, title: () => "proof", rpc: stand.rpc }, (tui) =>
+    Effect.gen(function* () {
+      stand.attach(tui.server)
+      yield* tui.type("go")
+      yield* tui.press({ name: "enter" })
+      yield* tui.until("the worker's shell runs", (frame) => shown(frame).listed)
+      const child = Option.getOrElse(Option.fromUndefinedOr(tui.server.children(tui.sessionID)[0]), () => "")
+      expect(tui.server.running(child)).toBe(true)
+      // A second on, the registry's word of it has reached the client, and the owner been read again.
+      if (options.lose) tui.server.lose(child)
+      Option.map(Option.fromUndefinedOr(options.restart), stand.restart)
+      yield* tui.advance(1_000)
+      yield* tui.settle
+      // The turn still runs on its call: only the shell is gone.
+      expect(tui.server.running(child)).toBe(true)
+      return { ...shown(tui.text()), row: rowOf(tui.text()) }
+    }),
+  )
+}
+
+/**
+ * Starts the worker, its shell running, under an owner that answers one revision (`steady`); loses the shell's end;
+ * what the dock shows while the owner's answer stands, and once a newer answer (the same claim) replaces it.
+ */
+const playRefetch = (boot: App.BootOptions, key: string, claim: Claim) => {
+  const stand = owner(claim, 0, true)
+  return App.seed(boot, { key, seed: 1, model, title: () => "proof", rpc: stand.rpc }, (tui) =>
+    Effect.gen(function* () {
+      stand.attach(tui.server)
+      const look = Effect.gen(function* () {
+        yield* tui.advance(1_000)
+        yield* tui.settle
+        return { ...shown(tui.text()), row: rowOf(tui.text()) }
+      })
+      yield* tui.type("go")
+      yield* tui.press({ name: "enter" })
+      // The answer that stands is the owner's, shown: its row reads the claim (`shell still running`,
+      // mods/subagents/subagent-row.ts), not the host's own row (`running bash …`) drawn before the owner's read lands.
+      // A settle cannot tell that read is due while it waits on the scheduler, before its request opens, so the shell
+      // lost on the host's row alone is lost before the answer arrives, and that answer rightly drops the worker.
+      yield* tui.until("the owner's answer shows the worker on its shell", (frame) => rowOf(frame).includes("shell still running"))
+      const child = Option.getOrElse(Option.fromUndefinedOr(tui.server.children(tui.sessionID)[0]), () => "")
+      tui.server.lose(child)
+      const standing = yield* look
+      stand.restart(claim)
+      // A newer answer is read on the next host event: a prompt the root queues behind its running turn. It is the
+      // stand-in's next revision, served and read: the law waits on it, not on a second of time (the read may sit on
+      // the scheduler, unseen by a settle, as the first one may).
+      const served = stand.revision()
+      yield* tui.type("and then")
+      yield* tui.press({ name: "enter" })
+      yield* tui.until("the newer answer drops the worker", (frame) => stand.revision() > served && !shown(frame).listed)
+      const answered = yield* look
+      expect(tui.server.running(child)).toBe(true)
+      return { standing, answered }
+    }),
+  )
+}
 
 const FILE = "cmd/prime/prime-dock-lost-shell.sim.test.tsx"
 const { seeded } = App.runner(FILE, 1)
