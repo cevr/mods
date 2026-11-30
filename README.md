@@ -2980,8 +2980,32 @@ A project config with its own `experimental` block hides the global flag
 (the host reads `experimental` from the highest-priority document that
 sets it).
 
+A session the pool is about to move to another login compacts first when
+that pays: a prompt cache belongs to one login, so the moved request writes
+the whole prompt again. As a turn starts (`experimental.wake`, before
+anything is built for it) the plugin asks the pool's `move` method where the
+session's next request would go, recorded nowhere; a move names the login
+its cache lives on, the one it goes to, and whether the old one still serves
+(not held). `beforeMove` in `idle.ts` then compacts when the last request is
+above the idle threshold, is new work, its cache has not compacted already,
+and compacting costs less than the move writing the prompt again (`billOf`
+in `price.ts`: the summary reads the prompt from the warm cache on the old
+login, or uncached on the new one when the old is held). The compaction is
+steered ahead of the input, and the pool keeps a compaction on the login its
+cache lives on unless that login is held, so the summary request reads it
+there and the moved request carries the summary. On Opus 5.5 with an hour's
+cache, 211k tokens moved as they are write $1.69 again; compacted on the old
+login first they cost $1.19, on the new one $2.00 (no compaction then); 20k
+is under the threshold and just moves. A refused or failed compaction leaves
+the turn to go uncompacted, and the cache counts as compacted, so a move gets
+one attempt. The cache line names it: "compacted before the pool moved it to
+another login", and "the pool moved it to another login mid-turn" for a move
+inside a turn (a held pin or a 429 failover), which this does not reach yet:
+it waits on the fork's model-resolve hook asking for a compaction.
+`cmd/pool/pool-move-compact.sim.test.ts` proves it on two simulated logins.
+
 The model (the domain files at the root of `mods/idle-compact`): `idle.ts`
-decides from a session's facts (`due`), `cache.ts` holds the providers'
+decides from a session's facts (`due`, `beforeMove`), `cache.ts` holds the providers'
 lifetimes and the margins, `price.ts` what compacting costs and avoids, and `model.ts` is the `IdleCompactor`, one timer
 per session. It asks the `Sessions` contract in `service.ts`, implemented in
 `opencode/`, with the laws in `laws.ts`. `tests/idle-compact.test.ts` runs it
