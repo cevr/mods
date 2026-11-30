@@ -31,7 +31,7 @@ In Rex, an agent shows its work in a pane beside the user's: `rex-show image FIL
 
 ## Driving it with real OpenCode
 
-- **Real:** `cmd/rex/show.test.ts`, `mods/rex/process/rex.test.ts`, `tests/rex-state.test.ts` (real TUIs in ptys, believing they are in a Rex pane: blocked on a question, working with the command, idle, cleared on exit; resume per session with macs that verify, cleared by `/exit`, kept on SIGTERM, none without a token, the token never in any output; needs a fork with ui.programStatus.claim)
+- **Real:** `cmd/rex/show.test.ts`, `mods/rex/process/rex.test.ts`, `tests/rex-state.test.ts` (real TUIs in ptys, believing they are in a Rex pane: blocked on a question, working with the command, idle, cleared on exit; resume per session with macs that verify, cleared by the /exit command, kept on SIGTERM, none without a token, the token never in any output; needs a fork with ui.programStatus.claim)
 
 1. **In Rex.** Only in a Rex pane on the owner's Mac or the workbox, never his own session: open a pane with a TUI on the verify root, and have it run `verify: call bash {"command":"rex-show tally 'verify tally' --state working"}`. A pane labeled `showcase` opens beside it, and the tab header reads `verify tally`.
 2. **Picture.** `verify: call bash {"command":"rex-show image notes.png"}` with a PNG in the root: the showcase draws it, the tally's line above.

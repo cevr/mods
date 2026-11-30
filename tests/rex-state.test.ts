@@ -1,4 +1,4 @@
-// accept: deep (it boots real OpenCode and three real TUIs in ptys one after another, and drives two turns through events that take seconds)
+// accept: deep (15.5 s alone on a quiet host: measured alone at 1-minute load 7.2–8.9 on 12 cores, the quietest the host was that hour; it boots real OpenCode and three real TUIs in ptys one after another, and drives two turns through events that take seconds)
 // Real OpenCode, the Rex mod's TUI plugin (cmd/rex), a scripted model and
 // real terminals: scenarios/rex-state.ts drives TUIs that believe they run in
 // a Rex pane and prints every OSC 7501 (program status) and OSC 7577
@@ -11,7 +11,8 @@
 //   on one `opencode -s <id>`, again on a switch to a new session; `/exit`
 //   clears it; a TUI started as Rex resumes the first session reports that
 //   session, and its SIGTERM clears nothing; every mac verifies against the
-//   token and every time is now; a terminal with no token gets no 7577 at all;
+//   token and every time is this run's (within ten minutes of each other, past
+//   November 2026: the test reads no clock); a terminal with no token gets no 7577 at all;
 // - the token itself never shows: not in any terminal's bytes, nor the run's
 //   output or log.
 // Needs OPENCODE_DEV, a fork with ui.programStatus.claim.
@@ -77,7 +78,7 @@ const status = (body: string) => {
  * before it, one `:` and `token`; its pid and its command, argv decoded and
  * joined by spaces or `clear`.
  */
-const resume = (body: string, token: string, now: number) => {
+const resume = (body: string, token: string, times: Array<number>) => {
   const at = body.lastIndexOf(":mac=")
   expect(at).toBeGreaterThan(0)
   const signed = body.slice(0, at)
@@ -90,7 +91,7 @@ const resume = (body: string, token: string, now: number) => {
   const fields = Object.fromEntries(pairs)
   expect(fields.pid).toMatch(/^[1-9][0-9]*$/)
   expect(fields.time).toMatch(/^[1-9][0-9]*$/)
-  expect(Math.abs(Number(fields.time) - now)).toBeLessThanOrEqual(600)
+  times.push(Number(fields.time))
   expect("argv" in fields, body).not.toBe("clear" in fields)
   if ("clear" in fields) {
     expect(fields.clear).toBe("1")
@@ -120,7 +121,6 @@ describe.skipIf(!fork)("OpenCode's status and resume in a Rex pane (OPENCODE_DEV
       const output = await new Response(run.stdout).text()
       const errors = await new Response(run.stderr).text()
       const code = await run.exited
-      const now = Math.floor(Date.now() / 1000)
       const log = HEARD.exec(output)?.[1] ?? "[]"
       expect({ code }, `${output}${errors}`.slice(-5000)).toEqual({ code: 0 })
       const heard = Schema.decodeUnknownSync(Heard)(log)
@@ -149,8 +149,9 @@ describe.skipIf(!fork)("OpenCode's status and resume in a Rex pane (OPENCODE_DEV
       expect(idle, log).toBeGreaterThan(working)
       expect(quit[idle]?.title, log).toBe("rex check")
 
-      // Resume.
-      const resumeOf = (tui: string) => heard.filter((sent) => sent.osc === "7577" && sent.tui === tui).map((sent) => resume(sent.body, token, now))
+      // Resume. Every report's time, to judge against the others once all are read.
+      const times: Array<number> = []
+      const resumeOf = (tui: string) => heard.filter((sent) => sent.osc === "7577" && sent.tui === tui).map((sent) => resume(sent.body, token, times))
       const asked = resumeOf("quit")
       const commands = asked.map((report) => report.command)
       const sessions = commands.filter((command) => command.startsWith("opencode -s ses"))
@@ -167,6 +168,10 @@ describe.skipIf(!fork)("OpenCode's status and resume in a Rex pane (OPENCODE_DEV
 
       expect(resumeOf("plain"), log).toEqual([])
       expect(heard.filter((sent) => sent.tui === "plain" && sent.osc === "7577"), log).toEqual([])
+      // Every time is this run's: past November 2026 (2026-11-01T00:00:00Z), all within ten minutes of each other.
+      expect(times.length, log).toBeGreaterThan(0)
+      expect(Math.min(...times), log).toBeGreaterThanOrEqual(1_793_491_200)
+      expect(Math.max(...times) - Math.min(...times), log).toBeLessThanOrEqual(600)
     }),
     hangGuard("fork-turn"),
   )
