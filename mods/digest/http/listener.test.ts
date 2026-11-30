@@ -1192,7 +1192,7 @@ describe("on the tailnet the page answers at its own address only", () => {
       expect(wrong.slice(0, 5)).toEqual([])
       expect([index > 2000, await storedCount(stored)]).toEqual([true, accepted])
     })
-  })
+  }, hangGuard("local-fixture"))
 })
 
 
