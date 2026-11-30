@@ -11,7 +11,7 @@ import { SecureRandom } from "effect/crypto"
 import { FetchHttpClient, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { TestClock } from "effect/testing"
 import { it } from "effect-bun-test"
-import { decodeStoredOAuth, StoreSource, storeProcess } from "@dotfiles/opencode-pool/store/store"
+import { decodeStoredOAuth, StoreCredentialError, StoreSource, storeProcess } from "@dotfiles/opencode-pool/store/store"
 import { type Endpoint, type Prompter, run } from "./signin.ts"
 
 const NOW = 1_800_000_000_000
@@ -116,7 +116,7 @@ const store = Effect.fn("store")(function* (endpoint: Fake) {
   const open = () => new StoreSource({ dir, tokenURL: endpoint.endpoint.tokenURL, now: () => NOW, process: storeProcess() })
   // The server tried alpha's refresh token: the endpoint refused it, so the store holds alpha for a sign-in.
   const refused = yield* Effect.flip(open().resolveEffect("store:alpha"))
-  expect(refused).toMatchObject({ _tag: "StoreCredentialError", kind: "rejected" })
+  expect(refused instanceof StoreCredentialError && refused.kind).toBe("rejected")
   return { open, file: (label: string) => fs.readFileString(path.join(slots, label)) }
 })
 
