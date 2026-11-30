@@ -929,7 +929,7 @@ describe("a latch", () => {
         expect(later.ran).toEqual([])
         expect(later.logged()).toEqual([])
       }),
-    ))
+    ), hangGuard("in-memory"))
 
   test("a child that already started is not started twice; one that will not start fails the latch; a malformed latch fails", () =>
     scenario(

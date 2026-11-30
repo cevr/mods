@@ -6,18 +6,19 @@
 import * as BunHttpServer from "@effect/platform-bun/BunHttpServer"
 import * as BunServices from "@effect/platform-bun/BunServices"
 import { expect } from "bun:test"
-import { Clock, Deferred, Effect, FileSystem, Layer, Option, Path, Queue, Ref, Schema, Stream } from "effect"
+import { Deferred, Effect, FileSystem, Layer, Option, Path, Queue, Ref, Schema, Stream } from "effect"
 import { SecureRandom } from "effect/crypto"
 import { FetchHttpClient, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { TestClock } from "effect/testing"
 import { it } from "effect-bun-test"
 import { decodeStoredOAuth, StoreCredentialError, StoreSource, storeProcess } from "@dotfiles/opencode-pool/store/store"
+import { hangGuard } from "../../tests/hang-guard.ts"
 import { type Endpoint, type Prompter, run } from "./signin.ts"
 
 const NOW = 1_800_000_000_000
 const HOUR = 3_600_000
-const test = it.scoped.layer(Layer.mergeAll(BunServices.layer, SecureRandom.layerWebCrypto, FetchHttpClient.layer))
+const Platform = Layer.mergeAll(BunServices.layer, SecureRandom.layerWebCrypto, FetchHttpClient.layer)
 
 /** The fake token endpoint: the refresh tokens it would trade, what it was sent, and the email its next grant names. */
 interface Fake {
@@ -126,7 +127,7 @@ const quiet = (lines: ReadonlyArray<string>, secrets: ReadonlyArray<string>) => 
   for (const secret of secrets) expect(all).not.toContain(secret)
 }
 
-test("a refused account is listed by its email, signed in with a pasted code, and served to another process", () =>
+it.scoped.layer(Platform)("a refused account is listed by its email, signed in with a pasted code, and served to another process", () =>
   Effect.gen(function* () {
     yield* TestClock.setTime(NOW)
     const endpoint = yield* fake()
@@ -152,7 +153,7 @@ test("a refused account is listed by its email, signed in with a pasted code, an
     quiet(lines, endpoint.secrets)
   }))
 
-test("a grant naming another email writes nothing and offers the sign-in again", () =>
+it.scoped.layer(Platform)("a grant naming another email writes nothing and offers the sign-in again", () =>
   Effect.gen(function* () {
     yield* TestClock.setTime(NOW)
     const endpoint = yield* fake()
@@ -172,7 +173,7 @@ test("a grant naming another email writes nothing and offers the sign-in again",
     quiet(lines, endpoint.secrets)
   }))
 
-test("a label signs that account in though it needs no sign-in; a failed trade prints the endpoint's words", () =>
+it.scoped.layer(Platform)("a label signs that account in though it needs no sign-in; a failed trade prints the endpoint's words", () =>
   Effect.gen(function* () {
     yield* TestClock.setTime(NOW)
     const endpoint = yield* fake()
@@ -189,7 +190,7 @@ test("a label signs that account in though it needs no sign-in; a failed trade p
     quiet(lines, endpoint.secrets)
   }))
 
-test("with nothing to sign in, it says so and lists every account's state", () =>
+it.scoped.layer(Platform)("with nothing to sign in, it says so and lists every account's state", () =>
   Effect.gen(function* () {
     yield* TestClock.setTime(NOW)
     const endpoint = yield* fake()
@@ -208,16 +209,14 @@ test("with nothing to sign in, it says so and lists every account's state", () =
   }))
 
 // The command itself, as the owner runs it: its standard input an open pipe that never ends, or a pseudo-terminal
-// (`script`) on such a pipe. Each run must exit 0 on its own within 5 s of its last line.
-const live = it.scopedLive.layer(Layer.mergeAll(BunServices.layer, SecureRandom.layerWebCrypto, FetchHttpClient.layer))
+// (`script`) on such a pipe. Each run must exit 0 on its own: a run that sits 5 s after its last line counts as hung.
 
 /** How the command's input reaches it. */
 type Wire = "pipe" | "pty"
 
-/** How long a run may last in all, and how soon after its last line it must exit. */
+/** How long a run may last in all, and how long it may sit silent before it counts as hung (deadlines, not timings). */
 const RUN_LIMIT_MS = 30_000
-const EXIT_WITHIN_MS = 5_000
-const TEST_LIMIT_MS = RUN_LIMIT_MS + 15_000
+const SILENT_LIMIT_MS = 5_000
 
 const quoted = (arg: string) => `'${arg.replaceAll("'", "'\\''")}'`
 
@@ -243,7 +242,7 @@ const commandLine = Effect.fn("commandLine")(function* (wire: Wire, args: Readon
 
 /**
  * Run the command on `wire` with `args`; `answer` is what to type after a printed line, if anything. Its lines, its exit
- * code, and how long after its last line it exited.
+ * code: -1 when it outran RUN_LIMIT_MS or sat SILENT_LIMIT_MS without a line and without exiting.
  */
 const runCommand = Effect.fn("runCommand")(function* (wire: Wire, args: ReadonlyArray<string>, answer: (line: string) => Option.Option<string>) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
@@ -252,7 +251,7 @@ const runCommand = Effect.fn("runCommand")(function* (wire: Wire, args: Readonly
   const input = Stream.fromQueue(typed).pipe(Stream.encodeText)
   const handle = yield* spawner.spawn(ChildProcess.make(bin, rest, { stdin: input, stderr: "ignore", forceKillAfter: "1 second" }))
   const lines = yield* Ref.make<ReadonlyArray<string>>([])
-  const lastAt = yield* Ref.make(yield* Clock.currentTimeMillis)
+  const seen = yield* Ref.make(0)
   const exited = yield* Deferred.make<number>()
   yield* handle.stdout.pipe(
     Stream.decodeText(),
@@ -263,17 +262,21 @@ const runCommand = Effect.fn("runCommand")(function* (wire: Wire, args: Readonly
         const code = Option.map(Option.fromNullishOr(/^EXIT (\d+)$/.exec(line)), (match) => Number(match[1]))
         if (Option.isSome(code)) return yield* Deferred.succeed(exited, code.value)
         yield* Ref.update(lines, (all) => [...all, line])
-        yield* Ref.set(lastAt, yield* Clock.currentTimeMillis)
+        yield* Ref.update(seen, (count) => count + 1)
         yield* Option.match(answer(line), { onNone: () => Effect.void, onSome: (text) => Queue.offer(typed, text) })
       }),
     ),
     Effect.forkScoped,
   )
+  // Hung: a whole SILENT_LIMIT_MS passed with no new line and no exit.
+  const hung = (before: number): Effect.Effect<number> =>
+    Effect.flatMap(Effect.andThen(Effect.sleep(SILENT_LIMIT_MS), Ref.get(seen)), (now) =>
+      Option.match(Option.liftPredicate(now, (count) => count > before), { onNone: () => Effect.succeed(-1), onSome: hung }))
   const code = yield* Effect.raceFirst(Deferred.await(exited), Effect.map(handle.exitCode, Number)).pipe(
+    Effect.raceFirst(hung(0)),
     Effect.timeoutOrElse({ duration: RUN_LIMIT_MS, orElse: () => Effect.succeed(-1) }),
   )
-  const exitedAfter = (yield* Clock.currentTimeMillis) - (yield* Ref.get(lastAt))
-  return { lines: yield* Ref.get(lines), code, exitedAfter }
+  return { lines: yield* Ref.get(lines), code }
 })
 
 /** The state of the authorize URL in `line`, when it is one. */
@@ -281,17 +284,16 @@ const stateIn = (line: string) =>
   Option.flatMap(Option.liftPredicate(line, (text) => text.startsWith("https://")), (url) => Option.fromNullishOr(new URL(url).searchParams.get("state")))
 
 for (const wire of ["pipe", "pty"] satisfies ReadonlyArray<Wire>) {
-  live(`on an open ${wire}, with nothing to sign in, it lists and exits 0 at once`, () =>
+  it.scopedLive.layer(Platform)(`on an open ${wire}, with nothing to sign in, it lists and exits 0 at once`, () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
       const dir = yield* fs.makeTempDirectoryScoped({ prefix: "pool-signin-" })
       const ran = yield* runCommand(wire, ["--dir", dir], () => Option.none())
       expect(ran.lines).toContain("No store account needs a sign-in.")
       expect(ran.code).toBe(0)
-      expect(ran.exitedAfter).toBeLessThan(EXIT_WITHIN_MS)
-    }), TEST_LIMIT_MS)
+    }), hangGuard("process-fixture"))
 
-  live(`on an open ${wire}, a pasted code signs the refused account in and it exits 0 at once`, () =>
+  it.scopedLive.layer(Platform)(`on an open ${wire}, a pasted code signs the refused account in and it exits 0 at once`, () =>
     Effect.gen(function* () {
       const endpoint = yield* fake()
       const { dir, file } = yield* store(endpoint)
@@ -300,14 +302,13 @@ for (const wire of ["pipe", "pty"] satisfies ReadonlyArray<Wire>) {
       )
       expect(ran.lines).toContain("Signed in alpha@example.test (alpha).")
       expect(ran.code).toBe(0)
-      expect(ran.exitedAfter).toBeLessThan(EXIT_WITHIN_MS)
       const written = Option.getOrThrow(Option.fromNullishOr(decodeStoredOAuth(yield* file("alpha"))))
       expect(endpoint.live.has(written.refresh)).toBe(true)
       quiet(ran.lines, endpoint.secrets)
-    }), TEST_LIMIT_MS)
+    }), hangGuard("process-fixture"))
 }
 
-live("on a pty, Ctrl+C skips the account and it exits 0 at once", () =>
+it.scopedLive.layer(Platform)("on a pty, Ctrl+C skips the account and it exits 0 at once", () =>
   Effect.gen(function* () {
     const endpoint = yield* fake()
     const { dir } = yield* store(endpoint)
@@ -316,5 +317,4 @@ live("on a pty, Ctrl+C skips the account and it exits 0 at once", () =>
     )
     expect(ran.lines.some((line) => line.endsWith("Skipped beta@example.test."))).toBe(true)
     expect(ran.code).toBe(0)
-    expect(ran.exitedAfter).toBeLessThan(EXIT_WITHIN_MS)
-  }), TEST_LIMIT_MS)
+  }), hangGuard("process-fixture"))
