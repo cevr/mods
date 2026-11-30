@@ -1,7 +1,8 @@
 // A reply's table on a narrow pane, on the pinned opentui: a MarkdownRenderable
 // in opentui's test renderer, fitted by `fitTables` and hooked by `attach` as
 // Prose fits and hooks the host's Markdown. A table whose grid does not fit
-// draws as one entry per row, a cell per line after its header; a table that
+// draws as one entry per row, each column's name a heading line with its value
+// below, a thematic-break rule between rows; a table that
 // fits draws the grid exactly as an unfitted Markdown does; a resize switches
 // the form in the very frame that shows the new width; a streamed table never
 // shows its grid while narrow; the list's text copies as it reads.
@@ -29,6 +30,7 @@ const SUCCESS = RGBA.fromHex("#22aa44")
 const ERROR = RGBA.fromHex("#dd3333")
 const GROUND = RGBA.fromHex("#113322")
 const CODE = RGBA.fromHex("#00ff00")
+const RULE = RGBA.fromHex("#7a5c99")
 
 const look: Look = {
   chip: (pill) => ({ fg: Option.getOrElse(Option.as(Option.filter(Option.some(pill.word.tone), (tone) => tone === "error"), ERROR), () => SUCCESS), bg: GROUND, attributes: 0 }),
@@ -38,35 +40,45 @@ const look: Look = {
 const TABLE = [
   "Before the table.",
   "",
-  "| unit | state | note |",
-  "|---|---|---|",
-  "| **draw** | [[Failed: 3 tests]] | see `bun test` output |",
-  "| lint | [[Done]] | clean |",
+  "| unit | state | note | owner |",
+  "|---|---|---|---|",
+  "| **draw** | [[Failed: 3 tests]] | see `bun test` output, then the long tail of the reply's note | [docs](https://example.com/d) |",
+  "| lint | [[Done]] | | cvr |",
   "",
   "After the table.",
 ].join("\n")
 
-/** The list the table draws as on a narrow pane, line by line. */
+/** The list the table draws as on a 45-column pane, line by line: headings, their values below, a rule between rows. */
 const LIST = [
   "Before the table.",
   "",
-  "unit: draw",
-  "state:  ✗ Failed: 3 tests",
-  "note: see bun test output",
-  "",
-  "unit: lint",
-  "state:  ✓ Done",
-  "note: clean",
+  "unit",
+  "draw",
+  "state",
+  " ✗ Failed: 3 tests",
+  "note",
+  "see bun test output, then the long tail of",
+  "the reply's note",
+  "owner",
+  "docs (https://example.com/d)",
+  "─────────────────────────────────────────────",
+  "unit",
+  "lint",
+  "state",
+  " ✓ Done",
+  "note",
+  "owner",
+  "cvr",
   "",
   "After the table.",
 ]
 
-const NARROW = 40
-const WIDE = 90
+const NARROW = 45
+const WIDE = 160
 
 const renderer = (width: number) =>
   Effect.acquireRelease(
-    Effect.promise(() => createTestRenderer({ width, height: 24 })),
+    Effect.promise(() => createTestRenderer({ width, height: 40 })),
     (setup) => Effect.promise(() => setup.dispose()),
   )
 
@@ -75,6 +87,7 @@ const markdown = (setup: TestRendererSetup, options: { readonly content: string;
   const syntaxStyle = SyntaxStyle.fromStyles(
     {
       default: { fg: RGBA.fromHex("#ffffff") },
+      conceal: { fg: RULE },
       "markup.raw": { fg: CODE },
       "markup.strong": { fg: RGBA.fromHex("#ffffff"), bold: true },
       "markup.heading": { fg: RGBA.fromHex("#ffffff"), bold: true },
@@ -108,8 +121,8 @@ const lines = (frame: string) => {
   return all
 }
 
-/** Whether a frame draws a grid: any box-drawing border. */
-const grid = (frame: string) => /[┌┐└┘│─├┤┬┴┼]/.test(frame)
+/** Whether a frame draws a grid: a box-drawing corner, junction or column border (a rule draws `─` alone). */
+const grid = (frame: string) => /[┌┐└┘│├┤┬┴┼]/.test(frame)
 
 const spanOf = (setup: TestRendererSetup, text: string) =>
   Option.fromNullishOr(
@@ -136,7 +149,7 @@ describe("a reply's table fits its pane", () => {
   )
 
   effectTest(
-    "narrow: one entry per row, each cell on its line after its header, a blank line between rows, styling kept",
+    "narrow (45 columns): each column's name a heading line, its value wrapped below, a rule between rows, styling kept",
     Effect.gen(function* () {
       const setup = yield* renderer(NARROW)
       markdown(setup, { content: TABLE, streaming: false, fit: true })
@@ -144,8 +157,11 @@ describe("a reply's table fits its pane", () => {
       expect(lines(frame)).toEqual(LIST)
       expect(grid(frame)).toBe(false)
       const bold = (text: string) => Option.map(spanOf(setup, text), (span) => (span.attributes & TextAttributes.BOLD) !== 0)
-      expect(bold("state:")).toEqual(Option.some(true))
+      expect(bold("state")).toEqual(Option.some(true))
+      expect(bold("owner")).toEqual(Option.some(true))
+      expect(bold("cvr")).toEqual(Option.some(false))
       expect(bold("draw")).toEqual(Option.some(true))
+      expect(Option.map(spanOf(setup, "──"), (span) => channels(span.fg))).toEqual(Option.some(channels(RULE)))
       expect(Option.map(spanOf(setup, "bun test"), (span) => channels(span.fg))).toEqual(Option.some(channels(CODE)))
       const pill = spanOf(setup, " ✗ Failed: 3 tests ")
       expect(Option.map(pill, (span) => [channels(span.fg), channels(span.bg)])).toEqual(Option.some([channels(ERROR), channels(GROUND)]))
@@ -177,10 +193,10 @@ describe("a reply's table fits its pane", () => {
       const wide = yield* until(setup, (shown) => shown.includes("After") && shown.includes("Done"))
       expect(grid(wide)).toBe(true)
       for (const _ of [1, 2]) {
-        setup.resize(NARROW, 24)
+        setup.resize(NARROW, 40)
         yield* Effect.promise(() => setup.renderOnce())
         expect(lines(setup.captureCharFrame())).toEqual(LIST)
-        setup.resize(WIDE, 24)
+        setup.resize(WIDE, 40)
         yield* Effect.promise(() => setup.renderOnce())
         expect(setup.captureCharFrame()).toBe(wide)
       }
@@ -193,8 +209,8 @@ describe("a reply's table fits its pane", () => {
     Effect.gen(function* () {
       const setup = yield* renderer(NARROW)
       const made = markdown(setup, { content: "", streaming: true, fit: true })
-      // The first row's grid is 6 + 21 + 2 + 4 wide plus its note: it outgrows 40 cells once the note reads "see `bun t".
-      const overflows = (shown: string) => shown.includes("see `bun t")
+      // The first row's grid is 6 + 21 + 7 wide, 5 borders, plus its note's column: past 45 once the note is 5 wide.
+      const overflows = (shown: string) => shown.includes("| see `b")
       const wrong: Array<string> = []
       for (let end = 1; end <= TABLE.length; end += 3) {
         const shown = TABLE.slice(0, end)
@@ -202,7 +218,7 @@ describe("a reply's table fits its pane", () => {
         yield* Effect.promise(() => setup.renderOnce())
         const frame = setup.captureCharFrame()
         // The list, and no grid, exactly when the grid would overflow.
-        const listed = frame.includes("unit: draw") && !grid(frame)
+        const listed = frame.includes("unit") && lines(frame).includes("draw") && !grid(frame)
         if (listed !== overflows(shown)) wrong.push(`${end}: listed ${listed}`)
       }
       made.content = TABLE
@@ -229,15 +245,33 @@ describe("a reply's table fits its pane", () => {
   )
 
   effectTest(
-    "the list copies as it reads",
+    "the rule between rows is drawn as the Markdown draws a thematic break: its glyphs, its colour, its width",
+    Effect.gen(function* () {
+      const setup = yield* renderer(NARROW)
+      markdown(setup, { content: `${TABLE}\n\n---`, streaming: false, fit: true })
+      const frame = yield* until(setup, (shown) => shown.includes("After") && shown.includes("cvr"))
+      const ruled = lines(frame).filter((line) => line.startsWith("─"))
+      expect(ruled).toEqual(["─".repeat(NARROW), "─".repeat(NARROW)])
+      const rules = setup
+        .captureSpans()
+        .lines.flatMap((line): ReadonlyArray<CapturedSpan> => line.spans)
+        .filter((span) => span.text.startsWith("──"))
+        .map((span) => channels(span.fg))
+      expect(rules).toEqual([channels(RULE), channels(RULE)])
+    }).pipe(Effect.scoped),
+    hangGuard("local-pair"),
+  )
+
+  effectTest(
+    "the list copies as it reads: headings and values a line each, the rule nothing",
     Effect.gen(function* () {
       const setup = yield* renderer(NARROW)
       markdown(setup, { content: TABLE, streaming: false, fit: true })
       yield* until(setup, (shown) => shown.includes("After") && shown.includes("Done"))
-      yield* Effect.promise(() => setup.mockMouse.drag(0, 2, 12, 4))
+      yield* Effect.promise(() => setup.mockMouse.drag(0, 9, 3, 13))
       yield* Effect.promise(() => setup.renderOnce())
       const text = Option.map(Option.fromNullishOr(setup.renderer.getSelection()), (selection) => selection.getSelectedText())
-      expect(text).toEqual(Option.some("unit: draw\nstate:  ✗ Failed: 3 tests \nnote: see bun"))
+      expect(text).toEqual(Option.some("owner\ndocs (https://example.com/d)\nunit\nlint"))
     }).pipe(Effect.scoped),
     hangGuard("local-pair"),
   )

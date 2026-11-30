@@ -1,8 +1,10 @@
 // A reply's table on a narrow pane: the host's Markdown (an opentui
 // MarkdownRenderable) draws a table as a grid that squeezes its columns when
 // it does not fit. Here a table whose grid does not fit is drawn as a list
-// instead, as Claude Code does: one entry per row, each cell on its own line
-// after its column's header, a blank line between rows. A table that fits
+// instead: one entry per row, each column's header a heading line (in the
+// heading style the grid's header row has) with the cell's value wrapped on
+// the lines below it, and a rule between rows drawn as Markdown draws a
+// thematic break (`---`: a top border, the conceal colour). A table that fits
 // keeps the grid. No fork change: Markdown's public `renderBlock` wraps each
 // top-level table's own renderable (which Markdown still fills, cells already
 // styled and through the inline hook, our pills included) in a box that holds
@@ -17,9 +19,11 @@ import {
   BoxRenderable,
   StyledText,
   TextRenderable,
+  type ColorInput,
   type MarkdownOptions,
   type MarkdownRenderable,
   type Renderable,
+  type RenderNodeContext,
   type TextChunk,
   type TextTableCellContent,
   type TextTableContent,
@@ -77,36 +81,38 @@ const chunk = (text: string, like?: TextChunk): TextChunk => ({ __isChunk: true,
 const blank = (cell: ReadonlyArray<TextChunk>) => cell.every((piece) => piece.text.trim() === "")
 
 /**
- * The list a table draws as: for each body row, one line per column, the header's chunks (in the heading's style)
- * then `: ` then the cell's chunks as styled in the grid; a blank line between rows.
+ * The entries a table's list draws, one per body row: for each column, its header's chunks (the grid's header row,
+ * in the heading's style) on a line of their own, then the cell's chunks as the grid styles them on the line below.
+ * A blank header draws no heading line; a blank cell draws no value line.
  */
-export function listChunks(content: TextTableContent): ReadonlyArray<TextChunk> {
+export function listEntries(content: TextTableContent): ReadonlyArray<ReadonlyArray<TextChunk>> {
   const [header = [], ...body] = content
-  const out: Array<TextChunk> = []
-  body.forEach((row, index) => {
-    if (index > 0) out.push(chunk("\n\n"))
-    const columns = Math.max(header.length, row.length)
-    for (let column = 0; column < columns; column++) {
-      if (column > 0) out.push(chunk("\n"))
-      const label = pieces(header[column])
-      if (!blank(label)) out.push(...label, chunk(":", label.at(-1)), chunk(" "))
-      const cell = pieces(row[column])
-      if (!blank(cell)) out.push(...cell)
+  return body.map((row) => {
+    const lines: Array<ReadonlyArray<TextChunk>> = []
+    for (let column = 0; column < Math.max(header.length, row.length); column++) {
+      for (const line of [pieces(header[column]), pieces(row[column])]) if (!blank(line)) lines.push(line)
     }
+    // A line break before every line but the first.
+    return lines.flatMap((line, index) => [chunk("\n"), ...line].slice(Number(index === 0)))
   })
-  return out
 }
 
 /** A table's grid and its list, one of them shown: the list when the grid does not fit the box's width. */
 class FitTable extends BoxRenderable {
   private readonly table: TextTableRenderable
-  private readonly list: TextRenderable
+  private readonly list: BoxRenderable
+  /** Each entry's text, and the rule above each entry but the first. */
+  private readonly entries: Array<TextRenderable> = []
+  private readonly rules: Array<BoxRenderable> = []
   private drawn: Option.Option<TextTableContent> = Option.none()
+  /** The colour of a rule: Markdown's thematic break's, read when Markdown shows the table. */
+  ruleColor: ColorInput
 
-  constructor(table: TextTableRenderable) {
+  constructor(table: TextTableRenderable, ruleColor: ColorInput) {
     super(table.ctx, { id: `${table.id}-fit`, width: "100%", flexShrink: 0, flexDirection: "column" })
     this.table = table
-    this.list = new TextRenderable(table.ctx, { id: `${table.id}-list`, width: "100%", flexShrink: 0, wrapMode: "word", visible: false })
+    this.ruleColor = ruleColor
+    this.list = new BoxRenderable(table.ctx, { id: `${table.id}-list`, width: "100%", flexShrink: 0, flexDirection: "column", visible: false })
     this.add(table)
     this.add(this.list)
     // Markdown fills the table outside the frame; the next frame's lifecycle pass, before its layout, reads it.
@@ -128,18 +134,38 @@ class FitTable extends BoxRenderable {
     const content = this.table.content
     const isNarrow = narrow(content, this.grid(), width)
     if (isNarrow && !Option.contains(this.drawn, content)) {
-      this.list.fg = this.table.fg
-      this.list.content = new StyledText([...listChunks(content)])
+      this.draw(listEntries(content))
       this.drawn = Option.some(content)
     }
-    // A hidden renderable still takes part in a selection: the one hidden is made unselectable too.
-    for (const [part, shown] of [
-      [this.list, isNarrow],
-      [this.table, !isNarrow],
-    ] as const) {
-      if (part.visible !== shown) part.visible = shown
+    if (this.list.visible !== isNarrow) this.list.visible = isNarrow
+    if (this.table.visible === isNarrow) this.table.visible = !isNarrow
+    // A hidden renderable still takes part in a selection: the hidden form is made unselectable too.
+    for (const [part, shown] of [...this.entries.map((entry) => [entry, isNarrow] as const), [this.table, !isNarrow] as const]) {
       if (part.selectable !== shown) part.selectable = shown
     }
+  }
+
+  /** The list's entries and the rules between them, the renderables of the last draw kept and rewritten. */
+  private draw(entries: ReadonlyArray<ReadonlyArray<TextChunk>>): void {
+    while (this.entries.length > entries.length) this.entries.pop()?.destroyRecursively()
+    while (this.rules.length > Math.max(0, entries.length - 1)) this.rules.pop()?.destroyRecursively()
+    entries.forEach((chunks, index) => {
+      if (index > 0 && this.rules.length < index) {
+        const rule = new BoxRenderable(this.ctx, { id: `${this.id}-rule-${index}`, width: "100%", height: 1, border: ["top"], flexShrink: 0 })
+        this.rules.push(rule)
+        this.list.add(rule)
+      }
+      if (this.entries.length <= index) {
+        const entry = new TextRenderable(this.ctx, { id: `${this.id}-entry-${index}`, width: "100%", flexShrink: 0, wrapMode: "word" })
+        this.entries.push(entry)
+        this.list.add(entry)
+      }
+      Option.map(Option.fromUndefinedOr(this.entries[index]), (entry) => {
+        entry.fg = this.table.fg
+        entry.content = new StyledText([...chunks])
+      })
+    })
+    for (const rule of this.rules) rule.borderColor = this.ruleColor
   }
 }
 
@@ -147,18 +173,32 @@ class FitTable extends BoxRenderable {
 const boxes = new WeakMap<TextTableRenderable, FitTable>()
 
 /** A block renderer that fits each top-level table, and leaves every other block to `prior` (the host's). */
-export function fitRenderer(prior: Option.Option<RenderBlock>): RenderBlock {
+export function fitRenderer(prior: Option.Option<RenderBlock>, ruleColor: (context: RenderNodeContext) => ColorInput): RenderBlock {
   return (block, context) => {
     if (block.kind !== "table") return Option.getOrUndefined(Option.map(prior, (render) => render(block, context)))
     const table = context.defaultRender()
     if (!table || !isTable(table)) return table
     const known = boxes.get(table)
-    if (known && !known.isDestroyed) return known
-    const box = new FitTable(table)
+    if (known && !known.isDestroyed) {
+      // Markdown shows the table again after a restyle, and fills it after: the next draw takes the new colour.
+      known.ruleColor = ruleColor(context)
+      return known
+    }
+    const box = new FitTable(table, ruleColor(context))
     boxes.set(table, box)
     return box
   }
 }
+
+/** The colour Markdown draws a thematic break in: its conceal style's, else its text's, else grey. */
+const breakColor =
+  (markdown: MarkdownRenderable) =>
+  (context: RenderNodeContext): ColorInput =>
+    Option.fromNullishOr(context.syntaxStyle.getStyle("conceal")).pipe(
+      Option.flatMap((style) => Option.fromNullishOr(style.fg)),
+      Option.orElse(() => Option.fromNullishOr(markdown.fg)),
+      Option.getOrElse((): ColorInput => "#888888"),
+    )
 
 /**
  * Fits the tables of one Markdown renderable. Its block renderer becomes ours over the host's; a renderer the host
@@ -171,7 +211,7 @@ export function fitTables(markdown: MarkdownRenderable): void {
   let host = markdown.renderBlock
   const install = (value: MarkdownOptions["renderBlock"]) => {
     host = value
-    Reflect.set(inherited, "renderBlock", fitRenderer(Option.fromUndefinedOr(value)), markdown)
+    Reflect.set(inherited, "renderBlock", fitRenderer(Option.fromUndefinedOr(value), breakColor(markdown)), markdown)
   }
   install(host)
   // The same renderer set again keeps the blocks, as Markdown's own setter does.
