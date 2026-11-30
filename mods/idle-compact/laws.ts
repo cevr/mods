@@ -150,6 +150,8 @@ export const sessionsLaws = (name: string, bench: (world: World) => Effect.Effec
             cached: true,
             ttl: Option.some(5 * 60_000),
             window: Option.some(200_000),
+            model: { providerID: "anthropic", id: "claude-x" },
+            agent: "build",
           })
         }),
       ))

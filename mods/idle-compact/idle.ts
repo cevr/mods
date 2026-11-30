@@ -30,7 +30,7 @@
 // writes the whole context again. So the timer runs as for any idle session,
 // and a notice that comes first wakes the session and cancels it. The work is
 // kept in the facts only to be logged with the decision.
-import { Data, Option } from "effect"
+import { Data, Match, Option } from "effect"
 import { marginOf, type Margins } from "./cache.ts"
 import { type Bill, billOf, type Price } from "./price.ts"
 
@@ -54,6 +54,10 @@ export interface LastRequest {
   readonly window: Option.Option<number>
   /** The model's catalog prices; absent when the catalog does not price it. */
   readonly price?: Price | undefined
+  /** The model the request ran on, `providerID/id`: the pool is asked where its next one would go. */
+  readonly model: { readonly providerID: string; readonly id: string }
+  /** The agent it ran under: its own cache lifetime keeps the session on a login. */
+  readonly agent: string
 }
 
 /** What is known of a session when deciding. */
@@ -140,6 +144,57 @@ export const ruledOut = (session: Pick<Facts, "child" | "running">, policy: Pick
   if (session.child && !policy.subagents) return Option.some("subagent-session")
   if (session.running) return Option.some("running")
   return Option.none()
+}
+
+/** The pool's word that the session's next request leaves the login its cache lives on (the pool's `move` method). */
+export interface Move {
+  readonly from: string
+  readonly to: string
+  /** `from` is not held: the summary request can still go out there, on the warm cache. */
+  readonly fromServes: boolean
+}
+
+/** Why a session the pool moves goes uncompacted. */
+export type MoveReason = "compacted" | "no-request" | "no-new-work" | "too-small" | "costs-more"
+
+export type MoveDecision = Data.TaggedEnum<{
+  /** Compact first, the summary request on the old login (`old`, warm) or the new one (`new`, uncached). */
+  Compact: { readonly on: "old" | "new"; readonly prompt: number; readonly threshold: number; readonly bill: Option.Option<Bill> }
+  /** Let it move as it is. */
+  Stay: { readonly reason: MoveReason; readonly bill: Option.Option<Bill> }
+}>
+export const MoveDecision = Data.taggedEnum<MoveDecision>()
+
+/** How the summary request reads the prompt on each login: warm on the old one, uncached on the new one. */
+const SUMMARY_READ = { old: "cached", new: "uncached" } as const
+
+/**
+ * Whether a session the pool is about to move to another login compacts first, so the moved request carries the
+ * summary instead of the whole context: idle compaction's heuristic at the move. Its last request since its last
+ * compaction must be above the threshold (`thresholdOf`), be new work (not the first request on a summary: a
+ * session compacted for a move that moves again soon stays), and its cache must not have compacted already (one
+ * attempt per cache); and compacting must cost less than the moved request writing the whole prompt again
+ * (`billOf`), read from the warm cache when the old login still serves, else uncached on the new one. An unpriced
+ * model compacts on the threshold alone. Whose session it is and whether it runs do not count: the move is the
+ * session's next request, a subagent's too.
+ */
+export const beforeMove = (facts: Pick<Facts, "last" | "compacted" | "onSummary">, move: Move, policy: Pick<Policy, "ttl" | "ratio" | "cap">): MoveDecision => {
+  const on = Match.value(move.fromServes).pipe(
+    Match.when(true, () => "old" as const),
+    Match.orElse(() => "new" as const),
+  )
+  const unpriced = Option.none<Bill>()
+  if (facts.compacted) return MoveDecision.Stay({ reason: "compacted", bill: unpriced })
+  if (Option.isNone(facts.last)) return MoveDecision.Stay({ reason: "no-request", bill: unpriced })
+  if (facts.onSummary) return MoveDecision.Stay({ reason: "no-new-work", bill: unpriced })
+  const last = facts.last.value
+  const threshold = thresholdOf(last.window, policy)
+  const bill = Option.flatMap(Option.orElse(last.ttl, () => policy.ttl), (ttl) =>
+    billOf(last.price, last.prompt, ttl, SUMMARY_READ[on]),
+  )
+  if (last.prompt <= threshold) return MoveDecision.Stay({ reason: "too-small", bill })
+  if (Option.isSome(bill) && bill.value.cost >= bill.value.avoided) return MoveDecision.Stay({ reason: "costs-more", bill })
+  return MoveDecision.Compact({ on, prompt: last.prompt, threshold, bill })
 }
 
 /** Whether and when the session compacts, judged at `now` (epoch ms). */

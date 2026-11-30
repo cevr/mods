@@ -96,6 +96,7 @@
       "version": "0.0.0",
       "dependencies": {
         "@dotfiles/opencode-idle-compact": "workspace:*",
+        "@dotfiles/opencode-pool": "workspace:*",
       },
     },
     "cmd/image": {

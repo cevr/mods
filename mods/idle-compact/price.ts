@@ -86,18 +86,32 @@ export const writeRate = (rate: Rate, anthropic: boolean, ttl: number): number =
 /** Whether the catalog prices the model at all: a free or unlisted one has no bill. */
 const priced = (rate: Rate) => rate.input > 0 || rate.output > 0
 
-/** What compacting a prompt of `prompt` tokens on a cache of `ttl` ms costs and avoids; none for an unpriced model. */
-export const billOf = (price: Price | undefined, prompt: number, ttl: number): Option.Option<Bill> => {
+/**
+ * What compacting a prompt of `prompt` tokens on a cache of `ttl` ms costs and avoids; none for an unpriced model.
+ *
+ * The avoided side is the next request writing the whole prompt again: after the cache expired (an idle session),
+ * or on another login than the one that holds it (the pool moving the session: a cache belongs to one login).
+ * `read` is how the summary request reads the prompt: `cached` from the warm cache (the idle compaction; a move
+ * whose old login still serves one request), `uncached` at the input rate with no write of it (a compaction on the
+ * login the session moves to, whose cache holds nothing of it). Both sides add the summary's output and the next
+ * request writing the summary's prompt.
+ *
+ * Opus 5.5 (input $4, output $20, read $0.20, five-minute write $5) with a one-hour cache (written at $8): a
+ * 211k-token prompt the pool moves writes $1.69 again; compacted on the old login first it costs $1.19, on the new
+ * one $2.00. Cached, compacting pays above 147.7k tokens; uncached, above 288k.
+ */
+export const billOf = (price: Price | undefined, prompt: number, ttl: number, read: "cached" | "uncached" = "cached"): Option.Option<Bill> => {
   if (price === undefined) return Option.none()
   const large = rateFor(price.rates, prompt)
   const small = rateFor(price.rates, SUMMARY_PROMPT)
   if (large === undefined || small === undefined || !priced(large)) return Option.none()
   const write = writeRate(large, price.anthropic, ttl)
+  const readRate = { cached: large.cacheRead, uncached: large.input }[read]
   const fixed = SUMMARY_OUTPUT * large.output + SUMMARY_PROMPT * writeRate(small, price.anthropic, ttl)
-  const saved = write - large.cacheRead
+  const saved = write - readRate
   return Option.some({
     avoided: (prompt * write) / MILLION,
-    cost: (prompt * large.cacheRead + fixed) / MILLION,
+    cost: (prompt * readRate + fixed) / MILLION,
     breakEven: saved > 0 ? Option.some(Math.ceil(fixed / saved)) : Option.none(),
   })
 }

@@ -68,9 +68,11 @@
 import { Plugin } from "@opencode/plugin/effect"
 import { Context, Duration, Effect, Layer, Option, Queue, Schema, Stream } from "effect"
 import * as Model from "@dotfiles/opencode-idle-compact/model"
+import * as OpenCodeMoves from "@dotfiles/opencode-idle-compact/opencode/moves"
 import * as OpenCodeSessions from "@dotfiles/opencode-idle-compact/opencode/sessions"
 import type { Policy } from "@dotfiles/opencode-idle-compact/idle"
-import type { Sessions } from "@dotfiles/opencode-idle-compact/service"
+import type { MoveQuestion, Moves, Sessions } from "@dotfiles/opencode-idle-compact/service"
+import { type MoveAnswer, POOL_STATUS } from "@dotfiles/opencode-pool/status"
 
 /**
  * An option that takes `fallback` when absent. A present value must decode.
@@ -105,10 +107,21 @@ export const policyOf = (options: Options): Policy => ({
 })
 
 /** The outside systems the compactor runs on. */
-export type Externals = Sessions
+export type Externals = Sessions | Moves
+
+/** The pool's `move` method, as the compactor asks it: its answer as a move or none. */
+export const askPool = (ctx: Pick<Plugin.Context, "rpc">) => (question: MoveQuestion) =>
+  ctx.rpc(POOL_STATUS).move(question).pipe(
+    Effect.map((answer) =>
+      Option.liftPredicate(answer, (moving): moving is Extract<MoveAnswer, { moving: true }> => moving.moving).pipe(
+        Option.map(({ from, to, fromServes }) => ({ from, to, fromServes })),
+      ),
+    ),
+  )
 
 /** The outside systems as OpenCode provides them. */
-export const live = (ctx: Plugin.Context): Layer.Layer<Externals> => OpenCodeSessions.fromContext(ctx)
+export const live = (ctx: Plugin.Context): Layer.Layer<Externals> =>
+  Layer.merge(OpenCodeSessions.fromContext(ctx), OpenCodeMoves.layer(askPool(ctx)))
 
 const WAKES = ["session.inbox.enqueued", "session.execution.started"] as const
 const ENDS = ["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"] as const
@@ -135,6 +148,10 @@ export const make = (externals: (ctx: Plugin.Context, options: Options) => Layer
       yield* ctx.session.hook("model.request", (event) =>
         event.kind === "title" ? Effect.void : event.kind === "compaction" ? compactor.refreshed(event.sessionID) : compactor.requestStarted(event.sessionID),
       )
+      // An execution starting on input, before anything is built for it: a session the pool is about to move to
+      // another login compacts first when that is worth it, ahead of the input (the fork's inbox runs a steered
+      // compaction before the prompts that wait).
+      yield* ctx.session.hook("experimental.wake", (event) => compactor.waking(event.sessionID))
       yield* ctx.session.hook("experimental.idle", (event) =>
         compactor.background(
           event.sessionID,

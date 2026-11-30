@@ -249,6 +249,8 @@ export const layer = (host: Host) =>
                   ...(rates.length === 0
                     ? {}
                     : { price: { rates, anthropic: (model?.canonical ?? message.model.providerID) === "anthropic" } }),
+                  model: message.model,
+                  agent: message.agent,
                 })
               }),
             ),

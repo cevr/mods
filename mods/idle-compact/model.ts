@@ -39,9 +39,10 @@
 // session is this copy's (`Sessions.standing`); one of another location is
 // dropped without a word, so a session's idle window gets one decision, one
 // line and at most one compaction, from the copy its hooks reach.
-import { Clock, Context, Effect, Fiber, Layer, Option, Scope } from "effect"
-import { billFor, Decision, due, type Facts, type Policy, type Reason, ruledOut, thresholdOf } from "./idle.ts"
-import { Sessions } from "./service.ts"
+import { Clock, Context, Effect, Fiber, Layer, Match, Option, Scope } from "effect"
+import { beforeMove, billFor, Decision, due, type Facts, MoveDecision, type Policy, type Reason, ruledOut, thresholdOf } from "./idle.ts"
+import type { Bill } from "./price.ts"
+import { Moves, Sessions } from "./service.ts"
 
 export class IdleCompactor extends Context.Service<
   IdleCompactor,
@@ -58,6 +59,12 @@ export class IdleCompactor extends Context.Service<
     readonly woke: (sessionID: string) => Effect.Effect<void>
     /** The session's background work as it went idle, described; empty when none runs. */
     readonly background: (sessionID: string, jobs: ReadonlyArray<string>) => Effect.Effect<void>
+    /**
+     * An execution of the session starts on input, before its first request is built (`experimental.wake`): when the
+     * pool would send that request to another login than the one its cache lives on, and compacting first is worth it
+     * (`beforeMove`), the session compacts now, ahead of the input, so the moved request carries the summary.
+     */
+    readonly waking: (sessionID: string) => Effect.Effect<void>
     /** An execution of the session ended: decide, and set the timer. */
     readonly settled: (sessionID: string) => Effect.Effect<void>
     /** The session is gone. */
@@ -84,6 +91,18 @@ const seconds = (ms: number) => Math.round(ms / 1_000)
 /** USD to a hundredth of a cent. */
 const usd = (amount: number) => Math.round(amount * 10_000) / 10_000
 
+/** A decision's price check, for its log line: the verdict, what compacting costs and avoids, and the break-even prompt. */
+const priced = (bill: Option.Option<Bill>) =>
+  Option.match(bill, {
+    onNone: () => ({ verdict: "unpriced" }),
+    onSome: ({ avoided, cost, breakEven }) => ({
+      verdict: cost < avoided ? "pays" : "costs-more",
+      avoidedUsd: usd(avoided),
+      costUsd: usd(cost),
+      breakEvenTokens: Option.getOrUndefined(breakEven),
+    }),
+  })
+
 /** What made the compactor decide. */
 type Trigger = "settled" | "timer" | "resume" | "catalog" | "refresh"
 
@@ -95,6 +114,7 @@ export const layer = (policy: Policy) =>
     IdleCompactor,
     Effect.gen(function* () {
       const sessions = yield* Sessions
+      const moves = yield* Moves
       const scope = yield* Scope.Scope
       const watches = new Map<string, Watch>()
       /** The caches already compacted: session id and the start of the request that wrote it. */
@@ -180,23 +200,13 @@ export const layer = (policy: Policy) =>
           const now = yield* Clock.currentTimeMillis
           const decision = due(facts, now, policy)
           // One line per decision, at info, so a missed compaction can be explained from the log.
-          const bill = Option.flatMap(facts.last, (last) => billFor(last, policy))
-          const priced = Option.match(bill, {
-            onNone: () => ({ verdict: "unpriced" }),
-            onSome: ({ avoided, cost, breakEven }) => ({
-              verdict: cost < avoided ? "pays" : "costs-more",
-              avoidedUsd: usd(avoided),
-              costUsd: usd(cost),
-              breakEvenTokens: Option.getOrUndefined(breakEven),
-            }),
-          })
           const seen = {
             sessionID,
             trigger,
             tokens: Option.match(facts.last, { onNone: () => 0, onSome: (request) => request.prompt }),
             cacheAgeSeconds: Option.match(facts.last, { onNone: () => undefined, onSome: (request) => seconds(now - request.startedAt) }),
             busy: facts.busy.length === 0 ? undefined : facts.busy.join("; "),
-            ...priced,
+            ...priced(Option.flatMap(facts.last, (last) => billFor(last, policy))),
           }
           const unresolved = Option.match(facts.last, {
             onNone: () => ({}),
@@ -255,6 +265,54 @@ export const layer = (policy: Policy) =>
         )
       })
 
+      /** One attempt per cache: the key it is kept under, as the idle compaction keeps it. */
+      const compactedKey = (sessionID: string, facts: Facts) => Option.map(facts.last, (last) => `${sessionID}@${last.startedAt}`)
+
+      const waking = Effect.fn("IdleCompactor.waking")(function* (sessionID: string) {
+        const standing = yield* Effect.result(sessions.standing(sessionID))
+        // Another location's session wakes its own copy; one that cannot be read moves as it would.
+        if (standing._tag === "Failure" || !standing.success.serves) return
+        const read = yield* Effect.result(sessions.facts(sessionID))
+        if (read._tag === "Failure")
+          return yield* Effect.logDebug("idle-compact: not compacting before a move").pipe(
+            Effect.annotateLogs({ sessionID, reason: "unreadable", error: read.failure.message }),
+          )
+        const facts = merge(sessionID, watch(sessionID), read.success)
+        // A session with no request yet has no cache to move.
+        if (Option.isNone(facts.last)) return
+        const last = facts.last.value
+        const move = yield* moves.quote({ sessionID, providerID: last.model.providerID, model: last.model.id, agent: last.agent })
+        if (Option.isNone(move)) return
+        const decision = beforeMove(facts, move.value, policy)
+        const seen = { sessionID, trigger: "move", from: move.value.from, to: move.value.to, tokens: last.prompt }
+        // Only a move compacting would cost more than is worth a line; the rest are routine.
+        const stayed = (reason: string) =>
+          Match.value(reason).pipe(
+            Match.when("costs-more", () => Effect.logInfo),
+            Match.orElse(() => Effect.logDebug),
+          )
+        yield* MoveDecision.$match(decision, {
+          Stay: ({ reason, bill }) =>
+            stayed(reason)("idle-compact: not compacting before a move").pipe(Effect.annotateLogs({ ...seen, reason, ...priced(bill) })),
+          Compact: ({ on, threshold, bill }) =>
+            Effect.gen(function* () {
+              for (const key of Option.toArray(compactedKey(sessionID, facts))) compacted.add(key)
+              yield* Effect.logInfo("idle-compact: compacting before the pool moves the session to another login").pipe(
+                Effect.annotateLogs({ ...seen, summaryOn: on, threshold, ...priced(bill) }),
+              )
+              // Refused, the turn goes on uncompacted, on the new login as it would have; a compaction that fails
+              // leaves it the same, and its cache counts as compacted, so the move gets one attempt.
+              yield* sessions.compact(sessionID).pipe(
+                Effect.catchTag("CompactionRefused", (error) =>
+                  Effect.logWarning("idle-compact: the host refused the compaction before a move").pipe(
+                    Effect.annotateLogs({ sessionID, error: error.message }),
+                  ),
+                ),
+              )
+            }),
+        })
+      })
+
       const schedule = (sessionID: string, state: Watch, delay: number) =>
         Effect.gen(function* () {
           yield* cancel(state)
@@ -297,6 +355,7 @@ export const layer = (policy: Policy) =>
             if (state.timer !== undefined) yield* decide(sessionID, "refresh")
           }),
         woke: wake,
+        waking,
         background: (sessionID, jobs) => Effect.sync(() => void (watch(sessionID).jobs = jobs)),
         settled: (sessionID) => decide(sessionID, "settled"),
         forget: drop,

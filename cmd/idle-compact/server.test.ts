@@ -23,6 +23,7 @@ import {
   type ModelView,
   type Reads,
 } from "@dotfiles/opencode-idle-compact/opencode/sessions"
+import * as OpenCodeMoves from "@dotfiles/opencode-idle-compact/opencode/moves"
 import { Sessions } from "@dotfiles/opencode-idle-compact/service"
 import { AbsolutePath } from "@opencode/schema/schema"
 import IdleCompact, { make, Options, SETTLE } from "./server.ts"
@@ -137,7 +138,7 @@ const start = (
       },
       event: { subscribe: () => Stream.fromPubSub(events) },
     } as unknown as Host
-    yield* make(() => sessionsLayer({ ...state.host, location: { directory: at.directory ?? "/work" } })).effect(host)
+    yield* make(() => Layer.merge(sessionsLayer({ ...state.host, location: { directory: at.directory ?? "/work" } }), OpenCodeMoves.none)).effect(host)
     yield* settle
 
     const hook = Effect.fn("IdleCompactServerTest.hook")(function* (name: string, event: Record<string, unknown>) {
@@ -1072,7 +1073,7 @@ describe("the options", () => {
   })
 
   test("a malformed one stops the plugin, naming it", async () => {
-    const exit = await Effect.runPromiseExit(Effect.scoped(make(() => sessionsLayer(world().host)).effect({ options: { shortMarginSeconds: -1 } } as unknown as Host)))
+    const exit = await Effect.runPromiseExit(Effect.scoped(make(() => Layer.merge(sessionsLayer(world().host), OpenCodeMoves.none)).effect({ options: { shortMarginSeconds: -1 } } as unknown as Host)))
     expect(Exit.isFailure(exit)).toBe(true)
     expect(String(exit)).toContain("dotfiles-opencode.idle-compact: invalid options")
   })

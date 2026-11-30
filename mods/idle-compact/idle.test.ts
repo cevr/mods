@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Option } from "effect"
-import { Decision, due, type Facts, type LastRequest, type Policy, thresholdOf } from "./idle.ts"
+import { beforeMove, Decision, due, type Facts, type LastRequest, type Move, MoveDecision, type Policy, thresholdOf } from "./idle.ts"
 import type { Price } from "./price.ts"
 
 const MINUTE = 60_000
@@ -14,6 +14,8 @@ const request = (fields: Partial<LastRequest> = {}): LastRequest => ({
   cached: true,
   ttl: Option.some(5 * MINUTE),
   window: Option.some(1_000_000),
+  model: { providerID: "anthropic", id: "claude-opus-5-5" },
+  agent: "build",
   ...fields,
 })
 
@@ -136,5 +138,33 @@ describe("when an idle session compacts", () => {
     const free: Price = { rates: [{ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }], anthropic: false }
     expect(due(facts({}, { price: free, prompt: 60_001 }), 0, POLICY)._tag).toBe("Due")
     expect(due(facts({}, { prompt: 60_001 }), 0, POLICY)._tag).toBe("Due")
+  })
+})
+
+describe("whether a session the pool moves compacts first", () => {
+  const opus: Price = { rates: [{ input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 }], anthropic: true }
+  const served: Move = { from: "cred_a", to: "cred_b", fromServes: true }
+  const held: Move = { ...served, fromServes: false }
+  const owner = (prompt: number) => facts({}, { prompt, price: opus, ttl: Option.some(HOUR) })
+  const decided = MoveDecision.$match({ Compact: ({ on }) => `compact on ${on}`, Stay: ({ reason }) => reason })
+
+  test("the owner's example: 211k tokens about to move compact first, the summary on the warm old login; 20k just move", () => {
+    expect(decided(beforeMove(owner(211_000), served, POLICY))).toBe("compact on old")
+    expect(decided(beforeMove(owner(20_000), served, POLICY))).toBe("too-small")
+  })
+
+  test("the old login held: the summary would read the prompt uncached on the new one, which at 211k costs more than the move", () => {
+    expect(decided(beforeMove(owner(211_000), held, POLICY))).toBe("costs-more")
+    expect(decided(beforeMove(owner(400_000), held, POLICY))).toBe("compact on new")
+  })
+
+  test("an unpriced model compacts on the threshold alone; a session the subagent policy or a running turn would skip still compacts", () => {
+    expect(decided(beforeMove(facts({ child: true, running: true }, { prompt: 211_000 }), served, POLICY))).toBe("compact on old")
+  })
+
+  test("never twice for one cache, and never on a summary: a compacted session that moves again soon stays", () => {
+    expect(decided(beforeMove({ ...owner(211_000), compacted: true }, served, POLICY))).toBe("compacted")
+    expect(decided(beforeMove({ ...owner(211_000), onSummary: true }, served, POLICY))).toBe("no-new-work")
+    expect(decided(beforeMove(facts({ last: Option.none() }), served, POLICY))).toBe("no-request")
   })
 })

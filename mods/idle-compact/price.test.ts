@@ -32,6 +32,29 @@ describe("what compacting an idle session costs and avoids", () => {
     expect(bill?.cost).toBeCloseTo((300_000 * 0.4 + 32_000 * 30 + 64_000 * 8) / 1e6, 10)
   })
 
+  test("the owner's example: 211k tokens the pool moves, on Opus 5.5 with an hour's cache", () => {
+    // Moved as it is, the new login writes all 211k at $8: $1.69.
+    const warm = Option.getOrUndefined(billOf(opus, 211_000, HOUR, "cached"))
+    expect(warm?.avoided).toBeCloseTo(1.688, 10)
+    // Compacted on the old login while it serves: 211k read at $0.20, 32k out at $20, 64k written at $8: $1.19.
+    expect(warm?.cost).toBeCloseTo(0.0422 + 0.64 + 0.512, 10)
+    expect((warm?.cost ?? 0) < (warm?.avoided ?? 0)).toBe(true)
+    // Compacted on the new login (the old one is held): 211k read uncached at $4, no write of it: $2.00, more than moving.
+    const cold = Option.getOrUndefined(billOf(opus, 211_000, HOUR, "uncached"))
+    expect(cold?.avoided).toBeCloseTo(1.688, 10)
+    expect(cold?.cost).toBeCloseTo(0.844 + 0.64 + 0.512, 10)
+    expect((cold?.cost ?? 0) >= (cold?.avoided ?? 0)).toBe(true)
+    // Uncached it pays only above (32k * 20 + 64k * 8) / (8 - 4) tokens.
+    expect(cold?.breakEven).toEqual(Option.some(288_000))
+  })
+
+  test("a small session the pool moves: compacting costs more than writing 20k again, on either login", () => {
+    for (const read of ["cached", "uncached"] as const) {
+      const bill = Option.getOrUndefined(billOf(opus, 20_000, HOUR, read))
+      expect((bill?.cost ?? 0) > (bill?.avoided ?? 0)).toBe(true)
+    }
+  })
+
   test("no bill for a model the catalog does not price", () => {
     expect(billOf(undefined, 500_000, HOUR)).toEqual(Option.none())
     expect(billOf({ rates: [], anthropic: true }, 500_000, HOUR)).toEqual(Option.none())

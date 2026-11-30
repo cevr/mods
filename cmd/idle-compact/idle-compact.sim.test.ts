@@ -183,8 +183,10 @@ seeded("with copies of the plugin for other directories on the host, the idle se
     // compaction's own end is decided after, as not compacting).
     expect(result.log.filter((line) => line.message === "loading plugin")).toHaveLength(3)
     const session = result.log.find((line) => line.message === "idle-compact: compaction scheduled")?.sessionID
+    // The next turn's wake asks the pool where it goes, and this host loads none.
+    const routine = ["idle-compact: not compacting", "idle-compact: the pool did not say where the session goes"]
     expect(
-      result.log.filter((line) => line.sessionID === session && line.message !== "idle-compact: not compacting").map((line) => [line.message, line.trigger]),
+      result.log.filter((line) => line.sessionID === session && !routine.includes(String(line.message))).map((line) => [line.message, line.trigger]),
     ).toEqual([
       ["idle-compact: compaction scheduled", "settled"],
       ["idle-compact: compacting the idle session before its cache expires", "timer"],

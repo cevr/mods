@@ -1,8 +1,8 @@
 // The contract idle compaction needs from outside: what a session's data says
 // about its cache, and the host's compaction. Each operation states its
 // failure; `laws.ts` states what every implementation owes.
-import { Context, type Effect, Schema } from "effect"
-import type { Facts } from "./idle.ts"
+import { Context, type Effect, type Option, Schema } from "effect"
+import type { Facts, Move } from "./idle.ts"
 
 /** The host could not say what a session holds. */
 export class SessionUnreadable extends Schema.TaggedError<SessionUnreadable>()("SessionUnreadable", {
@@ -58,3 +58,22 @@ export class Sessions extends Context.Service<
     readonly catalog: Effect.Effect<string, CatalogUnreadable>
   }
 >()("dotfiles-opencode/idle-compact/Sessions") {}
+
+/** What the pool is asked about a session's next request. */
+export interface MoveQuestion {
+  readonly sessionID: string
+  readonly providerID: string
+  readonly model: string
+  readonly agent: string
+}
+
+/**
+ * The pool, as far as idle compaction asks it: whether a session's next request would leave the login its cache
+ * lives on. A host without the pool, or a pool that cannot answer, answers none: the session stays as it would.
+ */
+export class Moves extends Context.Service<
+  Moves,
+  {
+    readonly quote: (question: MoveQuestion) => Effect.Effect<Option.Option<Move>>
+  }
+>()("dotfiles-opencode/idle-compact/Moves") {}
