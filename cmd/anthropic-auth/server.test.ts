@@ -4,7 +4,8 @@
 // drives the hooks, methods and quota RPC it registers as OpenCode would.
 // tests/pool-store.test.ts and testbeds/anthropic-auth.ts run it in OpenCode.
 import { describe, expect, mock, test } from 'bun:test'
-import { Clock, Effect, Exit, Logger, Option, Scope } from 'effect'
+import { Cause, Clock, Effect, Exit, Fiber, Logger, Option, Scope } from 'effect'
+import { TestClock } from 'effect/testing'
 import { REQUIRED_BETAS } from '@dotfiles/opencode-anthropic-auth/betas'
 import { describeConnection } from '@dotfiles/opencode-anthropic-auth/rate-limit'
 import { processRegistry } from '@dotfiles/opencode-anthropic-auth/registry/credential-sources'
@@ -212,6 +213,8 @@ function makeMockContext(directory = '/scratch/anthropic-auth-seam') {
   const connections: Array<{ type: 'credential'; id: string; label: string }> = []
   const agentSettings = new Map<string, Record<string, unknown>>()
   const handoffs: Array<unknown> = []
+  // What the pool answers the next handoffs, in order; once none is left, Send.
+  const handoffAnswers: Array<Handoff> = []
   const { clock, advance } = shiftedClock()
   const ctx = {
     integration: {
@@ -277,7 +280,7 @@ function makeMockContext(directory = '/scratch/anthropic-auth-seam') {
     rpc: Object.assign(() => ({
       handoff: (input: HandoffInput) => Effect.sync(() => {
         handoffs.push(input)
-        return Handoff.cases.Send.make({})
+        return handoffAnswers.shift() ?? Handoff.cases.Send.make({})
       }),
     }), {
       register: (definition: { id: string }, handlers: Record<'reading' | 'usage' | 'claim', HostHandler>) =>
@@ -326,6 +329,8 @@ function makeMockContext(directory = '/scratch/anthropic-auth-seam') {
     },
     integrationMethods,
     handoffs,
+    handoffAnswers,
+    hook: hookOf,
     sessionHooks,
   }
 }
@@ -393,6 +398,66 @@ effectTest('a retired request hook delegates to its own location’s current pre
   expect(current.handoffs).toHaveLength(1)
   expect(beside.handoffs).toHaveLength(1)
 }).pipe(Effect.scoped), hangGuard("unit-law"))
+
+// Pool holds latch (pool-hold-resume): a held handoff ends no turn.
+describe('a held handoff', () => {
+  /** A started plugin on a fresh process with the one login `cred`. */
+  const held = Effect.fn('HeldHandoff.start')(function* (directory: string) {
+    const fixture = createMockContext(directory)
+    fixture.connections.push({ type: 'credential', id: 'cred', label: 'cred' })
+    fixture.ctx.integration.connection.resolve.mockResolvedValue({
+      type: 'oauth', methodID: 'claude-max', refresh: 'unused', access: 'test-cred', expires: 9_000_000_000_000,
+    })
+    yield* Effect.acquireRelease(Effect.promise(() => plugin.setup(fixture.ctx, freshProcess())), (close) => Effect.promise(close))
+    return fixture
+  })
+  /** A request of `kind` the pool proposed on `cred` (`step` names the host's Step); none proposes no login. */
+  const requestOf = (kind: string, credential: Option.Option<string>, step: Option.Option<string>) => ({
+    sessionID: 'ses_held', agent: 'build', kind, model: { providerID: 'anthropic', id: 'claude-haiku-4-5' },
+    ...Option.match(step, { onNone: () => ({}), onSome: (id) => ({ step: { id } }) }),
+    request: new Request('https://api.anthropic.com/v1/messages', {
+      method: 'POST', body: '{}',
+      headers: { 'x-opencode-pool-handoff': '1', ...Option.match(credential, { onNone: () => ({}), onSome: (id) => ({ 'x-opencode-credential-id': id }) }) },
+    }),
+  }) as RequestEvent & { refuse?: { reason: string; until?: number } }
+
+  effectTest('a primary on a Step is refused before sending, until the hold ends, never failed', Effect.gen(function* () {
+    const fixture = yield* held('/scratch/held-primary')
+    fixture.handoffAnswers.push(Handoff.cases.Held.make({ message: 'held by the pool', retryAt: 5_000 }))
+    const event = requestOf('primary', Option.some('cred'), Option.some('step_1'))
+    yield* fixture.hook('http.request')(event)
+    expect(event.refuse).toEqual({ reason: 'held by the pool', until: 5_000 })
+    expect(event.request.headers.get('authorization')).toBeNull()
+  }).pipe(Effect.scoped), hangGuard("unit-law"))
+
+  effectTest('a primary the pool proposed no login for asks the pool, then goes out on its answer', Effect.gen(function* () {
+    const fixture = yield* held('/scratch/held-unproposed')
+    fixture.handoffAnswers.push(Handoff.cases.Prepare.make({ credentialID: 'cred' }))
+    const event = requestOf('primary', Option.none(), Option.some('step_1'))
+    yield* fixture.hook('http.request')(event)
+    expect(event.refuse).toBeUndefined()
+    expect(event.request.headers.get('authorization')).toBe('Bearer test-cred')
+    expect(fixture.handoffs).toMatchObject([{ candidate: '' }, { candidate: 'cred' }])
+  }).pipe(Effect.scoped), hangGuard("unit-law"))
+
+  effectTest('a compaction waits out the hold and then goes out', Effect.gen(function* () {
+    const fixture = yield* held('/scratch/held-compaction')
+    fixture.handoffAnswers.push(Handoff.cases.Held.make({ message: 'held by the pool', retryAt: 0 }), Handoff.cases.Prepare.make({ credentialID: 'cred' }))
+    const event = requestOf('compaction', Option.some('cred'), Option.none())
+    const sending = yield* Effect.forkChild(fixture.hook('http.request')(event))
+    yield* TestClock.adjust(1_000)
+    yield* Fiber.join(sending)
+    expect(event.request.headers.get('authorization')).toBe('Bearer test-cred')
+    expect(fixture.handoffs).toMatchObject([{ candidate: 'cred' }, { candidate: '' }, { candidate: 'cred' }])
+  }).pipe(Effect.scoped, Effect.provide(TestClock.layer())), hangGuard("unit-law"))
+
+  effectTest('a title stays best effort: held, it fails on the pool\'s words', Effect.gen(function* () {
+    const fixture = yield* held('/scratch/held-title')
+    fixture.handoffAnswers.push(Handoff.cases.Held.make({ message: 'held by the pool', retryAt: 5_000 }))
+    const exit = yield* Effect.exit(fixture.hook('http.request')(requestOf('title', Option.some('cred'), Option.none())))
+    expect(Exit.isFailure(exit) && Cause.pretty(exit.cause).includes('held by the pool')).toBe(true)
+  }).pipe(Effect.scoped), hangGuard("unit-law"))
+})
 
 describe('default export', () => {
   test('is a v2 plugin definition with an id and an effect', () => {

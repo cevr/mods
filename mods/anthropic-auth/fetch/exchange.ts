@@ -2,11 +2,11 @@
 // the way Claude Code sends it, and its response comes back with the tool
 // names OpenCode knows, the quota it carries recorded, a version rejection
 // recovered from once, and a 429 named for what it is.
-import { type Clock, Effect, Option, Result, Schema } from "effect"
+import { type Clock, Duration, Effect, Option, Result, Schema } from "effect"
 import type { RequestKind } from "@dotfiles/opencode-pool/accounts"
 import { HANDOFF_HEADER, HOLD_STORE_RETRY_MS, Handoff, HandoffHeld, type HandoffInput, rememberSentPlacement } from "@dotfiles/opencode-pool/handoff"
 import { RequestHeld, requestHeldMessage, storeHeld } from "@dotfiles/opencode-pool/pace"
-import { stepIDOf } from "@dotfiles/opencode-pool/refuse"
+import { HOLD_WAIT_MIN_MS, stepIDOf, waitsInHook } from "@dotfiles/opencode-pool/refuse"
 export { POOL_STATUS as HANDOFF_PROTOCOL } from "@dotfiles/opencode-pool/status"
 import type { Endpoint } from "../endpoint.ts"
 import type { Auth } from "../model.ts"
@@ -64,6 +64,11 @@ export interface RequestEvent {
   readonly agent?: string
   readonly model: { readonly providerID: string; readonly id: string }
   request: Request
+  /**
+   * Set to keep this request from being sent: the host holds a primary request's Step until `until` and routes it
+   * again (a host that has no Step for the request fails it).
+   */
+  refuse?: { readonly reason: string; readonly until?: number }
 }
 
 /** The response hook's event, as OpenCode's `http.response` hands it: `response` may be replaced. */
@@ -101,6 +106,7 @@ const credentialIDOf = (connection: { readonly type: string; readonly id?: strin
   connection.type === "credential" ? connection.id : undefined
 
 const decodeHandoff = Schema.decodeUnknownOption(Handoff)
+type HeldAnswer = Extract<Handoff, { readonly _tag: "Held" }>
 export interface RequestPreparation {
   readonly exchange: Exchange
   readonly confirm: (input: HandoffInput) => Effect.Effect<unknown, unknown>
@@ -117,33 +123,77 @@ export const pooledRequest = (
     const original = event.request
     const headers = new Headers(original.headers)
     headers.delete(HANDOFF_HEADER)
-    const unavailable = () => {
+    const unavailable = (): HeldAnswer => {
       const now = originalExchange.clock.currentTimeMillisUnsafe()
-      return requestHeldMessage(new RequestHeld({ sessionID: event.sessionID, ...storeHeld(now + HOLD_STORE_RETRY_MS, now) }))
+      const retryAt = now + HOLD_STORE_RETRY_MS
+      return Handoff.cases.Held.make({ message: requestHeldMessage(new RequestHeld({ sessionID: event.sessionID, ...storeHeld(retryAt, now) })), retryAt })
     }
-    for (let attempt = 0; attempt < 16; attempt++) {
+    // A held answer. A primary request with a Step is held on it: the host routes it again when the hold ends, and the
+    // pool answers afresh then. A compaction or a generation has no Step: it waits out the hold here and asks the pool
+    // again, placed afresh (`waitsInHook`). Any other (a title, a host with no Step) fails on the pool's words.
+    const held = Effect.fn("pooledRequest.held")(function* (answer: HeldAnswer) {
+      const now = originalExchange.clock.currentTimeMillisUnsafe()
+      const until = Option.getOrElse(Option.fromUndefinedOr(answer.retryAt), () => now + HOLD_STORE_RETRY_MS)
+      if (event.kind === "primary" && Option.isSome(stepIDOf(event))) {
+        event.refuse = { reason: answer.message, until }
+        return true
+      }
+      if (!waitsInHook(event.kind)) return yield* new HandoffHeld({ message: answer.message })
+      yield* Effect.sleep(Duration.millis(Math.max(until - now, HOLD_WAIT_MIN_MS)))
+      headers.delete(CREDENTIAL_HEADER)
+      return false
+    })
+    const ask = (confirm: RequestPreparation["confirm"], candidate: string) => confirm({
+      providerID: event.model.providerID, sessionID: event.sessionID, model: event.model.id,
+      kind: event.kind, agent: event.agent, candidate,
+      ...Option.match(stepIDOf(event), { onNone: () => ({}), onSome: (stepID) => ({ stepID }) }),
+    }).pipe(Effect.map(decodeHandoff), Effect.orElseSucceed(() => Option.none()), Effect.timeoutOption("25 seconds"), Effect.map(Option.flatten))
+    let attempt = 0
+    while (true) {
+      // Sixteen proposals came and went with none sent: held a moment, as an unread store is.
+      if (attempt >= 16) {
+        if (yield* held(unavailable())) return
+        attempt = 0
+        continue
+      }
       const picked = Option.fromNullishOr(headers.get(CREDENTIAL_HEADER))
       const owner = current()
-      if (Option.isNone(picked) || Option.isNone(owner)) return yield* new HandoffHeld({ message: unavailable() })
+      if (Option.isNone(owner)) {
+        if (yield* held(unavailable())) return
+        continue
+      }
       const { exchange, confirm } = owner.value
+      // No login proposed (the pool held the proposal, or a held request asks again): the pool places it now.
+      if (Option.isNone(picked)) {
+        const placed = Option.getOrElse(yield* ask(confirm, ""), unavailable)
+        if (placed._tag === "Prepare") {
+          headers.set(CREDENTIAL_HEADER, placed.credentialID)
+          if (placed.cacheTTL === undefined) headers.delete(CACHE_TTL_HEADER)
+          else headers.set(CACHE_TTL_HEADER, placed.cacheTTL)
+          attempt++
+          continue
+        }
+        if (yield* held(placed._tag === "Held" ? placed : unavailable())) return
+        continue
+      }
+      attempt++
       const prepared = { ...event, request: new Request(original.clone(), { headers }) }
       yield* onRequest(exchange)(prepared)
       if (!Option.contains(current(), owner.value)) {
         exchange.leases.discard(prepared.request)
         continue
       }
-      const result = yield* confirm({
-        providerID: event.model.providerID, sessionID: event.sessionID, model: event.model.id,
-        kind: event.kind, agent: event.agent, candidate: picked.value,
-        ...Option.match(stepIDOf(event), { onNone: () => ({}), onSome: (stepID) => ({ stepID }) }),
-      }).pipe(Effect.map(decodeHandoff), Effect.orElseSucceed(() => Option.none()), Effect.timeoutOption("25 seconds"), Effect.map(Option.flatten))
+      const result = yield* ask(confirm, picked.value)
       if (!Option.contains(current(), owner.value)) {
         exchange.leases.discard(prepared.request)
         continue
       }
-      if (Option.isNone(result)) return yield* new HandoffHeld({ message: unavailable() })
-      const answer = result.value
-      if (answer._tag === "Held") return yield* new HandoffHeld({ message: answer.message })
+      const answer = Option.getOrElse(result, unavailable)
+      if (answer._tag === "Held") {
+        exchange.leases.discard(prepared.request)
+        if (yield* held(answer)) return
+        continue
+      }
       if (answer._tag === "Send") {
         const cacheTTL = Option.fromNullishOr(headers.get(CACHE_TTL_HEADER))
         rememberSentPlacement(prepared.request, {
@@ -159,7 +209,6 @@ export const pooledRequest = (
       if (Option.isSome(ttl)) headers.set(CACHE_TTL_HEADER, ttl.value)
       else headers.delete(CACHE_TTL_HEADER)
     }
-    return yield* new HandoffHeld({ message: unavailable() })
   })
 }
 

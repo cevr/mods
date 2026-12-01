@@ -37,7 +37,7 @@ import type { QuotaReading, UsageRead } from "@dotfiles/opencode-pool/quota"
 import { type PublishedReading, Quota } from "@dotfiles/opencode-pool/service"
 import { StoreSource } from "@dotfiles/opencode-pool/store/store"
 import { type Alerts, type FleetStatus, POOL_STATUS, type PoolsStatus, type Report, type ResetsStatus, type SessionAnswer, type SessionLogins } from "@dotfiles/opencode-pool/status"
-import { Handoff } from "@dotfiles/opencode-pool/handoff"
+import { HANDOFF_HEADER, Handoff } from "@dotfiles/opencode-pool/handoff"
 import * as HoldWake from "@dotfiles/opencode-pool/hold-wake"
 import { HeldSendAnswer } from "@dotfiles/opencode-pool/refuse"
 import { DEFAULT_HOLD_MS, MAX_REFUSAL } from "@dotfiles/opencode-pool/hold"
@@ -121,7 +121,7 @@ interface World {
   readonly integration: LoginsTest.Integration
   /** The plugin's storage, by key. */
   readonly storage: Map<string, Schema.Json>
-  readonly holdAccess: { scans: number; usage: number; unavailable: boolean; beforeRead: Effect.Effect<void> }
+  readonly holdAccess: { scans: number; usage: number; unavailable: boolean; failNext: number; beforeRead: Effect.Effect<void> }
   /** Each agent's own prompt-cache lifetime (`request.settings.cacheTTL`), by agent id; an agent absent here is unknown to the host. */
   readonly agents: Map<string, string | undefined>
   /** Each fork's source, by fork id; a session absent here is no fork. */
@@ -199,7 +199,7 @@ const world = (): World => {
     readings: new Map(),
     integration: { connections: new Map([[ANTHROPIC, CONNECTIONS]]), marks: [] },
     storage,
-    holdAccess: { scans: 0, usage: 0, unavailable: false, beforeRead: Effect.void },
+    holdAccess: { scans: 0, usage: 0, unavailable: false, failNext: 0, beforeRead: Effect.void },
     agents: new Map([["build", undefined]]),
     forks: new Map(),
     peers: new Map(),
@@ -474,6 +474,10 @@ const start = <R = never,>(
           if (input.prefix.startsWith("anthropic/hold/")) {
             state.holdAccess.scans += 1
             if (state.holdAccess.unavailable) return Effect.die("hold store unavailable")
+            if (state.holdAccess.failNext > 0) {
+              state.holdAccess.failNext -= 1
+              return Effect.die("hold store read failed")
+            }
             return state.holdAccess.beforeRead.pipe(Effect.andThen(storage.scan(input)))
           }
           if (!input.prefix.startsWith(HELD_PREFIX)) return storage.scan(input)
@@ -523,8 +527,8 @@ const start = <R = never,>(
     /** The session's execution succeeded: it goes idle. */
     const idle = (sessionID: string) => emit({ type: "session.execution.succeeded", data: { sessionID } })
     const method = (name: string) => Effect.flatMap(registered(rpc, "dotfiles-opencode.pool"), (handlers) => registered(handlers, name))
-    const handoff = Effect.fn("PoolServerTest.handoff")(function* (candidate: string, sessionID = "ses_1") {
-      return yield* (yield* method("handoff"))({ candidate, sessionID, providerID: "anthropic", kind: "primary", model: model.id, agent: "build" })
+    const handoff = Effect.fn("PoolServerTest.handoff")(function* (candidate: string, sessionID = "ses_1", stepID?: string) {
+      return yield* (yield* method("handoff"))({ candidate, sessionID, providerID: "anthropic", kind: "primary", model: model.id, agent: "build", ...(stepID === undefined ? {} : { stepID }) })
     })
     const pace = Effect.fn("PoolServerTest.pace")(function* (providerID: string, sessionID?: string) {
       return (yield* (yield* method("pace"))({ providerID, ...(sessionID === undefined ? {} : { sessionID }) })) as Pace
@@ -664,6 +668,107 @@ test("the final handoff reads the hold store once, adds no usage read, and keeps
     state.holdAccess.unavailable = false
     expect(yield* plugin.handoff("cred-a")).toEqual(Handoff.cases.Send.make({}))
   })))
+
+// Pool holds latch (pool-hold-resume): a hold of the store's read, or any other, ends no turn on a host that holds a
+// primary on its Step, and a compaction waits it out in its hook.
+describe("a held request latches", () => {
+  const STORE_HELD = "dotfiles-opencode.pool: the request is held: the pool could not confirm its current holds; retry the hold store read; it may go again at Dec 31, 1969, 7:00:01 PM EST"
+  /** A plugin on a host with a Step: its routing hook has seen one. */
+  const stepped = Effect.fn("HeldLatch.stepped")(function* (state: World) {
+    const plugin = yield* start({ sweepMinutes: 0 }, state, live())
+    yield* (yield* registered(plugin.hooks, "experimental.model.resolve"))({ sessionID: "ses_1", agent: "build", kind: "primary", model, step: { id: "step_1" } })
+    return plugin
+  })
+
+  test("a read of the hold store that fails twice goes again and holds nothing", () =>
+    onTestClock(Effect.gen(function* () {
+      const state = world()
+      const plugin = yield* start({ sweepMinutes: 0 }, state, live())
+      expect(yield* plugin.request()).toBe("cred-a")
+      const scans = state.holdAccess.scans
+      state.holdAccess.failNext = LedgerLive.HOLD_READ_RETRIES
+      expect(yield* plugin.handoff("cred-a")).toEqual(Handoff.cases.Send.make({}))
+      expect(state.holdAccess.scans - scans).toBe(3)
+    })))
+
+  test("a read that fails three times holds the handoff until a second later", () =>
+    onTestClock(Effect.gen(function* () {
+      const state = world()
+      const plugin = yield* start({ sweepMinutes: 0 }, state, live())
+      expect(yield* plugin.request()).toBe("cred-a")
+      state.holdAccess.failNext = LedgerLive.HOLD_READ_RETRIES + 1
+      expect(yield* plugin.handoff("cred-a")).toEqual(Handoff.cases.Held.make({ message: STORE_HELD, retryAt: 1000 }))
+    })))
+
+  for (const [who, parent] of [["a root", Option.none<string>()], ["a subagent", Option.some("ses_root")]] as const)
+    test(`${who}'s proposal held by an unread store ends no turn, and its handoff places it once the store reads`, () =>
+      onTestClock(Effect.gen(function* () {
+        const state = world()
+        Option.map(parent, (parentID) => state.parents.set("ses_1", parentID))
+        const plugin = yield* stepped(state)
+        state.holdAccess.unavailable = true
+        expect(yield* plugin.send()).toEqual({ [HANDOFF_HEADER]: "1" })
+        expect(yield* plugin.handoff("", "ses_1", "step_1")).toEqual(Handoff.cases.Held.make({ message: STORE_HELD, retryAt: 1000 }))
+        expect((yield* plugin.heldSend("ses_1")) as { readonly state?: string }).toMatchObject({ state: "held" })
+        state.holdAccess.unavailable = false
+        expect(yield* plugin.handoff("")).toEqual(Handoff.cases.Prepare.make({ credentialID: "cred-a" }))
+        expect(yield* plugin.handoff("cred-a")).toEqual(Handoff.cases.Send.make({}))
+        expect(state.synthetics).toEqual([])
+      })))
+
+  for (const [host, retry] of [["a host with a Step", "true"], ["a host with none", "false"]] as const)
+    test(`on ${host}, a refusal that leaves every login held answers x-should-retry ${retry}`, () =>
+      onTestClock(Effect.gen(function* () {
+        const state = world()
+        state.integration.connections.set(ANTHROPIC, [CONNECTIONS[0]])
+        const plugin = yield* (retry === "true" ? stepped(state) : start({ sweepMinutes: 0 }, state, live()))
+        expect(yield* plugin.request()).toBe("cred-a")
+        const event = {
+          sessionID: "ses_1", agent: "build", model, kind: "primary",
+          request: new Request("https://api.anthropic.com/v1/messages"),
+          response: new Response(null, { status: 429, headers: PLAN_LIMIT }),
+        }
+        yield* (yield* registered(plugin.hooks, "http.response"))(event)
+        expect(event.response.headers.get("x-should-retry")).toBe(retry)
+      })))
+
+  test("the request a held refusal sends again is held on its Step, not failed", () =>
+    onTestClock(Effect.gen(function* () {
+      const state = world()
+      state.integration.connections.set(ANTHROPIC, [CONNECTIONS[0]])
+      const plugin = yield* stepped(state)
+      expect(yield* plugin.request()).toBe("cred-a")
+      yield* plugin.respond(429)
+      expect(yield* plugin.send()).toEqual({ [HANDOFF_HEADER]: "1" })
+      expect(Schema.is(Handoff.cases.Held)(yield* plugin.handoff("", "ses_1", "step_1"))).toBe(true)
+    })))
+
+  test("a paced provider's compaction held by its login's rate limit waits in its hook and goes out once the limit ends", () =>
+    onTestClock(Effect.gen(function* () {
+      const state = world()
+      state.active.set("anthropic", "cred-a")
+      state.storage.set("anthropic/hold/cred-a", { kind: "rate-limit", at: 0, until: MINUTE })
+      const plugin = yield* start({ paced: { sim: "anthropic" }, sweepMinutes: 0 }, state, live())
+      const compaction = yield* Effect.forkChild(plugin.send("ses_1", "sim", "compaction"))
+      yield* settle
+      expect(compaction.pollUnsafe()).toBeUndefined()
+      yield* TestClock.adjust(MINUTE)
+      expect(yield* Fiber.join(compaction)).toEqual({})
+    })))
+
+  test("a compaction held by an unread store waits in its hook and goes out once the store reads", () =>
+    onTestClock(Effect.gen(function* () {
+      const state = world()
+      const plugin = yield* stepped(state)
+      state.holdAccess.unavailable = true
+      const compaction = yield* Effect.forkChild(plugin.request("ses_1", "anthropic", "compaction"))
+      yield* settle
+      expect(compaction.pollUnsafe()).toBeUndefined()
+      state.holdAccess.unavailable = false
+      yield* TestClock.adjust(1000)
+      expect(yield* Fiber.join(compaction)).toBe("cred-a")
+    })))
+})
 
 const refusalOf = <A, E>(request: Effect.Effect<A, E>) => Effect.map(Effect.exit(request), (exit) => {
   if (Exit.isSuccess(exit)) return ""
@@ -2748,8 +2853,8 @@ describe("interim hold-wake on hosts without a Step", () => {
         woke: true,
       })
       // On a host with a Step (`experimental.model.resolve` with `step`, fork 24dca3c1), a signed provider's hold
-      // still ends the turn (the pool defers only a paced provider's Step until pool-hold-latch): its subagent reads
-      // the note and is woken once. A row held on a Step (it names a `stepID`) is the host's: never woken here.
+      // ends no turn: the proposal goes on with no login, and the handoff's answer holds the Step (nothing recorded
+      // here, nothing woken). A row held on a Step (it names a `stepID`) is the host's: never woken here.
       const stepped = world()
       stepped.integration.connections.set(ANTHROPIC, [CONNECTIONS[0]])
       stepped.parents.set("ses_stepped", "ses_root")
@@ -2760,10 +2865,10 @@ describe("interim hold-wake on hosts without a Step", () => {
       const plugin = yield* start({ sweepMinutes: 0 }, stepped, live())
       const resolve = yield* registered(plugin.hooks, "experimental.model.resolve")
       yield* resolve({ sessionID: "ses_stepped", agent: "build", kind: "primary", model, step: { id: "step_1" } })
-      expect(yield* refusalOf(plugin.request("ses_stepped"))).toContain(HoldWake.SUBAGENT_RESUME_NOTE)
-      const heldUntil = Schema.decodeUnknownSync(Schema.Struct({ retryAt: Schema.Number }))(stepped.storage.get("held-send/ses_stepped")).retryAt
+      expect(yield* plugin.send("ses_stepped")).toEqual({ [HANDOFF_HEADER]: "1" })
+      expect(stepped.storage.get("held-send/ses_stepped")).toBeUndefined()
       yield* advance(2 * MINUTE)
-      expect(stepped.synthetics.map((entry) => [entry.sessionID, entry.id])).toEqual([["ses_stepped", HoldWake.wakeDeliveryId("ses_stepped", heldUntil)]])
+      expect(stepped.synthetics).toEqual([])
     })))
 })
 

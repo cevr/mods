@@ -131,12 +131,12 @@
  */
 import { hostname } from "node:os"
 import { Agent, Integration, Plugin, Tool } from "@opencode/plugin/effect"
-import { Cause, Clock, Context, DateTime, Deferred, Duration, Effect, Exit, type FileSystem, Layer, Option, type Path, Queue, Schedule, Schema, type Scope, Stream } from "effect"
+import { Cause, Clock, Context, DateTime, Deferred, Duration, Effect, Exit, type FileSystem, Layer, Option, type Path, Queue, Result, Schedule, Schema, type Scope, Stream } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { type AccountsHeld, heldMessage, PoolId } from "@dotfiles/opencode-pool/account-pool"
 import * as HoldWake from "@dotfiles/opencode-pool/hold-wake"
 import { type HoldReason, type Pace, RequestHeld, requestHeldMessage, storeHeld, nextRetryAt } from "@dotfiles/opencode-pool/pace"
-import { deferRoute, HeldSend, refuseSend, type SendHold, sendHoldMessage, stepIDOf } from "@dotfiles/opencode-pool/refuse"
+import { deferRoute, HeldSend, refuseSend, type SendHold, sendHoldMessage, stepIDOf, untilAdmitted, waitsInHook } from "@dotfiles/opencode-pool/refuse"
 import { HANDOFF_HEADER, HOLD_STORE_RETRY_MS, Handoff, HandoffInput, sentPlacementOf } from "@dotfiles/opencode-pool/handoff"
 import { CACHE_LIFE_MS, ttlMs, ttlOf } from "@dotfiles/opencode-pool/accounts"
 import { OUTAGE_AFTER_MS } from "@dotfiles/opencode-pool/alerts"
@@ -256,10 +256,12 @@ const encodeRefusal = Schema.encodeSync(
  * to be retried by itself: a retry is the pool's to grant (its `retry` hook), and with every account held it places none.
  */
 const REFUSAL_TYPE = new Map([[401, "authentication_error"]])
-const heldResponse = (status: number, message: string) =>
+// `retry`: whether the host sends the request again; one sent again on a host with a Step meets the pool before it goes
+// out, and the pool holds that Step until its hold ends.
+const heldResponse = (status: number, message: string, retry: boolean) =>
   new Response(encodeRefusal({ type: "error", error: { type: REFUSAL_TYPE.get(status) ?? "rate_limit_error", message } }), {
     status,
-    headers: { "content-type": "application/json", "x-should-retry": "false" },
+    headers: { "content-type": "application/json", "x-should-retry": retry ? "true" : "false" },
   })
 type SendScope = { readonly sessionID: string; readonly providerID: string; readonly kind: Model.PlaceInput["kind"]; readonly model?: string; readonly stepID?: string }
 const publicHeldSend = (hold: HeldSend): HeldSend => HeldSend.make({
@@ -1098,12 +1100,33 @@ export const make = <R = never,>(
         recordHeld(scope, reason, code, at).pipe(
           Effect.flatMap((hold) => Effect.die(new Error(hold.reason))),
         )
+      // What a held request does in its hook. A primary on a host that holds it on its Step goes on to the send, its
+      // proposal left without a login: the handoff asks the pool afresh there and the host holds the Step on its
+      // answer. A compaction or a generation waits out the hold here and asks again (`waitsInHook`). A primary on a host
+      // with no Step, and a title, end on the pool's words, as before.
+      const onHeld = (event: { readonly kind: string; readonly headers: Record<string, string> }, refuse: Effect.Effect<never>, retryAt: number): Effect.Effect<Result.Result<void, number>> => {
+        if (waitsInHook(event.kind)) return Effect.succeed(Result.fail(retryAt))
+        if (event.kind !== "primary" || !canDeferPrimary) return refuse
+        return Effect.sync(() => {
+          delete event.headers[CREDENTIAL_HEADER]
+          event.headers[HANDOFF_HEADER] = "1"
+          return Result.succeed(undefined)
+        })
+      }
+      // An unsigned provider's known-hold gate, asked once: admitted, or held until a time (its hold already recorded).
+      const askGate = (event: SendEvent, phase: "known-hold" | "send") => Effect.suspend(() => {
+        let until = Option.none<number>()
+        return gateActive(event, phase, (hold) => Effect.sync(() => { until = Option.some(hold.until) })).pipe(
+          Effect.map(() => Option.match(until, { onNone: () => Result.succeed(undefined), onSome: (at) => Result.fail(at) })),
+        )
+      })
       yield* ctx.session.hook("model.request", (event) => {
         if (!signed(event.model.providerID)) {
           if (canDeferPrimary && event.kind === "primary") return Effect.void
+          if (waitsInHook(event.kind)) return untilAdmitted(askGate(event, "known-hold"))
           return gateActive(event, "known-hold", (hold) => Effect.die(new Error(sendHoldMessage(hold.reason, hold.until))))
         }
-        return Effect.all([agentCacheLife(event.agent), cacheOf(event.sessionID), priorityOf(event)]).pipe(
+        return untilAdmitted(Effect.all([agentCacheLife(event.agent), cacheOf(event.sessionID), priorityOf(event)]).pipe(
           Effect.flatMap(([cacheLifeMs, source, priority]) =>
             withPool((pool) =>
               pool.place({
@@ -1116,23 +1139,26 @@ export const make = <R = never,>(
                 ...(source === undefined ? {} : { cacheOf: source }),
               }),
             ).pipe(
-                Effect.map((placed) => {
-                  if (placed === undefined) return
+                Effect.map((placed): Result.Result<void, number> => {
+                  if (placed === undefined) return Result.succeed(undefined)
                   event.headers[CREDENTIAL_HEADER] = placed.credentialID
                   event.headers[HANDOFF_HEADER] = "1"
                   if (placed.cacheLifeMs !== undefined && placed.cacheLifeMs !== cacheLifeMs)
                     event.headers[CACHE_TTL_HEADER] = ttlOf(placed.cacheLifeMs)
+                  return Result.succeed(undefined)
                 }),
-                // Every account held: the request goes out on none. The host ends the turn on the pool's own words
-                // and when the first account opens; a hook declares no failure, so the refusal is its defect.
-                Effect.catchTag("AccountsHeld", (held) =>
-                  failProposal({ sessionID: event.sessionID, providerID: event.model.providerID, kind: event.kind, model: event.model.id }, heldMessage(held), "account-held", held.retryAt)),
-                // Held by the pace at its dispatch: nothing goes out and no credential is set; the turn ends on why and when.
-                Effect.catchTag("RequestHeld", (held) =>
-                  failProposal({ sessionID: event.sessionID, providerID: event.model.providerID, kind: event.kind, model: event.model.id }, requestHeldMessage(held), held.reasonCode, held.retryAt)),
+                // Every account held: the request goes out on none now (`onHeld`). Where it ends the turn, it does so on
+                // the pool's own words and when the first account opens; a hook declares no failure, so that refusal is its defect.
+                Effect.catchTag("AccountsHeld", (held) => onHeld(event,
+                  failProposal({ sessionID: event.sessionID, providerID: event.model.providerID, kind: event.kind, model: event.model.id }, heldMessage(held), "account-held", held.retryAt),
+                  held.retryAt)),
+                // Held by the pace at its dispatch: nothing goes out now and no credential is set (`onHeld`).
+                Effect.catchTag("RequestHeld", (held) => onHeld(event,
+                  failProposal({ sessionID: event.sessionID, providerID: event.model.providerID, kind: event.kind, model: event.model.id }, requestHeldMessage(held), held.reasonCode, held.retryAt),
+                  held.retryAt)),
               ),
           ),
-        )
+        ))
       })
 
       type SendEvent = { readonly kind: Model.PlaceInput["kind"]; readonly sessionID: string;
@@ -1159,7 +1185,9 @@ export const make = <R = never,>(
       // A concrete check belongs to this callback's one send. The host
       // consumes success when it forwards that request or response.create;
       // no permit survives to another send, even on the same Step or socket.
-      const gateSend = (event: SendEvent) => gateActive(event, "send", (hold) => refuseSend(event, hold))
+      // A compaction or a generation has no Step to hold: it waits out the hold in the hook (`waitsInHook`).
+      const gateSend = (event: SendEvent) =>
+        waitsInHook(event.kind) ? untilAdmitted(askGate(event, "send")) : gateActive(event, "send", (hold) => refuseSend(event, hold))
       yield* ctx.session.hook("http.request", (event) => {
         if (signed(event.model.providerID)) return Effect.void
         return gateSend(event)
@@ -1199,7 +1227,7 @@ export const make = <R = never,>(
             onSome: (body) => Effect.promise(() => body.cancel()),
           })),
           Effect.map((hold) => {
-            event.response = heldResponse(event.response.status, hold.reason)
+            event.response = heldResponse(event.response.status, hold.reason, event.kind === "primary" && canDeferPrimary)
           }),
         )
       // The provider's error type of a refusal (`rate_limit_error`), read from a copy of its body: the type alone,
@@ -1329,7 +1357,7 @@ export const make = <R = never,>(
       const handoffUnavailable = (sessionID: string) => Clock.currentTimeMillis.pipe(Effect.map((now) =>
         Handoff.cases.Held.make({ message: requestHeldMessage(RequestHeld.make({
           sessionID, ...storeHeld(now + HOLD_STORE_RETRY_MS, now),
-        })) }),
+        })), retryAt: now + HOLD_STORE_RETRY_MS }),
       ))
       const handoff = (decoded: Option.Option<HandoffInput>) => Effect.gen(function* () {
         if (Option.isNone(decoded)) return yield* handoffUnavailable("")
@@ -1338,7 +1366,7 @@ export const make = <R = never,>(
         const scope = { ...request, ...Option.match(Option.fromUndefinedOr(stepID), { onNone: () => ({}), onSome: (stepID) => ({ stepID }) }) }
         const refused = (reason: string, reasonCode: HoldReason, retryAt: number) =>
           recordHeld(scope, reason, reasonCode, retryAt).pipe(
-            Effect.map((hold) => Handoff.cases.Held.make({ message: hold.reason })),
+            Effect.map((hold) => Handoff.cases.Held.make({ message: hold.reason, retryAt: hold.retryAt })),
           )
         const decision = yield* withPool((pool) => Effect.gen(function* () {
           if (!active) return yield* handoffUnavailable(request.sessionID)
