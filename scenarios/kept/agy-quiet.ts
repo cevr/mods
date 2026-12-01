@@ -17,9 +17,9 @@ interface Case {
 }
 
 const CASES: ReadonlyArray<Case> = [
-  { name: "no agy, a login", knobs: { agy: "absent", login: true }, report: /agy: not set up/, reason: /agy is not set up on this host/ },
-  { name: "no agy, no login", knobs: { agy: "absent", login: false }, report: /^(?![\s\S]*agy \/ main)/, reason: /no agy login yet/ },
-  { name: "an old agy, a login", knobs: { agy: "old", login: true }, report: /agy: not set up/, reason: /agy is not set up on this host: this agy does not take the plugin's flags/ },
+  { name: "no agy, a login", knobs: { agy: "absent", login: "signed-in" }, report: /agy: not set up/, reason: /agy is not set up on this host/ },
+  { name: "no agy, no login", knobs: { agy: "absent", login: "none" }, report: /^(?![\s\S]*agy \/ main)/, reason: /no agy login yet/ },
+  { name: "an old agy, a login", knobs: { agy: "old", login: "signed-in" }, report: /agy: not set up/, reason: /agy is not set up on this host: this agy does not take the plugin's flags/ },
 ]
 
 /** The agy lines of the logs written since `from` characters: errors and warnings, and any said more than three times. */

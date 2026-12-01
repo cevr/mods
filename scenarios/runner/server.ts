@@ -19,11 +19,14 @@ export type Agy = "fake" | "absent" | "old"
 /** What a start may vary. */
 export interface Knobs {
   readonly agy: Agy
-  /** Whether the agy logins folder holds a signed-in login. */
-  readonly login: boolean
+  /** The agy logins folder: one login, `main`, signed in or signed out; or no login at all. */
+  readonly login: Login
 }
 
-export const DEFAULT_KNOBS: Knobs = { agy: "fake", login: true }
+/** The state of the one agy login a start writes. */
+export type Login = "signed-in" | "signed-out" | "none"
+
+export const DEFAULT_KNOBS: Knobs = { agy: "fake", login: "signed-in" }
 
 /** How long a kernel cell waits on a call before it is cut into a handle. */
 export const KERNEL_WAIT_MS = 4000
@@ -221,15 +224,15 @@ const prepare = Effect.fn("scenarios.prepare")(function* (places: Places, built:
   yield* exec("project", "git", ["commit", "-qm", "init"], { cwd: places.project, env })
 }, Effect.mapError(failed("prepare")))
 
-/** The agy logins folder for `knobs`: one login, `main`, signed in as the fake agy keeps it; or none. */
+/** The agy logins folder for `knobs`: one login, `main` (signed in as the fake agy keeps it: a marker in its gemini dir), or none. */
 const writeLogins = Effect.fn("scenarios.writeLogins")(function* (places: Places, knobs: Knobs) {
   const fs = yield* FileSystem.FileSystem
   yield* fs.remove(places.logins, { recursive: true, force: true })
   yield* fs.makeDirectory(places.logins, { recursive: true, mode: 0o700 })
-  if (!knobs.login) return
+  if (knobs.login === "none") return
   const marker = `${places.logins}/main/.gemini/antigravity-cli`
   yield* fs.makeDirectory(marker, { recursive: true })
-  yield* fs.writeFileString(`${marker}/fake-agy-signed-in`, "")
+  if (knobs.login === "signed-in") yield* fs.writeFileString(`${marker}/fake-agy-signed-in`, "")
 }, Effect.mapError(failed("logins")))
 
 /** Every log line the server wrote: its captured output and the files in its log folder. */
