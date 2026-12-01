@@ -4,11 +4,11 @@
 // - the tests it cannot see (`affected`): every test of a package whose package.json names a changed package (an
 //   import through a workspace link, as cmd/orchestrate/server.test.ts imports @dotfiles/opencode-orchestrate); every
 //   `@reads all` test of a changed package; every test whose narrow `@reads` globs match a changed path; and a changed
-//   test itself. Outside the workspace packages, a top folder (scripts, tests, scenarios) is a package of its own.
-// A documentation file (`*.md`) changes no package, so a docs-only change runs no test, no typecheck and no lint.
-// A change to a shared input (the lock file, the root manifest, Bun's or TypeScript's config) changes every package.
-// The repo laws (bunfig.toml's pathIgnorePatterns) never run here. After the land, `gate.ts --deep` runs every test and
-// every law, and a red is reported, not a block.
+//   test itself.
+// A file changes a package only inside a workspace package or a test root's folder (scripts/, testbeds/). A root file
+// (bun.lock, package.json, effect-debt.json, …), a document (`*.md`), tests/ (`bun run accept`) and scenarios/
+// change none: they select no test here. A package.json change is its package's. effect-debt.json runs the debt ratchet.
+// The run after the land (`gate.ts --deep`) runs every test and every repo law, and a red is reported, not a block.
 import { Array as Arr, Option } from "effect"
 import { ALL_READS, readMatcher } from "./read-declarations.ts"
 
@@ -26,56 +26,45 @@ export interface Repo {
   readonly reads: (test: string) => ReadonlyArray<string>
 }
 
-/** The root package's folder: everything outside a workspace package (scripts/, tests/, scenarios/). */
-export const ROOT_PACKAGE = "."
+/** The folders the land's `bun test --changed` looks in (tests/ is `bun run accept`). */
+export const ROOTS = ["./mods", "./cmd", "./decider", "./lint", "./scripts", "./sim", "./sim-tui", "./testbeds"]
 
-/** Inputs every package reads. */
-export const SHARED = ["bun.lock", "package.json", "bunfig.toml", "tsconfig.json"]
+const ROOT_DIRS = ROOTS.map((root) => root.slice(2))
 
-/** Documentation: no package reads it. */
-export const isDoc = (file: string) => file.endsWith(".md")
+/** The package `file` belongs to: its workspace package, else its test root's folder (scripts, testbeds), else none. */
+export const packageOf = (packages: ReadonlyArray<Package>, file: string): Option.Option<string> =>
+  Option.orElse(
+    Option.map(Arr.findFirst(packages, (each) => file.startsWith(`${each.dir}/`)), (found) => found.dir),
+    () => Arr.findFirst(ROOT_DIRS, (dir) => file.startsWith(`${dir}/`)),
+  )
 
-/** The package `file` belongs to; outside every workspace package, its top folder (scripts, tests, scenarios), else the root. */
-export const packageOf = (packages: ReadonlyArray<Package>, file: string): string =>
-  Option.match(Arr.findFirst(packages, (each) => file.startsWith(`${each.dir}/`)), {
-    onNone: () => Option.getOrElse(Option.fromUndefinedOr(/^([^/]+)\//.exec(file)?.[1]), () => ROOT_PACKAGE),
-    onSome: (found) => found.dir,
-  })
-
-/** The packages a change touches; a shared input touches them all. */
-export const changedPackages = (packages: ReadonlyArray<Package>, changed: ReadonlyArray<string>): ReadonlySet<string> => {
-  const sources = changed.filter((file) => !isDoc(file))
-  if (sources.some((file) => SHARED.includes(file))) return new Set([ROOT_PACKAGE, ...packages.map((each) => each.dir)])
-  return new Set(sources.map((file) => packageOf(packages, file)))
-}
+/** The packages a change touches; a document touches none. */
+export const changedPackages = (packages: ReadonlyArray<Package>, changed: ReadonlyArray<string>): ReadonlySet<string> =>
+  new Set(changed.filter((file) => !file.endsWith(".md")).flatMap((file) => Option.toArray(packageOf(packages, file))))
 
 /**
- * The packages whose package.json names one of `changed`; `changed` themselves not among them. One step: the graph's
+ * The packages whose package.json names one of `changed`, changed themselves or not. One step: the graph's
  * cycles (prime, update, orchestrate, subagents, queue) make its closure nearly every package, so a test two workspace
  * links away is the full run's after the land (`gate.ts --deep`), not the land's.
  */
 export const dependents = (packages: ReadonlyArray<Package>, changed: ReadonlySet<string>): ReadonlySet<string> => {
   const seeds = packages.filter((each) => changed.has(each.dir))
   const names = new Set(seeds.map((each) => each.name))
-  return new Set(packages.flatMap((each) => Arr.filter([each.dir], (dir) => !changed.has(dir) && each.deps.some((dep) => names.has(dep)))))
+  return new Set(packages.flatMap((each) => Arr.filter([each.dir], () => each.deps.some((dep) => names.has(dep)))))
 }
 
 /** The tests `bun test --changed` cannot see that the change affects, sorted. */
 export const affected = (repo: Repo, changed: ReadonlyArray<string>): ReadonlyArray<string> => {
   const own = changedPackages(repo.packages, changed)
-  if (own.size === 0) return []
-  if (changed.some((file) => SHARED.includes(file))) return repo.tests.toSorted()
   const down = dependents(repo.packages, own)
+  const within = (test: string, dirs: ReadonlySet<string>) => Option.exists(packageOf(repo.packages, test), (dir) => dirs.has(dir))
   const matched = (test: string) => {
     const reads = repo.reads(test)
-    if (reads.includes(ALL_READS)) return own.has(packageOf(repo.packages, test))
+    if (reads.includes(ALL_READS)) return within(test, own)
     return reads.length > 0 && changed.some(readMatcher(reads))
   }
-  return repo.tests.filter((test) => changed.includes(test) || down.has(packageOf(repo.packages, test)) || matched(test)).toSorted()
+  return repo.tests.filter((test) => changed.includes(test) || within(test, down) || matched(test)).toSorted()
 }
-
-/** The folders the land's `bun test --changed` looks in (tests/ is `bun run accept`). */
-export const ROOTS = ["./mods", "./cmd", "./decider", "./lint", "./scripts", "./sim", "./sim-tui", "./testbeds"]
 
 /** The merge check's two test runs, as argv lists: `--changed=<base>` over the roots, then the affected files, if any. */
 export const landRuns = (bun: string, base: string, files: ReadonlyArray<string>): ReadonlyArray<ReadonlyArray<string>> => [
@@ -108,24 +97,27 @@ export const mergeLegs = (base: string, changed: ReadonlyArray<string>, repo: Re
   const sources = changed.filter((file) => /\.tsx?$/.test(file) && tools.exists(file))
   const own = changedPackages(repo.packages, changed)
   const dirs = new Set(repo.packages.map((each) => each.dir))
-  // A folder outside the workspace packages (scripts, tests, scenarios) is the root project's.
-  const reach = new Set([...own, ...dependents(repo.packages, own)].map((dir) => [ROOT_PACKAGE, dir][Number(dirs.has(dir))]!))
+  // A test root's folder outside the workspace packages (scripts, testbeds) is the root project's.
+  const reach = new Set([...own, ...dependents(repo.packages, own)].map((dir) => [".", dir][Number(dirs.has(dir))]!))
   const projects = tools.projects.filter((project) => reach.has(project))
   const tests = affected(repo, changed).filter(tools.exists)
   const lint = Arr.match(sources, {
-    onEmpty: () => [skipped("lint", "no changed source"), skipped("debt", "no changed source")],
-    onNonEmpty: (files) => [
-      { name: "lint", argv: [tools.oxlint, "--quiet", ...files.map((file) => `./${file}`)], note: `${files.length} changed files` },
-      { name: "debt", argv: [tools.bun, "scripts/effect-debt.ts", "--check", "--since", base], note: "changed files" },
-    ],
+    onEmpty: () => skipped("lint", "no changed source"),
+    onNonEmpty: (files) => ({ name: "lint", argv: [tools.oxlint, "--quiet", ...files.map((file) => `./${file}`)], note: `${files.length} changed files` }),
   })
+  const debt = Arr.match([...sources, ...changed.filter((file) => file === "effect-debt.json")], {
+    onEmpty: () => skipped("debt", "no changed source"),
+    onNonEmpty: () => ({ name: "debt", argv: [tools.bun, "scripts/effect-debt.ts", "--check", "--since", base], note: "changed files" }),
+  })
+  // The acceptance tests (tests/) are `bun run accept`'s: the land names the changed ones, so it is seen that accept owes them.
+  const owed = Arr.match(changed.filter((file) => /^tests\/.*\.test\.tsx?$/.test(file)), { onEmpty: () => "", onNonEmpty: (some) => `; accept owes ${some.join(" ")}` })
   const types = Arr.match(projects, {
     onEmpty: () => skipped("types", "no changed package"),
     onNonEmpty: (some) => ({ name: "types", argv: [...tools.typecheck(some), "--no-pretty"], note: `${some.length} projects` }),
   })
   const run = Arr.match([...own], {
-    onEmpty: () => skipped("tests", "no changed package"),
-    onNonEmpty: () => ({ name: "tests", argv: [tools.bun, "scripts/gate.ts", "--tests", base, ...tests], note: `--changed=${base} + ${tests.length} affected` }),
+    onEmpty: () => skipped("tests", `no changed package${owed}`),
+    onNonEmpty: () => ({ name: "tests", argv: [tools.bun, "scripts/gate.ts", "--tests", base, ...tests], note: `--changed=${base} + ${tests.length} affected${owed}` }),
   })
-  return [...lint, types, run]
+  return [lint, debt, types, run]
 }

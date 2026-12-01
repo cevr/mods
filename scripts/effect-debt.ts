@@ -12,7 +12,7 @@
  *
  * Modes: no flag prints counts per rule and area; `--check` enforces; `--counts` prints the
  * per-file counts as JSON; `--measure` prints the unmodified preset's counts (no test
- * classification, no host exemptions); `--check --since <base>` scans everything but holds only the files changed since
+ * classification, no host exemptions); `--check --since <base>` scans and holds only the files changed since
  * `base` (and those whose budget changed) to their budgets, so a merge check fails on the debt its change brings and
  * not on a base already red; `--tighten` lowers budgets to the current counts and
  * never raises one; `--bootstrap` writes the first policy, only when none exists, with
@@ -560,15 +560,19 @@ export const parseOptions = (argv: ReadonlyArray<string>, cwd: string): Effect.E
 }
 
 /** A scan of the enforcing config over the workspace's sources, after the policy and configs check out. */
-const inventory = Effect.fn("EffectDebt.inventory")(function* (options: Options) {
+/** The policy and the counts of every source file, or of those in `only` (what `--check --since` holds) alone. */
+const inventory = Effect.fn("EffectDebt.inventory")(function* (options: Options, only: Option.Option<ReadonlySet<string>> = Option.none()) {
   const policy = yield* readJson(options.root, POLICY, Policy, "error")
   const inputs: Inputs = { policy, ...(yield* readInstalled(options.root)) }
   const problems = policyProblems(inputs)
   if (problems.length > 0) return yield* fail(...problems)
-  const files = yield* sourceFiles(options.root, policy.ignorePatterns, options.timeoutMs)
-  const listed = new Set(files)
+  const every = yield* sourceFiles(options.root, policy.ignorePatterns, options.timeoutMs)
+  const listed = new Set(every)
   const missing = Arr.filter(policy.exemptions, ({ file }) => !listed.has(file))
   if (missing.length > 0) return yield* fail(...Arr.map(missing, ({ file, rule }) => `the policy exempts ${rule} in ${file}, which is not a source file`))
+  const files = Option.match(only, { onNone: () => every, onSome: (held) => Arr.filter(every, (file) => held.has(file)) })
+  const none: Counts = new Map()
+  if (files.length === 0 && Option.isSome(only)) return { policy, files, counts: none }
   const config = path.join(options.root, DEBT_CONFIG)
   const report = yield* scan({ root: options.root, oxlint: options.oxlint, config, files, rules: policy.rules.length, timeoutMs: options.timeoutMs })
   const counts: Counts = yield* countsOf(options.root, files, report)
@@ -664,11 +668,13 @@ const scopeSince = Effect.fn("EffectDebt.scopeSince")(function* (root: string, b
 })
 
 const check = Effect.fn("EffectDebt.check")(function* (options: Options) {
-  const { policy, files, counts } = yield* inventory(options)
+  const policy = yield* readJson(options.root, POLICY, Policy, "error")
   const scope = yield* Option.match(options.since, {
     onNone: () => Effect.succeed(Option.none<ReadonlySet<string>>()),
     onSome: (base) => Effect.map(scopeSince(options.root, base, policy, options.timeoutMs), Option.some),
   })
+  // Only the held files are scanned: a breach elsewhere is not this change's.
+  const { files, counts } = yield* inventory(options, scope)
   const verdict = compare(budgetsOf(policy), counts, knownRules(policy))
   const breaches = Option.match(scope, { onNone: () => verdict.breaches, onSome: (held) => Arr.filter(verdict.breaches, (breach) => held.has(breach.file)) })
   const problems = verdictProblems({ ...verdict, breaches })

@@ -45,7 +45,7 @@ test("a change no package depends on runs only what imports it and its own @read
   expect(affected(repo, ["mods/prime/tui/table.ts"])).toEqual(["mods/prime/emphasis.test.ts"])
 })
 
-test("outside the packages a top folder is its own: a change under tests/ runs no scripts/ @reads all test", () => {
+test("outside the packages a test root's folder is its own: scripts/ runs its @reads all tests, tests/ runs none", () => {
   expect(affected(repo, ["tests/primaries/run.ts"])).toEqual([])
   expect(affected(repo, ["scripts/daily.ts"])).toEqual(["scripts/daily.test.ts"])
 })
@@ -59,12 +59,72 @@ test("a docs-only change selects no test and runs no leg", () => {
   expect(mergeLegs("base", ["README.md", "AGENTS.md"], repo, tools).map((leg) => [leg.name, leg.argv[0]])).toEqual([["lint", "true"], ["debt", "true"], ["types", "true"], ["tests", "true"]])
 })
 
-test("the lock file runs every test", () => {
-  expect(affected(repo, ["bun.lock"])).toEqual(repo.tests.toSorted())
+test("a root file, tests/ and scenarios/ select no test; the run after the land has them", () => {
+  expect(affected(repo, ["bun.lock", "package.json", "tsconfig.json", "effect-debt.json", "tests/primaries.test.ts", "scenarios/pool.ts"])).toEqual([])
 })
 
-test("the legs typecheck the changed and dependent projects, the root's for a folder outside the packages", () => {
-  const legs = mergeLegs("base", ["mods/orchestrate/primary.ts", "tests/primaries/run.ts"], repo, tools)
+test("the pool panel land (4690871f..dd97f197) selects mods/status, its direct dependents and the changed tests", () => {
+  const status: Repo = {
+    packages: [
+      { dir: "mods/pool", name: "@dotfiles/opencode-pool", deps: [] },
+      { dir: "mods/status", name: "@dotfiles/opencode-status", deps: ["@dotfiles/opencode-pool"] },
+      { dir: "cmd/status", name: "@dotfiles/opencode-cmd-status", deps: ["@dotfiles/opencode-status"] },
+      { dir: "cmd/pool", name: "@dotfiles/opencode-cmd-pool", deps: ["@dotfiles/opencode-pool", "@dotfiles/opencode-status"] },
+      { dir: "cmd/orchestrate", name: "@dotfiles/opencode-cmd-orchestrate", deps: ["@dotfiles/opencode-status"] },
+      { dir: "sim", name: "@dotfiles/opencode-sim", deps: ["@dotfiles/opencode-cmd-status", "@dotfiles/opencode-cmd-pool", "@dotfiles/opencode-status"] },
+      { dir: "mods/prime", name: "@dotfiles/opencode-prime", deps: [] },
+    ],
+    tests: [
+      "mods/pool/fleet.test.ts",
+      "mods/status/pane.test.ts",
+      "mods/status/rows.test.ts",
+      "cmd/status/pool-panel.sim.test.tsx",
+      "cmd/status/server.test.ts",
+      "cmd/pool/usage-wording.test.ts",
+      "cmd/pool/server.test.ts",
+      "cmd/orchestrate/server.test.ts",
+      "sim/world.test.ts",
+      "mods/prime/table.test.ts",
+      "scripts/daily.test.ts",
+    ],
+    reads: (test) => ({ "mods/status/rows.test.ts": ["all"], "scripts/daily.test.ts": ["all"], "mods/pool/fleet.test.ts": ["all"] })[test] ?? [],
+  }
+  const changed = [
+    "AGENTS.md",
+    "README.md",
+    "bun.lock",
+    "cmd/pool/usage-wording.test.ts",
+    "cmd/status/pool-panel.sim.test.tsx",
+    "effect-debt.json",
+    "mods/status/package.json",
+    "mods/status/pane-readings.ts",
+    "mods/status/pane.test.ts",
+    "mods/status/pane.ts",
+    "mods/status/tui/pane.tsx",
+    "scenarios/pool.ts",
+    "tests/pool-fleet.test.ts",
+  ]
+  expect(affected(status, changed)).toEqual([
+    "cmd/orchestrate/server.test.ts",
+    "cmd/pool/server.test.ts",
+    "cmd/pool/usage-wording.test.ts",
+    "cmd/status/pool-panel.sim.test.tsx",
+    "cmd/status/server.test.ts",
+    "mods/status/pane.test.ts",
+    "mods/status/rows.test.ts",
+    "sim/world.test.ts",
+  ])
+  const legs = mergeLegs("base", changed, status, { ...tools, projects: [".", "mods/pool", "mods/status", "cmd/status", "cmd/pool", "cmd/orchestrate", "sim", "mods/prime"] })
+  expect(legs.find((leg) => leg.name === "types")?.argv).toEqual(["check", "mods/status", "cmd/status", "cmd/pool", "cmd/orchestrate", "sim", "--no-pretty"])
+  expect(legs.find((leg) => leg.name === "tests")?.note).toEndWith("; accept owes tests/pool-fleet.test.ts")
+})
+
+test("effect-debt.json alone runs the debt ratchet and nothing else", () => {
+  expect(mergeLegs("base", ["effect-debt.json"], repo, tools).map((leg) => [leg.name, leg.argv[0]])).toEqual([["lint", "true"], ["debt", "bun"], ["types", "true"], ["tests", "true"]])
+})
+
+test("the legs typecheck the changed and dependent projects, the root's for a test root's folder outside the packages", () => {
+  const legs = mergeLegs("base", ["mods/orchestrate/primary.ts", "scripts/daily.ts"], repo, tools)
   expect(legs.find((leg) => leg.name === "types")?.argv).toEqual(["check", ".", "mods/orchestrate", "cmd/orchestrate", "--no-pretty"])
-  expect(legs.find((leg) => leg.name === "tests")?.argv).toEqual(["bun", "scripts/gate.ts", "--tests", "base", "cmd/orchestrate/server.test.ts", "mods/orchestrate/sqlite/boundary.test.ts"])
+  expect(legs.find((leg) => leg.name === "tests")?.argv).toEqual(["bun", "scripts/gate.ts", "--tests", "base", "cmd/orchestrate/server.test.ts", "mods/orchestrate/sqlite/boundary.test.ts", "scripts/daily.test.ts"])
 })

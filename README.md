@@ -4492,9 +4492,13 @@ that depend on them, and only the tests the change affects:
 then the tests that cannot be seen by import: every test of a package whose
 `package.json` names a changed package (one step: the graph's cycles make its
 closure nearly every package); every `// @reads all` test of a changed package
-(outside the workspace packages a top folder, such as `scripts/` or `tests/`,
-is a package of its own); every test whose narrow `// @reads <glob>` matches a
-changed path. A docs-only change runs no test. The laws never run there. After
+(outside the workspace packages a test root's folder, `scripts/` or
+`testbeds/`, is a package of its own); every test whose narrow
+`// @reads <glob>` matches a changed path. A root file (`bun.lock`, the root
+`package.json`, `effect-debt.json`), a document, `tests/` and `scenarios/`
+change no package, so they run no test; `effect-debt.json` runs the debt
+ratchet, and a changed `tests/*.test.ts` is named as owed to `bun run accept`.
+The debt ratchet scans only the files it holds. The laws never run there. After
 the land the post-land step runs `bun scripts/gate.ts --deep`, every test
 outside `tests/` and then every law, and a red is reported, never a block.
 
