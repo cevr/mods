@@ -66,7 +66,6 @@ import {
   strayOf,
   unverifiedRefusal,
   verdictsInBatch,
-  VERIFY_CALL,
   verifyAnswer,
   verifyUnitsCallOf,
   workriftFolderOf,
@@ -240,7 +239,6 @@ const runOf = (random: () => number, units: ReadonlyArray<string>): Run => {
 
 /** The clock the verify-due tests read: a Wednesday afternoon. */
 const NOW = Date.parse("2026-11-04T15:00:00Z")
-const HOUR = 3_600_000
 
 /** A 40-hex commit name from a number. */
 const shaOf = (n: number): string => n.toString(16).padStart(40, "0")

@@ -231,9 +231,6 @@ const SUBAGENT = "subagent"
 /** The host's built-in primary agent, which the orchestrator is derived from. */
 const BUILD = "build"
 
-/** How many merges on the default branch a verify reads at most. */
-const MERGES_READ = 1_000
-
 /**
  * An option that takes `fallback` when absent. A present value must decode.
  * `undefined` counts as absent: a host passing options in-process leaves an

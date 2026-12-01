@@ -11,7 +11,6 @@ import { Array as Arr, Effect, Match, Option, Order, Result, Schema } from "effe
 import { simulationRunner } from "../../sim/seed.ts"
 import {
   boot,
-  FORK_HEAD,
   implement,
   type Input,
   isClosed,
@@ -20,7 +19,6 @@ import {
   ORCHESTRATE,
   promptOf,
   RUN,
-  RUN_DIR,
   stampOf,
   startsOf,
   stateOf,

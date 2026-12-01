@@ -8,6 +8,7 @@ import { Effect } from "effect"
 import { effectTest } from "../../../sim-tui/effect-test.ts"
 import { MainLine } from "../service.ts"
 import { gitInit } from "../../../tests/git-repo.ts"
+import { hangGuard } from "../../../tests/hang-guard.ts"
 import { scratch } from "../../../tests/scratch.ts"
 import { mainLineLaws } from "../laws.ts"
 import * as GitMainLine from "./main-line.ts"
@@ -123,6 +124,6 @@ describe("git's MainLine.mergeCandidate", () => {
       expect(conflict.unit).toBe("d")
       expect(git(verifyConflict, ["status", "--porcelain"])).toBe("")
     }).pipe(Effect.scoped, Effect.provide(GitMainLine.layer)),
-    15_000,
+    hangGuard("process-fixture"),
   )
 })

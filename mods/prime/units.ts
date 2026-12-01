@@ -4,30 +4,29 @@
 // (lane: <path>)`, and an agent whose description does not is a unit of its own,
 // named by its description. Each unit is one row:
 //
-//   dock-routes        ●──◆──○──○  build  ×2  running bun test mods/prime · 12m
-//   batch-main-3a15881 ●──●──◆──○  verify     editing · 1h 26m
+//   dock-routes        ◆──○──○  implement ×2  running bun test mods/prime · 12m
+//   batch-main-3a15881 ●──◆──○  verify        editing · 1h 26m
 //
-// its name, its track (new, build, verify, landed: the stages behind it done,
+// its name, its track (implement, verify, landed: the stages behind it done,
 // its own a diamond, the ones ahead open), its stage's word, how many of its
 // agents work it now when more than one, then what its newest agent last said
 // or did and how long since. Role and model show only in the opened session.
 // A unit no agent works while one is live (waiting, blocked or held) reads
 // what it waits on in place of its stage word, from the row's `wait`:
 //
-//   dock-waits         ●──◆──○──○  waits on scan-rows
-//   ├─ scan-rows       ●──◆──○──○  build   reading mods/prime/units.ts · 1m 00s
-//   └─ probe-tree      ●──◆──○──○  waits on its shell (4m 00s)
-//   handle-cleanup     ●──◆──○──○  waits on you: Drop the old handles?
-//   └─ wake-scan       ◆──○──○──○  held: rate limit until 14:20
+//   dock-waits         ◆──○──○  waits on scan-rows
+//   ├─ scan-rows       ◆──○──○  implement  reading mods/prime/units.ts · 1m 00s
+//   └─ probe-tree      ◆──○──○  waits on its shell (4m 00s)
+//   handle-cleanup     ◆──○──○  waits on you: Drop the old handles?
+//   └─ wake-scan       ◆──○──○  held: rate limit until 14:20
 //
 // A unit started by another unit's agent sits under it, its tree lines one
 // level per parent (`planted`). Only the subagent tree is drawn: which unit
 // waits for another's land is not in the dock's data.
 //
-// The stage is read from the dock's own data, never guessed: build while an
-// implementor, worker or other agent of the unit works (working, waiting or
-// blocked), verify while a verifier does, new while its only live agent is a
-// held start (latched); landed once a land (the root's orchestrate or work land
+// The stage is read from the dock's own data, never guessed: implement while an
+// implementor, worker or other agent of the unit works or is held, verify while
+// a verifier does; landed once a land (the root's orchestrate or work land
 // call, whose metadata names each workspace it pushed) took the unit's lane
 // after its last agent ended. A unit with no live agent that has not landed
 // keeps its last agent's stage, dimmed (`active` false). Nothing reads a
@@ -47,7 +46,7 @@ import type { Call, Message, Part } from "@dotfiles/opencode-subagents/family"
 import { live, type Row, type State, type Wait } from "@dotfiles/opencode-subagents/subagent-row"
 import { Array as Arr, Match, Option, Schema } from "effect"
 
-export const STAGES = ["new", "build", "verify", "landed"] as const
+export const STAGES = ["implement", "verify", "landed"] as const
 export type Stage = (typeof STAGES)[number]
 
 /** The words a description may start with that name the agent's role, ahead of its unit. */
@@ -80,7 +79,7 @@ export function namedOf(row: Pick<Row, "role" | "unit">): Named {
 export const stageOfRole = (role: string): Stage =>
   Match.value(role).pipe(
     Match.when("verifier", (): Stage => "verify"),
-    Match.orElse((): Stage => "build"),
+    Match.orElse((): Stage => "implement"),
   )
 
 /** A workspace a land pushed, and when the land ended. */
@@ -228,10 +227,7 @@ const unitOf = (group: Group, lands: ReadonlyArray<Land>, now: number, units: Re
     const landed = Option.filter(landedAt(lands, group.name, group.lane), (at) => !active && at >= ended)
     const stage = Option.match(landed, {
       onSome: (): Stage => "landed",
-      onNone: () => {
-        if (working.length === 0 && held.length > 0) return "new"
-        return stageOfRole(namedOf(lead).role)
-      },
+      onNone: () => stageOfRole(namedOf(lead).role),
     })
     const age = Option.match(landed, {
       onSome: (at) => since(now, Option.some(at)),
@@ -325,12 +321,12 @@ export type UnitSegment = { readonly text: string; readonly kind: UnitKind }
 
 /** The track's marks: a stage behind the unit, its own, one ahead, and the rail between two. Each mark one cell. */
 export const MARKS = { done: "●", now: "◆", ahead: "○", rail: "──" } as const
-/** The track's cells: four marks and three rails. */
+/** The track's cells: three marks and two rails. */
 export const TRACK_WIDTH = STAGES.length + (STAGES.length - 1) * MARKS.rail.length
 /** The widest unit name a list gives room to; a longer one is cut. */
 export const NAME_MAX = 24
-/** The stage word's cells: the longest, `landed`, `verify`. */
-const STAGE_WIDTH = 6
+/** The stage word's cells: the longest, `implement`. */
+const STAGE_WIDTH = 9
 /** The least room an update is shown in; with less it drops. */
 const UPDATE_MIN = 8
 const GAP = "  "

@@ -23,8 +23,8 @@ import {
   NO_HOLDS,
   NotNudged,
   Nudge,
+  type AcceptedUnit,
   Nudged,
-  type ReadyUnit,
   ReportDraft,
   reportsOf,
   unitOf,
@@ -41,9 +41,9 @@ const MOVING: ReadonlyArray<MovingUnit> = [
 ]
 const LINE = "idle with units in implement or verify: closure-flake, pkg-lower; start them or name what you wait on."
 const nudge = (
-  fields: { readonly moving?: ReadonlyArray<MovingUnit>; readonly ready?: ReadonlyArray<ReadyUnit>; readonly holds?: Partial<Holds>; readonly resting?: boolean } = {},
+  fields: { readonly moving?: ReadonlyArray<MovingUnit>; readonly accepted?: ReadonlyArray<AcceptedUnit>; readonly holds?: Partial<Holds>; readonly resting?: boolean } = {},
 ) =>
-  Nudge.make({ moving: fields.moving ?? MOVING, ready: fields.ready ?? [], holds: { ...NO_HOLDS, ...fields.holds }, resting: fields.resting ?? false })
+  Nudge.make({ moving: fields.moving ?? MOVING, accepted: fields.accepted ?? [], holds: { ...NO_HOLDS, ...fields.holds }, resting: fields.resting ?? false })
 const nudged = Nudged.make({ moving: MOVING, landing: [], line: LINE })
 const idle: Event = WentIdle.make({ background: 0 })
 const T = 1_800_000_000_000
@@ -102,7 +102,7 @@ describe("what holds the nudge back", () => {
   test("the Sabbath, nothing to move or land, a wake, a question to the owner, a named wait", async () => {
     const cases: ReadonlyArray<readonly [Nudge, NotNudged]> = [
       [nudge({ resting: true }), new NotNudged({ why: "sabbath", detail: "no agent starts over the Sabbath" })],
-      [nudge({ moving: [] }), new NotNudged({ why: "nothing-due", detail: "no run of its holds a unit in implement, verify or ready" })],
+      [nudge({ moving: [] }), new NotNudged({ why: "nothing-due", detail: "no run of its holds a unit in implement or verify" })],
       [nudge({ holds: { wakes: 1 } }), new NotNudged({ why: "wake", detail: "1 wake, monitor or latch set" })],
       [nudge({ holds: { questions: 1 } }), new NotNudged({ why: "question", detail: "1 open question" })],
       [nudge({ holds: { needsYou: ["Pick the export format"] } }), new NotNudged({ why: "question", detail: "Pick the export format" })],
@@ -149,30 +149,30 @@ describe("what holds the nudge back", () => {
     ))
 })
 
-describe("ready units", () => {
-  const ready = (count: number): ReadonlyArray<ReadyUnit> => ["lexer", "parser", "docs"].slice(0, count).map((unit) => ({ run: "p5", unit }))
+describe("verify and accepted units", () => {
+  const accepted = (count: number): ReadonlyArray<AcceptedUnit> => ["lexer", "parser", "docs"].slice(0, count).map((unit) => ({ run: "p5", unit }))
   const LAND = 'land them with orchestrate({ action: "land" }).'
 
-  test("one ready unit is ready to land at once: no cadence, no wait", () =>
+  test("an accepted unit nudges to land immediately", () =>
     run(
       Story.clock(T),
       Story.given(idle),
-      Story.when(nudge({ moving: [], ready: ready(1) })),
-      Story.then(Nudged.make({ moving: [], landing: ready(1), line: `idle with units ready to land: lexer; ${LAND}` })),
+      Story.when(nudge({ moving: [], accepted: accepted(1) })),
+      Story.then(Nudged.make({ moving: [], landing: accepted(1), line: `idle with units accepted to land: lexer; ${LAND}` })),
     ))
 
-  test("ready units with units to move names both", () =>
+  test("accepted units with units to move names both", () =>
     run(
       Story.clock(T),
       Story.given(idle),
-      Story.when(nudge({ ready: ready(3) })),
-      Story.then(Nudged.make({ moving: MOVING, landing: ready(3), line: `${LINE} Units ready to land: lexer, parser, docs; ${LAND}` })),
+      Story.when(nudge({ accepted: accepted(3) })),
+      Story.then(Nudged.make({ moving: MOVING, landing: accepted(3), line: `${LINE} Units accepted to land: lexer, parser, docs; ${LAND}` })),
     ))
 
-  test("ready units are held like any nudge: by a wake, a question or a named wait", () =>
+  test("accepted units are held like any nudge: by a wake, a question or a named wait", () =>
     run(
       Story.given(idle),
-      Story.when(nudge({ moving: [], ready: ready(3), holds: { wakes: 1 } })),
+      Story.when(nudge({ moving: [], accepted: accepted(3), holds: { wakes: 1 } })),
       Story.rejected(new NotNudged({ why: "wake", detail: "1 wake, monitor or latch set" })),
     ))
 })
@@ -189,45 +189,46 @@ describe("the units and the line", () => {
         { unit: "docs", state: "waiting(pr)" },
         { unit: "cli", state: "stuck(quota)" },
         { unit: "fmt", state: "ready", since: "2026-11-06T10:00Z" },
-        { unit: "lint", state: "ready", since: "garbled" },
+        { unit: "lint", state: "verify", verdict: "accepted r1" },
       ],
     },
     { name: "hymnapp", units: [{ unit: "audio", state: "implement" }] },
   ]
 
-  test("a run is the root's once it started a step of any of its units; implement and verify move, ready waits to land", () => {
+  test("a run is the root's once it started a step of any of its units; legacy ready reads as verify, accepted verify awaits land", () => {
     expect(unitsOf(runs, ["parser"])).toEqual({
       moving: [
         { run: "p5", unit: "closure-flake", state: "implement" },
         { run: "p5", unit: "pkg-lower", state: "implement" },
         { run: "p5", unit: "lexer", state: "verify" },
+        { run: "p5", unit: "fmt", state: "verify" },
       ],
-      ready: [
-        { run: "p5", unit: "fmt" },
-        { run: "p5", unit: "lint" },
-      ],
+      accepted: [{ run: "p5", unit: "lint" }],
     })
-    expect(unitsOf(runs, ["someone-elses"])).toEqual({ moving: [], ready: [] })
-    expect(unitsOf(runs, [])).toEqual({ moving: [], ready: [] })
+    expect(unitsOf(runs, ["someone-elses"])).toEqual({ moving: [], accepted: [] })
+    expect(unitsOf(runs, [])).toEqual({ moving: [], accepted: [] })
   })
 
   test("names the units, by run when they come from more than one, and counts past eight", () => {
-    expect(lineOf({ moving: unitsOf(runs, ["parser"]).moving, ready: [] })).toBe(
-      "idle with units in implement or verify: closure-flake, pkg-lower, lexer; start them or name what you wait on.",
+    expect(lineOf({ moving: unitsOf(runs, ["parser"]).moving, accepted: [] })).toBe(
+      "idle with units in implement or verify: closure-flake, pkg-lower, lexer, fmt; start them or name what you wait on.",
     )
-    expect(lineOf({ moving: unitsOf(runs, ["parser", "audio"]).moving, ready: [] })).toBe(
-      "idle with units in implement or verify: p5/closure-flake, p5/pkg-lower, p5/lexer, hymnapp/audio; start them or name what you wait on.",
+    expect(lineOf({ moving: unitsOf(runs, ["parser", "audio"]).moving, accepted: [] })).toBe(
+      "idle with units in implement or verify: p5/closure-flake, p5/pkg-lower, p5/lexer, p5/fmt, hymnapp/audio; start them or name what you wait on.",
     )
     const many = Array.from({ length: 10 }, (_, n) => ({ run: "r", unit: `u${n}`, state: "implement" }))
-    expect(lineOf({ moving: many, ready: [] })).toBe(
+    expect(lineOf({ moving: many, accepted: [] })).toBe(
       "idle with units in implement or verify: u0, u1, u2, u3, u4, u5, u6, u7 and 2 more; start them or name what you wait on.",
     )
   })
 
-  test("the land call takes no units: a land with none lands every ready unit with a lane, past the eight the line lists", () => {
+  test("awaiting-verify units alone nudge to verify; accepted units nudge to land, past the eight the line lists", () => {
+    expect(lineOf({ moving: [{ run: "p5", unit: "lexer", state: "verify" }], accepted: [] })).toBe(
+      'idle with units awaiting verify: lexer; verify them with orchestrate({ action: "verify" }).',
+    )
     const many = Array.from({ length: 9 }, (_, n) => ({ run: "r", unit: `u${n}` }))
-    expect(lineOf({ moving: [], ready: many })).toBe(
-      'idle with units ready to land: u0, u1, u2, u3, u4, u5, u6, u7 and 1 more; land them with orchestrate({ action: "land" }).',
+    expect(lineOf({ moving: [], accepted: many })).toBe(
+      'idle with units accepted to land: u0, u1, u2, u3, u4, u5, u6, u7 and 1 more; land them with orchestrate({ action: "land" }).',
     )
   })
 

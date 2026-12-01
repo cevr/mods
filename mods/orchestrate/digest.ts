@@ -3,7 +3,7 @@
 // rows, each with the `Digest:` line it carried; a land; a land's failed check, from the work plugin's notice. Pure:
 // the plugin (cmd/orchestrate/digest.ts) reads the clock, the host and the findings file, and appends each line.
 import { Array as Arr, Option } from "effect"
-import { DigestEvent, digestLineOf, type UnitVerdict, VERSION } from "@dotfiles/opencode-digest/event"
+import { DigestEvent, digestLineOf, VERSION } from "@dotfiles/opencode-digest/event"
 import { findingsRowsOf, type Lane } from "./tools.ts"
 import { stepOf } from "./step.ts"
 import { handBackOf } from "./unit-log.ts"

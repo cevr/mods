@@ -12,7 +12,7 @@ import { dockOf } from "./dock-frame.ts"
 export const DOCK_COUNT = "◆ 3 subagents"
 
 /** A worker's unit row under the dock's count: its title (a unit of its own), its track at build, its stage, last update and time. */
-export const dockRow = (title: string) => new RegExp(`^${title} +●──◆──○──○  build +.+ · \\d+s$`)
+export const dockRow = (title: string) => new RegExp(`^${title} +◆──○──○  implement +.+ · \\d+s$`)
 
 /** The dock in a frame's text (scenarios/dock-frame.ts). */
 const dock = (frame: string) => dockOf(frame.split("\n"))

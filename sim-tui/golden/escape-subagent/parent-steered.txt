@@ -35,6 +35,6 @@
  ↓ subagents                                                                                gpt-sim-model
  ────────────────────────────────────────────────────────────────────────────────────────────────────────
  ◆ 1 subagent
- Fix money parsing  ●──◆──○──○  build   Cents rounding checked · 20s
+ Fix money parsing  ◆──○──○  implement  Cents rounding checked · 20s
 
  ✓ Server  ○ UI  Theme  Tools  Experiments

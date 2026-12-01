@@ -32,7 +32,7 @@ function rows(frame: ReadonlyArray<string>): ReadonlyArray<string> {
 }
 
 /** A unit at build: its track, its stage word and the gap after it. */
-const BUILD = "●──◆──○──○  build   "
+const BUILD = "◆──○──○  implement  "
 /** The state words a row never says. */
 const WORDS = /(^|\s)(working|waiting|blocked|idle|cancelled|done|failed)(\s|$)/
 
@@ -97,7 +97,7 @@ describe.skipIf(!fork)("the live subagent rows in the Prime look (OPENCODE_DEV)"
   test("side by side: the worker running a command works, by the command's description; the one polling a file waits on its shell, for how long", kept.test(() => {
     const shown = rows(frames.shell)
     expect(shown.toSorted()).toEqual([
-      expect.stringMatching(/^Fix CSV quoting    ●──◆──○──○  waits on its shell \([\dms ]+\)$/),
+      expect.stringMatching(/^Fix CSV quoting    ◆──○──○  waits on its shell \([\dms ]+\)$/),
       expect.stringMatching(new RegExp(`^Fix money parsing  ${BUILD}Run the money tests · \\d+s$`)),
     ])
     for (const line of shown) expect(line).not.toMatch(WORDS)

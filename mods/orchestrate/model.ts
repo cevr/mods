@@ -911,8 +911,8 @@ export const idleLayer = (config: Pick<Config, "place" | "now">) =>
           const held = heldBack(state, yield* Clock.currentTimeMillis)
           if (held !== undefined) return notNudged(held)
           const resting = resumesAt(yield* sabbathNow, config.place) !== undefined
-          const units = resting ? { moving: [], ready: [] } : unitsOf(yield* runs.list, yield* steps.units(sessionID))
-          const gathered = units.moving.length === 0 && units.ready.length === 0 ? NO_HOLDS : yield* holds.of(sessionID)
+          const units = resting ? { moving: [], accepted: [] } : unitsOf(yield* runs.list, yield* steps.units(sessionID))
+          const gathered = units.moving.length === 0 && units.accepted.length === 0 ? NO_HOLDS : yield* holds.of(sessionID)
           const decided = yield* apply(sessionID, Nudge.make({ ...units, holds: gathered, resting })).pipe(Effect.result)
           if (decided._tag === "Failure") return notNudged(decided.failure)
           const nudged = decided.success.events.find((event) => event._tag === "Nudged")

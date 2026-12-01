@@ -185,7 +185,7 @@ seeded("Escape, nothing open, shows the parent's view, the subagent still runnin
     expect(isPicker(frames.parent)).toBe(false)
     // The dock counts the subagent and its row still works on its first answer.
     expect(joined(frames.parent)).toContain("1 subagent")
-    expect(joined(frames.parent)).toMatch(/Fix money parsing\s+●──◆──○──○\s+build\s+Reading the parser/)
+    expect(joined(frames.parent)).toMatch(/Fix money parsing\s+◆──○──○\s+implement\s+Reading the parser/)
   }),
 )
 
@@ -195,7 +195,7 @@ seeded("the message reaches the subagent once its turn ends, the parent still on
     expect(joined(frames["parent-steered"])).toContain(ASK)
     expect(joined(frames["parent-steered"])).not.toContain("back to parent")
     // The parent's dock row already shows the subagent answering the message.
-    expect(joined(frames["parent-steered"])).toMatch(/Fix money parsing\s+●──◆──○──○\s+build\s+Cents rounding checked/)
+    expect(joined(frames["parent-steered"])).toMatch(/Fix money parsing\s+◆──○──○\s+implement\s+Cents rounding checked/)
     expect(requests.slice(0, 2)).toEqual(["brief", "steer"])
   }),
 )

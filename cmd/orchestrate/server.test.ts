@@ -1367,22 +1367,28 @@ describe("an idle root with units to move or to land", () => {
       }),
     ))
 
-  test("ready units from the status plugin: each is ready to land at once, however few and however fresh; no cadence holds one", () =>
+  test("verify and accepted units from the status plugin: unverified legacy ready/verify nudges to verify, accepted nudges to land", () =>
     scenario(
       Effect.gen(function* () {
-        const ready = (units: ReadonlyArray<{ readonly unit: string; readonly since?: string; readonly cadence?: string }>) =>
-          start({ now: WEDNESDAY }, { ...world, runs: [{ name: "p5", units: [{ unit: "closure-flake", state: "merged abc1234" }, ...units.map((unit) => ({ ...unit, state: "ready" }))] }] })
+        const withUnits = (units: ReadonlyArray<{ readonly unit: string; readonly state: string; readonly since?: string; readonly verdict?: string; readonly cadence?: string }>) =>
+          start({ now: WEDNESDAY }, { ...world, runs: [{ name: "p5", units: [{ unit: "closure-flake", state: "merged abc1234" }, ...units] }] })
         const minutesAgo = (minutes: number) => new Date(stamp() - minutes * 60_000).toISOString().slice(0, 16) + "Z"
-        const one = yield* ready([{ unit: "hotfix", since: minutesAgo(1) }])
-        // An older run table's cadence is passed over: three wanted, one ready, it is still ready to land.
-        const slow = yield* ready([{ unit: "lexer", since: minutesAgo(5), cadence: "3 ready or 60 min" }])
-        const three = yield* ready([{ unit: "lexer" }, { unit: "parser" }, { unit: "docs" }])
-        for (const plugin of [one, slow, three]) yield* plugin.idle("root")
+        // Legacy "ready" without an accepted verdict reads as awaiting verify.
+        const legacy = yield* withUnits([{ unit: "hotfix", state: "ready", since: minutesAgo(1) }])
+        // Accepted verify units nudge to land immediately, ignoring any older cadence field.
+        const slow = yield* withUnits([{ unit: "lexer", state: "verify", verdict: "accepted r1", since: minutesAgo(5), cadence: "3 ready or 60 min" }])
+        const three = yield* withUnits([
+          { unit: "lexer", state: "verify", verdict: "accepted r1" },
+          { unit: "parser", state: "verify", verdict: "accepted r1" },
+          { unit: "docs", state: "verify", verdict: "accepted r1" },
+        ])
+        for (const plugin of [legacy, slow, three]) yield* plugin.idle("root")
         const LAND = 'land them with orchestrate({ action: "land" }).'
-        for (const plugin of [one, slow, three]) yield* plugin.complete
-        expect(one.nudges.map((nudge) => nudge.text)).toEqual([`idle with units ready to land: hotfix; ${LAND}`])
-        expect(slow.nudges.map((nudge) => nudge.text)).toEqual([`idle with units ready to land: lexer; ${LAND}`])
-        expect(three.nudges.map((nudge) => nudge.text)).toEqual([`idle with units ready to land: lexer, parser, docs; ${LAND}`])
+        const VERIFY = 'verify them with orchestrate({ action: "verify" }).'
+        for (const plugin of [legacy, slow, three]) yield* plugin.complete
+        expect(legacy.nudges.map((nudge) => nudge.text)).toEqual([`idle with units awaiting verify: hotfix; ${VERIFY}`])
+        expect(slow.nudges.map((nudge) => nudge.text)).toEqual([`idle with units accepted to land: lexer; ${LAND}`])
+        expect(three.nudges.map((nudge) => nudge.text)).toEqual([`idle with units accepted to land: lexer, parser, docs; ${LAND}`])
       }),
     ))
 
