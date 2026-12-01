@@ -253,6 +253,11 @@ export const processHoldAuthority = (version = HOLD_AUTHORITY_VERSION): HoldAuth
   return forVersion(shared, version)
 }
 
+/**
+ * How many times a failed read of the hold store goes again before the pool declares its holds unconfirmed. Each
+ * storage call is bounded by HOLD_STORE_RETRY_MS, so one read of a page takes at most 3 x 1 s.
+ */
+export const HOLD_READ_RETRIES = 2
 const unavailable = Clock.currentTimeMillis.pipe(Effect.map((now) => new HoldStoreUnavailable({ retryAt: now + HOLD_STORE_RETRY_MS })))
 const storeFailure = () => unavailable.pipe(Effect.flatMap(Effect.fail))
 const boundedStore = <A, E>(operation: Effect.Effect<A, E>) =>
@@ -326,7 +331,9 @@ const confirmedHolds = (storage: Storage, authority: ReturnType<typeof holdAutho
       if (!matches(key)) continue
       if (pending.retryAt > now) return yield* new HoldStoreUnavailable({ retryAt: pending.retryAt })
     }
-    const { snapshot, rawByKey } = yield* scanHolds(storage, prefix, now, exact)
+    // A read that timed out or failed goes again, at once, up to HOLD_READ_RETRIES times before the holds count as
+    // unconfirmed: a loaded host's one slow read holds no request.
+    const { snapshot, rawByKey } = yield* scanHolds(storage, prefix, now, exact).pipe(Effect.retry({ times: HOLD_READ_RETRIES }))
     for (const [key, pending] of authority.pending) {
       if (!matches(key)) continue
       let next = pending.next

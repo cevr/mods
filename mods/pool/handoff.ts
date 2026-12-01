@@ -31,7 +31,8 @@ export type HandoffInput = typeof HandoffInput.Type
 export const Handoff = Schema.TaggedUnion({
   Send: {},
   Prepare: { credentialID: Schema.String, cacheTTL: Schema.optionalKey(Schema.String) },
-  Held: { message: Schema.String },
+  // `retryAt`: when the hold names its end (an older pool names none: ask again after HOLD_STORE_RETRY_MS).
+  Held: { message: Schema.String, retryAt: Schema.optionalKey(Schema.Finite) },
 })
 export type Handoff = typeof Handoff.Type
 

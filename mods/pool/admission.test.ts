@@ -10,7 +10,7 @@
 //
 // Its rule, from the words: a request goes out only on a reading of the last
 // 30 minutes in its own period; then at or under the even line (99% spread
-// over the week, 5 points of leeway) it is ordinary; past it, only on the room
+// over the week's working time, 2% of it on the Sabbath, 5 points of leeway) it is ordinary; past it, only on the room
 // a confirmed recovery gave back (the line started again from the claim at
 // the week observed after it), and only while that room still holds one more
 // request's share (4% of the week) beside the shares already reserved on it,
@@ -26,6 +26,7 @@ import { dispatchPace } from "./pace.ts"
 import type { QuotaWindow } from "./quota.ts"
 import { awaitingObservation, type Claim, decideSpend, type Event, evolve, ObserveClaim, pacePlans, ReserveSpend, type ResetsState, reservationHolds, type Spend, WithdrawSpend } from "./resets.ts"
 import type { AccountStatus } from "./status.ts"
+import { plannedShare } from "./working-time.ts"
 
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
@@ -85,14 +86,15 @@ interface ModelState {
 
 // ── The model's rule ──
 
-const evenOf = (state: ModelState) => 0.99 * ((state.now - (state.readResetAt - WEEK)) / WEEK) + 0.05
+// Time runs over the week's working hours (working-time.ts `plannedShare`, the calendar the pace and this model share).
+const evenOf = (state: ModelState) => 0.99 * plannedShare(state.readResetAt - WEEK, state.readResetAt, state.now) + 0.05
 /** The recovery of the period the reading names, if any. */
 const recoveryOf = (state: ModelState) => Option.filter(state.recovery, (r) => r.at > state.readResetAt - WEEK)
 const lineOf = (state: ModelState) =>
   Option.match(recoveryOf(state), {
     onNone: () => evenOf(state),
     // A claim only adds room: its line is taken only above the even one.
-    onSome: (r) => Math.max(evenOf(state), r.from + (0.99 - r.from) * ((state.now - r.at) / (state.readResetAt - r.at)) + 0.05),
+    onSome: (r) => Math.max(evenOf(state), r.from + (0.99 - r.from) * plannedShare(r.at, state.readResetAt, state.now) + 0.05),
   })
 /** The week as far as the pool may know it: the reading, plus the reserved shares the reading's rise since the recovery does not cover. */
 const knownOf = (state: ModelState) =>

@@ -35,6 +35,7 @@ import {
   shareOf,
 } from "./resets.ts"
 import type { AccountStatus } from "./status.ts"
+import { plannedShare } from "./working-time.ts"
 
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
@@ -340,20 +341,20 @@ describe("a Fable reset", () => {
 })
 
 describe("the pace's line", () => {
-  test("with no plan it is the even line; a claim starts it again from the week observed after the claim", () => {
+  test("with no plan it is the working-time line; a claim starts it again from the week observed after the claim", () => {
     const resetAt = T0 + 6 * DAY
     for (const elapsed of [0, 1, 3, 6.9]) {
       const now = resetAt - WEEK + elapsed * DAY
-      expect(lineOf(resetAt, now, undefined)).toBeCloseTo(0.99 * (elapsed / 7) + 0.05)
-      expect(lineOf(resetAt, now, {})).toBeCloseTo(0.99 * (elapsed / 7) + 0.05)
+      expect(lineOf(resetAt, now, undefined)).toBeCloseTo(0.99 * plannedShare(resetAt - WEEK, resetAt, now) + 0.05)
+      expect(lineOf(resetAt, now, {})).toBeCloseTo(0.99 * plannedShare(resetAt - WEEK, resetAt, now) + 0.05)
     }
     // A claim on day one observed at 30%: the line starts there, and spends the rest evenly to the reset.
     const claimAt = resetAt - 6 * DAY
     expect(lineOf(resetAt, claimAt, { rebase: { at: claimAt, from: 0.3 } })).toBeCloseTo(0.35)
-    expect(lineOf(resetAt, claimAt + 3 * DAY, { rebase: { at: claimAt, from: 0.3 } })).toBeCloseTo(0.3 + 0.69 / 2 + 0.05)
+    expect(lineOf(resetAt, claimAt + 3 * DAY, { rebase: { at: claimAt, from: 0.3 } })).toBeCloseTo(0.3 + 0.69 * plannedShare(claimAt, resetAt, claimAt + 3 * DAY) + 0.05)
     // One that left the week at 0, under the week's own line then, adds no room and takes none: the line stays the even one.
-    expect(lineOf(resetAt, claimAt, { rebase: { at: claimAt, from: 0 } })).toBeCloseTo(0.99 / 7 + 0.05)
-    expect(lineOf(resetAt, claimAt + 3 * DAY, { rebase: { at: claimAt, from: 0 } })).toBeCloseTo(0.99 * (4 / 7) + 0.05)
+    expect(lineOf(resetAt, claimAt, { rebase: { at: claimAt, from: 0 } })).toBeCloseTo(0.99 * plannedShare(resetAt - WEEK, resetAt, claimAt) + 0.05)
+    expect(lineOf(resetAt, claimAt + 3 * DAY, { rebase: { at: claimAt, from: 0 } })).toBeCloseTo(0.99 * plannedShare(resetAt - WEEK, resetAt, claimAt + 3 * DAY) + 0.05)
   })
 
   test("plans: a reset in hand moves no line; only a claim its own readings observed giving back the week re-bases its account", () => {

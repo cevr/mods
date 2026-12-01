@@ -5,6 +5,7 @@ import { decideClaim, type ClaimOption, type ClaimSituation } from "./claim-rule
 import { NO_INFLIGHT, poolPace } from "./pace.ts"
 import { claimRequestID, effectOf, pacePlans, staleReason, type Claim } from "./resets.ts"
 import { lineOf } from "./weekly-pace.ts"
+import { plannedShare } from "./working-time.ts"
 import type { AccountStatus } from "./status.ts"
 
 const now = Date.parse("2026-11-25T19:00:00Z")
@@ -67,7 +68,7 @@ test("a known Anthropic credit schedules existing quota before redemption but ca
   const fresh = account()
   const plans = pacePlans("claude", [fresh], [], now, [], true)
   expect(plans.a?.capacity?.extra).toBe(0.99)
-  expect(lineOf(now + 3.5 * day, now, plans.a)).toBeCloseTo(1.04)
+  expect(lineOf(now + 3.5 * day, now, plans.a)).toBeCloseTo(1.98 * plannedShare(now - 3.5 * day, now + 3.5 * day, now) + 0.05)
   expect(poolPace([fresh], now, NO_INFLIGHT, "claude-opus-4-6", plans)).toMatchObject({ ok: true, admission: "ordinary", eligible: ["a"] })
   expect(poolPace([account(1)], now, NO_INFLIGHT, "claude-opus-4-6", plans).ok).toBe(false)
 })

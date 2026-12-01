@@ -1,4 +1,4 @@
-import { DateTime, Effect, Option, Schema } from "effect"
+import { Clock, DateTime, Duration, Effect, Option, Schema } from "effect"
 import { formatNotificationTime } from "@dotfiles/decider/notification-time"
 import { HoldReason } from "./pace.ts"
 
@@ -53,6 +53,30 @@ export const refuseSend = (event: SendHook, held: SendHold): Effect.Effect<void>
     return Effect.die(new Error(reason))
   return Effect.sync(() => { Object.assign(event, { refuse: { ...held, reason } }) })
 }
+
+/**
+ * The kinds of request the host has no Step to hold (a compaction, a tool's one-shot generation): a pool hold makes
+ * such a request wait in its own hook until the hold's time and then ask again, so it is slow, never failed. A title
+ * is best effort and fails as before; a primary is held on its Step.
+ */
+export const waitsInHook = (kind: string): boolean => kind === "compaction" || kind === "generate"
+
+/** The shortest wait before a held request asks again, so a hold that names no later time is not asked in a loop. */
+export const HOLD_WAIT_MIN_MS = 1000
+
+/**
+ * Asks `ask` until it admits: an answer of some time (held until then) waits until it (at least `HOLD_WAIT_MIN_MS`)
+ * and asks again; none admits. The wait is interruptible, so the session's stop ends it.
+ */
+export const untilAdmitted = <E, R>(ask: Effect.Effect<Option.Option<number>, E, R>): Effect.Effect<void, E, R> =>
+  Effect.gen(function* () {
+    let held = yield* ask
+    while (Option.isSome(held)) {
+      const now = yield* Clock.currentTimeMillis
+      yield* Effect.sleep(Duration.millis(Math.max(held.value - now, HOLD_WAIT_MIN_MS)))
+      held = yield* ask
+    }
+  })
 
 /** Used only when routing sees the new host's primary Step capability. */
 export const deferRoute = (event: SendHook, held: SendHold): Effect.Effect<void> =>

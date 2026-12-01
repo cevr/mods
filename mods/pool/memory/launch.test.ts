@@ -4,6 +4,7 @@ import { TestClock } from "effect/testing"
 import { PoolId } from "../account-pool.ts"
 import * as Model from "../model.ts"
 import * as Lease from "../lease.ts"
+import { lineOf } from "../weekly-pace.ts"
 import { Peers, PeerUnreachable } from "../service.ts"
 import * as Fleet from "./fleet.ts"
 import * as Ledger from "./ledger.ts"
@@ -15,6 +16,8 @@ import * as Resets from "./resets.ts"
 const NOW = Date.parse("2026-11-25T19:00:00Z")
 const HOUR = 3_600_000
 const WEEK = 7 * 24 * 3_600_000
+// Ten points under the spend-evenly line at NOW (over the week's working time, working-time.ts): room for one 5% worker, not three.
+const USED = lineOf(NOW + WEEK / 2, NOW) - 0.1
 const ANTHROPIC = PoolId.make("anthropic")
 
 it.effect("Mac and Workbox negotiate one remaining launch slot, including restart and idempotent retry", () => Effect.gen(function* () {
@@ -96,7 +99,7 @@ const unpacedWorld = Effect.gen(function* () {
     const externals = Layer.mergeAll(
       network, Layer.succeed(Lease.Leases, Lease.make({ quietMs: 0 })),
       Logins.layer({ connections: new Map([[ANTHROPIC, [{ type: "credential", method: "oauth", id: "a", label: "Claude" }]]]), marks: [] }),
-      Quota.layer(new Map([[ANTHROPIC, new Map([["a", { at: NOW, windows: [{ name: "5h", utilization: 0.1, resetAt: NOW + HOUR }, { name: "7d", utilization: 0.45, resetAt: NOW + WEEK / 2 }] }]])]]), new Map()),
+      Quota.layer(new Map([[ANTHROPIC, new Map([["a", { at: NOW, windows: [{ name: "5h", utilization: 0.1, resetAt: NOW + HOUR }, { name: "7d", utilization: USED, resetAt: NOW + WEEK / 2 }] }]])]]), new Map()),
       Ledger.layer(), Fleet.layer(entries), Resets.layer(), Owner.layer(Owner.empty()),
     )
     const services = yield* Layer.build(Model.layer({ cacheLifeMs: HOUR, ...config }).pipe(Layer.provide(externals)))
@@ -115,7 +118,7 @@ it.effect("a launch on a provider this host does not pace is reserved for the pe
   yield* TestClock.setTime(NOW)
   const { bootA, b, launch } = yield* unpacedWorld
   const a = yield* bootA
-  // On its readings alone B has room for one more worker: 45% used plus its own 5% stays under the line.
+  // On its readings alone B has room for one more worker: USED plus its own 5% stays under the line.
   expect(yield* b.pace("sim", "sim-model")).toMatchObject({ ok: true, measured: true })
   for (const launchID of ["first", "second", "first"]) expect(yield* launch(a, launchID)).toMatchObject({ ok: true, measured: false })
   const starts = (yield* a.report).starts
@@ -125,7 +128,7 @@ it.effect("a launch on a provider this host does not pace is reserved for the pe
     { id: "a:second", providerID: "sim", model: "sim-model", unpaced: true, at: NOW },
   ])
   expect(yield* a.fleet).toMatchObject({ host: "a", starts: 2 })
-  // B's next worker is held by A's two: 45% used, plus B's 5% estimate each over one account and its own 5%, past the line.
+  // B's next worker is held by A's two: USED, plus B's 5% estimate each over one account and its own 5%, past the line.
   const held = yield* b.reserveLaunch({ providerID: "sim", model: "sim-model", sessionID: "parent", launchID: "third" })
   expect(held).toMatchObject({ ok: false, measured: true })
   expect(held.reason).toContain("plus 10.0% of the week counted for 2 agents started in the last 10 min")
