@@ -187,11 +187,18 @@ const ago = (ms: number) =>
     Match.orElse((minutes) => `${Math.floor(minutes / 60)} h ago`),
   )
 
-/** A login's head line: open, or held and why. */
+/** Whether a login's first read has not answered yet: its state (open, held, or host not set up) is not yet known. */
+const unread = (login: Login) =>
+  !login.signedOut && Option.isNone(login.reading) && Option.isNone(login.notRead) && Option.isNone(login.unavailable)
+
+/** A login's head line: open, reading (until its first read answers), or held and why. */
 const headOf = (login: Login, now: number) => {
   if (login.signedOut) return `held: needs a sign-in (bun cmd/pool/signin.ts agy:${login.label})`
   return Option.match(fullUntil(login, now), {
-    onNone: () => "open",
+    onNone: () => {
+      if (unread(login)) return "reading…"
+      return "open"
+    },
     onSome: (until) => `held until ${formatNotificationTime(until)}: quota used up`,
   })
 }
@@ -214,7 +221,7 @@ const reportRows = (logins: ReadonlyArray<Login>, now: number): ReadonlyArray<st
   logins.flatMap((login) => [
     `agy / ${login.label} · ${headOf(login, now)}${Match.value(login.running).pipe(Match.when(0, () => ""), Match.orElse((count) => ` · ${count} running`))}`,
     ...Option.match(login.reading, {
-      onNone: () => [`  usage not read${Option.match(login.notRead, { onNone: () => " yet", onSome: (why) => `: ${why}` })}`],
+      onNone: () => Option.match(login.notRead, { onNone: () => [], onSome: (why) => [`  usage not read: ${why}`] }),
       onSome: (reading) => [
         ...reading.windows.map(
           (window) =>
