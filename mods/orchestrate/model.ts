@@ -63,7 +63,7 @@ import {
 import { descriptionOf, type Drift, noteOf, stepOf } from "./skill-drift.ts"
 import { FLEET_DESCRIPTION, findingsOf, type FleetOutcome, fleetLineOf } from "./fleet.ts"
 import { handBackOf, startOf, type Transition, unitDirsIn } from "./unit-log.ts"
-import { isStep } from "./described.ts"
+import { AGY, isStep } from "./described.ts"
 import {
   type CodexNeverImplements,
   FinishSubagent,
@@ -239,7 +239,8 @@ export const layer = (config: Config) =>
 
       const handBack = Effect.fn("Orchestrate.handBack")(function* ({ sessionID }: { readonly sessionID: string }) {
         const agent = yield* sessions.agentOf(sessionID)
-        if (agent === undefined || !isStep(agent)) return
+        // A step's child, or an agy worker's (which runs as the step its hand-back line names).
+        if (agent === undefined || (!isStep(agent) && agent !== AGY)) return
         const parent = yield* sessions.parentOf(sessionID)
         if (parent === undefined) return
         const said = handBackOf(agent, yield* sessions.lastWordsOf(sessionID))
@@ -465,6 +466,9 @@ export const layer = (config: Config) =>
         const childLatched = child === undefined ? undefined : yield* sessions.latchOf(child)
         const routed = routeOf({ ...base, ...(childAgent ? { childAgent } : {}) })
         const policy = roleModels(routed.agent)
+        // An agy worker runs on agy's own quota: the plugin holds it (the Sabbath, its quota, four running), so no
+        // pool pace asks about the parent's model for it.
+        const external = routed.agent === AGY
         // Fast asked by its field or by naming a fast mode: from here the start names that mode's standard model.
         const fastAsk = yield* fastAskOf(
           call.sessionID,
@@ -503,7 +507,7 @@ export const layer = (config: Config) =>
         const inherited = runsOn === undefined ? undefined : formatRef(runsOn)
         // A new agent's pace; over the Sabbath only its model, for the latch.
         const paced =
-          child === undefined
+          child === undefined && !external
             ? resting
               ? { ref: parseModel(model) ?? (yield* models.base(call.sessionID, routed.agent)), hold: undefined, asked: {} }
               : yield* paceOf(call.sessionID, routed.agent, model)
@@ -511,7 +515,7 @@ export const layer = (config: Config) =>
         // A follow-up asks its model's pace too: held, it is refused with when it opens (its requests would be held at
         // the pool's dispatch anyway). It counts no new start: its child keeps its model.
         // Only the pool's pace: a Codex follow-up keeps the Codex admission's own boundary.
-        const following = Option.filter(Option.fromUndefinedOr(child), () => !resting)
+        const following = Option.filter(Option.fromUndefinedOr(child), () => !resting && !external)
         const followed = yield* Option.match(following, {
           onNone: () => Effect.succeed(Option.none<Effect.Success<ReturnType<typeof paceOf>>>()),
           onSome: () => followUpOf(call.sessionID, routed.agent, model),
@@ -940,9 +944,11 @@ export const verdictLayer = Layer.effect(
     })
 
     const handBack = Effect.fn("Verdicts.handBack")(function* (sessionID: string) {
-      if ((yield* sessions.agentOf(sessionID)) !== "verifier") return
+      const agent = yield* sessions.agentOf(sessionID)
+      // A verifier, Claude's or an agy worker's: either one's verdict line is taken alike.
+      if (agent !== "verifier" && agent !== AGY) return
       const words = yield* sessions.lastWordsOf(sessionID)
-      const said = handBackOf("verifier", words)
+      const said = Option.getOrUndefined(Option.filter(Option.fromUndefinedOr(handBackOf(agent, words)), (line) => line.role === "verifier"))
       if (said === undefined || said.verdict !== "accepted") return
       const key = `${sessionID}\n${words ?? ""}`
       if (published.has(key)) return

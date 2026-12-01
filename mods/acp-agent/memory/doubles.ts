@@ -81,13 +81,16 @@ export const layer = (seen: Seen, script: ReadonlyArray<TurnEnd>, gate: Effect.E
             conversationId: "conv-1",
             model: "gemini-test",
             tier: Option.some("Pro"),
-            prompt: (text: string) =>
+            prompt: (text: string, onText: (delta: string) => Effect.Effect<void> = () => Effect.void) =>
               Effect.gen(function* () {
                 yield* Ref.update(seen.prompts, (all) => [...all, text])
                 yield* gate
                 const index = yield* Ref.getAndUpdate(next, (n) => n + 1)
-                return Option.getOrElse(Arr.get(script, Math.min(index, script.length - 1)), () => done("", 0, 0))
+                const end = Option.getOrElse(Arr.get(script, Math.min(index, script.length - 1)), () => done("", 0, 0))
+                yield* Effect.when(onText(end.text), Effect.succeed(end.text !== ""))
+                return end
               }),
+            cancel: Effect.void,
           }
         }),
     }),
@@ -107,6 +110,7 @@ export const around = (seen: Seen) => {
           Effect.map((n) => ({ sessionID: `ses_child${n}`, directory: Option.getOrElse(directory, () => "/lane") })),
         ),
       deliver: (delivery) => Ref.update(seen.deliveries, (all) => [...all, delivery]),
+      info: (sessionID) => Effect.succeed({ directory: "/lane", title: `child ${sessionID}` }),
     }),
   )
   const pool = Layer.succeed(

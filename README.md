@@ -1478,13 +1478,29 @@ program shrinks.
 
 ## agy workers
 
-`mods/acp-agent` runs agy (the Antigravity CLI) as a background worker over
-the Agent Client Protocol; its plugin is `cmd/acp-agent`, and its one tool is
-`acp_agent` (`{ action: "start", description, prompt }`, `stop`, `list`). The
-fork's subagent tool takes only OpenCode agents, so agy gets its own tool with
-the same handle shape: a start answers at once with the worker's session id,
-and the worker's answer reaches its parent later as a `<background-result
-kind="subagent">` letter.
+`mods/acp-agent` runs agy (the Antigravity CLI) as a worker over the Agent
+Client Protocol; its plugin is `cmd/acp-agent`. On a fork that offers the
+external agent seam (`ctx.agent.external`), the plugin registers the agent
+`agy`: `subagent({ agent: "agy", description, prompt })` makes a child session
+like any subagent's (its row, stop, follow-ups by `sessionID`, the
+`<background-result kind="subagent">` letter), and each turn of that child runs
+on the plugin: one agy conversation per child, kept for its next turn, its
+`agent_message_chunk`s streamed as the child's reply, a stop sending
+`session/cancel` and ending its process group. A hold (below) is the step's
+routing hold, published before any text, never an error. The tool `acp_agent`
+(`{ action: "start", description, prompt }`, `stop`, `list`) stays, on every
+fork; its start runs the same turn path and answers at once with the worker's
+session id, the answer reaching the parent later as a letter.
+
+- **Every role.** Orchestrate takes an agy worker as any role: an
+  implementor or verifier start on agent `agy` is read by its description
+  (`implementor <unit> r<N> — … (lane: …)`, `verifier <batch> r<N>`) as that
+  step, opened with that step's protocol, its unit moved and its hand-back
+  line (a verifier's verdict too) taken as a Claude step's. A `planner <unit>
+  r<N> — <purpose>` start is a planning unit: outside the unit machine (no
+  lane, receipts, ready, land or verify), its product the file its brief
+  names. An agy start never waits on the Claude pool's pace; the plugin's
+  holds govern it.
 
 - **Its one tool.** At load the plugin writes the worker's agy home (the
   state folder's `opencode-acp-agent`): the agent `ergo-worker` with the
@@ -1508,7 +1524,8 @@ kind="subagent">` letter.
   ended at the next load, by the wake registry's process contract.
 
 `tests/acp-agent.test.ts` drives it in real OpenCode with a fake agy
-(`scenarios/fake-agy.ts`); `ACP_REAL=1` runs `scenarios/acp-agent.ts` on the
+(`scenarios/fake-agy.ts`), and `tests/agy-subagent.test.ts` (`scenarios/agy-subagent.ts`)
+drives `subagent({ agent: "agy" })` on a fork with the seam; `ACP_REAL=1` runs `scenarios/acp-agent.ts` on the
 real agy.
 
 ## Pool

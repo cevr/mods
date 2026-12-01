@@ -8,7 +8,7 @@
 import { describe, expect, test } from "bun:test"
 import { readFileSync, realpathSync } from "node:fs"
 import { dirname, join } from "node:path"
-import { Array as Arr, Clock, DateTime, Deferred, Effect, Fiber, FiberSet, Layer, Match, Option, Queue, Schema, Stream } from "effect"
+import { Array as Arr, Clock, DateTime, Deferred, Effect, Fiber, FiberSet, Layer, Match, Option, Predicate, Queue, Schema, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { RESTART_NOTICE } from "@dotfiles/opencode-orchestrate/restart-hold"
 import { Hold, Phase } from "../../mods/kernel/child-lifecycle.ts"
@@ -1736,6 +1736,34 @@ describe("a verifier's verdict and a root's compaction, with no machine", () => 
         yield* plugin.idle("ses_w")
         yield* plugin.complete
         expect(fleet).toEqual([{ report: "/run/batch-2-findings.md", batch: "batch-2" }])
+      }),
+    ))
+
+  test("agy runs every role: a verifier, implementor or planner start on agent agy is accepted on agy with no pace hold, a new step's prompt opens with its protocol, and an agy verifier's accepted verdict is taken as a Claude verifier's", () =>
+    scenario(
+      Effect.gen(function* () {
+        const fleet: Array<FleetTest.Asked> = []
+        const sessions = steps({ ses_g: { agent: "agy", lastWords: "verifier batch-5 r1: accepted /run/batch-5-findings.md", directory: "/checkouts/dotfiles" } })
+        // The pool holds the parent's model: a Claude step would latch, an agy worker runs on agy's own quota.
+        const retryAt = Date.parse("2026-12-02T18:00:00Z")
+        const plugin = yield* start({ now: WEDNESDAY }, { sessions, fleet, model: { providerID: "anthropic", id: "claude-opus" }, pool: { anthropic: { ok: false, measured: true, reason: "over the weekly line", retryAt } } })
+        const asks = [
+          { agent: "agy", description: "verifier batch-5 r1", prompt: "verify it", background: true },
+          { agent: "agy", description: "implementor alpha r1 — build it (lane: /x/alpha)", prompt: "build it", background: true },
+          { agent: "agy", description: "planner routing r1 — a routing plan", prompt: "plan it", background: true },
+        ]
+        const called = []
+        for (const ask of asks) called.push(yield* plugin.call("subagent", "root", ask))
+        // None refused, each on agy, none given a model or held into a latch.
+        expect(called.filter((call) => Predicate.isNotUndefined(call.refused))).toEqual([])
+        expect(called.map((call) => call.input)).toMatchObject(asks.map((ask) => ({ agent: "agy", description: ask.description })))
+        expect(called.map((call) => ["model", "sessionID"].some((key) => Object.hasOwn(Object(call.input), key)))).toEqual([false, false, false])
+        const prompts = called.map((call) => Schema.decodeUnknownSync(Schema.Struct({ prompt: Schema.String }))(call.input).prompt)
+        expect([definitions.verifier.system, definitions.implementor.system, "plan it"].map((head, at) => Option.exists(Arr.get(prompts, at), (prompt) => prompt.startsWith(head)))).toEqual([true, true, true])
+        yield* plugin.finish({ input: asks[0], status: "completed", result: { metadata: { sessionID: "ses_g", status: "running" } } })
+        yield* plugin.idle("ses_g")
+        yield* plugin.complete
+        expect(fleet).toEqual([{ report: "/run/batch-5-findings.md", batch: "batch-5" }])
       }),
     ))
 

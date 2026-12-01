@@ -12,11 +12,11 @@
 // sign-in every SIGN_IN_TICK_MS), and once more at once after a turn used up
 // its quota. A reading is kept in memory, and the
 // pool's report and panel answer from it without waiting.
-import { Array as Arr, Clock, Context, Deferred, Duration, Effect, Exit, FiberMap, FiberSet, Layer, Option, Ref, Schema, Semaphore } from "effect"
+import { Array as Arr, Clock, Context, Deferred, Duration, Effect, Exit, FiberMap, FiberSet, Layer, Option, Ref, Schema, Scope, Semaphore } from "effect"
 import { KNOWLTON, type Place } from "@dotfiles/decider/sabbath"
 import { admit, Admission, QUOTA_RECHECK_MS } from "./admission.ts"
 import { type Account, accountsOf, type Login, pacedGroup, READ_EVERY_MS, reportLines, SIGN_IN_TICK_MS, type Window } from "./logins.ts"
-import { type AgentFailed, AgyCli, Agents, Cells, EvenPace, type Conversation, LoginHomes, PoolQuota, Sessions, type SessionFailed, type TurnEnd, UsageLog, UsageRead } from "./service.ts"
+import { type AgentFailed, AgyCli, type NeedsSignIn, Agents, Cells, EvenPace, type Conversation, LoginHomes, PoolQuota, Sessions, type SessionFailed, type TurnEnd, UsageLog, UsageRead } from "./service.ts"
 import type { Call, Reply } from "./spool.ts"
 import { Outcome, outcomeOf, tokensOf } from "./turn.ts"
 import { reportLine } from "./usage.ts"
@@ -62,6 +62,45 @@ interface Worker {
   readonly conversation: Option.Option<string>
   /** The login it runs on, once placed. */
   readonly login: Option.Option<string>
+  /** Its child session's folder, where agy runs. */
+  readonly directory: string
+  /** Started by the host's subagent tool (the external agent "agy"): the host hands its reply to the parent. */
+  readonly external: boolean
+}
+
+/** A child's agy conversation, kept from one turn to the next, with the scope that holds its process group. */
+interface Kept {
+  readonly conversation: Conversation
+  readonly scope: Scope.Closeable
+  readonly label: string
+}
+
+/** The tokens a turn's prompts used. */
+interface Spent {
+  readonly input: number
+  readonly output: number
+}
+
+/** What a turn came to: its outcome and the tokens it used. */
+interface Ran {
+  readonly outcome: Outcome
+  readonly spent: Spent
+}
+
+/** How a turn meets a hold and writes its reply: the host's (an external agent's turn), or a start's own row. */
+export interface TurnHooks {
+  /** Holds the turn until `until` (epoch ms), saying why; called before any text. */
+  readonly hold: (reason: string, until: number) => Effect.Effect<void>
+  readonly text: (delta: string) => Effect.Effect<void>
+}
+
+/** One turn of the external agent: the child session, its parent, the prompt, and the host's channels. */
+export interface TurnInput {
+  readonly sessionID: string
+  readonly parent: Option.Option<string>
+  readonly prompt: string
+  readonly text: (delta: string) => Effect.Effect<void>
+  readonly hold: (reason: string, until: number) => Effect.Effect<void>
 }
 
 /** What is known of a login between reads. */
@@ -82,6 +121,8 @@ export class Workers extends Context.Service<
   Workers,
   {
     readonly start: (input: StartInput) => Effect.Effect<Started, SessionFailed>
+    /** One turn of a child session the host's subagent tool started on the external agent "agy"; what it used. */
+    readonly turn: (input: TurnInput) => Effect.Effect<{ readonly inputTokens: number; readonly outputTokens: number }, { readonly message: string }>
     readonly stop: (parent: string, sessionID: string) => Effect.Effect<string>
     readonly list: (parent: string) => Effect.Effect<ReadonlyArray<Row>>
     /** Whether this instance runs the worker a call came from: only that instance answers it (the server loads the plugin once per folder). */
@@ -128,6 +169,9 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
       const workers = yield* Ref.make(new Map<string, Worker>())
       const known = yield* Ref.make(new Map<string, Known>())
       const fibers = yield* FiberMap.make<string>()
+      const kept = yield* Ref.make(new Map<string, Kept>())
+      // The kept conversations end with the plugin.
+      yield* Effect.addFinalizer(() => Effect.flatMap(Ref.get(kept), (map) => Effect.forEach(map.keys(), close, { discard: true })))
       const background = yield* FiberSet.make()
       // One placement at a time, so two starts never both take the last room; one read round at a time.
       const gate = yield* Semaphore.make(1)
@@ -203,8 +247,12 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
       /** The decision after reading the logins' usage that is due. */
       const decide = Effect.andThen(refresh(Option.none()), judge)
 
-      /** Wait until the worker is admitted, then take its login and a running slot in one step; the login's label. */
-      const claim = (sessionID: string): Effect.Effect<string> =>
+      /**
+       * Wait until the worker is admitted, then take its login and a running slot in one step; the login's label. Each
+       * hold goes through `hooks.hold` (an external agent's turn shows it as the step's routing hold), and ends early
+       * when a worker ends or a login changes.
+       */
+      const claim = (sessionID: string, hooks: TurnHooks): Effect.Effect<string> =>
         Effect.gen(function* () {
           const waiting = yield* Ref.get(freed)
           const decision = yield* gate.withPermits(1)(
@@ -217,9 +265,9 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
           )
           if (decision._tag === "Admitted") return decision.label
           const now = yield* Clock.currentTimeMillis
-          const until = Option.getOrElse(Option.fromUndefinedOr(decision.until), () => now + QUOTA_RECHECK_MS)
-          yield* Effect.raceFirst(Effect.sleep(Duration.millis(Math.max(until - now, 1_000))), Deferred.await(waiting))
-          return yield* claim(sessionID)
+          const until = Math.max(Option.getOrElse(Option.fromUndefinedOr(decision.until), () => now + QUOTA_RECHECK_MS), now + 1_000)
+          yield* Effect.raceFirst(hooks.hold(decision.reason, until), Deferred.await(waiting))
+          return yield* claim(sessionID, hooks)
         })
 
       const count = Effect.fn("AcpWorkers.count")(function* (sessionID: string, conversation: Conversation, end: TurnEnd) {
@@ -227,77 +275,167 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
         yield* Effect.forEach(Option.toArray(end.usage), (said) => usage.add({ at, sessionID, model: conversation.model, tokens: tokensOf(said) }), { discard: true })
       })
 
-      const exhausted = Effect.fn("AcpWorkers.exhausted")(function* (sessionID: string, label: string, outcome: Extract<Outcome, { _tag: "Exhausted" }>) {
+      const exhausted = Effect.fn("AcpWorkers.exhausted")(function* (sessionID: string, label: string, outcome: Extract<Outcome, { _tag: "Exhausted" }>, hooks: TurnHooks) {
         const now = yield* Clock.currentTimeMillis
         const until = Option.getOrElse(Option.fromUndefinedOr(outcome.resetAt), () => now + QUOTA_RECHECK_MS)
         const quota = yield* usage.quota
         yield* usage.setQuota({ ...quota, outUntil: until, lastReset: until })
         yield* know(label, (was) => ({ ...was, exhaustedUntil: Option.some(until) }))
         yield* pool.record(outcome.text)
-        yield* update(sessionID, { state: "held", note: `agy's quota on ${label} is used up; held until its reset` })
+        const note = `agy's quota on ${label} is used up; held until its reset`
+        yield* update(sessionID, { state: "held", note })
         // The share and refresh time as agy says them now, at once, whatever the last read's age.
         yield* refresh(Option.some(label))
-        yield* Effect.sleep(Duration.millis(Math.max(until - now, 1_000)))
+        yield* hooks.hold(note, Math.max(until, now + 1_000))
         yield* update(sessionID, { state: "running", note: "quota back; going on" })
       })
 
-      /** Prompt until a turn ends done or failed; a quota end holds, then prompts GO_ON. */
-      const turns = (sessionID: string, label: string, conversation: Conversation, text: string): Effect.Effect<Outcome, AgentFailed> =>
+      /** Prompt until a turn ends done or failed, adding up its tokens; a quota end holds, then prompts GO_ON. */
+      const turns = (sessionID: string, label: string, conversation: Conversation, text: string, hooks: TurnHooks, spent: Ref.Ref<Spent>): Effect.Effect<Outcome, AgentFailed> =>
         Effect.gen(function* () {
-          const end = yield* conversation.prompt(text)
+          const end = yield* conversation.prompt(text, hooks.text)
           yield* count(sessionID, conversation, end)
+          yield* Effect.forEach(Option.toArray(end.usage), (said) => Ref.update(spent, (was) => ({ input: was.input + tokensOf(said).input, output: was.output + tokensOf(said).output })), { discard: true })
           const outcome = outcomeOf(end.stopReason, end.text, end.error, yield* Clock.currentTimeMillis)
           if (outcome._tag !== "Exhausted") return outcome
-          yield* exhausted(sessionID, label, outcome)
-          return yield* turns(sessionID, label, conversation, GO_ON)
+          yield* exhausted(sessionID, label, outcome, hooks)
+          return yield* turns(sessionID, label, conversation, GO_ON, hooks, spent)
         })
+
+      /** End a kept conversation: agy's session/cancel, then its process group (the scope's end). */
+      const close = (sessionID: string) =>
+        Effect.gen(function* () {
+          const was = Option.fromUndefinedOr((yield* Ref.get(kept)).get(sessionID))
+          yield* Ref.update(kept, (map) => {
+            const next = new Map(map)
+            next.delete(sessionID)
+            return next
+          })
+          yield* Effect.forEach(Option.toArray(was), (one) => Effect.andThen(one.conversation.cancel, Scope.close(one.scope, Exit.void)), { discard: true })
+        })
+
+      /** The child's agy conversation: the one kept from its last turn, else a new one on `label`, kept for its next. */
+      const conversationOf = (sessionID: string, label: string, cwd: string): Effect.Effect<Kept, AgentFailed | NeedsSignIn> =>
+        Effect.gen(function* () {
+          const had = Option.fromUndefinedOr((yield* Ref.get(kept)).get(sessionID))
+          if (Option.isSome(had)) return had.value
+          const scope = yield* Scope.make()
+          const conversation = yield* agents.open({ cwd, home: homes.home(label) }).pipe(
+            Scope.provide(scope),
+            Effect.onError(() => Scope.close(scope, Exit.void)),
+          )
+          const made: Kept = { conversation, scope, label }
+          yield* Ref.update(kept, (map) => new Map(map).set(sessionID, made))
+          return made
+        })
+
+      /**
+       * One turn of a worker's child session, the one path every worker runs on (an external agent's turn, an
+       * acp_agent start): admitted (holding through `hooks` until it is), on its kept conversation or a new one on the
+       * login it is placed on, its reply streamed through `hooks.text`. A login whose home turns out to have no sign-in
+       * is held for one and the turn placed again. A stop ends its conversation.
+       */
+      const runTurn = (sessionID: string, prompt: string, cwd: string, hooks: TurnHooks): Effect.Effect<Ran, AgentFailed> => {
+        const once: Effect.Effect<Ran, AgentFailed> = Effect.gen(function* () {
+          const placed = yield* claim(sessionID, hooks)
+          const label = Option.getOrElse(Option.map(Option.fromUndefinedOr((yield* Ref.get(kept)).get(sessionID)), (one) => one.label), () => placed)
+          yield* pool.started(sessionID)
+          const turn = Effect.gen(function* () {
+            const { conversation } = yield* conversationOf(sessionID, label, cwd)
+            const quota = yield* usage.quota
+            yield* Effect.forEach(Option.toArray(conversation.tier), (tier) => usage.setQuota({ ...quota, tier }), { discard: true })
+            yield* update(sessionID, { model: conversation.model, conversation: Option.some(conversation.conversationId), login: Option.some(label), note: `working on ${label}` })
+            const spent = yield* Ref.make<Spent>({ input: 0, output: 0 })
+            const outcome = yield* turns(sessionID, label, conversation, prompt, hooks, spent).pipe(Effect.tapError(() => close(sessionID)))
+            return { outcome, spent: yield* Ref.get(spent) }
+          })
+          return yield* turn.pipe(
+            Effect.ensuring(Effect.andThen(pool.ended(sessionID), wake)),
+            Effect.catchTag("NeedsSignIn", () =>
+              Effect.gen(function* () {
+                yield* know(label, (was) => ({ ...was, signedOut: true, notRead: Option.some("the login needs a sign-in") }))
+                yield* update(sessionID, { state: "latched", login: Option.none(), note: `agy login ${label} needs a sign-in; placing it again` })
+                yield* wake
+                return yield* runTurn(sessionID, prompt, cwd, hooks)
+              }),
+            ),
+          )
+        })
+        return once.pipe(Effect.onInterrupt(() => close(sessionID)))
+      }
 
       const finish = Effect.fn("AcpWorkers.finish")(function* (sessionID: string, state: "completed" | "error" | "cancelled", text: string) {
         const worker = Option.fromUndefinedOr((yield* Ref.get(workers)).get(sessionID))
         yield* Effect.logInfo(`acp-agent: worker ${sessionID} ended ${state}`)
         yield* update(sessionID, { state, note: Option.getOrElse(Arr.head(text.split("\n")), () => "") })
-        yield* pool.ended(sessionID)
         yield* wake
-        yield* Effect.forEach(Option.toArray(worker), (kept) => sessions.deliver({ parent: kept.parent, child: sessionID, description: kept.description, state, text }), { discard: true })
+        yield* Effect.forEach(Option.toArray(Option.filter(worker, (kept) => !kept.external)), (kept) => sessions.deliver({ parent: kept.parent, child: sessionID, description: kept.description, state, text }), { discard: true })
       })
 
-      /** One run on a placed login; a home with no sign-in holds that login and places the worker again. */
-      const attempt = (sessionID: string, input: StartInput, cwd: string): Effect.Effect<void, AgentFailed> =>
-        Effect.gen(function* () {
-          const label = yield* claim(sessionID)
-          yield* Effect.scoped(
-            Effect.gen(function* () {
-              yield* pool.started(sessionID)
-              const conversation = yield* agents.open({ cwd, home: homes.home(label) })
-              const quota = yield* usage.quota
-              yield* Effect.forEach(Option.toArray(conversation.tier), (tier) => usage.setQuota({ ...quota, tier }), { discard: true })
-              yield* update(sessionID, { model: conversation.model, conversation: Option.some(conversation.conversationId), note: `working on ${label}` })
-              const outcome = yield* turns(sessionID, label, conversation, input.prompt)
-              yield* Outcome.match(outcome, {
-                Done: ({ text }) => finish(sessionID, "completed", text),
-                Exhausted: ({ text }) => finish(sessionID, "error", text),
-                Failed: ({ reason }) => finish(sessionID, "error", reason),
-              })
-            }),
-          ).pipe(
-            Effect.catchTag("NeedsSignIn", () =>
-              Effect.gen(function* () {
-                yield* know(label, (was) => ({ ...was, signedOut: true, notRead: Option.some("the login needs a sign-in") }))
-                yield* pool.ended(sessionID)
-                yield* update(sessionID, { state: "latched", login: Option.none(), note: `agy login ${label} needs a sign-in; placing it again` })
-                yield* wake
-                return yield* attempt(sessionID, input, cwd)
-              }),
-            ),
-          )
-        })
+      /** An acp_agent start's hold: the worker's row says it, and the start waits it out. */
+      const rowHooks = (sessionID: string): TurnHooks => ({
+        hold: (reason, until) =>
+          Effect.gen(function* () {
+            yield* update(sessionID, { note: reason })
+            const now = yield* Clock.currentTimeMillis
+            yield* Effect.sleep(Duration.millis(Math.max(until - now, 0)))
+          }),
+        text: () => Effect.void,
+      })
 
+      /** An acp_agent start's one turn, on the same path; it hands its answer to the parent and ends its agy. */
       const work = (sessionID: string, input: StartInput, cwd: string) =>
-        attempt(sessionID, input, cwd).pipe(
+        runTurn(sessionID, input.prompt, cwd, rowHooks(sessionID)).pipe(
+          Effect.flatMap(({ outcome }) =>
+            Outcome.match(outcome, {
+              Done: ({ text }) => finish(sessionID, "completed", text),
+              Exhausted: ({ text }) => finish(sessionID, "error", text),
+              Failed: ({ reason }) => finish(sessionID, "error", reason),
+            }),
+          ),
           Effect.catchTag("AgentFailed", (failed) => finish(sessionID, "error", `agy could not run: ${failed.message}`)),
           Effect.catchDefect((defect) => finish(sessionID, "error", `The agy worker failed: ${String(defect)}`)),
           Effect.onInterrupt(() => finish(sessionID, "cancelled", "Stopped.")),
+          Effect.ensuring(close(sessionID)),
         )
+
+      /**
+       * One turn of the external agent "agy" (the host's subagent tool runs it): the same path as a start, its holds
+       * the host's routing holds, its reply the child's. The conversation is kept for the child's next turn.
+       */
+      const turn = Effect.fn("AcpWorkers.turn")(function* (input: TurnInput) {
+        const known = Option.fromUndefinedOr((yield* Ref.get(workers)).get(input.sessionID))
+        if (Option.isNone(known)) {
+          const where = yield* sessions.info(input.sessionID).pipe(Effect.mapError((failed) => ({ message: failed.message })))
+          yield* Ref.update(workers, (map) =>
+            new Map(map).set(input.sessionID, {
+              parent: Option.getOrElse(input.parent, () => ""),
+              description: where.title,
+              directory: where.directory,
+              state: "latched",
+              model: "agy",
+              note: "starting agy",
+              conversation: Option.none(),
+              login: Option.none(),
+              external: true,
+            }),
+          )
+        }
+        const cwd = Option.getOrElse(Option.map(Option.fromUndefinedOr((yield* Ref.get(workers)).get(input.sessionID)), (worker) => worker.directory), () => ".")
+        const ran = yield* runTurn(input.sessionID, input.prompt, cwd, { hold: input.hold, text: input.text }).pipe(
+          Effect.mapError((failed) => ({ message: `agy could not run: ${failed.message}` })),
+          Effect.catchDefect((defect) => Effect.fail({ message: `The agy worker failed: ${String(defect)}` })),
+          Effect.onInterrupt(() => finish(input.sessionID, "cancelled", "Stopped.")),
+          Effect.tapError((failed) => Effect.andThen(finish(input.sessionID, "error", failed.message), close(input.sessionID))),
+        )
+        if (ran.outcome._tag === "Failed") {
+          yield* close(input.sessionID)
+          yield* finish(input.sessionID, "error", ran.outcome.reason)
+          return yield* Effect.fail({ message: ran.outcome.reason })
+        }
+        yield* finish(input.sessionID, "completed", ran.outcome.text)
+        return { inputTokens: ran.spent.input, outputTokens: ran.spent.output }
+      })
 
       const start = Effect.fn("AcpWorkers.start")(function* (input: StartInput) {
         const child = yield* sessions.child(input.parent, input.description, input.cwd)
@@ -312,11 +450,13 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
           new Map(map).set(child.sessionID, {
             parent: input.parent,
             description: input.description,
+            directory: child.directory,
             state: "latched",
             model: "agy",
             note: Admission.match(decision, { Admitted: () => "starting agy", Held: (held) => held.reason }),
             conversation: Option.none(),
             login: Option.none(),
+            external: false,
           }),
         )
         yield* FiberMap.run(fibers, child.sessionID, work(child.sessionID, input, child.directory))
@@ -370,6 +510,6 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
         return accountsOf(yield* views, yield* Clock.currentTimeMillis)
       })
 
-      return Workers.of({ start, stop, list, owns, answer, lines, accounts })
+      return Workers.of({ start, turn, stop, list, owns, answer, lines, accounts })
     }),
   )
