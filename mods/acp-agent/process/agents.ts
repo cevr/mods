@@ -6,7 +6,7 @@
 // rejected) and refuses any other request agy makes. What agy writes to
 // stderr is kept only as its last line, emails masked, for a failure's words.
 // Each group is recorded with Groups while it runs, for a reap after a crash.
-import { Deferred, Effect, Layer, Option, Queue, Ref, Schema, Stream } from "effect"
+import { Deferred, Effect, FileSystem, Layer, Option, Path, Queue, Ref, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import {
   answerChunk,
@@ -26,10 +26,13 @@ import {
 import { AGENT } from "../home.ts"
 import { AgentFailed, Agents, type Conversation, Groups, NeedsSignIn, type TurnEnd, type Where } from "../service.ts"
 
-/** Where agy runs from: its command line, the `--gemini-dir` holding the worker's agent and tool, and its environment. */
+/**
+ * Where agy runs from: its command line, its environment, and `prepare`, which writes the worker's agent and tool into
+ * a login's agy dir before agy starts there (filesystem/home.ts `writeHome`).
+ */
 export interface Config {
   readonly argv: ReadonlyArray<string>
-  readonly geminiDir: string
+  readonly prepare: (geminiDir: string) => Effect.Effect<void, never, FileSystem.FileSystem | Path.Path>
   readonly env: Readonly<Record<string, string>>
 }
 
@@ -41,14 +44,15 @@ const SIGNED_OUT = /authentication required/i
 /** Text agy wrote, with any email masked. */
 export const masked = (text: string): string => text.replace(EMAIL, "<email>")
 
-/** The command line that starts agy's ACP server on `geminiDir` with the worker agent. */
-export const acpArgs = (config: Config): ReadonlyArray<string> => [
+/**
+ * The command line that starts agy's ACP server with the worker agent on `geminiDir`, a login's own agy dir: agy keeps
+ * the login's sign-in there (`antigravity-cli/`, its default app data dir), so this is what puts the worker on that login.
+ */
+export const acpArgs = (config: Config, geminiDir: string): ReadonlyArray<string> => [
   ...config.argv.slice(1),
   "acp",
   "--gemini-dir",
-  config.geminiDir,
-  "--app-data-dir",
-  "acp-agent",
+  geminiDir,
   "--agent",
   AGENT,
   "--disable-telemetry",
@@ -70,10 +74,13 @@ export const layer = (config: Config) =>
     Effect.gen(function* () {
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
       const groups = yield* Groups
+      const path = yield* Path.Path
 
       const open = Effect.fn("AcpAgents.open")(function* (where: Where) {
         const outbox = yield* Queue.unbounded<string>()
-        const command = ChildProcess.make(config.argv.slice(0, 1).join(""), [...acpArgs(config)], {
+        const geminiDir = path.join(where.home, ".gemini")
+        yield* config.prepare(geminiDir)
+        const command = ChildProcess.make(config.argv.slice(0, 1).join(""), [...acpArgs(config, geminiDir)], {
           cwd: where.cwd,
           env: { ...config.env, HOME: where.home },
           extendEnv: true,

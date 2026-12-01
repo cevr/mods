@@ -292,7 +292,7 @@ const agyIn = Effect.fn("agyIn")(function* () {
   const path = yield* Path.Path
   const logins = yield* fs.makeTempDirectoryScoped({ prefix: "pool-signin-agy-" })
   const fakeAgy = yield* path.fromFileUrl(new URL("../../scenarios/fake-agy.ts", import.meta.url))
-  const signedIn = (label: string) => fs.exists(path.join(logins, label, "fake-agy-signed-in"))
+  const signedIn = (label: string) => fs.exists(path.join(logins, label, ".gemini", "antigravity-cli", "fake-agy-signed-in"))
   return { logins, args: ["--agy-dir", logins, "--agy", `bun ${fakeAgy}`], signedIn, home: (label: string) => path.join(logins, label) }
 })
 
@@ -343,7 +343,8 @@ for (const wire of ["pipe", "pty"] satisfies ReadonlyArray<Wire>) {
       const fs = yield* FileSystem.FileSystem
       const agy = yield* agyIn()
       yield* fs.makeDirectory(agy.home("main"), { mode: 0o700 })
-      yield* fs.writeFileString(`${agy.home("main")}/fake-agy-signed-in`, "")
+      yield* fs.makeDirectory(`${agy.home("main")}/.gemini/antigravity-cli`, { recursive: true })
+      yield* fs.writeFileString(`${agy.home("main")}/.gemini/antigravity-cli/fake-agy-signed-in`, "")
       const ran = yield* runCommand(wire, ["--sign-out", "agy:main", ...agy.args], () => Option.none())
       expect(ran.lines).toContain("Signed out agy login main; its home stays.")
       expect(ran.code).toBe(0)

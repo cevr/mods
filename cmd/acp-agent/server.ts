@@ -46,9 +46,13 @@ const argvOf = (options: Options): ReadonlyArray<string> => Option.getOrElse(Opt
 const text = (value: string) => ({ content: [{ type: "text" as const, text: value }] })
 
 /** The live services: agy over stdio, the kernel, the host's sessions, the pool's RPC and the plugin's storage. */
-export const live = (ctx: Plugin.Context, options: Options, paths: Paths): Layer.Layer<Externals, never, ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Path.Path> =>
+export const live = (ctx: Plugin.Context, options: Options, paths: Paths): Layer.Layer<Externals, never, ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Path.Path> => {
+  // The worker's agent and tool, written into a login's agy dir each time a worker starts there (a login may be new).
+  const prepare = (geminiDir: string) =>
+    writeHome(paths, geminiDir, Option.getOrElse(Option.fromUndefinedOr(options.bun), () => "bun"), definitions.worker.system).pipe(Effect.ignoreCause({ log: true }))
+  return (
   Layer.mergeAll(
-    ProcessAgents.layer({ argv: argvOf(options), geminiDir: paths.geminiDir, env: {} }).pipe(
+    ProcessAgents.layer({ argv: argvOf(options), prepare, env: {} }).pipe(
       Layer.provideMerge(OpenCodeGroups.layer(ctx.storage, processes)),
     ),
     OpenCodeCells.layer(ctx, KNOWLTON),
@@ -60,6 +64,8 @@ export const live = (ctx: Plugin.Context, options: Options, paths: Paths): Layer
     FilesystemLogins.layer(paths.logins),
     ProcessCli.layer(argvOf(options)),
   )
+  )
+}
 
 const startOf = (input: AcpAgentInput, parent: string): Effect.Effect<Model.StartInput, Tool.Error> => {
   const description = Option.fromUndefinedOr(input.description)
@@ -100,10 +106,7 @@ export const make = <R>(externals: (ctx: Plugin.Context, options: Options, paths
       const dir = Option.getOrElse(Option.fromUndefinedOr(options.dir), () => path.join(TuiDirs.dirs().state, "opencode-acp-agent"))
       const bridge = yield* path.fromFileUrl(new URL("./bridge.ts", import.meta.url)).pipe(Effect.orDie)
       const logins = yield* Option.match(Option.fromUndefinedOr(options.logins), { onNone: () => FilesystemLogins.defaultParent, onSome: Effect.succeed })
-      const paths: Paths = { geminiDir: path.join(dir, "gemini"), spool: path.join(dir, "spool"), bridge, logins }
-      yield* writeHome(paths, Option.getOrElse(Option.fromUndefinedOr(options.bun), () => "bun"), definitions.worker.system).pipe(
-        Effect.ignoreCause({ log: true }),
-      )
+      const paths: Paths = { spool: path.join(dir, "spool"), bridge, logins }
 
       const services = yield* Layer.build(Layer.provideMerge(Model.layer(), externals(ctx, options, paths)))
       const workers = Context.get(services, Model.Workers)

@@ -8,7 +8,7 @@
 //
 // By default the agent is scenarios/fake-agy.ts. With ACP_REAL=1 it is the
 // real `agy` on the owner's agy login (one small request), asked to write
-// the file through its cell; the stop step is left out.
+// the file through its cell (on the logins ACP_LOGINS names, else ~/.local/state/opencode-agy); the stop step is left out.
 // Run: OPENCODE_DEV=<opencode checkout> SCENARIO_OUT=out bunx opencode-drive run scenarios/acp-agent.ts
 //
 // It writes, under SCENARIO_OUT: `file.txt` (the file the cell wrote, or
@@ -49,7 +49,8 @@ const DONE = "Both workers are accounted for."
 const LETTER = /<background-result kind=\\"subagent\\" sessionID=/
 const HUNG = /sessionID: (ses_[A-Za-z0-9]+)\)/g
 const AGENT = Option.getOrElse(
-  Option.map(Option.liftPredicate(real, Boolean), () => ({ dir: acpDir })),
+  // The real agy runs on the owner's agy logins (the driver gives OpenCode a state folder of its own, so they are named).
+  Option.map(Option.liftPredicate(real, Boolean), () => ({ dir: acpDir, logins: Option.getOrElse(env("ACP_LOGINS"), () => `${Option.getOrElse(env("HOME"), () => "")}/.local/state/opencode-agy`) })),
   () => ({ dir: acpDir, logins: loginsDir, agy: ["bun", `${root}/scenarios/fake-agy.ts`] }),
 )
 
@@ -88,7 +89,8 @@ export default OpenCodeDriver.use(
       const last = yield* Ref.make("")
       if (!real) {
         yield* fs.makeDirectory(path.join(loginsDir, "main"), { recursive: true, mode: 0o700 })
-        yield* fs.writeFileString(path.join(loginsDir, "main", "fake-agy-signed-in"), "")
+        yield* fs.makeDirectory(path.join(loginsDir, "main", ".gemini", "antigravity-cli"), { recursive: true })
+        yield* fs.writeFileString(path.join(loginsDir, "main", ".gemini", "antigravity-cli", "fake-agy-signed-in"), "")
       }
       yield* llm.serve((req) => {
         const s = encode(req)

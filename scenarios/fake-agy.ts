@@ -4,7 +4,7 @@
 // permission for the cell, calls the cell with the prompt's text as its code,
 // answers with what the cell said, and reports the turn's usage. A prompt
 // holding HANG is never answered, so a stop has a worker to end. Its sign-in
-// is a marker file in its HOME, as agy keeps its own there: without it
+// is a marker file in its gemini dir, where agy keeps its own: without it
 // session/new answers "Authentication required". As the main command line
 // (`-p /usage`, `-p /logout`) it answers /usage with the recorded sample,
 // asks a signed-out home for the code (good-code signs it in) the way agy
@@ -25,13 +25,19 @@ const decodeToolText = Schema.decodeUnknownOption(ToolText)
 const Selected = Schema.Struct({ outcome: Schema.Struct({ outcome: Schema.String, optionId: Schema.optionalKey(Schema.String) }) })
 const decodeSelected = Schema.decodeUnknownOption(Selected)
 
-/** The sign-in's marker in this agy's HOME. */
+/**
+ * The sign-in's marker, where agy keeps its sign-in: `<gemini dir>/antigravity-cli/`, the gemini dir being
+ * `--gemini-dir` (as a worker is started) or `$HOME/.gemini` (as the main command line runs).
+ */
 const marker = Effect.gen(function* () {
   const path = yield* Path.Path
-  return path.join(yield* Config.String("HOME").pipe(Effect.orDie), "fake-agy-signed-in")
+  const args = yield* (yield* Stdio.Stdio).args
+  const named = Option.flatMap(Arr.findFirstIndex(args, (arg) => arg === "--gemini-dir"), (index) => Arr.get(args, index + 1))
+  const home = yield* Config.String("HOME").pipe(Effect.orDie)
+  return path.join(Option.getOrElse(named, () => path.join(home, ".gemini")), "antigravity-cli", "fake-agy-signed-in")
 })
 
-/** Whether this agy's HOME is signed in. */
+/** Whether this agy is signed in. */
 const signedIn = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem
   return yield* fs.exists(yield* marker).pipe(Effect.orElseSucceed(() => false))
@@ -160,7 +166,9 @@ const print = (command: string) =>
       Effect.timeoutOrElse({ duration: wait, orElse: () => Effect.succeed(Option.none<string>()) }),
     )
     if (Option.contains(code, "good-code")) {
-      yield* fs.writeFileString(yield* marker, "")
+      const at = yield* marker
+      yield* fs.makeDirectory((yield* Path.Path).dirname(at), { recursive: true })
+      yield* fs.writeFileString(at, "")
       return yield* out(`${sample}\n`)
     }
     yield* err("Invalid callback URL. Please paste the authorization code shown in your browser.\nerror: authentication failed or timed out\n")

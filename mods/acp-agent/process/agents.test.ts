@@ -41,13 +41,13 @@ describe("agy workers over ACP processes", () => {
       const dir = yield* fs.makeTempDirectoryScoped({ prefix: "acp-agent-" })
       const bridge = yield* path.fromFileUrl(new URL("../../../cmd/acp-agent/bridge.ts", import.meta.url))
       const fake = yield* path.fromFileUrl(new URL("../../../scenarios/fake-agy.ts", import.meta.url))
-      const paths = { geminiDir: path.join(dir, "gemini"), spool: path.join(dir, "spool"), bridge, logins: path.join(dir, "logins") }
-      // One login, signed in: the fake agy keeps its sign-in as a marker in its HOME.
+      const paths = { spool: path.join(dir, "spool"), bridge, logins: path.join(dir, "logins") }
+      // One login, signed in: the fake agy keeps its sign-in as a marker in the login's agy dir, as agy does.
       yield* fs.makeDirectory(path.join(paths.logins, "main"), { recursive: true })
-      yield* fs.writeFileString(path.join(paths.logins, "main", "fake-agy-signed-in"), "")
-      yield* writeHome(paths, "bun", "You are a test worker.")
+      yield* fs.makeDirectory(path.join(paths.logins, "main", ".gemini", "antigravity-cli"), { recursive: true })
+      yield* fs.writeFileString(path.join(paths.logins, "main", ".gemini", "antigravity-cli", "fake-agy-signed-in"), "")
       const seen = yield* makeSeen
-      const externals = Layer.mergeAll(ProcessAgents.layer({ argv: ["bun", fake], geminiDir: paths.geminiDir, env: {} }), ProcessSpool.layer(paths.spool)).pipe(
+      const externals = Layer.mergeAll(ProcessAgents.layer({ argv: ["bun", fake], prepare: (geminiDir) => Effect.orDie(writeHome(paths, geminiDir, "bun", "You are a test worker.")), env: {} }), ProcessSpool.layer(paths.spool)).pipe(
         Layer.provideMerge(around(seen)),
       )
       const services = yield* Layer.build(Layer.provideMerge(Model.layer(), Layer.merge(externals, FilesystemLogins.layer(paths.logins))))
