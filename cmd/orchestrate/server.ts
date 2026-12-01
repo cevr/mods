@@ -1495,14 +1495,18 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
       const verify = (input: Tools.OrchestrateInput, sessionID: string) =>
         Option.match(Option.fromUndefinedOr(input.batch), { onNone: () => verifyMain(input, sessionID), onSome: (batch) => verifyBatch(batch, input, sessionID) })
 
-      /** A land: the units resolved to their Rifts from the run tables and the Rift list, landed by the rift plugin's land. */
+      /**
+       * A land: the units resolved to their Rifts from the run tables and the Rift list, landed by the rift plugin's
+       * land. Its answer's metadata names what it pushed and each workspace's merged head, as the work tool's land does
+       * (`{ pushed, landed }`): the dock reads a unit landed from it (mods/prime/units.ts `landsOf`).
+       */
       const land = (input: Tools.OrchestrateInput, sessionID: string) =>
         Effect.gen(function* () {
           const tables = yield* runs.list
           const listed = yield* listLanes(sessionID, Option.none())
           const resolved = Tools.resolveLand(input, tables, listed.rifts, listed.workrift)
           if ("refused" in resolved) return yield* failWith(resolved.refused)
-          if ("nothing" in resolved) return resolved.nothing
+          if ("nothing" in resolved) return { text: resolved.nothing, pushed: {} }
           const rifts = resolved.rifts.map((rift) => ({ path: rift.path, unit: rift.unit }))
           // The warnings, read before the land: a verify due on main, each unit's open `changes` verdict, each unit not ready.
           const [since, dirs] = yield* Effect.all([mainSince(tables, Option.none()), Effect.forEach(rifts, (rift) => unitDirOf(rift.unit, tables))])
@@ -1528,7 +1532,11 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
           yield* landRecorded(sessionID, ORCHESTRATE_LAND, landed.landed ?? [])
           const section = yield* recordSection(sessionID, false)
           const quota = yield* poolQuotaRows
-          return [Tools.landAnswer([...due, ...Tools.changesWarnings(files), ...resolved.warnings], landed.text), ...section.lines, ...quota].join("\n")
+          const pushed = Option.match(Option.all({ pushed: Option.fromUndefinedOr(landed.pushed), landed: Option.fromUndefinedOr(landed.landed) }), {
+            onNone: () => ({}),
+            onSome: (both) => both,
+          })
+          return { text: [Tools.landAnswer([...due, ...Tools.changesWarnings(files), ...resolved.warnings], landed.text), ...section.lines, ...quota].join("\n"), pushed }
         })
 
       /** Who calls the record: the root, or a subagent's session as a worker. */
@@ -1657,14 +1665,19 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
               if (input.action !== "status" && (yield* isChild(context.sessionID))) return yield* failWith(Tools.parentRefusal(input.action))
               const refused = refusedInput(input)
               if (Option.isSome(refused)) return yield* failWith(refused.value)
-              const text = yield* Match.value(input.action).pipe(
-                Match.when("status", () => status(context.sessionID)),
-                Match.when("lane", () => lane(input, context.sessionID).pipe(Effect.flatMap((made) => laneRecorded(input, context.sessionID, made)))),
-                Match.when("verify", () => verify(input, context.sessionID)),
+              const answered = yield* Match.value(input.action).pipe(
+                Match.when("status", () => Effect.map(status(context.sessionID), (text) => ({ text, pushed: {} }))),
+                Match.when("lane", () =>
+                  lane(input, context.sessionID).pipe(
+                    Effect.flatMap((made) => laneRecorded(input, context.sessionID, made)),
+                    Effect.map((text) => ({ text, pushed: {} })),
+                  ),
+                ),
+                Match.when("verify", () => Effect.map(verify(input, context.sessionID), (text) => ({ text, pushed: {} }))),
                 Match.when("land", () => land(input, context.sessionID)),
                 Match.exhaustive,
               )
-              return { content: [{ type: "text" as const, text }], metadata: { action: input.action } }
+              return { content: [{ type: "text" as const, text: answered.text }], metadata: { action: input.action, ...answered.pushed } }
             }),
         }),
       )
