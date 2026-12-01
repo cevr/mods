@@ -62,6 +62,7 @@ import * as FilesystemScriptFiles from "@dotfiles/opencode-guard/filesystem/scri
 import { type Idle, idleMessage } from "@dotfiles/opencode-guard/sleep"
 import { type Destructive, message } from "@dotfiles/opencode-guard/verdict"
 import { type FullCopy, worktreeMessage } from "@dotfiles/opencode-guard/worktree"
+import { GUARD, Judge, type Judged } from "@dotfiles/opencode-guard/judge"
 
 /**
  * An option that takes `fallback` when absent. A present value must decode.
@@ -136,7 +137,7 @@ export const make = (externals: (ctx: Plugin.Context) => Layer.Layer<Externals>)
       const services = yield* Layer.build(Model.layer({ home: options.home, server: process.pid }).pipe(Layer.provide(externals(ctx))))
       const guard = Context.get(services, Model.Guard)
 
-      yield* ctx.tool.hook("execute.before", (event) => {
+      const judge = (event: { readonly tool: string; readonly sessionID: string; readonly input: unknown }) => {
         if (!SHELL_TOOLS.has(event.tool)) return Effect.void
         // An input that is not a shell call's is left to the tool, which refuses it itself.
         const input = Option.orElse(decodeInput(event.input), () => decodeInputText(event.input))
@@ -152,7 +153,18 @@ export const make = (externals: (ctx: Plugin.Context) => Layer.Layer<Externals>)
           .pipe(
             Effect.mapError((refusal) => new Tool.Error({ message: wordsOf(refusal), error: refusal })),
           )
-      })
+      }
+
+      yield* ctx.tool.hook("execute.before", judge)
+
+      // A call the host's hooks do not see (an agy worker's cell) is judged the same way, over RPC.
+      yield* ctx.rpc.register(GUARD, {
+        judge: (asked) =>
+          Schema.decodeUnknownEffect(Judge)(asked).pipe(
+            Effect.flatMap(judge),
+            Effect.match({ onFailure: (refused): Judged => ({ refused: refused.message }), onSuccess: (): Judged => ({}) }),
+          ),
+      }).pipe(Effect.orDie)
     }),
   })
 
