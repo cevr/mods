@@ -18,7 +18,9 @@
 // empty expected), `final.txt` (the last frame), and `done.timeout.txt` when
 // the run does not finish.
 import { BunServices } from "@effect/platform-bun"
-import { Array as Arr, Effect, FileSystem, Option, Path, Ref, Schedule, Schema, Stream } from "effect"
+import { Array as Arr, Effect, FileSystem, Layer, Option, Path, Ref, Schedule, Schema, Stream } from "effect"
+import { Base64 } from "effect/encoding"
+import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { Llm, OpenCodeDriver } from "./test-driver.ts"
 
@@ -91,9 +93,11 @@ const resident = (directory: string) =>
     const state = path.join(artifacts, "home", ".local", "state", "opencode")
     const names = (yield* fs.readDirectory(state)).filter((name) => /^service(-[^.]+)?\.json$/.test(name)).toSorted()
     const registration = yield* Schema.decodeUnknownEffect(Registration)(yield* fs.readFileString(path.join(state, Option.getOrElse(Arr.head(names), () => "service.json"))))
-    const auth = Option.map(Option.fromUndefinedOr(registration.password), (password) => ({ authorization: `Basic ${btoa(`opencode:${password}`)}` }))
-    const response = yield* Effect.promise(() =>
-      fetch(`${registration.url}/api/location`, { headers: { "x-opencode-directory": encodeURIComponent(place), ...Option.getOrElse(auth, () => ({})) } }),
+    const auth = Option.map(Option.fromUndefinedOr(registration.password), (password) => ({ authorization: `Basic ${Base64.encode(`opencode:${password}`)}` }))
+    const response = yield* HttpClient.execute(
+      HttpClientRequest.get(`${registration.url}/api/location`).pipe(
+        HttpClientRequest.setHeaders({ "x-opencode-directory": encodeURIComponent(place), ...Option.getOrElse(auth, () => ({})) }),
+      ),
     )
     yield* fs.writeFileString(`${out}/resident.txt`, String(response.status))
   }).pipe(Effect.orDie)
@@ -146,5 +150,5 @@ export default OpenCodeDriver.use(
       yield* fs.copyFile(path.join(directory, "..", "logs", "opencode", "log", "opencode-local.log"), `${out}/server.log`).pipe(Effect.ignore)
       const log = yield* fs.readFileString(`${out}/server.log`).pipe(Effect.orElseSucceed(() => ""))
       yield* fs.writeFileString(`${out}/loads.txt`, String(log.split("\n").filter((line) => line.includes("loading plugin") && line.includes("acp-agent")).length))
-    }).pipe(Effect.provide(BunServices.layer)),
+    }).pipe(Effect.provide(Layer.merge(BunServices.layer, FetchHttpClient.layer))),
 )

@@ -92,6 +92,8 @@ export interface Login {
   readonly notRead: Option.Option<string>
   /** A turn found the quota used up, until then. */
   readonly exhaustedUntil: Option.Option<number>
+  /** Why agy is not set up on this host, when the last read found it so (no agy, or one too old for its flags). */
+  readonly unavailable: Option.Option<string>
   readonly running: number
 }
 
@@ -143,7 +145,10 @@ const held = (hold: Extract<Placement, { _tag: "Held" }>["hold"], reason: string
   })
 
 /** The login a worker goes out on now, else why every one is held and until when. */
-export const place = (logins: ReadonlyArray<Login>, now: number, pace: Pace): Placement => {
+export const place = (all: ReadonlyArray<Login>, now: number, pace: Pace): Placement => {
+  const logins = all.filter((login) => Option.isNone(login.unavailable))
+  const notSetUp = Arr.head(all.flatMap((login) => Option.toArray(login.unavailable)))
+  if (logins.length === 0 && Option.isSome(notSetUp)) return held("no-login", `agy is not set up on this host: ${notSetUp.value}`, Option.none())
   if (logins.length === 0) return held("no-login", "no agy login yet: add one with `bun cmd/pool/signin.ts agy:<label>`.", Option.none())
   const signedIn = logins.filter((login) => !login.signedOut)
   if (signedIn.length === 0)
@@ -195,7 +200,17 @@ const headOf = (login: Login, now: number) => {
  * The pool report's rows for the logins, in the Antigravity rows' aligned form: a head line per login, its paced
  * windows (share used out of 100% and refresh time), then when it was read, or "usage not read" and why.
  */
-export const reportLines = (logins: ReadonlyArray<Login>, now: number): ReadonlyArray<string> =>
+export const reportLines = (all: ReadonlyArray<Login>, now: number): ReadonlyArray<string> => {
+  // A host where agy is not set up says so in one line, never a row per login.
+  const logins = all.filter((login) => Option.isNone(login.unavailable))
+  if (logins.length === 0 && all.length > 0) return [NOT_SET_UP]
+  return reportRows(logins, now)
+}
+
+/** The line the report gives for agy on a host where it is not set up. */
+export const NOT_SET_UP = "agy: not set up"
+
+const reportRows = (logins: ReadonlyArray<Login>, now: number): ReadonlyArray<string> =>
   logins.flatMap((login) => [
     `agy / ${login.label} · ${headOf(login, now)}${Match.value(login.running).pipe(Match.when(0, () => ""), Match.orElse((count) => ` · ${count} running`))}`,
     ...Option.match(login.reading, {
@@ -214,7 +229,12 @@ export const reportLines = (logins: ReadonlyArray<Login>, now: number): Readonly
 export type Account = AgyAccount
 
 /** The logins as the pool's status accounts: `agy:<label>`, its hold, and its windows as `5h` and `7d`. */
-export const accountsOf = (logins: ReadonlyArray<Login>, now: number): ReadonlyArray<Account> =>
+export const accountsOf = (all: ReadonlyArray<Login>, now: number): ReadonlyArray<Account> => {
+  const logins = all.filter((login) => Option.isNone(login.unavailable))
+  return accountRows(logins, now)
+}
+
+const accountRows = (logins: ReadonlyArray<Login>, now: number): ReadonlyArray<Account> =>
   logins.map((login) => {
     const base = { credentialID: `agy:${login.label}`, load: 0, live: login.running, noRoom: false }
     const reading = Option.map(login.reading, (read) => ({

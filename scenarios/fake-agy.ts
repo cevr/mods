@@ -8,9 +8,10 @@
 // session/new answers "Authentication required". As the main command line
 // (`-p /usage`, `-p /logout`) it answers /usage with the recorded sample,
 // asks a signed-out home for the code (good-code signs it in) the way agy
-// does, and signs out.
+// does, and signs out. With FAKE_AGY_OLD=1 it is an agy older than the plugin:
+// it refuses every flag and exits 1.
 import { BunRuntime, BunServices } from "@effect/platform-bun"
-import { Array as Arr, Config, Deferred, Effect, FileSystem, Match, Option, Path, Queue, Random, Ref, Schema, Stdio, Stream } from "effect"
+import { Array as Arr, Config, Console, Deferred, Effect, FileSystem, Match, Option, Path, Queue, Random, Ref, Schema, Stdio, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { decodeLine, encodeLine, type Message } from "../mods/acp-agent/acp.ts"
 import { McpConfig, SERVER } from "../mods/acp-agent/home.ts"
@@ -183,6 +184,12 @@ const print = (command: string) =>
 
 const main = Effect.gen(function* () {
   const args = yield* (yield* Stdio.Stdio).args
+  // An agy older than the plugin (FAKE_AGY_OLD=1) knows none of its flags, and says so as a command line does.
+  if (yield* Config.Boolean("FAKE_AGY_OLD").pipe(Config.withDefault(false))) {
+    yield* Console.error(`Error: unknown flag: ${Option.getOrElse(Arr.findFirst(args, (arg) => arg.startsWith("--")), () => "--help")}`)
+    process.exitCode = 1
+    return
+  }
   if (Arr.get(args, 0).pipe(Option.contains("-p"))) return yield* print(Option.getOrElse(Arr.get(args, 1), () => ""))
   return yield* acp
 })

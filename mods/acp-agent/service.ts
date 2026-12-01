@@ -47,11 +47,15 @@ export class Agents extends Context.Service<
   { readonly open: (where: Where) => Effect.Effect<Conversation, AgentFailed | NeedsSignIn, Scope.Scope> }
 >()("@dotfiles/opencode-acp-agent/Agents") {}
 
-/** What agy's `/usage` in a login's home came to: its windows, a sign-in it needs, or why nothing read. */
+/**
+ * What agy's `/usage` in a login's home came to: its windows, a sign-in it needs, why nothing read, or that agy is
+ * not set up on this host (no agy to run, or one too old to take the flags the plugin gives it).
+ */
 export const UsageRead = Schema.TaggedUnion({
   Read: { windows: Schema.Array(Window) },
   SignedOut: {},
   NotRead: { why: Schema.String },
+  Unavailable: { why: Schema.String },
 })
 export type UsageRead = typeof UsageRead.Type
 

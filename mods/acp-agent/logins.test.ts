@@ -11,6 +11,7 @@ const NOW = Date.parse("2026-12-02T17:44:39Z")
 const login = (label: string, change: Partial<Login> = {}): Login => ({
   label,
   signedOut: false,
+  unavailable: Option.none(),
   reading: Option.none(),
   notRead: Option.none(),
   exhaustedUntil: Option.none(),

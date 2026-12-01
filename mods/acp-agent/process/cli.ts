@@ -7,7 +7,7 @@
 // code from a terminal only), shows the URL to the owner and hands agy the
 // code they paste. Each agy runs in a process group of its own, ended with its
 // scope, under a time bound.
-import { Deferred, Duration, Effect, Layer, Option, Queue, Ref, Schema, Stream } from "effect"
+import { Deferred, Duration, Effect, Fiber, Layer, Option, Queue, Ref, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { readUsage, type Window } from "../logins.ts"
 import { AgyCli, SignInEnd, UsageRead } from "../service.ts"
@@ -19,6 +19,8 @@ export const USAGE_TIMEOUT = Duration.seconds(45)
 export const SIGN_IN_STEP_TIMEOUT = Duration.seconds(60)
 
 const SIGNED_OUT = /authentication required/i
+/** What a command line says when it does not know a flag or command it was given: an agy older than the plugin. */
+const REJECTED = /unknown (flag|command|option|shorthand)|flag provided but not defined|unrecognized (option|argument|arguments)|invalid (flag|option)/i
 const URL_LINE = /^\s*(https:\/\/\S+)\s*$/
 
 const Status = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ status: Schema.String })))
@@ -47,6 +49,13 @@ const ptyLine = (words: ReadonlyArray<string>, bsd: boolean) => {
   return `cat | script -qec ${quoted(inner)} /dev/null`
 }
 
+/** A /usage that gave no windows: an agy that refused the flags (too old for the plugin), else a read that failed. */
+const unread = (code: number, said: string, err: string): UsageRead => {
+  if (code !== 0 && REJECTED.test(`${said}\n${err}`))
+    return UsageRead.cases.Unavailable.make({ why: `this agy does not take the plugin's flags (${Option.getOrElse(Option.liftPredicate(err, (text) => text !== ""), () => said)})` })
+  return UsageRead.cases.NotRead.make({ why: Option.getOrElse(Option.liftPredicate(said, (text) => text !== ""), () => "agy's /usage answered nothing readable") })
+}
+
 /** The lines a stream of agy's output carries. */
 const lines = (stream: Stream.Stream<Uint8Array, unknown>) => stream.pipe(Stream.decodeText(), Stream.splitLines)
 
@@ -62,7 +71,7 @@ export const layer = (argv: ReadonlyArray<string>) =>
             const agy = yield* spawner.spawn(command(argv, home, ["-p", "/usage", "--output-format", "json", "--print-timeout", "30s"], "ignore"))
             const signedOut = yield* Deferred.make<UsageRead>()
             const lastErr = yield* Ref.make("")
-            yield* lines(agy.stderr).pipe(
+            const errors = yield* lines(agy.stderr).pipe(
               Stream.runForEach((line) =>
                 Effect.andThen(
                   Ref.set(lastErr, masked(line).trim().slice(0, 200)),
@@ -74,18 +83,21 @@ export const layer = (argv: ReadonlyArray<string>) =>
             )
             const answered = Effect.gen(function* () {
               const out = yield* agy.stdout.pipe(Stream.decodeText(), Stream.mkString)
-              yield* agy.exitCode
+              const code = Number(yield* agy.exitCode)
+              const said = masked(out).trim().slice(0, 200)
+              yield* Fiber.await(errors)
+              const err = yield* Ref.get(lastErr)
               return Option.match(readUsage(out), {
                 onSome: (windows: ReadonlyArray<Window>) => UsageRead.cases.Read.make({ windows }),
-                onNone: () =>
-                  UsageRead.cases.NotRead.make({ why: Option.getOrElse(Option.liftPredicate(masked(out).trim().slice(0, 200), (text) => text !== ""), () => "agy's /usage answered nothing readable") }),
+                onNone: () => unread(code, said, err),
               })
             })
             return yield* Effect.raceFirst(answered, Deferred.await(signedOut))
           }),
         ).pipe(
           Effect.timeoutOrElse({ duration: USAGE_TIMEOUT, orElse: () => Effect.succeed(UsageRead.cases.NotRead.make({ why: "agy's /usage did not answer in time" })) }),
-          Effect.catch((error) => Effect.succeed(UsageRead.cases.NotRead.make({ why: `agy did not run: ${masked(String(error))}` }))),
+          // It did not start: no agy on this host (or none at the path the options give).
+          Effect.catch((error) => Effect.succeed(UsageRead.cases.Unavailable.make({ why: `agy did not run: ${masked(String(error))}` }))),
         )
 
 

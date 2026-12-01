@@ -71,9 +71,11 @@ interface Known {
   readonly notRead: Option.Option<string>
   readonly exhaustedUntil: Option.Option<number>
   readonly attempted: Option.Option<number>
+  /** Why agy is not set up here, as the last read found. */
+  readonly unavailable: Option.Option<string>
 }
 
-const UNKNOWN: Known = { signedOut: false, reading: Option.none(), notRead: Option.none(), exhaustedUntil: Option.none(), attempted: Option.none() }
+const UNKNOWN: Known = { signedOut: false, reading: Option.none(), notRead: Option.none(), exhaustedUntil: Option.none(), attempted: Option.none(), unavailable: Option.none() }
 
 /** The agy workers. */
 export class Workers extends Context.Service<
@@ -171,9 +173,10 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
                 const at = yield* Clock.currentTimeMillis
                 yield* know(label, (known) =>
                   UsageRead.match(read, {
-                    Read: ({ windows }) => ({ ...known, signedOut: false, notRead: Option.none(), reading: Option.some({ at, windows: windows.filter(pacedGroup) }) }),
-                    SignedOut: () => ({ ...known, signedOut: true, notRead: Option.some("the login needs a sign-in") }),
-                    NotRead: ({ why }) => ({ ...known, notRead: Option.some(why) }),
+                    Read: ({ windows }) => ({ ...known, signedOut: false, notRead: Option.none(), unavailable: Option.none(), reading: Option.some({ at, windows: windows.filter(pacedGroup) }) }),
+                    SignedOut: () => ({ ...known, signedOut: true, notRead: Option.some("the login needs a sign-in"), unavailable: Option.none() }),
+                    NotRead: ({ why }) => ({ ...known, notRead: Option.some(why), unavailable: Option.none() }),
+                    Unavailable: ({ why }) => ({ ...known, unavailable: Option.some(why) }),
                   }),
                 )
               }),
@@ -188,7 +191,7 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
         const all = Array.from((yield* Ref.get(workers)).values()).filter(active)
         return labels.map((label): Login => {
           const kept = Option.getOrElse(Option.fromUndefinedOr(map.get(label)), () => UNKNOWN)
-          return { label, signedOut: kept.signedOut, reading: kept.reading, notRead: kept.notRead, exhaustedUntil: kept.exhaustedUntil, running: all.filter((worker) => Option.contains(worker.login, label)).length }
+          return { label, signedOut: kept.signedOut, reading: kept.reading, notRead: kept.notRead, exhaustedUntil: kept.exhaustedUntil, unavailable: kept.unavailable, running: all.filter((worker) => Option.contains(worker.login, label)).length }
         })
       })
 
