@@ -117,7 +117,7 @@ const runAll = Effect.fn("scenarios.runAll")(function* (input: RunInput, chosen:
       const took = seconds((yield* Clock.currentTimeMillis) - started)
       yield* fs.writeFileString(path.join(evidence, `${scenario.name}.txt`), `${outcome.evidence.join("\n")}\n`)
       const first = Option.getOrElse(Arr.findFirst(outcome.evidence, (each) => each.startsWith("FAIL")), () => "")
-      yield* Console.log(Option.getOrElse(Option.map(Option.liftPredicate(first, () => !outcome.pass), (why) => `FAIL ${scenario.name} (${took}): ${why.slice(5, 400)}`), () => `PASS ${scenario.name} (${took})`))
+      yield* Console.log(Option.getOrElse(Option.map(Option.liftPredicate(first, () => !outcome.pass), (why) => `FAIL ${scenario.name} (${took}): ${why.slice(5, 400)} [evidence: ${path.join(evidence, `${scenario.name}.txt`)}]`), () => `PASS ${scenario.name} (${took})`))
       return outcome.pass
     })
   const started = yield* Clock.currentTimeMillis

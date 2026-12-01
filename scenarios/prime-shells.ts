@@ -124,10 +124,11 @@ export default OpenCodeDriver.use(
       const idle = (frame: string) => !frame.includes("Executing")
       // The dock holding the keys: its hints show (scenarios/dock-frame.ts).
       const holds = (frame: string) => dockOf(frame.split("\n")).open
-      // A shell's row in the Jobs tab: `shell`, its title, its last line, then its state, time and start; read from the
-      // dock's rows (scenarios/dock-frame.ts), the host's directory beside the last one left out.
-      const shellRow = (title: string, state: string) => ({
-        test: (frame: string) => dockOf(frame.split("\n")).rows.some((row) => new RegExp(`shell +${title}  .+  ${state} +\\d+s +started \\d\\d:\\d\\d$`).test(row)),
+      // A shell's row in the Jobs tab: `shell`, its title, its last line (`last`, any by default), then its state, time and
+      // start; read from the dock's rows (scenarios/dock-frame.ts), the host's directory beside the last one left out. A row
+      // shows "no output yet" until the shell's output is read, which under load comes after the row itself.
+      const shellRow = (title: string, state: string, last = ".+") => ({
+        test: (frame: string) => dockOf(frame.split("\n")).rows.some((row) => new RegExp(`shell +${title} +${last} +${state} +\\d+s +started \\d\\d:\\d\\d$`).test(row)),
       })
       // With no shell left (and no subagent or wake), the dock's count line is not drawn at all.
       const dock = (count: string) => (frame: string) =>
@@ -142,7 +143,11 @@ export default OpenCodeDriver.use(
       // A click on the dock's count gives the dock the keys; → moves to its Jobs tab, the session's shells under the tab line.
       yield* click("0 subagents")
       yield* ui.press("right")
-      yield* until((frame) => holds(frame) && shellRow("Long sleeper", "running").test(frame) && shellRow("Background sleeper", "running").test(frame))
+      // The frame kept is the one the test reads: the caret on the Jobs tab, and each row with its shell's last line.
+      yield* until(
+        (frame, lit) =>
+          holds(frame) && lit.join("|") === "2 jobs" && shellRow("Long sleeper", "running", "tick 1").test(frame) && shellRow("Background sleeper", "running", "bg").test(frame),
+      )
       yield* keep("list")
       yield* ui.press("escape")
       yield* until((frame) => !holds(frame))

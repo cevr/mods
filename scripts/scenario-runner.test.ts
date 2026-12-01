@@ -40,7 +40,7 @@ describe("the kept-scenario runner", () => {
       const ran = yield* runOnce(["--run", `${dir}/run`, "--only", "passes,fails,always"])
       const lines = ran.said.trim().split("\n")
       expect(ran.code).toBe(1)
-      expect(lines.some((line) => line.startsWith("FAIL fails"))).toBe(true)
+      expect(lines.find((line) => line.startsWith("FAIL fails"))).toEndWith(`[evidence: ${dir}/run/evidence/fails.txt]`)
       expect(lines.some((line) => line.startsWith("PASS passes"))).toBe(true)
       expect(lines.at(-1)).toBe("scenarios: 2 pass, 1 fail")
       expect(yield* fs.readFileString(`${dir}/run/evidence/fails.txt`)).toContain("FAIL the fake check of fails")
