@@ -20,7 +20,7 @@ import { readFileSync, writeFileSync } from "node:fs"
 import { Llm, OpenCodeDriver } from "./test-driver.ts"
 import { litWords } from "../cmd/prime/dock-lit.ts"
 import { litText } from "./dock-frame.ts"
-import { caretOnRow, caretOnTabs, DOCK_COUNT, dockRows, holds, listsWorking } from "./prime-subagents-rows.ts"
+import { caretOnRow, caretOnTabs, DOCK_COUNT, dockRows, firstRow, holds, listsWorking } from "./prime-subagents-rows.ts"
 
 const out = process.env.SCENARIO_OUT ?? "out"
 const label = process.env.SCENARIO_LABEL ?? "subagents"
@@ -148,10 +148,10 @@ export default OpenCodeDriver.use(
       yield* until(`${label}-returned`, (frame) => !top(frame).includes(" › ") && frame.includes("◆ 3 subagents"))
       yield* save(`${label}-returned`)
 
-      // Down twice: the dock's caret (a highlight) on its tab line, then on the first worker's row.
+      // Down twice: the dock's caret (an underline) on its tab line, then on the first row's worker.
       yield* ui.arrow("down")
       yield* ui.arrow("down")
-      yield* until(`${label}-picker`, (frame, lit) => picker(frame) && caretOnRow(titles[0]!, lit))
+      yield* until(`${label}-picker`, (frame, lit) => picker(frame) && caretOnRow(firstRow(titles, frame), lit))
       yield* save(`${label}-picker`)
 
       yield* ui.enter()
