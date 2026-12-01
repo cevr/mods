@@ -12,7 +12,7 @@ import type { ModelRef, PaceReply } from "./pace.ts"
 import type { Relation } from "./skill-drift.ts"
 import type { Hold } from "./tool-call.ts"
 import type { HeadSeen, LaneStatus } from "./lost.ts"
-import type { Merge, UnitFiles, Verified } from "./tools.ts"
+import type { AcceptedVerdict, Merge, UnitFiles, Verified } from "./tools.ts"
 import type { Command, Context as RecordContext, RecordEvent, RecordRefused, Snapshot, StoredEvent, SubjectKind } from "./record.ts"
 import type { DocumentSeen, ReceiptSeen } from "./reasons.ts"
 import type { Transition } from "./unit-log.ts"
@@ -257,6 +257,21 @@ export class Runs extends Context.Service<
  *   side commits too, so a unit landed by a merge and one landed by a fast-forward are both in it.
  * - `commitOf`: the full commit `rev` names in `checkout`.
  */
+/** A unit lane to merge into a candidate verify checkout. */
+export interface CandidateUnit {
+  readonly unit: string
+  readonly path: string
+  readonly head: string
+  readonly branch?: string
+}
+
+/** Merging a unit's lane head into the candidate verify checkout conflicted or could not fetch its commit. */
+export class CandidateMergeConflict extends Schema.TaggedError<CandidateMergeConflict>()("CandidateMergeConflict", {
+  unit: Schema.String,
+  head: Schema.String,
+  message: Schema.String,
+}) {}
+
 export class MainLine extends Context.Service<
   MainLine,
   {
@@ -264,6 +279,7 @@ export class MainLine extends Context.Service<
     readonly merges: (checkout: string, head: string, base: Option.Option<string>, limit: number) => Effect.Effect<ReadonlyArray<Merge>>
     readonly between: (checkout: string, base: string, head: string) => Effect.Effect<ReadonlyArray<string>>
     readonly commitOf: (checkout: string, rev: string) => Effect.Effect<Option.Option<string>>
+    readonly mergeCandidate: (verifyCheckout: string, base: string, units: ReadonlyArray<CandidateUnit>) => Effect.Effect<string, CandidateMergeConflict>
   }
 >()("dotfiles-opencode/orchestrate/MainLine") {}
 
@@ -284,6 +300,7 @@ export class RunFiles extends Context.Service<
     readonly verified: (runDirs: ReadonlyArray<string>) => Effect.Effect<Option.Option<Verified>>
     readonly units: (runDir: string) => Effect.Effect<ReadonlyArray<UnitFiles>>
     readonly unit: (unitDir: string) => Effect.Effect<UnitFiles>
+    readonly verdictAt: (runDirs: ReadonlyArray<string>, unit: string, head: string) => Effect.Effect<Option.Option<AcceptedVerdict>>
     readonly read: (path: string) => Effect.Effect<Option.Option<string>>
     readonly write: (path: string, text: string) => Effect.Effect<void, RunFileUnwritten>
     /** When the file at `path` was last written (epoch ms); none when it is not there. */
@@ -404,7 +421,7 @@ export class RunRecords extends Context.Service<
 export class Fleet extends Context.Service<
   Fleet,
   {
-    readonly record: (input: { readonly report: Option.Option<string>; readonly batch: string }) => Effect.Effect<FleetOutcome>
+    readonly record: (input: { readonly report: Option.Option<string>; readonly batch: string; readonly dotfiles?: Option.Option<string> }) => Effect.Effect<FleetOutcome>
     readonly covers: (directory: string) => Effect.Effect<Option.Option<boolean>>
   }
 >()("dotfiles-opencode/orchestrate/Fleet") {}

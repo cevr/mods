@@ -3,7 +3,21 @@
 import { file, Glob, write } from "bun"
 import { Array as Arr, Effect, Layer, Option } from "effect"
 import { RunFiles, RunFileUnwritten } from "../service.ts"
-import { batchHeadOf, findingsBeside, findingsVerdictOf, holdsVerdict, isBatchPlace, newestRound, newestVerified, requestHeadOf, type UnitFiles, type Verified } from "../tools.ts"
+import {
+  acceptedVerdictAt,
+  batchHeadOf,
+  findingsBeside,
+  findingsVerdictOf,
+  holdsVerdict,
+  isBatchPlace,
+  newestRound,
+  newestVerified,
+  requestHeadOf,
+  verdictsInBatch,
+  type UnitFiles,
+  type UnitVerdictSeen,
+  type Verified,
+} from "../tools.ts"
 
 /** `name` in `dir`. */
 const at = (dir: string, name: string) => `${dir.replace(/\/+$/, "")}/${name}`
@@ -42,13 +56,61 @@ const verifiedOf = Effect.fn("RunFiles.verifiedOf")(function* (batch: string) {
   return Option.flatMap(Option.all({ head, verdict, written }), (found) => Option.some<Verified>({ file: batch, head: found.head, at: found.written.mtimeMs }))
 })
 
-/** Each verify a run dir records: a batch file (`verify-*\/batch-*.md` or `batch-<k>.md`) naming a head, whose findings beside it hold a verdict line. */
-const verifiesIn = Effect.fn("RunFiles.verifiesIn")(function* (runDir: string) {
+/** Batch files in `runDir` (`verify-<slug>/batch-*.md` or `batch-<k>.md`). */
+const batchPathsIn = Effect.fn("RunFiles.batchPathsIn")(function* (runDir: string) {
   const names = yield* namesIn(runDir)
   const dirs = names.filter((name) => name.startsWith("verify-"))
   const nested = yield* Effect.forEach(dirs, (dir) => Effect.map(namesIn(at(runDir, dir)), (inner) => inner.map((name) => `${dir}/${name}`)), { concurrency: 4 })
-  const batches = [...names, ...nested.flat()].flatMap((relative) => Option.toArray(Option.map(Option.liftPredicate(relative, isBatchPlace), (place) => at(runDir, place))))
+  return [...names, ...nested.flat()].flatMap((relative) => Option.toArray(Option.map(Option.liftPredicate(relative, isBatchPlace), (place) => at(runDir, place))))
+})
+
+/** Each verify a run dir records: a batch file naming a head, whose findings beside it hold a verdict line. */
+const verifiesIn = Effect.fn("RunFiles.verifiesIn")(function* (runDir: string) {
+  const batches = yield* batchPathsIn(runDir)
   return (yield* Effect.forEach(batches, verifiedOf, { concurrency: 4 })).flatMap(Option.toArray)
+})
+
+/** Unit verdicts recorded in one batch file + its findings beside it. */
+const batchVerdictsOf = Effect.fn("RunFiles.batchVerdictsOf")(function* (batch: string) {
+  const batchText = yield* textOf(batch)
+  if (Option.isNone(batchText)) return Arr.empty<UnitVerdictSeen>()
+  const findings = findingsBeside(batch)
+  const [findingsText, written] = yield* Effect.all([textOf(findings), statOf(findings)])
+  return Option.match(Option.all({ findingsText, written }), {
+    onNone: (): ReadonlyArray<UnitVerdictSeen> => [],
+    onSome: ({ findingsText: text, written: stat }) => verdictsInBatch(batch, batchText.value, findings, text, stat.mtimeMs),
+  })
+})
+
+/** Unit-level `round-N-findings.md` verdict observations for `unit` in `runDir` (so a newer `changes` supersedes an older accept). */
+const unitFindingsVerdictsIn = Effect.fn("RunFiles.unitFindingsVerdictsIn")(function* (runDir: string, unit: string) {
+  const dir = at(runDir, unit)
+  const names = yield* namesIn(dir)
+  const findingsNames = names.filter((name) => /^round-\d+-findings\.md$/.test(name))
+  return (
+    yield* Effect.forEach(
+      findingsNames,
+      (name) =>
+        Effect.gen(function* () {
+          const path = at(dir, name)
+          const [text, stat] = yield* Effect.all([textOf(path), statOf(path)])
+          return Option.flatMap(Option.all({ verdict: Option.flatMap(text, findingsVerdictOf), stat }), ({ verdict, stat: info }) =>
+            Option.some<UnitVerdictSeen>({ batch: "", batchFile: "", findingsFile: path, unit, head: Option.none(), verdict, at: info.mtimeMs }),
+          )
+        }),
+      { concurrency: 4 },
+    )
+  ).flatMap(Option.toArray)
+})
+
+/** All verdict observations for `unit` across `runDirs`. */
+const verdictsIn = Effect.fn("RunFiles.verdictsIn")(function* (runDir: string, unit: string) {
+  const batches = yield* batchPathsIn(runDir)
+  const [fromBatches, fromUnit] = yield* Effect.all([
+    Effect.forEach(batches, batchVerdictsOf, { concurrency: 4 }),
+    unitFindingsVerdictsIn(runDir, unit),
+  ])
+  return [...fromBatches.flat(), ...fromUnit]
 })
 
 export const layer = Layer.succeed(
@@ -61,6 +123,8 @@ export const layer = Layer.succeed(
       return yield* Effect.forEach(logged.flatMap(Option.toArray), unitFilesOf, { concurrency: 4 })
     }),
     unit: unitFilesOf,
+    verdictAt: (runDirs, unit, head) =>
+      Effect.map(Effect.forEach(runDirs, (dir) => verdictsIn(dir, unit), { concurrency: 4 }), (found) => acceptedVerdictAt(found.flat(), unit, head)),
     read: textOf,
     write: (path, text) =>
       Effect.tryPromise({

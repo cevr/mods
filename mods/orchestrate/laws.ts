@@ -965,6 +965,33 @@ export const runFilesLaws = (name: string, make: Effect.Effect<RunFilesProbe, ne
           expect(failed.map((each) => each._tag)).toEqual(Option.toArray(Option.as(unwritable, "RunFileUnwritten")))
         }),
       ))
+
+    test("verdictAt matches an accepted verdict at the unit's exact head (or prefix), rejects head mismatch, and rejects when a newer changes verdict exists", () =>
+      scenario(make, (probe) => probe.layer, (probe) =>
+        Effect.gen(function* () {
+          const files = yield* RunFiles
+          const dir = `${probe.root}/run-verdicts`
+          const h1 = lawSha(21)
+          const h2 = lawSha(22)
+          const b1 = `${dir}/verify-u-1/batch-u-1.md`
+          const f1 = `${dir}/verify-u-1/batch-u-1-findings.md`
+          yield* probe.put(b1, `# batch-u-1\n\nBase: ${lawSha(20)}\nHead: ${lawSha(29)}\n\n## Units (1)\n\n- u r1: head ${h1}\n`, LAW_T0 + 1_000)
+          yield* probe.put(f1, `verifier batch-u-1 r1: accepted ${f1}\n\n| Unit | Round | Verdict |\n| --- | --- | --- |\n| u | r1 | accepted |\n`, LAW_T0 + 2_000)
+          // Full head and 7-hex prefix both match.
+          const matched = yield* files.verdictAt([dir], "u", h1)
+          expect(Option.isSome(matched)).toBe(true)
+          expect(Option.map(matched, (v) => ({ batch: v.batch, unit: v.unit, head: v.head }))).toEqual(Option.some({ batch: "batch-u-1", unit: "u", head: h1 }))
+          expect(Option.isSome(yield* files.verdictAt([dir], "u", h1.slice(0, 7)))).toBe(true)
+          // Different head does not match.
+          expect(yield* files.verdictAt([dir], "u", h2)).toEqual(Option.none())
+          // Newer changes verdict supersedes accepted.
+          const b2 = `${dir}/verify-u-2/batch-u-2.md`
+          const f2 = `${dir}/verify-u-2/batch-u-2-findings.md`
+          yield* probe.put(b2, `# batch-u-2\n\nBase: ${lawSha(20)}\nHead: ${lawSha(30)}\n\n## Units (1)\n\n- u r1: head ${h1}\n`, LAW_T0 + 3_000)
+          yield* probe.put(f2, `verifier batch-u-2 r1: changes ${f2}\n\n| Unit | Round | Verdict |\n| --- | --- | --- |\n| u | r1 | changes |\n`, LAW_T0 + 4_000)
+          expect(yield* files.verdictAt([dir], "u", h1)).toEqual(Option.none())
+        }),
+      ))
   })
 
 // ── CommitmentRecord ──

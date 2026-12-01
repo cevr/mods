@@ -1460,47 +1460,115 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
 
 
 
-      /** The fleet's heads for a verify at `head`: the dotfiles commit of `head` and the fork's checked-out commit, each by `git rev-parse`; none unless both resolve. */
-      const fleetHeads = (head: string) =>
+      /** Accepted verdicts for each open unit with a lane, keyed by unit name, matching that lane's exact current head. */
+      const acceptedOf = (tables: ReadonlyArray<RunTable>, listed: { readonly rifts: ReadonlyArray<Tools.Lane>; readonly workrift: boolean }) =>
+        Effect.gen(function* () {
+          const dirs = runDirsOf(tables)
+          if (dirs.length === 0) return new Map<string, Tools.AcceptedVerdict>()
+          const openUnits = Arr.dedupe(tables.flatMap((run) => run.units.filter(Tools.isOpen).map((unit) => unit.unit)))
+          const pairs = yield* Effect.forEach(
+            openUnits,
+            (unit) =>
+              Effect.gen(function* () {
+                const lanes = Tools.lanesOf(unit, listed.rifts, listed.workrift)
+                const only = Arr.head(lanes)
+                if (lanes.length !== 1 || Option.isNone(only)) return Option.none<readonly [string, Tools.AcceptedVerdict]>()
+                const verdict = yield* runFiles.verdictAt(dirs, unit, only.value.head)
+                return Option.map(verdict, (found) => [unit, found] as const)
+              }),
+            { concurrency: 4 },
+          )
+          return new Map(Arr.getSomes(pairs))
+        })
+
+      /** The fleet's heads for a candidate verify at `candidateHead`: the candidate's dotfiles commit and the fork's HEAD; none unless both resolve. */
+      const fleetHeads = (candidateHead: string) =>
         Option.match(Option.fromNullishOr(options.fleet), {
           onNone: () => Effect.succeedNone,
           onSome: (fleet) =>
-            Effect.all([mainLine.commitOf(fleet.dotfiles, head), mainLine.commitOf(fleet.fork, "HEAD")]).pipe(
-              Effect.map(([dotfiles, fork]) => Option.zipWith(dotfiles, fork, (d, f) => ({ dotfiles: d, fork: f }))),
+            mainLine.commitOf(fleet.fork, "HEAD").pipe(
+              Effect.map((fork) =>
+                Option.flatMap(
+                  Option.liftPredicate(candidateHead, (sha) => /^[0-9a-f]{40}$/.test(sha)),
+                  (dotfiles) => Option.map(fork, (f) => ({ dotfiles, fork: f })),
+                ),
+              ),
             ),
         })
 
+      /** Unit metadata recorded in a candidate batch file for one unit at its lane head. */
+      const candidateUnitOf = (unit: string, lane: Tools.Lane, tables: ReadonlyArray<RunTable>) =>
+        Effect.gen(function* () {
+          const dir = yield* unitDirOf(unit, tables)
+          const files = yield* Option.match(dir, { onNone: () => Effect.succeedNone, onSome: (d) => Effect.map(runFiles.unit(d), Option.some) })
+          const request = Option.flatMap(files, (each) => each.request)
+          const round = Option.getOrElse(
+            Option.orElse(Option.map(request, (each) => each.round), () => Tools.roundIn(unit, tables)),
+            () => 1,
+          )
+          return {
+            unit,
+            round,
+            head: lane.head,
+            dir,
+            spec: Option.map(dir, (d) => `${d}/spec.md`),
+            request: Option.map(request, (each) => each.path),
+          } satisfies Tools.CandidateBatchUnit
+        })
+
       /**
-       * A verify of main (no batch): named `main-<short head>`, from the last verified head (else the fifth merge back) to
-       * `head` (else origin's default branch head, read now); its batch file written into the run dir, its clean
-       * checkout, and the subagent call that starts its verifier.
+       * A candidate verify: merges `origin/HEAD` (or `head`) with the named (default: all awaiting-verify) units'
+       * lane heads in `verify-<batch>`, writes the batch file recording each unit's verified lane head, and returns
+       * the verifier subagent call.
        */
-      const verifyMain = (input: Tools.OrchestrateInput, sessionID: string) =>
+      const verify = (input: Tools.OrchestrateInput, sessionID: string) =>
         Effect.gen(function* () {
           const asked = Option.fromUndefinedOr(input.head)
           const tables = yield* runs.list
+          const listed = yield* listLanes(sessionID, Option.none())
+          const accepted = yield* acceptedOf(tables, listed)
+          const resolved = Tools.resolveVerify(input, tables, listed.rifts, listed.workrift, accepted)
+          if ("refused" in resolved) return yield* failWith(resolved.refused)
+          if ("nothing" in resolved) return resolved.nothing
+          if ("rawBatch" in resolved) return yield* verifyBatch(resolved.rawBatch, input, sessionID)
           const tip = yield* mainLine.tip(checkout, asked)
           if (Option.isNone(tip))
             return yield* failWith(
-              `orchestrate: verify: ${Option.match(asked, { onNone: () => "no default branch (origin/HEAD, main or master) reads here", onSome: (head) => `${head} is no commit here` })}, so main cannot be verified. Name a batch you wrote: ${Tools.verifyCallOf("batch-<k>")}.`,
+              `orchestrate: verify: ${Option.match(asked, { onNone: () => "no default branch (origin/HEAD, main or master) reads here", onSome: (head) => `${head} is no commit here` })}, so no candidate can be built.`,
             )
-          const head = tip.value.head
-          const name = Tools.mainVerifyName(head)
+          const base = tip.value.head
+          const name = Option.getOrElse(Option.fromUndefinedOr(input.batch), () => Tools.candidateBatchName(resolved.units, base))
+          const { lane, made } = yield* verifyLane(sessionID, name, base)
+          const candidateHead = yield* Match.value(made || lane.head === base).pipe(
+            Match.when(true, () =>
+              mainLine
+                .mergeCandidate(
+                  lane.path,
+                  base,
+                  resolved.units.map(({ unit, lane: unitLane }) => ({
+                    unit,
+                    path: unitLane.path,
+                    head: unitLane.head,
+                    ...Option.match(Option.fromUndefinedOr(unitLane.branch), { onNone: () => ({}), onSome: (branch) => ({ branch }) }),
+                  })),
+                )
+                .pipe(
+                  Effect.catchTag("CandidateMergeConflict", (conflict) =>
+                    failWith(`orchestrate: verify ${name}: merging ${conflict.unit} (${conflict.head.slice(0, 10)}) onto ${base.slice(0, 10)} conflicted: ${conflict.message}`),
+                  ),
+                ),
+            ),
+            Match.orElse(() => Effect.succeed(lane.head)),
+          )
           const dirs = runDirsOf(tables)
-          const { last, base, merges } = yield* rangeOf(dirs, head)
-          const units = yield* unitsBetween(dirs, base, head)
-          const batch: Tools.MainBatch = { name, base, head, last, merges, units, heads: yield* fleetHeads(head) }
-          const file = Option.map(Tools.mainRunDirOf(dirs, units), (dir) => Tools.mainBatchPathOf(dir, name))
-          yield* Effect.forEach(Option.toArray(file), (path) => runFiles.write(path, Tools.mainBatchText(batch)), { discard: true }).pipe(
+          const batchUnits = yield* Effect.forEach(resolved.units, ({ unit, lane: unitLane }) => candidateUnitOf(unit, unitLane, tables))
+          const batch: Tools.CandidateBatch = { name, base, head: candidateHead, units: batchUnits, heads: yield* fleetHeads(candidateHead) }
+          const file = Option.map(Tools.candidateRunDirOf(dirs, batchUnits), (dir) => Tools.candidateBatchPathOf(dir, name))
+          yield* Effect.forEach(Option.toArray(file), (path) => runFiles.write(path, Tools.candidateBatchText(batch)), { discard: true }).pipe(
             Effect.catchTag("RunFileUnwritten", (unwritten) => failWith(`orchestrate: verify ${name}: the batch file ${unwritten.path} could not be written: ${unwritten.message}`)),
           )
-          const { lane, made } = yield* verifyLane(sessionID, name, head)
-          return Tools.mainVerifyAnswer(batch, file, lane, made, Option.match(asked, { onNone: () => "origin" as const, onSome: () => "given" as const }))
+          return Tools.candidateVerifyAnswer(batch, file, { ...lane, head: candidateHead }, made, Option.match(asked, { onNone: () => "origin" as const, onSome: () => "given" as const }))
         })
-
-      /** A verify: of the batch named, else of main since the last verify. */
-      const verify = (input: Tools.OrchestrateInput, sessionID: string) =>
-        Option.match(Option.fromUndefinedOr(input.batch), { onNone: () => verifyMain(input, sessionID), onSome: (batch) => verifyBatch(batch, input, sessionID) })
 
       /**
        * A land: the units resolved to their Rifts from the run tables and the Rift list, landed by the rift plugin's

@@ -62,7 +62,7 @@ import {
   UnitLogs,
 } from "./service.ts"
 import { descriptionOf, type Drift, noteOf, stepOf } from "./skill-drift.ts"
-import { findingsRowsOf } from "./digest.ts"
+import { batchUnitsOf, findingsRowsOf } from "./tools.ts"
 import { FLEET_DESCRIPTION, findingsOf, type FleetOutcome, fleetLineOf } from "./fleet.ts"
 import { handBackOf, startOf, type Transition, unitDirsIn } from "./unit-log.ts"
 import { AGY, isStep } from "./described.ts"
@@ -252,16 +252,7 @@ export const layer = (config: Config) =>
         return [parent]
       }
 
-      /** Unit/round entries listed in a candidate batch file (`- <unit> r<N>: head <sha>...`). */
-      const batchUnitsFrom = (text: string): ReadonlyArray<{ readonly unit: string; readonly round: number }> =>
-        text.split("\n").flatMap((line) =>
-          Option.toArray(
-            Option.map(Option.fromNullishOr(/^-\s+([a-z0-9][a-z0-9._-]*)\s+r(\d+):\s+head\s+[0-9a-f]{7,40}\b/i.exec(line.trim())), ([, unit = "", round = "1"]) => ({
-              unit,
-              round: Number(round),
-            })),
-          ),
-        )
+
 
       /** The units a verifier's `changes` hand-back sends back to `implement`, read from its findings table, else its batch file, else a single-unit line. */
       const changesTargets = Effect.fnUntraced(function* (
@@ -275,7 +266,7 @@ export const layer = (config: Config) =>
         if (said.verdict !== "changes") return []
         const batchPath = Option.filter(report, (path) => path.endsWith("-findings.md")).pipe(Option.map((path) => path.replace(/-findings\.md$/, ".md")))
         const batchText = yield* Option.match(batchPath, { onNone: () => Effect.succeedNone, onSome: runFiles.read })
-        const listed = Option.getOrElse(Option.map(batchText, batchUnitsFrom), () => [])
+        const listed = Option.getOrElse(Option.map(batchText, batchUnitsOf), () => [])
         if (listed.length > 0) return listed
         if (said.unit.startsWith("batch-")) return []
         const round = Option.getOrElse(

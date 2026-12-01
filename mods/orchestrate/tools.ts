@@ -9,6 +9,7 @@ import { toolInput } from "@dotfiles/decider/tool-input"
 import { headsOf } from "./fleet.ts"
 import { CLOSING } from "./heavy.ts"
 import type { Run, RunUnit } from "./idle.ts"
+import { normalizeState } from "./unit-log.ts"
 
 /** The tool's name: a direct tool, its policy in the plugin's hooks. */
 export const ORCHESTRATE = "orchestrate"
@@ -65,7 +66,7 @@ export const FIELDS = {
   status: [],
   lane: ["unit", "run", "branch", "source", "purpose"],
   land: ["units", "departs"],
-  verify: ["batch", "head"],
+  verify: ["units", "batch", "head"],
 } as const satisfies { readonly [A in Action]: ReadonlyArray<Field> }
 export const REQUIRED = { status: [], lane: ["unit"], land: [], verify: [] } as const satisfies { readonly [A in Action]: ReadonlyArray<Field> }
 
@@ -99,6 +100,10 @@ export const laneCallOf = (unit: string): string => callOf("lane", [["unit", quo
 
 /** The verify call for a batch. */
 export const verifyCallOf = (batch: string): string => callOf("verify", [["batch", quote(batch)]])
+
+/** The verify call for one or more units (default: all awaiting-verify units with a lane). */
+export const verifyUnitsCallOf = (units: ReadonlyArray<LandUnit>): string =>
+  callOf("verify", Arr.match(units, { onEmpty: () => [], onNonEmpty: (named) => [["units", `[${named.map(unitLiteral).join(", ")}]`] as const] }))
 
 /** The verify of main since the last verify. */
 export const VERIFY_CALL = callOf("verify")
@@ -383,12 +388,13 @@ const CLOSED = /^(merged|dropped|done)\b/
 /** Whether a unit is open: its state does not end it. */
 export const isOpen = (unit: RunUnit): boolean => !CLOSED.test(unit.state)
 
-/** The state the run tables show for `unit`, from the first run that holds it. */
+/** The state the run tables show for `unit`, from the first run that holds it (legacy `ready` normalized to `verify`). */
 export const stateOf = (unit: string, runs: ReadonlyArray<Run>): Option.Option<string> =>
-  Arr.findFirst(runs, (run) => Option.map(Arr.findFirst(run.units, (each) => each.unit === unit), (each) => each.state))
+  Arr.findFirst(runs, (run) => Option.map(Arr.findFirst(run.units, (each) => each.unit === unit), (each) => normalizeState(each.state)))
 
-/** The units the run tables show in `state`, once each, in the tables' order. */
-const unitsIn = (runs: ReadonlyArray<Run>, state: string): ReadonlyArray<string> => Arr.dedupe(runs.flatMap((run) => run.units.filter((unit) => unit.state === state).map((unit) => unit.unit)))
+/** The units the run tables show in `state`, once each, in the tables' order (legacy `ready` normalized to `verify`). */
+const unitsIn = (runs: ReadonlyArray<Run>, state: string): ReadonlyArray<string> =>
+  Arr.dedupe(runs.flatMap((run) => run.units.filter((unit) => normalizeState(unit.state) === state).map((unit) => unit.unit)))
 
 /** The units that are ready with exactly one lane a land takes: what a land with no units lands. */
 export const readyWithLane = (runs: ReadonlyArray<Run>, lanes: ReadonlyArray<Lane>, workrift: boolean): ReadonlyArray<string> =>
@@ -913,6 +919,299 @@ export const mainVerifyAnswer = (batch: MainBatch, file: Option.Option<string>, 
       }),
     )}, background: true }).`,
   ].join("\n")
+
+// ── Candidate verify & per-unit verdicts ──
+
+/** One row of a findings file's verdict table: `| <unit> | r<N> | <verdict> |`. */
+export interface FindingsRow {
+  readonly unit: string
+  readonly round: number
+  readonly verdict: string
+}
+
+/** A findings file's verdict table, one row per unit: `| <unit> (…) | r<N> or <N> | <verdict> … |`. */
+export const findingsRowsOf = (findings: string): ReadonlyArray<FindingsRow> =>
+  findings.split("\n").flatMap((line) =>
+    Option.toArray(
+      Option.map(Option.fromNullishOr(/^\|\s*`?([a-z0-9][a-z0-9._-]*)`?[^|]*\|\s*r?(\d+)\s*\|\s*[*_`]*(accepted|changes|stuck)\b/i.exec(line)), ([, unit = "", round = "0", verdict = ""]) => ({
+        unit,
+        round: Number(round),
+        verdict: verdict.toLowerCase(),
+      })),
+    ),
+  )
+
+/** One unit entry in a candidate batch file: its name, round, and verified lane head. */
+export interface BatchUnit {
+  readonly unit: string
+  readonly round: number
+  readonly head: string
+}
+
+/** The units and heads a candidate batch file records (`- <unit> r<N>: head <sha>...`). */
+export const batchUnitsOf = (text: string): ReadonlyArray<BatchUnit> =>
+  text.split("\n").flatMap((line) =>
+    Option.toArray(
+      Option.map(Option.fromNullishOr(/^-\s+([a-z0-9][a-z0-9._-]*)\s+r(\d+):\s+head\s+([0-9a-f]{7,40})\b/i.exec(line.trim())), ([, unit = "", round = "1", head = ""]) => ({
+        unit,
+        round: Number(round),
+        head: head.toLowerCase(),
+      })),
+    ),
+  )
+
+const HEX_HEAD = /^[0-9a-f]{7,40}$/
+
+/** Whether two commit SHAs (full or unambiguous >=7-hex prefix) name the same commit. */
+export const headMatches = (recorded: string, current: string): boolean => {
+  const a = recorded.toLowerCase()
+  const b = current.toLowerCase()
+  if (!HEX_HEAD.test(a) || !HEX_HEAD.test(b)) return false
+  return a === b || a.startsWith(b) || b.startsWith(a)
+}
+
+/** An accepted verdict for one unit at its lane head, as recorded by a batch file and its findings. */
+export interface AcceptedVerdict {
+  readonly batch: string
+  readonly batchFile: string
+  readonly findingsFile: string
+  readonly unit: string
+  readonly head: string
+  readonly at: number
+}
+
+/** One verdict observation for a unit (from a batch's findings or a unit's own findings file). */
+export interface UnitVerdictSeen {
+  readonly batch: string
+  readonly batchFile: string
+  readonly findingsFile: string
+  readonly unit: string
+  readonly head: Option.Option<string>
+  readonly verdict: string
+  readonly at: number
+}
+
+/** Extracts each unit's verdict observation from one (batch file, findings file) pair. */
+export const verdictsInBatch = (batchFile: string, batchText: string, findingsFile: string, findingsText: string, at: number): ReadonlyArray<UnitVerdictSeen> => {
+  const listed = batchUnitsOf(batchText)
+  if (listed.length === 0) return []
+  const batch = baseOf(batchFile).replace(/\.md$/, "")
+  const rows = findingsRowsOf(findingsText)
+  if (rows.length > 0) {
+    return listed.flatMap((entry) =>
+      Option.toArray(
+        Option.map(
+          Arr.findFirst(rows, (row) => row.unit === entry.unit),
+          (row): UnitVerdictSeen => ({ batch, batchFile, findingsFile, unit: entry.unit, head: Option.some(entry.head), verdict: row.verdict, at }),
+        ),
+      ),
+    )
+  }
+  return Option.match(findingsVerdictOf(findingsText), {
+    onNone: (): ReadonlyArray<UnitVerdictSeen> => [],
+    onSome: (verdict) => listed.map((entry): UnitVerdictSeen => ({ batch, batchFile, findingsFile, unit: entry.unit, head: Option.some(entry.head), verdict, at })),
+  })
+}
+
+/**
+ * The newest accepted verdict for `unit` matching `head`, when no newer `changes` or `stuck` verdict supersedes it.
+ */
+export const acceptedVerdictAt = (verdicts: ReadonlyArray<UnitVerdictSeen>, unit: string, head: string): Option.Option<AcceptedVerdict> => {
+  const ours = verdicts.filter((each) => each.unit === unit)
+  const newest = Arr.reduce(
+    ours.filter((each) => each.verdict === "accepted" && Option.exists(each.head, (recorded) => headMatches(recorded, head))),
+    Option.none<UnitVerdictSeen>(),
+    (best, each) => Option.orElse(Option.filter(best, (found) => found.at >= each.at), () => Option.some(each)),
+  )
+  return Option.flatMap(newest, (found) => {
+    const superseded = ours.some(
+      (each) =>
+        (each.verdict === "changes" || each.verdict === "stuck") &&
+        (each.at > found.at || (each.at === found.at && Option.exists(each.head, (recorded) => headMatches(recorded, head)))),
+    )
+    if (superseded) return Option.none()
+    return Option.map(found.head, (recorded): AcceptedVerdict => ({
+      batch: found.batch,
+      batchFile: found.batchFile,
+      findingsFile: found.findingsFile,
+      unit: found.unit,
+      head: recorded,
+      at: found.at,
+    }))
+  })
+}
+
+/** A unit with its resolved lane for candidate verify. */
+export interface VerifyUnit {
+  readonly unit: string
+  readonly lane: Lane
+}
+
+/** A unit in a candidate batch file: its round, lane head, and optional run files. */
+export interface CandidateBatchUnit {
+  readonly unit: string
+  readonly round: number
+  readonly head: string
+  readonly dir: Option.Option<string>
+  readonly spec: Option.Option<string>
+  readonly request: Option.Option<string>
+}
+
+/** A candidate verify batch: base commit, merged candidate head, included units, and optional fleet heads. */
+export interface CandidateBatch {
+  readonly name: string
+  readonly base: string
+  readonly head: string
+  readonly units: ReadonlyArray<CandidateBatchUnit>
+  readonly heads: Option.Option<{ readonly dotfiles: string; readonly fork: string }>
+}
+
+/** FNV-1a 32-bit hash as 7 lowercase hex chars for deterministic multi-unit candidate batch names. */
+const shortDigest = (text: string): string =>
+  Arr.reduce(Array.from(text), 0x811c9dc5, (hash, char) => Math.imul(hash ^ char.charCodeAt(0), 0x01000193) >>> 0)
+    .toString(16)
+    .padStart(8, "0")
+    .slice(0, 7)
+
+/** Deterministic batch name for a candidate verify: `batch-<unit>-<head[:7]>` for one unit, `batch-cand-<7hex>` for several. */
+export const candidateBatchName = (units: ReadonlyArray<{ readonly unit: string; readonly lane: Lane }>, base: string): string => {
+  const first = Arr.head(units)
+  if (units.length === 1 && Option.isSome(first)) return `batch-${first.value.unit}-${first.value.lane.head.slice(0, 7)}`
+  const key = [base, ...units.map((each) => `${each.unit}:${each.lane.head}`).toSorted()].join("\n")
+  return `batch-cand-${shortDigest(key)}`
+}
+
+/** Normalized batch file name: always starts with `batch-` so `isBatchFile` / `isBatchPlace` always find it. */
+const batchFileName = (name: string): string => {
+  if (name.startsWith("batch-")) return name
+  return `batch-${name}`
+}
+
+/** The candidate batch file path under `runDir`: `<runDir>/verify-<slug>/<batchFileName>.md`. */
+export const candidateBatchPathOf = (runDir: string, name: string): string =>
+  `${runDir.replace(/\/+$/, "")}/verify-${name.replace(/^batch-/, "")}/${batchFileName(name)}.md`
+
+/** The findings file beside a candidate batch file. */
+export const candidateFindingsPathOf = (batchFile: string): string => findingsBeside(batchFile)
+
+/** The candidate batch file's markdown text: Base, Head, optional Heads, and each unit's verified lane head. */
+export const candidateBatchText = (batch: CandidateBatch): string =>
+  [
+    `# ${batch.name}`,
+    "",
+    `Base: ${batch.base}`,
+    `Head: ${batch.head}`,
+    ...Option.toArray(Option.map(batch.heads, (heads) => `Heads: dotfiles=${heads.dotfiles} fork=${heads.fork}`)),
+    "",
+    `## Units (${batch.units.length})`,
+    "",
+    ...batch.units.map((unit) => {
+      const parts = [
+        `head ${unit.head}`,
+        ...Option.toArray(Option.map(unit.dir, (dir) => `unit dir ${dir}`)),
+        ...Option.toArray(Option.map(unit.spec, (spec) => `spec ${spec}`)),
+        ...Option.toArray(Option.map(unit.request, (request) => `request ${request}`)),
+      ]
+      return `- ${unit.unit} r${unit.round}: ${parts.join(", ")}`
+    }),
+    "",
+  ].join("\n")
+
+/** The run dir a candidate batch writes into: the one holding its units, else the first run dir outside tmp/orchestrate, else the first. */
+export const candidateRunDirOf = (runDirs: ReadonlyArray<string>, units: ReadonlyArray<CandidateBatchUnit>): Option.Option<string> => {
+  const unitDirs = Arr.getSomes(units.map((unit) => unit.dir))
+  const holding = runDirs.filter((dir) => unitDirs.some((unitDir) => unitDir.startsWith(`${dir.replace(/\/+$/, "")}/`)))
+  if (holding.length === 1) return Arr.head(holding)
+  return Option.orElse(
+    Arr.findFirst(runDirs, (dir) => !dir.includes("/tmp/orchestrate/")),
+    () => Arr.head(runDirs),
+  )
+}
+
+/** A candidate verify's answer: base, units, candidate head, batch file, checkout, and verifier subagent call. */
+export const candidateVerifyAnswer = (batch: CandidateBatch, file: Option.Option<string>, lane: Lane, made: boolean, chosen: HeadChosen): string =>
+  [
+    `orchestrate: verify ${batch.name}: candidate ${batch.base.slice(0, 7)} + ${counted(batch.units.length, "unit")} (${batch.units.map((u) => u.unit).join(", ")}) → ${batch.head.slice(0, 7)}.`,
+    Option.match(file, {
+      onSome: (path) => `Batch file written: ${path}.`,
+      onNone: () => "No run dir is known, so no batch file was written; the verifier reads the candidate above.",
+    }),
+    `Its checkout: ${lane.path}, detached at ${lane.head} (${Match.value(chosen).pipe(
+      Match.when("given", () => "base from the head you gave"),
+      Match.orElse(() => "base from origin's default branch head, read now"),
+    )})${Match.value(made).pipe(
+      Match.when(true, () => "; made now."),
+      Match.orElse(() => "; it existed, so nothing was made."),
+    )}`,
+    `Start its verifier, in that checkout: subagent({ agent: "verifier", description: "verifier ${batch.name} r1", prompt: ${quote(
+      Option.match(file, {
+        onSome: (path) => `Verify ${batch.name}: the batch file ${path}. Write your findings beside it, ${candidateFindingsPathOf(path)}. ${CLOSING}`,
+        onNone: () => `Verify ${batch.name}: candidate ${batch.head} (${batch.units.map((u) => `${u.unit} ${u.head.slice(0, 7)}`).join(", ")}). ${CLOSING}`,
+      }),
+    )}, background: true }).`,
+  ].join("\n")
+
+/** Units in `verify` (including legacy `ready`) with exactly one kept lane that do not yet have an accepted verdict at their lane head. */
+export const awaitingVerifyWithLane = (
+  runs: ReadonlyArray<Run>,
+  lanes: ReadonlyArray<Lane>,
+  workrift: boolean,
+  accepted: ReadonlyMap<string, AcceptedVerdict>,
+): ReadonlyArray<string> =>
+  unitsIn(runs, "verify").filter((unit) => {
+    const own = kept(lanesOf(unit, lanes, workrift))
+    return own.length === 1 && !accepted.has(unit)
+  })
+
+/** What `resolveVerify` decides: candidate units to merge, a raw manual batch checkout, a refusal, or nothing awaiting verify. */
+export type ResolvedVerify =
+  | { readonly units: ReadonlyArray<VerifyUnit> }
+  | { readonly rawBatch: string }
+  | { readonly refused: string }
+  | { readonly nothing: string }
+
+/** Resolves the units for `orchestrate verify`: named units, else all awaiting-verify units with a lane. */
+export const resolveVerify = (
+  input: OrchestrateInput,
+  runs: ReadonlyArray<Run>,
+  lanes: ReadonlyArray<Lane>,
+  workrift: boolean,
+  accepted: ReadonlyMap<string, AcceptedVerdict>,
+): ResolvedVerify => {
+  const asked = Option.getOrElse(Option.filter(Option.fromUndefinedOr(input.units), Arr.isReadonlyArrayNonEmpty), () => [])
+  if (asked.length === 0) {
+    const waiting = awaitingVerifyWithLane(runs, lanes, workrift, accepted)
+    if (waiting.length === 0) {
+      return Option.match(Option.fromUndefinedOr(input.batch), {
+        onSome: (batch): ResolvedVerify => ({ rawBatch: batch }),
+        onNone: (): ResolvedVerify => ({
+          nothing: `orchestrate: no unit is awaiting verify with a lane, so no candidate was built. Name the units to verify: ${verifyUnitsCallOf(["<unit>"])}.`,
+        }),
+      })
+    }
+    const units = waiting.flatMap((unit) => kept(lanesOf(unit, lanes, workrift)).map((lane): VerifyUnit => ({ unit, lane })))
+    return { units }
+  }
+  const units: Array<VerifyUnit> = []
+  for (const each of asked) {
+    if (!Predicate.isString(each)) {
+      const found = Arr.findFirst(lanes, (lane) => samePath(lane.path, each.path))
+      if (Option.isNone(found)) return { refused: `orchestrate: no workspace at ${each.path} reads for ${each.unit}.` }
+      if (Option.isSome(reusedOf(found.value))) return { refused: reusedRefusal(each.unit, found.value) }
+      units.push({ unit: each.unit, lane: found.value })
+      continue
+    }
+    const found = lanesOf(each, lanes, workrift)
+    const first = Arr.head(found)
+    if (Option.isNone(first)) return { refused: `orchestrate: no workspace of the base reads as ${each}. Name its workspace: ${verifyUnitsCallOf([{ unit: each, path: "<its workspace>" }])}.` }
+    const own = kept(found)
+    const only = Arr.head(own)
+    if (Option.isNone(only)) return { refused: reusedRefusal(each, first.value) }
+    if (own.length > 1) return { refused: lanesRefusal(each, own) }
+    units.push({ unit: each, lane: only.value })
+  }
+  return { units }
+}
 
 /** What a compacted root that runs units is told: its status, and to re-read the skill and its plan. */
 export const compactedNote = (status: string): string =>

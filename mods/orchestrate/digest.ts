@@ -4,7 +4,7 @@
 // the plugin (cmd/orchestrate/digest.ts) reads the clock, the host and the findings file, and appends each line.
 import { Array as Arr, Option } from "effect"
 import { DigestEvent, digestLineOf, type UnitVerdict, VERSION } from "@dotfiles/opencode-digest/event"
-import type { Lane } from "./tools.ts"
+import { findingsRowsOf, type Lane } from "./tools.ts"
 import { stepOf } from "./step.ts"
 import { handBackOf } from "./unit-log.ts"
 
@@ -44,17 +44,7 @@ export const startFact = (root: string, session: string, agent: string, descript
 const roundOf = (words: string): number =>
   Option.getOrElse(Option.map(Option.fromNullishOr(/^[`*\s]*\w+ [a-z0-9][a-z0-9._-]* r(\d+)/i.exec(words.trimStart())), ([, round = "0"]) => Number(round)), () => 0)
 
-/** A findings file's verdict table, one row per unit: `| <unit> (…) | r<N> or <N> | <verdict> … |`. */
-export const findingsRowsOf = (findings: string): ReadonlyArray<UnitVerdict> =>
-  findings.split("\n").flatMap((line) =>
-    Option.toArray(
-      Option.map(Option.fromNullishOr(/^\|\s*`?([a-z0-9][a-z0-9._-]*)`?[^|]*\|\s*r?(\d+)\s*\|\s*[*_`]*(accepted|changes|stuck)\b/i.exec(line)), ([, unit = "", round = "0", verdict = ""]) => ({
-        unit,
-        round: Number(round),
-        verdict: verdict.toLowerCase(),
-      })),
-    ),
-  )
+export { findingsRowsOf }
 
 /**
  * A step's hand-back, from its last words: an implementor's, or a verifier's verdict with the rows of the
