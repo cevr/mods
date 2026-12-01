@@ -472,7 +472,8 @@ export const layer = (config: Config) =>
               input: record.input,
               handle: handleId,
               result: Deferred.await(record.answer),
-              interrupt: Effect.forEach(Option.toArray(fiber), Fiber.interrupt, { discard: true }),
+              // Asked, never awaited: a call that does not yield to it must not hold its stopper.
+              interrupt: Effect.forEach(Option.toArray(fiber), (each) => Effect.forkIn(Fiber.interrupt(each), root), { discard: true }),
             })
           }
           if (record.state === "running" && !kept) interrupted.push({ name: record.name, input: record.input, mayHaveRun: true })
@@ -488,7 +489,8 @@ export const layer = (config: Config) =>
         Effect.gen(function* () {
           const kept = atBound === "detach" || reason === "asking"
           // Stopped first; a call that ended before its stop landed ended, and is the cut's `finished`, never `interrupted`.
-          if (!kept) yield* Fiber.interruptAll(running.calls.flatMap((record) => Option.toArray(Option.filter(record.fiber, () => record.state === "running"))))
+          // A call that does not yield to its stop holds the cut no longer than the grace: it is the cut's `interrupted`.
+          if (!kept) yield* Fiber.interruptAll(running.calls.flatMap((record) => Option.toArray(Option.filter(record.fiber, () => record.state === "running")))).pipe(Effect.timeoutOption(graceMs))
           const { detached, interrupted, finished, started, calls } = tally(running, kept)
           // Two answers: 'cutting' within the grace (the worker yields), then the cell as it stood within the compute
           // limit, as a snapshot has (its time grows with the bindings it encodes).

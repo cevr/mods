@@ -187,7 +187,7 @@ export type HandleAction = (typeof HANDLE_ACTIONS)[number]
 /** The tools one cell may call: what `tools.list()` shows, and the call itself. */
 export interface CellTools {
   readonly listing: ReadonlyArray<Listing>
-  readonly call: (id: string, input: Json) => Effect.Effect<Json, CallFailed>
+  readonly call: (id: string, input: Json, how?: How) => Effect.Effect<Json, CallFailed>
   /** The cell was cut: the calls still running are marked in the call's record (operations.ts `Journal.cut`). */
   readonly cut?: (marks: ReadonlyArray<string>) => Effect.Effect<void>
 }

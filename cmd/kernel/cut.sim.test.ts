@@ -236,6 +236,37 @@ describe("a cut cell's calls on the simulated host", () => {
   )
 
   simulationTest(
+    "law: each orchestrate role (implementor, verifier, worker) is offered the kernel, and its cut cell's call is a handle as a root's is",
+    Effect.gen(function* () {
+      const offered = new Map<string, ReadonlyArray<string>>()
+      const world = World.make({
+        seed: 1,
+        start: Date.parse("2026-11-18T15:00:00Z"),
+        script: (request) => {
+          offered.set(request.sessionID, request.tools)
+          return script(request)
+        },
+      })
+      const kept: Array<Kept> = []
+      yield* world.load(Plugins.orchestrate(), { directory: WORK, options: { now: "2026-11-18T15:00:00Z" } })
+      yield* world.load(Plugins.wake(world), { directory: WORK, options: { backstop: "off" } })
+      yield* world.load(kernel(kept, prefixOf(WORK)), { directory: WORK, options: { codeOnly: false } })
+      const root = yield* world.session(WORK)
+      const seen: Array<readonly [string, boolean, string]> = []
+      for (const agent of ["implementor", "verifier", "worker"]) {
+        const child = yield* world.session(WORK, { parentID: root, title: `${agent} probe`, agent })
+        yield* turn(world, child, "cut 1")
+        const answer = answered(world, child)
+        seen.push([agent, offered.get(child)?.includes("kernel") === true, /still running, each a handle whose end wakes this session: webfetch → h_\d+/.exec(answer)?.[0] ?? answer])
+      }
+      expect(seen).toEqual(
+        ["implementor", "verifier", "worker"].map((agent, index) => [agent, true, `still running, each a handle whose end wakes this session: webfetch → h_${index + 1}`] as const),
+      )
+    }),
+    simulationBudget(60_000),
+  )
+
+  simulationTest(
     "2 and a reload of one location: its kept calls are lost and told once, never run again; the other location's run on and are told their value",
     Effect.gen(function* () {
       const { world, kept } = yield* worldOf([WORK, OTHER])

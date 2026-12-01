@@ -55,6 +55,8 @@ const WRITTEN = "Written by dotfiles opencode/scripts/agents.ts from the orchest
  * is the orchestrate plugin's `subagents` option: by default a subagent agent
  * has `ask_user_async` denied after these rules, and with `subagents: "owner"`
  * it asks the owner as before.
+ * The `kernel` stays too, so a role runs cells as a primary does: the
+ * kernel is its runtime, and a cell reaches only the tools these rules allow.
  */
 export const PERMISSIONS = immutable([
   { action: "*", resource: "*", effect: "deny" },
@@ -72,6 +74,7 @@ export const PERMISSIONS = immutable([
   { action: "ask_user_async", resource: "*", effect: "allow" },
   { action: "ask_orchestrator", resource: "*", effect: "allow" },
   { action: "answer_subagent", resource: "*", effect: "allow" },
+  { action: "kernel", resource: "*", effect: "allow" },
 ] as const)
 
 export interface Built {

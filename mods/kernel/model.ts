@@ -5,14 +5,14 @@
 // recorded, with the images its cell attached read through Files. The
 // aggregate is the one decision entry point, so the stories run exactly what
 // these do. The plugin calls these and nothing else.
-import { Array as Arr, Cause, Clock, Context, Effect, Exit, FiberMap, Layer, Option, Predicate, Semaphore, Stream, SynchronizedRef } from "effect"
+import { Array as Arr, Cause, Clock, Context, Effect, Exit, Fiber, FiberMap, Layer, Option, Predicate, Schema, Semaphore, Stream, SynchronizedRef } from "effect"
 import { fold } from "@dotfiles/decider/decider"
 import { CellAnswer, read, type Answer } from "./answer.ts"
 import { imageOf, MAX_IMAGE_BYTES, replyOf, type Reply } from "./attachment.ts"
 import type { Json, SnapshotBinding } from "./frame.ts"
 import { answerOf, CellTime, CellTimed, CellTimeNoticed, NOTICE_DESCRIPTION, noticeDue, noticeText, type CellTimeState, type TimeAnswer } from "./cell-time.ts"
 import { type CutNote, KernelSession, LoseKernel, RecordCell, ResetKernel, StartKernel, StopKernel, type Command, type Event, KernelSessionId, type KernelSessionState, type StopReason } from "./session.ts"
-import { CallHandles, CellTimes, Files, HANDLE_ACTIONS, Notices, Sessions, Snapshots, Toolbox, Workers, settleOf, type CellTools, type Cut, type Detached, type HandleAction, type SessionUnreadable } from "./service.ts"
+import { CallHandles, CellTimes, Files, HANDLE_ACTIONS, Notices, Sessions, Snapshots, Toolbox, Workers, settleOf, type CellTools, type Cut, type Detached, type HandleAction, type How, type SessionUnreadable } from "./service.ts"
 import { CallFailed } from "./tools.ts"
 
 /** The kernel's settings, from the plugin's options. */
@@ -24,11 +24,23 @@ export interface Config {
 }
 
 /** What `tools.handles.<action>` does, as `tools.list()` shows it. */
-const HANDLE_WORDS: Record<HandleAction, string> = {
-  get: "tools.handles.get({ id }): a handle of this session at once: { state: \"open\" }, or { state: \"settled\", disposition, value }. There is no wait to call: its end wakes this session.",
+const HANDLE_WORDS: Record<CellHandleAction, string> = {
+  get: "tools.handles.get({ id }): a handle of this session at once: { state: \"open\" }, or { state: \"settled\", disposition, value }. Its end wakes this session.",
   list: "tools.handles.list(): this session's handles, each { id, kind, state, tool }.",
   cancel: "tools.handles.cancel({ id }): stops an open handle's work; no letter follows.",
+  wait: "tools.handles.wait({ id, ms? }): waits for a handle's end, at most `ms` and never past this cell's bound, then reads it as get does.",
 }
+
+/** What a cell asks of its handles: the registry's, and `wait`, which the kernel answers from the call it keeps. */
+type CellHandleAction = HandleAction | "wait"
+const CELL_HANDLE_ACTIONS: ReadonlyArray<CellHandleAction> = [...HANDLE_ACTIONS, "wait"]
+
+/** `tools.handles.wait`'s input. */
+const WaitAsk = Schema.Struct({ id: Schema.String, ms: Schema.optionalKey(Schema.Finite) })
+const decodeWait = Schema.decodeUnknownEffect(WaitAsk)
+
+/** How long before the cell's bound a wait gives up, so the wait itself is never what the bound cuts. */
+export const WAIT_MARGIN_MS = 50
 
 /** A cut's record as the next cell reads it at `kernel.cut`: why, each call and how it stands, the maps in flight and the timers awaited. */
 const recordOf = (cut: Cut): Json => ({
@@ -256,16 +268,43 @@ export const layer = (config: Config) =>
       const withHandles = (session: KernelSessionId, tools: CellTools): CellTools => {
         const own = new Set(tools.listing.map((tool) => tool.id))
         // A tool of the agent's own by the same name stays its own.
-        const added = HANDLE_ACTIONS.filter((action) => !own.has(`handles.${action}`))
+        const added = CELL_HANDLE_ACTIONS.filter((action) => !own.has(`handles.${action}`))
         return {
           listing: [...tools.listing, ...added.map((action) => ({ id: `handles.${action}`, description: HANDLE_WORDS[action] }))],
-          call: (id, input) =>
+          call: (id, input, how) =>
             Option.match(
               Arr.findFirst(added, (action) => `handles.${action}` === id),
-              { onNone: () => tools.call(id, input), onSome: (action) => handles.read(session, action, input) },
+              {
+                onNone: () => tools.call(id, input, how),
+                onSome: (action) => {
+                  if (action === "wait") return wait(session, input, how)
+                  return handles.read(session, action, input)
+                },
+              },
             ),
         }
       }
+
+      /**
+       * `tools.handles.wait`: a call this kernel keeps is awaited to its end and its registry entry settled, for at
+       * most `ms` and never past the cell's bound less `WAIT_MARGIN_MS`; then the handle is read as `get` reads it.
+       */
+      const wait = (session: KernelSessionId, input: Json, how: How | undefined) =>
+        decodeWait(input).pipe(
+          Effect.mapError(() => new CallFailed({ message: "tools.handles.wait takes { id, ms? }: the handle's id, and the most to wait in ms" })),
+          Effect.flatMap(({ id, ms }) =>
+            Effect.gen(function* () {
+              const bound = Math.min(ms ?? Number.POSITIVE_INFINITY, Math.max(0, (how?.remainingMs ?? Number.POSITIVE_INFINITY) - WAIT_MARGIN_MS))
+              const ours = Option.filter(Option.fromUndefinedOr(kept.get(id)), (each) => each.session === session)
+              const observer = yield* Option.match(ours, { onNone: () => Effect.succeedNone, onSome: () => FiberMap.get(observers, id) })
+              for (const fiber of Option.toArray(observer)) {
+                if (Number.isFinite(bound)) yield* Fiber.await(fiber).pipe(Effect.timeoutOption(bound))
+                else yield* Fiber.await(fiber)
+              }
+              return yield* handles.read(session, "get", { id })
+            }),
+          ),
+        )
 
       const stop = (session: KernelSessionId, reason: StopReason) =>
         Effect.gen(function* () {

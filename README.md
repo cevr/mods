@@ -4214,10 +4214,29 @@ attach(path) to see it" }`, never as base64.
 | --- | --- | --- |
 | `idleMs` | `1800000` (30 min) | Kill a session's worker after this long without a call. Its stored bindings stay. |
 | `timeoutMs` | `30000` | One call's compute limit, paused while its tool calls run. Past it the worker is killed. |
+| `waitMs` | `120000` (2 min) | One cell's waiting bound: how long its tool calls may be in flight in all. Past it the cell is cut (below). |
+| `atBound` | `"detach"` | What a cut does with the calls still in flight: `detach` keeps each running as a handle; `interrupt` stops each, saying it may have run. |
+| `askMs` | `600000` (10 min) | In `interrupt` mode, the most the waiting clock stands still while a permission ask is open. |
 | `viewChars` | `8000` | Characters of output the model sees per call: the head and the tail. The worker keeps 64 KiB at most. |
 | `codeOnly` | `true` | Make the kernel the agents' only tool, as above. `false` offers it beside the direct tools. |
 | `direct` | `["memory_save", "memory_search", "memory_forget"]` | With `codeOnly`: the tool ids offered beside the kernel with their own definitions, left off its list. Needs the fork's `runtime.direct`. |
 | `denyExecute` | `true` | Without `codeOnly`: deny code mode's `execute` to every agent, so the kernel is the only code tool and every other tool is offered directly. |
+
+No cell holds its session past its bounds. A cell whose tool calls are in
+flight longer than `waitMs` in all is cut: the worker answers with what the
+cell bound and is retired, and the call answers at once. With `atBound:
+"detach"` (the default) each call of any tool still running is kept as a
+handle in the wakes' registry (`[still running, each a handle whose end wakes
+this session: webfetch → h_…]`); the call runs on, and its end wakes the
+session with its value, once. A later cell reads its handles with
+`tools.handles.get({ id })` and `tools.handles.list()`, waits for one with
+`tools.handles.wait({ id, ms? })` (at most `ms`, never past its own bound), and
+stops one with `tools.handles.cancel({ id })`. With no wakes plugin to record
+a handle the call is stopped instead, and the answer says so. The owner's stop
+of a session at rest publishes nothing a plugin sees (host law HL1c), so a
+kept call outlives that stop until it is cancelled or ends. The orchestrate
+roles (implementor, verifier, worker) are allowed the kernel, so a subagent
+runs cells as a root does.
 
 Without `codeOnly` a cell's call runs the tool's own `execute` and skips
 those hooks, which only the registry triggers, so the kernel then offers no

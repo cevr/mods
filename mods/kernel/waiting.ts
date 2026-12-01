@@ -9,10 +9,13 @@
 //   cell returns, cut `asking`.
 // - `GRACE_MS`: how long the worker has to answer a cut request before its
 //   process is killed (risk 6: set by the measurement in the lane's state).
-// - `AT_BOUND`: what a cut does with the calls still in flight. `detach`
-//   keeps each running as a handle; it needs HL1a, HL1b and HL1c. HL1c is red
-//   on the fork (a plugin cannot see the owner's stop of an idle session:
-//   sim/host-laws.ts `LAW.idleStop`), so the default is `interrupt`.
+// - `AT_BOUND`: what a cut does with the calls still in flight. `detach`, the
+//   default, keeps each running as a handle whose end wakes the session, so no
+//   call stalls the session past its bound and none is lost. HL1c holds what
+//   the fork lets a plugin see: the owner's stop of an idle session publishes
+//   nothing (sim/host-laws.ts `LAW.idleStop`), so a kept call outlives that
+//   stop until `tools.handles.cancel` or its own end. `interrupt` stops each
+//   call at the bound instead.
 // - `TICK_MS`: how often the waiting clock reads whether an ask is open, while
 //   a cell's calls wait and only then.
 
@@ -23,4 +26,4 @@ export const TICK_MS = 25
 
 /** What a cut does with a call still in flight: keep it running as a handle, or stop it and say it may have run. */
 export type AtBound = "detach" | "interrupt"
-export const AT_BOUND: AtBound = "interrupt"
+export const AT_BOUND: AtBound = "detach"
