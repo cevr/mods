@@ -177,7 +177,7 @@ describe("the handle registry", () => {
       yield* fresh.registry.start
       yield* TestClock.adjust(2_000)
       expect(inbox(w, "ses_a").map((message) => message.letter.text.split("\n")[1])).toEqual([
-        "- h_shell call shell `sleep 25; exit 7` started 1970-01-01T00:00:01Z: lost at 1970-01-01T00:01:05Z: its server went (a stop, a kill or a restart); it may have run, and nothing was rerun: check what it did",
+        "- h_shell call shell `sleep 25; exit 7` started 1970-01-01T00:00:01Z: lost at 1970-01-01T00:01:05Z: its server went (a stop, a kill or a restart); it may have run; nothing was rerun: check what it did",
       ])
     }).pipe(Effect.scoped),
   )

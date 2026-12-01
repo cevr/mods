@@ -1,31 +1,34 @@
 // @reads cmd/*
-// accept: deep (a fork service from source started, then stopped or killed and started again while two shells run)
-// A shell lost with its server is told to its session as lost: what it ran, when it started, and that nothing
-// was rerun, and its kernel handle settles so (it never hangs, and it is never silent).
+// accept: deep (a fork service from source started, then restarted, stopped or killed and started again while two shells run)
+// Nothing a kept call started outlives its handle unreported. A shell a kept kernel call started is stopped when
+// its handle is lost, and its one letter says so; a shell the fork itself still owns and reports is not touched.
 //
 // The fork runs from source in a scratch HOME on a scripted model, with the kernel and the wakes; the service
 // starts through the CLI as the daily install does. The scripted model starts two shells through the kernel:
-// one in the background (the fork's own job: its end, or its loss, is the fork's notice) and one in the
-// foreground that outlasts the cell's bound (kept as a kernel handle: its end, or its loss, is the handle's
-// letter). Then the server goes, by `service stop` or by SIGKILL, and `service start` starts the next one. The
-// law reads the model's requests from the next server: the fork's notice names the background shell's command,
-// says it was cancelled by the restart and that nothing was rerun; the handle's letter names the kept shell's
-// command, when it started and when it was lost, and that nothing was rerun.
+// one in the background (the fork's own job: the call answers with its id, so no handle holds it) and one in
+// the foreground that outlasts the cell's bound (kept as a kernel handle, which records the shell from the
+// fork's `shell.created`). Then the server goes, by `service restart` (the fork hands its process daemon to the
+// next server, so both shells run on), by `service stop` or by SIGKILL, and the next one starts.
+// - The kept shell: no process of it is left, and the session holds one letter for its handle, which names its
+//   command, its start and when it was lost, says it was still running and was stopped (after a restart) or had
+//   already ended (the stop and the SIGKILL take the daemon down), and that nothing was rerun.
+// - The background shell: after a restart it still runs once the kept one is reaped, and its end, with its exit
+//   code, reaches the session; after a stop or a SIGKILL the fork's notice says it was cancelled.
 import { describe } from "bun:test"
-import { Array as Arr, Clock, Effect, FileSystem, Option, Schedule, Schema } from "effect"
+import { Clock, Effect, FileSystem, Option, Schedule, Schema } from "effect"
 import { expect, it } from "effect-bun-test"
 import { Base64 } from "effect/encoding"
 import { HttpClient, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { ChildProcessSpawner } from "effect/process"
 import { forkLaunch } from "../testbeds/gamut/gamut.ts"
 import { externalInput, matchingInput, scratchInput } from "./read-path.ts"
-import { ENV, listen, Platform, runForkService } from "./reconnect/host.ts"
+import { ENV, listen, Platform, run, runForkService } from "./reconnect/host.ts"
 import { forkRuns, keptScratch } from "./scratch.ts"
 import { freePort, ready, type Service } from "./service.ts"
 import { hangGuard } from "./hang-guard.ts"
 
 /** Each shell runs past the server's end and the next one's start. */
-const BACKGROUND = "sleep 120; exit 7"
+const BACKGROUND = "sleep 50; exit 7"
 const KEPT = "sleep 120; exit 5"
 
 const toJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))
@@ -67,8 +70,11 @@ const TIME = String.raw`\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ`
 /** What the next server tells of each shell: the fork's notice of the background one, the handle's letter of the kept one. */
 const NOTICE = new RegExp(`state="cancelled" command="${BACKGROUND}">[^<]*cancelled because the server restarted[^<]*Nothing was rerun`)
 const LETTER = new RegExp(
-  `- h_\\w+ call shell \`${KEPT}\` started (${TIME}): lost at (${TIME}): its server went \\(a stop, a kill or a restart\\); it may have run, and nothing was rerun: check what it did`,
+  `- h_\\w+ call shell \`${KEPT}\` started (${TIME}): lost at (${TIME}): its server went \\(a stop, a kill or a restart\\); ([^;]+); nothing was rerun: check what it did`,
+  "g",
 )
+/** The background shell's end, as the fork's notice tells it. */
+const ENDED = new RegExp(`state="completed" command="${BACKGROUND}">[^<]*exited 7`)
 
 /** The scripted model's server and every request it took. */
 const simModel = Effect.gen(function* () {
@@ -168,10 +174,16 @@ const pidOf = (service: Service) =>
     Effect.orDie,
   )
 
-/** How the server goes: the CLI's stop, or a SIGKILL of its process. */
-type Ending = "stop" | "kill"
+/** How the server goes: the CLI's restart (the daemon handed over), its stop, or a SIGKILL of its process. */
+type Ending = "restart" | "stop" | "kill"
 
-/** Both shells run, the server goes by `ending`, the next one starts: what it tells the session of each. */
+/** The processes running `command` now (each `zsh -c <command>` the fork runs it as), by `ps`. */
+const running = (command: string, cwd: string) =>
+  run(["/bin/ps", "-axww", "-o", "pid=,command="], cwd, { LC_ALL: "C" }).pipe(
+    Effect.map((ran) => ran.out.split("\n").filter((line) => line.includes(command) && !line.includes("/bin/ps")).length),
+  )
+
+/** Both shells run, the server goes by `ending`, the next one starts: what it tells the session, and what still runs. */
 const lost = (root: string, ending: Ending) =>
   Effect.gen(function* () {
     const { work, opencode, client, service, taken } = yield* world(root)
@@ -181,31 +193,39 @@ const lost = (root: string, ending: Ending) =>
     const requests = Effect.sync(() => taken.map((each) => ({ at: each.at, text: readable(each.body) })))
     // Both run: the background one's id came back, and the kept one's cell was cut with it as a handle.
     yield* until(requests, (all) => all.some((each) => each.text.includes("call_kept") && each.text.includes("still running")), "the kept shell never became a handle", 30_000)
-    if (ending === "kill") process.kill(yield* pidOf(service), "SIGKILL")
-    else expect(yield* opencode("service", "stop")).toMatchObject({ code: 0 })
     const before = yield* Clock.currentTimeMillis
-    expect(yield* opencode("service", "start")).toMatchObject({ code: 0 })
+    if (ending === "kill") process.kill(yield* pidOf(service), "SIGKILL")
+    if (ending === "stop") expect(yield* opencode("service", "stop")).toMatchObject({ code: 0 })
+    expect(yield* opencode("service", Option.getOrElse(Option.liftPredicate("restart", () => ending === "restart"), () => "start"))).toMatchObject({ code: 0 })
     const told = (all: ReadonlyArray<{ readonly at: number; readonly text: string }>) => all.values().filter((each) => each.at > before).map((each) => each.text).toArray()
-    yield* until(requests, (all) => told(all).some((each) => NOTICE.test(each)) && told(all).some((each) => LETTER.test(each)), `the next server told neither or one of the shells' loss`, 60_000)
-    const after = told(yield* requests)
-    const [started, lostAt] = Option.getOrElse(
-      Arr.findFirst(after, (each) => Option.map(Option.fromNullishOr(LETTER.exec(each)), (match) => [String(match[1]), String(match[2])] as const)),
-      () => ["", ""] as const,
-    )
-    return { notices: after.some((each) => NOTICE.test(each)), started, lostAt, before }
+    yield* until(requests, (all) => told(all).some((each) => [...each.matchAll(LETTER)].length > 0), "the next server never told the kept shell's loss", 60_000)
+    const kept = yield* running(KEPT, work)
+    const background = yield* running(BACKGROUND, work)
+    // Each later request carries the whole transcript: the last one holds every letter the session got.
+    const last = told(yield* requests).at(-1) ?? ""
+    const letters = [...last.matchAll(LETTER)].map((match) => ({ started: String(match[1]), lostAt: String(match[2]), found: String(match[3]) }))
+    // The background shell's end: its exit after a restart, the fork's notice of its loss after a stop or a SIGKILL.
+    const end = Option.getOrElse(Option.liftPredicate(ENDED, () => ending === "restart"), () => NOTICE)
+    yield* until(requests, (all) => told(all).some((each) => end.test(each)), `the background shell's end or loss (${ending}) never reached the session`, 90_000)
+    return { letters, kept, background, before }
   })
 
-describe.skipIf(!forkRuns)("a shell lost with its server", () => {
+/** What the reap finds of the kept shell: the restart hands the daemon over, so it still runs; a stop or a SIGKILL takes it down. */
+const FOUND = { restart: "it was still running and was stopped", stop: "it had already ended", kill: "it had already ended" } as const
+
+describe.skipIf(!forkRuns)("what a kept call started, when its server goes", () => {
   const kept = keptScratch(forkRuns, "shell-restart-")
-  for (const ending of ["stop", "kill"] as const)
+  for (const ending of ["restart", "stop", "kill"] as const)
     it.scopedLive.layer(Platform)(
-      `law: after a ${ending} of the server, the next one tells the session each shell was lost, with its command, its start and that nothing was rerun`,
+      `law: after a ${ending} of the server, no process of the kept shell is left, its one letter says ${FOUND[ending]}, and the background shell is the fork's`,
       () =>
         Effect.gen(function* () {
           const told = yield* lost(kept.dir("w"), ending)
-          expect(told.notices).toBe(true)
-          expect(told.started <= told.lostAt).toBe(true)
-          expect(Date.parse(told.started) < told.before).toBe(true)
+          expect(told.kept).toBe(0)
+          expect(told.letters.map((letter) => letter.found)).toEqual([FOUND[ending]])
+          expect(told.letters.every((letter) => letter.started <= letter.lostAt && Date.parse(letter.started) < told.before)).toBe(true)
+          // After a restart the fork still owns the background shell: the reap left it running.
+          expect(told.background).toBe(Number(ending === "restart"))
         }),
       hangGuard("fork-session"),
     )

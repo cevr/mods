@@ -50,6 +50,21 @@ export type Mode = typeof Mode.Type
 
 // ── A handle ──
 
+/**
+ * A process a call's handle started (a shell its tool ran), as found again after a restart: the shell's id, its pid,
+ * and the OS's start time of that pid when it was recorded. It is the leader of its own process group, so its pid is
+ * its group. A pid whose start time differs is another process, and is never signalled.
+ */
+export const Process = Schema.Struct({ shell: Schema.String, pid: Schema.Number, start: Schema.String })
+export type Process = typeof Process.Type
+
+/**
+ * What became of a lost or cancelled handle's processes: `stopped` (one was still running: TERM to its group, KILL after
+ * the grace), `ended` (none was alive), `unconfirmed` (a pid was alive but not provably the one recorded: left alone).
+ */
+export const Reap = Schema.Literals(["stopped", "ended", "unconfirmed"])
+export type Reap = typeof Reap.Type
+
 export const Phase = Schema.TaggedUnion({
   Open: {},
   Settled: { disposition: Disposition, at: Schema.Number },
@@ -78,6 +93,10 @@ export const Handle = Schema.Struct({
   /** What the call ran (a shell's command), and when it started: its letter names both, so a lost call can be checked. */
   note: Schema.optionalKey(Schema.String),
   startedAt: Schema.optionalKey(Schema.Number),
+  /** The processes it started that still run under it; cleared when it ends, is handed on, or is reaped. */
+  processes: Schema.optionalKey(Schema.Array(Process)),
+  /** What its reap found, once it was lost or cancelled with processes. */
+  reaped: Schema.optionalKey(Reap),
   phase: Phase,
 })
 export type Handle = typeof Handle.Type
@@ -106,6 +125,10 @@ export const Stopped = Schema.TaggedStruct("Stopped", { session: Schema.String }
 /** The instance `owner` is over: its volatile work is gone. No other owner's is touched (H4). */
 export const Retired = Schema.TaggedStruct("Retired", { owner: Schema.String, at: Schema.Number })
 export const Forget = Schema.TaggedStruct("Forget", { session: Schema.String })
+/** A process the open call `id` started: recorded, so its end or its reap can find it. */
+export const Track = Schema.TaggedStruct("Track", { id: Schema.String, process: Process })
+/** The reap of a lost or cancelled handle's processes found `outcome`. */
+export const Reaping = Schema.TaggedStruct("Reaping", { id: Schema.String, outcome: Reap })
 
 export type Command =
   | typeof Open.Type
@@ -118,6 +141,8 @@ export type Command =
   | typeof Stopped.Type
   | typeof Retired.Type
   | typeof Forget.Type
+  | typeof Track.Type
+  | typeof Reaping.Type
 
 // ── Events ──
 
@@ -130,6 +155,8 @@ export const LettersUnparked = Schema.TaggedStruct("LettersUnparked", { session:
 export const Cancelled = Schema.TaggedStruct("Cancelled", { id: Schema.String })
 export const Handed = Schema.TaggedStruct("Handed", { id: Schema.String, to: Schema.String })
 export const Forgotten = Schema.TaggedStruct("Forgotten", { session: Schema.String })
+export const Tracked = Schema.TaggedStruct("Tracked", { id: Schema.String, process: Process })
+export const Reaped = Schema.TaggedStruct("Reaped", { id: Schema.String, outcome: Reap })
 
 export type Event =
   | typeof Opened.Type
@@ -141,6 +168,8 @@ export type Event =
   | typeof Cancelled.Type
   | typeof Handed.Type
   | typeof Forgotten.Type
+  | typeof Tracked.Type
+  | typeof Reaped.Type
 
 // ── Deciding ──
 
@@ -148,11 +177,16 @@ const sorted = (ids: Iterable<string>): ReadonlyArray<string> => Arr.sort(Arr.fr
 const all = (state: State): ReadonlyArray<Handle> => Arr.fromIterable(state.handles.values())
 const find = (state: State, id: string): Option.Option<Handle> => Option.fromNullishOr(state.handles.get(id))
 const isOpen = (handle: Handle) => handle.phase._tag === "Open"
+const processesOf = (handle: Handle): ReadonlyArray<Process> => Option.getOrElse(Option.fromNullishOr(handle.processes), () => [])
 
-/** A session's settled handles, each with its settle. */
+/** Whether the handle's processes are owed a reap: it was lost or cancelled while it still held some. Its letter waits for it. */
+const owesReap = (handle: Handle) =>
+  processesOf(handle).length > 0 && (handle.phase._tag === "Cancelled" || (handle.phase._tag === "Settled" && handle.phase.disposition === "lost"))
+
+/** A session's settled handles, each with its settle; a lost one waits until its processes are reaped. */
 const settledOf = (state: State, session: string) =>
   Arr.flatMap(all(state), (handle) =>
-    Option.match(Option.filter(settledPhase(handle), () => handle.session === session), { onNone: () => [], onSome: (phase) => [{ id: handle.id, phase }] }),
+    Option.match(Option.filter(settledPhase(handle), () => handle.session === session && !owesReap(handle)), { onNone: () => [], onSome: (phase) => [{ id: handle.id, phase }] }),
   )
 
 /** Whether any handle is claimed under `delivery` and `also` holds of its phase. */
@@ -211,6 +245,13 @@ const decide = (state: State, command: Command): ReadonlyArray<Event> =>
     Retired: ({ owner, at }) =>
       idsWhere(state, (handle) => isOpen(handle) && VOLATILE.has(handle.kind) && handle.owner === owner).map((id) => Settled.make({ id, disposition: "lost", at })),
     Forget: ({ session }) => when(!state.gone.has(session), Forgotten.make({ session })),
+    // Only an open call records a process, and a shell once.
+    Track: ({ id, process }) =>
+      when(
+        Option.exists(find(state, id), (handle) => isOpen(handle) && handle.kind === "call" && !processesOf(handle).some((each) => each.shell === process.shell)),
+        Tracked.make({ id, process }),
+      ),
+    Reaping: ({ id, outcome }) => when(Option.exists(find(state, id), owesReap), Reaped.make({ id, outcome })),
   })
 
 // ── Evolving ──
@@ -262,6 +303,13 @@ const claimAll = (state: State, event: typeof Claimed.Type): State => {
 /** What an `Opened` carries, without its tag. */
 const fieldsOf = (opened: typeof Opened.Type) => Struct.omit(opened, ["_tag"])
 
+/** The handle `id` as `change` makes it, when there is one. */
+const edited = (state: State, id: string, change: (handle: Handle) => Handle): State =>
+  Option.match(find(state, id), { onNone: () => state, onSome: (handle) => ({ handles: new Map(state.handles).set(id, change(handle)), gone: state.gone }) })
+
+/** The handle without its process record: it ended, was handed on, or was reaped. */
+const untracked = (handle: Handle): Handle => Struct.omit(handle, ["processes"])
+
 /** Total. */
 const evolve = (state: State, event: Event): State =>
   Match.valueTags(event, {
@@ -269,7 +317,11 @@ const evolve = (state: State, event: Event): State =>
       handles: new Map(state.handles).set(opened.id, { version: 1, ...fieldsOf(opened), phase: OPEN }),
       gone: state.gone,
     }),
-    Settled: (settled) => moved(state, settled.id, () => Option.some(Phase.cases.Settled.make({ disposition: settled.disposition, at: settled.at }))),
+    // A call that ended by itself leaves its processes to whoever reports them (its tool, or the fork's job): no record stays.
+    Settled: (settled) =>
+      edited(moved(state, settled.id, () => Option.some(Phase.cases.Settled.make({ disposition: settled.disposition, at: settled.at }))), settled.id, (handle) =>
+        Option.getOrElse(Option.map(Option.liftPredicate(handle, () => settled.disposition !== "lost"), untracked), () => handle),
+      ),
     Claimed: (claimed) => claimAll(state, claimed),
     LetterDelivered: ({ delivery }) =>
       changed(state, (handle) =>
@@ -278,7 +330,9 @@ const evolve = (state: State, event: Event): State =>
     LetterParked: ({ delivery }) => changed(state, (handle) => whenClaimed(handle, (phase) => phase.delivery === delivery, (phase) => ({ ...phase, parked: true }))),
     LettersUnparked: ({ session }) => changed(state, (handle) => whenClaimed(handle, () => handle.session === session, (phase) => ({ ...phase, parked: false }))),
     Cancelled: ({ id }) => moved(state, id, () => Option.some(CANCELLED)),
-    Handed: ({ id, to }) => moved(state, id, () => Option.some(Phase.cases.Handed.make({ to }))),
+    Handed: ({ id, to }) => edited(moved(state, id, () => Option.some(Phase.cases.Handed.make({ to }))), id, untracked),
+    Tracked: ({ id, process }) => edited(state, id, (handle) => ({ ...handle, processes: [...processesOf(handle), process] })),
+    Reaped: ({ id, outcome }) => edited(state, id, (handle) => ({ ...untracked(handle), reaped: outcome })),
     Forgotten: ({ session }): State => ({
       handles: new Map(Arr.filter(Arr.fromIterable(state.handles), ([, handle]) => handle.session !== session)),
       gone: new Set(state.gone).add(session),
@@ -336,6 +390,20 @@ export const owed = (state: State): ReadonlyArray<Owed> => {
   )
 }
 
+/** The handles whose processes are owed a reap (lost or cancelled while they held some), each with them. */
+export const owedReaps = (state: State): ReadonlyArray<{ readonly id: string; readonly processes: ReadonlyArray<Process> }> =>
+  all(state)
+    .filter(owesReap)
+    .map((handle) => ({ id: handle.id, processes: processesOf(handle) }))
+
+/** The open calls of `session` that ran `command` (their note), with when each started: those a new shell may belong to. */
+export const openRunning = (state: State, session: string, command: string): ReadonlyArray<{ readonly id: string; readonly startedAt: number; readonly shells: ReadonlyArray<string> }> =>
+  all(state)
+    .values()
+    .filter((handle) => isOpen(handle) && handle.kind === "call" && handle.session === session && handle.note === command)
+    .map((handle) => ({ id: handle.id, startedAt: Option.getOrElse(Option.fromNullishOr(handle.startedAt), () => 0), shells: processesOf(handle).map((each) => each.shell) }))
+    .toArray()
+
 /** The owners that hold open volatile work, over EVERY session: what an instance checks at its start, each against the host's liveness (H4). */
 export const openOwners = (state: State): ReadonlyArray<string> =>
   sorted(new Set(all(state).filter((handle) => isOpen(handle) && VOLATILE.has(handle.kind)).map((handle) => handle.owner)))
@@ -375,6 +443,8 @@ export interface Told {
   /** What it ran, and when it started, when the opener said. */
   readonly note?: string
   readonly startedAt?: number
+  /** What the reap of its processes found, when it was lost with some. */
+  readonly reaped?: Reap
 }
 
 const NOTE_CHARS = 80
@@ -383,9 +453,17 @@ const NOTE_CHARS = 80
 const WORDS = {
   succeeded: ["succeeded", ""],
   failed: ["failed", ""],
-  lost: ["lost", ": its server went (a stop, a kill or a restart); it may have run, and nothing was rerun: check what it did"],
+  lost: ["lost", ": its server went (a stop, a kill or a restart)"],
   declined: ["declined", ": the owner said no; it did not run"],
 } satisfies Record<Disposition, readonly [string, string]>
+
+/** What a lost call's letter says of what it started. `none`: no process was recorded for it. */
+const REAPS = {
+  stopped: "it was still running and was stopped",
+  ended: "it had already ended",
+  unconfirmed: "a process with its pid runs but could not be confirmed as its own, so it was left alone",
+  none: "it may have run",
+} satisfies Record<Reap | "none", string>
 
 /** A time as the letter writes it: UTC, to the second. */
 const timeOf = (at: number) => DateTime.formatIso(DateTime.makeUnsafe(Math.floor(at / 1000) * 1000)).replace(".000Z", "Z")
@@ -397,7 +475,8 @@ const lineOf = (told: Told) => {
   const note = part(Option.fromNullishOr(told.note), (text) => ` \`${text.replace(/\s+/g, " ").slice(0, NOTE_CHARS)}\``)
   const started = part(Option.fromNullishOr(told.startedAt), (at) => ` started ${timeOf(at)}`)
   const [word, rest] = WORDS[told.disposition]
-  return `- ${told.id.slice(0, TOOL_CHARS)} ${told.kind}${tool}${note}${started}: ${word} at ${timeOf(told.at)}${rest}`
+  const after = Arr.filter([`; ${REAPS[Option.getOrElse(Option.fromNullishOr(told.reaped), (): Reap | "none" => "none")]}; nothing was rerun: check what it did`], () => told.disposition === "lost").join("")
+  return `- ${told.id.slice(0, TOOL_CHARS)} ${told.kind}${tool}${note}${started}: ${word} at ${timeOf(told.at)}${rest}${after}`
 }
 
 const counted = (count: number) => {
@@ -429,6 +508,7 @@ export const toldOf = (handle: Handle): Option.Option<Told> => {
     for (const tool of Option.toArray(Option.fromNullishOr(handle.tool))) named.tool = tool
     for (const note of Option.toArray(Option.fromNullishOr(handle.note))) named.note = note
     for (const startedAt of Option.toArray(Option.fromNullishOr(handle.startedAt))) named.startedAt = startedAt
+    for (const reaped of Option.toArray(Option.fromNullishOr(handle.reaped))) named.reaped = reaped
     return Option.some(named)
   }
   return Match.valueTags(handle.phase, {

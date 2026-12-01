@@ -14,8 +14,17 @@
 // - A call's value is kept in this instance's memory only (at most VALUE_BYTES each and SESSION_BYTES
 //   per session; past that it reads `Unavailable`), never in the store and never in a letter.
 //
+// - What a call started: each shell the host reports created (`seen`) for a session's open call that runs
+//   that command, started after the call did, is recorded on the call's handle with its pid and the OS's
+//   start time of that pid. A call that ends, or answers with work its tool reports itself (handed on),
+//   drops the record: what it started is its tool's to report. A call lost (its owner's end) or cancelled
+//   still holding some is reaped: each pid alive, still its group's leader and with the recorded start time
+//   gets TERM on its group, then KILL after GRACE_MS; any guard failing leaves it alone. The letter of a lost
+//   call waits for its reap and says what it found. A reap owed by a server that went is done at the next
+//   start. A shell the host still reports itself is never on a lost handle's record, so it is never touched.
+//
 // The registry opens only `call` and `land` (H8): no path here sends for an entry, a shell or a subagent.
-import { Clock, Context, Duration, Effect, FiberMap, FiberSet, Layer, Option, Ref, Schema, Semaphore, Struct } from "effect"
+import { Clock, Context, Duration, Effect, FiberMap, FiberSet, Layer, Option, Predicate, Ref, Schema, Semaphore, Struct } from "effect"
 import * as Handles from "./handle.ts"
 import { Courier, WakeStore } from "./service.ts"
 
@@ -30,7 +39,39 @@ export interface Config {
   readonly busy: (sessionID: string) => Effect.Effect<boolean>
   /** The handles a stop or a cancel ended: their work is to be interrupted by whoever runs it. */
   readonly cancelled?: (ids: ReadonlyArray<string>) => Effect.Effect<void>
+  /** The host's processes: how a recorded pid is found again, and how its group is signalled. None: nothing is ever found alive. */
+  readonly processes?: Processes
 }
+
+/** A process as the OS shows it now: its start time and its process group. */
+export interface Found {
+  readonly start: string
+  readonly group: number
+}
+
+/** The host's processes, as the reap reads and signals them. */
+export interface Processes {
+  /** The live process `pid`, if there is one. */
+  readonly find: (pid: number) => Effect.Effect<Option.Option<Found>>
+  /** Signal the process group `group` (a recorded, confirmed leader's pid; never 0, 1 or below). */
+  readonly signal: (group: number, signal: "SIGTERM" | "SIGKILL") => Effect.Effect<void>
+}
+
+/** A shell the host reported created: whose session, what it runs, its pid and when it started. */
+export interface Seen {
+  readonly shell: string
+  readonly sessionID: string
+  readonly command: string
+  readonly pid: number
+  readonly created: number
+}
+
+/** How long a reaped group has after TERM before KILL. */
+export const GRACE_MS = 2_000
+/** A shell may be reported up to this long before the call it belongs to says it started (clocks of two processes). */
+const SKEW_MS = 1_000
+/** The shells seen and not yet recorded on a handle: the newest this many. */
+const SEEN_KEPT = 200
 
 /** A value kept for `get` is at most this large, and a session's values together at most `SESSION_BYTES`. */
 export const VALUE_BYTES = 256 * 1024
@@ -95,8 +136,12 @@ export class Registry extends Context.Service<
     readonly forget: (sessionID: string) => Effect.Effect<void>
     /** The session is back from the archive: its parked letters go, under their ids. */
     readonly unpark: (sessionID: string) => Effect.Effect<void>
-    /** At the instance's start: retire the dead owners, unpark, send what is owed, claim what settled meanwhile. */
+    /** At the instance's start: retire the dead owners, reap what they left, unpark, send what is owed, claim what settled meanwhile. */
     readonly start: Effect.Effect<void>
+    /** The host created a shell: recorded on the open call it belongs to, now or when that call's handle opens. */
+    readonly seen: (shell: Seen) => Effect.Effect<void>
+    /** Reap every handle owed one; done when they are reaped. */
+    readonly reap: Effect.Effect<void>
   }
 >()("dotfiles-opencode/wake/Registry") {}
 
@@ -123,6 +168,11 @@ export const layer = (config: Config) =>
       /** Each settled call's value, by handle id, with its session and size. */
       const values = new Map<string, { readonly session: string; readonly value: Schema.Json; readonly bytes: number }>()
       const cancelled = config.cancelled ?? (() => Effect.void)
+      const processes: Processes = config.processes ?? { find: () => Effect.succeed(Option.none()), signal: () => Effect.void }
+      /** Shells seen that no open call took yet, newest last. */
+      const unclaimed: Array<Seen> = []
+      /** One reap at a time: a group is signalled by one reap only. */
+      const reaping = yield* Semaphore.make(1)
 
       const current = Effect.gen(function* () {
         const stored = Handles.stateOf(yield* store.handles)
@@ -221,14 +271,63 @@ export const layer = (config: Config) =>
           const ended: Array<string> = []
           const state = yield* current
           for (const event of events) {
-            if (event._tag === "Settled") Option.map(Option.fromNullishOr(state.handles.get(event.id)), (handle) => settled.add(handle.session))
+            if (endsHandle(event)) Option.map(Option.fromNullishOr(state.handles.get(event.id)), (handle) => settled.add(handle.session))
             if (event._tag === "Cancelled") ended.push(event.id)
           }
           if (ended.length > 0) yield* cancelled(ended)
           for (const session of settled) yield* schedule(session)
+          // What a lost or cancelled call started is stopped by its reap, apart from this command's work.
+          if (Handles.owedReaps(state).length > 0) yield* FiberSet.run(later, reap)
         })
 
       const run = (command: Handles.Command) => transact(command).pipe(Effect.tap(({ events }) => act(events)))
+
+      /** The recorded process as it is now: alive, its own group's leader and started when recorded; else none. */
+      const confirmed = (process: Handles.Process) =>
+        processes.find(process.pid).pipe(Effect.map((found) => ({ alive: Option.isSome(found), same: Option.exists(found, (now) => now.start === process.start && now.group === process.pid && process.pid > 1) })))
+
+      /** What a reap of `owned` finds, signalling each confirmed group: TERM, then KILL to one still there after the grace. */
+      const reapOne = (owned: ReadonlyArray<Handles.Process>) =>
+        Effect.gen(function* () {
+          const now = yield* Effect.forEach(owned, (process) => Effect.map(confirmed(process), (state) => ({ process, ...state })))
+          const ours = now.filter((each) => each.same)
+          for (const each of ours) yield* processes.signal(each.process.pid, "SIGTERM")
+          if (ours.length > 0) yield* Effect.sleep(Duration.millis(GRACE_MS))
+          for (const each of ours) if ((yield* confirmed(each.process)).same) yield* processes.signal(each.process.pid, "SIGKILL")
+          if (ours.length > 0) return "stopped" as const
+          if (now.some((each) => each.alive)) return "unconfirmed" as const
+          return "ended" as const
+        })
+
+      const reap: Effect.Effect<void> = reaping.withPermits(1)(
+        Effect.gen(function* () {
+          for (const owed of Handles.owedReaps(yield* current)) yield* run(Handles.Reaping.make({ id: owed.id, outcome: yield* reapOne(owed.processes) }))
+        }),
+      )
+
+      /** Record `shell` on the open call of its session that ran its command and started last before it; whether one took it. */
+      const take = (shell: Seen) =>
+        Effect.gen(function* () {
+          const calls = Handles.openRunning(yield* current, shell.sessionID, shell.command).filter(
+            (call) => call.startedAt <= shell.created + SKEW_MS && !call.shells.includes(shell.shell),
+          )
+          const call = calls.reduce<Option.Option<(typeof calls)[number]>>(
+            (best, each) => Option.some(Option.getOrElse(Option.filter(best, (kept) => kept.startedAt >= each.startedAt), () => each)),
+            Option.none(),
+          )
+          if (Option.isNone(call)) return false
+          const found = yield* processes.find(shell.pid)
+          if (Option.isNone(found)) return true
+          yield* transact(Handles.Track.make({ id: call.value.id, process: { shell: shell.shell, pid: shell.pid, start: found.value.start } }))
+          return true
+        })
+
+      /** The shells seen for the handle just opened: each one its call may have started is offered again. */
+      const offerSeen = (sessionID: string) =>
+        Effect.gen(function* () {
+          for (const shell of unclaimed.filter((each) => each.sessionID === sessionID))
+            if (yield* take(shell)) unclaimed.splice(unclaimed.indexOf(shell), 1)
+        })
 
       /** Retire every owner of the state's open calls that is proven dead (`within`: only the session's). */
       const retireDead = (within: Option.Option<string>) =>
@@ -293,6 +392,7 @@ export const layer = (config: Config) =>
           Effect.gen(function* () {
             const open = Handles.Open.make({ id: opening.id, session: opening.sessionID, kind: opening.kind, owner: me, ...Struct.pick(opening, ["note", "startedAt"]) })
             const { events } = yield* transact(Option.match(opening.tool, { onNone: () => open, onSome: (tool) => ({ ...open, tool }) }))
+            if (events.length > 0) yield* offerSeen(opening.sessionID)
             return events.length > 0
           }),
         settle: (ending) =>
@@ -323,8 +423,17 @@ export const layer = (config: Config) =>
           ),
         forget,
         unpark: (sessionID) => transact(Handles.Unpark.make({ session: sessionID })).pipe(Effect.andThen(sendOwed(Option.some(sessionID)))),
+        seen: (shell) =>
+          Effect.gen(function* () {
+            if (yield* take(shell)) return
+            unclaimed.push(shell)
+            if (unclaimed.length > SEEN_KEPT) unclaimed.splice(0, unclaimed.length - SEEN_KEPT)
+          }),
+        reap,
         start: Effect.gen(function* () {
           yield* retireDead(Option.none())
+          // What a server that went left owed a reap; its letters wait for it.
+          yield* FiberSet.run(later, reap)
           for (const session of Handles.parkedSessions(yield* current)) yield* transact(Handles.Unpark.make({ session }))
           yield* sendOwed(Option.none())
           for (const session of Handles.unclaimedSessions(yield* current)) yield* schedule(session)
@@ -332,6 +441,9 @@ export const layer = (config: Config) =>
       })
     }),
   )
+
+/** An event after which the handle's letter may be due: its settle, or the reap its letter waited for. */
+const endsHandle = Predicate.or(Predicate.isTagged("Settled"), Predicate.isTagged("Reaped"))
 
 /** The ids the events cancelled. */
 const cancelledIds = (events: ReadonlyArray<Handles.Event>): ReadonlyArray<string> => {

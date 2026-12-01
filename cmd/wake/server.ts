@@ -61,6 +61,7 @@ import * as OpenCodeCourier from "@dotfiles/opencode-wake/opencode/courier"
 import * as OpenCodeOpener from "@dotfiles/opencode-wake/opencode/opener"
 import * as OpenCodeStore from "@dotfiles/opencode-wake/opencode/store"
 import * as ProcessChecks from "@dotfiles/opencode-wake/process/checks"
+import * as HandleProcesses from "@dotfiles/opencode-wake/process/handle-processes"
 import * as ProcessRunner from "@dotfiles/opencode-wake/process/runner"
 import { type Latched, LatchAsk } from "@dotfiles/opencode-wake/latch"
 import { type Backstop, Changes, type Checks, type Courier, type Opener, type Runner, type WakeStore } from "@dotfiles/opencode-wake/service"
@@ -233,6 +234,7 @@ export const make = (externals: (ctx: Plugin.Context, options: Options) => Layer
             live: server.live,
             busy: OpenCodeCourier.busyOf(ctx),
             cancelled: (ids) => Effect.flatMap(Ref.get(cancelledTo), (tell) => tell(ids)),
+            processes: HandleProcesses.processes,
           }),
         ).pipe(Layer.provide(Layer.merge(externals(ctx, options), changes))),
       )
@@ -315,6 +317,7 @@ export const make = (externals: (ctx: Plugin.Context, options: Options) => Layer
               "session.moved",
               "session.unarchived",
               "session.execution.interrupted",
+              "shell.created",
             ],
           })
           .pipe(
@@ -335,6 +338,9 @@ export const make = (externals: (ctx: Plugin.Context, options: Options) => Layer
                 return wakes.answered(event.data.sessionID, { id: event.data.id, message: event.data.assistantMessageID }, "committed").pipe(Effect.ignoreCause)
               case "session.tool.failed":
                 return wakes.answered(event.data.sessionID, { id: event.data.id, message: event.data.assistantMessageID }, "failed").pipe(Effect.ignoreCause)
+              // A shell a kept call started is recorded on its handle, so a lost or cancelled call's reap finds it.
+              case "shell.created":
+                return Option.match(seenOf(event.data.info), { onNone: () => Effect.void, onSome: (shell) => registry.seen(shell).pipe(Effect.ignoreCause) })
               case "session.revert.committed":
               case "session.moved":
                 return wakes.recheckOwner(event.data.sessionID).pipe(Effect.ignoreCause)
@@ -460,5 +466,25 @@ export const make = (externals: (ctx: Plugin.Context, options: Options) => Layer
       yield* Effect.forkScoped(registry.start.pipe(Effect.ignoreCause))
     }),
   })
+
+/** A shell the host created, as its `shell.created` event carries it. */
+interface Created {
+  readonly id: string
+  readonly command: string
+  readonly pid?: number
+  readonly metadata: { readonly sessionID?: unknown }
+  readonly time: { readonly started: number }
+}
+/** A created shell as the registry reads it: one a session's call ran, with its pid. */
+const seenOf = (info: Created): Option.Option<Registry.Seen> =>
+  Option.flatMap(Option.fromUndefinedOr(info.pid), (pid) =>
+    Option.map(Schema.decodeUnknownOption(Schema.String)(info.metadata.sessionID), (sessionID) => ({
+      shell: info.id,
+      sessionID,
+      command: info.command,
+      pid,
+      created: info.time.started,
+    })),
+  )
 
 export default make(live)
