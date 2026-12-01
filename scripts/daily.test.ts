@@ -3,7 +3,7 @@
 // `bun run daily`'s settings in the global configs (never a plugin entry), its entries, and its fork steps.
 import { describe, expect, test } from "bun:test"
 import { Array as Arr, Effect, Option, Schema } from "effect"
-import { chmodSync, existsSync, mkdirSync, readFileSync as readCheckoutFileSync, realpathSync, statSync, utimesSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync as readCheckoutFileSync, realpathSync, statSync, utimesSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { parseTTL } from "../mods/idle-compact/cache.ts"
 import { type Catalog, loginStoreDir } from "../testbeds/gamut/gamut.ts"
@@ -393,6 +393,14 @@ describe("the server plugins", () => {
   test("daily's server list names work, not rift, from its cmd/ root", () => {
     expect([SERVER_PLUGINS.filter((name) => name === "work").length, SERVER_PLUGINS.filter((name) => name === "rift").length]).toEqual([1, 0])
     expect(pluginDir("work").endsWith("/cmd/work")).toBe(true)
+  })
+
+  test("every cmd/<name> with a server plugin is in daily's server list, or opts out with a reason", () => {
+    // A plugin left out here is in the installed tree but never loaded; none opts out today.
+    const OPT_OUT: ReadonlyMap<string, string> = new Map()
+    const cmd = resolve(pluginDir("work"), "..")
+    const servers = readdirSync(cmd).filter((name) => existsSync(join(cmd, name, "server.ts")))
+    expect(servers.filter((name) => !SERVER_PLUGINS.includes(name) && !OPT_OUT.has(name))).toEqual([])
   })
 })
 

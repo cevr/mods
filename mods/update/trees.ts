@@ -230,6 +230,8 @@ export const SERVER_PLUGINS: ReadonlyArray<string> = [
   "orchestrate",
   "guard",
   "kernel",
+  // agy workers over ACP (cmd/acp-agent): their cell is the kernel's tool, looked up when a worker calls it.
+  "acp-agent",
   "status",
   "queue",
   "git",
