@@ -82,6 +82,8 @@ export class Workers extends Context.Service<
     readonly start: (input: StartInput) => Effect.Effect<Started, SessionFailed>
     readonly stop: (parent: string, sessionID: string) => Effect.Effect<string>
     readonly list: (parent: string) => Effect.Effect<ReadonlyArray<Row>>
+    /** Whether this instance runs the worker a call came from: only that instance answers it (the server loads the plugin once per folder). */
+    readonly owns: (call: Call) => Effect.Effect<boolean>
     readonly answer: (call: Call) => Effect.Effect<Reply>
     /** The pool report's agy rows: each login's, then the tokens counted. Never waits on a read. */
     readonly lines: Effect.Effect<ReadonlyArray<string>>
@@ -332,6 +334,9 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
           .map(([sessionID, worker]) => ({ sessionID, description: worker.description, state: worker.state, model: worker.model, note: worker.note }))
       })
 
+      const owns = (call: Call) =>
+        Ref.get(workers).pipe(Effect.map((map) => Array.from(map.values()).some((worker) => Option.contains(worker.conversation, call.conversationId))))
+
       const answer = Effect.fn("AcpWorkers.answer")(function* (call: Call) {
         const map = yield* Ref.get(workers)
         const owner = Arr.findFirst(Array.from(map.entries()), ([, worker]) => Option.contains(worker.conversation, call.conversationId))
@@ -362,6 +367,6 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
         return accountsOf(yield* views, yield* Clock.currentTimeMillis)
       })
 
-      return Workers.of({ start, stop, list, answer, lines, accounts })
+      return Workers.of({ start, stop, list, owns, answer, lines, accounts })
     }),
   )

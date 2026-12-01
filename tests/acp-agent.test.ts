@@ -41,6 +41,8 @@ describe.skipIf(Option.isNone(fork))("an agy worker over ACP (OPENCODE_DEV)", ()
       expect(request).toContain("Stopped agy worker")
       expect(request).toContain('state=\\"cancelled\\" description=\\"worker agy r2')
       expect(yield* read("left.txt")).toBe("")
+      // Loaded as an installed server loads it: in the project and in a resident location, two instances on one spool.
+      expect([yield* read("resident.txt"), yield* read("loads.txt")]).toEqual(["200", "2"])
     }),
     hangGuard("acceptance"),
   )

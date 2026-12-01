@@ -110,7 +110,7 @@ export const make = <R>(externals: (ctx: Plugin.Context, options: Options, paths
 
       const services = yield* Layer.build(Layer.provideMerge(Model.layer(), externals(ctx, options, paths)))
       const workers = Context.get(services, Model.Workers)
-      yield* Context.get(services, Spool).serve(workers.answer)
+      yield* Context.get(services, Spool).serve(workers.owns, workers.answer)
       // Groups a server that died left running end now, in the background: a load never waits on them.
       yield* Effect.forkScoped(Context.get(services, Groups).reap)
 

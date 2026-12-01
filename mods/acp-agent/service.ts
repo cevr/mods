@@ -159,8 +159,17 @@ export class Groups extends Context.Service<
   }
 >()("@dotfiles/opencode-acp-agent/Groups") {}
 
-/** The spool the tool server hands calls through: serve answers each call with `answer` for as long as the scope lasts. */
+/**
+ * The spool the tool server hands calls through, which every instance of the plugin on a host serves: serve answers
+ * a call with `answer` only when `owns` says the call is this instance's, for as long as the scope lasts. A call no
+ * instance owns is answered once, by one of them, after `UNOWNED_WAIT` (process/spool.ts).
+ */
 export class Spool extends Context.Service<
   Spool,
-  { readonly serve: (answer: (call: Call) => Effect.Effect<Reply>) => Effect.Effect<void, never, Scope.Scope> }
+  {
+    readonly serve: (
+      owns: (call: Call) => Effect.Effect<boolean>,
+      answer: (call: Call) => Effect.Effect<Reply>,
+    ) => Effect.Effect<void, never, Scope.Scope>
+  }
 >()("@dotfiles/opencode-acp-agent/Spool") {}

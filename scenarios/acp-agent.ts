@@ -72,6 +72,32 @@ const answer = (s: string, directory: string): Stream.Stream<Llm.Output> => {
   return say(DONE)
 }
 
+const Registration = Schema.fromJsonString(Schema.Struct({ url: Schema.String, password: Schema.optionalKey(Schema.String) }))
+
+/**
+ * Open a second location on the server, as an installed server keeps its resident location loaded beside the
+ * project: the server loads every plugin once more there, so two acp-agent instances serve the one spool.
+ * It asks the server for that location (`GET /api/location`, as the installed launcher does), from the service registration the driver's server wrote,
+ * and writes `resident.txt`, the answer's status (the run's end writes `loads.txt`, how often the server loaded acp-agent).
+ */
+const resident = (directory: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const artifacts = path.join(directory, "..")
+    const place = path.join(artifacts, "resident")
+    yield* fs.makeDirectory(place, { recursive: true })
+    yield* fs.writeFileString(path.join(place, "opencode.json"), encode({ experimental: { location_idle_timeout: false } }))
+    const state = path.join(artifacts, "home", ".local", "state", "opencode")
+    const names = (yield* fs.readDirectory(state)).filter((name) => /^service(-[^.]+)?\.json$/.test(name)).toSorted()
+    const registration = yield* Schema.decodeUnknownEffect(Registration)(yield* fs.readFileString(path.join(state, Option.getOrElse(Arr.head(names), () => "service.json"))))
+    const auth = Option.map(Option.fromUndefinedOr(registration.password), (password) => ({ authorization: `Basic ${btoa(`opencode:${password}`)}` }))
+    const response = yield* Effect.promise(() =>
+      fetch(`${registration.url}/api/location`, { headers: { "x-opencode-directory": encodeURIComponent(place), ...Option.getOrElse(auth, () => ({})) } }),
+    )
+    yield* fs.writeFileString(`${out}/resident.txt`, String(response.status))
+  }).pipe(Effect.orDie)
+
 export default OpenCodeDriver.use(
   {
     opencode: Option.getOrUndefined(Option.map(env("OPENCODE_DEV"), (dev) => ({ dev }))),
@@ -96,6 +122,7 @@ export default OpenCodeDriver.use(
         const s = encode(req)
         return Stream.unwrap(Effect.as(Effect.when(Ref.set(last, s), Effect.succeed(!s.includes("You name conversations"))), answer(s, directory)))
       })
+      yield* resident(directory)
       yield* ui.submit(ASK)
       yield* ui.capture().pipe(
         Effect.flatMap((frame) => Effect.when(Effect.fail("pending"), Effect.succeed(!text(frame).includes(DONE)))),
@@ -117,5 +144,7 @@ export default OpenCodeDriver.use(
       yield* fs.writeFileString(`${out}/left.txt`, left)
       yield* fs.writeFileString(`${out}/final.txt`, text(yield* ui.capture()))
       yield* fs.copyFile(path.join(directory, "..", "logs", "opencode", "log", "opencode-local.log"), `${out}/server.log`).pipe(Effect.ignore)
+      const log = yield* fs.readFileString(`${out}/server.log`).pipe(Effect.orElseSucceed(() => ""))
+      yield* fs.writeFileString(`${out}/loads.txt`, String(log.split("\n").filter((line) => line.includes("loading plugin") && line.includes("acp-agent")).length))
     }).pipe(Effect.provide(BunServices.layer)),
 )

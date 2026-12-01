@@ -10,7 +10,7 @@
 // asks a signed-out home for the code (good-code signs it in) the way agy
 // does, and signs out.
 import { BunRuntime, BunServices } from "@effect/platform-bun"
-import { Array as Arr, Config, Deferred, Effect, FileSystem, Match, Option, Path, Queue, Ref, Schema, Stdio, Stream } from "effect"
+import { Array as Arr, Config, Deferred, Effect, FileSystem, Match, Option, Path, Queue, Random, Ref, Schema, Stdio, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { decodeLine, encodeLine, type Message } from "../mods/acp-agent/acp.ts"
 import { McpConfig, SERVER } from "../mods/acp-agent/home.ts"
@@ -111,6 +111,9 @@ const acp = Effect.gen(function* () {
     yield* client.send({ id, result: { stopReason: "end_turn", usage: { inputTokens: 2000, outputTokens: 100, totalTokens: 2100 } } })
   })
 
+  // Each agy process names its own conversation, as agy does: a cell call says which worker it is for.
+  const conversation = `conv-fake-${(yield* Random.nextInt).toString(36)}`
+
   const onMessage = (message: Message) =>
     Option.match(Option.fromUndefinedOr(message.id), {
       onNone: () => Effect.void,
@@ -119,7 +122,7 @@ const acp = Effect.gen(function* () {
         if (message.method === "initialize") return client.send({ id, result: { protocolVersion: 1, agentCapabilities: {} } })
         if (message.method === "session/new")
           return Match.value(signed).pipe(
-            Match.when(true, () => client.send({ id, result: { sessionId: "conv-fake", models: { currentModelId: "fake-model" }, _meta: { antigravity: { tier: { name: "Free" } } } } })),
+            Match.when(true, () => client.send({ id, result: { sessionId: conversation, models: { currentModelId: "fake-model" }, _meta: { antigravity: { tier: { name: "Free" } } } } })),
             Match.orElse(() => client.send({ id, error: { code: -32000, message: "Authentication required" } })),
           )
         if (message.method === "session/prompt")

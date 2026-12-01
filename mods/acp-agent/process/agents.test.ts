@@ -32,27 +32,58 @@ const processesWith = (marker: string) =>
     return found.split("\n").filter((line) => line.trim() !== "")
   })
 
+/** A scratch folder with one signed-in login (the fake agy keeps its sign-in as a marker in the login's agy dir, as agy does). */
+const scratch = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem
+  const path = yield* Path.Path
+  const dir = yield* fs.makeTempDirectoryScoped({ prefix: "acp-agent-" })
+  const bridge = yield* path.fromFileUrl(new URL("../../../cmd/acp-agent/bridge.ts", import.meta.url))
+  const paths = { spool: path.join(dir, "spool"), bridge, logins: path.join(dir, "logins") }
+  yield* fs.makeDirectory(path.join(paths.logins, "main", ".gemini", "antigravity-cli"), { recursive: true })
+  yield* fs.writeFileString(path.join(paths.logins, "main", ".gemini", "antigravity-cli", "fake-agy-signed-in"), "")
+  return { dir, paths }
+})
+
+/** One instance of the plugin's workers on `paths`, serving its spool, as the server loads one per folder. */
+const instance = (paths: { readonly spool: string; readonly bridge: string; readonly logins: string }) =>
+  Effect.gen(function* () {
+    const path = yield* Path.Path
+    const fake = yield* path.fromFileUrl(new URL("../../../scenarios/fake-agy.ts", import.meta.url))
+    const seen = yield* makeSeen
+    const externals = Layer.mergeAll(ProcessAgents.layer({ argv: ["bun", fake], prepare: (geminiDir) => Effect.orDie(writeHome(paths, geminiDir, "bun", "You are a test worker.")), env: {} }), ProcessSpool.layer(paths.spool)).pipe(
+      Layer.provideMerge(around(seen)),
+    )
+    const services = yield* Layer.build(Layer.provideMerge(Model.layer(), Layer.merge(externals, FilesystemLogins.layer(paths.logins))))
+    const workers = Context.get(services, Model.Workers)
+    yield* Context.get(services, Spool).serve(workers.owns, workers.answer)
+    return { workers, seen }
+  })
+
 describe("agy workers over ACP processes", () => {
+  platformTest(
+    "with two instances on one spool, a worker's cell answer reaches it from the instance that runs it, every time",
+    Effect.gen(function* () {
+      const { dir, paths } = yield* scratch
+      // The idle instance serves first, so it sees every call as soon as the owner does.
+      yield* instance(paths)
+      const { workers, seen } = yield* instance(paths)
+      const start = { parent: "ses_parent", description: "worker t r1", cwd: Option.some(dir) }
+      const runs = [1, 2, 3, 4, 5]
+      for (const run of runs) {
+        const started = yield* workers.start({ ...start, prompt: `${run} + ${run}` })
+        yield* until(Effect.map(Ref.get(seen.deliveries), (all) => all.length === run))
+        expect((yield* Ref.get(seen.deliveries)).at(-1)?.text).toBe(`cell said: ${started.sessionID} ran ${run} + ${run}`)
+      }
+      yield* until(Effect.map(processesWith(dir), (pids) => pids.length === 0))
+    }),
+    hangGuard("process-fixture"),
+  )
+
   platformTest(
     "a worker's cell call reaches the cell through the tool server, its answer and usage come back, and a stop leaves no process",
     Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem
-      const path = yield* Path.Path
-      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "acp-agent-" })
-      const bridge = yield* path.fromFileUrl(new URL("../../../cmd/acp-agent/bridge.ts", import.meta.url))
-      const fake = yield* path.fromFileUrl(new URL("../../../scenarios/fake-agy.ts", import.meta.url))
-      const paths = { spool: path.join(dir, "spool"), bridge, logins: path.join(dir, "logins") }
-      // One login, signed in: the fake agy keeps its sign-in as a marker in the login's agy dir, as agy does.
-      yield* fs.makeDirectory(path.join(paths.logins, "main"), { recursive: true })
-      yield* fs.makeDirectory(path.join(paths.logins, "main", ".gemini", "antigravity-cli"), { recursive: true })
-      yield* fs.writeFileString(path.join(paths.logins, "main", ".gemini", "antigravity-cli", "fake-agy-signed-in"), "")
-      const seen = yield* makeSeen
-      const externals = Layer.mergeAll(ProcessAgents.layer({ argv: ["bun", fake], prepare: (geminiDir) => Effect.orDie(writeHome(paths, geminiDir, "bun", "You are a test worker.")), env: {} }), ProcessSpool.layer(paths.spool)).pipe(
-        Layer.provideMerge(around(seen)),
-      )
-      const services = yield* Layer.build(Layer.provideMerge(Model.layer(), Layer.merge(externals, FilesystemLogins.layer(paths.logins))))
-      const workers = Context.get(services, Model.Workers)
-      yield* Context.get(services, Spool).serve(workers.answer)
+      const { dir, paths } = yield* scratch
+      const { workers, seen } = yield* instance(paths)
       const start = { parent: "ses_parent", description: "worker t r1", cwd: Option.some(dir) }
 
       const first = yield* workers.start({ ...start, prompt: "1 + 1" })
