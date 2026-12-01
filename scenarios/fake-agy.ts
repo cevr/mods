@@ -143,14 +143,25 @@ const print = (command: string) =>
       yield* fs.remove(yield* marker, { force: true })
       return yield* out('{"status":"SUCCESS","response":"Signed out."}\n')
     }
-    if (yield* signedIn) return yield* out(sample)
+    if (yield* signedIn) return yield* out(`${sample}\n`)
+    // agy takes the code from a terminal only: on a pipe it stops at once.
+    if (process.stdin.isTTY !== true) {
+      yield* err("Error: authentication required. Run 'agy' to log in, then retry.\nerror: authentication failed or timed out\n")
+      yield* out('{"status":"ERROR","error":"authentication failed or timed out"}\n')
+      return yield* Effect.sync(() => process.exit(1))
+    }
     yield* err("Authentication required. Please visit the URL to log in:\n  https://accounts.example.invalid/o/oauth2/auth?state=fake-state\n\nWaiting for authentication (timeout 60s)...\nOr, paste the authorization code here and press Enter:\n")
     // agy waits 60 s for the code (FAKE_AGY_CODE_WAIT_MS shortens it for a test), then gives up.
     const wait = yield* Config.Int("FAKE_AGY_CODE_WAIT_MS").pipe(Config.withDefault(60_000))
-    const code = yield* stdio.stdin.pipe(Stream.decodeText(), Stream.splitLines, Stream.runHead, Effect.timeoutOrElse({ duration: wait, orElse: () => Effect.succeed(Option.none<string>()) }))
+    // The first line typed, as soon as its end is (splitLines would wait on what follows it).
+    const typed = stdio.stdin.pipe(Stream.decodeText(), Stream.takeUntil((chunk) => chunk.includes("\n")), Stream.mkString)
+    const code = yield* typed.pipe(
+      Effect.map((text) => Option.liftPredicate(Option.getOrElse(Arr.head(text.split("\n")), () => "").trim(), (line) => text.includes("\n") && line !== "")),
+      Effect.timeoutOrElse({ duration: wait, orElse: () => Effect.succeed(Option.none<string>()) }),
+    )
     if (Option.contains(code, "good-code")) {
       yield* fs.writeFileString(yield* marker, "")
-      return yield* out(sample)
+      return yield* out(`${sample}\n`)
     }
     yield* err("Invalid callback URL. Please paste the authorization code shown in your browser.\nerror: authentication failed or timed out\n")
     yield* out('{"status":"ERROR","error":"authentication failed or timed out"}\n')

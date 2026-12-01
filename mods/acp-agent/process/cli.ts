@@ -3,10 +3,11 @@
 // here reads, moves or prints a token. A home with no sign-in makes agy print
 // "Authentication required", a URL, and a prompt for the code. The usage read
 // takes that as "needs a sign-in" and ends agy at once (agy would otherwise
-// wait a minute). The sign-in shows the URL to the owner and hands agy the
+// wait a minute). The sign-in runs agy on a terminal of its own (agy reads the
+// code from a terminal only), shows the URL to the owner and hands agy the
 // code they paste. Each agy runs in a process group of its own, ended with its
 // scope, under a time bound.
-import { type Cause, Deferred, Duration, Effect, Fiber, Layer, Option, Queue, Ref, Schema, Stream } from "effect"
+import { Deferred, Duration, Effect, Layer, Option, Queue, Ref, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { readUsage, type Window } from "../logins.ts"
 import { AgyCli, SignInEnd, UsageRead } from "../service.ts"
@@ -32,6 +33,19 @@ const command = (argv: ReadonlyArray<string>, home: string, args: ReadonlyArray<
     stdin,
     forceKillAfter: "3 seconds",
   })
+
+const quoted = (word: string) => `'${word.replaceAll("'", "'\\''")}'`
+
+/**
+ * The shell line that runs `words` on a terminal of its own, its echo off. agy reads the sign-in code from a
+ * terminal only (measured, agy 1.5.21: on a pipe it says "Run 'agy' to log in" and stops), and with the echo off
+ * the code never shows in its output. `cat` feeds the terminal: BSD `script` cannot read a socket.
+ */
+const ptyLine = (words: ReadonlyArray<string>, bsd: boolean) => {
+  const inner = `stty -echo; exec ${words.map(quoted).join(" ")}`
+  if (bsd) return `cat | script -q /dev/null sh -c ${quoted(inner)}`
+  return `cat | script -qec ${quoted(inner)} /dev/null`
+}
 
 /** The lines a stream of agy's output carries. */
 const lines = (stream: Stream.Stream<Uint8Array, unknown>) => stream.pipe(Stream.decodeText(), Stream.splitLines)
@@ -74,53 +88,70 @@ export const layer = (argv: ReadonlyArray<string>) =>
           Effect.catch((error) => Effect.succeed(UsageRead.cases.NotRead.make({ why: `agy did not run: ${masked(String(error))}` }))),
         )
 
+
+      // Whether `script` is the BSD one (the Mac's) or util-linux's (Linux), asked once.
+      const bsdScript = yield* Effect.cached(
+        spawner
+          .exitCode(ChildProcess.make("script", ["-q", "/dev/null", "true"], { stdin: "ignore", stdout: "ignore", stderr: "ignore", forceKillAfter: "1 second" }))
+          .pipe(
+            Effect.map((code) => Number(code) === 0),
+            Effect.orElseSucceed(() => false),
+          ),
+      )
+
       const signIn = (home: string, ask: (url: string) => Effect.Effect<Option.Option<string>>): Effect.Effect<SignInEnd> =>
         Effect.scoped(
           Effect.gen(function* () {
-            const input = yield* Queue.unbounded<string, Cause.Done>()
-            const agy = yield* spawner.spawn(command(argv, home, ["-p", "/usage", "--output-format", "json"], Stream.fromQueue(input).pipe(Stream.encodeText)))
+            const input = yield* Queue.unbounded<string>()
+            const words = ptyLine([...argv, "-p", "/usage", "--output-format", "json"], yield* bsdScript)
+            const agy = yield* spawner.spawn(command(["sh"], home, ["-c", words], Stream.fromQueue(input).pipe(Stream.encodeText)))
             const url = yield* Deferred.make<string>()
+            const status = yield* Deferred.make<string>()
             const asked = yield* Ref.make(false)
             const lastErr = yield* Ref.make("")
-            yield* lines(agy.stderr).pipe(
-              Stream.runForEach((line) =>
+            const given = yield* Ref.make("")
+            yield* Stream.merge(lines(agy.stdout), lines(agy.stderr)).pipe(
+              Stream.runForEach((raw) =>
                 Effect.gen(function* () {
+                  const line = raw.replaceAll("\r", "")
                   if (SIGNED_OUT.test(line)) yield* Ref.set(asked, true)
+                  const answer = Option.map(Status(line.trim()), (said) => said.status)
+                  if (Option.isSome(answer)) return yield* Deferred.succeed(status, answer.value)
                   const link = Option.flatMap(Option.fromNullishOr(URL_LINE.exec(line)), (match) => Option.fromNullishOr(match[1]))
                   if (Option.isSome(link) && (yield* Ref.get(asked))) return yield* Deferred.succeed(url, link.value)
-                  // The URL is never kept as a failure's words: only agy's other lines are.
-                  if (Option.isNone(link)) yield* Ref.set(lastErr, masked(line).trim().slice(0, 200))
+                  // Neither the URL nor the code (should the terminal show it) is ever kept as a failure's words.
+                  const code = yield* Ref.get(given)
+                  if (Option.isNone(link) && line.trim() !== "" && (code === "" || !line.includes(code))) yield* Ref.set(lastErr, masked(line).trim().slice(0, 200))
                 }),
               ),
               Effect.ignore,
               Effect.forkScoped,
             )
-            const out = yield* agy.stdout.pipe(Stream.decodeText(), Stream.mkString, Effect.forkScoped)
-            const exited = Effect.map(agy.exitCode, () => Option.none<string>())
-            const link = yield* Effect.raceFirst(Effect.map(Deferred.await(url), Option.some), exited).pipe(
+            // agy has ended (its exit, or the status line it ends with): none.
+            const ended = <A>() => Effect.raceFirst(Effect.asVoid(agy.exitCode), Effect.asVoid(Deferred.await(status))).pipe(Effect.ignore, Effect.as(Option.none<A>()))
+            const failed = (fallback: string) =>
+              Effect.map(Ref.get(lastErr), (said) => SignInEnd.cases.Failed.make({ why: Option.getOrElse(Option.liftPredicate(said, (text) => text !== ""), () => fallback) }))
+            const finalStatus = Deferred.await(status).pipe(
+              Effect.map(Option.some),
+              Effect.raceFirst(Effect.as(Effect.ignore(agy.exitCode), Option.none<string>())),
+              Effect.timeoutOrElse({ duration: SIGN_IN_STEP_TIMEOUT, orElse: () => Effect.succeed(Option.none<string>()) }),
+            )
+            const link = yield* Effect.raceFirst(Effect.map(Deferred.await(url), Option.some), ended<string>()).pipe(
               Effect.timeoutOrElse({ duration: SIGN_IN_STEP_TIMEOUT, orElse: () => Effect.succeed(Option.none<string>()) }),
             )
             if (Option.isNone(link)) {
-              const said = yield* Fiber.join(out).pipe(Effect.orElseSucceed(() => ""), Effect.timeoutOrElse({ duration: "1 second", orElse: () => Effect.succeed("") }))
-              const ok = Option.exists(Status(said), (answer) => answer.status === "SUCCESS")
-              if (ok) return SignInEnd.cases.AlreadySignedIn.make({})
-              return SignInEnd.cases.Failed.make({ why: Option.getOrElse(Option.liftPredicate(yield* Ref.get(lastErr), (text) => text !== ""), () => "agy printed no sign-in URL") })
+              if (Option.contains(yield* finalStatus, "SUCCESS")) return SignInEnd.cases.AlreadySignedIn.make({})
+              return yield* failed("agy printed no sign-in URL")
             }
             // agy waits 60 s for the code, then gives up: a code typed after that would go to nobody.
-            const gone = Effect.map(agy.exitCode, () => Option.none<Option.Option<string>>())
-            const given = yield* Effect.raceFirst(Effect.map(ask(link.value), Option.some), gone)
-            if (Option.isNone(given)) return SignInEnd.cases.Failed.make({ why: "agy stopped waiting for the code (it waits 60 s)" })
-            const code = Option.filter(given.value, (text) => text.trim() !== "")
+            const answer = yield* Effect.raceFirst(Effect.map(ask(link.value), Option.some), ended<Option.Option<string>>())
+            if (Option.isNone(answer)) return SignInEnd.cases.Failed.make({ why: "agy stopped waiting for the code (it waits 60 s)" })
+            const code = Option.filter(Option.map(answer.value, (text) => text.trim()), (text) => text !== "")
             if (Option.isNone(code)) return SignInEnd.cases.Skipped.make({})
-            yield* Queue.offer(input, `${code.value.trim()}\n`)
-            // The code is all agy is given: its input ends, so it never waits on more.
-            yield* Queue.end(input)
-            const said = yield* Fiber.join(out).pipe(
-              Effect.orElseSucceed(() => ""),
-              Effect.timeoutOrElse({ duration: SIGN_IN_STEP_TIMEOUT, orElse: () => Effect.succeed("") }),
-            )
-            if (Option.exists(Status(said), (answer) => answer.status === "SUCCESS")) return SignInEnd.cases.SignedIn.make({})
-            return SignInEnd.cases.Failed.make({ why: Option.getOrElse(Option.liftPredicate(yield* Ref.get(lastErr), (text) => text !== ""), () => "agy did not take the code") })
+            yield* Ref.set(given, code.value)
+            yield* Queue.offer(input, `${code.value}\n`)
+            if (Option.contains(yield* finalStatus, "SUCCESS")) return SignInEnd.cases.SignedIn.make({})
+            return yield* failed("agy did not take the code")
           }),
         ).pipe(Effect.catch((error) => Effect.succeed(SignInEnd.cases.Failed.make({ why: `agy did not run: ${masked(String(error))}` }))))
 
