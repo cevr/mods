@@ -462,12 +462,16 @@ completed `orchestrate`, `work` or `rift` land calls, whose metadata names
 each workspace pushed, after its last agent ended). A unit whose agents
 have all ended and whose description names no lane (a worker, a verifier
 batch, a free-form subagent) is done: its last mark filled, the word `done`.
-One with a lane that has not landed stays at its last stage, dimmed, waiting
-on its verify or land. There is no `landing` stage: nothing the dock reads
-says a land is under way. Landed and done units hide, counting toward neither
-the dock's height nor its count, until ctrl+o, with the dock holding the keys
-on its Subagents tab, shows them (the hint line names it: `Ctrl+O show
-finished`), and again hides them.
+One with a lane that has not landed keeps its last stage, dimmed. There is no
+`landing` stage: nothing the dock reads says a land is under way. Only a unit
+with a live agent (working, waiting on its own shell or child or on the owner,
+or held) shows; every other one (landed, done, ended unlanded, or one whose
+state the host no longer knows) hides, counting toward neither the dock's
+height nor its count, until ctrl+o, with the dock holding the keys on its
+Subagents tab, shows them (the hint line names it: `Ctrl+O show finished`),
+and again hides them. The list puts the units an agent works now first (the
+newest activity first), then those waiting on the owner or held, then the
+rest, the newest activity first.
 Narrower, the track goes first (once the row cannot keep eight cells of the
 update and its age), then the update, then the line is cut at its end. Inside
 a subagent the mark column `› ` marks the unit of the one shown, and that
@@ -1893,8 +1897,8 @@ transcript, so the queue is kept in a store, not read from parts. Its one
 option is `dir`, default `$XDG_STATE_HOME/opencode-queue`. A deleted
 session's queue goes.
 
-The dock has no Queue tab and no `/queue` command: it shows only how many
-items need the owner (`1 needs you`, in the warning colour, on its line).
+The dock shows nothing of the queue: no Queue tab, no `/queue` command and
+no count of the items that need the owner.
 `plan.ts`'s projection, one line each, is what the Queue tab drew:
 
 ```

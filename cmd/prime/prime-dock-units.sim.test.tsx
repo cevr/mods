@@ -106,7 +106,8 @@ const play = (seed: number) =>
       yield* save("empty")
       yield* tui.type(GO)
       yield* tui.press({ name: "enter" })
-      yield* tui.until("the units run", (frame) => has(STARTED)(frame) && has("writing the law")(frame) && has("retired-unit")(frame) && has("direct-unit")(frame))
+      // The three that finish hide at once (no live agent), so the count tells they ended: 9 agents still work.
+      yield* tui.until("the units run", (frame) => has(STARTED)(frame) && has("writing the law")(frame) && has("◆ 9 subagents")(frame))
       yield* landCell
       yield* tui.type(LAND)
       yield* tui.press({ name: "enter" })
@@ -119,12 +120,19 @@ const play = (seed: number) =>
       yield* tui.until("the caret on the first unit", has("Enter open"))
       yield* save("row")
       yield* tui.press({ name: "o", ctrl: true })
-      yield* tui.until("the landed units show", (frame) => has("retired-unit")(frame) && has("hide finished")(frame))
+      yield* tui.until("the hidden units are asked for", has("hide finished"))
+      // They list after the eight live ones: the caret walks down to them, the window following it.
+      for (let row = 0; row < 10; row++) yield* tui.press({ name: "down" })
+      yield* tui.until("the landed units show", (frame) => has("retired-unit")(frame) && has("Check the logs")(frame))
       yield* save("expanded")
       yield* tui.press({ name: "o", ctrl: true })
       yield* tui.until("the landed unit hides again", (frame) => !has("retired-unit")(frame) && has("show finished")(frame))
       yield* save("collapsed")
-      yield* tui.press({ name: "up" })
+      // The caret stayed down the list: up, a row at a time, to the tab line.
+      for (let row = 0; row < 12 && !has("Down rows")(tui.text()); row++) {
+        yield* tui.press({ name: "up" })
+        yield* tui.advance(100)
+      }
       yield* tui.until("back on the tab line", has("Down rows"))
       yield* tui.press({ name: "right" })
       yield* tui.until("on the Shells tab", has("No shell commands"))

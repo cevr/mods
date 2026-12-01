@@ -200,7 +200,9 @@ seeded("eight rows: the hints take the line under them, which still starts where
     expect(moved(shots("many"), shots("many-tabs"))).toEqual([])
     expect(moved(shots("many"), shots("many-row"))).toEqual([])
     expect(marked(shots("many"), shots("many-tabs"))).toEqual(["8 subagents"])
-    expect(marked(shots("many"), shots("many-row"))).toEqual(["Parser 1 fix"])
+    // The caret's row is the first, the newest at work (mods/prime/units.ts orders the list by liveness).
+    const first = shots("many-row").map(textOf).find((line) => /^ Parser \d fix /.test(line))?.trim().slice(0, "Parser 1 fix".length)
+    expect(marked(shots("many"), shots("many-row"))).toEqual([first])
     const lines = (name: Name) => shots(name).map((row) => textOf(row).trim())
     // The host's directory shares the line's row, at its right.
     expect(lines("many").some((line) => line.startsWith("+2 more · ↓ to see all "))).toBe(true)

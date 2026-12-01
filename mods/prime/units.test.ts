@@ -2,6 +2,7 @@
 import { describe, expect, test } from "bun:test"
 import type { Row } from "@dotfiles/opencode-subagents/subagent-row"
 import { Option } from "effect"
+import { windowed } from "./rows.ts"
 import { landsOf, MARKS, namedOf, shownUnits, TRACK_WIDTH, textOf, unitColumns, unitLine, unitsOf, type Unit } from "./units.ts"
 
 const NOW = 10_000_000
@@ -29,18 +30,48 @@ describe("a unit's stage", () => {
 
   test("build while implementors work it, counted; verify while a verifier does; landed once its lane landed; ended with no lane, done; ended with one, its last stage", () => {
     expect(units.map((unit) => [unit.name, unit.stage, unit.done, unit.working, unit.active, unit.id])).toEqual([
-      ["dock-routes", "build", false, 2, true, "b"],
       ["batch-7", "verify", false, 1, true, "c"],
-      ["old", "landed", false, 0, false, "d"],
-      ["sweep", "build", true, 0, false, "e"],
+      ["dock-routes", "build", false, 2, true, "b"],
       ["parked", "build", false, 0, false, "f"],
+      ["sweep", "build", true, 0, false, "e"],
+      ["old", "landed", false, 0, false, "d"],
     ])
-    expect(units.map((unit) => Option.getOrUndefined(unit.age))).toEqual([5_000, 1_000, 3_600_000, 60_000, 30_000])
+    expect(units.map((unit) => Option.getOrUndefined(unit.age))).toEqual([1_000, 5_000, 30_000, 60_000, 3_600_000])
   })
 
-  test("landed and done units show only when asked; a unit with a lane that has not landed stays", () => {
-    expect(shownUnits(units, false).map((unit) => unit.name)).toEqual(["dock-routes", "batch-7", "parked"])
+  test("only units with a live agent show; the landed, done and ended unlanded ones only when asked", () => {
+    expect(shownUnits(units, false).map((unit) => unit.name)).toEqual(["batch-7", "dock-routes"])
     expect(shownUnits(units, true)).toHaveLength(5)
+  })
+
+  test("the liveliest first: working now, the newest activity first; then waiting on the owner or held; then the rest, the newest first", () => {
+    const ordered = unitsOf(
+      [
+        row("o", "implementor", "old", "done", { ended: NOW - 7_200_000 }),
+        row("p", "implementor", "asks the owner", "blocked", { since: NOW - 600_000 }),
+        row("h", "worker", "held", "latched", { since: NOW - 60_000 }),
+        row("w", "implementor", "working long", "working", { since: NOW - 10_800_000, last: NOW - 120_000 }),
+        row("n", "implementor", "working now", "working", { since: NOW - 3_600_000, last: NOW - 10_000 }),
+        row("q", "implementor", "quiet", "done", { ended: NOW - 3_600_000 }),
+      ],
+      [],
+      NOW,
+    )
+    expect(ordered.map((unit) => unit.name)).toEqual(["working now", "working long", "held", "asks the owner", "quiet", "old"])
+  })
+
+  // A 111-unit dock: 107 ended unlanded (one not known, quiet for days), and 4 working, started last.
+  const ended = Array.from({ length: 107 }, (_, at) => row(`o${at}`, "implementor", `old-${at} r1 (lane: /w/old-${at})`, "done", { ended: NOW - 3_600_000 + at }))
+  const lost = row("u", "implementor", "lost r1 (lane: /w/lost)", "unknown", { last: NOW - 48 * 3_600_000 })
+  const working = ["a", "b", "c", "d"].map((id) => row(id, "implementor", `live-${id} r1 (lane: /w/live-${id})`, "working", { since: NOW - 7_200_000 }))
+  const dock = unitsOf([...ended.slice(1), lost, ...working], [], NOW)
+
+  test("a 111-unit dock with 4 working shows the 4; the 107 ended, and the one not known, show only when asked", () => {
+    expect(shownUnits(dock, false).map((unit) => unit.name)).toEqual(["live-a", "live-b", "live-c", "live-d"])
+  })
+
+  test("asked, its first screenful still shows the 4 working first", () => {
+    expect(windowed(shownUnits(dock, true), 0).rows.map((unit) => unit.name).slice(0, 4)).toEqual(["live-a", "live-b", "live-c", "live-d"])
   })
 
   test("a done unit's row: its last mark filled, the word done", () => {
@@ -60,7 +91,7 @@ describe("a unit's stage", () => {
 })
 
 describe("a unit's row", () => {
-  const unit = (name: string, stage: Unit["stage"], working: number, update: string): Unit => ({ name, id: name, ids: [name], stage, active: true, done: false, working, update, state: "working", age: Option.some(90_000) })
+  const unit = (name: string, stage: Unit["stage"], working: number, update: string): Unit => ({ name, id: name, ids: [name], stage, active: true, done: false, working, update, state: "working", age: Option.some(90_000), rank: 0, heard: Option.none() })
   const units = [unit("dock-routes", "build", 2, "running bun test"), unit("batch-7", "verify", 1, "editing"), unit("old", "landed", 0, "12 steps")]
   const cols = unitColumns(units)
   const lines = units.map((each) => textOf(unitLine(each, 80, cols, Option.none())))

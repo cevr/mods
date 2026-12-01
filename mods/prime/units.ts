@@ -18,8 +18,15 @@
 // held start (latched); landed once a land (the root's orchestrate or work land
 // call, whose metadata names each workspace it pushed) took the unit's lane
 // after its last agent ended. A unit with no live agent that has not landed
-// stays at its last agent's stage, dimmed (`active` false). Nothing reads a
+// keeps its last agent's stage, dimmed (`active` false). Nothing reads a
 // `landing` stage: no data says a land is under way for one unit.
+//
+// The list puts what is live now first: the units an agent works now (working,
+// or waiting on its own shell or child), the newest activity first; then the
+// ones waiting on the owner or on a held start; then the rest, the newest
+// activity first. Only a unit with a live agent (working, waiting, blocked or
+// held) shows; every other one, landed, done or ended unlanded, hides until
+// ctrl+o.
 //
 // As the width shrinks the track drops first, when the row cannot keep the
 // update's least room and its age beside it; then the update, then the line is
@@ -27,7 +34,7 @@
 import { duration, fit } from "@dotfiles/opencode-subagents/line"
 import type { Call, Message, Part } from "@dotfiles/opencode-subagents/family"
 import type { Row, State } from "@dotfiles/opencode-subagents/subagent-row"
-import { Array as Arr, Match, Option, Schema } from "effect"
+import { Array as Arr, Match, Option, Order, Predicate, Schema } from "effect"
 
 export const STAGES = ["new", "build", "verify", "landed"] as const
 export type Stage = (typeof STAGES)[number]
@@ -124,6 +131,20 @@ const landedAt = (lands: ReadonlyArray<Land>, name: string, lane: Option.Option<
 
 /** The states an agent works a unit in now. */
 const WORKING: ReadonlyArray<State> = ["working", "waiting", "blocked"]
+/** The states whose agent's own work runs now: its turn, or the shell or child it waits on. */
+const RUNNING: ReadonlyArray<State> = ["working", "waiting"]
+
+/** How live a unit is, the list's first order: 0 an agent's work runs now, 1 one waits on the owner or a held start, 2 neither. */
+export type Rank = 0 | 1 | 2
+
+const rankOf = (rows: ReadonlyArray<Row>): Rank => {
+  if (rows.some((row) => RUNNING.includes(row.state))) return 0
+  if (rows.some((row) => row.state === "blocked" || row.state === "latched")) return 1
+  return 2
+}
+
+/** When a row last did anything, if the data says: its newest words or call, its state's start, its end. */
+const lastOf = (row: Row): ReadonlyArray<number> => [row.last, row.heard, row.since, row.ended].filter(Predicate.isNumber)
 
 /** One unit as its row reads it. */
 export type Unit = {
@@ -137,7 +158,7 @@ export type Unit = {
   readonly active: boolean
   /**
    * Whether it is finished: every agent ended, no lane named (a worker, a verifier batch, a free-form subagent), so
-   * nothing is left to land. It hides with the landed ones; a unit with a lane waits, shown, on its land.
+   * nothing is left to land: its track's last mark is filled and its stage word reads `done`.
    */
   readonly done: boolean
   /** How many of its agents work it now. */
@@ -148,6 +169,10 @@ export type Unit = {
   readonly state: State
   /** How long since its newest agent entered its state (live), else since it ended or the unit landed. */
   readonly age: Option.Option<number>
+  /** How live it is (`Rank`). */
+  readonly rank: Rank
+  /** When any agent of it last did anything, or it landed, if the data says. */
+  readonly heard: Option.Option<number>
 }
 
 /** The agents of one unit, in the order they started. */
@@ -192,6 +217,7 @@ const unitOf = (group: Group, lands: ReadonlyArray<Land>, now: number): Option.O
         return stageOfRole(namedOf(lead).role)
       },
     })
+    const heard = Option.map(Arr.match([...group.rows.flatMap(lastOf), ...Option.toArray(landed)], { onEmpty: () => Option.none<ReadonlyArray<number>>(), onNonEmpty: Option.some }), (times) => Math.max(...times))
     const age = Option.match(landed, {
       onSome: (at) => since(now, Option.some(at)),
       onNone: () =>
@@ -208,18 +234,29 @@ const unitOf = (group: Group, lands: ReadonlyArray<Land>, now: number): Option.O
       update: lead.update,
       state: lead.state,
       age,
+      rank: rankOf(group.rows),
+      heard,
     }
   })
 
-/** Every unit `rows` (all of a family's subagents, live or not, in the order they started) work, in that order. */
+/** The list's order: the livelier first, then the newest activity first; a unit whose activity is not known last among its rank. */
+const byLiveness = Order.combine(
+  Order.mapInput(Order.Number, (unit: Unit) => unit.rank),
+  Order.mapInput(Order.flip(Order.Number), (unit: Unit) => Option.getOrElse(unit.heard, () => Number.NEGATIVE_INFINITY)),
+)
+
+/** Every unit `rows` (all of a family's subagents, live or not, in the order they started) work, the liveliest first. */
 export function unitsOf(rows: ReadonlyArray<Row>, lands: ReadonlyArray<Land>, now: number): ReadonlyArray<Unit> {
-  return groupsOf(rows).flatMap((group) => Option.toArray(unitOf(group, lands, now)))
+  return Arr.sort(
+    groupsOf(rows).flatMap((group) => Option.toArray(unitOf(group, lands, now))),
+    byLiveness,
+  )
 }
 
-/** Whether a unit hides until asked (ctrl+o): it landed, or it is done. */
-export const hidden = (unit: Pick<Unit, "stage" | "done">): boolean => unit.stage === "landed" || unit.done
+/** Whether a unit hides until asked (ctrl+o): no agent of it is live (it landed, it is done, or it ended unlanded). */
+export const hidden = (unit: Pick<Unit, "active">): boolean => !unit.active
 
-/** The units the list shows: the landed and done ones only when asked (ctrl+o). */
+/** The units the list shows: the ones with no live agent only when asked (ctrl+o). */
 export const shownUnits = (units: ReadonlyArray<Unit>, all: boolean): ReadonlyArray<Unit> => units.filter((unit) => all || !hidden(unit))
 
 // ── The row ──
