@@ -8,6 +8,7 @@
     "./server": "./server.ts"
   },
   "dependencies": {
+    "@dotfiles/opencode-cache": "workspace:*",
     "@dotfiles/opencode-kernel": "workspace:*",
     "@dotfiles/opencode-wake": "workspace:*",
     "oxc-parser": "0.157.0"

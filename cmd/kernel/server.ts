@@ -68,6 +68,7 @@ import * as OpenCodeChildLifecycle from "@dotfiles/opencode-kernel/opencode/chil
 import * as OpenCodeSubagents from "@dotfiles/opencode-kernel/opencode/subagents"
 import * as OpenCodeToolbox from "@dotfiles/opencode-kernel/opencode/toolbox"
 import * as ProcessWorkers from "@dotfiles/opencode-kernel/worker/workers"
+import * as OpenCodeCacheStatus from "./cache-status.ts"
 import * as OpenCodeCallHandles from "./call-handles.ts"
 import { ASK_MS, AT_BOUND, type AtBound, WAIT_MS } from "@dotfiles/opencode-kernel/waiting"
 
@@ -149,7 +150,7 @@ export const make = (
       const services = yield* Layer.build(
         Model.layer({ idleMs: options.idleMs, viewChars: options.viewChars }).pipe(
           Layer.provideMerge(externals(ctx, options)),
-          Layer.provide(OpenCodeCallHandles.fromContext(ctx)),
+          Layer.provide(Layer.merge(OpenCodeCallHandles.fromContext(ctx), OpenCodeCacheStatus.fromContext(ctx))),
         ),
       )
       const kernel = Context.get(services, Model.Kernel)

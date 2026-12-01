@@ -78,6 +78,8 @@ interface CallRecord {
   /** When it was made, on the host's clock: the waiting budget it is told is the one left then. */
   at: number
   fiber: Option.Option<Fiber.Fiber<void>>
+  /** Its newest line of output, as its tool reported it. */
+  last: Option.Option<string>
 }
 
 /** How a running cell came to its end: its result frame, or the host's cut. */
@@ -105,6 +107,8 @@ interface Running {
   mark: number
   asked: boolean
   waitTimer: Option.Option<Fiber.Fiber<void>>
+  /** When the session's status is due (Cell `statusAt`), read as the cell starts to wait. */
+  statusAt: Option.Option<number>
 }
 
 /** One worker process and what is in flight on it. */
@@ -323,13 +327,18 @@ export const layer = (config: Config) =>
           running.mark = now
           running.asked = false
           const asking = running.cell.asking
+          running.statusAt = yield* Option.match(Option.fromUndefinedOr(running.cell.statusAt), { onNone: () => Effect.succeedNone, onSome: (read) => read })
           const tick: Effect.Effect<void> = Effect.gen(function* () {
             for (;;) {
               if (readsAsks(running)) for (const ask of Option.toArray(Option.fromUndefinedOr(asking))) running.asked = yield* ask
-              yield* Effect.sleep(Math.max(0, nextWait(running)))
-              account(running, yield* Clock.currentTimeMillis)
+              const toStatus = Option.getOrElse(Option.map(running.statusAt, (due) => due - running.mark), () => Number.POSITIVE_INFINITY)
+              yield* Effect.sleep(Math.max(0, Math.min(nextWait(running), toStatus)))
+              const at = yield* Clock.currentTimeMillis
+              account(running, at)
               if (running.askSpent >= askMs) return yield* decideFrom(handle, running, "asking")
               if (running.waitLeft <= 0) return yield* decideFrom(handle, running, "waiting")
+              // Before the session's cache lapses: the cell answers with its calls' status, each kept as a handle.
+              if (Option.exists(running.statusAt, (due) => at >= due)) return yield* decideFrom(handle, running, "status")
             }
           })
           running.waitTimer = Option.some(yield* Effect.forkIn(tick, handle.scope))
@@ -423,6 +432,7 @@ export const layer = (config: Config) =>
             exit: Option.none(),
             fiber: Option.none(),
             at: now,
+            last: Option.none(),
           }
           running.calls.push(record)
           return Option.some(record)
@@ -431,7 +441,11 @@ export const layer = (config: Config) =>
       /** Runs a registered call in the layer's scope, never the worker's: its answer is kept for the handle a cut would make of it. */
       const launch = (handle: Handle, running: Running, record: CallRecord) =>
         Effect.gen(function* () {
-          const how = { explicit: record.explicit, remainingMs: remaining(running, record.at) }
+          const how = {
+            explicit: record.explicit,
+            remainingMs: remaining(running, record.at),
+            report: (line: string) => Effect.sync(() => void (record.last = Option.some(line))),
+          }
           const fiber = yield* running.cell.call(record.name, record.input, how).pipe(
             Effect.onExit((exit) =>
               Effect.suspend(() => {
@@ -471,6 +485,8 @@ export const layer = (config: Config) =>
               name: record.name,
               input: record.input,
               handle: handleId,
+              startedAt: record.at,
+              last: Effect.sync(() => record.last),
               result: Deferred.await(record.answer),
               // Asked, never awaited: a call that does not yield to it must not hold its stopper.
               interrupt: Effect.forEach(Option.toArray(fiber), (each) => Effect.forkIn(Fiber.interrupt(each), root), { discard: true }),
@@ -487,7 +503,8 @@ export const layer = (config: Config) =>
       /** Asks the worker for the cut cell as it stands, then retires it; one that does not answer in time is killed. */
       const cutCell = (handle: Handle, running: Running, reason: CutReason) =>
         Effect.gen(function* () {
-          const kept = atBound === "detach" || reason === "asking"
+          // A status cut keeps its calls whatever the mode: it only tells where they stand.
+          const kept = atBound === "detach" || reason === "asking" || reason === "status"
           // Stopped first; a call that ended before its stop landed ended, and is the cut's `finished`, never `interrupted`.
           // A call that does not yield to its stop holds the cut no longer than the grace: it is the cut's `interrupted`.
           if (!kept) yield* Fiber.interruptAll(running.calls.flatMap((record) => Option.toArray(Option.filter(record.fiber, () => record.state === "running")))).pipe(Effect.timeoutOption(graceMs))
@@ -706,6 +723,7 @@ export const layer = (config: Config) =>
           mark: 0,
           asked: false,
           waitTimer: Option.none(),
+          statusAt: Option.none(),
         }
         handle.running = Option.some(running)
         // An automation's cell has no session to wake: its compute is killed past the limit, as before the cut.

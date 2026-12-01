@@ -59,7 +59,7 @@ export interface Evaluation extends Schema.Schema.Type<typeof Evaluation> {}
  * when the compute budget ran out, a call it awaited answered with work still running, or a permission ask stood
  * open past its limit.
  */
-export const CutReason = Schema.Literals(["waiting", "idle", "started", "asking"])
+export const CutReason = Schema.Literals(["waiting", "idle", "started", "asking", "status"])
 export type CutReason = typeof CutReason.Type
 
 /** Where one of the cell's calls stood when the host decided the cut. */

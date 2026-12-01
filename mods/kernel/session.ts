@@ -81,6 +81,8 @@ export const CutNote = Schema.Struct({
   calls: Schema.Number,
   maps: Schema.Array(Schema.Struct({ items: Schema.Number, finished: Schema.Number, running: Schema.Array(Schema.String), notStarted: Schema.Number })),
   sleeps: Schema.Number,
+  /** A status cut's calls kept running, each with how long it has run and its newest line of output (status.ts). */
+  running: Schema.optional(Schema.Array(Schema.Struct({ name: Schema.String, handle: Schema.String, ranMs: Schema.Number, last: Schema.optional(Schema.String) }))),
 })
 export interface CutNote extends Schema.Schema.Type<typeof CutNote> {}
 

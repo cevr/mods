@@ -5,6 +5,7 @@
 import { Context, type Effect, type Option, Schema, type Stream } from "effect"
 import type { FileTooLarge, FileUnreadable } from "./attachment.ts"
 import type { CellTimeState } from "./cell-time.ts"
+import type { CacheTime } from "./status.ts"
 import type { CallState, CutReason, Evaluation, Json, Listing, MapRecord, Snapshot, SnapshotBinding } from "./frame.ts"
 import type { KernelSessionId } from "./session.ts"
 import type { CallFailed, Rule } from "./tools.ts"
@@ -39,6 +40,8 @@ export const settleOf = (answer: Answer): Settled => {
 export interface How {
   readonly explicit: boolean
   readonly remainingMs: number
+  /** Tells the call's newest line of output as the tool reports it, for its status (status.ts). */
+  readonly report?: (line: string) => Effect.Effect<void>
 }
 
 /** One cell to run: its source, the tools it may call, and how a call runs. */
@@ -52,6 +55,11 @@ export interface Cell {
   readonly asking?: Effect.Effect<boolean>
   /** The last cut's record, which the cell reads as `kernel.cut`. */
   readonly cut?: Json
+  /**
+   * When the session's status is due (status.ts `statusDue`), read as the cell starts to wait: a cell still waiting
+   * then is cut, reason `status`, its calls kept as handles and named in its answer. None: no status is due.
+   */
+  readonly statusAt?: Effect.Effect<Option.Option<number>>
 }
 
 /** One of a cut cell's calls in flight, kept running: a handle by `handle`, and its own answer when it ends. */
@@ -59,6 +67,10 @@ export interface Detached {
   readonly name: string
   readonly input: Json
   readonly handle: string
+  /** When it was made, on the host's clock. */
+  readonly startedAt: number
+  /** Its newest line of output, when its tool reported one. */
+  readonly last?: Effect.Effect<Option.Option<string>>
   /** Its answer, the moment it ends; an interrupted call's never comes. */
   readonly result: Effect.Effect<Answer, CallFailed>
   /** Stops the call: a cancel, the owner's stop, or a handle that could not be recorded. */
@@ -177,6 +189,27 @@ export class CallHandles extends Context.Service<
     readonly read: (session: KernelSessionId, action: HandleAction, input: Json) => Effect.Effect<Json, CallFailed>
   }
 >()("dotfiles-opencode/kernel/CallHandles") {}
+
+// ── Cache clock ──
+
+/**
+ * When each session's newest request went out and its cache's lifetime, as the cache mod knows them (its `clock`
+ * RPC and `sent` event). A host without the cache mod answers none and tells nothing, so no status is ever due.
+ */
+export class CacheClock extends Context.Service<
+  CacheClock,
+  {
+    readonly last: (session: KernelSessionId) => Effect.Effect<Option.Option<CacheTime>>
+    /** Each primary request as it goes out: its session, when, and its cache's lifetime. */
+    readonly sent: Stream.Stream<{ readonly session: string } & CacheTime>
+  }
+>()("dotfiles-opencode/kernel/CacheClock") {}
+
+/** Wakes an idle session with a message it reads at once (a status of its running calls). */
+export class Wakes extends Context.Service<
+  Wakes,
+  { readonly wake: (session: KernelSessionId, notice: { readonly text: string; readonly description: string }) => Effect.Effect<void> }
+>()("dotfiles-opencode/kernel/Wakes") {}
 
 /** What a cell asks of its handles. */
 export const HANDLE_ACTIONS = ["get", "list", "cancel"] as const

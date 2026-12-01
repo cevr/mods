@@ -29,9 +29,24 @@
     }
   },
   "rules": {
-    "complexity": ["error", { "max": 21 }],
-    "effect/maxCognitiveComplexity": ["error", { "max": 21 }],
-    "effect/maxHalsteadDifficulty": ["error", { "max": 79 }],
+    "complexity": [
+      "error",
+      {
+        "max": 21
+      }
+    ],
+    "effect/maxCognitiveComplexity": [
+      "error",
+      {
+        "max": 21
+      }
+    ],
+    "effect/maxHalsteadDifficulty": [
+      "error",
+      {
+        "max": 79
+      }
+    ],
     "effect/noAliasTestLayer": "error",
     "effect/noArrayFilterMap": "error",
     "effect/noAs": "error",
@@ -744,43 +759,10 @@
     },
     {
       "files": [
-        "mods/cache/filestore/ping-log.ts"
-      ],
-      "rules": {
-        "effect/noNodeBuiltinImport": "off"
-      }
-    },
-    {
-      "files": [
-        "mods/cache/filestore/ping-log.test.ts"
-      ],
-      "rules": {
-        "effect/noNodeBuiltinImport": "off",
-        "effect/noEffectRunInTests": "off"
-      }
-    },
-    {
-      "files": [
-        "mods/cache/keepalive.test.ts"
-      ],
-      "rules": {
-        "effect/noEffectRunInTests": "off"
-      }
-    },
-    {
-      "files": [
         "mods/cache/laws.ts"
       ],
       "rules": {
         "effect/noEffectRunInTests": "off"
-      }
-    },
-    {
-      "files": [
-        "mods/cache/fetch/pinger.ts"
-      ],
-      "rules": {
-        "effect/noGlobals": "off"
       }
     },
     {

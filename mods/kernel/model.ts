@@ -12,7 +12,8 @@ import { imageOf, MAX_IMAGE_BYTES, replyOf, type Reply } from "./attachment.ts"
 import type { Json, SnapshotBinding } from "./frame.ts"
 import { answerOf, CellTime, CellTimed, CellTimeNoticed, NOTICE_DESCRIPTION, noticeDue, noticeText, type CellTimeState, type TimeAnswer } from "./cell-time.ts"
 import { type CutNote, KernelSession, LoseKernel, RecordCell, ResetKernel, StartKernel, StopKernel, type Command, type Event, KernelSessionId, type KernelSessionState, type StopReason } from "./session.ts"
-import { CallHandles, CellTimes, Files, HANDLE_ACTIONS, Notices, Sessions, Snapshots, Toolbox, Workers, settleOf, type CellTools, type Cut, type Detached, type HandleAction, type How, type SessionUnreadable } from "./service.ts"
+import { CacheClock, CallHandles, CellTimes, Files, HANDLE_ACTIONS, Notices, Sessions, Snapshots, Toolbox, Wakes, Workers, settleOf, type CellTools, type Cut, type Detached, type HandleAction, type How, type SessionUnreadable } from "./service.ts"
+import { type CacheTime, type Running, STATUS_DESCRIPTION, statusDue, statusLines, warm } from "./status.ts"
 import { CallFailed } from "./tools.ts"
 
 /** The kernel's settings, from the plugin's options. */
@@ -120,6 +121,8 @@ export const layer = (config: Config) =>
       const cellTimes = yield* CellTimes
       const notices = yield* Notices
       const handles = yield* CallHandles
+      const cacheClock = yield* CacheClock
+      const wakes = yield* Wakes
       /** Each session's last hour in cells, read from the store at its first use: a restart keeps it. */
       const times = yield* SynchronizedRef.make<ReadonlyMap<KernelSessionId, CellTimeState>>(new Map())
       /** The sessions' views, each read once; the map with any read now. */
@@ -222,6 +225,51 @@ export const layer = (config: Config) =>
       // The registry tells which handles' work is to stop.
       yield* Effect.forkScoped(Stream.runForEach(handles.cancelled, (ids) => Effect.forEach(ids, cancel, { discard: true })))
 
+      // ── the status of a session's kept calls, before its cache lapses (status.ts) ──
+
+      /** Sessions with a cell in flight: a waiting cell answers with the status itself. */
+      const busy = new Set<string>()
+      /** Each session's status timer, set from its newest request. */
+      const statusTimers = yield* FiberMap.make<string>()
+
+      /** A kept call as its status names it: how long it has run, and its newest line of output if it has one. */
+      const runningCall = (call: Detached, handle: string, now: number): Effect.Effect<Running> =>
+        Option.match(Option.fromUndefinedOr(call.last), { onNone: () => Effect.succeed(Option.none<string>()), onSome: (read) => read }).pipe(
+          Effect.map((last) => ({ name: call.name, handle, ranMs: now - call.startedAt, last })),
+        )
+
+      /** The session's kept calls, as its status names them. */
+      const runningOf = (session: string, now: number): Effect.Effect<ReadonlyArray<Running>> =>
+        Effect.forEach(
+          [...kept].flatMap(([handle, each]) => Option.toArray(Option.liftPredicate({ handle, call: each.call }, () => each.session === session))),
+          ({ handle, call }) => runningCall(call, handle, now),
+        )
+
+      /** At its due time, one status of the session's kept calls as a wake; none while a cell runs or nothing runs. */
+      const tellStatus = (session: string) =>
+        Effect.gen(function* () {
+          if (busy.has(session)) return
+          const calls = yield* runningOf(session, yield* Clock.currentTimeMillis)
+          if (calls.length === 0) return
+          yield* wakes.wake(KernelSessionId.make(session), { text: statusLines(calls).join("\n"), description: STATUS_DESCRIPTION })
+        })
+
+      /** Sets the session's timer from its newest request (a request restarts it): one status before that cache lapses. */
+      const armStatus = (session: string, time: CacheTime) =>
+        Effect.gen(function* () {
+          const now = yield* Clock.currentTimeMillis
+          if (!warm(time, now)) return yield* FiberMap.remove(statusTimers, session)
+          yield* FiberMap.run(statusTimers, session, Effect.sleep(Math.max(0, statusDue(time) - now)).pipe(Effect.andThen(tellStatus(session))))
+        })
+      yield* Effect.forkScoped(Stream.runForEach(cacheClock.sent, (each) => armStatus(each.session, each)))
+
+      /** When a cell of the session that starts to wait is to answer with its calls' status: none once the cache lapsed. */
+      const statusAtOf = (session: KernelSessionId) =>
+        Effect.gen(function* () {
+          const now = yield* Clock.currentTimeMillis
+          return Option.map(Option.filter(yield* cacheClock.last(session), (time) => warm(time, now)), statusDue)
+        })
+
       /**
        * Records each call a cut kept running as a `call` handle, then observes it (record, then observe: spec rule
        * 3); one the registry did not record is stopped, as it could tell no one its end. Marks the calls in the
@@ -246,7 +294,16 @@ export const layer = (config: Config) =>
             .filter((each) => each.state === "pending" || each.state === "interrupted")
             .map((each) => Option.match(Option.filter(Option.fromUndefinedOr(each.handle), (handle) => recorded.has(handle)), { onNone: () => "may have run", onSome: (handle) => `→ ${handle}` }))
           yield* Option.match(Option.fromUndefinedOr(tools.cut), { onNone: () => Effect.void, onSome: (mark) => mark(marks) })
+          const now = yield* Clock.currentTimeMillis
+          const running = yield* Effect.forEach(
+            cut.detached.filter((call) => recorded.has(call.handle)),
+            (call) =>
+              runningCall(call, call.handle, now).pipe(
+                Effect.map(({ last, ...each }) => ({ ...each, ...Option.match(last, { onNone: () => ({}), onSome: (line) => ({ last: line }) }) })),
+              ),
+          )
           const note: CutNote = {
+            ...Option.match(Option.liftPredicate(running, () => cut.reason === "status"), { onNone: () => ({}), onSome: (calls) => ({ running: calls }) }),
             reason: cut.reason,
             detached: handed,
             interrupted: stopped,
@@ -348,6 +405,7 @@ export const layer = (config: Config) =>
               // The last cut's record is the next cell's alone.
               const lastCut = entry.lastCut
               entry.lastCut = Option.none()
+              busy.add(session)
               const result = yield* workers
                 .evaluate(session, {
                   source: call.code,
@@ -356,8 +414,12 @@ export const layer = (config: Config) =>
                   ...Option.match(Option.fromUndefinedOr(call.asking), { onNone: () => ({}), onSome: (asking) => ({ asking }) }),
                   ...Option.match(lastCut, { onNone: () => ({}), onSome: (cut) => ({ cut }) }),
                   automation: call.automation === true,
+                  statusAt: statusAtOf(session),
                 })
-                .pipe(Effect.onInterrupt(() => record(LoseKernel.make({ session, message: ABORTED }))))
+                .pipe(
+                  Effect.onInterrupt(() => record(LoseKernel.make({ session, message: ABORTED }))),
+                  Effect.ensuring(Effect.sync(() => void busy.delete(session))),
+                )
               const cell = {
                 session,
                 ok: result.ok,

@@ -15,6 +15,8 @@ import { Tool } from "@opencode/plugin/effect"
 import { Cause, Deferred, Effect, Exit, Fiber, Layer, Option, Queue, Schema, Scope, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import type { Json } from "@dotfiles/opencode-kernel/frame"
+import { STATUS } from "@dotfiles/opencode-kernel/status"
+import { CACHE_LEDGER } from "@dotfiles/opencode-cache/request-log"
 import type { Reached, Rule } from "@dotfiles/opencode-kernel/tools"
 import * as FileStoreFiles from "@dotfiles/opencode-kernel/filestore/files"
 import * as MemorySessions from "@dotfiles/opencode-kernel/memory/sessions"
@@ -52,7 +54,7 @@ interface Listed {
   readonly id: string
   readonly description: string
   readonly input: unknown
-  readonly execute: (input: never) => Effect.Effect<{ readonly content: string }, Tool.Error>
+  readonly execute: (input: never, context: { readonly progress: (update: Readonly<Record<string, string>>) => Effect.Effect<void> }) => Effect.Effect<{ readonly content: string }, Tool.Error>
 }
 
 /** The outside systems' state for one test. */
@@ -69,6 +71,8 @@ interface World {
   readonly noSessions?: boolean
   /** The wakes' handle registry (HANDLES), stood in; without it no RPC answers. */
   readonly registry?: Registry
+  /** The cache mod's clock of ses_1's newest request (its CACHE_LEDGER `clock`), stood in; without it none is known. */
+  readonly cache?: { readonly at: number; readonly ttlMs: number }
 }
 
 /** A handle's reading, as the wakes' registry answers `get` (mods/wake/handle.ts `Reading`). */
@@ -122,7 +126,11 @@ const start = (options: Record<string, unknown> = {}, world: World = {}, stored:
       options,
       location: { directory: work },
       rpc: Object.assign(
-        Option.match(Option.fromUndefinedOr(world.registry), { onNone: () => ({}), onSome: (registry) => () => registry.client }),
+        (definition: { readonly id: string }) => {
+          if (definition.id === CACHE_LEDGER.id)
+            return { clock: () => Effect.succeed(Option.getOrElse(Option.fromUndefinedOr(world.cache), () => ({}))), events: { subscribe: () => Stream.never } }
+          return Option.getOrThrow(Option.map(Option.fromUndefinedOr(world.registry), (registry) => registry.client))
+        },
         { register: () => Effect.succeed({ events: { emit: () => Effect.void }, dispose: Effect.void }) },
       ),
       tool: {
@@ -599,6 +607,43 @@ describe("as the runtime", () => {
       }),
     ), hangGuard("process-fixture"))
 
+  test("law: a cell still waiting at 270 s of a five-minute cache answers with its calls' status, each kept running as a handle", () =>
+    scenario(
+      Effect.gen(function* () {
+        const reached = yield* Deferred.make<void>()
+        const runtime: Runtime = {
+          tools: [{ name: "webfetch", description: "Fetch a page", input: {} }],
+          call: () => Deferred.completeWith(reached, Effect.void).pipe(Effect.andThen(Effect.never)),
+        }
+        const { call } = yield* start({ waitMs: 600_000 }, { registry: yield* standInRegistry, cache: { at: 0, ttlMs: 300_000 } })
+        const answering = yield* Effect.forkChild(call("await tools.webfetch({ url: 'x' }); 'never shown'", { runtime }))
+        yield* Deferred.await(reached)
+        yield* TestClock.adjust(270_000)
+        const answer = yield* Fiber.join(answering)
+        expect(answer).toContain("[cut: this session's prompt cache neared the end of its lifetime while its calls ran;")
+        expect(answer).toMatch(new RegExp(`${RegExp.escape(STATUS)}\\n- webfetch → h_\\w+ · running 4m 30s`))
+      }).pipe(Effect.provide(TestClock.layer())),
+    ), hangGuard("process-fixture"))
+
+  test("a call's status names its newest line of output, as its tool's progress reports it", () =>
+    scenario(
+      Effect.gen(function* () {
+        const reached = yield* Deferred.make<void>()
+        const watch: Listed = {
+          id: "watch",
+          description: "Watch a build",
+          input: {},
+          execute: (_input, context) =>
+            context.progress({ output: "compiling 1/40\ncompiling 12/40\n" }).pipe(Effect.andThen(Deferred.completeWith(reached, Effect.void)), Effect.andThen(Effect.never)),
+        }
+        const { call } = yield* start({ waitMs: 600_000 }, { tools: [watch], registry: yield* standInRegistry, cache: { at: 0, ttlMs: 300_000 } })
+        const answering = yield* Effect.forkChild(call("await tools.watch({}); 'never shown'"))
+        yield* Deferred.await(reached)
+        yield* TestClock.adjust(270_000)
+        expect(yield* Fiber.join(answering)).toMatch(/\n- watch → h_\w+ · running 4m 30s · last: compiling 12\/40/)
+      }).pipe(Effect.provide(TestClock.layer())),
+    ), hangGuard("process-fixture"))
+
   test("a cell reaches every tool through it, subagent included, and a refusal throws", () =>
     scenario(
       Effect.gen(function* () {
@@ -636,7 +681,7 @@ describe("as the runtime", () => {
         const reached = yield* Deferred.make<void>()
         const runtime: Runtime = {
           tools: [{ name: "shell", description: "Run a command", input: {} }],
-          call: () => Deferred.succeed(reached, undefined).pipe(Effect.andThen(Effect.never)),
+          call: () => Deferred.completeWith(reached, Effect.void).pipe(Effect.andThen(Effect.never)),
         }
         const plugin = yield* Scope.make()
         const { fail } = yield* start({}, { tools: [readTool] }).pipe(Effect.provideService(Scope.Scope, plugin))

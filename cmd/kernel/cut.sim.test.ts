@@ -12,7 +12,9 @@
 // and a reload of one location (its calls lost and told once, the other location's untouched). 35 (an automation's
 // cell is never cut) is held where the host gives a call its automation: cmd/kernel/server.test.ts.
 import { describe, expect } from "bun:test"
-import { Deferred, Effect, Layer, Option, Schema, Stream } from "effect"
+import { Clock, Deferred, Effect, Layer, Option, Schema, Stream } from "effect"
+import { Plugin } from "@opencode/plugin/effect"
+import { CACHE_LEDGER } from "@dotfiles/opencode-cache/request-log"
 import * as Handles from "@dotfiles/opencode-wake/handle"
 import * as FileStoreFiles from "@dotfiles/opencode-kernel/filestore/files"
 import * as OpenCodeCellTimes from "@dotfiles/opencode-kernel/opencode/cell-times"
@@ -69,6 +71,7 @@ const cuttingWorkers = (kept: Array<Kept>, prefix: string) =>
               name: call.name,
               input: { n: index },
               handle: `${prefix}${next}`,
+              startedAt: yield* Clock.currentTimeMillis,
               result: Deferred.await(call.end),
               interrupt: Effect.suspend(() => {
                 call.stopped += 1
@@ -288,6 +291,128 @@ describe("a cut cell's calls on the simulated host", () => {
       yield* world.restart
       yield* settleDown(world, here)
       expect(letters(world, here)).toHaveLength(1)
+    }),
+    simulationBudget(60_000),
+  )
+})
+
+const MINUTE = 60 * SECOND
+const decodeAsk = Schema.decodeUnknownOption(Schema.Struct({ sessionID: Schema.String }))
+
+/**
+ * The cache mod's clock stood in (its `clock` RPC and `sent` event, cmd/cache/server.test.ts holds the real one's):
+ * each primary request of a session, seen in its `context` hook, writes a cache of `ttlMs`.
+ */
+const cacheClock = (ttlMs: number, clocks: Map<string, { readonly at: number; readonly ttlMs: number }>) =>
+  Plugin.define({
+    id: "sim-cache-clock",
+    effect: (ctx) =>
+      Effect.gen(function* () {
+        const registered = yield* ctx.rpc
+          .register(CACHE_LEDGER, {
+            steps: () => Effect.succeed({ steps: [] }),
+            clock: (input) =>
+              Effect.sync(() =>
+                Option.getOrElse(Option.flatMap(decodeAsk(input), ({ sessionID }) => Option.fromUndefinedOr(clocks.get(sessionID))), () => ({})),
+              ),
+          })
+          .pipe(Effect.orDie)
+        yield* ctx.session.hook("context", (event) =>
+          Effect.gen(function* () {
+            const clock = { at: yield* Clock.currentTimeMillis, ttlMs }
+            clocks.set(event.sessionID, clock)
+            yield* registered.events.emit("sent", { sessionID: event.sessionID, ...clock }).pipe(Effect.ignore)
+          }),
+        )
+      }),
+  })
+
+/** A world with the cache clock (`ttlMs`), the wakes and the kernel at WORK. */
+const clockedWorld = (ttlMs: number) =>
+  Effect.gen(function* () {
+    const world = World.make({ seed: 1, script })
+    const kept: Array<Kept> = []
+    const clocks = new Map<string, { readonly at: number; readonly ttlMs: number }>()
+    yield* world.load(cacheClock(ttlMs, clocks), { directory: WORK })
+    yield* world.load(Plugins.wake(world), { directory: WORK, options: { backstop: "off" } })
+    yield* world.load(kernel(kept, prefixOf(WORK)), { directory: WORK, options: { codeOnly: false } })
+    /** Advances the clock to `ms` after the session's newest request, and lets any turn it started end. */
+    const since = (session: string, ms: number) =>
+      Effect.gen(function* () {
+        const at = Option.getOrElse(Option.map(Option.fromUndefinedOr(clocks.get(session)), (clock) => clock.at), () => world.now())
+        yield* pass(world, session, Math.max(0, at + ms - world.now()))
+      })
+    return { world, kept, since }
+  })
+
+/** The status wakes the session got: each one's text. */
+const statuses = (world: World.World, session: string) =>
+  world
+    .messages(session)
+    .flatMap((message) => Option.toArray(Option.liftPredicate(message, (each): each is Extract<Message, { readonly type: "synthetic" }> => each.type === "synthetic")))
+    .map((message) => message.text)
+    .filter((text) => text.startsWith("[status:"))
+
+/** Advances the world's clock by `ms` and lets any turn it started end. */
+const pass = (world: World.World, session: string, ms: number) =>
+  Effect.gen(function* () {
+    yield* world.advance(ms)
+    yield* world.until(() => world.sessions.get(session)?.running !== true, 60 * SECOND, 100)
+  })
+
+describe("the status that keeps a session's cache, with no side request", () => {
+  simulationTest(
+    "law 1: an idle session whose kept call runs gets one status of it before its cache lapses: at 270 s on a five-minute cache",
+    Effect.gen(function* () {
+      const { world, since } = yield* clockedWorld(5 * MINUTE)
+      const session = yield* world.session(WORK)
+      yield* turn(world, session, "cut 1")
+      yield* since(session, 269 * SECOND)
+      const before = statuses(world, session)
+      yield* since(session, 270 * SECOND)
+      expect([before, statuses(world, session)]).toEqual([
+        [],
+        [`[status: these calls still run. Nothing is asked of you but to go on waiting: answer in a word and end your turn; each call's end wakes this session.]\n- webfetch → h_1 · running 4m 30s`],
+      ])
+    }),
+    simulationBudget(60_000),
+  )
+
+  simulationTest(
+    "law 1: a root on an hour's cache gets its status at 55 minutes",
+    Effect.gen(function* () {
+      const { world, since } = yield* clockedWorld(60 * MINUTE)
+      const session = yield* world.session(WORK)
+      yield* turn(world, session, "cut 1")
+      yield* since(session, 54 * MINUTE)
+      const before = statuses(world, session).length
+      yield* since(session, 55 * MINUTE)
+      expect([before, statuses(world, session).length]).toEqual([0, 1])
+    }),
+    simulationBudget(60_000),
+  )
+
+  simulationTest(
+    "law 2: nothing is sent while nothing runs, and the session's own request restarts the clock",
+    Effect.gen(function* () {
+      const { world, kept, since } = yield* clockedWorld(5 * MINUTE)
+      const idle = yield* world.session(WORK)
+      yield* turn(world, idle, "plain")
+      yield* pass(world, idle, 10 * MINUTE)
+      const busy = yield* world.session(WORK)
+      yield* turn(world, busy, "cut 1")
+      yield* since(busy, 200 * SECOND)
+      // The session's own request at 200 s: its status is due 270 s after it, not 270 s after the cut.
+      yield* turn(world, busy, "plain")
+      yield* since(busy, 269 * SECOND)
+      const before = statuses(world, busy).length
+      yield* since(busy, 270 * SECOND)
+      // Its call ends: nothing runs, so the next lapse sends nothing.
+      yield* Deferred.succeed(kept[0]!.end, "done")
+      yield* settleDown(world, busy)
+      const ended = statuses(world, busy).length
+      yield* pass(world, busy, 10 * MINUTE)
+      expect([statuses(world, idle).length, before, ended, statuses(world, busy).length]).toEqual([0, 0, 1, 1])
     }),
     simulationBudget(60_000),
   )

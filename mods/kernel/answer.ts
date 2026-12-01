@@ -5,6 +5,7 @@ import type { Fold } from "@dotfiles/decider/decider"
 import { Match, Option } from "effect"
 import { viewOf } from "./output.ts"
 import type { CutNote, Event } from "./session.ts"
+import { statusLines } from "./status.ts"
 
 /** How the call ended: the cell ran (and threw or not), or the worker was lost under it. */
 export type Outcome =
@@ -72,6 +73,7 @@ const WHY = {
   idle: "it was asleep when its compute ran out",
   started: "a call it awaited answered with work still running",
   asking: "a permission ask stood open past its limit",
+  status: "this session's prompt cache neared the end of its lifetime while its calls ran",
 } as const
 
 /** Calls by name, with the handle each became when it has one. */
@@ -93,7 +95,9 @@ export const cutLines = (cut: Option.Option<CutNote>): ReadonlyArray<string> => 
 
 const linesOf = (cut: CutNote): ReadonlyArray<string> => {
   const lines = [`[cut: ${WHY[cut.reason]}; the code after it did not run. Bindings kept; this kernel was retired, and kernel.cut lists the ${plural(cut.calls, "call")} it made]`]
-  if (cut.detached.length > 0) lines.push(`[still running, each a handle whose end wakes this session: ${named(cut.detached)}]`)
+  const running = Option.getOrElse(Option.fromUndefinedOr(cut.running), () => [])
+  if (running.length > 0) lines.push(...statusLines(running.map((call) => ({ ...call, last: Option.fromUndefinedOr(call.last) }))))
+  else if (cut.detached.length > 0) lines.push(`[still running, each a handle whose end wakes this session: ${named(cut.detached)}]`)
   if (cut.interrupted.length > 0) lines.push(`[stopped at the bound; each may have run, and nothing will wake for it: ${named(cut.interrupted)}]`)
   if (cut.finished.length > 0) lines.push(`[finished before the cut: ${named(cut.finished)}]`)
   if (cut.started.length > 0)
