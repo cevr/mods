@@ -16,8 +16,12 @@
  *
  * `--dir` names the store, `~/.local/share/opencode-prime/pool-auth` by default (the pool's `sources` option).
  */
+import * as BunServices from "@effect/platform-bun/BunServices"
 import * as BunTerminal from "@effect/platform-bun/BunTerminal"
-import { type Cause, Clock, Console, DateTime, Effect, Layer, Option, Queue, Schema, Terminal } from "effect"
+import { type Cause, Clock, Console, Context, DateTime, Effect, Layer, Match, Option, Queue, Ref, Schema, Terminal } from "effect"
+import * as FilesystemLogins from "@dotfiles/opencode-acp-agent/filesystem/logins"
+import * as ProcessCli from "@dotfiles/opencode-acp-agent/process/cli"
+import { AgyCli, LoginHomes, SignInEnd } from "@dotfiles/opencode-acp-agent/service"
 import { SecureRandom } from "effect/crypto"
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http"
 import {
@@ -118,6 +122,9 @@ const stateLine = (account: StoreAccount) =>
 /** How one account's sign-in ended. */
 type Outcome = "signed-in" | "skipped" | "failed"
 
+/** An outcome, typed as one (a bare literal widens to string through Effect.as). */
+const outcome = (said: Outcome): Outcome => said
+
 /** Sign `label` in: offered again after a wrong account, a code that does not read or a failed trade, until it is written or skipped. */
 const signInOne = Effect.fn("signin.one")(function* (source: StoreSource, label: string, account: Option.Option<StoreAccount>, io: Prompter, endpoint: Endpoint) {
   const random = yield* SecureRandom.SecureRandom
@@ -190,32 +197,133 @@ export const run = Effect.fn("signin.run")(function* (source: StoreSource, label
   return Number(outcomes.includes("failed"))
 })
 
+/** An agy login's label as the command takes it: `agy:<label>`. */
+export const AGY_PREFIX = "agy:"
+
+/** agy's logins as the command reaches them: their homes, and agy's own command line in a home. */
+export interface Agy {
+  readonly homes: typeof LoginHomes.Service
+  readonly cli: typeof AgyCli.Service
+}
+
+/**
+ * Sign the agy login `label` in, in its home (made when new): agy prints its URL, the owner pastes the code, and
+ * agy takes it and keeps the sign-in in that home. Offered again after a code agy did not take, until it is signed
+ * in or skipped. Nothing here reads or prints a token.
+ */
+const signInAgy = Effect.fn("signin.agy")(function* (agy: Agy, label: string, io: Prompter) {
+  const made = yield* agy.homes.make(label).pipe(Effect.result)
+  if (made._tag === "Failure") {
+    yield* io.say(`The agy login ${label} could not be made: ${made.failure.message}`)
+    return "failed" satisfies Outcome
+  }
+  for (;;) {
+    const shown = yield* Ref.make(false)
+    const ask = (url: string) =>
+      Effect.gen(function* () {
+        yield* Ref.set(shown, true)
+        yield* io.say("")
+        yield* io.say(`Sign in agy login ${label}: open this URL in a browser signed in to the Google account for it, approve, and paste the code it shows.`)
+        yield* io.say(url)
+        return yield* io.ask("Code (empty or Ctrl+C skips): ")
+      })
+    const end = yield* agy.cli.signIn(made.success, ask)
+    if (end._tag === "Failed" && (yield* Ref.get(shown))) {
+      yield* io.say(`agy did not sign in: ${end.why}. A new URL follows.`)
+      continue
+    }
+    return yield* SignInEnd.match(end, {
+      SignedIn: () => Effect.as(io.say(`Signed in agy login ${label}.`), outcome("signed-in")),
+      AlreadySignedIn: () => Effect.as(io.say(`agy login ${label} is signed in already.`), outcome("signed-in")),
+      Skipped: () => Effect.as(io.say(`Skipped agy:${label}.`), outcome("skipped")),
+      Failed: ({ why }) => Effect.as(io.say(`The sign-in of agy login ${label} failed: ${why}`), outcome("failed")),
+    })
+  }
+})
+
+/** The agy logins that need a sign-in: each whose home agy finds signed out. */
+const agyNeeding = (agy: Agy) =>
+  Effect.gen(function* () {
+    const labels = yield* agy.homes.labels.pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []))
+    return yield* Effect.filter(labels, (label) => Effect.map(agy.cli.usage(agy.homes.home(label)), (read) => read._tag === "SignedOut"))
+  })
+
+/**
+ * The command on the pool's Claude store and the agy logins. `agy:<label>` signs that agy login in (made first when
+ * new); `--sign-out` with `agy:<label>` runs agy's /logout in that home, which stays. Any other label is a Claude
+ * account's (`run`). With none, it signs in every Claude account and then every agy login that needs it, each kind
+ * listed first. Its exit code: 1 when something could not be read, written or signed out, else 0.
+ */
+export const runAll = Effect.fn("signin.runAll")(function* (source: StoreSource, args: Pick<Args, "label" | "signOut">, io: Prompter, endpoint: Endpoint, agy: Agy) {
+  const agyLabel = Option.map(Option.filter(args.label, (label) => label.startsWith(AGY_PREFIX)), (label) => label.slice(AGY_PREFIX.length))
+  if (args.signOut) {
+    if (Option.isNone(agyLabel)) {
+      yield* io.say(`--sign-out takes an agy login: ${AGY_PREFIX}<label>.`)
+      return 2
+    }
+    const known = yield* agy.homes.labels.pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []))
+    if (!known.includes(agyLabel.value)) {
+      yield* io.say(`There is no agy login ${agyLabel.value}.`)
+      return 1
+    }
+    const out = yield* agy.cli.signOut(agy.homes.home(agyLabel.value))
+    yield* io.say(Match.value(out).pipe(Match.when(true, () => `Signed out agy login ${agyLabel.value}; its home stays.`), Match.orElse(() => `agy did not sign out ${agyLabel.value}.`)))
+    return Number(!out)
+  }
+  if (Option.isSome(agyLabel)) return Number((yield* signInAgy(agy, agyLabel.value, io)) === "failed")
+  const claude = yield* run(source, args.label, io, endpoint)
+  if (Option.isSome(args.label)) return claude
+  const needing = yield* agyNeeding(agy)
+  if (needing.length === 0) {
+    yield* io.say("No agy login needs a sign-in.")
+    return claude
+  }
+  yield* io.say(`agy logins that need a sign-in (${needing.length}):`)
+  for (const label of needing) yield* io.say(`  ${AGY_PREFIX}${label}`)
+  const outcomes: Array<Outcome> = []
+  for (const label of needing) outcomes.push(yield* signInAgy(agy, label, io))
+  return Math.max(claude, Number(outcomes.includes("failed")))
+})
+
 /** The pool's login store, as its `sources` option names it. */
 export const STORE_DIR = "~/.local/share/opencode-prime/pool-auth"
 
-/** What the command runs on: the label to sign in, if one, the store, and the token endpoint. */
+/** What the command runs on: the label to sign in, if one, the store, the token endpoint, and agy's logins and command. */
 export interface Args {
   readonly label: Option.Option<string>
   readonly dir: string
   readonly tokenURL: string
+  readonly signOut: boolean
+  /** The agy logins' parent folder; none: the state folder's `opencode-agy`. */
+  readonly agyDir: Option.Option<string>
+  /** agy's command line, split on spaces. */
+  readonly agy: ReadonlyArray<string>
 }
 
 /**
- * The arguments: an optional label, `--dir <store>`, and `--token-url <url>` (the token endpoint, Claude's by default:
- * a test points it at a fake on loopback); none when they do not read.
+ * The arguments: an optional label (`agy:<label>` for an agy login), `--sign-out`, `--dir <store>`, `--token-url <url>`
+ * (the token endpoint, Claude's by default: a test points it at a fake on loopback), `--agy-dir <logins>` and `--agy
+ * <command>` (agy's, `agy` by default: a test names the fake); none when they do not read.
  */
 export const argsOf = (args: ReadonlyArray<string>): Option.Option<Args> => {
   const at = (flag: string) => Option.liftPredicate(args.indexOf(flag), (index) => index >= 0)
   const valueOf = (flag: string, fallback: string) =>
     Option.match(at(flag), { onNone: () => Option.some(fallback), onSome: (index) => Option.fromNullishOr(args[index + 1]) })
-  const taken = [...Option.toArray(at("--dir")), ...Option.toArray(at("--token-url"))].flatMap((index) => [index, index + 1])
+  const valued = ["--dir", "--token-url", "--agy-dir", "--agy"]
+  const taken = [...valued.flatMap((flag) => Option.toArray(at(flag))).flatMap((index) => [index, index + 1]), ...Option.toArray(at("--sign-out"))]
   const rest = args.filter((_, index) => !taken.includes(index))
   if (rest.length > 1 || rest.some((arg) => arg.startsWith("-"))) return Option.none()
-  return Option.zipWith(valueOf("--dir", STORE_DIR), valueOf("--token-url", TOKEN_URL), (dir, tokenURL) => ({
-    label: Option.fromNullishOr(rest[0]),
-    dir,
-    tokenURL,
-  }))
+  const agyDir = Option.match(at("--agy-dir"), { onNone: () => Option.some(Option.none<string>()), onSome: (index) => Option.map(Option.fromNullishOr(args[index + 1]), Option.some) })
+  return Option.all({ dir: valueOf("--dir", STORE_DIR), tokenURL: valueOf("--token-url", TOKEN_URL), agy: valueOf("--agy", "agy"), agyDir }).pipe(
+    Option.map((read) => ({
+      label: Option.fromNullishOr(rest[0]),
+      dir: read.dir,
+      tokenURL: read.tokenURL,
+      signOut: Option.isSome(at("--sign-out")),
+      agyDir: read.agyDir,
+      agy: read.agy.split(" ").filter((word) => word !== ""),
+    })),
+  )
 }
 
 /**
@@ -270,7 +378,10 @@ if (import.meta.main)
         return yield* Effect.sync(() => void (process.exitCode = 2))
       }
       const io = yield* terminal
-      const code = yield* run(new StoreSource({ dir: parsed.value.dir }), parsed.value.label, io, { tokenURL: parsed.value.tokenURL })
+      const logins = yield* Option.match(parsed.value.agyDir, { onNone: () => FilesystemLogins.defaultParent, onSome: Effect.succeed })
+      const agyServices = yield* Layer.build(Layer.merge(FilesystemLogins.layer(logins), ProcessCli.layer(parsed.value.agy)))
+      const agy: Agy = { homes: Context.get(agyServices, LoginHomes), cli: Context.get(agyServices, AgyCli) }
+      const code = yield* runAll(new StoreSource({ dir: parsed.value.dir }), parsed.value, io, { tokenURL: parsed.value.tokenURL }, agy)
       yield* Effect.sync(() => void (process.exitCode = code))
-    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(TerminalLive, SecureRandom.layerWebCrypto, FetchHttpClient.layer))),
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(TerminalLive, SecureRandom.layerWebCrypto, FetchHttpClient.layer, BunServices.layer))),
   )

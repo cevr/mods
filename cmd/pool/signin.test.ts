@@ -283,21 +283,80 @@ const runCommand = Effect.fn("runCommand")(function* (wire: Wire, args: Readonly
 const stateIn = (line: string) =>
   Option.flatMap(Option.liftPredicate(line, (text) => text.startsWith("https://")), (url) => Option.fromNullishOr(new URL(url).searchParams.get("state")))
 
+/**
+ * agy as the command reaches it in a test: the fake agy (scenarios/fake-agy.ts, which keeps its sign-in as a marker in
+ * its HOME and asks a signed-out one for the code as agy does), and a scratch parent for the logins' homes.
+ */
+const agyIn = Effect.fn("agyIn")(function* () {
+  const fs = yield* FileSystem.FileSystem
+  const path = yield* Path.Path
+  const logins = yield* fs.makeTempDirectoryScoped({ prefix: "pool-signin-agy-" })
+  const fakeAgy = yield* path.fromFileUrl(new URL("../../scenarios/fake-agy.ts", import.meta.url))
+  const signedIn = (label: string) => fs.exists(path.join(logins, label, "fake-agy-signed-in"))
+  return { logins, args: ["--agy-dir", logins, "--agy", `bun ${fakeAgy}`], signedIn, home: (label: string) => path.join(logins, label) }
+})
+
+/** The answer to agy's sign-in URL: `code`, typed after the line that prints it. */
+const agyCode = (code: string) => (line: string) => Option.map(Option.liftPredicate(line, (text) => text.startsWith("https://accounts.example.invalid/")), () => `${code}\n`)
+
 for (const wire of ["pipe", "pty"] satisfies ReadonlyArray<Wire>) {
   it.scopedLive.layer(Platform)(`on an open ${wire}, with nothing to sign in, it lists and exits 0 at once`, () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
       const dir = yield* fs.makeTempDirectoryScoped({ prefix: "pool-signin-" })
-      const ran = yield* runCommand(wire, ["--dir", dir], () => Option.none())
+      const agy = yield* agyIn()
+      const ran = yield* runCommand(wire, ["--dir", dir, ...agy.args], () => Option.none())
       expect(ran.lines).toContain("No store account needs a sign-in.")
+      expect(ran.lines).toContain("No agy login needs a sign-in.")
       expect(ran.code).toBe(0)
+    }), hangGuard("process-fixture"))
+
+  it.scopedLive.layer(Platform)(`on an open ${wire}, agy:<label> makes the login's home, shows agy's URL and hands agy the pasted code`, () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const agy = yield* agyIn()
+      const ran = yield* runCommand(wire, ["agy:main", ...agy.args], agyCode("good-code"))
+      expect(ran.lines).toContain("https://accounts.example.invalid/o/oauth2/auth?state=fake-state")
+      expect(ran.lines).toContain("Signed in agy login main.")
+      expect(ran.code).toBe(0)
+      expect(yield* agy.signedIn("main")).toBe(true)
+      expect(((yield* fs.stat(agy.home("main"))).mode & 0o777).toString(8)).toBe("700")
+    }), hangGuard("process-fixture"))
+
+  it.scopedLive.layer(Platform)(`on an open ${wire}, a bare run lists the agy logins that need a sign-in beside the store's and signs them in`, () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "pool-signin-" })
+      const agy = yield* agyIn()
+      yield* fs.makeDirectory(agy.home("work"), { mode: 0o700 })
+      const ran = yield* runCommand(wire, ["--dir", dir, ...agy.args], agyCode("good-code"))
+      expect(ran.lines).toContain("No store account needs a sign-in.")
+      expect(ran.lines).toContain("agy logins that need a sign-in (1):")
+      expect(ran.lines).toContain("  agy:work")
+      expect(ran.lines).toContain("Signed in agy login work.")
+      expect(ran.code).toBe(0)
+      expect(yield* agy.signedIn("work")).toBe(true)
+    }), hangGuard("process-fixture"))
+
+  it.scopedLive.layer(Platform)(`on an open ${wire}, --sign-out agy:<label> runs agy's /logout and leaves the home`, () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const agy = yield* agyIn()
+      yield* fs.makeDirectory(agy.home("main"), { mode: 0o700 })
+      yield* fs.writeFileString(`${agy.home("main")}/fake-agy-signed-in`, "")
+      const ran = yield* runCommand(wire, ["--sign-out", "agy:main", ...agy.args], () => Option.none())
+      expect(ran.lines).toContain("Signed out agy login main; its home stays.")
+      expect(ran.code).toBe(0)
+      expect(yield* agy.signedIn("main")).toBe(false)
+      expect(yield* fs.exists(agy.home("main"))).toBe(true)
     }), hangGuard("process-fixture"))
 
   it.scopedLive.layer(Platform)(`on an open ${wire}, a pasted code signs the refused account in and it exits 0 at once`, () =>
     Effect.gen(function* () {
       const endpoint = yield* fake()
       const { dir, file } = yield* store(endpoint)
-      const ran = yield* runCommand(wire, ["--dir", dir, "--token-url", endpoint.endpoint.tokenURL], (line) =>
+      const agy = yield* agyIn()
+      const ran = yield* runCommand(wire, ["--dir", dir, "--token-url", endpoint.endpoint.tokenURL, ...agy.args], (line) =>
         Option.map(stateIn(line), (state) => `good-code#${state}\n`),
       )
       expect(ran.lines).toContain("Signed in alpha@example.test (alpha).")

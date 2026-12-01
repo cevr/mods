@@ -140,7 +140,7 @@ import { deferRoute, HeldSend, refuseSend, type SendHold, sendHoldMessage, stepI
 import { HANDOFF_HEADER, HOLD_STORE_RETRY_MS, Handoff, HandoffInput, sentPlacementOf } from "@dotfiles/opencode-pool/handoff"
 import { CACHE_LIFE_MS, ttlMs, ttlOf } from "@dotfiles/opencode-pool/accounts"
 import { OUTAGE_AFTER_MS } from "@dotfiles/opencode-pool/alerts"
-import { ACP_AGENT, Lines as AcpAgentLines } from "@dotfiles/opencode-acp-agent/rpc"
+import { ACP_AGENT, Accounts as AcpAgentAccounts, Lines as AcpAgentLines } from "@dotfiles/opencode-acp-agent/rpc"
 import * as AgyLive from "@dotfiles/opencode-pool/antigravity/live"
 import type * as AgySource from "@dotfiles/opencode-pool/antigravity/source"
 import * as AgyWiring from "@dotfiles/opencode-pool/antigravity/wiring"
@@ -636,6 +636,12 @@ export const make = <R = never,>(
         Effect.timeoutOption("500 millis"),
         Effect.map((answer) => Option.match(Option.flatMap(answer, decodeAgyLines), { onNone: (): ReadonlyArray<string> => [], onSome: (said) => said.lines })),
         Effect.catchCause(() => Effect.succeed<ReadonlyArray<string>>([])),
+      )
+      // The agy logins as the panel's accounts (the acp-agent plugin's), read at most for 500 ms; none when that plugin is off.
+      const agyAccounts = Effect.suspend(() => ctx.rpc(ACP_AGENT).accounts({})).pipe(
+        Effect.timeoutOption("500 millis"),
+        Effect.map((answer) => Option.map(Option.flatMap(answer, decodeAgyAccounts), (said) => said.accounts)),
+        Effect.catchCause(() => Effect.succeed(Option.none())),
       )
       const agy = AgyWiring.wire(yield* AgyWiring.availability(antigravity(options.antigravity, agyFleet)), agyWorkers)
       const routeTracking = (integration: string, input: Model.PlaceInput) => Effect.gen(function* () {
@@ -1436,6 +1442,8 @@ export const make = <R = never,>(
               if (Option.exists(tracking, (answer) => answer.tracking === noLogin.tracking))
                 status[id.value] = { ...entry.value, untrackedRoutes: { ...entry.value.untrackedRoutes, [providerID]: noLogin.tracking } }
             }
+            // The agy logins, in the same rows as the pools' accounts.
+            for (const accounts of Option.toArray(yield* agyAccounts)) if (accounts.length > 0) status[AGY_POOL] = { accounts }
             return status
           }).pipe(Effect.orDie),
           // A malformed question names no session: it has no account to name.
@@ -1517,6 +1525,9 @@ const decodeLease = Schema.decodeUnknownOption(LeaseMessage)
 const decodePush = Schema.decodeUnknownOption(PushRequest)
 const decodeAgyRpc = Schema.decodeUnknownOption(AgyWiring.RpcInput)
 const decodeAgyLines = Schema.decodeUnknownOption(AcpAgentLines)
+const decodeAgyAccounts = Schema.decodeUnknownOption(AcpAgentAccounts)
+/** The status answer's key for the agy logins (the panel names the pool by it). */
+const AGY_POOL = "agy"
 
 const providerOf = (input: unknown) =>
   typeof input === "object" && input !== null && "providerID" in input ? String(input.providerID) : ""
