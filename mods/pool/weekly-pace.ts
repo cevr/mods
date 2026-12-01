@@ -1,5 +1,6 @@
 // Each account owns its weekly cycle and any refund its own claim observed.
 import { Option } from "effect"
+import { plannedShare } from "./working-time.ts"
 
 export const WEEK = 7 * 86400000
 /** Stop at 99% of the provider's weekly limit; the even line has five points of leeway. */
@@ -67,7 +68,7 @@ const rebasedOrigin = (resetAt: number, now: number, plan?: PacePlan): Option.Op
 /** An expiring credit needs the current allowance exhausted before its last-call deadline. */
 const expiryLine = (origin: { readonly at: number; readonly from: number }, now: number, deadline: number): number => {
   if (deadline <= origin.at) return TARGET + LEEWAY
-  const progress = Math.min(1, Math.max(0, (now - origin.at) / (deadline - origin.at)))
+  const progress = plannedShare(origin.at, deadline, now)
   return origin.from + (TARGET - origin.from) * progress + LEEWAY
 }
 
@@ -75,7 +76,7 @@ const expiryLine = (origin: { readonly at: number; readonly from: number }, now:
 const lineFrom = (origin: Origin, resetAt: number, now: number, plan?: PacePlan): number => {
   const capacity = Option.flatMap(Option.fromUndefinedOr(plan), (plan) => Option.fromUndefinedOr(plan.capacity))
   const target = TARGET + Option.match(capacity, { onNone: () => 0, onSome: (capacity) => capacity.extra })
-  const paced = origin.from + (target - origin.from) * ((now - origin.at) / (resetAt - origin.at)) + LEEWAY
+  const paced = origin.from + (target - origin.from) * plannedShare(origin.at, resetAt, now) + LEEWAY
   const expires = Option.flatMap(capacity, (capacity) => Option.filter(Option.fromUndefinedOr(capacity.expiresAt), (at) => at < resetAt))
   return Option.match(expires, { onNone: () => paced, onSome: (deadline) => Math.max(paced, expiryLine(origin, now, deadline)) })
 }

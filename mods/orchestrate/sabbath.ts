@@ -4,7 +4,7 @@
 // (dotfiles claude/mods/sabbath/hooks/sabbath.ts), so both hosts keep the
 // same hours. Over the rest a call is refused with SabbathRest.
 import { formatNotificationTime } from "@dotfiles/decider/notification-time"
-import { Schema } from "effect"
+import { Option, Schema } from "effect"
 
 /** Where the Sabbath is kept: its coordinates for sunset, its time zone for the days. */
 export const Place = Schema.Struct({
@@ -41,10 +41,19 @@ export function sunset(y: number, m: number, d: number, place: Pick<Place, "lat"
 
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
 
+// One formatter per time zone: building one costs far more than using it, and the pool's pace reads the day often.
+const dayFormats = new Map<string, Intl.DateTimeFormat>()
+const dayFormat = (timeZone: string) =>
+  Option.getOrElse(Option.fromUndefinedOr(dayFormats.get(timeZone)), () => {
+    const made = new Intl.DateTimeFormat("en-US", { timeZone, year: "numeric", month: "numeric", day: "numeric", weekday: "short" })
+    dayFormats.set(timeZone, made)
+    return made
+  })
+
 /** The calendar day at `t` in the place's time zone, with its weekday (0 is Sunday). */
 function localDay(t: number, timeZone: string) {
   const parts = Object.fromEntries(
-    new Intl.DateTimeFormat("en-US", { timeZone, year: "numeric", month: "numeric", day: "numeric", weekday: "short" })
+    dayFormat(timeZone)
       .formatToParts(t)
       .map((p) => [p.type, p.value]),
   )
