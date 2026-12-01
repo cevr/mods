@@ -80,9 +80,9 @@ const holds = (frame: ReadonlyArray<string>) => dock(frame).some((line) => /Down
 const rows = (frame: ReadonlyArray<string>) => WORKERS.filter((worker) => has(worker.title)(dock(frame)))
 /** The line with the dock's hints: their first keys, which a phone's width still shows. */
 const hints = (frame: ReadonlyArray<string>) => dock(frame).find((line) => /Down rows|Enter open/.test(line)) ?? ""
-const jobRow = (frame: ReadonlyArray<string>) => dock(frame).some((line) => line.includes(JOB.id))
+const jobRow = (frame: ReadonlyArray<string>) => dock(frame).some((line) => line.includes(JOB.note))
 
-const NAMES = ["tabs", "rows", "shells", "jobs", "back"] as const
+const NAMES = ["tabs", "rows", "jobs", "back"] as const
 type Name = (typeof NAMES)[number]
 
 const play = (seed: number) =>
@@ -107,10 +107,7 @@ const play = (seed: number) =>
       yield* tui.press({ name: "down" })
       yield* tui.until("the first row", (frame) => dock(frame).some((line) => line.includes("Enter open")))
       yield* save("rows")
-      // →: Shells, open with its empty line; → again: Jobs, its row.
-      yield* tui.press({ name: "right" })
-      yield* tui.until("the Shells tab", has("No shell commands"))
-      yield* save("shells")
+      // →: Jobs, its row.
       yield* tui.press({ name: "right" })
       yield* tui.until("the Jobs tab", jobRow)
       yield* save("jobs")
@@ -154,7 +151,6 @@ seeded("Down from the tab line opens the rows, the caret on the first: six of th
 seeded("→ walks the tabs with the rows still open", ({ seed, expect }) =>
   Effect.gen(function* () {
     const shots = yield* scenario(seed)
-    expect(dock(shots("shells")).join("\n")).toContain("No shell commands")
     expect(jobRow(shots("jobs"))).toBe(true)
     expect(rows(shots("jobs"))).toEqual([])
   }),

@@ -10,7 +10,7 @@ import { isLive as isPaneWorkerLive } from "@dotfiles/opencode-pane-agent/worker
 import { keptMemo } from "@dotfiles/opencode-subagents/solid/kept"
 import type { BoxRenderable, RGBA } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
-import { Array as Arr, Option } from "effect"
+import { Option } from "effect"
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, type Accessor } from "solid-js"
 import {
   cost,
@@ -26,15 +26,16 @@ import { inboxOf, LEADER_REST, leaderLabel, loader, queuedRow, SEND_COMMAND, sen
 import { elapsed } from "../clock.ts"
 import { GOAL_LINGER_MS, goalLine, goalShown, type Goal } from "../goal.ts"
 import { startingLine } from "../starting.ts"
-import { JOBS_TAB, jobItem, jobsOf, runningJobs } from "../jobs.ts"
+import { dockSegments, JOBS_TAB, jobItem, jobRows, jobsOf, runningRows } from "../jobs.ts"
 import { type HintMove, navigationHint, neighbour, othersWorking, subagentOrder, topTitle } from "../subagent.ts"
 import { UPDATE_LEAD, UPDATE_REST, upstreamNotice } from "../update.ts"
 import { PART_SEP as WAKE_PART_SEP, sameWakeItem, TAB_ID as WAKE_TAB_ID, tabEntries, wakeItem } from "../wakes.ts"
 import { useNow } from "./clock.ts"
 import { useWorking, working } from "./family.ts"
 import type { Host } from "./host.ts"
-import { HOME_TAB, SHELL_TAB } from "../dock.ts"
+import { HOME_TAB } from "../dock.ts"
 import { HintText } from "./dock.tsx"
+import { shellsOf } from "./jobs.tsx"
 import { Words } from "./words.tsx"
 import { DockBody, useDockNav } from "./dock-nav.tsx"
 import { SubagentRows } from "./live.tsx"
@@ -318,7 +319,6 @@ export function Dock(props: { host: Host; sessionID?: string }) {
   const subagents = createMemo(() => busy().length + paneWorkers().filter((worker) => isPaneWorkerLive(worker.state)).length)
   // The ones ←/→ reach from here: in a session all of them, in a subagent the others.
   const others = createMemo(() => othersWorking(busy(), props.sessionID ?? "", () => true))
-  const shells = createMemo(() => (props.sessionID ? props.host.shells(props.sessionID) : 0))
   // A subagent's view keeps the session's layout: its way back and across, and its family's rows, sit where a session's way down and rows do.
   const child = createMemo(() => Boolean(props.sessionID && props.host.session(props.sessionID)?.parentID))
   // Where a click on the hint goes: the parent, as ↑ and Escape do there, or the subagent ← / → moves to; in a
@@ -330,10 +330,11 @@ export function Dock(props: { host: Host; sessionID?: string }) {
     if (target) props.host.open(target)
   }
   const wakes = props.host.wakes(() => props.sessionID)
-  // The session's jobs, its running shells among them (each runs outside the server, in the fork's process daemon):
-  // counted once while they run; an ended one drops from the count.
+  // The session's jobs and shells, one list (../jobs.ts `jobRows`): the job item counts its running rows, and its tab
+  // lists them all.
   const jobReading = props.host.jobs(() => Option.fromNullishOr(props.sessionID))
-  const jobs = createMemo(() => runningJobs(jobsOf(jobReading())) + shells())
+  const rows = createMemo(() => jobRows(jobsOf(jobReading()), Option.match(Option.fromNullishOr(props.sessionID), { onNone: () => [], onSome: (id) => shellsOf(props.host, id) })))
+  const jobs = createMemo(() => runningRows(rows()))
   const terminal = useTerminalDimensions()
   const [measured, setMeasured] = createSignal<number>()
   const subagentText = () => plural(subagents(), "subagent")
@@ -349,11 +350,13 @@ export function Dock(props: { host: Host; sessionID?: string }) {
   }, sameWakeItem)
   const sep = () => <span style={{ fg: theme().text.faint }}>{DOCK_SEP}</span>
   // The count line shows only while something is active (chrome.ts `dockShown`), read from the same live values it draws.
+  const wakeSegments = () =>
+    (wake()?.parts ?? []).flatMap((part) => Option.toArray(Option.map(part.tab, (tab) => ({ tab: WAKE_TAB_ID[tab], text: part.text }))))
+  const segments = (focused: boolean) => dockSegments({ subagents: subagents(), rows: rows(), wakes: wakeSegments(), shown: shown(), focused })
   const shown = createMemo(() => {
     const entries = wakes()?.entries ?? []
     return dockShown({
       subagents: subagents(),
-      shells: shells(),
       jobs: jobs(),
       wakes: entries.filter((entry) => entry.kind === "alarm").length,
       monitors: entries.filter((entry) => entry.kind === "monitor").length,
@@ -366,20 +369,11 @@ export function Dock(props: { host: Host; sessionID?: string }) {
     sessionID: () => Option.fromNullishOr(props.sessionID),
     wakeRows: (tab) => tabEntries(wakes(), tab).length,
     jobs: jobReading,
-    tabs: () => {
-      // A job that ended lately keeps a tab to read it in, its line drawn while the dock holds the keys.
-      if (!shown() && jobsOf(jobReading()).length === 0) return []
-      const wakeTabs = (wake()?.parts ?? []).flatMap((part) => Option.toArray(Option.map(part.tab, (tab) => WAKE_TAB_ID[tab])))
-      return [
-        HOME_TAB,
-        SHELL_TAB,
-        ...Arr.filter([JOBS_TAB], () => Option.isSome(jobText()) || jobsOf(jobReading()).length > 0),
-        ...wakeTabs,
-      ]
-    },
+    // The tabs are the line's items (../jobs.ts `dockSegments`): a tab the line names, an item that opens one.
+    tabs: (focused) => segments(focused).map((segment) => segment.tab),
   })
-  // The job item: running jobs counted; while the dock holds the keys, `0 jobs` for a tab of ended ones only.
-  const jobTab = createMemo(() => Option.orElse(jobText(), () => Option.liftPredicate(plural(0, "job"), () => nav.focused() && nav.tabs().includes(JOBS_TAB))))
+  // The job item: the running rows counted; while the dock holds the keys, `0 jobs` for a tab of ended ones only.
+  const jobTab = createMemo(() => Option.map(Option.fromUndefinedOr(segments(nav.focused()).find((segment) => segment.tab === JOBS_TAB)), (segment) => segment.text))
   /** Whether the caret is on the tab line, on `tab`: the one tab whose label is underlined, in its own colour. */
   const caretOn = (tab: string) => nav.state().focus.at === "tabs" && nav.state().tab === tab
   const tabColor = (count: number) => {

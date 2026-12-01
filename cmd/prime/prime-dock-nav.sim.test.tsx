@@ -104,13 +104,11 @@ const play = (seed: number) =>
       yield* tui.press({ name: "down" })
       yield* tui.until("the tab line", (frame) => holds(frame) && /^\s*◆ 8 subagents/.test(tabLine(frame)))
       yield* save("tabs")
-      // → →: Jobs, its row under the line.
+      // →: Jobs, its row under the line.
       yield* tui.press({ name: "right" })
-      yield* tui.press({ name: "right" })
-      yield* tui.until("the Jobs tab", (frame) => dock(frame).some((line) => line.includes(JOB.id) && line.includes(JOB.note)))
+      yield* tui.until("the Jobs tab", (frame) => dock(frame).some((line) => line.includes("job ") && line.includes(JOB.note)))
       yield* save("jobs")
-      // ← ←, then ↓ onto the first row, then past the limit.
-      yield* tui.press({ name: "left" })
+      // ←, then ↓ onto the first row, then past the limit.
       yield* tui.press({ name: "left" })
       yield* tui.press({ name: "down" })
       yield* tui.until("the first row", (frame) => dock(frame).some((line) => line.includes("Enter open")))
@@ -163,7 +161,7 @@ seeded("→ → makes the third tab, Jobs, the active one, its rows under the li
   Effect.gen(function* () {
     const shots = yield* scenario(seed)
     expect(popup(shots("jobs"))).toBe(false)
-    expect(dock(shots("jobs")).join("\n")).toMatch(new RegExp(`${JOB.id} +${JOB.note.replaceAll(".", "\\.")} +${JOB.command} +running`))
+    expect(dock(shots("jobs")).join("\n")).toMatch(new RegExp(`job +${JOB.note.replaceAll(".", "\\.")} +${JOB.command} +running`))
     // The workers' rows give way to the tab's.
     expect(dock(shots("jobs")).join("\n")).not.toContain(WORKERS[0]!.title)
   }),

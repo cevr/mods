@@ -14,15 +14,15 @@
 import { Array as Arr, Match as M, Option } from "effect"
 import { useTerminalDimensions } from "@opentui/solid"
 import { createEffect, createMemo, createSignal, Match, on, onCleanup, Show, Switch, type Accessor, type Setter } from "solid-js"
-import { caretRow, COMPOSER, enter, focused, HOME_TAB, opened, RESTING, rowsShown, settle, SHELL_TAB, step, type DockKey as Move, type DockState, type DockView } from "../dock.ts"
+import { caretRow, COMPOSER, enter, focused, HOME_TAB, opened, RESTING, rowsShown, settle, step, type DockKey as Move, type DockState, type DockView } from "../dock.ts"
 import { JOBS_TAB, jobsOf, type Jobs } from "../jobs.ts"
 import { footer, type HintCell } from "../panel.ts"
 import { compact, dockHeight } from "../rows.ts"
 import { TAB_ID as WAKE_TAB_ID, type WakeTab as WakeKind } from "../wakes.ts"
 import { WakeTab } from "./composer.tsx"
-import { shellsOf, ShellTab, type BodyProps, type DockAction, type DockFoot } from "./dock.tsx"
+import type { BodyProps, DockAction, DockFoot } from "./dock.tsx"
 import type { DockKey, Host } from "./host.ts"
-import { JobTab } from "./jobs.tsx"
+import { JobTab, shellsOf } from "./jobs.tsx"
 import type { Caret } from "./live.tsx"
 
 /** The dock's keys and caret, for the Dock that draws them. */
@@ -41,8 +41,8 @@ export function useDockNav(
   host: Host,
   input: {
     readonly sessionID: Accessor<Option.Option<string>>
-    /** The tabs the dock's line shows, in order. */
-    readonly tabs: Accessor<ReadonlyArray<string>>
+    /** The tabs the dock's line shows, in order, as it shows them with the dock holding the keys or not. */
+    readonly tabs: (focused: boolean) => ReadonlyArray<string>
     /** The readings the line counts from, which the tabs' rows count from too. */
     readonly wakeRows: (tab: WakeKind) => number
     readonly jobs: Accessor<Option.Option<Jobs>>
@@ -57,14 +57,15 @@ export function useDockNav(
   const counts = (tab: string): number =>
     M.value(tab).pipe(
       M.when(HOME_TAB, () => subagentIds().length),
-      M.when(SHELL_TAB, () => Option.match(input.sessionID(), { onNone: () => 0, onSome: (id) => shellsOf(host, id).length })),
-      M.when(JOBS_TAB, () => jobsOf(input.jobs()).length),
+      M.when(JOBS_TAB, () => jobsOf(input.jobs()).length + Option.match(input.sessionID(), { onNone: () => 0, onSome: (id) => shellsOf(host, id).length })),
       M.when(WAKE_TAB_ID.alarm, () => input.wakeRows("alarm")),
       M.when(WAKE_TAB_ID.monitor, () => input.wakeRows("monitor")),
       M.orElse(() => 0),
     )
   const view: DockView = { tabs: [], rows: counts }
-  const current = (): DockView => ({ ...view, tabs: input.tabs() })
+  // The tabs as the line names them with the focus asked for: the jobs item and its tab read the same focus.
+  const tabs = createMemo(() => input.tabs(focused(raw())))
+  const current = (): DockView => ({ ...view, tabs: tabs() })
   // What the dock draws: the state put right against what it shows now (a tab or a row that left).
   const state = createMemo(() => settle(raw(), current()))
   const isFocused = createMemo(() => focused(state()))
@@ -83,7 +84,7 @@ export function useDockNav(
   const open = createMemo((was: boolean) => opened(was, state()), false)
   const shows = createMemo(() => rowsShown(compact(terminal()), open()))
   /** The lines the rows take: the tallest tab's, while they show (rows.ts `dockHeight`). */
-  const height = createMemo(() => Number(shows()) * dockHeight(input.tabs().map(counts)))
+  const height = createMemo(() => Number(shows()) * dockHeight(tabs().map(counts)))
 
   // Every tab gone gives the prompt the keys for good: a tab that comes back later finds the prompt holding them.
   createEffect(() => {
@@ -173,7 +174,7 @@ export function useDockNav(
     on(host.wantedTab, (wanted) =>
       Option.map(wanted, (id) => {
         host.tookTab()
-        if (input.tabs().includes(id)) setRaw(enter(state(), current(), id))
+        if (tabs().includes(id)) setRaw(enter(state(), current(), id))
         else host.notify("Nothing to show there now", "info")
       }),
     ),
@@ -182,7 +183,7 @@ export function useDockNav(
   // The hints while the dock holds the keys, in the hint line's words; none while the prompt has them.
   const cells = createMemo((): ReadonlyArray<HintCell> => {
     if (!isFocused()) return []
-    return footer(hints(), input.tabs().length)
+    return footer(hints(), tabs().length)
   })
   // The lines under the rows that show now, the subagents' and the other tab's: the hints go on the shown tab's.
   const [subagentFeet, setSubagentFeet] = createSignal(0)
@@ -203,7 +204,7 @@ export function useDockNav(
 
   const subagentCaret: Caret = { row, on: isFocused, rows: setSubagentIds, shows, foot: slot(setSubagentFeet), landed: landedShown, landedCount: setLandedCount }
   const bodyFoot = slot(setBodyFeet)
-  return { state, focused: isFocused, tabs: input.tabs, body, row, shows, height, leave, setActions: setBodyActions, subagentCaret, bodyFoot, tabLineHints }
+  return { state, focused: isFocused, tabs, body, row, shows, height, leave, setActions: setBodyActions, subagentCaret, bodyFoot, tabLineHints }
 }
 
 /** The rows of the tab the caret is on, while it is not the subagents (live.tsx draws theirs). */
@@ -221,9 +222,6 @@ export function DockBody(props: { readonly host: Host; readonly sessionID: strin
   return (
     <Show when={props.nav.shows()}>
       <Switch>
-        <Match when={props.nav.body() === SHELL_TAB}>
-          <ShellTab {...body} />
-        </Match>
         <Match when={props.nav.body() === JOBS_TAB}>
           <JobTab {...body} />
         </Match>

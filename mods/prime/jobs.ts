@@ -1,13 +1,17 @@
-// A session's jobs (the wake mod's long commands, run outside the server) as
-// Prime shows them, plain values. The dock's job item while any runs
-// (`2 jobs`, gone once none runs, as the shells' count drops an ended shell),
-// and the dock's Jobs tab (tui/jobs.tsx): one row per job, running
-// first, the caret's one's log tail under the rows, the detail Enter shows,
-// and what an empty tab says. The reading comes from the wake mod's `jobs`
-// RPC (opencode/jobs.ts), its kill from `kill`.
+// A session's jobs as Prime shows them, plain values. A job is either source of
+// a long command: a wake-mod job (tools.job, run outside the server, read over
+// the wake mod's `jobs` RPC, opencode/jobs.ts) or a shell the host's shell
+// registry lists for the session (a background shell, a handle, a kernel
+// cell's own shell call). Both are one list (`jobRows`) behind one tab, the
+// dock's Jobs tab (tui/jobs.tsx): one row each, running first, the caret's
+// one's log tail under the rows. The dock's line (`dockSegments`) counts the
+// running rows of that list as its job item (`2 jobs`), and its tabs are its
+// segments: no tab the line does not name, no item that opens no tab.
 import { duration } from "@dotfiles/opencode-subagents/line"
 import { Option } from "effect"
 import { plural } from "./chrome.ts"
+import { HOME_TAB } from "./dock.ts"
+import type { ShellEntry } from "./shells.ts"
 
 /** One job as the wake server's board shows it (the wake mod's `JobShown`). */
 export type JobEntry = {
@@ -83,4 +87,41 @@ export function jobDetail(job: JobEntry, now: number) {
       Option.getOrElse(log, () => "(no output yet)"),
     ].join("\n"),
   }
+}
+
+/** One row of the Jobs tab: a wake-mod job, or a shell of the host's registry; when it started, and whether it runs. */
+export type JobRow =
+  | { readonly kind: "job"; readonly id: string; readonly startedAt: number; readonly running: boolean; readonly job: JobEntry }
+  | { readonly kind: "shell"; readonly id: string; readonly startedAt: number; readonly running: boolean; readonly shell: ShellEntry }
+
+const jobRow = (job: JobEntry): JobRow => ({ kind: "job", id: job.id, startedAt: Option.getOrElse(job.startedAt, () => job.setAt), running: runs(job), job })
+const shellRow = (shell: ShellEntry): JobRow => ({ kind: "shell", id: shell.id, startedAt: shell.time.started, running: shell.status === "running", shell })
+
+/** The session's jobs and shells (`sessionShells`) as one list: running first, then ended; the newest first within each. */
+export const jobRows = (jobs: ReadonlyArray<JobEntry>, shells: ReadonlyArray<ShellEntry>): ReadonlyArray<JobRow> =>
+  [...jobs.map(jobRow), ...shells.map(shellRow)].toSorted((a, b) => Number(b.running) - Number(a.running) || b.startedAt - a.startedAt)
+
+/** How many rows run: the job item's count. */
+export const runningRows = (rows: ReadonlyArray<Pick<JobRow, "running">>): number => rows.filter((row) => row.running).length
+
+/** An item of the dock's line: the tab it opens, and its words. */
+export type DockSegment = { readonly tab: string; readonly text: string }
+
+/**
+ * The dock's line, its items in order, each a tab: the subagents always; the jobs while one runs (`2 jobs`), and,
+ * while the dock holds the keys, while ended ones are left to read (`0 jobs`); then the wakes' items (`wakes`).
+ * None while nothing is active and no job is left to read, so the dock gives the keys back; with ended jobs only, the
+ * subagents alone, the way in. The dock's tabs are these items' tabs, so each tab is named on the line and each item opens one.
+ */
+export function dockSegments(input: {
+  readonly subagents: number
+  readonly rows: ReadonlyArray<Pick<JobRow, "running">>
+  readonly wakes: ReadonlyArray<DockSegment>
+  readonly shown: boolean
+  readonly focused: boolean
+}): ReadonlyArray<DockSegment> {
+  if (!input.shown && input.rows.length === 0) return []
+  const running = runningRows(input.rows)
+  const jobs = [{ tab: JOBS_TAB, text: plural(running, "job") }].filter(() => running > 0 || (input.focused && input.rows.length > 0))
+  return [{ tab: HOME_TAB, text: plural(input.subagents, "subagent") }, ...jobs, ...input.wakes]
 }

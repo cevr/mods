@@ -95,7 +95,7 @@ const underlinedOf = (row: ReadonlyArray<Cell>) =>
     .filter((run) => run !== "")
 
 const has = (shown: string) => (frame: ReadonlyArray<string>) => frame.join("\n").includes(shown)
-const NAMES = ["empty", "rest", "tabs", "row", "expanded", "collapsed", "shells"] as const
+const NAMES = ["empty", "rest", "tabs", "row", "expanded", "collapsed"] as const
 type Name = (typeof NAMES)[number]
 
 const play = (seed: number) =>
@@ -134,9 +134,6 @@ const play = (seed: number) =>
         yield* tui.advance(100)
       }
       yield* tui.until("back on the tab line", has("Down rows"))
-      yield* tui.press({ name: "right" })
-      yield* tui.until("on the Shells tab", has("No shell commands"))
-      yield* save("shells")
       yield* tui.press({ name: "escape" })
       return (name: Name): Shot => Option.getOrElse(Option.fromUndefinedOr(shots.get(name)), () => [])
     }),

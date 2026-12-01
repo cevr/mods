@@ -6,9 +6,9 @@
 // a stand-in on the double (`rpc`): its `jobs` answers the seed's one job,
 // running until the seed ends it or kills it, its `kill` ends it as killed,
 // and its `pending` answers no wakes. While the job runs the dock counts
-// `1 job` beside the shells; the dock's Jobs tab (↓ on an empty composer,
-// then → to it, ↓ onto its row) lists it with its id, note, command, state
-// and time, and its log tail under the row. Once it exits the dock drops it and the tab says
+// `1 job`, its shells counted with it; the dock's Jobs tab (↓ on an empty composer,
+// then → to it, ↓ onto its row) lists it as a job, with its note, command,
+// state, time and start, and its log tail under the row. Once it exits the dock drops it and the tab says
 // `exited 3`; ctrl+d on a running one asks the server to kill it, and the tab
 // says `killed`.
 import { Effect, Option, Schema } from "effect"
@@ -76,7 +76,7 @@ const has = (shown: string) => (frame: ReadonlyArray<string>) => frame.join("\n"
 /** The dock's count line: the row that counts the subagents. */
 const dock = (frame: ReadonlyArray<string>) => frame.find((line) => line.includes("◆ 0 subagents")) ?? ""
 /** The job's row in the Jobs tab. */
-const row = (frame: ReadonlyArray<string>) => frame.find((line) => line.includes(ID) && line.includes(NOTE)) ?? ""
+const row = (frame: ReadonlyArray<string>) => frame.find((line) => line.includes("job ") && line.includes(NOTE)) ?? ""
 
 /** How the row says each end. */
 const ENDED = { exit: "exited 3", kill: "killed" } as const
@@ -112,11 +112,11 @@ seeded("a running job shows in the dock and in the Jobs tab with its id, note, c
   Effect.gen(function* () {
     const seen = yield* play(seed, "exit")
     expect(dock(seen.running)).toMatch(/◆ 0 subagents\s+·\s+1 job\b/)
-    expect(row(seen.tab)).toMatch(new RegExp(`${ID} +${NOTE.replaceAll(".", "\\.")} +${COMMAND} +running +\\d+s`))
+    expect(row(seen.tab)).toMatch(new RegExp(`job +${NOTE.replaceAll(".", "\\.")} +${COMMAND} +running +\\d+s`))
     expect(seen.tab.join("\n")).toContain("LAST-LOG-LINE")
     // The tab line, as it was before the dock held the keys, counts the job; the caret lights the job's row.
     expect(dock(seen.tab)).toMatch(/^ ◆ 0 subagents\s+·\s+1 job\b/)
-    expect(seen.tabLit.some((words) => words.includes(ID) && words.includes(NOTE))).toBe(true)
+    expect(seen.tabLit.some((words) => words.includes("job") && words.includes(NOTE))).toBe(true)
   }),
 )
 

@@ -27,8 +27,6 @@ export type DockKey = "down" | "up" | "left" | "right" | "escape"
 
 /** The tab the dock rests on: the subagents. */
 export const HOME_TAB = "subagents"
-/** The Shells tab's id. */
-export const SHELL_TAB = "shell"
 
 export const COMPOSER: Focus = { at: "composer" }
 export const RESTING: DockState = { focus: COMPOSER, tab: HOME_TAB }

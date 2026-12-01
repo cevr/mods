@@ -190,7 +190,7 @@ seeded("three rows: the caret on the tab line and on a row moves nothing, the hi
     expect(marked(shots("few"), shots("few-tabs"))).toEqual(["3 subagents"])
     expect(marked(shots("few"), shots("few-row"))).toEqual(["Parser 1 fix"])
     expect(shots("few-row").find((row) => textOf(row).includes(WORKERS[0]!.title) && row.some(underlined))).toBeDefined()
-    expect(shots("few-tabs").map(textOf).find((line) => TAB_LINE.test(line))).toMatch(/◆ 3 subagents\s+Down rows · ←\/→ tabs · Esc back/)
+    expect(shots("few-tabs").map(textOf).find((line) => TAB_LINE.test(line))).toMatch(/◆ 3 subagents\s+Down rows · Esc back/)
   }),
 )
 
@@ -206,8 +206,8 @@ seeded("eight rows: the hints take the line under them, which still starts where
     const lines = (name: Name) => shots(name).map((row) => textOf(row).trim())
     // The host's directory shares the line's row, at its right.
     expect(lines("many").some((line) => line.startsWith("+2 more · ↓ to see all "))).toBe(true)
-    expect(lines("many-tabs").some((line) => line.startsWith("+2 more   Down rows · ←/→ tabs · Esc back "))).toBe(true)
-    expect(lines("many-row").some((line) => line.startsWith("1 of 8   Enter open · Ctrl+D interrupt · ←/→ tabs · Esc back "))).toBe(true)
+    expect(lines("many-tabs").some((line) => line.startsWith("+2 more   Down rows · Esc back "))).toBe(true)
+    expect(lines("many-row").some((line) => line.startsWith("1 of 8   Enter open · Ctrl+D interrupt · Esc back "))).toBe(true)
   }),
 )
 

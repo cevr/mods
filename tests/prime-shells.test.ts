@@ -5,7 +5,7 @@
 // and its row says so; the agent lists the shells, checks, waits on and kills
 // it through its handle, and starts one in the background; the reader's
 // ctrl+b moves a blocking
-// call; the dock's count opens its Shells tab, where ctrl+d on a row kills one; the
+// call; the dock's count opens its Jobs tab, where ctrl+d on a row kills one; the
 // dock's count follows each move and kill, and its line goes once none runs.
 import { readScratchFileSync } from "./read-path.ts"
 import { beforeAll, describe, expect, test } from "bun:test"
@@ -111,12 +111,15 @@ describe.skipIf(!fork)("background shells in Prime", () => {
     expect(requests.some((request) => shellNotices(request).length > 0)).toBe(true)
   }))
 
-  test("a click on the dock's count and → give the dock the keys on its Shells tab, which the tab line names no count of: each shell's title, last line, state and time, newest first", kept.test(() => {
+  test("a click on the dock's count and → give the dock the keys on its Jobs tab, whose count the tab line names: each shell's kind, title, last line, state, time and start, newest first", kept.test(() => {
     const list = dockOf(transcript(frames.list))
     expect(list.tabs).toBe("◆ 0 subagents  ·  2 jobs")
-    // The caret is on the Shells tab, whose count left the tab line: no label is lit.
-    expect(listLit).toEqual([])
-    expect(list.rows).toEqual([expect.stringMatching(/^[◇◈◆] Background sleeper  bg +running +\d+s$/), expect.stringMatching(/^[◇◈◆] Long sleeper +tick 1 +running +\d+s$/)])
+    // The caret is on the Jobs tab: its count is the one label lit.
+    expect(listLit).toEqual(["2 jobs"])
+    expect(list.rows).toEqual([
+      expect.stringMatching(/^[◇◈◆] shell +Background sleeper  bg +running +\d+s +started \d\d:\d\d$/),
+      expect.stringMatching(/^[◇◈◆] shell +Long sleeper +tick 1 +running +\d+s +started \d\d:\d\d$/),
+    ])
     expect(list.hints).toBe("Down rows · ←/→ tabs · Esc back")
   }))
 
