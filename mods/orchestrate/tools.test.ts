@@ -6,75 +6,70 @@ import { describe, expect, test } from "bun:test"
 import { Array as Arr, Match, Option, Predicate, Schema } from "effect"
 import type { Run } from "./idle.ts"
 import {
+  type AcceptedVerdict,
+  acceptedVerdictAt,
+  acceptedWithLane,
   ACTIONS,
+  awaitingVerifyWithLane,
+  batchHeadOf,
+  batchUnitsOf,
+  type CandidateBatch,
+  candidateBatchName,
+  candidateBatchPathOf,
+  candidateBatchText,
+  candidateRunDirOf,
+  candidateVerifyAnswer,
   cellTimeLines,
   type Action,
   FIELDS,
   type Field,
+  findingsVerdictOf,
+  headMatches,
+  holdsVerdict,
+  implementorDescriptionOf,
   inputRefusal,
+  isInternal,
   type Lane,
-  LAND_NEXT,
   type LandUnit,
   landAnswer,
   landCallOf,
   laneAnswer,
   laneBranchOf,
+  laneDecision,
   laneNote,
   lanePathOf,
-  laneDecision,
   lanesOf,
-  implementorDescriptionOf,
-  namingWarnings,
-  PURPOSE_MAX,
-  purposeHint,
-  reusedOf,
-  strayOf,
-  laneWarnings,
-  isInternal,
-  workriftFolderOf,
-  type MainBatch,
-  type MainSince,
-  mainBatchPathOf,
-  mainBatchText,
-  mainRunDirOf,
-  mainVerifyAnswer,
-  mainVerifyName,
-  changesWarningOf,
-  changesWarnings,
-  dueWarning,
-  findingsVerdictOf,
-  holdsVerdict,
-  batchHeadOf,
-  inRange,
-  isDue,
-  landsOf,
-  nextOf,
-  pushedOf,
-  requestHeadOf,
-  roundIn,
-  type UnitFiles,
-  VERIFY_CALL,
-  VERIFY_EVERY,
-  VERIFY_MAX_AGE_MS,
-  type Verified,
-  verifyBaseOf,
-  readyWithLane,
   lanesRefusal,
+  laneWarnings,
   nameRefusal,
+  namingWarnings,
   nextLine,
+  nextOf,
   NO_UNITS,
   nothingToLand,
   ORCHESTRATE_DESCRIPTION,
   OrchestrateInput,
   ownerOf,
   parentRefusal,
+  PURPOSE_MAX,
+  purposeHint,
+  pushedOf,
+  requestHeadOf,
   REQUIRED,
   type Resolved,
   resolveLand,
+  resolveVerify,
+  reusedOf,
+  roundIn,
   STEP_ORDER,
   statusAnswer,
+  strayOf,
+  unverifiedRefusal,
+  verdictsInBatch,
+  VERIFY_CALL,
   verifyAnswer,
-  warningOf,
+  verifyUnitsCallOf,
+  workriftFolderOf,
 } from "./tools.ts"
 
 // ── The generator: a seeded stream, so a failure names its seed ──
@@ -178,12 +173,13 @@ describe("the orchestrate tool's description", () => {
   const paragraphs = ORCHESTRATE_DESCRIPTION.split("\n\n")
   const headings = paragraphs.map((paragraph) => Option.getOrElse(Option.fromNullishOr(/^([a-z]+):/.exec(paragraph)?.[1]), () => ""))
 
-  test("tells the five steps in the loop's order, each action once as the heading of its paragraph", () => {
+  test("tells the four steps in the loop's order, each action once as the heading of its paragraph", () => {
+    expect(STEP_ORDER).toEqual(["lane", "implement", "verify", "land"])
     const steps = STEP_ORDER.map((step) => headings.indexOf(step))
     expect(steps.every((at) => at > 0)).toBe(true)
     expect([...steps].sort((a, b) => a - b)).toEqual(steps)
     expect(ACTIONS.map((action) => [action, headings.filter((heading) => heading === action).length])).toEqual(ACTIONS.map((action) => [action, 1]))
-    expect(paragraphs[0]).toContain("lane → implement → ready → land → verify")
+    expect(paragraphs[0]).toContain("lane → implement → verify → land")
     expect(ORCHESTRATE_DESCRIPTION).not.toMatch(/machine|ledger|fold/)
   })
 
@@ -216,7 +212,7 @@ describe("the orchestrate tool's description", () => {
   test("says what a land takes and does not wait for, that a lane is never made twice, and whom rift is for", () => {
     const sentences = ORCHESTRATE_DESCRIPTION.split(/(?<=[.:;])\s+/)
     for (const sentence of [
-      "A named unit that is not ready lands with a warning.",
+      "Any unit without an accepted verdict at its current lane head (unverified, `changes`, or new commits after verify) is refused and pointed at verify.",
       "A land does not wait for the deep run or the post-land step:",
       "they run in the background and wake you only when one fails or needs action:",
       "no notice means green.",
@@ -249,11 +245,14 @@ const HOUR = 3_600_000
 /** A 40-hex commit name from a number. */
 const shaOf = (n: number): string => n.toString(16).padStart(40, "0")
 
-/** A generated default branch since the last verify: any land count, a last verify of any age or none. */
-const sinceOf = (random: () => number): MainSince => {
-  const last = Option.map(Option.liftPredicate(random(), (draw) => draw >= 0.3), (): Verified => ({ file: "/run/verify-x/batch-x.md", head: shaOf(1 + Math.floor(random() * 99)), at: NOW - Math.floor(random() * 48) * HOUR }))
-  return { branch: Option.getOrElse(Arr.get(["main", "master"], Math.floor(random() * 2)), () => "main"), head: shaOf(1000), base: shaOf(7), lands: Math.floor(random() * 9), last }
-}
+/** Helper creating an accepted verdict map for the given lanes. */
+const acceptedMapOf = (entries: ReadonlyArray<readonly [string, Lane]>): ReadonlyMap<string, AcceptedVerdict> =>
+  new Map(
+    entries.map(([unit, lane]) => [
+      unit,
+      { batch: `batch-${unit}`, batchFile: `/run/verify-${unit}/batch-${unit}.md`, findingsFile: `/run/verify-${unit}/batch-${unit}-findings.md`, unit, head: lane.head, at: NOW },
+    ]),
+  )
 
 /** A land's unit by its name. */
 const landNameOf = (unit: LandUnit): string =>
@@ -265,14 +264,19 @@ const landNameOf = (unit: LandUnit): string =>
 /** Some of `value` when the draw is at least `below`. */
 const sometimes = <A,>(random: () => number, below: number, value: () => A): Option.Option<A> => Option.map(Option.liftPredicate(random(), (draw) => draw >= below), value)
 
-/** A generated verify of main. */
-const batchOf = (random: () => number): MainBatch => ({
-  name: mainVerifyName(shaOf(1000)),
+/** A generated candidate verify batch. */
+const batchOf = (random: () => number): CandidateBatch => ({
+  name: `batch-u0-${shaOf(1000).slice(0, 7)}`,
   base: shaOf(7),
   head: shaOf(1000),
-  last: sinceOf(random).last,
-  merges: Array.from({ length: Math.floor(random() * 4) }, (_, n) => ({ sha: shaOf(500 + n), parent: shaOf(400 + n), subject: `Merge branch 'feat/u${n}'` })),
-  units: Array.from({ length: Math.floor(random() * 3) }, (_, n) => ({ unit: `u${n}`, dir: `/run/u${n}`, round: 1 + n, spec: `/run/u${n}/spec.md`, request: `/run/u${n}/round-${1 + n}-request.md` })),
+  units: Array.from({ length: 1 + Math.floor(random() * 2) }, (_, n) => ({
+    unit: `u${n}`,
+    round: 1 + n,
+    head: shaOf(200 + n),
+    dir: Option.some(`/run/u${n}`),
+    spec: Option.some(`/run/u${n}/spec.md`),
+    request: Option.some(`/run/u${n}/round-${1 + n}-request.md`),
+  })),
   heads: sometimes(random, 0.5, () => ({ dotfiles: shaOf(1000), fork: shaOf(77) })),
 })
 
@@ -284,6 +288,7 @@ const textsOf = (random: () => number): ReadonlyArray<string> => {
   const workrift = random() < 0.5
   const lanes = UNITS.flatMap((name) => Option.toArray(Option.liftPredicate(laneOf(name, workrift), () => random() < 0.6)))
   const lane = pick(lanes, laneAt(`/code/.work/app/${unit}`, Option.none()))
+  const accepted = acceptedMapOf(lanes.flatMap((l) => Arr.filter([[l.branch?.split("/").at(-1) ?? unit, l] as const], () => random() < 0.5)))
   const input = inputOf(random)
   const units = UNITS.flatMap((name) => Option.toArray(Option.liftPredicate(pick<LandUnit>([name, { unit: name, path: `/x/${name}` }], name), () => random() < 0.4)))
   return [
@@ -291,23 +296,22 @@ const textsOf = (random: () => number): ReadonlyArray<string> => {
     ...Option.toArray(nameRefusal(input)),
     ...ACTIONS.map(parentRefusal),
     laneAnswer(unit, lane, random() < 0.5),
-    landAnswer([warningOf(unit, "blocked")], "Landed 1 workspace(s) as one push."),
+    landAnswer([], "Landed 1 workspace(s) as one push."),
+    unverifiedRefusal([unit]),
     verifyAnswer(`batch-${Math.floor(random() * 9)}`, lane, random() < 0.5, pick(["given", "origin"] as const, "origin")),
     NO_UNITS,
     statusAnswer(runs, lanes, workrift),
-    statusAnswer(runs, lanes, workrift, Option.some(sinceOf(random)), NOW),
-    LAND_NEXT,
+    statusAnswer(runs, lanes, workrift, accepted),
     nextLine(runs, lanes, workrift),
-    nextLine(runs, lanes, workrift, Option.some(sinceOf(random)), NOW),
-    ...Option.toArray(dueWarning(sinceOf(random), NOW)),
-    changesWarningOf(unit, 1 + Math.floor(random() * 3), `/run/${unit}/round-1-findings.md`),
-    mainVerifyAnswer(batchOf(random), Option.some("/run/verify-main-abc1234/batch-main-abc1234.md"), lane, random() < 0.5, pick(["given", "origin"] as const, "origin")),
-    mainVerifyAnswer(batchOf(random), Option.none(), lane, random() < 0.5, "origin"),
+    nextLine(runs, lanes, workrift, accepted),
+    candidateVerifyAnswer(batchOf(random), Option.some("/run/verify-u0-abc1234/batch-u0-abc1234.md"), lane, random() < 0.5, pick(["given", "origin"] as const, "origin")),
+    candidateVerifyAnswer(batchOf(random), Option.none(), lane, random() < 0.5, "origin"),
     nothingToLand(runs),
     landCallOf(units),
+    verifyUnitsCallOf(units),
     lanesRefusal(unit, [laneOf(unit, false), laneOf(`${unit}-2`, false)]),
-    ...resolvedTexts(resolveLand({ action: "land", units }, runs, lanes, workrift)),
-    ...resolvedTexts(resolveLand({ action: "land" }, runs, lanes, workrift)),
+    ...resolvedTexts(resolveLand({ action: "land", units }, runs, lanes, workrift, accepted)),
+    ...resolvedTexts(resolveLand({ action: "land" }, runs, lanes, workrift, accepted)),
   ]
 }
 
@@ -491,9 +495,10 @@ describe("the lane name rule", () => {
       const featY = laneOf("feat-y", workrift)
       expect(lanesOf("y", [y, featY], workrift)).toEqual([y])
       expect(lanesOf("feat-y", [y, featY], workrift)).toEqual([featY])
-      const runs: ReadonlyArray<Run> = [{ name: "app", units: [{ unit: "y", state: "ready" }, { unit: "feat-y", state: "ready" }] }]
-      expect(resolveLand({ action: "land", units: ["feat-y"] }, runs, [y], workrift)).toEqual({ refused: expect.stringContaining("no workspace of the base reads as feat-y") })
-      expect(resolveLand({ action: "land" }, runs, [y], workrift)).toEqual({ rifts: [{ unit: "y", path: y.path }], warnings: [] })
+      const runs: ReadonlyArray<Run> = [{ name: "app", units: [{ unit: "y", state: "verify" }, { unit: "feat-y", state: "verify" }] }]
+      const acc = acceptedMapOf([["y", y]])
+      expect(resolveLand({ action: "land", units: ["feat-y"] }, runs, [y], workrift, acc)).toEqual({ refused: expect.stringContaining("no workspace of the base reads as feat-y") })
+      expect(resolveLand({ action: "land" }, runs, [y], workrift, acc)).toEqual({ rifts: [{ unit: "y", path: y.path }], warnings: [] })
     }
   })
 
@@ -529,22 +534,23 @@ describe("a lane is one unit's for its life, once orchestrate lane made it", () 
     expect(laneWarnings("ui-input", stray, false)).toEqual([expect.stringContaining("orchestrate: warning: ui-input's lane /code/.work/app/ui-input holds branch wf10/ui-hover-areas, not ui-input's; orchestrate lane did not make it")])
     expect(laneWarnings("ui-input", stray, false)).toEqual([expect.stringContaining('orchestrate({ action: "lane", unit: "ui-hover-areas" })')])
     expect(laneAnswer("ui-input", stray, false, laneWarnings("ui-input", stray, false)).split("\n")[0]).toContain("orchestrate: warning: ui-input's lane")
+    const strayAccepted = acceptedMapOf([["ui-input", stray]])
     for (const units of [["ui-input"], [{ unit: "ui-input", path: stray.path }]]) {
-      const landed = resolveLand({ action: "land", units }, runs, [stray], false)
+      const landed = resolveLand({ action: "land", units }, runs, [stray], false, strayAccepted)
       expect(landed).toEqual({ rifts: [{ unit: "ui-input", path: stray.path }], warnings: [expect.stringContaining("so it is taken as before the one-lane rule")] })
     }
-    // A land of no units lands it too, warned; status flags it with a warning, never REUSED, and names the land.
-    expect(resolveLand({ action: "land" }, [{ name: "app", units: [{ unit: "ui-input", state: "ready" }] }], [stray], false)).toEqual({
+    // A land of no units lands it too when accepted, warned; status flags it with a warning, never REUSED, and names the land.
+    expect(resolveLand({ action: "land" }, [{ name: "app", units: [{ unit: "ui-input", state: "verify" }] }], [stray], false, strayAccepted)).toEqual({
       rifts: [{ unit: "ui-input", path: stray.path }],
       warnings: [expect.stringContaining("orchestrate: warning: ui-input's lane")],
     })
-    const text = statusAnswer([{ name: "app", units: [{ unit: "ui-input", state: "ready" }] }], [stray], false)
-    expect(text).toContain(`- ui-input: ready · lane ${stray.path} (branch wf10/ui-hover-areas) · warning: it holds branch wf10/ui-hover-areas, not ui-input's; orchestrate lane did not make it, so it lands as asked.`)
+    const text = statusAnswer([{ name: "app", units: [{ unit: "ui-input", state: "ready" }] }], [stray], false, strayAccepted)
+    expect(text).toContain(`- ui-input: verify (accepted) · lane ${stray.path} (branch wf10/ui-hover-areas) · warning: it holds branch wf10/ui-hover-areas, not ui-input's; orchestrate lane did not make it, so it lands as asked.`)
     expect(text).not.toContain("REUSED")
     expect(text).toContain('next: orchestrate({ action: "land" })')
-    // On the workbox, an unmarked detached lane is warned of and still landed.
+    // On the workbox, an unmarked detached lane is warned of and still landed once accepted at its head.
     const detached = laneAt("/code/.work/app/feat-ui-input", Option.none(), "def5678")
-    expect(resolveLand({ action: "land", units: [{ unit: "ui-input", path: detached.path }] }, runs, [detached], true)).toEqual({
+    expect(resolveLand({ action: "land", units: [{ unit: "ui-input", path: detached.path }] }, runs, [detached], true, acceptedMapOf([["ui-input", detached]]))).toEqual({
       rifts: [{ unit: "ui-input", path: detached.path }],
       warnings: [expect.stringContaining("is detached at def5678, on no branch")],
     })
@@ -581,11 +587,12 @@ describe("a lane is one unit's for its life, once orchestrate lane made it", () 
       expect(resolved).toEqual({ refused: expect.stringContaining('orchestrate({ action: "lane", unit: "ui-hover-areas" })') })
     }
     expect(resolveLand({ action: "land", units: [{ unit: "ui-input", path: reused.path }] }, runs, [reused], false)).toEqual({ refused: expect.stringContaining("holds branch wf10/ui-hover-areas") })
-    expect(resolveLand({ action: "land" }, runs, [reused], false)).toEqual({ nothing: expect.stringContaining("no unit is ready with a lane") })
-    // Once the unit has its own lane, it lands from it, and the reused one is left alone.
+    expect(resolveLand({ action: "land" }, runs, [reused], false)).toEqual({ nothing: expect.stringContaining("no unit has an accepted verdict at its current lane head") })
+    // Once the unit has its own lane and an accepted verdict at head, it lands from it, and the reused one is left alone.
     const own = marked(laneOf("ui-hover-areas", false))
-    expect(resolveLand({ action: "land", units: ["ui-hover-areas"] }, runs, [reused, own], false)).toEqual({ rifts: [{ unit: "ui-hover-areas", path: own.path }], warnings: [] })
-    expect(readyWithLane(runs, [reused, own], false)).toEqual(["ui-hover-areas"])
+    const ownAccepted = acceptedMapOf([["ui-hover-areas", own]])
+    expect(resolveLand({ action: "land", units: ["ui-hover-areas"] }, runs, [reused, own], false, ownAccepted)).toEqual({ rifts: [{ unit: "ui-hover-areas", path: own.path }], warnings: [] })
+    expect(acceptedWithLane(runs, [reused, own], false, ownAccepted)).toEqual(["ui-hover-areas"])
   })
 
   test("a marked lane detached mid-rebase: status flags it, land refuses with finish or abort the rebase, never another unit; lane still answers it", () => {
@@ -676,38 +683,38 @@ describe("a land", () => {
     {
       name: "app",
       units: [
-        { unit: "alpha", state: "ready" },
+        { unit: "alpha", state: "verify" },
         { unit: "beta", state: "blocked" },
         { unit: "gamma", state: "ready" },
       ],
     },
   ]
 
-  test("with no units takes every unit the run tables show ready with one lane; with none, it says what to name", () => {
-    expect(resolveLand({ action: "land" }, runs, [alpha, beta], false)).toEqual({ rifts: [{ unit: "alpha", path: alpha.path }], warnings: [] })
+  test("with no units lands every unit accepted at its current lane head; refuses awaiting-verify units without an accepted verdict", () => {
+    const acc = acceptedMapOf([["alpha", alpha]])
+    expect(resolveLand({ action: "land" }, runs, [alpha, beta], false, acc)).toEqual({ rifts: [{ unit: "alpha", path: alpha.path }], warnings: [] })
+    // Unverified unit with a lane: refused and pointed at verify.
+    const refused = resolveLand({ action: "land" }, runs, [alpha, beta], false)
+    expect(refused).toEqual({ refused: expect.stringContaining('orchestrate({ action: "verify", units: ["alpha"] })') })
+    // No awaiting-verify or accepted unit with a lane: nothing landed.
     const nothing = resolveLand({ action: "land" }, runs, [beta], false)
-    expect(nothing).toEqual({ nothing: expect.stringContaining("no unit is ready with a lane, so nothing landed") })
-    expect(nothing).toEqual({ nothing: expect.stringContaining("Ready with no lane or two: alpha, gamma.") })
+    expect(nothing).toEqual({ nothing: expect.stringContaining("no unit has an accepted verdict at its current lane head, so nothing landed") })
+    expect(nothing).toEqual({ nothing: expect.stringContaining("In verify with no lane or two: alpha, gamma.") })
   })
 
-  test("a named unit not ready lands with a warning; one the tables do not hold, or given as { unit, path }, lands with none", () => {
-    expect(resolveLand({ action: "land", units: ["alpha", "beta"] }, runs, [alpha, beta], false)).toEqual({
-      rifts: [
-        { unit: "alpha", path: alpha.path },
-        { unit: "beta", path: beta.path },
-      ],
-      warnings: [warningOf("beta", "blocked")],
+  test("refuses any named unit without an accepted verdict at its current lane head (unverified or head mismatch)", () => {
+    const acc = acceptedMapOf([["alpha", alpha]])
+    expect(resolveLand({ action: "land", units: ["alpha", "beta"] }, runs, [alpha, beta], false, acc)).toEqual({
+      refused: unverifiedRefusal(["beta"]),
     })
-    expect(warningOf("beta", "blocked")).toBe("orchestrate: warning: beta is blocked, not ready; landed as asked.")
-    const delta = laneOf("delta", false)
-    expect(resolveLand({ action: "land", units: ["delta", { unit: "zeta", path: "/x/zeta" }] }, runs, [delta], false)).toEqual({
-      rifts: [
-        { unit: "delta", path: delta.path },
-        { unit: "zeta", path: "/x/zeta" },
-      ],
-      warnings: [],
+    const stale: ReadonlyMap<string, AcceptedVerdict> = new Map([
+      ["alpha", { batch: "batch-alpha", batchFile: "/run/batch-alpha.md", findingsFile: "/run/batch-alpha-findings.md", unit: "alpha", head: "deadbee", at: NOW }],
+    ])
+    expect(resolveLand({ action: "land", units: ["alpha"] }, runs, [alpha], false, stale)).toEqual({
+      refused: unverifiedRefusal(["alpha"]),
     })
-    expect(landAnswer([warningOf("beta", "blocked")], "Landed.").split("\n")[0]).toBe(warningOf("beta", "blocked"))
+    // landAnswer carries no post-land verify prompt.
+    expect(landAnswer([], "Landed.")).toBe("Landed.")
   })
 
   test("a name two Rifts read as is never picked: the refusal names both and the { unit, path } form", () => {
@@ -720,7 +727,7 @@ describe("a land", () => {
 })
 
 describe("status", () => {
-  test("lists each run's units, an open one with its lane, and one next line", () => {
+  test("lists each run's units (legacy ready read as verify), an open one with its lane, and one next line", () => {
     const alpha = laneOf("alpha", false)
     const runs: ReadonlyArray<Run> = [
       {
@@ -732,17 +739,28 @@ describe("status", () => {
         ],
       },
     ]
+    // Unverified: recommends verify.
     expect(statusAnswer(runs, [alpha], false)).toBe(
       [
         "orchestrate: run app:",
-        `- alpha: ready · lane ${alpha.path} (branch feat/alpha)`,
+        `- alpha: verify · lane ${alpha.path} (branch feat/alpha)`,
         "- beta: implement · no lane",
         "- gamma: merged abc1234",
-        'next: orchestrate({ action: "land" }) (ready with a lane: alpha).',
+        'next: orchestrate({ action: "verify", units: ["alpha"] }) (awaiting verify: alpha).',
+      ].join("\n"),
+    )
+    // Accepted at head: recommends land.
+    expect(statusAnswer(runs, [alpha], false, acceptedMapOf([["alpha", alpha]]))).toBe(
+      [
+        "orchestrate: run app:",
+        `- alpha: verify (accepted) · lane ${alpha.path} (branch feat/alpha)`,
+        "- beta: implement · no lane",
+        "- gamma: merged abc1234",
+        'next: orchestrate({ action: "land" }) (accepted at head: alpha).',
       ].join("\n"),
     )
     expect(nextLine(runs, [], false)).toBe("next: wait for the hand-backs of beta (implementing).")
-    expect(nextLine([], [], false)).toBe("next: none (no unit is ready with a lane or implementing, and no verify is due).")
+    expect(nextLine([], [], false)).toBe("next: none (no unit is accepted, awaiting verify, or implementing).")
     expect(statusAnswer([{ name: "app", units: [] }], [alpha], false)).toBe(NO_UNITS)
   })
 })
@@ -752,27 +770,34 @@ describe("status", () => {
 const STATES = ["plan", "implement", "ready", "verify", "blocked", "merged abc1234", "dropped", "waiting(pr)"]
 
 describe("next", () => {
-  const due: MainSince = { branch: "main", head: shaOf(1000), base: shaOf(7), lands: VERIFY_EVERY, last: Option.none() }
   const [first, last, ...actions] = NEXT_LAW
   type NextAction = (typeof actions)[number]
-  type Inputs = { readonly runs: ReadonlyArray<Run>; readonly lanes: ReadonlyArray<Lane>; readonly main: Option.Option<MainSince> }
+  type Inputs = { readonly runs: ReadonlyArray<Run>; readonly lanes: ReadonlyArray<Lane>; readonly accepted: ReadonlyMap<string, AcceptedVerdict> }
   const fixtures = {
     land: (index, cause) => {
-      const unit = `ready-${index}`
+      const unit = `accepted-${index}`
+      const lane = laneOf(unit, false)
       return {
-        runs: [{ name: unit, units: [{ unit, state: "ready" }] }],
-        lanes: [laneOf(unit, false)].filter(() => cause),
-        main: Option.some(due),
+        runs: [{ name: unit, units: [{ unit, state: "verify" }] }],
+        lanes: [lane],
+        accepted: Match.value(cause).pipe(Match.when(true, () => acceptedMapOf([[unit, lane]])), Match.orElse(() => new Map<string, AcceptedVerdict>())),
       }
     },
-    verify: (index, cause) => ({ runs: [], lanes: [], main: Option.filter(Option.some({ ...due, lands: due.lands + index }), () => cause) }),
+    verify: (index, cause) => {
+      const unit = `waiting-${index}`
+      return {
+        runs: [{ name: unit, units: [{ unit, state: "verify" }] }],
+        lanes: [laneOf(unit, false)].filter(() => cause),
+        accepted: new Map(),
+      }
+    },
   } satisfies Record<NextAction, (index: number, cause: boolean) => Inputs>
   const nextCases = Arr.range(first, last).flatMap((index) => actions.map((action) => ({ index, action })))
   const nextFixtures = Object.fromEntries(nextCases.map(({ index, action }) => [nextName(index, action), {
     expected: [Option.some(action)],
     run: (cause: boolean) => {
-      const { runs, lanes, main } = fixtures[action](index, cause)
-      const next = nextOf(runs, lanes, false, main, NOW)
+      const { runs, lanes, accepted } = fixtures[action](index, cause)
+      const next = nextOf(runs, lanes, false, accepted)
       const decoded = decodedIn(next.line)
       const named = decoded.map(({ decoded }) => Option.map(decoded, (input) => input.action))
       if (cause) {
@@ -784,8 +809,8 @@ describe("next", () => {
       return named
     },
   }]))
-  test("W: every next case recommends its ready land or due verify", () => assertNextWitnessCases(NEXT_LAW, { ...nextFixtures }))
-  test("B4: over generated derived tables, next names a call that decodes, and a land only for a unit ready with a lane", () => {
+  test("W: every next case recommends its accepted land or awaiting-verify verify", () => assertNextWitnessCases(NEXT_LAW, { ...nextFixtures }))
+  test("B4: over generated derived tables, next names a call that decodes, landing accepted units or verifying awaiting ones", () => {
     for (const seed of SEEDS) {
       const random = rng(seed)
       const pick = pickOf(random)
@@ -795,33 +820,32 @@ describe("next", () => {
         units: UNITS.flatMap((unit) => Option.toArray(Option.liftPredicate(unit, () => random() < 0.6))).map((unit) => ({ unit, state: pick(STATES, "plan") })),
       }))
       const lanes = UNITS.flatMap((name) => Option.toArray(Option.liftPredicate(laneOf(name, workrift), () => random() < 0.5)))
-      const since = sometimes(random, 0.3, () => sinceOf(random))
-      const next = nextOf(runs, lanes, workrift, since, NOW)
+      const accepted = acceptedMapOf(lanes.flatMap((l) => Arr.filter([[l.branch?.split("/").at(-1) ?? "alpha", l] as const], () => random() < 0.5)))
+      const next = nextOf(runs, lanes, workrift, accepted)
       const calls = decodedIn(next.line)
       expect({ seed, calls: calls.length }).toEqual({ seed, calls: Option.toArray(next.input).length })
       expectCallsDecode(next.line)
       for (const { decoded } of calls) expect({ seed, decoded }).toEqual({ seed, decoded: next.input })
-      const ready = readyWithLane(runs, lanes, workrift)
+      const landable = acceptedWithLane(runs, lanes, workrift, accepted)
+      const awaiting = awaitingVerifyWithLane(runs, lanes, workrift, accepted)
       const units = runs.flatMap((run) => run.units)
       Option.map(next.input, (input) => {
         if (input.action === "land") {
-          // A land with no units lands every unit ready with a lane: there is one; one that names units names only those.
-          expect({ seed, ready: ready.length > 0 }).toEqual({ seed, ready: true })
-          for (const named of input.units ?? []) expect({ seed, named, ready: ready.includes(landNameOf(named)) }).toEqual({ seed, named, ready: true })
+          expect({ seed, landable: landable.length > 0 }).toEqual({ seed, landable: true })
+          for (const named of input.units ?? []) expect({ seed, named, ok: landable.includes(landNameOf(named)) }).toEqual({ seed, named, ok: true })
         }
         if (input.action === "verify") {
-          expect({ seed, ready, due: Option.exists(since, (each) => isDue(each, NOW)) }).toEqual({ seed, ready: [], due: true })
+          expect({ seed, landable, awaiting: awaiting.length > 0 }).toEqual({ seed, landable: [], awaiting: true })
         }
       })
-      // Wait and none name no call, and come after a land and a due verify.
       if (Option.isNone(next.input)) {
-        expect({ seed, ready, due: Option.exists(since, (each) => isDue(each, NOW)) }).toEqual({ seed, ready: [], due: false })
+        expect({ seed, landable, awaiting }).toEqual({ seed, landable: [], awaiting: [] })
         const waits = units.some((unit) => unit.state === "implement")
         expect({ waits, line: next.line }).toEqual({
           waits,
           line: Option.match(Option.liftPredicate(waits, (each) => each), {
             onSome: () => expect.stringContaining("next: wait for the hand-backs of"),
-            onNone: () => "next: none (no unit is ready with a lane or implementing, and no verify is due).",
+            onNone: () => "next: none (no unit is accepted, awaiting verify, or implementing).",
           }),
         })
       }
@@ -829,94 +853,64 @@ describe("next", () => {
   })
 })
 
-// ── Main since the last verify ──
+// ── Candidate verify and verdicts ──
 
-describe("a verify of main", () => {
-  const since = (lands: number, last: Option.Option<Verified>): MainSince => ({ branch: "main", head: shaOf(1000), base: shaOf(7), lands, last })
-  const verifiedAt = (at: number): Option.Option<Verified> => Option.some({ file: "/run/verify-a/batch-a.md", head: shaOf(42), at })
-
-  test(`is due at ${VERIFY_EVERY} lands, or one land once the last is ${VERIFY_MAX_AGE_MS / HOUR} h old`, () => {
-    for (const lands of [0, 1, 4, 5, 9])
-      for (const age of [0, 23, 24, 30])
-        for (const last of [verifiedAt(NOW - age * HOUR), Option.none<Verified>()]) {
-          const due = lands >= VERIFY_EVERY || (lands >= 1 && Option.isSome(last) && age >= 24)
-          expect({ lands, age, last: Option.isSome(last), due: isDue(since(lands, last), NOW) }).toEqual({ lands, age, last: Option.isSome(last), due })
-          expect(Option.isSome(dueWarning(since(lands, last), NOW))).toBe(due)
-        }
-    expect(dueWarning(since(5, verifiedAt(NOW - 26 * HOUR)), NOW)).toEqual(
-      Option.some(`orchestrate: 5 lands on main since the last verify (${shaOf(42).slice(0, 7)}, 26 h ago): ${VERIFY_CALL}.`),
-    )
-    expect(dueWarning(since(1, verifiedAt(NOW - 24 * HOUR)), NOW)).toEqual(Option.some(`orchestrate: 1 land on main since the last verify (${shaOf(42).slice(0, 7)}, 24 h ago): ${VERIFY_CALL}.`))
-    expect(Option.getOrElse(dueWarning(since(5, Option.none()), NOW), () => "")).toContain(`none recorded; counted from ${shaOf(7).slice(0, 7)}`)
-  })
-
-  test("counts a fast-forward land like a merge: the units whose request head the range holds, or the merges when more", () => {
-    // ce: since 2541c442, run-state landed by a fast-forward (no merge commit) and skill-modes by a merge: two lands.
-    const range = ["a1b2c3d".padEnd(40, "1"), "e4f5a6b".padEnd(40, "2")]
-    expect([inRange(range, "e4f5a6b".padEnd(40, "2")), inRange(range, "a1b2c3d"), inRange(range, "a1b2c3e"), inRange(range, shaOf(304))]).toEqual([true, true, false, false])
-    expect(landsOf(1, 2)).toBe(2)
-    // A merge with no unit dir behind it (a land the run does not hold) still counts.
-    expect(landsOf(3, 1)).toBe(3)
-    expect(landsOf(0, 0)).toBe(0)
-  })
-
-  test("counts from the last verified head; with none, from the fifth first-parent merge back, never the whole history", () => {
-    const merges = Array.from({ length: 8 }, (_, n) => ({ sha: shaOf(100 + n), parent: shaOf(200 + n), subject: `m${n}` }))
-    expect(verifyBaseOf(shaOf(1000), verifiedAt(NOW), merges)).toBe(shaOf(42))
-    expect(verifyBaseOf(shaOf(1000), Option.none(), merges)).toBe(shaOf(105))
-    expect(verifyBaseOf(shaOf(1000), Option.none(), merges.slice(0, 3))).toBe(shaOf(202))
-    expect(verifyBaseOf(shaOf(1000), Option.none(), [])).toBe(shaOf(1000))
-  })
-
-  test("its batch file names Base and Head in full, the fleet's Heads line as git/fleet.ts reads it, the merges and the units", () => {
-    const batch: MainBatch = {
-      name: mainVerifyName(shaOf(1000)),
+describe("candidate verify and per-unit verdicts", () => {
+  test("candidateBatchText records Base, Head, optional Heads, and each unit's verified lane head", () => {
+    const h1 = shaOf(101)
+    const batch: CandidateBatch = {
+      name: candidateBatchName([{ unit: "u1", lane: { path: "/w/u1", head: h1, state: "clean" } }], shaOf(42)),
       base: shaOf(42),
       head: shaOf(1000),
-      last: verifiedAt(NOW),
-      merges: [{ sha: shaOf(501), parent: shaOf(500), subject: "Merge branch 'feat/u1'" }],
-      units: [{ unit: "u1", dir: "/run/u1", round: 2, spec: "/run/u1/spec.md", request: "/run/u1/round-2-request.md" }],
+      units: [{ unit: "u1", round: 2, head: h1, dir: Option.some("/run/u1"), spec: Option.some("/run/u1/spec.md"), request: Option.some("/run/u1/round-2-request.md") }],
       heads: Option.some({ dotfiles: shaOf(1000), fork: shaOf(77) }),
     }
-    const text = mainBatchText(batch)
+    const text = candidateBatchText(batch)
     const lines = text.split("\n")
     expect(lines).toContain(`Base: ${shaOf(42)}`)
     expect(lines).toContain(`Head: ${shaOf(1000)}`)
     expect(lines.filter((line) => /^Heads: dotfiles=[0-9a-f]{40} fork=[0-9a-f]{40}$/.test(line))).toEqual([`Heads: dotfiles=${shaOf(1000)} fork=${shaOf(77)}`])
-    expect(text).toContain(`- ${shaOf(501).slice(0, 10)} Merge branch 'feat/u1'`)
-    expect(text).toContain("- u1 r2: unit dir /run/u1, spec /run/u1/spec.md, request /run/u1/round-2-request.md")
+    expect(batchUnitsOf(text)).toEqual([{ unit: "u1", round: 2, head: h1 }])
     expect(batchHeadOf(text)).toEqual(Option.some(shaOf(1000)))
-    expect(mainBatchText({ ...batch, heads: Option.none() })).not.toMatch(/^heads:/im)
-    expect(mainBatchPathOf("/run/", batch.name)).toBe(`/run/verify-main-${shaOf(1000).slice(0, 7)}/batch-main-${shaOf(1000).slice(0, 7)}.md`)
+    expect(candidateBatchText({ ...batch, heads: Option.none() })).not.toMatch(/^heads:/im)
+    expect(candidateBatchPathOf("/run/", batch.name)).toBe(`/run/verify-u1-${h1.slice(0, 7)}/batch-u1-${h1.slice(0, 7)}.md`)
   })
 
-  test("writes into the run dir holding a unit in its range; with none or several, the first orchestrate.dir, else the first run", () => {
-    const unit = (dir: string) => ({ unit: "u", dir, round: 1, spec: `${dir}/spec.md`, request: `${dir}/round-1-request.md` })
+  test("candidateRunDirOf picks the run dir holding its units, else the first outside tmp/orchestrate", () => {
+    const unit = (dir: string) => ({ unit: "u", round: 1, head: shaOf(1), dir: Option.some(dir), spec: Option.none<string>(), request: Option.none<string>() })
     const a = "/repo/tmp/orchestrate/a"
     const b = "/repo/tmp/orchestrate/b"
     const flat = "/tmp/opencode"
-    expect(mainRunDirOf([a, b, flat], [unit(`${b}/u`)])).toEqual(Option.some(b))
-    expect(mainRunDirOf([a, b, flat], [unit(`${a}/u`), unit(`${b}/v`)])).toEqual(Option.some(flat))
-    expect(mainRunDirOf([a, b], [])).toEqual(Option.some(a))
-    expect(mainRunDirOf([], [])).toEqual(Option.none())
-  })
-})
-
-describe("a unit's files", () => {
-  const files = (request: Option.Option<number>, findings: Option.Option<readonly [number, string]>): UnitFiles => ({
-    unit: "u",
-    dir: "/run/u",
-    request: Option.map(request, (round) => ({ round, path: `/run/u/round-${round}-request.md`, head: Option.some(shaOf(1)) })),
-    findings: Option.map(findings, ([round, verdict]) => ({ round, path: `/run/u/round-${round}-findings.md`, verdict: Option.some(verdict) })),
+    expect(candidateRunDirOf([a, b, flat], [unit(`${b}/u`)])).toEqual(Option.some(b))
+    expect(candidateRunDirOf([a, b, flat], [unit(`${a}/u`), unit(`${b}/v`)])).toEqual(Option.some(flat))
   })
 
-  test("a land warns of a changes verdict not older than the newest request, and of no other", () => {
-    expect(changesWarnings([files(Option.some(1), Option.some([1, "changes"]))])).toEqual([changesWarningOf("u", 1, "/run/u/round-1-findings.md")])
-    expect(changesWarningOf("u", 1, "/p")).toBe("orchestrate: warning: u lands with r1's changes verdict open (/p).")
-    expect(changesWarnings([files(Option.none(), Option.some([2, "changes"]))])).toHaveLength(1)
-    expect(changesWarnings([files(Option.some(2), Option.some([1, "changes"]))])).toEqual([])
-    expect(changesWarnings([files(Option.some(1), Option.some([1, "accepted"]))])).toEqual([])
-    expect(changesWarnings([files(Option.some(1), Option.none())])).toEqual([])
+  test("verdictsInBatch and acceptedVerdictAt match exact/prefix heads and block on newer changes", () => {
+    const h1 = shaOf(11)
+    const h2 = shaOf(12)
+    const b1 = `# batch-u\nBase: ${shaOf(1)}\nHead: ${shaOf(9)}\n\n## Units (1)\n\n- u r1: head ${h1}\n`
+    const f1 = "verifier batch-u r1: accepted /run/f1.md\n\n| Unit | Round | Verdict |\n| --- | --- | --- |\n| u | r1 | accepted |\n"
+    const v1 = verdictsInBatch("/run/batch-u.md", b1, "/run/batch-u-findings.md", f1, 100)
+    expect(Option.isSome(acceptedVerdictAt(v1, "u", h1))).toBe(true)
+    expect(Option.isSome(acceptedVerdictAt(v1, "u", h1.slice(0, 7)))).toBe(true)
+    expect(acceptedVerdictAt(v1, "u", h2)).toEqual(Option.none())
+    expect(headMatches(h1, h1.slice(0, 7))).toBe(true)
+    expect(headMatches(h1, h2)).toBe(false)
+    const f2 = "verifier batch-u2 r1: changes /run/f2.md\n\n| Unit | Round | Verdict |\n| --- | --- | --- |\n| u | r1 | changes |\n"
+    const v2 = [...v1, ...verdictsInBatch("/run/batch-u2.md", b1, "/run/batch-u2-findings.md", f2, 200)]
+    expect(acceptedVerdictAt(v2, "u", h1)).toEqual(Option.none())
+  })
+
+  test("resolveVerify picks awaiting-verify units by default and resolves named units", () => {
+    const alpha = laneOf("alpha", false)
+    const runs: ReadonlyArray<Run> = [{ name: "app", units: [{ unit: "alpha", state: "verify" }] }]
+    expect(resolveVerify({ action: "verify" }, runs, [alpha], false, new Map())).toEqual({ units: [{ unit: "alpha", lane: alpha }] })
+    expect(resolveVerify({ action: "verify" }, runs, [alpha], false, acceptedMapOf([["alpha", alpha]]))).toEqual({
+      nothing: expect.stringContaining("no unit is awaiting verify"),
+    })
+    expect(resolveVerify({ action: "verify", units: ["alpha"] }, runs, [alpha], false, new Map())).toEqual({
+      units: [{ unit: "alpha", lane: alpha }],
+    })
   })
 
   test("the request's head (its Head:, or a range's right side); the verdict is the findings' first line's", () => {
@@ -929,7 +923,6 @@ describe("a unit's files", () => {
     expect(holdsVerdict("Verdict: ACCEPTED\n")).toBe(true)
     expect(holdsVerdict("intro\n\nverifier main-abc1234 r1: changes /x\n")).toBe(true)
     expect(holdsVerdict("nothing decided yet\n")).toBe(false)
-    // The skill's verifier words read as the record's verdicts.
     expect(findingsVerdictOf("pass\n")).toEqual(Option.some("accepted"))
     expect(findingsVerdictOf("verifier batch-3 r1: issues /x\n")).toEqual(Option.some("changes"))
     expect(holdsVerdict("verifier main-abc1234 r1: pass /x\n")).toBe(true)
@@ -937,10 +930,9 @@ describe("a unit's files", () => {
 
   test("the land's pushed commit and a unit's round, as the log's move takes them", () => {
     expect(pushedOf("Landed 2 workspace(s) as one push: abc1234 Merge into main to main (merged feat/a, feat/b; by their receipts, no full gate).")).toEqual(Option.some("abc1234"))
-    // A rift plugin from before the words changed (a rollback) still names its push.
     expect(pushedOf("Landed 1 Rift(s) as one push: def5678 feat: x to main (merged feat/x; the gate passed in 3s).")).toEqual(Option.some("def5678"))
     expect(pushedOf("Checked 1 workspace(s) as one batch in /x on main since 1234567; rift.push is false")).toEqual(Option.none())
-    const runs: ReadonlyArray<Run> = [{ name: "app", units: [{ unit: "a", state: "ready", round: "3" }, { unit: "b", state: "ready" }] }]
+    const runs: ReadonlyArray<Run> = [{ name: "app", units: [{ unit: "a", state: "ready", round: "3" }, { unit: "b", state: "verify" }] }]
     expect([roundIn("a", runs), roundIn("b", runs), roundIn("c", runs)]).toEqual([Option.some(3), Option.some(1), Option.none()])
   })
 })

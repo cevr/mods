@@ -1,34 +1,32 @@
 // @reads all
 // @reads-reason computed read at mods/guard/filesystem/repo-roots.ts: return yield* Effect.tryPromise({ try: () => stat(join(path, ".git")), catch: (cause) => cause
 // A1 of the `orchestrate` tool on the simulated host (orch-tools-world.ts), model-based, in its own file for its own CPU
-// budget: a seeded run of generated starts, hand-backs, lanes, lands, verifies, verifier starts, restarts and root
-// handoffs against a reference model of the units' logs and lanes. No batch rule refuses; each land lands exactly the
-// Rifts the model resolves; status is the model's rendering after every command. A2 to A6 are in orch-tools.sim.test.ts.
-// Split from it when the file ran at 95-104% of its 5 s of CPU on a calm host (A1 alone was 55-63%).
+// budget: a seeded run of generated starts, hand-backs, lanes, candidate verifies, verifier verdicts (accepted/changes),
+// lands, restarts and root handoffs against a reference model of the units' logs, lanes, and accepted verdicts.
+// `land` refuses any unit lacking an accepted verdict at its current lane head, and lands exactly the verified Rifts
+// the model resolves; `status` matches the model's rendering after every command.
 import { headsOf } from "@dotfiles/opencode-orchestrate/fleet"
-import { laneNote, VERIFY_EVERY } from "@dotfiles/opencode-orchestrate/tools"
+import { batchUnitsOf, laneNote } from "@dotfiles/opencode-orchestrate/tools"
 import { Array as Arr, Effect, Match, Option, Order, Result, Schema } from "effect"
 import { simulationRunner } from "../../sim/seed.ts"
 import {
   boot,
-  FINDINGS,
   FORK_HEAD,
   implement,
   type Input,
   isClosed,
+  laneHeadOf,
   mergedSince,
   ORCHESTRATE,
   promptOf,
   RUN,
   RUN_DIR,
-  type Run,
   stampOf,
   startsOf,
   stateOf,
   suffixOf,
   type UnitLog,
   WORK,
-  warningOf,
 } from "./orch-tools-world.ts"
 
 const { seeded } = simulationRunner("cmd/orchestrate/orch-tools-model.sim.test.ts")
@@ -64,106 +62,67 @@ interface Lane {
   readonly branch: string
 }
 
-/** A verify of main the model made: its name, batch file, head, and the merges main held then. */
-interface MainVerify {
+interface CandidateBatchMade {
   readonly name: string
   readonly file: string
-  readonly head: string
-  readonly total: number
+  readonly units: ReadonlyArray<{ readonly unit: string; readonly round: number; readonly head: string }>
 }
 
 /**
- * The reference model: each unit's log as the plugin must have written it, each unit's lane (its Rift), the merges on
- * main so far, the verifies of main made, and the one whose findings were written last.
+ * The reference model: each unit's log as the plugin must have written it, each unit's lane, candidate batches
+ * created by `verify`, and accepted head per unit (invalidated by newer changes or head change).
  */
 interface Model {
   readonly logs: Map<string, UnitLog>
   readonly lanes: Map<string, Lane>
-  readonly main: { total: number; verified: Option.Option<MainVerify>; readonly made: Map<string, MainVerify> }
+  readonly accepted: Map<string, string>
+  readonly candidates: Map<string, CandidateBatchMade>
 }
 
 const NO_UNITS = `orchestrate: no run of this repository holds a unit; orchestrate({ action: "lane", unit: "<unit>" }) starts one.`
 
-/**
- * The lands main holds since the last verify, as the model counts them; with none, at most the five the first verify
- * takes. Each land here is a merge (one per unit), so the count is the merges.
- */
-const landsSince = (model: Model): number =>
-  Option.match(model.main.verified, { onNone: () => Math.min(model.main.total, VERIFY_EVERY), onSome: (verify) => model.main.total - verify.total })
-
-/** The start of the line a land's and a status's answer start with when a verify of main is due (a run dir exists); none when it is not. */
-const duePrefix = (model: Model): Option.Option<string> =>
-  Option.liftPredicate(`orchestrate: ${landsSince(model)} lands on main since the last verify (`, () => model.logs.size > 0 && landsSince(model) >= VERIFY_EVERY)
-
-/** Status as the model renders it, after its due line: the run's open units with their states and lanes, and the one next call. */
-const rendered = (model: Model): string => {
+/** Status as the model renders it: the run's open units with their states and lanes, and the one next call. */
+const rendered = (model: Model, headOf: (unit: string) => string): string => {
   const units = [...model.logs].filter(([, log]) => !isClosed(log)).toSorted(([a], [b]) => byName(a, b))
-  const dueNext = `next: orchestrate({ action: "verify" }) (${landsSince(model)} lands on main since the last verify).`
-  if (units.length === 0) return Option.match(duePrefix(model), { onNone: () => NO_UNITS, onSome: () => [NO_UNITS, dueNext].join("\n") })
+  if (units.length === 0) return NO_UNITS
   const laneOf = (unit: string) =>
     Option.match(Option.fromUndefinedOr(model.lanes.get(unit)), { onNone: () => "no lane", onSome: (lane) => `lane ${lane.path} (branch ${lane.branch})` })
-  const ready = units.flatMap(([unit, log]) => Option.toArray(Option.liftPredicate(unit, () => log.state === "ready" && model.lanes.has(unit))))
+  const isAccepted = (unit: string) => model.lanes.has(unit) && model.accepted.get(unit) === headOf(unit)
+  const landable = units.flatMap(([unit, log]) => Option.toArray(Option.liftPredicate(unit, () => log.state === "verify" && isAccepted(unit))))
+  const awaiting = units.flatMap(([unit, log]) => Option.toArray(Option.liftPredicate(unit, () => log.state === "verify" && model.lanes.has(unit) && !isAccepted(unit))))
   const implementing = units.flatMap(([unit, log]) => Option.toArray(Option.liftPredicate(unit, () => log.state === "implement")))
-  const next = Arr.match(ready, {
-    onNonEmpty: (named) => `next: orchestrate({ action: "land" }) (ready with a lane: ${named.join(", ")}).`,
+  const next = Arr.match(landable, {
+    onNonEmpty: (named) => `next: orchestrate({ action: "land" }) (accepted at head: ${named.join(", ")}).`,
     onEmpty: () =>
-      Option.match(duePrefix(model), {
-        onSome: () => dueNext,
-        onNone: () =>
+      Arr.match(awaiting, {
+        onNonEmpty: (named) => `next: orchestrate({ action: "verify", units: [${named.map((u) => `"${u}"`).join(", ")}] }) (awaiting verify: ${named.join(", ")}).`,
+        onEmpty: () =>
           Arr.match(implementing, {
             onNonEmpty: (named) => `next: wait for the hand-backs of ${named.join(", ")} (implementing).`,
-            onEmpty: () => "next: none (no unit is ready with a lane or implementing, and no verify is due).",
+            onEmpty: () => "next: none (no unit is accepted, awaiting verify, or implementing).",
           }),
       }),
   })
-  return [`orchestrate: run ${RUN}:`, ...units.map(([unit, log]) => `- ${unit}: ${log.state} · ${laneOf(unit)}`), next].join("\n")
+  const stateLabel = (unit: string, state: string) => {
+    if (state === "verify" && isAccepted(unit)) return "verify (accepted)"
+    return state
+  }
+  return [`orchestrate: run ${RUN}:`, ...units.map(([unit, log]) => `- ${unit}: ${stateLabel(unit, log.state)} · ${laneOf(unit)}`), next].join("\n")
 }
 
-/** An answer checked against the model's due line: it starts with it when one is due, then `rest`; else it is `rest` alone. */
-const dueChecked = (model: Model, text: string): { readonly due: boolean; readonly rest: string } => {
-  const prefix = duePrefix(model)
-  const [first = "", ...others] = text.split("\n")
-  return Option.match(prefix, {
-    onNone: () => ({ due: first.includes("since the last verify ("), rest: text }),
-    onSome: (start) => ({ due: first.startsWith(start) && first.endsWith(`: orchestrate({ action: "verify" }).`), rest: others.join("\n") }),
-  })
-}
-
-/** The base a verify of main takes in the world: the last verified head, else the fifth merge back, else the oldest's parent, else the head. */
-const baseIn = (run: Run, model: Model): string => {
-  const line = run.memory.main.line()
-  const merges = line.filter((entry) => entry.merged.length > 0).toReversed()
-  return Option.match(model.main.verified, {
-    onSome: (verify) => verify.head,
-    onNone: () =>
-      Option.getOrElse(
-        Option.orElse(
-          Option.map(Arr.get(merges, VERIFY_EVERY), (entry) => entry.sha),
-          () => Option.flatMap(Arr.last(merges), (oldest) => Option.map(Arr.get(line, line.indexOf(oldest) - 1), (entry) => entry.sha)),
-        ),
-        () => Option.getOrElse(Option.map(Arr.last(line), (entry) => entry.sha), () => ""),
-      ),
-  })
-}
-
-/** The batch file a verify of main's answer says it wrote. */
 const batchFileIn = (answer: string): Option.Option<string> => Option.flatMap(Option.fromNullishOr(/^Batch file written: (.+)\.$/m.exec(answer)), (match) => Arr.get(match, 1))
 
-
-seeded("A1: no batch rule refuses, and a land takes what it names", ({ seed, expect }) =>
+seeded("A1: implement → verify → land model-based simulation (land refuses unverified, accepts verified at head, status matches model)", ({ seed, expect }) =>
   Effect.gen(function* () {
     const random = rng(seed)
     const pick = <A,>(list: ReadonlyArray<A>, fallback: A): A => Option.getOrElse(Arr.get(list, Math.floor(random() * list.length)), () => fallback)
     const coin = () => random() < 0.5
-    // Main holds zero to six merges from before the run, so a seed's lands reach a due verify of main.
-    const earlier = Math.floor(random() * 7)
-    const run = yield* boot(seed, true, { merges: earlier })
+    const run = yield* boot(seed, true)
     const roots = [yield* run.world.session(WORK)]
     const root = () => roots.at(-1) ?? ""
-    const model: Model = { logs: new Map(), lanes: new Map(), main: { total: earlier, verified: Option.none(), made: new Map() } }
-    const batches = { count: 0 }
+    const model: Model = { logs: new Map(), lanes: new Map(), accepted: new Map(), candidates: new Map() }
+    const headOf = (unit: string) => laneHeadOf(run.files, unit)
 
-    /** A call's answer, checked: it fails only when the model says it must, and never in the machine's words. */
     const checked = (answer: { readonly text: string; readonly error: boolean }, fails: boolean, what: string) => {
       expect([what, answer.error, answer.text]).toEqual([what, fails, expect.any(String)])
       expect(answer.text).not.toMatch(MACHINE_WORDS)
@@ -180,131 +139,158 @@ seeded("A1: no batch rule refuses, and a land takes what it names", ({ seed, exp
 
     const start = Effect.fn("A1.implementor")(function* () {
       const unit = pick(UNITS, "u1")
-      const round = 1 + Math.floor(random() * 3)
+      const currentRound = Option.getOrElse(Option.map(Option.fromUndefinedOr(model.logs.get(unit)), (log) => log.round), () => 0)
+      const round = Math.max(1, currentRound + Number(coin()))
       const verdict = pick(["ready", "ready", "blocked", "none"] as const, "ready")
       const suffixes = [
         ...Option.toArray(Option.filter(Option.map(Option.fromUndefinedOr(model.lanes.get(unit)), (found) => pick([laneNote(found.path), `(rift: ${found.path})`], laneNote(found.path))), coin)),
-        ...Arr.filter([`(folds: ${pick(UNITS, "u1")}/M1)`], coin),
-        ...Arr.filter(["(departs: the owner asked)"], () => random() < 0.3),
       ]
       const answer = yield* implement(run, root(), unit, round, [`implementor ${unit} r${round}`, ...suffixes].join(" "), verdict)
       checked(answer, false, `implementor ${unit} r${round}`)
       model.logs.set(unit, { state: stateOf(verdict), round })
+      // A new request head invalidates any prior accepted head if the head changed.
+      if (model.accepted.get(unit) !== headOf(unit)) model.accepted.delete(unit)
+    })
+
+    const verify = Effect.fn("A1.verify")(function* () {
+      const awaiting = [...model.logs]
+        .flatMap(([unit, log]) => Option.toArray(Option.liftPredicate(unit, () => !isClosed(log) && log.state === "verify" && model.lanes.has(unit) && model.accepted.get(unit) !== headOf(unit))))
+        .toSorted(byName)
+      const answer = yield* run.probe(root(), ORCHESTRATE, { action: "verify" })
+      if (awaiting.length === 0) {
+        checked(answer, false, "verify nothing")
+        expect(answer.text).toContain("no unit is awaiting verify")
+        return
+      }
+      checked(answer, false, `verify ${awaiting.join(",")}`)
+      const file = batchFileIn(answer.text)
+      expect(Option.isSome(file)).toBe(true)
+      const batchPath = Option.getOrElse(file, () => "")
+      const text = Option.getOrElse(Option.map(Option.fromUndefinedOr(run.files.get(batchPath)), (f) => f.text), () => "")
+      const recorded = batchUnitsOf(text)
+      expect(recorded.map((u) => u.unit)).toEqual(awaiting)
+      for (const each of recorded) expect(each.head).toBe(headOf(each.unit))
+      expect(Result.isSuccess(headsOf(text))).toBe(true)
+      const name = Option.getOrElse(Arr.last(batchPath.split("/")), () => "batch").replace(/\.md$/, "")
+      model.candidates.set(name, { name, file: batchPath, units: recorded })
     })
 
     const verifier = Effect.fn("A1.verifier")(function* () {
-      const made = [...model.main.made.keys()]
-      const name = pick([`batch-${(batches.count += 1)}`, pick(UNITS, "u1"), "main-abc1234", ...made, ...made], "batch-1")
-      const verdict = pick(["accepted", "changes", "none"] as const, "accepted")
-      // A verifier of main writes its findings beside the batch file before it hands back, as protocol.md has it.
-      const main = Option.fromUndefinedOr(model.main.made.get(name))
-      const findings = Option.getOrElse(Option.map(main, (verify) => verify.file.replace(/\.md$/, "-findings.md")), () => FINDINGS)
-      if (Option.isSome(main) && verdict !== "none") {
-        run.files.set(findings, { text: `verifier ${name} r1: ${verdict} ${findings}\n`, at: stampOf(run) })
-        model.main.verified = main
+      const made = [...model.candidates.values()]
+      if (made.length === 0) return
+      const chosen = pick(made, made[0]!)
+      const verdict = pick(["accepted", "accepted", "changes"] as const, "accepted")
+      const findings = chosen.file.replace(/\.md$/, "-findings.md")
+      const rows = chosen.units.map((u) => `| ${u.unit} | r${u.round} | ${verdict} |`).join("\n")
+      run.files.set(findings, {
+        text: `verifier ${chosen.name} r1: ${verdict} ${findings}\n\n| Unit | Round | Verdict |\n| --- | --- | --- |\n${rows}\n`,
+        at: stampOf(run),
+      })
+      const prompt = promptOf(verdict, "Verify it.", `verifier ${chosen.name} r1: ${verdict} ${findings}`)
+      const answer = yield* run.probe(root(), "subagent", { agent: "verifier", description: `verifier ${chosen.name} r1`, prompt, background: true })
+      checked(answer, false, `verifier ${chosen.name}`)
+      yield* run.world.until(run.settled, 60_000)
+      for (const u of chosen.units) {
+        if (verdict === "accepted") {
+          model.accepted.set(u.unit, u.head)
+        } else {
+          model.accepted.delete(u.unit)
+          model.logs.set(u.unit, { state: "implement", round: u.round + 1 })
+        }
       }
-      const prompt = promptOf(verdict, "Verify it.", `verifier ${name} r1: ${verdict} ${findings}`)
-      const answer = yield* run.probe(root(), "subagent", { agent: "verifier", description: `verifier ${name} r1`, prompt, background: true })
-      checked(answer, false, `verifier ${name}`)
-      // Half of them are left running: the next verifier starts while this one works.
-      if (coin()) yield* run.world.until(run.settled, 60_000)
+      model.candidates.delete(chosen.name)
     })
 
-    /** A land by the `orchestrate` tool: no units, some by name, some as { unit, path }, with or without departs. */
     const land = Effect.fn("A1.land")(function* () {
       const form = pick(["none", "names", "paths", "unknown", "malformed"] as const, "none")
       const laned = [...model.lanes.keys()].toSorted()
       const named = laned.filter(coin)
       const pathOfLane = (unit: string) => Option.getOrElse(Option.map(Option.fromUndefinedOr(model.lanes.get(unit)), (found) => found.path), () => "")
-      // The units it names, and whether each goes by its path too.
       const asked: ReadonlyArray<{ readonly unit: string; readonly path: Option.Option<string> }> = Match.value(form).pipe(
         Match.when("names", () => named.map((unit) => ({ unit, path: Option.none<string>() }))),
         Match.when("paths", () => named.map((unit) => ({ unit, path: Option.some(pathOfLane(unit)) }))),
-        Match.when("unknown", () => [{ unit: "zz9", path: Option.none<string>() }]),
+        Match.when("unknown", () => [{ unit: "missing", path: Option.none<string>() }]),
         Match.orElse(() => []),
       )
-      const departs: Input = Object.fromEntries(Arr.filter([["departs", "the owner asked for it"] as const], coin))
-      const units: ReadonlyArray<Schema.Json> = asked.map((each) => Option.match(each.path, { onNone: () => each.unit, onSome: (path) => ({ unit: each.unit, path }) }))
       const malformed = form === "malformed"
-      // A malformed land names one `unit`, not `units`; one with no units lands every unit ready with a lane.
-      const input: Input = Match.value({ malformed, units }).pipe(
-        Match.when({ malformed: true }, () => ({ action: "land", unit: pick(UNITS, "u1") })),
-        Match.orElse(() => Arr.match(units, { onEmpty: () => ({ action: "land", ...departs }), onNonEmpty: (list) => ({ action: "land", units: list, ...departs }) })),
+      const input: Input = Match.value(malformed).pipe(
+        Match.when(true, (): Input => ({ action: "land", unit: "u1" })),
+        Match.orElse((): Input => ({
+          action: "land",
+          ...Arr.match(asked, {
+            onEmpty: () => ({}),
+            onNonEmpty: (items) => ({
+              units: items.map((each): Schema.Json => Option.match(each.path, { onNone: () => each.unit, onSome: (path) => ({ unit: each.unit, path }) })),
+            }),
+          }),
+        })),
       )
-      const allReady = () => [...model.logs].flatMap(([unit, log]) => Option.toArray(Option.liftPredicate(unit, () => !malformed && log.state === "ready" && model.lanes.has(unit)))).toSorted(byName)
-      const targets = Arr.match(asked, { onEmpty: allReady, onNonEmpty: (list) => list.map((each) => each.unit) })
-      const fails = malformed || targets.some((unit) => !model.lanes.has(unit))
+      const isAccepted = (unit: string) => model.lanes.has(unit) && model.accepted.get(unit) === headOf(unit)
+      const allAccepted = [...model.logs]
+        .flatMap(([unit, log]) => Option.toArray(Option.liftPredicate(unit, () => !isClosed(log) && log.state === "verify" && isAccepted(unit))))
+        .toSorted(byName)
+      const allAwaiting = [...model.logs]
+        .flatMap(([unit, log]) => Option.toArray(Option.liftPredicate(unit, () => !isClosed(log) && log.state === "verify" && model.lanes.has(unit) && !isAccepted(unit))))
+        .toSorted(byName)
+
       const from = run.memory.landing.steps.length
-      const starts = startsOf(run)
+      const startsBefore = startsOf(run)
       const answer = yield* run.probe(root(), ORCHESTRATE, input)
-      checked(answer, fails, `land ${form} ${targets.join(",")}`)
-      if (fails || targets.length === 0) {
-        expect(startsOf(run)).toBe(starts)
-        return
-      }
-      // The land reached the rift plugin with exactly the Rifts the model resolves.
-      expect(mergedSince(run, from).toSorted()).toEqual(targets.map((unit) => model.lanes.get(unit)?.branch ?? "").toSorted())
-      // It starts with the due line when a verify of main was due before it, then warns of each named unit the run
-      // tables show in another state than ready; it lands.
-      const due = dueChecked(model, answer.text)
-      expect({ due: due.due }).toEqual({ due: Option.isSome(duePrefix(model)) })
-      const open = (unit: string) => Option.filter(Option.fromUndefinedOr(model.logs.get(unit)), (log) => !isClosed(log))
-      const warned = Arr.filter(targets, () => asked.length > 0).flatMap((unit) => Option.toArray(Option.filter(open(unit), (log) => log.state !== "ready").pipe(Option.map((log) => warningOf(unit, log.state)))))
-      expect(due.rest.split("\n").slice(0, warned.length)).toEqual(warned)
-      if (warned.length === 0) expect(due.rest).not.toContain("orchestrate: warning: ")
-      // The log follows the land: each unit the tables showed moves to merged. A pushed land trashes the Rifts it landed.
-      for (const unit of targets) Option.map(open(unit), (log) => model.logs.set(unit, { state: "merged", round: Math.max(log.round, 1) }))
-      for (const unit of targets) model.lanes.delete(unit)
-      model.main.total += targets.length
-    })
 
-    /** A land by the `rift` tool: the Rifts as paths or { path, unit }. */
-    const riftLand = Effect.fn("A1.riftLand")(function* () {
-      const laned = [...model.lanes].toSorted(([a], [b]) => byName(a, b)).filter(coin)
-      if (laned.length === 0) return
-      const rifts: ReadonlyArray<Schema.Json> = laned.map(([unit, found]) => Option.getOrElse(Option.map(Option.liftPredicate(found.path, coin), (path): Schema.Json => path), (): Schema.Json => ({ path: found.path, unit })))
-      const from = run.memory.landing.steps.length
-      const answer = yield* run.probe(root(), "rift", { action: "land", rifts })
-      checked(answer, false, `rift land ${laned.map(([unit]) => unit).join(",")}`)
-      expect(mergedSince(run, from).toSorted()).toEqual(laned.map(([, found]) => found.branch).toSorted())
-      for (const [unit] of laned) model.lanes.delete(unit)
-      model.main.total += laned.length
-    })
-
-    const verify = Effect.fn("A1.verify")(function* () {
-      const batch = pick([Option.some(`batch-${batches.count + 1}`), Option.some(pick(UNITS, "u1")), Option.some("main-abc1234"), Option.none<string>(), Option.none<string>()], Option.none<string>())
-      const answer = yield* run.probe(root(), ORCHESTRATE, Option.match(batch, { onNone: () => ({ action: "verify" }), onSome: (named) => ({ action: "verify", batch: named }) }))
-      checked(answer, false, `verify ${Option.getOrElse(batch, () => "main")}`)
-      if (Option.isSome(batch)) {
-        expect(answer.text).toContain(`subagent({ agent: "verifier", description: "verifier ${batch.value} r1"`)
+      if (malformed) {
+        checked(answer, true, "land malformed")
+        expect(startsOf(run)).toBe(startsBefore)
         return
       }
-      // A verify of main: named for the head, its batch file written (with a run dir) from the base the model names.
-      const head = Option.getOrElse(Option.map(Arr.last(run.memory.main.line()), (entry) => entry.sha), () => "")
-      const name = `batch-main-${head.slice(0, 7)}`
-      expect(answer.text).toContain(`subagent({ agent: "verifier", description: "verifier ${name} r1"`)
-      const file = batchFileIn(answer.text)
-      if (model.logs.size === 0) {
-        expect(answer.text).toContain("No run dir is known, so no batch file was written")
+      if (form === "unknown") {
+        checked(answer, true, "land unknown")
+        expect(startsOf(run)).toBe(startsBefore)
         return
       }
-      expect(file).toEqual(Option.some(`${RUN_DIR}/verify-main-${head.slice(0, 7)}/${name}.md`))
-      const text = Option.getOrElse(Option.map(Option.flatMap(file, (path) => Option.fromUndefinedOr(run.files.get(path))), (written) => written.text), () => "")
-      const lines = text.split("\n")
-      expect(lines).toContain(`Base: ${baseIn(run, model)}`)
-      expect(lines).toContain(`Head: ${head}`)
-      expect(lines.filter((line) => /^Heads: dotfiles=[0-9a-f]{40} fork=[0-9a-f]{40}$/.test(line))).toEqual([`Heads: dotfiles=${head} fork=${FORK_HEAD}`])
-      expect(Result.isSuccess(headsOf(text))).toBe(true)
-      model.main.made.set(name, { name, file: Option.getOrElse(file, () => ""), head, total: model.main.total })
+      if (asked.length === 0) {
+        if (allAccepted.length === 0) {
+          if (allAwaiting.length > 0) {
+            checked(answer, true, "land default refused unverified")
+            expect(answer.text).toContain("verify")
+          } else {
+            checked(answer, false, "land default nothing")
+            expect(answer.text).toContain("nothing landed")
+          }
+          expect(startsOf(run)).toBe(startsBefore)
+          return
+        }
+        checked(answer, false, `land default ${allAccepted.join(",")}`)
+        expect(mergedSince(run, from).toSorted()).toEqual(allAccepted.map((u) => Option.getOrElse(Option.map(Option.fromUndefinedOr(model.lanes.get(u)), (l) => l.branch), () => "")).toSorted())
+        for (const u of allAccepted) {
+          model.lanes.delete(u)
+          model.accepted.delete(u)
+          Option.map(Option.fromUndefinedOr(model.logs.get(u)), (log) => void model.logs.set(u, { state: "merged", round: log.round }))
+        }
+        return
+      }
+      const targets = asked.map((each) => each.unit)
+      const unverified = targets.filter((u) => !isAccepted(u))
+      if (unverified.length > 0) {
+        checked(answer, true, `land refused unverified ${unverified.join(",")}`)
+        expect(answer.text).toContain("verify")
+        expect(startsOf(run)).toBe(startsBefore)
+        return
+      }
+      checked(answer, false, `land named ${targets.join(",")}`)
+      expect(mergedSince(run, from).toSorted()).toEqual(targets.map((u) => Option.getOrElse(Option.map(Option.fromUndefinedOr(model.lanes.get(u)), (l) => l.branch), () => "")).toSorted())
+      for (const u of targets) {
+        model.lanes.delete(u)
+        model.accepted.delete(u)
+        Option.map(Option.filter(Option.fromUndefinedOr(model.logs.get(u)), (log) => !isClosed(log)), (log) => void model.logs.set(u, { state: "merged", round: log.round }))
+      }
     })
 
     const commands: ReadonlyArray<readonly [number, () => Effect.Effect<unknown, unknown>]> = [
       [10, lane],
       [14, start],
-      [6, verifier],
+      [10, verify],
+      [10, verifier],
       [12, land],
-      [3, riftLand],
-      [4, verify],
       [2, () => run.world.restart],
       [2, () => Effect.map(run.world.session(WORK), (next) => void roots.push(next))],
     ]
@@ -316,10 +302,8 @@ seeded("A1: no batch rule refuses, and a land takes what it names", ({ seed, exp
         () => commands[0] ?? [0, () => Effect.void],
       )
       yield* chosen[1]()
-      // Status is the model's rendering, from whichever root asks, after every command: its due line first when one is due.
       const status = yield* run.probe(root(), ORCHESTRATE, { action: "status" })
-      const due = dueChecked(model, status.text)
-      expect([status.error, due.due, due.rest]).toEqual([false, Option.isSome(duePrefix(model)), rendered(model)])
+      expect([status.error, status.text]).toEqual([false, rendered(model, headOf)])
     }
   }),
 )

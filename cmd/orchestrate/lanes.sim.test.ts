@@ -11,7 +11,7 @@ import * as MemoryRifts from "@dotfiles/opencode-work/memory/rifts"
 import { workspaceName } from "@dotfiles/opencode-work/rift"
 import { Array as Arr, Effect, Option } from "effect"
 import { simulationRunner } from "../../sim/seed.ts"
-import { boot, HAND_BACK, RUN_DIR, type Run, requestHeadFor, WORK } from "./orch-tools-world.ts"
+import { boot, HAND_BACK, RUN_DIR, type Run, requestHeadFor, verifyAndAccept, WORK } from "./orch-tools-world.ts"
 
 const { seeded } = simulationRunner("cmd/orchestrate/lanes.sim.test.ts")
 
@@ -32,7 +32,7 @@ const implement = Effect.fn("Lanes.implement")(function* (run: Run, root: string
   run.files.set(`${RUN_DIR}/${unit}/round-${round}-request.md`, { text: `Head: ${requestHeadFor(unit, round)}\n`, at: run.world.now() })
   const answer = yield* run.probe(root, "subagent", { agent: "implementor", description, prompt: `${HAND_BACK} implementor ${unit} r${round}: ready ${READY}`, background: true })
   yield* run.world.until(run.settled, 60_000)
-  yield* run.world.until(() => Option.exists(Option.fromUndefinedOr(run.logs.get(unit)), (log) => log.state === "ready" && log.round === round), 30_000)
+  yield* run.world.until(() => Option.exists(Option.fromUndefinedOr(run.logs.get(unit)), (log) => log.state === "verify" && log.round === round), 30_000)
   return answer
 })
 
@@ -56,7 +56,7 @@ seeded("L1: a lane reused for another unit is refused by lane and land and flagg
     expect([refused.error, refused.text]).toEqual([true, expect.stringContaining(`billing's lane ${pathOf("billing")} holds branch feat/invoices`)])
     const status = yield* run.probe(root, ORCHESTRATE, { action: "status" })
     // The purpose was feat/billing's description: the branch checked out now has none.
-    expect(status.text).toContain(`- billing: ready · lane ${pathOf("billing")} (branch feat/invoices) · REUSED: branch feat/invoices is not feat/billing, the branch orchestrate lane made it on; a land of it refuses.`)
+    expect(status.text).toContain(`- billing: verify · lane ${pathOf("billing")} (branch feat/invoices) · REUSED: branch feat/invoices is not feat/billing, the branch orchestrate lane made it on; a land of it refuses.`)
     expect(status.text).not.toContain('next: orchestrate({ action: "land" })')
     const from = run.memory.landing.steps.length
     for (const units of [["billing"], [{ unit: "billing", path: pathOf("billing") }]]) {
@@ -80,7 +80,7 @@ seeded("L2: a purpose round-trips through the lane's branch description into the
     expect(MemoryRifts.purposeOf(run.memory.rifts, pathOf("land-notices"))).toEqual(Option.some("Land notices only when red"))
     // The described form starts the implementor and moves its log, as the plain one does.
     yield* implement(run, root, "land-notices", 1, `implementor land-notices r1 — Land notices only when red (lane: ${pathOf("land-notices")})`)
-    expect(run.logs.get("land-notices")).toEqual({ state: "ready", round: 1 })
+    expect(run.logs.get("land-notices")).toEqual({ state: "verify", round: 1 })
     const status = yield* run.probe(root, ORCHESTRATE, { action: "status" })
     expect(status.text).toContain(`lane ${pathOf("land-notices")} (branch feat/land-notices) — Land notices only when red`)
     // A lane with none answers the hint; one given later is set on the existing lane.
@@ -114,8 +114,9 @@ seeded("L3: a lane orchestrate lane did not make (Ergo's, in flight before the r
     ])
     expect(run.memory.rifts.marked.has(pathOf("ui-input"))).toBe(false)
     yield* implement(run, root, "ui-input", 1, `implementor ui-input r1 (lane: ${pathOf("ui-input")})`)
+    yield* verifyAndAccept(run, root, ["ui-input"])
     const status = yield* run.probe(root, ORCHESTRATE, { action: "status" })
-    expect(status.text).toContain(`- ui-input: ready · lane ${pathOf("ui-input")} (branch wf10/ui-hover-areas) · warning: it holds branch wf10/ui-hover-areas, not ui-input's; orchestrate lane did not make it, so it lands as asked.`)
+    expect(status.text).toContain(`- ui-input: verify (accepted) · lane ${pathOf("ui-input")} (branch wf10/ui-hover-areas) · warning: it holds branch wf10/ui-hover-areas, not ui-input's; orchestrate lane did not make it, so it lands as asked.`)
     expect([status.text.includes("REUSED"), status.text.includes("DETACHED")]).toEqual([false, false])
     expect(status.text).toContain('next: orchestrate({ action: "land" })')
     const from = run.memory.landing.steps.length

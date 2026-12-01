@@ -919,51 +919,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
       const digest = Digest.make(Context.get(yield* Layer.build(Relay.layer((line) => ctx.rpc(DIGEST).append({ line }))), DigestLog), checkout)
       /** The run dirs the run tables name, once each. */
       const runDirsOf = (tables: ReadonlyArray<RunTable>): ReadonlyArray<string> => Arr.dedupe(tables.flatMap((run) => Option.toArray(Option.fromUndefinedOr(run.dir))))
-      /**
-       * The units of the run dirs whose newest request's head `head` holds and `base` does not, by one read of the
-       * range's commits: what a verify of main covers, landed by a merge or a fast-forward alike.
-       */
-      const unitsBetween = (dirs: ReadonlyArray<string>, base: string, head: string) =>
-        Effect.all([Effect.forEach(dirs, (dir) => runFiles.units(dir)), mainLine.between(checkout, base, head)]).pipe(
-          Effect.map(([each, commits]) =>
-            each.flat().flatMap((unit): ReadonlyArray<Tools.RangeUnit> =>
-              Option.toArray(
-                Option.flatMap(unit.request, (request) =>
-                  Option.map(
-                    Option.filter(request.head, (commit) => Tools.inRange(commits, commit)),
-                    () => ({ unit: unit.unit, dir: unit.dir, round: request.round, spec: `${unit.dir}/spec.md`, request: request.path }),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        )
-      /**
-       * The last verify the run dirs record, the base a verify of main at `head` takes from it (with none, from the
-       * newest merges), and the first-parent merges since that base.
-       */
-      const rangeOf = (dirs: ReadonlyArray<string>, head: string) =>
-        Effect.gen(function* () {
-          const last = yield* runFiles.verified(dirs)
-          const newest = yield* Option.match(last, {
-            onNone: () => mainLine.merges(checkout, head, Option.none(), Tools.FIRST_VERIFY_BACK + 1),
-            onSome: () => Effect.succeed<ReadonlyArray<Tools.Merge>>([]),
-          })
-          const base = Tools.verifyBaseOf(head, last, newest)
-          const merges = yield* mainLine.merges(checkout, head, Option.some(base), MERGES_READ)
-          return { last, base, merges }
-        })
-      /** The default branch since the last verify the run dirs record, its lands counted (`landsOf`); none with no run dir or no default branch. */
-      const mainSince = (tables: ReadonlyArray<RunTable>, at: Option.Option<string>) =>
-        Effect.gen(function* () {
-          const dirs = runDirsOf(tables)
-          if (dirs.length === 0) return Option.none<Tools.MainSince>()
-          const tip = yield* mainLine.tip(checkout, at)
-          if (Option.isNone(tip)) return Option.none()
-          const { last, base, merges } = yield* rangeOf(dirs, tip.value.head)
-          const units = yield* unitsBetween(dirs, base, tip.value.head)
-          return Option.some({ branch: tip.value.branch, head: tip.value.head, base, lands: Tools.landsOf(merges.length, units.length), last })
-        })
+
       /** The unit's dir: the one a run dir of the tables holds, else the one the unit logs find under the checkout. */
       const unitDirOf = (unit: string, tables: ReadonlyArray<RunTable>) =>
         unitLogs.find({ unit, named: runDirsOf(tables).map((dir) => `${dir}/${unit}`), directory: checkout }).pipe(Effect.map(Option.fromUndefinedOr))
@@ -1023,17 +979,17 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
         return PoolStatus.poolStatusRows(pools, agy)
       })
 
-      /** Status: lost work first (lost-now.ts), then the verify-due line, the run tables, each open unit's lane, the caller's hour in cells, commitments and pool rows. */
+      /** Status: lost work first (lost-now.ts), then the run tables, each open unit's lane, the caller's hour in cells, commitments and pool rows. */
       const status = (sessionID: string) =>
         Effect.gen(function* () {
           const tables = yield* runs.list
-          const since = yield* mainSince(tables, Option.none())
           const now = yield* Clock.currentTimeMillis
           const listed = yield* lanesNow(sessionID)
           const lost = yield* lostOf(sessionID, tables, listed, now)
+          const accepted = yield* acceptedOf(tables, listed)
           const answer = Match.value(tables.some((run) => run.units.length > 0)).pipe(
-            Match.when(true, () => Tools.statusAnswer(tables, listed.rifts, listed.workrift, since, now)),
-            Match.orElse(() => Tools.statusAnswer([], [], false, since, now)),
+            Match.when(true, () => Tools.statusAnswer(tables, listed.rifts, listed.workrift, accepted)),
+            Match.orElse(() => Tools.statusAnswer([], [], false, accepted)),
           )
           const section = yield* recordSection(sessionID, true)
           const quota = yield* poolQuotaRows
@@ -1460,22 +1416,35 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
 
 
 
-      /** Accepted verdicts for each open unit with a lane, keyed by unit name, matching that lane's exact current head. */
-      const acceptedOf = (tables: ReadonlyArray<RunTable>, listed: { readonly rifts: ReadonlyArray<Tools.Lane>; readonly workrift: boolean }) =>
+      /** Accepted verdicts for open units and any explicitly asked units, matching each lane's exact current head. */
+      const acceptedOf = (
+        tables: ReadonlyArray<RunTable>,
+        listed: { readonly rifts: ReadonlyArray<Tools.Lane>; readonly workrift: boolean },
+        asked: ReadonlyArray<Tools.LandUnit> = [],
+      ) =>
         Effect.gen(function* () {
           const dirs = runDirsOf(tables)
           if (dirs.length === 0) return new Map<string, Tools.AcceptedVerdict>()
-          const openUnits = Arr.dedupe(tables.flatMap((run) => run.units.filter(Tools.isOpen).map((unit) => unit.unit)))
+          const same = (a: string, b: string) => a.replace(/\/+$/, "") === b.replace(/\/+$/, "")
+          const byName = Arr.dedupe([
+            ...tables.flatMap((run) => run.units.filter(Tools.isOpen).map((unit) => unit.unit)),
+            ...asked.flatMap((each) => Option.toArray(Option.liftPredicate(each, Predicate.isString))),
+          ])
+          const candidates: Array<{ readonly unit: string; readonly head: string }> = []
+          for (const each of asked) {
+            if (Predicate.isString(each)) continue
+            const found = Arr.findFirst(listed.rifts, (lane) => same(lane.path, each.path))
+            if (Option.isSome(found)) candidates.push({ unit: each.unit, head: found.value.head })
+          }
+          for (const unit of byName) {
+            if (candidates.some((c) => c.unit === unit)) continue
+            const lanes = Tools.lanesOf(unit, listed.rifts, listed.workrift)
+            const only = Arr.head(lanes)
+            if (lanes.length === 1 && Option.isSome(only)) candidates.push({ unit, head: only.value.head })
+          }
           const pairs = yield* Effect.forEach(
-            openUnits,
-            (unit) =>
-              Effect.gen(function* () {
-                const lanes = Tools.lanesOf(unit, listed.rifts, listed.workrift)
-                const only = Arr.head(lanes)
-                if (lanes.length !== 1 || Option.isNone(only)) return Option.none<readonly [string, Tools.AcceptedVerdict]>()
-                const verdict = yield* runFiles.verdictAt(dirs, unit, only.value.head)
-                return Option.map(verdict, (found) => [unit, found] as const)
-              }),
+            candidates,
+            ({ unit, head }) => Effect.map(runFiles.verdictAt(dirs, unit, head), Option.map((found) => [unit, found] as const)),
             { concurrency: 4 },
           )
           return new Map(Arr.getSomes(pairs))
@@ -1579,20 +1548,22 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
         Effect.gen(function* () {
           const tables = yield* runs.list
           const listed = yield* listLanes(sessionID, Option.none())
-          const resolved = Tools.resolveLand(input, tables, listed.rifts, listed.workrift)
+          const accepted = yield* acceptedOf(tables, listed, Option.getOrElse(Option.fromUndefinedOr(input.units), () => []))
+          const resolved = Tools.resolveLand(input, tables, listed.rifts, listed.workrift, accepted)
           if ("refused" in resolved) return yield* failWith(resolved.refused)
           if ("nothing" in resolved) return { text: resolved.nothing, pushed: {} }
           const rifts = resolved.rifts.map((rift) => ({ path: rift.path, unit: rift.unit }))
-          // The warnings, read before the land: a verify due on main, each unit's open `changes` verdict, each unit not ready.
-          const [since, dirs] = yield* Effect.all([mainSince(tables, Option.none()), Effect.forEach(rifts, (rift) => unitDirOf(rift.unit, tables))])
-          const files = yield* Effect.forEach(Arr.getSomes(dirs), (dir) => runFiles.unit(dir))
-          const now = yield* Clock.currentTimeMillis
-          const due = Option.toArray(Option.flatMap(since, (read) => Tools.dueWarning(read, now)))
+          const dirs = yield* Effect.forEach(rifts, (rift) => unitDirOf(rift.unit, tables))
           const landed = yield* riftRpc()
             .land({ sessionID, rifts })
             .pipe(Effect.flatMap(Schema.decodeUnknownEffect(LandAnswered)), Effect.mapError(unanswered), Effect.flatMap(answeredOr))
-          // The log follows the land: each unit the land pushed, whose dir is known and whose run table holds it, moves to
-          // `merged <pushed commit>`. A missed line changes no answer: status.ts reads git.
+          // The log follows the land: each unit the land pushed moves to `merged <pushed commit>`, and the fleet
+          // target publishes from the accepted batch at the pushed commit.
+          const newestAccepted = Arr.reduce(
+            rifts.flatMap((rift) => Option.toArray(Option.fromUndefinedOr(accepted.get(rift.unit)))),
+            Option.none<Tools.AcceptedVerdict>(),
+            (best, each) => Option.orElse(Option.filter(best, (found) => found.at >= each.at), () => Option.some(each)),
+          )
           yield* Effect.forEach(Option.toArray(Tools.pushedOf(landed.text)), (pushed) =>
             Effect.forEach(
               rifts.flatMap((rift, at) =>
@@ -1600,7 +1571,22 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
               ),
               (move) => unitLogs.append(move.dir, { unit: move.unit, to: "merged", round: move.round, note: pushed }),
               { discard: true },
-            ).pipe(Effect.andThen(digest.landed(sessionID, rifts.map((rift) => rift.unit), pushed))),
+            ).pipe(
+              Effect.andThen(digest.landed(sessionID, rifts.map((rift) => rift.unit), pushed)),
+              Effect.andThen(
+                Option.match(newestAccepted, {
+                  onNone: () => Effect.void,
+                  onSome: (verdict) =>
+                    verdicts.publish({
+                      root: Option.some(sessionID),
+                      batch: verdict.batch,
+                      report: Option.some(verdict.findingsFile),
+                      checkout,
+                      dotfiles: pushed,
+                    }),
+                }),
+              ),
+            ),
           { discard: true })
           // The land event: each workspace the work land pushed, with the head it merged (its structured answer, the one
           // source of what landed); a land that did not push names none.
@@ -1611,7 +1597,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
             onNone: () => ({}),
             onSome: (both) => both,
           })
-          return { text: [Tools.landAnswer([...due, ...Tools.changesWarnings(files), ...resolved.warnings], landed.text), ...section.lines, ...quota].join("\n"), pushed }
+          return { text: [Tools.landAnswer(resolved.warnings, landed.text), ...section.lines, ...quota].join("\n"), pushed }
         })
 
       /** Who calls the record: the root, or a subagent's session as a worker. */

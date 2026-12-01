@@ -8,7 +8,7 @@ import { POOL_STATUS } from "@dotfiles/opencode-pool/status"
 import { Plugin } from "@opencode/plugin/effect"
 import { Effect } from "effect"
 import { simulationRunner } from "../../sim/seed.ts"
-import { boot, implement, ORCHESTRATE, WORK } from "./orch-tools-world.ts"
+import { boot, implement, ORCHESTRATE, verifyAndAccept, WORK } from "./orch-tools-world.ts"
 
 const { seeded } = simulationRunner("cmd/orchestrate/pool-status.sim.test.ts")
 
@@ -47,6 +47,7 @@ seeded("status and land answers show Antigravity per group beside Claude and Ope
 
     yield* run.probe(root, ORCHESTRATE, { action: "lane", unit: "a" })
     yield* implement(run, root, "a", 1, "implementor a r1", "ready")
+    yield* verifyAndAccept(run, root, ["a"])
     const landed = yield* run.probe(root, ORCHESTRATE, { action: "land", units: ["a"] })
     expect(landed.error).toBe(false)
     expect(landed.text).toContain("anthropic / store:alpha")

@@ -1,9 +1,10 @@
 // The `orchestrate` tool's domain, pure: its input (`OrchestrateInput`), its one description, which tells the
-// loop `lane → implement → ready → land → verify`, the input rule (which fields each action takes), the rule that
+// loop `lane → implement → verify → land`, the input rule (which fields each action takes), the rule that
 // names a unit's workspace, and the words of every answer. The plugin (cmd/orchestrate/server.ts) runs it and keeps no
 // state of a run: every answer is computed at the call from the run tables (the skill's status script, through the
-// status plugin) and the base's workspace list (the rift RPC), so a restart or another root session gets
-// the same answer. The work plugin makes and lands the workspaces; nothing here refuses a land for a batch rule.
+// status plugin), the run's batch/verdict files, and the base's workspace list (the rift RPC), so a restart or another
+// root session gets the same answer. `verify` builds a candidate checkout from main + lane heads; `land` refuses any
+// unit without an accepted verdict at its current lane head, and otherwise merges and pushes.
 import { Array as Arr, Match, Option, Predicate, Result, Schema } from "effect"
 import { toolInput } from "@dotfiles/decider/tool-input"
 import { headsOf } from "./fleet.ts"
@@ -14,10 +15,7 @@ import { normalizeState } from "./unit-log.ts"
 /** The tool's name: a direct tool, its policy in the plugin's hooks. */
 export const ORCHESTRATE = "orchestrate"
 
-/** A verify of main is due after this many lands on it since the last one (`landsOf`)… */
-export const VERIFY_EVERY = 5
-/** …or once the last one is this old, with at least one land since. */
-export const VERIFY_MAX_AGE_MS = 24 * 3_600_000
+
 
 /** A lane's purpose is one line of at most this many characters. */
 export const PURPOSE_MAX = 80
@@ -37,7 +35,7 @@ export const OrchestrateInput = toolInput(
   Schema.Struct({
     action: Schema.Literals(ACTIONS).annotate({
       description:
-        "status: the run tables, each open unit's lane and the one next call. lane: the unit's workspace (made, or answered when it exists). land: the units named, or every ready unit with a lane. verify: a verifier's clean checkout and the subagent call that starts it.",
+        "status: the run tables, each open unit's lane and the one next call. lane: the unit's workspace (made, or answered when it exists). verify: a candidate checkout merging main with the named (default: awaiting-verify) units' lane heads and the subagent call that starts its verifier. land: merge and push the named (default: accepted-at-head) units; refuses any unit without an accepted verdict at its current lane head.",
     }),
     unit: Schema.optional(Schema.String).annotate({ description: "lane: the unit, as its role calls name it (`implementor <unit> r1`)." }),
     run: Schema.optional(Schema.String).annotate({ description: "lane: the run, for the branch `<run>/<unit>`." }),
@@ -47,13 +45,14 @@ export const OrchestrateInput = toolInput(
       description: `lane: the lane's one-line purpose, the outcome in plain words (at most ${PURPOSE_MAX} characters), as in "Land notices only when red". Kept as its branch's description.`,
     }),
     units: Schema.optional(Schema.Array(LandUnit)).annotate({
-      description: "land: the units to land, by name, or { unit, path } to land the workspace at path as the unit. Default: every unit the run tables show ready that has a lane.",
+      description:
+        "verify / land: the units by name, or { unit, path }. For verify, default is every awaiting-verify unit with a lane; for land, default is every unit with an accepted verdict at its current lane head.",
     }),
     departs: Schema.optional(Schema.String).annotate({ description: "land: ignored; kept so an older call decodes." }),
     batch: Schema.optional(Schema.String).annotate({
-      description: "verify: what the verifier is named for: `batch-<k>`, a unit, or `main-<sha>`. Default: main since the last verify, with its batch file written.",
+      description: "verify: optional batch name (`batch-<k>` or a unit slug). Default: derived from the candidate units and lane heads.",
     }),
-    head: Schema.optional(Schema.String).annotate({ description: "verify: the commit to verify at. Default: origin's default branch head, read then." }),
+    head: Schema.optional(Schema.String).annotate({ description: "verify: the base commit to merge candidate lanes onto. Default: origin's default branch head, read then." }),
   }),
 )
 export type OrchestrateInput = typeof OrchestrateInput.Type
@@ -121,16 +120,15 @@ const EXAMPLES = {
 // ── The description ──
 
 /** The steps of the loop, in order: each heads one paragraph of the description. */
-export const STEP_ORDER = ["lane", "implement", "ready", "land", "verify"] as const
+export const STEP_ORDER = ["lane", "implement", "verify", "land"] as const
 
 export const ORCHESTRATE_DESCRIPTION = [
-  "The steps of an orchestrate run, for the root session that runs its units, in this order: lane → implement → ready → land → verify. Every answer is read at the call from the run tables (the units' log.md files, as the skill's status script derives them) and the base's workspaces, so a restart or another root session gets the same answer; status names the one next call.",
+  "The steps of an orchestrate run, for the root session that runs its units, in this order: lane → implement → verify → land. Every answer is read at the call from the run tables (the units' log.md files, as the skill's status script derives them), the run's batch/verdict files, and the base's workspaces, so a restart or another root session gets the same answer; status names the one next call.",
   `lane: ${callOf("lane", [["unit", quote("billing")], ["run", quote("pc")], ["purpose", quote("Bill each seat once")]])} makes the unit's workspace (an isolated copy-on-write copy of the base), named for the unit, on branch \`branch\` (\`<prefix>/<unit>\`), else \`<run>/<unit>\`, else \`feat/<unit>\`, with its one-line purpose. A lane that exists is answered, never made again by hand. One lane is one unit's, on one branch, for its life: a lane it made that now holds another unit's branch is refused; an older one only warns. Name a unit for its outcome in words, with no round and no run prefix. Each answer ends with the \`(lane: <path>)\` its implementor's description takes.`,
-  'implement: a subagent call, not an action: subagent({ agent: "implementor", description: "implementor <unit> r1 — <purpose> (lane: <path>)", prompt, background: true }). Its start and its hand-back move the unit in its log.md.',
-  "ready: the implementor's hand-back, `implementor <unit> r<N>: ready <request path>`, which the plugin writes to the unit's log.md when the implementor goes idle.",
-  `land: ${landCallOf([])} lands every unit the run tables show ready that has a lane: their workspaces merged onto the default branch as one push, by their receipts, with one merge check. Name units to land those instead, or { unit, path } to land a workspace the plugin cannot name. A named unit that is not ready lands with a warning. A land does not wait for the deep run or the post-land step: they run in the background and wake you only when one fails or needs action: no notice means green.`,
-  `verify: ${VERIFY_CALL} verifies main since the last verify, every ${VERIFY_EVERY} lands or ${VERIFY_MAX_AGE_MS / 3_600_000} h: it writes the batch file (base, head, the merges and units between them) into the run dir, makes the verifier's clean checkout, the workspace verify-<batch> detached at head (default: origin's default branch head, read then), and answers the one subagent call that starts it: subagent({ agent: "verifier", description: "verifier <batch> r1", prompt, background: true }). ${verifyCallOf("batch-7")} names a batch you wrote yourself.`,
-  `status: ${STATUS_CALL} answers the run tables, each open unit's lane, and one next: line naming the call to make. Call it after a compaction, or whenever the next step is unclear. A land's and a status's answer start with a warning line when a verify is due.`,
+  'implement: a subagent call, not an action: subagent({ agent: "implementor", description: "implementor <unit> r1 — <purpose> (lane: <path>)", prompt, background: true }). Its start moves the unit to implement and its hand-back moves the unit directly to verify; a planner stays outside the loop.',
+  `verify: ${VERIFY_CALL} (or ${verifyUnitsCallOf(["billing"])}) builds a candidate checkout (\`verify-<batch>\`) by merging origin's default branch head (or \`head\`) with the named (default: all awaiting-verify) units' lane heads, writes the batch file recording each unit's verified lane head, and answers the subagent call that starts its verifier: subagent({ agent: "verifier", description: "verifier <batch> r1", prompt, background: true }). A verifier's \`changes\` moves the unit back to implement at the next round; \`accepted\` records the verdict at that head.`,
+  `land: land means merged to main and pushed. ${landCallOf([])} merges and pushes every unit with an accepted verdict at its current lane head; ${landCallOf(["billing", "auth"])} lands those named (\`{ unit, path }\` picks a workspace by path). Any unit without an accepted verdict at its current lane head (unverified, \`changes\`, or new commits after verify) is refused and pointed at verify. A land does not wait for the deep run or the post-land step: they run in the background and wake you only when one fails or needs action: no notice means green.`,
+  `status: ${STATUS_CALL} answers the run tables, each open unit's lane, and one next: line naming the call to make. Call it after a compaction, or whenever the next step is unclear.`,
   "A subagent never lanes, lands or verifies: the root does. The work tool is for a session that runs no units; in a root that runs units, lane replaces work's create and land replaces work's land.",
 ].join("\n\n")
 
@@ -396,62 +394,114 @@ export const stateOf = (unit: string, runs: ReadonlyArray<Run>): Option.Option<s
 const unitsIn = (runs: ReadonlyArray<Run>, state: string): ReadonlyArray<string> =>
   Arr.dedupe(runs.flatMap((run) => run.units.filter((unit) => normalizeState(unit.state) === state).map((unit) => unit.unit)))
 
-/** The units that are ready with exactly one lane a land takes: what a land with no units lands. */
-export const readyWithLane = (runs: ReadonlyArray<Run>, lanes: ReadonlyArray<Lane>, workrift: boolean): ReadonlyArray<string> =>
-  unitsIn(runs, "ready").filter((unit) => kept(lanesOf(unit, lanes, workrift)).length === 1)
+/** Units in `verify` (including legacy `ready`) with exactly one kept lane AND an accepted verdict at their current lane head. */
+export const acceptedWithLane = (
+  runs: ReadonlyArray<Run>,
+  lanes: ReadonlyArray<Lane>,
+  workrift: boolean,
+  accepted: ReadonlyMap<string, AcceptedVerdict>,
+): ReadonlyArray<string> =>
+  unitsIn(runs, "verify").filter((unit) => {
+    const own = kept(lanesOf(unit, lanes, workrift))
+    const only = Arr.head(own)
+    if (own.length !== 1 || Option.isNone(only)) return false
+    const verdict = Option.fromUndefinedOr(accepted.get(unit))
+    return Option.exists(verdict, (found) => headMatches(found.head, only.value.head))
+  })
 
 // ── The land ──
 
 /** A land's Rifts, each with its unit, and the warnings its answer starts with; or why it does not run. */
 export type Resolved = { readonly rifts: ReadonlyArray<UnitRift>; readonly warnings: ReadonlyArray<string> } | { readonly refused: string } | { readonly nothing: string }
 
-/** The warning a land of a unit the run tables show in another state than `ready` starts with; it lands. */
-export const warningOf = (unit: string, state: string): string => `orchestrate: warning: ${unit} is ${state}, not ready; landed as asked.`
+/** Refusal when one or more units lack an accepted verdict at their current lane head. */
+export const unverifiedRefusal = (units: ReadonlyArray<string>): string =>
+  `orchestrate: cannot land ${units.join(", ")}: no accepted verdict at the current lane head. Verify first: ${verifyUnitsCallOf(units)}.`
 
-/** What a land with no units answers when no unit is ready with a lane. */
+/** What a land with no units answers when no unit is awaiting verify or accepted with a lane. */
 export const nothingToLand = (runs: ReadonlyArray<Run>): string =>
-  `orchestrate: no unit is ready with a lane, so nothing landed. Name the units to land: ${landCallOf(["<unit>"])}, or { unit, path } for a workspace the plugin cannot name.${Arr.match(unitsIn(runs, "ready"), { onEmpty: () => "", onNonEmpty: (ready) => ` Ready with no lane or two: ${ready.join(", ")}.` })}`
+  `orchestrate: no unit has an accepted verdict at its current lane head, so nothing landed. Verify units first: ${VERIFY_CALL}.${Arr.match(unitsIn(runs, "verify"), { onEmpty: () => "", onNonEmpty: (waiting) => ` In verify with no lane or two: ${waiting.join(", ")}.` })}`
 
 /** Two paths name one workspace: the same, trailing slashes aside. */
 const samePath = (one: string, other: string): boolean => one.replace(/\/+$/, "") === other.replace(/\/+$/, "")
 
+/** Whether `unit` at `lane` holds an accepted verdict matching `lane.head`. */
+const isAcceptedAtLane = (unit: string, lane: Option.Option<Lane>, accepted: ReadonlyMap<string, AcceptedVerdict>): boolean =>
+  Option.exists(
+    Option.all({ lane, verdict: Option.fromUndefinedOr(accepted.get(unit)) }),
+    ({ lane: found, verdict }) => headMatches(verdict.head, found.head),
+  )
+
 /**
- * The Rifts a land takes: `{ unit, path }` as given; a name, its one lane (none or two: the call names them and the
- * `{ unit, path }` form, never picks); no units, every unit the run tables show ready with one lane. A lane
- * `orchestrate lane` made that is off its branch is refused with the fix; an unmarked one off its name's branch lands,
- * with a warning, as before the one-lane rule. A named unit the run tables show in another state than `ready` lands
- * with a warning.
+ * The Rifts a land takes: default lands every unit with an accepted verdict at its current lane head (refusing when
+ * awaiting-verify units lack an accepted verdict); named units are refused whenever any lacks an accepted verdict at
+ * its current lane head (unverified, `changes`, or new commits after verify). A lane `orchestrate lane` made that is
+ * off its branch is refused with the fix; an unmarked one off its name's branch lands with a warning.
  */
-export const resolveLand = (input: OrchestrateInput, runs: ReadonlyArray<Run>, lanes: ReadonlyArray<Lane>, workrift: boolean): Resolved => {
+export const resolveLand = (
+  input: OrchestrateInput,
+  runs: ReadonlyArray<Run>,
+  lanes: ReadonlyArray<Lane>,
+  workrift: boolean,
+  accepted: ReadonlyMap<string, AcceptedVerdict> = new Map(),
+): Resolved => {
   const asked = Option.getOrElse(Option.filter(Option.fromUndefinedOr(input.units), Arr.isReadonlyArrayNonEmpty), () => [])
   const strays = (rifts: ReadonlyArray<UnitRift>): ReadonlyArray<string> =>
     rifts.flatMap((rift) => Option.toArray(Option.flatMap(Arr.findFirst(lanes, (lane) => samePath(lane.path, rift.path)), (lane) => strayWarning(rift.unit, lane, workrift))))
   if (asked.length === 0) {
-    const ready = readyWithLane(runs, lanes, workrift)
-    if (ready.length === 0) return { nothing: nothingToLand(runs) }
+    const ready = acceptedWithLane(runs, lanes, workrift, accepted)
+    if (ready.length === 0) {
+      const awaiting = awaitingVerifyWithLane(runs, lanes, workrift, accepted)
+      if (awaiting.length > 0) return { refused: unverifiedRefusal(awaiting) }
+      return { nothing: nothingToLand(runs) }
+    }
     const rifts = ready.flatMap((unit) => kept(lanesOf(unit, lanes, workrift)).map((lane) => ({ unit, path: lane.path })))
     return { rifts, warnings: strays(rifts) }
   }
-  const rifts: Array<UnitRift> = []
-  for (const each of asked) {
-    if (!Predicate.isString(each)) {
-      // A workspace named by its path lands as given, unless it is a marked lane off its branch.
-      const reused = Arr.findFirst(lanes, (lane) => samePath(lane.path, each.path) && Option.isSome(reusedOf(lane)))
-      if (Option.isSome(reused)) return { refused: reusedRefusal(each.unit, reused.value) }
-      rifts.push(each)
-      continue
+  const resolvedEach = resolveNamedLand(asked, lanes, workrift, accepted)
+  if ("refused" in resolvedEach) return resolvedEach
+  return { rifts: resolvedEach.rifts, warnings: strays(resolvedEach.rifts) }
+}
+
+const resolveOneLand = (
+  each: LandUnit,
+  lanes: ReadonlyArray<Lane>,
+  workrift: boolean,
+  accepted: ReadonlyMap<string, AcceptedVerdict>,
+): { readonly rift: UnitRift; readonly verified: boolean } | { readonly refused: string } => {
+  if (!Predicate.isString(each)) {
+    const matched = Arr.findFirst(lanes, (lane) => samePath(lane.path, each.path))
+    if (Option.exists(matched, (lane) => Option.isSome(reusedOf(lane)))) {
+      return { refused: reusedRefusal(each.unit, Option.getOrThrow(matched)) }
     }
-    const found = lanesOf(each, lanes, workrift)
-    const first = Arr.head(found)
-    if (Option.isNone(first)) return { refused: `orchestrate: no workspace of the base reads as ${each}. Name its workspace: ${landCallOf([{ unit: each, path: "<its workspace>" }])}.` }
-    const own = kept(found)
-    const only = Arr.head(own)
-    if (Option.isNone(only)) return { refused: reusedRefusal(each, first.value) }
-    if (own.length > 1) return { refused: lanesRefusal(each, own) }
-    rifts.push({ unit: each, path: only.value.path })
+    return { rift: each, verified: isAcceptedAtLane(each.unit, matched, accepted) }
   }
-  const warnings = rifts.flatMap((rift) => Option.toArray(Option.map(Option.filter(stateOf(rift.unit, runs), (state) => state !== "ready"), (state) => warningOf(rift.unit, state))))
-  return { rifts, warnings: [...strays(rifts), ...warnings] }
+  const found = lanesOf(each, lanes, workrift)
+  const first = Arr.head(found)
+  if (Option.isNone(first)) return { refused: `orchestrate: no workspace of the base reads as ${each}. Name its workspace: ${landCallOf([{ unit: each, path: "<its workspace>" }])}.` }
+  const own = kept(found)
+  const only = Arr.head(own)
+  if (Option.isNone(only)) return { refused: reusedRefusal(each, first.value) }
+  if (own.length > 1) return { refused: lanesRefusal(each, own) }
+  return { rift: { unit: each, path: only.value.path }, verified: isAcceptedAtLane(each, only, accepted) }
+}
+
+const resolveNamedLand = (
+  asked: ReadonlyArray<LandUnit>,
+  lanes: ReadonlyArray<Lane>,
+  workrift: boolean,
+  accepted: ReadonlyMap<string, AcceptedVerdict>,
+): { readonly rifts: ReadonlyArray<UnitRift> } | { readonly refused: string } => {
+  const rifts: Array<UnitRift> = []
+  const unverified: Array<string> = []
+  for (const each of asked) {
+    const one = resolveOneLand(each, lanes, workrift, accepted)
+    if ("refused" in one) return one
+    if (!one.verified) unverified.push(one.rift.unit)
+    rifts.push(one.rift)
+  }
+  if (unverified.length > 0) return { refused: unverifiedRefusal(Arr.dedupe(unverified)) }
+  return { rifts }
 }
 
 // ── The answers ──
@@ -543,11 +593,8 @@ export const roundIn = (unit: string, runs: ReadonlyArray<Run>): Option.Option<n
     Option.map(Arr.findFirst(run.units, (each) => each.unit === unit), (each) => Option.getOrElse(Option.filter(Option.map(Option.fromUndefinedOr(each.round), Number), (n) => Number.isInteger(n) && n > 0), () => 1)),
   )
 
-/** A land's answer: its warnings, the work tool's land text, then the verify to make. */
-export const landAnswer = (warnings: ReadonlyArray<string>, text: string): string => [...warnings, text, LAND_NEXT].join("\n")
-
-/** A land's last line: the verify of main, when it is due. */
-export const LAND_NEXT = `orchestrate: next: ${VERIFY_CALL} once a verify of main is due, at ${VERIFY_EVERY} lands or ${VERIFY_MAX_AGE_MS / 3_600_000} h after the last one (a warning line says when), then the subagent call it answers.`
+/** A land's answer: its warnings and the work tool's land text (no post-land verify prompt). */
+export const landAnswer = (warnings: ReadonlyArray<string>, text: string): string => [...warnings, text].join("\n")
 
 /** How a verify's head was chosen. */
 export type HeadChosen = "given" | "origin"
@@ -575,23 +622,35 @@ export interface Next {
 }
 
 /**
- * The one next step, from the derived run tables, the lanes and the default branch since the last verify: a land of
- * the units ready with a lane; else the verify of main when it is due; else the wait for the units implementing;
- * else none.
+ * The one next step, from the derived run tables, the lanes, and accepted verdicts: land accepted units; else verify
+ * units awaiting verify; else wait for units implementing; else none.
  */
-export const nextOf = (runs: ReadonlyArray<Run>, lanes: ReadonlyArray<Lane>, workrift: boolean, since: Option.Option<MainSince> = Option.none(), now = 0): Next => {
-  const ready = readyWithLane(runs, lanes, workrift)
-  if (ready.length > 0) return { line: `next: ${landCallOf([])} (ready with a lane: ${ready.join(", ")}).`, input: Option.some({ action: "land" }) }
-  const due = Option.filter(since, (each) => isDue(each, now))
-  if (Option.isSome(due)) return { line: `next: ${VERIFY_CALL} (${landsWords(due.value.lands)} on ${due.value.branch} since the last verify).`, input: Option.some({ action: "verify" }) }
+export const nextOf = (
+  runs: ReadonlyArray<Run>,
+  lanes: ReadonlyArray<Lane>,
+  workrift: boolean,
+  accepted: ReadonlyMap<string, AcceptedVerdict> = new Map(),
+): Next => {
+  const landable = acceptedWithLane(runs, lanes, workrift, accepted)
+  if (landable.length > 0) return { line: `next: ${landCallOf([])} (accepted at head: ${landable.join(", ")}).`, input: Option.some({ action: "land" }) }
+  const waiting = awaitingVerifyWithLane(runs, lanes, workrift, accepted)
+  if (waiting.length > 0)
+    return {
+      line: `next: ${verifyUnitsCallOf(waiting)} (awaiting verify: ${waiting.join(", ")}).`,
+      input: Option.some({ action: "verify", units: waiting }),
+    }
   const implementing = unitsIn(runs, "implement")
   if (implementing.length > 0) return { line: `next: wait for the hand-backs of ${implementing.join(", ")} (implementing).`, input: Option.none() }
-  return { line: "next: none (no unit is ready with a lane or implementing, and no verify is due).", input: Option.none() }
+  return { line: "next: none (no unit is accepted, awaiting verify, or implementing).", input: Option.none() }
 }
 
 /** The one next line (`nextOf`'s). */
-export const nextLine = (runs: ReadonlyArray<Run>, lanes: ReadonlyArray<Lane>, workrift: boolean, since: Option.Option<MainSince> = Option.none(), now = 0): string =>
-  nextOf(runs, lanes, workrift, since, now).line
+export const nextLine = (
+  runs: ReadonlyArray<Run>,
+  lanes: ReadonlyArray<Lane>,
+  workrift: boolean,
+  accepted: ReadonlyMap<string, AcceptedVerdict> = new Map(),
+): string => nextOf(runs, lanes, workrift, accepted).line
 
 /** One lane as status says it: its path, branch and purpose, and the flag of a lane that was reused. */
 const oneLaneText = (lane: Lane, workrift: boolean): string =>
@@ -620,19 +679,26 @@ const laneText = (found: ReadonlyArray<Lane>, workrift: boolean): string =>
       }),
   })
 
-/** Status: the verify-due line when one is due, each run's units with their states and, for an open one, its lane; then the one next call. */
-export const statusAnswer = (runs: ReadonlyArray<Run>, lanes: ReadonlyArray<Lane>, workrift: boolean, since: Option.Option<MainSince> = Option.none(), now = 0): string => {
+/** Status: each run's units with their states (legacy `ready` shown as `verify`) and, for an open one, its lane; then the one next call. */
+export const statusAnswer = (
+  runs: ReadonlyArray<Run>,
+  lanes: ReadonlyArray<Lane>,
+  workrift: boolean,
+  accepted: ReadonlyMap<string, AcceptedVerdict> = new Map(),
+): string => {
   const held = runs.filter((run) => run.units.length > 0)
-  const due = Option.toArray(Option.flatMap(since, (each) => dueWarning(each, now)))
-  // No open unit: a due verify is still the next call.
-  if (held.length === 0) return [...due, NO_UNITS, ...due.map(() => nextLine([], [], workrift, since, now))].join("\n")
+  if (held.length === 0) return NO_UNITS
+  const stateLabel = (unit: RunUnit): string => {
+    const state = normalizeState(unit.state)
+    if (state === "verify" && accepted.has(unit.unit)) return "verify (accepted)"
+    return state
+  }
   return [
-    ...due,
     ...held.flatMap((run) => [
       `orchestrate: run ${run.name}:`,
-      ...run.units.map((unit) => [`- ${unit.unit}: ${unit.state}`, ...Arr.filter([unit], isOpen).map((open) => laneText(lanesOf(open.unit, lanes, workrift), workrift))].join(" · ")),
+      ...run.units.map((unit) => [`- ${unit.unit}: ${stateLabel(unit)}`, ...Arr.filter([unit], isOpen).map((open) => laneText(lanesOf(open.unit, lanes, workrift), workrift))].join(" · ")),
     ]),
-    nextLine(held, lanes, workrift, since, now),
+    nextLine(held, lanes, workrift, accepted),
   ].join("\n")
 }
 
@@ -674,68 +740,8 @@ export interface Merge {
   readonly subject: string
 }
 
-/** The default branch since the last verify: its name, the lands on it since (`landsOf`), and the base they count from. */
-export interface MainSince {
-  readonly branch: string
-  readonly head: string
-  readonly base: string
-  readonly lands: number
-  /** The last verify; none: none is recorded, and the base is the fifth first-parent merge before the head. */
-  readonly last: Option.Option<Verified>
-}
-
-/** How many first-parent merges back the first verify starts, with none recorded. */
-export const FIRST_VERIFY_BACK = VERIFY_EVERY
-
-/**
- * Where the default branch's verify counts from: the last verified head; with none, the fifth first-parent merge
- * before the head (`newest` holds the head's newest merges, newest first, at least `FIRST_VERIFY_BACK + 1` when it
- * has them), else the first parent of the oldest one, else the head itself.
- */
-export const verifyBaseOf = (head: string, last: Option.Option<Verified>, newest: ReadonlyArray<Merge>): string =>
-  Option.match(last, {
-    onSome: (verified) => verified.head,
-    onNone: () =>
-      Option.getOrElse(
-        Option.orElse(
-          Option.map(Arr.get(newest, FIRST_VERIFY_BACK), (merge) => merge.sha),
-          () => Option.map(Arr.last(newest), (merge) => merge.parent),
-        ),
-        () => head,
-      ),
-  })
-
-/** Whether a request's head (7 to 40 hex) is one of a range's commits (full names, `MainLine.between`). */
-export const inRange = (commits: ReadonlyArray<string>, head: string): boolean => commits.some((commit) => commit.startsWith(head))
-
-/**
- * The lands on the default branch since the last verify: the units whose request head the range holds, which counts a
- * fast-forward land (no merge commit) like a merge, or the first-parent merges when they are more (a land with no unit dir).
- */
-export const landsOf = (merges: number, units: number): number => Math.max(merges, units)
-
-/** Whether a verify of main is due: `VERIFY_EVERY` lands since the last one, or one land and the last is `VERIFY_MAX_AGE_MS` old. */
-export const isDue = (since: MainSince, now: number): boolean =>
-  since.lands >= VERIFY_EVERY || (since.lands >= 1 && Option.exists(since.last, (last) => now - last.at >= VERIFY_MAX_AGE_MS))
-
 /** `count` and its noun, singular for one. */
 const counted = (count: number, noun: string): string => `${count} ${noun}${"s".repeat(Number(count !== 1))}`
-
-const mergesWords = (count: number): string => counted(count, "merge")
-
-const landsWords = (count: number): string => counted(count, "land")
-
-/** The line a land's and a status's answer start with when a verify is due; none when it is not. */
-export const dueWarning = (since: MainSince, now: number): Option.Option<string> =>
-  Option.liftPredicate(since, (each) => isDue(each, now)).pipe(
-    Option.map(
-      (due) =>
-        `orchestrate: ${landsWords(due.lands)} on ${due.branch} since the last verify (${Option.match(due.last, {
-          onNone: () => `none recorded; counted from ${due.base.slice(0, 7)}, the fifth merge back`,
-          onSome: (last) => `${last.head.slice(0, 7)}, ${Math.floor(Math.max(0, now - last.at) / 3_600_000)} h ago`,
-        })}): ${VERIFY_CALL}.`,
-    ),
-  )
 
 // ── A unit's files ──
 
@@ -797,128 +803,6 @@ export const findingsBeside = (batch: string): string => batch.replace(/\.md$/, 
 /** The newest of the verifies, by when their verdict was written. */
 export const newestVerified = (verifies: ReadonlyArray<Verified>): Option.Option<Verified> =>
   Arr.reduce(verifies, Option.none<Verified>(), (found, each) => Option.orElse(Option.filter(found, (best) => best.at >= each.at), () => Option.some(each)))
-
-/** The `changes` verdict a land of the unit leaves open: its newest findings say `changes` and are not older than its newest request. */
-export const openChanges = (files: UnitFiles): Option.Option<string> =>
-  Option.flatMap(files.findings, (findings) =>
-    Option.liftPredicate(
-      findings.path,
-      () => Option.contains(findings.verdict, "changes") && findings.round >= Option.getOrElse(Option.map(files.request, (request) => request.round), () => 0),
-    ),
-  )
-
-/** The warning a land of a unit with a `changes` verdict open starts with; it lands. */
-export const changesWarningOf = (unit: string, round: number, path: string): string =>
-  `orchestrate: warning: ${unit} lands with r${round}'s changes verdict open (${path}).`
-
-/** The land's warnings for the open `changes` verdicts of the units' files. */
-export const changesWarnings = (files: ReadonlyArray<UnitFiles>): ReadonlyArray<string> =>
-  files.flatMap((each) =>
-    Option.toArray(
-      Option.flatMap(openChanges(each), (path) => Option.map(each.findings, (findings) => changesWarningOf(each.unit, findings.round, path))),
-    ),
-  )
-
-// ── A verify of main ──
-
-/** The batch a verify of main at `head` is: `batch-main-<short head>`, its verifier `verifier batch-main-<short> r1`. */
-export const mainVerifyName = (head: string): string => `batch-main-${head.slice(0, 7)}`
-
-/** A unit a verify's range holds: its dir, the round of its request, its spec and its request. */
-export interface RangeUnit {
-  readonly unit: string
-  readonly dir: string
-  readonly round: number
-  readonly spec: string
-  readonly request: string
-}
-
-/** What a verify of main covers: its name, base and head (full), the merges between them, its units, and the fleet's heads when set. */
-export interface MainBatch {
-  readonly name: string
-  readonly base: string
-  readonly head: string
-  /** How the base was chosen: the last verified head, or the fifth merge back with none recorded. */
-  readonly last: Option.Option<Verified>
-  readonly merges: ReadonlyArray<Merge>
-  readonly units: ReadonlyArray<RangeUnit>
-  readonly heads: Option.Option<{ readonly dotfiles: string; readonly fork: string }>
-}
-
-/**
- * The batch file a verify of main writes: `<run dir>/verify-main-<short>/batch-main-<short>.md`, the `<batch>.md` beside its
- * findings that git/fleet.ts `batchFileOf` reads when the verdict is accepted.
- */
-export const mainBatchPathOf = (runDir: string, name: string): string => `${runDir.replace(/\/+$/, "")}/verify-${name.replace(/^batch-/, "")}/${name}.md`
-
-/** The findings its verifier writes beside it. */
-export const mainFindingsPathOf = (batchFile: string): string => batchFile.replace(/\.md$/, "-findings.md")
-
-/** The batch file's text: `Base:` and `Head:` full, the fleet's `Heads:` line when set, the merges between them, and each unit in the range. */
-export const mainBatchText = (batch: MainBatch): string =>
-  [
-    `# ${batch.name}`,
-    "",
-    `Base: ${batch.base}`,
-    `Head: ${batch.head}`,
-    ...Option.toArray(Option.map(batch.heads, (heads) => `Heads: dotfiles=${heads.dotfiles} fork=${heads.fork}`)),
-    "",
-    Option.match(batch.last, {
-      onSome: (last) => `The base is the last verified head (${last.file}).`,
-      onNone: () => "No verify is recorded in the run dirs: the base is the fifth first-parent merge before the head.",
-    }),
-    "",
-    `## Merges (${batch.merges.length}, first parent, newest first)`,
-    "",
-    ...Arr.match(batch.merges, { onEmpty: () => ["- none"], onNonEmpty: (merges) => merges.map((merge) => `- ${merge.sha.slice(0, 10)} ${merge.subject}`) }),
-    "",
-    `## Units (${batch.units.length})`,
-    "",
-    ...Arr.match(batch.units, {
-      onEmpty: () => ["- none: no unit's request head is in the range"],
-      onNonEmpty: (units) => units.map((unit) => `- ${unit.unit} r${unit.round}: unit dir ${unit.dir}, spec ${unit.spec}, request ${unit.request}`),
-    }),
-    "",
-  ].join("\n")
-
-/**
- * The run dir a verify of main writes into: the one that holds a unit in its range; with none or several, the first
- * run kept outside a checkout's `tmp/orchestrate` (an `orchestrate.dir`), else the first run.
- */
-export const mainRunDirOf = (runDirs: ReadonlyArray<string>, units: ReadonlyArray<RangeUnit>): Option.Option<string> => {
-  const holding = runDirs.filter((dir) => units.some((unit) => unit.dir.startsWith(`${dir.replace(/\/+$/, "")}/`)))
-  if (holding.length === 1) return Arr.head(holding)
-  return Option.orElse(
-    Arr.findFirst(runDirs, (dir) => !dir.includes("/tmp/orchestrate/")),
-    () => Arr.head(runDirs),
-  )
-}
-
-/** A verify of main's answer: what it covers, where its batch file is, its Rift, and the one subagent call last. */
-export const mainVerifyAnswer = (batch: MainBatch, file: Option.Option<string>, lane: Lane, made: boolean, chosen: HeadChosen): string =>
-  [
-    `orchestrate: verify ${batch.name}: main ${batch.base.slice(0, 7)}..${batch.head.slice(0, 7)} (${Option.match(batch.last, {
-      onSome: (last) => `since the last verified head, ${last.file}`,
-      onNone: () => "no verify recorded: from the fifth first-parent merge before the head",
-    })}), ${mergesWords(batch.merges.length)}, ${counted(batch.units.length, "unit")}.`,
-    Option.match(file, {
-      onSome: (path) => `Batch file written: ${path}.`,
-      onNone: () => "No run dir is known, so no batch file was written; the verifier reads the range above.",
-    }),
-    `Its checkout: ${lane.path}, detached at ${lane.head} (${Match.value(chosen).pipe(
-      Match.when("given", () => "the head you gave"),
-      Match.orElse(() => "origin's default branch head, read now"),
-    )})${Match.value(made).pipe(
-      Match.when(true, () => "; made now."),
-      Match.orElse(() => "; it existed, so nothing was made."),
-    )}`,
-    `Start its verifier, in that checkout: subagent({ agent: "verifier", description: "verifier ${batch.name} r1", prompt: ${quote(
-      Option.match(file, {
-        onSome: (path) => `Verify ${batch.name}: the batch file ${path}. Write your findings beside it, ${mainFindingsPathOf(path)}. ${CLOSING}`,
-        onNone: () => `Verify ${batch.name}: main ${batch.base}..${batch.head}. ${CLOSING}`,
-      }),
-    )}, background: true }).`,
-  ].join("\n")
 
 // ── Candidate verify & per-unit verdicts ──
 
