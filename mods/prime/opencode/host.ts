@@ -19,7 +19,6 @@ import { killJob, readJobs } from "./jobs.ts"
 import { readPaneAgents } from "./pane-agent.ts"
 import { pendingLeader } from "../pending.ts"
 import { openPending } from "./pending.ts"
-import { queues } from "./queue.ts"
 import { shellTail, showShell } from "./shells.ts"
 import { cancelWake, readWakes } from "./wakes.ts"
 
@@ -45,7 +44,6 @@ export function host(
   const data = context.data
   // The rows, the dock's count and the hints all read the family; a token re-reads only its own message.
   const family = ownerRows(context)
-  const queue = queues(context, family)
   // The tab openTab asked for, until the dock takes it.
   const [wantedTab, setWantedTab] = createSignal<Option.Option<string>>(Option.none())
   return {
@@ -84,7 +82,6 @@ export function host(
     pending: (sessionID) => data.session.pending.list(sessionID),
     openPending: (sessionID, prompt) => void openPending(context, sessionID, prompt),
     wakes: (sessionID) => readWakes(context, sessionID),
-    queue: queue.read,
     familyIDs: (sessionID) => data.session.family(sessionID),
     // The same registry as the shells count, so a row waits on a shell exactly while the dock counts it.
     subagents: (sessionID) => family(data, sessionID, context.location),

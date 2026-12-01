@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import { Option } from "effect"
-import { dockShown, needsItem, trayModel, trayModelQueued, usageLabel } from "./chrome.ts"
+import { dockShown, trayModel, trayModelQueued, usageLabel } from "./chrome.ts"
 
-const none = { subagents: 0, shells: 0, jobs: 0, wakes: 0, monitors: 0, notices: 0, needsYou: 0 }
+const none = { subagents: 0, shells: 0, jobs: 0, wakes: 0, monitors: 0, notices: 0 }
 
 describe("the tray's model with a switch queued", () => {
   const current = trayModel({ providerID: "anthropic", modelID: "claude-opus-5-5", variant: "high" })
@@ -30,7 +30,7 @@ describe("the tray's usage", () => {
 })
 
 describe("the dock's count line", () => {
-  test("is not drawn with no subagent, shell, running job, wake, monitor, unread notice or item that needs the owner", () => {
+  test("is not drawn with no subagent, shell, running job, wake, monitor, or unread notice", () => {
     expect(dockShown(none)).toBe(false)
   })
 
@@ -41,14 +41,5 @@ describe("the dock's count line", () => {
     expect(dockShown({ ...none, wakes: 1 })).toBe(true)
     expect(dockShown({ ...none, monitors: 1 })).toBe(true)
     expect(dockShown({ ...none, notices: 1 })).toBe(true)
-    expect(dockShown({ ...none, needsYou: 1 })).toBe(true)
-  })
-})
-
-describe("the dock's item for what needs the owner", () => {
-  test("counts the queue's items that need the owner; nothing while none does", () => {
-    expect(needsItem(0)).toEqual(Option.none())
-    expect(needsItem(1)).toEqual(Option.some("1 needs you"))
-    expect(needsItem(2)).toEqual(Option.some("2 need you"))
   })
 })

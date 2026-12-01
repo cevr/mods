@@ -3,8 +3,6 @@
 // from OpenCode's plugin context, handing the host's values over as they are,
 // so every read stays reactive inside a Solid computation.
 import type { PaneWorkerView } from "@dotfiles/opencode-pane-agent/worker"
-import type { Live } from "@dotfiles/opencode-queue/board"
-import type { Item } from "@dotfiles/opencode-queue/item"
 import type { Family } from "@dotfiles/opencode-subagents/family"
 import type { RGBA } from "@opentui/core"
 import type { Option } from "effect"
@@ -62,13 +60,6 @@ export type Overlay = {
   readonly messages: ReadonlyArray<{ readonly messageID: string; readonly row: number }>
   /** Scrolls the transcript so the message's first row is the viewport's top row. */
   readonly reveal: (messageID: string) => void
-}
-
-/** A root session's queue (the queue mod's), with the live state of each of its subagents, by session id. */
-export type QueueReading = {
-  readonly root: string
-  readonly items: ReadonlyArray<Item>
-  readonly live: ReadonlyMap<string, Live>
 }
 
 /** A key the dock binds: what it does, in the host's key syntax (`ctrl+d`); a run that answers false hands the key on. */
@@ -130,12 +121,6 @@ export interface Host {
   jobs(sessionID: Accessor<Option.Option<string>>): Accessor<Option.Option<Jobs>>
   /** Stops one of the session's running jobs; its end letter still wakes the session: why not, or none once asked. */
   killJob(sessionID: string, id: string): Promise<Option.Option<string>>
-  /**
-   * The queue of the root of the session the accessor names, kept current
-   * while the calling component lives; none until the first reading, with no
-   * session, or while no queue plugin answers.
-   */
-  queue(sessionID: Accessor<Option.Option<string>>): Accessor<Option.Option<QueueReading>>
   /** Every session of the session's family. */
   familyIDs(sessionID: string): ReadonlyArray<string>
   /** The session's family as the subagent rows read it. */
