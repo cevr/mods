@@ -49,6 +49,16 @@ export function countLine(window: Window<unknown>, child: boolean): string {
   return `${range} · ${around}${tail}`
 }
 
+/** The lines a tab of `rows` rows takes: up to CAP of them, and the line under them once more lie beyond. */
+export const linesOf = (rows: number): number => Math.min(rows, CAP) + Number(rows > CAP)
+
+/**
+ * The lines the dock's rows take, whichever tab shows them and whether the dock holds the keys or not: as many as
+ * its tallest tab's (`counts`, each tab's rows), so moving through the tabs moves nothing above the dock. It
+ * changes only when the tallest tab's rows do.
+ */
+export const dockHeight = (counts: ReadonlyArray<number>): number => Math.max(0, ...counts.map(linesOf))
+
 /**
  * A terminal narrower than this draws no rows. A portrait phone measures
  * about 40 to 55 columns, where each row would truncate to its role and unit.

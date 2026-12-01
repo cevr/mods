@@ -439,17 +439,41 @@ shell running, or a wake or monitor pending. With all four at zero it is not
 drawn at all (no row, no blank), and it comes back with the first one;
 an unread notice keeps it too.
 
-Beneath it, one row per subagent (`mods/subagents`) names the orchestrate
-step it runs by the role's noun, as the skill and the agents name it, not a
-gerund: the state is the leading diamond, so `implementing` beside a done
-diamond would contradict it. A worker started before the guard routed by
-the description reads as the role its description names, the role word
-dropped from the unit; any other worker reads `worker`:
+Beneath it, one row per orchestrate unit the family's subagents work
+(`mods/prime/units.ts`): a subagent's description in the skill's form,
+`<role> <unit> r<N> — <purpose> (lane: <path>)`, names its unit and lane;
+any other description is a unit of its own, named by the description. The
+row reads the unit's name, its track from new to landed (`●` the stages
+passed, `◆` the one it is at, `○` those ahead, each mark in its stage's
+column on every row), the stage's word, `×N` while N agents work it, then
+what its newest agent does and how long; never a role or a model, which the
+opened unit shows:
 
 ```
-◈ implementor opus  pkg-lower                  (was: ◈ worker opus  pkg-lower implementor)
-◈ verifier    opus  closure-flake r1 (Opus)    (was: ◈ worker opus  closure-flake verifier r1 (Opus))
+dock-routes       ●──◆──○──○  build  ×2  running bun test · 1m 12s
+batch-7           ●──●──◆──○  verify     reading the batch · 40s
+Explore parser 1  ●──◆──○──○  build      reading parser 1 · 12s
 ```
+
+The stage comes from the dock's own data: `build` while an implementor or
+worker works or waits on it, `verify` while a verifier does, `new` while
+its only agent is latched, and `landed` once its lane landed (the root's
+completed `orchestrate`, `work` or `rift` land calls, whose metadata names
+each workspace pushed, after its last agent ended). A unit with no live agent
+that has not landed stays at its last stage, dimmed. There is no `landing`
+stage: nothing the dock reads says a land is under way. Landed units hide
+until ctrl+o, with the dock holding the keys on its Subagents tab, shows them
+(the hint line names it: `Ctrl+O show landed`), and again hides them.
+Narrower, the track goes first (once the row cannot keep eight cells of the
+update and its age), then the update, then the line is cut at its end. Inside
+a subagent the mark column `› ` marks the unit of the one shown, and that
+unit's row stays while the dock's line is not drawn.
+
+The rows take as many lines as the dock's tallest tab (each tab's rows up to
+six, and the line under them past that; `dockHeight` in `mods/prime/rows.ts`),
+whichever tab shows and whether the dock holds the keys or not, a shorter
+tab padded with blank lines under it: moving through the tabs, the caret
+entering or leaving and ctrl+o at the limit move nothing above the dock.
 
 At most six rows show; the line under them counts the rest
 (`+33 more · ↓ to see all`). The mouse wheel or a trackpad over the rows
@@ -457,7 +481,7 @@ scrolls them in place, a row a step, the strip keeping its height, and the
 line then says where you are (`7–12 of 39 · 6 above, 27 below · ↓ to see
 all`). The wheel there never scrolls the transcript, and the wheel over the
 transcript never scrolls the rows. The place holds while rows tick and change
-state, a row that leaves while scrolled keeps the window full, a click opens
+state, a row that leaves while scrolled (a unit landing) keeps the window full, a click opens
 the row it shows, and the rows start at the top again whenever they hide and
 come back (`windowed`, `scrolled` and `countLine` in `mods/prime/rows.ts`).
 
@@ -474,13 +498,13 @@ is read over the wake mod's `jobs` RPC on the same `changed` event and poll.
 The dock's line is also its tab line. ↓ on an empty prompt (the cursor on
 its last line, no history to walk) gives the dock the keys: the caret is an
 underline under the active tab's label or under a row's first words (a
-subagent's agent name), in their own colours, never a fill and never a column
+unit's name), in their own colours, never a fill and never a column
 of its own (`tui/words.tsx`), and the hints name the keys of
 what it is on on a line the dock already draws: the line under the rows
 (`+4 more`, `5 of 10`) when there is one, else the tab line's right end, cut
 at their end before any tab gives way. Nothing moves when the dock takes the
 keys: its height and every cell's character, ground and colour stay as they were, the underline the one change
-(`cmd/prime/prime-dock-still.sim.test.tsx`). ←/→ move between the tabs (Subagents, Shells, then Queue,
+(`cmd/prime/prime-dock-still.sim.test.tsx`). ←/→ move between the tabs (Subagents, Shells, then
 Jobs, Wakes and Monitors where the line counts them), the rows under the
 line switching with them; ↓ moves the caret onto the rows and down them, ↑
 back up to the tab line and on to the prompt; Escape returns to the prompt
@@ -496,8 +520,8 @@ keys (Escape, a typed key) (`dock.ts` `opened`;
 `cmd/prime/prime-dock-narrow.sim.test.tsx`).
 
 ```
- ◆ [5 subagents]  ·  2 shells  ·  1 wake · 1 monitor   Down rows · ←/→ tabs · Esc back
- ◆ implementor gpt  Corpus HP r1  Porting Corpus HP · 12s
+ ◆ [5 subagents]  ·  2 shells  ·  1 wake · 1 monitor   Down rows · Ctrl+O show landed · ←/→ tabs · Esc back
+ corpus-hp  ●──◆──○──○  build  ×2  Porting Corpus HP · 12s
  ...
 
  ◆ 5 subagents  ·  2 shells  ·  1 wake · 1 monitor   Enter output · Ctrl+D kill · ←/→ tabs · Esc back
@@ -511,9 +535,8 @@ Each tab shows the dock's row limit (six) at a time; past it the window
 follows the caret and the line under the rows says where (`5 of 10`), or how
 many more (`+4 more · ↓ to see all`, the way down giving its place to the
 hints while the dock holds the keys). On a
-row: a subagent opens with Enter and a running one interrupts with ctrl+d;
-a shell shows its output with Enter and dies with ctrl+d; the Queue tab
-answers an item with Enter (ctrl+o opens a linked subagent's session); the
+row: a unit opens its newest agent with Enter and a running one interrupts
+with ctrl+d; a shell shows its output with Enter and dies with ctrl+d; the
 Jobs tab lists the session's jobs, running first, then those that ended in
 the last 30 minutes (the id, the note, the command, its state, `running`,
 `exited 2`, `killed`, `timed out`, `lost`, and how long it ran), the caret's
@@ -1866,12 +1889,9 @@ transcript, so the queue is kept in a store, not read from parts. Its one
 option is `dir`, default `$XDG_STATE_HOME/opencode-queue`. A deleted
 session's queue goes.
 
-The owner reads the queue in Prime's Queue tab (`mods/prime/tui/queue.tsx`),
-one of the dock's tabs under the composer once the queue RPC answers. The
-dock counts it (`4 queued, 1 needs you`, the second part in the warning
-colour); `/queue` (or `/ledger`) and a click on the count give the dock the
-keys on the tab. It draws `plan.ts`'s projection, one line each, in the
-dock's row limit (the window following the caret):
+The dock has no Queue tab and no `/queue` command: it shows only how many
+items need the owner (`1 needs you`, in the warning colour, on its line).
+`plan.ts`'s projection, one line each, is what the Queue tab drew:
 
 ```
 ! Close old Claude panes · needs you
@@ -1886,10 +1906,7 @@ dock's row limit (the window following the caret):
 An item that waits on another, or that one of another's outcomes leads to,
 nests under it; the rest stand at the left in the board's order. `after …`
 names what an item waits on besides the item it is drawn under. Each item is
-drawn once, a cycle from its first item. ↑/↓ move the caret between items;
-Enter answers the caret's item in the host's question form, ctrl+o opens a
-linked subagent's session.
-`tests/queue-panel.test.ts` runs `scenarios/queue-panel.ts` for it.
+drawn once, a cycle from its first item.
 
 The TUI plugin appends the Queue section to `sidebar.content`. It is not
 installed: `scripts/daily.ts` leaves it out of `cli.json` (the owner found the
@@ -1930,8 +1947,8 @@ The model, in the domain files at `mods/queue`'s root:
   `UnknownState`, `DuplicateItem`, `UnknownItem` or `UnclearChange`. A change
   that leaves the list as it is records nothing.
 - Values: an item and its checks (`item.ts`), the board the sidebar draws
-  (`board.ts`), the plan the Queue tab draws and the dock's count
-  (`plan.ts`), the tool's text (`description.ts`).
+  (`board.ts`), the plan (`plan.ts`), the dock's count of what needs the
+  owner, the tool's text (`description.ts`).
 - Handler: `QueueModel` (`model.ts`), which serializes a session's changes and
   stores the folded list with the next revision.
 - Contract: `QueueStore` in `service.ts`, with what every implementation owes

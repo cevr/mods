@@ -64,18 +64,18 @@ describe.skipIf(!fork)("a waiting subagent's wait ends with no notice (OPENCODE_
   test("while its shells run, its row waits and the dock counts it", kept.test(() => {
     expect(dock(frames["waiting-rows"])).toEqual({
       count: "◆ 1 subagent  ·  0 shells",
-      rows: [expect.stringMatching(/^◈ worker gpt  Run the proof  Waiting for the proof\. · \d+s$/)],
+      rows: [expect.stringMatching(/^Run the proof  ●──◆──○──○  build   Waiting for the proof\. · \d+s$/)],
     })
   }))
 
   test("the dock, Down giving it the keys, lists it as active, waiting, the caret on its row", kept.test(() => {
-    // One active row, in the waiting state: its still `◈`, with its time; the tab line counts it as the closed dock does.
+    // One active unit at build, waiting on its shells, with its time; the tab line counts it as the closed dock does.
     expect(panel(frames["waiting-panel"])).toEqual({
       tab: "◆ 1 subagent  ·  0 shells",
-      rows: [expect.stringMatching(/^◈ worker gpt  Run the proof  Waiting for the proof\. · \d+s$/)],
+      rows: [expect.stringMatching(/^Run the proof  ●──◆──○──○  build   Waiting for the proof\. · \d+s$/)],
     })
-    // The caret's highlight on that row.
-    expect(panelLit).toEqual([expect.stringMatching(/^◈ worker gpt  Run the proof  Waiting for the proof\. · \d+s$/)])
+    // The caret's underline on that row's name.
+    expect(panelLit).toEqual(["Run the proof"])
   }))
 
   test("killed through its handle, the proof wait sends no notice: the worker only ever heard of the short shell", kept.test(() => {

@@ -18,7 +18,7 @@ import {
   cost,
   dockShown,
   plural,
-  queueItem,
+  needsItem,
   splashAgent,
   splashModel,
   trayModel,
@@ -42,7 +42,6 @@ import { Words } from "./words.tsx"
 import { DockBody, useDockNav } from "./dock-nav.tsx"
 import { SubagentRows } from "./live.tsx"
 import { toneColor } from "./tone.ts"
-import { QUEUE_TAB } from "./queue.tsx"
 import { GUTTER } from "./transcript.tsx"
 
 /**
@@ -342,24 +341,20 @@ export function Dock(props: { host: Host; sessionID?: string }) {
   const subagentText = () => plural(subagents(), "subagent")
   const shellText = () => plural(shells(), "shell")
   const jobText = createMemo(() => jobItem(jobs()))
-  // The root session's queue: what is not done, how much of it needs the owner. A click opens the Queue tab.
+  // The root session's queue: how much of it needs the owner, as text. It has no count or tab in the dock.
   const queue = props.host.queue(() => Option.fromNullishOr(props.sessionID))
-  const queued = createMemo(() =>
-    Option.match(queue(), { onNone: () => ({ open: 0, needsYou: 0 }), onSome: (shown) => tally(board(shown.items, shown.live, TuiClock.now())) }),
+  const needsYou = createMemo(() =>
+    Option.match(queue(), { onNone: () => 0, onSome: (shown) => tally(board(shown.items, shown.live, TuiClock.now())).needsYou }),
   )
-  const queueText = createMemo(() => queueItem(queued()))
-  const [queueHover, setQueueHover] = createSignal(false)
+  const needsText = createMemo(() => needsItem(needsYou()))
   // The wake item takes what the row has left after the other items. The wakes are read
   // again every 2 seconds; a reading that says the same keeps the item, and draws nothing.
   const wake = keptMemo(() => {
     const reading = wakes()
     if (!reading) return undefined
     const job = Option.match(jobText(), { onNone: () => 0, onSome: (text) => DOCK_SEP.length + cellsOf(text) })
-    const queue = Option.match(queueText(), {
-      onNone: () => 0,
-      onSome: (item) => DOCK_SEP.length + cellsOf(item.text) + Option.match(item.needs, { onNone: () => 0, onSome: (needs) => 2 + cellsOf(needs) }),
-    })
-    const others = cellsOf(subagentText()) + DOCK_SEP.length * 2 + cellsOf(shellText()) + job + queue
+    const needs = Option.match(needsText(), { onNone: () => 0, onSome: (text) => DOCK_SEP.length + cellsOf(text) })
+    const others = cellsOf(subagentText()) + DOCK_SEP.length * 2 + cellsOf(shellText()) + job + needs
     return wakeItem(reading, (measured() ?? terminal().width - 2) - others)
   }, sameWakeItem)
   const sep = () => <span style={{ fg: theme().text.faint }}>{DOCK_SEP}</span>
@@ -373,7 +368,7 @@ export function Dock(props: { host: Host; sessionID?: string }) {
       wakes: entries.filter((entry) => entry.kind === "alarm").length,
       monitors: entries.filter((entry) => entry.kind === "monitor").length,
       notices: wakes()?.notices ?? 0,
-      queued: queued().open,
+      needsYou: needsYou(),
     })
   })
   // Each count is a tab of the dock, and a click on it gives the dock the keys there (Pressable, brighter under the
@@ -382,7 +377,6 @@ export function Dock(props: { host: Host; sessionID?: string }) {
     sessionID: () => Option.fromNullishOr(props.sessionID),
     wakeRows: (tab) => tabEntries(wakes(), tab).length,
     jobs: jobReading,
-    queue,
     tabs: () => {
       // A job that ended lately keeps a tab to read it in, its line drawn while the dock holds the keys.
       if (!shown() && jobsOf(jobReading()).length === 0) return []
@@ -390,7 +384,6 @@ export function Dock(props: { host: Host; sessionID?: string }) {
       return [
         HOME_TAB,
         SHELL_TAB,
-        ...Option.toArray(Option.map(queueText(), () => QUEUE_TAB)),
         ...Arr.filter([JOBS_TAB], () => Option.isSome(jobText()) || jobsOf(jobReading()).length > 0),
         ...wakeTabs,
       ]
@@ -403,10 +396,6 @@ export function Dock(props: { host: Host; sessionID?: string }) {
   const tabColor = (count: number) => {
     if (count > 0) return theme().text.feedback.success.base
     return theme().text.muted
-  }
-  const queueColor = () => {
-    if (queueHover()) return theme().text.base
-    return tabColor(0)
   }
   return (
     <box flexDirection="column" flexGrow={1} flexShrink={1}>
@@ -450,23 +439,15 @@ export function Dock(props: { host: Host; sessionID?: string }) {
           {sep()}
         </text>
         <Pressable host={props.host} lead="" text={shellText()} fg={tabColor(shells())} on={caretOn(SHELL_TAB)} shrink={0} press={() => props.host.openTab(SHELL_TAB)} />
-        <Show when={Option.getOrUndefined(queueText())}>
-          {(item) => (
+        <Show when={Option.getOrUndefined(needsText())}>
+          {(text) => (
             <>
               <text wrapMode="none" flexShrink={0}>
                 {sep()}
               </text>
-              <box
-                flexShrink={0}
-                onMouseOver={() => setQueueHover(true)}
-                onMouseOut={() => setQueueHover(false)}
-                onMouseUp={() => props.host.openTab(QUEUE_TAB)}
-              >
-                <text wrapMode="none">
-                  <Words text={item().text} fg={queueColor()} on={caretOn(QUEUE_TAB)} />
-                  <Show when={Option.getOrUndefined(item().needs)}>{(needs) => <span style={{ fg: theme().text.feedback.warning.base }}>{`, ${needs()}`}</span>}</Show>
-                </text>
-              </box>
+              <text wrapMode="none" flexShrink={0} fg={theme().text.feedback.warning.base}>
+                {text()}
+              </text>
             </>
           )}
         </Show>
@@ -528,17 +509,19 @@ export function Dock(props: { host: Host; sessionID?: string }) {
         </Show>
       </box>
       </Show>
-      {/* A row per subagent of the family under the count, sidebar open or closed; inside a subagent the one shown is
-          marked. While the dock holds the keys on another tab, that tab's rows show in their place; the subagent rows
-          stay mounted, so the caret knows them. */}
+      {/* A row per unit the family's subagents work under the count, sidebar open or closed; inside a subagent the
+          unit of the one shown is marked. While the dock holds the keys on another tab, that tab's rows show in their
+          place; the unit rows stay mounted, so the caret knows them. The rows take the lines of the tallest tab
+          (rows.ts `dockHeight`), whichever shows and whether the dock holds the keys or not, so moving through the tabs
+          moves nothing above; they all show while the dock line does, and in a subagent's view its own unit's row stays. */}
       <Show when={props.sessionID}>
         {(id) => (
-          <>
+          <box flexDirection="column" flexShrink={0} minHeight={nav.height()}>
             <box flexDirection="column" flexShrink={0} visible={nav.body() === HOME_TAB}>
-              <SubagentRows host={props.host} sessionID={id()} child={child()} caret={nav.subagentCaret} />
+              <SubagentRows host={props.host} sessionID={id()} child={child()} lined={shown() || nav.focused()} caret={nav.subagentCaret} />
             </box>
             <DockBody host={props.host} sessionID={id()} nav={nav} />
-          </>
+          </box>
         )}
       </Show>
     </box>

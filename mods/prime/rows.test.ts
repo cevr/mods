@@ -2,9 +2,18 @@
 // into view, and the line that says where they are. The rows themselves are
 // tested in mods/subagents.
 import { describe, expect, test } from "bun:test"
-import { compact, countLine, scrolled, windowed } from "./rows.ts"
+import { compact, countLine, dockHeight, scrolled, windowed } from "./rows.ts"
 
 const list = (length: number) => Array.from({ length }, (_, index) => `r${index + 1}`)
+
+describe("the dock's height", () => {
+  test("is its tallest tab's: its rows up to the cap, and the line under them past it; none with every tab empty", () => {
+    expect(dockHeight([3, 0, 5, 1])).toBe(5)
+    expect(dockHeight([2, 9])).toBe(7)
+    expect(dockHeight([0, 0])).toBe(0)
+    expect(dockHeight([])).toBe(0)
+  })
+})
 
 describe("the rows beneath the composer", () => {
   test("at the top, a list over the cap shows its first rows in order and counts the rest", () => {

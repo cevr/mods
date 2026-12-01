@@ -131,7 +131,7 @@ export default OpenCodeDriver.use(
           console.log("screenshot:", yield* ui.screenshot(name))
         })
       const waiting = (frame: string) =>
-        frame.split("\n").some((line) => line.includes(`◈ worker gpt  ${WORKER.description}  ${WAITING} · `))
+        frame.split("\n").some((line) => line.includes(`${WORKER.description}  ●──◆──○──○  build   ${WAITING} · `))
 
       // At All the parent's subagent call is a `✓ subagent · …` row (below All, `● Ran …`).
       const atAll = (frame: string) => /^ {2}\S subagent · /m.test(frame)

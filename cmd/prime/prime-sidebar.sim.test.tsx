@@ -43,7 +43,7 @@ const ASK = "Fix the money parser with one worker."
 const STARTED = "A worker is on it."
 const TITLE = "money worker"
 const WORKER = { id: "call_fix", description: "Fix money parsing", prompt: "Worker brief.", thought: "Check the money parser first." }
-const ROW = /^ [◇◈◆] worker gpt  Fix money parsing  /
+const ROW = /^ Fix money parsing  ●──◆──○──○  build   /
 
 const model: Model = ({ text: prompt, step }) => {
   // The worker thinks, then holds, so it runs throughout.
@@ -80,7 +80,7 @@ const play = (seed: number) => {
       const has = (shown: string) => (frame: ReadonlyArray<string>) => frame.join("\n").includes(shown)
       const running = has("◆ 1 subagent ")
       // The row once it shows the worker's thought.
-      const row = has(`worker gpt  ${WORKER.description}  ${WORKER.thought} · `)
+      const row = has(`${WORKER.description}  ●──◆──○──○  build   ${WORKER.thought} · `)
       // The sidebar titles the session in its own column, right of the transcript.
       const sidebar = (frame: ReadonlyArray<string>) => frame.some((line) => line.indexOf(TITLE) >= WIDE - SIDEBAR)
       yield* tui.type(ASK)

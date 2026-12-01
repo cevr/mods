@@ -136,7 +136,7 @@ export default OpenCodeDriver.use(
           writeFileSync(`${out}/${name}.json`, JSON.stringify(frame))
           console.log("screenshot:", yield* ui.screenshot(name))
         })
-      const latchedRow = (frame: string) => frame.split("\n").some((line) => /◇ worker \S+ +Check the export +pace · opens \d\d:\d\d · /.test(line))
+      const latchedRow = (frame: string) => frame.split("\n").some((line) => /Check the export +◆──○──○──○  new +pace · opens \d\d:\d\d · /.test(line))
 
       yield* ui.submit(ASK)
       // The call answered latched, the parent's turn went on, and the row reads latched.

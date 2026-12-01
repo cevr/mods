@@ -137,18 +137,24 @@ export default OpenCodeDriver.use(
         frame.split("\n").filter((line) => (typeof needle === "string" ? line.includes(needle) : needle.test(line))).length
 
       yield* ui.submit(ASK)
-      yield* until("rows-thinking", (frame) => frame.includes(STARTED) && rows(frame, /[◇◈◆] worker .+  Check the .+ first\. · \d+s$/) === 2)
+      yield* until("rows-thinking", (frame) => frame.includes(STARTED) && rows(frame, /Fix .+ +●──◆──○──○  build   Check the .+ first\. · \d+s$/) === 2)
       yield* save("rows-thinking")
 
       yield* Deferred.succeed(think, undefined)
       yield* until(
         "rows-shell",
-        (frame) => rows(frame, /[◇◈◆] worker .+  Run the money tests · \d+s$/) === 1 && rows(frame, /◈ worker .+  polling out\/csv\.done · \d+s$/) === 1,
+        (frame) => rows(frame, /Fix money parsing  ●──◆──○──○  build   Run the money tests · \d+s$/) === 1 && rows(frame, /Fix CSV quoting +●──◆──○──○  build   polling out\/csv\.done · \d+s$/) === 1,
       )
       yield* save("rows-shell")
 
-      // A finished row has no work in flight, so it leaves at once (no linger); the other stays, still going.
-      yield* until("rows-done", (frame) => rows(frame, /[◇◈◆] worker .+  Fix money parsing/) === 0 && frame.includes("Worker finished · Fix money parsing") && rows(frame, /[◇◈◆] worker .+  Fix CSV quoting  .+ · \d+s$/) === 1)
+      // A finished unit stays at its last stage, dimmed, saying its steps; the other stays, still going.
+      yield* until(
+        "rows-done",
+        (frame) =>
+          rows(frame, /Fix money parsing  ●──◆──○──○  build   \d+ steps? · \d+s$/) === 1 &&
+          frame.includes("Worker finished · Fix money parsing") &&
+          rows(frame, /Fix CSV quoting +●──◆──○──○  build   .+ · \d+s$/) === 1,
+      )
       yield* save("rows-done")
 
       yield* Deferred.succeed(end, undefined)

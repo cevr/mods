@@ -70,8 +70,8 @@ export function plural(count: number, word: string) {
 
 /**
  * Whether the dock's count line shows: while a subagent works, a shell or a
- * job runs, a wake or monitor is pending, or the queue holds an item not
- * done. With all of them at zero it is not drawn, not even as a blank row. An
+ * job runs, a wake or monitor is pending, or the queue holds an item that
+ * needs the owner. With all of them at zero it is not drawn, not even as a blank row. An
  * unread notice keeps it too, since the dock is where it is counted until the
  * next turn reads it.
  */
@@ -82,19 +82,16 @@ export function dockShown(input: {
   readonly wakes: number
   readonly monitors: number
   readonly notices: number
-  readonly queued: number
+  readonly needsYou: number
 }) {
   return Object.values(input).some((count) => count > 0)
 }
 
 /**
- * The dock's queue item: `5 queued`, and how many of them need the owner
- * (`2 need you`), drawn in the warning colour; none with nothing queued.
+ * The dock's item for the queue's items that need the owner (`2 need you`), drawn in the warning colour; none
+ * while none does. The queue itself has no count or tab in the dock: the ledger lives on, read by the root.
  */
-export function queueItem(tally: { readonly open: number; readonly needsYou: number }): Option.Option<{ readonly text: string; readonly needs: Option.Option<string> }> {
-  const verb = ["need", "needs"][Number(tally.needsYou === 1)]
-  return Option.map(Option.liftPredicate(tally.open, (open) => open > 0), (open) => ({
-    text: `${open} queued`,
-    needs: Option.map(Option.liftPredicate(tally.needsYou, (needs) => needs > 0), (needs) => `${needs} ${verb} you`),
-  }))
+export function needsItem(needsYou: number): Option.Option<string> {
+  const verb = ["need", "needs"][Number(needsYou === 1)]
+  return Option.map(Option.liftPredicate(needsYou, (needs) => needs > 0), (needs) => `${needs} ${verb} you`)
 }

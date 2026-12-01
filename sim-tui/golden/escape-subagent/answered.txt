@@ -35,6 +35,6 @@
  ┃
  ↑ back to parent                                                                           gpt-sim-model
  ────────────────────────────────────────────────────────────────────────────────────────────────────────
- › ◆ general gpt  Fix money parsing  3 steps
+ › Fix money parsing  ●──◆──○──○  build   3 steps · 0s
 
  ✓ Server  ○ UI  Theme  Tools  Experiments

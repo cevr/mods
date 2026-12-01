@@ -47,11 +47,11 @@ describe.skipIf(!fork)("a worker waiting on its own background shell (OPENCODE_D
     for (const name of names) frames[name] = readScratchFileSync(join(out, `wake-${name}.txt`), "utf8").split("\n")
   }), hangGuard("acceptance"))
 
-  test("a worker that ended its turn to wait on its shell reads waiting, by its still symbol and what it said after starting the shell, and counts", kept.test(() => {
+  test("a worker that ended its turn to wait on its shell reads at build, by what it said after starting the shell, and counts", kept.test(() => {
     expect(frames["bg-waiting"].join("\n")).toContain("Worker started.")
     // The dock counts it among the working subagents, though the host has it idle.
     expect(frames["bg-waiting"].some((line) => line.includes("◆ 1 subagent  ·"))).toBe(true)
-    expect(rows(frames["bg-waiting"])).toEqual([expect.stringMatching(/^◈ worker gpt  Run the slow check  Waiting for the check\. · \d+s$/)])
+    expect(rows(frames["bg-waiting"])).toEqual([expect.stringMatching(/^Run the slow check  ●──◆──○──○  build   Waiting for the check\. · \d+s$/)])
   }))
 
   test("the parent hears the waiting line with the shell still running, then the answer the worker wrote after its shell finished", kept.test(() => {

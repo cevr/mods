@@ -7,9 +7,9 @@
 // over the strip show rows 7–12 with a count line that says where they are;
 // a step up and back down there leaves the transcript where it was; the wheel
 // over the transcript scrolls it and leaves the strip. Scrolled to the bottom,
-// a worker finishes and leaves: the window stays full and the offset stays
-// (the clock ticking meanwhile). A click on a row scrolled into view opens
-// that row's worker.
+// a worker finishes: its unit stays in its place at its last stage, dimmed, so
+// the window and the offset stay (the clock ticking meanwhile). A click on a
+// row scrolled into view opens that row's worker.
 import { Effect, Option } from "effect"
 import * as App from "../../sim-tui/app.ts"
 import { MODEL_REF, type Model, stall, subagent, text } from "../../sim-tui/server.ts"
@@ -88,12 +88,11 @@ const play = (seed: number) => {
       yield* wheel("down", 40, strip())
       yield* tui.advance(1_000)
       yield* save("bottom")
-      // A worker finishes, and past its linger it leaves; the clock ticks all the while.
+      // A worker finishes; its unit stays at its last stage while the clock ticks.
       const last = tui.server.children(tui.sessionID).at(-1) ?? ""
       tui.server.release(last, " and done.")
       yield* tui.until("finished", has(`${COUNT - 1} subagents`), 10_000)
       yield* tui.advance(31_000)
-      yield* tui.until("left", (frame) => !COUNT_LINE.test(countOf(frame)) || countOf(frame).includes(`of ${COUNT - 1}`), 10_000)
       yield* save("finished")
       // A click on the strip's first row opens the worker it shows.
       const at = { x: 30, y: countRow(tui.text()) - 6 }
@@ -157,20 +156,21 @@ seeded("the wheel over the strip leaves the transcript; the wheel over the trans
   }),
 )
 
-seeded("scrolled to the bottom, a worker that finishes and leaves keeps the window full and the offset in place", ({ seed, expect }) =>
+seeded("scrolled to the bottom, a worker that finishes keeps its row, so the window and the offset stay", ({ seed, expect }) =>
   Effect.gen(function* () {
     const shots = yield* scenario(seed)
     expect(workers(shots.bottom)).toEqual(range(34, 39))
     expect(countOf(shots.bottom)).toBe("34–39 of 39 · 33 above · ↓ to see all")
-    expect(countOf(shots.finished)).toBe("33–38 of 38 · 32 above · ↓ to see all")
-    expect(workers(shots.finished)).toEqual(range(33, 38))
+    expect(countOf(shots.finished)).toBe("34–39 of 39 · 33 above · ↓ to see all")
+    expect(workers(shots.finished)).toEqual(range(34, 39))
+    expect(stripRows(shots.finished).at(-1)).toMatch(/Worker 39 +●──◆──○──○ {2}build {3}1 step · /)
   }),
 )
 
 seeded("a click on a row scrolled into view opens that row's worker", ({ seed, expect }) =>
   Effect.gen(function* () {
     const shots = yield* scenario(seed)
-    expect(viewing(shots.opened)).toBe(title(32))
+    expect(viewing(shots.opened)).toBe(title(33))
   }),
 )
 

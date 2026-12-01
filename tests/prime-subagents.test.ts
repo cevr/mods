@@ -103,14 +103,14 @@ describe.skipIf(!fork)("moving between subagents in the Prime look (OPENCODE_DEV
 
   test("inside a subagent the rows sit under the composer, on the main session's rows, and mark the one shown", kept.test(() => {
     const rowsAt = (frame: ReadonlyArray<string>) =>
-      Arr.getSomes(frame.map((line, y) => Option.liftPredicate(y, (at: number) => at > railEnd(frame) && /^ (›| )? ?\S general gpt  /.test(line))))
+      Arr.getSomes(frame.map((line, y) => Option.liftPredicate(y, (at: number) => at > railEnd(frame) && /●──◆──○──○/.test(line))))
     for (const frame of [frames.clicked, frames.child, frames.sibling]) {
       const worker = shown(frame)
       expect(railEnd(frame)).toBe(railEnd(frames.started))
       expect(rowsAt(frame)).toEqual(rowsAt(frames.started))
-      const rows = frame.filter((line, y) => y > railEnd(frame) && /^ (›| ) \S general gpt  /.test(line))
+      const rows = frame.filter((line, y) => y > railEnd(frame) && /^ (›| ) \S.* ●──◆──○──○/.test(line))
       expect(rows).toHaveLength(WORKERS.length)
-      expect(rows.filter((line) => line.startsWith(" › "))).toEqual([expect.stringContaining(`general gpt  ${worker?.title ?? "?"}`)])
+      expect(rows.filter((line) => line.startsWith(" › "))).toEqual([expect.stringContaining(` › ${worker?.title ?? "?"} `)])
     }
   }))
 
@@ -161,8 +161,8 @@ describe.skipIf(!fork)("moving between subagents in the Prime look (OPENCODE_DEV
   test("on a phone-sized terminal the count line stays and no row is drawn under it; resized back, the rows return", kept.test(() => {
     const dock = frames.phone.findIndex((line) => line.includes(DOCK_COUNT))
     expect(dock).toBeGreaterThan(-1)
-    for (const line of frames.phone) expect(line.trim()).not.toMatch(/^[◇◈◆] general gpt  /)
-    for (const worker of WORKERS) expect(frames.phone.join("\n")).not.toContain(`general gpt  ${worker.title.slice(0, 8)}`)
+    for (const line of frames.phone) expect(line).not.toMatch(/●──|  build  /)
+    for (const worker of WORKERS) expect(frames.phone.some((line) => line.startsWith(` ${worker.title.slice(0, 8)}`))).toBe(false)
     // The normal size is unchanged: the rows under the count, in the order the workers started.
     const back = frames.restored.findIndex((line) => line.includes(DOCK_COUNT))
     const rows = frames.restored.slice(back + 1, back + 4).map((line) => line.trim())

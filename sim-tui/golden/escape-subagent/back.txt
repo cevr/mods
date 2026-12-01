@@ -35,6 +35,6 @@
  ↑ back to parent                                                                           gpt-sim-model
  ────────────────────────────────────────────────────────────────────────────────────────────────────────
  ◆ 1 subagent  ·  0 shells
- › ◇ general gpt  Fix money parsing  Cents rounding checked · 19s
+ › Fix money parsing  ●──◆──○──○  build   Cents rounding checked · 20s
 
  ✓ Server  ○ UI  Theme  Tools  Experiments

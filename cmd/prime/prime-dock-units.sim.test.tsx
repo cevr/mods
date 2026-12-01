@@ -1,0 +1,166 @@
+// @reads all
+// @reads-reason native TUI plugin loader reads at sim-tui/app.ts: createAppFixture({
+// The dock lists units on a track, on the simulated TUI (sim-tui/): the fork's real TUI in this process with Prime and
+// the escape plugin loaded by path, in front of the server double, on a virtual clock. The root starts two
+// implementors on one unit, a verifier on another, an implementor on a third that finishes, and six one-off workers
+// (each a unit of its own, named by its description), then lands the third unit's lane (orchestrate's land, whose
+// metadata names the workspace it pushed). The dock then reads one row per unit: its name, its track with its stage's
+// diamond in its stage's column, its stage and `×2` for the unit two agents work; the landed unit hides until ctrl+o
+// (named on the hint line only while the dock holds the keys) shows it. The dock keeps its height through focus,
+// ctrl+o at its row limit and every tab; focus is an underline on the row's name, no ground; no `queued` anywhere;
+// with no subagent the dock's line is not drawn.
+import { Effect, Option } from "effect"
+import * as App from "../../sim-tui/app.ts"
+import { called, MODEL_REF, type Model, stall, subagent, text } from "../../sim-tui/server.ts"
+
+const FILE = "cmd/prime/prime-dock-units.sim.test.tsx"
+const { seeded } = App.runner(FILE, 1)
+const BOOT: App.BootOptions = { file: FILE, plugins: ["cmd/prime", "cmd/escape"], width: 140, height: 44 }
+
+App.bootTest(BOOT)
+
+const GO = "Start the units."
+const LAND = "Land the retired unit."
+const STARTED = "The units are on it."
+const LANDED = "It landed."
+const LANE = "/w/.work/mods/retired-unit"
+const AGENTS = [
+  { id: "call_a", agent: "implementor", description: "implementor dock-routes r1 — the units (lane: /w/.work/mods/dock-routes)", brief: "Brief A.", says: "running bun test" },
+  { id: "call_b", agent: "implementor", description: "implementor dock-routes r1 — the height (lane: /w/.work/mods/dock-routes)", brief: "Brief B.", says: "writing the law" },
+  { id: "call_v", agent: "verifier", description: "verifier batch-7 r1", brief: "Brief V.", says: "reading the batch" },
+  { id: "call_r", agent: "implementor", description: `implementor retired-unit r1 — done work (lane: ${LANE})`, brief: "Brief R.", says: "" },
+  ...Array.from({ length: 6 }, (_, at) => ({ id: `call_g${at}`, agent: "general", description: `Explore parser ${at + 1}`, brief: `Brief G${at}.`, says: `reading parser ${at + 1}` })),
+]
+
+const model: Model = ({ text: prompt, step }) => {
+  if (prompt === GO)
+    return [
+      AGENTS.map((each) => subagent({ id: each.id, input: { agent: each.agent, description: each.description, prompt: each.brief, background: true }, title: each.description, agent: each.agent, model: MODEL_REF })),
+      [text(STARTED)],
+    ][step] ?? []
+  if (prompt === LAND)
+    return [
+      [called({ id: "call_land", tool: "orchestrate", input: { action: "land", units: ["retired-unit"] }, output: "Landed 1 workspace(s) as one push.", metadata: { action: "land", pushed: "abc1234", landed: [{ path: LANE, head: "abc1234" }] } })],
+      [text(LANDED)],
+    ][step] ?? []
+  const agent = AGENTS.find((each) => prompt.includes(each.brief))
+  if (agent && agent.says === "" && step === 0) return [text("Done.")]
+  if (agent && step === 0) return [text(agent.says), stall]
+  return []
+}
+
+/** One cell of a frame: its character, its ground and its attributes. */
+type Cell = { readonly ch: string; readonly bg: string; readonly attributes: number }
+type Shot = ReadonlyArray<ReadonlyArray<Cell>>
+const cellsOf = (frame: App.Frame): Shot => frame.lines.map((line) => line.spans.flatMap((span) => Array.from(span.text, (ch) => ({ ch, bg: span.bg, attributes: span.attributes }))))
+const textOf = (row: ReadonlyArray<Cell>) => row.map((cell) => cell.ch).join("")
+const linesOf = (shot: Shot) => shot.map(textOf)
+/** OpenTUI's underline attribute (TextAttributes.UNDERLINE). */
+const UNDERLINE = 1 << 3
+const TAB_LINE = /◆ \d+ subagents?\s+·\s+\d+ shells?/
+/** The line a unit's row is on. */
+const rowOf = (shot: Shot, name: string) => Option.fromNullishOr(shot.find((row) => textOf(row).trimStart().startsWith(`${name} `)))
+/** Where the dock's tab line is: it moves up as the rows under it take more lines. */
+const tabLineAt = (shot: Shot) => linesOf(shot).findIndex((line) => TAB_LINE.test(line))
+/** The underlined runs of a line. */
+const underlinedOf = (row: ReadonlyArray<Cell>) =>
+  row
+    .map((cell) => [cell.ch, "\u0000"][Number((cell.attributes & UNDERLINE) === 0)])
+    .join("")
+    .split("\u0000")
+    .filter((run) => run !== "")
+
+const has = (shown: string) => (frame: ReadonlyArray<string>) => frame.join("\n").includes(shown)
+const NAMES = ["empty", "rest", "tabs", "row", "expanded", "collapsed", "shells"] as const
+type Name = (typeof NAMES)[number]
+
+const play = (seed: number) =>
+  App.seed(BOOT, { key: "prime-dock-units", seed, model, title: () => "units" }, (tui) =>
+    Effect.gen(function* () {
+      const shots = new Map<Name, Shot>()
+      const save = (name: Name) => Effect.sync(() => shots.set(name, cellsOf(tui.frame())))
+      yield* save("empty")
+      yield* tui.type(GO)
+      yield* tui.press({ name: "enter" })
+      yield* tui.until("the units run", (frame) => has(STARTED)(frame) && has("writing the law")(frame) && has("retired-unit")(frame))
+      yield* tui.type(LAND)
+      yield* tui.press({ name: "enter" })
+      yield* tui.until("the retired unit landed", (frame) => has(LANDED)(frame) && !has("retired-unit")(frame))
+      yield* save("rest")
+      yield* tui.press({ name: "down" })
+      yield* tui.until("the dock holds the keys", has("Down rows"))
+      yield* save("tabs")
+      yield* tui.press({ name: "down" })
+      yield* tui.until("the caret on the first unit", has("Enter open"))
+      yield* save("row")
+      yield* tui.press({ name: "o", ctrl: true })
+      yield* tui.until("the landed unit shows", (frame) => has("retired-unit")(frame) && has("hide landed")(frame))
+      yield* save("expanded")
+      yield* tui.press({ name: "o", ctrl: true })
+      yield* tui.until("the landed unit hides again", (frame) => !has("retired-unit")(frame) && has("show landed")(frame))
+      yield* save("collapsed")
+      yield* tui.press({ name: "up" })
+      yield* tui.until("back on the tab line", has("Down rows"))
+      yield* tui.press({ name: "right" })
+      yield* tui.until("on the Shells tab", has("No shell commands"))
+      yield* save("shells")
+      yield* tui.press({ name: "escape" })
+      return (name: Name): Shot => Option.getOrElse(Option.fromUndefinedOr(shots.get(name)), () => [])
+    }),
+  )
+
+const played = new Map<number, (name: Name) => Shot>()
+const scenario = (seed: number) =>
+  Option.match(Option.fromUndefinedOr(played.get(seed)), {
+    onSome: Effect.succeed,
+    onNone: () => play(seed).pipe(Effect.tap((run) => Effect.sync(() => played.set(seed, run)))),
+  })
+
+seeded("a row per unit: its name, its track with its stage's diamond in its column, its stage, ×2 for two agents; the landed unit hidden", ({ seed, expect }) =>
+  Effect.gen(function* () {
+    const shots = yield* scenario(seed)
+    const rest = shots("rest")
+    const routes = textOf(Option.getOrElse(rowOf(rest, "dock-routes"), () => []))
+    const batch = textOf(Option.getOrElse(rowOf(rest, "batch-7"), () => []))
+    expect(routes).toMatch(/ dock-routes +●──◆──○──○ {2}build {2}×2 {2}(running bun test|writing the law) · \d+s/)
+    expect(batch).toMatch(/ batch-7 +●──●──◆──○ {2}verify {5}reading the batch · \d+s/)
+    expect(textOf(Option.getOrElse(rowOf(rest, "Explore parser 1"), () => []))).toMatch(/Explore parser 1 +●──◆──○──○ {2}build/)
+    // The tracks share their columns, each stage's diamond on its stage's.
+    const track = routes.indexOf("●")
+    expect(batch.indexOf("●")).toBe(track)
+    expect([routes.indexOf("◆", track), batch.indexOf("◆", track)]).toEqual([track + 3, track + 6])
+    // No role or model repeated on the row; the landed unit hides; no queue count.
+    expect(routes).not.toMatch(/implementor|gpt|opus/)
+    expect(linesOf(rest).join("\n")).not.toContain("retired-unit")
+    expect(linesOf(rest).join("\n")).not.toContain("queued")
+    expect(linesOf(rest).find((line) => TAB_LINE.test(line))).toMatch(/◆ \d+ subagents\s+·\s+0 shells/)
+  }),
+)
+
+seeded("focus is an underline on the unit's name, no ground; ctrl+o shows the landed unit and is named only with the keys", ({ seed, expect }) =>
+  Effect.gen(function* () {
+    const shots = yield* scenario(seed)
+    const rest = Option.getOrElse(rowOf(shots("rest"), "dock-routes"), () => [])
+    const focused = Option.getOrElse(rowOf(shots("row"), "dock-routes"), () => [])
+    expect(underlinedOf(focused)).toEqual(["dock-routes"])
+    expect(focused.map((cell) => cell.bg)).toEqual(rest.map((cell) => cell.bg))
+    expect(linesOf(shots("rest")).join("\n")).not.toMatch(/ctrl\+o|show landed/i)
+    expect(linesOf(shots("tabs")).join("\n")).toContain("Ctrl+O show landed")
+    expect(linesOf(shots("row")).join("\n")).toContain("Ctrl+O show landed")
+    expect(textOf(Option.getOrElse(rowOf(shots("expanded"), "retired-unit"), () => []))).toMatch(/retired-unit +●──●──●──◆ {2}landed/)
+    expect(linesOf(shots("expanded")).join("\n")).toContain("Ctrl+O hide landed")
+  }),
+)
+
+seeded("the dock keeps its height through focus, ctrl+o at its row limit and every tab; with no subagent its line is not drawn", ({ seed, expect }) =>
+  Effect.gen(function* () {
+    const shots = yield* scenario(seed)
+    const at = tabLineAt(shots("rest"))
+    expect(at).toBeGreaterThan(0)
+    const kept = NAMES.slice(1)
+    expect(kept.map((name) => [name, tabLineAt(shots(name))])).toEqual(kept.map((name) => [name, at]))
+    expect(tabLineAt(shots("empty"))).toBe(-1)
+  }),
+)
+
+App.closeTest()

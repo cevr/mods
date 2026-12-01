@@ -1,12 +1,11 @@
 // accept: deep (43.4 s alone on a quiet host: 1-minute load 8.8–11.3 on 12 cores; it boots real OpenCode and drives its scenario through events that take that long)
 // Runs scenarios/prime-rows.ts with the Prime look and the orchestrate plugin
-// against an OpenCode checkout and asserts on the live subagent rows beneath
-// the composer: each says how it stands by its leading diamond's fill and
-// colour (no state word), then its role, its model, its unit, what it does
-// now and for how long; the update follows a worker from thinking to a shell
-// command; a worker running a command that works turns, with the command's
-// description, beside one polling a file, which waits, still, with what it
-// polls; a finished worker leaves the rows at once.
+// against an OpenCode checkout and asserts on the unit rows beneath the
+// composer: each worker is a unit of its own (its description), on its track at
+// build, with what it does now and for how long, never its role, its model or a
+// state word; the update follows a worker from thinking to a shell command; a
+// worker running a command, by the command's description, beside one polling a
+// file, by what it polls; a finished worker's unit stays at build, dimmed.
 // It needs OPENCODE_DEV, the fork with the plugin hook points.
 import { readScratchFileSync } from "./read-path.ts"
 import { beforeAll, describe, expect, test } from "bun:test"
@@ -20,6 +19,7 @@ if (!fork) console.warn("tests/prime-rows.test.ts: skipped. Set OPENCODE_DEV to 
 
 const root = join(import.meta.dir, "..")
 const names = ["thinking", "shell", "done"] as const
+const STYLED = ["thinking", "shell", "done"] as const
 const frames: Record<(typeof names)[number], ReadonlyArray<string>> = { thinking: [], shell: [], done: [] }
 
 /** The row lines beneath the dock's count line, up to the first blank line. */
@@ -31,16 +31,15 @@ function rows(frame: ReadonlyArray<string>): ReadonlyArray<string> {
   return (blank < 0 ? after : after.slice(0, blank)).map((line) => line.trim())
 }
 
-/** A working row's diamond turns through these frames. */
-const SPIN = "[◇◈◆]"
+/** A unit at build: its track, its stage word and the gap after it. */
+const BUILD = "●──◆──○──○  build   "
 /** The state words a row never says. */
 const WORDS = /(^|\s)(working|waiting|blocked|idle|cancelled|done|failed)(\s|$)/
 
 type Rgba = readonly [number, number, number, number]
 type Styled = { lines: ReadonlyArray<{ spans: ReadonlyArray<{ text: string; fg: Rgba }> }> }
-const styled: { thinking?: Styled; shell?: Styled } = {}
-/** The theme's success and warning colours. */
-const SUCCESS = "#7da876"
+const styled: { thinking?: Styled; shell?: Styled; done?: Styled } = {}
+/** The theme's warning colour. */
 const WARNING = "#f59e0b"
 const hex = (rgba: Rgba) => `#${rgba.slice(0, 3).map((value) => value.toString(16).padStart(2, "0")).join("")}`
 
@@ -58,12 +57,8 @@ function colour(frame: Styled | undefined, line: string, needle: string): string
   throw new Error(`no span at ${y}:${x}`)
 }
 
-/** The leading diamond of the row line that names `unit`, and its foreground. */
-function lead(frame: Styled | undefined, unit: string): string {
-  const line = (frame?.lines ?? []).map((row) => row.spans.map((span) => span.text).join("")).find((text) => text.includes(`gpt  ${unit}`)) ?? ""
-  const diamond = line.trim().slice(0, 1)
-  return `${diamond} ${colour(frame, `${diamond} worker gpt  ${unit}`, diamond)}`
-}
+/** The foreground of the current stage's mark on the row that names `unit`. */
+const mark = (frame: Styled | undefined, unit: string) => colour(frame, ` ${unit}  `, "◆")
 
 describe.skipIf(!fork)("the live subagent rows in the Prime look (OPENCODE_DEV)", () => {
   const kept = keptScratch(Boolean(fork), "prime-rows-")
@@ -82,40 +77,41 @@ describe.skipIf(!fork)("the live subagent rows in the Prime look (OPENCODE_DEV)"
     ])
     if (code !== 0) throw new Error(`the scenario exited ${code} (its frames and logs: ${out}):\n${(stdout + stderr).slice(-4000)}`)
     for (const name of names) frames[name] = readScratchFileSync(join(out, `rows-${name}.txt`), "utf8").split("\n")
-    for (const name of ["thinking", "shell"] as const) styled[name] = JSON.parse(readScratchFileSync(join(out, `rows-${name}.json`), "utf8"))
+    for (const name of STYLED) styled[name] = JSON.parse(readScratchFileSync(join(out, `rows-${name}.json`), "utf8"))
   }), hangGuard("acceptance"))
 
-  test("each working worker has a row: its turning diamond, its role from orchestrate, its model, its unit, its first thought and its time working; no state word", kept.test(() => {
+  test("each working worker is a unit: its name, its track at build, its first thought and its time working; no role, model or state word", kept.test(() => {
     const shown = rows(frames.thinking)
-    expect(shown).toHaveLength(2)
-    expect(shown[0]).toMatch(new RegExp(`^${SPIN} worker gpt  Fix money parsing  Check the money parser first\\. · \\d+s$`))
-    expect(shown[1]).toMatch(new RegExp(`^${SPIN} worker gpt  Fix CSV quoting    Check the CSV writer first\\. · \\d+s$`))
+    expect(shown).toEqual([
+      expect.stringMatching(new RegExp(`^Fix money parsing  ${BUILD}Check the money parser first\\. · \\d+s$`)),
+      expect.stringMatching(new RegExp(`^Fix CSV quoting    ${BUILD}Check the CSV writer first\\. · \\d+s$`)),
+    ])
     for (const line of shown) expect(line).not.toMatch(WORDS)
-    // Working is told by the diamond's colour: whichever frame it is on, it is the success colour.
-    expect(lead(styled.thinking, "Fix money parsing")).toMatch(new RegExp(`^${SPIN} ${SUCCESS}$`))
-    expect(lead(styled.thinking, "Fix CSV quoting")).toMatch(new RegExp(`^${SPIN} ${SUCCESS}$`))
+    for (const line of shown) expect(line).not.toMatch(/worker|gpt/)
   }))
 
   test("side by side: the worker running a command works, by the command's description; the one polling a file waits, still, by what it polls", kept.test(() => {
     const shown = rows(frames.shell)
-    expect(shown).toHaveLength(2)
-    expect(shown[0]).toMatch(new RegExp(`^${SPIN} worker gpt  Fix money parsing  Run the money tests · \\d+s$`))
-    expect(shown[1]).toMatch(/^◈ worker gpt  Fix CSV quoting    polling out\/csv\.done · \d+s$/)
+    expect(shown).toEqual([
+      expect.stringMatching(new RegExp(`^Fix money parsing  ${BUILD}Run the money tests · \\d+s$`)),
+      expect.stringMatching(new RegExp(`^Fix CSV quoting    ${BUILD}polling out/csv\\.done · \\d+s$`)),
+    ])
     for (const line of shown) expect(line).not.toMatch(WORDS)
     // Never the one-liner itself.
     expect(frames.shell.join("\n")).not.toContain("[ -f out/csv.done ]")
   }))
 
-  test("the diamond's colour carries the state: working in the success colour, waiting a still ◈ in the warning colour, its words in neither", kept.test(() => {
-    expect(lead(styled.shell, "Fix money parsing")).toMatch(new RegExp(`^${SPIN} ${SUCCESS}$`))
-    expect(lead(styled.shell, "Fix CSV quoting")).toBe(`◈ ${WARNING}`)
-    expect(colour(styled.shell, "◈ worker gpt  Fix CSV", "polling")).not.toBe(WARNING)
+  test("the stage's mark is in its stage's colour on every live unit; a waiting worker's words are not the warning colour", kept.test(() => {
+    expect(mark(styled.shell, "Fix money parsing")).toBe(mark(styled.shell, "Fix CSV quoting"))
+    expect(colour(styled.shell, " Fix CSV quoting  ", "polling")).not.toBe(WARNING)
   }))
 
-  // The dock shows exactly the children with work in flight: a finished one leaves at once, with no linger.
-  test("a finished worker's row leaves at once, and the one still going stays", kept.test(() => {
-    const shown = rows(frames.done)
-    expect(shown).toHaveLength(1)
-    expect(shown[0]).toMatch(new RegExp(`^${SPIN} worker gpt  Fix CSV quoting  .+ · \\d+s$`))
+  // A unit with no live agent stays at its last stage, dimmed: its mark leaves its stage's colour.
+  test("a finished worker's unit stays at build, dimmed, saying its steps, and the one still going stays", kept.test(() => {
+    expect(rows(frames.done)).toEqual([
+      expect.stringMatching(new RegExp(`^Fix money parsing  ${BUILD}\\d+ steps? · \\d+s$`)),
+      expect.stringMatching(new RegExp(`^Fix CSV quoting    ${BUILD}.+ · \\d+s$`)),
+    ])
+    expect(mark(styled.done, "Fix money parsing")).not.toBe(mark(styled.done, "Fix CSV quoting"))
   }))
 })

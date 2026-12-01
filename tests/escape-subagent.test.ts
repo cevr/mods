@@ -70,14 +70,14 @@ describe.skipIf(!fork)("a subagent's view opens on its prompt, and Escape there 
     expect(picker("parent")).toBe(false)
     // The dock counts the subagent and its row still works on its first answer.
     expect(frame("parent")).toContain("1 subagent")
-    expect(frame("parent")).toMatch(/general gpt\s+Fix money parsing\s+Reading the parser/)
+    expect(frame("parent")).toMatch(/Fix money parsing\s+●──◆──○──○\s+build\s+Reading the parser/)
   }))
 
   test("the message reaches the subagent once its turn ends, the parent still on screen", kept.test(() => {
     expect(frame("parent-steered")).toContain(ASK)
     expect(frame("parent-steered")).not.toContain("back to parent")
     // The parent's dock row already shows the subagent answering the message.
-    expect(frame("parent-steered")).toMatch(/general gpt\s+Fix money parsing\s+Cents rounding checked/)
+    expect(frame("parent-steered")).toMatch(/Fix money parsing\s+●──◆──○──○\s+build\s+Cents rounding checked/)
     expect(requests().slice(0, 2)).toEqual(["brief", "steer"])
   }))
 

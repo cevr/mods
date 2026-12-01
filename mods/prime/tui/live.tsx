@@ -1,35 +1,36 @@
-// The live subagent rows beneath the composer: one line per subagent of the
-// route's family, as `@dotfiles/opencode-subagents` reads and formats it. A
-// row opens its session on click and brightens under the pointer; inside a
-// subagent the current one is marked. They show whether or not the host shows
-// the session's sidebar, which carries only the queue. A phone-sized terminal
-// (rows.ts, `compact`) draws none until the dock's caret goes down into them
-// (dock.ts, `opened`); resized back, they return. Past six rows the wheel over them
-// scrolls them in place, the count line under them saying where they are.
+// The dock's subagent list beneath the composer: one row per unit the route's
+// family works (../units.ts), its name, its track from new to landed, its stage,
+// how many agents work it now, what its newest agent does and how long. A row
+// opens its newest agent's session on click and brightens under the pointer;
+// inside a subagent the unit of the one shown is marked. Landed units hide
+// until ctrl+o shows them (tui/dock-nav.tsx). They show whether or not the host
+// shows the session's sidebar, which carries only the queue. A phone-sized
+// terminal (rows.ts, `compact`) draws none until the dock's caret goes down into
+// them (dock.ts, `opened`); resized back, they return. Past six rows the wheel
+// over them scrolls them in place, the count line under them saying where they are.
 import { rowOf, type PaneWorkerView } from "@dotfiles/opencode-pane-agent/worker"
-import { columns, format, sameSegments, spinner, stateTone, type Columns, type Kind } from "@dotfiles/opencode-subagents/line"
 import { keptMemo } from "@dotfiles/opencode-subagents/solid/kept"
-import { subagents, visible, type Row as SubagentRow } from "@dotfiles/opencode-subagents/subagent-row"
+import { subagents } from "@dotfiles/opencode-subagents/subagent-row"
 import type { BoxRenderable, MouseEvent, RGBA } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
-import { Option } from "effect"
+import { Array as Arr, Match, Option } from "effect"
 import { createEffect, createMemo, createSignal, Index, on, onCleanup, Show, type Accessor } from "solid-js"
 import { wholeSecond } from "../clock.ts"
 import { follow, position } from "../dock.ts"
 import { CAP, countLine, scrolled, windowed } from "../rows.ts"
+import { landsOf, shownUnits, unitColumns, unitLine, unitsOf, type Stage, type Unit, type UnitColumns, type UnitKind, type UnitSegment } from "../units.ts"
 import { useNow } from "./clock.ts"
 import { FootLine, type DockFoot } from "./dock.tsx"
-import { markAt, Words } from "./words.tsx"
+import { Words } from "./words.tsx"
 import type { Host } from "./host.ts"
 import { useSessionLink } from "./link.ts"
-import { roleColor } from "./tone.ts"
 
 /**
  * The dock's caret over the rows (tui/chrome.tsx): the row it is on, none on
- * the tab line; whether the dock holds the keys, when every row leads with the
- * caret's underline; where the rows' ids go as they change; whether they are
- * drawn (not on a collapsed dock); and where the line under them takes the
- * dock's hints.
+ * the tab line; whether the dock holds the keys, when the caret's row's name
+ * is underlined; where the rows' ids go as they change; whether they are
+ * drawn (not on a collapsed dock); where the line under them takes the dock's
+ * hints; whether the landed units show (ctrl+o), and where their count goes.
  */
 export type Caret = {
   readonly row: Accessor<Option.Option<number>>
@@ -37,51 +38,45 @@ export type Caret = {
   readonly rows: (ids: ReadonlyArray<string>) => void
   readonly shows: Accessor<boolean>
   readonly foot: DockFoot
+  readonly landed: Accessor<boolean>
+  readonly landedCount: (count: number) => void
 }
 
-/** A row's mark column, inside a subagent only: the shown subagent's mark. The dock's caret is an underline, never a column. */
-function markOf(marking: boolean, marked: boolean) {
-  if (!marking) return MARKS.none
-  if (marked) return MARKS.marked
-  return MARKS.unmarked
-}
-const MARKS = {
-  marked: { mark: "marked" },
-  unmarked: { mark: "unmarked" },
-  none: {},
-} satisfies Record<string, { readonly mark?: "marked" | "unmarked" }>
-
-/** The rows for `sessionID`'s family; `child` when the route is one of the subagents, which is then marked. */
-export function SubagentRows(props: { host: Host; sessionID: string; child: boolean; caret: Caret }) {
+/**
+ * The units of `sessionID`'s family; `child` when the route is one of the subagents, whose unit is then marked.
+ * While the dock's line shows (`lined`) they all show; once it does not, only a subagent's view keeps a row, its own unit's.
+ */
+export function SubagentRows(props: { host: Host; sessionID: string; child: boolean; lined: boolean; caret: Caret }) {
   const paneWorkers = props.host.paneAgents(() => Option.some(props.sessionID))
   const paneById = createMemo(() => new Map(paneWorkers().map((worker) => [worker.id, worker] as const)))
-  const all = createMemo(() => {
-    const family = props.host.subagents(props.sessionID)
-    const subagentList = subagents(family, family.root)
-    const paneRows = paneWorkers().map(rowOf)
-    if (paneRows.length === 0) return subagentList
-    return [...subagentList, ...paneRows]
-  })
-  // The clock ticks while a row works or waits, and settles once none does.
-  // Whether rows are live depends on the clock, so the clock follows a signal set after both
-  // exist: Solid may run useNow's effect at once, before a later `const` is initialised.
+  const family = createMemo(() => props.host.subagents(props.sessionID))
+  // Every subagent, live or not: a unit with none live stays at its last stage, and its land is read from the root's calls.
+  const all = createMemo(() => [...subagents(family(), family().root), ...paneWorkers().map(rowOf)])
+  const lands = createMemo(() =>
+    landsOf(Option.getOrElse(Option.map(Arr.findFirst(family().sessions, (session) => session.id === family().root), (root) => root.messages), () => [])),
+  )
+  // The clock ticks while a unit is live, and settles once none is. It follows a signal set after both exist: Solid
+  // may run useNow's effect at once, before a later `const` is initialised.
   const [active, setActive] = createSignal(false)
   const ticks = useNow(active)
-  // The rows read the clock in whole seconds, the unit their elapsed time shows: every row's
-  // time and spinner turn on the same tick, once a second, and the ticks between draw nothing.
+  // The rows read the clock in whole seconds, the unit their ages show: every row's age turns on the same tick.
   const now = createMemo(() => wholeSecond(ticks()))
-  const live = createMemo(() => visible(all(), now()).length > 0)
-  createEffect(() => setActive(live()))
-  const current = () => (props.child ? { current: props.sessionID } : {})
-  const list = createMemo(() => visible(all(), now(), current()))
+  const units = createMemo(() => unitsOf(all(), lands(), now()))
+  createEffect(() => setActive(units().some((unit) => unit.active)))
+  const list = createMemo(() => {
+    if (props.lined) return shownUnits(units(), props.caret.landed())
+    return units().filter((unit) => props.child && unit.ids.includes(props.sessionID))
+  })
+  createEffect(() => props.caret.landedCount(units().filter((unit) => unit.stage === "landed").length))
   // The caret walks the rows drawn; none once they are not.
-  createEffect(() => props.caret.rows(list().map((row) => row.id)))
+  createEffect(() => props.caret.rows(list().map((unit) => unit.id)))
   onCleanup(() => props.caret.rows([]))
+  onCleanup(() => props.caret.landedCount(0))
   // The strip mounts again when it was hidden (no rows, or a collapsed dock) and comes back, so its scroll starts at
   // the top then. The rows' ids go to the caret while hidden too: Down into a collapsed dock opens them.
   return (
     <Show when={list().length > 0 && props.caret.shows()}>
-      <Strip host={props.host} sessionID={props.sessionID} child={props.child} list={list} now={now} paneById={paneById} caret={props.caret} />
+      <Strip host={props.host} sessionID={props.sessionID} child={props.child} list={list} paneById={paneById} caret={props.caret} />
     </Show>
   )
 }
@@ -96,15 +91,14 @@ function Strip(props: {
   host: Host
   sessionID: string
   child: boolean
-  list: Accessor<ReadonlyArray<SubagentRow>>
-  now: Accessor<number>
+  list: Accessor<ReadonlyArray<Unit>>
   paneById: Accessor<ReadonlyMap<string, PaneWorkerView>>
   caret: Caret
 }) {
   const [offset, setOffset] = createSignal(0)
   // The window follows the caret, moved as little as holds it.
   createEffect(() => Option.map(props.caret.row(), (row) => setOffset((at) => follow(at, row, props.list().length, CAP))))
-  const shown = createMemo(() => windowed(props.list(), offset()))
+  const shown = createMemo(() => windowed([...props.list()], offset()))
   const caretAt = (index: number) => props.caret.on() && Option.contains(props.caret.row(), shown().offset + index)
   const footLine = () =>
     Option.getOrElse(
@@ -120,10 +114,12 @@ function Strip(props: {
     const clamped = shown().offset
     if (clamped !== offset()) setOffset(clamped)
   })
-  const cols = createMemo(() => columns(shown().rows))
+  // The columns are the whole list's, so a row scrolled into view lines up with the rest.
+  const cols = createMemo(() => unitColumns(props.list()))
   const terminal = useTerminalDimensions()
   const [measured, setMeasured] = createSignal<number>()
-  const width = createMemo(() => measured() ?? Math.max(0, terminal().width - 2))
+  const width = createMemo(() => Option.getOrElse(Option.fromUndefinedOr(measured()), () => Math.max(0, terminal().width - 2)))
+  const marked = (unit: Unit) => Option.map(Option.liftPredicate(unit, () => props.child), (shownUnit) => shownUnit.ids.includes(props.sessionID))
   return (
     <box
       flexDirection="column"
@@ -135,22 +131,20 @@ function Strip(props: {
       onMouseScroll={(event: MouseEvent) => {
         // The strip takes every wheel step over it, moved or not: none reaches the transcript.
         event.stopPropagation()
-        setOffset((at) => scrolled(at, event.scroll?.direction ?? "", props.list().length))
+        setOffset((at) => scrolled(at, Option.getOrElse(Option.fromUndefinedOr(event.scroll?.direction), () => ""), props.list().length))
       }}
     >
-      {/* By place, not by object: a tick gives every live row a new object, and a row kept in place only redraws what changed. */}
+      {/* By place, not by object: a tick gives every live unit a new object, and a row kept in place only redraws what changed. */}
       <Index each={shown().rows}>
-        {(row, index) => (
-          <Row
+        {(unit, index) => (
+          <UnitRow
             caret={caretAt(index)}
             host={props.host}
-            row={row()}
+            unit={unit()}
             width={width()}
             columns={cols()}
-            now={props.now}
-            marked={props.child && row().id === props.sessionID}
-            marking={props.child}
-            paneWorker={props.paneById().get(row().id)}
+            mark={marked(unit())}
+            paneWorker={props.paneById().get(unit().id)}
           />
         )}
       </Index>
@@ -173,34 +167,36 @@ const paneDetailMessage = (worker: PaneWorkerView): string => {
   return lines.join("\n")
 }
 
-function Row(props: {
+/** Two lines of segments that read the same keep the drawn ones, so a tick that changes no word requests no frame. */
+const sameLine = (a: ReadonlyArray<UnitSegment>, b: ReadonlyArray<UnitSegment>) =>
+  a.length === b.length && a.every((segment, at) => segment.text === b[at]?.text && segment.kind === b[at]?.kind)
+
+function UnitRow(props: {
   host: Host
-  row: SubagentRow
+  unit: Unit
   width: number
-  columns: Columns
-  now: Accessor<number>
-  marked: boolean
-  marking: boolean
+  columns: UnitColumns
+  /** Inside a subagent: whether this unit is the shown one's; none in a session. */
+  mark: Option.Option<boolean>
   paneWorker?: PaneWorkerView
-  /** While the dock holds the keys: whether the caret is on this row, which underlines its agent's name. */
+  /** While the dock holds the keys: whether the caret is on this row, which underlines its name. */
   caret: boolean
 }) {
   const paneWorker = () => Option.fromUndefinedOr(props.paneWorker)
-  // Demand follows the rendered child, not the family, a timer tick, or a
-  // streamed token. A fresh TUI must request the same history as a warm one.
+  // Demand follows the rendered unit's newest agent, not the family, a timer tick, or a streamed token. A fresh TUI
+  // must request the same history as a warm one.
   createEffect(
     on(
-      () => props.row.id,
+      () => props.unit.id,
       (sessionID) => {
         if (Option.isNone(paneWorker())) props.host.syncSubagentMessages(sessionID)
       },
     ),
   )
   const theme = () => props.host.theme()
+  const marked = () => Option.getOrElse(props.mark, () => false)
   const link = useSessionLink(props.host, () =>
-    Option.getOrUndefined(
-      Option.filter(Option.some(props.row.id), () => !props.marked && Option.isNone(paneWorker())),
-    ),
+    Option.getOrUndefined(Option.filter(Option.some(props.unit.id), () => !marked() && Option.isNone(paneWorker()))),
   )
   const [paneHover, setPaneHover] = createSignal(false)
   const handlers = () =>
@@ -216,47 +212,46 @@ function Row(props: {
         },
       }),
     })
-  // A reading that draws the same words keeps the segments, so it requests no frame.
-  const segments = keptMemo(
-    () =>
-      format(props.row, props.width, {
-        columns: props.columns,
-        // One clock for every spinner, so the rows turn together.
-        spinner: spinner(props.now()),
-        ...markOf(props.marking, props.marked),
-      }),
-    sameSegments,
-  )
-  // The state shows only as the leading diamond, so its colour carries it (line.ts, `stateTone`).
-  const stateColor = (): RGBA => {
-    const tone = stateTone(props.row.state)
-    if (tone === "success") return theme().text.feedback.success.base
-    if (tone === "warning") return theme().text.feedback.warning.base
-    if (tone === "error") return theme().text.feedback.error.base
-    if (tone === "info") return theme().text.feedback.info.base
+  const segments = keptMemo(() => unitLine(props.unit, props.width, props.columns, props.mark), sameLine)
+  const bright = () => link.hover() || paneHover() || marked()
+  // Each stage's own colour: its mark on the track, its word and its count.
+  const stageColor = (stage: Stage): RGBA =>
+    Match.value(stage).pipe(
+      Match.when("new", () => theme().text.muted),
+      Match.when("build", () => theme().text.feedback.warning.base),
+      Match.when("verify", () => theme().text.feedback.info.base),
+      Match.when("landed", () => theme().text.feedback.success.base),
+      Match.exhaustive,
+    )
+  const updateColor = (): RGBA => {
+    if (props.unit.state === "blocked") return theme().text.feedback.warning.base
+    if (props.unit.state === "failed") return theme().text.feedback.error.base
+    if (bright()) return theme().text.base
     return theme().text.muted
   }
-  const bright = () => link.hover() || paneHover() || props.marked
-  // The caret's mark: the agent's name, the row's first words (not its mark or its state's glyph).
-  const mark = createMemo(() => markAt(segments(), props.caret, (segment) => segment.kind !== "mark" && segment.kind !== "lead"))
-  const color = (kind: Kind): RGBA => {
-    if (kind === "lead") return stateColor()
-    if (kind === "role") return roleColor(theme(), props.row.tone)
-    if (kind === "mark") return theme().text.base
-    if (kind === "faint" || kind === "model") return theme().text.faint
-    if (kind === "stale") return theme().text.feedback.warning.base
-    if (kind === "update" && props.row.state === "blocked") return theme().text.feedback.warning.base
-    if (kind === "update" && props.row.state === "failed") return theme().text.feedback.error.base
-    return bright() ? theme().text.base : theme().text.muted
+  const liveColor = (kind: UnitKind): RGBA =>
+    Match.value(kind).pipe(
+      Match.when("name", () => theme().text.base),
+      Match.when("mark", () => theme().text.base),
+      Match.when("done", () => theme().text.feedback.success.base),
+      Match.whenOr("now", "stage", "count", () => stageColor(props.unit.stage)),
+      Match.when("update", updateColor),
+      Match.orElse(() => theme().text.faint),
+    )
+  // A unit with no live agent is dimmed: its name muted, the rest faint.
+  const color = (kind: UnitKind): RGBA => {
+    if (props.unit.active || props.unit.stage === "landed") return liveColor(kind)
+    if (kind === "name" || kind === "mark") return theme().text.muted
+    return theme().text.faint
   }
   return (
     <box height={1} flexShrink={0} {...handlers()}>
       <text wrapMode="none" truncate>
         <Index each={segments()}>
-          {(segment, index) => {
+          {(segment) => {
             // A segment whose words change keeps its colour, and sets no style again.
             const kind = createMemo(() => segment().kind)
-            return <Words text={segment().text} fg={color(kind())} on={index === mark()} />
+            return <Words text={segment().text} fg={color(kind())} on={props.caret && kind() === "name"} />
           }}
         </Index>
       </text>

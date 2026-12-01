@@ -2,8 +2,7 @@
 // the queue mod's RPC, read as reading.ts reads a session (at once and every
 // 2 seconds, the last reading kept when a read fails, one at the revision
 // already read kept as it was), with the live state of the root's subagents
-// from the TUI's data for the items linked to one. A reading that decodes
-// says a queue plugin serves this OpenCode (`served`).
+// from the TUI's data for the items linked to one.
 import type { PaneWorkerView } from "@dotfiles/opencode-pane-agent/worker"
 import type { Live } from "@dotfiles/opencode-queue/board"
 import { liveStates } from "@dotfiles/opencode-queue/opencode/subagents"
@@ -11,7 +10,7 @@ import { QUEUE, Snapshot } from "@dotfiles/opencode-queue/queue"
 import type { FamilyReader } from "@dotfiles/opencode-subagents/solid/reader"
 import type { Plugin } from "@opencode/plugin/tui"
 import { Option, Schema } from "effect"
-import { createMemo, createSignal, type Accessor } from "solid-js"
+import { createMemo, type Accessor } from "solid-js"
 import type { QueueReading } from "../tui/host.ts"
 import { readPaneAgents } from "./pane-agent.ts"
 import { readSession } from "./reading.ts"
@@ -34,9 +33,8 @@ const kept = (last: Option.Option<Last>, root: string, snapshot: Snapshot): Opti
     () => Option.some(snapshot),
   )
 
-/** The queue reads of one TUI: `read` for a component, `served` once any reading decoded. */
+/** The queue reads of one TUI: `read` for a component. */
 export function queues(context: Plugin.Context, family: FamilyReader) {
-  const [served, setServed] = createSignal(false)
   const read = (sessionID: Accessor<Option.Option<string>>): Accessor<Option.Option<QueueReading>> => {
     // The root's id as text, so a reading starts again only when it changes.
     const rootID = createMemo(() => Option.getOrElse(Option.map(sessionID(), (id) => context.data.session.root(id)), () => ""))
@@ -46,7 +44,6 @@ export function queues(context: Plugin.Context, family: FamilyReader) {
     const keep = (root: string, snapshot: Snapshot): Option.Option<Snapshot> => {
       const answer = kept(last, root, snapshot)
       last = Option.some({ root, answer })
-      setServed(true)
       return answer
     }
     const snapshot = readSession(context, root, (id, signal) =>
@@ -67,7 +64,7 @@ export function queues(context: Plugin.Context, family: FamilyReader) {
       ),
     )
   }
-  return { read, served }
+  return { read }
 }
 
 const paneWorkerLive = (worker: PaneWorkerView): Live => {

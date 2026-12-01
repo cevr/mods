@@ -2,17 +2,15 @@
 // @reads-reason native TUI plugin loader reads at sim-tui/app.ts: createAppFixture({
 // Every count on the dock's line gives the dock the keys on its own tab, on
 // the simulated TUI (sim-tui/): the fork's real TUI with Prime loaded by path,
-// in front of the server double. The wake server and the queue are stand-ins
-// on the double (`rpc`): one pending wake, one monitor, one running job and
-// one queue item, so the dock reads `◆ 0 subagents · 0 shells · 1 queued ·
-// 1 job · 1 wake · 1 monitor`. A click on the subagents count makes
-// Subagents the active tab, on `1 queued` Queue, on `1 job` Jobs, on `1 wake`
+// in front of the server double. The wake server is a stand-in on the double
+// (`rpc`): one pending wake, one monitor and one running job, so the dock reads
+// `◆ 0 subagents · 0 shells · 1 job · 1 wake · 1 monitor`. A click on the
+// subagents count makes Subagents the active tab, on `1 job` Jobs, on `1 wake`
 // Wakes and on `1 monitor` Monitors; Escape gives the keys back between them. The
 // pointer over a count brightens it in place, as it does the others.
 import { Effect, Option, Schema } from "effect"
 import type { JobShown } from "@dotfiles/opencode-wake/job"
 import { WAKES } from "@dotfiles/opencode-wake/wake"
-import { QUEUE } from "../../mods/queue/queue.ts"
 import { dockOf } from "../../scenarios/dock-frame.ts"
 import { litWords } from "./dock-lit.ts"
 import * as App from "../../sim-tui/app.ts"
@@ -29,15 +27,12 @@ App.bootTest(BOOT)
 const WAKE_NOTE = "WAKE-NOTE check the build"
 const MONITOR_COMMAND = "MONITOR-COMMAND probe"
 const JOB_NOTE = "JOB-NOTE run the suite"
-const QUEUE_TEXT = "QUEUE-TEXT land the unit"
 const model: Model = () => [text("Done.")]
 
 const Session = Schema.Struct({ sessionID: Schema.String })
 
-/** The wake server's and the queue's stand-ins: one alarm, one monitor, one running job, one open queue item. */
+/** The wake server's stand-in: one alarm, one monitor, one running job. */
 const rpc: Rpc = (call) => {
-  if (call.rpcID === QUEUE.id && call.method === "get")
-    return Option.some({ revision: 1, items: [{ id: "land", text: QUEUE_TEXT, state: "next", owner: "mine" }] })
   if (call.rpcID !== WAKES.id) return Option.none()
   if (call.method === "pending")
     return Option.some({
@@ -72,7 +67,6 @@ const rpc: Rpc = (call) => {
 /** Each count on the dock, and what its tab shows once it is the active one. */
 const SEGMENTS = [
   { name: "subagents", shown: "◆ 0 subagents", tab: "Subagents", marker: "" },
-  { name: "queue", shown: "1 queued", tab: "Queue", marker: QUEUE_TEXT },
   { name: "jobs", shown: "1 job", tab: "Jobs", marker: JOB_NOTE },
   { name: "wakes", shown: "1 wake", tab: "Wakes", marker: WAKE_NOTE },
   { name: "monitors", shown: "1 monitor", tab: "Monitors", marker: MONITOR_COMMAND },
@@ -142,10 +136,10 @@ const scenario = (seed: number) =>
   })
 const shot = (shots: Map<string, Shot>, name: string): Shot => shots.get(name) ?? { text: [], frame: { lines: [] } }
 
-seeded("the dock counts the subagents, shells, queue, job, wake and monitor on one line", ({ seed, expect }) =>
+seeded("the dock counts the subagents, shells, job, wake and monitor on one line", ({ seed, expect }) =>
   Effect.gen(function* () {
     const shots = yield* scenario(seed)
-    expect(dock(shot(shots, "rest").text)).toMatch(/◆ 0 subagents\s+·\s+0 shells\s+·\s+1 queued\s+·\s+1 job\s+·\s+1 wake\s+·\s+1 monitor/)
+    expect(dock(shot(shots, "rest").text)).toMatch(/◆ 0 subagents\s+·\s+0 shells\s+·\s+1 job\s+·\s+1 wake\s+·\s+1 monitor/)
   }),
 )
 

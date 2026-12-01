@@ -180,7 +180,7 @@ export default OpenCodeDriver.use(
         (frame) =>
           frame.split("\n").every((line) => Array.from(line).length <= PHONE.cols) &&
           frame.includes(DOCK_COUNT) &&
-          !titles.some((title) => frame.includes(`general gpt  ${title.slice(0, 8)}`)),
+          !titles.some((title) => frame.split("\n").some((line) => line.startsWith(` ${title.slice(0, 8)}`))),
       )
       yield* save(`${label}-phone`)
       yield* ui.resize(VIEWPORT)

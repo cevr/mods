@@ -188,7 +188,7 @@ seeded("three rows: the caret on the tab line and on a row moves nothing, the hi
     expect(moved(shots("few"), shots("few-row"))).toEqual([])
     // The tab's label alone, not its diamond; the row's agent name alone, not its glyph or the padding after it.
     expect(marked(shots("few"), shots("few-tabs"))).toEqual(["3 subagents"])
-    expect(marked(shots("few"), shots("few-row"))).toEqual(["general"])
+    expect(marked(shots("few"), shots("few-row"))).toEqual(["Parser 1 fix"])
     expect(shots("few-row").find((row) => textOf(row).includes(WORKERS[0]!.title) && row.some(underlined))).toBeDefined()
     expect(shots("few-tabs").map(textOf).find((line) => TAB_LINE.test(line))).toMatch(/◆ 3 subagents\s+·\s+0 shells\s+Down rows · ←\/→ tabs · Esc back/)
   }),
@@ -200,7 +200,7 @@ seeded("eight rows: the hints take the line under them, which still starts where
     expect(moved(shots("many"), shots("many-tabs"))).toEqual([])
     expect(moved(shots("many"), shots("many-row"))).toEqual([])
     expect(marked(shots("many"), shots("many-tabs"))).toEqual(["8 subagents"])
-    expect(marked(shots("many"), shots("many-row"))).toEqual(["general"])
+    expect(marked(shots("many"), shots("many-row"))).toEqual(["Parser 1 fix"])
     const lines = (name: Name) => shots(name).map((row) => textOf(row).trim())
     // The host's directory shares the line's row, at its right.
     expect(lines("many").some((line) => line.startsWith("+2 more · ↓ to see all "))).toBe(true)

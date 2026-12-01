@@ -169,7 +169,6 @@
     "tests/questions-locations.test.ts": "Checkout children (bun): the historical trace logged the launch, not all argv and descendant inputs.",
     "tests/questions.test.ts": "Checkout children (sh): the historical trace logged the launch, not all argv and descendant inputs.",
     "tests/queue-merge.test.ts": "Checkout children (sh): the historical trace logged the launch, not all argv and descendant inputs.",
-    "tests/queue-panel.test.ts": "Checkout children (sh): the historical trace logged the launch, not all argv and descendant inputs.",
     "tests/queue.test.ts": "Checkout children (sh): the historical trace logged the launch, not all argv and descendant inputs.",
     "tests/reaper.test.ts": "Checkout children (bun): the historical trace logged the launch, not all argv and descendant inputs.",
     "tests/reconnect-session-booting-all.test.ts": "Checkout children (sh): the historical trace logged the launch, not all argv and descendant inputs.",

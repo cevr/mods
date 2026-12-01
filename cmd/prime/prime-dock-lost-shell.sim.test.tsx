@@ -79,7 +79,7 @@ const owner = (first: Claim, age = 0, steady = false) => {
 
 const joined = (frame: ReadonlyArray<string>) => frame.join("\n")
 /** The worker's row under the dock's count, as its line reads. */
-const rowOf = (frame: ReadonlyArray<string>) => frame.find((line) => /^ [◇◈◆] worker gpt  Run the proof  /.test(line)) ?? ""
+const rowOf = (frame: ReadonlyArray<string>) => frame.find((line) => line.startsWith(" Run the proof  ●──")) ?? ""
 /** What the dock shows of the worker: counted (`◆ 1 subagent`) and listed. */
 const shown = (frame: ReadonlyArray<string>) => ({ counted: joined(frame).includes("◆ 1 subagent "), listed: rowOf(frame) !== "" })
 

@@ -2,7 +2,7 @@
 // label or of the focused row's first text cell (a subagent row's agent name),
 // never a fill: the same characters in the same cells, on no ground of their
 // own, whether the caret is on them or not (tui/dock.tsx, tui/panel.tsx,
-// tui/live.tsx, tui/queue.tsx, tui/chrome.tsx).
+// tui/live.tsx, tui/chrome.tsx).
 import type { RGBA } from "@opentui/core"
 import { createMemo, Show } from "solid-js"
 

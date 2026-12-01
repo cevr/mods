@@ -4,13 +4,12 @@
 // the compiler checks that the host's values fit the look's own types.
 // The part, the context usage and the goal are worked out here from the
 // host's base reads (`partOf`, `contextUsage`, `opencode/goal.ts`).
-import { fromContext as answerFormsOf, openAnswer } from "@dotfiles/opencode-queue/opencode/answer"
 import { ownerRows } from "@dotfiles/opencode-subagents/solid/owner-rows"
 import type { Plugin } from "@opencode/plugin/tui"
 import type { Goal } from "../goal.ts"
 import { partOf } from "../session.ts"
 import type { Host } from "../tui/host.ts"
-import { Effect, Option } from "effect"
+import { Option } from "effect"
 import { createEffect, createSignal, onCleanup } from "solid-js"
 import type { Starting } from "../starting.ts"
 import { updateAvailable, type UpstreamReading } from "../update.ts"
@@ -47,7 +46,6 @@ export function host(
   // The rows, the dock's count and the hints all read the family; a token re-reads only its own message.
   const family = ownerRows(context)
   const queue = queues(context, family)
-  const answerForms = answerFormsOf(context)
   // The tab openTab asked for, until the dock takes it.
   const [wantedTab, setWantedTab] = createSignal<Option.Option<string>>(Option.none())
   return {
@@ -87,8 +85,6 @@ export function host(
     openPending: (sessionID, prompt) => void openPending(context, sessionID, prompt),
     wakes: (sessionID) => readWakes(context, sessionID),
     queue: queue.read,
-    queueServed: queue.served,
-    answerQueue: (sessionID, form) => Effect.runPromise(openAnswer(answerForms, sessionID, form)),
     familyIDs: (sessionID) => data.session.family(sessionID),
     // The same registry as the shells count, so a row waits on a shell exactly while the dock counts it.
     subagents: (sessionID) => family(data, sessionID, context.location),
@@ -124,12 +120,13 @@ export function host(
     notify: (message, tone) => context.ui.toast.show({ message, variant: tone }),
     // On the prompt the dock's keys sit between the prompt's (priority 1: a line below, its history) and the
     // session's (priority 0: the host's panel on Down), so Down reaches the dock only where the prompt declines it.
-    // Holding the keys, the dock's mode rests every layer of the prompt's and the session's but the global ones.
+    // Holding the keys, the dock's mode rests every layer of the prompt's and the session's but the global ones, and its
+    // layer sits above those (priority 110 over cmd/prime's 100), so its ctrl+o shows the landed units, not the detail.
     dockKeys: (layer) =>
       context.keymap.layer(() => {
         const shown = layer()
         if (shown.where === "prompt") return { priority: 0.5, commands: [...shown.keys] }
-        return { mode: DOCK_MODE, priority: 10, commands: [...shown.keys] }
+        return { mode: DOCK_MODE, priority: 110, commands: [...shown.keys] }
       }),
     holdKeys: (on) =>
       createEffect(() => {

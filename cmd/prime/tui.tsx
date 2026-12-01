@@ -19,7 +19,6 @@ import { host } from "@dotfiles/opencode-prime/opencode/host"
 import { inboxOf, isWaiting, waitingPrompts } from "@dotfiles/opencode-prime/pending"
 import { arrowMoves } from "@dotfiles/opencode-prime/subagent"
 import { Compaction } from "@dotfiles/opencode-prime/tui/compaction"
-import { QUEUE_TAB } from "@dotfiles/opencode-prime/tui/queue"
 import { Dock, GoalLine, HintLine, Queued, Splash, StartingNotice, TopBar, UpdateNotice, useFamily, Working } from "@dotfiles/opencode-prime/tui/chrome"
 import { Completion, StepEnd } from "@dotfiles/opencode-prime/tui/notice"
 import { MapRow } from "@dotfiles/opencode-prime/tui/map"
@@ -148,22 +147,7 @@ export default Plugin.define({
     })
 
     // The dock under the composer holds its tabs inline (tui/dock-nav.tsx): Down from the prompt gives it the keys, so
-    // nothing here opens the host's background-work panel. /queue (or /ledger) gives the dock the keys on its Queue tab.
-    context.keymap.layer(() => ({
-      mode: "global",
-      commands: [
-        {
-          id: "prime.queue.open",
-          title: "Show the queue",
-          group: "Session",
-          enabled: () => h.queueServed() && Boolean(h.route()),
-          slash: { name: "queue", aliases: ["ledger"] },
-          run() {
-            h.openTab(QUEUE_TAB)
-          },
-        },
-      ],
-    }))
+    // nothing here opens the host's background-work panel. The queue has no tab in it: the sidebar's Queue section shows it.
 
     context.keymap.layer(() => ({
       mode: "global",

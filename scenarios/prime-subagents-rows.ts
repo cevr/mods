@@ -11,8 +11,8 @@ import { dockOf } from "./dock-frame.ts"
 /** The dock's count line while the three workers run. */
 export const DOCK_COUNT = "◆ 3 subagents"
 
-/** A worker's live row under the dock's count: its state mark, agent, model, title, last update and time. */
-export const dockRow = (title: string) => new RegExp(`^[◇◈◆] general gpt  ${title} +.+ · \\d+s$`)
+/** A worker's unit row under the dock's count: its title (a unit of its own), its track at build, its stage, last update and time. */
+export const dockRow = (title: string) => new RegExp(`^${title} +●──◆──○──○  build +.+ · \\d+s$`)
 
 /** The dock in a frame's text (scenarios/dock-frame.ts). */
 const dock = (frame: string) => dockOf(frame.split("\n"))
@@ -23,8 +23,8 @@ export const holds = (frame: string) => dock(frame).open
 /** Whether the dock lists `title`'s live row. */
 export const workingRow = (title: string, frame: string) => dock(frame).rows.some((row) => dockRow(title).test(row))
 
-/** Whether the caret's highlight is on `title`'s row. */
-export const caretOnRow = (title: string, lit: ReadonlyArray<string>) => lit.some((words) => words.includes(`general gpt  ${title}`))
+/** Whether the caret's underline is on `title`'s row: its name. */
+export const caretOnRow = (title: string, lit: ReadonlyArray<string>) => lit.some((words) => words === title)
 
 /** Whether the caret's highlight is on the dock's tab line, its Subagents tab. */
 export const caretOnTabs = (frame: string, lit: ReadonlyArray<string>) => lit.some((words) => words !== "" && DOCK_COUNT.includes(words) && dock(frame).tabs.includes(words))

@@ -107,23 +107,22 @@ export default OpenCodeDriver.use(
       const holds = (frame: string) => dockOf(lines(frame)).open
       const counted = (frame: string) => lines(frame).some((line) => /^ ◆ \d+ subagents?  ·/.test(line))
       const countLine = (count: string) => (frame: string) => lines(frame).some((line) => line.trim() === count)
-      const row = (frame: string, symbol: string, update: string) =>
-        frame.split("\n").some((line) => line.includes(`${symbol} worker gpt  Run the proof  ${update}`))
+      const row = (frame: string, update: string) => frame.split("\n").some((line) => line.includes(`Run the proof  ●──◆──○──○  build   ${update}`))
 
       yield* ui.submit(ASK)
       // It has said it waits and ended its turn; both shells still run.
-      yield* until("waiting-rows", (frame) => frame.includes(STARTED) && row(frame, "◈", WAITING) && countLine("◆ 1 subagent  ·  0 shells")(frame))
+      yield* until("waiting-rows", (frame) => frame.includes(STARTED) && row(frame, WAITING) && countLine("◆ 1 subagent  ·  0 shells")(frame))
       yield* save("waiting-rows")
       // Down twice: the dock's caret (a highlight) on its tab line, then on the worker's row.
       yield* ui.press("down")
       yield* ui.press("down")
-      yield* until("waiting-panel", (frame, lit) => holds(frame) && lit.some((words) => words.startsWith("◈ worker gpt  Run the proof  ")), 50)
+      yield* until("waiting-panel", (frame, lit) => holds(frame) && lit.some((words) => words === "Run the proof"), 50)
       yield* save("waiting-panel")
       yield* ui.press("escape")
       yield* until("waiting-away", (frame) => !holds(frame), 50)
       // The short shell woke it, it killed the proof wait and stopped; the parent heard.
       // Nothing of it is in flight: its row leaves with the count line, at once (no linger).
-      yield* until("ended-rows", (frame) => frame.includes(HEARD) && !counted(frame) && !frame.includes("worker gpt  Run the proof"))
+      yield* until("ended-rows", (frame) => frame.includes(HEARD) && !counted(frame) && !frame.includes("Run the proof  ●"))
       yield* save("ended-rows")
       yield* ui.press("down")
       // Nothing counted, so the dock has no tab to give the caret: Down leaves the frame as it was, no panel popping up.

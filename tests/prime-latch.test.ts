@@ -51,8 +51,8 @@ describe.skipIf(!fork)("a subagent latched on the pace (OPENCODE_DEV)", () => {
     expect(frames["latch-latched"].join("\n")).toContain("Latched; I will hear back.")
   }))
 
-  test("its row reads latched, with the hold and when it opens, and the dock counts it", kept.test(() => {
-    expect(rows(frames["latch-latched"])).toEqual([expect.stringMatching(/^◇ worker gpt  Check the export  pace · opens \d\d:\d\d · \d+s$/)])
+  test("its unit reads new, with the hold and when it opens, and the dock counts it", kept.test(() => {
+    expect(rows(frames["latch-latched"])).toEqual([expect.stringMatching(/^Check the export  ◆──○──○──○  new     pace · opens \d\d:\d\d · \d+s$/)])
     expect(frames["latch-latched"].some((line) => line.includes("◆ 1 subagent  ·"))).toBe(true)
   }))
 
@@ -61,7 +61,7 @@ describe.skipIf(!fork)("a subagent latched on the pace (OPENCODE_DEV)", () => {
   test("its answer wakes the parent, and its row leaves the dock with its count", kept.test(() => {
     const frame = frames["latch-done"]
     expect(frame.join("\n")).toContain("Root heard: the export check passed.")
-    expect(rows(frame)).not.toContainEqual(expect.stringMatching(/worker gpt  Check the export/))
+    expect(rows(frame)).not.toContainEqual(expect.stringMatching(/Check the export  /))
     expect(frame.some((line) => / ◆ \d+ subagents?  ·/.test(line))).toBe(false)
   }))
 })

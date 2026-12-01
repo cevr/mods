@@ -53,8 +53,14 @@ export const Step = Schema.TaggedUnion({
    * of the text file at `path` holding `output`, each answered as the fork's tool answers it.
    */
   Ran: { id: Schema.String, tool: Schema.Literals(["shell", "read"]), target: Schema.String, output: Schema.String },
-  /** Any other tool called with `input`, answered within its step with `output` as its text. */
-  Called: { id: Schema.String, tool: Schema.String, input: Schema.Record(Schema.String, Schema.Json), output: Schema.String },
+  /** Any other tool called with `input`, answered within its step with `output` as its text and `metadata` (none by default). */
+  Called: {
+    id: Schema.String,
+    tool: Schema.String,
+    input: Schema.Record(Schema.String, Schema.Json),
+    output: Schema.String,
+    metadata: Schema.optional(Schema.Record(Schema.String, Schema.Json)),
+  },
   /** A background subagent call: a child session starts on `input.prompt`; the model answers it as any session (by `Asked.sessionID`). */
   Subagent: {
     id: Schema.String,
@@ -84,7 +90,13 @@ export const ranShell = (input: { readonly id: string; readonly command: string;
   Step.cases.Ran.make({ id: input.id, tool: "shell", target: input.command, output: input.output })
 /** A read call of the text file at `path`, which holds `output`, within its step. */
 /** A call of any other tool, answered within its step with `output`. */
-export const called = (input: { readonly id: string; readonly tool: string; readonly input: Readonly<Record<string, Schema.Json>>; readonly output: string }): Step =>
+export const called = (input: {
+  readonly id: string
+  readonly tool: string
+  readonly input: Readonly<Record<string, Schema.Json>>
+  readonly output: string
+  readonly metadata?: Readonly<Record<string, Schema.Json>>
+}): Step =>
   Step.cases.Called.make(input)
 
 export const ranRead = (input: { readonly id: string; readonly path: string; readonly output: string }): Step =>
@@ -563,7 +575,7 @@ export interface PlayedTurn {
 }
 
 /** A completed call's metadata, as far as the double fills it. */
-type Metadata = Readonly<Record<string, string | number | boolean>>
+type Metadata = Readonly<Record<string, Schema.Json>>
 type Answer = { readonly content: ReadonlyArray<{ readonly type: "text"; readonly text: string }>; readonly metadata: Metadata }
 const textPart = (value: string) => ({ type: "text" as const, text: value })
 /** A runtime as the fork's shell tool's header line says it (tool/plugin/shell.ts `seconds`; the double's calls run under two minutes). */
@@ -776,7 +788,7 @@ export const make = (options: Options) => {
         const part = toolPart(own(step.id), step.tool, step.input)
         run.message.content.push(part)
         called(run, part, step.input)
-        answered(run, part, { content: [textPart(step.output)], metadata: {} })
+        answered(run, part, { content: [textPart(step.output)], metadata: Option.getOrElse(Option.fromUndefinedOr(step.metadata), () => ({})) })
       }
       if (step._tag === "Shell") {
         const input = Option.match(Option.fromUndefinedOr(step.description), {

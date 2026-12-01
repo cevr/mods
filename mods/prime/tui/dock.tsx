@@ -6,7 +6,7 @@
 // hints name. The caret is an underline under its tab's label or its row's
 // first words, never a fill and never a column of its own, and the
 // hints share a line the dock already draws (`FootLine`, or the tab line's
-// right end): the dock's text keeps its place whether it holds the keys or not. The Shells tab is here; Queue (queue.tsx), Jobs (jobs.tsx),
+// right end): the dock's text keeps its place whether it holds the keys or not. The Shells tab is here; Jobs (jobs.tsx),
 // Wakes and Monitors (composer.tsx) are beside it. The caret is the dock's
 // (../dock.ts); a body only draws it.
 import { spinner } from "@dotfiles/opencode-subagents/line"

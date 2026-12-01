@@ -35,6 +35,6 @@
  ↓ subagents                                                                                gpt-sim-model
  ────────────────────────────────────────────────────────────────────────────────────────────────────────
  ◆ 1 subagent  ·  0 shells
- ◇ general gpt  Fix money parsing  Reading the parser · 3s
+ Fix money parsing  ●──◆──○──○  build   Reading the parser · 4s
 
  ✓ Server  ⦿ UI  Theme  Tools  Experiments

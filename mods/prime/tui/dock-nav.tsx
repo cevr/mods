@@ -7,22 +7,23 @@
 // dock the keys; ←/→ walk the tabs, ↑/↓ the tab line and the rows, Enter and
 // the row's other keys act on the caret's row, Escape (or ↑ from the tab
 // line, or a typed character, which types in the prompt) gives them back. A
-// click on a count, the hint line's `↓ subagents` and /queue give the dock
-// the keys on their tab (Host `openTab`).
+// click on a count and the hint line's `↓ subagents` give the dock the keys
+// on their tab (Host `openTab`). On the Subagents tab ctrl+o shows the landed
+// units, and hides them again. The rows under the line take the lines of the
+// tallest tab (`height`), so moving through the tabs moves nothing.
 import { Array as Arr, Match as M, Option } from "effect"
 import { useTerminalDimensions } from "@opentui/solid"
 import { createEffect, createMemo, createSignal, Match, on, onCleanup, Show, Switch, type Accessor, type Setter } from "solid-js"
 import { caretRow, COMPOSER, enter, focused, HOME_TAB, opened, RESTING, rowsShown, settle, SHELL_TAB, step, type DockKey as Move, type DockState, type DockView } from "../dock.ts"
 import { JOBS_TAB, jobsOf, type Jobs } from "../jobs.ts"
 import { footer, type HintCell } from "../panel.ts"
-import { compact } from "../rows.ts"
+import { compact, dockHeight } from "../rows.ts"
 import { TAB_ID as WAKE_TAB_ID, type WakeTab as WakeKind } from "../wakes.ts"
 import { WakeTab } from "./composer.tsx"
 import { shellsOf, ShellTab, type BodyProps, type DockAction, type DockFoot } from "./dock.tsx"
-import type { DockKey, Host, QueueReading } from "./host.ts"
+import type { DockKey, Host } from "./host.ts"
 import { JobTab } from "./jobs.tsx"
 import type { Caret } from "./live.tsx"
-import { itemLines, planOf, QUEUE_TAB, QueueTab } from "./queue.tsx"
 
 /** The dock's keys and caret, for the Dock that draws them. */
 export type DockNav = ReturnType<typeof useDockNav>
@@ -45,17 +46,18 @@ export function useDockNav(
     /** The readings the line counts from, which the tabs' rows count from too. */
     readonly wakeRows: (tab: WakeKind) => number
     readonly jobs: Accessor<Option.Option<Jobs>>
-    readonly queue: Accessor<Option.Option<QueueReading>>
   },
 ) {
   const [raw, setRaw] = createSignal<DockState>(RESTING)
   const [subagentIds, setSubagentIds] = createSignal<ReadonlyArray<string>>([])
   const [bodyActions, setBodyActions] = createSignal<ReadonlyArray<DockAction>>([])
+  // Whether the Subagents tab lists its landed units (ctrl+o), and how many there are to list.
+  const [landedShown, setLandedShown] = createSignal(false)
+  const [landedCount, setLandedCount] = createSignal(0)
   const counts = (tab: string): number =>
     M.value(tab).pipe(
       M.when(HOME_TAB, () => subagentIds().length),
       M.when(SHELL_TAB, () => Option.match(input.sessionID(), { onNone: () => 0, onSome: (id) => shellsOf(host, id).length })),
-      M.when(QUEUE_TAB, () => itemLines(planOf(input.queue())).length),
       M.when(JOBS_TAB, () => jobsOf(input.jobs()).length),
       M.when(WAKE_TAB_ID.alarm, () => input.wakeRows("alarm")),
       M.when(WAKE_TAB_ID.monitor, () => input.wakeRows("monitor")),
@@ -80,6 +82,8 @@ export function useDockNav(
   const terminal = useTerminalDimensions()
   const open = createMemo((was: boolean) => opened(was, state()), false)
   const shows = createMemo(() => rowsShown(compact(terminal()), open()))
+  /** The lines the rows take: the tallest tab's, while they show (rows.ts `dockHeight`). */
+  const height = createMemo(() => Number(shows()) * dockHeight(input.tabs().map(counts)))
 
   // Every tab gone gives the prompt the keys for good: a tab that comes back later finds the prompt holding them.
   createEffect(() => {
@@ -111,14 +115,25 @@ export function useDockNav(
       ],
     })
   })
+  const landedLabel = () => {
+    if (landedShown()) return "hide landed"
+    return "show landed"
+  }
+  // ctrl+o on the Subagents tab, on its tab line or its rows, while it has landed units: shows them, or hides them.
+  const landedAction = createMemo((): ReadonlyArray<DockAction> =>
+    Arr.filter(
+      [{ label: landedLabel(), shortcut: "ctrl+o", bind: "ctrl+o", run: () => void setLandedShown((shown) => !shown) }],
+      () => isFocused() && state().tab === HOME_TAB && landedCount() > 0,
+    ),
+  )
   const actions = createMemo((): ReadonlyArray<DockAction> => {
-    if (Option.isNone(row())) return []
-    if (body() === HOME_TAB) return subagentActions()
+    if (Option.isNone(row())) return landedAction()
+    if (body() === HOME_TAB) return [...subagentActions(), ...landedAction()]
     return bodyActions()
   })
   const hints = createMemo(() => {
-    if (state().focus.at === "tabs") return Arr.filter([{ label: "rows", shortcut: "down" }], () => counts(state().tab) > 0)
-    return actions().map((action) => ({ label: action.label, shortcut: action.shortcut }))
+    const down = Arr.filter([{ label: "rows", shortcut: "down" }], () => state().focus.at === "tabs" && counts(state().tab) > 0)
+    return [...down, ...actions().map((action) => ({ label: action.label, shortcut: action.shortcut }))]
   })
 
   host.dockKeys(() => ({
@@ -186,9 +201,9 @@ export function useDockNav(
   /** The hints at the tab line's right end: while no line under the shown rows takes them. */
   const tabLineHints = createMemo(() => Arr.filter(cells(), () => !footed()))
 
-  const subagentCaret: Caret = { row, on: isFocused, rows: setSubagentIds, shows, foot: slot(setSubagentFeet) }
+  const subagentCaret: Caret = { row, on: isFocused, rows: setSubagentIds, shows, foot: slot(setSubagentFeet), landed: landedShown, landedCount: setLandedCount }
   const bodyFoot = slot(setBodyFeet)
-  return { state, focused: isFocused, tabs: input.tabs, body, row, shows, leave, setActions: setBodyActions, subagentCaret, bodyFoot, tabLineHints }
+  return { state, focused: isFocused, tabs: input.tabs, body, row, shows, height, leave, setActions: setBodyActions, subagentCaret, bodyFoot, tabLineHints }
 }
 
 /** The rows of the tab the caret is on, while it is not the subagents (live.tsx draws theirs). */
@@ -208,9 +223,6 @@ export function DockBody(props: { readonly host: Host; readonly sessionID: strin
       <Switch>
         <Match when={props.nav.body() === SHELL_TAB}>
           <ShellTab {...body} />
-        </Match>
-        <Match when={props.nav.body() === QUEUE_TAB}>
-          <QueueTab {...body} />
         </Match>
         <Match when={props.nav.body() === JOBS_TAB}>
           <JobTab {...body} />
