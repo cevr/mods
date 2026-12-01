@@ -372,14 +372,22 @@ transcript's message and tool rows, header, layout or composer chrome,
 which the Prime look replaces, and no per-agent compaction window. The fork adds only those.
 
 `/pool` opens a host-owned panel, which becomes fullscreen on a narrow
-terminal. It shows pool accounts, holds, 5-hour and 7-day usage and reset
-times, and each rate-limit reset an account holds with its kind (5-hour,
-weekly, Fable, full or Codex), its expiry and what it clears; the resets the
-pool claimed on its own and why; live
-agents with their call-log descriptions; and each orchestrate
-run's unit states. Reads refresh every two seconds while open, retain the
-last reading on errors, and stop when closed. The pane takes focus when it
-opens; Esc or `q` closes it, and `/pool` from the prompt toggles it.
+terminal. It is about one screen of bars, no sentences and no absolute
+times: each pool's week as a bar with its share used and its pace in two or
+three words (`on pace`, `ahead of pace`, `under pace`), then one line per
+account: its week as a bar with a tick where an even pace would be now, the
+share used and the time to its reset; its 5-hour window as a small bar when
+that binds (70% used or more, or fuller than the week from 50%); its Fable
+week when it has Fable use or a Fable reset. A held account shows its reason
+(`needs sign-in`, `limited · back in 3h`) in place of its bars, and a reset
+being worked or a claim that failed within a day one line under its account.
+Then one line each: the resets held, by kind, with the time to the first
+expiry; the fleet's new agents per host; Antigravity's groups, when read. A
+bar's colour follows its pace, not its share. The running agents are the
+dock's, not the pane's. Reads refresh every two seconds while open, retain
+the last reading on errors (the header says `stale`), and stop when closed.
+The pane takes focus when it opens; Esc or `q` closes it, and `/pool` from
+the prompt toggles it.
 
 `bun run gamut up sim` loads these server and TUI plugins with a scripted
 model and a scratch home. See [the gamut testbed](testbeds/gamut/README.md).
@@ -1809,9 +1817,10 @@ agents from orchestrate's call log and the units of each orchestrate run,
 which the orchestrate skill's status script derives. Its options are `log`
 and `statusScript`. An absent option takes its default. A malformed one
 stops the plugin at setup, with a message that names it. The TUI plugin
-registers the pane (`tui/pane.tsx`), which reads this RPC and the pool's
-every two seconds. It keeps the last good reading when a read fails or does
-not decode, and it draws the rows `pane.ts` projects. It also adds a Pool
+registers the pane (`tui/pane.tsx`), which reads the pool's RPC every two
+seconds. It keeps the last good reading when a read fails or does not
+decode, and it draws the lines `pane.ts` projects (`panelLines`), cut to the
+panel's width. It also adds a Pool
 section to the session sidebar (`tui/sidebar.tsx`, lines from `sidebar.ts`):
 the session's login, its week and 5h use and when each resets, or nothing
 when the session's provider is not pooled. The pool's alerts come first in
@@ -1827,7 +1836,9 @@ because status decides nothing. It holds a view, values and contracts:
   log's `call` and `done` lines keyed by session and call id. A call is live
   until it returns `completed` or `error`.
 - Values: the status script's table as units (`run-table.ts`), the pane's
-  rows (`pane.ts`) and the RPC's shapes (`status.ts`).
+  lines (`pane.ts`, drawn from made-up readings in `pane-readings.ts` by its
+  tests and by `cmd/status/pool-panel.sim.test.tsx`) and the RPC's shapes
+  (`status.ts`).
 - Handler: `Status.snapshot` (`model.ts`), which reads both halves on their
   own and names the half it could not read.
 - Contracts: the call log (`CallLog`) and the runs with their status
@@ -4318,7 +4329,9 @@ threshold says the line it holds at (`holds at 90% used of 100%`), a reset
 claim each window's use before and after (`5h 100% used of 100% → 0% used`),
 a rate the use per hour (`uses 0.85% of a week per hour`), and a figure over
 several accounts their average. Never a bare `X%`, and never room, left or
-remaining as a percent. `mods/pool/usage-text.ts` holds the wording, and
+remaining as a percent. The `/pool` pane says `used` once, on each pool's
+line (`58% used`); below it each figure sits beside its bar, whose fill is
+the share used. `mods/pool/usage-text.ts` holds the wording, and
 `cmd/pool/usage-wording.test.ts` lists every kind of message with its text.
 
 A held start latches (see
@@ -4443,8 +4456,7 @@ OpenCode runs the plugin once per directory it serves. The fleet is kept in
 the plugin's storage, which belongs to the host, so every instance counts
 the same starts, and a peer is read by one instance per half `pollSeconds`.
 A peer that cannot be read is logged once, and the pace goes on without its
-new starts. The /pool pane's Fleet section names it: `workbox ·
-unreachable since <time>: <message>; the pace goes on without it`.
+new starts. The /pool pane's Fleet line names it: `workbox down`.
 
 Gaps: a reading merges only for credential ids both hosts list. An
 OpenCode-signed login has a different connection id on each host. A ChatGPT

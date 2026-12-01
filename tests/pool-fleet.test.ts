@@ -16,7 +16,7 @@ import { join } from "node:path"
 import { forkLaunch } from "../testbeds/gamut/gamut.ts"
 import { anthropicAuthPlugin, poolPlugin } from "../testbeds/anthropic-auth.ts"
 import { ROOT } from "../scripts/agents.ts"
-import { fleetRows, type PaneFleet } from "../mods/status/pane.ts"
+import { fleetSpans, type PaneFleet } from "../mods/status/pane.ts"
 import { fakeAccount, startFakeAnthropic } from "./fake-anthropic.ts"
 import { openSlotStore } from "./store/store.ts"
 import { PROBE, serve } from "./orchestrate/sim.ts"
@@ -266,11 +266,10 @@ describe.skipIf(!ready)("the fleet across two real OpenCode servers (real report
             { name: "host-c", starts: 0, missed: { message: "ssh: connect to host host-c.invalid port 22: Connection refused" } },
           ],
         })
-        const rows = fleetRows(fleet)
-        expect(rows.map((row) => row.down)).toEqual([false, false, true])
-        expect(rows[0]?.text).toBe("host-b (this host) · 0 new agents counting for 10 min")
-        expect(rows[2]?.text).toContain("host-c · unreachable since ")
-        expect(rows[2]?.text).toContain("Connection refused; the pace goes on without it")
+        // The /pool pane's Fleet line: this host, the peer read, the peer that cannot be read flagged down.
+        const spans = fleetSpans(fleet)
+        expect(spans.map((span) => span.text).join("")).toBe("new in 10m: host-b 0 · host-a 2 · host-c down")
+        expect(spans.at(-1)?.tone).toBe("warn")
 
         // The readings say B is within its pace; A's two starts at 5% each put it over, and the quote charges the next
         // agent its own launch estimate too (mods/pool/launch-admission.md: the former quote omitted it). The pace is measured as soon as

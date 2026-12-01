@@ -10,7 +10,7 @@ import { forecastText, planText } from "@dotfiles/opencode-pool/push"
 import { type ClaimOption, ClaimVerdict, decideClaim, STEP_TEXT } from "@dotfiles/opencode-pool/claim-rule"
 import { buysOf, toldText } from "@dotfiles/opencode-pool/resets"
 import type { AccountStatus } from "@dotfiles/opencode-pool/status"
-import { accountRows } from "@dotfiles/opencode-status/pane"
+import { panelLines, textOf } from "@dotfiles/opencode-status/pane"
 import { sidebarLines } from "@dotfiles/opencode-status/sidebar"
 
 const HOUR = 3_600_000
@@ -139,11 +139,13 @@ const table: ReadonlyArray<readonly [string, string]> = [
       "Queued work: 3 units ≈ 40% of one account's week: it would take the pool's weeks from 70% used of 100% on average to 90% used of 100%, or to 55% used of 100% with the approved resets.",
     ].join("\n"),
   ],
+  // The /pool panel says "used" once, on the pool's line; below it each figure sits beside its bar, whose fill is the share used.
   [
-    accountRows({ anthropic: { accounts: [{ credentialID: "a", reading: { windows: [{ name: "5h", utilization: 0.23, resetAt: now + HOUR }, { name: "7d:Fable", utilization: 0.12, resetAt: now + 2 * DAY }] } }] } }, now)
-      .flatMap((row) => row.windows)
+    panelLines({ pools: { anthropic: { accounts: [{ credentialID: "a", reading: { windows: [{ name: "7d", utilization: 0.23, resetAt: now + 3.5 * DAY }] } }] } } }, now, 60)
+      .slice(1)
+      .map(textOf)
       .join("\n"),
-    ["  5h 23%/100% used · reset 2026-11-15 13:00Z", "  7d unknown · reset unknown", "  Fable 7d 12%/100% used · reset 2026-11-17 12:00Z"].join("\n"),
+    ["Claude ██░░░│░░░░ 23% used  under pace", " a     ██░░░│░░░░ 23%  resets 3d 12h"].join("\n"),
   ],
   [
     sidebarLines({ account: { label: "claude-max-2", on: "placed", reading: { windows: [{ name: "5h", utilization: 0.23, resetAt: now + HOUR }] } } }, now)

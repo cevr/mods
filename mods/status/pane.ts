@@ -1,12 +1,14 @@
-// What the /pool pane draws, as text: each pool account with its hold and its
-// 5-hour and 7-day windows, each running agent with its role and what it was
-// asked, each run's units, and the fleet: the agents this host and each of the
-// owner's other hosts admitted that still count on the pace, and a host that
-// cannot be read; each root's last hour in cells (the kernel's time RPC); and the rate-limit resets the pool works: a question waiting
-// on the owner, a claim under way, the claims made. The pane reads the pool's RPC
-// (dotfiles-opencode.pool) and this mod's (status.ts) and draws these rows.
-import { Array as Arr, Match, Option, Schema } from "effect"
-import type { AgentCall, Run, Unit } from "./status.ts"
+// What the /pool pane draws, as lines of toned spans: one line per pool with
+// its week as a bar and the pool's pace in two or three words, one line per
+// account (its week as a bar with a tick where an even pace would be now, the
+// share used, the time to its reset, its 5-hour window when that binds, its
+// Fable week when it has Fable use or a Fable reset; a held account its
+// reason instead), a note under an account whose reset is being worked or
+// whose newest claim failed, then the resets held, the fleet and Antigravity,
+// one line each. No absolute time, no sentence. The pane reads the pool's RPC
+// (dotfiles-opencode.pool) and draws these lines; the model-facing text
+// (`pool_push` status) is the pool's own, untouched by this file.
+import { Array as Arr, Match, Option, Order, Schema } from "effect"
 
 /**
  * One pool account, as much of the pool's status answer as the pane draws.
@@ -22,26 +24,13 @@ export const PaneAccount = Schema.Struct({
       windows: Schema.Array(
         Schema.Struct({ name: Schema.String, utilization: Schema.Number, resetAt: Schema.optionalKey(Schema.Number) }),
       ),
-      /** The 5-hour or weekly windows the account's usage says it has none of (the pool's `AbsentWindow`). */
-      absent: Schema.optionalKey(Schema.Array(Schema.Struct({ name: Schema.String }))),
-      /** The usage answer's fields in a shape the pool could not read. */
-      unrecognised: Schema.optionalKey(Schema.Array(Schema.String)),
       resets: Schema.optionalKey(
         Schema.Struct({
           available: Schema.Number,
           nextExpiresAt: Schema.optionalKey(Schema.Number),
           credits: Schema.optionalKey(
             Schema.Array(
-              Schema.Struct({
-                count: Schema.Number,
-                usable: Schema.Boolean,
-                expiresAt: Schema.optionalKey(Schema.Number),
-                clears: Schema.optionalKey(Schema.Array(Schema.String)),
-                kind: Schema.optionalKey(Schema.String),
-                givesBack: Schema.optionalKey(Schema.Boolean),
-                requiresLimit: Schema.optionalKey(Schema.Boolean),
-                paused: Schema.optionalKey(Schema.Boolean),
-              }),
+              Schema.Struct({ count: Schema.Number, expiresAt: Schema.optionalKey(Schema.Number), kind: Schema.optionalKey(Schema.String) }),
             ),
           ),
         }),
@@ -50,185 +39,16 @@ export const PaneAccount = Schema.Struct({
   ),
 })
 export type PaneAccount = typeof PaneAccount.Type
-type PaneCredit = NonNullable<NonNullable<NonNullable<PaneAccount["reading"]>["resets"]>["credits"]>[number]
-
-/** A reset's kind as the row names it (the pool's resets.ts `KIND_LABEL`). */
-const KINDS: Readonly<Record<string, string>> = {
-  session: "5-hour reset",
-  weekly: "weekly reset",
-  fable: "Fable reset",
-  full: "full reset",
-  codex: "Codex reset",
-}
-
-/** A provider's window name as the row says it; Claude Code calls `seven_day_overage_included` the Fable limit. */
-const CLEARS: Readonly<Record<string, string>> = {
-  five_hour: "5h",
-  seven_day: "weekly",
-  seven_day_overage_included: "Fable week",
-  seven_day_opus: "Opus week",
-  seven_day_sonnet: "Sonnet week",
-}
-
-/**
- * One reset an account holds: `  Fable reset ×2 · until 2027-02-01 · clears 5h,
- * Fable week; gives back Fable's part of the weekly · needs a limit`. A Codex
- * credit restarts every window. A spent or expired one is left out.
- */
-const creditLine = (pool: string, credit: PaneCredit, now: number): string | undefined => {
-  if (credit.count <= 0 || (credit.expiresAt !== undefined && credit.expiresAt <= now)) return undefined
-  const kind = credit.kind ?? (pool === "openai" ? "codex" : undefined)
-  const name = kind === undefined ? "reset" : (KINDS[kind] ?? kind)
-  const clears =
-    kind === "codex"
-      ? "clears every window"
-      : `clears ${(credit.clears ?? []).map((window) => CLEARS[window] ?? window).join(", ") || "unread"}${credit.givesBack === true ? "; gives back Fable's part of the weekly" : ""}`
-  const state = credit.paused === true ? " · paused" : credit.usable ? "" : credit.requiresLimit === true ? " · needs a limit" : " · not claimable now"
-  return `  ${name}${credit.count > 1 ? ` ×${credit.count}` : ""}${credit.expiresAt === undefined ? "" : ` · until ${day(credit.expiresAt)}`} · ${clears}${state}`
-}
 
 /** The pool's status answer as the pane reads it: each pool's accounts, by integration id. */
 export const PanePools = Schema.Record(Schema.String, Schema.Struct({ accounts: Schema.Array(PaneAccount) }))
 export type PanePools = typeof PanePools.Type
 
-/** An epoch-ms time as `YYYY-MM-DD HH:MMZ`, or `unknown`. */
+/** An epoch-ms time as `YYYY-MM-DD HH:MMZ`, or `unknown` (the sidebar's stamp). */
 export const stamp = (at?: number) => (at === undefined ? "unknown" : new Date(at).toISOString().slice(0, 16).replace("T", " ") + "Z")
 
-/** A window's use where space is tight, the share used out of 100% (the pool's `usedShort`, mods/pool/usage-text.ts, which the status fence keeps out): `23%/100% used`. */
+/** A window's use where space is tight, the share used out of 100% (the sidebar's): `23%/100% used`. */
 export const usedShort = (share: number) => `${Math.round(share * 100)}%/100% used`
-
-/** The windows each account shows, whether or not it has a reading of them. */
-const WINDOWS = ["5h", "7d"] as const
-
-export interface AccountRow {
-  readonly held: boolean
-  /** `<pool> / <credential> · held (<kind>) until <time>`, or `· available`. */
-  readonly title: string
-  /**
-   * One line per window: `  5h 23%/100% used · reset <time>`; then each model's own
-   * window, `  Fable 7d 12%/100% used · reset <time>`; then each reset the account
-   * holds, with its kind, expiry and what it clears (`creditLine`), or
-   * `  resets 2 · until <date>` when only their count was read.
-   */
-  readonly windows: ReadonlyArray<string>
-}
-
-/** `YYYY-MM-DD` of an epoch-ms time. */
-const day = (at: number) => stamp(at).slice(0, 10)
-
-
-/**
- * The account's 5-hour and weekly windows, each in its state: REPORTED
- * (`  5h 23%/100% used · reset <time>`), ABSENT (`  5h none: not on this
- * account`), UNKNOWN (`  5h unknown · reset unknown`); then `no usage windows
- * reported` when both are absent, each window the pool does not pace by, and
- * the usage fields that did not read, so a person sees the shape changed.
- */
-const windowLines = (account: Pick<PaneAccount, "reading">): ReadonlyArray<string> =>
-  Option.match(Option.fromUndefinedOr(account.reading), {
-    onNone: () => WINDOWS.map((name) => `  ${name} unknown · reset unknown`),
-    onSome: (reading) => {
-      const absent = new Set(Option.getOrElse(Option.fromUndefinedOr(reading.absent), () => []).map((window) => window.name))
-      const lines = WINDOWS.map((name) =>
-        Option.match(Arr.findFirst(reading.windows, (item) => item.name === name), {
-          onSome: (window) => `  ${name} ${usedShort(window.utilization)} · reset ${stamp(window.resetAt)}`,
-          onNone: () => Match.value(absent.has(name)).pipe(
-            Match.when(true, () => `  ${name} none: not on this account`),
-            Match.orElse(() => `  ${name} unknown · reset unknown`),
-          ),
-        }),
-      )
-      const none = Arr.filter(["  no usage windows reported"], () => WINDOWS.every((name) => absent.has(name) && !reading.windows.some((item) => item.name === name)))
-      const other = reading.windows
-        .filter((window) => !window.name.includes(":") && !WINDOWS.some((name) => name === window.name))
-        .map((window) => `  ${window.name} ${usedShort(window.utilization)} · not a window the pool paces by`)
-      const fields: ReadonlyArray<string> = Option.getOrElse(Option.fromUndefinedOr(reading.unrecognised), () => [])
-      const unread = Arr.filter([`  usage fields not read: ${fields.join(", ")}`], () => fields.length > 0)
-      return [...lines, ...none, ...other, ...unread]
-    },
-  })
-
-/** Every pool's accounts, in the order the pool lists them; `now` leaves out a reset already expired. */
-export const accountRows = (pools: PanePools, now = Date.now()): ReadonlyArray<AccountRow> =>
-  Object.entries(pools).flatMap(([pool, entry]) =>
-    entry.accounts.map((account) => {
-      const resets = account.reading?.resets
-      const credits = (resets?.credits ?? []).flatMap((credit) => {
-        const line = creditLine(pool, credit, now)
-        return line === undefined ? [] : [line]
-      })
-      return {
-        held: account.hold !== undefined,
-        title: `${pool} / ${account.credentialID} · ${account.hold ? `held (${account.hold.kind}) until ${stamp(account.hold.until)}` : "available"}`,
-        windows: [
-          ...windowLines(account),
-          ...(account.reading?.windows ?? []).flatMap((window) => {
-            const at = window.name.indexOf(":")
-            if (at < 0) return []
-            return [`  ${window.name.slice(at + 1)} ${window.name.slice(0, at)} ${usedShort(window.utilization)} · reset ${stamp(window.resetAt)}`]
-          }),
-          // Each reset listed, else the count when only the count was read.
-          ...(credits.length > 0
-            ? credits
-            : resets !== undefined && resets.available > 0
-              ? [`  resets ${resets.available}${resets.nextExpiresAt === undefined ? "" : ` · until ${day(resets.nextExpiresAt)}`}`]
-              : []),
-        ],
-      }
-    }),
-  )
-
-/**
- * The pool's limits answer as the pane reads it: only its line, what each model
- * family costs in % of one account's limit per Mtok (the pool's limits.ts
- * `limitsLine`). No line until a window period has been read with tokens in it.
- */
-export const PaneLimits = Schema.Struct({ line: Schema.optionalKey(Schema.String) })
-export type PaneLimits = typeof PaneLimits.Type
-
-/**
- * The pool's antigravity answer as the pane reads it: Antigravity's quota rows
- * as last read (the pool's antigravity/text.ts `statusLines`), none when the
- * host does not read it.
- */
-export const PaneAntigravity = Schema.Struct({ lines: Schema.Array(Schema.String) })
-export type PaneAntigravity = typeof PaneAntigravity.Type
-
-export interface AntigravityRow {
-  /** Limited group, stale peer, or unavailable reader: highlighted in warning color. */
-  readonly warn: boolean
-  /** Indented detail line under a group header (windows, read age, stale peer, limits). */
-  readonly detail: boolean
-  readonly text: string
-}
-
-/** Antigravity's merged per-group rows as the pool pane draws them beside Claude and OpenAI. */
-export const antigravityRows = (read: PaneAntigravity): ReadonlyArray<AntigravityRow> =>
-  read.lines.map((text) => ({
-    warn: ["· limited", "· stale", "· unavailable", "stale ("].some((token) => text.includes(token)),
-    detail: text.startsWith("  "),
-    text,
-  }))
-
-/** The provider each pool's resets are known by. */
-const RESET_NAMES: Readonly<Record<string, string>> = { anthropic: "Claude", openai: "Codex" }
-
-/**
- * The resets every pool can claim, on one line: `resets: 2 (Claude, until
- * 2026-11-30) · 1 (Codex)`, each pool's total and its soonest expiry. None
- * when no account holds one.
- */
-export const resetsLine = (pools: PanePools): string | undefined => {
-  const parts = Object.entries(pools).flatMap(([pool, entry]) => {
-    const held = entry.accounts.flatMap((account) => (account.reading?.resets === undefined ? [] : [account.reading.resets]))
-    const available = held.reduce((total, resets) => total + resets.available, 0)
-    if (available <= 0) return []
-    const ends = held.flatMap((resets) => (resets.available > 0 && resets.nextExpiresAt !== undefined ? [resets.nextExpiresAt] : []))
-    const name = RESET_NAMES[pool] ?? pool
-    return [`${available} (${name}${ends.length === 0 ? "" : `, until ${day(Math.min(...ends))}`})`]
-  })
-  return parts.length === 0 ? undefined : `resets: ${parts.join(" · ")}`
-}
 
 /**
  * The pool's fleet answer as the pane reads it: the same fields as the pool's
@@ -242,8 +62,6 @@ export const PaneFleet = Schema.Struct({
   peers: Schema.Array(
     Schema.Struct({
       name: Schema.String,
-      host: Schema.optionalKey(Schema.String),
-      seenAt: Schema.optionalKey(Schema.Number),
       starts: Schema.Number,
       missed: Schema.optionalKey(Schema.Struct({ since: Schema.Number, message: Schema.String })),
     }),
@@ -251,193 +69,378 @@ export const PaneFleet = Schema.Struct({
 })
 export type PaneFleet = typeof PaneFleet.Type
 
-export interface FleetRow {
-  /** A host that cannot be read: the pace goes on without its new agents. */
-  readonly down: boolean
-  readonly text: string
-}
-
-const agentsCounting = (starts: number) => `${starts} new agent${starts === 1 ? "" : "s"} counting`
-
-/** This host, then each peer: what it admitted that still counts on the pace, or since when it cannot be read and why. */
-export const fleetRows = (fleet: PaneFleet): ReadonlyArray<FleetRow> => [
-  { down: false, text: `${fleet.host} (this host) · ${agentsCounting(fleet.starts)} for ${fleet.settleMinutes} min` },
-  ...fleet.peers.map((peer) =>
-    peer.missed === undefined
-      ? {
-          down: false,
-          text: `${peer.name}${peer.host === undefined || peer.host === peer.name ? "" : ` (${peer.host})`} · ${agentsCounting(peer.starts)} · read ${stamp(peer.seenAt)}`,
-        }
-      : { down: true, text: `${peer.name} · unreachable since ${stamp(peer.missed.since)}: ${peer.missed.message}; the pace goes on without it` },
-  ),
-  ...(fleet.peers.length === 0 ? [{ down: false, text: "No other hosts: the pace counts this one's new agents only." }] : []),
-]
-
 /**
- * The pool's resets answer as the pane reads it: as much of the pool's
- * `ResetsStatus` (`@dotfiles/opencode-pool/status`) as the pane draws, each
- * reset being worked and each claim made, newest first.
+ * The pool's resets answer as the pane reads it: each reset being worked and
+ * each claim made, newest first (the pool's `ResetsStatus`).
  */
 export const PaneResets = Schema.Struct({
   resets: Schema.Array(
-    Schema.Struct({
-      provider: Schema.String,
-      label: Schema.String,
-      stage: Schema.String,
-      why: Schema.String,
-      at: Schema.Number,
-      outcome: Schema.optionalKey(Schema.String),
-      message: Schema.optionalKey(Schema.String),
-      kind: Schema.optionalKey(Schema.String),
-      told: Schema.optionalKey(Schema.String),
-      /** Its last try was not sent (`message` says why), and when it goes again. */
-      unsent: Schema.optionalKey(Schema.Struct({ why: Schema.String })),
-      retryAt: Schema.optionalKey(Schema.Number),
-    }),
+    Schema.Struct({ label: Schema.String, stage: Schema.String, at: Schema.Number, kind: Schema.optionalKey(Schema.String), message: Schema.optionalKey(Schema.String) }),
   ),
-  claims: Schema.Array(
-    Schema.Struct({
-      provider: Schema.String,
-      label: Schema.String,
-      at: Schema.Number,
-      outcome: Schema.String,
-      message: Schema.optionalKey(Schema.String),
-      weekly: Schema.String,
-    }),
-  ),
-  /** Each pool's use-or-lose forecast and each push active on the host, as lines. */
-  forecast: Schema.optionalKey(Schema.Array(Schema.String)),
-  pushes: Schema.optionalKey(Schema.Array(Schema.String)),
+  claims: Schema.Array(Schema.Struct({ label: Schema.String, at: Schema.Number, outcome: Schema.String, message: Schema.optionalKey(Schema.String) })),
 })
 export type PaneResets = typeof PaneResets.Type
 
-export interface ResetRow {
-  /** One waiting on the owner: a question in the tray. */
-  readonly asking: boolean
-  readonly text: string
-}
-
-const PROVIDER_NAMES: Readonly<Record<string, string>> = { claude: "Claude", codex: "Codex" }
-
-/** What a reset's stage says on its row. */
-const STAGES: Readonly<Record<string, string>> = {
-  asked: "asked the owner, waiting for an answer",
-  claiming: "claiming",
-  failed: "claim did not go through, will retry",
-  settled: "settled",
-  declined: "the owner said no",
-  withdrawn: "question withdrawn",
-}
-
-/** The weekly window after a claim, as the row says it. */
-const WEEKLY: Readonly<Record<string, string>> = { moved: "weekly reset moved", kept: "weekly reset kept", unread: "weekly reset unread" }
-
 /**
- * Each reset being worked (`Claude · Max 1 · asked the owner, waiting for an
- * answer · 2026-11-09 12:00Z`), then the claims made, newest first (`claimed
- * Codex · work · reset · weekly reset moved · <time>`). None when the pool
- * has worked none.
+ * The pool's antigravity answer as the pane reads it: Antigravity's quota rows
+ * as last read (the pool's antigravity/text.ts `statusLines`), none when the
+ * host does not read it.
  */
-const WHY: Readonly<Record<string, string>> = { expiring: " (expiring unused)", offer: " (offered on demand)", push: " (for a push)" }
+export const PaneAntigravity = Schema.Struct({ lines: Schema.Array(Schema.String) })
+export type PaneAntigravity = typeof PaneAntigravity.Type
 
-/** A reset's provider and kind as its row names them: `Claude Fable reset`, or the provider alone when no kind was read. */
-const resetName = (reset: { readonly provider: string; readonly kind?: string }) => {
-  const provider = PROVIDER_NAMES[reset.provider] ?? reset.provider
-  return reset.kind === undefined || reset.kind === "codex" ? provider : `${provider} ${KINDS[reset.kind] ?? reset.kind}`
+/** How a span reads: the theme's text, muted, or its success, warning or error tone. */
+export type Tone = "title" | "base" | "muted" | "ok" | "warn" | "danger"
+export interface Span {
+  readonly text: string
+  readonly tone: Tone
+}
+export type Line = ReadonlyArray<Span>
+
+/** Everything the pane has read; a part not read yet is absent. */
+export interface Reading {
+  readonly pools?: PanePools
+  readonly resets?: PaneResets
+  readonly fleet?: PaneFleet
+  readonly antigravity?: PaneAntigravity
+  /** When the pool was last read, and whether the latest read failed (the lines are the last good reading). */
+  readonly readAt?: number
+  readonly stale?: boolean
 }
 
-/** A reset's stage on its row: a try not sent says so, and why, never that a claim went out. */
-const stageText = (reset: PaneResets["resets"][number]) =>
-  Option.match(Option.filter(Option.fromUndefinedOr(reset.unsent), () => reset.stage === "failed"), {
-    onNone: () => STAGES[reset.stage] ?? reset.stage,
-    onSome: () =>
-      `${Option.getOrElse(Option.fromUndefinedOr(reset.message), () => "not sent")}${Option.match(Option.fromUndefinedOr(reset.retryAt), { onNone: () => "", onSome: (at) => `; tries again ${stamp(at)}` })}`,
+const MINUTE = 60_000
+const HOUR = 60 * MINUTE
+const DAY = 24 * HOUR
+const SPANS: Readonly<Record<string, number>> = { "5h": 5 * HOUR, "7d": 7 * DAY }
+
+/** A failed claim older than this is history, not news: the pane leaves it out. */
+const CLAIM_NEWS_MS = DAY
+/** A note under an account: at most this many columns. */
+const NOTE_COLUMNS = 60
+/** A bar's cells: the week's, and the small 5-hour and Fable bars. */
+const BAR = 10
+const SMALL = 5
+/** The label column: an account's name or a section's, cut to fit. */
+const LABEL_MAX = 12
+const LABEL_MIN = 5
+
+/** Two units, the second left out when it is zero: `3d 7h`, `5d`. */
+const units = (major: number, majorUnit: string, minor: number, minorUnit: string) => `${major}${majorUnit}${minor === 0 ? "" : ` ${minor}${minorUnit}`}`
+
+/** `ms` as the two largest units, a week or more in days alone: `98d`, `3d 7h`, `5h 12m`, `12m`, or `now`. */
+export const duration = (ms: number) =>
+  Match.value(ms).pipe(
+    Match.when((left) => left < MINUTE, () => "now"),
+    Match.when((left) => left >= 7 * DAY, (left) => `${Math.floor(left / DAY)}d`),
+    Match.when((left) => left < HOUR, (left) => `${Math.floor(left / MINUTE)}m`),
+    Match.when((left) => left < DAY, (left) => units(Math.floor(left / HOUR), "h", Math.floor((left % HOUR) / MINUTE), "m")),
+    Match.orElse((left) => units(Math.floor(left / DAY), "d", Math.floor((left % DAY) / HOUR), "h")),
+  )
+
+const clamp = (share: number) => Math.min(1, Math.max(0, share))
+
+/** A share as a bar of `cells`: full cells, a half cell, then empty ones; a tick where `pace` falls. */
+export const bar = (used: number, cells: number, pace: Option.Option<number>) => {
+  const fill = clamp(used) * cells
+  const full = Math.floor(fill)
+  const drawn = Arr.makeBy(cells, (cell) => Match.value(cell).pipe(
+    Match.when((at) => at < full, () => "█"),
+    Match.when((at) => at === full && fill - full >= 0.5, () => "▌"),
+    Match.orElse(() => "░"),
+  ))
+  const tick = Option.map(pace, (share) => Math.min(cells - 1, Math.floor(clamp(share) * cells)))
+  return drawn.map((cell, at) => Option.contains(tick, at) ? "│" : cell).join("")
+}
+
+/** A bar's tone by pace: well ahead of an even pace warns, far ahead or nearly full is the danger tone. */
+export const paceTone = (used: number, pace: Option.Option<number>): Tone => {
+  const ahead = used - Option.getOrElse(pace, () => used)
+  return Match.value(ahead).pipe(
+    Match.when(() => used >= 0.95 || ahead > 0.25, (): Tone => "danger"),
+    Match.when(() => ahead > 0.1, (): Tone => "warn"),
+    Match.orElse((): Tone => "ok"),
+  )
+}
+
+const percent = (used: number) => `${Math.round(clamp(used) * 100)}%`.padStart(4)
+
+interface Window {
+  readonly used: number
+  /** Where an even pace would be now, when the reset is known. */
+  readonly pace: Option.Option<number>
+  readonly left: Option.Option<number>
+}
+
+/** A window read at `now`: one whose reset has passed is empty, until the next reading says otherwise. */
+const windowOf = (account: PaneAccount, name: string, now: number): Option.Option<Window> =>
+  Option.map(
+    Arr.findFirst(account.reading?.windows ?? [], (window) => window.name === name),
+    (window) => {
+      const left = Option.filter(Option.fromUndefinedOr(window.resetAt), (at) => at > now).pipe(Option.map((at) => at - now))
+      const passed = window.resetAt !== undefined && Option.isNone(left)
+      const span = SPANS[name.split(":")[0] ?? ""] ?? 7 * DAY
+      return { used: passed ? 0 : window.utilization, pace: Option.map(left, (ms) => clamp(1 - ms / span)), left }
+    },
+  )
+
+/** An account's label as the pane has always named it, its store prefix (`store:`) dropped. */
+const short = (credentialID: string) => credentialID.slice(credentialID.indexOf(":") + 1)
+
+const cut = (text: string, columns: number) => (text.length <= columns ? text : `${text.slice(0, Math.max(0, columns - 1))}…`)
+
+/** Spans cut to `width` columns, the last one ending in `…` when cut. */
+export const fit = (line: Line, width: number): Line =>
+  line.reduce<{ readonly left: number; readonly spans: ReadonlyArray<Span> }>(
+    (acc, span) =>
+      acc.left <= 0
+        ? acc
+        : { left: acc.left - span.text.length, spans: [...acc.spans, { ...span, text: span.text.length <= acc.left ? span.text : cut(span.text, acc.left) }] },
+    { left: width, spans: [] },
+  ).spans
+
+const POOL_NAMES: Readonly<Record<string, string>> = { anthropic: "Claude", openai: "Codex" }
+const RESET_NAMES: Readonly<Record<string, string>> = { session: "5h", weekly: "weekly", fable: "Fable", full: "full", codex: "Codex" }
+const HOLDS: Readonly<Record<string, string>> = { signin: "needs sign-in", unauthorized: "signed out", "record-unreadable": "unreadable" }
+
+/** A held account's reason, in place of its bars. */
+const holdSpan = (hold: NonNullable<PaneAccount["hold"]>, now: number): Span =>
+  Option.match(Option.fromUndefinedOr(HOLDS[hold.kind]), {
+    onSome: (text): Span => ({ text, tone: "danger" }),
+    onNone: (): Span => ({ text: `${hold.kind === "rate-limit" ? "rate-limited" : "limited"} · back in ${duration(hold.until - now)}`, tone: "warn" }),
   })
 
-export const resetRows = (resets: PaneResets): ReadonlyArray<ResetRow> => [
-  // The pushes on, then the resets that would expire unused at this rate.
-  ...(resets.pushes ?? []).map((text) => ({ asking: false, text })),
-  ...(resets.forecast ?? []).map((text) => ({ asking: false, text })),
-  ...resets.resets
-    .filter((reset) => reset.stage === "asked" || reset.stage === "claiming" || reset.stage === "failed")
-    .map((reset) => ({
-      asking: reset.stage === "asked",
-      text: `${resetName(reset)} · ${reset.label} · ${stageText(reset)}${WHY[reset.why] ?? ""} · ${stamp(reset.at)}`,
-    })),
-  // A reset claimed on its own, and what the owner was told.
-  ...resets.resets
-    .filter((reset) => reset.told !== undefined)
-    .map((reset) => ({ asking: false, text: `${resetName(reset)} · ${reset.label} · ${reset.told} · ${stamp(reset.at)}` })),
-  ...resets.claims.map((claim) => ({
-    asking: false,
-    text: `claimed ${PROVIDER_NAMES[claim.provider] ?? claim.provider} · ${claim.label} · ${claim.outcome}${claim.message === undefined ? "" : ` (${claim.message})`} · ${WEEKLY[claim.weekly] ?? claim.weekly} · ${stamp(claim.at)}`,
-  })),
-  ...resets.resets
-    .filter((reset) => reset.stage === "declined" || reset.stage === "withdrawn")
-    .map((reset) => ({
-      asking: false,
-      text: `${PROVIDER_NAMES[reset.provider] ?? reset.provider} · ${reset.label} · ${STAGES[reset.stage] ?? reset.stage}${reset.message === undefined || reset.stage !== "withdrawn" ? "" : ` (${reset.message})`} · ${stamp(reset.at)}`,
-    })),
-]
-
-/** A running child session of the pane's session, as OpenCode knows it. */
-export interface RunningSession {
-  readonly id: string
-  readonly agent?: string
-  readonly title?: string
-}
-
-export interface AgentRow {
-  readonly id: string
-  readonly role: string
-  readonly description: string
-}
-
-/**
- * Each running child session, named by its agent and described by the call
- * that started it (the call log's description), else by its title, else its id.
- */
-export const agentRows = (running: ReadonlyArray<RunningSession>, calls: ReadonlyArray<AgentCall>): ReadonlyArray<AgentRow> =>
-  running.map((session) => {
-    const call = calls.find((item) => item.child === session.id)
-    return { id: session.id, role: session.agent ?? call?.agent ?? "agent", description: call?.description ?? session.title ?? session.id }
+/** Each model's own week (`7d:Fable`) the account shows: one with use, or one a reset it holds gives back. */
+const modelWeeks = (account: PaneAccount, now: number) =>
+  (account.reading?.windows ?? []).flatMap((window) => {
+    const [length, model] = window.name.split(":", 2)
+    if (model === undefined || length !== "7d") return []
+    const kind = model.toLowerCase()
+    const held = (account.reading?.resets?.credits ?? []).some((credit) => credit.kind === kind && credit.count > 0)
+    return Option.toArray(Option.filter(windowOf(account, window.name, now), (read) => read.used >= 0.005 || held).pipe(Option.map((read) => [kind.slice(0, 5), read] as const)))
   })
 
-/** A run's row: its name. */
-export const runLine = (run: Pick<Run, "name">) => run.name
+const label = (text: string, columns: number, indent = 0): Span => ({ text: cut(`${" ".repeat(indent)}${text}`, columns).padEnd(columns), tone: "base" })
 
-/** A unit's line under its run. */
-export const unitLine = (unit: Unit) => `  ${unit.unit} · ${unit.state} · r${unit.round || "?"} · ${unit.since}`
+/** An account's columns: its week, the time to its reset, its 5-hour window when that binds, each model's week. */
+interface Cells {
+  readonly week: Window
+  readonly left: Option.Option<string>
+  readonly five: Option.Option<Window>
+  readonly models: ReadonlyArray<readonly [string, Window]>
+}
 
-/** A root's last hour in cells, as the pane draws it: warned when over the bound (law W6). */
-export interface CellRow {
-  readonly text: string
-  readonly warn: boolean
+/** An account as the grid lays it out: its columns, or a held or unread account's words from the bar column on. */
+type Row = { readonly name: string; readonly cells: Option.Option<Cells>; readonly words: Line }
+
+const rowOf = (account: PaneAccount, now: number): Row => {
+  const name = short(account.credentialID)
+  const hold = Option.filter(Option.fromUndefinedOr(account.hold), (held) => held.until > now)
+  if (Option.isSome(hold)) return { name, cells: Option.none(), words: [holdSpan(hold.value, now)] }
+  const week = windowOf(account, "7d", now)
+  if (Option.isNone(week)) return { name, cells: Option.none(), words: [{ text: "not read", tone: "muted" }] }
+  const shown = week.value
+  const five = Option.filter(windowOf(account, "5h", now), (read) => read.used >= 0.7 || (read.used >= 0.5 && read.used > shown.used))
+  return { name, words: [], cells: Option.some({ week: shown, left: Option.map(shown.left, duration), five, models: modelWeeks(account, now) }) }
 }
 
 /**
- * The roots whose hour in cells the pane shows: the pane's own root first, then
- * each run's orchestrator, each once.
+ * The grid every account row shares, as gofmt aligns a struct's fields: the
+ * widest duration, whether any row has a 5-hour bar, and every model week any
+ * row shows, in order. A row without a column leaves it blank.
  */
-export const cellRoots = (own: string, runs: ReadonlyArray<Pick<Run, "session">>): ReadonlyArray<string> => [
-  ...new Set([own, ...runs.flatMap((run) => Option.toArray(Option.fromUndefinedOr(run.session)))]),
-]
-
-/** A root's hour as the kernel's time RPC answers it, as far as the pane draws it. */
-export interface CellTime {
-  readonly sessionID: string
-  /** `cells 4% of the last hour · 31 cells · 2 cut`. */
-  readonly line: string
-  /** Over the kernel's bound. */
-  readonly unwell: boolean
+interface Grid {
+  readonly duration: number
+  readonly five: boolean
+  readonly models: ReadonlyArray<string>
 }
 
-/** Each root's line, named by its title when the client knows one. */
-export const cellRows = (times: ReadonlyArray<CellTime>, titleOf: (session: string) => Option.Option<string>): ReadonlyArray<CellRow> =>
-  times.map((time) => ({ text: `${Option.getOrElse(titleOf(time.sessionID), () => time.sessionID)} · ${time.line}`, warn: time.unwell }))
+const gridOf = (rows: ReadonlyArray<Row>): Grid => {
+  const cells = rows.flatMap((row) => Option.toArray(row.cells))
+  return {
+    duration: Math.max(0, ...cells.flatMap((each) => Option.toArray(each.left)).map((text) => text.length)),
+    five: cells.some((each) => Option.isSome(each.five)),
+    models: [...new Set(cells.flatMap((each) => each.models.map(([model]) => model)))],
+  }
+}
 
-/** Which of the pane's two reads failed this time; the pane keeps the last reading of each. */
-export const unavailable = (pool: boolean, status: boolean): ReadonlyArray<string> => [
-  ...(pool ? ["Pool unavailable; keeping last reading"] : []),
-  ...(status ? ["Agents and runs unavailable; keeping last reading"] : []),
+/** A small bar's column: `  <name> <bar><percent>`, or blank of its width. */
+const smallColumn = (name: string, read: Option.Option<Window>): Line =>
+  Option.match(read, {
+    onNone: (): Line => [{ text: " ".repeat(name.length + 3 + SMALL + 4), tone: "base" }],
+    onSome: (window): Line => [
+      { text: `  ${name} `, tone: "muted" },
+      { text: bar(window.used, SMALL, window.pace), tone: paceTone(window.used, window.pace) },
+      { text: percent(window.used), tone: "base" },
+    ],
+  })
+
+/** One account's line on the grid; a held or unread one its words from the bar column on. */
+const accountLine = (row: Row, grid: Grid, columns: number): Line => {
+  const name = label(row.name, columns, 1)
+  return Option.match(row.cells, {
+    onNone: (): Line => [name, { text: " ", tone: "base" }, ...row.words],
+    onSome: (cells): Line => [
+      name,
+      { text: " ", tone: "base" },
+      { text: bar(cells.week.used, BAR, cells.week.pace), tone: paceTone(cells.week.used, cells.week.pace) },
+      { text: percent(cells.week.used), tone: "base" },
+      ...(grid.duration === 0
+        ? []
+        : [{ text: Option.match(cells.left, { onNone: () => " ".repeat(grid.duration + 9), onSome: (left) => `  resets ${left.padStart(grid.duration)}` }), tone: "muted" as const }]),
+      ...(grid.five ? smallColumn("5h", cells.five) : []),
+      ...grid.models.flatMap((model) => smallColumn(model, Arr.findFirst(cells.models, ([each]) => each === model).pipe(Option.map(([, read]) => read)))),
+    ],
+  })
+}
+
+/** The pool's week on its accounts read now, on average, against an even pace, in two or three words. */
+const poolLine = (pool: string, accounts: ReadonlyArray<PaneAccount>, columns: number, now: number): Line => {
+  const name = label(POOL_NAMES[pool] ?? pool, columns)
+  const open = accounts.filter((account) => !(account.hold !== undefined && account.hold.until > now))
+  const weeks = open.flatMap((account) => Option.toArray(windowOf(account, "7d", now)))
+  if (accounts.length > 0 && open.length === 0) return [name, { text: " all held", tone: "danger" }]
+  if (weeks.length === 0) return [name, { text: " not read", tone: "muted" }]
+  const used = weeks.reduce((sum, week) => sum + week.used, 0) / weeks.length
+  const paced = weeks.flatMap((week) => Option.toArray(week.pace))
+  const pace = Option.liftPredicate(paced, (all) => all.length > 0).pipe(Option.map((all) => all.reduce((sum, share) => sum + share, 0) / all.length))
+  const ahead = used - Option.getOrElse(pace, () => used)
+  const verdict = Match.value(ahead).pipe(
+    Match.when(() => Option.isNone(pace), (): Span => ({ text: "", tone: "muted" })),
+    Match.when((by) => by > 0.1, (): Span => ({ text: "ahead of pace", tone: "warn" })),
+    Match.when((by) => by < -0.1, (): Span => ({ text: "under pace", tone: "muted" })),
+    Match.orElse((): Span => ({ text: "on pace", tone: "ok" })),
+  )
+  return [
+    name,
+    { text: " ", tone: "base" },
+    { text: bar(used, BAR, pace), tone: paceTone(used, pace) },
+    { text: `${percent(used)} used  `, tone: "base" },
+    verdict,
+  ]
+}
+
+/**
+ * The note under an account, when it needs words: a reset of its being worked
+ * (asked, claiming or failed), else its newest claim when that failed within a
+ * day. Matched by the label the pool's resets carry, the account's short name.
+ */
+const noteLine = (account: PaneAccount, resets: Option.Option<PaneResets>, columns: number, now: number): ReadonlyArray<Line> => {
+  const own = short(account.credentialID)
+  const worked = Option.flatMap(resets, (read) =>
+    Arr.findFirst(read.resets, (reset) => reset.label === own && ["asked", "claiming", "failed"].includes(reset.stage)),
+  ).pipe(
+    Option.map((reset): Span => {
+      const what = `${RESET_NAMES[reset.kind ?? ""] ?? ""} reset`.trim()
+      return Match.value(reset.stage).pipe(
+        Match.when("asked", (): Span => ({ text: `${what}: waiting on you`, tone: "warn" })),
+        Match.when("claiming", (): Span => ({ text: `${what}: claiming`, tone: "muted" })),
+        Match.orElse((): Span => ({ text: `${what} failed${reset.message === undefined ? "" : `: ${reset.message}`}`, tone: "warn" })),
+      )
+    }),
+  )
+  const failed = Option.flatMap(resets, (read) =>
+    Arr.findFirst(Arr.sort(read.claims.filter((claim) => claim.label === own), Order.mapInput(Order.flip(Order.Number), (claim: PaneResets["claims"][number]) => claim.at)), () => true),
+  ).pipe(
+    Option.filter((claim) => claim.outcome === "failed" && now - claim.at < CLAIM_NEWS_MS),
+    Option.map((claim): Span => ({ text: `claim failed${claim.message === undefined ? "" : `: ${claim.message}`}`, tone: "warn" })),
+  )
+  return Option.toArray(Option.orElse(worked, () => failed)).map((span): Line => [
+    { text: " ".repeat(Math.min(columns, 2)), tone: "base" },
+    { ...span, text: cut(`↳ ${span.text}`, NOTE_COLUMNS) },
+  ])
+}
+
+/** Every reset the accounts hold, by kind: `2 Fable 98d · 1 Codex 26d`, the count and the time to the first expiry. */
+export const resetsText = (pools: PanePools, now: number): Option.Option<string> => {
+  const held = Object.entries(pools).flatMap(([pool, entry]) =>
+    entry.accounts.flatMap((account) => {
+      const resets = account.reading?.resets
+      if (resets === undefined) return []
+      const credits = (resets.credits ?? []).filter((credit) => credit.count > 0 && (credit.expiresAt === undefined || credit.expiresAt > now))
+      const fallback = pool === "openai" ? "Codex" : (POOL_NAMES[pool] ?? pool)
+      return credits.length > 0
+        ? credits.map((credit) => ({ name: RESET_NAMES[credit.kind ?? ""] ?? fallback, count: credit.count, expiresAt: credit.expiresAt }))
+        : resets.available > 0
+          ? [{ name: fallback, count: resets.available, expiresAt: resets.nextExpiresAt }]
+          : []
+    }),
+  )
+  const kinds = [...new Set(held.map((reset) => reset.name))]
+  const parts = kinds.map((name) => {
+    const each = held.filter((reset) => reset.name === name)
+    const first = each.flatMap((reset) => (reset.expiresAt === undefined ? [] : [reset.expiresAt]))
+    const count = each.reduce((sum, reset) => sum + reset.count, 0)
+    return `${count} ${name}${first.length === 0 ? "" : ` ${duration(Math.min(...first) - now)}`}`
+  })
+  return Option.liftPredicate(parts.join(" · "), (text) => text.length > 0)
+}
+
+/** This host's and each peer's new agents still counting on the pace: `new in 10m: mac 0 · workbox 1`; a peer that cannot be read is down. */
+export const fleetSpans = (fleet: PaneFleet): Line => [
+  { text: `new in ${fleet.settleMinutes}m: `, tone: "muted" },
+  { text: `${fleet.host.split(".")[0] ?? fleet.host} ${fleet.starts}`, tone: "base" },
+  ...fleet.peers.flatMap((peer): Line => [
+    { text: " · ", tone: "muted" },
+    peer.missed === undefined ? { text: `${peer.name} ${peer.starts}`, tone: "base" } : { text: `${peer.name} down`, tone: "warn" },
+  ]),
 ]
+
+/** Antigravity's groups and whether each is limited: `Gemini limited · Claude & GPT open`; none with no group read. */
+const antigravitySpans = (read: PaneAntigravity): Option.Option<Line> => {
+  const groups = read.lines.flatMap((line) => {
+    const match = /^antigravity \/ (.+?) · (\S+)/.exec(line)
+    return match === null ? [] : [{ group: match[1] ?? "", state: match[2] ?? "" }]
+  })
+  return Option.liftPredicate(
+    groups.flatMap(({ group, state }, at): Line => [
+      ...(at === 0 ? [] : [{ text: " · ", tone: "muted" as const }]),
+      { text: `${group} ${state}`, tone: state === "limited" ? "warn" : "base" },
+    ]),
+    (line) => line.length > 0,
+  )
+}
+
+/** The panel at `now`, every line at most `width` columns. */
+export const panelLines = (reading: Reading, now: number, width: number): ReadonlyArray<Line> => {
+  const pools = Option.fromUndefinedOr(reading.pools)
+  // The trailing sections, named, before the label column is sized to every name shown.
+  const sections: ReadonlyArray<readonly [string, Line]> = [
+    ...Option.toArray(Option.flatMap(pools, (read) => resetsText(read, now)).pipe(Option.map((text) => ["Resets", [{ text, tone: "base" }]] as const))),
+    ...Option.toArray(Option.fromUndefinedOr(reading.fleet).pipe(Option.map((fleet) => ["Fleet", fleetSpans(fleet)] as const))),
+    ...Option.toArray(Option.flatMap(Option.fromUndefinedOr(reading.antigravity), antigravitySpans).pipe(Option.map((spans) => ["Antigravity", spans] as const))),
+  ]
+  const names = [
+    ...sections.map(([name]) => name),
+    ...Option.match(pools, {
+      onNone: () => [],
+      onSome: (read) => Object.entries(read).flatMap(([pool, entry]) => [POOL_NAMES[pool] ?? pool, ...entry.accounts.map((account) => ` ${short(account.credentialID)}`)]),
+    }),
+  ]
+  const columns = Math.max(LABEL_MIN, Math.min(LABEL_MAX, Math.max(...names.map((name) => name.length))))
+  // One grid for every account on the panel, whichever pool it is in.
+  const grid = gridOf(Option.match(pools, { onNone: () => [], onSome: (read) => Object.values(read).flatMap((entry) => entry.accounts.map((account) => rowOf(account, now))) }))
+  const age = Option.match(Option.fromUndefinedOr(reading.readAt), {
+    onNone: (): Span => ({ text: "loading", tone: "muted" }),
+    onSome: (at): Span => ({
+      text: `${reading.stale === true ? "stale · " : ""}${now - at < MINUTE ? `${Math.max(0, Math.floor((now - at) / 1000))}s` : duration(now - at)} ago`,
+      tone: reading.stale === true ? "warn" : "muted",
+    }),
+  })
+  const title = "Account pool"
+  const header: Line = [{ text: title, tone: "title" }, { text: " ".repeat(Math.max(1, width - title.length - age.text.length)), tone: "base" }, age]
+  const accounts = Option.match(pools, {
+    onNone: (): ReadonlyArray<Line> => [[{ text: "Loading accounts…", tone: "muted" }]],
+    onSome: (read): ReadonlyArray<Line> =>
+      Object.keys(read).length === 0
+        ? [[{ text: "No pool accounts.", tone: "muted" }]]
+        : Object.entries(read).flatMap(([pool, entry]) => [
+            poolLine(pool, entry.accounts, columns, now),
+            ...entry.accounts.flatMap((account) => [accountLine(rowOf(account, now), grid, columns), ...noteLine(account, Option.fromUndefinedOr(reading.resets), columns, now)]),
+          ]),
+  })
+  const rest = sections.map(([name, spans]): Line => [{ ...label(name, columns), tone: "muted" }, { text: " ", tone: "base" }, ...spans])
+  return [header, ...accounts, ...rest].map((line) => fit(line, width))
+}
+
+/** A line's text, as a frame shows it. */
+export const textOf = (line: Line) => line.map((span) => span.text).join("").trimEnd()

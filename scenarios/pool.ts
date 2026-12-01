@@ -1,4 +1,5 @@
-// The actual /pool panel, on fake external services and a real live subagent.
+// The actual /pool panel, on fake external services and a real live subagent
+// (the dock counts it; the panel shows the pool alone).
 import { Deferred, Effect, Schedule, Stream } from "effect"
 import { readFileSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
@@ -9,10 +10,11 @@ const root = process.cwd()
 const { env } = process
 const out = env.SCENARIO_OUT ?? "out"
 const theme = env.SCENARIO_THEME ?? "prime"
-const now = Date.parse("2026-11-04T15:00:00Z")
+// Each time is `T+<ms>`: the fake answers it as that long after the call, so
+// the pane's bars, durations and holds read the same whenever it runs.
 const accounts = [
-  { credentialID: "store:alpha", live: 1, load: 1, noRoom: false, reading: { at: now, windows: [{ name: "5h", utilization: 0.23, resetAt: now + 3600000 }, { name: "7d", utilization: 0.44, resetAt: now + 86400000 }] } },
-  { credentialID: "store:beta", live: 0, load: 2, noRoom: true, hold: { kind: "usage-limit", until: now + 7200000, at: now }, reading: { at: now, windows: [{ name: "5h", utilization: 1, resetAt: now + 7200000 }, { name: "7d", utilization: 0.72, resetAt: now + 172800000 }] } },
+  { credentialID: "store:alpha", live: 1, load: 1, noRoom: false, reading: { at: "T+0", windows: [{ name: "5h", utilization: 0.23, resetAt: "T+3600000" }, { name: "7d", utilization: 0.44, resetAt: "T+86400000" }] } },
+  { credentialID: "store:beta", live: 0, load: 2, noRoom: true, hold: { kind: "usage-limit", until: "T+7200000", at: "T+0" }, reading: { at: "T+0", windows: [{ name: "5h", utilization: 1, resetAt: "T+7200000" }, { name: "7d", utilization: 0.72, resetAt: "T+172800000" }] } },
 ]
 const poolRpc = { id: "dotfiles-opencode.pool", methods: { status: { input: { type: "object" }, output: { type: "object" } }, session: { input: { type: "object", properties: { sessionID: { type: "string" }, providerID: { type: "string" } }, required: ["sessionID"] }, output: { type: "object" } } }, events: {} }
 // The session method names store:alpha as the session's account, its windows
@@ -26,7 +28,12 @@ const fake = `export default {id: "fixture.pool", async setup(ctx) {
     while ((await Bun.file(state).text()) === "loading") await Bun.sleep(10);
     const value = await Bun.file(state).text();
     if (value === "error") throw new Error("scripted pool outage");
-    return value === "empty" ? {} : (${JSON.stringify({ anthropic: { accounts } })});
+    const at = Date.now();
+    const shift = (item) => typeof item === "string" && item.startsWith("T+") ? at + Number(item.slice(2))
+      : Array.isArray(item) ? item.map(shift)
+      : item !== null && typeof item === "object" ? Object.fromEntries(Object.entries(item).map(([key, each]) => [key, shift(each)]))
+      : item;
+    return value === "empty" ? {} : shift(${JSON.stringify({ anthropic: { accounts } })});
   }, session: async (input) => {
     await Bun.write(${JSON.stringify(sessionQuery)}, JSON.stringify(input));
     const at = Date.now();
@@ -49,8 +56,6 @@ export default OpenCodeDriver.use({
     ".opencode/plugins/fixture/package.json": JSON.stringify({ name: "fixture-pool", type: "module", exports: { "./server": "./server.ts" } }),
     ".opencode/plugins/fixture/server.ts": fake,
     ".opencode/themes/prime.json": readFileSync(`${root}/themes/prime.json`, "utf8"),
-    "tmp/orchestrate/port/wake/log.md": "2026-11-04T15:00Z plan → implement r1 spec.md\n",
-    "tmp/orchestrate/port/closed/log.md": "2026-11-04T15:01Z integration-check → merged abcdef1 r2 accept.log\n",
   } },
 }, ({ ui, llm }) => Effect.gen(function* () {
   const child = yield* Deferred.make<void>()
@@ -79,15 +84,15 @@ export default OpenCodeDriver.use({
   yield* until((frame) => frame.includes("Loading accounts…"))
   writeFileSync(`${out}/pool-loading.txt`, text(yield* ui.capture()))
   writeFileSync(stateFile, "normal")
-  yield* until((frame) => frame.includes("store:beta") && frame.includes("wake · implement"))
+  yield* until((frame) => frame.includes(" beta ") && frame.includes("limited · back in"))
   const frame = yield* ui.capture()
   writeFileSync(`${out}/pool.txt`, text(frame))
   console.log("screenshot:", yield* ui.screenshot("pool"))
   writeFileSync(stateFile, "error")
-  yield* until((frame) => frame.includes("Pool unavailable; keeping last reading") && frame.includes("store:alpha"))
+  yield* until((frame) => frame.includes("stale ·") && frame.includes(" alpha "))
   writeFileSync(`${out}/pool-error.txt`, text(yield* ui.capture()))
   writeFileSync(stateFile, "empty")
-  yield* until((frame) => frame.includes("No pool accounts.") && !frame.includes("store:alpha"))
+  yield* until((frame) => frame.includes("No pool accounts.") && !frame.includes("limited · back in"))
   writeFileSync(`${out}/pool-empty.txt`, text(yield* ui.capture()))
   // The pane takes focus when it opens; Esc hands it back to the prompt.
   yield* ui.press("escape")
