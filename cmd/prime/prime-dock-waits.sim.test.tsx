@@ -37,8 +37,7 @@ const TAB_LINE = /◆ \d+ subagents?/
 const rowsOf = (frame: ReadonlyArray<string>) =>
   frame
     .slice(frame.findIndex((line) => TAB_LINE.test(line)) + 1)
-    .filter((line) => /[●◆○]──/.test(line))
-    .map((line) => line.trim().replace(/ · [\dhms ]+$/, ""))
+    .flatMap((line) => [line.trim().replace(/ · [\dhms ]+$/, "")].filter(() => /[●◆○]──/.test(line)))
 
 const play = (seed: number) =>
   App.seed(BOOT, { key: "prime-dock-waits", seed, model, title: () => "units" }, (tui) =>
