@@ -188,8 +188,9 @@ seeded("three rows: the caret on the tab line and on a row moves nothing, the hi
     expect(moved(shots("few"), shots("few-row"))).toEqual([])
     // The tab's label alone, not its diamond; the row's agent name alone, not its glyph or the padding after it.
     expect(marked(shots("few"), shots("few-tabs"))).toEqual(["3 subagents"])
-    expect(marked(shots("few"), shots("few-row"))).toEqual(["Parser 1 fix"])
-    expect(shots("few-row").find((row) => textOf(row).includes(WORKERS[0]!.title) && row.some(underlined))).toBeDefined()
+    // The first row is the newest worker (mods/prime/units.ts lists the newest first).
+    expect(marked(shots("few"), shots("few-row"))).toEqual(["Parser 3 fix"])
+    expect(shots("few-row").find((row) => textOf(row).includes(WORKERS[2]!.title) && row.some(underlined))).toBeDefined()
     expect(shots("few-tabs").map(textOf).find((line) => TAB_LINE.test(line))).toMatch(/◆ 3 subagents\s+Down rows · Esc back/)
   }),
 )
@@ -200,7 +201,7 @@ seeded("eight rows: the hints take the line under them, which still starts where
     expect(moved(shots("many"), shots("many-tabs"))).toEqual([])
     expect(moved(shots("many"), shots("many-row"))).toEqual([])
     expect(marked(shots("many"), shots("many-tabs"))).toEqual(["8 subagents"])
-    // The caret's row is the first, the newest at work (mods/prime/units.ts orders the list by liveness).
+    // The caret's row is the first, the newest started (mods/prime/units.ts lists the newest first).
     const first = Option.getOrElse(Option.map(Option.fromUndefinedOr(shots("many-row").map(textOf).find((line) => /^ Parser \d fix /.test(line))), (line) => line.trim().slice(0, "Parser 1 fix".length)), () => "")
     expect(marked(shots("many"), shots("many-row"))).toEqual([first])
     const lines = (name: Name) => shots(name).map((row) => textOf(row).trim())

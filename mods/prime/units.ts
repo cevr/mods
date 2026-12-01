@@ -33,8 +33,8 @@
 // keeps its last agent's stage, dimmed (`active` false). Nothing reads a
 // `landing` stage: no data says a land is under way for one unit.
 //
-// The list keeps the order the units first started in, the oldest first: a
-// new one comes in at the bottom, and no activity, state or status moves a row.
+// The list keeps the order the units first started in, the newest first: a
+// new one comes in at the top, and no activity, state or status moves a row.
 // Only a unit with a live agent (working, waiting, blocked or held) shows;
 // every other one, landed, done or ended unlanded, hides until ctrl+o, which
 // lists them after the live ones.
@@ -262,13 +262,13 @@ const unitOf = (group: Group, lands: ReadonlyArray<Land>, now: number, units: Re
   })
 
 /**
- * Every unit `rows` (all of a family's subagents, live or not, in the order they started) work, in the order each
- * first started: a new unit comes last, and no activity, state or status moves one.
+ * Every unit `rows` (all of a family's subagents, live or not, in the order they started) work, by when each first
+ * started, the newest first: a new unit comes first, and no activity, state or status moves one.
  */
 export function unitsOf(rows: ReadonlyArray<Row>, lands: ReadonlyArray<Land>, now: number): ReadonlyArray<Unit> {
   const groups = groupsOf(rows)
   const units = new Map(groups.flatMap((group) => group.rows.map((row) => [row.id, group.name] as const)))
-  return groups.flatMap((group) => Option.toArray(unitOf(group, lands, now, units)))
+  return groups.flatMap((group) => Option.toArray(unitOf(group, lands, now, units))).toReversed()
 }
 
 /** Whether a unit hides until asked (ctrl+o): no agent of it is live (it landed, it is done, or it ended unlanded). */

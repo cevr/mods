@@ -31,13 +31,14 @@ const LANDED = "It landed."
 const LANE = "/w/.work/mods/retired-unit"
 const DIRECT = "/w/.work/mods/direct-unit"
 const AGENTS = [
+  // Started in this order, so the dock (the newest first) lists dock-routes, batch-7, then the explorers, the newest first.
+  ...Array.from({ length: 6 }, (_, at) => ({ id: `call_g${at}`, agent: "general", description: `Explore parser ${at + 1}`, brief: `Brief G${at}.`, says: `reading parser ${at + 1}` })),
+  { id: "call_f", agent: "general", description: "Check the logs", brief: "Brief F.", says: "" },
+  { id: "call_d", agent: "implementor", description: `implementor direct-unit r1 — done work (lane: ${DIRECT})`, brief: "Brief D.", says: "" },
+  { id: "call_r", agent: "implementor", description: `implementor retired-unit r1 — done work (lane: ${LANE})`, brief: "Brief R.", says: "" },
+  { id: "call_v", agent: "verifier", description: "verifier batch-7 r1", brief: "Brief V.", says: "reading the batch" },
   { id: "call_a", agent: "implementor", description: "implementor dock-routes r1 — the units (lane: /w/.work/mods/dock-routes)", brief: "Brief A.", says: "running bun test" },
   { id: "call_b", agent: "implementor", description: "implementor dock-routes r1 — the height (lane: /w/.work/mods/dock-routes)", brief: "Brief B.", says: "writing the law" },
-  { id: "call_v", agent: "verifier", description: "verifier batch-7 r1", brief: "Brief V.", says: "reading the batch" },
-  { id: "call_r", agent: "implementor", description: `implementor retired-unit r1 — done work (lane: ${LANE})`, brief: "Brief R.", says: "" },
-  { id: "call_d", agent: "implementor", description: `implementor direct-unit r1 — done work (lane: ${DIRECT})`, brief: "Brief D.", says: "" },
-  { id: "call_f", agent: "general", description: "Check the logs", brief: "Brief F.", says: "" },
-  ...Array.from({ length: 6 }, (_, at) => ({ id: `call_g${at}`, agent: "general", description: `Explore parser ${at + 1}`, brief: `Brief G${at}.`, says: `reading parser ${at + 1}` })),
 ]
 
 /** The kernel call's metadata for a cell that ran `await tools.work({ action: "land" })`: the journal's own record of it (`landCell`). */
@@ -154,7 +155,7 @@ seeded("a row per unit: its name, its track with its stage's diamond in its colu
     const batch = textOf(Option.getOrElse(rowOf(rest, "batch-7"), () => []))
     expect(routes).toMatch(/ dock-routes +●──◆──○──○ {2}build {2}×2 {2}(running bun test|writing the law) · \d+s/)
     expect(batch).toMatch(/ batch-7 +●──●──◆──○ {2}verify {5}reading the batch · \d+s/)
-    expect(textOf(Option.getOrElse(rowOf(rest, "Explore parser 1"), () => []))).toMatch(/Explore parser 1 +●──◆──○──○ {2}build/)
+    expect(textOf(Option.getOrElse(rowOf(rest, "Explore parser 6"), () => []))).toMatch(/Explore parser 6 +●──◆──○──○ {2}build/)
     // The tracks share their columns, each stage's diamond on its stage's.
     const track = routes.indexOf("●")
     expect(batch.indexOf("●")).toBe(track)

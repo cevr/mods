@@ -30,21 +30,21 @@ describe("a unit's stage", () => {
 
   test("build while implementors work it, counted; verify while a verifier does; landed once its lane landed; ended with no lane, done; ended with one, its last stage", () => {
     expect(units.map((unit) => [unit.name, unit.stage, unit.done, unit.working, unit.active, unit.id])).toEqual([
-      ["dock-routes", "build", false, 2, true, "a"],
-      ["batch-7", "verify", false, 1, true, "c"],
-      ["old", "landed", false, 0, false, "d"],
-      ["sweep", "build", true, 0, false, "e"],
       ["parked", "build", false, 0, false, "f"],
+      ["sweep", "build", true, 0, false, "e"],
+      ["old", "landed", false, 0, false, "d"],
+      ["batch-7", "verify", false, 1, true, "c"],
+      ["dock-routes", "build", false, 2, true, "a"],
     ])
-    expect(units.map((unit) => Option.getOrUndefined(unit.age))).toEqual([60_000, 1_000, 3_600_000, 60_000, 30_000])
+    expect(units.map((unit) => Option.getOrUndefined(unit.age))).toEqual([30_000, 60_000, 3_600_000, 1_000, 60_000])
   })
 
   test("only units with a live agent show; the landed, done and ended unlanded ones only when asked", () => {
-    expect(shownUnits(units, false).map((unit) => unit.name)).toEqual(["dock-routes", "batch-7"])
+    expect(shownUnits(units, false).map((unit) => unit.name)).toEqual(["batch-7", "dock-routes"])
     expect(shownUnits(units, true)).toHaveLength(5)
   })
 
-  test("the order they first started in, whatever they do: no activity, state or status moves a row, and a new one comes last", () => {
+  test("newest first by when they first started, whatever they do: no activity, state or status moves a row, and a new one comes first", () => {
     const names = ["first", "second", "third", "fourth"]
     const STATES: ReadonlyArray<Row["state"]> = ["working", "waiting", "blocked", "latched"]
     // Every sequence of 30 events on the four rows (a new state, a new status, newer activity), drawn from a fixed seed.
@@ -58,9 +58,9 @@ describe("a unit's stage", () => {
       const at = next(rows.length)
       const changed = { ...rows[at]!, state: STATES[next(STATES.length)]!, update: `said ${event}`, since: NOW - next(600_000), heard: NOW - next(60_000) }
       rows = rows.with(at, changed)
-      expect(shownUnits(unitsOf(rows, [], NOW), false).map((unit) => unit.name)).toEqual(names)
+      expect(shownUnits(unitsOf(rows, [], NOW), false).map((unit) => unit.name)).toEqual(names.toReversed())
     }
-    expect(shownUnits(unitsOf([...rows, row("new", "implementor", "fifth r1", "working", { since: NOW })], [], NOW), false).map((unit) => unit.name)).toEqual([...names, "fifth"])
+    expect(shownUnits(unitsOf([...rows, row("new", "implementor", "fifth r1", "working", { since: NOW })], [], NOW), false).map((unit) => unit.name)).toEqual(["fifth", ...names.toReversed()])
   })
 
   // A 111-unit dock: 107 ended unlanded (one not known, quiet for days), and 4 working, started last.
@@ -70,15 +70,15 @@ describe("a unit's stage", () => {
   const dock = unitsOf([...ended.slice(1), lost, ...working], [], NOW)
 
   test("a 111-unit dock with 4 working shows the 4; the 107 ended, and the one not known, show only when asked", () => {
-    expect(shownUnits(dock, false).map((unit) => unit.name)).toEqual(["live-a", "live-b", "live-c", "live-d"])
+    expect(shownUnits(dock, false).map((unit) => unit.name)).toEqual(["live-d", "live-c", "live-b", "live-a"])
   })
 
   test("asked, its first screenful still shows the 4 working first", () => {
-    expect(windowed(shownUnits(dock, true), 0).rows.map((unit) => unit.name).slice(0, 4)).toEqual(["live-a", "live-b", "live-c", "live-d"])
+    expect(windowed(shownUnits(dock, true), 0).rows.map((unit) => unit.name).slice(0, 4)).toEqual(["live-d", "live-c", "live-b", "live-a"])
   })
 
   test("a done unit's row: its last mark filled, the word done", () => {
-    const sweep = units[3]!
+    const sweep = units[1]!
     expect(textOf(unitLine(sweep, 80, unitColumns([sweep]), Option.none()))).toBe("sweep  ●──●──○──○  done    e says · 1m 00s")
   })
 
@@ -144,12 +144,12 @@ describe("what a row waits on, and how the rows relate", () => {
         row("f", "implementor", lane("asks"), "blocked", { since: NOW - 60_000, wait: { on: "you", what: "Which lane?" } }),
       ]),
     ).toEqual([
-      "parser   ●──◆──○──○  build   editing src/parse.ts · 2m 00s",
-      "held     ◆──○──○──○  held: rate limit until 14:20",
-      "sabbath  ◆──○──○──○  held: Sabbath",
-      "signin   ◆──○──○──○  held: sign-in",
-      "tests    ●──◆──○──○  waits on its shell (3m 00s)",
       "asks     ●──◆──○──○  waits on you: Which lane?",
+      "tests    ●──◆──○──○  waits on its shell (3m 00s)",
+      "signin   ◆──○──○──○  held: sign-in",
+      "sabbath  ◆──○──○──○  held: Sabbath",
+      "held     ◆──○──○──○  held: rate limit until 14:20",
+      "parser   ●──◆──○──○  build   editing src/parse.ts · 2m 00s",
     ])
   })
 
@@ -190,15 +190,15 @@ describe("what a row waits on, and how the rows relate", () => {
         100,
       ),
     ).toEqual([
-      "dock-waits        ●──◆──○──○  waits on scan-rows",
-      "├─ scan-rows      ●──◆──○──○  build   reading mods/prime/units.ts · 1m 00s",
-      "└─ probe-tree     ●──◆──○──○  waits on its shell (4m 00s)",
+      "handle-cleanup    ●──◆──○──○  waits on you: Drop the old handles?",
+      "├─ wake-scan      ◆──○──○──○  held: rate limit until 14:20",
+      "└─ kernel-scan    ●──◆──○──○  build   editing mods/kernel/handles.ts · 5m 00s",
       "pool-hold         ●──◆──○──○  build   running bun test mods/pool · 12m",
       "└─ pool-census    ●──◆──○──○  waits on pool-probe",
       "   └─ pool-probe  ●──◆──○──○  build   reading limits · 1m 30s",
-      "handle-cleanup    ●──◆──○──○  waits on you: Drop the old handles?",
-      "├─ kernel-scan    ●──◆──○──○  build   editing mods/kernel/handles.ts · 5m 00s",
-      "└─ wake-scan      ◆──○──○──○  held: rate limit until 14:20",
+      "dock-waits        ●──◆──○──○  waits on scan-rows",
+      "├─ probe-tree     ●──◆──○──○  waits on its shell (4m 00s)",
+      "└─ scan-rows      ●──◆──○──○  build   reading mods/prime/units.ts · 1m 00s",
     ])
   })
 
