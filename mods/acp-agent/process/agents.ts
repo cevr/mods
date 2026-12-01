@@ -75,11 +75,12 @@ export const layer = (config: Config) =>
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
       const groups = yield* Groups
       const path = yield* Path.Path
+      const fs = yield* FileSystem.FileSystem
 
       const open = Effect.fn("AcpAgents.open")(function* (where: Where) {
         const outbox = yield* Queue.unbounded<string>()
         const geminiDir = path.join(where.home, ".gemini")
-        yield* config.prepare(geminiDir)
+        yield* config.prepare(geminiDir).pipe(Effect.provideService(FileSystem.FileSystem, fs), Effect.provideService(Path.Path, path))
         const command = ChildProcess.make(config.argv.slice(0, 1).join(""), [...acpArgs(config, geminiDir)], {
           cwd: where.cwd,
           env: { ...config.env, HOME: where.home },
