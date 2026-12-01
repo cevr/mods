@@ -72,7 +72,7 @@ interface World {
 }
 
 /** A handle's reading, as the wakes' registry answers `get` (mods/wake/handle.ts `Reading`). */
-type Reading = { readonly state: "open" } | { readonly state: "cancelled" } | { readonly state: "settled"; readonly disposition: string; readonly value: Json }
+type Reading = { readonly state: "open" } | { readonly state: "cancelled" } | { readonly state: "settled"; readonly disposition: string; readonly value?: Json }
 
 /** The wakes' handle registry stood in: what the kernel opened, settled and was told to cancel, as `get` reads it. */
 interface Registry {
@@ -83,14 +83,16 @@ interface Registry {
 const standInRegistry = Effect.gen(function* () {
   const readings = new Map<string, Reading>()
   const cancels = yield* Queue.unbounded<{ readonly ids: ReadonlyArray<string> }>()
+  const reading = (id: string) => Option.fromUndefinedOr(readings.get(id))
   const client = {
     open: (ask: { readonly id: string }) => Effect.sync(() => void readings.set(ask.id, { state: "open" })).pipe(Effect.as({ opened: true })),
     settle: (ask: { readonly id: string; readonly outcome: string; readonly value?: Json }) =>
       Effect.sync(() => {
-        if (readings.get(ask.id)?.state === "open") readings.set(ask.id, { state: "settled", disposition: ask.outcome, value: ask.value ?? null })
+        const value = Option.match(Option.fromUndefinedOr(ask.value), { onNone: () => ({}), onSome: (kept) => ({ value: kept }) })
+        if (Option.exists(reading(ask.id), (each) => each.state === "open")) readings.set(ask.id, { state: "settled", disposition: ask.outcome, ...value })
         return { settled: true }
       }),
-    get: (ask: { readonly id: string }) => Effect.sync(() => readings.get(ask.id) ?? { state: "unknown" }),
+    get: (ask: { readonly id: string }) => Effect.sync(() => Option.getOrElse(reading(ask.id), () => ({ state: "unknown" }))),
     list: () => Effect.sync(() => ({ handles: [...readings].map(([id, reading]) => ({ id, state: reading.state })) })),
     cancel: (ask: { readonly id: string }) =>
       Effect.sync(() => void readings.set(ask.id, { state: "cancelled" })).pipe(Effect.andThen(Queue.offer(cancels, { ids: [ask.id] })), Effect.as({ cancelled: true })),
@@ -120,7 +122,7 @@ const start = (options: Record<string, unknown> = {}, world: World = {}, stored:
       options,
       location: { directory: work },
       rpc: Object.assign(
-        world.registry === undefined ? {} : () => world.registry?.client,
+        Option.match(Option.fromUndefinedOr(world.registry), { onNone: () => ({}), onSome: (registry) => () => registry.client }),
         { register: () => Effect.succeed({ events: { emit: () => Effect.void }, dispose: Effect.void }) },
       ),
       tool: {
@@ -550,26 +552,31 @@ describe("as the runtime", () => {
     scenario(
       Effect.gen(function* () {
         const registry = yield* standInRegistry
-        const page = yield* Deferred.make<void>()
+        const page = yield* Deferred.make<string>()
         let stopped = 0
         const runtime: Runtime = {
           tools: [
             { name: "webfetch", description: "Fetch a page", input: {} },
+            { name: "release", description: "Lets the page arrive", input: {} },
             { name: "hang", description: "Never answers", input: {} },
           ],
           call: (name) => {
-            if (name === "webfetch") return Deferred.await(page).pipe(Effect.as({ output: "the page" }))
+            if (name === "webfetch") return Deferred.await(page).pipe(Effect.map((text) => ({ output: text })))
+            if (name === "release") return Deferred.succeed(page, "the page").pipe(Effect.as({ output: "released" }))
             return Effect.never.pipe(Effect.onInterrupt(() => Effect.sync(() => void (stopped += 1))))
           },
         }
+        /** The handle the cut answer names for `tool`. */
+        const handleIn = (answer: string, tool: string) =>
+          Option.flatMap(Option.fromNullishOr(new RegExp(`${tool} → (h_\\w+)`).exec(answer)), (match) => Option.fromUndefinedOr(match[1]))
         const { call } = yield* start({ waitMs: 300 }, { registry })
         const cut = yield* call("await tools.webfetch({ url: 'x' }); 'never shown'", { runtime })
-        const fetched = /\[still running, each a handle whose end wakes this session: webfetch → (h_\w+)\]/.exec(cut)?.[1] ?? ""
+        expect(cut).toMatch(/\[still running, each a handle whose end wakes this session: webfetch → h_\w+\]/)
+        const fetched = Option.getOrElse(handleIn(cut, "webfetch"), () => "")
         expect(registry.readings.get(fetched)).toEqual({ state: "open" })
-        // The page arrives while the next cell waits on its handle.
-        yield* Effect.forkChild(Effect.sleep("50 millis").pipe(Effect.andThen(Deferred.succeed(page, undefined))))
-        expect(yield* call(`JSON.stringify(await tools.handles.wait({ id: "${fetched}" }))`, { runtime })).toBe('{"state":"settled","disposition":"succeeded","value":"the page"}')
-        const hung = /hang → (h_\w+)/.exec(yield* call("await tools.hang({})", { runtime }))?.[1] ?? ""
+        // The page arrives; the next cell waits until its handle is settled with the call's own value.
+        expect(yield* call(`await tools.release({}); JSON.stringify(await tools.handles.wait({ id: "${fetched}" }))`, { runtime })).toBe('{"state":"settled","disposition":"succeeded","value":"the page"}')
+        const hung = Option.getOrElse(handleIn(yield* call("await tools.hang({})", { runtime }), "hang"), () => "")
         expect(yield* call(`JSON.stringify(await tools.handles.cancel({ id: "${hung}" }))`, { runtime })).toBe('{"cancelled":true}')
         expect(yield* call(`JSON.stringify(await tools.handles.get({ id: "${hung}" }))`, { runtime })).toBe('{"state":"cancelled"}')
         expect(stopped).toBe(1)

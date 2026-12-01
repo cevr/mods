@@ -277,7 +277,7 @@ export const layer = (config: Config) =>
               {
                 onNone: () => tools.call(id, input, how),
                 onSome: (action) => {
-                  if (action === "wait") return wait(session, input, how)
+                  if (action === "wait") return wait(session, input, Option.fromUndefinedOr(how))
                   return handles.read(session, action, input)
                 },
               },
@@ -289,12 +289,14 @@ export const layer = (config: Config) =>
        * `tools.handles.wait`: a call this kernel keeps is awaited to its end and its registry entry settled, for at
        * most `ms` and never past the cell's bound less `WAIT_MARGIN_MS`; then the handle is read as `get` reads it.
        */
-      const wait = (session: KernelSessionId, input: Json, how: How | undefined) =>
+      const wait = (session: KernelSessionId, input: Json, how: Option.Option<How>) =>
         decodeWait(input).pipe(
           Effect.mapError(() => new CallFailed({ message: "tools.handles.wait takes { id, ms? }: the handle's id, and the most to wait in ms" })),
           Effect.flatMap(({ id, ms }) =>
             Effect.gen(function* () {
-              const bound = Math.min(ms ?? Number.POSITIVE_INFINITY, Math.max(0, (how?.remainingMs ?? Number.POSITIVE_INFINITY) - WAIT_MARGIN_MS))
+              const asked = Option.getOrElse(Option.fromUndefinedOr(ms), () => Number.POSITIVE_INFINITY)
+              const left = Option.match(how, { onNone: () => Number.POSITIVE_INFINITY, onSome: (told) => told.remainingMs })
+              const bound = Math.min(asked, Math.max(0, left - WAIT_MARGIN_MS))
               const ours = Option.filter(Option.fromUndefinedOr(kept.get(id)), (each) => each.session === session)
               const observer = yield* Option.match(ours, { onNone: () => Effect.succeedNone, onSome: () => FiberMap.get(observers, id) })
               for (const fiber of Option.toArray(observer)) {
