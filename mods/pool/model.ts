@@ -1705,6 +1705,26 @@ export const layer = (config: Config) =>
         return answer
       })
 
+      /**
+       * Of the logins held for a new sign-in, those a login store lists and no longer holds as refused: its file holds
+       * another login now (the pool's sign-in command, or another process, signed it in again). Each is read at once
+       * rather than at its hold's recheck, so a fresh sign-in is used within the held request's next ask. A login no
+       * store lists (an integration's) waits for its recheck: reading it would trade its refused token again.
+       */
+      const signedInAgain = (where: Pooled, held: ReadonlyArray<string>): Effect.Effect<ReadonlySet<string>> =>
+        Arr.match(held, {
+          onEmpty: () => Effect.succeed(new Set<string>()),
+          onNonEmpty: (some) =>
+            Effect.all({ sources: logins.sources(where.id), refreshes: logins.refreshes(where.id) }).pipe(
+              Effect.map(({ sources, refreshes }) => {
+                const stored = new Set(sources.flatMap((source) => source.accounts))
+                const lost = new Set(refreshes.flatMap((store) => store.lost.map((login) => login.credentialID)))
+                return new Set(some.filter((credentialID) => stored.has(credentialID) && !lost.has(credentialID)))
+              }),
+              Effect.orElseSucceed((): ReadonlySet<string> => new Set<string>()),
+            ),
+        })
+
       const recordTimedOutReads = (paced: Pooled, unread: ReadonlyArray<AccountStatus>, before: number) =>
         Effect.gen(function* () {
           const after = yield* SynchronizedRef.get(paced.pool)
@@ -1743,8 +1763,9 @@ export const layer = (config: Config) =>
           const before = yield* Clock.currentTimeMillis
           const listed = status(current, before, rules)
           const required = requiredScopes(listed, model)
+          const again = yield* signedInAgain(paced, listed.filter((account) => dispatches && account.hold?.kind === "signin").map((account) => account.credentialID))
           const unread = listed.filter((account) => Option.match(Option.fromUndefinedOr(account.hold), {
-            onSome: (hold) => (hold.kind === "record-unreadable" || (dispatches && hold.kind === "signin")) && holdRecheckAt(hold) <= before,
+            onSome: (hold) => (hold.kind === "record-unreadable" || (dispatches && hold.kind === "signin")) && (holdRecheckAt(hold) <= before || again.has(account.credentialID)),
             onNone: () => dispatches && needsUsageRefresh(account, before, required),
           }))
           const read = Effect.forEach(unread, (account) => readUsage(paced, account.credentialID, account.hold?.kind === "record-unreadable"),

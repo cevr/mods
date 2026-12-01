@@ -364,7 +364,9 @@ export const layer = (config: Config) =>
           // A usage read says nothing of a refusal: a held credential stays
           // held until its refusal ends. One that names no end (kept from an
           // older reading) ends at a fresh usage read, never lasting for good.
-          const previous = readings.get(credentialID)?.refusal
+          // A sign-in refusal ends at any read that answered: the login has a
+          // token that works again (a new sign-in), so it is used at once.
+          const previous = Option.getOrUndefined(Option.filter(Option.fromUndefinedOr(readings.get(credentialID)?.refusal), (refusal) => refusal.kind !== "signin"))
           const measured = { ...reading, usage: { at: now, samples: 1 } } satisfies QuotaReading
           const read = Option.match(Option.filter(Option.fromUndefinedOr(previous), (refusal) => Option.exists(Option.fromUndefinedOr(refusal.until), (until) => until > now)), {
             onNone: (): QuotaReading => measured,

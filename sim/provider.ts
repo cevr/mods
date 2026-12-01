@@ -476,6 +476,12 @@ export const make = (options: Options, world: Pick<Runtime, "now" | "fork">) => 
     claims: (): ReadonlyArray<Claim> => claims,
     /** The account's current tokens: they change when it refreshes. */
     tokens: (account: string): FakeAccount => current.get(account) ?? { access: "", refresh: "" },
+    /** A new sign-in of the account (a code traded at the token endpoint): fresh tokens replace its current ones. */
+    signIn: (account: string): FakeAccount => {
+      const fresh = { access: token("sim-access"), refresh: token("sim-refresh") }
+      current.set(account, fresh)
+      return fresh
+    },
   }
 }
 
