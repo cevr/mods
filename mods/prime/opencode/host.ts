@@ -90,8 +90,6 @@ export function host(
     // also needs that child's messages; the host coalesces and retains this
     // read, and the family observes its result through the native store.
     syncSubagentMessages: (sessionID) => void data.session.message.sync(sessionID).catch(() => void 0),
-    shells: (sessionID) =>
-      data.shell.list(context.location).filter((shell) => shell.metadata.sessionID === sessionID).length,
     shellList: (sessionID) =>
       data.shell.list(context.location).filter((shell) => shell.metadata.sessionID === sessionID),
     shellTail: (id) => shellTail(context, id),

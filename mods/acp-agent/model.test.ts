@@ -1,5 +1,5 @@
 import { describe, expect } from "bun:test"
-import { Array as Arr, Context, Deferred, Duration, Effect, Layer, Option, Ref } from "effect"
+import { Array as Arr, Clock, Context, Deferred, Duration, Effect, Fiber, Layer, Option, Ref } from "effect"
 import { TestClock } from "effect/testing"
 import { effectTest } from "../../sim-tui/effect-test.ts"
 import { hangGuard } from "../../tests/hang-guard.ts"
@@ -101,6 +101,123 @@ describe("agy workers", () => {
         expect(deliveries.find((delivery) => delivery.child === started.sessionID)?.text).toBe("Finished after the reset.")
         expect((yield* Ref.get(seen.prompts)).includes(Model.GO_ON)).toBe(true)
       }),
+    ),
+    hangGuard("in-memory"),
+  )
+
+  effectTest(
+    "an external turn (subagent agent agy) streams its reply, returns its tokens, runs its cell in the child's session, and keeps its agy for the child's next turn",
+    run([done("Wrote it.", 1200, 300), done("Again.", 10, 20)], (workers, seen, gate) =>
+      Effect.gen(function* () {
+        yield* Deferred.succeed(gate, true)
+        const written = yield* Ref.make<ReadonlyArray<string>>([])
+        const held = yield* Ref.make<ReadonlyArray<string>>([])
+        const turn = (prompt: string) =>
+          workers.turn({
+            sessionID: "ses_kid",
+            parent: Option.some("ses_parent"),
+            prompt,
+            text: (delta) => Ref.update(written, (all) => [...all, delta]),
+            hold: (reason) => Ref.update(held, (all) => [...all, reason]),
+          })
+        expect(yield* turn("write it")).toEqual({ inputTokens: 1200, outputTokens: 300 })
+        expect(yield* Ref.get(written)).toEqual(["Wrote it."])
+        expect(yield* workers.answer({ id: "c1", conversationId: "conv-1", code: "1 + 1" })).toEqual({ id: "c1", ok: true, text: "ses_kid ran 1 + 1" })
+        expect(yield* turn("once more")).toEqual({ inputTokens: 10, outputTokens: 20 })
+        // One agy for both turns; the host hands the reply to the parent, so the plugin sends no letter.
+        expect([yield* Ref.get(seen.open), (yield* Ref.get(seen.prompts)).length, (yield* Ref.get(seen.deliveries)).length, (yield* Ref.get(held)).length]).toEqual([1, 2, 0, 0])
+      }),
+    ),
+    hangGuard("in-memory"),
+  )
+
+  effectTest(
+    "an external turn the cap of four holds goes through the host's hold before any text, then runs when a worker ends, never an error",
+    run([done("Done.", 1, 1)], (workers, seen, gate) =>
+      Effect.gen(function* () {
+        for (const n of [1, 2, 3, 4]) yield* workers.start({ ...START, description: `worker u${n} r1` })
+        yield* settle(Effect.map(Ref.get(seen.prompts), (all) => all.length === 4))
+        const written = yield* Ref.make<ReadonlyArray<string>>([])
+        const held = yield* Ref.make<ReadonlyArray<string>>([])
+        const fifth = yield* Effect.forkChild(
+          workers.turn({
+            sessionID: "ses_kid",
+            parent: Option.some("ses_parent"),
+            prompt: "fifth",
+            text: (delta) => Ref.update(written, (all) => [...all, delta]),
+            hold: (reason, until) =>
+              Effect.andThen(
+                Ref.update(held, (all) => [...all, reason]),
+                Effect.flatMap(Clock.currentTimeMillis, (now) => Effect.sleep(Duration.millis(until - now))),
+              ),
+          }),
+        )
+        yield* settle(Effect.map(Ref.get(held), (all) => all.length === 1))
+        expect([(yield* Ref.get(held))[0], (yield* Ref.get(written)).length]).toEqual(["4 agy workers already run; this one starts when one ends.", 0])
+        yield* Deferred.succeed(gate, true)
+        expect(yield* Fiber.join(fifth)).toEqual({ inputTokens: 1, outputTokens: 1 })
+        expect(yield* Ref.get(written)).toEqual(["Done."])
+      }),
+    ),
+    hangGuard("in-memory"),
+  )
+
+  effectTest(
+    "a released child (stopped while idle, removed or archived) ends its kept agy; its next turn opens a new one",
+    run([done("One.", 1, 1), done("Two.", 1, 1)], (workers, seen, gate) =>
+      Effect.gen(function* () {
+        yield* Deferred.succeed(gate, true)
+        const turn = (prompt: string) => workers.turn({ sessionID: "ses_kid", parent: Option.some("ses_parent"), prompt, text: () => Effect.void, hold: () => Effect.void })
+        yield* turn("one")
+        expect(yield* Ref.get(seen.open)).toBe(1)
+        yield* workers.release("ses_kid")
+        yield* workers.release("ses_kid")
+        expect(yield* Ref.get(seen.open)).toBe(0)
+        expect(yield* turn("two")).toEqual({ inputTokens: 1, outputTokens: 1 })
+        expect(yield* Ref.get(seen.open)).toBe(1)
+      }),
+    ),
+    hangGuard("in-memory"),
+  )
+
+  effectTest(
+    "five starts at once answer four running and one latched, the one the list shows latched",
+    run([done("Done.", 1, 1)], (workers, seen) =>
+      Effect.gen(function* () {
+        const answers = yield* Effect.forEach([1, 2, 3, 4, 5], (n) => workers.start({ ...START, description: `worker u${n} r1` }), { concurrency: "unbounded" })
+        expect(answers.map((answer) => answer.status).toSorted()).toEqual(["latched", "running", "running", "running", "running"])
+        yield* settle(Effect.map(Ref.get(seen.prompts), (all) => all.length === 4))
+        const rows = yield* workers.list("ses_parent")
+        const latched = answers.filter((answer) => answer.status === "latched").map((answer) => answer.sessionID)
+        expect(rows.filter((row) => row.state === "latched").map((row) => row.sessionID)).toEqual(latched)
+      }),
+    ),
+    hangGuard("in-memory"),
+  )
+
+  effectTest(
+    "an external turn on the Sabbath holds through the host's hold and runs once it is over",
+    run(
+      [done("Done after the Sabbath.", 1, 1)],
+      (workers, _seen, gate) =>
+        Effect.gen(function* () {
+          yield* Deferred.succeed(gate, true)
+          const held = yield* Ref.make<ReadonlyArray<string>>([])
+          const turn = yield* Effect.forkChild(
+            workers.turn({
+              sessionID: "ses_kid",
+              parent: Option.some("ses_parent"),
+              prompt: "go",
+              text: () => Effect.void,
+              hold: (reason, until) => Effect.andThen(Ref.update(held, (all) => [...all, reason]), Effect.flatMap(Clock.currentTimeMillis, (now) => Effect.sleep(Duration.millis(until - now)))),
+            }),
+          )
+          yield* settle(Effect.map(Ref.get(held), (all) => all.length === 1))
+          expect((yield* Ref.get(held))[0]).toContain("Sabbath")
+          yield* TestClock.adjust(Duration.hours(36))
+          expect(yield* Fiber.join(turn)).toEqual({ inputTokens: 1, outputTokens: 1 })
+        }),
+      SATURDAY_NOON,
     ),
     hangGuard("in-memory"),
   )

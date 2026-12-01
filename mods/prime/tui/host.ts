@@ -129,9 +129,7 @@ export interface Host {
   paneAgents(sessionID: Accessor<Option.Option<string>>): Accessor<ReadonlyArray<PaneWorkerView>>
   /** Read the host's persisted transcript for a child in the dock's visible window. */
   syncSubagentMessages(sessionID: string): void
-  /** How many of the session's shell commands are running. */
-  shells(sessionID: string): number
-  /** The session's shell commands, from the same registry as the count. */
+  /** The session's shell commands, from the registry the Jobs tab and the dock's job item read. */
   shellList(sessionID: string): ReadonlyArray<ShellEntry>
   /** The tail of a shell command's output, for its last line; empty when it does not read. */
   shellTail(id: string): Promise<string>

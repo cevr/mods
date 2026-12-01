@@ -3,11 +3,11 @@
 // The subagent rows under the composer scroll in place under the wheel, in
 // the Prime look, on the simulated TUI (sim-tui/): the fork's real TUI with
 // Prime loaded by path, in front of the server double. The parent starts 39
-// workers, so the strip draws six rows and counts the rest. Wheel steps down
-// over the strip show rows 7–12 with a count line that says where they are;
+// workers, so the strip draws six rows, the newest first, and counts the rest.
+// Wheel steps down over the strip show rows 7–12 with a count line that says where they are;
 // a step up and back down there leaves the transcript where it was; the wheel
 // over the transcript scrolls it and leaves the strip. Scrolled to the bottom,
-// a worker finishes: its unit (no lane) is done and hides, and the window stays
+// the first worker finishes: its unit (no lane) is done and hides, and the window stays
 // full, the offset in place (the clock ticking meanwhile). A click on a row
 // scrolled into view opens that row's worker.
 import { Effect, Option } from "effect"
@@ -89,8 +89,8 @@ const play = (seed: number) => {
       yield* tui.advance(1_000)
       yield* save("bottom")
       // A worker finishes; its unit is done and hides while the clock ticks.
-      const last = tui.server.children(tui.sessionID).at(-1) ?? ""
-      tui.server.release(last, " and done.")
+      const first = tui.server.children(tui.sessionID).at(0) ?? ""
+      tui.server.release(first, " and done.")
       yield* tui.until("finished", has(`${COUNT - 1} subagents`), 10_000)
       yield* tui.advance(31_000)
       yield* save("finished")
@@ -124,20 +124,21 @@ const scenario = (seed: number) =>
     onNone: () => play(seed).pipe(Effect.tap((run) => Effect.sync(() => played.set(seed, run)))),
   })
 
-const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, index) => title(from - 1 + index))
+/** Workers `from` down to `to`: the strip lists the newest first. */
+const range = (from: number, to: number) => Array.from({ length: from - to + 1 }, (_, index) => title(from - 1 - index))
 
-seeded("at the top the strip draws the first six workers and counts the rest", ({ seed, expect }) =>
+seeded("at the top the strip draws the newest six workers and counts the rest", ({ seed, expect }) =>
   Effect.gen(function* () {
     const shots = yield* scenario(seed)
-    expect(workers(shots.top)).toEqual(range(1, 6))
+    expect(workers(shots.top)).toEqual(range(39, 34))
     expect(countOf(shots.top)).toBe("+33 more · ↓ to see all")
   }),
 )
 
-seeded("six wheel steps down over the strip show workers 7–12 and say where they are, the strip keeping its height", ({ seed, expect }) =>
+seeded("six wheel steps down over the strip show rows 7–12 and say where they are, the strip keeping its height", ({ seed, expect }) =>
   Effect.gen(function* () {
     const shots = yield* scenario(seed)
-    expect(workers(shots.scrolled)).toEqual(range(7, 12))
+    expect(workers(shots.scrolled)).toEqual(range(33, 28))
     expect(countOf(shots.scrolled)).toBe("7–12 of 39 · 6 above, 27 below · ↓ to see all")
     expect(countRow(shots.scrolled)).toBe(countRow(shots.top))
     expect(shots.scrolled.length).toBe(shots.top.length)
@@ -147,11 +148,11 @@ seeded("six wheel steps down over the strip show workers 7–12 and say where th
 seeded("the wheel over the strip leaves the transcript; the wheel over the transcript leaves the strip", ({ seed, expect }) =>
   Effect.gen(function* () {
     const shots = yield* scenario(seed)
-    expect(workers(shots.back)).toEqual(range(4, 9))
+    expect(workers(shots.back)).toEqual(range(36, 31))
     expect(transcript(shots.back)).toEqual(transcript(shots.top))
     expect(transcript(shots.scrolled)).toEqual(transcript(shots.top))
     expect(transcript(shots.transcript)).not.toEqual(transcript(shots.top))
-    expect(workers(shots.transcript)).toEqual(range(7, 12))
+    expect(workers(shots.transcript)).toEqual(range(33, 28))
     expect(countOf(shots.transcript)).toBe(countOf(shots.scrolled))
   }),
 )
@@ -159,17 +160,17 @@ seeded("the wheel over the strip leaves the transcript; the wheel over the trans
 seeded("scrolled to the bottom, a worker that finishes hides, and the window stays full, the offset in place", ({ seed, expect }) =>
   Effect.gen(function* () {
     const shots = yield* scenario(seed)
-    expect(workers(shots.bottom)).toEqual(range(34, 39))
+    expect(workers(shots.bottom)).toEqual(range(6, 1))
     expect(countOf(shots.bottom)).toBe("34–39 of 39 · 33 above · ↓ to see all")
     expect(countOf(shots.finished)).toBe("33–38 of 38 · 32 above · ↓ to see all")
-    expect(workers(shots.finished)).toEqual(range(33, 38))
+    expect(workers(shots.finished)).toEqual(range(7, 2))
   }),
 )
 
 seeded("a click on a row scrolled into view opens that row's worker", ({ seed, expect }) =>
   Effect.gen(function* () {
     const shots = yield* scenario(seed)
-    expect(viewing(shots.opened)).toBe(title(32))
+    expect(viewing(shots.opened)).toBe(title(6))
   }),
 )
 

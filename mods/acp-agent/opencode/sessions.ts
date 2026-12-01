@@ -29,6 +29,12 @@ export const layer = (ctx: Plugin.Context) =>
         .pipe(Effect.mapError((error) => new SessionFailed({ message: `The worker's session could not be made: ${String(error)}` })))
       return { sessionID: created.id, directory: where }
     }),
+    info: Effect.fn("AcpSessions.info")(function* (sessionID: string) {
+      const session = yield* ctx.session.get({ sessionID: SessionID.make(sessionID) }).pipe(
+        Effect.mapError(() => new SessionFailed({ message: `Session not found: ${sessionID}` })),
+      )
+      return { directory: session.location.directory, title: Option.getOrElse(Option.fromUndefinedOr(session.title), () => "agy worker") }
+    }),
     deliver: Effect.fn("AcpSessions.deliver")(function* (delivery: Delivery) {
       yield* ctx.session
         .synthetic({

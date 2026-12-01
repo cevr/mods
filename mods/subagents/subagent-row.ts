@@ -100,11 +100,6 @@ export type Row = {
   readonly heard?: number
   /** Once it stopped: when, if the data says. */
   readonly ended?: number
-  /**
-   * When it last wrote or did anything (its newest words or call), else when its session last changed, whatever its
-   * state: a row whose state is not known still says how long it has been quiet (the dock hides a long-quiet one).
-   */
-  readonly last?: number
   /** While live: how long it has been in its state at the `now` the rows were read at, in ms. */
   readonly elapsed?: number
   /** While live: how long since it last wrote or did anything at that `now`, in ms. */
@@ -459,7 +454,6 @@ function wordedRows(family: Family, rootSessionID: string, options: ReadOptions)
     const busy = session.time.busy ?? session.time.created
     const heard = lastHeard(session.messages)
     const base = {
-      last: heard ?? session.time.updated ?? busy,
       id: session.id,
       depth,
       role,

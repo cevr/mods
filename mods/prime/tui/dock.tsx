@@ -6,18 +6,15 @@
 // hints name. The caret is an underline under its tab's label or its row's
 // first words, never a fill and never a column of its own, and the
 // hints share a line the dock already draws (`FootLine`, or the tab line's
-// right end): the dock's text keeps its place whether it holds the keys or not. The Shells tab is here; Jobs (jobs.tsx),
-// Wakes and Monitors (composer.tsx) are beside it. The caret is the dock's
+// right end): the dock's text keeps its place whether it holds the keys or not. Jobs (jobs.tsx, a
+// job's and a shell's rows), Wakes and Monitors (composer.tsx) are beside it. The caret is the dock's
 // (../dock.ts); a body only draws it.
-import { spinner } from "@dotfiles/opencode-subagents/line"
 import { Array as Arr, Match, Option } from "effect"
-import { createEffect, createMemo, createSignal, For, on, Show, type Accessor, type JSX } from "solid-js"
+import { createEffect, createMemo, createSignal, For, Show, type Accessor, type JSX } from "solid-js"
 import { follow, position } from "../dock.ts"
-import { shellLine, widths, type HintCell } from "../panel.ts"
+import type { HintCell } from "../panel.ts"
 import { CAP } from "../rows.ts"
-import { sessionShells } from "../shells.ts"
 import type { Host } from "./host.ts"
-import { PanelLine, useSeconds } from "./panel.tsx"
 
 /** A key the caret's row takes: what the hint line says (`enter` `open`), and what it binds and runs. */
 export type DockAction = { readonly label: string; readonly shortcut: string; readonly bind: string; readonly run: () => void | false }
@@ -137,52 +134,5 @@ export function CaretRows(props: {
         <Where host={props.host} caret={props.caret()} total={props.total} hidden={props.total - indexes().length} foot={props.foot} />
       </Show>
     </box>
-  )
-}
-
-/** The Shells tab's rows: the session's commands, running first, newest first within each. */
-export const shellsOf = (host: Host, sessionID: string) => sessionShells(host.shellList(sessionID), sessionID)
-
-/** How often a Shells row reads its command's output again, while it runs. */
-const OUTPUT_MS = 2000
-
-/** The Shells tab: the session's commands, running first, each its state, title, last output line and time. Enter shows its output, ctrl+d kills it. */
-export function ShellTab(props: BodyProps) {
-  const shells = createMemo(() => shellsOf(props.host, props.sessionID))
-  const now = useSeconds(() => shells().some((shell) => shell.status === "running"))
-  // Each running command's last output line, read again every OUTPUT_MS of the clock.
-  const [outputs, setOutputs] = createSignal<ReadonlyMap<string, string>>(new Map())
-  createEffect(
-    on(
-      () => Math.floor(now() / OUTPUT_MS),
-      () =>
-        shells().forEach((shell) => {
-          void props.host.shellTail(shell.id).then((output) => setOutputs((was) => new Map([...was, [shell.id, output]])))
-        }),
-    ),
-  )
-  const output = (id: string) => Option.getOrElse(Option.fromUndefinedOr(outputs().get(id)), () => "")
-  const lines = createMemo(() => shells().map((shell) => shellLine(shell, now(), output(shell.id), spinner(now()))))
-  const cols = createMemo(() => widths(lines()))
-  createEffect(() =>
-    props.actions(
-      Option.match(caretEntry(props.caret(), shells()), {
-        onNone: () => [],
-        onSome: (shell) => [
-          { label: "output", shortcut: "enter", bind: "return", run: () => props.host.showShell(props.sessionID, shell.id) },
-          ...Arr.filter([{ label: "kill", shortcut: "ctrl+d", bind: "ctrl+d", run: () => props.host.killShell(shell.id) }], () => shell.status === "running"),
-        ],
-      }),
-    ),
-  )
-  return (
-    <CaretRows
-      host={props.host}
-      foot={props.foot}
-      caret={props.caret}
-      total={shells().length}
-      empty="No shell commands"
-      row={(index, on) => <Show when={lines()[index]}>{(line) => <PanelLine host={props.host} line={line()} widths={cols()} on={on} />}</Show>}
-    />
   )
 }

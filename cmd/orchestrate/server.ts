@@ -185,6 +185,8 @@ import * as DocumentsLive from "@dotfiles/opencode-orchestrate/node/documents"
 import { Created, Inspected, LandAnswered, Listed, RIFT_RPC, workriftName } from "@dotfiles/opencode-work/rpc"
 import { samePlace } from "@dotfiles/opencode-orchestrate/opencode/sessions"
 import { definitions, ORCHESTRATOR, orchestrator, ROLE_CACHE_TTL, ROLES, withSection } from "@dotfiles/opencode-orchestrate/role"
+import { AGY, type Step } from "@dotfiles/opencode-orchestrate/described"
+import { stepOf } from "@dotfiles/opencode-orchestrate/step"
 import { heldUntil } from "@dotfiles/opencode-orchestrate/restart-hold"
 import { KNOWLTON, local, Place, rest } from "@dotfiles/opencode-orchestrate/sabbath"
 import {
@@ -480,6 +482,10 @@ const isoOf = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(Math.ceil(m
 const timeOf = (ms: number, place: Place) => `${formatNotificationTime(ms, place.timeZone)} [${isoOf(ms)}]`
 
 const whoseOf = (whose: string | undefined) => (whose === "codex" ? "the Codex account's" : "the pool's")
+
+/** A new agy worker's prompt, opened with the protocol of the step it runs as; any other prompt as it is. */
+const withProtocol = (agent: string, step: Option.Option<Step>, fresh: boolean, prompt: string): string =>
+  Option.match(Option.filter(step, () => agent === AGY && fresh), { onNone: () => prompt, onSome: (role) => `${definitions[role].system}\n\n---\n\n${prompt}` })
 
 /** What the model reads when a call is refused. */
 const refusal = (tool: string, rejection: Model.StartRefusal, place: Place): Tool.Error => {
@@ -1761,9 +1767,14 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
             const input = event.input
             const asked = decodePrompted(input)
             if (Option.isNone(outcome) || outcome.value._tag !== "SubagentStarted" || Option.isNone(asked) || !isObject(input)) return Effect.void
-            return footed(outcome.value.agent, Option.fromNullishOr(outcome.value.child), asked.value.prompt).pipe(
+            const begun = outcome.value
+            // An agy worker runs as the step its description names: its footer is that step's, and a new one's prompt
+            // carries the step's protocol, as the step's own agent carries it in its system prompt.
+            const step = stepOf(begun.agent, Option.fromUndefinedOr(begun.description))
+            const child = Option.fromNullishOr(begun.child)
+            return footed(Option.getOrElse(step, () => begun.agent), child, asked.value.prompt).pipe(
               Effect.map((prompt) => {
-                event.input = { ...input, prompt }
+                event.input = { ...input, prompt: withProtocol(begun.agent, step, Option.isNone(child), prompt) }
               }),
             )
           }),

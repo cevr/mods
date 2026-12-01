@@ -30,13 +30,13 @@ describe("a unit's stage", () => {
 
   test("build while implementors work it, counted; verify while a verifier does; landed once its lane landed; ended with no lane, done; ended with one, its last stage", () => {
     expect(units.map((unit) => [unit.name, unit.stage, unit.done, unit.working, unit.active, unit.id])).toEqual([
-      ["batch-7", "verify", false, 1, true, "c"],
-      ["dock-routes", "build", false, 2, true, "a"],
       ["parked", "build", false, 0, false, "f"],
       ["sweep", "build", true, 0, false, "e"],
       ["old", "landed", false, 0, false, "d"],
+      ["batch-7", "verify", false, 1, true, "c"],
+      ["dock-routes", "build", false, 2, true, "a"],
     ])
-    expect(units.map((unit) => Option.getOrUndefined(unit.age))).toEqual([1_000, 60_000, 30_000, 60_000, 3_600_000])
+    expect(units.map((unit) => Option.getOrUndefined(unit.age))).toEqual([30_000, 60_000, 3_600_000, 1_000, 60_000])
   })
 
   test("only units with a live agent show; the landed, done and ended unlanded ones only when asked", () => {
@@ -44,38 +44,41 @@ describe("a unit's stage", () => {
     expect(shownUnits(units, true)).toHaveLength(5)
   })
 
-  test("the liveliest first: working now, the newest activity first; then waiting on the owner or held; then the rest, the newest first", () => {
-    const ordered = unitsOf(
-      [
-        row("o", "implementor", "old", "done", { ended: NOW - 7_200_000 }),
-        row("p", "implementor", "asks the owner", "blocked", { since: NOW - 600_000 }),
-        row("h", "worker", "held", "latched", { since: NOW - 60_000 }),
-        row("w", "implementor", "working long", "working", { since: NOW - 10_800_000, last: NOW - 120_000 }),
-        row("n", "implementor", "working now", "working", { since: NOW - 3_600_000, last: NOW - 10_000 }),
-        row("q", "implementor", "quiet", "done", { ended: NOW - 3_600_000 }),
-      ],
-      [],
-      NOW,
-    )
-    expect(ordered.map((unit) => unit.name)).toEqual(["working now", "working long", "held", "asks the owner", "quiet", "old"])
+  test("newest first by when they first started, whatever they do: no activity, state or status moves a row, and a new one comes first", () => {
+    const names = ["first", "second", "third", "fourth"]
+    const STATES: ReadonlyArray<Row["state"]> = ["working", "waiting", "blocked", "latched"]
+    // Every sequence of 30 events on the four rows (a new state, a new status, newer activity), drawn from a fixed seed.
+    let seed = 7
+    const next = (below: number) => {
+      seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648
+      return seed % below
+    }
+    let rows = names.map((name) => row(name, "implementor", `${name} r1`, "working", { since: NOW - 60_000 }))
+    for (let event = 0; event < 30; event++) {
+      const at = next(rows.length)
+      const changed = { ...rows[at]!, state: STATES[next(STATES.length)]!, update: `said ${event}`, since: NOW - next(600_000), heard: NOW - next(60_000) }
+      rows = rows.with(at, changed)
+      expect(shownUnits(unitsOf(rows, [], NOW), false).map((unit) => unit.name)).toEqual(names.toReversed())
+    }
+    expect(shownUnits(unitsOf([...rows, row("new", "implementor", "fifth r1", "working", { since: NOW })], [], NOW), false).map((unit) => unit.name)).toEqual(["fifth", ...names.toReversed()])
   })
 
   // A 111-unit dock: 107 ended unlanded (one not known, quiet for days), and 4 working, started last.
   const ended = Array.from({ length: 107 }, (_, at) => row(`o${at}`, "implementor", `old-${at} r1 (lane: /w/old-${at})`, "done", { ended: NOW - 3_600_000 + at }))
-  const lost = row("u", "implementor", "lost r1 (lane: /w/lost)", "unknown", { last: NOW - 48 * 3_600_000 })
+  const lost = row("u", "implementor", "lost r1 (lane: /w/lost)", "unknown", {})
   const working = ["a", "b", "c", "d"].map((id) => row(id, "implementor", `live-${id} r1 (lane: /w/live-${id})`, "working", { since: NOW - 7_200_000 }))
   const dock = unitsOf([...ended.slice(1), lost, ...working], [], NOW)
 
   test("a 111-unit dock with 4 working shows the 4; the 107 ended, and the one not known, show only when asked", () => {
-    expect(shownUnits(dock, false).map((unit) => unit.name)).toEqual(["live-a", "live-b", "live-c", "live-d"])
+    expect(shownUnits(dock, false).map((unit) => unit.name)).toEqual(["live-d", "live-c", "live-b", "live-a"])
   })
 
   test("asked, its first screenful still shows the 4 working first", () => {
-    expect(windowed(shownUnits(dock, true), 0).rows.map((unit) => unit.name).slice(0, 4)).toEqual(["live-a", "live-b", "live-c", "live-d"])
+    expect(windowed(shownUnits(dock, true), 0).rows.map((unit) => unit.name).slice(0, 4)).toEqual(["live-d", "live-c", "live-b", "live-a"])
   })
 
   test("a done unit's row: its last mark filled, the word done", () => {
-    const sweep = units[3]!
+    const sweep = units[1]!
     expect(textOf(unitLine(sweep, 80, unitColumns([sweep]), Option.none()))).toBe("sweep  ●──●──○──○  done    e says · 1m 00s")
   })
 
@@ -91,7 +94,7 @@ describe("a unit's stage", () => {
 })
 
 describe("a unit's row", () => {
-  const unit = (name: string, stage: Unit["stage"], working: number, update: string): Unit => ({ name, id: name, ids: [name], stage, active: true, done: false, working, update, state: "working", age: Option.some(90_000), rank: 0, heard: Option.none(), wait: Option.none(), parent: Option.none(), branch: "" })
+  const unit = (name: string, stage: Unit["stage"], working: number, update: string): Unit => ({ name, id: name, ids: [name], stage, active: true, done: false, working, update, state: "working", age: Option.some(90_000), wait: Option.none(), parent: Option.none(), branch: "" })
   const units = [unit("dock-routes", "build", 2, "running bun test"), unit("batch-7", "verify", 1, "editing"), unit("old", "landed", 0, "12 steps")]
   const cols = unitColumns(units)
   const lines = units.map((each) => textOf(unitLine(each, 80, cols, Option.none())))
@@ -141,12 +144,12 @@ describe("what a row waits on, and how the rows relate", () => {
         row("f", "implementor", lane("asks"), "blocked", { since: NOW - 60_000, wait: { on: "you", what: "Which lane?" } }),
       ]),
     ).toEqual([
-      "parser   ●──◆──○──○  build   editing src/parse.ts · 2m 00s",
-      "tests    ●──◆──○──○  waits on its shell (3m 00s)",
-      "held     ◆──○──○──○  held: rate limit until 14:20",
-      "sabbath  ◆──○──○──○  held: Sabbath",
-      "signin   ◆──○──○──○  held: sign-in",
       "asks     ●──◆──○──○  waits on you: Which lane?",
+      "tests    ●──◆──○──○  waits on its shell (3m 00s)",
+      "signin   ◆──○──○──○  held: sign-in",
+      "sabbath  ◆──○──○──○  held: Sabbath",
+      "held     ◆──○──○──○  held: rate limit until 14:20",
+      "parser   ●──◆──○──○  build   editing src/parse.ts · 2m 00s",
     ])
   })
 
@@ -174,28 +177,28 @@ describe("what a row waits on, and how the rows relate", () => {
     expect(
       drawn(
         [
-          row("dw", "implementor", lane("dock-waits"), "waiting", { since: NOW - 300_000, wait: { on: "child", id: "sr" }, last: NOW - 30_000 }),
-          worker("sr", "scan-rows", "dw", "working", { update: "reading mods/prime/units.ts", since: NOW - 60_000, last: NOW - 2_000 }),
-          worker("pt", "probe-tree", "dw", "waiting", { wait: { on: "shell" }, since: NOW - 240_000, last: NOW - 50_000 }),
-          working("ph", "pool-hold", "running bun test mods/pool", { since: NOW - 720_000, last: NOW - 5_000 }),
-          worker("pc", "pool-census", "ph", "waiting", { wait: { on: "child", id: "pp" }, since: NOW - 400_000, last: NOW - 60_000 }),
-          worker("pp", "pool-probe", "pc", "working", { update: "reading limits", since: NOW - 90_000, last: NOW - 1_000 }),
-          row("hc", "implementor", lane("handle-cleanup"), "blocked", { since: NOW - 600_000, wait: { on: "you", what: "Drop the old handles?" }, last: NOW - 600_000 }),
-          worker("ks", "kernel-scan", "hc", "working", { update: "editing mods/kernel/handles.ts", since: NOW - 300_000, last: NOW - 3_000 }),
-          worker("ws", "wake-scan", "hc", "latched", { wait: { on: "held", what: "rate limit until 14:20" }, since: NOW - 120_000, last: NOW - 120_000 }),
+          row("dw", "implementor", lane("dock-waits"), "waiting", { since: NOW - 300_000, wait: { on: "child", id: "sr" }}),
+          worker("sr", "scan-rows", "dw", "working", { update: "reading mods/prime/units.ts", since: NOW - 60_000}),
+          worker("pt", "probe-tree", "dw", "waiting", { wait: { on: "shell" }, since: NOW - 240_000}),
+          working("ph", "pool-hold", "running bun test mods/pool", { since: NOW - 720_000}),
+          worker("pc", "pool-census", "ph", "waiting", { wait: { on: "child", id: "pp" }, since: NOW - 400_000}),
+          worker("pp", "pool-probe", "pc", "working", { update: "reading limits", since: NOW - 90_000}),
+          row("hc", "implementor", lane("handle-cleanup"), "blocked", { since: NOW - 600_000, wait: { on: "you", what: "Drop the old handles?" }}),
+          worker("ks", "kernel-scan", "hc", "working", { update: "editing mods/kernel/handles.ts", since: NOW - 300_000}),
+          worker("ws", "wake-scan", "hc", "latched", { wait: { on: "held", what: "rate limit until 14:20" }, since: NOW - 120_000}),
         ],
         100,
       ),
     ).toEqual([
+      "handle-cleanup    ●──◆──○──○  waits on you: Drop the old handles?",
+      "├─ wake-scan      ◆──○──○──○  held: rate limit until 14:20",
+      "└─ kernel-scan    ●──◆──○──○  build   editing mods/kernel/handles.ts · 5m 00s",
       "pool-hold         ●──◆──○──○  build   running bun test mods/pool · 12m",
       "└─ pool-census    ●──◆──○──○  waits on pool-probe",
       "   └─ pool-probe  ●──◆──○──○  build   reading limits · 1m 30s",
       "dock-waits        ●──◆──○──○  waits on scan-rows",
-      "├─ scan-rows      ●──◆──○──○  build   reading mods/prime/units.ts · 1m 00s",
-      "└─ probe-tree     ●──◆──○──○  waits on its shell (4m 00s)",
-      "handle-cleanup    ●──◆──○──○  waits on you: Drop the old handles?",
-      "├─ kernel-scan    ●──◆──○──○  build   editing mods/kernel/handles.ts · 5m 00s",
-      "└─ wake-scan      ◆──○──○──○  held: rate limit until 14:20",
+      "├─ probe-tree     ●──◆──○──○  waits on its shell (4m 00s)",
+      "└─ scan-rows      ●──◆──○──○  build   reading mods/prime/units.ts · 1m 00s",
     ])
   })
 

@@ -87,7 +87,8 @@ export const layer = (config: Config) =>
           extendEnv: true,
           detached: true,
           stdin: Stream.fromQueue(outbox).pipe(Stream.encodeText),
-          forceKillAfter: "3 seconds",
+          // A stop ends the group within two seconds: TERM, then KILL after one.
+          forceKillAfter: "1 second",
         })
         const agent = yield* spawner.spawn(command).pipe(Effect.mapError((error) => failed(`agy did not start: ${error.message}`)))
         // Kept beyond this server's life, so a server that dies before this scope ends has the group reaped at its next start.
@@ -95,6 +96,8 @@ export const layer = (config: Config) =>
         yield* Effect.addFinalizer(() => groups.ended(agent.pid))
         const pending = yield* Ref.make(new Map<string, Deferred.Deferred<Message, AgentFailed>>())
         const answerText = yield* Ref.make("")
+        // Where the turn on now streams its answer.
+        const sink = yield* Ref.make<(delta: string) => Effect.Effect<void>>(() => Effect.void)
         const lastErr = yield* Ref.make("")
         const nextId = yield* Ref.make(1)
 
@@ -127,7 +130,11 @@ export const layer = (config: Config) =>
         const onNotice = (message: Message) =>
           Option.match(Option.filter(decodeUpdate(message.params), () => message.method === "session/update"), {
             onNone: () => Effect.void,
-            onSome: ({ update }) => Ref.update(answerText, (text) => text + answerChunk(update)),
+            onSome: ({ update }) => {
+              const delta = answerChunk(update)
+              if (delta === "") return Effect.void
+              return Effect.andThen(Ref.update(answerText, (text) => text + delta), Effect.flatMap(Ref.get(sink), (write) => write(delta)))
+            },
           })
 
         const onMessage = (message: Message): Effect.Effect<void> =>
@@ -184,8 +191,9 @@ export const layer = (config: Config) =>
           Effect.flatMap((said) => decodeNew(said).pipe(Effect.mapError((error) => failed(`agy's session/new answer did not decode: ${error.message}`)))),
         )
 
-        const prompt = Effect.fn("AcpAgents.prompt")(function* (text: string) {
+        const prompt = Effect.fn("AcpAgents.prompt")(function* (text: string, onText: (delta: string) => Effect.Effect<void> = () => Effect.void) {
           yield* Ref.set(answerText, "")
+          yield* Ref.set(sink, onText)
           const message = yield* request("session/prompt", { sessionId: session.sessionId, prompt: [{ type: "text", text }] })
           const said = yield* Ref.get(answerText)
           return Option.match(Option.fromUndefinedOr(message.error), {
@@ -198,7 +206,9 @@ export const layer = (config: Config) =>
           })
         })
 
-        return { conversationId: session.sessionId, model: modelOf(session), tier: tierOf(session), prompt } satisfies Conversation
+        const cancel = send({ method: "session/cancel", params: { sessionId: session.sessionId } }).pipe(Effect.asVoid)
+
+        return { conversationId: session.sessionId, model: modelOf(session), tier: tierOf(session), prompt, cancel } satisfies Conversation
       })
 
       return Agents.of({ open })

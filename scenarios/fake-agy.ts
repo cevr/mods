@@ -2,7 +2,8 @@
 // does (measured, agy 1.5.21), starts the tool server its `--gemini-dir`'s
 // config/mcp_config.json names, and on each prompt asks the client's
 // permission for the cell, calls the cell with the prompt's text as its code,
-// answers with what the cell said, and reports the turn's usage. A prompt
+// answers with what the cell said, and reports the turn's usage (a prompt the
+// host's subagent tool opened with its preamble line runs what follows it). A prompt
 // holding HANG is never answered, so a stop has a worker to end. Its sign-in
 // is a marker file in its gemini dir, where agy keeps its own: without it
 // session/new answers "Authentication required". As the main command line
@@ -60,6 +61,12 @@ const channel = Effect.fn("FakeAgy.channel")(function* (out: Queue.Queue<string>
     Effect.flatMap(Ref.get(pending), (map) => Effect.forEach(Option.toArray(Option.fromUndefinedOr(map.get(String(id)))), (answer) => Deferred.succeed(answer, message), { discard: true }))
   return { send, ask, settle }
 })
+
+/** The line the host's subagent tool opens a new child's prompt with (an external agent's turn); the code follows it. */
+const SUBAGENT_PREAMBLE = "You are a subagent spawned by another session.\n"
+
+/** A prompt's code: its text, less the host's subagent preamble. */
+const codeOf = (text: string) => Option.getOrElse(Option.map(Option.liftPredicate(text, (said) => said.startsWith(SUBAGENT_PREAMBLE)), (said) => said.slice(SUBAGENT_PREAMBLE.length)), () => text)
 
 const acp = Effect.gen(function* () {
   const stdio = yield* Stdio.Stdio
@@ -129,7 +136,7 @@ const acp = Effect.gen(function* () {
         if (message.method === "session/prompt")
           return Option.match(decodePrompt(message.params), {
             onNone: () => client.send({ id, error: { code: -32602, message: "bad prompt" } }),
-            onSome: (params) => Effect.forkScoped(turn(id, params.sessionId, Arr.map(params.prompt, (part) => Option.getOrElse(Option.fromUndefinedOr(part.text), () => "")).join(""))),
+            onSome: (params) => Effect.forkScoped(turn(id, params.sessionId, codeOf(Arr.map(params.prompt, (part) => Option.getOrElse(Option.fromUndefinedOr(part.text), () => "")).join("")))),
           })
         return client.send({ id, error: { code: -32601, message: `no ${message.method}` } })
       },

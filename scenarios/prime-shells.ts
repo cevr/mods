@@ -5,15 +5,15 @@
 // starts a second command in the background, and kills both through their
 // handles (`shell({ action: "kill", id })`). The reader moves a
 // blocking call (`timeout: 0`, no limit) to the background with ctrl+b, opens
-// the dock's Shells tab with a click on its count, goes Down to the row and
-// kills it there with ctrl+d.
+// the dock's Jobs tab (its jobs and shells) with a click on its count and →,
+// goes Down to the row and kills it there with ctrl+d.
 // Run: OPENCODE_DEV=<opencode checkout> SCENARIO_OUT=out bunx opencode-drive run scenarios/prime-shells.ts
 //
 // It writes, under SCENARIO_OUT, `prime-shells-<name>.txt` and `.json` for
 // the frames
 // - `moved`: the long call moved to the background, listed, checked and
 //   waited on, and a second started in the background; `2 jobs` (the dock counts running shells as jobs);
-// - `list`: the dock's Shells tab, reached by a click on `0 subagents` and →;
+// - `list`: the dock's Jobs tab, reached by a click on `0 subagents` and →;
 // - `killed`: the agent killed both; no count line;
 // - `blocking`: the blocking call runs, the host offering ctrl+b;
 // - `user`: the reader's ctrl+b moved the blocking call; `1 job`;
@@ -124,10 +124,10 @@ export default OpenCodeDriver.use(
       const idle = (frame: string) => !frame.includes("Executing")
       // The dock holding the keys: its hints show (scenarios/dock-frame.ts).
       const holds = (frame: string) => dockOf(frame.split("\n")).open
-      // A shell's row in the Shells tab: its title, its last line, then its state and time; read from the dock's rows
-      // (scenarios/dock-frame.ts), the host's directory beside the last one left out.
+      // A shell's row in the Jobs tab: `shell`, its title, its last line, then its state, time and start; read from the
+      // dock's rows (scenarios/dock-frame.ts), the host's directory beside the last one left out.
       const shellRow = (title: string, state: string) => ({
-        test: (frame: string) => dockOf(frame.split("\n")).rows.some((row) => new RegExp(`${title}  .+  ${state} +\\d+s$`).test(row)),
+        test: (frame: string) => dockOf(frame.split("\n")).rows.some((row) => new RegExp(`shell +${title}  .+  ${state} +\\d+s +started \\d\\d:\\d\\d$`).test(row)),
       })
       // With no shell left (and no subagent or wake), the dock's count line is not drawn at all.
       const dock = (count: string) => (frame: string) =>
@@ -139,7 +139,7 @@ export default OpenCodeDriver.use(
       yield* Effect.sleep("500 millis")
       yield* keep("moved")
 
-      // A click on the dock's count gives the dock the keys; → moves to its Shells tab, the session's shells under the tab line.
+      // A click on the dock's count gives the dock the keys; → moves to its Jobs tab, the session's shells under the tab line.
       yield* click("0 subagents")
       yield* ui.press("right")
       yield* until((frame) => holds(frame) && shellRow("Long sleeper", "running").test(frame) && shellRow("Background sleeper", "running").test(frame))
@@ -172,7 +172,7 @@ export default OpenCodeDriver.use(
       yield* Effect.sleep("500 millis")
       yield* keep("user")
 
-      // The reader kills it on its row in the Shells tab; the agent hears of it.
+      // The reader kills it on its row in the Jobs tab; the agent hears of it.
       phase = "heard"
       yield* click("0 subagents")
       yield* ui.press("right")
@@ -180,7 +180,8 @@ export default OpenCodeDriver.use(
       yield* ui.press("down")
       yield* until((frame, lit) => frame.includes("Ctrl+D kill") && lit.some((words) => words.includes("Blocking sleeper")))
       yield* ui.press("d", { ctrl: true })
-      // The dock lists work in flight: the killed shell leaves it, and with it the last tab, so the prompt has the keys.
+      // The dock lists work in flight: the host's registry drops the killed shell, and with it the last tab, so the prompt
+      // has the keys.
       yield* until((frame) => !holds(frame) && dock("0 jobs")(frame))
       yield* keep("user-list")
       yield* until((frame) => frame.includes("Heard the blocking sleeper was killed.") && dock("0 jobs")(frame) && idle(frame))

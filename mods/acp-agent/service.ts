@@ -29,7 +29,10 @@ export interface Conversation {
   readonly conversationId: string
   readonly model: string
   readonly tier: Option.Option<string>
-  readonly prompt: (text: string) => Effect.Effect<TurnEnd, AgentFailed>
+  /** Prompt once; each piece of the answer goes to `onText` as agy streams it (agent_message_chunk). */
+  readonly prompt: (text: string, onText?: (delta: string) => Effect.Effect<void>) => Effect.Effect<TurnEnd, AgentFailed>
+  /** Ask agy to stop the turn it is on (session/cancel); never fails. */
+  readonly cancel: Effect.Effect<void>
 }
 
 /** The login's home has no sign-in agy takes: agy answered "Authentication required". */
@@ -122,6 +125,8 @@ export class Sessions extends Context.Service<
       directory: Option.Option<string>,
     ) => Effect.Effect<{ readonly sessionID: string; readonly directory: string }, SessionFailed>
     readonly deliver: (delivery: Delivery) => Effect.Effect<void>
+    /** A session's folder and title: an external agent's child, made by the host. */
+    readonly info: (sessionID: string) => Effect.Effect<{ readonly directory: string; readonly title: string }, SessionFailed>
   }
 >()("@dotfiles/opencode-acp-agent/Sessions") {}
 

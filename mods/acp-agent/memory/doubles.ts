@@ -81,13 +81,16 @@ export const layer = (seen: Seen, script: ReadonlyArray<TurnEnd>, gate: Effect.E
             conversationId: "conv-1",
             model: "gemini-test",
             tier: Option.some("Pro"),
-            prompt: (text: string) =>
+            prompt: (text: string, onText: (delta: string) => Effect.Effect<void> = () => Effect.void) =>
               Effect.gen(function* () {
                 yield* Ref.update(seen.prompts, (all) => [...all, text])
                 yield* gate
                 const index = yield* Ref.getAndUpdate(next, (n) => n + 1)
-                return Option.getOrElse(Arr.get(script, Math.min(index, script.length - 1)), () => done("", 0, 0))
+                const end = Option.getOrElse(Arr.get(script, Math.min(index, script.length - 1)), () => done("", 0, 0))
+                yield* Effect.when(onText(end.text), Effect.succeed(end.text !== ""))
+                return end
               }),
+            cancel: Effect.void,
           }
         }),
     }),
@@ -102,11 +105,14 @@ export const around = (seen: Seen) => {
   const sessions = Layer.succeed(
     Sessions,
     Sessions.of({
+      // The host makes a session asynchronously: starts made at once all reach their answers after every child is made.
       child: (_parent, _title, directory) =>
         Ref.updateAndGet(children, (n) => n + 1).pipe(
+          Effect.tap(() => Effect.yieldNow),
           Effect.map((n) => ({ sessionID: `ses_child${n}`, directory: Option.getOrElse(directory, () => "/lane") })),
         ),
       deliver: (delivery) => Ref.update(seen.deliveries, (all) => [...all, delivery]),
+      info: (sessionID) => Effect.succeed({ directory: "/lane", title: `child ${sessionID}` }),
     }),
   )
   const pool = Layer.succeed(
@@ -145,6 +151,8 @@ export const around = (seen: Seen) => {
         Effect.gen(function* () {
           const label = home.slice(HOMES.length)
           yield* Ref.update(seen.reads, (all) => [...all, label])
+          // agy's /usage is a process: its answer comes later, as other fibers run.
+          yield* Effect.yieldNow
           const answers = yield* Ref.get(seen.usage)
           return Option.getOrElse(Option.fromUndefinedOr(answers.get(label)), () => UsageRead.cases.NotRead.make({ why: "the double has no reading" }))
         }),

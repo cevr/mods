@@ -65,6 +65,12 @@ describe("a call's activity", () => {
     expect(activity(call("kernel", { code: "\n// run the CSV tests\nawait tools.shell({})" }, "running"))).toBe("kernel: run the CSV tests")
     expect(activity(call("kernel", { code: "const x = 1" }, "running"))).toBe("kernel: const x = 1")
   })
+
+  test("a kernel cell whose first line has no words reads as its next line with words, else its last call, else the cell; never a bare kernel:", () => {
+    expect(activity(call("kernel", { code: "//\n/*\n */\nawait run()" }, "running"))).toBe("kernel: await run()")
+    expect(activity({ ...call("kernel", { code: "//" }, "running"), calls: [call("read", { path: "a.ts" })] })).toBe("read a.ts")
+    expect(activity(call("kernel", { code: "" }, "running"))).toBe("running a kernel cell")
+  })
 })
 
 describe("whether a running call only waits", () => {

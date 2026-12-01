@@ -31,6 +31,8 @@ const ASK = "Fix the eight parsers in eight workers."
 const STARTED = "All eight workers are on it."
 const DRAFT = "half a thought"
 const WORKERS = Array.from({ length: 8 }, (_, at) => ({ id: `call_w${at}`, title: `Parser ${at + 1} fix`, brief: `Worker brief ${at + 1}.`, working: `Reading parser ${at + 1}` }))
+/** The workers as the dock lists them: the newest first. */
+const SHOWN = WORKERS.toReversed()
 const JOB = { id: "jnav01", note: "Build the parsers.", command: "bun run build" }
 
 const Session = Schema.Struct({ sessionID: Schema.String })
@@ -97,20 +99,18 @@ const play = (seed: number) =>
         })
       yield* tui.type(ASK)
       yield* tui.press({ name: "enter" })
-      yield* tui.until("started", (frame) => has(STARTED)(frame) && has("8 subagents")(frame) && has("1 job")(frame) && WORKERS.slice(0, 6).every((worker) => has(worker.working)(frame)))
+      yield* tui.until("started", (frame) => has(STARTED)(frame) && has("8 subagents")(frame) && has("1 job")(frame) && SHOWN.slice(0, 6).every((worker) => has(worker.working)(frame)))
       yield* tui.type(DRAFT)
       yield* tui.until("drafted", (frame) => composer(frame).includes(DRAFT))
       // Down: the caret on the tab line, on Subagents; no panel.
       yield* tui.press({ name: "down" })
       yield* tui.until("the tab line", (frame) => holds(frame) && /^\s*◆ 8 subagents/.test(tabLine(frame)))
       yield* save("tabs")
-      // → →: Jobs, its row under the line.
+      // →: Jobs, its row under the line.
       yield* tui.press({ name: "right" })
-      yield* tui.press({ name: "right" })
-      yield* tui.until("the Jobs tab", (frame) => dock(frame).some((line) => line.includes(JOB.id) && line.includes(JOB.note)))
+      yield* tui.until("the Jobs tab", (frame) => dock(frame).some((line) => line.includes("job ") && line.includes(JOB.note)))
       yield* save("jobs")
-      // ← ←, then ↓ onto the first row, then past the limit.
-      yield* tui.press({ name: "left" })
+      // ←, then ↓ onto the first row, then past the limit.
       yield* tui.press({ name: "left" })
       yield* tui.press({ name: "down" })
       yield* tui.until("the first row", (frame) => dock(frame).some((line) => line.includes("Enter open")))
@@ -133,7 +133,7 @@ const play = (seed: number) =>
       yield* tui.press({ name: "down" })
       yield* tui.press({ name: "down" })
       yield* tui.press({ name: "enter" })
-      yield* tui.until("opened", (frame) => inside(frame) && has(WORKERS[0]!.working)(frame))
+      yield* tui.until("opened", (frame) => inside(frame) && has(SHOWN[0]!.working)(frame))
       yield* save("opened")
       return (name: Name): ReadonlyArray<string> => Option.getOrElse(Option.fromUndefinedOr(shots.get(name)), () => [])
     }),
@@ -163,9 +163,9 @@ seeded("→ → makes the third tab, Jobs, the active one, its rows under the li
   Effect.gen(function* () {
     const shots = yield* scenario(seed)
     expect(popup(shots("jobs"))).toBe(false)
-    expect(dock(shots("jobs")).join("\n")).toMatch(new RegExp(`${JOB.id} +${JOB.note.replaceAll(".", "\\.")} +${JOB.command} +running`))
+    expect(dock(shots("jobs")).join("\n")).toMatch(new RegExp(`job +${JOB.note.replaceAll(".", "\\.")} +${JOB.command} +running`))
     // The workers' rows give way to the tab's.
-    expect(dock(shots("jobs")).join("\n")).not.toContain(WORKERS[0]!.title)
+    expect(dock(shots("jobs")).join("\n")).not.toContain(SHOWN[0]!.title)
   }),
 )
 
@@ -173,11 +173,11 @@ seeded("↓ walks the rows past the dock's limit: the window follows the caret a
   Effect.gen(function* () {
     const shots = yield* scenario(seed)
     expect(lit(seed, "rows")).toHaveLength(1)
-    const rows = (frame: ReadonlyArray<string>) => WORKERS.filter((worker) => has(worker.title)(dock(frame)))
-    expect(rows(shots("rows")).map((worker) => worker.title)).toEqual(WORKERS.slice(0, 6).map((worker) => worker.title))
+    const rows = (frame: ReadonlyArray<string>) => SHOWN.filter((worker) => has(worker.title)(dock(frame)))
+    expect(rows(shots("rows")).map((worker) => worker.title)).toEqual(SHOWN.slice(0, 6).map((worker) => worker.title))
     // ↓ nine times from the first row stops on the last: the window shows the last six, the caret on the eighth.
-    expect(rows(shots("scrolled")).map((worker) => worker.title)).toEqual(WORKERS.slice(2).map((worker) => worker.title))
-    expect(lit(seed, "scrolled")).toEqual([expect.stringContaining(WORKERS[7]!.title)])
+    expect(rows(shots("scrolled")).map((worker) => worker.title)).toEqual(SHOWN.slice(2).map((worker) => worker.title))
+    expect(lit(seed, "scrolled")).toEqual([expect.stringContaining(SHOWN[7]!.title)])
     expect(dock(shots("scrolled")).join("\n")).toContain("8 of 8")
   }),
 )
@@ -205,7 +205,7 @@ seeded("Enter on a worker's row opens it", ({ seed, expect }) =>
   Effect.gen(function* () {
     const shots = yield* scenario(seed)
     expect(inside(shots("opened"))).toBe(true)
-    expect(shots("opened")[0]).toContain(WORKERS[0]!.title)
+    expect(shots("opened")[0]).toContain(SHOWN[0]!.title)
   }),
 )
 

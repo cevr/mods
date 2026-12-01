@@ -1,5 +1,7 @@
-// The acp-agent plugin: the `acp_agent` tool, which runs agy (Antigravity)
-// as a subagent over ACP (@dotfiles/opencode-acp-agent/model). At load it
+// The acp-agent plugin: agy (Antigravity) as a subagent over ACP
+// (@dotfiles/opencode-acp-agent/model): the external agent "agy" the host's
+// subagent tool starts, where the host offers that seam, and the `acp_agent`
+// tool, whose start runs the same worker. At load it
 // writes the worker's agy home (its agent, prompt and one tool server, the
 // bridge beside this file) and serves the spool the bridge hands cell calls
 // through. Every worker runs in the plugin's scope: the server's stop ends
@@ -16,14 +18,14 @@ import * as OpenCodeSessions from "@dotfiles/opencode-acp-agent/opencode/session
 import * as OpenCodeUsageLog from "@dotfiles/opencode-acp-agent/opencode/usage-log"
 import * as ProcessAgents from "@dotfiles/opencode-acp-agent/process/agents"
 import * as ProcessSpool from "@dotfiles/opencode-acp-agent/process/spool"
-import { ACP_AGENT } from "@dotfiles/opencode-acp-agent/rpc"
+import { ACP_AGENT, Release } from "@dotfiles/opencode-acp-agent/rpc"
 import { type AgyCli, type Agents, type Cells, type EvenPace, Groups, type LoginHomes, type PoolQuota, type Sessions, Spool, type UsageLog } from "@dotfiles/opencode-acp-agent/service"
 import * as FilesystemLogins from "@dotfiles/opencode-acp-agent/filesystem/logins"
 import * as ProcessCli from "@dotfiles/opencode-acp-agent/process/cli"
 import { ACP_AGENT_TOOL, AcpAgentInput, DESCRIPTION, laneOf } from "@dotfiles/opencode-acp-agent/tool"
 import { definitions } from "@dotfiles/opencode-orchestrate/role"
 import { Plugin, Tool } from "@opencode/plugin/effect"
-import { Context, Effect, FileSystem, Layer, Option, Path, Schema } from "effect"
+import { Context, Effect, FileSystem, Layer, Option, Path, Schema, type Scope, Stream } from "effect"
 import type { ChildProcessSpawner } from "effect/process"
 
 export const Options = Schema.Struct({
@@ -42,6 +44,32 @@ export type Externals = Agents | Cells | Sessions | PoolQuota | UsageLog | Spool
 
 /** agy's command line: the option's, else `agy` from PATH. */
 const argvOf = (options: Options): ReadonlyArray<string> => Option.getOrElse(Option.fromUndefinedOr(options.agy), () => ["agy"])
+
+const decodeRelease = Schema.decodeUnknownOption(Release)
+
+/** The external agent's id, as the subagent tool names it. */
+export const AGY_AGENT = "agy"
+
+const AGY_DESCRIPTION = [
+  "An agy (Antigravity) worker over ACP, on the owner's own agy sign-in and quota: give it a whole task with all the context it needs.",
+  "Its one tool is the code cell in its own session. A start the Sabbath, agy's quota or four running agy workers hold waits, and runs when the hold opens.",
+].join(" ")
+
+/** One turn of an external agent, as the host's seam hands it (the fork's contract, `ctx.agent.external`). */
+interface ExternalTurn {
+  readonly sessionID: string
+  readonly parentID?: string
+  readonly prompt: string
+  readonly text: (delta: string) => Effect.Effect<void>
+  readonly hold: (input: { readonly reason: string; readonly until: number }) => Effect.Effect<void>
+}
+
+/** The seam's registration, read structurally: a host without it has no `external`. */
+type RegisterExternal = (agent: {
+  readonly id: string
+  readonly description: string
+  readonly run: (turn: ExternalTurn) => Effect.Effect<{ readonly inputTokens?: number; readonly outputTokens?: number } | void, { readonly message: string }>
+}) => Effect.Effect<unknown, never, Scope.Scope>
 
 const text = (value: string) => ({ content: [{ type: "text" as const, text: value }] })
 
@@ -124,7 +152,39 @@ export const make = <R>(externals: (ctx: Plugin.Context, options: Options, paths
         })
       })
 
-      yield* ctx.rpc.register(ACP_AGENT, { lines: () => Effect.map(workers.lines, (lines) => ({ lines })), accounts: () => Effect.map(workers.accounts, (accounts) => ({ accounts })) }).pipe(Effect.orDie)
+      // The external agent "agy" on a host that offers the seam (ctx.agent.external): the subagent tool starts it, each
+      // turn of its child running here on the same path as an acp_agent start. A host without the seam keeps the tool only.
+      const seam: { readonly external?: RegisterExternal } = ctx.agent
+      yield* Effect.forEach(Option.toArray(Option.fromUndefinedOr(seam.external)), (register) =>
+        register({
+          id: AGY_AGENT,
+          description: AGY_DESCRIPTION,
+          run: (turn) =>
+            workers.turn({
+              sessionID: turn.sessionID,
+              parent: Option.fromUndefinedOr(turn.parentID),
+              prompt: turn.prompt,
+              text: turn.text,
+              hold: (reason, until) => turn.hold({ reason, until }),
+            }),
+        }),
+      )
+
+      yield* ctx.rpc
+        .register(ACP_AGENT, {
+          lines: () => Effect.map(workers.lines, (lines) => ({ lines })),
+          accounts: () => Effect.map(workers.accounts, (accounts) => ({ accounts })),
+          release: (input) =>
+            Option.match(decodeRelease(input), { onNone: () => Effect.succeed({}), onSome: ({ sessionID }) => Effect.as(workers.release(sessionID), {}) }),
+        })
+        .pipe(Effect.orDie)
+      // A child removed or archived ends the agy it kept; a stop of an idle child comes through `release`, as the
+      // host publishes nothing for it.
+      yield* ctx.event.subscribe({ types: ["session.deleted", "session.archived"] }).pipe(
+        Stream.runForEach((event) => workers.release(event.data.sessionID)),
+        Effect.ignoreCause,
+        Effect.forkScoped({ startImmediately: true }),
+      )
     }),
   })
 
