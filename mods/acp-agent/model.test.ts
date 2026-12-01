@@ -5,7 +5,7 @@ import { effectTest } from "../../sim-tui/effect-test.ts"
 import { hangGuard } from "../../tests/hang-guard.ts"
 import { done, exhausted, homeOf, layer as doubles, makeSeen, type Seen } from "./memory/doubles.ts"
 import * as Model from "./model.ts"
-import { type TurnEnd, UsageRead } from "./service.ts"
+import { AgyCli, type TurnEnd, UsageRead } from "./service.ts"
 
 /** Wednesday 2 December 2026, noon in Knowlton; and the Saturday after it. */
 const WEDNESDAY_NOON = Date.parse("2026-12-02T17:00:00Z")
@@ -231,6 +231,32 @@ describe("agy workers", () => {
         yield* settle(Effect.map(Ref.get(seen.deliveries), (all) => all.length === 5))
       }),
     ),
+    hangGuard("in-memory"),
+  )
+
+  effectTest(
+    "the first report while a login's usage read is pending never says open, and says not set up once that read answers",
+    Effect.gen(function* () {
+      yield* TestClock.setTime(WEDNESDAY_NOON)
+      const seen = yield* makeSeen
+      const gate = yield* Deferred.make<UsageRead>()
+      const pendingCli = Layer.succeed(
+        AgyCli,
+        AgyCli.of({
+          usage: () => Deferred.await(gate),
+          signIn: () => Effect.die("unused"),
+          signOut: () => Effect.die("unused"),
+        }),
+      )
+      const services = yield* Layer.build(Layer.provide(Model.layer(), Layer.merge(doubles(seen, [], Effect.void), pendingCli)))
+      const workers = Context.get(services, Model.Workers)
+      const first = yield* workers.lines
+      expect(first.join("\n")).not.toContain("open")
+      expect(first).toEqual(["agy / main · reading…"])
+      yield* Deferred.succeed(gate, UsageRead.cases.Unavailable.make({ why: "no agy" }))
+      yield* settle(Effect.map(workers.lines, (rows) => rows[0] === "agy: not set up"))
+      expect(yield* workers.lines).toEqual(["agy: not set up"])
+    }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
     hangGuard("in-memory"),
   )
 })
