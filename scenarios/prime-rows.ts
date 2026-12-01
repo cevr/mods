@@ -8,7 +8,7 @@
 // It writes, under SCENARIO_OUT:
 // - `rows-thinking`: both workers are mid-thought;
 // - `rows-shell`: one works on its described shell command, side by side with one waiting on its poll loop;
-// - `rows-done`: the first has finished and its row has gone at once, the second waits.
+// - `rows-done`: the first has finished, its unit (no lane) done and hidden, the second waits.
 // Each frame is a `.txt` of its text and a `.json` of its styled lines. A
 // wait that times out writes `<frame>.timeout.txt` and keeps the run's server
 // and TUI logs in `<frame>.logs`.
@@ -147,11 +147,11 @@ export default OpenCodeDriver.use(
       )
       yield* save("rows-shell")
 
-      // A finished unit stays at its last stage, dimmed, saying its steps; the other stays, still going.
+      // A finished unit with no lane is done and hides; the other stays, still going.
       yield* until(
         "rows-done",
         (frame) =>
-          rows(frame, /Fix money parsing  ●──◆──○──○  build   \d+ steps? · \d+s$/) === 1 &&
+          rows(frame, /Fix money parsing +[●◆○]──/) === 0 &&
           frame.includes("Worker finished · Fix money parsing") &&
           rows(frame, /Fix CSV quoting +●──◆──○──○  build   .+ · \d+s$/) === 1,
       )

@@ -5,7 +5,7 @@
 // build, with what it does now and for how long, never its role, its model or a
 // state word; the update follows a worker from thinking to a shell command; a
 // worker running a command, by the command's description, beside one polling a
-// file, by what it polls; a finished worker's unit stays at build, dimmed.
+// file, by what it polls; a finished worker's unit (no lane) is done and hides.
 // It needs OPENCODE_DEV, the fork with the plugin hook points.
 import { readScratchFileSync } from "./read-path.ts"
 import { beforeAll, describe, expect, test } from "bun:test"
@@ -109,12 +109,8 @@ describe.skipIf(!fork)("the live subagent rows in the Prime look (OPENCODE_DEV)"
     expect(colour(styled.shell, " Fix CSV quoting  ", "polling")).not.toBe(WARNING)
   }))
 
-  // A unit with no live agent stays at its last stage, dimmed: its mark leaves its stage's colour.
-  test("a finished worker's unit stays at build, dimmed, saying its steps, and the one still going stays", kept.test(() => {
-    expect(rows(frames.done)).toEqual([
-      expect.stringMatching(new RegExp(`^Fix money parsing  ${BUILD}\\d+ steps? · \\d+s$`)),
-      expect.stringMatching(new RegExp(`^Fix CSV quoting    ${BUILD}.+ · \\d+s$`)),
-    ])
-    expect(mark(styled.done, "Fix money parsing")).not.toBe(mark(styled.done, "Fix CSV quoting"))
+  // A unit whose agents all ended and that names no lane is done: it hides until ctrl+o.
+  test("a finished worker's unit hides, and the one still going stays", kept.test(() => {
+    expect(rows(frames.done)).toEqual([expect.stringMatching(new RegExp(`^Fix CSV quoting  ${BUILD}.+ · \\d+s$`))])
   }))
 })

@@ -22,23 +22,30 @@ describe("a unit's stage", () => {
     row("b", "implementor", "dock-routes r1", "waiting", { since: NOW - 5_000 }),
     row("c", "verifier", "batch-7 r1", "working", { since: NOW - 1_000 }),
     row("d", "implementor", "old r1 (lane: /w/.work/mods/old)", "done", { ended: NOW - 7_200_000 }),
-    row("e", "implementor", "idle r1", "done", { ended: NOW - 60_000 }),
+    row("e", "worker", "sweep r1", "done", { ended: NOW - 60_000 }),
+    row("f", "implementor", "parked r1 (lane: /w/.work/mods/parked)", "done", { ended: NOW - 30_000 }),
   ]
   const units = unitsOf(rows, [{ path: "/w/.work/mods/old/", at: NOW - 3_600_000 }], NOW)
 
-  test("build while implementors work it, counted; verify while a verifier does; landed once its lane landed; else its last stage, dimmed", () => {
-    expect(units.map((unit) => [unit.name, unit.stage, unit.working, unit.active, unit.id])).toEqual([
-      ["dock-routes", "build", 2, true, "b"],
-      ["batch-7", "verify", 1, true, "c"],
-      ["old", "landed", 0, false, "d"],
-      ["idle", "build", 0, false, "e"],
+  test("build while implementors work it, counted; verify while a verifier does; landed once its lane landed; ended with no lane, done; ended with one, its last stage", () => {
+    expect(units.map((unit) => [unit.name, unit.stage, unit.done, unit.working, unit.active, unit.id])).toEqual([
+      ["dock-routes", "build", false, 2, true, "b"],
+      ["batch-7", "verify", false, 1, true, "c"],
+      ["old", "landed", false, 0, false, "d"],
+      ["sweep", "build", true, 0, false, "e"],
+      ["parked", "build", false, 0, false, "f"],
     ])
-    expect(units.map((unit) => Option.getOrUndefined(unit.age))).toEqual([5_000, 1_000, 3_600_000, 60_000])
+    expect(units.map((unit) => Option.getOrUndefined(unit.age))).toEqual([5_000, 1_000, 3_600_000, 60_000, 30_000])
   })
 
-  test("landed units show only when asked", () => {
-    expect(shownUnits(units, false).map((unit) => unit.name)).toEqual(["dock-routes", "batch-7", "idle"])
-    expect(shownUnits(units, true)).toHaveLength(4)
+  test("landed and done units show only when asked; a unit with a lane that has not landed stays", () => {
+    expect(shownUnits(units, false).map((unit) => unit.name)).toEqual(["dock-routes", "batch-7", "parked"])
+    expect(shownUnits(units, true)).toHaveLength(5)
+  })
+
+  test("a done unit's row: its last mark filled, the word done", () => {
+    const sweep = units[3]!
+    expect(textOf(unitLine(sweep, 80, unitColumns([sweep]), Option.none()))).toBe("sweep  ●──●──○──○  done    e says · 1m 00s")
   })
 
   test("a land reads from the root's completed land calls' metadata, kernel calls too", () => {
@@ -52,7 +59,7 @@ describe("a unit's stage", () => {
 })
 
 describe("a unit's row", () => {
-  const unit = (name: string, stage: Unit["stage"], working: number, update: string): Unit => ({ name, id: name, ids: [name], stage, active: true, working, update, state: "working", age: Option.some(90_000) })
+  const unit = (name: string, stage: Unit["stage"], working: number, update: string): Unit => ({ name, id: name, ids: [name], stage, active: true, done: false, working, update, state: "working", age: Option.some(90_000) })
   const units = [unit("dock-routes", "build", 2, "running bun test"), unit("batch-7", "verify", 1, "editing"), unit("old", "landed", 0, "12 steps")]
   const cols = unitColumns(units)
   const lines = units.map((each) => textOf(unitLine(each, 80, cols, Option.none())))

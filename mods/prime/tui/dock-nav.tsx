@@ -9,7 +9,7 @@
 // line, or a typed character, which types in the prompt) gives them back. A
 // click on a count and the hint line's `↓ subagents` give the dock the keys
 // on their tab (Host `openTab`). On the Subagents tab ctrl+o shows the landed
-// units, and hides them again. The rows under the line take the lines of the
+// and done units, and hides them again. The rows under the line take the lines of the
 // tallest tab (`height`), so moving through the tabs moves nothing.
 import { Array as Arr, Match as M, Option } from "effect"
 import { useTerminalDimensions } from "@opentui/solid"
@@ -51,7 +51,7 @@ export function useDockNav(
   const [raw, setRaw] = createSignal<DockState>(RESTING)
   const [subagentIds, setSubagentIds] = createSignal<ReadonlyArray<string>>([])
   const [bodyActions, setBodyActions] = createSignal<ReadonlyArray<DockAction>>([])
-  // Whether the Subagents tab lists its landed units (ctrl+o), and how many there are to list.
+  // Whether the Subagents tab lists its landed and done units (ctrl+o), and how many there are to list.
   const [landedShown, setLandedShown] = createSignal(false)
   const [landedCount, setLandedCount] = createSignal(0)
   const counts = (tab: string): number =>
@@ -116,10 +116,10 @@ export function useDockNav(
     })
   })
   const landedLabel = () => {
-    if (landedShown()) return "hide landed"
-    return "show landed"
+    if (landedShown()) return "hide finished"
+    return "show finished"
   }
-  // ctrl+o on the Subagents tab, on its tab line or its rows, while it has landed units: shows them, or hides them.
+  // ctrl+o on the Subagents tab, on its tab line or its rows, while it has landed or done units: shows them, or hides them.
   const landedAction = createMemo((): ReadonlyArray<DockAction> =>
     Arr.filter(
       [{ label: landedLabel(), shortcut: "ctrl+o", bind: "ctrl+o", run: () => void setLandedShown((shown) => !shown) }],

@@ -129,6 +129,11 @@ export type Unit = {
   readonly stage: Stage
   /** Whether any agent of it is live (working, waiting, blocked or a held start); a unit that is not is dimmed. */
   readonly active: boolean
+  /**
+   * Whether it is finished: every agent ended, no lane named (a worker, a verifier batch, a free-form subagent), so
+   * nothing is left to land. It hides with the landed ones; a unit with a lane waits, shown, on its land.
+   */
+  readonly done: boolean
   /** How many of its agents work it now. */
   readonly working: number
   /** What its newest agent last said or did. */
@@ -192,6 +197,7 @@ const unitOf = (group: Group, lands: ReadonlyArray<Land>, now: number): Option.O
       ids: group.rows.map((row) => row.id),
       stage,
       active,
+      done: !active && Option.isNone(landed) && Option.isNone(group.lane),
       working: working.length,
       update: lead.update,
       state: lead.state,
@@ -204,9 +210,11 @@ export function unitsOf(rows: ReadonlyArray<Row>, lands: ReadonlyArray<Land>, no
   return groupsOf(rows).flatMap((group) => Option.toArray(unitOf(group, lands, now)))
 }
 
-/** The units the list shows: the landed ones only when asked (ctrl+o). */
-export const shownUnits = (units: ReadonlyArray<Unit>, landed: boolean): ReadonlyArray<Unit> =>
-  units.filter((unit) => landed || unit.stage !== "landed")
+/** Whether a unit hides until asked (ctrl+o): it landed, or it is done. */
+export const hidden = (unit: Pick<Unit, "stage" | "done">): boolean => unit.stage === "landed" || unit.done
+
+/** The units the list shows: the landed and done ones only when asked (ctrl+o). */
+export const shownUnits = (units: ReadonlyArray<Unit>, all: boolean): ReadonlyArray<Unit> => units.filter((unit) => all || !hidden(unit))
 
 // ── The row ──
 
@@ -246,16 +254,16 @@ const glyphOf = (kind: UnitKind): string => {
   return MARKS.ahead
 }
 
-const markKind = (at: number, stage: number): UnitKind => {
-  if (at < stage) return "done"
+const markKind = (at: number, stage: number, done: boolean): UnitKind => {
+  if (at < stage || (done && at === stage)) return "done"
   if (at === stage) return "now"
   return "ahead"
 }
 
-/** The unit's track: a mark per stage, the rail between, the stage's own mark a diamond. */
-export const track = (stage: Stage): ReadonlyArray<UnitSegment> =>
+/** The unit's track: a mark per stage, the rail between, the stage's own mark a diamond (filled once the unit is done). */
+export const track = (stage: Stage, done: boolean): ReadonlyArray<UnitSegment> =>
   STAGES.flatMap((_, at) => {
-    const kind = markKind(at, STAGES.indexOf(stage))
+    const kind = markKind(at, STAGES.indexOf(stage), done)
     const rail: UnitSegment = { text: MARKS.rail, kind: "rail" }
     return [...Arr.filter([rail], () => at > 0), { text: glyphOf(kind), kind }]
   })
@@ -291,8 +299,8 @@ export function unitLine(unit: Unit, width: number, cols: UnitColumns, mark: Opt
     ...lead,
     { text: fit(unit.name, cols.name).padEnd(cols.name), kind: "name" },
     gap,
-    ...Arr.filter([...track(unit.stage), gap], () => tracked),
-    { text: unit.stage.padEnd(STAGE_WIDTH), kind: "stage" },
+    ...Arr.filter([...track(unit.stage, unit.done), gap], () => tracked),
+    { text: either(unit.done, "done", unit.stage).padEnd(STAGE_WIDTH), kind: "stage" },
     ...count,
     ...after,
   ]

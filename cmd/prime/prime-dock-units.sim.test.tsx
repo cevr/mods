@@ -2,11 +2,12 @@
 // @reads-reason native TUI plugin loader reads at sim-tui/app.ts: createAppFixture({
 // The dock lists units on a track, on the simulated TUI (sim-tui/): the fork's real TUI in this process with Prime and
 // the escape plugin loaded by path, in front of the server double, on a virtual clock. The root starts two
-// implementors on one unit, a verifier on another, an implementor on a third that finishes, and six one-off workers
-// (each a unit of its own, named by its description), then lands the third unit's lane (orchestrate's land, whose
-// metadata names the workspace it pushed). The dock then reads one row per unit: its name, its track with its stage's
-// diamond in its stage's column, its stage and `×2` for the unit two agents work; the landed unit hides until ctrl+o
-// (named on the hint line only while the dock holds the keys) shows it. The dock keeps its height through focus,
+// implementors on one unit, a verifier on another, an implementor on a third that finishes, six one-off workers
+// (each a unit of its own, named by its description) and one more that finishes, then lands the third unit's lane
+// (orchestrate's land, whose metadata names the workspace it pushed). The dock then reads one row per unit: its name,
+// its track with its stage's diamond in its stage's column, its stage and `×2` for the unit two agents work; the landed
+// unit and the finished worker (no lane: done) hide until ctrl+o (named on the hint line only while the dock holds the
+// keys) shows them, the worker as `done`. The dock keeps its height through focus,
 // ctrl+o at its row limit and every tab; focus is an underline on the row's name, no ground; no `queued` anywhere;
 // with no subagent the dock's line is not drawn.
 import { Effect, Option } from "effect"
@@ -29,6 +30,7 @@ const AGENTS = [
   { id: "call_b", agent: "implementor", description: "implementor dock-routes r1 — the height (lane: /w/.work/mods/dock-routes)", brief: "Brief B.", says: "writing the law" },
   { id: "call_v", agent: "verifier", description: "verifier batch-7 r1", brief: "Brief V.", says: "reading the batch" },
   { id: "call_r", agent: "implementor", description: `implementor retired-unit r1 — done work (lane: ${LANE})`, brief: "Brief R.", says: "" },
+  { id: "call_f", agent: "general", description: "Check the logs", brief: "Brief F.", says: "" },
   ...Array.from({ length: 6 }, (_, at) => ({ id: `call_g${at}`, agent: "general", description: `Explore parser ${at + 1}`, brief: `Brief G${at}.`, says: `reading parser ${at + 1}` })),
 ]
 
@@ -94,10 +96,10 @@ const play = (seed: number) =>
       yield* tui.until("the caret on the first unit", has("Enter open"))
       yield* save("row")
       yield* tui.press({ name: "o", ctrl: true })
-      yield* tui.until("the landed unit shows", (frame) => has("retired-unit")(frame) && has("hide landed")(frame))
+      yield* tui.until("the landed unit shows", (frame) => has("retired-unit")(frame) && has("hide finished")(frame))
       yield* save("expanded")
       yield* tui.press({ name: "o", ctrl: true })
-      yield* tui.until("the landed unit hides again", (frame) => !has("retired-unit")(frame) && has("show landed")(frame))
+      yield* tui.until("the landed unit hides again", (frame) => !has("retired-unit")(frame) && has("show finished")(frame))
       yield* save("collapsed")
       yield* tui.press({ name: "up" })
       yield* tui.until("back on the tab line", has("Down rows"))
@@ -132,23 +134,26 @@ seeded("a row per unit: its name, its track with its stage's diamond in its colu
     // No role or model repeated on the row; the landed unit hides; no queue count.
     expect(routes).not.toMatch(/implementor|gpt|opus/)
     expect(linesOf(rest).join("\n")).not.toContain("retired-unit")
+    expect(Option.isNone(rowOf(rest, "Check the logs"))).toBe(true)
     expect(linesOf(rest).join("\n")).not.toContain("queued")
     expect(linesOf(rest).find((line) => TAB_LINE.test(line))).toMatch(/◆ \d+ subagents\s+·\s+0 shells/)
   }),
 )
 
-seeded("focus is an underline on the unit's name, no ground; ctrl+o shows the landed unit and is named only with the keys", ({ seed, expect }) =>
+seeded("focus is an underline on the unit's name, no ground; ctrl+o shows the landed unit and the done worker and is named only with the keys", ({ seed, expect }) =>
   Effect.gen(function* () {
     const shots = yield* scenario(seed)
     const rest = Option.getOrElse(rowOf(shots("rest"), "dock-routes"), () => [])
     const focused = Option.getOrElse(rowOf(shots("row"), "dock-routes"), () => [])
     expect(underlinedOf(focused)).toEqual(["dock-routes"])
     expect(focused.map((cell) => cell.bg)).toEqual(rest.map((cell) => cell.bg))
-    expect(linesOf(shots("rest")).join("\n")).not.toMatch(/ctrl\+o|show landed/i)
-    expect(linesOf(shots("tabs")).join("\n")).toContain("Ctrl+O show landed")
-    expect(linesOf(shots("row")).join("\n")).toContain("Ctrl+O show landed")
+    expect(linesOf(shots("rest")).join("\n")).not.toMatch(/ctrl\+o|show finished/i)
+    expect(linesOf(shots("tabs")).join("\n")).toContain("Ctrl+O show finished")
+    expect(linesOf(shots("row")).join("\n")).toContain("Ctrl+O show finished")
     expect(textOf(Option.getOrElse(rowOf(shots("expanded"), "retired-unit"), () => []))).toMatch(/retired-unit +●──●──●──◆ {2}landed/)
-    expect(linesOf(shots("expanded")).join("\n")).toContain("Ctrl+O hide landed")
+    expect(textOf(Option.getOrElse(rowOf(shots("expanded"), "Check the logs"), () => []))).toMatch(/Check the logs +●──●──○──○ {2}done /)
+    expect(Option.isNone(rowOf(shots("collapsed"), "Check the logs"))).toBe(true)
+    expect(linesOf(shots("expanded")).join("\n")).toContain("Ctrl+O hide finished")
   }),
 )
 

@@ -459,11 +459,15 @@ The stage comes from the dock's own data: `build` while an implementor or
 worker works or waits on it, `verify` while a verifier does, `new` while
 its only agent is latched, and `landed` once its lane landed (the root's
 completed `orchestrate`, `work` or `rift` land calls, whose metadata names
-each workspace pushed, after its last agent ended). A unit with no live agent
-that has not landed stays at its last stage, dimmed. There is no `landing`
-stage: nothing the dock reads says a land is under way. Landed units hide
-until ctrl+o, with the dock holding the keys on its Subagents tab, shows them
-(the hint line names it: `Ctrl+O show landed`), and again hides them.
+each workspace pushed, after its last agent ended). A unit whose agents
+have all ended and whose description names no lane (a worker, a verifier
+batch, a free-form subagent) is done: its last mark filled, the word `done`.
+One with a lane that has not landed stays at its last stage, dimmed, waiting
+on its verify or land. There is no `landing` stage: nothing the dock reads
+says a land is under way. Landed and done units hide, counting toward neither
+the dock's height nor its count, until ctrl+o, with the dock holding the keys
+on its Subagents tab, shows them (the hint line names it: `Ctrl+O show
+finished`), and again hides them.
 Narrower, the track goes first (once the row cannot keep eight cells of the
 update and its age), then the update, then the line is cut at its end. Inside
 a subagent the mark column `› ` marks the unit of the one shown, and that
@@ -520,7 +524,7 @@ keys (Escape, a typed key) (`dock.ts` `opened`;
 `cmd/prime/prime-dock-narrow.sim.test.tsx`).
 
 ```
- ◆ [5 subagents]  ·  2 shells  ·  1 wake · 1 monitor   Down rows · Ctrl+O show landed · ←/→ tabs · Esc back
+ ◆ [5 subagents]  ·  2 shells  ·  1 wake · 1 monitor   Down rows · Ctrl+O show finished · ←/→ tabs · Esc back
  corpus-hp  ●──◆──○──○  build  ×2  Porting Corpus HP · 12s
  ...
 

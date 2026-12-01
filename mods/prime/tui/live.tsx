@@ -2,8 +2,8 @@
 // family works (../units.ts), its name, its track from new to landed, its stage,
 // how many agents work it now, what its newest agent does and how long. A row
 // opens its newest agent's session on click and brightens under the pointer;
-// inside a subagent the unit of the one shown is marked. Landed units hide
-// until ctrl+o shows them (tui/dock-nav.tsx). They show whether or not the host
+// inside a subagent the unit of the one shown is marked. Landed and done units
+// (../units.ts `hidden`) hide until ctrl+o shows them (tui/dock-nav.tsx). They show whether or not the host
 // shows the session's sidebar, which carries only the queue. A phone-sized
 // terminal (rows.ts, `compact`) draws none until the dock's caret goes down into
 // them (dock.ts, `opened`); resized back, they return. Past six rows the wheel
@@ -18,7 +18,7 @@ import { createEffect, createMemo, createSignal, Index, on, onCleanup, Show, typ
 import { wholeSecond } from "../clock.ts"
 import { follow, position } from "../dock.ts"
 import { CAP, countLine, scrolled, windowed } from "../rows.ts"
-import { landsOf, shownUnits, unitColumns, unitLine, unitsOf, type Stage, type Unit, type UnitColumns, type UnitKind, type UnitSegment } from "../units.ts"
+import { hidden, landsOf, shownUnits, unitColumns, unitLine, unitsOf, type Stage, type Unit, type UnitColumns, type UnitKind, type UnitSegment } from "../units.ts"
 import { useNow } from "./clock.ts"
 import { FootLine, type DockFoot } from "./dock.tsx"
 import { Words } from "./words.tsx"
@@ -67,7 +67,7 @@ export function SubagentRows(props: { host: Host; sessionID: string; child: bool
     if (props.lined) return shownUnits(units(), props.caret.landed())
     return units().filter((unit) => props.child && unit.ids.includes(props.sessionID))
   })
-  createEffect(() => props.caret.landedCount(units().filter((unit) => unit.stage === "landed").length))
+  createEffect(() => props.caret.landedCount(units().filter(hidden).length))
   // The caret walks the rows drawn; none once they are not.
   createEffect(() => props.caret.rows(list().map((unit) => unit.id)))
   onCleanup(() => props.caret.rows([]))
