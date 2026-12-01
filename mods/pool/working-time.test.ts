@@ -1,7 +1,7 @@
-// The weekly pace over working time (pace-sabbath): the rest (mods/orchestrate/sabbath.ts `rest`) carries only a 2%
+// The weekly pace over working time (pace-sabbath): the rest (@dotfiles/decider/sabbath `rest`) carries only a 2%
 // reserve of a week's plan, and the working hours carry the rest evenly.
 import { expect, test } from "bun:test"
-import { rest } from "@dotfiles/opencode-orchestrate/sabbath"
+import { rest } from "@dotfiles/decider/sabbath"
 import { dispatchPace } from "./pace.ts"
 import type { AccountStatus } from "./status.ts"
 import { lineOf, WEEK } from "./weekly-pace.ts"

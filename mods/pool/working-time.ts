@@ -1,8 +1,8 @@
 // The weekly pace plans a login's week over the time the owner works. The rest (the Sabbath, Friday sunset to 30
-// minutes after Saturday's sunset; mods/orchestrate/sabbath.ts `rest`, the one definition) carries only a small
+// minutes after Saturday's sunset; @dotfiles/decider/sabbath `rest`, the one definition) carries only a small
 // reserve, SABBATH_RESERVE of the plan per whole rest, in case a question comes then. Every other millisecond of the
 // window carries the remaining plan evenly. A window holding part of a rest reserves the matching part of the reserve.
-import { KNOWLTON, type Place, rest } from "@dotfiles/opencode-orchestrate/sabbath"
+import { KNOWLTON, type Place, rest } from "@dotfiles/decider/sabbath"
 import { Option } from "effect"
 
 /** The share of a window's plan one whole rest inside it carries (the owner: "1 to 2%"). */

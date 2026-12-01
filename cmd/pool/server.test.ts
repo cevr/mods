@@ -40,6 +40,7 @@ import { type Alerts, type FleetStatus, POOL_STATUS, type PoolsStatus, type Repo
 import { HANDOFF_HEADER, Handoff } from "@dotfiles/opencode-pool/handoff"
 import * as HoldWake from "@dotfiles/opencode-pool/hold-wake"
 import { HeldSendAnswer } from "@dotfiles/opencode-pool/refuse"
+import { lineOf } from "@dotfiles/opencode-pool/weekly-pace"
 import { DEFAULT_HOLD_MS, MAX_REFUSAL } from "@dotfiles/opencode-pool/hold"
 import { below, generator } from "../../sim/runtime.ts"
 import { MIGRATED } from "@dotfiles/opencode-pool/opencode/migrate"
@@ -2079,7 +2080,7 @@ describe("the fleet", () => {
         expect(pace).toMatchObject({ ok: false, measured: true })
         expect(pace.reason).toBe(
           "the pool's weekly pace is over: its 2 accounts' weeks are at 45.0% used of 100% on average, plus 15.0% of the week counted for 3 agents started in the last 10 min, plus 5.0% of the week reserved for the next agent; " +
-            "the spend-evenly line averages 54.5% used of 100% now, and the start holds past it",
+            `the spend-evenly line averages ${(100 * lineOf(now + 3.5 * DAY, now)).toFixed(1)}% used of 100% now, and the start holds past it`,
         )
         // It holds until the oldest start settles, sooner than the week catches up.
         expect(pace.ok ? 0 : pace.retryAt).toBe(now - 3 * 60_000 + 10 * 60_000 + 1)
@@ -2096,8 +2097,10 @@ describe("the fleet", () => {
       Effect.gen(function* () {
         const state = world()
         const now = stamp()
-        state.readings.set("cred-a", week(0.49, now))
-        state.readings.set("cred-b", week(0.49, now))
+        // Five and a half points under the line now (it runs over the week's working time): room for one 5% start, not two.
+        const used = lineOf(now + 3.5 * DAY, now) - 0.055
+        state.readings.set("cred-a", week(used, now))
+        state.readings.set("cred-b", week(used, now))
         const plugin = yield* start({ sweepMinutes: 0, fleet: { host: "mac", startCost: 0.1 } }, state)
         expect(yield* plugin.pace("anthropic")).toMatchObject({ ok: true })
         expect(yield* plugin.started({ providerID: "anthropic" })).toEqual({})
@@ -2119,8 +2122,8 @@ describe("the fleet", () => {
           ]),
           busy: ["anthropic"],
           readings: [
-            { pool: "anthropic", credentialID: "cred-a", reading: week(0.49, now) },
-            { pool: "anthropic", credentialID: "cred-b", reading: week(0.49, now) },
+            { pool: "anthropic", credentialID: "cred-a", reading: week(used, now) },
+            { pool: "anthropic", credentialID: "cred-b", reading: week(used, now) },
           ],
           // No step has counted yet: the limit tally tells the peer of no tokens.
           limits: { since: expect.any(Number), rows: [] },
@@ -2142,8 +2145,10 @@ describe("the fleet", () => {
       Effect.gen(function* () {
         const state = world()
         const now = stamp()
-        state.readings.set("cred-a", week(0.5, now))
-        state.readings.set("cred-b", week(0.5, now))
+        // Five points under the line now: room for one 5% start, not two.
+        const used = lineOf(now + 3.5 * DAY, now) - 0.05
+        state.readings.set("cred-a", week(used, now))
+        state.readings.set("cred-b", week(used, now))
         // Each read of a peer looks its answer up once.
         let reads = 0
         const peers = new (class extends Map<string, PeersTest.Answer> {

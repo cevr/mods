@@ -8,7 +8,6 @@
     "./*": "./*.ts"
   },
   "dependencies": {
-    "@dotfiles/decider": "workspace:*",
-    "@dotfiles/opencode-orchestrate": "workspace:*"
+    "@dotfiles/decider": "workspace:*"
   }
 }
