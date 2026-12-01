@@ -1,0 +1,16 @@
+{
+  "name": "@dotfiles/opencode-acp-agent",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Run agy (Antigravity) as an OpenCode subagent over the Agent Client Protocol: its one tool the kernel cell, its usage counted, its starts paced.",
+  "exports": {
+    "./*": "./*.ts"
+  },
+  "dependencies": {
+    "@dotfiles/decider": "workspace:*",
+    "@dotfiles/opencode-guard": "workspace:*",
+    "@dotfiles/opencode-pool": "workspace:*",
+    "@dotfiles/opencode-wake": "workspace:*"
+  }
+}

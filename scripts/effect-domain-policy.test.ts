@@ -423,6 +423,7 @@ const FENCES = [
   "mods/prime/tui/**",
   "mods/skills/*.ts",
   "mods/skills/tui/**",
+  "mods/acp-agent/*.ts",
 ]
 
 /** Each pinned fence: a file its glob matches, and a specifier the first banned pattern of its override names (none when the override is gone). */

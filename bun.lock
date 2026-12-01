@@ -22,6 +22,16 @@
         "typescript": "^7",
       },
     },
+    "cmd/acp-agent": {
+      "name": "@dotfiles/opencode-cmd-acp-agent",
+      "version": "0.0.0",
+      "dependencies": {
+        "@dotfiles/decider": "workspace:*",
+        "@dotfiles/opencode-acp-agent": "workspace:*",
+        "@dotfiles/opencode-orchestrate": "workspace:*",
+        "@dotfiles/opencode-wake": "workspace:*",
+      },
+    },
     "cmd/anthropic-auth": {
       "name": "@dotfiles/opencode-cmd-anthropic-auth",
       "version": "0.0.0",
@@ -159,6 +169,7 @@
       "name": "@dotfiles/opencode-cmd-pool",
       "version": "0.0.0",
       "dependencies": {
+        "@dotfiles/opencode-acp-agent": "workspace:*",
         "@dotfiles/opencode-anthropic-auth": "workspace:*",
         "@dotfiles/opencode-pool": "workspace:*",
         "@dotfiles/opencode-questions": "workspace:*",
@@ -271,6 +282,16 @@
       "devDependencies": {
         "effect": "4.1.0",
         "oxlint-plugin-effect": "0.32.3",
+      },
+    },
+    "mods/acp-agent": {
+      "name": "@dotfiles/opencode-acp-agent",
+      "version": "0.0.0",
+      "dependencies": {
+        "@dotfiles/decider": "workspace:*",
+        "@dotfiles/opencode-guard": "workspace:*",
+        "@dotfiles/opencode-pool": "workspace:*",
+        "@dotfiles/opencode-wake": "workspace:*",
       },
     },
     "mods/anthropic-auth": {
@@ -403,7 +424,6 @@
         "@dotfiles/opencode-kernel": "workspace:*",
         "@dotfiles/opencode-model-next": "workspace:*",
         "@dotfiles/opencode-pane-agent": "workspace:*",
-        "@dotfiles/opencode-queue": "workspace:*",
         "@dotfiles/opencode-subagents": "workspace:*",
         "@dotfiles/opencode-wake": "workspace:*",
       },
@@ -538,6 +558,8 @@
 
     "@dotfiles/lint": ["@dotfiles/lint@workspace:lint"],
 
+    "@dotfiles/opencode-acp-agent": ["@dotfiles/opencode-acp-agent@workspace:mods/acp-agent"],
+
     "@dotfiles/opencode-anthropic-auth": ["@dotfiles/opencode-anthropic-auth@workspace:mods/anthropic-auth"],
 
     "@dotfiles/opencode-auto-title": ["@dotfiles/opencode-auto-title@workspace:mods/auto-title"],
@@ -545,6 +567,8 @@
     "@dotfiles/opencode-btw": ["@dotfiles/opencode-btw@workspace:mods/btw"],
 
     "@dotfiles/opencode-cache": ["@dotfiles/opencode-cache@workspace:mods/cache"],
+
+    "@dotfiles/opencode-cmd-acp-agent": ["@dotfiles/opencode-cmd-acp-agent@workspace:cmd/acp-agent"],
 
     "@dotfiles/opencode-cmd-anthropic-auth": ["@dotfiles/opencode-cmd-anthropic-auth@workspace:cmd/anthropic-auth"],
 

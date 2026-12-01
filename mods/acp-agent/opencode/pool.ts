@@ -1,0 +1,27 @@
+// The pool's view of agy's quota, over its `antigravity` RPC
+// (@dotfiles/opencode-pool/status): a quota limit a turn ended on is recorded
+// there (the pool parses agy's reset from the text), and a running worker
+// holds a busy slot (`gate` with `recordStart`) until `release`, so the
+// pool's Gemini cap counts it across hosts. The pool's answers are best
+// effort: a pool that is off or failing changes nothing here.
+import type { Plugin } from "@opencode/plugin/effect"
+import { Effect, Layer } from "effect"
+import type { RpcRequest } from "@dotfiles/opencode-pool/antigravity/wiring"
+import { POOL_STATUS } from "@dotfiles/opencode-pool/status"
+import { PoolQuota } from "../service.ts"
+
+/** The agent name the pool counts agy workers under. */
+export const POOL_AGENT = "acp_agent"
+
+export const layer = (ctx: Plugin.Context) => {
+  // Bounded: a pool that is not loaded or not answering never holds a worker.
+  const ask = (input: RpcRequest) => Effect.suspend(() => ctx.rpc(POOL_STATUS).antigravity(input)).pipe(Effect.timeoutOption("2 seconds"), Effect.ignoreCause)
+  return Layer.succeed(
+    PoolQuota,
+    PoolQuota.of({
+      record: (text: string) => ask({ action: "record", text }),
+      started: (sessionID: string) => ask({ action: "gate", agent: POOL_AGENT, paneId: sessionID, recordStart: true }),
+      ended: (sessionID: string) => ask({ action: "release", paneId: sessionID }),
+    }),
+  )
+}

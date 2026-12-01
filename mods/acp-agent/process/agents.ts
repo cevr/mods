@@ -1,0 +1,188 @@
+// Agents over `agy acp`: one agy process per worker, in a process group of
+// its own (the spawner kills the group when the worker's scope closes, so
+// agy's tool server goes with it), talking newline-framed JSON-RPC on its
+// stdin and stdout. The client offers no file system and no terminal; it
+// answers agy's permission asks itself (our tool once, anything else
+// rejected) and refuses any other request agy makes. What agy writes to
+// stderr is kept only as its last line, emails masked, for a failure's words.
+// Each group is recorded with Groups while it runs, for a reap after a crash.
+import { Deferred, Effect, Layer, Option, Queue, Ref, Schema, Stream } from "effect"
+import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import {
+  answerChunk,
+  decodeLine,
+  encodeLine,
+  errorWords,
+  initializeParams,
+  type Message,
+  modelOf,
+  NewSession,
+  PermissionAsk,
+  permissionAnswer,
+  PromptAnswer,
+  tierOf,
+  Update,
+} from "../acp.ts"
+import { AGENT } from "../home.ts"
+import { AgentFailed, Agents, type Conversation, Groups, type TurnEnd, type Where } from "../service.ts"
+
+/** Where agy runs from: its command line, the `--gemini-dir` holding the worker's agent and tool, and its environment. */
+export interface Config {
+  readonly argv: ReadonlyArray<string>
+  readonly geminiDir: string
+  readonly env: Readonly<Record<string, string>>
+}
+
+const EMAIL = /[\w.+-]+@[\w-]+\.[\w.]+/g
+
+/** Text agy wrote, with any email masked. */
+export const masked = (text: string): string => text.replace(EMAIL, "<email>")
+
+/** The command line that starts agy's ACP server on `geminiDir` with the worker agent. */
+export const acpArgs = (config: Config): ReadonlyArray<string> => [
+  ...config.argv.slice(1),
+  "acp",
+  "--gemini-dir",
+  config.geminiDir,
+  "--app-data-dir",
+  "acp-agent",
+  "--agent",
+  AGENT,
+  "--disable-telemetry",
+]
+
+const decodeNew = Schema.decodeUnknownEffect(NewSession)
+const decodeAnswer = Schema.decodeUnknownOption(PromptAnswer)
+const decodeAsk = Schema.decodeUnknownOption(PermissionAsk)
+const decodeUpdate = Schema.decodeUnknownOption(Schema.Struct({ update: Update }))
+
+const failed = (message: string) => new AgentFailed({ message: masked(message) })
+
+/** A message's id as the key its pending request is kept under. */
+const keyOf = (id: number | string): string => String(id)
+
+export const layer = (config: Config) =>
+  Layer.effect(
+    Agents,
+    Effect.gen(function* () {
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+      const groups = yield* Groups
+
+      const open = Effect.fn("AcpAgents.open")(function* (where: Where) {
+        const outbox = yield* Queue.unbounded<string>()
+        const command = ChildProcess.make(config.argv.slice(0, 1).join(""), [...acpArgs(config)], {
+          cwd: where.cwd,
+          env: { ...config.env },
+          extendEnv: true,
+          detached: true,
+          stdin: Stream.fromQueue(outbox).pipe(Stream.encodeText),
+          forceKillAfter: "3 seconds",
+        })
+        const agent = yield* spawner.spawn(command).pipe(Effect.mapError((error) => failed(`agy did not start: ${error.message}`)))
+        // Kept beyond this server's life, so a server that dies before this scope ends has the group reaped at its next start.
+        yield* groups.started(agent.pid)
+        yield* Effect.addFinalizer(() => groups.ended(agent.pid))
+        const pending = yield* Ref.make(new Map<string, Deferred.Deferred<Message, AgentFailed>>())
+        const answerText = yield* Ref.make("")
+        const lastErr = yield* Ref.make("")
+        const nextId = yield* Ref.make(1)
+
+        const send = (message: Schema.JsonObject) => Queue.offer(outbox, `${encodeLine({ jsonrpc: "2.0", ...message })}\n`)
+
+        const request = Effect.fn("AcpAgents.request")(function* (method: string, params: Schema.Json) {
+          const id = yield* Ref.getAndUpdate(nextId, (n) => n + 1)
+          const reply = yield* Deferred.make<Message, AgentFailed>()
+          yield* Ref.update(pending, (map) => new Map(map).set(keyOf(id), reply))
+          yield* send({ id, method, params })
+          return yield* Deferred.await(reply)
+        })
+
+        const onRequest = (id: number | string, message: Message) => {
+          if (message.method === "session/request_permission")
+            return Option.match(decodeAsk(message.params), {
+              onNone: () => send({ id, result: { outcome: { outcome: "cancelled" } } }),
+              onSome: (ask) => send({ id, result: permissionAnswer(ask) }),
+            })
+          return send({ id, error: { code: -32601, message: "This client offers no such method." } })
+        }
+
+        const onResponse = (id: number | string, message: Message) =>
+          Ref.modify(pending, (map) => {
+            const next = new Map(map)
+            next.delete(keyOf(id))
+            return [Option.fromUndefinedOr(map.get(keyOf(id))), next] as const
+          }).pipe(Effect.flatMap((reply) => Effect.forEach(Option.toArray(reply), (deferred) => Deferred.succeed(deferred, message), { discard: true })))
+
+        const onNotice = (message: Message) =>
+          Option.match(Option.filter(decodeUpdate(message.params), () => message.method === "session/update"), {
+            onNone: () => Effect.void,
+            onSome: ({ update }) => Ref.update(answerText, (text) => text + answerChunk(update)),
+          })
+
+        const onMessage = (message: Message): Effect.Effect<void> =>
+          Option.match(Option.fromUndefinedOr(message.id), {
+            onNone: () => onNotice(message),
+            onSome: (id) =>
+              Option.match(Option.fromUndefinedOr(message.method), {
+                onNone: () => onResponse(id, message),
+                onSome: () => onRequest(id, message).pipe(Effect.asVoid),
+              }),
+          })
+
+        const gone = Effect.gen(function* () {
+          const words = Option.match(Option.liftPredicate(yield* Ref.get(lastErr), (text: string) => text !== ""), {
+            onNone: () => "agy exited",
+            onSome: (text) => `agy exited: ${text}`,
+          })
+          const waiting = yield* Ref.getAndSet(pending, new Map())
+          yield* Effect.forEach(waiting.values(), (deferred) => Deferred.fail(deferred, failed(words)), { discard: true })
+        })
+
+        yield* agent.stdout.pipe(
+          Stream.decodeText(),
+          Stream.splitLines,
+          Stream.runForEach((line) => Option.match(decodeLine(line), { onNone: () => Effect.void, onSome: onMessage })),
+          Effect.ignore,
+          Effect.andThen(gone),
+          Effect.forkScoped,
+        )
+        yield* agent.stderr.pipe(
+          Stream.decodeText(),
+          Stream.splitLines,
+          Stream.runForEach((line) => Ref.set(lastErr, masked(line).slice(0, 400))),
+          Effect.ignore,
+          Effect.forkScoped,
+        )
+
+        const result = (message: Message) =>
+          Option.match(Option.fromUndefinedOr(message.error), {
+            onNone: () => Effect.succeed(message.result),
+            onSome: (error) => Effect.fail(failed(errorWords(error))),
+          })
+
+        yield* request("initialize", initializeParams).pipe(Effect.flatMap(result))
+        const session = yield* request("session/new", { cwd: where.cwd, mcpServers: [] }).pipe(
+          Effect.flatMap(result),
+          Effect.flatMap((said) => decodeNew(said).pipe(Effect.mapError((error) => failed(`agy's session/new answer did not decode: ${error.message}`)))),
+        )
+
+        const prompt = Effect.fn("AcpAgents.prompt")(function* (text: string) {
+          yield* Ref.set(answerText, "")
+          const message = yield* request("session/prompt", { sessionId: session.sessionId, prompt: [{ type: "text", text }] })
+          const said = yield* Ref.get(answerText)
+          return Option.match(Option.fromUndefinedOr(message.error), {
+            onSome: (error): TurnEnd => ({ stopReason: "error", text: said, usage: Option.none(), error: Option.some(masked(errorWords(error))) }),
+            onNone: (): TurnEnd =>
+              Option.match(decodeAnswer(message.result), {
+                onNone: () => ({ stopReason: "end_turn", text: said, usage: Option.none(), error: Option.none() }),
+                onSome: (answer) => ({ stopReason: answer.stopReason, text: said, usage: Option.fromUndefinedOr(answer.usage), error: Option.none() }),
+              }),
+          })
+        })
+
+        return { conversationId: session.sessionId, model: modelOf(session), tier: tierOf(session), prompt } satisfies Conversation
+      })
+
+      return Agents.of({ open })
+    }),
+  )

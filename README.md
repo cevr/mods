@@ -1476,6 +1476,41 @@ stores go red),
 orchestrate, status and the skill's scripts on an allow list each unit of the
 program shrinks.
 
+## agy workers
+
+`mods/acp-agent` runs agy (the Antigravity CLI) as a background worker over
+the Agent Client Protocol; its plugin is `cmd/acp-agent`, and its one tool is
+`acp_agent` (`{ action: "start", description, prompt }`, `stop`, `list`). The
+fork's subagent tool takes only OpenCode agents, so agy gets its own tool with
+the same handle shape: a start answers at once with the worker's session id,
+and the worker's answer reaches its parent later as a `<background-result
+kind="subagent">` letter.
+
+- **Its one tool.** At load the plugin writes the worker's agy home (the
+  state folder's `opencode-acp-agent`): the agent `ergo-worker` with the
+  worker prompt, and one MCP server, the bridge (`cmd/acp-agent/bridge.ts`),
+  whose one tool is `cell`. A cell call goes through a file spool to the
+  plugin, which runs it with the kernel tool in the worker's child session,
+  after the Sabbath check and the guard's judge (`mods/guard/judge.ts`).
+- **Usage.** Each turn's tokens and model are counted by us and kept in the
+  plugin's storage; agy's tier comes from `session/new`, and an exhausted
+  turn's reset time from its outcome. The pool report and `acp_agent list`
+  show one line: the turns and tokens since the last known reset, the tier,
+  and "out until <time>" when exhausted. ACP gives no share used, so the line
+  says "share not reported by ACP" and never a percent.
+- **Pace.** A start is held, never refused, during the Sabbath, while agy is
+  out of quota, and past four running workers; it starts when the hold
+  clears. A running worker whose turn runs out of quota waits for the reset,
+  then goes on.
+- **Nothing leaks.** Each worker's agy runs in its own process group, ended
+  on finish, stop and server stop. Each group is also kept in the plugin's
+  storage with its leader's start time, so a group a crashed server left is
+  ended at the next load, by the wake registry's process contract.
+
+`tests/acp-agent.test.ts` drives it in real OpenCode with a fake agy
+(`scenarios/fake-agy.ts`); `ACP_REAL=1` runs `scenarios/acp-agent.ts` on the
+real agy.
+
 ## Pool
 
 `mods/pool` pools a provider's OAuth logins; its plugin is `cmd/pool`. It chooses the login each

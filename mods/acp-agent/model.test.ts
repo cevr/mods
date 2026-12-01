@@ -1,0 +1,146 @@
+import { describe, expect } from "bun:test"
+import { Context, Deferred, Duration, Effect, Layer, Option, Ref } from "effect"
+import { TestClock } from "effect/testing"
+import { effectTest } from "../../sim-tui/effect-test.ts"
+import { hangGuard } from "../../tests/hang-guard.ts"
+import { done, exhausted, layer as doubles, makeSeen, type Seen } from "./memory/doubles.ts"
+import * as Model from "./model.ts"
+import type { TurnEnd } from "./service.ts"
+
+/** Wednesday 2 December 2026, noon in Knowlton; and the Saturday after it. */
+const WEDNESDAY_NOON = Date.parse("2026-12-02T17:00:00Z")
+const SATURDAY_NOON = Date.parse("2026-12-05T17:00:00Z")
+
+/** Let the workers' fibers run until `ready` holds (the clock stands still: only fibers move). */
+const settle = (ready: Effect.Effect<boolean>) =>
+  Effect.gen(function* () {
+    for (let step = 0; step < 2000; step += 1) {
+      if (yield* ready) return
+      yield* Effect.yieldNow
+    }
+    return yield* Effect.die("the workers did not settle")
+  })
+
+const run = <A, E>(
+  script: ReadonlyArray<TurnEnd>,
+  body: (workers: typeof Model.Workers.Service, seen: Seen, gate: Deferred.Deferred<boolean>) => Effect.Effect<A, E>,
+  at = WEDNESDAY_NOON,
+) =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(at)
+    const seen = yield* makeSeen
+    const gate = yield* Deferred.make<boolean>()
+    const services = yield* Layer.build(Layer.provide(Model.layer(), doubles(seen, script, Effect.asVoid(Deferred.await(gate)))))
+    return yield* body(Context.get(services, Model.Workers), seen, gate)
+  }).pipe(Effect.scoped, Effect.provide(TestClock.layer()))
+
+const START = { parent: "ses_parent", description: "worker u1 r1 — write a file", prompt: "write it", cwd: Option.some("/lane") }
+
+describe("agy workers", () => {
+  effectTest(
+    "a start answers at once; the worker's answer reaches its parent, its turn is counted, and its agy ends",
+    run([done("Wrote it.", 1200, 300)], (workers, seen, gate) =>
+      Effect.gen(function* () {
+        const started = yield* workers.start(START)
+        expect(started.status).toBe("running")
+        expect(started.output).toContain("background-result")
+        yield* settle(Effect.map(Ref.get(seen.open), (n) => n === 1))
+        yield* Deferred.succeed(gate, true)
+        yield* settle(Effect.map(Ref.get(seen.deliveries), (all) => all.length === 1))
+        const [delivery] = yield* Ref.get(seen.deliveries)
+        expect(delivery).toEqual({ parent: "ses_parent", child: started.sessionID, description: START.description, state: "completed", text: "Wrote it." })
+        expect(yield* Ref.get(seen.open)).toBe(0)
+        const turns = yield* Ref.get(seen.turns)
+        expect(turns.map((turn) => [turn.sessionID, turn.model, turn.tokens.input, turn.tokens.output])).toEqual([[started.sessionID, "gemini-test", 1200, 300]])
+        expect(yield* Ref.get(seen.pool)).toEqual([`started ${started.sessionID}`, `ended ${started.sessionID}`])
+        const line = yield* workers.line
+        expect(Option.getOrThrow(line)).toContain("agy (Pro)  1 turns · in 1k · out 300")
+        expect(Option.getOrThrow(line)).not.toContain("%")
+      }),
+    ),
+    hangGuard("in-memory"),
+  )
+
+  effectTest(
+    "a cell call runs in the worker's own session; a stop ends the worker and its agy and tells the parent",
+    run([done("never", 1, 1)], (workers, seen) =>
+      Effect.gen(function* () {
+        const started = yield* workers.start(START)
+        yield* settle(Effect.map(Ref.get(seen.prompts), (all) => all.length === 1))
+        const reply = yield* workers.answer({ id: "c1", conversationId: "conv-1", code: "1 + 1" })
+        expect(reply).toEqual({ id: "c1", ok: true, text: `${started.sessionID} ran 1 + 1` })
+        const stray = yield* workers.answer({ id: "c2", conversationId: "other", code: "1" })
+        expect(stray.ok).toBe(false)
+        expect(yield* workers.stop("ses_other", started.sessionID)).toContain("No agy worker")
+        expect(yield* workers.stop("ses_parent", started.sessionID)).toContain("Stopped")
+        expect(yield* Ref.get(seen.open)).toBe(0)
+        expect((yield* Ref.get(seen.deliveries)).map((delivery) => delivery.state)).toEqual(["cancelled"])
+        expect((yield* workers.list("ses_parent")).map((row) => row.state)).toEqual(["cancelled"])
+      }),
+    ),
+    hangGuard("in-memory"),
+  )
+
+  effectTest(
+    "a turn out of quota holds the worker until the reset, then it goes on; the quota is recorded, never an error",
+    run([exhausted("2026-12-02T18:00:00Z"), done("Finished after the reset.", 10, 10)], (workers, seen, gate) =>
+      Effect.gen(function* () {
+        yield* Deferred.succeed(gate, true)
+        const started = yield* workers.start(START)
+        yield* settle(Effect.map(workers.list("ses_parent"), (rows) => rows.some((row) => row.state === "held")))
+        expect((yield* Ref.get(seen.quota)).outUntil).toBe(Date.parse("2026-12-02T18:00:00Z"))
+        expect((yield* Ref.get(seen.pool)).some((call) => call.startsWith("record reason:QUOTA_EXHAUSTED"))).toBe(true)
+        expect(Option.getOrThrow(yield* workers.line)).toContain("out until")
+        const later = yield* workers.start({ ...START, description: "second" })
+        expect(later.status).toBe("latched")
+        expect(later.output).toContain("quota")
+        yield* TestClock.adjust(Duration.hours(1))
+        yield* settle(Effect.map(Ref.get(seen.deliveries), (all) => all.length === 2))
+        const deliveries = yield* Ref.get(seen.deliveries)
+        expect(deliveries.find((delivery) => delivery.child === started.sessionID)?.text).toBe("Finished after the reset.")
+        expect((yield* Ref.get(seen.prompts)).includes(Model.GO_ON)).toBe(true)
+      }),
+    ),
+    hangGuard("in-memory"),
+  )
+
+  effectTest(
+    "a start on the Sabbath latches and runs once it is over",
+    run(
+      [done("Done after the Sabbath.", 1, 1)],
+      (workers, seen, gate) =>
+        Effect.gen(function* () {
+          yield* Deferred.succeed(gate, true)
+          const started = yield* workers.start(START)
+          expect(started.status).toBe("latched")
+          expect(started.output).toContain("Sabbath")
+          yield* settle(Effect.succeed(true))
+          expect(yield* Ref.get(seen.prompts)).toEqual([])
+          yield* TestClock.adjust(Duration.hours(36))
+          yield* settle(Effect.map(Ref.get(seen.deliveries), (all) => all.length === 1))
+          expect((yield* Ref.get(seen.deliveries))[0]?.state).toBe("completed")
+        }),
+      SATURDAY_NOON,
+    ),
+    hangGuard("in-memory"),
+  )
+
+  effectTest(
+    "at most four agy workers run; the fifth latches and starts when one ends",
+    run([done("ok", 1, 1)], (workers, seen, gate) =>
+      Effect.gen(function* () {
+        const first = yield* Effect.forEach([1, 2, 3, 4], (n) => workers.start({ ...START, description: `w${n}` }))
+        expect(first.map((started) => started.status)).toEqual(["running", "running", "running", "running"])
+        yield* settle(Effect.map(Ref.get(seen.open), (n) => n === 4))
+        const fifth = yield* workers.start({ ...START, description: "w5" })
+        expect(fifth.status).toBe("latched")
+        expect(fifth.output).toContain("4 agy workers already run")
+        yield* settle(Effect.succeed(true))
+        expect(yield* Ref.get(seen.open)).toBe(4)
+        yield* Deferred.succeed(gate, true)
+        yield* settle(Effect.map(Ref.get(seen.deliveries), (all) => all.length === 5))
+      }),
+    ),
+    hangGuard("in-memory"),
+  )
+})

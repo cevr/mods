@@ -392,6 +392,61 @@
     },
     {
       "files": [
+        "mods/acp-agent/*.ts"
+      ],
+      "excludeFiles": ["mods/acp-agent/*.test.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": [
+                  "*",
+                  "!effect",
+                  "!effect/*",
+                  "*/**/effect",
+                  "!@dotfiles/decider/*",
+                  "!./*.ts"
+                ],
+                "message": "The acp-agent domain fence: its domain files import effect, @dotfiles/decider/* and its own root files only; never @opencode/*, node:*, bun, or one of its folders (process/, opencode/, memory/)."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": [
+        "mods/acp-agent/*.test.ts"
+      ],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": [
+                  "*",
+                  "!effect",
+                  "!effect/*",
+                  "*/**/effect",
+                  "!@dotfiles/decider/*",
+                  "!./*.ts",
+                  "!./memory/*.ts",
+                  "!bun:test",
+                  "!../../tests/hang-guard.ts",
+                  "!../../sim-tui/effect-test.ts"
+                ],
+                "message": "The acp-agent domain test fence: its tests keep the domain fence plus the test harness and memory doubles only; never a live implementation."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": [
         "mods/pane-agent/rex/**"
       ],
       "rules": {

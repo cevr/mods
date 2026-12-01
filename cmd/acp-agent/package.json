@@ -1,0 +1,16 @@
+{
+  "name": "@dotfiles/opencode-cmd-acp-agent",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Composition roots for @dotfiles/opencode-acp-agent: the OpenCode server plugin and the cell tool server agy starts.",
+  "exports": {
+    "./server": "./server.ts"
+  },
+  "dependencies": {
+    "@dotfiles/decider": "workspace:*",
+    "@dotfiles/opencode-acp-agent": "workspace:*",
+    "@dotfiles/opencode-orchestrate": "workspace:*",
+    "@dotfiles/opencode-wake": "workspace:*"
+  }
+}
