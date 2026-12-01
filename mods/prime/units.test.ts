@@ -52,9 +52,10 @@ describe("a unit's stage", () => {
     const call = (status: "completed" | "error", metadata: Readonly<Record<string, string | ReadonlyArray<{ readonly path: string; readonly head: string }>>>) => ({ type: "call" as const, tool: "orchestrate", status, input: {}, metadata, completed: 7 })
     const lands = landsOf([
       { type: "assistant", parts: [call("completed", { action: "land", landed: [{ path: LANE, head: "abc" }] }), call("error", { action: "land", landed: [{ path: "/x", head: "d" }] })] },
-      { type: "assistant", parts: [{ ...call("completed", { action: "status" }), tool: "execute", calls: [{ ...call("completed", { action: "land", landed: [{ path: "/y", head: "e" }] }), tool: "work" }] }] },
+      // A cell's land, as the kernel keeps it (mods/kernel/operations.ts): no time of its own, so its kernel call's end.
+      { type: "assistant", parts: [{ ...call("completed", { action: "status" }), tool: "kernel", completed: 9, calls: [{ type: "call", tool: "work", status: "completed", input: {}, metadata: { action: "land", landed: [{ path: "/y" }] } }] }] },
     ])
-    expect(lands).toEqual([{ path: LANE, at: 7 }, { path: "/y", at: 7 }])
+    expect(lands).toEqual([{ path: LANE, at: 7 }, { path: "/y", at: 9 }])
   })
 })
 

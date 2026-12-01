@@ -81,8 +81,14 @@ const callOf = (part: Part): ReadonlyArray<Call> => {
   if (part.type !== "call") return []
   return [part]
 }
-/** A call and the calls a kernel cell made in it, in order. */
-const withInner = (call: Call): ReadonlyArray<Call> => [call, ...Option.getOrElse(Option.fromUndefinedOr(call.calls), () => []).flatMap(withInner)]
+/**
+ * A call and the calls a kernel cell made in it, in order. An inner call carries no time of its own, so it takes its
+ * kernel call's end: the land ended by then, and that is after any agent that ended before the cell's land.
+ */
+const withInner = (call: Call): ReadonlyArray<Call> => [
+  call,
+  ...Option.getOrElse(Option.fromUndefinedOr(call.calls), () => []).flatMap((inner) => withInner({ ...inner, completed: inner.completed ?? call.completed })),
+]
 
 /** The workspaces the lands among `messages` (the root session's) pushed: each completed land call's metadata. */
 export function landsOf(messages: ReadonlyArray<Message>): ReadonlyArray<Land> {

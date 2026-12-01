@@ -51,6 +51,13 @@ describe("a kernel call's journal", () => {
     expect((record.metadata()[OPERATIONS_KEY] as ReadonlyArray<Operation>)[0]?.metadata).toEqual({ shellID: "sh_2", backgrounded: "limit" })
   })
 
+  test("a land keeps the workspaces it pushed, which the dock reads a unit landed from", async () => {
+    const { record } = recording()
+    const metadata = { action: "land", source: "/w/mods", path: "/w/.work/mods/x", pushed: "abc", landed: [{ path: "/w/.work/mods/x", head: "abc" }] }
+    await Effect.runPromise(record.around("work", { action: "land" }, Effect.succeed({ content: "Landed 1 workspace(s)", metadata })))
+    expect((record.metadata()[OPERATIONS_KEY] as ReadonlyArray<Operation>)[0]?.metadata).toEqual({ action: "land", landed: [{ path: "/w/.work/mods/x" }] })
+  })
+
   test("a shell handle keeps its ID, which tells the row to drop the handle's header line", async () => {
     const { record } = recording()
     const metadata = { id: "sh_3", state: "exited", exitCode: 0, runtimeMs: 12, next: 3, truncated: false, status: "completed", exit: 0 }

@@ -42,7 +42,7 @@ export interface Operation {
   readonly output?: string
   /** Why it failed. */
   readonly error?: string
-  /** The result metadata the transcript reads: `exit`, `files` (patches cut), `sessionID`, `shellID`, a shell handle's `id`. */
+  /** The result metadata the transcript reads: `exit`, `files` (patches cut), `sessionID`, `shellID`, a shell handle's `id`, a land's `action` and `landed` paths. */
   readonly metadata?: Record<string, unknown>
 }
 
@@ -93,6 +93,12 @@ const briefMetadata = (tool: string, metadata: unknown): Record<string, unknown>
   if (tool === "subagent") {
     const launch = readLaunchStatus(metadata.status)
     if (Option.isSome(launch)) brief.status = launch.value
+  }
+  // A land (the work or orchestrate tool's) keeps the workspaces it pushed: the dock reads a unit landed from them
+  // (mods/prime/units.ts `landsOf`), and an orchestrator lands from a cell.
+  if (metadata.action === "land" && Array.isArray(metadata.landed)) {
+    brief.action = "land"
+    brief.landed = metadata.landed.slice(0, 20).flatMap((each) => (isRecord(each) && typeof each.path === "string" ? [{ path: cut(each.path, MAX_INPUT_CHARS) }] : []))
   }
   if (Array.isArray(metadata.files))
     brief.files = metadata.files.slice(0, 20).flatMap((file) => {

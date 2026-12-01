@@ -3,14 +3,18 @@
 // The dock lists units on a track, on the simulated TUI (sim-tui/): the fork's real TUI in this process with Prime and
 // the escape plugin loaded by path, in front of the server double, on a virtual clock. The root starts two
 // implementors on one unit, a verifier on another, an implementor on a third that finishes, six one-off workers
-// (each a unit of its own, named by its description) and one more that finishes, then lands the third unit's lane
-// (orchestrate's land, whose metadata names the workspace it pushed). The dock then reads one row per unit: its name,
+// (each a unit of its own, named by its description), one more that finishes and a fourth unit's implementor that
+// finishes, then lands the third unit's lane from a kernel cell, as an orchestrator does (it is offered only the
+// kernel): the cell's record of its `work` land, kept by the kernel's own journal (mods/kernel/operations.ts), names
+// the workspace it pushed. The fourth unit's lane lands through a direct orchestrate call. The dock then reads one row
+// per unit: its name,
 // its track with its stage's diamond in its stage's column, its stage and `×2` for the unit two agents work; the landed
-// unit and the finished worker (no lane: done) hide until ctrl+o (named on the hint line only while the dock holds the
+// units and the finished worker (no lane: done) hide, counted neither in the tab line nor in `+N more`, until ctrl+o (named on the hint line only while the dock holds the
 // keys) shows them, the worker as `done`. The dock keeps its height through focus,
 // ctrl+o at its row limit and every tab; focus is an underline on the row's name, no ground; no `queued` anywhere;
 // with no subagent the dock's line is not drawn.
 import { Effect, Option } from "effect"
+import { journal } from "../../mods/kernel/operations.ts"
 import * as App from "../../sim-tui/app.ts"
 import { called, MODEL_REF, type Model, stall, subagent, text } from "../../sim-tui/server.ts"
 
@@ -25,14 +29,27 @@ const LAND = "Land the retired unit."
 const STARTED = "The units are on it."
 const LANDED = "It landed."
 const LANE = "/w/.work/mods/retired-unit"
+const DIRECT = "/w/.work/mods/direct-unit"
 const AGENTS = [
   { id: "call_a", agent: "implementor", description: "implementor dock-routes r1 — the units (lane: /w/.work/mods/dock-routes)", brief: "Brief A.", says: "running bun test" },
   { id: "call_b", agent: "implementor", description: "implementor dock-routes r1 — the height (lane: /w/.work/mods/dock-routes)", brief: "Brief B.", says: "writing the law" },
   { id: "call_v", agent: "verifier", description: "verifier batch-7 r1", brief: "Brief V.", says: "reading the batch" },
   { id: "call_r", agent: "implementor", description: `implementor retired-unit r1 — done work (lane: ${LANE})`, brief: "Brief R.", says: "" },
+  { id: "call_d", agent: "implementor", description: `implementor direct-unit r1 — done work (lane: ${DIRECT})`, brief: "Brief D.", says: "" },
   { id: "call_f", agent: "general", description: "Check the logs", brief: "Brief F.", says: "" },
   ...Array.from({ length: 6 }, (_, at) => ({ id: `call_g${at}`, agent: "general", description: `Explore parser ${at + 1}`, brief: `Brief G${at}.`, says: `reading parser ${at + 1}` })),
 ]
+
+/** The kernel call's metadata for a cell that ran `await tools.work({ action: "land" })`: the journal's own record of it. */
+const cell = journal(() => Effect.void)
+Effect.runSync(
+  cell.around(
+    "work",
+    { action: "land" },
+    Effect.succeed({ content: "Landed 1 workspace(s) as one push.", metadata: { action: "land", source: "/w/mods", pushed: "abc1234", landed: [{ path: LANE, head: "abc1234" }] } }),
+  ),
+)
+const CELL = JSON.parse(JSON.stringify(cell.metadata()))
 
 const model: Model = ({ text: prompt, step }) => {
   if (prompt === GO)
@@ -42,7 +59,10 @@ const model: Model = ({ text: prompt, step }) => {
     ][step] ?? []
   if (prompt === LAND)
     return [
-      [called({ id: "call_land", tool: "orchestrate", input: { action: "land", units: ["retired-unit"] }, output: "Landed 1 workspace(s) as one push.", metadata: { action: "land", pushed: "abc1234", landed: [{ path: LANE, head: "abc1234" }] } })],
+      [
+        called({ id: "call_land", tool: "kernel", input: { code: 'await tools.work({ action: "land" })' }, output: "Landed 1 workspace(s) as one push.", metadata: CELL }),
+        called({ id: "call_direct", tool: "orchestrate", input: { action: "land", units: ["direct-unit"] }, output: "Landed 1 workspace(s) as one push.", metadata: { action: "land", pushed: "def5678", landed: [{ path: DIRECT, head: "def5678" }] } }),
+      ],
       [text(LANDED)],
     ][step] ?? []
   const agent = AGENTS.find((each) => prompt.includes(each.brief))
@@ -84,10 +104,10 @@ const play = (seed: number) =>
       yield* save("empty")
       yield* tui.type(GO)
       yield* tui.press({ name: "enter" })
-      yield* tui.until("the units run", (frame) => has(STARTED)(frame) && has("writing the law")(frame) && has("retired-unit")(frame))
+      yield* tui.until("the units run", (frame) => has(STARTED)(frame) && has("writing the law")(frame) && has("retired-unit")(frame) && has("direct-unit")(frame))
       yield* tui.type(LAND)
       yield* tui.press({ name: "enter" })
-      yield* tui.until("the retired unit landed", (frame) => has(LANDED)(frame) && !has("retired-unit")(frame))
+      yield* tui.until("the retired unit landed", (frame) => has(LANDED)(frame) && !has("retired-unit")(frame) && !has("direct-unit")(frame))
       yield* save("rest")
       yield* tui.press({ name: "down" })
       yield* tui.until("the dock holds the keys", has("Down rows"))
@@ -96,7 +116,7 @@ const play = (seed: number) =>
       yield* tui.until("the caret on the first unit", has("Enter open"))
       yield* save("row")
       yield* tui.press({ name: "o", ctrl: true })
-      yield* tui.until("the landed unit shows", (frame) => has("retired-unit")(frame) && has("hide finished")(frame))
+      yield* tui.until("the landed units show", (frame) => has("retired-unit")(frame) && has("hide finished")(frame))
       yield* save("expanded")
       yield* tui.press({ name: "o", ctrl: true })
       yield* tui.until("the landed unit hides again", (frame) => !has("retired-unit")(frame) && has("show finished")(frame))
@@ -134,9 +154,12 @@ seeded("a row per unit: its name, its track with its stage's diamond in its colu
     // No role or model repeated on the row; the landed unit hides; no queue count.
     expect(routes).not.toMatch(/implementor|gpt|opus/)
     expect(linesOf(rest).join("\n")).not.toContain("retired-unit")
+    expect(linesOf(rest).join("\n")).not.toContain("direct-unit")
     expect(Option.isNone(rowOf(rest, "Check the logs"))).toBe(true)
     expect(linesOf(rest).join("\n")).not.toContain("queued")
-    expect(linesOf(rest).find((line) => TAB_LINE.test(line))).toMatch(/◆ \d+ subagents\s+·\s+0 shells/)
+    // Counted at rest: the agents of dock-routes (two), batch-7 and the six explorers, the hidden units' agents not; six rows show, two more below.
+    expect(linesOf(rest).find((line) => TAB_LINE.test(line))).toMatch(/◆ 9 subagents\s+·\s+0 shells/)
+    expect(linesOf(rest).join("\n")).toMatch(/\+2 more/)
   }),
 )
 
@@ -151,6 +174,7 @@ seeded("focus is an underline on the unit's name, no ground; ctrl+o shows the la
     expect(linesOf(shots("tabs")).join("\n")).toContain("Ctrl+O show finished")
     expect(linesOf(shots("row")).join("\n")).toContain("Ctrl+O show finished")
     expect(textOf(Option.getOrElse(rowOf(shots("expanded"), "retired-unit"), () => []))).toMatch(/retired-unit +●──●──●──◆ {2}landed/)
+    expect(textOf(Option.getOrElse(rowOf(shots("expanded"), "direct-unit"), () => []))).toMatch(/direct-unit +●──●──●──◆ {2}landed/)
     expect(textOf(Option.getOrElse(rowOf(shots("expanded"), "Check the logs"), () => []))).toMatch(/Check the logs +●──●──○──○ {2}done /)
     expect(Option.isNone(rowOf(shots("collapsed"), "Check the logs"))).toBe(true)
     expect(linesOf(shots("expanded")).join("\n")).toContain("Ctrl+O hide finished")
