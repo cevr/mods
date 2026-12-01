@@ -87,7 +87,8 @@ export const layer = (config: Config) =>
           extendEnv: true,
           detached: true,
           stdin: Stream.fromQueue(outbox).pipe(Stream.encodeText),
-          forceKillAfter: "3 seconds",
+          // A stop ends the group within two seconds: TERM, then KILL after one.
+          forceKillAfter: "1 second",
         })
         const agent = yield* spawner.spawn(command).pipe(Effect.mapError((error) => failed(`agy did not start: ${error.message}`)))
         // Kept beyond this server's life, so a server that dies before this scope ends has the group reaped at its next start.

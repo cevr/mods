@@ -163,6 +163,39 @@ describe("agy workers", () => {
   )
 
   effectTest(
+    "a released child (stopped while idle, removed or archived) ends its kept agy; its next turn opens a new one",
+    run([done("One.", 1, 1), done("Two.", 1, 1)], (workers, seen, gate) =>
+      Effect.gen(function* () {
+        yield* Deferred.succeed(gate, true)
+        const turn = (prompt: string) => workers.turn({ sessionID: "ses_kid", parent: Option.some("ses_parent"), prompt, text: () => Effect.void, hold: () => Effect.void })
+        yield* turn("one")
+        expect(yield* Ref.get(seen.open)).toBe(1)
+        yield* workers.release("ses_kid")
+        yield* workers.release("ses_kid")
+        expect(yield* Ref.get(seen.open)).toBe(0)
+        expect(yield* turn("two")).toEqual({ inputTokens: 1, outputTokens: 1 })
+        expect(yield* Ref.get(seen.open)).toBe(1)
+      }),
+    ),
+    hangGuard("in-memory"),
+  )
+
+  effectTest(
+    "five starts at once answer four running and one latched, the one the list shows latched",
+    run([done("Done.", 1, 1)], (workers, seen) =>
+      Effect.gen(function* () {
+        const answers = yield* Effect.forEach([1, 2, 3, 4, 5], (n) => workers.start({ ...START, description: `worker u${n} r1` }), { concurrency: "unbounded" })
+        expect(answers.map((answer) => answer.status).toSorted()).toEqual(["latched", "running", "running", "running", "running"])
+        yield* settle(Effect.map(Ref.get(seen.prompts), (all) => all.length === 4))
+        const rows = yield* workers.list("ses_parent")
+        const latched = answers.filter((answer) => answer.status === "latched").map((answer) => answer.sessionID)
+        expect(rows.filter((row) => row.state === "latched").map((row) => row.sessionID)).toEqual(latched)
+      }),
+    ),
+    hangGuard("in-memory"),
+  )
+
+  effectTest(
     "an external turn on the Sabbath holds through the host's hold and runs once it is over",
     run(
       [done("Done after the Sabbath.", 1, 1)],

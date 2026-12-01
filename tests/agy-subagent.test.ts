@@ -4,7 +4,8 @@
 // `tools.subagent({ agent: "agy" })`; the host's child session runs its turn on
 // the acp-agent plugin, whose agy calls its cell in that child session; the
 // reply is the fake's text; the parent's kernel holds none of the child's
-// bindings, and a follow-up on the child reads them back. It needs
+// bindings, and a follow-up on the child reads them back; a stop of a child,
+// idle or not, leaves no agy or bridge process. It needs
 // OPENCODE_DEV, a fork that offers the external agent seam (ctx.agent.external).
 import { describe, expect } from "bun:test"
 import { Effect, FileSystem, Option, Path } from "effect"
@@ -38,6 +39,9 @@ describe.skipIf(Option.isNone(fork))("agy as a subagent (OPENCODE_DEV, a fork wi
       // The cell's binding is the child's, not the parent's; the child's follow-up turn reads it back.
       expect(request).toContain('"content":"parent sees undefined"')
       expect(request).toContain('description=\\"read it back\\">\\ncell said: kept in the child')
+      // Stopped after its reply (idle, its agy kept), and three times start → reply → stop: no agy or bridge is left.
+      expect(request).toContain("stops: done,done,done,done,done,done,done")
+      expect(yield* read("left.txt")).toBe("")
     }),
     hangGuard("acceptance"),
   )
