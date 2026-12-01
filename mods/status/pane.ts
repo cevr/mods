@@ -183,8 +183,15 @@ const windowOf = (account: PaneAccount, name: string, now: number): Option.Optio
     },
   )
 
-/** An account's label as the pane has always named it, its store prefix (`store:`) dropped. */
-const short = (credentialID: string) => credentialID.slice(credentialID.indexOf(":") + 1)
+/**
+ * An account's name on the panel: a store login by its label, its prefix
+ * (`store:`) dropped; any other (an OpenCode connection, `cred_…`) by its
+ * pool and place, `codex 1`, so no credential id ever shows.
+ */
+const short = (credentialID: string, pool: string, index: number) =>
+  Option.liftPredicate(credentialID.indexOf(":"), (at) => at >= 0).pipe(
+    Option.match({ onSome: (at) => credentialID.slice(at + 1), onNone: () => `${(POOL_NAMES[pool] ?? pool).toLowerCase()} ${index + 1}` }),
+  )
 
 const cut = (text: string, columns: number) => (text.length <= columns ? text : `${text.slice(0, Math.max(0, columns - 1))}…`)
 
@@ -232,8 +239,7 @@ interface Cells {
 /** An account as the grid lays it out: its columns, or a held or unread account's words from the bar column on. */
 type Row = { readonly name: string; readonly cells: Option.Option<Cells>; readonly words: Line }
 
-const rowOf = (account: PaneAccount, now: number): Row => {
-  const name = short(account.credentialID)
+const rowOf = (account: PaneAccount, name: string, now: number): Row => {
   const hold = Option.filter(Option.fromUndefinedOr(account.hold), (held) => held.until > now)
   if (Option.isSome(hold)) return { name, cells: Option.none(), words: [holdSpan(hold.value, now)] }
   const week = windowOf(account, "7d", now)
@@ -324,8 +330,7 @@ const poolLine = (pool: string, accounts: ReadonlyArray<PaneAccount>, columns: n
  * (asked, claiming or failed), else its newest claim when that failed within a
  * day. Matched by the label the pool's resets carry, the account's short name.
  */
-const noteLine = (account: PaneAccount, resets: Option.Option<PaneResets>, columns: number, now: number): ReadonlyArray<Line> => {
-  const own = short(account.credentialID)
+const noteLine = (own: string, resets: Option.Option<PaneResets>, columns: number, now: number): ReadonlyArray<Line> => {
   const worked = Option.flatMap(resets, (read) =>
     Arr.findFirst(read.resets, (reset) => reset.label === own && ["asked", "claiming", "failed"].includes(reset.stage)),
   ).pipe(
@@ -413,12 +418,12 @@ export const panelLines = (reading: Reading, now: number, width: number): Readon
     ...sections.map(([name]) => name),
     ...Option.match(pools, {
       onNone: () => [],
-      onSome: (read) => Object.entries(read).flatMap(([pool, entry]) => [POOL_NAMES[pool] ?? pool, ...entry.accounts.map((account) => ` ${short(account.credentialID)}`)]),
+      onSome: (read) => Object.entries(read).flatMap(([pool, entry]) => [POOL_NAMES[pool] ?? pool, ...entry.accounts.map((account, index) => ` ${short(account.credentialID, pool, index)}`)]),
     }),
   ]
   const columns = Math.max(LABEL_MIN, Math.min(LABEL_MAX, Math.max(...names.map((name) => name.length))))
   // One grid for every account on the panel, whichever pool it is in.
-  const grid = gridOf(Option.match(pools, { onNone: () => [], onSome: (read) => Object.values(read).flatMap((entry) => entry.accounts.map((account) => rowOf(account, now))) }))
+  const grid = gridOf(Option.match(pools, { onNone: () => [], onSome: (read) => Object.entries(read).flatMap(([pool, entry]) => entry.accounts.map((account, index) => rowOf(account, short(account.credentialID, pool, index), now))) }))
   const age = Option.match(Option.fromUndefinedOr(reading.readAt), {
     onNone: (): Span => ({ text: "loading", tone: "muted" }),
     onSome: (at): Span => ({
@@ -435,7 +440,7 @@ export const panelLines = (reading: Reading, now: number, width: number): Readon
         ? [[{ text: "No pool accounts.", tone: "muted" }]]
         : Object.entries(read).flatMap(([pool, entry]) => [
             poolLine(pool, entry.accounts, columns, now),
-            ...entry.accounts.flatMap((account) => [accountLine(rowOf(account, now), grid, columns), ...noteLine(account, Option.fromUndefinedOr(reading.resets), columns, now)]),
+            ...entry.accounts.flatMap((account, index) => { const name = short(account.credentialID, pool, index); return [accountLine(rowOf(account, name, now), grid, columns), ...noteLine(name, Option.fromUndefinedOr(reading.resets), columns, now)] }),
           ]),
   })
   const rest = sections.map(([name, spans]): Line => [{ ...label(name, columns), tone: "muted" }, { text: " ", tone: "base" }, ...spans])

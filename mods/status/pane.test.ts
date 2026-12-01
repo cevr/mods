@@ -38,16 +38,17 @@ describe("panelLines", () => {
     ])
   })
 
-  test("Fable resets held: the Fable bar, the question waiting, the resets on one line", () => {
+  test("Fable resets held: the Fable bar, the question waiting, the resets on one line; a Codex login by a plain name, never its id", () => {
+    expect(drawn("fable").join("\n")).not.toContain("cred_")
     expect(drawn("fable")).toEqual([
       "Account pool                                          0s ago",
-      "Claude      █████│░░░░ 50% used  on pace",
-      " a1         █████│░░░░ 50%  resets    3d  fable █░│░░ 21%",
+      "Claude   █████│░░░░ 50% used  on pace",
+      " a1      █████│░░░░ 50%  resets    3d  fable █░│░░ 21%",
       "  ↳ Fable reset: waiting on you",
-      "Codex       ████████│░ 90% used  on pace",
-      " cred_codex ████████│░ 90%  resets 1d 2h",
-      "Resets      2 Fable 98d · 1 Codex 26d",
-      "Fleet       new in 10m: mac 0 · workbox 1",
+      "Codex    ████████│░ 90% used  on pace",
+      " codex 1 ████████│░ 90%  resets 1d 2h",
+      "Resets   2 Fable 98d · 1 Codex 26d",
+      "Fleet    new in 10m: mac 0 · workbox 1",
     ])
   })
 

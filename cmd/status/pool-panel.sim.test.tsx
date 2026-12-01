@@ -63,7 +63,7 @@ seeded("the panel is one short screen of bars: one per account, nothing wrapped,
     expect(panel.column).toBeGreaterThan(0)
     expect(panel.lines.length).toBeLessThanOrEqual(20)
     // One line per account, its bar on it: a wrap would split the name from its bar.
-    for (const account of [" a1 ", " cred_codex "]) {
+    for (const account of [" a1 ", " codex 1 "]) {
       const line = panel.lines.find((each) => each.startsWith(account)) ?? ""
       expect(line).toMatch(BAR)
       expect(line).toMatch(/\d+%/)
@@ -73,7 +73,7 @@ seeded("the panel is one short screen of bars: one per account, nothing wrapped,
     // Each line ends inside the panel: none reaches the frame's edge, where a cut line would wrap.
     for (const line of panel.lines) expect(panel.column + line.length).toBeLessThan(WIDTH)
     const all = panel.lines.join("\n")
-    for (const gone of ["Running agents", "Orchestrate runs", "Time in cells", "claimed ", "Accounts", "Mtok"]) expect(all).not.toContain(gone)
+    for (const gone of ["Running agents", "Orchestrate runs", "Time in cells", "claimed ", "Accounts", "Mtok", "cred_"]) expect(all).not.toContain(gone)
     // No absolute time: no date, no clock time.
     expect(all).not.toMatch(/\d{4}-\d\d-\d\d|\d\d:\d\d|\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d/)
   }),

@@ -145,7 +145,7 @@ const table: ReadonlyArray<readonly [string, string]> = [
       .slice(1)
       .map(textOf)
       .join("\n"),
-    ["Claude ██░░░│░░░░ 23% used  under pace", " a     ██░░░│░░░░ 23%  resets 3d 12h"].join("\n"),
+    ["Claude    ██░░░│░░░░ 23% used  under pace", " claude 1 ██░░░│░░░░ 23%  resets 3d 12h"].join("\n"),
   ],
   [
     sidebarLines({ account: { label: "claude-max-2", on: "placed", reading: { windows: [{ name: "5h", utilization: 0.23, resetAt: now + HOUR }] } } }, now)
