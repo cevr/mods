@@ -59,6 +59,7 @@ export const layer = (files: Files) =>
           ).flatMap((dir) => Option.toArray(Option.liftPredicate(dir, () => !dir.slice(prefix.length).includes("/"))).map((found) => unitFilesOf(files, found)))
         }),
       unit: (unitDir) => Effect.sync(() => unitFilesOf(files, unitDir)),
+      read: (path) => Effect.sync(() => textOf(files, path)),
       write: (path, text) => Effect.map(Clock.currentTimeMillis, (at) => void files.set(path, { text, at })),
       writtenAt: (path) => Effect.sync(() => Option.map(fileAt(files, path), (found) => found.at)),
     }),

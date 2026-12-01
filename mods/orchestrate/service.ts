@@ -284,6 +284,7 @@ export class RunFiles extends Context.Service<
     readonly verified: (runDirs: ReadonlyArray<string>) => Effect.Effect<Option.Option<Verified>>
     readonly units: (runDir: string) => Effect.Effect<ReadonlyArray<UnitFiles>>
     readonly unit: (unitDir: string) => Effect.Effect<UnitFiles>
+    readonly read: (path: string) => Effect.Effect<Option.Option<string>>
     readonly write: (path: string, text: string) => Effect.Effect<void, RunFileUnwritten>
     /** When the file at `path` was last written (epoch ms); none when it is not there. */
     readonly writtenAt: (path: string) => Effect.Effect<Option.Option<number>>

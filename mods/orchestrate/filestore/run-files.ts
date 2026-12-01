@@ -61,6 +61,7 @@ export const layer = Layer.succeed(
       return yield* Effect.forEach(logged.flatMap(Option.toArray), unitFilesOf, { concurrency: 4 })
     }),
     unit: unitFilesOf,
+    read: textOf,
     write: (path, text) =>
       Effect.tryPromise({
         try: () => write(path, text, { createPath: true }),

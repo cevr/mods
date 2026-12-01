@@ -633,13 +633,13 @@ export const unitLogsLaws = (name: string, make: Effect.Effect<UnitLogsProbe, ne
           const dir = yield* probe.make("tmp/orchestrate/web/auth")
           yield* logs.append(dir, { unit: "auth", to: "implement", round: 1, note: "spec.md" })
           yield* logs.append(dir, { unit: "auth", to: "implement", round: 1, note: "spec.md" })
-          yield* logs.append(dir, { unit: "auth", to: "ready", round: 1, note: "round-1-request.md ready" })
+          yield* logs.append(dir, { unit: "auth", to: "verify", round: 1, note: "round-1-request.md ready" })
           yield* logs.append(dir, { unit: "auth", to: "implement", round: 2, note: "round-1-findings.md" })
-          yield* logs.append(dir, { unit: "auth", to: "ready", round: 1, note: "late" })
+          yield* logs.append(dir, { unit: "auth", to: "verify", round: 1, note: "late" })
           expect(yield* probe.moves(dir)).toEqual([
             "new → implement r1 spec.md",
-            "implement → ready r1 round-1-request.md ready",
-            "ready → implement r2 round-1-findings.md",
+            "implement → verify r1 round-1-request.md ready",
+            "verify → implement r2 round-1-findings.md",
           ])
         }),
       ))
@@ -697,11 +697,22 @@ export const runsLaws = (name: string, layer: (world: RunsWorld) => Layer.Layer<
       },
       { name: "p2", units: [] },
     ]
-    test("the runs, each with its dir when given, its units' states, the time each entered it, its round and verdict, in order", () =>
+    test("the runs, each with its dir when given, its units' states (legacy ready read as verify), the time each entered it, its round and verdict, in order", () =>
       check(
         layer(runs),
         Effect.gen(function* () {
-          expect(yield* (yield* Runs).list).toEqual(runs)
+          expect(yield* (yield* Runs).list).toEqual([
+            {
+              name: "p1",
+              dir: "/repo/tmp/orchestrate/p1",
+              units: [
+                { unit: "alpha", state: "implement" },
+                { unit: "beta", state: "merged 1234567" },
+                { unit: "gamma", state: "verify", since: "2026-11-06T10:00Z", round: "2", verdict: "changes r1" },
+              ],
+            },
+            { name: "p2", units: [] },
+          ])
         }),
       ))
 

@@ -51,6 +51,7 @@ import {
   Remind,
   PoolPace,
   RootHolds,
+  RunFiles,
   RunRecords,
   Runs,
   Sessions,
@@ -61,6 +62,7 @@ import {
   UnitLogs,
 } from "./service.ts"
 import { descriptionOf, type Drift, noteOf, stepOf } from "./skill-drift.ts"
+import { findingsRowsOf } from "./digest.ts"
 import { FLEET_DESCRIPTION, findingsOf, type FleetOutcome, fleetLineOf } from "./fleet.ts"
 import { handBackOf, startOf, type Transition, unitDirsIn } from "./unit-log.ts"
 import { AGY, isStep } from "./described.ts"
@@ -218,6 +220,9 @@ export const layer = (config: Config) =>
       const codex = yield* CodexAdmission
       const latches = yield* Latches
       const units = yield* UnitLogs
+      const runFiles = yield* RunFiles
+      /** Verifier hand-backs already applied (sessionID + last words), so repeated idle events do not duplicate moves. */
+      const seenVerifiers = new Set<string>()
       /** The providers a model counts as Codex's on, beside role.ts `CODEX_PROVIDERS`: the `codex` option's. */
       const codexProviders = config.codex?.providers ?? []
 
@@ -237,16 +242,83 @@ export const layer = (config: Config) =>
         yield* move(transition, unitDirsIn(text, transition.unit), [yield* sessions.directoryOf(started.call.sessionID)])
       })
 
+      /** Candidate run directories inferred from a findings file path (`<runDir>/verify-<batch>/batch-<k>-findings.md` or `<runDir>/batch-<k>-findings.md`). */
+      const runDirsOfFindings = (path: string): ReadonlyArray<string> => {
+        const parts = path.split("/")
+        if (parts.length < 2) return []
+        const parent = parts.slice(0, -1).join("/")
+        const parentName = Option.getOrElse(Arr.get(parts, parts.length - 2), () => "")
+        if (parentName.startsWith("verify-") && parts.length >= 3) return [parts.slice(0, -2).join("/"), parent]
+        return [parent]
+      }
+
+      /** Unit/round entries listed in a candidate batch file (`- <unit> r<N>: head <sha>...`). */
+      const batchUnitsFrom = (text: string): ReadonlyArray<{ readonly unit: string; readonly round: number }> =>
+        text.split("\n").flatMap((line) =>
+          Option.toArray(
+            Option.map(Option.fromNullishOr(/^-\s+([a-z0-9][a-z0-9._-]*)\s+r(\d+):\s+head\s+[0-9a-f]{7,40}\b/i.exec(line.trim())), ([, unit = "", round = "1"]) => ({
+              unit,
+              round: Number(round),
+            })),
+          ),
+        )
+
+      /** The units a verifier's `changes` hand-back sends back to `implement`, read from its findings table, else its batch file, else a single-unit line. */
+      const changesTargets = Effect.fnUntraced(function* (
+        said: { readonly unit: string; readonly verdict: string },
+        words: string,
+        report: Option.Option<string>,
+      ): Effect.fn.Return<ReadonlyArray<{ readonly unit: string; readonly round: number }>> {
+        const findingsText = yield* Option.match(report, { onNone: () => Effect.succeedNone, onSome: runFiles.read })
+        const rows = Option.getOrElse(Option.map(findingsText, findingsRowsOf), () => [])
+        if (rows.length > 0) return rows.filter((row) => row.verdict === "changes").map((row) => ({ unit: row.unit, round: row.round }))
+        if (said.verdict !== "changes") return []
+        const batchPath = Option.filter(report, (path) => path.endsWith("-findings.md")).pipe(Option.map((path) => path.replace(/-findings\.md$/, ".md")))
+        const batchText = yield* Option.match(batchPath, { onNone: () => Effect.succeedNone, onSome: runFiles.read })
+        const listed = Option.getOrElse(Option.map(batchText, batchUnitsFrom), () => [])
+        if (listed.length > 0) return listed
+        if (said.unit.startsWith("batch-")) return []
+        const round = Option.getOrElse(
+          Option.flatMap(Option.fromNullishOr(/^[`*\s]*\w+ [a-z0-9][a-z0-9._-]* r(\d+)/i.exec(words.trimStart())), (match) => Option.map(Arr.get(match, 1), Number)),
+          () => 1,
+        )
+        return [{ unit: said.unit, round }]
+      })
+
+      /** Applies a verifier's hand-back: `changes` moves each unit back to `implement` at the next round; `accepted` leaves it at `verify`. */
+      const verifierHandBack = Effect.fnUntraced(function* (
+        sessionID: string,
+        said: { readonly unit: string; readonly verdict: string; readonly file: string | undefined },
+        words: string,
+        directories: ReadonlyArray<string | undefined>,
+      ) {
+        const key = `${sessionID}\n${words}`
+        if (seenVerifiers.has(key)) return
+        seenVerifiers.add(key)
+        const report = Option.orElse(findingsOf(words), () => Option.fromUndefinedOr(said.file))
+        const fileName = Option.getOrElse(Option.flatMap(report, (path) => Arr.last(path.split("/"))), () => "findings")
+        const runDirs = Option.match(report, { onNone: () => [], onSome: runDirsOfFindings })
+        const targets = yield* changesTargets(said, words, report)
+        for (const each of targets) {
+          const named = [...unitDirsIn(said.file, each.unit), ...runDirs.map((dir) => `${dir}/${each.unit}`)]
+          yield* move({ unit: each.unit, to: "implement", round: each.round + 1, note: `${fileName} changes` }, named, directories)
+        }
+      })
+
       const handBack = Effect.fn("Orchestrate.handBack")(function* ({ sessionID }: { readonly sessionID: string }) {
-        const agent = yield* sessions.agentOf(sessionID)
+        const agent = Option.fromUndefinedOr(yield* sessions.agentOf(sessionID))
         // A step's child, or an agy worker's (which runs as the step its hand-back line names).
-        if (agent === undefined || (!isStep(agent) && agent !== AGY)) return
-        const parent = yield* sessions.parentOf(sessionID)
-        if (parent === undefined) return
-        const said = handBackOf(agent, yield* sessions.lastWordsOf(sessionID))
-        if (said?.transition === undefined) return
-        const directories = [yield* sessions.directoryOf(sessionID), yield* sessions.directoryOf(parent)]
-        yield* move(said.transition, unitDirsIn(said.file, said.transition.unit), directories)
+        if (Option.isNone(agent) || (!isStep(agent.value) && agent.value !== AGY)) return
+        const parent = Option.fromUndefinedOr(yield* sessions.parentOf(sessionID))
+        if (Option.isNone(parent)) return
+        const words = yield* sessions.lastWordsOf(sessionID)
+        const said = Option.fromUndefinedOr(handBackOf(agent.value, words))
+        if (Option.isNone(said)) return
+        const directories = [yield* sessions.directoryOf(sessionID), yield* sessions.directoryOf(parent.value)]
+        if (said.value.role === "verifier") return yield* verifierHandBack(sessionID, said.value, Option.getOrElse(Option.fromUndefinedOr(words), () => ""), directories)
+        const transition = Option.fromUndefinedOr(said.value.transition)
+        if (Option.isNone(transition)) return
+        yield* move(transition.value, unitDirsIn(said.value.file, transition.value.unit), directories)
       })
 
       /** The Sabbath clock, which also times a held agent's retry. */
