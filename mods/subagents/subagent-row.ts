@@ -40,10 +40,10 @@
 import { described as stepOf } from "@dotfiles/opencode-orchestrate/described"
 import { canonical, firstSentence, lastHeard, lastSentence, liveCall, once, running, runningUpdate, sayings, waiting, waits } from "./activity.ts"
 import { unwrap } from "./envelope.ts"
-import type { Call, Family, Latch, Message, Session } from "./family.ts"
+import type { Call, Family, Latch, Lifecycle, Message, Session } from "./family.ts"
 import { modelName, type ModelName } from "./model.ts"
 import { label } from "./shell.ts"
-import { childrenOf, waitingForWake, worksNow, type Works } from "./works.ts"
+import { answered, childrenOf, waitingForWake, worksNow, type Answered, type Works } from "./works.ts"
 
 /**
  * How a subagent stands. `working`, `waiting` and `latched` are live (see
@@ -109,6 +109,61 @@ export type Row = {
   readonly elapsed?: number
   /** While live: how long since it last wrote or did anything at that `now`, in ms. */
   readonly quiet?: number
+  /** The session it runs under: the root, or the subagent that started it. */
+  readonly parent?: string
+  /** While waiting, blocked or latched: what it waits on, as the data records it. */
+  readonly wait?: Wait
+}
+
+/**
+ * What a live row that does not work waits on: a hold (`held`: the rate limit until a time, the Sabbath until a time,
+ * a sign-in), its own shell, a subagent under it (by its session, when the data names it), the owner (a question by
+ * its title, or a permission), or the host (a wake, a recovery, an undetermined end).
+ */
+export type Wait =
+  | { readonly on: "held"; readonly what: string }
+  | { readonly on: "shell" }
+  | { readonly on: "child"; readonly id: string }
+  | { readonly on: "you"; readonly what: string }
+  | { readonly on: "host" }
+
+/** A latch's hold in a few words: `sign-in` when only a new sign-in clears it, else what holds it until it opens. */
+export function heldOf(latch: Latch, timeZone?: string): string {
+  // Its weekday only when it opens on another day than it latched.
+  const sameDay = day(latch.opensAt, timeZone) === day(latch.at, timeZone)
+  const until = ["until", weekday(latch.opensAt, timeZone), clock(latch.opensAt, timeZone)].filter((_, at) => at !== 1 || !sameDay).join(" ")
+  if (latch.hold === "sabbath") return `Sabbath ${until}`
+  if (/sign.?in|no logins/i.test(latch.reason)) return "sign-in"
+  return `rate limit ${until}`
+}
+
+/** What its first background work makes it wait on: its shell, a subagent under it, else the host's wake. */
+const waitOf = (pendings: ReadonlyArray<Pending>): Wait => {
+  for (const pending of pendings) {
+    if (pending.child === "") return { on: "shell" }
+    return { on: "child", id: pending.child }
+  }
+  return { on: "host" }
+}
+
+/** The subagent under it that its continuing turn waits on, the first that works; "" when the data names none. */
+const childWaited = (pendings: ReadonlyArray<Pending>): Wait => {
+  for (const pending of pendings) if (pending.child !== "") return { on: "child", id: pending.child }
+  return { on: "child", id: "" }
+}
+
+/** What a continuing turn waits on, as the host says: its shell, a subagent under it, else the host's wake. */
+const continuing = (waitingOn: Lifecycle["waitingOn"], pendings: () => ReadonlyArray<Pending>): Wait => {
+  if (waitingOn === "Shell") return { on: "shell" }
+  if (waitingOn === "Child") return childWaited(pendings())
+  return { on: "host" }
+}
+
+/** What the owner is asked, by what the host says the row is blocked on: its question's title, its permission, else that word. */
+const ownersAsk = (session: Session, waitingOn: Lifecycle["waitingOn"]): string => {
+  const asks = [...session.questions.filter(() => waitingOn === "question"), ...session.permissions.filter(() => waitingOn === "permission").map((each) => `permission ${each}`)]
+  for (const ask of asks) return ask
+  return waitingOn
 }
 
 const TONES: ReadonlyArray<Tone> = ["planner", "implementor", "verifier", "worker", "general"]
@@ -179,8 +234,11 @@ function reason(text: string): string {
 
 const firstLine = (value: unknown) => (typeof value === "string" ? value.split("\n")[0]?.trim() || undefined : undefined)
 
-/** One piece of background work a session still waits on: what it is, and the step's call that started it (a kernel cell for its own calls). */
-type Pending = { readonly what: string; readonly by?: Call }
+/**
+ * One piece of background work a session still waits on: what it is, the subagent's session ("" for a shell), and the
+ * step's call that started it (a kernel cell for its own calls).
+ */
+type Pending = { readonly what: string; readonly by?: Call; readonly child: string }
 
 /**
  * The calls of its steps that may have started background work, in order: a
@@ -218,30 +276,30 @@ function pendingWork(session: Session, children: ReadonlyArray<Session>, works: 
   const shells = new Map(session.shells.map((shell) => [shell.id, shell]))
   const busy = new Map(children.filter((child) => works(child.id) !== undefined).map((child) => [child.id, child]))
   const named = new Set<string>()
-  const of = (call: Call): string | undefined => {
+  const of = (call: Call): Omit<Pending, "by"> | undefined => {
     if (call.status !== "completed") return undefined
     const tool = canonical(call.tool)
     const shell = call.metadata.shellID
     if (tool === "shell" && typeof shell === "string" && shells.has(shell) && !named.has(shell)) {
       named.add(shell)
-      return label(call.input) || "a shell command"
+      return { what: label(call.input) || "a shell command", child: "" }
     }
     const child = call.metadata.sessionID
     if (tool === "subagent" && typeof child === "string" && busy.has(child) && !named.has(child)) {
       named.add(child)
-      return firstLine(call.input.description) ?? firstLine(call.input.agent) ?? "a subagent"
+      return { what: firstLine(call.input.description) ?? firstLine(call.input.agent) ?? "a subagent", child }
     }
     return undefined
   }
   const called = backgroundCalls(session.messages).flatMap(({ call, by }): Pending[] => {
-    const what = of(call)
-    return what === undefined ? [] : [{ what, by }]
+    const found = of(call)
+    return found === undefined ? [] : [{ ...found, by }]
   })
-  const unnamed = [
+  const unnamed: ReadonlyArray<Pending> = [
     ...session.shells.flatMap((shell) =>
-      named.has(shell.id) ? [] : [{ what: label({ command: shell.command, description: shell.description }) || "a shell command" }],
+      named.has(shell.id) ? [] : [{ what: label({ command: shell.command, description: shell.description }) || "a shell command", child: "" }],
     ),
-    ...[...busy.values()].flatMap((child) => (named.has(child.id) ? [] : [{ what: firstLine(child.title) ?? "a subagent" }])),
+    ...[...busy.values()].flatMap((child) => (named.has(child.id) ? [] : [{ what: firstLine(child.title) ?? "a subagent", child: child.id }])),
   ]
   return [...called, ...unnamed]
 }
@@ -256,6 +314,8 @@ function ending(session: Session, found: ReturnType<typeof launch>): Ending {
   if (session.outcome === "succeeded") return { state: "done", ...when(session.time.idle) }
   if (session.outcome === "failed") return { state: "failed", ...when(session.time.idle) }
   if (session.outcome === "interrupted") return { state: "cancelled", ...when(session.time.idle) }
+  // The owner's answer was not read (works.ts `answered`) and the session row records no outcome: no evidence of an end.
+  if (session.lifecycle) return { state: "unknown" }
   return { state: "idle", ...when(session.time.updated), why: diagnosis(found) }
 }
 
@@ -406,43 +466,48 @@ function wordedRows(family: Family, rootSessionID: string, options: ReadOptions)
       tone: tone(role),
       ...(model === undefined ? {} : { model }),
       unit: unit || session.title || "subagent",
+      parent: session.parentID,
     }
     const timed = (since: number) => ({ since, ...(heard === undefined ? {} : { heard }) })
-    if (session.lifecycle) return ownedRow(session, base, options, timed)
+    const pendings = () => pendingWork(session, children.get(session.id) ?? [], now)
+    if (answered(session)) return ownedRow(session, session.lifecycle, base, options, timed, pendings)
     const works = now(session.id)
     const permission = session.permissions[0]
-    if (permission !== undefined) return { ...base, state: "blocked", update: `permission: ${permission}`.trim(), ...timed(busy) }
+    if (permission !== undefined)
+      return { ...base, state: "blocked", update: `permission: ${permission}`.trim(), wait: { on: "you", what: `permission ${permission}`.trim() }, ...timed(busy) }
     const question = session.questions[0]
-    if (question !== undefined) return { ...base, state: "blocked", update: `question: ${question}`, ...timed(busy) }
+    if (question !== undefined) return { ...base, state: "blocked", update: `question: ${question}`, wait: { on: "you", what: question }, ...timed(busy) }
     if (works === "running") {
       const call = liveCall(session.messages)
       const update = runningUpdate(session.messages)
-      if (call && waiting(call)) return { ...base, state: "waiting", update, ...timed(call.started ?? busy) }
+      if (call && waiting(call)) return { ...base, state: "waiting", update, wait: { on: "shell" }, ...timed(call.started ?? busy) }
       return { ...base, state: "working", update, ...timed(workingSince(session.messages, busy)) }
     }
     // A latched child has never run: its latch says how it stands until it opens.
     const latch = session.latch
-    if (works === "latched" && latch !== undefined) return { ...base, state: "latched", update: latchUpdate(latch, options.timeZone), since: latch.at }
+    if (works === "latched" && latch !== undefined)
+      return { ...base, state: "latched", update: latchUpdate(latch, options.timeZone), wait: { on: "held", what: heldOf(latch, options.timeZone) }, since: latch.at }
     if (latch !== undefined && session.time.busy === undefined && session.outcome === undefined) {
       if (latch.cancelledAt !== undefined) return { ...base, state: "cancelled", update: "", ended: latch.cancelledAt }
       if (latch.failed !== undefined)
         return { ...base, state: "failed", update: firstSentence(latch.failed), ended: session.time.updated ?? latch.at }
     }
     if (works === "waiting") {
-      const pendings = pendingWork(session, children.get(session.id) ?? [], now)
+      const pending = pendings()
       const idle = session.time.idle
       const since = idle !== undefined && idle >= busy ? idle : (heard ?? busy)
-      const update = waitingText(session, pendings)
+      const update = waitingText(session, pending)
       return {
         ...base,
         state: "waiting",
         update: continuationUpdate(update, session.outcome === "failed" || session.execution?.kind === "failed"),
+        wait: waitOf(pending),
         ...timed(since),
       }
     }
     if (session.execution?.kind === "undetermined") {
       return {
-        ...base, state: "waiting",
+        ...base, state: "waiting", wait: { on: "host" },
         update: "Undetermined: a step failed; its background command ended; the host does not say whether a result is still to be delivered",
         ...timed(session.execution.at),
       }
@@ -457,40 +522,43 @@ function wordedRows(family: Family, rootSessionID: string, options: ReadOptions)
   })
 }
 
-function ownedRow(session: Session, base: Omit<Row, "state" | "update">, options: ReadOptions, timed: (since: number) => Pick<Row, "since" | "heard">): Row {
-  const view = session.lifecycle!
-  const qualify = (text: string) => {
-    if (view.sinceReload) return `${text} (since before reload)`
-    return text
-  }
+/**
+ * A row as the owner's answer says it stands (`answered`: from this server's own observation, and knowing). Any
+ * other answer is not read: the host's session row says how the session stands instead (wordedRows).
+ */
+function ownedRow(
+  session: Session,
+  view: Answered,
+  base: Omit<Row, "state" | "update">,
+  options: ReadOptions,
+  timed: (since: number) => Pick<Row, "since" | "heard">,
+  pendings: () => ReadonlyArray<Pending>,
+): Row {
   switch (view.kind) {
-    case "none":
-    case "unknown": return { ...base, state: "unknown", update: qualify("Current execution not known") }
-    case "recovering": return { ...base, state: "waiting", update: qualify("Recovering"), ...timed(view.at) }
-    case "running": return { ...base, state: "working", update: qualify(runningUpdate(session.messages)), ...timed(view.at) }
-    case "blocked": return { ...base, state: "blocked", update: qualify(`waiting for ${view.waitingOn}`), ...timed(view.at) }
+    case "recovering": return { ...base, state: "waiting", update: "Recovering", wait: { on: "host" }, ...timed(view.at) }
+    case "running": return { ...base, state: "working", update: runningUpdate(session.messages), ...timed(view.at) }
+    case "blocked":
+      return { ...base, state: "blocked", update: `waiting for ${view.waitingOn}`, wait: { on: "you", what: ownersAsk(session, view.waitingOn) }, ...timed(view.at) }
     case "latched": {
       const latch = session.latch
-      if (latch) return { ...base, state: "latched", update: qualify(latchUpdate(latch, options.timeZone)), ...timed(view.at) }
-      return { ...base, state: "latched", update: qualify("Held start"), ...timed(view.at) }
+      if (latch)
+        return { ...base, state: "latched", update: latchUpdate(latch, options.timeZone), wait: { on: "held", what: heldOf(latch, options.timeZone) }, ...timed(view.at) }
+      return { ...base, state: "latched", update: "Held start", wait: { on: "held", what: "start" }, ...timed(view.at) }
     }
     case "continuing": {
       const label = { Wake: "awaiting host wake", Shell: "shell still running", Child: "child still working", permission: "", question: "", "": "" }
       const what = label[view.waitingOn]
       const words = waitingUpdate(session.messages, []) || what
-      return { ...base, state: "waiting", update: qualify(continuationUpdate(words, view.diagnostic)), ...timed(view.at) }
+      return { ...base, state: "waiting", update: continuationUpdate(words, view.diagnostic), wait: continuing(view.waitingOn, pendings), ...timed(view.at) }
     }
     case "undetermined": return {
-      ...base, state: "waiting",
-      update: qualify("Undetermined: a step failed; its background command ended; the host does not say whether a result is still to be delivered"),
+      ...base, state: "waiting", wait: { on: "host" },
+      update: "Undetermined: a step failed; its background command ended; the host does not say whether a result is still to be delivered",
       ...timed(view.at),
     }
-    case "done":
+    case "done": return { ...base, state: "done", update: plural(stepCount(session.messages), "step"), ended: view.at }
     case "failed":
-    case "cancelled":
-      if (view.sinceReload) return { ...base, state: "unknown", update: qualify("Current execution not known") }
-      if (view.kind === "done") return { ...base, state: "done", update: plural(stepCount(session.messages), "step"), ended: view.at }
-      return { ...base, state: view.kind, update: "", ended: view.at }
+    case "cancelled": return { ...base, state: view.kind, update: "", ended: view.at }
   }
   return view.kind satisfies never
 }

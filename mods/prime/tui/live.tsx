@@ -18,7 +18,7 @@ import { createEffect, createMemo, createSignal, Index, on, onCleanup, Show, typ
 import { wholeSecond } from "../clock.ts"
 import { follow, position } from "../dock.ts"
 import { CAP, countLine, scrolled, windowed } from "../rows.ts"
-import { hidden, landsOf, shownUnits, unitColumns, unitLine, unitsOf, type Stage, type Unit, type UnitColumns, type UnitKind, type UnitSegment } from "../units.ts"
+import { hidden, landsOf, shownUnits, toneOf, unitColumns, unitLine, unitsOf, type StateTone, type Unit, type UnitColumns, type UnitKind, type UnitSegment } from "../units.ts"
 import { useNow } from "./clock.ts"
 import { FootLine, type DockFoot } from "./dock.tsx"
 import { Words } from "./words.tsx"
@@ -214,15 +214,20 @@ function UnitRow(props: {
     })
   const segments = keptMemo(() => unitLine(props.unit, props.width, props.columns, props.mark), sameLine)
   const bright = () => link.hover() || paneHover() || marked()
-  // Each stage's own colour: its mark on the track, its word and its count.
-  const stageColor = (stage: Stage): RGBA =>
-    Match.value(stage).pipe(
-      Match.when("new", () => theme().text.muted),
-      Match.when("build", () => theme().text.feedback.warning.base),
-      Match.when("verify", () => theme().text.feedback.info.base),
-      Match.when("landed", () => theme().text.feedback.success.base),
+  // The state's colour (../units.ts `toneOf`): its diamond on the track, its stage word, its count, what it waits on.
+  // A landed unit's are the success colour.
+  const toneColor = (tone: StateTone): RGBA =>
+    Match.value(tone).pipe(
+      Match.when("accent", () => theme().hue.accent[300]),
+      Match.when("warning", () => theme().text.feedback.warning.base),
+      Match.when("dim", () => theme().text.muted),
+      Match.when("faint", () => theme().text.faint),
       Match.exhaustive,
     )
+  const stateColor = (): RGBA => {
+    if (props.unit.stage === "landed") return theme().text.feedback.success.base
+    return toneColor(toneOf(props.unit))
+  }
   const updateColor = (): RGBA => {
     if (props.unit.state === "blocked") return theme().text.feedback.warning.base
     if (props.unit.state === "failed") return theme().text.feedback.error.base
@@ -234,7 +239,7 @@ function UnitRow(props: {
       Match.when("name", () => theme().text.base),
       Match.when("mark", () => theme().text.base),
       Match.when("done", () => theme().text.feedback.success.base),
-      Match.whenOr("now", "stage", "count", () => stageColor(props.unit.stage)),
+      Match.whenOr("now", "stage", "count", "wait", stateColor),
       Match.when("update", updateColor),
       Match.orElse(() => theme().text.faint),
     )

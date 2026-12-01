@@ -51,8 +51,8 @@ describe.skipIf(!fork)("a subagent latched on the pace (OPENCODE_DEV)", () => {
     expect(frames["latch-latched"].join("\n")).toContain("Latched; I will hear back.")
   }))
 
-  test("its unit reads new, with the hold and when it opens, and the dock counts it", kept.test(() => {
-    expect(rows(frames["latch-latched"])).toEqual([expect.stringMatching(/^Check the export  ◆──○──○──○  new     pace · opens \d\d:\d\d · \d+s$/)])
+  test("its unit is at new, held by the rate limit until it opens, and the dock counts it", kept.test(() => {
+    expect(rows(frames["latch-latched"])).toEqual([expect.stringMatching(/^Check the export  ◆──○──○──○  held: rate limit until \d\d:\d\d$/)])
     expect(frames["latch-latched"].some((line) => line.includes("◆ 1 subagent"))).toBe(true)
   }))
 

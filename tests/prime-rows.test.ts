@@ -94,10 +94,10 @@ describe.skipIf(!fork)("the live subagent rows in the Prime look (OPENCODE_DEV)"
     for (const line of shown) expect(line).not.toMatch(/worker|gpt/)
   }))
 
-  test("side by side: the worker running a command works, by the command's description; the one polling a file waits, still, by what it polls", kept.test(() => {
+  test("side by side: the worker running a command works, by the command's description; the one polling a file waits on its shell, for how long", kept.test(() => {
     const shown = rows(frames.shell)
     expect(shown.toSorted()).toEqual([
-      expect.stringMatching(new RegExp(`^Fix CSV quoting    ${BUILD}polling out/csv\\.done · \\d+s$`)),
+      expect.stringMatching(/^Fix CSV quoting    ●──◆──○──○  waits on its shell \([\dms ]+\)$/),
       expect.stringMatching(new RegExp(`^Fix money parsing  ${BUILD}Run the money tests · \\d+s$`)),
     ])
     for (const line of shown) expect(line).not.toMatch(WORDS)
@@ -105,9 +105,10 @@ describe.skipIf(!fork)("the live subagent rows in the Prime look (OPENCODE_DEV)"
     expect(frames.shell.join("\n")).not.toContain("[ -f out/csv.done ]")
   }))
 
-  test("the stage's mark is in its stage's colour on every live unit; a waiting worker's words are not the warning colour", kept.test(() => {
-    expect(mark(styled.shell, "Fix money parsing")).toBe(mark(styled.shell, "Fix CSV quoting"))
-    expect(colour(styled.shell, " Fix CSV quoting  ", "polling")).not.toBe(WARNING)
+  test("the mark is in its state's colour: a working unit's apart from a waiting one's, whose mark and wait are one dim colour, never the warning", kept.test(() => {
+    expect(mark(styled.shell, "Fix money parsing")).not.toBe(mark(styled.shell, "Fix CSV quoting"))
+    expect(colour(styled.shell, " Fix CSV quoting    ●──◆", "waits on its shell")).toBe(mark(styled.shell, "Fix CSV quoting"))
+    expect(colour(styled.shell, " Fix CSV quoting    ●──◆", "waits on its shell")).not.toBe(WARNING)
   }))
 
   // A unit whose agents all ended and that names no lane is done: it hides until ctrl+o.

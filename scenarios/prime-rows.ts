@@ -143,7 +143,7 @@ export default OpenCodeDriver.use(
       yield* Deferred.succeed(think, undefined)
       yield* until(
         "rows-shell",
-        (frame) => rows(frame, /Fix money parsing  ●──◆──○──○  build   Run the money tests · \d+s$/) === 1 && rows(frame, /Fix CSV quoting +●──◆──○──○  build   polling out\/csv\.done · \d+s$/) === 1,
+        (frame) => rows(frame, /Fix money parsing  ●──◆──○──○  build   Run the money tests · \d+s$/) === 1 && rows(frame, /Fix CSV quoting +●──◆──○──○  waits on its shell \([\dms ]+\)$/) === 1,
       )
       yield* save("rows-shell")
 

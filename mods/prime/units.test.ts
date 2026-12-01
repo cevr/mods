@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test"
 import type { Row } from "@dotfiles/opencode-subagents/subagent-row"
 import { Option } from "effect"
 import { windowed } from "./rows.ts"
-import { landsOf, MARKS, namedOf, shownUnits, TRACK_WIDTH, textOf, unitColumns, unitLine, unitsOf, type Unit } from "./units.ts"
+import { landsOf, MARKS, namedOf, shownUnits, toneOf, TRACK_WIDTH, textOf, unitColumns, unitLine, unitsOf, type Unit } from "./units.ts"
 
 const NOW = 10_000_000
 const row = (id: string, role: string, unit: string, state: Row["state"], extra: Partial<Row> = {}): Row => ({ id, depth: 0, role, tone: "other", unit, state, update: `${id} says`, ...extra })
@@ -31,12 +31,12 @@ describe("a unit's stage", () => {
   test("build while implementors work it, counted; verify while a verifier does; landed once its lane landed; ended with no lane, done; ended with one, its last stage", () => {
     expect(units.map((unit) => [unit.name, unit.stage, unit.done, unit.working, unit.active, unit.id])).toEqual([
       ["batch-7", "verify", false, 1, true, "c"],
-      ["dock-routes", "build", false, 2, true, "b"],
+      ["dock-routes", "build", false, 2, true, "a"],
       ["parked", "build", false, 0, false, "f"],
       ["sweep", "build", true, 0, false, "e"],
       ["old", "landed", false, 0, false, "d"],
     ])
-    expect(units.map((unit) => Option.getOrUndefined(unit.age))).toEqual([1_000, 5_000, 30_000, 60_000, 3_600_000])
+    expect(units.map((unit) => Option.getOrUndefined(unit.age))).toEqual([1_000, 60_000, 30_000, 60_000, 3_600_000])
   })
 
   test("only units with a live agent show; the landed, done and ended unlanded ones only when asked", () => {
@@ -91,7 +91,7 @@ describe("a unit's stage", () => {
 })
 
 describe("a unit's row", () => {
-  const unit = (name: string, stage: Unit["stage"], working: number, update: string): Unit => ({ name, id: name, ids: [name], stage, active: true, done: false, working, update, state: "working", age: Option.some(90_000), rank: 0, heard: Option.none() })
+  const unit = (name: string, stage: Unit["stage"], working: number, update: string): Unit => ({ name, id: name, ids: [name], stage, active: true, done: false, working, update, state: "working", age: Option.some(90_000), rank: 0, heard: Option.none(), wait: Option.none(), parent: Option.none(), branch: "" })
   const units = [unit("dock-routes", "build", 2, "running bun test"), unit("batch-7", "verify", 1, "editing"), unit("old", "landed", 0, "12 steps")]
   const cols = unitColumns(units)
   const lines = units.map((each) => textOf(unitLine(each, 80, cols, Option.none())))
@@ -115,5 +115,105 @@ describe("a unit's row", () => {
     expect(textOf(unitLine(units[0]!, 44, cols, Option.none()))).toBe("dock-routes  build  ×2  running bu… · 1m 30s")
     expect(textOf(unitLine(units[0]!, 30, cols, Option.none()))).toBe("dock-routes  build  ×2  1m 30s")
     expect(textOf(unitLine(units[1]!, 80, cols, Option.some(true)))).toMatch(/^› batch-7 {6}●──●──◆──○/)
+  })
+})
+
+describe("what a row waits on, and how the rows relate", () => {
+  const lane = (unit: string) => `${unit} r1 (lane: /w/${unit})`
+  const working = (id: string, unit: string, update: string, extra: Partial<Row> = {}) =>
+    row(id, "implementor", lane(unit), "working", { since: NOW - 120_000, update, ...extra })
+  const worker = (id: string, unit: string, parent: string, state: Row["state"], extra: Partial<Row> = {}) =>
+    row(id, "worker", `worker ${unit} r1`, state, { since: NOW - 180_000, parent, ...extra })
+  const drawn = (rows: ReadonlyArray<Row>, width = 90) => {
+    const shown = shownUnits(unitsOf(rows, [], NOW), false)
+    const cols = unitColumns(shown)
+    return shown.map((unit) => textOf(unitLine(unit, width, cols, Option.none())))
+  }
+
+  test("each wait in a few words, in place of the stage word; a working row keeps its stage and what it does", () => {
+    expect(
+      drawn([
+        working("a", "parser", "editing src/parse.ts"),
+        row("b", "implementor", lane("held"), "latched", { since: NOW - 60_000, wait: { on: "held", what: "rate limit until 14:20" } }),
+        row("c", "implementor", lane("sabbath"), "latched", { since: NOW - 60_000, wait: { on: "held", what: "Sabbath" } }),
+        row("d", "implementor", lane("signin"), "latched", { since: NOW - 60_000, wait: { on: "held", what: "sign-in" } }),
+        row("e", "implementor", lane("tests"), "waiting", { since: NOW - 180_000, wait: { on: "shell" } }),
+        row("f", "implementor", lane("asks"), "blocked", { since: NOW - 60_000, wait: { on: "you", what: "Which lane?" } }),
+      ]),
+    ).toEqual([
+      "parser   ●──◆──○──○  build   editing src/parse.ts · 2m 00s",
+      "tests    ●──◆──○──○  waits on its shell (3m 00s)",
+      "held     ◆──○──○──○  held: rate limit until 14:20",
+      "sabbath  ◆──○──○──○  held: Sabbath",
+      "signin   ◆──○──○──○  held: sign-in",
+      "asks     ●──◆──○──○  waits on you: Which lane?",
+    ])
+  })
+
+  test("a child sits under the unit that started it, one level per parent; a parent waiting on it names it", () => {
+    expect(
+      drawn([
+        row("p", "implementor", lane("parser"), "waiting", { since: NOW - 300_000, wait: { on: "child", id: "s" } }),
+        worker("s", "scan", "p", "working", { update: "reading units.ts" }),
+        worker("t", "probe", "s", "waiting", { wait: { on: "shell" } }),
+      ]),
+    ).toEqual([
+      "parser       ●──◆──○──○  waits on scan",
+      "└─ scan      ●──◆──○──○  build   reading units.ts · 3m 00s",
+      "   └─ probe  ●──◆──○──○  waits on its shell (3m 00s)",
+    ])
+  })
+
+  test("narrow, a long name is cut before what it waits on, then the track drops", () => {
+    const long = [row("a", "implementor", lane("a-very-long-unit-name-here"), "blocked", { since: NOW, wait: { on: "you", what: "Which lane?" } })]
+    expect(drawn(long, 50)).toEqual(["a-very-lon…  ●──◆──○──○  waits on you: Which lane?"])
+    expect(drawn(long, 36)).toEqual(["a-very-l…  waits on you: Which lane?"])
+  })
+
+  test("a root with 9 active rows in 3 chains reads as 3 small trees", () => {
+    expect(
+      drawn(
+        [
+          row("dw", "implementor", lane("dock-waits"), "waiting", { since: NOW - 300_000, wait: { on: "child", id: "sr" }, last: NOW - 30_000 }),
+          worker("sr", "scan-rows", "dw", "working", { update: "reading mods/prime/units.ts", since: NOW - 60_000, last: NOW - 2_000 }),
+          worker("pt", "probe-tree", "dw", "waiting", { wait: { on: "shell" }, since: NOW - 240_000, last: NOW - 50_000 }),
+          working("ph", "pool-hold", "running bun test mods/pool", { since: NOW - 720_000, last: NOW - 5_000 }),
+          worker("pc", "pool-census", "ph", "waiting", { wait: { on: "child", id: "pp" }, since: NOW - 400_000, last: NOW - 60_000 }),
+          worker("pp", "pool-probe", "pc", "working", { update: "reading limits", since: NOW - 90_000, last: NOW - 1_000 }),
+          row("hc", "implementor", lane("handle-cleanup"), "blocked", { since: NOW - 600_000, wait: { on: "you", what: "Drop the old handles?" }, last: NOW - 600_000 }),
+          worker("ks", "kernel-scan", "hc", "working", { update: "editing mods/kernel/handles.ts", since: NOW - 300_000, last: NOW - 3_000 }),
+          worker("ws", "wake-scan", "hc", "latched", { wait: { on: "held", what: "rate limit until 14:20" }, since: NOW - 120_000, last: NOW - 120_000 }),
+        ],
+        100,
+      ),
+    ).toEqual([
+      "pool-hold         ●──◆──○──○  build   running bun test mods/pool · 12m",
+      "└─ pool-census    ●──◆──○──○  waits on pool-probe",
+      "   └─ pool-probe  ●──◆──○──○  build   reading limits · 1m 30s",
+      "dock-waits        ●──◆──○──○  waits on scan-rows",
+      "├─ scan-rows      ●──◆──○──○  build   reading mods/prime/units.ts · 1m 00s",
+      "└─ probe-tree     ●──◆──○──○  waits on its shell (4m 00s)",
+      "handle-cleanup    ●──◆──○──○  waits on you: Drop the old handles?",
+      "├─ kernel-scan    ●──◆──○──○  build   editing mods/kernel/handles.ts · 5m 00s",
+      "└─ wake-scan      ◆──○──○──○  held: rate limit until 14:20",
+    ])
+  })
+
+  test("a held chain, and a single working row", () => {
+    expect(
+      drawn(
+        [
+          row("lo", "implementor", lane("ledger-one"), "waiting", { since: NOW - 120_000, wait: { on: "child", id: "ls" } }),
+          worker("ls", "ledger-survey", "lo", "latched", { wait: { on: "held", what: "Sabbath until Sat 17:12" }, since: NOW - 120_000 }),
+        ],
+        100,
+      ),
+    ).toEqual(["ledger-one        ●──◆──○──○  waits on ledger-survey", "└─ ledger-survey  ◆──○──○──○  held: Sabbath until Sat 17:12"])
+    expect(drawn([working("dw", "dock-waits", "editing mods/prime/units.ts", { since: NOW - 754_000 })], 100)).toEqual(["dock-waits  ●──◆──○──○  build   editing mods/prime/units.ts · 12m"])
+  })
+
+  test("its colour follows its state: working the accent, waiting dim, blocked on the owner the warning", () => {
+    expect((["working", "waiting", "latched", "blocked"] as const).map((state) => toneOf({ active: true, state }))).toEqual(["accent", "dim", "dim", "warning"])
+    expect(toneOf({ active: false, state: "done" })).toBe("faint")
   })
 })

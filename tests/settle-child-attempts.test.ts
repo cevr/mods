@@ -912,7 +912,8 @@ const verifyLife = Effect.fn("LifecycleFixture.verifyLife")(function* (result: E
   const related = yield* parse(lastLine(result.related.direct))
   expect(unrelated).toMatchObject({ basis: "as-of-last-observation", phase: Phase.cases.Continuing.make({ on: "Wake" }) })
   expect(related).toEqual(cancelled)
-  expect(result.unrelated.shown).toEqual([{ state: "unknown", update: expect.stringContaining("since before reload") }])
+  // From before the reload the owner's answer is not read, and the host's session row records no outcome: no end is known.
+  expect(result.unrelated.shown).toEqual([{ state: "unknown", update: "" }])
   expect(result.related.shown.map(({ state }) => state)).toEqual(["failed"])
   for (const cut of [result.unrelated, result.related]) {
     // The superseded read answered below the revision the notification named: the answer shown stays, nothing in between.
