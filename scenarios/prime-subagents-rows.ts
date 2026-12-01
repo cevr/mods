@@ -29,13 +29,25 @@ export const caretOnRow = (title: string, lit: ReadonlyArray<string>) => lit.som
 /** Whether the caret's highlight is on the dock's tab line, its Subagents tab. */
 export const caretOnTabs = (frame: string, lit: ReadonlyArray<string>) => lit.some((words) => words !== "" && DOCK_COUNT.includes(words) && dock(frame).tabs.includes(words))
 
-/** Whether the frame's dock shows its count with each worker's row under it, in the order they started. */
-export function dockRows(titles: ReadonlyArray<string>, frame: string) {
+/** The rows right under the dock's count, as many as `titles`, trimmed; none without the count. */
+const rowsUnder = (titles: ReadonlyArray<string>, frame: string) => {
   const lines = frame.split("\n")
   const at = lines.findIndex((line) => line.includes(DOCK_COUNT))
-  const rows = lines.slice(at + 1, at + 1 + titles.length).map((line) => line.trim())
-  return at >= 0 && titles.every((title, index) => dockRow(title).test(rows[index] ?? ""))
+  if (at < 0) return []
+  return lines.slice(at + 1, at + 1 + titles.length).map((line) => line.trim())
 }
+
+/**
+ * Whether the frame's dock shows its count with each worker's row under it. The dock orders its rows by liveness
+ * (mods/prime/units.ts): all of them work, so the newest activity first, which is a race between them.
+ */
+export function dockRows(titles: ReadonlyArray<string>, frame: string) {
+  const rows = rowsUnder(titles, frame)
+  return titles.every((title) => rows.some((row) => dockRow(title).test(row)))
+}
+
+/** The title whose row is the dock's first, the caret's when Down reaches the rows; "" with none. */
+export const firstRow = (titles: ReadonlyArray<string>, frame: string) => titles.find((title) => dockRow(title).test(rowsUnder(titles, frame)[0] ?? "")) ?? ""
 
 /** Whether the dock holds the keys and lists every worker working. */
 export const listsWorking = (titles: ReadonlyArray<string>, frame: string) => holds(frame) && titles.every((title) => workingRow(title, frame))

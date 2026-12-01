@@ -84,10 +84,11 @@ describe.skipIf(!fork)("the live subagent rows in the Prime look (OPENCODE_DEV)"
   }), hangGuard("acceptance"))
 
   test("each working worker is a unit: its name, its track at build, its first thought and its time working; no role, model or state word", kept.test(() => {
+    // Both work, so the newest activity goes first: which one is a race, so the rows are read in name order.
     const shown = rows(frames.thinking)
-    expect(shown).toEqual([
-      expect.stringMatching(new RegExp(`^Fix money parsing  ${BUILD}Check the money parser first\\. · \\d+s$`)),
+    expect(shown.toSorted()).toEqual([
       expect.stringMatching(new RegExp(`^Fix CSV quoting    ${BUILD}Check the CSV writer first\\. · \\d+s$`)),
+      expect.stringMatching(new RegExp(`^Fix money parsing  ${BUILD}Check the money parser first\\. · \\d+s$`)),
     ])
     for (const line of shown) expect(line).not.toMatch(WORDS)
     for (const line of shown) expect(line).not.toMatch(/worker|gpt/)
@@ -95,9 +96,9 @@ describe.skipIf(!fork)("the live subagent rows in the Prime look (OPENCODE_DEV)"
 
   test("side by side: the worker running a command works, by the command's description; the one polling a file waits, still, by what it polls", kept.test(() => {
     const shown = rows(frames.shell)
-    expect(shown).toEqual([
-      expect.stringMatching(new RegExp(`^Fix money parsing  ${BUILD}Run the money tests · \\d+s$`)),
+    expect(shown.toSorted()).toEqual([
       expect.stringMatching(new RegExp(`^Fix CSV quoting    ${BUILD}polling out/csv\\.done · \\d+s$`)),
+      expect.stringMatching(new RegExp(`^Fix money parsing  ${BUILD}Run the money tests · \\d+s$`)),
     ])
     for (const line of shown) expect(line).not.toMatch(WORDS)
     // Never the one-liner itself.

@@ -19,7 +19,7 @@ The agent keeps a live list of what it has going: the `queue` tool sets it, patc
 
 - The agent calls `queue` directly (it is a direct tool, offered without code mode).
 - From a kernel cell, `tools.queue(...)`, when the kernel plugin is loaded.
-- The dock's line counts the items that need the owner (`1 needs you`); Prime's dock has no Queue tab and no `/queue`.
+- Prime's dock shows nothing of the queue: no count of the items that need the owner, no Queue tab and no `/queue`.
 - The user reads it in the sidebar's Queue section (the TUI plugin `cmd/queue`; `bun run daily` leaves it out of the owner's `cli.json`, the scratch root's has it).
 
 ## Driving it with the world

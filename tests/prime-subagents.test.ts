@@ -9,7 +9,7 @@ import { beforeAll, describe, expect, test } from "bun:test"
 import { join } from "node:path"
 import { Array as Arr, Option } from "effect"
 import { litLines } from "../scenarios/dock-frame.ts"
-import { caretOnRow, caretOnTabs, DOCK_COUNT, dockRow, holds, workingRow } from "../scenarios/prime-subagents-rows.ts"
+import { caretOnRow, caretOnTabs, DOCK_COUNT, dockRow, firstRow, holds, workingRow } from "../scenarios/prime-subagents-rows.ts"
 import { owned } from "./owned.ts"
 import { keptScratch } from "./scratch.ts"
 import { hangGuard } from "./hang-guard.ts"
@@ -95,10 +95,10 @@ describe.skipIf(!fork)("moving between subagents in the Prime look (OPENCODE_DEV
     expect(frames.started.join("\n")).toContain(DOCK_COUNT)
   }))
 
-  test("beneath the dock, each running subagent has a live row in the order they started", kept.test(() => {
+  test("beneath the dock, each running subagent has a live row", kept.test(() => {
     const dock = frames.started.findIndex((line) => line.includes(DOCK_COUNT))
     const rows = frames.started.slice(dock + 1, dock + 4).map((line) => line.trim())
-    WORKERS.forEach((worker, index) => expect(rows[index]).toMatch(dockRow(worker.title)))
+    for (const worker of WORKERS) expect(rows.filter((row) => dockRow(worker.title).test(row)), worker.title).toHaveLength(1)
   }))
 
   test("inside a subagent the rows sit under the composer, on the main session's rows, and mark the one shown", kept.test(() => {
@@ -127,11 +127,11 @@ describe.skipIf(!fork)("moving between subagents in the Prime look (OPENCODE_DEV
     }
   }))
 
-  test("Down twice on the empty prompt gives the dock the keys, its caret on the first running worker, listing them all", kept.test(() => {
+  test("Down twice on the empty prompt gives the dock the keys, its caret on the first row's worker, listing them all", kept.test(() => {
     const text = frames.picker.join("\n")
     expect(holds(text)).toBe(true)
     expect(text).not.toMatch(/^\s*┃\s+Subagents(\s|$)/m)
-    expect(caretOnRow(WORKERS[0]!.title, litOf("picker")), litOf("picker").join(" | ")).toBe(true)
+    expect(caretOnRow(firstRow(WORKERS.map((worker) => worker.title), text), litOf("picker")), litOf("picker").join(" | ")).toBe(true)
     for (const worker of WORKERS) expect(workingRow(worker.title, text), worker.title).toBe(true)
   }))
 
@@ -163,9 +163,9 @@ describe.skipIf(!fork)("moving between subagents in the Prime look (OPENCODE_DEV
     expect(dock).toBeGreaterThan(-1)
     for (const line of frames.phone) expect(line).not.toMatch(/●──|  build  /)
     for (const worker of WORKERS) expect(frames.phone.some((line) => line.startsWith(` ${worker.title.slice(0, 8)}`))).toBe(false)
-    // The normal size is unchanged: the rows under the count, in the order the workers started.
+    // The normal size is unchanged: a row for each worker under the count.
     const back = frames.restored.findIndex((line) => line.includes(DOCK_COUNT))
     const rows = frames.restored.slice(back + 1, back + 4).map((line) => line.trim())
-    WORKERS.forEach((worker, index) => expect(rows[index]).toMatch(dockRow(worker.title)))
+    for (const worker of WORKERS) expect(rows.filter((row) => dockRow(worker.title).test(row)), worker.title).toHaveLength(1)
   }))
 })

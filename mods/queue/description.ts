@@ -5,7 +5,7 @@ import { Array as Arr, Option } from "effect"
 import { STATES, type Item } from "./item.ts"
 
 export const DESCRIPTION = [
-  "Your live queue: the record of your work in flight. The owner reads it in the sidebar's Queue section and through the queue checks it raises, and the dock under the composer counts the items that need him, so your replies carry no queue or next-steps list. Keep it current the moment an item changes: work starts, finishes, gets scheduled, waits on someone, or needs the owner. Prefer a patch (upsert, remove) to rewriting the whole list (set).",
+  "Your live queue: the record of your work in flight. The owner reads it in the sidebar's Queue section and through the queue checks it raises, so your replies carry no queue or next-steps list. Keep it current the moment an item changes: work starts, finishes, gets scheduled, waits on someone, or needs the owner. Prefer a patch (upsert, remove) to rewriting the whole list (set).",
   "One item per running agent, monitor, wait, next step, dated item and owner item.",
   `Each item: id (a short slug you choose and keep), text (one line), state (${STATES.join(", ")}), owner (mine, the default, or other for another session's or agent's work, with who), at (ISO 8601; required for scheduled), detail (a few words: a pane, what it waits on).`,
   "needs-you is what only the owner can do (a decision, a login, an irreversible action); done items stay visible for ten minutes.",

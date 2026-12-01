@@ -7,8 +7,6 @@
 import * as TuiClock from "@dotfiles/decider/tui-clock"
 import { pendingIn } from "@dotfiles/opencode-model-next/pending"
 import { isLive as isPaneWorkerLive } from "@dotfiles/opencode-pane-agent/worker"
-import { board } from "@dotfiles/opencode-queue/board"
-import { tally } from "@dotfiles/opencode-queue/plan"
 import { keptMemo } from "@dotfiles/opencode-subagents/solid/kept"
 import type { BoxRenderable, RGBA } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
@@ -18,7 +16,6 @@ import {
   cost,
   dockShown,
   plural,
-  needsItem,
   splashAgent,
   splashModel,
   trayModel,
@@ -341,20 +338,13 @@ export function Dock(props: { host: Host; sessionID?: string }) {
   const subagentText = () => plural(subagents(), "subagent")
   const shellText = () => plural(shells(), "shell")
   const jobText = createMemo(() => jobItem(jobs()))
-  // The root session's queue: how much of it needs the owner, as text. It has no count or tab in the dock.
-  const queue = props.host.queue(() => Option.fromNullishOr(props.sessionID))
-  const needsYou = createMemo(() =>
-    Option.match(queue(), { onNone: () => 0, onSome: (shown) => tally(board(shown.items, shown.live, TuiClock.now())).needsYou }),
-  )
-  const needsText = createMemo(() => needsItem(needsYou()))
   // The wake item takes what the row has left after the other items. The wakes are read
   // again every 2 seconds; a reading that says the same keeps the item, and draws nothing.
   const wake = keptMemo(() => {
     const reading = wakes()
     if (!reading) return undefined
     const job = Option.match(jobText(), { onNone: () => 0, onSome: (text) => DOCK_SEP.length + cellsOf(text) })
-    const needs = Option.match(needsText(), { onNone: () => 0, onSome: (text) => DOCK_SEP.length + cellsOf(text) })
-    const others = cellsOf(subagentText()) + DOCK_SEP.length * 2 + cellsOf(shellText()) + job + needs
+    const others = cellsOf(subagentText()) + DOCK_SEP.length * 2 + cellsOf(shellText()) + job
     return wakeItem(reading, (measured() ?? terminal().width - 2) - others)
   }, sameWakeItem)
   const sep = () => <span style={{ fg: theme().text.faint }}>{DOCK_SEP}</span>
@@ -368,7 +358,6 @@ export function Dock(props: { host: Host; sessionID?: string }) {
       wakes: entries.filter((entry) => entry.kind === "alarm").length,
       monitors: entries.filter((entry) => entry.kind === "monitor").length,
       notices: wakes()?.notices ?? 0,
-      needsYou: needsYou(),
     })
   })
   // Each count is a tab of the dock, and a click on it gives the dock the keys there (Pressable, brighter under the
@@ -439,18 +428,6 @@ export function Dock(props: { host: Host; sessionID?: string }) {
           {sep()}
         </text>
         <Pressable host={props.host} lead="" text={shellText()} fg={tabColor(shells())} on={caretOn(SHELL_TAB)} shrink={0} press={() => props.host.openTab(SHELL_TAB)} />
-        <Show when={Option.getOrUndefined(needsText())}>
-          {(text) => (
-            <>
-              <text wrapMode="none" flexShrink={0}>
-                {sep()}
-              </text>
-              <text wrapMode="none" flexShrink={0} fg={theme().text.feedback.warning.base}>
-                {text()}
-              </text>
-            </>
-          )}
-        </Show>
         <Show when={Option.getOrUndefined(jobTab())}>
           {(text) => (
             <>
