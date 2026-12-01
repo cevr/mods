@@ -18,14 +18,14 @@ import * as OpenCodeSessions from "@dotfiles/opencode-acp-agent/opencode/session
 import * as OpenCodeUsageLog from "@dotfiles/opencode-acp-agent/opencode/usage-log"
 import * as ProcessAgents from "@dotfiles/opencode-acp-agent/process/agents"
 import * as ProcessSpool from "@dotfiles/opencode-acp-agent/process/spool"
-import { ACP_AGENT } from "@dotfiles/opencode-acp-agent/rpc"
+import { ACP_AGENT, Release } from "@dotfiles/opencode-acp-agent/rpc"
 import { type AgyCli, type Agents, type Cells, type EvenPace, Groups, type LoginHomes, type PoolQuota, type Sessions, Spool, type UsageLog } from "@dotfiles/opencode-acp-agent/service"
 import * as FilesystemLogins from "@dotfiles/opencode-acp-agent/filesystem/logins"
 import * as ProcessCli from "@dotfiles/opencode-acp-agent/process/cli"
 import { ACP_AGENT_TOOL, AcpAgentInput, DESCRIPTION, laneOf } from "@dotfiles/opencode-acp-agent/tool"
 import { definitions } from "@dotfiles/opencode-orchestrate/role"
 import { Plugin, Tool } from "@opencode/plugin/effect"
-import { Context, Effect, FileSystem, Layer, Option, Path, Schema, type Scope } from "effect"
+import { Context, Effect, FileSystem, Layer, Option, Path, Schema, type Scope, Stream } from "effect"
 import type { ChildProcessSpawner } from "effect/process"
 
 export const Options = Schema.Struct({
@@ -44,6 +44,8 @@ export type Externals = Agents | Cells | Sessions | PoolQuota | UsageLog | Spool
 
 /** agy's command line: the option's, else `agy` from PATH. */
 const argvOf = (options: Options): ReadonlyArray<string> => Option.getOrElse(Option.fromUndefinedOr(options.agy), () => ["agy"])
+
+const decodeRelease = Schema.decodeUnknownOption(Release)
 
 /** The external agent's id, as the subagent tool names it. */
 export const AGY_AGENT = "agy"
@@ -168,7 +170,21 @@ export const make = <R>(externals: (ctx: Plugin.Context, options: Options, paths
         }),
       )
 
-      yield* ctx.rpc.register(ACP_AGENT, { lines: () => Effect.map(workers.lines, (lines) => ({ lines })), accounts: () => Effect.map(workers.accounts, (accounts) => ({ accounts })) }).pipe(Effect.orDie)
+      yield* ctx.rpc
+        .register(ACP_AGENT, {
+          lines: () => Effect.map(workers.lines, (lines) => ({ lines })),
+          accounts: () => Effect.map(workers.accounts, (accounts) => ({ accounts })),
+          release: (input) =>
+            Option.match(decodeRelease(input), { onNone: () => Effect.succeed({}), onSome: ({ sessionID }) => Effect.as(workers.release(sessionID), {}) }),
+        })
+        .pipe(Effect.orDie)
+      // A child removed or archived ends the agy it kept; a stop of an idle child comes through `release`, as the
+      // host publishes nothing for it.
+      yield* ctx.event.subscribe({ types: ["session.deleted", "session.archived"] }).pipe(
+        Stream.runForEach((event) => workers.release(event.data.sessionID)),
+        Effect.ignoreCause,
+        Effect.forkScoped({ startImmediately: true }),
+      )
     }),
   })
 

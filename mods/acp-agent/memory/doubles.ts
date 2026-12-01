@@ -105,8 +105,10 @@ export const around = (seen: Seen) => {
   const sessions = Layer.succeed(
     Sessions,
     Sessions.of({
+      // The host makes a session asynchronously: starts made at once all reach their answers after every child is made.
       child: (_parent, _title, directory) =>
         Ref.updateAndGet(children, (n) => n + 1).pipe(
+          Effect.tap(() => Effect.yieldNow),
           Effect.map((n) => ({ sessionID: `ses_child${n}`, directory: Option.getOrElse(directory, () => "/lane") })),
         ),
       deliver: (delivery) => Ref.update(seen.deliveries, (all) => [...all, delivery]),
@@ -149,6 +151,8 @@ export const around = (seen: Seen) => {
         Effect.gen(function* () {
           const label = home.slice(HOMES.length)
           yield* Ref.update(seen.reads, (all) => [...all, label])
+          // agy's /usage is a process: its answer comes later, as other fibers run.
+          yield* Effect.yieldNow
           const answers = yield* Ref.get(seen.usage)
           return Option.getOrElse(Option.fromUndefinedOr(answers.get(label)), () => UsageRead.cases.NotRead.make({ why: "the double has no reading" }))
         }),

@@ -6,16 +6,18 @@
 // reply (the fake's text, streamed as agent_message_chunk) comes back to the
 // parent as the subagent's background result; the parent's own kernel has no
 // such binding, and a follow-up turn on the child reads it back (the cell ran
-// in the child's kernel, on the agy kept for the child).
+// in the child's kernel, on the agy kept for the child). Then the parent stops
+// that idle child and three times starts a child, waits for its reply and stops
+// it: no agy or bridge process of the plugin is left.
 // Run: OPENCODE_DEV=<fork with the seam> SCENARIO_OUT=out bunx opencode-drive run scenarios/agy-subagent.ts
 //
 // It writes, under SCENARIO_OUT: `file.txt` (the file the cell wrote, or
 // "missing"), `request.json` (the parent's last model request, which holds
 // its cell's answer), `final.txt` (the last frame), `left.txt` (the agy
-// processes left at the end; the child's agy is kept for its next turn, so
-// this is informational) and `done.timeout.txt` when the run does not finish.
+// processes left after the stops; empty expected) and `done.timeout.txt` when the run does not finish.
 import { BunServices } from "@effect/platform-bun"
 import { Effect, FileSystem, Option, Path, Ref, Schedule, Schema, Stream } from "effect"
+import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { Llm, OpenCodeDriver } from "./test-driver.ts"
 
 const env = (name: string) => Option.fromUndefinedOr(import.meta.env[name])
@@ -45,6 +47,30 @@ const cell = (id: string, code: string): Stream.Stream<Llm.Output> => Stream.mak
 const LETTER_START = '<background-result kind=\\"subagent\\"'
 const CHILD = /<background-result kind=\\"subagent\\" sessionID=\\"(ses_[A-Za-z0-9]+)/
 
+/** The first child the parent heard from. */
+const childOf = (s: string) => Option.getOrElse(Option.flatMap(Option.fromNullishOr(CHILD.exec(s)), (match) => Option.fromUndefinedOr(match[1])), () => "")
+
+/**
+ * One cell: stop `first` (idle, its agy kept), then three times start an agy child, wait until it has replied, and
+ * stop it. It answers each stop's state; the run then counts the agy and bridge processes left (none expected).
+ */
+const stops = (first: string) => `
+const settled = async (handle) => {
+  for (let tick = 0; tick < 300; tick++) {
+    const now = await handle.refresh()
+    if (now.state !== "running") return now.state
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+  return "timeout"
+}
+const said = [(await (await tools.subagent.handle(${encode(first)})).stop()).state]
+for (const n of [1, 2, 3]) {
+  const handle = await tools.subagent({ agent: "agy", description: "stop " + n, prompt: '"reply ' + n + '"' })
+  said.push(await settled(handle))
+  said.push((await handle.stop()).state)
+}
+"stops: " + said.join(",")`
+
 /** The parent's next answer to a request whose JSON is `s`. */
 const answer = (s: string): Stream.Stream<Llm.Output> => {
   if (s.includes("You name conversations")) return say("agy subagent")
@@ -54,10 +80,11 @@ const answer = (s: string): Stream.Stream<Llm.Output> => {
   if (!s.includes("call_parent")) return cell("call_parent", `"parent sees " + typeof agyCell`)
   // A follow-up turn on the same child reads the binding back: its cell runs in the child's kernel again, on the kept agy.
   if (!s.includes("call_again")) {
-    const child = Option.getOrElse(Option.flatMap(Option.fromNullishOr(CHILD.exec(s)), (match) => Option.fromUndefinedOr(match[1])), () => "")
-    return cell("call_again", `await tools.subagent(${encode({ agent: "agy", description: "read it back", sessionID: child, prompt: "agyCell" })})`)
+    return cell("call_again", `await tools.subagent(${encode({ agent: "agy", description: "read it back", sessionID: childOf(s), prompt: "agyCell" })})`)
   }
   if (s.split(LETTER_START).length < 3) return say(STARTED)
+  // Stop the first child, idle with its agy kept; then three times start a child, wait for its reply, and stop it.
+  if (!s.includes("call_stops")) return cell("call_stops", stops(childOf(s)))
   return say(DONE)
 }
 
@@ -78,6 +105,7 @@ export default OpenCodeDriver.use(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
       const path = yield* Path.Path
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
       const last = yield* Ref.make("")
       // The fake agy's one login, `main`, signed in (the fake keeps its sign-in as a marker in its gemini dir).
       yield* fs.makeDirectory(path.join(loginsDir, "main", ".gemini", "antigravity-cli"), { recursive: true, mode: 0o700 })
@@ -103,5 +131,8 @@ export default OpenCodeDriver.use(
       yield* fs.writeFileString(`${out}/request.json`, yield* Ref.get(last))
       yield* fs.writeFileString(`${out}/final.txt`, text(yield* ui.capture()))
       yield* fs.copyFile(log, `${out}/server.log`).pipe(Effect.ignore)
+      // The agy and bridge processes of this run's plugin left after the stops: none expected.
+      const left = yield* spawner.string(ChildProcess.make("pgrep", ["-fl", acpDir], { forceKillAfter: "5 seconds" })).pipe(Effect.orElseSucceed(() => ""))
+      yield* fs.writeFileString(`${out}/left.txt`, left)
     }).pipe(Effect.provide(BunServices.layer)),
 )

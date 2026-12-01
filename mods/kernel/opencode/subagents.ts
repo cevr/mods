@@ -114,6 +114,8 @@ export const hostOf = (ctx: Plugin.Context, lifecycle: ChildLifecycle): Host => 
     ctx.session.stop({ sessionID: sessionIDOf(sessionID) }).pipe(
       Effect.map((result) => Option.some(result.interrupted)),
       Effect.orElseSucceed(() => Option.none<boolean>()),
+      // An external agent's worker kept between turns (an agy child's) ends too: the host tells no plugin of a stop.
+      Effect.tap(() => ctx.rpc(ACP_RELEASE).release({ sessionID }).pipe(Effect.ignoreCause)),
     ),
   lastWords: (sessionID) =>
     ctx.session.context({ sessionID: sessionIDOf(sessionID) }).pipe(
@@ -124,6 +126,17 @@ export const hostOf = (ctx: Plugin.Context, lifecycle: ChildLifecycle): Host => 
   withdraw: (child, by) => steered(ctx.rpc(WAKES_STEER).withdraw({ child, by })),
   remodel: (child, model, by) => steered(ctx.rpc(WAKES_STEER).remodel({ child, model, by })),
 })
+
+/**
+ * The acp-agent plugin's `release` (mods/acp-agent rpc.ts `ACP_AGENT`), as the kernel calls it after a stop: the
+ * host publishes nothing for a stop of an idle session, so the agy an agy child keeps between turns ends here. With no
+ * acp-agent plugin loaded the call fails, and is ignored.
+ */
+export const ACP_RELEASE = {
+  id: "dotfiles-opencode.acp-agent",
+  methods: { release: { input: { type: "object", properties: { sessionID: { type: "string" } }, required: ["sessionID"] }, output: { type: "object" } } },
+  events: {},
+} as const
 
 /**
  * The two methods of the wakes' RPC (mods/wake wake.ts `WAKES`) the tool calls, as it defines them: the kernel

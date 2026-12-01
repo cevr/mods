@@ -124,6 +124,11 @@ export class Workers extends Context.Service<
     /** One turn of a child session the host's subagent tool started on the external agent "agy"; what it used. */
     readonly turn: (input: TurnInput) => Effect.Effect<{ readonly inputTokens: number; readonly outputTokens: number }, { readonly message: string }>
     readonly stop: (parent: string, sessionID: string) => Effect.Effect<string>
+    /**
+     * The child session was stopped, removed or archived: its kept agy conversation ends (session/cancel, then its
+     * process group); a later turn of the child opens a new one. Nothing for a session with none.
+     */
+    readonly release: (sessionID: string) => Effect.Effect<void>
     readonly list: (parent: string) => Effect.Effect<ReadonlyArray<Row>>
     /** Whether this instance runs the worker a call came from: only that instance answers it (the server loads the plugin once per folder). */
     readonly owns: (call: Call) => Effect.Effect<boolean>
@@ -176,6 +181,7 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
       // One placement at a time, so two starts never both take the last room; one read round at a time.
       const gate = yield* Semaphore.make(1)
       const reading = yield* Semaphore.make(1)
+      const answering = yield* Semaphore.make(1)
       // Completed (and replaced) each time a worker ends or a login changes, so a held start looks again.
       const freed = yield* Ref.make(yield* Deferred.make<void>())
 
@@ -237,6 +243,14 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
           const kept = Option.getOrElse(Option.fromUndefinedOr(map.get(label)), () => UNKNOWN)
           return { label, signedOut: kept.signedOut, reading: kept.reading, notRead: kept.notRead, exhaustedUntil: kept.exhaustedUntil, unavailable: kept.unavailable, running: all.filter((worker) => Option.contains(worker.login, label)).length }
         })
+      })
+
+      /** Workers started and not yet admitted: each takes a running slot before a start made after it. */
+      const ahead = Effect.map(Ref.get(workers), (map) => Array.from(map.values()).filter((worker) => worker.state === "latched").length)
+
+      /** A start's answer, on what is known now: the workers not yet admitted count as running, as they run first. */
+      const foresee = Effect.gen(function* () {
+        return admit({ now: yield* Clock.currentTimeMillis, running: (yield* busy) + (yield* ahead), logins: yield* views, place: config.place, pace: even.pace })
       })
 
       /** The decision on what is known now, with no read. */
@@ -441,24 +455,29 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
         const child = yield* sessions.child(input.parent, input.description, input.cwd)
         // The answer says what the worker meets now, from what is known (no read: a start answers at once);
         // the worker itself is placed when it runs (claim), after the reads that are due.
-        const decision = yield* judge
+        // One start answers at a time, its worker counted before the next one's answer: five starts at once answer
+        // four running and the fifth latched, as the list shows them.
+        const decision = yield* answering.withPermits(1)(
+          Effect.tap(foresee, (decided) =>
+            Ref.update(workers, (map) =>
+              new Map(map).set(child.sessionID, {
+                parent: input.parent,
+                description: input.description,
+                directory: child.directory,
+                state: "latched",
+                model: "agy",
+                note: Admission.match(decided, { Admitted: () => "starting agy", Held: (held) => held.reason }),
+                conversation: Option.none(),
+                login: Option.none(),
+                external: false,
+              }),
+            ),
+          ),
+        )
         const started = Admission.match(decision, {
           Admitted: (): Started => running(startWords(child.sessionID), child.sessionID),
           Held: (held): Started => ({ sessionID: child.sessionID, status: "latched", output: latchWords(child.sessionID, held), until: Option.fromUndefinedOr(held.until) }),
         })
-        yield* Ref.update(workers, (map) =>
-          new Map(map).set(child.sessionID, {
-            parent: input.parent,
-            description: input.description,
-            directory: child.directory,
-            state: "latched",
-            model: "agy",
-            note: Admission.match(decision, { Admitted: () => "starting agy", Held: (held) => held.reason }),
-            conversation: Option.none(),
-            login: Option.none(),
-            external: false,
-          }),
-        )
         yield* FiberMap.run(fibers, child.sessionID, work(child.sessionID, input, child.directory))
         return started
       })
@@ -510,6 +529,6 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
         return accountsOf(yield* views, yield* Clock.currentTimeMillis)
       })
 
-      return Workers.of({ start, turn, stop, list, owns, answer, lines, accounts })
+      return Workers.of({ start, turn, stop, release: close, list, owns, answer, lines, accounts })
     }),
   )
