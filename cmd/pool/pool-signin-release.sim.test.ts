@@ -5,10 +5,11 @@
 // (cmd/pool/signin.ts `run`) then signs alpha in again, through a token endpoint that trades the pasted code for
 // tokens the world's provider accepts. Nothing else tells the pool: the held request goes out on alpha within one
 // recheck of the Step (a minute), not at the 30-minute retry of a refused login.
-import { Effect, Layer, Option } from "effect"
+import { Effect, Layer, Option, Schema } from "effect"
 import { SecureRandom } from "effect/crypto"
 import { HttpClient, HttpClientResponse } from "effect/http"
 import * as MemorySlots from "@dotfiles/opencode-pool/memory/slots"
+import { HeldSendAnswer } from "@dotfiles/opencode-pool/refuse"
 import { encodeRefresh, StoreSource } from "@dotfiles/opencode-pool/store/store"
 import * as Plugins from "../../sim/plugins.ts"
 import * as Provider from "../../sim/provider.ts"
@@ -19,6 +20,7 @@ import { type Prompter, run } from "./signin.ts"
 
 const { seeded } = simulationRunner("cmd/pool/pool-signin-release.sim.test.ts")
 
+const POOL = "dotfiles-opencode.pool"
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
 const WORK = "/scratch/work"
@@ -48,32 +50,34 @@ const owner = (): Prompter => {
 }
 
 /** The token endpoint the command trades the code at: the provider's new sign-in of `account`. */
-const codeEndpoint = (provider: Provider.Provider, account: string) =>
+const codeEndpoint = (provider: () => Provider.Provider, account: string) =>
   HttpClient.make((request) =>
     Effect.sync(() => {
-      const tokens = provider.signIn(account)
+      const tokens = provider().signIn(account)
       return HttpClientResponse.fromWeb(request, Response.json({ access_token: tokens.access, refresh_token: tokens.refresh, expires_in: 8 * 3600 }))
     }),
   )
 
-seeded("a store login signed in again with the pool's command takes the request held for a sign-in within a minute, with no other word to the pool", ({ seed, expect }) =>
-  Effect.gen(function* () {
-    const accounts = Provider.accounts(seed, ["alpha", "beta"])
-    const world = World.make({
-      seed,
-      sendRefusal: true,
-      script: () => World.say(""),
-      anthropic: {
-        accounts,
-        // Every refresh token the store holds now is refused: each login needs a new sign-in.
-        token: () => ({ kind: "rejected" }),
-        script: ({ body }) => {
-          const tools = body["tools"]
-          if (Array.isArray(tools) && tools.length > 0) return { kind: "ok", text: "Hello after the sign-in." }
-          return { kind: "ok", text: "Greeting" }
-        },
+seeded("a store login signed in again with the pool's command takes the request held for a sign-in within a minute, with no other word to the pool", ({ seed, expect }) => {
+  const accounts = Provider.accounts(seed, ["alpha", "beta"])
+  const world = World.make({
+    seed,
+    sendRefusal: true,
+    script: () => World.say(""),
+    anthropic: {
+      accounts,
+      // Every refresh token the store holds now is refused: each login needs a new sign-in.
+      token: () => ({ kind: "rejected" }),
+      script: ({ body }) => {
+        const tools = body["tools"]
+        if (Array.isArray(tools) && tools.length > 0) return { kind: "ok", text: "Hello after the sign-in." }
+        return { kind: "ok", text: "Greeting" }
       },
-    })
+    },
+  })
+  // The token endpoint and randomness the pool's sign-in command runs on, for the whole test.
+  const command = Layer.mergeAll(SecureRandom.layerWebCrypto, Layer.succeed(HttpClient.HttpClient, codeEndpoint(world.provider, "alpha")))
+  return Effect.gen(function* () {
     const slots = MemorySlots.make()
     expired(slots, "alpha", accounts.alpha)
     expired(slots, "beta", accounts.beta)
@@ -91,12 +95,13 @@ seeded("a store login signed in again with the pool's command takes the request 
     expect(world.sessions.get(session)?.running).toBe(true)
     expect(world.messages(session).filter((message) => message.type === "error")).toEqual([])
     expect(sent()).toEqual([])
+    // The pool's own held answer says it is held, for a sign-in, on the turn's Step.
+    const held = Schema.decodeUnknownSync(HeldSendAnswer)(yield* world.rpc(POOL, "heldSend", { sessionID: session }))
+    expect(held).toMatchObject({ state: "held", hold: { sessionID: session, signIn: true, stepID: expect.any(String) } })
 
     // The owner signs alpha in again with the pool's command.
-    const command = new StoreSource({ dir: STORE, tokenURL: TOKEN_URL, ...stores.source })
-    const code = yield* run(command, Option.some("alpha"), owner(), { tokenURL: TOKEN_URL }).pipe(
-      Effect.provide(Layer.mergeAll(SecureRandom.layerWebCrypto, Layer.succeed(HttpClient.HttpClient, codeEndpoint(world.provider(), "alpha")))),
-    )
+    const store = new StoreSource({ dir: STORE, tokenURL: TOKEN_URL, ...stores.source })
+    const code = yield* run(store, Option.some("alpha"), owner(), { tokenURL: TOKEN_URL })
     expect(code).toBe(0)
     const signedInAt = world.now()
 
@@ -107,5 +112,5 @@ seeded("a store login signed in again with the pool's command takes the request 
     expect(sent().map((request) => [request.account, request.status])).toEqual([["alpha", 200]])
     // Within one recheck of the held Step.
     expect(sent()[0]!.at - signedInAt).toBeLessThanOrEqual(MINUTE)
-  }),
-)
+  }).pipe(Effect.provide(command))
+})

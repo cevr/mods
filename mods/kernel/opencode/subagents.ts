@@ -26,7 +26,7 @@ import { type Plugin, Tool } from "@opencode/plugin/effect"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import type { SessionID as HostSessionID } from "@opencode/schema/session-id"
 import { DateTime, Effect, Match, Option, Schema } from "effect"
-import type { Observation, Phase } from "../child-lifecycle.ts"
+import { Diagnostic, type Observation, Phase, signInHold } from "../child-lifecycle.ts"
 import { Listed, make, type Host, type Session, type Subagents, type View } from "../subagents.ts"
 import type { ChildLifecycle } from "./child-lifecycle.ts"
 
@@ -176,6 +176,11 @@ const phaseOf = Match.type<Phase>().pipe(Match.tagsExhaustive({
     return "unknown (no current settlement)"
   },
   Running: () => "running",
+  // What holds it, as a held start reads: a sign-in, else until when; the pool's words follow the line.
+  Held: ({ reason, until }) => {
+    if (signInHold(reason)) return "held: sign-in"
+    return `held: rate limit${timed("until", Option.some(until))}`
+  },
   Settled: ({ outcome, cause }) => {
     if (cause === "Unknown") return `settled: ${outcome}`
     return `settled: ${outcome} (${cause})`
@@ -185,6 +190,7 @@ const phaseOf = Match.type<Phase>().pipe(Match.tagsExhaustive({
 const diagnosticOf = Match.type<NonNullable<Observation["diagnostic"]>>().pipe(Match.tagsExhaustive({
   StepError: ({ cause }) => `step ended in error (${cause})`,
   RetryScheduled: ({ cause, attempt }) => `host scheduled retry ${attempt} (${cause})`,
+  Held: ({ reason }) => reason,
 }))
 export const observedPhase = (view: Observation) => {
   if (view.basis !== "as-of-last-observation") return phaseOf(view.phase)
@@ -213,7 +219,9 @@ const phaseOfView = (view: View) => (observation: Observation) => {
 /** One subagent as the model reads it: its sessionID, state, agent and description, what the call did. */
 const lineOf = (view: View) => {
   const observation = Option.fromUndefinedOr(view.observation)
-  const step = Option.getOrElse(Option.map(Option.flatMap(observation, (value) => Option.fromUndefinedOr(value.diagnostic)), diagnosticOf), () => "")
+  // A held one says the holder's words (the pool's: why, and what clears it) where a diagnostic would be.
+  const held = Option.flatMap(observation, ({ phase }) => Option.map(Option.liftPredicate(phase, Phase.guards.Held), ({ reason, until }) => Diagnostic.cases.Held.make({ reason, at: until })))
+  const step = Option.getOrElse(Option.map(Option.orElse(Option.flatMap(observation, (value) => Option.fromUndefinedOr(value.diagnostic)), () => held), diagnosticOf), () => "")
   const phase = Option.getOrElse(Option.map(observation, phaseOfView(view)), () => view.state)
   return [`${view.sessionID} ${phase} (${view.agent}: ${view.description})`, step, view.note].filter((part) => part !== "").join(": ")
 }

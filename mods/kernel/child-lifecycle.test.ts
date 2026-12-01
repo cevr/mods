@@ -203,3 +203,29 @@ test("a shell an earlier server left marked running never shadows one this serve
   expect(present(after, snap(), 2)).toMatchObject({ phase: Phase.cases.Continuing.make({ on: "Shell" }), basis: "current" })
   expect(present(inLifetime(after, 2, Fact.cases.ShellRemoved.make({ child, parent, id: "sh_new" })), snap(), 2).basis).toBe("as-of-last-observation")
 })
+
+const SIGN_IN = "dotfiles-opencode.pool: every pool account needs a new sign-in (store:a). Sign in to them again"
+const held = (seq: number, reason = SIGN_IN, at = 9_000): Fact => Fact.cases.Diagnostic.make({
+  child, parent, note: { point: point(seq), diagnostic: Diagnostic.cases.Held.make({ reason, at }) },
+})
+
+test("a running child whose Step the pool holds reads as held, with the pool's reason and when it asks again", () => {
+  const state = [start(1), held(2)].reduce(evolve, initial(child, parent))
+  expect(observe(state, snap({ running: true }), true).phase).toEqual(Phase.cases.Held.make({ reason: SIGN_IN, until: 9_000 }))
+  expect(observe(state, snap({ running: true }), true)).not.toHaveProperty("diagnostic")
+})
+
+test("the host starting the next Step ends the hold", () => {
+  const state = [start(1), held(2), Fact.cases.Stepped.make({ child, parent, seq: 3 })].reduce(evolve, initial(child, parent))
+  expect(observe(state, snap({ running: true }), true).phase).toEqual(Phase.cases.Running.make({}))
+})
+
+test("a Step held again after a step start reads as held again", () => {
+  const state = [start(1), held(2), Fact.cases.Stepped.make({ child, parent, seq: 3 }), held(4, SIGN_IN, 9_060)].reduce(evolve, initial(child, parent))
+  expect(observe(state, snap({ running: true }), true).phase).toEqual(Phase.cases.Held.make({ reason: SIGN_IN, until: 9_060 }))
+})
+
+test("a hold before the run started is not this run's", () => {
+  const state = [held(1), start(2)].reduce(evolve, initial(child, parent))
+  expect(observe(state, snap({ running: true }), true).phase).toEqual(Phase.cases.Running.make({}))
+})

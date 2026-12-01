@@ -584,7 +584,8 @@ const launchStatus = (observation: Observation): LaunchStatus => {
   if (observation.basis !== "current") return "unknown"
   switch (observation.phase._tag) {
     case "Settled": return "completed"
-    case "Latched": return "latched"
+    case "Latched":
+    case "Held": return "latched"
     case "Unknown": return "unknown"
     case "Running":
     case "Recovering":

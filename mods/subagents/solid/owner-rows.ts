@@ -39,6 +39,8 @@ export const rowView = ({ child, mark, observation, at, attention }: OwnerAnswer
   }
   const lifecycle = Match.value(observation.phase).pipe(Match.tagsExhaustive({
     Latched: (): Lifecycle => ({ ...common, kind: "latched" }),
+    // A Step the pool holds reads as a held start does: latched, its hold the pool's reason until it opens.
+    Held: (): Lifecycle => ({ ...common, kind: "latched" }),
     Running: (): Lifecycle => {
       if (attention) return { ...common, kind: "blocked", waitingOn: attention }
       return { ...common, kind: "running" }
@@ -56,6 +58,7 @@ export const rowView = ({ child, mark, observation, at, attention }: OwnerAnswer
     },
   }))
   if (mark._tag === "Readable") return { child, lifecycle, latch: mark.mark }
+  if (observation.phase._tag === "Held") return { child, lifecycle, latch: { hold: "pool", reason: observation.phase.reason, opensAt: observation.phase.until, at } }
   return { child, lifecycle }
 }
 

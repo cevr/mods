@@ -1,11 +1,15 @@
 import { Clock, DateTime, Duration, Effect, Option, Schema } from "effect"
 import { formatNotificationTime } from "@dotfiles/decider/notification-time"
+import { signInHold } from "@dotfiles/decider/hold-reason"
 import { HoldReason } from "./pace.ts"
 
 export interface SendHold {
   readonly reason: string
   readonly until: number
 }
+
+/** Whether a hold's words are a sign-in's: the one rule its readers share (decider/hold-reason.ts). */
+export { signInHold }
 
 export const HeldSend = Schema.Struct({
   sessionID: Schema.String,
@@ -14,6 +18,8 @@ export const HeldSend = Schema.Struct({
   model: Schema.optionalKey(Schema.String),
   reasonCode: HoldReason,
   retryAt: Schema.Finite,
+  // Held for a new sign-in (decider/hold-reason.ts): only a sign-in clears it; `retryAt` is when the pool asks again.
+  signIn: Schema.optionalKey(Schema.Literal(true)),
   // The interim wake's own fields (mods/pool/hold-wake.ts): the held subagent's parent, when it looks at the row
   // again, how many deliveries failed, when the host took its wake, and when its parent took the word that it will
   // not be woken. `retryAt` stays the time the hold named.

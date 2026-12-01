@@ -163,6 +163,27 @@ describe("agy workers", () => {
   )
 
   effectTest(
+    "a login signed in again in another process takes the held worker within one minute, with no word to the server",
+    run([done("ok", 1, 1)], (workers, seen, gate) =>
+      Effect.gen(function* () {
+        yield* Deferred.succeed(gate, true)
+        yield* Ref.set(seen.usage, new Map([["main", UsageRead.cases.SignedOut.make({})]]))
+        yield* workers.start(START)
+        yield* settle(Effect.map(workers.list("ses_parent"), (rows) => rows.some((row) => row.note.includes("needs a sign-in"))))
+        // Two minutes on, still signed out: the start stays held.
+        yield* TestClock.adjust(Duration.minutes(2))
+        expect(yield* Ref.get(seen.homes)).toEqual([])
+        // bun cmd/pool/signin.ts agy:main signs it in; the server is told nothing.
+        yield* Ref.set(seen.usage, new Map([["main", UsageRead.cases.Read.make({ windows: [{ group: "Gemini Models", span: "5h", used: 0.1 }] })]]))
+        yield* TestClock.adjust(Duration.minutes(1))
+        yield* settle(Effect.map(Ref.get(seen.homes), (homes) => homes.length === 1))
+        expect(yield* Ref.get(seen.homes)).toEqual([homeOf("main")])
+      }),
+    ),
+    hangGuard("in-memory"),
+  )
+
+  effectTest(
     "a home agy finds signed out holds that login and places the worker on another",
     run([done("ok", 1, 1)], (workers, seen, gate) =>
       Effect.gen(function* () {

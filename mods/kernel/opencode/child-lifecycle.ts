@@ -1,6 +1,6 @@
 import type { Plugin } from "@opencode/plugin/effect"
 import { Array as Arr, DateTime, Effect, Match, Option, Order, Predicate, Ref, Result, Schema, Semaphore, Stream, type Types } from "effect"
-import { Diagnostic, Fact, Hold, Phase, Terminal, Undetermined, decide, evolve, executionActive, forIncarnation, initial, needsPositions, present, Projection, workEvidence, type Cause, type Snapshot, type WorkEvidence } from "../child-lifecycle.ts"
+import { Diagnostic, Fact, Hold, Phase, Terminal, Undetermined, decide, evolve, executionActive, forIncarnation, initial, endsHold, needsPositions, present, Projection, workEvidence, type Cause, type Snapshot, type WorkEvidence } from "../child-lifecycle.ts"
 import { RowFact } from "../child-row.ts"
 import { Observation } from "../child-lifecycle.ts"
 import { readMark, MarkRead } from "../../wake/latch.ts"
@@ -26,7 +26,7 @@ const Position = {
 const Coordinates = { aggregateID: Schema.String, seq: Schema.Int }
 const Durable = { ...Position, durable: Schema.Struct({ ...Coordinates, version: Schema.Literal(1) }) }
 const Session = { sessionID: Schema.String }
-const ErrorType = Schema.Struct({ type: Schema.String })
+const ErrorType = Schema.Struct({ type: Schema.String, message: Schema.optionalKey(Schema.String) })
 const ExecutionEvent = Schema.Union([
   Schema.Struct({ ...Durable, type: Schema.Literal("session.execution.started"), data: Schema.Struct(Session) }),
   Schema.Struct({ ...Durable, type: Schema.Literal("session.execution.succeeded"), data: Schema.Struct(Session) }),
@@ -155,7 +155,11 @@ export const executionFact = (
   const note = (diagnostic: typeof Diagnostic.Type) => Fact.cases.Diagnostic.make({ child, parent, note: { point, diagnostic } })
   return Match.value(event).pipe(Match.discriminatorsExhaustive("type")({
     "session.step.failed": ({ data }) => note(Diagnostic.cases.StepError.make({ cause: causeOf(data.error.type) })),
-    "session.retry.scheduled": ({ data }) => note(Diagnostic.cases.RetryScheduled.make({ at: data.at, attempt: data.attempt, cause: causeOf(data.error.type) })),
+    // A Step the host holds unsent on a plugin's word (the pool's hold) is a hold with its reason, not a retry of a failure.
+    "session.retry.scheduled": ({ data }) => note(Match.value(data.error.type).pipe(
+      Match.when("route.deferred", () => Diagnostic.cases.Held.make({ reason: Option.getOrElse(Option.fromUndefinedOr(data.error.message), () => ""), at: data.at })),
+      Match.orElse(() => Diagnostic.cases.RetryScheduled.make({ at: data.at, attempt: data.attempt, cause: causeOf(data.error.type) })),
+    )),
     "session.execution.started": () => execution(),
     "session.execution.succeeded": () => execution(Terminal.cases.Ended.make({ outcome: "succeeded", cause: "Unknown" })),
     "session.execution.failed": ({ data }) => execution(Terminal.cases.Ended.make({ outcome: "failed", cause: causeOf(data.error.type) })),
@@ -443,8 +447,11 @@ export const make = Effect.fn("ChildLifecycle.make")(function* (ctx: Plugin.Cont
     if (!type.startsWith("session.") || Known.has(type) || data.sessionID !== durable.aggregateID) return
     if (location && !sameLocation(location, ctx.location)) return
     const prior = yield* stored(data.sessionID)
-    if (Option.isNone(prior) || !needsPositions(prior.value)) return
+    if (Option.isNone(prior)) return
     const { child, parent } = prior.value
+    // The host started a Step after one it held: the hold is over, and the rows say so (`record` announces it).
+    if (type === "session.step.started" && endsHold(prior.value, durable.seq)) return yield* record(child, parent, Fact.cases.Stepped.make({ child, parent, seq: durable.seq }))
+    if (!needsPositions(prior.value)) return
     const next = evolve(prior.value, Fact.cases.Position.make({ child, parent, seq: durable.seq }))
     if (next !== prior.value) yield* save(prior.value, next)
   })

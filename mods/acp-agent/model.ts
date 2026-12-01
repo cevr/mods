@@ -8,13 +8,14 @@
 // worker until the reset, then it goes on. A login whose home turns out to
 // have no sign-in is held for one, and the worker is placed again.
 //
-// Each login's `/usage` is read at most every READ_EVERY_MS, and once more at
-// once after a turn used up its quota. A reading is kept in memory, and the
+// Each login's `/usage` is read at most every READ_EVERY_MS (one that needs a
+// sign-in every SIGN_IN_TICK_MS), and once more at once after a turn used up
+// its quota. A reading is kept in memory, and the
 // pool's report and panel answer from it without waiting.
 import { Array as Arr, Clock, Context, Deferred, Duration, Effect, Exit, FiberMap, FiberSet, Layer, Option, Ref, Schema, Semaphore } from "effect"
 import { KNOWLTON, type Place } from "@dotfiles/decider/sabbath"
 import { admit, Admission, QUOTA_RECHECK_MS } from "./admission.ts"
-import { type Account, accountsOf, type Login, pacedGroup, READ_EVERY_MS, reportLines, type Window } from "./logins.ts"
+import { type Account, accountsOf, type Login, pacedGroup, READ_EVERY_MS, reportLines, SIGN_IN_TICK_MS, type Window } from "./logins.ts"
 import { type AgentFailed, AgyCli, Agents, Cells, EvenPace, type Conversation, LoginHomes, PoolQuota, Sessions, type SessionFailed, type TurnEnd, UsageLog, UsageRead } from "./service.ts"
 import type { Call, Reply } from "./spool.ts"
 import { Outcome, outcomeOf, tokensOf } from "./turn.ts"
@@ -159,7 +160,9 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
               Effect.gen(function* () {
                 const now = yield* Clock.currentTimeMillis
                 const was = Option.getOrElse(Option.fromUndefinedOr((yield* Ref.get(known)).get(label)), () => UNKNOWN)
-                const due = Option.contains(force, label) || Option.match(was.attempted, { onNone: () => true, onSome: (at) => now - at >= READ_EVERY_MS })
+                // One that needs a sign-in is read every tick: a sign-in made in another process tells nothing else.
+                const every = Option.getOrElse(Option.liftPredicate(SIGN_IN_TICK_MS, () => was.signedOut), () => READ_EVERY_MS)
+                const due = Option.contains(force, label) || Option.match(was.attempted, { onNone: () => true, onSome: (at) => now - at >= every })
                 if (!due) return
                 yield* know(label, (known) => ({ ...known, attempted: Option.some(now) }))
                 const read = yield* cli.usage(homes.home(label))

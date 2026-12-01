@@ -136,7 +136,7 @@ import { FetchHttpClient } from "effect/http"
 import { type AccountsHeld, heldMessage, PoolId } from "@dotfiles/opencode-pool/account-pool"
 import * as HoldWake from "@dotfiles/opencode-pool/hold-wake"
 import { type HoldReason, type Pace, RequestHeld, requestHeldMessage, storeHeld, nextRetryAt } from "@dotfiles/opencode-pool/pace"
-import { deferRoute, HeldSend, refuseSend, type SendHold, sendHoldMessage, stepIDOf, untilAdmitted, waitsInHook } from "@dotfiles/opencode-pool/refuse"
+import { deferRoute, HeldSend, refuseSend, type SendHold, sendHoldMessage, signInHold, stepIDOf, untilAdmitted, waitsInHook } from "@dotfiles/opencode-pool/refuse"
 import { HANDOFF_HEADER, HOLD_STORE_RETRY_MS, Handoff, HandoffInput, sentPlacementOf } from "@dotfiles/opencode-pool/handoff"
 import { CACHE_LIFE_MS, ttlMs, ttlOf } from "@dotfiles/opencode-pool/accounts"
 import { OUTAGE_AFTER_MS } from "@dotfiles/opencode-pool/alerts"
@@ -271,6 +271,7 @@ const publicHeldSend = (hold: HeldSend): HeldSend => HeldSend.make({
   reasonCode: hold.reasonCode,
   retryAt: hold.retryAt,
   ...Option.match(Option.fromUndefinedOr(hold.stepID), { onNone: () => ({}), onSome: (stepID) => ({ stepID }) }),
+  ...Option.match(Option.fromUndefinedOr(hold.signIn), { onNone: () => ({}), onSome: (signIn) => ({ signIn }) }),
 })
 
 const wakeBellsKey = Symbol.for("dotfiles-opencode.pool.hold-wake-bells")
@@ -766,6 +767,7 @@ export const make = <R = never,>(
           ...Option.match(Option.fromUndefinedOr(scope.model), { onNone: () => ({}), onSome: (model) => ({ model }) }),
           ...Option.match(parent, { onNone: () => ({}), onSome: (parentID) => ({ parentID }) }),
           ...Option.match(Option.liftPredicate(true as const, () => orchestrating), { onNone: () => ({}), onSome: (orchestrator) => ({ orchestrator }) }),
+          ...Option.match(Option.liftPredicate(true as const, () => signInHold(reason)), { onNone: () => ({}), onSome: (signIn) => ({ signIn }) }),
         })
         if (scope.kind !== "primary") return { ...hold, reason }
         // A session the pool wakes reads that it resumes by itself.

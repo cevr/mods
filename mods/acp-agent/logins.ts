@@ -23,6 +23,13 @@ export const READ_EVERY_MS = 5 * 60_000
 /** A sign-in hold is looked at again this often, as the pool's sign-in holds are (an appointment, not a retry). */
 export const SIGN_IN_RECHECK_MS = 5 * 60_000
 
+/**
+ * A login that needs a sign-in is read again this often while a worker waits on it, and a worker held for a sign-in
+ * looks again as often: a sign-in made with `bun cmd/pool/signin.ts agy:<label>` (another process, which tells
+ * the server nothing) is used within this tick.
+ */
+export const SIGN_IN_TICK_MS = 60_000
+
 /** The windows agy's `/usage` names. */
 export const Span = Schema.Literals(["weekly", "5h"])
 export type Span = typeof Span.Type
@@ -140,7 +147,7 @@ export const place = (logins: ReadonlyArray<Login>, now: number, pace: Pace): Pl
   if (logins.length === 0) return held("no-login", "no agy login yet: add one with `bun cmd/pool/signin.ts agy:<label>`.", Option.none())
   const signedIn = logins.filter((login) => !login.signedOut)
   if (signedIn.length === 0)
-    return held("sign-in", `every agy login needs a sign-in (${logins.map((login) => login.label).join(", ")}): \`bun cmd/pool/signin.ts\`.`, Option.some(now + SIGN_IN_RECHECK_MS))
+    return held("sign-in", `every agy login needs a sign-in (${logins.map((login) => login.label).join(", ")}): \`bun cmd/pool/signin.ts\`.`, Option.some(now + SIGN_IN_TICK_MS))
   const open = signedIn.filter((login) => Option.isNone(fullUntil(login, now)))
   if (open.length === 0) {
     const until = Math.min(...signedIn.flatMap((login) => Option.toArray(fullUntil(login, now))))

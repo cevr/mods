@@ -1,5 +1,9 @@
 import { Match, Option, Schema } from "effect"
 import { RowFact } from "./child-row.ts"
+import { signInHold } from "@dotfiles/decider/hold-reason"
+
+/** The one rule that a hold is a sign-in's (decider/hold-reason.ts), for the readers of a child's hold. */
+export { signInHold }
 
 const Outcome = Schema.Literals(["succeeded", "failed", "interrupted"])
 export type Outcome = typeof Outcome.Type
@@ -13,6 +17,8 @@ type Point = typeof Point.Type
 export const Diagnostic = Schema.TaggedUnion({
   StepError: { cause: Cause },
   RetryScheduled: { cause: Cause, attempt: Schema.Int, at: Schema.Finite },
+  // The host holds the Step unsent until `at` on a plugin's word (a route deferral or a refused send: the pool's hold), for `reason`.
+  Held: { reason: Schema.String, at: Schema.Finite },
 })
 type Diagnostic = typeof Diagnostic.Type
 
@@ -37,6 +43,8 @@ export const Phase = Schema.TaggedUnion({
   Unknown: { reason: Schema.optionalKey(Undetermined) },
   Latched: { hold: Hold, recheckAt: Schema.optionalKey(Schema.Finite), opensAt: Schema.optionalKey(Schema.Finite) },
   Running: {},
+  // Running, its Step held unsent by a plugin (the pool) until `until`, for `reason`: it waits, it does not work.
+  Held: { reason: Schema.String, until: Schema.Finite },
   Continuing: { on: Schema.Literals(["Shell", "Child", "Wake"]) },
   Recovering: {},
   Settled: { outcome: Outcome, cause: Cause, terminal: Schema.optionalKey(Point) },
@@ -111,6 +119,8 @@ export const Projection = Schema.Struct({
   prefix: Schema.optionalKey(Prefix),
   uncertainInput: Schema.optionalKey(Schema.Struct({ seq: Schema.Int, ...Seen })),
   noted: Schema.optionalKey(Schema.Struct({ ...Noted.fields, ...Seen })),
+  /** The newest Step the host started after a held one (its sequence): the hold `noted` before it is over. */
+  stepped: Schema.optionalKey(Schema.Int),
   sampled: Schema.optionalKey(Schema.String),
 })
 export type Projection = typeof Projection.Type
@@ -141,6 +151,8 @@ export const Fact = Schema.TaggedUnion({
     event: Schema.optionalKey(Schema.String) },
   Inbox: { ...Owner, id: Schema.String, seq: Schema.Int, shellID: Schema.optionalKey(Schema.String), disposition: Disposition },
   Position: { ...Owner, seq: Schema.Int },
+  // The host started a Step: one it held before goes out now (or is held again, a newer note).
+  Stepped: { ...Owner, seq: Schema.Int },
 })
 export type Fact = typeof Fact.Type
 
@@ -363,6 +375,7 @@ const withInbox = (state: Projection, fact: typeof Fact.cases.Inbox.Type, stamp:
 const positionOf = (fact: Fact) => Match.value(fact).pipe(Match.tags({
   Inbox: ({ seq }) => Option.some(seq),
   Position: ({ seq }) => Option.some(seq),
+  Stepped: ({ seq }) => Option.some(seq),
   Execution: ({ segment }) => Option.some(segment.point.seq),
   Diagnostic: ({ note }) => Option.some(note.point.seq),
 }), Match.orElse(() => Option.none<number>()))
@@ -399,6 +412,10 @@ export const evolve = (state: Projection, fact: Fact & Stamp): Projection => {
     Attention: (attention) => withAttention(state, attention, stamp),
     Inbox: (input) => withInbox(state, input, stamp),
     Position: () => state,
+    Stepped: ({ seq }) => Option.match(heldNote(state), {
+      onNone: () => state,
+      onSome: (held) => Option.match(Option.liftPredicate(seq, (at) => at > held.point.seq), { onNone: () => state, onSome: (stepped) => ({ ...state, rev: state.rev + 1, stepped }) }),
+    }),
     Diagnostic: ({ note }) => {
       if (note.point.seq <= pointSeq(state.noted?.point)) return state
       return { ...state, rev: state.rev + 1, noted: { ...note, ...stamp } }
@@ -476,6 +493,26 @@ export const rowFactOf = (state: Projection, snapshot: Snapshot): RowFact => {
   return RowFact.cases.NoFact.make({})
 }
 
+/**
+ * The run's Step the host holds unsent now, on a plugin's word (the pool's hold): the newest note, a `Held` one, of
+ * this run (after its start), and no Step started since. None once the host starts a Step again.
+ */
+const heldNote = (state: Projection) =>
+  Option.flatMap(Option.fromUndefinedOr(state.noted), (noted) =>
+    Option.flatMap(Option.liftPredicate(noted.diagnostic, Diagnostic.guards.Held), (held) =>
+      Option.liftPredicate({ point: noted.point, seenIn: noted.seenIn, reason: held.reason, at: held.at }, ({ point }) =>
+        point.seq > pointSeq(state.start) && point.seq > Option.getOrElse(Option.fromUndefinedOr(state.stepped), () => -1))))
+
+/** Whether the host starting a Step at `seq` ends a hold the child's Step is under. */
+export const endsHold = (state: Projection, seq: number) => Option.exists(heldNote(state), (held) => seq > held.point.seq)
+
+/** A running child whose Step is held reads as held, with the hold's reason and end, witnessed by the note too. */
+const heldIn = (state: Projection, claimed: ReturnType<typeof claim>, applicable: boolean) =>
+  Option.match(Option.filter(heldNote(state), () => applicable && claimed.phase._tag === "Running"), {
+    onNone: () => claimed,
+    onSome: (held) => claim(Phase.cases.Held.make({ reason: held.reason, until: held.at }), ...claimed.facts, evidence("execution", held.point.id, held)),
+  })
+
 /** Compatibility projection for callers which do not carry an activation. */
 export const observe = (state: Projection, snapshot: Snapshot, current: boolean): Observation => {
   const { start, noted } = state
@@ -486,8 +523,8 @@ export const observe = (state: Projection, snapshot: Snapshot, current: boolean)
     version: 1 as const,
     child: state.child,
     revision: state.rev,
-    phase: phaseOf(state, available, applicable,
-      Option.map(Option.fromUndefinedOr(snapshot.background), (kind) => ({ kind, facts: [] })), {}).phase,
+    phase: heldIn(state, phaseOf(state, available, applicable,
+      Option.map(Option.fromUndefinedOr(snapshot.background), (kind) => ({ kind, facts: [] })), {}), applicable).phase,
   }
   if (!applicable) return base
   const inRun = noted && noted.point.seq > pointSeq(start) && base.phase._tag !== "Settled"
@@ -497,7 +534,7 @@ export const observe = (state: Projection, snapshot: Snapshot, current: boolean)
 /** Phase and its witnesses are decided together; the wire exposes only the derived basis. */
 export const decide = (state: Projection, snapshot: Snapshot, activation: number, background = workEvidence(state, Option.some(activation))) => {
   const superseded = snapshotIsNewer(state, snapshot)
-  const result = phaseOf(state, snapshot, !superseded && Boolean(state.segment), Option.filter(background, () => !superseded), { seenIn: activation })
+  const result = heldIn(state, phaseOf(state, snapshot, !superseded && Boolean(state.segment), Option.filter(background, () => !superseded), { seenIn: activation }), !superseded)
   const attention = entries(state.attention).find(([, item]) => item.open)
   if (result.phase._tag !== "Running" || !attention) return result
   return { ...result, facts: [...result.facts, attentionEvidence(attention[0], attention[1])] }
@@ -520,8 +557,9 @@ const startFields = (start?: Point) => {
   if (start) return { started: { id: start.id, seq: start.seq, at: start.at } }
   return {}
 }
+// A held Step is the phase (`Held`), not a diagnostic beside it.
 const diagnosticFields = (noted?: typeof Noted.Type, inRun?: boolean) => {
-  if (noted && inRun) return { diagnostic: noted.diagnostic }
+  if (noted && inRun && noted.diagnostic._tag !== "Held") return { diagnostic: noted.diagnostic }
   return {}
 }
 

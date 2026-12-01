@@ -4,7 +4,7 @@ import { describe, expect } from "bun:test"
 import type { Plugin } from "@opencode/plugin/effect"
 import { DateTime, Effect, Match, Option, Order, Predicate, Queue, Schema, Stream } from "effect"
 import { it } from "effect-bun-test"
-import { Fact, Projection, Terminal, decide, evolve, executionActive, forIncarnation, initial, present, workEvidence, type Snapshot, type WorkEvidence } from "../child-lifecycle.ts"
+import { Diagnostic, Fact, Phase, Projection, Terminal, decide, evolve, executionActive, forIncarnation, initial, present, workEvidence, type Snapshot, type WorkEvidence } from "../child-lifecycle.ts"
 import { make } from "./child-lifecycle.ts"
 
 const DIRECTORY = "/nonexistent/loop-probe-x"
@@ -211,6 +211,40 @@ const random = (seed: number) => {
     return state % below
   }
 }
+
+describe("a child's Step the host holds on the pool's word", () => {
+  const SIGN_IN = "dotfiles-opencode.pool: every pool account needs a new sign-in (store:a). Sign in to them again"
+  const event = (id: string, seq: number, type: string, data: Readonly<Record<string, Schema.Json>>) => ({
+    id, created: 40 + seq, type, location: { directory: DIRECTORY },
+    durable: { aggregateID: "ses_held", seq, version: 1 }, data: { sessionID: "ses_held", ...data },
+  })
+
+  it.effect("reads held with the pool's reason, and running again once the host starts its next Step", () =>
+    Effect.scoped(Effect.gen(function* () {
+      const world = host()
+      world.sessions.set(ROOT, { id: ROOT, parentID: "", created: 1, busy: Option.none(), idle: Option.none() })
+      world.add("ses_held", ROOT, "running", 5)
+      const { fold, row } = yield* start(world)
+      yield* fold(event("evt_hold", 2, "session.retry.scheduled", { attempt: 2, at: 9_000, error: { type: "route.deferred", message: SIGN_IN } }))
+      expect((yield* row("ses_held")).phase).toEqual(Phase.cases.Held.make({ reason: SIGN_IN, until: 9_000 }))
+      yield* fold(event("evt_step", 3, "session.step.started", {}))
+      expect((yield* row("ses_held")).phase).toEqual(Phase.cases.Running.make({}))
+    })),
+  )
+
+  it.effect("a retry of a failed request stays a retry, not a hold", () =>
+    Effect.scoped(Effect.gen(function* () {
+      const world = host()
+      world.sessions.set(ROOT, { id: ROOT, parentID: "", created: 1, busy: Option.none(), idle: Option.none() })
+      world.add("ses_held", ROOT, "running", 5)
+      const { fold, row } = yield* start(world)
+      yield* fold(event("evt_retry", 2, "session.retry.scheduled", { attempt: 2, at: 9_000, error: { type: "provider.rate-limit", message: "429" } }))
+      const retried = yield* row("ses_held")
+      expect(retried.phase).toEqual(Phase.cases.Running.make({}))
+      expect(retried.diagnostic).toMatchObject(Diagnostic.cases.RetryScheduled.make({ cause: "Transient", attempt: 2, at: 9_000 }))
+    })),
+  )
+})
 
 describe("a child's row", () => {
   it.effect("costs no scan and one session read per idle child, whatever the number of stored records", () =>
