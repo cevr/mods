@@ -13,7 +13,7 @@
 // keys) shows them, the worker as `done`. The dock keeps its height through focus,
 // ctrl+o at its row limit and every tab; focus is an underline on the row's name, no ground; no `queued` anywhere;
 // with no subagent the dock's line is not drawn.
-import { Effect, Option } from "effect"
+import { Effect, Option, Schema } from "effect"
 import { journal } from "../../mods/kernel/operations.ts"
 import * as App from "../../sim-tui/app.ts"
 import { called, MODEL_REF, type Model, stall, subagent, text } from "../../sim-tui/server.ts"
@@ -40,16 +40,18 @@ const AGENTS = [
   ...Array.from({ length: 6 }, (_, at) => ({ id: `call_g${at}`, agent: "general", description: `Explore parser ${at + 1}`, brief: `Brief G${at}.`, says: `reading parser ${at + 1}` })),
 ]
 
-/** The kernel call's metadata for a cell that ran `await tools.work({ action: "land" })`: the journal's own record of it. */
-const cell = journal(() => Effect.void)
-Effect.runSync(
-  cell.around(
+/** The kernel call's metadata for a cell that ran `await tools.work({ action: "land" })`: the journal's own record of it (`landCell`). */
+const cells = new Map<"land", Readonly<Record<string, Schema.Json>>>()
+const landCell = Effect.gen(function* () {
+  const record = journal(() => Effect.void)
+  yield* record.around(
     "work",
     { action: "land" },
     Effect.succeed({ content: "Landed 1 workspace(s) as one push.", metadata: { action: "land", source: "/w/mods", pushed: "abc1234", landed: [{ path: LANE, head: "abc1234" }] } }),
-  ),
-)
-const CELL = JSON.parse(JSON.stringify(cell.metadata()))
+  )
+  const kept = yield* Schema.decodeUnknownEffect(Schema.Record(Schema.String, Schema.Json))(record.metadata())
+  cells.set("land", kept)
+})
 
 const model: Model = ({ text: prompt, step }) => {
   if (prompt === GO)
@@ -60,7 +62,7 @@ const model: Model = ({ text: prompt, step }) => {
   if (prompt === LAND)
     return [
       [
-        called({ id: "call_land", tool: "kernel", input: { code: 'await tools.work({ action: "land" })' }, output: "Landed 1 workspace(s) as one push.", metadata: CELL }),
+        called({ id: "call_land", tool: "kernel", input: { code: 'await tools.work({ action: "land" })' }, output: "Landed 1 workspace(s) as one push.", metadata: Option.getOrElse(Option.fromUndefinedOr(cells.get("land")), () => ({})) }),
         called({ id: "call_direct", tool: "orchestrate", input: { action: "land", units: ["direct-unit"] }, output: "Landed 1 workspace(s) as one push.", metadata: { action: "land", pushed: "def5678", landed: [{ path: DIRECT, head: "def5678" }] } }),
       ],
       [text(LANDED)],
@@ -105,6 +107,7 @@ const play = (seed: number) =>
       yield* tui.type(GO)
       yield* tui.press({ name: "enter" })
       yield* tui.until("the units run", (frame) => has(STARTED)(frame) && has("writing the law")(frame) && has("retired-unit")(frame) && has("direct-unit")(frame))
+      yield* landCell
       yield* tui.type(LAND)
       yield* tui.press({ name: "enter" })
       yield* tui.until("the retired unit landed", (frame) => has(LANDED)(frame) && !has("retired-unit")(frame) && !has("direct-unit")(frame))

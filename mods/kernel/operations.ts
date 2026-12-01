@@ -15,7 +15,7 @@
 // It also keeps when each call started and ended (`spans`), so a cell's
 // overlap can be measured: a cell of two or more calls carries how many it
 // made and the most that ran at once (`concurrency`).
-import { Clock, Effect, Option } from "effect"
+import { Clock, Effect, Option, Schema } from "effect"
 import { readLaunchStatus } from "./launch-status.ts"
 
 /** The metadata key the record is kept under. */
@@ -77,6 +77,9 @@ const textOf = (content: unknown): string => {
     .join("\n")
 }
 
+/** A land's answer (the work and orchestrate tools'): the workspaces it pushed. */
+const decodeLand = Schema.decodeUnknownOption(Schema.Struct({ action: Schema.Literal("land"), landed: Schema.Array(Schema.Struct({ path: Schema.String })) }))
+
 /** The result metadata the transcript reads, bounded. */
 const briefMetadata = (tool: string, metadata: unknown): Record<string, unknown> | undefined => {
   if (!isRecord(metadata)) return undefined
@@ -96,9 +99,10 @@ const briefMetadata = (tool: string, metadata: unknown): Record<string, unknown>
   }
   // A land (the work or orchestrate tool's) keeps the workspaces it pushed: the dock reads a unit landed from them
   // (mods/prime/units.ts `landsOf`), and an orchestrator lands from a cell.
-  if (metadata.action === "land" && Array.isArray(metadata.landed)) {
+  const land = decodeLand(metadata)
+  if (Option.isSome(land)) {
     brief.action = "land"
-    brief.landed = metadata.landed.slice(0, 20).flatMap((each) => (isRecord(each) && typeof each.path === "string" ? [{ path: cut(each.path, MAX_INPUT_CHARS) }] : []))
+    brief.landed = land.value.landed.slice(0, 20).map((each) => ({ path: cut(each.path, MAX_INPUT_CHARS) }))
   }
   if (Array.isArray(metadata.files))
     brief.files = metadata.files.slice(0, 20).flatMap((file) => {

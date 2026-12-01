@@ -15,7 +15,7 @@ const recording = () => {
 }
 
 describe("a kernel call's journal", () => {
-  test("records each call as it starts and ends, retaining its compact metadata and any subagent launch receipt", () => Effect.runPromise(Effect.gen(function* () {
+  test("records each call as it starts and ends, retaining its compact metadata, any subagent launch receipt and a land's pushed workspaces", () => Effect.runPromise(Effect.gen(function* () {
     const { record, published } = recording()
     yield* record.around("shell", { command: "git status", timeout: 5, nested: { no: 1 } }, Effect.succeed({ content: [{ type: "text", text: "clean" }], metadata: { exit: 0, secret: "x" } }))
     expect(published).toEqual([
@@ -31,6 +31,10 @@ describe("a kernel call's journal", () => {
       { sessionID: "ses_r", status: "running" },
       { sessionID: "ses_c", status: "checking" },
     ])
+    // A land keeps the workspaces it pushed: the dock reads a unit landed from them (mods/prime/units.ts).
+    const landed = { action: "land", source: "/w/mods", path: "/w/.work/mods/x", pushed: "abc", landed: [{ path: "/w/.work/mods/x", head: "abc" }] }
+    yield* record.around("work", { action: "land" }, Effect.succeed({ content: "Landed 1 workspace(s)", metadata: landed }))
+    expect(published.at(-1)?.at(-1)?.metadata).toEqual({ action: "land", landed: [{ path: "/w/.work/mods/x" }] })
   })))
 
   test("a shell command moved to the background keeps its shell's ID, which its stop notice names", async () => {
@@ -49,13 +53,6 @@ describe("a kernel call's journal", () => {
       record.around("shell", { command: "sleep 600" }, Effect.succeed({ content: "still running", metadata: { status: "running", shellID: "sh_2", backgrounded: "limit", truncated: false } })),
     )
     expect((record.metadata()[OPERATIONS_KEY] as ReadonlyArray<Operation>)[0]?.metadata).toEqual({ shellID: "sh_2", backgrounded: "limit" })
-  })
-
-  test("a land keeps the workspaces it pushed, which the dock reads a unit landed from", async () => {
-    const { record } = recording()
-    const metadata = { action: "land", source: "/w/mods", path: "/w/.work/mods/x", pushed: "abc", landed: [{ path: "/w/.work/mods/x", head: "abc" }] }
-    await Effect.runPromise(record.around("work", { action: "land" }, Effect.succeed({ content: "Landed 1 workspace(s)", metadata })))
-    expect((record.metadata()[OPERATIONS_KEY] as ReadonlyArray<Operation>)[0]?.metadata).toEqual({ action: "land", landed: [{ path: "/w/.work/mods/x" }] })
   })
 
   test("a shell handle keeps its ID, which tells the row to drop the handle's header line", async () => {
