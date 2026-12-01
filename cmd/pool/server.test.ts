@@ -528,7 +528,7 @@ const start = <R = never,>(
     const idle = (sessionID: string) => emit({ type: "session.execution.succeeded", data: { sessionID } })
     const method = (name: string) => Effect.flatMap(registered(rpc, "dotfiles-opencode.pool"), (handlers) => registered(handlers, name))
     const handoff = Effect.fn("PoolServerTest.handoff")(function* (candidate: string, sessionID = "ses_1", stepID?: string) {
-      return yield* (yield* method("handoff"))({ candidate, sessionID, providerID: "anthropic", kind: "primary", model: model.id, agent: "build", ...(stepID === undefined ? {} : { stepID }) })
+      return yield* (yield* method("handoff"))({ candidate, sessionID, providerID: "anthropic", kind: "primary", model: model.id, agent: "build", ...Option.match(Option.fromUndefinedOr(stepID), { onNone: () => ({}), onSome: (id) => ({ stepID: id }) }) })
     })
     const pace = Effect.fn("PoolServerTest.pace")(function* (providerID: string, sessionID?: string) {
       return (yield* (yield* method("pace"))({ providerID, ...(sessionID === undefined ? {} : { sessionID }) })) as Pace
@@ -709,24 +709,24 @@ describe("a held request latches", () => {
         state.holdAccess.unavailable = true
         expect(yield* plugin.send()).toEqual({ [HANDOFF_HEADER]: "1" })
         expect(yield* plugin.handoff("", "ses_1", "step_1")).toEqual(Handoff.cases.Held.make({ message: STORE_HELD, retryAt: 1000 }))
-        expect((yield* plugin.heldSend("ses_1")) as { readonly state?: string }).toMatchObject({ state: "held" })
+        expect(Schema.decodeUnknownSync(HeldSendAnswer)(yield* plugin.heldSend("ses_1")).state).toBe("held")
         state.holdAccess.unavailable = false
         expect(yield* plugin.handoff("")).toEqual(Handoff.cases.Prepare.make({ credentialID: "cred-a" }))
         expect(yield* plugin.handoff("cred-a")).toEqual(Handoff.cases.Send.make({}))
         expect(state.synthetics).toEqual([])
       })))
 
-  for (const [host, retry] of [["a host with a Step", "true"], ["a host with none", "false"]] as const)
+  for (const [host, retry, startOn] of [["a host with a Step", "true", stepped], ["a host with none", "false", (state: World) => start({ sweepMinutes: 0 }, state, live())]] as const)
     test(`on ${host}, a refusal that leaves every login held answers x-should-retry ${retry}`, () =>
       onTestClock(Effect.gen(function* () {
         const state = world()
         state.integration.connections.set(ANTHROPIC, [CONNECTIONS[0]])
-        const plugin = yield* (retry === "true" ? stepped(state) : start({ sweepMinutes: 0 }, state, live()))
+        const plugin = yield* startOn(state)
         expect(yield* plugin.request()).toBe("cred-a")
         const event = {
           sessionID: "ses_1", agent: "build", model, kind: "primary",
           request: new Request("https://api.anthropic.com/v1/messages"),
-          response: new Response(null, { status: 429, headers: PLAN_LIMIT }),
+          response: new Response("", { status: 429, headers: PLAN_LIMIT }),
         }
         yield* (yield* registered(plugin.hooks, "http.response"))(event)
         expect(event.response.headers.get("x-should-retry")).toBe(retry)

@@ -1,4 +1,4 @@
-import { Clock, DateTime, Duration, Effect, Option, Result, Schema } from "effect"
+import { Clock, DateTime, Duration, Effect, Option, Schema } from "effect"
 import { formatNotificationTime } from "@dotfiles/decider/notification-time"
 import { HoldReason } from "./pace.ts"
 
@@ -65,16 +65,16 @@ export const waitsInHook = (kind: string): boolean => kind === "compaction" || k
 export const HOLD_WAIT_MIN_MS = 1000
 
 /**
- * Asks `ask` until it admits: an answer of `Failure(until)` waits until then (at least `HOLD_WAIT_MIN_MS`) and asks
- * again. The wait is interruptible, so the session's stop ends it.
+ * Asks `ask` until it admits: an answer of some time (held until then) waits until it (at least `HOLD_WAIT_MIN_MS`)
+ * and asks again; none admits. The wait is interruptible, so the session's stop ends it.
  */
-export const untilAdmitted = <A, E, R>(ask: Effect.Effect<Result.Result<A, number>, E, R>): Effect.Effect<A, E, R> =>
+export const untilAdmitted = <E, R>(ask: Effect.Effect<Option.Option<number>, E, R>): Effect.Effect<void, E, R> =>
   Effect.gen(function* () {
-    while (true) {
-      const answer = yield* ask
-      if (Result.isSuccess(answer)) return answer.success
+    let held = yield* ask
+    while (Option.isSome(held)) {
       const now = yield* Clock.currentTimeMillis
-      yield* Effect.sleep(Duration.millis(Math.max(answer.failure - now, HOLD_WAIT_MIN_MS)))
+      yield* Effect.sleep(Duration.millis(Math.max(held.value - now, HOLD_WAIT_MIN_MS)))
+      held = yield* ask
     }
   })
 

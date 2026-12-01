@@ -38,7 +38,9 @@ interface RequestEvent {
   agent?: string
   kind?: string
   model: EventModel
+  step?: { id: string }
   request: Request
+  refuse?: { reason: string; until?: number }
 }
 
 /** An `http.response` event; the hook replaces `response`. */
@@ -412,14 +414,14 @@ describe('a held handoff', () => {
     return fixture
   })
   /** A request of `kind` the pool proposed on `cred` (`step` names the host's Step); none proposes no login. */
-  const requestOf = (kind: string, credential: Option.Option<string>, step: Option.Option<string>) => ({
+  const requestOf = (kind: string, credential: Option.Option<string>, step: Option.Option<string>): RequestEvent => ({
     sessionID: 'ses_held', agent: 'build', kind, model: { providerID: 'anthropic', id: 'claude-haiku-4-5' },
     ...Option.match(step, { onNone: () => ({}), onSome: (id) => ({ step: { id } }) }),
     request: new Request('https://api.anthropic.com/v1/messages', {
       method: 'POST', body: '{}',
       headers: { 'x-opencode-pool-handoff': '1', ...Option.match(credential, { onNone: () => ({}), onSome: (id) => ({ 'x-opencode-credential-id': id }) }) },
     }),
-  }) as RequestEvent & { refuse?: { reason: string; until?: number } }
+  })
 
   effectTest('a primary on a Step is refused before sending, until the hold ends, never failed', Effect.gen(function* () {
     const fixture = yield* held('/scratch/held-primary')

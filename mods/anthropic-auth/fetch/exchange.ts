@@ -148,66 +148,58 @@ export const pooledRequest = (
       kind: event.kind, agent: event.agent, candidate,
       ...Option.match(stepIDOf(event), { onNone: () => ({}), onSome: (stepID) => ({ stepID }) }),
     }).pipe(Effect.map(decodeHandoff), Effect.orElseSucceed(() => Option.none()), Effect.timeoutOption("25 seconds"), Effect.map(Option.flatten))
-    let attempt = 0
-    while (true) {
-      // Sixteen proposals came and went with none sent: held a moment, as an unread store is.
-      if (attempt >= 16) {
-        if (yield* held(unavailable())) return
-        attempt = 0
-        continue
-      }
+    // The pool's new proposal, taken into the headers the next round signs with.
+    const propose = (answer: Extract<Handoff, { readonly _tag: "Prepare" }>) => {
+      headers.set(CREDENTIAL_HEADER, answer.credentialID)
+      Option.match(Option.fromUndefinedOr(answer.cacheTTL), {
+        onNone: () => headers.delete(CACHE_TTL_HEADER),
+        onSome: (ttl) => headers.set(CACHE_TTL_HEADER, ttl),
+      })
+    }
+    // No login proposed (the pool held the proposal, or a held request asks again): the pool places it now. A Send
+    // names no login to send on, so it reads as the pool not answering.
+    const placeAfresh = (owner: RequestPreparation) =>
+      Effect.map(ask(owner.confirm, ""), (answer) => Option.getOrElse(Option.filter(answer, ({ _tag }) => _tag !== "Send"), unavailable))
+    // One round on the proposal in the headers: the pool's answer, the request taken as sent on a Send; none when the
+    // owning plugin changed meanwhile (the round goes again).
+    const round = Effect.fn("pooledRequest.round")(function* (owner: RequestPreparation) {
       const picked = Option.fromNullishOr(headers.get(CREDENTIAL_HEADER))
-      const owner = current()
-      if (Option.isNone(owner)) {
-        if (yield* held(unavailable())) return
-        continue
-      }
-      const { exchange, confirm } = owner.value
-      // No login proposed (the pool held the proposal, or a held request asks again): the pool places it now.
-      if (Option.isNone(picked)) {
-        const placed = Option.getOrElse(yield* ask(confirm, ""), unavailable)
-        if (placed._tag === "Prepare") {
-          headers.set(CREDENTIAL_HEADER, placed.credentialID)
-          if (placed.cacheTTL === undefined) headers.delete(CACHE_TTL_HEADER)
-          else headers.set(CACHE_TTL_HEADER, placed.cacheTTL)
-          attempt++
-          continue
-        }
-        if (yield* held(placed._tag === "Held" ? placed : unavailable())) return
-        continue
-      }
-      attempt++
+      if (Option.isNone(picked)) return Option.some(yield* placeAfresh(owner))
       const prepared = { ...event, request: new Request(original.clone(), { headers }) }
-      yield* onRequest(exchange)(prepared)
-      if (!Option.contains(current(), owner.value)) {
-        exchange.leases.discard(prepared.request)
-        continue
-      }
-      const result = yield* ask(confirm, picked.value)
-      if (!Option.contains(current(), owner.value)) {
-        exchange.leases.discard(prepared.request)
-        continue
-      }
-      const answer = Option.getOrElse(result, unavailable)
-      if (answer._tag === "Held") {
-        exchange.leases.discard(prepared.request)
-        if (yield* held(answer)) return
-        continue
-      }
-      if (answer._tag === "Send") {
-        const cacheTTL = Option.fromNullishOr(headers.get(CACHE_TTL_HEADER))
+      yield* onRequest(owner.exchange)(prepared)
+      const result = yield* Option.match(Option.filter(Option.some(owner), (live) => Option.contains(current(), live)), {
+        onNone: () => Effect.succeed(Option.none<Handoff>()),
+        onSome: (live) => Effect.map(ask(live.confirm, picked.value), (answer) => Option.some(Option.getOrElse(answer, unavailable))),
+      })
+      const answer = Option.filter(result, () => Option.contains(current(), owner))
+      if (Option.exists(answer, ({ _tag }) => _tag === "Send")) {
         rememberSentPlacement(prepared.request, {
           credentialID: picked.value,
-          ...Option.match(cacheTTL, { onNone: () => ({}), onSome: (ttl) => ({ cacheTTL: ttl }) }),
+          ...Option.match(Option.fromNullishOr(headers.get(CACHE_TTL_HEADER)), { onNone: () => ({}), onSome: (ttl) => ({ cacheTTL: ttl }) }),
         })
         event.request = prepared.request
-        return
+        return answer
       }
-      exchange.leases.discard(prepared.request)
-      headers.set(CREDENTIAL_HEADER, answer.credentialID)
-      const ttl = Option.fromUndefinedOr(answer.cacheTTL)
-      if (Option.isSome(ttl)) headers.set(CACHE_TTL_HEADER, ttl.value)
-      else headers.delete(CACHE_TTL_HEADER)
+      owner.exchange.leases.discard(prepared.request)
+      return answer
+    })
+    let attempt = 0
+    while (true) {
+      // No current plugin, or sixteen proposals came and went with none sent: held a moment, as an unread store is.
+      const answer = yield* Option.match(Option.filter(current(), () => attempt < 16), {
+        onNone: () => Effect.succeed(Option.some<Handoff>(unavailable())),
+        onSome: round,
+      })
+      attempt++
+      if (Option.isNone(answer)) continue
+      const decided = answer.value
+      if (decided._tag === "Send") return
+      if (decided._tag === "Prepare") {
+        propose(decided)
+        continue
+      }
+      if (yield* held(decided)) return
+      attempt = 0
     }
   })
 }
