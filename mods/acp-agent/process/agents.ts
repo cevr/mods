@@ -24,7 +24,7 @@ import {
   Update,
 } from "../acp.ts"
 import { AGENT } from "../home.ts"
-import { AgentFailed, Agents, type Conversation, Groups, type TurnEnd, type Where } from "../service.ts"
+import { AgentFailed, Agents, type Conversation, Groups, NeedsSignIn, type TurnEnd, type Where } from "../service.ts"
 
 /** Where agy runs from: its command line, the `--gemini-dir` holding the worker's agent and tool, and its environment. */
 export interface Config {
@@ -34,6 +34,9 @@ export interface Config {
 }
 
 const EMAIL = /[\w.+-]+@[\w-]+\.[\w.]+/g
+
+/** agy's words for a home with no sign-in. */
+const SIGNED_OUT = /authentication required/i
 
 /** Text agy wrote, with any email masked. */
 export const masked = (text: string): string => text.replace(EMAIL, "<email>")
@@ -72,7 +75,7 @@ export const layer = (config: Config) =>
         const outbox = yield* Queue.unbounded<string>()
         const command = ChildProcess.make(config.argv.slice(0, 1).join(""), [...acpArgs(config)], {
           cwd: where.cwd,
-          env: { ...config.env },
+          env: { ...config.env, HOME: where.home },
           extendEnv: true,
           detached: true,
           stdin: Stream.fromQueue(outbox).pipe(Stream.encodeText),
@@ -162,6 +165,13 @@ export const layer = (config: Config) =>
 
         yield* request("initialize", initializeParams).pipe(Effect.flatMap(result))
         const session = yield* request("session/new", { cwd: where.cwd, mcpServers: [] }).pipe(
+          // The login's home has no sign-in agy takes: the login is held for one, which is no failure of the worker's.
+          Effect.tap((message) =>
+            Effect.when(
+              Effect.fail(new NeedsSignIn()),
+              Effect.succeed(Option.exists(Option.fromUndefinedOr(message.error), (error) => SIGNED_OUT.test(error.message))),
+            ),
+          ),
           Effect.flatMap(result),
           Effect.flatMap((said) => decodeNew(said).pipe(Effect.mapError((error) => failed(`agy's session/new answer did not decode: ${error.message}`)))),
         )

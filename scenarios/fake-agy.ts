@@ -3,13 +3,19 @@
 // config/mcp_config.json names, and on each prompt asks the client's
 // permission for the cell, calls the cell with the prompt's text as its code,
 // answers with what the cell said, and reports the turn's usage. A prompt
-// holding HANG is never answered, so a stop has a worker to end.
+// holding HANG is never answered, so a stop has a worker to end. Its sign-in
+// is a marker file in its HOME, as agy keeps its own there: without it
+// session/new answers "Authentication required". As the main command line
+// (`-p /usage`, `-p /logout`) it answers /usage with the recorded sample,
+// asks a signed-out home for the code (good-code signs it in) the way agy
+// does, and signs out.
 import { BunRuntime, BunServices } from "@effect/platform-bun"
-import { Array as Arr, Deferred, Effect, FileSystem, Match, Option, Path, Queue, Ref, Schema, Stdio, Stream } from "effect"
+import { Array as Arr, Config, Deferred, Effect, FileSystem, Match, Option, Path, Queue, Ref, Schema, Stdio, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { decodeLine, encodeLine, type Message } from "../mods/acp-agent/acp.ts"
 import { McpConfig, SERVER } from "../mods/acp-agent/home.ts"
 import { CONVERSATION_META } from "../mods/acp-agent/spool.ts"
+import { USAGE_SAMPLE as sample } from "../mods/acp-agent/memory/usage-sample.ts"
 
 const decodeConfig = Schema.decodeUnknownEffect(Schema.fromJsonString(McpConfig))
 const PromptParams = Schema.Struct({ sessionId: Schema.String, prompt: Schema.Array(Schema.Struct({ text: Schema.optionalKey(Schema.String) })) })
@@ -18,6 +24,18 @@ const ToolText = Schema.Struct({ content: Schema.Array(Schema.Struct({ text: Sch
 const decodeToolText = Schema.decodeUnknownOption(ToolText)
 const Selected = Schema.Struct({ outcome: Schema.Struct({ outcome: Schema.String, optionId: Schema.optionalKey(Schema.String) }) })
 const decodeSelected = Schema.decodeUnknownOption(Selected)
+
+/** The sign-in's marker in this agy's HOME. */
+const marker = Effect.gen(function* () {
+  const path = yield* Path.Path
+  return path.join(yield* Config.String("HOME").pipe(Effect.orDie), "fake-agy-signed-in")
+})
+
+/** Whether this agy's HOME is signed in. */
+const signedIn = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem
+  return yield* fs.exists(yield* marker).pipe(Effect.orElseSucceed(() => false))
+})
 
 /** One side of a JSON-RPC line channel: send, ask (and wait for the answer), and settle an answer that came in. */
 const channel = Effect.fn("FakeAgy.channel")(function* (out: Queue.Queue<string>) {
@@ -36,7 +54,7 @@ const channel = Effect.fn("FakeAgy.channel")(function* (out: Queue.Queue<string>
   return { send, ask, settle }
 })
 
-const main = Effect.gen(function* () {
+const acp = Effect.gen(function* () {
   const stdio = yield* Stdio.Stdio
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
@@ -46,6 +64,7 @@ const main = Effect.gen(function* () {
   const out = yield* Queue.unbounded<string>()
   yield* Stream.fromQueue(out).pipe(Stream.run(stdio.stdout()), Effect.forkScoped)
   const client = yield* channel(out)
+  const signed = yield* signedIn
 
   const config = yield* fs.readFileString(path.join(geminiDir, "config", "mcp_config.json")).pipe(Effect.flatMap(decodeConfig), Effect.orDie)
   const server = yield* Effect.fromOption(Option.fromUndefinedOr(config.mcpServers[SERVER])).pipe(Effect.orDie)
@@ -93,7 +112,10 @@ const main = Effect.gen(function* () {
         if (Option.isNone(Option.fromUndefinedOr(message.method))) return client.settle(id, message)
         if (message.method === "initialize") return client.send({ id, result: { protocolVersion: 1, agentCapabilities: {} } })
         if (message.method === "session/new")
-          return client.send({ id, result: { sessionId: "conv-fake", models: { currentModelId: "fake-model" }, _meta: { antigravity: { tier: { name: "Free" } } } } })
+          return Match.value(signed).pipe(
+            Match.when(true, () => client.send({ id, result: { sessionId: "conv-fake", models: { currentModelId: "fake-model" }, _meta: { antigravity: { tier: { name: "Free" } } } } })),
+            Match.orElse(() => client.send({ id, error: { code: -32000, message: "Authentication required" } })),
+          )
         if (message.method === "session/prompt")
           return Option.match(decodePrompt(message.params), {
             onNone: () => client.send({ id, error: { code: -32602, message: "bad prompt" } }),
@@ -108,6 +130,38 @@ const main = Effect.gen(function* () {
     Stream.splitLines,
     Stream.runForEach((line) => Option.match(decodeLine(line), { onNone: () => Effect.void, onSome: (message) => Effect.asVoid(onMessage(message)) })),
   )
+})
+
+/** `-p /usage` and `-p /logout`, as agy's main command line answers them in its HOME. */
+const print = (command: string) =>
+  Effect.gen(function* () {
+    const stdio = yield* Stdio.Stdio
+    const fs = yield* FileSystem.FileSystem
+    const out = (text: string) => Stream.make(text).pipe(Stream.run(stdio.stdout()))
+    const err = (text: string) => Stream.make(text).pipe(Stream.run(stdio.stderr()))
+    if (command === "/logout") {
+      yield* fs.remove(yield* marker, { force: true })
+      return yield* out('{"status":"SUCCESS","response":"Signed out."}\n')
+    }
+    if (yield* signedIn) return yield* out(sample)
+    yield* err("Authentication required. Please visit the URL to log in:\n  https://accounts.example.invalid/o/oauth2/auth?state=fake-state\n\nWaiting for authentication (timeout 60s)...\nOr, paste the authorization code here and press Enter:\n")
+    // agy waits 60 s for the code (FAKE_AGY_CODE_WAIT_MS shortens it for a test), then gives up.
+    const wait = yield* Config.Int("FAKE_AGY_CODE_WAIT_MS").pipe(Config.withDefault(60_000))
+    const code = yield* stdio.stdin.pipe(Stream.decodeText(), Stream.splitLines, Stream.runHead, Effect.timeoutOrElse({ duration: wait, orElse: () => Effect.succeed(Option.none<string>()) }))
+    if (Option.contains(code, "good-code")) {
+      yield* fs.writeFileString(yield* marker, "")
+      return yield* out(sample)
+    }
+    yield* err("Invalid callback URL. Please paste the authorization code shown in your browser.\nerror: authentication failed or timed out\n")
+    yield* out('{"status":"ERROR","error":"authentication failed or timed out"}\n')
+    // Gone, as agy is, even while its input stays open (a read of standard input cannot be stopped).
+    return yield* Effect.sync(() => process.exit(1))
+  })
+
+const main = Effect.gen(function* () {
+  const args = yield* (yield* Stdio.Stdio).args
+  if (Arr.get(args, 0).pipe(Option.contains("-p"))) return yield* print(Option.getOrElse(Arr.get(args, 1), () => ""))
+  return yield* acp
 })
 
 BunRuntime.runMain(Effect.scoped(main).pipe(Effect.provide(BunServices.layer)))

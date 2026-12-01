@@ -1,7 +1,7 @@
 // agy's usage as we count it: one row per turn (its session, model and
 // tokens), and the quota as agy last said it (its tier; out until a time).
-// ACP reports no share used, so the line counts tokens since the last reset
-// we saw and never shows a percentage it does not have.
+// ACP reports no share used: the share comes from agy's /usage (logins.ts), and this
+// line counts tokens since the last reset seen, the fallback when /usage was not read.
 import { Array as Arr, Option, Schema } from "effect"
 import { formatNotificationTime } from "@dotfiles/decider/notification-time"
 import { Tokens } from "./turn.ts"
@@ -48,7 +48,7 @@ export const sinceReset = (turns: ReadonlyArray<Turn>, quota: Quota): ReadonlyAr
 
 /**
  * The pool report's agy line: `agy (<tier>)  <n> turns · in 12k · out 3k · cache 40k counted since <reset>` and,
- * while a turn found the quota used up, `· out until <time>`. No share: ACP does not report one.
+ * while a turn found the quota used up, `· out until <time>`. No share: the logins' rows carry it (logins.ts).
  */
 export const reportLine = (turns: ReadonlyArray<Turn>, quota: Quota, now: number, timeZone?: string): string => {
   const counted = sinceReset(turns, quota)
@@ -62,5 +62,5 @@ export const reportLine = (turns: ReadonlyArray<Turn>, quota: Quota, now: number
     onNone: () => "",
     onSome: (until) => ` · out until ${formatNotificationTime(until, timeZone)}`,
   })
-  return `${tier}  ${counted.length} turns · in ${short(tokens.input)} · out ${short(tokens.output)} · cache ${short(tokens.cacheRead)} ${since} · share not reported by ACP${out}`
+  return `${tier}  ${counted.length} turns · in ${short(tokens.input)} · out ${short(tokens.output)} · cache ${short(tokens.cacheRead)} ${since}${out}`
 }

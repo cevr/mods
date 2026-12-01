@@ -1,0 +1,47 @@
+// agy's own command line in a login's home, on the fake agy (scenarios/fake-agy.ts), which keeps its sign-in in
+// its HOME as agy does and asks a signed-out home for the code the way agy does.
+import { describe, expect } from "bun:test"
+import { Context, Effect, FileSystem, Layer, Option, Path, Ref } from "effect"
+import { platformTest } from "../../../sim-tui/effect-test.ts"
+import { hangGuard } from "../../../tests/hang-guard.ts"
+import { AgyCli, SignInEnd } from "../service.ts"
+import * as ProcessCli from "./cli.ts"
+
+describe("agy's command line in a login's home", () => {
+  platformTest(
+    "a home with no sign-in reads as needing one; the code pasted signs it in, /usage then reads, and /logout signs it out",
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: "agy-login-" })
+      const fake = yield* path.fromFileUrl(new URL("../../../scenarios/fake-agy.ts", import.meta.url))
+      const cli = Context.get(yield* Layer.build(ProcessCli.layer(["bun", fake])), AgyCli)
+      const shown = yield* Ref.make<ReadonlyArray<string>>([])
+      const paste = (code: string) => (url: string) => Effect.as(Ref.update(shown, (all) => [...all, url]), Option.some(code))
+
+      expect((yield* cli.usage(home))._tag).toBe("SignedOut")
+      expect(yield* cli.signIn(home, paste("wrong-code"))).toEqual(SignInEnd.cases.Failed.make({ why: "error: authentication failed or timed out" }))
+      expect(yield* cli.signIn(home, paste("good-code"))).toEqual(SignInEnd.cases.SignedIn.make({}))
+      expect(yield* Ref.get(shown)).toEqual(["https://accounts.example.invalid/o/oauth2/auth?state=fake-state", "https://accounts.example.invalid/o/oauth2/auth?state=fake-state"])
+      const read = yield* cli.usage(home)
+      expect(read._tag === "Read" && read.windows.map((window) => window.span)).toEqual(["weekly", "5h", "weekly"])
+      expect(yield* cli.signIn(home, paste("good-code"))).toEqual(SignInEnd.cases.AlreadySignedIn.make({}))
+      expect(yield* cli.signOut(home)).toBe(true)
+      expect((yield* cli.usage(home))._tag).toBe("SignedOut")
+    }),
+    hangGuard("process-fixture"),
+  )
+
+  platformTest(
+    "when agy stops waiting for the code, the sign-in ends failed at once rather than waiting on the owner",
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: "agy-login-" })
+      const fake = yield* path.fromFileUrl(new URL("../../../scenarios/fake-agy.ts", import.meta.url))
+      const cli = Context.get(yield* Layer.build(ProcessCli.layer(["env", "FAKE_AGY_CODE_WAIT_MS=300", "bun", fake])), AgyCli)
+      expect(yield* cli.signIn(home, () => Effect.never)).toEqual(SignInEnd.cases.Failed.make({ why: "agy stopped waiting for the code (it waits 60 s)" }))
+    }),
+    hangGuard("process-fixture"),
+  )
+})

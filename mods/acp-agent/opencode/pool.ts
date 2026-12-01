@@ -3,15 +3,20 @@
 // there (the pool parses agy's reset from the text), and a running worker
 // holds a busy slot (`gate` with `recordStart`) until `release`, so the
 // pool's Gemini cap counts it across hosts. The pool's answers are best
-// effort: a pool that is off or failing changes nothing here.
+// effort: a pool that is off or failing changes nothing here. The logins' weeks
+// are paced on the pool's own even weekly line (`paceLayer`).
 import type { Plugin } from "@opencode/plugin/effect"
 import { Effect, Layer } from "effect"
 import type { RpcRequest } from "@dotfiles/opencode-pool/antigravity/wiring"
 import { POOL_STATUS } from "@dotfiles/opencode-pool/status"
-import { PoolQuota } from "../service.ts"
+import { weeklyPace } from "@dotfiles/opencode-pool/weekly-pace"
+import { EvenPace, PoolQuota } from "../service.ts"
 
 /** The agent name the pool counts agy workers under. */
 export const POOL_AGENT = "acp_agent"
+
+/** The pool's even weekly line, as it paces an Anthropic login's week (working time, the Sabbath reserve), with nothing charged ahead. */
+export const paceLayer = Layer.succeed(EvenPace, EvenPace.of({ pace: (weeks, now) => weeklyPace(weeks, now, 0) }))
 
 export const layer = (ctx: Plugin.Context) => {
   // Bounded: a pool that is not loaded or not answering never holds a worker.

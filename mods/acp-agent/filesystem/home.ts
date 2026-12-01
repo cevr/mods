@@ -9,6 +9,8 @@ export interface Paths {
   readonly geminiDir: string
   readonly spool: string
   readonly bridge: string
+  /** The agy logins' parent folder (filesystem/logins.ts): each login's home, agy's HOME. */
+  readonly logins: string
 }
 
 const encodeConfig = Schema.encodeSync(Schema.fromJsonString(McpConfig))

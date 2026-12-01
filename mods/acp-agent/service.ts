@@ -5,6 +5,7 @@
 // (the host's sessions, the kernel, the pool's RPC, the plugin's storage) and
 // memory/ (the tests').
 import { Context, type Effect, type Option, Schema, type Scope } from "effect"
+import { type Pace, Window } from "./logins.ts"
 import type { Reply, Call } from "./spool.ts"
 import type { PromptUsage } from "./turn.ts"
 import type { Quota, Turn } from "./usage.ts"
@@ -31,16 +32,65 @@ export interface Conversation {
   readonly prompt: (text: string) => Effect.Effect<TurnEnd, AgentFailed>
 }
 
-/** Where an agent runs: its working directory (the lane). */
+/** The login's home has no sign-in agy takes: agy answered "Authentication required". */
+export class NeedsSignIn extends Schema.TaggedError<NeedsSignIn>()("NeedsSignIn", {}) {}
+
+/** Where an agent runs: its working directory (the lane), and the home of the login it goes out on (agy's HOME). */
 export interface Where {
   readonly cwd: string
+  readonly home: string
 }
 
 /** An ACP agent: open starts it and a conversation, for as long as the scope lasts; the scope's end stops its process group. */
 export class Agents extends Context.Service<
   Agents,
-  { readonly open: (where: Where) => Effect.Effect<Conversation, AgentFailed, Scope.Scope> }
+  { readonly open: (where: Where) => Effect.Effect<Conversation, AgentFailed | NeedsSignIn, Scope.Scope> }
 >()("@dotfiles/opencode-acp-agent/Agents") {}
+
+/** What agy's `/usage` in a login's home came to: its windows, a sign-in it needs, or why nothing read. */
+export const UsageRead = Schema.TaggedUnion({
+  Read: { windows: Schema.Array(Window) },
+  SignedOut: {},
+  NotRead: { why: Schema.String },
+})
+export type UsageRead = typeof UsageRead.Type
+
+/** How a sign-in in a login's home ended. */
+export const SignInEnd = Schema.TaggedUnion({
+  SignedIn: {},
+  AlreadySignedIn: {},
+  Skipped: {},
+  Failed: { why: Schema.String },
+})
+export type SignInEnd = typeof SignInEnd.Type
+
+/**
+ * agy's own command line in one login's home. `usage` never fails. `signIn` asks `ask` for the code once agy shows its
+ * URL (none skips). `signOut` runs agy's /logout and answers whether it did.
+ */
+export class AgyCli extends Context.Service<
+  AgyCli,
+  {
+    readonly usage: (home: string) => Effect.Effect<UsageRead>
+    readonly signIn: (home: string, ask: (url: string) => Effect.Effect<Option.Option<string>>) => Effect.Effect<SignInEnd>
+    readonly signOut: (home: string) => Effect.Effect<boolean>
+  }
+>()("@dotfiles/opencode-acp-agent/AgyCli") {}
+
+/** A login's folder could not be listed or made. */
+export class LoginsFailed extends Schema.TaggedError<LoginsFailed>()("LoginsFailed", { message: Schema.String }) {}
+
+/** The logins' homes: one folder each, mode 700, under one parent. A label is the folder's name. */
+export class LoginHomes extends Context.Service<
+  LoginHomes,
+  {
+    /** The labels there are, in order; none when the parent is not there yet. */
+    readonly labels: Effect.Effect<ReadonlyArray<string>, LoginsFailed>
+    readonly home: (label: string) => string
+    /** Make the login's home (and the parent) when it is not there, mode 700. */
+    readonly make: (label: string) => Effect.Effect<string, LoginsFailed>
+  }
+>()("@dotfiles/opencode-acp-agent/LoginHomes") {}
 
 /** The code cell a worker's tool call runs in: the kernel, bound to the worker's own session. */
 export class Cells extends Context.Service<
@@ -70,6 +120,9 @@ export class Sessions extends Context.Service<
     readonly deliver: (delivery: Delivery) => Effect.Effect<void>
   }
 >()("@dotfiles/opencode-acp-agent/Sessions") {}
+
+/** The pool's even weekly line, which the logins' weeks are paced on (logins.ts `Pace`). */
+export class EvenPace extends Context.Service<EvenPace, { readonly pace: Pace }>()("@dotfiles/opencode-acp-agent/EvenPace") {}
 
 /** The pool's view of agy's quota: a limit seen, and the worker's busy slot. Every method answers, never fails. */
 export class PoolQuota extends Context.Service<

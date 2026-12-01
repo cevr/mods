@@ -1,15 +1,16 @@
 import { describe, expect } from "bun:test"
-import { Context, Deferred, Duration, Effect, Layer, Option, Ref } from "effect"
+import { Array as Arr, Context, Deferred, Duration, Effect, Layer, Option, Ref } from "effect"
 import { TestClock } from "effect/testing"
 import { effectTest } from "../../sim-tui/effect-test.ts"
 import { hangGuard } from "../../tests/hang-guard.ts"
-import { done, exhausted, layer as doubles, makeSeen, type Seen } from "./memory/doubles.ts"
+import { done, exhausted, homeOf, layer as doubles, makeSeen, type Seen } from "./memory/doubles.ts"
 import * as Model from "./model.ts"
-import type { TurnEnd } from "./service.ts"
+import { type TurnEnd, UsageRead } from "./service.ts"
 
 /** Wednesday 2 December 2026, noon in Knowlton; and the Saturday after it. */
 const WEDNESDAY_NOON = Date.parse("2026-12-02T17:00:00Z")
 const SATURDAY_NOON = Date.parse("2026-12-05T17:00:00Z")
+const DAY = 86_400_000
 
 /** Let the workers' fibers run until `ready` holds (the clock stands still: only fibers move). */
 const settle = (ready: Effect.Effect<boolean>) =>
@@ -53,9 +54,9 @@ describe("agy workers", () => {
         const turns = yield* Ref.get(seen.turns)
         expect(turns.map((turn) => [turn.sessionID, turn.model, turn.tokens.input, turn.tokens.output])).toEqual([[started.sessionID, "gemini-test", 1200, 300]])
         expect(yield* Ref.get(seen.pool)).toEqual([`started ${started.sessionID}`, `ended ${started.sessionID}`])
-        const line = yield* workers.line
-        expect(Option.getOrThrow(line)).toContain("agy (Pro)  1 turns · in 1k · out 300")
-        expect(Option.getOrThrow(line)).not.toContain("%")
+        const line = Option.getOrThrow(Arr.findFirst(yield* workers.lines, (row) => row.startsWith("agy (")))
+        expect(line).toContain("agy (Pro)  1 turns · in 1k · out 300")
+        expect(line).not.toContain("%")
       }),
     ),
     hangGuard("in-memory"),
@@ -90,7 +91,7 @@ describe("agy workers", () => {
         yield* settle(Effect.map(workers.list("ses_parent"), (rows) => rows.some((row) => row.state === "held")))
         expect((yield* Ref.get(seen.quota)).outUntil).toBe(Date.parse("2026-12-02T18:00:00Z"))
         expect((yield* Ref.get(seen.pool)).some((call) => call.startsWith("record reason:QUOTA_EXHAUSTED"))).toBe(true)
-        expect(Option.getOrThrow(yield* workers.line)).toContain("out until")
+        expect((yield* workers.lines).join("\n")).toContain("out until")
         const later = yield* workers.start({ ...START, description: "second" })
         expect(later.status).toBe("latched")
         expect(later.output).toContain("quota")
@@ -121,6 +122,74 @@ describe("agy workers", () => {
           expect((yield* Ref.get(seen.deliveries))[0]?.state).toBe("completed")
         }),
       SATURDAY_NOON,
+    ),
+    hangGuard("in-memory"),
+  )
+
+  effectTest(
+    "a worker goes out on the login with the most weekly room, in that login's home",
+    run([done("ok", 1, 1)], (workers, seen, gate) =>
+      Effect.gen(function* () {
+        yield* Deferred.succeed(gate, true)
+        const week = (used: number) => UsageRead.cases.Read.make({ windows: [{ group: "Gemini Models", span: "weekly", used, resetAt: WEDNESDAY_NOON + 3 * DAY }] })
+        yield* Ref.set(seen.logins, ["full", "roomy"])
+        yield* Ref.set(seen.usage, new Map([["full", week(0.6)], ["roomy", week(0.1)]]))
+        yield* workers.start(START)
+        yield* settle(Effect.map(Ref.get(seen.deliveries), (all) => all.length === 1))
+        expect(yield* Ref.get(seen.homes)).toEqual([homeOf("roomy")])
+      }),
+    ),
+    hangGuard("in-memory"),
+  )
+
+  effectTest(
+    "a login that needs a sign-in holds the start (never an error) until it is signed in",
+    run([done("ok", 1, 1)], (workers, seen, gate) =>
+      Effect.gen(function* () {
+        yield* Deferred.succeed(gate, true)
+        yield* Ref.set(seen.usage, new Map([["main", UsageRead.cases.SignedOut.make({})]]))
+        yield* workers.start(START)
+        yield* settle(Effect.map(workers.list("ses_parent"), (rows) => rows.some((row) => row.note.includes("needs a sign-in"))))
+        expect(yield* Ref.get(seen.homes)).toEqual([])
+        expect((yield* workers.accounts).map((account) => account.hold?.kind)).toEqual(["signin"])
+        // Signed in (bun cmd/pool/signin.ts): the next read, five minutes on, finds its windows.
+        yield* Ref.set(seen.usage, new Map([["main", UsageRead.cases.Read.make({ windows: [{ group: "Gemini Models", span: "5h", used: 0.1 }] })]]))
+        yield* TestClock.adjust(Duration.minutes(5))
+        yield* settle(Effect.map(Ref.get(seen.deliveries), (all) => all.length === 1))
+        expect((yield* Ref.get(seen.deliveries))[0]?.state).toBe("completed")
+      }),
+    ),
+    hangGuard("in-memory"),
+  )
+
+  effectTest(
+    "a home agy finds signed out holds that login and places the worker on another",
+    run([done("ok", 1, 1)], (workers, seen, gate) =>
+      Effect.gen(function* () {
+        yield* Deferred.succeed(gate, true)
+        yield* Ref.set(seen.logins, ["a", "b"])
+        yield* Ref.set(seen.signedOut, ["a"])
+        yield* workers.start(START)
+        yield* settle(Effect.map(Ref.get(seen.deliveries), (all) => all.length === 1))
+        expect(yield* Ref.get(seen.homes)).toEqual([homeOf("a"), homeOf("b")])
+        expect((yield* Ref.get(seen.deliveries))[0]?.state).toBe("completed")
+      }),
+    ),
+    hangGuard("in-memory"),
+  )
+
+  effectTest(
+    "usage is read at most every five minutes, and at once after a turn used up the quota",
+    run([exhausted("2026-12-02T18:00:00Z"), done("ok", 1, 1)], (workers, seen, gate) =>
+      Effect.gen(function* () {
+        yield* Deferred.succeed(gate, true)
+        yield* workers.start(START)
+        yield* settle(Effect.map(workers.list("ses_parent"), (rows) => rows.some((row) => row.state === "held")))
+        expect(yield* Ref.get(seen.reads)).toEqual(["main", "main"])
+        yield* workers.lines
+        yield* settle(Effect.succeed(true))
+        expect(yield* Ref.get(seen.reads)).toEqual(["main", "main"])
+      }),
     ),
     hangGuard("in-memory"),
   )

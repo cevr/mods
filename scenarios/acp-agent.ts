@@ -7,7 +7,7 @@
 // and stops it, and the run looks for any agy or tool server process left.
 //
 // By default the agent is scenarios/fake-agy.ts. With ACP_REAL=1 it is the
-// real `agy` on the owner's own sign-in (one small request), asked to write
+// real `agy` on the owner's agy login (one small request), asked to write
 // the file through its cell; the stop step is left out.
 // Run: OPENCODE_DEV=<opencode checkout> SCENARIO_OUT=out bunx opencode-drive run scenarios/acp-agent.ts
 //
@@ -28,6 +28,8 @@ const root = Option.getOrElse(Option.orElse(env("ACP_ROOT"), () => env("PWD")), 
 const out = Option.getOrElse(env("SCENARIO_OUT"), () => "out")
 const real = Option.contains(env("ACP_REAL"), "1")
 const acpDir = `${out}/acp`
+/** The fake agy's logins: one, `main`, signed in (the fake keeps its sign-in as a marker in its HOME). The real agy uses the owner's. */
+const loginsDir = `${out}/logins`
 const encode = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))
 
 interface Frame {
@@ -48,7 +50,7 @@ const LETTER = /<background-result kind=\\"subagent\\" sessionID=/
 const HUNG = /sessionID: (ses_[A-Za-z0-9]+)\)/g
 const AGENT = Option.getOrElse(
   Option.map(Option.liftPredicate(real, Boolean), () => ({ dir: acpDir })),
-  () => ({ dir: acpDir, agy: ["bun", `${root}/scenarios/fake-agy.ts`] }),
+  () => ({ dir: acpDir, logins: loginsDir, agy: ["bun", `${root}/scenarios/fake-agy.ts`] }),
 )
 
 /** A kernel cell that calls acp_agent with `input` (the kernel is the agent's runtime, as daily loads it). */
@@ -84,6 +86,10 @@ export default OpenCodeDriver.use(
       const path = yield* Path.Path
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
       const last = yield* Ref.make("")
+      if (!real) {
+        yield* fs.makeDirectory(path.join(loginsDir, "main"), { recursive: true, mode: 0o700 })
+        yield* fs.writeFileString(path.join(loginsDir, "main", "fake-agy-signed-in"), "")
+      }
       yield* llm.serve((req) => {
         const s = encode(req)
         return Stream.unwrap(Effect.as(Effect.when(Ref.set(last, s), Effect.succeed(!s.includes("You name conversations"))), answer(s, directory)))

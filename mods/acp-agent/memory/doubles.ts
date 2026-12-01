@@ -3,7 +3,7 @@
 // sessions and a pool that record what they were told, and a usage record
 // in a Ref.
 import { Array as Arr, Effect, Layer, Option, Ref } from "effect"
-import { Agents, Cells, type Delivery, Groups, PoolQuota, Sessions, type TurnEnd, UsageLog } from "../service.ts"
+import { AgyCli, Agents, Cells, type Delivery, EvenPace, Groups, LoginHomes, NeedsSignIn, PoolQuota, Sessions, SignInEnd, type TurnEnd, UsageLog, UsageRead } from "../service.ts"
 import type { Quota, Turn } from "../usage.ts"
 
 /** What the doubles saw: deliveries, prompts, pool calls and how many agents are open. */
@@ -16,6 +16,16 @@ export interface Seen {
   readonly quota: Ref.Ref<Quota>
   /** The agy groups recorded as running. */
   readonly groups: Ref.Ref<ReadonlyArray<number>>
+  /** The logins there are, by label. */
+  readonly logins: Ref.Ref<ReadonlyArray<string>>
+  /** What /usage answers in each login's home (by label); a login not named reads nothing. */
+  readonly usage: Ref.Ref<ReadonlyMap<string, UsageRead>>
+  /** Each /usage read, by label, in order. */
+  readonly reads: Ref.Ref<ReadonlyArray<string>>
+  /** The labels whose homes have no sign-in for an agent to start in. */
+  readonly signedOut: Ref.Ref<ReadonlyArray<string>>
+  /** The home each agent opened in, in order. */
+  readonly homes: Ref.Ref<ReadonlyArray<string>>
 }
 
 export const makeSeen = Effect.gen(function* () {
@@ -27,6 +37,11 @@ export const makeSeen = Effect.gen(function* () {
     turns: yield* Ref.make<ReadonlyArray<Turn>>([]),
     quota: yield* Ref.make<Quota>({}),
     groups: yield* Ref.make<ReadonlyArray<number>>([]),
+    logins: yield* Ref.make<ReadonlyArray<string>>(["main"]),
+    usage: yield* Ref.make<ReadonlyMap<string, UsageRead>>(new Map()),
+    reads: yield* Ref.make<ReadonlyArray<string>>([]),
+    signedOut: yield* Ref.make<ReadonlyArray<string>>([]),
+    homes: yield* Ref.make<ReadonlyArray<string>>([]),
   }
   return seen
 })
@@ -56,8 +71,10 @@ export const layer = (seen: Seen, script: ReadonlyArray<TurnEnd>, gate: Effect.E
   const agents = Layer.succeed(
     Agents,
     Agents.of({
-      open: () =>
+      open: (where) =>
         Effect.gen(function* () {
+          yield* Ref.update(seen.homes, (all) => [...all, where.home])
+          if ((yield* Ref.get(seen.signedOut)).some((label) => where.home === homeOf(label))) return yield* new NeedsSignIn()
           yield* Ref.update(seen.open, (n) => n + 1)
           yield* Effect.addFinalizer(() => Ref.update(seen.open, (n) => n - 1))
           return {
@@ -117,5 +134,31 @@ export const around = (seen: Seen) => {
       reap: Effect.succeed(0),
     }),
   )
-  return Layer.mergeAll(cells, sessions, pool, usage, groups)
+  const homes = Layer.succeed(
+    LoginHomes,
+    LoginHomes.of({ labels: Ref.get(seen.logins), home: homeOf, make: (label) => Effect.as(Ref.update(seen.logins, (all) => [...all, label]), homeOf(label)) }),
+  )
+  const cli = Layer.succeed(
+    AgyCli,
+    AgyCli.of({
+      usage: (home) =>
+        Effect.gen(function* () {
+          const label = home.slice(HOMES.length)
+          yield* Ref.update(seen.reads, (all) => [...all, label])
+          const answers = yield* Ref.get(seen.usage)
+          return Option.getOrElse(Option.fromUndefinedOr(answers.get(label)), () => UsageRead.cases.NotRead.make({ why: "the double has no reading" }))
+        }),
+      signIn: () => Effect.succeed(SignInEnd.cases.AlreadySignedIn.make({})),
+      signOut: () => Effect.succeed(true),
+    }),
+  )
+  // Every week is on the even line (logins.test.ts holds the pace law; opencode/pool.test.ts the pool's line).
+  const even = Layer.succeed(EvenPace, EvenPace.of({ pace: (weeks) => ({ eligible: weeks.map((week) => week.credentialID), retryAt: Option.none() }) }))
+  return Layer.mergeAll(cells, sessions, pool, usage, groups, homes, cli, even)
 }
+
+/** Where the doubles keep the logins' homes. */
+const HOMES = "/logins/"
+
+/** A login's home in the doubles. */
+export const homeOf = (label: string) => `${HOMES}${label}`
