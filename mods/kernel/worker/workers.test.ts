@@ -406,8 +406,8 @@ describe("calls in parallel", () => {
         const overlap = (source: string, expected: number) =>
           Effect.gen(function* () {
             const record = Operations.journal(() => Effect.void)
-            const journaled = (call: Cell["call"]): Cell["call"] => (name, input) =>
-              record.around(name, input, Effect.map(call(name, input), (value) => ({ content: value, value }))).pipe(Effect.map((outcome) => outcome.value))
+            const journaled = (call: Cell["call"]): Cell["call"] => (name, input, how) =>
+              record.around(name, input, Effect.map(call(name, input, how), (value) => ({ content: value, value }))).pipe(Effect.map((outcome) => outcome.value))
             yield* peak(source, expected, journaled)
             return record.metadata()[Operations.CONCURRENCY_KEY]
           })

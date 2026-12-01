@@ -32,12 +32,16 @@ export const runLaws = Effect.fn("SimLaw.runLaws")(function* (laws: ReadonlyArra
   yield* Effect.logInfo(DONE)
 })
 
-export default Plugin.define({
-  id: "dotfiles-opencode.sim-law",
-  effect: (ctx) =>
-    Effect.gen(function* () {
-      if (!ctx.location.directory.endsWith(`/${LAW_FOLDER}`)) return
-      const probe = yield* probeOf(ctx)
-      yield* Effect.forkScoped(runLaws(LAWS, ctx, probe))
-    }),
-})
+/** A law probe that runs `laws`: the real run and the world load it with every law; a world may run a part of them. */
+export const probeFor = (laws: ReadonlyArray<Law>) =>
+  Plugin.define({
+    id: "dotfiles-opencode.sim-law",
+    effect: (ctx) =>
+      Effect.gen(function* () {
+        if (!ctx.location.directory.endsWith(`/${LAW_FOLDER}`)) return
+        const probe = yield* probeOf(ctx)
+        yield* Effect.forkScoped(runLaws(laws, ctx, probe))
+      }),
+  })
+
+export default probeFor(LAWS)

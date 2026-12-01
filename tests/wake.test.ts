@@ -14,10 +14,10 @@ import { hangGuard } from "./hang-guard.ts"
 
 /** The frame's lines, without the sidebar's column. */
 const lines = (frame: string): ReadonlyArray<string> => frame.split("\n").map((line) => line.slice(0, 108).trim())
-/** The dock's wake item: Prime's dock line after the subagents and shells, or undefined without one. */
+/** The dock's wake item: Prime's dock line after the subagents, or undefined without one. */
 const trayOf = (frame: string) => {
-  const dock = lines(frame).find((line) => /^◆ \d+ subagents?  ·  \d+ shells?/.test(line))
-  const item = dock?.split("  ·  ").slice(2).join("  ·  ")
+  const dock = lines(frame).find((line) => /^◆ \d+ subagents?/.test(line))
+  const item = dock?.split("  ·  ").slice(1).join("  ·  ")
   return item ? item : undefined
 }
 

@@ -148,7 +148,7 @@ export default OpenCodeDriver.use(
         })
 
       yield* ui.submit(ASK)
-      yield* until("set", (frame) => frame.includes(DONE) && frame.includes("5 subagents") && frame.includes("2 shells") && frame.includes("1 monitor"))
+      yield* until("set", (frame) => frame.includes(DONE) && frame.includes("5 subagents") && frame.includes("2 jobs") && frame.includes("1 monitor"))
       yield* walk(160)
       yield* walk(80)
       yield* Deferred.succeed(release, true)

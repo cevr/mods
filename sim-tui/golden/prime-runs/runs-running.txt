@@ -42,7 +42,7 @@
  ┃
                                                                                             gpt-sim-model
  ────────────────────────────────────────────────────────────────────────────────────────────────────────
- ◆ 0 subagents  ·  1 shell
+ ◆ 0 subagents  ·  1 job
 
 
  ✓ Server  ○ UI  Theme  Tools  Experiments

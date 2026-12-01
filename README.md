@@ -431,11 +431,14 @@ workbox), and the date first once the turn is older than the owner's today (`Nov
 The dock under the composer counts the session's work:
 
 ```
-◆ 0 subagents  ·  1 shell  ·  1 wake
+◆ 0 subagents  ·  1 job  ·  1 wake
 ```
 
-The count line shows only while something is active: a subagent working, a
-shell running, or a wake or monitor pending. With all four at zero it is not
+A running shell counts as a job, once, beside the session's jobs: the fork runs
+each local shell in its process daemon, outside the server, so it outlives a
+restart as a job does. The line has no shells count; the Shells tab is reached
+by ←/→ from the Subagents tab. The count line shows only while something is
+active: a subagent working, a shell or job running, or a wake or monitor pending. With all four at zero it is not
 drawn at all (no row, no blank), and it comes back with the first one;
 an unread notice keeps it too.
 
@@ -528,11 +531,11 @@ keys (Escape, a typed key) (`dock.ts` `opened`;
 `cmd/prime/prime-dock-narrow.sim.test.tsx`).
 
 ```
- ◆ [5 subagents]  ·  2 shells  ·  1 wake · 1 monitor   Down rows · Ctrl+O show finished · ←/→ tabs · Esc back
+ ◆ [5 subagents]  ·  2 jobs  ·  1 wake · 1 monitor   Down rows · Ctrl+O show finished · ←/→ tabs · Esc back
  corpus-hp  ●──◆──○──○  build  ×2  Porting Corpus HP · 12s
  ...
 
- ◆ 5 subagents  ·  2 shells  ·  1 wake · 1 monitor   Enter output · Ctrl+D kill · ←/→ tabs · Esc back
+ ◆ 5 subagents  ·  2 jobs  ·  1 wake · 1 monitor   Enter output · Ctrl+D kill · ←/→ tabs · Esc back
  ◇ [printf 'serving on :4000\n'; sl…]  serving on :4000  running  12s
  ◇ printf 'watching src\n'; sleep…   watching src      running  12s
 ```
@@ -2443,30 +2446,14 @@ holds the setup against the six caching rules and the lifetime fit
 the config's model and MCP server names, with the window's breaks as the
 evidence, `pass`, `warn` or `fail` per rule with the file responsible.
 
-### Keepalive
+### Cache clock
 
-Most wasted writes are `ttl-expiry`: a subagent waits 5 to 20 minutes on a
-running tool and its 5-minute cache expires. Anthropic refreshes a cache only
-when a request reads the same cached prefix, so the server half keeps a
-subagent's last primary request on a cache of 5 minutes or less as the auth
-plugin signed it (its hook runs after the auth plugin's: the same URL,
-headers, login and body), in memory only, and while one of the session's tool
-calls runs (`session.tool.called` to its `success` or `failed`, a tool the
-provider runs aside) re-sends it with `max_tokens: 1` (`keepalive.ts`). The
-first ping goes 4.5 minutes after the request, each next one 4.5 minutes after
-the ping before, at most 8 a wait (about 41 minutes of a tool's run); none once the cache's lifetime since the
-last request or ping has passed. The ping goes straight to the network on the
-login the request went out on (`fetch/pinger.ts`): no hook, no event, never
-the session's history, and its answer is read for its usage and dropped. A
-root session waiting on the owner is never pinged, nor an hour's cache, an
-unsigned request, or a body that thinks on a budget (`max_tokens: 1` is
-refused there). The tool's return (a ping in flight aborted), the session's
-next request, its execution's end or its deletion end the wait; a refused or
-failed ping ends its pings. It is always on, on every host. Each ping is a
-line of `keepalive.jsonl` beside the ledger (`filestore/ping-log.ts`): the
-session, agent, model, login, its place in the wait, the gap since the request
-or ping before, the answer's status or error, its input, cache read and write
-and output tokens, and the answer's `anthropic-ratelimit-*` headers.
+The server half sends no request of its own. Its RPC tells when a session's
+newest primary request went out and the lifetime its cache was written for
+(`clock`), and each one as it goes out (event `sent`). The kernel reads them to
+give a session waiting on running calls their status before its cache lapses
+(see the kernel's status of running calls), so the session's own next request
+is what keeps the cache.
 
 ## Guard
 
@@ -4218,10 +4205,41 @@ attach(path) to see it" }`, never as base64.
 | --- | --- | --- |
 | `idleMs` | `1800000` (30 min) | Kill a session's worker after this long without a call. Its stored bindings stay. |
 | `timeoutMs` | `30000` | One call's compute limit, paused while its tool calls run. Past it the worker is killed. |
+| `waitMs` | `120000` (2 min) | One cell's waiting bound: how long its tool calls may be in flight in all. Past it the cell is cut (below). |
+| `atBound` | `"detach"` | What a cut does with the calls still in flight: `detach` keeps each running as a handle; `interrupt` stops each, saying it may have run. |
+| `askMs` | `600000` (10 min) | In `interrupt` mode, the most the waiting clock stands still while a permission ask is open. |
 | `viewChars` | `8000` | Characters of output the model sees per call: the head and the tail. The worker keeps 64 KiB at most. |
 | `codeOnly` | `true` | Make the kernel the agents' only tool, as above. `false` offers it beside the direct tools. |
 | `direct` | `["memory_save", "memory_search", "memory_forget"]` | With `codeOnly`: the tool ids offered beside the kernel with their own definitions, left off its list. Needs the fork's `runtime.direct`. |
 | `denyExecute` | `true` | Without `codeOnly`: deny code mode's `execute` to every agent, so the kernel is the only code tool and every other tool is offered directly. |
+
+No cell holds its session past its bounds. A cell whose tool calls are in
+flight longer than `waitMs` in all is cut: the worker answers with what the
+cell bound and is retired, and the call answers at once. With `atBound:
+"detach"` (the default) each call of any tool still running is kept as a
+handle in the wakes' registry (`[still running, each a handle whose end wakes
+this session: webfetch → h_…]`); the call runs on, and its end wakes the
+session with its value, once. A later cell reads its handles with
+`tools.handles.get({ id })` and `tools.handles.list()`, waits for one with
+`tools.handles.wait({ id, ms? })` (at most `ms`, never past its own bound), and
+stops one with `tools.handles.cancel({ id })`. With no wakes plugin to record
+a handle the call is stopped instead, and the answer says so. The owner's stop
+of a session at rest publishes nothing a plugin sees (host law HL1c), so a
+kept call outlives that stop until it is cancelled or ends. The orchestrate
+roles (implementor, verifier, worker) are allowed the kernel, so a subagent
+runs cells as a root does.
+
+No side request keeps a waiting session's prompt cache: the session's own next
+request does (`mods/kernel/status.ts`). While a session waits on running calls,
+a cell waiting at its bound or handles running while the session is idle, it
+gets one status of each running call before its cache lapses since its last
+request (the cache mod's `clock`): at 270 s on a five-minute cache, at 55
+minutes on an hour's, roots too. The status names each call's tool and handle,
+how long it has run and its newest line of output when its tool reports one,
+and says plainly that nothing is asked but to keep waiting. A waiting cell
+answers with it (cut reason `status`, its calls kept as handles whatever
+`atBound` says); an idle session gets it as a wake. Nothing is sent while
+nothing runs, and each request of the session restarts the clock.
 
 Without `codeOnly` a cell's call runs the tool's own `execute` and skips
 those hooks, which only the registry triggers, so the kernel then offers no

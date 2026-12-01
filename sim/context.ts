@@ -9,7 +9,7 @@ import type { Plugin } from "@opencode/plugin/effect"
 import { Provider } from "@opencode/schema/provider"
 import { Effect, Option, Order, Predicate, Queue, Schema, type Scope, Stream, type Types } from "effect"
 import { type AgentEditor, type Handler, type Hook, type HookInput, type Host, type Login, type Published, SessionArchived, type Subscriber } from "./host.ts"
-import { permissionAssert } from "./host-permission.ts"
+import { permissionAssert, permissionGet, permissionList, permissionReply } from "./host-permission.ts"
 import { makeSkillCatalog } from "./host-skills.ts"
 import { type JsonObject, plain } from "./runtime.ts"
 
@@ -60,6 +60,9 @@ export const OPERATIONS = [
   "session.prompt",
   "session.stop",
   "permission.assert",
+  "permission.list",
+  "permission.get",
+  "permission.reply",
   "skill.list",
   "skill.transform",
   "skill.reload",
@@ -664,7 +667,7 @@ export const contextFor = (host: Host, loaded: Loaded, instance: number, plugin:
     rpc: Object.assign(client, { register }),
     session,
     skill,
-    permission: { assert: permissionAssert(host, unmodelled) },
+    permission: { assert: permissionAssert(host, unmodelled), list: permissionList(host), get: permissionGet(host), reply: permissionReply(host) },
     model: {
       list: () => Effect.sync(() => ({ data: catalog() })),
       // The model a session with no selection runs on: the host's, as the catalog has it.

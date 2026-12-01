@@ -21,7 +21,7 @@ const frames: Record<(typeof names)[number], ReadonlyArray<string>> = { "bg-wait
 
 /** The row lines beneath the dock's count line, up to the first blank line. */
 function rows(frame: ReadonlyArray<string>): ReadonlyArray<string> {
-  const dock = frame.findIndex((line) => / ◆ \d+ subagents?  ·/.test(line))
+  const dock = frame.findIndex((line) => / ◆ \d+ subagents?\b/.test(line))
   if (dock < 0) return []
   const after = frame.slice(dock + 1)
   const blank = after.findIndex((line) => !line.trim())
@@ -50,7 +50,7 @@ describe.skipIf(!fork)("a worker waiting on its own background shell (OPENCODE_D
   test("a worker that ended its turn to wait on its shell reads at build, by what it said after starting the shell, and counts", kept.test(() => {
     expect(frames["bg-waiting"].join("\n")).toContain("Worker started.")
     // The dock counts it among the working subagents, though the host has it idle.
-    expect(frames["bg-waiting"].some((line) => line.includes("◆ 1 subagent  ·"))).toBe(true)
+    expect(frames["bg-waiting"].some((line) => line.includes("◆ 1 subagent"))).toBe(true)
     expect(rows(frames["bg-waiting"])).toEqual([expect.stringMatching(/^Run the slow check  ●──◆──○──○  build   Waiting for the check\. · \d+s$/)])
   }))
 

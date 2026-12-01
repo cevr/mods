@@ -34,7 +34,7 @@ const has = (shown: string) => (frame: ReadonlyArray<string>) => frame.join("\n"
 /** A subagent's view: its title behind its parent's on the top bar. */
 const inside = (frame: ReadonlyArray<string>) => (frame[0] ?? "").includes(" › ")
 /** The dock's tab line. */
-const tabLine = (frame: ReadonlyArray<string>) => frame.find((line) => /◆ \d+ subagents?\s+·/.test(line)) ?? ""
+const tabLine = (frame: ReadonlyArray<string>) => frame.find((line) => /◆ \d+ subagents?/.test(line)) ?? ""
 /** Whether the dock holds the keys: its hints show (scenarios/dock-frame.ts). */
 const holds = (frame: ReadonlyArray<string>) => dockOf(frame).open
 /** The dock's rows the caret lights (its lit words, cmd/prime/dock-lit.ts), by the worker each lists. */

@@ -15,6 +15,8 @@ import { Tool } from "@opencode/plugin/effect"
 import { Cause, Deferred, Effect, Exit, Fiber, Layer, Option, Queue, Schema, Scope, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import type { Json } from "@dotfiles/opencode-kernel/frame"
+import { STATUS } from "@dotfiles/opencode-kernel/status"
+import { CACHE_LEDGER } from "@dotfiles/opencode-cache/request-log"
 import type { Reached, Rule } from "@dotfiles/opencode-kernel/tools"
 import * as FileStoreFiles from "@dotfiles/opencode-kernel/filestore/files"
 import * as MemorySessions from "@dotfiles/opencode-kernel/memory/sessions"
@@ -22,6 +24,7 @@ import * as OpenCodeCellTimes from "@dotfiles/opencode-kernel/opencode/cell-time
 import * as OpenCodeSnapshots from "@dotfiles/opencode-kernel/opencode/snapshots"
 import * as ProcessWorkers from "@dotfiles/opencode-kernel/worker/workers"
 import Kernel, { make } from "./server.ts"
+import { hangGuard } from "../../tests/hang-guard.ts"
 
 /** The session's directory: a scratch directory of the scenario's own, removed when its scope closes. */
 const scratchWork = Effect.acquireRelease(
@@ -51,15 +54,56 @@ interface Listed {
   readonly id: string
   readonly description: string
   readonly input: unknown
-  readonly execute: (input: never) => Effect.Effect<{ readonly content: string }, Tool.Error>
+  readonly execute: (input: never, context: { readonly progress: (update: Readonly<Record<string, string>>) => Effect.Effect<void> }) => Effect.Effect<{ readonly content: string }, Tool.Error>
 }
 
 /** The outside systems' state for one test. */
+/** How a call of the kernel tool is made: a reset, the runtime it is, and whether an automation makes it. */
+interface Extra {
+  readonly reset?: boolean
+  readonly runtime?: Runtime
+  readonly automation?: boolean
+}
+
 interface World {
   readonly tools?: ReadonlyArray<Listed>
   /** The host knows no session, so none can be read. */
   readonly noSessions?: boolean
+  /** The wakes' handle registry (HANDLES), stood in; without it no RPC answers. */
+  readonly registry?: Registry
+  /** The cache mod's clock of ses_1's newest request (its CACHE_LEDGER `clock`), stood in; without it none is known. */
+  readonly cache?: { readonly at: number; readonly ttlMs: number }
 }
+
+/** A handle's reading, as the wakes' registry answers `get` (mods/wake/handle.ts `Reading`). */
+type Reading = { readonly state: "open" } | { readonly state: "cancelled" } | { readonly state: "settled"; readonly disposition: string; readonly value?: Json }
+
+/** The wakes' handle registry stood in: what the kernel opened, settled and was told to cancel, as `get` reads it. */
+interface Registry {
+  readonly readings: Map<string, Reading>
+  readonly client: object
+}
+
+const standInRegistry = Effect.gen(function* () {
+  const readings = new Map<string, Reading>()
+  const cancels = yield* Queue.unbounded<{ readonly ids: ReadonlyArray<string> }>()
+  const reading = (id: string) => Option.fromUndefinedOr(readings.get(id))
+  const client = {
+    open: (ask: { readonly id: string }) => Effect.sync(() => void readings.set(ask.id, { state: "open" })).pipe(Effect.as({ opened: true })),
+    settle: (ask: { readonly id: string; readonly outcome: string; readonly value?: Json }) =>
+      Effect.sync(() => {
+        const value = Option.match(Option.fromUndefinedOr(ask.value), { onNone: () => ({}), onSome: (kept) => ({ value: kept }) })
+        if (Option.exists(reading(ask.id), (each) => each.state === "open")) readings.set(ask.id, { state: "settled", disposition: ask.outcome, ...value })
+        return { settled: true }
+      }),
+    get: (ask: { readonly id: string }) => Effect.sync(() => Option.getOrElse(reading(ask.id), () => ({ state: "unknown" }))),
+    list: () => Effect.sync(() => ({ handles: [...readings].map(([id, reading]) => ({ id, state: reading.state })) })),
+    cancel: (ask: { readonly id: string }) =>
+      Effect.sync(() => void readings.set(ask.id, { state: "cancelled" })).pipe(Effect.andThen(Queue.offer(cancels, { ids: [ask.id] })), Effect.as({ cancelled: true })),
+    events: { subscribe: () => Stream.fromQueue(cancels) },
+  }
+  return { readings, client } satisfies Registry
+})
 
 /**
  * The plugin started on a stand-in host: the kernel tool it added, a call of
@@ -81,7 +125,14 @@ const start = (options: Record<string, unknown> = {}, world: World = {}, stored:
     const host = {
       options,
       location: { directory: work },
-      rpc: { register: () => Effect.succeed({ events: { emit: () => Effect.void }, dispose: Effect.void }) },
+      rpc: Object.assign(
+        (definition: { readonly id: string }) => {
+          if (definition.id === CACHE_LEDGER.id)
+            return { clock: () => Effect.succeed(Option.getOrElse(Option.fromUndefinedOr(world.cache), () => ({}))), events: { subscribe: () => Stream.never } }
+          return Option.getOrThrow(Option.map(Option.fromUndefinedOr(world.registry), (registry) => registry.client))
+        },
+        { register: () => Effect.succeed({ events: { emit: () => Effect.void }, dispose: Effect.void }) },
+      ),
       tool: {
         list: () => Effect.succeed([...(world.tools ?? []), { id: "kernel", description: "itself", input: {}, execute: () => Effect.die("not called") }]),
         transform: (callback: (editor: { add: (tool: Added) => void }) => void) =>
@@ -127,7 +178,7 @@ const start = (options: Record<string, unknown> = {}, world: World = {}, stored:
     })
     yield* make((_ctx, decoded) =>
       Layer.mergeAll(
-        ProcessWorkers.layer({ timeoutMs: decoded.timeoutMs }),
+        ProcessWorkers.layer({ timeoutMs: decoded.timeoutMs, waitMs: decoded.waitMs, askMs: decoded.askMs, atBound: decoded.atBound }),
         snapshots,
         MemorySessions.layer({ sessions: world.noSessions ? {} : { ses_1: { directory: work } }, agents: {} }),
         FileStoreFiles.layer,
@@ -144,7 +195,7 @@ const start = (options: Record<string, unknown> = {}, world: World = {}, stored:
     const tool = added
 
     /** The kernel tool's answer to `code` in session ses_1: its text, or the error's message. */
-    const run = (code: string, extra: { readonly reset?: boolean; readonly runtime?: Runtime } = {}) =>
+    const run = (code: string, extra: Extra = {}) =>
       Effect.suspend(() =>
         tool === undefined
           ? Effect.die("the kernel tool was not added")
@@ -157,16 +208,17 @@ const start = (options: Record<string, unknown> = {}, world: World = {}, stored:
                 id: "call_1",
                 progress: () => Effect.void,
                 ...(extra.runtime === undefined ? {} : { runtime: extra.runtime }),
+                ...Option.match(Option.liftPredicate(extra, (made) => made.automation === true), { onNone: () => ({}), onSome: () => ({ automation: { id: "aut_1" } }) }),
               },
             ),
       )
     /** The answer's content parts: a string answer is one text part. */
-    const parts = (code: string, extra: { readonly reset?: boolean; readonly runtime?: Runtime } = {}) =>
+    const parts = (code: string, extra: Extra = {}) =>
       run(code, extra).pipe(
         Effect.map((result): ReadonlyArray<Tool.Content> => (typeof result.content === "string" ? [{ type: "text", text: result.content }] : result.content)),
       )
     /** The answer's text: its text parts joined. */
-    const call = (code: string, extra: { readonly reset?: boolean; readonly runtime?: Runtime } = {}) =>
+    const call = (code: string, extra: Extra = {}) =>
       parts(code, extra).pipe(Effect.map((content) => content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")))
     const fail = (code: string, extra: { readonly runtime?: Runtime } = {}) =>
       Effect.flip(run(code, extra)).pipe(Effect.map((error) => error.message))
@@ -249,7 +301,7 @@ describe("the kernel tool", () => {
         yield* Effect.promise(() => Bun.write(file, "kept text"))
         expect(yield* call(`const text = await tools.read({ path: ${JSON.stringify(file)} }); text.length`)).toBe("9")
         expect(yield* fail("await tools.read({ path: 1 })")).toContain("Invalid input for read")
-        expect(yield* fail("await tools.kernel({ code: '1' })")).toContain("Tools: tools.read")
+        expect(yield* fail("await tools.kernel({ code: '1' })")).toContain("Tools: tools.handles.cancel, tools.handles.get, tools.handles.list, tools.handles.wait, tools.read")
       }),
     ))
 
@@ -257,8 +309,8 @@ describe("the kernel tool", () => {
     scenario(
       Effect.gen(function* () {
         const { call, fail } = yield* start({}, { tools: [readTool, subagentTool] })
-        expect(yield* fail("await tools.subagent({ prompt: 'x' })")).toContain("Tools: tools.read")
-        expect(yield* call("tools.list().map((tool) => tool.id).join()")).toBe("read")
+        expect(yield* fail("await tools.subagent({ prompt: 'x' })")).toContain("Tools: tools.handles.cancel, tools.handles.get, tools.handles.list, tools.handles.wait, tools.read")
+        expect(yield* call("tools.list().map((tool) => tool.id).join()")).toBe("read,handles.get,handles.list,handles.cancel,handles.wait")
       }),
     ))
 
@@ -486,6 +538,112 @@ describe("as the runtime", () => {
       }),
     ))
 
+  test("counterexample 35: an automation's cell is never cut, it has no session to wake; a session's cell is cut at the waiting bound", () =>
+    scenario(
+      Effect.gen(function* () {
+        const runtime: Runtime = {
+          tools: [{ name: "slow", description: "Takes 400 ms", input: {} }],
+          call: () => Effect.sleep("400 millis").pipe(Effect.as({ output: "done" })),
+        }
+        const { call } = yield* start({ waitMs: 100, atBound: "interrupt" })
+        expect(yield* call("await tools.slow({})", { runtime, automation: true })).toBe("done")
+        const cut = yield* call("const before = 1; await tools.slow({}); 'never shown'", { runtime })
+        expect(cut).toContain("[cut: its calls waited the kernel's waiting bound; the code after it did not run.")
+        expect(cut).toContain("[stopped at the bound; each may have run, and nothing will wake for it: slow]")
+        expect(cut).not.toContain("never shown")
+        // The bindings the cut kept are stored: the next call, in a new worker, reads them.
+        expect(yield* call("before", { runtime })).toBe("1")
+      }),
+    ), hangGuard("process-fixture"))
+
+  test("law: any tool's call that outlasts the bound is a handle at the bound; it runs on and settles with its value, and a later cell waits for one and cancels another", () =>
+    scenario(
+      Effect.gen(function* () {
+        const registry = yield* standInRegistry
+        const page = yield* Deferred.make<string>()
+        let stopped = 0
+        const runtime: Runtime = {
+          tools: [
+            { name: "webfetch", description: "Fetch a page", input: {} },
+            { name: "release", description: "Lets the page arrive", input: {} },
+            { name: "hang", description: "Never answers", input: {} },
+          ],
+          call: (name) => {
+            if (name === "webfetch") return Deferred.await(page).pipe(Effect.map((text) => ({ output: text })))
+            if (name === "release") return Deferred.succeed(page, "the page").pipe(Effect.as({ output: "released" }))
+            return Effect.never.pipe(Effect.onInterrupt(() => Effect.sync(() => void (stopped += 1))))
+          },
+        }
+        /** The handle the cut answer names for `tool`. */
+        const handleIn = (answer: string, tool: string) =>
+          Option.flatMap(Option.fromNullishOr(new RegExp(`${tool} → (h_\\w+)`).exec(answer)), (match) => Option.fromUndefinedOr(match[1]))
+        const { call } = yield* start({ waitMs: 300 }, { registry })
+        const cut = yield* call("await tools.webfetch({ url: 'x' }); 'never shown'", { runtime })
+        expect(cut).toMatch(/\[still running, each a handle whose end wakes this session: webfetch → h_\w+\]/)
+        const fetched = Option.getOrElse(handleIn(cut, "webfetch"), () => "")
+        expect(registry.readings.get(fetched)).toEqual({ state: "open" })
+        // The page arrives; the next cell waits until its handle is settled with the call's own value.
+        expect(yield* call(`await tools.release({}); JSON.stringify(await tools.handles.wait({ id: "${fetched}" }))`, { runtime })).toBe('{"state":"settled","disposition":"succeeded","value":"the page"}')
+        const hung = Option.getOrElse(handleIn(yield* call("await tools.hang({})", { runtime }), "hang"), () => "")
+        expect(yield* call(`JSON.stringify(await tools.handles.cancel({ id: "${hung}" }))`, { runtime })).toBe('{"cancelled":true}')
+        expect(yield* call(`JSON.stringify(await tools.handles.get({ id: "${hung}" }))`, { runtime })).toBe('{"state":"cancelled"}')
+        expect(stopped).toBe(1)
+      }),
+    ), hangGuard("process-fixture"))
+
+  test("law: a call that never answers holds no cell past the bound, with or without the registry", () =>
+    scenario(
+      Effect.gen(function* () {
+        const runtime: Runtime = {
+          tools: [{ name: "orchestrate", description: "Land a unit", input: {} }],
+          call: () => Effect.never,
+        }
+        const kept = yield* start({ waitMs: 100 }, { registry: yield* standInRegistry })
+        const answered = yield* kept.call("await tools.orchestrate({ action: 'land' })", { runtime }).pipe(Effect.timeoutOption("5 seconds"))
+        expect(Option.getOrElse(answered, () => "held")).toMatch(/\[still running, each a handle whose end wakes this session: orchestrate → h_\w+\]/)
+        const alone = yield* start({ waitMs: 100 })
+        const stopped = yield* alone.call("await tools.orchestrate({ action: 'land' })", { runtime }).pipe(Effect.timeoutOption("5 seconds"))
+        expect(Option.getOrElse(stopped, () => "held")).toContain("[stopped at the bound; each may have run, and nothing will wake for it: orchestrate]")
+      }),
+    ), hangGuard("process-fixture"))
+
+  test("law: a cell still waiting at 270 s of a five-minute cache answers with its calls' status, each kept running as a handle", () =>
+    scenario(
+      Effect.gen(function* () {
+        const reached = yield* Deferred.make<void>()
+        const runtime: Runtime = {
+          tools: [{ name: "webfetch", description: "Fetch a page", input: {} }],
+          call: () => Deferred.completeWith(reached, Effect.void).pipe(Effect.andThen(Effect.never)),
+        }
+        const { call } = yield* start({ waitMs: 600_000 }, { registry: yield* standInRegistry, cache: { at: 0, ttlMs: 300_000 } })
+        const answering = yield* Effect.forkChild(call("await tools.webfetch({ url: 'x' }); 'never shown'", { runtime }))
+        yield* Deferred.await(reached)
+        yield* TestClock.adjust(270_000)
+        const answer = yield* Fiber.join(answering)
+        expect(answer).toContain("[cut: this session's prompt cache neared the end of its lifetime while its calls ran;")
+        expect(answer).toMatch(new RegExp(`${RegExp.escape(STATUS)}\\n- webfetch → h_\\w+ · running 4m 30s`))
+      }).pipe(Effect.provide(TestClock.layer())),
+    ), hangGuard("process-fixture"))
+
+  test("a call's status names its newest line of output, as its tool's progress reports it", () =>
+    scenario(
+      Effect.gen(function* () {
+        const reached = yield* Deferred.make<void>()
+        const watch: Listed = {
+          id: "watch",
+          description: "Watch a build",
+          input: {},
+          execute: (_input, context) =>
+            context.progress({ output: "compiling 1/40\ncompiling 12/40\n" }).pipe(Effect.andThen(Deferred.completeWith(reached, Effect.void)), Effect.andThen(Effect.never)),
+        }
+        const { call } = yield* start({ waitMs: 600_000 }, { tools: [watch], registry: yield* standInRegistry, cache: { at: 0, ttlMs: 300_000 } })
+        const answering = yield* Effect.forkChild(call("await tools.watch({}); 'never shown'"))
+        yield* Deferred.await(reached)
+        yield* TestClock.adjust(270_000)
+        expect(yield* Fiber.join(answering)).toMatch(/\n- watch → h_\w+ · running 4m 30s · last: compiling 12\/40/)
+      }).pipe(Effect.provide(TestClock.layer())),
+    ), hangGuard("process-fixture"))
+
   test("a cell reaches every tool through it, subagent included, and a refusal throws", () =>
     scenario(
       Effect.gen(function* () {
@@ -506,7 +664,7 @@ describe("as the runtime", () => {
         const { call, fail } = yield* start({}, { tools: [readTool] })
         // The subagent tool's result reaches the cell as its handle (mods/kernel/worker/subagent-handle.ts).
         expect(yield* call("const h = await tools.subagent({ prompt: 'x' }); [h.sessionID, h.state]", { runtime })).toBe('[ "ses_child", "running" ]')
-        expect(yield* call("tools.list().map((tool) => tool.id).join()", { runtime })).toBe("read,subagent")
+        expect(yield* call("tools.list().map((tool) => tool.id).join()", { runtime })).toBe("read,subagent,handles.get,handles.list,handles.cancel,handles.wait")
         expect(yield* fail("await tools.read({ path: 'a' })", { runtime })).toContain("It is the Sabbath")
         expect(calls).toEqual([
           ["subagent", { prompt: "x" }],
@@ -523,7 +681,7 @@ describe("as the runtime", () => {
         const reached = yield* Deferred.make<void>()
         const runtime: Runtime = {
           tools: [{ name: "shell", description: "Run a command", input: {} }],
-          call: () => Deferred.succeed(reached, undefined).pipe(Effect.andThen(Effect.never)),
+          call: () => Deferred.completeWith(reached, Effect.void).pipe(Effect.andThen(Effect.never)),
         }
         const plugin = yield* Scope.make()
         const { fail } = yield* start({}, { tools: [readTool] }).pipe(Effect.provideService(Scope.Scope, plugin))

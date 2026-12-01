@@ -22,7 +22,7 @@ import { AbsolutePath } from "@opencode/schema/schema"
 import { SessionID } from "@opencode/schema/session-id"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { Skill } from "@opencode/schema/skill"
-import { Array as Arr, Cause, Data, DateTime, Deferred, Effect, Exit, Option, Ref, Schema, type Scope, Stream } from "effect"
+import { Array as Arr, Cause, Data, DateTime, Deferred, Effect, Exit, Fiber, Option, Ref, Schema, type Scope, Stream } from "effect"
 import { envelopesOf } from "../mods/subagents/envelope.ts"
 import { isAutomationTool } from "../mods/wake/automations.ts"
 import type { OPERATIONS } from "./context.ts"
@@ -186,6 +186,11 @@ const contextText = (ctx: Plugin.Context, sessionID: SessionID) =>
   ctx.session.context({ sessionID }).pipe(Effect.flatMap((messages) => Schema.encodeUnknownEffect(Schema.fromJsonString(Schema.Unknown))(messages)))
 
 const count = (text: string, part: string) => text.split(part).length - 1
+/** How a finished call took the late progress of its detached work (HL1a). */
+const lateWords = (late: number) => {
+  if (late === 0) return "kept its answer"
+  return "took the late progress"
+}
 
 /** How many notices of `childID`'s idle reports the session's context holds, in either envelope (envelope.ts). */
 const childNotices = (ctx: Plugin.Context, sessionID: SessionID, childID: string) =>
@@ -325,6 +330,96 @@ export const LAWS: ReadonlyArray<Law> = [
       yield* ensure((yield* primaries) === before + 1, "a new request did not run after stop")
       const texts = yield* contextText(ctx, sessionID)
       yield* ensure(count(texts, "law: stop queued") === 0, "the cancelled queued prompt was delivered")
+    }),
+  },
+  {
+    // HL1c (kernel-wake spec): what a plugin sees when the owner stops a session at rest, as one is after a cut cell.
+    name: LAW.idleStop,
+    operations: ["session.stop", "session.create", "session.prompt", "event.subscribe"],
+    check: (ctx, probe) => Effect.gen(function* () {
+      const { id: sessionID } = yield* fresh(ctx)
+      yield* probe.turn(sessionID, ctx.session.prompt({ sessionID, text: "law: idle stop" }))
+      const seen = yield* Ref.make<ReadonlyArray<string>>([])
+      const reply = yield* Effect.scoped(Effect.gen(function* () {
+        yield* Effect.forkScoped(ctx.event.subscribe({
+          types: ["session.execution.started", "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted", "session.inbox.cancelled"],
+        }).pipe(Stream.runForEach((event) => {
+          if (event.data.sessionID !== sessionID) return Effect.void
+          return Ref.update(seen, (types) => [...types, event.type])
+        })), { startImmediately: true })
+        const stopped = yield* readStopReply(yield* ctx.session.stop({ sessionID }), { onExcessProperty: "error" })
+        // Long enough for a published event to reach a subscriber on either host.
+        yield* Effect.sleep("2 seconds")
+        return stopped
+      }))
+      const types = yield* Ref.get(seen)
+      yield* ensure(!reply.interrupted && types.length === 0, `an idle stop answered ${String(reply.interrupted)} and published ${types.join(", ") || "nothing"}`)
+    }),
+  },
+  {
+    // HL1a (kernel-wake spec): the kernel keeps a cut cell's call running in a scope of its own after the kernel call ended.
+    name: LAW.detached,
+    operations: ["tool.transform", "session.create", "session.prompt", "session.context"],
+    check: (ctx, probe) => Effect.gen(function* () {
+      const scope = yield* Effect.scope
+      const done = yield* Deferred.make<string>()
+      const tool = "law_detach"
+      yield* ctx.tool.transform((editor) =>
+        editor.add({
+          name: tool,
+          description: "Starts work that outlives the call, for the detached-work law.",
+          options: { codemode: false },
+          input: Schema.Struct({}),
+          execute: (_input, call) =>
+            Effect.sleep("1 second").pipe(
+              Effect.andThen(Effect.exit(call.progress({ title: "law: late progress" }))),
+              Effect.flatMap((exit) => Deferred.succeed(done, exit._tag)),
+              Effect.forkIn(scope),
+              Effect.as({ content: "law: detached answered" }),
+            ),
+        }),
+      )
+      const session = yield* fresh(ctx)
+      yield* probe.turn(session.id, ctx.session.prompt({ sessionID: session.id, text: callFor(tool, {}) }))
+      // The call is finished and the turn over; the work it started ends after.
+      const progressed = yield* Deferred.await(done).pipe(Effect.timeout("10 seconds"))
+      yield* settle
+      const text = yield* contextText(ctx, session.id)
+      yield* ensure(
+        count(text, "law: detached answered") >= 1 && count(text, "law: late progress") === 0,
+        `the detached work ended (its progress ${progressed}) and the finished call ${lateWords(count(text, "law: late progress"))}`,
+      )
+    }),
+  },
+  {
+    // HL1b (kernel-wake spec): a detached call's permission ask, answered after the kernel call ended.
+    name: LAW.detachedAsk,
+    operations: ["permission.assert", "permission.list", "permission.get", "permission.reply", "agent.transform", "session.create"],
+    check: (ctx) => Effect.gen(function* () {
+      const action = "law-ask"
+      yield* ctx.agent.transform((editor) => editor.update(fixtureAgent, (entry) => {
+        entry.permissions = [...entry.permissions.filter((rule) => rule.action !== action), { action, resource: "*", effect: "ask" }]
+      }))
+      const { id: sessionID } = yield* ctx.session.create({ title: "Detached ask", agent: fixtureAgent })
+      const asked = yield* Effect.forkScoped(Effect.exit(ctx.permission.assert({
+        sessionID, agent: fixtureAgent, action, resources: ["law-detached"], save: ["*"], metadata: { route: "fixture" },
+        source: { type: "tool" as const, messageID: "msg_law_ask", id: "law-ask-call" },
+      })))
+      const pending = () => ctx.permission.list({ sessionID }).pipe(Effect.map((requests) => requests.filter((request) => request.action === action)))
+      yield* waitFor(Effect.map(pending(), (requests) => requests.length === 1), "the ask never became pending")
+      const found = Arr.head(yield* pending())
+      yield* ensure(Option.isSome(found), "the pending ask went away")
+      if (Option.isNone(found)) return
+      const request = found.value
+      const read = yield* ctx.permission.get({ sessionID, requestID: request.id })
+      yield* ensure(read.id === request.id && read.action === action, "permission.get did not answer the pending ask")
+      yield* ctx.permission.reply({ sessionID, requestID: request.id, decision: "reject" })
+      const exit = yield* Fiber.join(asked).pipe(Effect.timeout("10 seconds"))
+      const tag = Exit.match(exit, { onSuccess: () => Option.none(), onFailure: (cause) => Schema.decodeUnknownOption(Schema.Struct({ _tag: Schema.String }))(Cause.squash(cause)) })
+      yield* ensure(
+        Exit.isFailure(exit) && Cause.hasDies(exit.cause) && Option.exists(tag, (each) => each._tag === "Permission.DeclinedError") && (yield* pending()).length === 0,
+        `the rejected ask ended ${Exit.match(exit, { onSuccess: () => "allowed", onFailure: () => Option.match(tag, { onNone: () => "with no tag", onSome: (each) => each._tag }) })}`,
+      )
     }),
   },
   {
@@ -1872,6 +1967,12 @@ export const LAWS: ReadonlyArray<Law> = [
       }),
   },
 ]
+
+/** The laws the kernel's cut rests on (HL1a, HL1b and HL1c of the kernel-wake spec): one world runs them apart from the rest (sim/law-world.ts). */
+const KERNEL_NAMES: ReadonlySet<string> = new Set([LAW.idleStop, LAW.detached, LAW.detachedAsk])
+export const KERNEL_LAWS = LAWS.filter((law) => KERNEL_NAMES.has(law.name))
+/** Every other law. */
+export const HOST_LAWS = LAWS.filter((law) => !KERNEL_NAMES.has(law.name))
 
 /** A subagent's report in its parent, as `session.context` lists it, as much as the law reads. */
 const Report = Schema.Struct({

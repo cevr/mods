@@ -32,7 +32,7 @@ let panelLit: ReadonlyArray<string> = []
 function dock(frame: ReadonlyArray<string>) {
   const rule = frame.findLastIndex((line) => /^ ─{20,}$/.test(line))
   if (rule < 0) return { count: undefined, rows: [] }
-  const counted = /^ ◆ \d+ subagents?  ·/.test(frame[rule + 1] ?? "")
+  const counted = /^ ◆ \d+ subagents?\b/.test(frame[rule + 1] ?? "")
   const after = frame.slice(rule + (counted ? 2 : 1))
   const end = after.findIndex((line) => !/^ \S.*  [●◆]──/.test(line))
   return { count: counted ? frame[rule + 1]!.trim() : undefined, rows: (end < 0 ? after : after.slice(0, end)).map((line) => line.trim()) }
@@ -63,7 +63,7 @@ describe.skipIf(!fork)("a waiting subagent's wait ends with no notice (OPENCODE_
 
   test("while its shells run, its row waits and the dock counts it", kept.test(() => {
     expect(dock(frames["waiting-rows"])).toEqual({
-      count: "◆ 1 subagent  ·  0 shells",
+      count: "◆ 1 subagent",
       rows: [expect.stringMatching(/^Run the proof  ●──◆──○──○  build   Waiting for the proof\. · \d+s$/)],
     })
   }))
@@ -71,7 +71,7 @@ describe.skipIf(!fork)("a waiting subagent's wait ends with no notice (OPENCODE_
   test("the dock, Down giving it the keys, lists it as active, waiting, the caret on its row", kept.test(() => {
     // One active unit at build, waiting on its shells, with its time; the tab line counts it as the closed dock does.
     expect(panel(frames["waiting-panel"])).toEqual({
-      tab: "◆ 1 subagent  ·  0 shells",
+      tab: "◆ 1 subagent",
       rows: [expect.stringMatching(/^Run the proof  ●──◆──○──○  build   Waiting for the proof\. · \d+s$/)],
     })
     // The caret's underline on that row.

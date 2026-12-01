@@ -5,7 +5,7 @@
 // Prime and the escape plugin loaded by path, in front of the server double,
 // on a virtual clock. There the dock is collapsed to its tab line, no rows
 // under it. The root starts eight background workers and the wake server's
-// stand-in answers one running job: `◆ 8 subagents · 0 shells · 1 job`. With a
+// stand-in answers one running job: `◆ 8 subagents · 1 job`. With a
 // draft in the prompt, Down puts the caret on the tab line, still collapsed;
 // Down again opens the rows (the six-row limit, `1 of 8`, the hint line), the
 // caret on the first; → → walks the tabs with the rows still open (Shells'
@@ -66,7 +66,7 @@ const model: Model = ({ text: prompt, step }) => {
 
 const has = (shown: string) => (frame: ReadonlyArray<string>) => frame.join("\n").includes(shown)
 /** The dock's tab line. */
-const tabLine = (frame: ReadonlyArray<string>) => frame.find((line) => /◆ \d+ subagents?\s+·\s+\d+ shells?/.test(line)) ?? ""
+const tabLine = (frame: ReadonlyArray<string>) => frame.find((line) => /◆ \d+ subagents?/.test(line)) ?? ""
 /** Everything from the tab line down: the dock's rows and its hint line. */
 const dock = (frame: ReadonlyArray<string>) => frame.slice(Math.max(0, frame.indexOf(tabLine(frame))))
 /** The composer's rows: the rail's run above the dock. */

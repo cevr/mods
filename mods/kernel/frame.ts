@@ -54,6 +54,33 @@ const evaluationFields = {
 export const Evaluation = Schema.Struct(evaluationFields)
 export interface Evaluation extends Schema.Schema.Type<typeof Evaluation> {}
 
+/**
+ * Why the host cut a cell short (spec "How a cell ends"): its calls waited out the waiting budget, it was asleep
+ * when the compute budget ran out, a call it awaited answered with work still running, or a permission ask stood
+ * open past its limit.
+ */
+export const CutReason = Schema.Literals(["waiting", "idle", "started", "asking", "status"])
+export type CutReason = typeof CutReason.Type
+
+/** Where one of the cell's calls stood when the host decided the cut. */
+export const CallState = Schema.Literals(["finished", "pending", "interrupted", "started"])
+export type CallState = typeof CallState.Type
+
+/**
+ * One `tools.map` in flight at a cut: every item is in exactly one of `finished`, `pending` (its call a handle),
+ * `started` (its call answered with work still running) and `notStarted`; `remaining` holds the values of the
+ * pending and not-started items, in order, so `tools.map(kernel.cut.maps[0].remaining, fn)` runs what is left.
+ */
+export const MapRecord = Schema.Struct({
+  items: Schema.Number,
+  finished: Schema.Array(Schema.Struct({ index: Schema.Number, value: Schema.Json })),
+  pending: Schema.Array(Schema.Number),
+  started: Schema.Array(Schema.Struct({ index: Schema.Number, handle: Schema.String })),
+  notStarted: Schema.Array(Schema.Number),
+  remaining: Schema.Array(Schema.Json),
+})
+export interface MapRecord extends Schema.Schema.Type<typeof MapRecord> {}
+
 /** Host to worker. */
 export const Request = Schema.Union([
   Schema.Struct({
@@ -63,6 +90,15 @@ export const Request = Schema.Union([
     token: Schema.String,
     source: Schema.String,
     tools: Schema.Array(Listing),
+    /** The last cut's record, as the cell reads it at `kernel.cut`. */
+    cut: Schema.optionalKey(Schema.Json),
+  }),
+  /** The host decided to cut the running cell: where each of its calls stood. The worker answers `cut` and is retired. */
+  Schema.Struct({
+    type: Schema.Literal("cut"),
+    id: Schema.String,
+    reason: CutReason,
+    calls: Schema.Array(Schema.Struct({ call: Schema.String, state: CallState, handle: Schema.optionalKey(Schema.String) })),
   }),
   Schema.Struct({ type: Schema.Literal("snapshot"), id: Schema.String }),
   Schema.Struct({ type: Schema.Literal("restore"), id: Schema.String, bindings: Schema.Array(SnapshotBinding) }),
@@ -77,6 +113,18 @@ export const Response = Schema.Union([
   Schema.Struct({ type: Schema.Literal("evaluated"), id: Schema.String, ...evaluationFields }),
   Schema.Struct({ type: Schema.Literal("snapshot"), id: Schema.String, ...snapshotFields }),
   Schema.Struct({ type: Schema.Literal("restored"), id: Schema.String, names: Schema.Array(Schema.String) }),
-  Schema.Struct({ type: Schema.Literal("call"), call: Schema.String, name: Schema.String, input: Schema.Json }),
+  /** A call the cell made; `explicit` when the cell asked for its handle (`tools.start`, or a promise it did not await in the tick it made it). */
+  Schema.Struct({ type: Schema.Literal("call"), call: Schema.String, name: Schema.String, input: Schema.Json, explicit: Schema.Boolean }),
+  /** A cut request heard: the worker is not computing, and its answer follows (it may take a snapshot's time). */
+  Schema.Struct({ type: Schema.Literal("cutting"), id: Schema.String }),
+  /** The cut cell as it stood: what it showed and bound so far, its bindings for the store, its maps in flight and the timers it awaited. */
+  Schema.Struct({
+    type: Schema.Literal("cut"),
+    id: Schema.String,
+    ...evaluationFields,
+    snapshot: Snapshot,
+    maps: Schema.Array(MapRecord),
+    sleeps: Schema.Number,
+  }),
 ])
 export type Response = typeof Response.Type

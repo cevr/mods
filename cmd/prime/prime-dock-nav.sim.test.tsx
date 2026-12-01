@@ -5,7 +5,7 @@
 // by path, in front of the server double, on a virtual clock. The root starts
 // eight background workers (two more than the dock's row limit) and the wake
 // server's stand-in (`rpc`) answers one running job, so the dock's tab line
-// reads `◆ 8 subagents · 0 shells · 1 job`. With a draft in the prompt, Down
+// reads `◆ 8 subagents · 1 job`. With a draft in the prompt, Down
 // puts the caret on the tab line (no panel pops up); → → makes Jobs the active
 // tab, its row under the line; ← ← back, ↓ walks the subagent rows past the
 // limit, the window following the caret and saying `8 of 8`; the hint line
@@ -66,7 +66,7 @@ const model: Model = ({ text: prompt, step }) => {
 
 const has = (shown: string) => (frame: ReadonlyArray<string>) => frame.join("\n").includes(shown)
 /** The dock's tab line. */
-const tabLine = (frame: ReadonlyArray<string>) => frame.find((line) => /◆ \d+ subagents?\s+·\s+\d+ shells?/.test(line)) ?? ""
+const tabLine = (frame: ReadonlyArray<string>) => frame.find((line) => /◆ \d+ subagents?/.test(line)) ?? ""
 /** Everything from the tab line down: the dock's rows and its hint line. */
 const dock = (frame: ReadonlyArray<string>) => frame.slice(Math.max(0, frame.indexOf(tabLine(frame))))
 /** The host's background-work panel: its tab row in the composer's frame. */
@@ -152,7 +152,7 @@ seeded("Down from the prompt puts the caret on the dock's tab line, and no panel
   Effect.gen(function* () {
     const shots = yield* scenario(seed)
     expect(popup(shots("tabs"))).toBe(false)
-    expect(tabLine(shots("tabs"))).toMatch(/^\s*◆ 8 subagents\s+·\s+0 shells\s+·\s+1 job/)
+    expect(tabLine(shots("tabs"))).toMatch(/^\s*◆ 8 subagents\s+·\s+1 job/)
     // Only the caret's tab is lit; the line's words and the rows keep their columns.
     expect(lit(seed, "tabs")).toEqual(["8 subagents"])
     expect(hints(shots("tabs"))).toContain("Down rows · ←/→ tabs · Esc back")

@@ -6,7 +6,7 @@
 //
 // Held trace for trace to the reference model of the run (kernel-wake `acceptance/reference.ts`).
 import type { Decider } from "@dotfiles/decider/decider"
-import { Array as Arr, Effect, Match, Option, Order, Schema, Struct, type Types } from "effect"
+import { Array as Arr, DateTime, Effect, Match, Option, Order, Schema, Struct, type Types } from "effect"
 import type { Letter } from "./message.ts"
 import { dueOf, type Entry } from "./wake.ts"
 
@@ -75,6 +75,9 @@ export const Handle = Schema.Struct({
   owner: Schema.String,
   /** The tool a call ran, as its letter names it. */
   tool: Schema.optionalKey(Schema.String),
+  /** What the call ran (a shell's command), and when it started: its letter names both, so a lost call can be checked. */
+  note: Schema.optionalKey(Schema.String),
+  startedAt: Schema.optionalKey(Schema.Number),
   phase: Phase,
 })
 export type Handle = typeof Handle.Type
@@ -87,7 +90,7 @@ export interface State {
 
 // ── Commands ──
 
-export const Open = Schema.TaggedStruct("Open", { id: Schema.String, session: Schema.String, kind: Kind, owner: Schema.String, tool: Schema.optionalKey(Schema.String) })
+export const Open = Schema.TaggedStruct("Open", { id: Schema.String, session: Schema.String, kind: Kind, owner: Schema.String, tool: Schema.optionalKey(Schema.String), note: Schema.optionalKey(Schema.String), startedAt: Schema.optionalKey(Schema.Number) })
 export const Settle = Schema.TaggedStruct("Settle", { id: Schema.String, disposition: Outcome, at: Schema.Number, to: Schema.optionalKey(Schema.String) })
 /** Take every settled, unclaimed handle of the session into one letter under `delivery`; `busy`: a turn of the session runs now (H9). */
 export const Claim = Schema.TaggedStruct("Claim", { session: Schema.String, delivery: Schema.String, now: Schema.Number, busy: Schema.Boolean })
@@ -118,7 +121,7 @@ export type Command =
 
 // ── Events ──
 
-export const Opened = Schema.TaggedStruct("Opened", { id: Schema.String, session: Schema.String, kind: Kind, owner: Schema.String, tool: Schema.optionalKey(Schema.String) })
+export const Opened = Schema.TaggedStruct("Opened", { id: Schema.String, session: Schema.String, kind: Kind, owner: Schema.String, tool: Schema.optionalKey(Schema.String), note: Schema.optionalKey(Schema.String), startedAt: Schema.optionalKey(Schema.Number) })
 export const Settled = Schema.TaggedStruct("Settled", { id: Schema.String, disposition: Disposition, at: Schema.Number })
 export const Claimed = Schema.TaggedStruct("Claimed", { ids: Schema.Array(Schema.String), delivery: Schema.String, mode: Mode })
 export const LetterDelivered = Schema.TaggedStruct("LetterDelivered", { delivery: Schema.String })
@@ -369,18 +372,32 @@ export interface Told {
   readonly at: number
   /** The tool the call ran, when it is a call. */
   readonly tool?: string
+  /** What it ran, and when it started, when the opener said. */
+  readonly note?: string
+  readonly startedAt?: number
 }
 
-const WORDS = {
-  succeeded: "succeeded",
-  failed: "failed",
-  lost: "lost: its server went; it may have run and is never run again",
-  declined: "declined: the owner said no; it did not run",
-} satisfies Record<Disposition, string>
+const NOTE_CHARS = 80
 
+/** How a handle ended, then what follows its time. */
+const WORDS = {
+  succeeded: ["succeeded", ""],
+  failed: ["failed", ""],
+  lost: ["lost", ": its server went (a stop, a kill or a restart); it may have run, and nothing was rerun: check what it did"],
+  declined: ["declined", ": the owner said no; it did not run"],
+} satisfies Record<Disposition, readonly [string, string]>
+
+/** A time as the letter writes it: UTC, to the second. */
+const timeOf = (at: number) => DateTime.formatIso(DateTime.makeUnsafe(Math.floor(at / 1000) * 1000)).replace(".000Z", "Z")
+
+/** `- <id> call <tool> \`<what it ran>\` started <time>: lost at <time>: …`; what the opener did not say, it leaves out. */
 const lineOf = (told: Told) => {
-  const tool = Option.getOrElse(Option.map(Option.fromNullishOr(told.tool), (name) => ` ${name.slice(0, TOOL_CHARS)}`), () => "")
-  return `- ${told.id.slice(0, TOOL_CHARS)} ${told.kind}${tool}: ${WORDS[told.disposition]}`
+  const part = <A>(value: Option.Option<A>, shown: (present: A) => string) => Option.getOrElse(Option.map(value, shown), () => "")
+  const tool = part(Option.fromNullishOr(told.tool), (name) => ` ${name.slice(0, TOOL_CHARS)}`)
+  const note = part(Option.fromNullishOr(told.note), (text) => ` \`${text.replace(/\s+/g, " ").slice(0, NOTE_CHARS)}\``)
+  const started = part(Option.fromNullishOr(told.startedAt), (at) => ` started ${timeOf(at)}`)
+  const [word, rest] = WORDS[told.disposition]
+  return `- ${told.id.slice(0, TOOL_CHARS)} ${told.kind}${tool}${note}${started}: ${word} at ${timeOf(told.at)}${rest}`
 }
 
 const counted = (count: number) => {
@@ -410,6 +427,8 @@ export const toldOf = (handle: Handle): Option.Option<Told> => {
   const told = (phase: { readonly disposition: Disposition; readonly at: number }): Option.Option<Told> => {
     const named: Types.Mutable<Told> = { id: handle.id, kind: handle.kind, disposition: phase.disposition, at: phase.at }
     for (const tool of Option.toArray(Option.fromNullishOr(handle.tool))) named.tool = tool
+    for (const note of Option.toArray(Option.fromNullishOr(handle.note))) named.note = note
+    for (const startedAt of Option.toArray(Option.fromNullishOr(handle.startedAt))) named.startedAt = startedAt
     return Option.some(named)
   }
   return Match.valueTags(handle.phase, {
@@ -436,7 +455,7 @@ export const Reading = Schema.Union([
 ])
 export type Reading = typeof Reading.Type
 
-export const OpenAsk = Schema.Struct({ id: Schema.String, sessionID: Schema.String, kind: Kind, tool: Schema.optionalKey(Schema.String) })
+export const OpenAsk = Schema.Struct({ id: Schema.String, sessionID: Schema.String, kind: Kind, tool: Schema.optionalKey(Schema.String), note: Schema.optionalKey(Schema.String), startedAt: Schema.optionalKey(Schema.Number) })
 export const SettleAsk = Schema.Struct({ id: Schema.String, outcome: Outcome, value: Schema.optionalKey(Schema.Json), to: Schema.optionalKey(Schema.String) })
 export const HandleAsk = Schema.Struct({ sessionID: Schema.String, id: Schema.String })
 export const SessionAsk = Schema.Struct({ sessionID: Schema.String })

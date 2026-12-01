@@ -1,0 +1,75 @@
+// The handle registry as the kernel reaches it: the wakes' HANDLES RPC
+// (@dotfiles/opencode-wake/handle). The kernel opens a `call` handle for each
+// call a cut kept running, settles it once from the call's own end, and stops
+// the work of a handle the registry cancels; a cell reads its handles through
+// `tools.handles`. With no wakes plugin to answer, nothing is opened, so a cut
+// keeps nothing running it could not tell the end of.
+import type { Plugin } from "@opencode/plugin/effect"
+import * as Handles from "@dotfiles/opencode-wake/handle"
+import { CallHandles, type HandleAction } from "@dotfiles/opencode-kernel/service"
+import { CallFailed, messageOf } from "@dotfiles/opencode-kernel/tools"
+import type { Json } from "@dotfiles/opencode-kernel/frame"
+import { Cause, Effect, Layer, Option, Schema, Stream } from "effect"
+
+const Opened = Schema.Struct({ opened: Schema.Boolean })
+/** The registry's `cancelled` event: the handles whose work is to stop. */
+const Cancelled = Schema.Struct({ ids: Schema.Array(Schema.String) })
+
+/** What a cell asks of a handle: its id. */
+const ById = Schema.Struct({ id: Schema.String })
+
+/** The registry's answer as the cell reads it: JSON, whatever the RPC's own type. */
+const asJson = Schema.decodeUnknownEffect(Schema.Json)
+const decodeCancelled = Schema.decodeUnknownOption(Cancelled)
+
+export const fromContext = (ctx: Plugin.Context) => {
+  // Reached at each use: a host that offers no RPC fails the use, never the plugin's start.
+  const rpc = () => ctx.rpc(Handles.HANDLES)
+  const unreachable = (action: string) => (cause: unknown) => new CallFailed({ message: `tools.handles.${action}: the handle registry did not answer: ${messageOf(cause)}` })
+  /** The registry's answer to a cell, as JSON; a registry that does not answer is the call's failure. */
+  const answered = (action: HandleAction, asked: Effect.Effect<unknown, unknown>) =>
+    asked.pipe(
+      Effect.flatMap(asJson),
+      Effect.catchCause((cause) => Effect.fail(unreachable(action)(Cause.squash(cause)))),
+    )
+  /** A handle's reading, or its cancel. */
+  const byId = (sessionID: string, action: HandleAction, id: string) => {
+    if (action === "get") return rpc().get({ sessionID, id })
+    return rpc().cancel({ sessionID, id })
+  }
+  /** One of `tools.handles` for a cell of `sessionID`. */
+  const read = (sessionID: string, action: HandleAction, input: Json): Effect.Effect<Json, CallFailed> => {
+    if (action === "list") return answered(action, Effect.suspend(() => rpc().list({ sessionID })))
+    return Schema.decodeUnknownEffect(ById)(input).pipe(
+      Effect.mapError(() => new CallFailed({ message: `tools.handles.${action} takes { id }: the handle's id` })),
+      Effect.flatMap(({ id }) => answered(action, Effect.suspend(() => byId(sessionID, action, id)))),
+    )
+  }
+  return Layer.succeed(
+    CallHandles,
+    CallHandles.of({
+      open: (session, id, tool, ran) =>
+        Effect.suspend(() => rpc().open({ id, sessionID: session, kind: "call", tool, ...ran })).pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(Opened)),
+          Effect.map((answer) => answer.opened),
+          Effect.catchCause((cause) => Effect.logWarning("kernel: could not record a cut call's handle", { id, cause }).pipe(Effect.as(false))),
+        ),
+      settle: (id, outcome, value, to) =>
+        Effect.suspend(() =>
+          rpc().settle({
+            id,
+            outcome,
+            ...Option.match(value, { onNone: () => ({}), onSome: (kept) => ({ value: kept }) }),
+            ...Option.match(to, { onNone: () => ({}), onSome: (started) => ({ to: started }) }),
+          }),
+        ).pipe(Effect.asVoid, Effect.catchCause((cause) => Effect.logWarning("kernel: could not settle a call's handle", { id, cause }))),
+      cancelled: Stream.suspend(() => rpc().events.subscribe("cancelled")).pipe(
+        // Its data, whether the host hands the event that carries it or the data alone.
+        Stream.map((event) => Option.match(Option.orElse(decodeCancelled(event.data), () => decodeCancelled(event)), { onNone: () => [], onSome: (told) => told.ids })),
+        // With no registry there is nothing to cancel. No retry: an idle kernel polls nothing (W5a).
+        Stream.catchCause(() => Stream.empty),
+      ),
+      read,
+    }),
+  )
+}

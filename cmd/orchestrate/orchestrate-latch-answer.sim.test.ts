@@ -16,7 +16,7 @@ import * as FileStoreFiles from "@dotfiles/opencode-kernel/filestore/files"
 import * as OpenCodeCellTimes from "@dotfiles/opencode-kernel/opencode/cell-times"
 import * as OpenCodeSessions from "@dotfiles/opencode-kernel/opencode/sessions"
 import * as OpenCodeSnapshots from "@dotfiles/opencode-kernel/opencode/snapshots"
-import { Workers } from "@dotfiles/opencode-kernel/service"
+import { type Answer, Unfinished, Workers } from "@dotfiles/opencode-kernel/service"
 import type { CallFailed } from "@dotfiles/opencode-kernel/tools"
 import { Plugin, Tool } from "@opencode/plugin/effect"
 import { DateTime, Effect, FiberSet, Layer, Option, Schema, Stream } from "effect"
@@ -81,6 +81,12 @@ const CellSource = Schema.fromJsonString(Schema.Union([
 ]))
 const decodeSource = Schema.decodeUnknownSync(CellSource)
 
+/** What a call's answer carries to the cell: its value, or the one an unfinished answer holds. */
+const valueOf = (answer: Answer): Json => {
+  if (Unfinished.is(answer)) return answer.value
+  return answer
+}
+
 /** The worker stood in: a cell runs the worker's own handle code on the kernel's tool bridge, and prints the handle. */
 const handleWorkers = Layer.sync(Workers, () => {
   const alive = new Set<string>()
@@ -91,7 +97,8 @@ const handleWorkers = Layer.sync(Workers, () => {
       Effect.scoped(Effect.gen(function* () {
         // The worker's handle code calls its tools as promises, as in the worker process.
         const promised = yield* FiberSet.makeRuntimePromise<never, Json, CallFailed>()
-        const bridge = (name: string, input: Json) => promised(call(name, input))
+        const bridge = (name: string, input: Json) =>
+          promised(call(name, input, { explicit: true, remainingMs: Number.POSITIVE_INFINITY }).pipe(Effect.map(valueOf)))
         const asked = decodeSource(source)
         const handle = yield* Effect.promise(() => {
           if ("read" in asked) return subagentHandleOf(asked.read, bridge)

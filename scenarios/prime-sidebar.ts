@@ -95,7 +95,7 @@ export default OpenCodeDriver.use(
           writeFileSync(`${out}/${name}.json`, JSON.stringify(frame))
           console.log("screenshot:", yield* ui.screenshot(name))
         })
-      const running = (frame: string) => frame.includes("◆ 1 subagent ")
+      const running = (frame: string) => frame.includes("◆ 1 subagent")
       // The row once it shows the worker's thought: before its first reasoning lands, it reads `starting`,
       // and a frame saved then (a slow host can) has nothing for the test to read.
       const row = (frame: string) => frame.includes(`${WORKER.description}  ●──◆──○──○  build   ${WORKER.thought} · `)

@@ -15,11 +15,11 @@
 // output (encoded by the tool's output schema), else its text, else null; an
 // image in it reaches the cell as a marker (../tools.ts, `cellValue`).
 import type { Plugin, Tool } from "@opencode/plugin/effect"
-import { Cause, Effect, JsonSchema, Layer, Schema, SchemaRepresentation } from "effect"
+import { Array as Arr, Cause, Effect, JsonSchema, Layer, Option, Schema, SchemaRepresentation } from "effect"
 import type { Json, Listing } from "../frame.ts"
 import { silent, type Journal } from "../operations.ts"
-import { Toolbox, type CellTools } from "../service.ts"
-import { CallFailed, callable, cellValue, docsOf, messageOf, notATool, reachable, type ContentPart, type Reached, type Registered } from "../tools.ts"
+import { Toolbox, type CellTools, type How } from "../service.ts"
+import { CallFailed, callable, cellValue, docsOf, isDeclined, messageOf, notATool, reachable, type ContentPart, type Reached, type Registered } from "../tools.ts"
 
 /** A tool result as the host gives it. */
 export interface ToolResult {
@@ -34,7 +34,8 @@ export interface RegistryTool extends Registered {
   /** An Effect Schema, a Standard Schema or a JSON Schema. */
   readonly input: unknown
   readonly output?: unknown
-  readonly execute: (input: unknown) => Effect.Effect<ToolResult, unknown>
+  /** Runs the tool; `report` hears the newest line of output its progress carries. */
+  readonly execute: (input: unknown, report: Option.Option<(line: string) => Effect.Effect<void>>) => Effect.Effect<ToolResult, unknown>
 }
 
 /** The agent's other tools, while the kernel is its runtime. */
@@ -48,11 +49,20 @@ export type Source =
   | { readonly _tag: "Runtime"; readonly runtime: Runtime }
   | { readonly _tag: "Registry"; readonly list: Effect.Effect<ReadonlyArray<RegistryTool>> }
 
+/** What a call failed with, as the cell reads it; marked when it is the owner's decline. */
+const failedOf = <E>(error: E) => {
+  if (isDeclined(error)) return new CallFailed({ message: messageOf(error), declined: true })
+  return new CallFailed({ message: messageOf(error) })
+}
+
 /** Any failure of a tool call, as the words the cell's `await` throws; an interruption stays one. */
 const asCallFailed = <A, R>(effect: Effect.Effect<A, unknown, R>): Effect.Effect<A, CallFailed, R> =>
   effect.pipe(
     Effect.catchCause((cause) =>
-      Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.fail(new CallFailed({ message: messageOf(Cause.squash(cause)) })),
+      Cause.hasInterruptsOnly(cause)
+        ? Effect.interrupt
+        : // Marked when it is the owner's decline of its permission ask.
+          Effect.fail(failedOf(Cause.squash(cause))),
     ),
   )
 
@@ -136,15 +146,19 @@ const listed = (id: string, description: string, input: unknown): Listing => {
   return { id, description: docsOf(id, description), ...(schema === undefined ? {} : { input: schema }) }
 }
 
+/** Where a call's newest line of output goes, when the cell asked to hear it. */
+const reportOf = (how: Option.Option<How>) => Option.flatMap(how, (told) => Option.fromUndefinedOr(told.report))
+
 /** A cell's tools without the runtime: each registered tool's own `execute`. */
 const fromRegistry = (tools: ReadonlyMap<string, RegistryTool>, journal: Journal): CellTools => ({
   listing: [...tools.values()].map((tool) => listed(tool.id, tool.description, tool.input)),
-  call: (id, input) => {
+  cut: journal.cut,
+  call: (id, input, how) => {
     const tool = tools.get(id)
     if (tool === undefined) return Effect.fail(new CallFailed({ message: notATool(id, tools.keys()) }))
     return asCallFailed(
       decodeInput(tool, input).pipe(
-        Effect.flatMap((decoded) => journal.around(id, decoded, tool.execute(decoded))),
+        Effect.flatMap((decoded) => journal.around(id, decoded, tool.execute(decoded, reportOf(Option.fromUndefinedOr(how))))),
         Effect.flatMap((result) => registryValue(tool, result)),
       ),
     )
@@ -157,6 +171,7 @@ const fromRuntime = (runtime: Runtime, journal: Journal): CellTools => {
   const names = new Set(tools.map((tool) => tool.name))
   return {
     listing: tools.map((tool) => listed(tool.name, tool.description, tool.input)),
+    cut: journal.cut,
     call: (id, input) => {
       if (!names.has(id)) return Effect.fail(new CallFailed({ message: notATool(id, names) }))
       return asCallFailed(
@@ -185,8 +200,19 @@ const registered = (tool: Tool.Info & { readonly id: string }, context: Tool.Con
   description: tool.description,
   input: tool.input,
   output: tool.output,
-  execute: (input) => tool.execute(input, context),
+  execute: (input, report) =>
+    tool.execute(input, Option.match(report, { onNone: () => context, onSome: (tell) => ({ ...context, progress: (update) => tellLast(update, tell) }) })),
 })
+
+/** A tool's progress that carries its output so far. */
+const decodeOutput = Schema.decodeUnknownOption(Schema.Struct({ output: Schema.String }))
+
+/** The newest non-blank line of the `output` a tool's progress carries, told; nothing when it carries none. */
+const tellLast = (update: Tool.Metadata, tell: (line: string) => Effect.Effect<void>) =>
+  Option.match(
+    Option.flatMap(decodeOutput(update), ({ output }) => Arr.findLast(output.split("\n"), (line) => line.trim() !== "")),
+    { onNone: () => Effect.void, onSome: (line) => tell(line.trim()) },
+  )
 
 /** A kernel call's tools: the runtime's while the kernel is it, else the registry's, each run with the call's context. */
 export const forCall = (ctx: Plugin.Context, context: Tool.Context, journal: Journal = silent) => {

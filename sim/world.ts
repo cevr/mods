@@ -282,6 +282,24 @@ export const make = (worldOptions: WorldOptions) => {
       host.record("restart", {})
       return run(closeAll).pipe(Effect.andThen(startAll))
     }),
+    /** The copies for `directory` closed and built again, the other locations' untouched: a reload of one location. */
+    reload: (directory: string) =>
+      Effect.suspend(() => {
+        host.record("reload", { directory })
+        const closing = instances.filter((instance) => instance.loaded.directory === directory)
+        const close = Effect.forEach(
+          closing,
+          (instance) =>
+            Effect.suspend(() => {
+              instances.splice(instances.indexOf(instance), 1)
+              host.record("plugin-closing", { id: instance.loaded.plugin.id, directory })
+              host.directories.delete(instance.number)
+              return Scope.close(instance.scope, Exit.void)
+            }),
+          { discard: true },
+        )
+        return run(close).pipe(Effect.andThen(Effect.forEach(closing, (instance) => run(startOne(instance.loaded)), { discard: true })))
+      }),
     /** The server stops: every copy closes, executions and shells stop, nothing runs until `up`. */
     down: Effect.suspend(() => {
       host.record("down", {})
@@ -337,7 +355,9 @@ export const make = (worldOptions: WorldOptions) => {
     /** A client unarchives the session: a plugin's synthetic message is admitted again. */
     unarchive: (sessionID: string) => sessionOf(sessionID).pipe(Effect.flatMap((session) => run(host.unarchive(session)))),
     /** Calls an RPC method as a client of the host (the TUI, another plugin) would: by its id, or its definition as a client names it. */
-    rpc: (id: string | { readonly id: string }, method: string, input: Schema.Json) => run(host.callRpc(Match.value(id).pipe(Match.when(Predicate.isString, (named) => named), Match.orElse((definition) => definition.id)), method, input)),
+    // `directory` picks that location's handler, as a client of that instance reaches it; else the last loaded.
+    rpc: (id: string | { readonly id: string }, method: string, input: Schema.Json, directory?: string) =>
+      run(host.callRpc(Match.value(id).pipe(Match.when(Predicate.isString, (named) => named), Match.orElse((definition) => definition.id)), method, input, directory)),
     /**
      * The same call as an Effect for a client's own fiber in the world (`runtime.fork`, a TUI's heartbeat): it does
      * not run the world to rest itself, so it never nests a run.

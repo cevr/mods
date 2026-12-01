@@ -15,7 +15,7 @@
 //   per session; past that it reads `Unavailable`), never in the store and never in a letter.
 //
 // The registry opens only `call` and `land` (H8): no path here sends for an entry, a shell or a subagent.
-import { Clock, Context, Duration, Effect, FiberMap, FiberSet, Layer, Option, Ref, Schema, Semaphore } from "effect"
+import { Clock, Context, Duration, Effect, FiberMap, FiberSet, Layer, Option, Ref, Schema, Semaphore, Struct } from "effect"
 import * as Handles from "./handle.ts"
 import { Courier, WakeStore } from "./service.ts"
 
@@ -63,6 +63,9 @@ export interface Opening {
   readonly sessionID: string
   readonly kind: Handles.Kind
   readonly tool: Option.Option<string>
+  /** What a call ran, and when it started: its letter names both. */
+  readonly note?: string
+  readonly startedAt?: number
 }
 
 /** What settling a handle says: how it ended, what it answered, and for a `started` end what it started. */
@@ -288,7 +291,7 @@ export const layer = (config: Config) =>
       return Registry.of({
         open: (opening) =>
           Effect.gen(function* () {
-            const open = Handles.Open.make({ id: opening.id, session: opening.sessionID, kind: opening.kind, owner: me })
+            const open = Handles.Open.make({ id: opening.id, session: opening.sessionID, kind: opening.kind, owner: me, ...Struct.pick(opening, ["note", "startedAt"]) })
             const { events } = yield* transact(Option.match(opening.tool, { onNone: () => open, onSome: (tool) => ({ ...open, tool }) }))
             return events.length > 0
           }),

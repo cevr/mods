@@ -13,7 +13,7 @@ const HINTS_AT = / {3}(?:Down rows|Enter \w|←\/→ tabs|Esc back)/
 /** The host's directory at a line's right end (`~/files:main`, `/tmp/opencode/packages/tui:main`). */
 const DIRECTORY = / {2,}[~/]\S*$/
 /** The dock's tab line: its first two counts. */
-const TAB_LINE = /^ ◆ \d+ subagents?  ·/
+const TAB_LINE = /^ ◆ \d+ subagents?\b/
 
 type Split = { readonly words: string; readonly hints: string }
 

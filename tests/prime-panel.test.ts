@@ -99,7 +99,7 @@ function expectDownUnder(frame: string) {
   expect(lines[rail + 1]?.trim()).toMatch(/^↓ subagents +gpt-sim-model(?: {2}|$)/)
   expect(lines[first - 1]?.trim()).toBe("")
   expect(lines.filter((line) => line.includes("↓ subagents"))).toHaveLength(1)
-  expect(lines[rail + 3]?.trim()).toStartWith("◆ 5 subagents  ·  2 shells")
+  expect(lines[rail + 3]?.trim()).toStartWith("◆ 5 subagents  ·  2 jobs")
   expect(dockOf(lines).open).toBe(false)
 }
 

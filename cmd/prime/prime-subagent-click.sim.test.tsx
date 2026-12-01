@@ -34,7 +34,7 @@ type Name = (typeof NAMES)[number]
 type Shot = { readonly text: ReadonlyArray<string>; readonly frame: App.Frame }
 
 /** The dock's tab line, and whether the dock holds the keys: its hint line shows. */
-const tabLine = (frame: ReadonlyArray<string>) => frame.findIndex((line) => /◆ \d+ subagents?\s+·/.test(line))
+const tabLine = (frame: ReadonlyArray<string>) => frame.findIndex((line) => /◆ \d+ subagents?/.test(line))
 const isPanel = (frame: ReadonlyArray<string>) => frame.some((line) => line.includes("Esc back"))
 const has = (shown: string) => (frame: ReadonlyArray<string>) => frame.join("\n").includes(shown)
 /** A subagent's view: its title behind its parent's on the top bar. */

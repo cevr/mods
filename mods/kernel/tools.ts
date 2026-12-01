@@ -7,12 +7,16 @@
 // code mode's `execute`). Without the runtime it also skips the tools whose
 // policy lives in `execute.before` hooks (HOOKED_TOOLS), since a direct
 // `execute` skips those hooks.
-import { Effect, Schema } from "effect"
+import { Effect, Predicate, Schema } from "effect"
 import type { Json } from "./frame.ts"
 import { firstSentence } from "./summary.ts"
 
 /** A cell's tool call failed; the cell's `await` throws an Error with `message`. */
-export class CallFailed extends Schema.TaggedError<CallFailed>()("CallFailed", { message: Schema.String }) {}
+/** A tool call that failed: its words, and whether the owner declined its permission ask (spec H10). */
+export class CallFailed extends Schema.TaggedError<CallFailed>()("CallFailed", { message: Schema.String, declined: Schema.optionalKey(Schema.Boolean) }) {}
+
+/** Whether a call failed because the owner declined its permission ask: the host's `Permission.DeclinedError`. */
+export const isDeclined = (cause: unknown) => Predicate.hasProperty(cause, "_tag") && cause._tag === "Permission.DeclinedError"
 
 /** The words of whatever a call failed with: its message when it has one. */
 export const messageOf = (cause: unknown): string => {

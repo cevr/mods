@@ -1,7 +1,7 @@
 // The dock's caret as a frame shows it: an underline under its tab's label or
 // under its row's first words (mods/prime/tui/words.tsx), never a fill and
 // never a column of its own. The caret's lit words, read from the tab line
-// down: on the tab line, the underlined label (`3 subagents`, `2 shells`); on
+// down: on the tab line, the underlined label (`3 subagents`, `2 jobs`); on
 // a row, the whole row the underline marks, the host's directory at its right
 // left out. It reads the simulated TUI's frames (sim-tui/) and opencode-drive's
 // captures (scenarios/) alike: each a list of lines of spans with their text
@@ -11,7 +11,7 @@
 export type LitFrame = { readonly lines: ReadonlyArray<{ readonly spans: ReadonlyArray<{ readonly text: string; readonly attributes: number }> }> }
 
 /** The dock's tab line, by its first two counts. */
-export const TAB_LINE = /◆ \d+ subagents?\s+·\s+\d+ shells?/
+export const TAB_LINE = /◆ \d+ subagents?/
 
 /** OpenTUI's underline attribute (TextAttributes.UNDERLINE): the caret's mark. */
 const UNDERLINE = 1 << 3
@@ -47,7 +47,7 @@ export function litWords(frame: LitFrame): ReadonlyArray<string> {
   })
 }
 
-/** Whether the caret is on the tab line: its lit words are a tab's count (`3 subagents`, `2 shells`). */
+/** Whether the caret is on the tab line: its lit words are a tab's count (`3 subagents`, `2 jobs`). */
 export const litTab = (frame: LitFrame): boolean => litWords(frame).some((words) => /^(?:◆ )?\d+ \w+$/.test(words) || /^\d+ (?:wakes?|monitors?|queued|jobs?)/.test(words))
 
 /** Whether the caret is on a row that holds `words`. */

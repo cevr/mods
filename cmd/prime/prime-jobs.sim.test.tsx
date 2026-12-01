@@ -111,11 +111,11 @@ const play = (seed: number, end: "exit" | "kill") => {
 seeded("a running job shows in the dock and in the Jobs tab with its id, note, command, state, time and log tail", ({ seed, expect }) =>
   Effect.gen(function* () {
     const seen = yield* play(seed, "exit")
-    expect(dock(seen.running)).toMatch(/◆ 0 subagents\s+·\s+0 shells\s+·\s+1 job\b/)
+    expect(dock(seen.running)).toMatch(/◆ 0 subagents\s+·\s+1 job\b/)
     expect(row(seen.tab)).toMatch(new RegExp(`${ID} +${NOTE.replaceAll(".", "\\.")} +${COMMAND} +running +\\d+s`))
     expect(seen.tab.join("\n")).toContain("LAST-LOG-LINE")
     // The tab line, as it was before the dock held the keys, counts the job; the caret lights the job's row.
-    expect(dock(seen.tab)).toMatch(/^ ◆ 0 subagents\s+·\s+0 shells\s+·\s+1 job\b/)
+    expect(dock(seen.tab)).toMatch(/^ ◆ 0 subagents\s+·\s+1 job\b/)
     expect(seen.tabLit.some((words) => words.includes(ID) && words.includes(NOTE))).toBe(true)
   }),
 )

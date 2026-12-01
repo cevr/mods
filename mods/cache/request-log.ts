@@ -198,7 +198,12 @@ export const lineOf = (input: {
   }
 }
 
-/** The cache mod's own RPC: the TUI asks the server how each of a session's steps was judged. */
+/**
+ * The cache mod's own RPC: the TUI asks the server how each of a session's steps was judged (`steps`); the kernel
+ * asks when a session's newest primary request went out and the lifetime its cache was written for (`clock`,
+ * answering a `CacheClock` or `{}` for a session this copy saw no request of), and hears each one as it goes out
+ * (event `sent`, a `SentClock`).
+ */
 export const CACHE_LEDGER = {
   id: "dotfiles-opencode.cache",
   methods: {
@@ -206,9 +211,29 @@ export const CACHE_LEDGER = {
       input: { type: "object", properties: { sessionID: { type: "string" } }, required: ["sessionID"] },
       output: { type: "object" },
     },
+    clock: {
+      input: { type: "object", properties: { sessionID: { type: "string" } }, required: ["sessionID"] },
+      output: { type: "object" },
+    },
   },
-  events: {},
+  events: {
+    sent: {
+      schema: {
+        type: "object",
+        properties: { sessionID: { type: "string" }, at: { type: "number" }, ttlMs: { type: "number" } },
+        required: ["sessionID", "at", "ttlMs"],
+      },
+    },
+  },
 } as const
+
+/** When a session's newest primary request went out, and the lifetime its cache was written for. */
+export const CacheClock = Schema.Struct({ at: Schema.Number, ttlMs: Schema.Number })
+export type CacheClock = typeof CacheClock.Type
+
+/** The `sent` event: a session's primary request went out. */
+export const SentClock = Schema.Struct({ sessionID: Schema.String, at: Schema.Number, ttlMs: Schema.Number })
+export type SentClock = typeof SentClock.Type
 
 /** The steps method's question. */
 export const StepsQuery = Schema.Struct({ sessionID: Schema.String })

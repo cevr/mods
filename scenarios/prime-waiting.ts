@@ -105,13 +105,13 @@ export default OpenCodeDriver.use(
       // The count line under the dock's rule, and the dock holding the keys (its hints show, scenarios/dock-frame.ts); the test asserts both on these frames.
       const lines = (frame: string) => frame.split("\n")
       const holds = (frame: string) => dockOf(lines(frame)).open
-      const counted = (frame: string) => lines(frame).some((line) => /^ ◆ \d+ subagents?  ·/.test(line))
+      const counted = (frame: string) => lines(frame).some((line) => /^ ◆ \d+ subagents?\b/.test(line))
       const countLine = (count: string) => (frame: string) => lines(frame).some((line) => line.trim() === count)
       const row = (frame: string, update: string) => frame.split("\n").some((line) => line.includes(`Run the proof  ●──◆──○──○  build   ${update}`))
 
       yield* ui.submit(ASK)
       // It has said it waits and ended its turn; both shells still run.
-      yield* until("waiting-rows", (frame) => frame.includes(STARTED) && row(frame, WAITING) && countLine("◆ 1 subagent  ·  0 shells")(frame))
+      yield* until("waiting-rows", (frame) => frame.includes(STARTED) && row(frame, WAITING) && countLine("◆ 1 subagent")(frame))
       yield* save("waiting-rows")
       // Down twice: the dock's caret (a highlight) on its tab line, then on the worker's row.
       yield* ui.press("down")

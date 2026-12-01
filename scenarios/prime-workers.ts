@@ -97,7 +97,7 @@ export default OpenCodeDriver.use(
       yield* save(`${label}-started`)
       yield* Deferred.succeed(release, undefined)
       // All three done and no shell running: the dock's count line is gone.
-      yield* until(`${label}-finishing`, (frame) => !/◆ \d+ subagents?  ·/.test(frame))
+      yield* until(`${label}-finishing`, (frame) => !/◆ \d+ subagents?\b/.test(frame))
       yield* Deferred.succeed(busy, undefined)
       yield* until(label, (frame) => frame.includes("Noted."))
       yield* Effect.sleep("1500 millis")

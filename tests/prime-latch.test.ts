@@ -26,7 +26,7 @@ const frames: Record<(typeof names)[number], ReadonlyArray<string>> = { "latch-l
 function rows(frame: ReadonlyArray<string>): ReadonlyArray<string> {
   const rule = frame.findLastIndex((line) => /^ ─{20,}$/.test(line))
   if (rule < 0) return []
-  const counted = / ◆ \d+ subagents?  ·/.test(frame[rule + 1] ?? "")
+  const counted = / ◆ \d+ subagents?\b/.test(frame[rule + 1] ?? "")
   const after = frame.slice(rule + (counted ? 2 : 1))
   const blank = after.findIndex((line) => !line.trim())
   return (blank < 0 ? after : after.slice(0, blank)).map((line) => line.trim())
@@ -53,7 +53,7 @@ describe.skipIf(!fork)("a subagent latched on the pace (OPENCODE_DEV)", () => {
 
   test("its unit reads new, with the hold and when it opens, and the dock counts it", kept.test(() => {
     expect(rows(frames["latch-latched"])).toEqual([expect.stringMatching(/^Check the export  ◆──○──○──○  new     pace · opens \d\d:\d\d · \d+s$/)])
-    expect(frames["latch-latched"].some((line) => line.includes("◆ 1 subagent  ·"))).toBe(true)
+    expect(frames["latch-latched"].some((line) => line.includes("◆ 1 subagent"))).toBe(true)
   }))
 
   // A finished subagent has no work in flight, so it leaves the dock at once and the count goes with it
@@ -62,6 +62,6 @@ describe.skipIf(!fork)("a subagent latched on the pace (OPENCODE_DEV)", () => {
     const frame = frames["latch-done"]
     expect(frame.join("\n")).toContain("Root heard: the export check passed.")
     expect(rows(frame)).not.toContainEqual(expect.stringMatching(/Check the export  /))
-    expect(frame.some((line) => / ◆ \d+ subagents?  ·/.test(line))).toBe(false)
+    expect(frame.some((line) => / ◆ \d+ subagents?\b/.test(line))).toBe(false)
   }))
 })

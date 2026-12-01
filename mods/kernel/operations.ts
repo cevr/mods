@@ -15,7 +15,7 @@
 // It also keeps when each call started and ended (`spans`), so a cell's
 // overlap can be measured: a cell of two or more calls carries how many it
 // made and the most that ran at once (`concurrency`).
-import { Clock, Effect, Option, Schema } from "effect"
+import { Array as Arr, Clock, Effect, Option, Schema } from "effect"
 import { readLaunchStatus } from "./launch-status.ts"
 
 /** The metadata key the record is kept under. */
@@ -173,6 +173,11 @@ export interface Journal {
   readonly metadata: () => Metadata
   /** When each call ran, in the order they started: every call, past `MAX_OPERATIONS` too. */
   readonly spans: () => ReadonlyArray<Span>
+  /**
+   * The cell was cut: each call still running, in the order made, takes the next of `marks` as its output (`→ h…`
+   * for one kept as a handle, "may have run" for one stopped), and nothing it does later writes to this call.
+   */
+  readonly cut: (marks: ReadonlyArray<string>) => Effect.Effect<void>
   /** Ends publishing: the call is about to settle. */
   readonly close: Effect.Effect<void>
 }
@@ -182,6 +187,7 @@ export const silent: Journal = {
   around: (_tool, _input, run) => run,
   metadata: () => ({}),
   spans: () => [],
+  cut: () => Effect.void,
   close: Effect.void,
 }
 
@@ -205,7 +211,8 @@ export const journal = (publish: (metadata: Record<string, unknown>) => Effect.E
   const published = Effect.suspend(() => (open ? publish(metadata()).pipe(Effect.ignoreCause) : Effect.void))
   const settle = (index: number, operation: Operation) =>
     Effect.suspend(() => {
-      if (index >= 0) operations[index] = operation
+      // A call that ends after its cell closed (one a cut kept running) writes nothing to it.
+      if (index >= 0 && open) operations[index] = operation
       return published
     })
   return {
@@ -235,6 +242,16 @@ export const journal = (publish: (metadata: Record<string, unknown>) => Effect.E
       }),
     metadata,
     spans: () => [...spans],
+    cut: (marks) =>
+      Effect.suspend(() => {
+        let next = 0
+        for (const [index, operation] of operations.entries()) {
+          if (operation.status !== "running") continue
+          for (const mark of Option.toArray(Arr.get(marks, next))) operations[index] = { ...operation, output: mark }
+          next++
+        }
+        return published.pipe(Effect.andThen(Effect.sync(() => void (open = false))))
+      }),
     close: Effect.sync(() => {
       open = false
     }),
