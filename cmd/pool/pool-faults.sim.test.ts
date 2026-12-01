@@ -300,8 +300,8 @@ const invariants = (seed: number, expect: SeedSeeded["expect"], lasting: boolean
   ).toEqual([])
 }
 
-/** The pool's own refusal: every account held or an admission hold with its reason, and when to recheck. */
-const POOL_REFUSAL = /^dotfiles-opencode\.pool: (?:all pool accounts are held|the request is held: [^\r\n]+); it may go again at ([A-Z][a-z]{2} \d{1,2}, \d{4}, \d{1,2}:\d{2}:\d{2} [AP]M (?:EST|EDT))$/
+/** The pool's own refusal: every account held (for the request's model alone, too) or an admission hold with its reason, and when to recheck. */
+const POOL_REFUSAL = /^dotfiles-opencode\.pool: (?:all pool accounts are held|every pool account is held or refused [^\r\n]+|the request is held: [^\r\n]+); it may go again at ([A-Z][a-z]{2} \d{1,2}, \d{4}, \d{1,2}:\d{2}:\d{2} [AP]M (?:EST|EDT))$/
 /**
  * A login whose refresh the token endpoint refused: the store's words, from the auth plugin's request hook; or the
  * pool's own refusal once every account is held for a new sign-in, naming them.
