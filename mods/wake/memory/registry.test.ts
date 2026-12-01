@@ -167,6 +167,35 @@ describe("the handle registry", () => {
     }).pipe(Effect.scoped),
   )
 
+  it.effect("a call lost with its server is told with what it ran, when it started, when it was lost, and that nothing was rerun", () =>
+    Effect.gen(function* () {
+      const w = world()
+      const gone = yield* instance(w, "srv_3")
+      yield* gone.registry.open({ ...call("h_shell"), tool: Option.some("shell"), note: "sleep 25; exit 7", startedAt: 1_000 })
+      yield* TestClock.adjust(65_000)
+      const fresh = yield* instance(w, "srv_1")
+      yield* fresh.registry.start
+      yield* TestClock.adjust(2_000)
+      expect(inbox(w, "ses_a").map((message) => message.letter.text.split("\n")[1])).toEqual([
+        "- h_shell call shell `sleep 25; exit 7` started 1970-01-01T00:00:01Z: lost at 1970-01-01T00:01:05Z: its server went (a stop, a kill or a restart); it may have run, and nothing was rerun: check what it did",
+      ])
+    }).pipe(Effect.scoped),
+  )
+
+  it.effect("a call that ends is told with what it ran, when it started and when it ended", () =>
+    Effect.gen(function* () {
+      const w = world()
+      const { registry } = yield* instance(w)
+      yield* registry.open({ ...call("h_shell"), tool: Option.some("shell"), note: "sleep 5; exit 0", startedAt: 0 })
+      yield* TestClock.adjust(5_000)
+      yield* registry.settle(ended("h_shell"))
+      yield* TestClock.adjust(2_000)
+      expect(inbox(w, "ses_a").map((message) => message.letter.text.split("\n")[1])).toEqual([
+        "- h_shell call shell `sleep 5; exit 0` started 1970-01-01T00:00:00Z: succeeded at 1970-01-01T00:00:05Z",
+      ])
+    }).pipe(Effect.scoped),
+  )
+
   it.effect("H10 and H2: the owner's stop cancels with no letter; a declined call is a notice; a call handed on tells nothing", () =>
     Effect.gen(function* () {
       const w = world()

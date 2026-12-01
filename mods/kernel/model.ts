@@ -16,6 +16,16 @@ import { CacheClock, CallHandles, CellTimes, Files, HANDLE_ACTIONS, Notices, Ses
 import { type CacheTime, type Running, STATUS_DESCRIPTION, statusDue, statusLines, warm } from "./status.ts"
 import { CallFailed } from "./tools.ts"
 
+/** What a kept call ran, as its handle's letter names it: a shell's command, else the call's description, else its input. */
+const noteOf = (input: Json): string =>
+  Option.getOrElse(
+    Option.orElse(
+      Option.map(Schema.decodeUnknownOption(Schema.Struct({ command: Schema.String }))(input), (shell) => shell.command),
+      () => Option.map(Schema.decodeUnknownOption(Schema.Struct({ description: Schema.String }))(input), (call) => call.description),
+    ),
+    () => Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))(input),
+  )
+
 /** The kernel's settings, from the plugin's options. */
 export interface Config {
   /** A session's worker is stopped after this long without a call, in ms. */
@@ -280,7 +290,7 @@ export const layer = (config: Config) =>
           const handed: Array<{ readonly name: string; readonly handle: string }> = []
           const stopped = cut.interrupted.map((call) => ({ name: call.name }))
           for (const call of cut.detached) {
-            if (!(yield* handles.open(session, call.handle, call.name))) {
+            if (!(yield* handles.open(session, call.handle, call.name, { note: noteOf(call.input), startedAt: call.startedAt }))) {
               yield* call.interrupt
               stopped.push({ name: call.name })
               continue

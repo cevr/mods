@@ -1,23 +1,21 @@
 // @reads cmd/*
-// accept: deep (a fork service from source started, then restarted by `opencode service restart` while a shell runs 40 s)
-// A shell keeps running across the restart an install does, and its end still reaches the session.
+// accept: deep (a fork service from source started, then stopped or killed and started again while two shells run)
+// A shell lost with its server is told to its session as lost: what it ran, when it started, and that nothing
+// was rerun, and its kernel handle settles so (it never hangs, and it is never silent).
 //
-// The fork runs from source in a scratch HOME on a scripted model, with the kernel and the wakes: the
-// service starts and restarts through the CLI, as the daily install does (`service start`, `service
-// restart`, which hands the server's process daemon to the next one). The scripted model starts a
-// shell in the background through the kernel (`tools.shell({ background: true })`), the service
-// restarts while it runs, and the law reads the model's requests: one sent by the new service carries
-// the shell's end, with its exit code.
-//
-// Measured beside it (the unit's hand-back, not this law): a kernel cell's foreground shell kept past its
-// bound runs on in the daemon too, but its kernel handle settles lost on the next server, so its end never
-// reaches the session; and a stop without the handoff, or a SIGKILL of the server, takes the daemon and
-// every shell down (the session hears each was cancelled by the restart).
+// The fork runs from source in a scratch HOME on a scripted model, with the kernel and the wakes; the service
+// starts through the CLI as the daily install does. The scripted model starts two shells through the kernel:
+// one in the background (the fork's own job: its end, or its loss, is the fork's notice) and one in the
+// foreground that outlasts the cell's bound (kept as a kernel handle: its end, or its loss, is the handle's
+// letter). Then the server goes, by `service stop` or by SIGKILL, and `service start` starts the next one. The
+// law reads the model's requests from the next server: the fork's notice names the background shell's command,
+// says it was cancelled by the restart and that nothing was rerun; the handle's letter names the kept shell's
+// command, when it started and when it was lost, and that nothing was rerun.
 import { describe } from "bun:test"
-import { Clock, Effect, FileSystem, Option, Schedule, Schema } from "effect"
+import { Array as Arr, Clock, Effect, FileSystem, Option, Schedule, Schema } from "effect"
 import { expect, it } from "effect-bun-test"
 import { Base64 } from "effect/encoding"
-import { HttpServerRequest, HttpServerResponse } from "effect/http"
+import { HttpClient, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { ChildProcessSpawner } from "effect/process"
 import { forkLaunch } from "../testbeds/gamut/gamut.ts"
 import { externalInput, matchingInput, scratchInput } from "./read-path.ts"
@@ -26,11 +24,9 @@ import { forkRuns, keptScratch } from "./scratch.ts"
 import { freePort, ready, type Service } from "./service.ts"
 import { hangGuard } from "./hang-guard.ts"
 
-/** How long the shell runs: past the restart, and long enough that its end comes from the next server. */
-const RUN_SECONDS = 40
-/** What the shell prints as it ends, which its command does not spell out, so only its end carries it. */
-const END = "BG-END-7"
-const COMMAND = `sleep ${RUN_SECONDS}; echo BG-END-$((3+4)); exit 7`
+/** Each shell runs past the server's end and the next one's start. */
+const BACKGROUND = "sleep 120; exit 7"
+const KEPT = "sleep 120; exit 5"
 
 const toJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))
 
@@ -57,12 +53,22 @@ const kernel = (id: string, code: string) =>
     chunk({}, Option.some("tool_calls")),
   ])
 
-/** The scripted model: a title, then the shell started in the background, then a word for each turn after. */
+/** The scripted model: a title, then the background shell, then the kept one, then a word for each turn after. */
 const answer = (body: string) => {
   if (body.includes("You name conversations")) return say("Restart")
-  if (!body.includes("call_bg")) return kernel("call_bg", `await tools.shell({ command: ${toJson(COMMAND)}, background: true, description: "Background sleeper" })`)
-  return say(Option.match(Option.liftPredicate(END, (end) => body.includes(end)), { onNone: () => "It runs.", onSome: () => "Heard the end." }))
+  if (!body.includes("call_bg")) return kernel("call_bg", `await tools.shell({ command: ${toJson(BACKGROUND)}, background: true, description: "Background sleeper" })`)
+  if (!body.includes("call_kept")) return kernel("call_kept", `await tools.shell({ command: ${toJson(KEPT)}, description: "Foreground sleeper" })`)
+  return say("Noted.")
 }
+
+/** A request body as the model reads its strings. */
+const readable = (body: string) => body.replaceAll("\\n", "\n").replaceAll('\\"', '"')
+const TIME = String.raw`\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ`
+/** What the next server tells of each shell: the fork's notice of the background one, the handle's letter of the kept one. */
+const NOTICE = new RegExp(`state="cancelled" command="${BACKGROUND}">[^<]*cancelled because the server restarted[^<]*Nothing was rerun`)
+const LETTER = new RegExp(
+  `- h_\\w+ call shell \`${KEPT}\` started (${TIME}): lost at (${TIME}): its server went \\(a stop, a kill or a restart\\); it may have run, and nothing was rerun: check what it did`,
+)
 
 /** The scripted model's server and every request it took. */
 const simModel = Effect.gen(function* () {
@@ -149,33 +155,58 @@ const world = (root: string) =>
     const service = yield* Effect.promise(() => ready(serviceFile, () => `the service (${started.err.slice(-500)})`))
     const module = yield* Effect.promise((): Promise<ClientModule> => import(externalInput(`${fork}/packages/client/src/promise/index.ts`)))
     const client = module.OpenCode.make({ baseUrl: service.url, headers: authorization(service) })
-    return { work, opencode, client, taken: sim.taken }
+    return { work, opencode, client, service, taken: sim.taken }
   })
 
-describe.skipIf(!forkRuns)("a shell across a service restart", () => {
-  const kept = keptScratch(forkRuns, "shell-restart-")
-  it.scopedLive.layer(Platform)(
-    "law: a shell started in the background before `service restart` ends after it, and its end, with its exit code, reaches the session",
-    () =>
-      Effect.gen(function* () {
-        const { work, opencode, client, taken } = yield* world(kept.dir("w"))
-        const session = yield* Effect.promise(() => client.session.create({ location: { directory: work }, title: "Shell restart" }))
-        yield* Effect.promise(() => client.session.prompt({ sessionID: session.id, text: "start the sleeper" }))
-        yield* Effect.promise(() => client.experimental.session.wait({ sessionID: session.id }))
-        const requests = Effect.sync(() => [...taken])
-        // The shell runs: the kernel cell said so, and the model was asked again after it.
-        yield* until(requests, (all) => all.some((each) => each.body.includes("call_bg") && each.body.includes("running")), "the shell never started", 30_000)
-        const restarted = yield* opencode("service", "restart")
-        expect(restarted).toMatchObject({ code: 0 })
-        const back = yield* Clock.currentTimeMillis
-        const ended = yield* until(requests, (all) => all.some((each) => each.body.includes(END)), `no request carried the shell's end within ${RUN_SECONDS + 30} s of the restart`, (RUN_SECONDS + 30) * 1000).pipe(
-          Effect.andThen(requests),
-          Effect.map((all) => all.filter((each) => each.body.includes(END)).slice(0, 1)),
-        )
-        // The first request to carry its end came after the restart, from the next server, and says how it ended.
-        expect(ended.map((each) => each.at > back)).toEqual([true])
-        expect(ended.map((each) => each.body.includes("exited 7"))).toEqual([true])
-      }),
-    hangGuard("fork-session"),
+const Info = Schema.Struct({ pid: Schema.Number })
+/** The service's process id, as its `/api/info` says. */
+const pidOf = (service: Service) =>
+  HttpClient.get(new URL("/api/info", service.url), { headers: authorization(service) }).pipe(
+    Effect.flatMap((response) => response.json),
+    Effect.flatMap(Schema.decodeUnknownEffect(Info)),
+    Effect.map((info) => info.pid),
+    Effect.orDie,
   )
+
+/** How the server goes: the CLI's stop, or a SIGKILL of its process. */
+type Ending = "stop" | "kill"
+
+/** Both shells run, the server goes by `ending`, the next one starts: what it tells the session of each. */
+const lost = (root: string, ending: Ending) =>
+  Effect.gen(function* () {
+    const { work, opencode, client, service, taken } = yield* world(root)
+    const session = yield* Effect.promise(() => client.session.create({ location: { directory: work }, title: "Shell restart" }))
+    yield* Effect.promise(() => client.session.prompt({ sessionID: session.id, text: "start the sleepers" }))
+    yield* Effect.promise(() => client.experimental.session.wait({ sessionID: session.id }))
+    const requests = Effect.sync(() => taken.map((each) => ({ at: each.at, text: readable(each.body) })))
+    // Both run: the background one's id came back, and the kept one's cell was cut with it as a handle.
+    yield* until(requests, (all) => all.some((each) => each.text.includes("call_kept") && each.text.includes("still running")), "the kept shell never became a handle", 30_000)
+    if (ending === "kill") process.kill(yield* pidOf(service), "SIGKILL")
+    else expect(yield* opencode("service", "stop")).toMatchObject({ code: 0 })
+    const before = yield* Clock.currentTimeMillis
+    expect(yield* opencode("service", "start")).toMatchObject({ code: 0 })
+    const told = (all: ReadonlyArray<{ readonly at: number; readonly text: string }>) => all.values().filter((each) => each.at > before).map((each) => each.text).toArray()
+    yield* until(requests, (all) => told(all).some((each) => NOTICE.test(each)) && told(all).some((each) => LETTER.test(each)), `the next server told neither or one of the shells' loss`, 60_000)
+    const after = told(yield* requests)
+    const [started, lostAt] = Option.getOrElse(
+      Arr.findFirst(after, (each) => Option.map(Option.fromNullishOr(LETTER.exec(each)), (match) => [String(match[1]), String(match[2])] as const)),
+      () => ["", ""] as const,
+    )
+    return { notices: after.some((each) => NOTICE.test(each)), started, lostAt, before }
+  })
+
+describe.skipIf(!forkRuns)("a shell lost with its server", () => {
+  const kept = keptScratch(forkRuns, "shell-restart-")
+  for (const ending of ["stop", "kill"] as const)
+    it.scopedLive.layer(Platform)(
+      `law: after a ${ending} of the server, the next one tells the session each shell was lost, with its command, its start and that nothing was rerun`,
+      () =>
+        Effect.gen(function* () {
+          const told = yield* lost(kept.dir("w"), ending)
+          expect(told.notices).toBe(true)
+          expect(told.started <= told.lostAt).toBe(true)
+          expect(Date.parse(told.started) < told.before).toBe(true)
+        }),
+      hangGuard("fork-session"),
+    )
 })

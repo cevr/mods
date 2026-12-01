@@ -179,8 +179,8 @@ export type CallOutcome = "succeeded" | "failed" | "lost" | "declined" | "starte
 export class CallHandles extends Context.Service<
   CallHandles,
   {
-    /** Records a `call` handle of `session`; false when it was not recorded. */
-    readonly open: (session: KernelSessionId, id: string, tool: string) => Effect.Effect<boolean>
+    /** Records a `call` handle of `session`, with what it ran and when it started; false when it was not recorded. */
+    readonly open: (session: KernelSessionId, id: string, tool: string, ran: { readonly note: string; readonly startedAt: number }) => Effect.Effect<boolean>
     /** Its end, once: a value, the reason it failed, or what it started. */
     readonly settle: (id: string, outcome: CallOutcome, value: Option.Option<Json>, to: Option.Option<string>) => Effect.Effect<void>
     /** The handles whose work is to be interrupted, as the registry tells them. */

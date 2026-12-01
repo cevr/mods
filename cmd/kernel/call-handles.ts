@@ -48,8 +48,8 @@ export const fromContext = (ctx: Plugin.Context) => {
   return Layer.succeed(
     CallHandles,
     CallHandles.of({
-      open: (session, id, tool) =>
-        Effect.suspend(() => rpc().open({ id, sessionID: session, kind: "call", tool })).pipe(
+      open: (session, id, tool, ran) =>
+        Effect.suspend(() => rpc().open({ id, sessionID: session, kind: "call", tool, ...ran })).pipe(
           Effect.flatMap(Schema.decodeUnknownEffect(Opened)),
           Effect.map((answer) => answer.opened),
           Effect.catchCause((cause) => Effect.logWarning("kernel: could not record a cut call's handle", { id, cause }).pipe(Effect.as(false))),
