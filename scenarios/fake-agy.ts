@@ -148,7 +148,7 @@ const print = (command: string) =>
     if (process.stdin.isTTY !== true) {
       yield* err("Error: authentication required. Run 'agy' to log in, then retry.\nerror: authentication failed or timed out\n")
       yield* out('{"status":"ERROR","error":"authentication failed or timed out"}\n')
-      return yield* Effect.sync(() => process.exit(1))
+      return yield* Effect.sync(() => void (process.exitCode = 1))
     }
     yield* err("Authentication required. Please visit the URL to log in:\n  https://accounts.example.invalid/o/oauth2/auth?state=fake-state\n\nWaiting for authentication (timeout 60s)...\nOr, paste the authorization code here and press Enter:\n")
     // agy waits 60 s for the code (FAKE_AGY_CODE_WAIT_MS shortens it for a test), then gives up.
@@ -165,8 +165,9 @@ const print = (command: string) =>
     }
     yield* err("Invalid callback URL. Please paste the authorization code shown in your browser.\nerror: authentication failed or timed out\n")
     yield* out('{"status":"ERROR","error":"authentication failed or timed out"}\n')
-    // Gone, as agy is, even while its input stays open (a read of standard input cannot be stopped).
-    return yield* Effect.sync(() => process.exit(1))
+    if (Option.isSome(code)) return yield* Effect.sync(() => void (process.exitCode = 1))
+    // Gone, as agy is, though its input stays open: a read of standard input cannot be stopped, so it ends as a failure.
+    return yield* Effect.die("agy stopped waiting for the code")
   })
 
 const main = Effect.gen(function* () {
