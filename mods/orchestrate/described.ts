@@ -22,6 +22,19 @@ export type Step = (typeof STEPS)[number]
 
 export const isStep = (word: string): word is Step => (STEPS as readonly string[]).includes(word)
 
+/**
+ * The external agent (an agy worker, cmd/acp-agent) that may run any step: it runs as the step its description names,
+ * and its hand-back line is read as that step's.
+ */
+export const AGY = "agy"
+
+/**
+ * A planning unit's description, `planner <unit> r<N> — <purpose>`, names no step on purpose: a planner works outside
+ * the unit's machine (no lane, receipts, ready, land or verify), its one product the file its brief names, its
+ * hand-back the plain background result. Nothing here reads it, so nothing demands those steps of it.
+ */
+export const PLANNER = "planner"
+
 /** The step a description names, and the description without the role word. */
 export type Described = { readonly role: Step; readonly rest: string }
 

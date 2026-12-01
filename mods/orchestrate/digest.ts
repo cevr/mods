@@ -5,7 +5,7 @@
 import { Array as Arr, Option } from "effect"
 import { DigestEvent, digestLineOf, type UnitVerdict, VERSION } from "@dotfiles/opencode-digest/event"
 import type { Lane } from "./tools.ts"
-import { isStep } from "./described.ts"
+import { stepOf } from "./step.ts"
 import { handBackOf } from "./unit-log.ts"
 
 /** Where a run is: its host, its repository's name and, when the run tables know it, its run dir. */
@@ -37,7 +37,7 @@ const STEP = /^(implementor|verifier) ([a-z0-9][a-z0-9._-]*) r(\d+)\b/
 /** A role's start, from its call's description; none for a call that is not a step's. */
 export const startFact = (root: string, session: string, agent: string, description: string, t: number): Option.Option<DigestEvent> =>
   Option.flatMap(Option.fromNullishOr(STEP.exec(description.trim())), ([, role = "", unit = "", round = "0"]) =>
-    Option.liftPredicate(DigestEvent.cases.Start.make({ v: VERSION, t, root, session, role, unit, round: Number(round) }), () => isStep(agent) && role === agent),
+    Option.liftPredicate(DigestEvent.cases.Start.make({ v: VERSION, t, root, session, role, unit, round: Number(round) }), () => Option.contains(stepOf(agent, Option.some(description)), role)),
   )
 
 /** The round a hand-back line names: `r<N>` after its unit. */
@@ -63,14 +63,14 @@ export const findingsRowsOf = (findings: string): ReadonlyArray<UnitVerdict> =>
 export const handBackFact = (root: string, session: string, agent: string, words: string, findings: Option.Option<string>, t: number): Option.Option<DigestEvent> =>
   Option.map(Option.fromUndefinedOr(handBackOf(agent, words)), (said) => {
     const common = { v: VERSION, t, root, session, round: roundOf(words), verdict: said.verdict, file: Option.fromUndefinedOr(said.file), digest: digestLineOf(words) }
-    if (agent !== "verifier") return DigestEvent.cases.HandBack.make({ ...common, role: agent, unit: said.unit })
+    if (said.role !== "verifier") return DigestEvent.cases.HandBack.make({ ...common, role: said.role, unit: said.unit })
     return DigestEvent.cases.Verdict.make({ ...common, batch: said.unit, units: Option.getOrElse(Option.map(findings, findingsRowsOf), () => []) })
   })
 
 /** The file a verifier's hand-back names, to read for its rows. */
 export const findingsPathOf = (agent: string, words: string): Option.Option<string> =>
   Option.flatMap(
-    Option.filter(Option.fromUndefinedOr(handBackOf(agent, words)), () => agent === "verifier"),
+    Option.filter(Option.fromUndefinedOr(handBackOf(agent, words)), (said) => said.role === "verifier"),
     (said) => Option.fromUndefinedOr(said.file),
   )
 

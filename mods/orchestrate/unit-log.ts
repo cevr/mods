@@ -20,7 +20,9 @@
 // session's checkout (service.ts UnitLogs). Only a unit dir counts (it holds
 // spec.md or log.md, or its run dir holds plan.md), so a Rift that shares the
 // unit's name gets no log.md; when none is found, nothing is written.
-import { described, isStep, type Step } from "./described.ts"
+import { Option } from "effect"
+import { described, type Step } from "./described.ts"
+import { stepOf } from "./step.ts"
 
 /** One move of a unit, as log.ts takes it: the state it moves to, the round, and the note (its cause first). */
 export interface Transition {
@@ -47,10 +49,11 @@ const startCause = (round: number) => (round > 1 ? `round-${round - 1}-findings.
  * another role, or one that names no round.
  */
 export const startOf = (agent: string, description: string | undefined): Transition | undefined => {
-  if (!isStep(agent)) return undefined
-  const to = STARTS[agent]
+  const role = stepOf(agent, Option.fromUndefinedOr(description))
+  if (Option.isNone(role)) return undefined
+  const to = STARTS[role.value]
   const step = described(description)
-  if (to === undefined || step === undefined || step.role !== agent) return undefined
+  if (to === undefined || step === undefined || step.role !== role.value) return undefined
   const [unit, ...rest] = step.rest.split(" ")
   const round = rest.map((word) => ROUND.exec(word)?.[1]).find((n) => n !== undefined)
   if (unit === undefined || !UNIT.test(unit) || ROUND.test(unit) || round === undefined) return undefined
@@ -65,6 +68,8 @@ const VERDICT_OF: Readonly<Record<string, string>> = Object.freeze({ pass: "acce
 
 /** A role's hand-back: the unit (a verifier's batch) and verdict it names, its move, and the file it names (as written, maybe relative). */
 export interface HandBack {
+  /** The step whose hand-back it is: the agent's, or for an agy worker the one its line names. */
+  readonly role: Step
   readonly unit: string
   readonly verdict: string
   readonly transition: Transition | undefined
@@ -81,22 +86,28 @@ export const handBackOf = (agent: string, text: string | undefined): HandBack | 
   const match = HAND_BACK.exec(first)
   if (match === null) return undefined
   const [, role, unit, n, said, path] = match
-  if (role === undefined || unit === undefined || n === undefined || said === undefined || role.toLowerCase() !== agent) return undefined
-  const verdict = VERDICT_OF[said.toLowerCase()] ?? said.toLowerCase()
-  const round = Number(n)
-  const file = path === undefined || path === "" ? undefined : path
-  const name = file?.split("/").pop()
-  const note = name === undefined ? verdict : `${name} ${verdict}`
-  const move = (to: Transition["to"], at = round): Transition => ({ unit, to, round: at, note })
-  const transition =
-    agent === "verifier"
-      ? undefined
-      : verdict === "blocked"
-        ? move("blocked")
-        : agent === "implementor" && verdict === "ready"
-          ? move("ready")
-          : undefined
-  return { unit, verdict, transition, file }
+  if (role === undefined || unit === undefined || n === undefined || said === undefined) return undefined
+  // An agy worker runs as the step its line names; any other agent only as its own.
+  const named = Option.filter(stepOf(agent, Option.some(`${role.toLowerCase()} ${unit} r${n}`)), (step) => role.toLowerCase() === step)
+  return Option.getOrUndefined(
+    Option.map(named, (step): HandBack => {
+      const verdict = VERDICT_OF[said.toLowerCase()] ?? said.toLowerCase()
+      const round = Number(n)
+      const file = path === undefined || path === "" ? undefined : path
+      const name = file?.split("/").pop()
+      const note = name === undefined ? verdict : `${name} ${verdict}`
+      const move = (to: Transition["to"], at = round): Transition => ({ unit, to, round: at, note })
+      const transition =
+        step === "verifier"
+          ? undefined
+          : verdict === "blocked"
+            ? move("blocked")
+            : step === "implementor" && verdict === "ready"
+              ? move("ready")
+              : undefined
+      return { role: step, unit, verdict, transition, file }
+    }),
+  )
 }
 
 /** A path in prose: a word with a slash in it (absolute, `~/` or relative), up to a space, quote, backtick or bracket. */

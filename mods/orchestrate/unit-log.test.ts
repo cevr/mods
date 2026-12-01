@@ -7,6 +7,9 @@ import { handBackOf, startOf, unitDirsIn } from "./unit-log.ts"
 describe("a role's start", () => {
   test("moves its unit to the role's state in the round its description names, citing the file it starts from", () => {
     expect(startOf("implementor", "implementor auth r1")).toEqual({ unit: "auth", to: "implement", round: 1, note: "spec.md" })
+    // An agy worker started as an implementor moves its unit the same; as a planner (outside the machine), none.
+    expect(startOf("agy", "implementor auth r1 — build it (lane: /x/auth)")).toEqual({ unit: "auth", to: "implement", round: 1, note: "spec.md" })
+    expect(startOf("agy", "planner routing r1 — a routing plan")).toBeUndefined()
     expect(startOf("implementor", "implementor auth r3 (fresh)")).toEqual({ unit: "auth", to: "implement", round: 3, note: "round-2-findings.md" })
     // The lane tool's form, with a purpose (whose words may look like a round) and without, and the old (rift: …) form.
     expect(startOf("implementor", "implementor land-notices r2 — Land notices only when red, not r9 (lane: /x/land-notices)")).toEqual({ unit: "land-notices", to: "implement", round: 2, note: "round-1-findings.md" })
@@ -41,6 +44,7 @@ describe("a role's hand-back", () => {
 
   test("moves its unit, citing its file and verdict", () => {
     expect(handBackOf("implementor", `implementor auth r1: ready ${dir}/round-1-request.md\nGate green.`)).toEqual({
+      role: "implementor",
       unit: "auth",
       verdict: "ready",
       transition: { unit: "auth", to: "ready", round: 1, note: "round-1-request.md ready" },
@@ -52,17 +56,33 @@ describe("a role's hand-back", () => {
   test("a verifier's hand-back moves nothing, whatever its verdict: the orchestrator routes each unit from the batch's findings", () => {
     const run = "/work/tmp/orchestrate/web"
     for (const verdict of ["accepted", "changes", "stuck", "blocked"])
-      expect(handBackOf("verifier", `verifier batch-2 r1: ${verdict} ${run}/batch-2-findings.md`)).toEqual({ unit: "batch-2", verdict, transition: undefined, file: `${run}/batch-2-findings.md` })
+      expect(handBackOf("verifier", `verifier batch-2 r1: ${verdict} ${run}/batch-2-findings.md`)).toEqual({ role: "verifier", unit: "batch-2", verdict, transition: undefined, file: `${run}/batch-2-findings.md` })
     expect(handBackOf("verifier", `verifier auth r2: changes ${dir}/round-2-findings.md`)?.transition).toBeUndefined()
     // The skill's words: `pass` is the record's `accepted` (the verified ref's trigger), `issues` its `changes`.
     expect(handBackOf("verifier", `verifier batch-2 r1: pass ${run}/batch-2-findings.md`)?.verdict).toBe("accepted")
     expect(handBackOf("verifier", `verifier batch-2 r1: issues ${run}/batch-2-findings.md`)?.verdict).toBe("changes")
   })
 
+  test("an agy worker's line is read as the step it names: an implementor's moves its unit, a verifier's verdict is taken; a planner's is none", () => {
+    const run = "/work/tmp/orchestrate/web"
+    expect(handBackOf("agy", `implementor auth r1: ready ${dir}/round-1-request.md`)).toEqual({
+      role: "implementor",
+      unit: "auth",
+      verdict: "ready",
+      transition: { unit: "auth", to: "ready", round: 1, note: "round-1-request.md ready" },
+      file: `${dir}/round-1-request.md`,
+    })
+    const verdict = `verifier batch-2 r1: pass ${run}/batch-2-findings.md`
+    expect(handBackOf("agy", verdict)).toEqual(handBackOf("verifier", verdict))
+    expect(handBackOf("agy", verdict)).toMatchObject({ role: "verifier", verdict: "accepted" })
+    // A planner works outside the machine: its hand-back moves nothing and is no step's.
+    expect(handBackOf("agy", `planner routing r1: ready ${run}/routing/plan.md`)).toBeUndefined()
+  })
+
   test("the line may sit after blank lines, in backticks or bold", () => {
     expect(handBackOf("implementor", `\n\n\`implementor auth r1: ready ${dir}/round-1-request.md\``)?.file).toBe(`${dir}/round-1-request.md`)
     expect(handBackOf("implementor", `**implementor auth r1: blocked** ${dir}/blocked.md`)?.transition?.to).toBe("blocked")
-    expect(handBackOf("implementor", "implementor auth r1: ready")).toEqual({ unit: "auth", verdict: "ready", transition: { unit: "auth", to: "ready", round: 1, note: "ready" }, file: undefined })
+    expect(handBackOf("implementor", "implementor auth r1: ready")).toEqual({ role: "implementor", unit: "auth", verdict: "ready", transition: { unit: "auth", to: "ready", round: 1, note: "ready" }, file: undefined })
   })
 
   test("is none for another role's line, a line that is not first, or an answer that is not a hand-back", () => {
