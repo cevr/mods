@@ -11,6 +11,7 @@ import { Config, Effect, Exit, FileSystem, Layer, Option, Path, type Scope } fro
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { keychainLaunch } from "@dotfiles/opencode-guard/chrome"
 import { MAX_CODE_DEPTH, MAX_PATH_STATES } from "@dotfiles/opencode-guard/executable"
+import type { GUARD, Judge, Judged } from "@dotfiles/opencode-guard/judge"
 import * as MemoryCheckouts from "@dotfiles/opencode-guard/memory/checkouts"
 import * as MemoryProcesses from "@dotfiles/opencode-guard/memory/processes"
 import * as MemoryRepoRoots from "@dotfiles/opencode-guard/memory/repo-roots"
@@ -23,6 +24,7 @@ import Guard, { make } from "./server.ts"
 
 type Host = Parameters<(typeof Guard)["effect"]>[0]
 type Hook = (event: Record<string, unknown>) => Effect.Effect<void, { readonly _tag: string; readonly message: string }>
+type Judging = (asked: Judge) => Effect.Effect<Judged>
 
 const HOME = "/Users/owner"
 /** The machine: this test process stands for the server the plugin runs in (it reads `process.pid`), beside a dev server. */
@@ -54,7 +56,15 @@ const start = (options: Record<string, unknown> = { home: HOME }, world: World =
           ;(into[name] ??= []).push(callback)
           return { dispose: Effect.void }
         })
-    const host = { options, tool: { hook: register(hooks) }, shell: { hook: register(shellHooks) } } as unknown as Host
+    const judges: Array<Judging> = []
+    const rpc = {
+      register: (_definition: typeof GUARD, handlers: { readonly judge: Judging }) =>
+        Effect.sync(() => {
+          judges.push(handlers.judge)
+          return { dispose: Effect.void }
+        }),
+    }
+    const host = { options, tool: { hook: register(hooks) }, shell: { hook: register(shellHooks) }, rpc } as unknown as Host
     yield* make(() =>
       Layer.mergeAll(
         MemorySessionDirectories.layer(world.sessions ?? { ses_1: "/work/app", ses_child: "/work/app" }),
@@ -79,7 +89,7 @@ const start = (options: Record<string, unknown> = { home: HOME }, world: World =
       }
       return undefined
     })
-    return { call, hooks, shellHooks }
+    return { call, hooks, shellHooks, judges }
   })
 
 const scenario = <A, E>(body: Effect.Effect<A, E, Scope.Scope>) => Effect.runPromise(Effect.scoped(body))
@@ -99,6 +109,18 @@ describe("the guard plugin", () => {
         expect(yield* call("shell", { command: "cd /tmp && rm -rf ~" })).toBe(
           "Tool.Error: Refused by guard-destructive: `rm -rf ~` would delete your home; name a narrower path.",
         )
+      }),
+    ))
+
+  test("judges a call its hooks do not see over RPC in the same words: refused, or nothing", () =>
+    scenario(
+      Effect.gen(function* () {
+        const { judges } = yield* start()
+        const [judge] = judges
+        expect(yield* judge({ sessionID: "ses_1", tool: "shell", input: { command: "git reset --hard" } })).toEqual({
+          refused: "Refused by guard-destructive: `git reset --hard` discards uncommitted work; stash it (`git stash -u`) or commit first.",
+        })
+        expect(yield* judge({ sessionID: "ses_1", tool: "shell", input: { command: "bun test" } })).toEqual({})
       }),
     ))
 
