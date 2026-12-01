@@ -116,7 +116,7 @@ export default OpenCodeDriver.use(
       // Down twice: the dock's caret (a highlight) on its tab line, then on the worker's row.
       yield* ui.press("down")
       yield* ui.press("down")
-      yield* until("waiting-panel", (frame, lit) => holds(frame) && lit.some((words) => words === "Run the proof"), 50)
+      yield* until("waiting-panel", (frame, lit) => holds(frame) && lit.some((words) => words.startsWith("Run the proof  ")), 50)
       yield* save("waiting-panel")
       yield* ui.press("escape")
       yield* until("waiting-away", (frame) => !holds(frame), 50)

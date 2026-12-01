@@ -34,7 +34,7 @@ function dock(frame: ReadonlyArray<string>) {
   if (rule < 0) return { count: undefined, rows: [] }
   const counted = /^ ◆ \d+ subagents?  ·/.test(frame[rule + 1] ?? "")
   const after = frame.slice(rule + (counted ? 2 : 1))
-  const end = after.findIndex((line) => !/^ [◆◇◈] /.test(line))
+  const end = after.findIndex((line) => !/^ \S.*  [●◆]──/.test(line))
   return { count: counted ? frame[rule + 1]!.trim() : undefined, rows: (end < 0 ? after : after.slice(0, end)).map((line) => line.trim()) }
 }
 /** The dock holding the keys (mods/prime/tui/chrome.tsx, read by scenarios/dock-frame.ts): its tab line's words and its rows. */
@@ -74,8 +74,8 @@ describe.skipIf(!fork)("a waiting subagent's wait ends with no notice (OPENCODE_
       tab: "◆ 1 subagent  ·  0 shells",
       rows: [expect.stringMatching(/^Run the proof  ●──◆──○──○  build   Waiting for the proof\. · \d+s$/)],
     })
-    // The caret's underline on that row's name.
-    expect(panelLit).toEqual(["Run the proof"])
+    // The caret's underline on that row.
+    expect(panelLit).toEqual([expect.stringMatching(/^Run the proof  ●──◆──○──○  build   Waiting for the proof\. · \d+s$/)])
   }))
 
   test("killed through its handle, the proof wait sends no notice: the worker only ever heard of the short shell", kept.test(() => {

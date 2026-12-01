@@ -57,8 +57,11 @@ function colour(frame: Styled | undefined, line: string, needle: string): string
   throw new Error(`no span at ${y}:${x}`)
 }
 
-/** The foreground of the current stage's mark on the row that names `unit`. */
-const mark = (frame: Styled | undefined, unit: string) => colour(frame, ` ${unit}  `, "◆")
+/** The foreground of the current stage's mark on the dock's row that names `unit` (its track follows its name). */
+const mark = (frame: Styled | undefined, unit: string) => {
+  const row = (frame?.lines ?? []).map((line) => line.spans.map((span) => span.text).join("")).find((text) => text.startsWith(` ${unit} `) && text.includes("●──")) ?? ""
+  return colour(frame, row.trimEnd(), "◆")
+}
 
 describe.skipIf(!fork)("the live subagent rows in the Prime look (OPENCODE_DEV)", () => {
   const kept = keptScratch(Boolean(fork), "prime-rows-")

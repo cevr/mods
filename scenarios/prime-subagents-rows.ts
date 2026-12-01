@@ -23,8 +23,8 @@ export const holds = (frame: string) => dock(frame).open
 /** Whether the dock lists `title`'s live row. */
 export const workingRow = (title: string, frame: string) => dock(frame).rows.some((row) => dockRow(title).test(row))
 
-/** Whether the caret's underline is on `title`'s row: its name. */
-export const caretOnRow = (title: string, lit: ReadonlyArray<string>) => lit.some((words) => words === title)
+/** Whether the caret's underline is on `title`'s row (cmd/prime/dock-lit.ts reads a lit row whole). */
+export const caretOnRow = (title: string, lit: ReadonlyArray<string>) => lit.some((words) => words.startsWith(`${title} `))
 
 /** Whether the caret's highlight is on the dock's tab line, its Subagents tab. */
 export const caretOnTabs = (frame: string, lit: ReadonlyArray<string>) => lit.some((words) => words !== "" && DOCK_COUNT.includes(words) && dock(frame).tabs.includes(words))

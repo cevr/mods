@@ -54,23 +54,26 @@ const scenario = async (dir: string) => {
   }
 }
 
-/** A subagent's row as the dock draws it: diamond, role, model, unit, what it last did, and its time after `·`. */
-const lane = (row: string) => /^[◆◇◈] (\S+) +(\S+) +(.+?) {2,}(\S.*?) · (\d+s)$/.exec(row)
+/** A unit's row as the dock draws it: its name, its track, its stage, what its agent last did, and its time after `·`. */
+const lane = (row: string) => /^(.+?) {2,}([●◆○─]{10}) {2}(\S+) {2,}(\S.*?) · (\d+s)$/.exec(row)
+/** The stage a lane's role works its unit at. */
+const STAGE: Readonly<Record<string, readonly [string, string]>> = { implementor: ["build", "●──◆──○──○"], verifier: ["verify", "●──●──◆──○"], general: ["build", "●──◆──○──○"] }
 const cellsOf = (line: string) => Array.from(line).length
 
 type Panel = ReturnType<typeof panel>
 type Shown = Readonly<Partial<Record<string, Panel>>>
 
-/** Subagents: the role, the model, the unit, what it last did and its time, each lane once, its unit in one column. */
+/** Subagents: each lane a unit of its own, its name, its track and stage by its role, what it last did and its time, the tracks in one column. */
 function expectSubagents(wide: Shown, narrow: Shown) {
   const rows = wide.subagents?.rows ?? []
   for (const { role, unit } of LANES) {
     const row = rows.find((each) => each.includes(unit)) ?? ""
-    expect(lane(row)?.slice(1, 4), row).toEqual([role, "gpt", unit])
+    const [stage, track] = STAGE[role] ?? ["", ""]
+    expect(lane(row)?.slice(1, 4), row).toEqual([unit, track, stage])
     expect(lane(row)?.[4], row).toStartWith("Porting ")
   }
-  // The columns line up: every unit starts in one column.
-  expect(new Set(LANES.map(({ unit }) => (rows.find((each) => each.includes(unit)) ?? "").indexOf(unit))).size).toBe(1)
+  // The columns line up: every track starts in one column.
+  expect(new Set(LANES.map(({ unit }) => (rows.find((each) => each.includes(unit)) ?? "").search(/[●◆○]──/))).size).toBe(1)
   // The time moves on with the clock, the row redrawn in place.
   const time = (frame?: Panel) => lane(frame?.rows.find((each) => each.includes("Corpus HP")) ?? "")?.[5] ?? ""
   expect(time(wide.subagents)).toMatch(/^\d+s$/)
