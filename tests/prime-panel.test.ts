@@ -57,7 +57,10 @@ const scenario = async (dir: string) => {
 /** A unit's row as the dock draws it: its name, its track, its stage, what its agent last did, and its time after `·`. */
 const lane = (row: string) => /^(.+?) {2,}([●◆○─]{10}) {2}(\S+) {2,}(\S.*?) · (\d+s)$/.exec(row)
 /** The stage a lane's role works its unit at. */
-const STAGE: Readonly<Record<string, readonly [string, string]>> = { implementor: ["build", "●──◆──○──○"], verifier: ["verify", "●──●──◆──○"], general: ["build", "●──◆──○──○"] }
+const stageOf = (role: string) => {
+  if (role === "verifier") return ["verify", "●──●──◆──○"] as const
+  return ["build", "●──◆──○──○"] as const
+}
 const cellsOf = (line: string) => Array.from(line).length
 
 type Panel = ReturnType<typeof panel>
@@ -68,7 +71,7 @@ function expectSubagents(wide: Shown, narrow: Shown) {
   const rows = wide.subagents?.rows ?? []
   for (const { role, unit } of LANES) {
     const row = rows.find((each) => each.includes(unit)) ?? ""
-    const [stage, track] = STAGE[role] ?? ["", ""]
+    const [stage, track] = stageOf(role)
     expect(lane(row)?.slice(1, 4), row).toEqual([unit, track, stage])
     expect(lane(row)?.[4], row).toStartWith("Porting ")
   }
