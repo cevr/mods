@@ -233,18 +233,18 @@ describe("daily by hand on a from-scratch host", () => {
             const bun = Option.getOrElse(Option.fromNullishOr(argv.at(0)), () => "bun")
             const path = Option.getOrElse(Option.fromNullishOr(env.PATH), () => "/usr/bin:/bin")
             const home = `${dir}/home`
-            const repo = `${dir}/dotfiles`
-            // The live checkout: one commit of opencode/, then an edit that is not committed.
-            ran(["mkdir", "-p", `${repo}/opencode/scripts`, `${dir}/build`, home], dir)
-            put(`${repo}/opencode/package.json`, `{ "name": "scratch", "private": true }\n`)
-            put(`${repo}/opencode/scripts/daily.ts`, OVERLAY_DAILY)
-            put(`${repo}/opencode/x.txt`, "committed\n")
-            ran([bun, "install"], `${repo}/opencode`)
+            const repo = `${dir}/mods`
+            // The live checkout: one commit, then an edit that is not committed.
+            ran(["mkdir", "-p", `${repo}/scripts`, `${dir}/build`, home], dir)
+            put(`${repo}/package.json`, `{ "name": "scratch", "private": true }\n`)
+            put(`${repo}/scripts/daily.ts`, OVERLAY_DAILY)
+            put(`${repo}/x.txt`, "committed\n")
+            ran([bun, "install"], repo)
             gitInit(repo, ["-q", "-b", "main"])
             ran(["git", "add", "-A"], repo)
             ran(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "scratch"], repo)
             const commit = ran(["git", "rev-parse", "HEAD"], repo).trim()
-            put(`${repo}/opencode/x.txt`, "edited, not committed\n")
+            put(`${repo}/x.txt`, "edited, not committed\n")
             put(`${dir}/build/opencode`, "stand-in binary")
 
             const settings = settingsFor({ host: "scratch-host", home, state: `${home}/.local/state`, checkout: repo, fork: `${dir}/fork`, bun, resident: `${home}/.local/state/opencode-prime/resident`, launcher: `${home}/.local/bin/opencode` })

@@ -353,15 +353,13 @@ writeFileSync(dir + "/config/cli.json", JSON.stringify({ plugins: [at + "/openco
 /** The scratch repository's files: a workspace of a mod and its `cmd/` package, which imports the mod, the host's `effect`, and `extra`. */
 const repoFiles = (extra: string): ReadonlyArray<readonly [string, string]> => [
   [".gitignore", "node_modules\n"],
-  ["opencode/package.json", `{ "name": "scratch", "private": true, "workspaces": ["mods/*", "cmd/*"] }\n`],
-  ["opencode/mods/a/package.json", `{ "name": "@dotfiles/opencode-a", "private": true, "exports": { "./*": "./*.ts" } }\n`],
-  ["opencode/mods/a/x.ts", "export const x = 1\n"],
-  ["opencode/cmd/a/package.json", `{ "name": "@dotfiles/opencode-cmd-a", "private": true, "exports": { "./server": "./server.ts" }, "dependencies": { "@dotfiles/opencode-a": "workspace:*" } }\n`],
-  ["opencode/cmd/a/server.ts", `import { x } from "@dotfiles/opencode-a/x"\nimport { Effect } from "effect"\n${extra}export default Effect.succeed(x)\n`],
-  ["opencode/scripts/daily.ts", STAND_IN_DAILY],
-  ["workbox/zshenv", "export SCRATCH=1\n"],
-  ["workbox/bin/workrift", "#!/bin/sh\n"],
-  ["README.md", "outside opencode/ and workbox/, so never in a tree\n"],
+  ["package.json", `{ "name": "scratch", "private": true, "workspaces": ["mods/*", "cmd/*"] }\n`],
+  ["mods/a/package.json", `{ "name": "@dotfiles/opencode-a", "private": true, "exports": { "./*": "./*.ts" } }\n`],
+  ["mods/a/x.ts", "export const x = 1\n"],
+  ["cmd/a/package.json", `{ "name": "@dotfiles/opencode-cmd-a", "private": true, "exports": { "./server": "./server.ts" }, "dependencies": { "@dotfiles/opencode-a": "workspace:*" } }\n`],
+  ["cmd/a/server.ts", `import { x } from "@dotfiles/opencode-a/x"\nimport { Effect } from "effect"\n${extra}export default Effect.succeed(x)\n`],
+  ["scripts/daily.ts", STAND_IN_DAILY],
+  ["README.md", "the whole commit is the tree's opencode/, this file too\n"],
 ]
 
 /** A scratch host for a make: a git repository with one commit of `repoFiles(extra)`, its lockfile made, an empty share directory, and the make's options. */
@@ -378,7 +376,7 @@ const treeHost = (extra: string): Effect.Effect<TreeHost> =>
     const repo = `${dir}/repo`
     yield* Effect.forEach(repoFiles(extra), ([path, text]) => Effect.promise(() => write(`${repo}/${path}`, text, { createPath: true })), { discard: true })
     const bun = Option.getOrElse(Option.fromNullishOr(argv.at(0)), () => "bun")
-    ran([bun, "install"], `${repo}/opencode`)
+    ran([bun, "install"], repo)
     gitInit(repo, ["-q", "-b", "main"])
     ran(["git", "add", "-A"], repo)
     ran(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "scratch"], repo)
@@ -409,17 +407,11 @@ describe("making a build's plugin tree (scratch repositories)", () => {
         const tree = yield* TreesLayer.make(host.options, TREE_VERSION, host.commit)
         expect(tree).toBe(`${host.options.share}/${treeOf(buildName(TREE_VERSION))}`)
 
-        // The commit's opencode/, file for file and byte for byte, beside what the overlay added.
-        const committed = linesOf(ran(["git", "ls-tree", "-r", "--name-only", "HEAD", "opencode"], host.repo))
-          .map((path) => path.slice("opencode/".length))
-          .sort()
+        // The whole commit is the tree's opencode/, file for file and byte for byte, beside what the overlay added.
+        const committed = linesOf(ran(["git", "ls-tree", "-r", "--name-only", "HEAD"], host.repo)).sort()
         expect(sourcesUnder(`${tree}/opencode`)).toEqual(committed)
-        for (const path of committed) expect(ran(["cat", `${tree}/opencode/${path}`], tree)).toBe(ran(["git", "show", `HEAD:opencode/${path}`], host.repo))
-        // The commit's workbox/ too: the workbox's commands and shell files arrive from the build the host runs.
-        const workbox = linesOf(ran(["git", "ls-tree", "-r", "--name-only", "HEAD", "workbox"], host.repo)).sort()
-        expect(workbox).toEqual(["workbox/bin/workrift", "workbox/zshenv"])
-        for (const path of workbox) expect(ran(["cat", `${tree}/${path}`], tree)).toBe(ran(["git", "show", `HEAD:${path}`], host.repo))
-        expect(sourcesUnder(tree).filter((path) => !path.startsWith("opencode/"))).toEqual(["config/cli.json", "config/opencode.json", "entries/server/a/package.json", "entries/server/a/server.ts", ...workbox])
+        for (const path of committed) expect(ran(["cat", `${tree}/opencode/${path}`], tree)).toBe(ran(["git", "show", `HEAD:${path}`], host.repo))
+        expect(sourcesUnder(tree).filter((path) => !path.startsWith("opencode/"))).toEqual(["config/cli.json", "config/opencode.json", "entries/server/a/package.json", "entries/server/a/server.ts"])
         expect(ran(["cat", `${tree}/config/opencode.json`], tree)).toBe(`{"plugins":["${tree}/entries/server/a"]}`)
 
         // Every link resolves inside the tree, or into Bun's cache.

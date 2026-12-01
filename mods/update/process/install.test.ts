@@ -34,9 +34,9 @@ describe("daily's part of the update", () => {
     expect(STAGED_LINE).not.toContain("writes the configs")
   })
 
-  test("daily by hand says it installs the commit, never the edits as they stand, and how many files under opencode/ differ", () => {
+  test("daily by hand says it installs the commit, never the edits as they stand, and how many files in the checkout differ", () => {
     expect(notInstalledLine("c".repeat(40), 0)).toBe(`daily: installing commit ${"c".repeat(10)}; uncommitted edits in this checkout are not installed (to run them: bun run verify:launch)`)
-    expect(notInstalledLine("c".repeat(40), 3)).toBe(`${notInstalledLine("c".repeat(40), 0)}; 3 files under opencode/ differ from it`)
+    expect(notInstalledLine("c".repeat(40), 3)).toBe(`${notInstalledLine("c".repeat(40), 0)}; 3 files in this checkout differ from it`)
   })
 
   test("daily by hand builds nothing only for the build the record installs, proven, with its tree standing", () => {
