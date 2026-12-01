@@ -140,6 +140,7 @@ import { deferRoute, HeldSend, refuseSend, type SendHold, sendHoldMessage, stepI
 import { HANDOFF_HEADER, HOLD_STORE_RETRY_MS, Handoff, HandoffInput, sentPlacementOf } from "@dotfiles/opencode-pool/handoff"
 import { CACHE_LIFE_MS, ttlMs, ttlOf } from "@dotfiles/opencode-pool/accounts"
 import { OUTAGE_AFTER_MS } from "@dotfiles/opencode-pool/alerts"
+import { ACP_AGENT, Lines as AcpAgentLines } from "@dotfiles/opencode-acp-agent/rpc"
 import * as AgyLive from "@dotfiles/opencode-pool/antigravity/live"
 import type * as AgySource from "@dotfiles/opencode-pool/antigravity/source"
 import * as AgyWiring from "@dotfiles/opencode-pool/antigravity/wiring"
@@ -630,7 +631,13 @@ export const make = <R = never,>(
         recordBusy: (paneId, providerID) => withPool((pool) => pool.stepStarted(paneId, providerID)).pipe(Effect.ignoreCause),
         releaseBusy: (paneId) => withPool((pool) => pool.release(paneId)).pipe(Effect.ignoreCause),
       }
-      const agy = AgyWiring.wire(yield* AgyWiring.availability(antigravity(options.antigravity, agyFleet)))
+      // The agy workers' own row (the acp-agent plugin's counted usage), read at most for 500 ms; none when that plugin is off.
+      const agyWorkers = Effect.suspend(() => ctx.rpc(ACP_AGENT).lines({})).pipe(
+        Effect.timeoutOption("500 millis"),
+        Effect.map((answer) => Option.match(Option.flatMap(answer, decodeAgyLines), { onNone: (): ReadonlyArray<string> => [], onSome: (said) => said.lines })),
+        Effect.catchCause(() => Effect.succeed<ReadonlyArray<string>>([])),
+      )
+      const agy = AgyWiring.wire(yield* AgyWiring.availability(antigravity(options.antigravity, agyFleet)), agyWorkers)
       const routeTracking = (integration: string, input: Model.PlaceInput) => Effect.gen(function* () {
         const login = yield* loginOf(integration)
         if (login.active) return Option.none<Pace>()
@@ -1509,6 +1516,7 @@ const decodeStartedQuery = Schema.decodeUnknownOption(StartedQuery)
 const decodeLease = Schema.decodeUnknownOption(LeaseMessage)
 const decodePush = Schema.decodeUnknownOption(PushRequest)
 const decodeAgyRpc = Schema.decodeUnknownOption(AgyWiring.RpcInput)
+const decodeAgyLines = Schema.decodeUnknownOption(AcpAgentLines)
 
 const providerOf = (input: unknown) =>
   typeof input === "object" && input !== null && "providerID" in input ? String(input.providerID) : ""

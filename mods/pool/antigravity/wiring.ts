@@ -142,14 +142,19 @@ export interface Wiring {
   }
 }
 
-export const wire = (agy: Availability): Wiring => {
-  const lines = Availability.$match(agy, {
+/**
+ * Wire Antigravity's quota source. `workers` are the agy workers' own rows (the acp-agent plugin's counted usage),
+ * shown after the quota's whether or not the source is on; they never fail.
+ */
+export const wire = (agy: Availability, workers: Effect.Effect<ReadonlyArray<string>> = Effect.succeed([])): Wiring => {
+  const quota = Availability.$match(agy, {
     Present: ({ source }) => source.lines,
     Off: () => Effect.succeed<ReadonlyArray<string>>([]),
     Failed: ({ reason }) => Effect.succeed([failedLine(reason)]),
   }).pipe(
     Effect.catchCause((cause) => Effect.succeed([containedLine(reasonOf(cause))])),
   )
+  const lines = Effect.zipWith(quota, workers, (rows, own) => [...rows, ...own])
   const report = Availability.$match(agy, {
     Present: ({ source }) => Effect.map(source.report, Option.some),
     Off: () => Effect.succeed(Option.none<AntigravityReport>()),

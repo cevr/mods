@@ -102,6 +102,16 @@ describe("the pool's Antigravity wiring", () => {
     }),
   )
 
+  it.effect("the agy workers' counted row follows Antigravity's rows in the status and the RPC, with the source on or off", () =>
+    Effect.gen(function* () {
+      const WORKERS = ["agy (Pro)  2 turns · in 4k · out 200 · cache 0 counted · share not reported by ACP"]
+      const on = wire(Availability.Present({ source: present }), Effect.succeed(WORKERS))
+      expect(yield* on.pushText("status", "pool: 2 sources")).toBe(["pool: 2 sources", ...ROWS, ...WORKERS].join("\n"))
+      expect(yield* on.rpc()).toEqual({ lines: [...ROWS, ...WORKERS] })
+      expect(yield* wire(Availability.Off(), Effect.succeed(WORKERS)).rpc()).toEqual({ lines: WORKERS })
+    }),
+  )
+
   it.effect("a source whose every method dies: the pool's text still comes, with one typed unknown row; the RPC and the tool answer", () =>
     Effect.gen(function* () {
       const agy = wire(Availability.Present({ source: dying }))
