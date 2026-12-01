@@ -19,6 +19,7 @@ import { Array as Arr, Cause, Effect, JsonSchema, Layer, Option, Schema, SchemaR
 import type { Json, Listing } from "../frame.ts"
 import { silent, type Journal } from "../operations.ts"
 import { Toolbox, type CellTools, type How } from "../service.ts"
+import type { Follow } from "./shell-output.ts"
 import { CallFailed, callable, cellValue, docsOf, isDeclined, messageOf, notATool, reachable, type ContentPart, type Reached, type Registered } from "../tools.ts"
 
 /** A tool result as the host gives it. */
@@ -149,8 +150,15 @@ const listed = (id: string, description: string, input: unknown): Listing => {
 /** Where a call's newest line of output goes, when the cell asked to hear it. */
 const reportOf = (how: Option.Option<How>) => Option.flatMap(how, (told) => Option.fromUndefinedOr(told.report))
 
+/** Before a call runs: where the cell hears its newest line, when the call's output is read where its tool writes it. */
+const followed = (follow: Follow, id: string, input: Json, how: Option.Option<How>) =>
+  Option.match(Option.flatMap(how, (told) => Option.fromUndefinedOr(told.follow)), {
+    onNone: () => Effect.void,
+    onSome: (tell) => Effect.flatMap(follow(id, input), (read) => Option.match(read, { onNone: () => Effect.void, onSome: tell })),
+  })
+
 /** A cell's tools without the runtime: each registered tool's own `execute`. */
-const fromRegistry = (tools: ReadonlyMap<string, RegistryTool>, journal: Journal): CellTools => ({
+const fromRegistry = (tools: ReadonlyMap<string, RegistryTool>, journal: Journal, follow: Follow): CellTools => ({
   listing: [...tools.values()].map((tool) => listed(tool.id, tool.description, tool.input)),
   cut: journal.cut,
   call: (id, input, how) => {
@@ -158,6 +166,7 @@ const fromRegistry = (tools: ReadonlyMap<string, RegistryTool>, journal: Journal
     if (tool === undefined) return Effect.fail(new CallFailed({ message: notATool(id, tools.keys()) }))
     return asCallFailed(
       decodeInput(tool, input).pipe(
+        Effect.tap(() => followed(follow, id, input, Option.fromUndefinedOr(how))),
         Effect.flatMap((decoded) => journal.around(id, decoded, tool.execute(decoded, reportOf(Option.fromUndefinedOr(how))))),
         Effect.flatMap((result) => registryValue(tool, result)),
       ),
@@ -166,30 +175,30 @@ const fromRegistry = (tools: ReadonlyMap<string, RegistryTool>, journal: Journal
 })
 
 /** A cell's tools while the kernel is the runtime: every other tool, run by the registry with its hooks. */
-const fromRuntime = (runtime: Runtime, journal: Journal): CellTools => {
+const fromRuntime = (runtime: Runtime, journal: Journal, follow: Follow): CellTools => {
   const tools = reachable(runtime.tools)
   const names = new Set(tools.map((tool) => tool.name))
   return {
     listing: tools.map((tool) => listed(tool.name, tool.description, tool.input)),
     cut: journal.cut,
-    call: (id, input) => {
+    call: (id, input, how) => {
       if (!names.has(id)) return Effect.fail(new CallFailed({ message: notATool(id, names) }))
       return asCallFailed(
-        journal.around(id, input, runtime.call(id, input)).pipe(Effect.flatMap(cellValue)),
+        followed(follow, id, input, Option.fromUndefinedOr(how)).pipe(Effect.andThen(journal.around(id, input, runtime.call(id, input))), Effect.flatMap(cellValue)),
       )
     },
   }
 }
 
 /** The toolbox over `source`; `journal` records each call a cell makes (../operations.ts). */
-export const layer = (source: Source, journal: Journal = silent) =>
+export const layer = (source: Source, journal: Journal = silent, follow: Follow = unfollowed) =>
   Layer.succeed(
     Toolbox,
     Toolbox.of({
       reach: (rules) =>
         source._tag === "Runtime"
-          ? Effect.succeed(fromRuntime(source.runtime, journal))
-          : source.list.pipe(Effect.map((all) => fromRegistry(callable(all, rules), journal))),
+          ? Effect.succeed(fromRuntime(source.runtime, journal, follow))
+          : source.list.pipe(Effect.map((all) => fromRegistry(callable(all, rules), journal, follow))),
     }),
   )
 
@@ -204,6 +213,9 @@ const registered = (tool: Tool.Info & { readonly id: string }, context: Tool.Con
     tool.execute(input, Option.match(report, { onNone: () => context, onSome: (tell) => ({ ...context, progress: (update) => tellLast(update, tell) }) })),
 })
 
+/** No call's output is read where its tool writes it. */
+const unfollowed: Follow = () => Effect.succeedNone
+
 /** A tool's progress that carries its output so far. */
 const decodeOutput = Schema.decodeUnknownOption(Schema.Struct({ output: Schema.String }))
 
@@ -215,12 +227,12 @@ const tellLast = (update: Tool.Metadata, tell: (line: string) => Effect.Effect<v
   )
 
 /** A kernel call's tools: the runtime's while the kernel is it, else the registry's, each run with the call's context. */
-export const forCall = (ctx: Plugin.Context, context: Tool.Context, journal: Journal = silent) => {
-  if (context.runtime !== undefined) return layer({ _tag: "Runtime", runtime: context.runtime }, journal)
+export const forCall = (ctx: Plugin.Context, context: Tool.Context, journal: Journal = silent, follow: Follow = unfollowed) => {
+  if (context.runtime !== undefined) return layer({ _tag: "Runtime", runtime: context.runtime }, journal, follow)
   // Inner tools must not replace the kernel call's own progress.
   const inner: Tool.Context = { ...context, progress: () => Effect.void }
   return layer({
     _tag: "Registry",
     list: ctx.tool.list().pipe(Effect.map((tools) => tools.map((tool) => registered(tool, inner)))),
-  }, journal)
+  }, journal, follow)
 }

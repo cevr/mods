@@ -78,8 +78,8 @@ interface CallRecord {
   /** When it was made, on the host's clock: the waiting budget it is told is the one left then. */
   at: number
   fiber: Option.Option<Fiber.Fiber<void>>
-  /** Its newest line of output, as its tool reported it. */
-  last: Option.Option<string>
+  /** Its newest line of output: as its tool reported it, or as read where its tool writes it. */
+  last: Effect.Effect<Option.Option<string>>
 }
 
 /** How a running cell came to its end: its result frame, or the host's cut. */
@@ -432,7 +432,7 @@ export const layer = (config: Config) =>
             exit: Option.none(),
             fiber: Option.none(),
             at: now,
-            last: Option.none(),
+            last: Effect.succeedNone,
           }
           running.calls.push(record)
           return Option.some(record)
@@ -444,7 +444,8 @@ export const layer = (config: Config) =>
           const how = {
             explicit: record.explicit,
             remainingMs: remaining(running, record.at),
-            report: (line: string) => Effect.sync(() => void (record.last = Option.some(line))),
+            report: (line: string) => Effect.sync(() => void (record.last = Effect.succeed(Option.some(line)))),
+            follow: (read: Effect.Effect<Option.Option<string>>) => Effect.sync(() => void (record.last = read)),
           }
           const fiber = yield* running.cell.call(record.name, record.input, how).pipe(
             Effect.onExit((exit) =>
@@ -486,7 +487,7 @@ export const layer = (config: Config) =>
               input: record.input,
               handle: handleId,
               startedAt: record.at,
-              last: Effect.sync(() => record.last),
+              last: Effect.suspend(() => record.last),
               result: Deferred.await(record.answer),
               // Asked, never awaited: a call that does not yield to it must not hold its stopper.
               interrupt: Effect.forEach(Option.toArray(fiber), (each) => Effect.forkIn(Fiber.interrupt(each), root), { discard: true }),

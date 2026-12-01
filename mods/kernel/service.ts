@@ -42,6 +42,8 @@ export interface How {
   readonly remainingMs: number
   /** Tells the call's newest line of output as the tool reports it, for its status (status.ts). */
   readonly report?: (line: string) => Effect.Effect<void>
+  /** Tells how to read the call's newest line of output where its tool writes it (a shell's file), for its status. */
+  readonly follow?: (last: Effect.Effect<Option.Option<string>>) => Effect.Effect<void>
 }
 
 /** One cell to run: its source, the tools it may call, and how a call runs. */

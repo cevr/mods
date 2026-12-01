@@ -431,8 +431,10 @@ export const METADATA_CHARS = 4_000
 /** A letter names this many handles, a line each, then how many more. */
 export const LETTER_LINES = 8
 const TOOL_CHARS = 40
+/** A call's value is in its letter when its JSON is at most this long; a longer one is read with `tools.handles.get`. */
+export const VALUE_CHARS = 200
 
-/** One settled handle, as a letter names it. Whatever else the caller holds (a call's value) is not the letter's to carry. */
+/** One settled handle, as a letter names it, with its call's value (its JSON) when the registry still holds it. */
 export interface Told {
   readonly id: string
   readonly kind: Kind
@@ -445,9 +447,22 @@ export interface Told {
   readonly startedAt?: number
   /** What the reap of its processes found, when it was lost with some. */
   readonly reaped?: Reap
+  /** Its call's value as JSON, when it is kept. */
+  readonly value?: string
 }
 
 const NOTE_CHARS = 80
+
+/** `: <value>` when it is short, else how to read it; nothing when no value is kept. */
+const valueOf = (told: Told) =>
+  Option.getOrElse(
+    Option.map(Option.fromNullishOr(told.value), (json) =>
+      Option.getOrElse(Option.map(Option.liftPredicate(json, (short) => short.length <= VALUE_CHARS), (short) => `: ${short}`), () =>
+        `: its value is ${json.length} characters; read it with \`await tools.handles.get("${told.id}")\``,
+      ),
+    ),
+    () => "",
+  )
 
 /** How a handle ended, then what follows its time. */
 const WORDS = {
@@ -476,7 +491,7 @@ const lineOf = (told: Told) => {
   const started = part(Option.fromNullishOr(told.startedAt), (at) => ` started ${timeOf(at)}`)
   const [word, rest] = WORDS[told.disposition]
   const after = Arr.filter([`; ${REAPS[Option.getOrElse(Option.fromNullishOr(told.reaped), (): Reap | "none" => "none")]}; nothing was rerun: check what it did`], () => told.disposition === "lost").join("")
-  return `- ${told.id.slice(0, TOOL_CHARS)} ${told.kind}${tool}${note}${started}: ${word} at ${timeOf(told.at)}${rest}${after}`
+  return `- ${told.id.slice(0, TOOL_CHARS)} ${told.kind}${tool}${note}${started}: ${word} at ${timeOf(told.at)}${rest}${after}${valueOf(told)}`
 }
 
 const counted = (count: number) => {
@@ -484,7 +499,7 @@ const counted = (count: number) => {
   return `${count} handles`
 }
 
-/** The one letter of a claim: eight handles a line each, then `… and N more · tools.handles.list()`. It carries no result. */
+/** The one letter of a claim: eight handles a line each, with each call's value when it is short, then `… and N more · tools.handles.list()`. */
 export const letterOf = (handles: ReadonlyArray<Told>): Letter => {
   const shown = handles.slice(0, LETTER_LINES)
   const more = handles.length - shown.length

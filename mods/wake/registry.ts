@@ -12,7 +12,8 @@
 //   are read, it retires every other owner proven dead: the same server and location at an earlier
 //   epoch, or a server that no longer runs. Nothing else retires a call, and no timer does.
 // - A call's value is kept in this instance's memory only (at most VALUE_BYTES each and SESSION_BYTES
-//   per session; past that it reads `Unavailable`), never in the store and never in a letter.
+//   per session; past that it reads `Unavailable`), never in the store. Its letter carries it when its JSON is
+//   at most VALUE_CHARS (handle.ts), else says how long it is and how to read it.
 //
 // - What a call started: each shell the host reports created (`seen`) for a session's open call that runs
 //   that command, started after the call did, is recorded on the call's handle with its pid and the OS's
@@ -207,7 +208,7 @@ export const layer = (config: Config) =>
       const send = (letter: Handles.Owed): Effect.Effect<void> =>
         Effect.gen(function* () {
           const state = yield* current
-          const told = letter.ids.flatMap((id) => Option.toArray(Option.flatMap(Option.fromNullishOr(state.handles.get(id)), Handles.toldOf)))
+          const told = letter.ids.flatMap((id) => Option.toArray(Option.flatMap(Option.fromNullishOr(state.handles.get(id)), Handles.toldOf))).map(withValue)
           const sent = yield* courier.deliver(letter.session, letter.delivery, Handles.letterOf(told), letter.mode !== "notice").pipe(
             Effect.as("sent" as const),
             Effect.catchTag("DeliveryRefused", (refused) => {
@@ -347,6 +348,13 @@ export const layer = (config: Config) =>
           // Last: a send from the session's own timer forgets it, and this ends that timer.
           yield* FiberMap.remove(timers, session)
         })
+
+      /** A handle as its letter names it, with its call's value when this instance keeps it. */
+      const withValue = (told: Handles.Told): Handles.Told =>
+        Option.getOrElse(
+          Option.map(Option.flatMap(Option.fromNullishOr(values.get(told.id)), (kept) => encodedLength(kept.value)), (value) => ({ ...told, value })),
+          () => told,
+        )
 
       /** Keep a call's value for `get`, within the bounds; a value past them reads `Unavailable`. */
       const keep = (id: string, session: string, value: Schema.Json) => {

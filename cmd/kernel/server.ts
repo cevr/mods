@@ -67,6 +67,7 @@ import * as OpenCodeSnapshots from "@dotfiles/opencode-kernel/opencode/snapshots
 import * as OpenCodeChildLifecycle from "@dotfiles/opencode-kernel/opencode/child-lifecycle"
 import * as OpenCodeSubagents from "@dotfiles/opencode-kernel/opencode/subagents"
 import * as OpenCodeToolbox from "@dotfiles/opencode-kernel/opencode/toolbox"
+import * as ShellOutput from "@dotfiles/opencode-kernel/opencode/shell-output"
 import * as ProcessWorkers from "@dotfiles/opencode-kernel/worker/workers"
 import * as OpenCodeCacheStatus from "./cache-status.ts"
 import * as OpenCodeCallHandles from "./call-handles.ts"
@@ -157,6 +158,14 @@ export const make = (
       // Each session's runtime description, frozen at its first request (../../mods/kernel/frozen.ts).
       const catalogs = yield* Frozen.make((tools) => description(options, tools), description(options, []), ctx.storage)
       const lifecycle = yield* OpenCodeChildLifecycle.make(ctx, subscribe)
+      // The shells the host creates, so a kept shell call's status reads the newest line of its output.
+      const shells = ShellOutput.make()
+      yield* Effect.forkScoped(
+        ctx.event.subscribe({ types: ["shell.created"] }).pipe(
+          Stream.runForEach((event) => Option.match(ShellOutput.createdOf(event.data.info), { onNone: () => Effect.void, onSome: shells.seen })),
+          Effect.ignoreCause,
+        ),
+      )
 
       yield* ctx.tool.transform((editor) => {
         // The session's own subagents, listed, read and stopped: a cell's subagent handle calls it.
@@ -186,7 +195,7 @@ export const make = (
                 ),
               })
               .pipe(
-                Effect.provide(OpenCodeToolbox.forCall(ctx, context, journal)),
+                Effect.provide(OpenCodeToolbox.forCall(ctx, context, journal, shells.follow(context.sessionID, context.id))),
                 Effect.ensuring(journal.close),
                 Effect.mapError((unreadable) => new Tool.Error({ message: unreadable.message, error: unreadable })),
                 Effect.flatMap((reply) =>

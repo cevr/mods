@@ -4219,10 +4219,14 @@ cell bound and is retired, and the call answers at once. With `atBound:
 "detach"` (the default) each call of any tool still running is kept as a
 handle in the wakes' registry (`[still running, each a handle whose end wakes
 this session: webfetch → h_…]`); the call runs on, and its end wakes the
-session with its value, once. A later cell reads its handles with
-`tools.handles.get({ id })` and `tools.handles.list()`, waits for one with
-`tools.handles.wait({ id, ms? })` (at most `ms`, never past its own bound), and
-stops one with `tools.handles.cancel({ id })`. With no wakes plugin to record
+session once, with a letter that carries its value when the value's JSON is
+at most 200 characters (`VALUE_CHARS`), else says how long it is and to read
+it with `await tools.handles.get("h_…")`. A later cell reads its handles with
+`tools.handles.get(id)` and `tools.handles.list()`, waits for one with
+`tools.handles.wait(id)` or `tools.handles.wait({ id, ms })` (at most `ms`,
+never past its own bound), and stops one with `tools.handles.cancel(id)`; each
+also takes `{ id }`. A kept shell call's status names the newest line its shell
+wrote, read from the shell's output file. With no wakes plugin to record
 a handle the call is stopped instead, and the answer says so. The owner's stop
 of a session at rest publishes nothing a plugin sees (host law HL1c), so a
 kept call outlives that stop until it is cancelled or ends. The orchestrate

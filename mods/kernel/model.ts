@@ -34,13 +34,19 @@ export interface Config {
   readonly viewChars: number
 }
 
-/** What `tools.handles.<action>` does, as `tools.list()` shows it. */
+/**
+ * What `tools.handles.<action>` does, as `tools.list()` shows it. Each call form it names runs as written, with `id`
+ * the handle's id: get, cancel and wait take the id alone or `{ id }`.
+ */
 const HANDLE_WORDS: Record<CellHandleAction, string> = {
-  get: "tools.handles.get({ id }): a handle of this session at once: { state: \"open\" }, or { state: \"settled\", disposition, value }. Its end wakes this session.",
+  get: "tools.handles.get(id) or tools.handles.get({ id }): a handle of this session at once: { state: \"open\" }, or { state: \"settled\", disposition, value }. Its end wakes this session.",
   list: "tools.handles.list(): this session's handles, each { id, kind, state, tool }.",
-  cancel: "tools.handles.cancel({ id }): stops an open handle's work; no letter follows.",
-  wait: "tools.handles.wait({ id, ms? }): waits for a handle's end, at most `ms` and never past this cell's bound, then reads it as get does.",
+  cancel: "tools.handles.cancel(id) or tools.handles.cancel({ id }): stops an open handle's work; no letter follows.",
+  wait: "tools.handles.wait(id) or tools.handles.wait({ id, ms }): waits for a handle's end, at most `ms` (left out: no limit of its own) and never past this cell's bound, then reads it as get does.",
 }
+
+/** A handle action's input: the id alone stands for `{ id }`. */
+const askOf = (input: Json): Json => Option.getOrElse(Option.map(Option.liftPredicate(input, Predicate.isString), (id) => ({ id })), () => input)
 
 /** What a cell asks of its handles: the registry's, and `wait`, which the kernel answers from the call it keeps. */
 type CellHandleAction = HandleAction | "wait"
@@ -344,8 +350,8 @@ export const layer = (config: Config) =>
               {
                 onNone: () => tools.call(id, input, how),
                 onSome: (action) => {
-                  if (action === "wait") return wait(session, input, Option.fromUndefinedOr(how))
-                  return handles.read(session, action, input)
+                  if (action === "wait") return wait(session, askOf(input), Option.fromUndefinedOr(how))
+                  return handles.read(session, action, askOf(input))
                 },
               },
             ),
@@ -358,7 +364,7 @@ export const layer = (config: Config) =>
        */
       const wait = (session: KernelSessionId, input: Json, how: Option.Option<How>) =>
         decodeWait(input).pipe(
-          Effect.mapError(() => new CallFailed({ message: "tools.handles.wait takes { id, ms? }: the handle's id, and the most to wait in ms" })),
+          Effect.mapError(() => new CallFailed({ message: "tools.handles.wait takes id or { id, ms }: the handle's id, and the most to wait in ms" })),
           Effect.flatMap(({ id, ms }) =>
             Effect.gen(function* () {
               const asked = Option.getOrElse(Option.fromUndefinedOr(ms), () => Number.POSITIVE_INFINITY)

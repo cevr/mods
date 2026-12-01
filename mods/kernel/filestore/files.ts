@@ -1,6 +1,6 @@
 // The files a cell attaches, read from the local filesystem. The size is
 // checked before the read, and again after it, in case the file grew between.
-import { readFile, stat } from "node:fs/promises"
+import { open, readFile, stat } from "node:fs/promises"
 import { Effect, Layer } from "effect"
 import { FileTooLarge, FileUnreadable } from "../attachment.ts"
 import { Files } from "../service.ts"
@@ -27,3 +27,16 @@ const read = Effect.fn("Files.read")(function* (path: string, limit: number) {
 })
 
 export const layer = Layer.succeed(Files, Files.of({ read }))
+
+/** The last `bytes` of the file at `path`, as text (a shell's newest output); empty when it cannot be read. */
+export const tail = (path: string, bytes: number): Effect.Effect<string> =>
+  Effect.acquireUseRelease(
+    Effect.tryPromise(() => open(path, "r")),
+    (file) =>
+      Effect.flatMap(Effect.tryPromise(() => file.stat()), (info) => {
+        const length = Math.min(info.size, bytes)
+        const buffer = new Uint8Array(length)
+        return Effect.map(Effect.tryPromise(() => file.read(buffer, 0, length, info.size - length)), (read) => new TextDecoder().decode(buffer.subarray(0, read.bytesRead)))
+      }),
+    (file) => Effect.ignore(Effect.tryPromise(() => file.close())),
+  ).pipe(Effect.orElseSucceed(() => ""))

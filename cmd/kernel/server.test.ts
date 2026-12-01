@@ -8,7 +8,7 @@
 // runtime's description, the agents' rules and a deleted session's cleanup.
 // tests/kernel.test.ts runs it in OpenCode.
 import { describe, expect, test } from "bun:test"
-import { mkdtempSync, realpathSync, rmSync } from "node:fs"
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Tool } from "@opencode/plugin/effect"
@@ -16,6 +16,7 @@ import { Cause, Deferred, Effect, Exit, Fiber, Layer, Option, Queue, Schema, Sco
 import { TestClock } from "effect/testing"
 import type { Json } from "@dotfiles/opencode-kernel/frame"
 import { STATUS } from "@dotfiles/opencode-kernel/status"
+import * as Handles from "@dotfiles/opencode-wake/handle"
 import { CACHE_LEDGER } from "@dotfiles/opencode-cache/request-log"
 import type { Reached, Rule } from "@dotfiles/opencode-kernel/tools"
 import * as FileStoreFiles from "@dotfiles/opencode-kernel/filestore/files"
@@ -120,6 +121,7 @@ const start = (options: Record<string, unknown> = {}, world: World = {}, stored:
     const announced = yield* Queue.unbounded<void>()
     const dropped = yield* Queue.unbounded<string>()
     const deletions = yield* Queue.unbounded<{ readonly type: "session.deleted"; readonly data: { readonly sessionID: string } }>()
+    const shellsCreated = yield* Queue.unbounded<{ readonly type: "shell.created"; readonly data: { readonly info: ShellInfo } }>()
     const agentRules: Array<Rule> = []
     let added: Added | undefined
     const host = {
@@ -151,7 +153,8 @@ const start = (options: Record<string, unknown> = {}, world: World = {}, stored:
           }),
       },
       event: { subscribe: (input?: { types?: ReadonlyArray<string> }) => {
-        if (input?.types?.length === 1) return Stream.fromQueue(deletions)
+        if (input?.types?.length === 1 && input.types[0] === "session.deleted") return Stream.fromQueue(deletions)
+        if (input?.types?.length === 1 && input.types[0] === "shell.created") return Stream.fromQueue(shellsCreated)
         return Stream.never
       } },
       // The plugin's own storage, where the frozen descriptions live.
@@ -249,8 +252,19 @@ const start = (options: Record<string, unknown> = {}, world: World = {}, stored:
         for (const callback of hooks.get(hook) ?? []) yield* callback(event)
         return { kernel: event.tools.kernel!.description, tools: Object.keys(event.tools) }
       })
-    return { call, parts, fail, entries, agentRules, tool, deleteSession, request, offer, synthetics, announced, work }
+    /** The host creates a shell: its `shell.created`. */
+    const shellCreated = (info: ShellInfo) => Queue.offer(shellsCreated, { type: "shell.created", data: { info } })
+    return { call, parts, fail, entries, agentRules, tool, deleteSession, request, offer, synthetics, announced, work, shellCreated }
   })
+
+/** A shell as the host's `shell.created` carries it, as much as the kernel reads. */
+interface ShellInfo {
+  readonly id: string
+  readonly command: string
+  readonly file: string
+  readonly metadata: { readonly sessionID: string; readonly callID: string }
+  readonly time: { readonly started: number }
+}
 
 /** A request hook's event, as much of it as the kernel reads. */
 interface RequestEvent {
@@ -642,6 +656,54 @@ describe("as the runtime", () => {
         yield* TestClock.adjust(270_000)
         expect(yield* Fiber.join(answering)).toMatch(/\n- watch → h_\w+ · running 4m 30s · last: compiling 12\/40/)
       }).pipe(Effect.provide(TestClock.layer())),
+    ), hangGuard("process-fixture"))
+
+  test("F1 law: a kept shell call's status names the newest line its shell wrote, read from the shell's output file", () =>
+    scenario(
+      Effect.gen(function* () {
+        const reached = yield* Deferred.make<void>()
+        const { call, work, shellCreated } = yield* start({ waitMs: 600_000 }, { registry: yield* standInRegistry, cache: { at: 0, ttlMs: 300_000 } })
+        const output = join(work, "sh_1.out")
+        // The fork's shell tool: it creates the shell (its output to a file), reports no output as progress, and runs on.
+        const runtime: Runtime = {
+          tools: [{ name: "shell", description: "Run a command", input: {} }],
+          call: (_name, input) =>
+            Effect.gen(function* () {
+              writeFileSync(output, "LASTLINE_C4B\n\n")
+              const { command } = Schema.decodeUnknownSync(Schema.Struct({ command: Schema.String }))(input)
+              yield* shellCreated({ id: "sh_1", command, file: output, metadata: { sessionID: "ses_1", callID: "call_1" }, time: { started: 0 } })
+              yield* Deferred.succeed(reached, void 0)
+              return yield* Effect.never
+            }),
+        }
+        const answering = yield* Effect.forkChild(call("await tools.shell({ command: 'echo LASTLINE_C4B; sleep 642' }); 'never shown'", { runtime }))
+        yield* Deferred.await(reached)
+        yield* TestClock.adjust(270_000)
+        expect(yield* Fiber.join(answering)).toMatch(/\n- shell → h_\w+ · running 4m 30s · last: LASTLINE_C4B/)
+      }).pipe(Effect.provide(TestClock.layer())),
+    ), hangGuard("process-fixture"))
+
+  test("F2 law: each tools.handles call form the model reads (the handles' own words, a letter's) runs as written", () =>
+    scenario(
+      Effect.gen(function* () {
+        const runtime: Runtime = { tools: [{ name: "hang", description: "Never answers", input: {} }], call: () => Effect.never }
+        const { call } = yield* start({ waitMs: 300 }, { registry: yield* standInRegistry })
+        const id = Option.getOrElse(Option.map(Option.fromNullishOr(/hang → (h_\w+)/.exec(yield* call("await tools.hang({})", { runtime }))), (match) => String(match[1])), () => "")
+        const words = yield* call("tools.list().filter((tool) => tool.id.startsWith('handles.')).map((tool) => tool.description).join('\\n')", { runtime })
+        const letter = Handles.letterOf([{ id, kind: "call", disposition: "succeeded", at: 0, value: "x".repeat(Handles.VALUE_CHARS + 1) }]).text
+        const forms = [...new Set([...`${words}\n${letter}`.matchAll(/tools\.handles\.\w+\([^)]*\)/g)].map((match) => match[0]))]
+        expect(forms).toEqual([
+          "tools.handles.get(id)",
+          "tools.handles.get({ id })",
+          "tools.handles.list()",
+          "tools.handles.cancel(id)",
+          "tools.handles.cancel({ id })",
+          "tools.handles.wait(id)",
+          "tools.handles.wait({ id, ms })",
+          `tools.handles.get("${id}")`,
+        ])
+        for (const form of forms) expect(yield* call(`const id = "${id}"; const ms = 10; typeof (await ${form})`, { runtime })).toBe("object")
+      }),
     ), hangGuard("process-fixture"))
 
   test("a cell reaches every tool through it, subagent included, and a refusal throws", () =>

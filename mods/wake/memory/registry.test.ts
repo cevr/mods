@@ -1,6 +1,6 @@
 // The handle registry at work (registry.ts over handle.ts), on the memory store and sessions:
 // told once across restarts (H1), a burst is one wake (H6), a running turn is joined (H9), the owner's
-// stop and no (H10), only a dead owner loses a call (H4), and the letter carries no result (C31).
+// stop and no (H10), only a dead owner loses a call (H4), and the letter carries a short value, else how to read it.
 import { describe, expect } from "bun:test"
 import { Context, Effect, Exit, Layer, Option, Schema, Scope } from "effect"
 import { it } from "effect-bun-test"
@@ -42,15 +42,12 @@ const instance = (w: World, server = "srv_1") =>
     return { registry: service, stop: Scope.close(scope, Exit.void) }
   })
 
-/** A value as the JSON a host would carry. */
-const asText = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown))
-
 const inbox = (w: World, session: string) => w.sessions.inboxes.get(session) ?? []
 const call = (id: string, sessionID = "ses_a") => ({ id, sessionID, kind: "call" as const, tool: Option.some("webfetch") })
 const ended = (id: string, outcome: Handles.Outcome = "succeeded") => ({ id, outcome, value: Option.some<Schema.Json>("PAGE_SECRET"), to: Option.none() })
 
 describe("the handle registry", () => {
-  it.effect("H6: three settles of an idle session half a second apart are one wake, when the window of the first is up; no result in it", () =>
+  it.effect("H6: three settles of an idle session half a second apart are one wake, when the window of the first is up; each short value in it", () =>
     Effect.gen(function* () {
       const w = world()
       const { registry } = yield* instance(w)
@@ -66,7 +63,7 @@ describe("the handle registry", () => {
       expect(letter?.resume).toBe(true)
       expect(letter?.letter.text).toContain("h1")
       expect(letter?.letter.text).toContain("h3")
-      expect(asText(letter)).not.toContain("PAGE_SECRET")
+      expect(letter?.letter.text).toContain("- h2 call webfetch: succeeded at 1970-01-01T00:00:00Z: \"PAGE_SECRET\"")
       // The value is the cell's to read, at once.
       expect(yield* registry.get("ses_a", "h2")).toEqual({ state: "settled", disposition: "succeeded", value: "PAGE_SECRET" })
       yield* TestClock.adjust(60_000)
@@ -191,7 +188,20 @@ describe("the handle registry", () => {
       yield* registry.settle(ended("h_shell"))
       yield* TestClock.adjust(2_000)
       expect(inbox(w, "ses_a").map((message) => message.letter.text.split("\n")[1])).toEqual([
-        "- h_shell call shell `sleep 5; exit 0` started 1970-01-01T00:00:00Z: succeeded at 1970-01-01T00:00:05Z",
+        "- h_shell call shell `sleep 5; exit 0` started 1970-01-01T00:00:00Z: succeeded at 1970-01-01T00:00:05Z: \"PAGE_SECRET\"",
+      ])
+    }).pipe(Effect.scoped),
+  )
+
+  it.effect("F3: a value longer than VALUE_CHARS is not in the letter, which says how long it is and the call that reads it", () =>
+    Effect.gen(function* () {
+      const w = world()
+      const { registry } = yield* instance(w)
+      yield* registry.open(call("h1"))
+      yield* registry.settle({ ...ended("h1"), value: Option.some<Schema.Json>("x".repeat(Handles.VALUE_CHARS)) })
+      yield* TestClock.adjust(2_000)
+      expect(inbox(w, "ses_a").map((message) => message.letter.text.split("\n")[1])).toEqual([
+        `- h1 call webfetch: succeeded at 1970-01-01T00:00:00Z: its value is ${Handles.VALUE_CHARS + 2} characters; read it with \`await tools.handles.get("h1")\``,
       ])
     }).pipe(Effect.scoped),
   )

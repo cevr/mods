@@ -41,7 +41,7 @@ export const fromContext = (ctx: Plugin.Context) => {
   const read = (sessionID: string, action: HandleAction, input: Json): Effect.Effect<Json, CallFailed> => {
     if (action === "list") return answered(action, Effect.suspend(() => rpc().list({ sessionID })))
     return Schema.decodeUnknownEffect(ById)(input).pipe(
-      Effect.mapError(() => new CallFailed({ message: `tools.handles.${action} takes { id }: the handle's id` })),
+      Effect.mapError(() => new CallFailed({ message: `tools.handles.${action} takes id or { id }: the handle's id` })),
       Effect.flatMap(({ id }) => answered(action, Effect.suspend(() => byId(sessionID, action, id)))),
     )
   }

@@ -192,11 +192,29 @@ export const observedPhase = (view: Observation) => {
   return `${phaseOf(view.phase)} (as of last observation)`
 }
 
+/** A time as the line writes it: ` <word> <ISO>`, or nothing. */
+const timed = (word: string, at: Option.Option<number>) =>
+  Option.getOrElse(Option.map(Option.flatMap(at, DateTime.make), (when) => ` ${word} ${DateTime.formatIso(when)}`), () => "")
+
+/** How the host's session row says it stands: running since when, or ended, how and when; else that it records no run. */
+const rowPhase = (view: View) => {
+  const since = Option.fromUndefinedOr(view.runningSince)
+  if (Option.isSome(since)) return `running${timed("since", since)}`
+  if (view.state !== "running") return `ended: ${view.state}${timed("at", Option.fromUndefinedOr(view.endedAt))}`
+  return "unknown (the host's session row records no run)"
+}
+
+/** A settlement seen before a reload is not re-witnessed: the host's session row says how the session stands now. */
+const phaseOfView = (view: View) => (observation: Observation) => {
+  if (observation.basis === "as-of-last-observation" && observation.phase._tag === "Settled") return rowPhase(view)
+  return observedPhase(observation)
+}
+
 /** One subagent as the model reads it: its sessionID, state, agent and description, what the call did. */
 const lineOf = (view: View) => {
   const observation = Option.fromUndefinedOr(view.observation)
   const step = Option.getOrElse(Option.map(Option.flatMap(observation, (value) => Option.fromUndefinedOr(value.diagnostic)), diagnosticOf), () => "")
-  const phase = Option.getOrElse(Option.map(observation, observedPhase), () => view.state)
+  const phase = Option.getOrElse(Option.map(observation, phaseOfView(view)), () => view.state)
   return [`${view.sessionID} ${phase} (${view.agent}: ${view.description})`, step, view.note].filter((part) => part !== "").join(": ")
 }
 

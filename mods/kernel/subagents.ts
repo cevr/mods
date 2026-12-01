@@ -72,6 +72,10 @@ export const View = Schema.Struct({
   message: Schema.String,
   note: Schema.String,
   observation: Schema.optionalKey(Observation),
+  /** When the host's session row says it ended, when that is its state (epoch ms). */
+  endedAt: Schema.optionalKey(Schema.Number),
+  /** When the host's session row says its running execution started, while one runs (epoch ms). */
+  runningSince: Schema.optionalKey(Schema.Number),
 })
 export interface View extends Schema.Schema.Type<typeof View> {}
 
@@ -130,6 +134,8 @@ const viewOf = (session: Session, message: string, note: string): View => {
     state: stateOf(session),
     message: message.slice(-MAX_MESSAGE_CHARS),
     note,
+    ...Option.match(Option.filter(session.idle, () => recordState(session) !== "running"), { onNone: () => ({}), onSome: (endedAt) => ({ endedAt }) }),
+    ...Option.match(Option.filter(session.busy, () => busy(session)), { onNone: () => ({}), onSome: (runningSince) => ({ runningSince }) }),
   }
   if (session.observation) return { ...view, observation: session.observation }
   return view
