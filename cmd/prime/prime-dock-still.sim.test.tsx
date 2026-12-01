@@ -57,7 +57,7 @@ const textOf = (row: ReadonlyArray<Cell>) => row.map((cell) => cell.ch).join("")
 /** The hints' first words (the hint line's `Down rows`, a row's `Enter open`), from which on a line is theirs. */
 const HINTS = /(?:Down rows|Enter open|←\/→ tabs|Esc back)/
 /** The dock's tab line. */
-const TAB_LINE = /◆ \d+ subagents?\s+·\s+\d+ shells?/
+const TAB_LINE = /◆ \d+ subagents?/
 
 /** OpenTUI's underline attribute (TextAttributes.UNDERLINE). */
 const UNDERLINE = 1 << 3
@@ -190,7 +190,7 @@ seeded("three rows: the caret on the tab line and on a row moves nothing, the hi
     expect(marked(shots("few"), shots("few-tabs"))).toEqual(["3 subagents"])
     expect(marked(shots("few"), shots("few-row"))).toEqual(["Parser 1 fix"])
     expect(shots("few-row").find((row) => textOf(row).includes(WORKERS[0]!.title) && row.some(underlined))).toBeDefined()
-    expect(shots("few-tabs").map(textOf).find((line) => TAB_LINE.test(line))).toMatch(/◆ 3 subagents\s+·\s+0 shells\s+Down rows · ←\/→ tabs · Esc back/)
+    expect(shots("few-tabs").map(textOf).find((line) => TAB_LINE.test(line))).toMatch(/◆ 3 subagents\s+Down rows · ←\/→ tabs · Esc back/)
   }),
 )
 
@@ -216,7 +216,7 @@ seeded("on a phone the collapsed dock holds still too: the hints at its tab line
     const shots = yield* scenario(seed)
     expect(moved(shots("narrow"), shots("narrow-tabs"))).toEqual([])
     expect(marked(shots("narrow"), shots("narrow-tabs"))).toEqual(["8 subagents"])
-    expect(shots("narrow-tabs").map(textOf).find((line) => TAB_LINE.test(line))).toMatch(/◆ 8 subagents\s+·\s+0 shells\s+Down/)
+    expect(shots("narrow-tabs").map(textOf).find((line) => TAB_LINE.test(line))).toMatch(/◆ 8 subagents\s+Down/)
   }),
 )
 

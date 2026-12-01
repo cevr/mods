@@ -12,11 +12,11 @@
 // It writes, under SCENARIO_OUT, `prime-shells-<name>.txt` and `.json` for
 // the frames
 // - `moved`: the long call moved to the background, listed, checked and
-//   waited on, and a second started in the background; `2 shells`;
-// - `list`: the dock's Shells tab, opened by a click on `2 shells`;
+//   waited on, and a second started in the background; `2 jobs` (the dock counts running shells as jobs);
+// - `list`: the dock's Shells tab, reached by a click on `0 subagents` and →;
 // - `killed`: the agent killed both; no count line;
 // - `blocking`: the blocking call runs, the host offering ctrl+b;
-// - `user`: the reader's ctrl+b moved the blocking call; `1 shell`;
+// - `user`: the reader's ctrl+b moved the blocking call; `1 job`;
 // - `user-list`: the dock after ctrl+d on its row killed it: the shell gone, no count line, the prompt with the keys;
 // - `user-killed`: the agent heard the kill; no count line;
 // a screenshot of each, `prime-shells-timeout.txt` when a wait times out and
@@ -131,16 +131,17 @@ export default OpenCodeDriver.use(
       })
       // With no shell left (and no subagent or wake), the dock's count line is not drawn at all.
       const dock = (count: string) => (frame: string) =>
-        count === "0 shells" ? !/◆ \d+ subagents?  ·/.test(frame) : frame.includes(`◆ 0 subagents  ·  ${count}`)
+        count === "0 jobs" ? !/◆ \d+ subagents?/.test(frame) : frame.includes(`◆ 0 subagents  ·  ${count}`)
 
       // The limit moves the long call to the background; the agent lists, checks and waits on it, and starts another.
       yield* ui.submit("prime-shells-fixture")
-      yield* until((frame) => frame.includes("The sleepers are still running.") && dock("2 shells")(frame) && idle(frame))
+      yield* until((frame) => frame.includes("The sleepers are still running.") && dock("2 jobs")(frame) && idle(frame))
       yield* Effect.sleep("500 millis")
       yield* keep("moved")
 
-      // The dock's count gives the dock the keys on its Shells tab, the session's shells under the tab line.
-      yield* click("2 shells")
+      // A click on the dock's count gives the dock the keys; → moves to its Shells tab, the session's shells under the tab line.
+      yield* click("0 subagents")
+      yield* ui.press("right")
       yield* until((frame) => holds(frame) && shellRow("Long sleeper", "running").test(frame) && shellRow("Background sleeper", "running").test(frame))
       yield* keep("list")
       yield* ui.press("escape")
@@ -149,7 +150,7 @@ export default OpenCodeDriver.use(
       // The agent kills both through their handles: no stop notice comes back, and the dock counts none.
       phase = "kill"
       yield* ui.submit("Kill the sleepers.")
-      yield* until((frame) => frame.includes("Killed the sleepers.") && dock("0 shells")(frame) && idle(frame))
+      yield* until((frame) => frame.includes("Killed the sleepers.") && dock("0 jobs")(frame) && idle(frame))
       yield* Effect.sleep("500 millis")
       yield* keep("killed")
 
@@ -157,7 +158,7 @@ export default OpenCodeDriver.use(
       phase = "block"
       yield* ui.submit("Run the blocking sleeper.")
       // The host offers the key once the call has run a moment.
-      yield* until((frame) => frame.includes("Press ctrl+b to move running work to the background") && dock("1 shell")(frame))
+      yield* until((frame) => frame.includes("Press ctrl+b to move running work to the background") && dock("1 job")(frame))
       yield* keep("blocking")
       yield* ui.press("b", { ctrl: true })
       // The call's handle and the host's notice of the move reach the agent in one request, which it answers once.
@@ -165,7 +166,7 @@ export default OpenCodeDriver.use(
         (frame) =>
           frame.includes("Ran sleep 300 · moved to the background") &&
           frame.includes("Noted the move.") &&
-          dock("1 shell")(frame) &&
+          dock("1 job")(frame) &&
           idle(frame),
       )
       yield* Effect.sleep("500 millis")
@@ -173,15 +174,16 @@ export default OpenCodeDriver.use(
 
       // The reader kills it on its row in the Shells tab; the agent hears of it.
       phase = "heard"
-      yield* click("1 shell")
+      yield* click("0 subagents")
+      yield* ui.press("right")
       yield* until((frame) => holds(frame) && shellRow("Blocking sleeper", "running").test(frame))
       yield* ui.press("down")
       yield* until((frame, lit) => frame.includes("Ctrl+D kill") && lit.some((words) => words.includes("Blocking sleeper")))
       yield* ui.press("d", { ctrl: true })
       // The dock lists work in flight: the killed shell leaves it, and with it the last tab, so the prompt has the keys.
-      yield* until((frame) => !holds(frame) && dock("0 shells")(frame))
+      yield* until((frame) => !holds(frame) && dock("0 jobs")(frame))
       yield* keep("user-list")
-      yield* until((frame) => frame.includes("Heard the blocking sleeper was killed.") && dock("0 shells")(frame) && idle(frame))
+      yield* until((frame) => frame.includes("Heard the blocking sleeper was killed.") && dock("0 jobs")(frame) && idle(frame))
       yield* Effect.sleep("500 millis")
       yield* keep("user-killed")
       yield* dump

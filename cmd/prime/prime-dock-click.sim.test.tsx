@@ -4,7 +4,7 @@
 // the simulated TUI (sim-tui/): the fork's real TUI with Prime loaded by path,
 // in front of the server double. The wake server is a stand-in on the double
 // (`rpc`): one pending wake, one monitor and one running job, so the dock reads
-// `◆ 0 subagents · 0 shells · 1 job · 1 wake · 1 monitor`. A click on the
+// `◆ 0 subagents · 1 job · 1 wake · 1 monitor`. A click on the
 // subagents count makes Subagents the active tab, on `1 job` Jobs, on `1 wake`
 // Wakes and on `1 monitor` Monitors; Escape gives the keys back between them. The
 // pointer over a count brightens it in place, as it does the others.
@@ -136,10 +136,10 @@ const scenario = (seed: number) =>
   })
 const shot = (shots: Map<string, Shot>, name: string): Shot => shots.get(name) ?? { text: [], frame: { lines: [] } }
 
-seeded("the dock counts the subagents, shells, job, wake and monitor on one line", ({ seed, expect }) =>
+seeded("the dock counts the subagents, job, wake and monitor on one line", ({ seed, expect }) =>
   Effect.gen(function* () {
     const shots = yield* scenario(seed)
-    expect(dock(shot(shots, "rest").text)).toMatch(/◆ 0 subagents\s+·\s+0 shells\s+·\s+1 job\s+·\s+1 wake\s+·\s+1 monitor/)
+    expect(dock(shot(shots, "rest").text)).toMatch(/◆ 0 subagents\s+·\s+1 job\s+·\s+1 wake\s+·\s+1 monitor/)
   }),
 )
 

@@ -24,7 +24,7 @@ const ROW = /^ Fix money parsing  ●──◆──○──○  build   /
 
 /** The composer area: from the dock's count line to the end, left of the sidebar column. */
 function composer(frame: ReadonlyArray<string>): ReadonlyArray<string> {
-  const dock = frame.findIndex((line) => / ◆ \d+ subagents?  ·/.test(line))
+  const dock = frame.findIndex((line) => / ◆ \d+ subagents?\b/.test(line))
   return dock < 0 ? [] : frame.slice(dock).map((line) => line.slice(0, WIDE - SIDEBAR))
 }
 const sidebar = (frame: ReadonlyArray<string>) => frame.map((line) => line.slice(WIDE - SIDEBAR)).join("\n")
@@ -51,7 +51,7 @@ describe.skipIf(!fork)("the subagent rows beside the sidebar in the Prime look (
   test("wide, the sidebar holds the session and the dock counts the worker", kept.test(() => {
     for (const frame of [frames.wide, frames["wide-again"]]) {
       expect(sidebar(frame)).toContain("money worker")
-      expect(composer(frame)[0]).toStartWith(" ◆ 1 subagent  ·")
+      expect(composer(frame)[0]).toStartWith(" ◆ 1 subagent")
     }
   }))
 
@@ -62,7 +62,7 @@ describe.skipIf(!fork)("the subagent rows beside the sidebar in the Prime look (
 
   test("narrow, there is no sidebar and the worker's row is back under the count", kept.test(() => {
     const shown = composer(frames.narrow)
-    expect(shown[0]).toStartWith(" ◆ 1 subagent  ·")
+    expect(shown[0]).toStartWith(" ◆ 1 subagent")
     expect(shown[1]).toMatch(new RegExp(`${ROW.source}Check the money parser first\\. · \\d+s$`))
   }))
 })

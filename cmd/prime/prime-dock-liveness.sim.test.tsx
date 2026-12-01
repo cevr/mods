@@ -60,7 +60,7 @@ const textOf = (row: ReadonlyArray<Cell>) => row.map((cell) => cell.ch).join("")
 const linesOf = (shot: Shot) => shot.map(textOf)
 /** OpenTUI's underline attribute (TextAttributes.UNDERLINE). */
 const UNDERLINE = 1 << 3
-const TAB_LINE = /◆ \d+ subagents?\s+·\s+\d+ shells?/
+const TAB_LINE = /◆ \d+ subagents?/
 const tabLineAt = (shot: Shot) => linesOf(shot).findIndex((line) => TAB_LINE.test(line))
 /** The dock's unit rows, top to bottom: the lines under its tab line that carry a track. */
 const unitRows = (shot: Shot) => linesOf(shot).slice(tabLineAt(shot) + 1).filter((line) => /[●◆○]──/.test(line))

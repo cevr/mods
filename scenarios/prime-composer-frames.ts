@@ -50,7 +50,7 @@ interface PanelWant {
 export const PANEL = {
   // The tab line: each tab with how many it lists between faint dots; the alarm and the monitor are pending, no job
   // runs. The caret on it, on the Subagents tab, which lists none.
-  panel: { tabs: exact("◆ 0 subagents  ·  0 shells  ·  1 wake · 1 monitor"), caret: "tabs", rows: [], hints: exact("←/→ tabs · Esc back") },
+  panel: { tabs: exact("◆ 0 subagents  ·  1 wake · 1 monitor"), caret: "tabs", rows: [], hints: exact("←/→ tabs · Esc back") },
   wakes: {
     tabs: ANY,
     caret: "row 0",
@@ -58,7 +58,7 @@ export const PANEL = {
     hints: exact("Enter detail · Ctrl+D cancel · ←/→ tabs · Esc back"),
   },
   // Cancelled, the wake's tab goes and the caret goes to the tab line, on the first tab.
-  cancelled: { tabs: exact("◆ 0 subagents  ·  0 shells  ·  1 monitor"), caret: "tabs", rows: [], hints: ANY },
+  cancelled: { tabs: exact("◆ 0 subagents  ·  1 monitor"), caret: "tabs", rows: [], hints: ANY },
   monitors: { tabs: ANY, caret: "tabs", rows: [/^[◆◇] echo still-waiting {2}still-waiting +watching +\d+s {2}checked \d+s ago$/], hints: ANY },
 } satisfies Record<string, PanelWant>
 
@@ -77,7 +77,7 @@ export const DETAIL: ReadonlyArray<Want> = [/Wake w[0-9a-z]{6}/, /Repeat: once/,
 export const detailShows = (frame: ReadonlyArray<string>) => DETAIL.every((want) => want.test(frame.join("\n")))
 
 /** The dock's count line with the panel closed: the monitor and no wake. */
-export const CLOSED = "◆ 0 subagents  ·  0 shells  ·  1 monitor"
+export const CLOSED = "◆ 0 subagents  ·  1 monitor"
 
 export const closedDock = (frame: ReadonlyArray<string>) => (frame.find((line) => line.includes("subagents  ·")) ?? "").trim()
 
@@ -91,7 +91,7 @@ export function noneShows(frame: ReadonlyArray<string>) {
 }
 
 /** A pending wake alone: the count line back right under the rule, counting it, then the gap row and the footer. */
-export const ALARM: ReadonlyArray<Want> = [exact("◆ 0 subagents  ·  0 shells  ·  1 wake"), exact(""), /Server/]
+export const ALARM: ReadonlyArray<Want> = [exact("◆ 0 subagents  ·  1 wake"), exact(""), /Server/]
 
 export const underRule = (frame: ReadonlyArray<string>, rows: number) => {
   const rule = ruleOf(frame)

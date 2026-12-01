@@ -24,7 +24,7 @@ const frames: Record<(typeof names)[number], ReadonlyArray<string>> = { thinking
 
 /** The row lines beneath the dock's count line, up to the first blank line. */
 function rows(frame: ReadonlyArray<string>): ReadonlyArray<string> {
-  const dock = frame.findIndex((line) => / ◆ \d+ subagents?  ·/.test(line))
+  const dock = frame.findIndex((line) => / ◆ \d+ subagents?\b/.test(line))
   if (dock < 0) return []
   const after = frame.slice(dock + 1)
   const blank = after.findIndex((line) => !line.trim())

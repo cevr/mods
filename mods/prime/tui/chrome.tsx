@@ -1,7 +1,7 @@
 // The frame around the transcript in the Prime look: a one-line top bar, a
 // text splash, the hint line (with the update notice) and the goal line
 // above the editor, and
-// the tray, rule, dock line (subagents, shells, wakes; drawn only while one
+// the tray, rule, dock line (subagents, jobs with the running shells, wakes; drawn only while one
 // is active) and a live row per subagent under it. The words are
 // chrome.ts's; this file draws them.
 import * as TuiClock from "@dotfiles/decider/tui-clock"
@@ -330,13 +330,13 @@ export function Dock(props: { host: Host; sessionID?: string }) {
     if (target) props.host.open(target)
   }
   const wakes = props.host.wakes(() => props.sessionID)
-  // The session's jobs: counted while they run, as the shells are; an ended one drops from the count.
+  // The session's jobs, its running shells among them (each runs outside the server, in the fork's process daemon):
+  // counted once while they run; an ended one drops from the count.
   const jobReading = props.host.jobs(() => Option.fromNullishOr(props.sessionID))
-  const jobs = createMemo(() => runningJobs(jobsOf(jobReading())))
+  const jobs = createMemo(() => runningJobs(jobsOf(jobReading())) + shells())
   const terminal = useTerminalDimensions()
   const [measured, setMeasured] = createSignal<number>()
   const subagentText = () => plural(subagents(), "subagent")
-  const shellText = () => plural(shells(), "shell")
   const jobText = createMemo(() => jobItem(jobs()))
   // The wake item takes what the row has left after the other items. The wakes are read
   // again every 2 seconds; a reading that says the same keeps the item, and draws nothing.
@@ -344,7 +344,7 @@ export function Dock(props: { host: Host; sessionID?: string }) {
     const reading = wakes()
     if (!reading) return undefined
     const job = Option.match(jobText(), { onNone: () => 0, onSome: (text) => DOCK_SEP.length + cellsOf(text) })
-    const others = cellsOf(subagentText()) + DOCK_SEP.length * 2 + cellsOf(shellText()) + job
+    const others = cellsOf(subagentText()) + DOCK_SEP.length + job
     return wakeItem(reading, (measured() ?? terminal().width - 2) - others)
   }, sameWakeItem)
   const sep = () => <span style={{ fg: theme().text.faint }}>{DOCK_SEP}</span>
@@ -424,10 +424,6 @@ export function Dock(props: { host: Host; sessionID?: string }) {
       >
         {/* With the caret on the tab line its tab's label is underlined, in place: the line's words never move. */}
         <Pressable host={props.host} lead="◆ " text={subagentText()} fg={tabColor(subagents())} on={caretOn(HOME_TAB)} shrink={0} press={() => props.host.openTab(HOME_TAB)} />
-        <text wrapMode="none" flexShrink={0}>
-          {sep()}
-        </text>
-        <Pressable host={props.host} lead="" text={shellText()} fg={tabColor(shells())} on={caretOn(SHELL_TAB)} shrink={0} press={() => props.host.openTab(SHELL_TAB)} />
         <Show when={Option.getOrUndefined(jobTab())}>
           {(text) => (
             <>

@@ -78,7 +78,7 @@ const play = (seed: number) => {
       owner.attach(tui.server)
       const frames: Record<string, ReadonlyArray<string>> = {}
       const has = (shown: string) => (frame: ReadonlyArray<string>) => frame.join("\n").includes(shown)
-      const running = has("◆ 1 subagent ")
+      const running = has("◆ 1 subagent")
       // The row once it shows the worker's thought.
       const row = has(`${WORKER.description}  ●──◆──○──○  build   ${WORKER.thought} · `)
       // The sidebar titles the session in its own column, right of the transcript.
@@ -100,7 +100,7 @@ const play = (seed: number) => {
 
 /** The composer area: from the dock's count line to the end, left of the sidebar column. */
 const composer = (lines: ReadonlyArray<string> = []) => {
-  const dock = lines.findIndex((line) => / ◆ \d+ subagents?  ·/.test(line))
+  const dock = lines.findIndex((line) => / ◆ \d+ subagents?\b/.test(line))
   if (dock < 0) return []
   return lines.slice(dock).map((line) => line.slice(0, WIDE - SIDEBAR))
 }
@@ -116,7 +116,7 @@ seeded("wide, the sidebar holds the session and the dock counts the worker", ({ 
     expect(yield* golden(frames, ["wide", "wide-again"])).toEqual([])
     for (const frame of [frames.wide, frames["wide-again"]]) {
       expect(sidebarOf(frame)).toContain("money worker")
-      expect(composer(frame)[0]).toStartWith(" ◆ 1 subagent  ·")
+      expect(composer(frame)[0]).toStartWith(" ◆ 1 subagent")
     }
   }),
 )
@@ -134,7 +134,7 @@ seeded("narrow, there is no sidebar and the worker's row is back under the count
     const frames = yield* scenario(seed)
     expect(yield* golden(frames, ["narrow"])).toEqual([])
     const shown = composer(frames.narrow)
-    expect(shown[0]).toStartWith(" ◆ 1 subagent  ·")
+    expect(shown[0]).toStartWith(" ◆ 1 subagent")
     expect(shown[1]).toMatch(new RegExp(`${ROW.source}Check the money parser first\\. · \\d+s$`))
   }),
 )

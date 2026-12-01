@@ -81,7 +81,7 @@ const textOf = (row: ReadonlyArray<Cell>) => row.map((cell) => cell.ch).join("")
 const linesOf = (shot: Shot) => shot.map(textOf)
 /** OpenTUI's underline attribute (TextAttributes.UNDERLINE). */
 const UNDERLINE = 1 << 3
-const TAB_LINE = /◆ \d+ subagents?\s+·\s+\d+ shells?/
+const TAB_LINE = /◆ \d+ subagents?/
 /** The line a unit's row is on. */
 const rowOf = (shot: Shot, name: string) => Option.fromNullishOr(shot.find((row) => textOf(row).trimStart().startsWith(`${name} `)))
 /** Where the dock's tab line is: it moves up as the rows under it take more lines. */
@@ -169,7 +169,7 @@ seeded("a row per unit: its name, its track with its stage's diamond in its colu
     expect(Option.isNone(rowOf(rest, "Check the logs"))).toBe(true)
     expect(linesOf(rest).join("\n")).not.toContain("queued")
     // Counted at rest: the agents of dock-routes (two), batch-7 and the six explorers, the hidden units' agents not; six rows show, two more below.
-    expect(linesOf(rest).find((line) => TAB_LINE.test(line))).toMatch(/◆ 9 subagents\s+·\s+0 shells/)
+    expect(linesOf(rest).find((line) => TAB_LINE.test(line))).toMatch(/◆ 9 subagents/)
     expect(linesOf(rest).join("\n")).toMatch(/\+2 more/)
   }),
 )

@@ -42,8 +42,8 @@ export type Tab = keyof typeof ROWS
 
 /** The dock's tab line at each width: every tab with how many it lists; at 80 it still fits whole. */
 export const BAR = {
-  160: /^◆ 5 subagents {2}· {2}2 shells  · {2}1 wake · 1 monitor$/,
-  80: /^◆ 5 subagents {2}· {2}2 shells  · {2}1 wake · 1 monitor$/,
+  160: /^◆ 5 subagents {2}· {2}2 jobs  · {2}1 wake · 1 monitor$/,
+  80: /^◆ 5 subagents {2}· {2}2 jobs  · {2}1 wake · 1 monitor$/,
 } as const
 
 /** A width the scenario walks the dock at. */

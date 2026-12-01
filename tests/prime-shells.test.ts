@@ -32,7 +32,7 @@ const lineOf = (lines: ReadonlyArray<string>, needle: string | RegExp) =>
   transcript(lines)
     .map((line) => line.trim())
     .find((line) => (typeof needle === "string" ? line.includes(needle) : needle.test(line)))
-const DOCK = /^◆ \d+ subagents?  ·  \d+ shells?/
+const DOCK = /^◆ \d+ subagents?/
 /**
  * The tool results the scripted model was sent, in order: each request's results after its last assistant
  * message. A host notice (the reader's ctrl+b) may follow a result in the same request.
@@ -72,7 +72,7 @@ describe.skipIf(!fork)("background shells in Prime", () => {
     // The row's body is the handle's output, without the header the row already says.
     expect(transcript(moved).join("\n")).toMatch(/moved to the background\n\s*│ tick 1\n\s*│ PID: \d+\n\s*│\n\s*│ Do not start another copy while it is running\.\n/)
     expect(lineOf(moved, "Started printf")).toBe("● Started printf 'bg\\n'; sleep 600 in the background")
-    expect(lineOf(moved, DOCK)).toBe("◆ 0 subagents  ·  2 shells")
+    expect(lineOf(moved, DOCK)).toBe("◆ 0 subagents  ·  2 jobs")
   }))
 
   test("the agent gets the shell's handle at the move: its header, its output so far and how to act on it", kept.test(() => {
@@ -111,11 +111,11 @@ describe.skipIf(!fork)("background shells in Prime", () => {
     expect(requests.some((request) => shellNotices(request).length > 0)).toBe(true)
   }))
 
-  test("a click on the dock's count gives the dock the keys on its Shells tab: each shell's title, last line, state and time, newest first", kept.test(() => {
+  test("a click on the dock's count and → give the dock the keys on its Shells tab, which the tab line names no count of: each shell's title, last line, state and time, newest first", kept.test(() => {
     const list = dockOf(transcript(frames.list))
-    expect(list.tabs).toBe("◆ 0 subagents  ·  2 shells")
-    // The caret's highlight on the tab line, on its Shells tab.
-    expect(listLit).toEqual(["2 shells"])
+    expect(list.tabs).toBe("◆ 0 subagents  ·  2 jobs")
+    // The caret is on the Shells tab, whose count left the tab line: no label is lit.
+    expect(listLit).toEqual([])
     expect(list.rows).toEqual([expect.stringMatching(/^[◇◈◆] Background sleeper  bg +running +\d+s$/), expect.stringMatching(/^[◇◈◆] Long sleeper +tick 1 +running +\d+s$/)])
     expect(list.hints).toBe("Down rows · ←/→ tabs · Esc back")
   }))
@@ -126,7 +126,7 @@ describe.skipIf(!fork)("background shells in Prime", () => {
     expect(lineOf(user, "Ran sleep 300")).toBe("● Ran sleep 300 · moved to the background")
     expect(transcript(user).join("\n")).toMatch(/Ran sleep 300 · moved to the background\n\s*│ \(no output yet\)\n/)
     expect(results().at(-1)).toMatch(/^sh_\w+ · running · \d+(?:\.\d)? s · moved to the background by the user\n\(no output yet\)\n/)
-    expect(lineOf(user, DOCK)).toBe("◆ 0 subagents  ·  1 shell")
+    expect(lineOf(user, DOCK)).toBe("◆ 0 subagents  ·  1 job")
   }))
 
   test("ctrl+d on the shell's row kills it; it leaves the dock with the count line; the agent is told with its final handle", kept.test(() => {

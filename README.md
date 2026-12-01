@@ -431,11 +431,14 @@ workbox), and the date first once the turn is older than the owner's today (`Nov
 The dock under the composer counts the session's work:
 
 ```
-◆ 0 subagents  ·  1 shell  ·  1 wake
+◆ 0 subagents  ·  1 job  ·  1 wake
 ```
 
-The count line shows only while something is active: a subagent working, a
-shell running, or a wake or monitor pending. With all four at zero it is not
+A running shell counts as a job, once, beside the session's jobs: the fork runs
+each local shell in its process daemon, outside the server, so it outlives a
+restart as a job does. The line has no shells count; the Shells tab is reached
+by ←/→ from the Subagents tab. The count line shows only while something is
+active: a subagent working, a shell or job running, or a wake or monitor pending. With all four at zero it is not
 drawn at all (no row, no blank), and it comes back with the first one;
 an unread notice keeps it too.
 
@@ -528,11 +531,11 @@ keys (Escape, a typed key) (`dock.ts` `opened`;
 `cmd/prime/prime-dock-narrow.sim.test.tsx`).
 
 ```
- ◆ [5 subagents]  ·  2 shells  ·  1 wake · 1 monitor   Down rows · Ctrl+O show finished · ←/→ tabs · Esc back
+ ◆ [5 subagents]  ·  2 jobs  ·  1 wake · 1 monitor   Down rows · Ctrl+O show finished · ←/→ tabs · Esc back
  corpus-hp  ●──◆──○──○  build  ×2  Porting Corpus HP · 12s
  ...
 
- ◆ 5 subagents  ·  2 shells  ·  1 wake · 1 monitor   Enter output · Ctrl+D kill · ←/→ tabs · Esc back
+ ◆ 5 subagents  ·  2 jobs  ·  1 wake · 1 monitor   Enter output · Ctrl+D kill · ←/→ tabs · Esc back
  ◇ [printf 'serving on :4000\n'; sl…]  serving on :4000  running  12s
  ◇ printf 'watching src\n'; sleep…   watching src      running  12s
 ```

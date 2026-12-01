@@ -34,7 +34,7 @@
  ┃ Check the cents rounding too.
  ↑ back to parent                                                                           gpt-sim-model
  ────────────────────────────────────────────────────────────────────────────────────────────────────────
- ◆ 1 subagent  ·  0 shells
+ ◆ 1 subagent
  › Fix money parsing  ●──◆──○──○  build   Reading the parser · 1s
 
  ✓ Server  ⦿ UI  Theme  Tools  Experiments
