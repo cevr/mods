@@ -41,7 +41,7 @@ const HOUR = 3_600_000
 const read = Schema.decodeUnknownOption(Schema.Struct({ children: Schema.Array(Schema.String) }))
 /**
  * The owner's stand-in: every child answered with `claim`, a revision more on each read (or, `steady`, one revision
- * until `restart`: an owner that observed nothing since), never noticing the shell's end; the run dated `age` before
+ * from the first read that finds each child on its shell until `restart`: an owner that observed nothing since), never noticing the shell's end; the run dated `age` before
  * the double says it started.
  */
 const owner = (first: Claim, age = 0, steady = false) => {
@@ -51,16 +51,24 @@ const owner = (first: Claim, age = 0, steady = false) => {
   let source = Option.none<Double>()
   const startOf = (child: string) =>
     Option.getOrElse(Option.flatMap(Option.flatMap(source, (server) => server.info(child)), ({ time }) => Option.fromUndefinedOr(time.busy)), () => 0)
+  // Whether the child's call runs on its shell (the double started it): a real owner's answer moves when it does.
+  const onShell = (child: string) =>
+    Option.exists(source, (server) =>
+      server.messages(child).some((message) => message.type === "assistant" && message.content.some((part) => part.type === "tool" && part.state.status === "running" && "shellID" in part.state.metadata)),
+    )
   const rpc: Rpc = (call) => {
     if (call.rpcID !== CHILD_ROWS.id || call.method !== "read") return Option.none()
-    revision += Number(fresh)
-    fresh = !steady
-    return Option.map(read(call.input), ({ children }): RowsReply => ({
-      rows: children.map((child) => ({
-        child, at: startOf(child) - age, mark: MarkRead.cases.Unreadable.make({}), fact: RowFact.cases.NoFact.make({}),
-        observation: { version: 1 as const, child, revision, basis: claim.basis, phase: claim.phase },
-      })),
-    }))
+    return Option.map(read(call.input), ({ children }): RowsReply => {
+      revision += Number(fresh)
+      // Steady only once each child runs on its shell: an answer read before the shell started is not the one that stands.
+      fresh = !steady || !children.every(onShell)
+      return {
+        rows: children.map((child) => ({
+          child, at: startOf(child) - age, mark: MarkRead.cases.Unreadable.make({}), fact: RowFact.cases.NoFact.make({}),
+          observation: { version: 1 as const, child, revision, basis: claim.basis, phase: claim.phase },
+        })),
+      }
+    })
   }
   return {
     rpc,
