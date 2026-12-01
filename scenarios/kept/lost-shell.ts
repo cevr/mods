@@ -12,7 +12,7 @@ const SLEEP = "sleep 913"
 export const lostLetters = (text: string, handle: string) => [...plain(text).matchAll(/- (h_[A-Za-z0-9_-]+) call shell [^\n]*lost at/g)].filter((found) => found[1] === handle).length
 
 /** The shell's processes still running: its `sh -c` and its sleep. */
-const sleepers = Effect.sync(() => table().filter((proc) => proc.args.includes(SLEEP)).map((proc) => `${proc.pid} ${proc.args.slice(0, 80)}`))
+const sleepers = Effect.sync(() => table().filter((proc) => proc.args === SLEEP || proc.args.endsWith(`-c ${SLEEP}; exit 5`)).map((proc) => `${proc.pid} ${proc.args.slice(0, 80)}`))
 
 export const lostShell: Scenario = {
   name: "lost-shell",
