@@ -49,6 +49,20 @@ export function lostShell(session: Session, onShell: boolean): boolean {
 export const lostWork = (session: Session, state: Lifecycle) =>
   (state.kind === "running" || state.kind === "continuing") && lostShell(session, state.kind === "continuing" && state.waitingOn === "Shell")
 
+/** An owner's answer that says how a session stands now: from this server's own observation, and knowing. */
+export type Answered = Lifecycle & { readonly kind: Exclude<Lifecycle["kind"], "unknown" | "none"> }
+
+/**
+ * Whether the owner's answer is the one to read. One from before a reload (its facts seen by an earlier server) or
+ * one that does not know is not: the host's session row then says how the session stands (whether it runs, its
+ * outcome and when it went idle), and nothing about it is lost across a restart.
+ */
+export function answered(session: Session): session is Session & { readonly lifecycle: Answered } {
+  const state = session.lifecycle
+  if (!state) return false
+  return !state.sinceReload && state.kind !== "unknown" && state.kind !== "none"
+}
+
 /**
  * Row visibility is not evidence of activity. Historical and unconfirmed rows stay visible without counting, and an
  * answer whose work is `lost` (`lostWork`: the registry no longer has it) counts nothing.
@@ -117,7 +131,7 @@ function worksOf(family: Family): (id: string) => Activity {
     if (known.has(id)) return known.get(id)
     const session = byID.get(id)
     if (session === undefined || path.has(id)) return undefined
-    if (session.lifecycle) return activeOf(session.lifecycle, lostWork(session, session.lifecycle))
+    if (answered(session)) return activeOf(session.lifecycle, lostWork(session, session.lifecycle))
     const inner = new Set([...path, id])
     const works: Activity =
       session.permissions.length > 0 || session.questions.length > 0

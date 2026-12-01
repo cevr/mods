@@ -107,11 +107,13 @@ export default OpenCodeDriver.use(
       const holds = (frame: string) => dockOf(lines(frame)).open
       const counted = (frame: string) => lines(frame).some((line) => /^ ◆ \d+ subagents?\b/.test(line))
       const countLine = (count: string) => (frame: string) => lines(frame).some((line) => line.trim() === count)
-      const row = (frame: string, update: string) => frame.split("\n").some((line) => line.includes(`Run the proof  ●──◆──○──○  build   ${update}`))
+      const row = (frame: string) => frame.split("\n").some((line) => line.includes("Run the proof  ●──◆──○──○  waits on its shell ("))
 
       yield* ui.submit(ASK)
       // It has said it waits and ended its turn; both shells still run.
-      yield* until("waiting-rows", (frame) => frame.includes(STARTED) && row(frame, WAITING) && countLine("◆ 1 subagent")(frame))
+      // Its third request asks past both shells: from then a row waiting on its shell is its ended turn, not a call in it.
+      const pastShells = () => requests.some((each) => each.includes("call_short"))
+      yield* until("waiting-rows", (frame) => frame.includes(STARTED) && pastShells() && row(frame) && countLine("◆ 1 subagent")(frame))
       yield* save("waiting-rows")
       // Down twice: the dock's caret (a highlight) on its tab line, then on the worker's row.
       yield* ui.press("down")

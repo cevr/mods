@@ -3,11 +3,15 @@ import { expect, test } from "bun:test"
 import { Array as Arr, Option } from "effect"
 import { dispatchPace, eligibleFor, type HoldReason, NO_INFLIGHT, poolPace, RequestHeld, requestHeldMessage } from "./pace.ts"
 import { carryOver, type QuotaReading } from "./quota.ts"
+import { lineOf } from "./weekly-pace.ts"
 import type { AccountStatus } from "./status.ts"
 const now = Date.parse("2026-11-04T15:00:00Z")
 const day = 86400000
 const minute = 60_000
 const hour = 60 * minute
+// The spend-evenly line at the midweek clock, over the week's working time (working-time.ts): its Sabbath is still ahead.
+const LINE = lineOf(now + 3.5 * day, now)
+const tenth = (share: number) => `${(100 * share).toFixed(1)}%`
 const account = (used: number, reset = now + 3.5 * day): AccountStatus => ({ credentialID: "a", live: 1, load: 0, noRoom: false, reading: { at: now, windows: [{ name: "7d", utilization: used, resetAt: reset }, { name: "5h", utilization: 0.1, resetAt: now + 3600000 }] } })
 
 test("new launches cover their own estimate and frozen estimates of earlier launches", () => {
@@ -295,7 +299,7 @@ test("each held dispatch in a generated history states a future time, and re-eva
     }
     for (let step = 0; step < 6; step++) {
       const plans = Option.getOrElse(Option.filter(Option.some(plan), () => at < weekReset), () => ({}))
-      const answer = dispatchPace([read("a", weekly, short), read("b", 0.58, 0.2)], at, plans, 0.04)
+      const answer = dispatchPace([read("a", weekly, short), read("b", LINE + 0.035, 0.2)], at, plans, 0.04)
       if (step === 0 && weekly === 0.58 && short === 0.95 && spent === 0)
         expect(answer).toMatchObject({ ok: false, retryAt: shortReset })
       if (answer.ok) break
@@ -308,17 +312,18 @@ test("each held dispatch in a generated history states a future time, and re-eva
 })
 
 test("a title waits for ordinary room, and its hold names that catch-up time", () => {
-  // Single healthy login. 70% spent, 54.5% even line, 72% on a claim.
+  // Single healthy login. 70% spent, past the even line (LINE), 72% on a claim.
   const accounts = [account(0.7)]
   const plans = { a: { rebase: { at: now, from: 0.68 } } }
   expect(dispatchPace(accounts, now, plans, 0.02)).toMatchObject({ ok: true, admission: "backed" })
   const title = dispatchPace(accounts, now, plans, 0.02, "claude-opus-5-5", { auxiliary: "title" })
   expect(title.ok).toBe(false)
   if (title.ok) return
-  const catchUp = now + Math.ceil((0.7 - 0.545) * 7 * day / 0.99) + 1
-  expect(Number(title.retryAt)).toBe(catchUp)
+  // The catch-up time: the first moment the even line reaches the 70% spent.
+  expect(lineOf(now + 3.5 * day, Number(title.retryAt))).toBeGreaterThanOrEqual(0.7)
+  expect(lineOf(now + 3.5 * day, Number(title.retryAt) - 2)).toBeLessThan(0.7)
   expect(requestHeldMessage(new RequestHeld({ sessionID: "title-fixture", reason: title.reason, reasonCode: title.reasonCode, retryAt: title.retryAt })))
-    .toContain("a title request does not spend the room a claimed reset gave back; it may go again at Nov 5, 2026, 12:18:11 PM EST")
+    .toContain("a title request does not spend the room a claimed reset gave back; it may go again at ")
 })
 
 test("a push lifts the even line, not a model's required evidence or spent windows", () => {
@@ -383,23 +388,23 @@ test("a model's own weekly window holds only that model's starts; the main windo
 test("agents started in the fleet count until they settle, so a wave holds the next start before the readings show it", () => {
   const minute = 60000
   const inflight = (starts: ReadonlyArray<number>) => ({ starts, cost: 0.005, settleMs: 10 * minute })
-  // 54% read against 54.5% allowed: room for one start, not for two.
-  expect(poolPace([account(0.54)], now, inflight([now - minute])).ok).toBe(true)
-  const held = poolPace([account(0.54)], now, inflight([now - 3 * minute, now - minute]))
+  // Half a point under the line read: room for one start, not for two.
+  const read = LINE - 0.005
+  expect(poolPace([account(read)], now, inflight([now - minute])).ok).toBe(true)
+  const held = poolPace([account(read)], now, inflight([now - 3 * minute, now - minute]))
   expect(held).toMatchObject({ ok: false, measured: true })
   expect(held.reason).toBe(
-    "the pool's weekly pace is over: its 1 account's week is at 54.0% used of 100%, plus 1.0% of the week counted for 2 agents started in the last 10 min; " +
-      "the spend-evenly line is 54.5% used of 100% now, and the start holds past it",
+    `the pool's weekly pace is over: its 1 account's week is at ${tenth(read)} used of 100%, plus 1.0% of the week counted for 2 agents started in the last 10 min; ` +
+      `the spend-evenly line is ${tenth(LINE)} used of 100% now, and the start holds past it`,
   )
   // It opens when the older start settles, not later: by then its spend is in the readings.
   expect(Number(held.retryAt)).toBe(now + 7 * minute + 1)
   // Without readings the starts cannot be weighed: the pace stays unmeasured and open.
-  expect(poolPace([{ ...account(0.54), reading: { at: now, windows: [] } }], now, inflight([now, now, now]))).toMatchObject({ ok: true, measured: false })
+  expect(poolPace([{ ...account(read), reading: { at: now, windows: [] } }], now, inflight([now, now, now]))).toMatchObject({ ok: true, measured: false })
 })
 
 test("admission, as a property over boundary partitions of 5h, week and a model's own week, both models and an unknown reset: one rule for the pace and the eligible accounts, against an independent oracle", () => {
-  // The even line at the explicit midweek clock: 0.99 × 3.5/7 + 0.05 = 0.545.
-  const LINE = 0.545
+  // The even line at the explicit midweek clock (LINE).
   const near = (edge: number) => [edge - 1e-6, edge, edge + 1e-6]
   const fives = [0, ...near(0.9), 1]
   const weeks = [0, ...near(LINE), ...near(0.99), 1]

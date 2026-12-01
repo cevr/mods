@@ -77,8 +77,9 @@ const table: ReadonlyArray<readonly [string, string]> = [
     "every pool account is at a hold line: its week at 99% used of 100% or more; the first resets Nov 18, 2026, 7:00:00 PM EST",
   ],
   [
+    // Midweek, with the week's Sabbath (13-14 November) behind: the line over working time is at 47.2%, not 54.5%.
     poolPace([account([{ name: "5h", utilization: 0.1, resetAt: now + HOUR }, { name: "7d", utilization: 0.7, resetAt: now + 3.5 * DAY }])], now).reason,
-    "the pool's weekly pace is over: its 1 account's week is at 70.0% used of 100%; the spend-evenly line is 54.5% used of 100% now, and the start holds past it",
+    "the pool's weekly pace is over: its 1 account's week is at 70.0% used of 100%; the spend-evenly line is 47.2% used of 100% now, and the start holds past it",
   ],
   [fiveHourReset, "5h 100% used of 100% → 0% used"],
   [

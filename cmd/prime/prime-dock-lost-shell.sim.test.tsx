@@ -138,11 +138,11 @@ const playRefetch = (boot: App.BootOptions, key: string, claim: Claim) => {
       })
       yield* tui.type("go")
       yield* tui.press({ name: "enter" })
-      // The answer that stands is the owner's, shown: its row reads the claim (`shell still running`,
+      // The answer that stands is the owner's, shown: its row reads the claim (`waits on its shell`,
       // mods/subagents/subagent-row.ts), not the host's own row (`running bash …`) drawn before the owner's read lands.
       // A settle cannot tell that read is due while it waits on the scheduler, before its request opens, so the shell
       // lost on the host's row alone is lost before the answer arrives, and that answer rightly drops the worker.
-      yield* tui.until("the owner's answer shows the worker on its shell", (frame) => rowOf(frame).includes("shell still running"))
+      yield* tui.until("the owner's answer shows the worker on its shell", (frame) => rowOf(frame).includes("waits on its shell"))
       const child = Option.getOrElse(Option.fromUndefinedOr(tui.server.children(tui.sessionID)[0]), () => "")
       tui.server.lose(child)
       const standing = yield* look

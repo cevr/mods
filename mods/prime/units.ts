@@ -11,6 +11,18 @@
 // its own a diamond, the ones ahead open), its stage's word, how many of its
 // agents work it now when more than one, then what its newest agent last said
 // or did and how long since. Role and model show only in the opened session.
+// A unit no agent works while one is live (waiting, blocked or held) reads
+// what it waits on in place of its stage word, from the row's `wait`:
+//
+//   dock-waits         ●──◆──○──○  waits on scan-rows
+//   ├─ scan-rows       ●──◆──○──○  build   reading mods/prime/units.ts · 1m 00s
+//   └─ probe-tree      ●──◆──○──○  waits on its shell (4m 00s)
+//   handle-cleanup     ●──◆──○──○  waits on you: Drop the old handles?
+//   └─ wake-scan       ◆──○──○──○  held: rate limit until 14:20
+//
+// A unit started by another unit's agent sits under it, its tree lines one
+// level per parent (`planted`). Only the subagent tree is drawn: which unit
+// waits for another's land is not in the dock's data.
 //
 // The stage is read from the dock's own data, never guessed: build while an
 // implementor, worker or other agent of the unit works (working, waiting or
@@ -33,7 +45,7 @@
 // cut where the width ends.
 import { duration, fit } from "@dotfiles/opencode-subagents/line"
 import type { Call, Message, Part } from "@dotfiles/opencode-subagents/family"
-import type { Row, State } from "@dotfiles/opencode-subagents/subagent-row"
+import { live, type Row, type State, type Wait } from "@dotfiles/opencode-subagents/subagent-row"
 import { Array as Arr, Match, Option, Order, Predicate, Schema } from "effect"
 
 export const STAGES = ["new", "build", "verify", "landed"] as const
@@ -173,6 +185,12 @@ export type Unit = {
   readonly rank: Rank
   /** When any agent of it last did anything, or it landed, if the data says. */
   readonly heard: Option.Option<number>
+  /** While no agent of it works but one is live: what it waits on, in a few words (`waits on its shell (3m)`). */
+  readonly wait: Option.Option<string>
+  /** The unit whose agent started its newest agent, when that is not the root. */
+  readonly parent: Option.Option<string>
+  /** Its tree lines in the list: one level per parent (`├─ `), none at the top (`shownUnits`). */
+  readonly branch: string
 }
 
 /** The agents of one unit, in the order they started. */
@@ -202,11 +220,29 @@ const either = <A>(chosen: boolean, yes: A, no: A): A => {
   return no
 }
 
-const unitOf = (group: Group, lands: ReadonlyArray<Land>, now: number): Option.Option<Unit> =>
+/** The states an agent leads its unit's row in, the first found first: its work shows over a wait, the owner's over its own. */
+const LEADS: ReadonlyArray<State> = ["working", "blocked", "waiting", "latched"]
+
+/** The unit's agent its row reads: the newest working, else blocked, waiting or held, else its newest. */
+const leadOf = (rows: ReadonlyArray<Row>, newest: Row): Row =>
+  Option.getOrElse(Arr.findFirst(LEADS, (state) => Arr.findLast(rows, (row) => row.state === state)), () => newest)
+
+/** What `wait` reads as on the row: the subagent waited on by its unit's name (`units`, by session). */
+const waitText = (wait: Wait, since: Option.Option<number>, units: ReadonlyMap<string, string>, now: number): string =>
+  Match.value(wait).pipe(
+    Match.when({ on: "held" }, (held) => `held: ${held.what}`),
+    Match.when({ on: "shell" }, () => `waits on its shell${Option.match(since, { onNone: () => "", onSome: (at) => ` (${duration(now - at)})` })}`),
+    Match.when({ on: "child" }, (child) => `waits on ${Option.getOrElse(Option.fromUndefinedOr(units.get(child.id)), () => "its subagent")}`),
+    Match.when({ on: "you" }, (you) => `waits on you: ${you.what}`),
+    Match.when({ on: "host" }, () => "waits on the host"),
+    Match.exhaustive,
+  )
+
+const unitOf = (group: Group, lands: ReadonlyArray<Land>, now: number, units: ReadonlyMap<string, string>): Option.Option<Unit> =>
   Option.map(Arr.last(group.rows), (newest) => {
     const working = group.rows.filter((row) => WORKING.includes(row.state))
     const held = group.rows.filter((row) => row.state === "latched")
-    const lead = Option.getOrElse(Option.orElse(Arr.last(working), () => Arr.last(held)), () => newest)
+    const lead = leadOf(group.rows, newest)
     const active = working.length + held.length > 0
     const ended = Math.max(0, ...group.rows.map((row) => Option.getOrElse(Option.fromUndefinedOr(row.ended), () => 0)))
     const landed = Option.filter(landedAt(lands, group.name, group.lane), (at) => !active && at >= ended)
@@ -236,6 +272,15 @@ const unitOf = (group: Group, lands: ReadonlyArray<Land>, now: number): Option.O
       age,
       rank: rankOf(group.rows),
       heard,
+      wait: Option.map(
+        Option.filter(Option.fromUndefinedOr(lead.wait), () => lead.state !== "working" && live(lead.state)),
+        (wait) => waitText(wait, Option.fromUndefinedOr(lead.since), units, now),
+      ),
+      parent: Option.filter(
+        Option.flatMap(Option.fromUndefinedOr(lead.parent), (id) => Option.fromUndefinedOr(units.get(id))),
+        (name) => name !== group.name,
+      ),
+      branch: "",
     }
   })
 
@@ -247,8 +292,10 @@ const byLiveness = Order.combine(
 
 /** Every unit `rows` (all of a family's subagents, live or not, in the order they started) work, the liveliest first. */
 export function unitsOf(rows: ReadonlyArray<Row>, lands: ReadonlyArray<Land>, now: number): ReadonlyArray<Unit> {
+  const groups = groupsOf(rows)
+  const units = new Map(groups.flatMap((group) => group.rows.map((row) => [row.id, group.name] as const)))
   return Arr.sort(
-    groupsOf(rows).flatMap((group) => Option.toArray(unitOf(group, lands, now))),
+    groups.flatMap((group) => Option.toArray(unitOf(group, lands, now, units))),
     byLiveness,
   )
 }
@@ -256,12 +303,52 @@ export function unitsOf(rows: ReadonlyArray<Row>, lands: ReadonlyArray<Land>, no
 /** Whether a unit hides until asked (ctrl+o): no agent of it is live (it landed, it is done, or it ended unlanded). */
 export const hidden = (unit: Pick<Unit, "active">): boolean => !unit.active
 
-/** The units the list shows: the ones with no live agent only when asked (ctrl+o). */
-export const shownUnits = (units: ReadonlyArray<Unit>, all: boolean): ReadonlyArray<Unit> => units.filter((unit) => all || !hidden(unit))
+/** A child's tree lines: its parents' (a rail while they have a later sibling), then its own branch. */
+const TREE = { mid: "├─ ", last: "└─ ", rail: "│  ", none: "   " } as const
+
+/**
+ * `units` (in the list's order) as trees: each under the unit that started it, one level per parent, its siblings in
+ * the list's order; a unit whose parent is not among them at the top. Each takes its tree lines as its `branch`.
+ */
+export function planted(units: ReadonlyArray<Unit>): ReadonlyArray<Unit> {
+  const names = new Set(units.map((unit) => unit.name))
+  const parentOf = (unit: Unit) => Option.filter(unit.parent, (name) => names.has(name))
+  // The top's key is no name a unit has.
+  const key = (name: Option.Option<string>) => Option.getOrElse(name, () => "\u0000")
+  const under = (name: Option.Option<string>) => units.filter((unit) => key(parentOf(unit)) === key(name))
+  const walk = (name: Option.Option<string>, lines: string, seen: ReadonlySet<string>): ReadonlyArray<Unit> => {
+    const children = under(name).filter((unit) => !seen.has(unit.name))
+    return children.flatMap((unit, at) => {
+      const last = at === children.length - 1
+      const branch = Option.match(name, { onNone: () => "", onSome: () => `${lines}${either(last, TREE.last, TREE.mid)}` })
+      const deeper = Option.match(name, { onNone: () => "", onSome: () => `${lines}${either(last, TREE.none, TREE.rail)}` })
+      return [{ ...unit, branch }, ...walk(Option.some(unit.name), deeper, new Set([...seen, unit.name]))]
+    })
+  }
+  const drawn = walk(Option.none(), "", new Set())
+  // A unit in a loop of parents has no top: it shows at the top, in the list's order, never dropped.
+  const kept = new Set(drawn.map((unit) => unit.name))
+  return [...drawn, ...units.filter((unit) => !kept.has(unit.name))]
+}
+
+/** The units the list shows, as trees (`planted`): the ones with no live agent only when asked (ctrl+o). */
+export const shownUnits = (units: ReadonlyArray<Unit>, all: boolean): ReadonlyArray<Unit> => planted(units.filter((unit) => all || !hidden(unit)))
+
+/** The colour a unit's state draws its diamond, its stage word and what it waits on in. */
+export type StateTone = "accent" | "dim" | "warning" | "faint"
+
+/** Working the accent, waiting on its own work or a hold dim, waiting on the owner the warning; with no live agent faint. */
+export const toneOf = (unit: Pick<Unit, "active" | "state">): StateTone =>
+  Match.value(unit.state).pipe(
+    Match.when((state) => !unit.active || !live(state), (): StateTone => "faint"),
+    Match.when("working", (): StateTone => "accent"),
+    Match.when("blocked", (): StateTone => "warning"),
+    Match.orElse((): StateTone => "dim"),
+  )
 
 // ── The row ──
 
-export type UnitKind = "mark" | "name" | "done" | "now" | "ahead" | "rail" | "stage" | "count" | "update" | "time" | "faint"
+export type UnitKind = "mark" | "branch" | "name" | "wait" | "done" | "now" | "ahead" | "rail" | "stage" | "count" | "update" | "time" | "faint"
 export type UnitSegment = { readonly text: string; readonly kind: UnitKind }
 
 /** The track's marks: a stage behind the unit, its own, one ahead, and the rail between two. Each mark one cell. */
@@ -287,7 +374,7 @@ export type UnitColumns = { readonly name: number; readonly count: number }
 
 export function unitColumns(units: ReadonlyArray<Unit>): UnitColumns {
   const widest = (texts: ReadonlyArray<string>) => Math.max(0, ...texts.map(cells))
-  return { name: Math.min(NAME_MAX, widest(units.map((unit) => unit.name))), count: widest(units.map(countOf)) }
+  return { name: Math.min(NAME_MAX, widest(units.map((unit) => `${unit.branch}${unit.name}`))), count: widest(units.map(countOf)) }
 }
 
 /** A track mark's glyph. */
@@ -320,6 +407,37 @@ export function unitLine(unit: Unit, width: number, cols: UnitColumns, mark: Opt
     onNone: (): ReadonlyArray<UnitSegment> => [],
     onSome: (marked): ReadonlyArray<UnitSegment> => [{ text: either(marked, "› ", "  "), kind: "mark" }],
   })
+  return Option.match(unit.wait, {
+    onSome: (wait) => waitLine(unit, wait, width, cols, lead),
+    onNone: () => workLine(unit, width, cols, lead),
+  })
+}
+
+/** The least a name keeps of its column while the row makes room for what it waits on. */
+const NAME_MIN = 8
+
+/** Its tree lines, then its name cut to the column's `room`, padded to it. */
+const named = (unit: Unit, room: number): ReadonlyArray<UnitSegment> => {
+  const branch = fit(unit.branch, room)
+  const left = room - cells(branch)
+  return [...Arr.filter([{ text: branch, kind: "branch" as const }], () => branch !== ""), { text: fit(unit.name, left).padEnd(left), kind: "name" }]
+}
+
+/**
+ * A unit no agent works while one is live: its name, its track, what it waits on in place of its stage word. As the
+ * width shrinks the name gives up its column down to `NAME_MIN` first, then the track drops, then the line is cut.
+ */
+function waitLine(unit: Unit, wait: string, width: number, cols: UnitColumns, lead: ReadonlyArray<UnitSegment>): ReadonlyArray<UnitSegment> {
+  const before = lead.reduce((sum, segment) => sum + cells(segment.text), 0)
+  const least = Math.min(cols.name, NAME_MIN)
+  const room = (others: number) => Math.max(least, Math.min(cols.name, width - before - others - cells(wait)))
+  const tracked = before + least + cells(GAP) + TRACK_WIDTH + cells(GAP) + cells(wait) <= width
+  const gap: UnitSegment = { text: GAP, kind: "faint" }
+  const name = room(either(tracked, cells(GAP) + TRACK_WIDTH + cells(GAP), cells(GAP)))
+  return cut([...lead, ...named(unit, name), gap, ...Arr.filter([...track(unit.stage, unit.done), gap], () => tracked), { text: wait, kind: "wait" }], width)
+}
+
+function workLine(unit: Unit, width: number, cols: UnitColumns, lead: ReadonlyArray<UnitSegment>): ReadonlyArray<UnitSegment> {
   const count: ReadonlyArray<UnitSegment> = Arr.filter([{ text: ` ${countOf(unit).padEnd(cols.count)}`, kind: "count" }], () => cols.count > 0)
   const time = Option.map(unit.age, duration)
   const widthOf = (segments: ReadonlyArray<UnitSegment>) => segments.reduce((sum, segment) => sum + cells(segment.text), 0)
@@ -340,7 +458,7 @@ export function unitLine(unit: Unit, width: number, cols: UnitColumns, mark: Opt
   const gap: UnitSegment = { text: GAP, kind: "faint" }
   const segments: ReadonlyArray<UnitSegment> = [
     ...lead,
-    { text: fit(unit.name, cols.name).padEnd(cols.name), kind: "name" },
+    ...named(unit, cols.name),
     gap,
     ...Arr.filter([...track(unit.stage, unit.done), gap], () => tracked),
     { text: either(unit.done, "done", unit.stage).padEnd(STAGE_WIDTH), kind: "stage" },

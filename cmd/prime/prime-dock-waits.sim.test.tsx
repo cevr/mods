@@ -1,0 +1,64 @@
+// @reads all
+// @reads-reason native TUI plugin loader reads at sim-tui/app.ts: createAppFixture({
+// What the dock's rows wait on, and how they relate, on the simulated TUI (sim-tui/): the fork's real TUI with Prime
+// loaded by path, in front of the server double, on a virtual clock. The root starts two implementors: `parse` starts
+// a worker, `scan`, and ends its turn while it works; `pool` works. The dock reads `parse` as waiting on `scan`, not a
+// bare stage word, with `scan` under it on a branch, and `pool` working at its stage.
+import { Effect, Option } from "effect"
+import * as App from "../../sim-tui/app.ts"
+import { MODEL_REF, type Model, stall, subagent, text } from "../../sim-tui/server.ts"
+
+const FILE = "cmd/prime/prime-dock-waits.sim.test.tsx"
+const { seeded } = App.runner(FILE, 1)
+const BOOT: App.BootOptions = { file: FILE, plugins: ["cmd/prime"], width: 120, height: 40 }
+
+App.bootTest(BOOT)
+
+const GO = "Start the units."
+const STARTED = "The units are on it."
+const brief = (unit: string) => `Brief for ${unit}.`
+const start = (id: string, agent: string, description: string, unit: string) =>
+  subagent({ id, input: { agent, description, prompt: brief(unit), background: true }, title: unit, agent, model: MODEL_REF })
+
+const model: Model = ({ text: prompt, step }) => {
+  if (prompt === GO)
+    return [[start("call_parse", "implementor", "implementor parse r1 — parse (lane: /w/.work/mods/parse)", "parse"), start("call_pool", "implementor", "implementor pool r1 — pool (lane: /w/.work/mods/pool)", "pool")], [text(STARTED)]][step] ?? []
+  if (prompt.includes(brief("parse"))) return [[start("call_scan", "worker", "worker scan r1 — read the parser", "scan")], [text("Scan is on it.")]][step] ?? []
+  if (step !== 0) return []
+  return Option.match(Option.fromUndefinedOr(["scan", "pool"].find((unit) => prompt.includes(brief(unit)))), {
+    onNone: () => [text("Done.")],
+    onSome: (unit) => [text(`working on ${unit}`), stall],
+  })
+}
+
+const has = (shown: string) => (frame: ReadonlyArray<string>) => frame.join("\n").includes(shown)
+const TAB_LINE = /◆ \d+ subagents?/
+/** The dock's unit rows, top to bottom, trimmed, each without its age: the lines under its tab line that carry a track. */
+const rowsOf = (frame: ReadonlyArray<string>) =>
+  frame
+    .slice(frame.findIndex((line) => TAB_LINE.test(line)) + 1)
+    .flatMap((line) => [line.trim().replace(/ · [\dhms ]+$/, "")].filter(() => /[●◆○]──/.test(line)))
+
+const play = (seed: number) =>
+  App.seed(BOOT, { key: "prime-dock-waits", seed, model, title: () => "units" }, (tui) =>
+    Effect.gen(function* () {
+      yield* tui.type(GO)
+      yield* tui.press({ name: "enter" })
+      yield* tui.until("parse waits on scan, which works, beside pool", (frame) => has(STARTED)(frame) && has("waits on scan")(frame) && has("working on scan")(frame) && has("working on pool")(frame), 30_000)
+      yield* tui.advance(2_000)
+      return tui.frame().lines.map((line) => line.spans.map((span) => span.text).join(""))
+    }),
+  )
+
+seeded("a unit waiting on its worker says so, the worker sits under it on a branch, and a working unit keeps its stage", ({ seed, expect }) =>
+  Effect.gen(function* () {
+    const rows = rowsOf(yield* play(seed))
+    const parse = rows.indexOf("parse    ●──◆──○──○  waits on scan")
+    expect(parse, rows.join("\n")).toBeGreaterThanOrEqual(0)
+    expect(rows[parse + 1]).toBe("└─ scan  ●──◆──○──○  build   working on scan")
+    expect(rows).toContain("pool     ●──◆──○──○  build   working on pool")
+    expect(rows).toHaveLength(3)
+  }),
+)
+
+App.closeTest()

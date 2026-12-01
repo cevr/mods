@@ -1,6 +1,6 @@
 // Who works on what, how it stands, what it says, and which rows show.
 import { describe, expect, test } from "bun:test"
-import type { Call, Message, Part, Session } from "./family.ts"
+import type { Call, Latch, Message, Part, Session } from "./family.ts"
 import { columns, format } from "./line.ts"
 import { latchUpdate, rows, subagents, visible, type Row } from "./subagent-row.ts"
 
@@ -310,11 +310,11 @@ describe("which rows show", () => {
     expect(visible(all, 99_999, { current: "old" }).map((value) => value.id)).toEqual(["run", "wait", "ask", "old"])
   })
 
-  test("an owner's Unknown answer leaves the strip without a linger or live clock", () => {
+  test("an owner's Unknown answer is not read: the host's session row says how it stands", () => {
     const view = { revision: 2, at: 100, sinceReload: false, waitingOn: "" as const, diagnostic: false }
-    const uncertain = session("child", { parentID: "root", lifecycle: { ...view, kind: "unknown" } })
+    const uncertain = session("child", { parentID: "root", time: { created: 1, busy: 10, idle: 90 }, outcome: "succeeded", lifecycle: { ...view, kind: "unknown" } })
     expect(rows(family(uncertain), "root", 101)).toEqual([])
-    expect(rows(family(uncertain), "root", 101, { current: "child" })).toMatchObject([{ state: "unknown", update: "Current execution not known" }])
+    expect(rows(family(uncertain), "root", 101, { current: "child" })).toMatchObject([{ state: "done", ended: 90 }])
   })
 
   test("rows reads the family and keeps the ones worth showing", () => {
@@ -326,12 +326,13 @@ describe("which rows show", () => {
     expect(rows(world, "root", 20).map((value) => [value.id, value.state, value.elapsed])).toEqual([["a", "working", 19]])
   })
 
-  test("a row says live only while the host has work of it in flight: an owner's phase from before a reload or an undetermined end reads unknown, with no clock", () => {
+  test("a row says live only while the host has work of it in flight: an owner's phase from before a reload is not read, and an undetermined end reads unknown", () => {
     const view = { revision: 2, at: 100, sinceReload: true, diagnostic: false } as const
-    const stale = session("child", { parentID: "root", lifecycle: { ...view, kind: "continuing", waitingOn: "Shell" } })
+    // From before a reload the owner's answer waits on a shell the registry no longer lists: the session row ended.
+    const stale = session("child", { parentID: "root", time: { created: 1, busy: 10, idle: 90 }, outcome: "failed", lifecycle: { ...view, kind: "continuing", waitingOn: "Shell" } })
     expect(rows(family(stale), "root", 200 * 3_600_000)).toEqual([])
     const [row] = subagents(family(stale), "root")
-    expect(row).toMatchObject({ state: "unknown" })
+    expect(row).toMatchObject({ state: "failed", ended: 90 })
     expect(row).not.toHaveProperty("since")
     const undetermined = session("child", { parentID: "root", lifecycle: { ...view, sinceReload: false, kind: "undetermined", waitingOn: "" } })
     expect(rows(family(undetermined), "root", 1_000)).toEqual([])
@@ -430,5 +431,48 @@ describe("a subagent waiting on its own background work", () => {
     expect(one(failure, root)).toMatchObject({ state: "failed", ended: 300 })
     expect(one({ ...failure, running: true }, root)).toMatchObject({ state: "working" })
     expect(one({ outcome: "succeeded", time: { created: 1, busy: 501, idle: 530 } }, root)).toMatchObject({ state: "done", ended: 530 })
+  })
+})
+
+describe("what a live row that does not work waits on", () => {
+  const AT = Date.parse("2026-11-04T13:00:00Z")
+  const latch = (over: Partial<Latch>) => ({ hold: "pace", reason: "5h window at 92%", opensAt: Date.parse("2026-11-04T14:20:00Z"), at: AT, ...over })
+  const read = (...sessions: Session[]) => subagents(family(session("root"), ...sessions), "root", { timeZone: "UTC" })
+  const child = (id: string, over: Partial<Session> = {}) => session(id, { parentID: "root", agent: "worker", time: { created: 1, busy: 100 }, ...over })
+  // A latched child has never run.
+  const held = (over: Partial<Latch>) => child("a", { time: { created: AT, updated: AT }, latch: latch(over) })
+
+  test("a hold: the rate limit until it opens, the Sabbath until it ends, a sign-in", () => {
+    expect(read(held({})).map((row) => row.wait)).toEqual([{ on: "held", what: "rate limit until 14:20" }])
+    expect(read(held({ hold: "sabbath", opensAt: Date.parse("2026-11-07T22:12:00Z") })).map((row) => row.wait)).toEqual([{ on: "held", what: "Sabbath until Sat 22:12" }])
+    expect(read(held({ reason: "every pool account needs a new sign-in (a). Sign in to them again" })).map((row) => row.wait)).toEqual([{ on: "held", what: "sign-in" }])
+  })
+
+  test("its shell, the subagent under it by its session, the owner's question", () => {
+    expect(read(child("a", { shells: [{ id: "sh_1", command: "bun test" }] })).map((row) => row.wait)).toEqual([{ on: "shell" }])
+    const parent = child("a", { messages: [step([launch("b", { description: "worker probe r1" })])] })
+    expect(read(parent, child("b", { parentID: "a", running: true }))).toMatchObject([
+      { id: "a", parent: "root", wait: { on: "child", id: "b" } },
+      { id: "b", parent: "a" },
+    ])
+    expect(read(child("a", { questions: ["Which file?"] })).map((row) => row.wait)).toEqual([{ on: "you", what: "Which file?" }])
+  })
+})
+
+describe("after a restart", () => {
+  const before = { revision: 2, at: 100, sinceReload: true, waitingOn: "" as const, diagnostic: false }
+  const world = family(
+    session("root"),
+    session("ended", { parentID: "root", time: { created: 1, busy: 10, idle: 500 }, outcome: "succeeded", lifecycle: { ...before, kind: "done" }, messages: [step([words("Done.")])] }),
+    session("runs", { parentID: "root", time: { created: 2, busy: 20 }, running: true, lifecycle: { ...before, kind: "running" }, messages: [step([words("Reading the parser.")])] }),
+  )
+
+  test("a child that ended before it and one still running read their true state from the host's session rows, never not known", () => {
+    expect(subagents(world, "root")).toMatchObject([
+      { id: "ended", state: "done", update: "1 step", ended: 500 },
+      { id: "runs", state: "working", update: "Reading the parser." },
+    ])
+    expect(subagents(world, "root")[1]).not.toHaveProperty("ended")
+    expect(rows(world, "root", 1_000).map((row) => row.id)).toEqual(["runs"])
   })
 })

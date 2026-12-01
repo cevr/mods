@@ -2,6 +2,7 @@
 import { expect, test } from "bun:test"
 import { dispatchPace, NO_INFLIGHT, poolPace } from "./pace.ts"
 import type { AccountStatus } from "./status.ts"
+import { lineOf } from "./weekly-pace.ts"
 
 const now = Date.parse("2026-11-25T19:00:00Z")
 const hour = 3_600_000
@@ -81,13 +82,15 @@ test("a usable login has exactly its solo pacing with any unavailable peer, incl
 })
 
 test("fleet starts spend positive room once and a retry catches the first account up without foreign debt", () => {
-  const first = account("first", 0.54, 3.5 * day)
-  const second = account("second", 0.54, 3.5 * day)
+  // The spend-evenly line now, over the week's working time (working-time.ts).
+  const line = lineOf(now + 3.5 * day, now)
+  const first = account("first", line - 0.005, 3.5 * day)
+  const second = account("second", line - 0.005, 3.5 * day)
   const ahead = account("ahead", 0.98, 3.5 * day)
   const inflight = (count: number) => ({ starts: Array.from({ length: count }, () => now - 1), cost: 0.005, settleMs: 10 * 60_000 })
   expect(poolPace([first, second, ahead], now, inflight(2), model)).toMatchObject({ ok: true, eligible: ["first", "second"] })
   expect(poolPace([first, second, ahead], now, inflight(3), model)).toMatchObject({ ok: false, reasonCode: "even-line" })
-  const slight = account("slight", 0.546, 3.5 * day)
+  const slight = account("slight", line + 0.001, 3.5 * day)
   const held = poolPace([ahead, slight], now, NO_INFLIGHT, model)
   expect(held.ok).toBe(false)
   if (held.ok) return
