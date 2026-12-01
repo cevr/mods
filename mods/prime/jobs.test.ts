@@ -91,7 +91,6 @@ describe("one source and one tab for jobs and shells", () => {
       expect(rows.map((row) => row.id).toSorted()).toEqual([...mix.jobs.map((each) => each.id), ...mix.shells.map((each) => each.id)].toSorted())
       const running = rows.filter((row) => row.running).length
       expect(running).toBe(mix.jobs.filter((each) => each.state === "starting" || each.state === "running").length + mix.shells.filter((each) => each.status === "running").length)
-      const item = segments.find((segment) => segment.tab === JOBS_TAB)
       // The item is the running rows counted, `0 jobs` only while the dock holds the keys over ended ones.
       const want = [plural(running, "job")].filter(() => running > 0 || (mix.focused && rows.length > 0))
       expect(segments.filter((segment) => segment.tab === JOBS_TAB).map((segment) => segment.text)).toEqual(want)

@@ -33,12 +33,11 @@
 // keeps its last agent's stage, dimmed (`active` false). Nothing reads a
 // `landing` stage: no data says a land is under way for one unit.
 //
-// The list puts what is live now first: the units an agent works now (working,
-// or waiting on its own shell or child), the newest activity first; then the
-// ones waiting on the owner or on a held start; then the rest, the newest
-// activity first. Only a unit with a live agent (working, waiting, blocked or
-// held) shows; every other one, landed, done or ended unlanded, hides until
-// ctrl+o.
+// The list keeps the order the units first started in, the oldest first: a
+// new one comes in at the bottom, and no activity, state or status moves a row.
+// Only a unit with a live agent (working, waiting, blocked or held) shows;
+// every other one, landed, done or ended unlanded, hides until ctrl+o, which
+// lists them after the live ones.
 //
 // As the width shrinks the track drops first, when the row cannot keep the
 // update's least room and its age beside it; then the update, then the line is
@@ -46,7 +45,7 @@
 import { duration, fit } from "@dotfiles/opencode-subagents/line"
 import type { Call, Message, Part } from "@dotfiles/opencode-subagents/family"
 import { live, type Row, type State, type Wait } from "@dotfiles/opencode-subagents/subagent-row"
-import { Array as Arr, Match, Option, Order, Predicate, Schema } from "effect"
+import { Array as Arr, Match, Option, Schema } from "effect"
 
 export const STAGES = ["new", "build", "verify", "landed"] as const
 export type Stage = (typeof STAGES)[number]
@@ -143,21 +142,6 @@ const landedAt = (lands: ReadonlyArray<Land>, name: string, lane: Option.Option<
 
 /** The states an agent works a unit in now. */
 const WORKING: ReadonlyArray<State> = ["working", "waiting", "blocked"]
-/** The states whose agent's own work runs now: its turn, or the shell or child it waits on. */
-const RUNNING: ReadonlyArray<State> = ["working", "waiting"]
-
-/** How live a unit is, the list's first order: 0 an agent's work runs now, 1 one waits on the owner or a held start, 2 neither. */
-export type Rank = 0 | 1 | 2
-
-const rankOf = (rows: ReadonlyArray<Row>): Rank => {
-  if (rows.some((row) => RUNNING.includes(row.state))) return 0
-  if (rows.some((row) => row.state === "blocked" || row.state === "latched")) return 1
-  return 2
-}
-
-/** When a row last did anything, if the data says: its newest words or call, its state's start, its end. */
-const lastOf = (row: Row): ReadonlyArray<number> => [row.last, row.heard, row.since, row.ended].filter(Predicate.isNumber)
-
 /** One unit as its row reads it. */
 export type Unit = {
   readonly name: string
@@ -181,10 +165,6 @@ export type Unit = {
   readonly state: State
   /** How long since its newest agent entered its state (live), else since it ended or the unit landed. */
   readonly age: Option.Option<number>
-  /** How live it is (`Rank`). */
-  readonly rank: Rank
-  /** When any agent of it last did anything, or it landed, if the data says. */
-  readonly heard: Option.Option<number>
   /** While no agent of it works but one is live: what it waits on, in a few words (`waits on its shell (3m)`). */
   readonly wait: Option.Option<string>
   /** The unit whose agent started its newest agent, when that is not the root. */
@@ -253,7 +233,6 @@ const unitOf = (group: Group, lands: ReadonlyArray<Land>, now: number, units: Re
         return stageOfRole(namedOf(lead).role)
       },
     })
-    const heard = Option.map(Arr.match([...group.rows.flatMap(lastOf), ...Option.toArray(landed)], { onEmpty: () => Option.none<ReadonlyArray<number>>(), onNonEmpty: Option.some }), (times) => Math.max(...times))
     const age = Option.match(landed, {
       onSome: (at) => since(now, Option.some(at)),
       onNone: () =>
@@ -270,8 +249,6 @@ const unitOf = (group: Group, lands: ReadonlyArray<Land>, now: number, units: Re
       update: lead.update,
       state: lead.state,
       age,
-      rank: rankOf(group.rows),
-      heard,
       wait: Option.map(
         Option.filter(Option.fromUndefinedOr(lead.wait), () => lead.state !== "working" && live(lead.state)),
         (wait) => waitText(wait, Option.fromUndefinedOr(lead.since), units, now),
@@ -284,20 +261,14 @@ const unitOf = (group: Group, lands: ReadonlyArray<Land>, now: number, units: Re
     }
   })
 
-/** The list's order: the livelier first, then the newest activity first; a unit whose activity is not known last among its rank. */
-const byLiveness = Order.combine(
-  Order.mapInput(Order.Number, (unit: Unit) => unit.rank),
-  Order.mapInput(Order.flip(Order.Number), (unit: Unit) => Option.getOrElse(unit.heard, () => Number.NEGATIVE_INFINITY)),
-)
-
-/** Every unit `rows` (all of a family's subagents, live or not, in the order they started) work, the liveliest first. */
+/**
+ * Every unit `rows` (all of a family's subagents, live or not, in the order they started) work, in the order each
+ * first started: a new unit comes last, and no activity, state or status moves one.
+ */
 export function unitsOf(rows: ReadonlyArray<Row>, lands: ReadonlyArray<Land>, now: number): ReadonlyArray<Unit> {
   const groups = groupsOf(rows)
   const units = new Map(groups.flatMap((group) => group.rows.map((row) => [row.id, group.name] as const)))
-  return Arr.sort(
-    groups.flatMap((group) => Option.toArray(unitOf(group, lands, now, units))),
-    byLiveness,
-  )
+  return groups.flatMap((group) => Option.toArray(unitOf(group, lands, now, units)))
 }
 
 /** Whether a unit hides until asked (ctrl+o): no agent of it is live (it landed, it is done, or it ended unlanded). */
@@ -331,8 +302,9 @@ export function planted(units: ReadonlyArray<Unit>): ReadonlyArray<Unit> {
   return [...drawn, ...units.filter((unit) => !kept.has(unit.name))]
 }
 
-/** The units the list shows, as trees (`planted`): the ones with no live agent only when asked (ctrl+o). */
-export const shownUnits = (units: ReadonlyArray<Unit>, all: boolean): ReadonlyArray<Unit> => planted(units.filter((unit) => all || !hidden(unit)))
+/** The units the list shows, as trees (`planted`): the ones with no live agent only when asked (ctrl+o), after the live ones. */
+export const shownUnits = (units: ReadonlyArray<Unit>, all: boolean): ReadonlyArray<Unit> =>
+  planted([...units.filter((unit) => !hidden(unit)), ...units.filter((unit) => all && hidden(unit))])
 
 /** The colour a unit's state draws its diamond, its stage word and what it waits on in. */
 export type StateTone = "accent" | "dim" | "warning" | "faint"

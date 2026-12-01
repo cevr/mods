@@ -113,9 +113,14 @@ export function activity(call: Call): string {
     const nested = inner(call)
     if (described(call) === undefined && nested) return activity(nested)
     if (described(call)) return described(call) ?? ""
+    // Its first line with words, a comment's without its marks; with none, the last call it made, else the cell itself.
     const code = text(call.input.code) ?? ""
-    const first = code.split("\n").find((line) => line.trim()) ?? ""
-    return `kernel: ${first.trim().replace(/^\/\/\s*|^\/\*\s*|\s*\*\/$/g, "")}`.trimEnd()
+    const first = code.split("\n").map((line) => line.trim().replace(/^\/\/+\s*|^\/\*+\s*|\s*\*+\/$|^\*+\s*/g, "").trim()).find((line) => line !== "")
+    if (first) return `kernel: ${first}`
+    const last = call.calls?.at(-1)
+    if (last) return activity(last)
+    if (running(call)) return "running a kernel cell"
+    return "ran a kernel cell"
   }
   if (tool === "shell" && shellAction(call.input) !== "run") {
     const action = shellAction(call.input)
