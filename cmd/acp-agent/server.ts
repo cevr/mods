@@ -20,6 +20,7 @@ import * as OpenCodeUsageLog from "@dotfiles/opencode-acp-agent/opencode/usage-l
 import * as ProcessAgents from "@dotfiles/opencode-acp-agent/process/agents"
 import * as ProcessSpool from "@dotfiles/opencode-acp-agent/process/spool"
 import type { ToolCall, ToolHandle } from "@dotfiles/opencode-acp-agent/transcript"
+import { type StepModel, type StepUsage, stepUsageOf } from "@dotfiles/opencode-acp-agent/step"
 import { ACP_AGENT, Release } from "@dotfiles/opencode-acp-agent/rpc"
 import { type AgyCli, type Agents, type Cells, type EvenPace, Groups, type LoginHomes, type PoolQuota, type Sessions, Sessions as SessionsService, Spool, type UsageLog, type UsageShare } from "@dotfiles/opencode-acp-agent/service"
 import * as FilesystemLogins from "@dotfiles/opencode-acp-agent/filesystem/logins"
@@ -68,6 +69,15 @@ interface ExternalTurn {
   /** The fork's transcript seam (feat/agy-transcript): absent on an older host, which takes the text alone. */
   readonly reasoning?: (delta: string) => Effect.Effect<void>
   readonly tool?: (call: ToolCall) => Effect.Effect<ToolHandle>
+  /** The fork's model and usage of a step (feat/agy-transcript round 2): absent on an older host. */
+  readonly model?: (model: StepModel) => Effect.Effect<void>
+  readonly usage?: (usage: StepUsage) => Effect.Effect<void>
+}
+
+/** What a turn used, as the host takes it: in full on a host that takes the step's model, else input and output. */
+export const usageFor = (turn: Pick<ExternalTurn, "model">, spent: Model.Spent): StepUsage | { readonly inputTokens: number; readonly outputTokens: number; readonly cost?: number } => {
+  if (turn.model !== undefined) return stepUsageOf(spent.tokens, spent.cost)
+  return { inputTokens: spent.tokens.input, outputTokens: spent.tokens.output, ...Option.match(spent.cost, { onNone: () => ({}), onSome: (cost) => ({ cost }) }) }
 }
 
 /**
@@ -77,7 +87,7 @@ interface ExternalTurn {
 type RegisterExternal = (agent: {
   readonly id: string
   readonly description: string
-  readonly run: (turn: ExternalTurn) => Effect.Effect<{ readonly inputTokens?: number; readonly outputTokens?: number } | void, { readonly message: string }>
+  readonly run: (turn: ExternalTurn) => Effect.Effect<StepUsage | { readonly inputTokens?: number; readonly outputTokens?: number; readonly cost?: number } | void, { readonly message: string }>
   readonly admit: (sessionID: string) => Effect.Effect<{ readonly held?: { readonly reason: string; readonly until: number } }>
   readonly release: (sessionID: string) => Effect.Effect<void>
 }) => Effect.Effect<unknown, never, Scope.Scope>
@@ -252,8 +262,10 @@ export const make = <R>(externals: (ctx: Plugin.Context, options: Options, paths
                 hold: (reason, until) => turn.hold({ reason, until }),
                 ...Option.match(Option.fromUndefinedOr(turn.reasoning), { onNone: () => ({}), onSome: (reasoning) => ({ reasoning }) }),
                 ...Option.match(Option.fromUndefinedOr(turn.tool), { onNone: () => ({}), onSome: (tool) => ({ tool }) }),
+                ...Option.match(Option.fromUndefinedOr(turn.model), { onNone: () => ({}), onSome: (stepModel) => ({ stepModel }) }),
+                ...Option.match(Option.fromUndefinedOr(turn.usage), { onNone: () => ({}), onSome: (stepUsage) => ({ stepUsage }) }),
                 model,
-              }),
+              }).pipe(Effect.map((spent) => usageFor(turn, spent))),
             ),
         }),
       )

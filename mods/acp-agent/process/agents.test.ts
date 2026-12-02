@@ -90,7 +90,7 @@ describe("agy workers over ACP processes", () => {
       const written = yield* Ref.make<ReadonlyArray<string>>([])
       const holds = yield* Ref.make<ReadonlyArray<string>>([])
       const used = yield* workers.turn({ model: Option.none(), sessionID: "ses_kid", parent: Option.some("ses_parent"), prompt: "CRASH-ONCE", text: (delta) => Ref.update(written, (all) => [...all, delta]), hold: (reason) => Ref.update(holds, (all) => [...all, reason]) })
-      expect(used.outputTokens).toBe(100)
+      expect(used.tokens.output).toBe(100)
       expect(yield* Ref.get(written)).toEqual(["cell said: ses_kid ran CRASH-ONCE"])
       const held = yield* Ref.get(holds)
       expect(held.length).toBe(1)

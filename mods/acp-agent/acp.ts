@@ -111,6 +111,8 @@ export const Update = Schema.Struct({
   status: Schema.optionalKey(Schema.NullOr(Schema.String)),
   rawInput: Schema.optionalKey(Schema.Unknown),
   rawOutput: Schema.optionalKey(Schema.Unknown),
+  /** A `usage_update`'s cumulative cost of the conversation, when agy gives one. */
+  cost: Schema.optionalKey(Schema.Unknown),
 })
 export type Update = typeof Update.Type
 
@@ -160,6 +162,12 @@ export const saidOf = (update: Update): Option.Option<Said> =>
     ),
     Match.orElse(() => Option.none()),
   )
+
+const decodeCost = Schema.decodeUnknownOption(Schema.Struct({ amount: Schema.Finite, currency: Schema.String }))
+
+/** The conversation's cost so far in USD, when the update is a `usage_update` that gives one in USD; else none. */
+export const costOf = (update: Update): Option.Option<number> =>
+  Option.filter(decodeCost(update.cost), (cost) => update.sessionUpdate === "usage_update" && cost.currency.toUpperCase() === "USD").pipe(Option.map((cost) => cost.amount))
 
 /** The text an update adds to the agent's answer: an `agent_message_chunk`'s text, else none. */
 export const answerChunk = (update: Update): string =>

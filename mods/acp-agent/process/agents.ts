@@ -10,6 +10,7 @@ import { Deferred, Effect, FileSystem, Layer, Option, Path, Queue, Ref, Schema, 
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import {
   answerChunk,
+  costOf,
   type Said,
   saidOf,
   decodeLine,
@@ -103,6 +104,8 @@ export const layer = (config: Config) =>
         yield* Effect.addFinalizer(() => groups.ended(agent.pid))
         const pending = yield* Ref.make(new Map<string, Deferred.Deferred<Message, AgentFailed | AgentExited>>())
         const answerText = yield* Ref.make("")
+        // The conversation's cost so far in USD, as agy last reported it (usage_update), when it does.
+        const costSoFar = yield* Ref.make(Option.none<number>())
         // Where the turn on now streams what agy says.
         const sink = yield* Ref.make<(said: Said) => Effect.Effect<void>>(() => Effect.void)
         const lastErr = yield* Ref.make<ReadonlyArray<string>>([])
@@ -138,9 +141,9 @@ export const layer = (config: Config) =>
           Option.match(Option.filter(decodeUpdate(message.params), () => message.method === "session/update"), {
             onNone: () => Effect.void,
             onSome: ({ update }) =>
-              Effect.forEach(Option.toArray(saidOf(update)), (said) =>
+              Effect.andThen(Effect.forEach(Option.toArray(costOf(update)), (cost) => Ref.set(costSoFar, Option.some(cost)), { discard: true }), Effect.forEach(Option.toArray(saidOf(update)), (said) =>
                 Effect.andThen(Ref.update(answerText, (text) => text + answerChunk(update)), Effect.flatMap(Ref.get(sink), (write) => write(said))),
-              { discard: true }),
+              { discard: true })),
           })
 
         const onMessage = (message: Message): Effect.Effect<void> =>
@@ -233,9 +236,16 @@ export const layer = (config: Config) =>
         const prompt = Effect.fn("AcpAgents.prompt")(function* (text: string, onSaid: (said: Said) => Effect.Effect<void> = () => Effect.void) {
           yield* Ref.set(answerText, "")
           yield* Ref.set(sink, onSaid)
+          const before = yield* Ref.get(costSoFar)
           const message = yield* request("session/prompt", { sessionId: session.sessionId, prompt: [{ type: "text", text }] })
           const said = yield* Ref.get(answerText)
-          return Option.match(Option.fromUndefinedOr(message.error), {
+          // What this prompt cost, when agy reported its conversation's cost during it: the rise since the prompt began.
+          const after = yield* Ref.get(costSoFar)
+          const cost = Option.match(Option.filter(after, (now) => Option.getOrUndefined(before) !== now), {
+            onNone: () => ({}),
+            onSome: (now) => ({ cost: Math.max(now - Option.getOrElse(before, () => 0), 0) }),
+          })
+          const ended = Option.match(Option.fromUndefinedOr(message.error), {
             onSome: (error): TurnEnd => ({ stopReason: "error", text: said, usage: Option.none(), error: Option.some(masked(errorWords(error))) }),
             onNone: (): TurnEnd =>
               Option.match(decodeAnswer(message.result), {
@@ -243,6 +253,7 @@ export const layer = (config: Config) =>
                 onSome: (answer) => ({ stopReason: answer.stopReason, text: said, usage: Option.fromUndefinedOr(answer.usage), error: Option.none() }),
               }),
           })
+          return { ...ended, ...cost }
         })
 
         const cancel = send({ method: "session/cancel", params: { sessionId: session.sessionId } }).pipe(Effect.asVoid)

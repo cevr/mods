@@ -26,6 +26,8 @@ export interface TurnEnd {
   readonly text: string
   readonly usage: Option.Option<PromptUsage>
   readonly error: Option.Option<string>
+  /** What the prompt cost in USD, when agy reported its conversation's cost during it (usage_update); never estimated. */
+  readonly cost?: number
 }
 
 /** One ACP conversation with a running agent: its id, model and tier, and its prompt. */
