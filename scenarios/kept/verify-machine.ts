@@ -115,7 +115,10 @@ const lane = (m: Machine, unit: string) =>
     yield* fs.makeDirectory(`${m.run}/${unit}`, { recursive: true }).pipe(Effect.orDie)
     yield* fs.writeFileString(`${m.run}/${unit}/spec.md`, `# ${unit}\n`).pipe(Effect.orDie)
     const said = yield* orch(m, { action: "lane", unit })
-    return Option.getOrElse(lanePathOf(said), () => "")
+    return yield* Option.match(lanePathOf(said), {
+      onNone: () => Effect.fail(new ScenarioFailed({ step: `lane ${unit}`, reason: said.slice(0, 1500) })),
+      onSome: Effect.succeed,
+    })
   })
 
 /** An agent held working until `release` exists, then saying `line`: its session. */
