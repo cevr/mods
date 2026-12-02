@@ -294,7 +294,7 @@ const ledgerLanded = (m: Machine, unitHead: string, pushed: string) =>
     const dir = m.server.ledgerDir
     const read = Effect.sync(() => ledgerUnits(dir, REPO).filter((unit) => unit.id === "u"))
     const seen = yield* until(read, (units) => units.some((unit) => unit.status === "landed"), 30_000)
-    const landedRight = seen.value.some((unit) => unit.status === "landed" && Option.contains(unit.landed, pushed) && Option.exists(unit.head, (head) => headMatches(head, unitHead)))
+    const landedRight = seen.value.some((unit) => unit.status === "landed" && Option.exists(unit.landed, (commit) => headMatches(commit, pushed)) && Option.exists(unit.head, (head) => headMatches(head, unitHead)))
     const receipts = ledgerQuery(dir, "SELECT exit_code FROM receipts WHERE unit_id = 'u' ORDER BY seq_order").rows.flatMap((row) => Option.toArray(numberAt(row, 0)))
     // A verifier's session names its batch as its unit: read as `batch`, the batch's name changing every run.
     const sessions = ledgerSessions(dir)
