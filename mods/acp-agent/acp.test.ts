@@ -33,7 +33,7 @@ describe("what an ACP update says for the transcript", () => {
     expect(said({ sessionUpdate: "tool_call_update", toolCallId: "c1", status: "completed", content })).toEqual(
       Option.some(Said.CallUpdate({ id: "c1", status: Option.some("completed"), title: Option.none(), output: Option.some("line 1\nline 2") })),
     )
-    expect(said({ sessionUpdate: "tool_call_update", toolCallId: "c1", status: "failed", rawOutput: "boom", title: null })).toEqual(
+    expect(said({ sessionUpdate: "tool_call_update", toolCallId: "c1", status: "failed", rawOutput: "boom" })).toEqual(
       Option.some(Said.CallUpdate({ id: "c1", status: Option.some("failed"), title: Option.none(), output: Option.some("boom") })),
     )
     expect(said({ sessionUpdate: "tool_call_update", toolCallId: "c1", status: "in_progress" })).toEqual(

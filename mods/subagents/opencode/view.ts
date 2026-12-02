@@ -14,7 +14,7 @@ export type SessionInfo = {
   readonly parentID?: string | null
   readonly title?: string
   readonly agent?: string
-  readonly model?: { readonly id: string; readonly variant?: string }
+  readonly model?: { readonly id: string; readonly providerID?: string; readonly variant?: string }
   readonly outcome?: string
   readonly time?: { readonly created: number; readonly busy?: number; readonly idle?: number; readonly updated?: number }
   /** The session's metadata: a latched child's carries the wakes' `latch` mark. */

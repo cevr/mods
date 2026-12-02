@@ -5,7 +5,7 @@
 // so the kernel's view draws it as it draws any subagent's cell. Any other call agy reports is kept as a generic
 // call, never dropped. On a host without the transcript seam (no `reasoning`, no `tool`), only the text is written.
 import { Effect, Option, Ref, Schema } from "effect"
-import { isOurCall, type Said } from "./acp.ts"
+import { isOurCall, Said } from "./acp.ts"
 
 /** The kernel tool's name: agy's cell call shows as the kernel call it is, in the kernel's own view. */
 export const CELL_TOOL = "kernel"
@@ -14,14 +14,14 @@ export const CELL_TOOL = "kernel"
 export interface ToolCall {
   readonly callID: string
   readonly tool: string
-  readonly input: Record<string, unknown>
+  readonly input: Readonly<Record<string, Schema.Json>>
   readonly title?: string
 }
 
 /** A written call's handle, as the host's seam gives it (ExternalAgentToolHandle); a closed call's methods do nothing. */
 export interface ToolHandle {
-  readonly update: (input: { readonly title?: string; readonly metadata?: Record<string, unknown>; readonly output?: string }) => Effect.Effect<void>
-  readonly complete: (input: { readonly output: string; readonly title?: string; readonly metadata?: Record<string, unknown> }) => Effect.Effect<void>
+  readonly update: (input: { readonly title?: string; readonly metadata?: Readonly<Record<string, Schema.Json>>; readonly output?: string }) => Effect.Effect<void>
+  readonly complete: (input: { readonly output: string; readonly title?: string; readonly metadata?: Readonly<Record<string, Schema.Json>> }) => Effect.Effect<void>
   readonly fail: (message: string) => Effect.Effect<void>
 }
 
@@ -61,8 +61,11 @@ const decodeCode = Schema.decodeUnknownOption(Schema.String)
 /** What a call agy failed without words says. */
 export const FAILED_WORDS = "agy reported that this call failed."
 
-const optional = <K extends string>(key: K, value: Option.Option<string>): Partial<Record<K, string>> =>
-  Option.match(value, { onNone: () => ({}), onSome: (said) => ({ [key]: said }) as Record<K, string> })
+/** A title, when there is one. */
+const titled = (title: Option.Option<string>): { readonly title?: string } => Option.match(title, { onNone: () => ({}), onSome: (said) => ({ title: said }) })
+
+/** An output so far, when there is one. */
+const withOutput = (output: Option.Option<string>): { readonly output?: string } => Option.match(output, { onNone: () => ({}), onSome: (said) => ({ output: said }) })
 
 /** A transcript writing through `writer`. */
 export const make = (writer: Writer): Effect.Effect<Transcript> =>
@@ -86,7 +89,7 @@ export const make = (writer: Writer): Effect.Effect<Transcript> =>
           callID: Option.match(Option.liftPredicate(n, (k) => k > 0), { onNone: () => call.id, onSome: (k) => `${call.id}#${k}` }),
           tool: Option.match(code, { onSome: () => CELL_TOOL, onNone: () => `agy_${Option.getOrElse(call.kind, () => "tool")}` }),
           input: Option.match(code, { onSome: (said) => ({ code: said }), onNone: () => ({ ...call.input }) }),
-          ...optional("title", call.title),
+          ...titled(call.title),
         })
         yield* Ref.update(open, (calls) => [...calls, { id: call.id, handle, code }])
       })
@@ -98,27 +101,26 @@ export const make = (writer: Writer): Effect.Effect<Transcript> =>
           const call = yield* take((calls) => Option.fromUndefinedOr(calls.find((one) => one.id === said.id)))
           const end = (one: Open) => {
             if (status === "failed") return one.handle.fail(Option.getOrElse(said.output, () => FAILED_WORDS))
-            return one.handle.complete({ output: Option.getOrElse(said.output, () => ""), ...optional("title", said.title) })
+            return one.handle.complete({ output: Option.getOrElse(said.output, () => ""), ...titled(said.title) })
           }
           return yield* Effect.forEach(Option.toArray(call), end, { discard: true })
         }
         const call = yield* find(said.id)
-        yield* Effect.forEach(Option.toArray(call), (one) => one.handle.update({ ...optional("title", said.title), ...optional("output", said.output) }), { discard: true })
+        yield* Effect.forEach(Option.toArray(call), (one) => one.handle.update({ ...titled(said.title), ...withOutput(said.output) }), { discard: true })
       })
 
-    const said = (one: Said): Effect.Effect<void> => {
-      switch (one._tag) {
-        case "Text": return writer.text(one.delta)
-        case "Thought": return Option.match(writer.reasoning, { onNone: () => Effect.void, onSome: (write) => write(one.delta) })
-        case "Call":
-          return Option.match(writer.tool, {
+    const said = (one: Said): Effect.Effect<void> =>
+      Said.$match(one, {
+        Text: ({ delta }) => writer.text(delta),
+        Thought: ({ delta }) => Option.match(writer.reasoning, { onNone: () => Effect.void, onSome: (write) => write(delta) }),
+        Call: (call) =>
+          Option.match(writer.tool, {
             onNone: () => Effect.void,
             // A call agy reports again is the same call: its title may have changed.
-            onSome: (tool) => Effect.flatMap(find(one.id), Option.match({ onNone: () => begin(one, tool), onSome: (call) => call.handle.update({ ...optional("title", one.title) }) })),
-          })
-        case "CallUpdate": return change(one)
-      }
-    }
+            onSome: (tool) => Effect.flatMap(find(call.id), Option.match({ onNone: () => begin(call, tool), onSome: (open) => open.handle.update({ ...titled(call.title) }) })),
+          }),
+        CallUpdate: change,
+      })
 
     const cell = (code: string, ran: CellRan) =>
       Effect.gen(function* () {

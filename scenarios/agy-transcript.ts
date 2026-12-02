@@ -57,7 +57,7 @@ export default OpenCodeDriver.use(
       // Waits until the frame is `ready`, keeping the last frame as `<name>.timeout.txt` when it never is.
       const until = (name: string, ready: (frame: string) => boolean) =>
         ui.capture().pipe(
-          Effect.flatMap((frame) => (ready(text(frame)) ? Effect.succeed(text(frame)) : Effect.fail("pending"))),
+          Effect.flatMap((frame) => Option.match(Option.liftPredicate(text(frame), ready), { onNone: () => Effect.fail("pending"), onSome: Effect.succeed })),
           Effect.retry({ schedule: Schedule.spaced("100 millis"), times: 900 }),
           Effect.tapError(() => Effect.flatMap(ui.capture(), (frame) => fs.writeFileString(`${out}/${name}.timeout.txt`, text(frame)))),
         )
@@ -69,8 +69,7 @@ export default OpenCodeDriver.use(
       yield* ui.press("down")
       yield* until("row", (frame) => frame.includes("Enter open"))
       yield* ui.enter()
-      const child = yield* until("child", (frame) => frame.includes("back to parent") && frame.includes("cell said"))
-      yield* Effect.sleep("1 second")
-      yield* fs.writeFileString(`${out}/child-view.txt`, Option.getOrElse(Option.liftPredicate(text(yield* ui.capture()), (now) => now.includes("cell said")), () => child))
+      // The reply comes after the cell's call, so the frame that shows it shows the whole turn.
+      yield* fs.writeFileString(`${out}/child-view.txt`, yield* until("child", (frame) => frame.includes("back to parent") && frame.includes("cell said")))
     }).pipe(Effect.provide(BunServices.layer)),
 )

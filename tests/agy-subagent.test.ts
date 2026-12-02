@@ -8,8 +8,6 @@
 // idle or not, leaves no agy or bridge process. It needs
 // OPENCODE_DEV, a fork that offers the external agent seam (ctx.agent.external).
 import { describe, expect } from "bun:test"
-import { readFileSync } from "node:fs"
-import { join } from "node:path"
 import { Effect, FileSystem, Option, Path, Schema } from "effect"
 import { platformTest } from "../sim-tui/effect-test.ts"
 import { hangGuard } from "./hang-guard.ts"
@@ -17,18 +15,6 @@ import { readFakeAgyLog } from "../scenarios/fake-agy-log.ts"
 import { owned } from "./owned.ts"
 
 const fork = Option.fromUndefinedOr(import.meta.env.OPENCODE_DEV)
-
-/** Whether the fork lets an external agent write reasoning and tool calls into its transcript (ExternalAgentTurn.tool). */
-const transcriptSeam = Option.match(fork, {
-  onNone: () => false,
-  onSome: (dir) => readFileSync(join(dir, "packages/plugin/src/effect/agent.ts"), "utf8").includes("readonly tool?:"),
-})
-
-/** Whether the fork takes a step's model and full usage (ExternalAgentTurn.model/usage, its round 2). */
-const stepSeam = Option.match(fork, {
-  onNone: () => false,
-  onSome: (dir) => readFileSync(join(dir, "packages/plugin/src/effect/agent.ts"), "utf8").includes("readonly usage?:"),
-})
 
 /** An assistant message's model and usage, as the server keeps them. */
 const Step = Schema.Struct({
@@ -71,6 +57,11 @@ describe.skipIf(Option.isNone(fork))("agy as a subagent (OPENCODE_DEV, a fork wi
       const path = yield* Path.Path
       const root = yield* path.fromFileUrl(new URL("..", import.meta.url))
       const out = yield* fs.makeTempDirectoryScoped({ prefix: "agy-subagent-scenario-" })
+      // What the fork's external agent turn takes: agy's tool calls (ExternalAgentTurn.tool, its transcript seam), and a
+      // step's model and full usage (ExternalAgentTurn.usage, its round 2).
+      const agent = yield* Option.match(fork, { onNone: () => Effect.succeed(""), onSome: (dir) => fs.readFileString(path.join(dir, "packages/plugin/src/effect/agent.ts")).pipe(Effect.orElseSucceed(() => "")) })
+      const transcriptSeam = agent.includes("readonly tool?:")
+      const stepSeam = agent.includes("readonly usage?:")
       const child = owned(["bunx", "opencode-drive", "run", "scenarios/agy-subagent.ts"], {
         cwd: root,
         env: { ...import.meta.env, SCENARIO_OUT: out, ACP_ROOT: root },

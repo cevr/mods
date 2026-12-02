@@ -32,28 +32,26 @@ export interface StepUsage {
  * agy's models, by their id without the effort suffix: the name and context window the host shows, and the catalogue
  * (models.dev) entry whose prices cost the step. A model not listed shows by its ids and is priced by none.
  */
-const CATALOGUE: Readonly<Record<string, { readonly name: string; readonly contextLimit: number; readonly pricedAs: { readonly providerID: string; readonly modelID: string } }>> = {
-  "gemini-4-neon": { name: "Gemini 4 Neon", contextLimit: 1_048_576, pricedAs: { providerID: "google", modelID: "gemini-4-neon" } },
-  "gemini-4-hydrogen": { name: "Gemini 4 Hydrogen", contextLimit: 1_048_576, pricedAs: { providerID: "google", modelID: "gemini-4-hydrogen" } },
-  "gemini-4-carbon": { name: "Gemini 4 Carbon", contextLimit: 1_048_576, pricedAs: { providerID: "google", modelID: "gemini-4-carbon" } },
-  "gemini-4-argon": { name: "Gemini 4 Argon", contextLimit: 1_048_576, pricedAs: { providerID: "google", modelID: "gemini-4-argon" } },
-}
+const CATALOGUE = new Map([
+  ["gemini-4-neon", { name: "Gemini 4 Neon", contextLimit: 1_048_576, pricedAs: { providerID: "google", modelID: "gemini-4-neon" } }],
+  ["gemini-4-hydrogen", { name: "Gemini 4 Hydrogen", contextLimit: 1_048_576, pricedAs: { providerID: "google", modelID: "gemini-4-hydrogen" } }],
+  ["gemini-4-carbon", { name: "Gemini 4 Carbon", contextLimit: 1_048_576, pricedAs: { providerID: "google", modelID: "gemini-4-carbon" } }],
+  ["gemini-4-argon", { name: "Gemini 4 Argon", contextLimit: 1_048_576, pricedAs: { providerID: "google", modelID: "gemini-4-argon" } }],
+])
 
 /** The effort a model id ends in (`gemini-4-neon-high`): the host's variant. */
 const EFFORT = /^(.+)-(minimal|low|medium|high|xhigh|max)$/
 
 /** The step's model for the id agy reports it runs on: `gemini-4-neon-high` is gemini-4-neon, variant high. */
 export const stepModelOf = (agyModel: string): StepModel => {
-  const [id, variant] = Option.match(Option.fromNullishOr(EFFORT.exec(agyModel)), {
-    onNone: () => [agyModel, undefined] as const,
-    onSome: (match) => [match[1] ?? agyModel, match[2]] as const,
-  })
-  const known = Option.fromUndefinedOr(CATALOGUE[id])
+  const effort = Option.fromNullishOr(EFFORT.exec(agyModel))
+  const id = Option.getOrElse(Option.flatMap(effort, (match) => Option.fromUndefinedOr(match[1])), () => agyModel)
+  const variant = Option.flatMap(effort, (match) => Option.fromUndefinedOr(match[2]))
   return {
     providerID: AGY_PROVIDER,
     id,
-    ...(variant === undefined ? {} : { variant }),
-    ...Option.match(known, { onNone: () => ({}), onSome: (entry) => ({ name: entry.name, contextLimit: entry.contextLimit, pricedAs: entry.pricedAs }) }),
+    ...Option.match(variant, { onNone: () => ({}), onSome: (effortOf) => ({ variant: effortOf }) }),
+    ...Option.match(Option.fromUndefinedOr(CATALOGUE.get(id)), { onNone: () => ({}), onSome: (entry) => ({ name: entry.name, contextLimit: entry.contextLimit, pricedAs: entry.pricedAs }) }),
   }
 }
 

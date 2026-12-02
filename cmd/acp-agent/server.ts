@@ -76,8 +76,8 @@ interface ExternalTurn {
 
 /** What a turn used, as the host takes it: in full on a host that takes the step's model, else input and output. */
 export const usageFor = (turn: Pick<ExternalTurn, "model">, spent: Model.Spent): StepUsage | { readonly inputTokens: number; readonly outputTokens: number; readonly cost?: number } => {
-  if (turn.model !== undefined) return stepUsageOf(spent.tokens, spent.cost)
-  return { inputTokens: spent.tokens.input, outputTokens: spent.tokens.output, ...Option.match(spent.cost, { onNone: () => ({}), onSome: (cost) => ({ cost }) }) }
+  const older = { inputTokens: spent.tokens.input, outputTokens: spent.tokens.output, ...Option.match(spent.cost, { onNone: () => ({}), onSome: (cost) => ({ cost }) }) }
+  return Option.match(Option.fromUndefinedOr(turn.model), { onNone: () => older, onSome: () => stepUsageOf(spent.tokens, spent.cost) })
 }
 
 /**

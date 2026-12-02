@@ -167,7 +167,7 @@ const acp = Effect.gen(function* () {
       Match.when(true, () => cell),
       Match.orElse(() => Effect.succeed("(not allowed)")),
     )
-    yield* update({ sessionUpdate: "tool_call_update", toolCallId, status: allowed ? "completed" : "failed", content: [{ type: "content", content: { type: "text", text: said } }] })
+    yield* update({ sessionUpdate: "tool_call_update", toolCallId, status: Option.match(Option.liftPredicate(allowed, Boolean), { onNone: () => "failed", onSome: () => "completed" }), content: [{ type: "content", content: { type: "text", text: said } }] })
     yield* client.send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `cell said: ${said}` } } } })
     yield* client.send({ id, result: { stopReason: "end_turn", usage: { inputTokens: 2000, outputTokens: 100, thoughtTokens: 40, cachedReadTokens: 1500, totalTokens: 2140 } } })
   })

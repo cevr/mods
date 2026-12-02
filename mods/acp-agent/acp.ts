@@ -119,7 +119,7 @@ export type Update = typeof Update.Type
 const TextBlock = Schema.Struct({ type: Schema.Literal("text"), text: Schema.String })
 const decodeBlock = Schema.decodeUnknownOption(TextBlock)
 const decodeCallContent = Schema.decodeUnknownOption(Schema.Array(Schema.Struct({ type: Schema.String, content: Schema.optionalKey(Schema.Unknown) })))
-const decodeRecord = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Unknown))
+const decodeRecord = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Json))
 const decodeString = Schema.decodeUnknownOption(Schema.String)
 
 /** What agy said in one update, as the child's transcript shows it; any other update is not shown. */
@@ -129,7 +129,7 @@ export type Said = Data.TaggedEnum<{
   /** Part of its thinking (`agent_thought_chunk`). */
   Thought: { readonly delta: string }
   /** A tool call it begins (`tool_call`), by its id: its title, kind, input and status as agy reports them. */
-  Call: { readonly id: string; readonly title: Option.Option<string>; readonly kind: Option.Option<string>; readonly input: Readonly<Record<string, unknown>>; readonly status: Option.Option<string> }
+  Call: { readonly id: string; readonly title: Option.Option<string>; readonly kind: Option.Option<string>; readonly input: Readonly<Record<string, Schema.Json>>; readonly status: Option.Option<string> }
   /** A change to a call (`tool_call_update`): its status (`completed`, `failed` end it), title, and output text so far. */
   CallUpdate: { readonly id: string; readonly status: Option.Option<string>; readonly title: Option.Option<string>; readonly output: Option.Option<string> }
 }>
@@ -145,7 +145,7 @@ export const callOutput = (update: Update): Option.Option<string> => {
   return decodeString(update.rawOutput)
 }
 
-const nonEmpty = (said: string | null | undefined) => Option.filter(Option.fromNullishOr(said), (text) => text !== "")
+const nonEmpty = (said: Update["title"]) => Option.filter(Option.fromNullishOr(said), (text) => text !== "")
 
 /** What an update says for the transcript, or none (an update this client does not show, or a chunk with no text). */
 export const saidOf = (update: Update): Option.Option<Said> =>
@@ -171,7 +171,7 @@ export const costOf = (update: Update): Option.Option<number> =>
 
 /** The text an update adds to the agent's answer: an `agent_message_chunk`'s text, else none. */
 export const answerChunk = (update: Update): string =>
-  Option.match(saidOf(update), { onNone: () => "", onSome: (said) => (said._tag === "Text" ? said.delta : "") })
+  Option.getOrElse(Option.map(Option.filter(saidOf(update), Said.$is("Text")), (said) => said.delta), () => "")
 
 /** Whether a call agy reports is its call of our cell: titled or named for our tool, as a permission ask is. */
 export const isOurCall = (call: Extract<Said, { _tag: "Call" }>): boolean =>

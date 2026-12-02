@@ -1,13 +1,14 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect } from "bun:test"
 import { Effect, Option, Ref } from "effect"
+import { effectTest } from "../../sim-tui/effect-test.ts"
+import { hangGuard } from "../../tests/hang-guard.ts"
 import { Said } from "./acp.ts"
 import { CELL_TOOL, FAILED_WORDS, make, type ToolCall, type ToolHandle } from "./transcript.ts"
 
 type Seen = ReadonlyArray<readonly [string, ...ReadonlyArray<unknown>]>
 
 /** A transcript over a host seam that records what it is told; with `seam` false, a host that takes text alone. */
-const run = (steps: (written: Effect.Success<ReturnType<typeof make>>) => Effect.Effect<void>, seam = true): Seen =>
-  Effect.runSync(
+const run = (steps: (written: Effect.Success<ReturnType<typeof make>>) => Effect.Effect<void>, seam = true): Effect.Effect<Seen> =>
     Effect.gen(function* () {
       const seen = yield* Ref.make<Seen>([])
       const note = (...entry: readonly [string, ...ReadonlyArray<unknown>]) => Ref.update(seen, (all) => [...all, entry])
@@ -16,22 +17,22 @@ const run = (steps: (written: Effect.Success<ReturnType<typeof make>>) => Effect
         complete: (input) => note("complete", id, input),
         fail: (message) => note("fail", id, message),
       })
+      const withSeam = Option.liftPredicate(seam, Boolean)
       const written = yield* make({
         text: (delta) => note("text", delta),
-        reasoning: seam ? Option.some((delta: string) => note("reasoning", delta)) : Option.none(),
-        tool: seam ? Option.some((call: ToolCall) => Effect.as(note("tool", call), handle(call.callID))) : Option.none(),
+        reasoning: Option.as(withSeam, (delta: string) => note("reasoning", delta)),
+        tool: Option.as(withSeam, (call: ToolCall) => Effect.as(note("tool", call), handle(call.callID))),
       })
       yield* steps(written)
       return yield* Ref.get(seen)
-    }),
-  )
+    })
 
 const cellCall = (id: string, code: string) => Said.Call({ id, title: Option.some("Run mcp_ergo_cell"), kind: Option.some("other"), input: { code }, status: Option.some("pending") })
 const update = (id: string, status: string, output = Option.none<string>()) => Said.CallUpdate({ id, status: Option.some(status), title: Option.none(), output })
 
 describe("agy's turn in its child's transcript", () => {
-  test("thinking, the cell's call (code in, the cell's answer and the kernel's record out), then the reply, in order", () => {
-    const seen = run((written) =>
+  effectTest("thinking, the cell's call (code in, the cell's answer and the kernel's record out), then the reply, in order", Effect.gen(function* () {
+    const seen = yield* run((written) =>
       Effect.gen(function* () {
         yield* written.said(Said.Thought({ delta: "Run it." }))
         yield* written.said(cellCall("c1", "1 + 1"))
@@ -49,10 +50,10 @@ describe("agy's turn in its child's transcript", () => {
       ["complete", "c1", { output: "2", metadata: { operations: [] } }],
       ["text", "It is 2."],
     ])
-  })
+  }), hangGuard("in-memory"))
 
-  test("any other call is kept as a generic call and ends as agy says; a failed one keeps its words", () => {
-    const seen = run((written) =>
+  effectTest("any other call is kept as a generic call and ends as agy says; a failed one keeps its words", Effect.gen(function* () {
+    const seen = yield* run((written) =>
       Effect.gen(function* () {
         yield* written.said(Said.Call({ id: "r1", title: Option.some("Read a.ts"), kind: Option.some("read"), input: { path: "a.ts" }, status: Option.none() }))
         yield* written.said(Said.Call({ id: "r2", title: Option.none(), kind: Option.none(), input: {}, status: Option.none() }))
@@ -66,10 +67,10 @@ describe("agy's turn in its child's transcript", () => {
       ["complete", "r1", { output: "text of a" }],
       ["fail", "r2", FAILED_WORDS],
     ])
-  })
+  }), hangGuard("in-memory"))
 
-  test("a cell that did not run fails its call; agy's report of a call it repeats is the same call", () => {
-    const seen = run((written) =>
+  effectTest("a cell that did not run fails its call; agy's report of a call it repeats is the same call", Effect.gen(function* () {
+    const seen = yield* run((written) =>
       Effect.gen(function* () {
         yield* written.said(cellCall("c1", "boom()"))
         yield* written.said(cellCall("c1", "boom()"))
@@ -81,10 +82,10 @@ describe("agy's turn in its child's transcript", () => {
       ["update", "c1", { title: "Run mcp_ergo_cell" }],
       ["fail", "c1", "ReferenceError: boom is not defined"],
     ])
-  })
+  }), hangGuard("in-memory"))
 
-  test("agy started again mid-turn: its open calls end errored, and the new agy's calls are new parts even on a reused id", () => {
-    const seen = run((written) =>
+  effectTest("agy started again mid-turn: its open calls end errored, and the new agy's calls are new parts even on a reused id", Effect.gen(function* () {
+    const seen = yield* run((written) =>
       Effect.gen(function* () {
         yield* written.said(cellCall("c1", "a"))
         yield* written.restarted("agy exited")
@@ -99,10 +100,10 @@ describe("agy's turn in its child's transcript", () => {
       ["tool", { callID: "c1#1", tool: CELL_TOOL, input: { code: "a" }, title: "Run mcp_ergo_cell" }],
       ["complete", "c1#1", { output: "done" }],
     ])
-  })
+  }), hangGuard("in-memory"))
 
-  test("a host without the seam is told the text alone", () => {
-    const seen = run(
+  effectTest("a host without the seam is told the text alone", Effect.gen(function* () {
+    const seen = yield* run(
       (written) =>
         Effect.gen(function* () {
           yield* written.said(Said.Thought({ delta: "hm" }))
@@ -113,5 +114,5 @@ describe("agy's turn in its child's transcript", () => {
       false,
     )
     expect(seen).toEqual([["text", "ok"]])
-  })
+  }), hangGuard("in-memory"))
 })
