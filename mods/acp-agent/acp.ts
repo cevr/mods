@@ -113,6 +113,11 @@ export const Update = Schema.Struct({
   rawOutput: Schema.optionalKey(Schema.Unknown),
   /** A `usage_update`'s cumulative cost of the conversation, when agy gives one. */
   cost: Schema.optionalKey(Schema.Unknown),
+  /** A `usage_update`'s tokens in context now, and the context window. */
+  used: Schema.optionalKey(Schema.Unknown),
+  size: Schema.optionalKey(Schema.Unknown),
+  /** Token figures a `usage_update` may carry beside them (as a prompt's answer gives them). */
+  usage: Schema.optionalKey(Schema.Unknown),
 })
 export type Update = typeof Update.Type
 
@@ -132,6 +137,8 @@ export type Said = Data.TaggedEnum<{
   Call: { readonly id: string; readonly title: Option.Option<string>; readonly kind: Option.Option<string>; readonly input: Readonly<Record<string, Schema.Json>>; readonly status: Option.Option<string> }
   /** A change to a call (`tool_call_update`): its status (`completed`, `failed` end it), title, and output text so far. */
   CallUpdate: { readonly id: string; readonly status: Option.Option<string>; readonly title: Option.Option<string>; readonly output: Option.Option<string> }
+  /** Its usage while the turn runs (`usage_update`): the tokens in context now, the window, and any token figures. */
+  Usage: { readonly used: Option.Option<number>; readonly size: Option.Option<number>; readonly tokens: Option.Option<PromptUsage> }
 }>
 export const Said = Data.taggedEnum<Said>()
 
@@ -144,6 +151,13 @@ export const callOutput = (update: Update): Option.Option<string> => {
   if (texts.length > 0) return Option.some(texts.join("\n"))
   return decodeString(update.rawOutput)
 }
+
+const decodeCount = Schema.decodeUnknownOption(Schema.Finite)
+const decodeUsage = Schema.decodeUnknownOption(PromptUsage)
+
+/** The token figures a usage update carries: under `usage`, else beside its other fields; none when it names none. */
+const tokensIn = (update: Update): Option.Option<PromptUsage> =>
+  Option.filter(Option.orElse(decodeUsage(update.usage), () => decodeUsage(update)), (usage) => Object.keys(usage).length > 0)
 
 const nonEmpty = (said: Update["title"]) => Option.filter(Option.fromNullishOr(said), (text) => text !== "")
 
@@ -160,6 +174,7 @@ export const saidOf = (update: Update): Option.Option<Said> =>
     Match.when("tool_call_update", () =>
       Option.map(Option.fromUndefinedOr(update.toolCallId), (id) => Said.CallUpdate({ id, status: nonEmpty(update.status), title: nonEmpty(update.title), output: callOutput(update) })),
     ),
+    Match.when("usage_update", () => Option.some(Said.Usage({ used: decodeCount(update.used), size: decodeCount(update.size), tokens: tokensIn(update) }))),
     Match.orElse(() => Option.none()),
   )
 

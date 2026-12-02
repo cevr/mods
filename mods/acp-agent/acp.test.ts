@@ -28,6 +28,14 @@ describe("what an ACP update says for the transcript", () => {
     expect(said({ sessionUpdate: "tool_call", title: "no id" })).toEqual(Option.none())
   })
 
+  test("a usage update carries the tokens in context and the window, and any token figures it names", () => {
+    expect(said({ sessionUpdate: "usage_update", used: 53_000, size: 200_000 })).toEqual(Option.some(Said.Usage({ used: Option.some(53_000), size: Option.some(200_000), tokens: Option.none() })))
+    expect(said({ sessionUpdate: "usage_update", used: 9, usage: { inputTokens: 5, cachedReadTokens: 3 } })).toEqual(
+      Option.some(Said.Usage({ used: Option.some(9), size: Option.none(), tokens: Option.some({ inputTokens: 5, cachedReadTokens: 3 }) })),
+    )
+    expect(said({ sessionUpdate: "usage_update", used: "many" })).toEqual(Option.some(Said.Usage({ used: Option.none(), size: Option.none(), tokens: Option.none() })))
+  })
+
   test("a call update carries its status and its content's text, else its raw output", () => {
     const content = [{ type: "content", content: { type: "text", text: "line 1" } }, { type: "diff", path: "a" }, { type: "content", content: { type: "text", text: "line 2" } }]
     expect(said({ sessionUpdate: "tool_call_update", toolCallId: "c1", status: "completed", content })).toEqual(

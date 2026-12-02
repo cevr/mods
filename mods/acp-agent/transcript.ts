@@ -30,6 +30,8 @@ export interface Writer {
   readonly text: (delta: string) => Effect.Effect<void>
   readonly reasoning: Option.Option<(delta: string) => Effect.Effect<void>>
   readonly tool: Option.Option<(call: ToolCall) => Effect.Effect<ToolHandle>>
+  /** Where agy's usage while the turn runs goes (the step's live figures). */
+  readonly usage: (said: Extract<Said, { _tag: "Usage" }>) => Effect.Effect<void>
 }
 
 /** What a cell answered: whether it ran, its words, and the kernel call's metadata. */
@@ -120,6 +122,7 @@ export const make = (writer: Writer): Effect.Effect<Transcript> =>
             onSome: (tool) => Effect.flatMap(find(call.id), Option.match({ onNone: () => begin(call, tool), onSome: (open) => open.handle.update({ ...titled(call.title) }) })),
           }),
         CallUpdate: change,
+        Usage: writer.usage,
       })
 
     const cell = (code: string, ran: CellRan) =>

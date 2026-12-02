@@ -22,6 +22,7 @@ const run = (steps: (written: Effect.Success<ReturnType<typeof make>>) => Effect
         text: (delta) => note("text", delta),
         reasoning: Option.as(withSeam, (delta: string) => note("reasoning", delta)),
         tool: Option.as(withSeam, (call: ToolCall) => Effect.as(note("tool", call), handle(call.callID))),
+        usage: (said) => note("usage", said.used),
       })
       yield* steps(written)
       return yield* Ref.get(seen)
@@ -35,6 +36,7 @@ describe("agy's turn in its child's transcript", () => {
     const seen = yield* run((written) =>
       Effect.gen(function* () {
         yield* written.said(Said.Thought({ delta: "Run it." }))
+        yield* written.said(Said.Usage({ used: Option.some(1800), size: Option.some(1_048_576), tokens: Option.none() }))
         yield* written.said(cellCall("c1", "1 + 1"))
         yield* written.said(update("c1", "in_progress"))
         yield* written.cell("1 + 1", { ok: true, text: "2", metadata: { operations: [] } })
@@ -45,6 +47,7 @@ describe("agy's turn in its child's transcript", () => {
     )
     expect(seen).toEqual([
       ["reasoning", "Run it."],
+      ["usage", Option.some(1800)],
       ["tool", { callID: "c1", tool: CELL_TOOL, input: { code: "1 + 1" }, title: "Run mcp_ergo_cell" }],
       ["update", "c1", {}],
       ["complete", "c1", { output: "2", metadata: { operations: [] } }],

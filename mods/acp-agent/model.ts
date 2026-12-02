@@ -19,6 +19,7 @@ import { admit, Admission, QUOTA_RECHECK_MS } from "./admission.ts"
 import { type Account, accountsOf, type Login, pacedGroup, READ_EVERY_MS, reportLines, type Window } from "./logins.ts"
 import { AgentExited, AgentFailed, AgyCli, type SharedReading, UsageShare, type NeedsSignIn, Agents, Cells, EvenPace, type Conversation, LoginHomes, PoolQuota, Sessions, SessionFailed, type TurnEnd, UsageLog, UsageRead } from "./service.ts"
 import * as Transcript from "./transcript.ts"
+import type { Said } from "./acp.ts"
 import type { ToolCall, ToolHandle, Transcript as Written } from "./transcript.ts"
 import { type StepModel, stepModelOf, type StepUsage, stepUsageOf } from "./step.ts"
 import type { Call, Reply } from "./spool.ts"
@@ -91,6 +92,19 @@ interface Kept {
 export interface Spent {
   readonly tokens: Tokens
   readonly cost: Option.Option<number>
+}
+
+/**
+ * The step's usage while a prompt runs: what the turn's earlier prompts spent and, for this one, the token figures agy
+ * gave, else the tokens in its context now as input (the figure the host's live context reads).
+ */
+const liveUsage = (was: Spent, said: Extract<Said, { _tag: "Usage" }>): StepUsage => {
+  const now = Option.match(said.tokens, {
+    onSome: tokensOf,
+    onNone: () => ({ ...NOTHING_SPENT.tokens, input: Option.getOrElse(said.used, () => 0) }),
+  })
+  const tokens = { input: was.tokens.input + now.input, output: was.tokens.output + now.output, cacheRead: was.tokens.cacheRead + now.cacheRead, cacheWrite: was.tokens.cacheWrite + now.cacheWrite, thought: was.tokens.thought + now.thought }
+  return stepUsageOf(tokens, was.cost)
 }
 
 const NOTHING_SPENT: Spent = { tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, thought: 0 }, cost: Option.none() }
@@ -454,7 +468,10 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
           const streamed = yield* Ref.make(false)
           const hooked: TurnHooks = { ...hooks, text: (delta) => Effect.andThen(Ref.set(streamed, true), hooks.text(delta)) }
           // What agy does in the turn goes into the child's transcript as it comes; its cells end their calls there.
-          const written = yield* Transcript.make({ text: hooked.text, reasoning: hooks.reasoning, tool: hooks.tool })
+          // agy's usage while a prompt runs: the step's live figures, on what the turn's earlier prompts spent.
+          const live = (said: Extract<Said, { _tag: "Usage" }>) =>
+            Effect.forEach(Option.toArray(hooks.usage), (report) => Effect.flatMap(Ref.get(spent), (was) => report(liveUsage(was, said))), { discard: true })
+          const written = yield* Transcript.make({ text: hooked.text, reasoning: hooks.reasoning, tool: hooks.tool, usage: live })
           yield* Ref.update(scribes, (all) => new Map(all).set(sessionID, written))
           /**
            * One run of agy on the turn: `restart` after agy ended mid-turn, `deaths` in a row with no progress. When
