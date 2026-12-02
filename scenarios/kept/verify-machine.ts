@@ -131,10 +131,12 @@ const lane = (m: Machine, unit: string) =>
     return yield* new ScenarioFailed({ step: `lane ${unit}`, reason: `no lane in its answer: ${m.evidence}/lane-${unit}.txt` })
   })
 
-/** An agent held working until `release` exists, then saying `line`: its session. */
+/** An agent held working on a named pipe at `release` until the scenario writes to it, then saying `line`: its session. */
 const startHeld = (m: Machine, agent: string, description: string, release: string, line: string) =>
   Effect.gen(function* () {
-    const hold = `verify: call ${HOLD_TOOL} ${quote({ command: `while [ ! -f ${release} ]; do sleep 0.2; done`, description: "Hold until released" })}`
+    // A named pipe: `cat` blocks reading it until the scenario writes to it.
+    yield* exec("mkfifo", "/usr/bin/mkfifo", [release], { cwd: m.dir, env: { PATH: "/usr/bin:/bin" } })
+    const hold = `verify: call ${HOLD_TOOL} ${quote({ command: `cat ${release}`, description: "Hold until released" })}`
     const spec = { agent, model: "sim/sim-model", description, prompt: `${hold}\nverify: say ${line}`, background: true }
     m.marks.n += 1
     const mark = `START${m.marks.n}`
@@ -143,11 +145,9 @@ const startHeld = (m: Machine, agent: string, description: string, release: stri
   })
 
 const releaseFile = (m: Machine, tag: string) => `${m.dir}/release-${tag}`
+/** Releases the agent held on `tag`'s pipe: one line written to it ends its `cat`. */
 const release = (m: Machine, tag: string) =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem
-    yield* fs.writeFileString(releaseFile(m, tag), "").pipe(Effect.orDie)
-  })
+  Effect.asVoid(exec("release", "/bin/sh", ["-c", `printf 'released\n' > ${releaseFile(m, tag)}`], { cwd: m.dir, env: { PATH: "/usr/bin:/bin" } }).pipe(Effect.timeout("20 seconds"), Effect.ignore))
 
 /** Commits round `round` in `path` and writes its request: the lane head. */
 const commitRound = (m: Machine, unit: string, path: string, round: number) =>
@@ -268,6 +268,7 @@ export const verifyDock: Scenario = {
     // Round 1: implement, then verify with a changes verdict.
     const i1 = yield* implementHeld(m, "u", u, 1)
     yield* frame("implementor r1 working", ["u"], "implement")
+    yield* fs.writeFileString(progress, `implementor r1 ${i1.child}: ${(yield* context(m.server, i1.child).pipe(Effect.orElseSucceed(() => ""))).slice(-3000)}\n`, { flag: "a" }).pipe(Effect.orDie)
     yield* release(m, i1.tag)
     checks.push([(yield* waitLog(m, "u", /→ verify r1\b/)).held, "the implementor's hand-back moves u to verify r1"])
     const b1 = yield* batchOf(yield* orch(m, { action: "verify", units: ["u"] }))
