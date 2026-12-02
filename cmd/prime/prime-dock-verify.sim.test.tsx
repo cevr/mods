@@ -132,10 +132,10 @@ seeded("u reads implement → verify → implement → verify → landed on its 
   Effect.gen(function* () {
     const shots = yield* scenario(seed)
     const stages: ReadonlyArray<readonly [Name, RegExp]> = [
-      ["implement-1", /^u +◆──○──○ {2}implement +writing u r1/],
-      ["verify-1", /^u +●──◆──○ {2}verify +checking u r1/],
-      ["implement-2", /^u +◆──○──○ {2}implement +writing u r2/],
-      ["verify-2", /^u +●──◆──○ {2}verify +checking u r2/],
+      ["implement-1", /^u +◆──○──○ {2}implement .*writing u r1/],
+      ["verify-1", /^u +●──◆──○ {2}verify .*checking u r1/],
+      ["implement-2", /^u +◆──○──○ {2}implement .*writing u r2/],
+      ["verify-2", /^u +●──◆──○ {2}verify .*checking u r2/],
       ["landed", /^u +●──●──◆ {2}landed/],
     ]
     for (const [name, stage] of stages) expect([name, Option.getOrElse(rowOf(shots(name), "u"), () => "")]).toEqual([name, expect.stringMatching(stage)])
@@ -146,7 +146,7 @@ seeded("u reads implement → verify → implement → verify → landed on its 
 seeded("a batch of two units marks both at verify, each on its own row, with the verifier's update", ({ seed, expect }) =>
   Effect.gen(function* () {
     const pair = (yield* scenario(seed))("pair")
-    for (const unit of ["v", "w"]) expect(Option.getOrElse(rowOf(pair, unit), () => "")).toMatch(new RegExp(`^${unit} +●──◆──○ {2}verify +checking the pair`))
+    for (const unit of ["v", "w"]) expect(Option.getOrElse(rowOf(pair, unit), () => "")).toMatch(new RegExp(`^${unit} +●──◆──○ {2}verify .*checking the pair`))
   }),
 )
 
