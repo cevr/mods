@@ -202,13 +202,19 @@ export const stepModel = (items: ReadonlyArray<unknown>): string | undefined => 
 }
 
 /**
- * The model a session runs on: an agy worker's (metadata `agy`) is the one agy reported (`agyModel`, which the
+ * The external agent the acp-agent plugin registers (cmd/acp-agent/server.ts `AGY_AGENT`): the host makes a child of the
+ * subagent tool's agy start on it, so its session is agy's from its creation, before the runner marks it.
+ */
+const AGY_AGENT = "agy"
+
+/**
+ * The model a session runs on: an agy worker's (its agent is `agy`, or metadata `agy` for an acp_agent start) is the one agy reported (`agyModel`, which the
  * acp-agent mod writes once agy answers), else none (empty), never the host's stand-in; any other's its latest step's, else
  * the session's.
  */
 const modelOf = (stepped: Transcript["model"], info: ReturnType<Reads["session"]["get"]>): string => {
   const metadata = record(info && info.metadata)
-  if (metadata.agy === true) return textAt(metadata, "agyModel")
+  if (metadata.agy === true || info?.agent === AGY_AGENT) return textAt(metadata, "agyModel")
   return [stepped, refOf(record(info && info.model))].find(Boolean) || ""
 }
 

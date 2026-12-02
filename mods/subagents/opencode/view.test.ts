@@ -106,8 +106,10 @@ describe("read", () => {
       a: { info: { id: "a", parentID: "root", time: { created: 1 } }, messages: [{ type: "assistant", agent: "worker", model: { id: "claude-fable-5-2", providerID: "anthropic", variant: "medium" }, content: [] }] },
       b: { info: { id: "b", parentID: "root", agent: "agy", model: { id: "sim-model", variant: "default" }, metadata: { agy: true, agyModel: "gemini-4-neon-high" }, time: { created: 2 } }, messages: [{ type: "assistant", agent: "agy", model: { id: "sim-model", providerID: "sim", variant: "default" }, content: [] }] },
       c: { info: { id: "c", parentID: "root", agent: "agy", model: { id: "sim-model", variant: "default" }, metadata: { agy: true }, time: { created: 3 } }, messages: [{ type: "assistant", agent: "agy", model: { id: "sim-model", providerID: "sim", variant: "default" }, content: [] }] },
+      // Just made by the subagent tool, before the runner's first turn marks it: its agent alone makes it agy's.
+      d: { info: { id: "d", parentID: "root", agent: "agy", model: { id: "sim-model", variant: "default" }, time: { created: 4 } }, messages: [{ type: "assistant", agent: "agy", model: { id: "sim-model", providerID: "sim", variant: "default" }, content: [] }] },
     })
-    expect(read(models, "root").sessions.map((session) => `${session.id} ${session.model ?? "none"}`)).toEqual(["root none", "a claude-fable-5-2:medium", "b gemini-4-neon-high", "c none"])
+    expect(read(models, "root").sessions.map((session) => `${session.id} ${session.model ?? "none"}`)).toEqual(["root none", "a claude-fable-5-2:medium", "b gemini-4-neon-high", "c none", "d none"])
   })
 
   test("assistant steps with their words and calls, and the subagent stop notices; nothing else", () => {
