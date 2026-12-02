@@ -207,7 +207,7 @@ describe("agy workers over ACP processes", () => {
       const [turn] = yield* Ref.get(seen.turns)
       expect([turn?.model, turn?.tokens.input, turn?.tokens.output]).toEqual(["gemini-fake", 2000, 100])
       expect((yield* Ref.get(seen.quota)).tier).toBe("Free")
-      expect(yield* workers.lines).toContain("agy (Free)  1 turns · in 2k · out 100 · cache 0 counted")
+      expect(yield* workers.lines).toContain("agy (Free)  1 turns · in 2k · out 100 · cache 2k counted")
       yield* until(Effect.map(processesWith(dir), (pids) => pids.length === 0))
 
       const second = yield* workers.start({ ...start, prompt: "HANG" })
