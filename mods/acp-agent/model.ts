@@ -296,6 +296,10 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
       // never on its caller's fiber, so it ends with the plugin's scope whichever path began it: a start's admit, a
       // turn's claim (on a fiber the host's runner owns, which the plugin's scope never interrupts) or a report.
       const inFlight = yield* Ref.make<ReadonlyMap<string, Deferred.Deferred<void>>>(new Map())
+      // Said when the plugin's scope begins to close, before its reads are ended: whether a server's ending reached it.
+      yield* Effect.addFinalizer(() =>
+        Effect.flatMap(Ref.get(inFlight), (reads) => Effect.logInfo(`acp-agent: the plugin's scope closes; usage reads in flight: ${Array.from(reads.keys()).join(", ") || "none"}`)),
+      )
 
       /**
        * Begin the logins' due (or `force`d) reads, each login on its own, in the background; drops logins no longer
