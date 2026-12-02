@@ -6,7 +6,7 @@
 // request of a session. tests/memory.test.ts runs it in OpenCode, on a
 // scripted model.
 import { describe, expect, test } from "bun:test"
-import { Effect, Exit, Layer, type Scope } from "effect"
+import { Effect, Exit, Layer, type Scope, Stream } from "effect"
 import { HEADING } from "@dotfiles/opencode-memory/digest"
 import { MAX_TEXT } from "@dotfiles/opencode-memory/note"
 import * as OpenCodeSessions from "@dotfiles/opencode-memory/opencode/sessions"
@@ -40,12 +40,15 @@ const start = (options: Record<string, unknown> = {}) =>
     const host = {
       options,
       tool: {
-        transform: (callback: (editor: { add: (tool: ToolDef) => void }) => void) =>
+        // No fork session tools here (the sqlite_fts flag off): recall adds nothing.
+        transform: (callback: (editor: { add: (tool: ToolDef) => void; list: () => ReadonlyArray<ToolDef>; remove: (id: string) => void }) => void) =>
           Effect.sync(() => {
-            callback({ add: (tool) => void tools.set(tool.name, tool) })
+            callback({ add: (tool) => void tools.set(tool.name, tool), list: () => [...tools.values()], remove: (id) => void tools.delete(id) })
             return { dispose: Effect.void }
           }),
+        list: () => Effect.succeed([...tools.values()]),
       },
+      event: { subscribe: () => Stream.empty },
       session: {
         hook: (name: string, callback: (event: ContextEvent) => Effect.Effect<void>) =>
           Effect.sync(() => {

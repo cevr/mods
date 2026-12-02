@@ -19,6 +19,11 @@
  * - `path`: the SQLite file; default `$XDG_STATE_HOME/opencode-memory/memory.db`.
  * - `digestNotes`: the most notes a digest holds; default 30.
  * - `digestChars`: the most characters its note lines take; default 4000 (about 1k tokens).
+ * - `host`: the host name a recall reference starts with (`<host>:ses_…/msg_…`); default this machine's short name.
+ *
+ * - `sessions_search`, `sessions_read` (./recall.ts): the fork's session search and read tools, behind its
+ *   `sqlite_fts` flag, narrowed to the caller's scope, masked and capped; a kernel cell reaches them. After a
+ *   compaction a session is told in one line that its earlier turns are one call away.
  */
 import { Plugin, Tool } from "@opencode/plugin/effect"
 
@@ -44,6 +49,8 @@ import {
 import * as OpenCodeSessions from "@dotfiles/opencode-memory/opencode/sessions"
 import type { MemoryStoreFailed, NoteStore, Sessions, SessionUnreadable } from "@dotfiles/opencode-memory/service"
 import * as SqliteStore from "@dotfiles/opencode-memory/sqlite/store"
+import { hostname } from "node:os"
+import * as Recall from "./recall.ts"
 
 type SessionID = Parameters<Plugin.Context["session"]["get"]>[0]["sessionID"]
 
@@ -61,6 +68,7 @@ export const Options = Schema.Struct({
   path: Schema.optional(Schema.String),
   digestNotes: Positive.pipe(withDefault(LIMITS.notes)),
   digestChars: Positive.pipe(withDefault(LIMITS.chars)),
+  host: Schema.NonEmptyString.pipe(withDefault(hostname().split(".")[0]?.toLowerCase() || "host")),
 })
 export type Options = typeof Options.Type
 
@@ -135,6 +143,10 @@ export const make = (externals: (ctx: Plugin.Context, options: Options) => Layer
           execute: (input, context) => memory.forget(context.sessionID, input).pipe(Effect.map(forgotText), Effect.map(text), Effect.mapError(refused)),
         })
       })
+
+      // The fork's session search and read, narrowed (./recall.ts): present only while the host's sqlite_fts flag is on.
+      yield* Recall.register(ctx, options.host)
+      yield* Effect.forkScoped(Recall.tellCompacted(ctx))
 
       // Last in the system prompt, after the instructions, so a session's digest never moves what precedes it. A
       // compaction's summary request and a generate request (the host's goal check, cache warming) get it too: each

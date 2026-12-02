@@ -3,7 +3,7 @@
 import { describe, expect, test } from "bun:test"
 import { env, spawnSync } from "bun"
 import { scratch as scratchDir } from "../../../tests/scratch.ts"
-import { launcher } from "./launcher.ts"
+import { launcher, SESSION_SEARCH } from "./launcher.ts"
 
 /** Writes `text` to an executable file at `path`, through the shell. */
 const put = (path: string, text: string) => expect(spawnSync(["/bin/sh", "-c", 'printf "%s" "$1" > "$2" && chmod 755 "$2"', "sh", text, path]).exitCode).toBe(0)
@@ -62,5 +62,20 @@ describe("the opencode launcher", () => {
     put(binary, '#!/bin/sh\necho "ran $*"\n[ "$1" = service ] && exit 3\nexit 0\n')
     const failed = spawnSync([link, "service", "start"], { env })
     expect([failed.exitCode, failed.stdout.toString().trim()]).toEqual([3, "ran service start"])
+  })
+
+  test("turns on the session search flag for what it starts only when SESSION_SEARCH is on, the caller's own flags after", () => {
+    using held = scratchDir("launcher-search-")
+    const binary = `${held.path}/opencode-fake`
+    put(binary, '#!/bin/sh\necho "flags=${OPENCODE_FLAGS:-unset}"\n')
+    const link = `${held.path}/opencode`
+    const flags = (on: boolean, caller: Record<string, string>) => {
+      put(link, launcher(binary, "/home/x/resident", on))
+      return spawnSync([link, "run"], { env: { PATH: env.PATH ?? "/usr/bin:/bin", HOME: "/home/x", ...caller } }).stdout.toString().trim()
+    }
+    expect(flags(false, {})).toBe("flags=unset")
+    expect(flags(true, {})).toBe("flags=sqlite_fts")
+    expect(flags(true, { OPENCODE_FLAGS: "-sqlite_fts" })).toBe("flags=sqlite_fts,-sqlite_fts")
+    expect(launcher(binary, "/home/x/resident")).toBe(launcher(binary, "/home/x/resident", SESSION_SEARCH))
   })
 })
