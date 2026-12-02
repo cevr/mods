@@ -86,6 +86,19 @@ describe("agy's command line in a login's home", () => {
   )
 
   platformTest(
+    "a signed-out login's `agy usage --json` (exit 1, nothing on stdout, \"Please sign in to view account usage\") reads as needing a sign-in",
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: "agy-login-" })
+      const fake = yield* path.fromFileUrl(new URL("../../../scenarios/fake-agy.ts", import.meta.url))
+      const cli = Context.get(yield* Layer.build(ProcessCli.layer(["env", "FAKE_AGY_NO_PRINT_USAGE=1", "bun", fake])), AgyCli)
+      expect((yield* cli.usage(home))._tag).toBe("SignedOut")
+    }),
+    hangGuard("process-fixture"),
+  )
+
+  platformTest(
     "when agy stops waiting for the code, the sign-in ends failed at once rather than waiting on the owner",
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem

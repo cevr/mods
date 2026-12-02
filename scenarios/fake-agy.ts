@@ -265,11 +265,14 @@ const print = (command: string) =>
     return yield* Effect.die("agy stopped waiting for the code")
   })
 
-/** `agy usage --json`: the recorded sample when signed in; signed out, agy's words on stderr and exit 1. */
+/**
+ * `agy usage --json`: the recorded sample when signed in; signed out, nothing on stdout, agy's line on stderr and
+ * exit 1 (measured, agy 1.5.22, an empty HOME, stdin /dev/null).
+ */
 const usageCommand = Effect.gen(function* () {
   const stdio = yield* Stdio.Stdio
   if (yield* signedIn) return yield* Stream.make(`${sample}\n`).pipe(Stream.run(stdio.stdout()))
-  yield* Stream.make("Error: authentication required. Run 'agy' to log in, then retry.\n").pipe(Stream.run(stdio.stderr()))
+  yield* Stream.make("Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.\n").pipe(Stream.run(stdio.stderr()))
   return yield* Effect.sync(() => void (process.exitCode = 1))
 })
 
