@@ -148,6 +148,26 @@ describe("agy workers", () => {
   )
 
   effectTest(
+    "the host's admit: four children are admitted, the fifth is held on the cap with an opening time, and a release withdraws a held start that never ran",
+    run([done("Done.", 1, 1)], (workers) =>
+      Effect.gen(function* () {
+        const answers: Array<Option.Option<{ readonly reason: string; readonly until: number }>> = []
+        for (const n of [1, 2, 3, 4, 5]) answers.push(yield* workers.admit(`ses_kid${n}`))
+        expect(answers.slice(0, 4).every(Option.isNone)).toBe(true)
+        const fifth = Option.getOrThrow(answers[4]!)
+        expect(fifth.reason).toBe("4 agy workers already run; this one starts when one ends.")
+        expect(fifth.until).toBeGreaterThan(WEDNESDAY_NOON)
+        // Asked again (a follow-up, or the host asking twice), the fifth does not count itself.
+        expect(Option.isSome(yield* workers.admit("ses_kid5"))).toBe(true)
+        // A stop of one admitted child that never ran frees its slot: the fifth is admitted now.
+        yield* workers.release("ses_kid1")
+        expect(yield* workers.admit("ses_kid5")).toEqual(Option.none())
+      }),
+    ),
+    hangGuard("in-memory"),
+  )
+
+  effectTest(
     "an external turn the cap of four holds goes through the host's hold before any text, then runs when a worker ends, never an error",
     run([done("Done.", 1, 1)], (workers, seen, gate) =>
       Effect.gen(function* () {
