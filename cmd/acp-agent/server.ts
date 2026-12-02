@@ -13,6 +13,7 @@ import * as Model from "@dotfiles/opencode-acp-agent/model"
 import * as OpenCodeCells from "@dotfiles/opencode-acp-agent/opencode/cells"
 import * as OpenCodeGroups from "@dotfiles/opencode-acp-agent/opencode/groups"
 import { processes } from "@dotfiles/opencode-wake/process/handle-processes"
+import { SELF } from "@dotfiles/opencode-wake/process/supervise"
 import * as OpenCodePool from "@dotfiles/opencode-acp-agent/opencode/pool"
 import * as OpenCodeSessions from "@dotfiles/opencode-acp-agent/opencode/sessions"
 import * as OpenCodeUsageLog from "@dotfiles/opencode-acp-agent/opencode/usage-log"
@@ -81,7 +82,7 @@ export const live = (ctx: Plugin.Context, options: Options, paths: Paths): Layer
   return (
   Layer.mergeAll(
     ProcessAgents.layer({ argv: argvOf(options), prepare, env: {} }).pipe(
-      Layer.provideMerge(OpenCodeGroups.layer(ctx.storage, processes)),
+      Layer.provideMerge(OpenCodeGroups.layer(ctx.storage, processes, SELF)),
     ),
     OpenCodeCells.layer(ctx, KNOWLTON),
     OpenCodeSessions.layer(ctx),
