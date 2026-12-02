@@ -7,7 +7,7 @@
 // code from a terminal only), shows the URL to the owner and hands agy the
 // code they paste. Each agy runs in a process group of its own, ended with its
 // scope, under a time bound.
-import { Deferred, Duration, Effect, Fiber, FileSystem, Layer, Option, Path, Queue, Ref, Schema, Stream } from "effect"
+import { Array as Arr, Deferred, Duration, Effect, Fiber, FileSystem, Layer, Option, Path, Queue, Ref, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { readUsage, type Window } from "../logins.ts"
 import { AgyCli, SignInEnd, UsageRead } from "../service.ts"
@@ -67,13 +67,23 @@ const ptyLine = (words: ReadonlyArray<string>, bsd: boolean) => {
 /** The command a login's usage is read with (agy 1.5.22): it needs no terminal and prints what `readUsage` reads. */
 export const USAGE_ARGS = ["usage", "--json"] as const
 
+/** How many of stderr's lines a usage read keeps (the first ones), each cut to 200 characters. */
+const KEPT_ERR_LINES = 40
+
+/** The one line that says what went wrong: the first that starts with "Error", else the last non-empty one. */
+const errorLine = (errs: ReadonlyArray<string>) => {
+  const said = errs.filter((line) => line !== "")
+  return Option.orElse(Arr.findFirst(said, (line) => /^error\b/i.test(line)), () => Arr.last(said))
+}
+
 /**
- * A usage read that gave no windows: an agy that does not know the subcommand is older than the plugin (the host's
- * agy is then not set up, with its words, as for an agy that refuses the plugin's other flags); else a read that
- * failed. Never 0%.
+ * A usage read that gave no windows, classified on all of stderr the read kept (a hint line may come before or after
+ * the error): an agy that does not know the subcommand is older than the plugin (the host's agy is then not set up,
+ * with its words, as for an agy that refuses the plugin's other flags); else a read that failed. Never 0%.
  */
-const unread = (code: number, said: string, err: string): UsageRead => {
-  if (code !== 0 && REJECTED.test(`${said}\n${err}`))
+const unread = (code: number, said: string, errs: ReadonlyArray<string>): UsageRead => {
+  const err = Option.getOrElse(errorLine(errs), () => "")
+  if (code !== 0 && REJECTED.test(`${said}\n${errs.join("\n")}`))
     return UsageRead.cases.Unavailable.make({ why: `this agy does not take the plugin's flags: it has no \`agy ${USAGE_ARGS.join(" ")}\`; update agy (1.5.22 or later has it): ${Option.getOrElse(Option.liftPredicate(err, (text) => text !== ""), () => said)}` })
   return UsageRead.cases.NotRead.make({ why: Option.getOrElse(Option.liftPredicate(said, (text) => text !== ""), () => Option.getOrElse(Option.liftPredicate(err, (text) => text !== ""), () => "agy's usage answered nothing readable")) })
 }
@@ -95,11 +105,11 @@ export const layer = (argv: ReadonlyArray<string>) =>
           Effect.gen(function* () {
             const agy = yield* spawner.spawn(command(argv, home, USAGE_ARGS, "ignore"))
             const signedOut = yield* Deferred.make<UsageRead>()
-            const lastErr = yield* Ref.make("")
+            const errs = yield* Ref.make<ReadonlyArray<string>>([])
             const errors = yield* lines(agy.stderr).pipe(
               Stream.runForEach((line) =>
                 Effect.andThen(
-                  Ref.set(lastErr, masked(line).trim().slice(0, 200)),
+                  Ref.update(errs, (kept) => Arr.take(Arr.append(kept, masked(line).trim().slice(0, 200)), KEPT_ERR_LINES)),
                   Effect.when(Deferred.succeed(signedOut, UsageRead.cases.SignedOut.make({})), Effect.succeed(USAGE_SIGNED_OUT.test(line))),
                 ),
               ),
@@ -111,7 +121,7 @@ export const layer = (argv: ReadonlyArray<string>) =>
               const code = Number(yield* agy.exitCode)
               const said = masked(out).trim().slice(0, 200)
               yield* Fiber.await(errors)
-              const err = yield* Ref.get(lastErr)
+              const err = yield* Ref.get(errs)
               return Option.match(readUsage(out), {
                 onSome: (windows: ReadonlyArray<Window>) => UsageRead.cases.Read.make({ windows }),
                 onNone: () => unread(code, said, err),
