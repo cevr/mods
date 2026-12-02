@@ -373,6 +373,9 @@ export const make = (worldOptions: WorldOptions) => {
         if (fault === "none") host.rpcFaults.delete(`${id}.${method}`)
         else host.rpcFaults.set(`${id}.${method}`, fault)
       }),
+    /** The same tool call again: the message and call ids a first attempt had, as a host replays a call after a restart. */
+    toolAgain: (sessionID: string, call: { readonly messageID: string; readonly callID: string }, name: string, input: Schema.Json) =>
+      sessionOf(sessionID).pipe(Effect.flatMap((session) => run(host.runTool(session, call.messageID, { id: call.callID, name, input })))),
     /** Calls a tool as a session's model would, outside a turn: its answer. */
     tool: (sessionID: string, name: string, input: Schema.Json) =>
       sessionOf(sessionID).pipe(Effect.flatMap((session) => run(host.runTool(session, host.mint("msg_"), { id: host.mint("call_"), name, input })))),

@@ -744,6 +744,8 @@ interface SessionTime {
   readonly updated: DateTime.Utc
   busy?: DateTime.Utc
   idle?: DateTime.Utc
+  /** When it was archived; absent while it is not (`Session.Info.time.archived`, packages/schema/src/session.ts). */
+  archived?: DateTime.Utc
 }
 
 /** A session as `session.get` answers it. */
@@ -823,13 +825,17 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
       return publish({ type: "session.deleted", data: { sessionID: session.id } }, session.directory)
     })
 
-  /** The sessions archived, by a client or a plugin's `session.update` with `archived` (the fork's plugin host since upstream 3c019e9199). */
-  const archived = new Set<string>()
+  /**
+   * The sessions archived, by a client or a plugin's `session.update` with `archived` (the fork's plugin host since upstream
+   * 3c019e9199), each with when: `session.get` answers it as `time.archived`, as the fork's projector sets
+   * `time_archived` on `session.archived` and clears it on `session.unarchived`.
+   */
+  const archived = new Map<string, number>()
   /** A client or a plugin archives the session: `session.archived` once; an archived session's archive is nothing (the fork's Session.archive). */
   const archive = (session: Session) =>
     Effect.suspend(() => {
       if (archived.has(session.id)) return Effect.void
-      archived.add(session.id)
+      archived.set(session.id, runtime.now())
       return publish({ type: "session.archived", data: { sessionID: session.id } })
     })
   /** A client or a plugin unarchives it: `session.unarchived` once; a session not archived is nothing. */
@@ -1938,6 +1944,7 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
     const time: SessionTime = { updated: DateTime.makeUnsafe(session.updated) }
     if (Option.isSome(session.busy)) time.busy = DateTime.makeUnsafe(session.busy.value)
     if (Option.isSome(session.idle)) time.idle = DateTime.makeUnsafe(session.idle.value)
+    for (const at of Option.toArray(Option.fromUndefinedOr(archived.get(session.id)))) time.archived = DateTime.makeUnsafe(at)
     const info: SessionInfo = {
       id: session.id,
       projectID: Option.match(Option.fromNullishOr(options.projects), { onNone: () => GLOBAL_PROJECT, onSome: (projects) => projects(session.directory) }),

@@ -1,0 +1,14 @@
+{
+  "name": "@dotfiles/opencode-cmd-leaf",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Leaf reviews' OpenCode server plugin (the leaf_review_plan and leaf_review_changes tools and the reconciler) and the review launcher a terminal runs (open.ts): the composition roots of @dotfiles/opencode-leaf.",
+  "exports": {
+    "./server": "./server.ts"
+  },
+  "dependencies": {
+    "@dotfiles/decider": "workspace:*",
+    "@dotfiles/opencode-leaf": "workspace:*"
+  }
+}

@@ -110,6 +110,7 @@ const PLUGINS = {
   git: plain("git"),
   kernel: plain("kernel"),
   stall: plain("stall"),
+  leaf: plain("leaf"),
 } satisfies Rec.ReadonlyRecord<string, (home: string) => Entry>
 
 /** Plugins a scratch server never loads, and why. */

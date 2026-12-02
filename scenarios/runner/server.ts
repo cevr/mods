@@ -118,6 +118,8 @@ const overrides = (name: string, places: Places, knobs: Knobs, tree: string, bun
     Match.when("kernel", () => ({ waitMs: KERNEL_WAIT_MS })),
     Match.when("acp-agent", () => ({ logins: places.logins, dir: places.acp, bun, ...agyOptions(knobs, tree, bun) })),
     Match.when("wake", () => ({ backstop: "off" })),
+    // Leaf is the fake that approves with notes; the acknowledgment's command is the tree's launcher.
+    Match.when("leaf", () => ({ leaf: `${tree}/opencode/scenarios/fake-leaf-notes.sh`, bun, launcher: `${tree}/opencode/cmd/leaf/open.ts`, intervalMs: 500 })),
     // The ledger's plugins write and read a scratch store, never the host's: the binary's own, or none with `missing`.
     Match.when("orchestrate", () => ledgerOf(places, knobs)),
     Match.when("status", () => ledgerOf(places, knobs)),
