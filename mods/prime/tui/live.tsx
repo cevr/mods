@@ -115,11 +115,12 @@ function Strip(props: {
     const clamped = shown().offset
     if (clamped !== offset()) setOffset(clamped)
   })
-  // The columns are the whole list's, so a row scrolled into view lines up with the rest.
-  const cols = createMemo(() => unitColumns(props.list()))
   const terminal = useTerminalDimensions()
   const [measured, setMeasured] = createSignal<number>()
   const width = createMemo(() => Option.getOrElse(Option.fromUndefinedOr(measured()), () => Math.max(0, terminal().width - 2)))
+  // The columns are the whole list's, so a row scrolled into view lines up with the rest; inside a subagent the mark
+  // column leads every row.
+  const cols = createMemo(() => unitColumns(props.list(), width() - Number(props.child) * 2))
   const marked = (unit: Unit) => Option.map(Option.liftPredicate(unit, () => props.child), (shownUnit) => shownUnit.ids.includes(props.sessionID))
   return (
     <box
@@ -242,6 +243,7 @@ function UnitRow(props: {
       Match.when("done", () => theme().text.feedback.success.base),
       Match.whenOr("now", "stage", "count", "wait", stateColor),
       Match.when("update", updateColor),
+      Match.when("model", () => theme().text.muted),
       Match.orElse(() => theme().text.faint),
     )
   // A unit with no live agent is dimmed: its name muted, the rest faint.

@@ -402,6 +402,8 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
           const before = yield* Ref.get(chosen)
           const model = Option.orElse(asked, () => Option.fromUndefinedOr(before.get(sessionID)))
           yield* Effect.forEach(Option.toArray(model), (one) => Ref.update(chosen, (all) => new Map(all).set(sessionID, one)), { discard: true })
+          // The session is agy's from its first turn, on either start path (the subagent tool or acp_agent), held or not.
+          yield* sessions.runsOn(sessionID, Option.none())
           const placed = yield* claim(sessionID, hooks)
           const label = Option.getOrElse(Option.map(Option.fromUndefinedOr((yield* Ref.get(kept)).get(sessionID)), (one) => one.label), () => placed)
           yield* pool.started(sessionID)
@@ -424,6 +426,7 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
               yield* Effect.forEach(Option.toArray(conversation.tier), (tier) => usage.setQuota({ ...quota, tier }), { discard: true })
               yield* Ref.update(offered, (map) => new Map(map).set(label, conversation.models))
               yield* update(sessionID, { state: "running", model: conversation.model, conversation: Option.some(conversation.conversationId), login: Option.some(label), note: `working on ${label}` })
+              yield* sessions.runsOn(sessionID, Option.liftPredicate(conversation.model, (one) => one !== ""))
               const text = Option.match(restart, {
                 onNone: () => prompt,
                 onSome: () => Option.getOrElse(Option.liftPredicate(CUT_OFF, () => conversation.resumed), () => `${prompt}\n\n${CUT_OFF}`),

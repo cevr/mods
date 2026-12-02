@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { modelLabel, modelName } from "./model.ts"
+import { modelID, modelLabel, modelName } from "./model.ts"
 
 describe("modelName", () => {
   test.each([
@@ -42,5 +42,20 @@ describe("modelName", () => {
     expect(modelName(undefined)).toBeUndefined()
     expect(modelName("")).toBeUndefined()
     expect(modelLabel(undefined)).toBe("")
+  })
+})
+describe("the dock's model column", () => {
+  test("the family's name and the effort, no vendor, version or date; an id with no name word reads as itself", () => {
+    const read = (id: string) => Object.values(modelID(id)).filter((part) => part !== "").join(" ")
+    expect(read("anthropic/claude-opus-5-5:high")).toBe("opus high")
+    expect(read("claude-fable-5-2:medium")).toBe("fable medium")
+    expect(read("gemini-4-neon-high")).toBe("neon high")
+    expect(read("gemini-pro-orchestrator-neon")).toBe("neon")
+    expect(read("claude-3-5-sonnet-20241022")).toBe("sonnet")
+    expect(read("openai/gpt-6.1-sol")).toBe("sol")
+    expect(read("gpt-5.1-codex-max")).toBe("codex max")
+    expect(read("gpt-6")).toBe("gpt-6")
+    expect(read("gpt-sim-model:default")).toBe("gpt-sim-model")
+    expect(read("")).toBe("")
   })
 })

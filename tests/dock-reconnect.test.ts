@@ -135,9 +135,9 @@ const until = async <A>(read: () => Promise<A> | A, done: (value: A) => boolean,
   return last
 }
 
-/** A dock row of `title` that is live: it ends in its time in its state (`· 12s`, `· 1m 05s`, `· 1h 08m`), maybe with its last update's age. */
+/** A dock row of `title` that is live: its time in its state in the time column before its status (`12s`, `1m 05s`, `1h 08m`). */
 const liveRow = (screen: string, title: string) =>
-  screen.split("\n").some((line) => line.includes(title) && /· (\d+h \d+m|\d+m( \d+s)?|\d+s)( · updated .*)?\s*$/.test(line))
+  screen.split("\n").some((line) => line.includes(title) && / (\d+h \d+m|\d+m( \d+s)?|\d+s) {2}\S/.test(line))
 
 describe.skipIf(!fork)("the dock after a service restart ends a subagent's turn", () => {
   const kept = keptScratch(Boolean(fork), "dock-reconnect-", true)
@@ -409,7 +409,7 @@ describe.skipIf(!fork)("the dock after a service restart ends a subagent's turn"
     const { client, service, title, parent } = yield* parentOf("mixed")
     const showsBoth = (text: string, activity: string) =>
       !/^ Streaming child one +[●◆○]──/m.test(text) && text.includes("Subagent finished · Streaming child one") &&
-      text.split("\n").some((line) => /^ Streaming child two  ◆──○──○  implement /.test(line) && line.includes(`${activity} ·`)) &&
+      text.split("\n").some((line) => /^ Streaming child two  ◆──○──○  implement /.test(line) && new RegExp(` \\d+s  ${activity}`).test(line)) &&
       /◆ 1 subagent\b/.test(text) && !text.includes("Checking")
     yield* withTui("mixed-first", service, parent.id, (screen) => Effect.gen(function* () {
       yield* Effect.promise(() => until(screen, (text) => text.includes(title), (last) => `first TUI did not open the parent:\n${last}`, START_MS))

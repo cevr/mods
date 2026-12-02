@@ -28,10 +28,10 @@ const LANES = [
   { role: "verifier", unit: "port phase d r1" },
   { role: "general", unit: "Fold the MONO1 IR-G pass" },
 ]
-const NAMES = ["subagents", "tick", "shell", "wakes", "monitors"] as const
+const NAMES = ["subagents", "tick", "jobs", "wakes", "monitors"] as const
 /** At 80 columns the scenario keeps no tick frame. */
-const NARROW = ["subagents", "shell", "wakes", "monitors"] as const
-const OTHER_TABS: ReadonlyArray<Tab> = ["shell", "wakes", "monitors"]
+const NARROW = ["subagents", "jobs", "wakes", "monitors"] as const
+const OTHER_TABS: ReadonlyArray<Tab> = ["jobs", "wakes", "monitors"]
 
 /** Runs the scenario and reads each tab's frame at each width. */
 const scenario = async (dir: string) => {
@@ -54,8 +54,8 @@ const scenario = async (dir: string) => {
   }
 }
 
-/** A unit's row as the dock draws it: its name, its track, its stage, what its agent last did, and its time after `·`. */
-const lane = (row: string) => /^(.+?) {2,}([●◆○─]{10}) {2}(\S+) {2,}(\S.*?) · (\d+s)$/.exec(row)
+/** A unit's row as the dock draws it: its name, its track, its stage, its model, its time in its column, then what its agent last did. */
+const lane = (row: string) => /^(.+?) {2,}([●◆○─]{7}) {2}(\S+) {2,}(?:gpt-sim-model {2,})?(\d+s) {2}(\S.*?)$/.exec(row)
 /** The stage a lane's role works its unit at. */
 const stageOf = (role: string) => {
   if (role === "verifier") return ["verify", "●──◆──○"] as const
@@ -73,17 +73,17 @@ function expectSubagents(wide: Shown, narrow: Shown) {
     const row = rows.find((each) => each.includes(unit)) ?? ""
     const [stage, track] = stageOf(role)
     expect(lane(row)?.slice(1, 4), row).toEqual([unit, track, stage])
-    expect(lane(row)?.[4], row).toStartWith("Porting ")
+    expect(lane(row)?.[5], row).toStartWith("Porting ")
   }
   // The columns line up: every track starts in one column.
   expect(new Set(LANES.map(({ unit }) => (rows.find((each) => each.includes(unit)) ?? "").search(/[●◆○]──/))).size).toBe(1)
   // The time moves on with the clock, the row redrawn in place.
-  const time = (frame?: Panel) => lane(frame?.rows.find((each) => each.includes("Corpus HP")) ?? "")?.[5] ?? ""
+  const time = (frame?: Panel) => lane(frame?.rows.find((each) => each.includes("Corpus HP")) ?? "")?.[4] ?? ""
   expect(time(wide.subagents)).toMatch(/^\d+s$/)
   expect(time(wide.tick)).toMatch(/^\d+s$/)
   expect(Number.parseInt(time(wide.tick), 10)).toBeGreaterThan(Number.parseInt(time(wide.subagents), 10))
-  // At 80 columns every row fits; the name stays.
-  for (const row of narrow.subagents?.rows ?? []) expect(cellsOf(row)).toBeLessThanOrEqual(77)
+  // At 80 columns every row fits the dock's 78 cells (the pane less its margin, tui/live.tsx); the name stays.
+  for (const row of narrow.subagents?.rows ?? []) expect(cellsOf(row)).toBeLessThanOrEqual(78)
   for (const { unit } of LANES) expect(narrow.subagents?.rows.join("\n")).toContain(unit.slice(0, 12))
 }
 
@@ -104,9 +104,9 @@ function expectDownUnder(frame: string) {
 }
 
 /**
- * Shell, Wakes and Monitors at one width: each tab's rows as ROWS has them
+ * Jobs, Wakes and Monitors at one width: each tab's rows as ROWS has them
  * (the scenario kept the frame on the same rows), the caret on the first.
- * Shell: the command, its last output line, `running` and how long. Wakes:
+ * Jobs: each job's kind, its command, its last output line, `running`, how long and when it started. Wakes:
  * the note, mode and repeat, `pending` and how long until due. Monitors: the
  * command, its newest output, `watching`, how long, and when it last checked.
  */
@@ -115,7 +115,7 @@ function expectOtherTabs(shown: Shown, cols: Cols) {
     expect(shown[tab]?.rows, tab).toEqual(ROWS[tab].map((row) => expect.stringMatching(row)))
     expect(shown[tab]?.carets, tab).toBe(1)
   }
-  expect(hintsFit(shown.shell?.footer ?? "", FOOTERS.shell, cols), shown.shell?.footer).toBe(true)
+  expect(hintsFit(shown.jobs?.footer ?? "", FOOTERS.jobs, cols), shown.jobs?.footer).toBe(true)
 }
 
 describe.skipIf(!fork)("the dock holding the keys in the Prime look (OPENCODE_DEV)", () => {

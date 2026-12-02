@@ -13,7 +13,9 @@ import { dockOf } from "./dock-frame.ts"
  */
 export function panelOf(frame: string, lit: ReadonlyArray<string>) {
   const dock = dockOf(frame.split("\n"))
-  const lights = (line: string) => lit.some((words) => line.includes(words) || words.includes(line))
+  // A row is lit when the lit words lie in it, or it begins them (a lit run longer than the row); a Jobs
+  // output tail, which a lit job row merely contains, is not.
+  const lights = (line: string) => lit.some((words) => line.includes(words) || words.startsWith(line.trim()))
   return {
     bar: dock.tabs,
     /** Whether the caret is on the tab line. */
@@ -27,10 +29,12 @@ export function panelOf(frame: string, lit: ReadonlyArray<string>) {
 
 /** Each tab's rows as Prime draws them, in order, at 160 and at 80 columns alike. */
 export const ROWS = {
-  // The command, its last output line read from the shell, `running` and how long; running first, newest first.
-  shell: [
-    /^[◆◇] printf 'watching src\\n'; sleep… {3}watching src +running +\d+s$/,
-    /^[◆◇] printf 'serving on :4000\\n'; sl… {2}serving on :4000 +running +\d+s$/,
+  // The Jobs tab: each job's kind, its command, its last output line, `running`, how long and, where it fits, when it started; running first, newest first.
+  jobs: [
+    /^[◆◇] shell {2}printf 'watching src\\n'; sleep… {3}watching src +running +\d+s(?: {2}started \d\d:\d\d)?$/,
+    /^[◆◇] shell {2}printf 'serving on :4000\\n'; sl… {2}serving on :4000 +running +\d+s(?: {2}started \d\d:\d\d)?$/,
+    // Under them the caret's row's output tail: the first row's.
+    /^ {2}watching src$/,
   ],
   // The alarm's note, its mode and repeat, `pending` and how long until it is due.
   wakes: [/^◇ Check the deploy: the canary {2}wake · once +pending {2}in 9m \d\ds$/],
@@ -49,8 +53,8 @@ export const BAR = {
 /** A width the scenario walks the dock at. */
 export type Cols = keyof typeof BAR
 
-/** The hints with the caret on the tab line, and on a Shells row, in Prime's words for their keys. */
-export const FOOTERS = { subagents: "Down rows · ←/→ tabs · Esc back", shell: "Enter output · Ctrl+D kill · ←/→ tabs · Esc back" } as const
+/** The hints with the caret on the tab line, and on a Jobs row, in Prime's words for their keys. */
+export const FOOTERS = { subagents: "Down rows · ←/→ tabs · Esc back", jobs: "Enter output · Ctrl+D kill · ←/→ tabs · Esc back" } as const
 
 /**
  * Whether `shown` is the hints `want` as a width shows them: whole at 160 columns; at 80 cut at their end, where the

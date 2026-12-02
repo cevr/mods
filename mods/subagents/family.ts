@@ -16,7 +16,10 @@ export type Session = {
   readonly title?: string
   /** The agent the session runs as, when the session says. */
   readonly agent?: string
-  /** The model it runs on, by id as its latest step says, else as the session says (`claude-opus-5-5`). */
+  /**
+   * The model it runs on, by id as its latest step says, else as the session says (`claude-opus-5-5`), with
+   * `:<variant>` when it runs at one (`claude-opus-5-5:high`); an agy worker's is the model agy reports, else none.
+   */
   readonly model?: string
   /** The host's coarse outcome of its last execution segment, not a transcript notice. */
   readonly outcome?: string
