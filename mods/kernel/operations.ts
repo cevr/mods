@@ -102,15 +102,14 @@ const briefMetadata = (tool: string, metadata: unknown): Record<string, unknown>
     const launch = readLaunchStatus(metadata.status)
     if (Option.isSome(launch)) brief.status = launch.value
   }
-  // A land (the work or orchestrate tool's) keeps the workspaces it pushed: the dock reads a unit landed from them
-  // (mods/prime/units.ts `landsOf`), and an orchestrator lands from a cell.
+  // A land (the work or orchestrate tool's) keeps the workspaces it pushed: the transcript shows them, and an
+  // orchestrator lands from a cell.
   const land = decodeLand(metadata)
   if (Option.isSome(land)) {
     brief.action = "land"
     brief.landed = land.value.landed.slice(0, 20).map((each) => ({ path: cut(each.path, MAX_INPUT_CHARS) }))
   }
-  // A candidate verify keeps its batch and units: the dock shows the batch's verifier on those units' rows
-  // (mods/prime/units.ts `batchesOf`), and an orchestrator verifies from a cell.
+  // A candidate verify keeps its batch and units: the transcript shows them, and an orchestrator verifies from a cell.
   const verify = decodeVerify(metadata)
   if (Option.isSome(verify)) {
     brief.action = "verify"

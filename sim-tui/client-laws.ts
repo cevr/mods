@@ -116,6 +116,7 @@ const Active = Schema.Struct({ data: Schema.Record(Schema.String, Schema.Unknown
 const Interrupted = Schema.Struct({ interrupted: Schema.Literal(true) })
 const Item = Schema.Struct({ data: Schema.Struct({ id: Schema.String }) })
 const Inbox = Schema.Struct({ data: Schema.Array(Schema.Struct({ id: Schema.String, delivery: Schema.String })) })
+const Held = Schema.Struct({ data: Schema.Struct({ metadata: Schema.Struct({ law: Schema.Struct({ batches: Schema.Array(Schema.String) }) }) }) })
 const Idle = Schema.Struct({ data: Schema.Struct({ time: Schema.Struct({ idle: Schema.optional(Schema.Number) }) }) })
 const Ended = Schema.Struct({ data: Schema.Struct({ outcome: Schema.optional(Schema.String) }) })
 const ShellCreated = Schema.Struct({
@@ -327,6 +328,23 @@ export const LAWS: ReadonlyArray<Law> = [
         // ("skip selecting the agent a session already runs as"); the fork before it says so at every agent
         // switch. Both pass until the installed fork carries it; then only "".
         if (said !== "" && said !== "session.agent.selected") failures.push(`the switches to the same said: ${said}, not nothing (nor, before c18c9236f7, session.agent.selected alone)`)
+        return failures
+      }),
+  },
+  {
+    name: "a session's metadata set by an update says so, and the session reads it back",
+    routes: ["session.update"],
+    kinds: ["session.metadata.updated"],
+    run: (server) =>
+      Effect.gen(function* () {
+        const sessionID = yield* server.session
+        const from = (yield* server.sent).length
+        const metadata = { law: { batches: ["b"] } }
+        const failures = [...expectStatus("update", yield* server.call({ method: "PATCH", path: `/api/session/${sessionID}`, body: Option.some({ metadata }) }), 204)]
+        yield* server.settle
+        failures.push(...inOrder(yield* kindsOf(server, sessionID, from), ["session.metadata.updated"]))
+        const held = Option.map(read(Held, yield* server.call(get(`/api/session/${sessionID}`))), (found) => found.data.metadata.law.batches)
+        if (!Option.exists(held, (batches) => batches.join() === "b")) failures.push(`the session reads back ${Option.getOrElse(Option.map(held, (batches) => `[${batches.join()}]`), () => "no such metadata")}, not its metadata's [b]`)
         return failures
       }),
   },

@@ -47,9 +47,8 @@
 // where the width ends.
 import { duration, fit } from "@dotfiles/opencode-subagents/line"
 import { modelID } from "@dotfiles/opencode-subagents/model"
-import type { Call, Message, Part } from "@dotfiles/opencode-subagents/family"
 import { live, type Row, type State, type Wait } from "@dotfiles/opencode-subagents/subagent-row"
-import { Array as Arr, Match, Option, Schema } from "effect"
+import { Array as Arr, Match, Option } from "effect"
 
 export const STAGES = ["implement", "verify", "landed"] as const
 export type Stage = (typeof STAGES)[number]
@@ -90,56 +89,8 @@ export const stageOfRole = (role: string): Stage =>
 /** A workspace a land pushed, and when the land ended. */
 export type Land = { readonly path: string; readonly at: number }
 
-/** The tools whose land pushes workspaces: orchestrate's, and the work plugin's (and its alias). */
-const LAND_TOOLS: ReadonlyArray<string> = ["orchestrate", "work", "rift"]
-const Landed = Schema.Struct({ action: Schema.Literal("land"), landed: Schema.Array(Schema.Struct({ path: Schema.String })) })
-const decodeLanded = Schema.decodeUnknownOption(Landed)
-
-const partsOf = (message: Message): ReadonlyArray<Part> => {
-  if (message.type !== "assistant") return []
-  return message.parts
-}
-const callOf = (part: Part): ReadonlyArray<Call> => {
-  if (part.type !== "call") return []
-  return [part]
-}
-/**
- * A call and the calls a kernel cell made in it, in order. An inner call carries no time of its own, so it takes its
- * kernel call's end: the land ended by then, and that is after any agent that ended before the cell's land.
- */
-const withInner = (call: Call): ReadonlyArray<Call> => [
-  call,
-  ...Option.getOrElse(Option.fromUndefinedOr(call.calls), () => []).flatMap((inner) => withInner({ ...inner, completed: inner.completed ?? call.completed })),
-]
-
-/** The completed calls among `messages`, kernel cells' inner calls too, of one of `tools`. */
-const completedOf = (messages: ReadonlyArray<Message>, tools: ReadonlyArray<string>): ReadonlyArray<Call> =>
-  messages
-    .flatMap(partsOf)
-    .flatMap(callOf)
-    .flatMap(withInner)
-    .filter((call) => call.status === "completed" && tools.includes(call.tool))
-
-/** The workspaces the lands among `messages` (the root session's) pushed: each completed land call's metadata. */
-export function landsOf(messages: ReadonlyArray<Message>): ReadonlyArray<Land> {
-  return completedOf(messages, LAND_TOOLS)
-    .flatMap((call) =>
-      Option.match(decodeLanded(call.metadata), {
-        onNone: () => [],
-        onSome: (landed) => landed.landed.map((each) => ({ path: each.path, at: Option.getOrElse(Option.fromUndefinedOr(call.completed), () => 0) })),
-      }),
-    )
-}
-
 /** A candidate batch a verify built, and the units it covers. */
 export type Batch = { readonly batch: string; readonly units: ReadonlyArray<string> }
-const Verified = Schema.Struct({ action: Schema.Literal("verify"), batch: Schema.String, units: Schema.Array(Schema.String) })
-const decodeVerified = Schema.decodeUnknownOption(Verified)
-
-/** The candidate batches the verifies among `messages` (the root session's) built: each completed verify call's metadata. */
-export function batchesOf(messages: ReadonlyArray<Message>): ReadonlyArray<Batch> {
-  return completedOf(messages, ["orchestrate"]).flatMap((call) => Option.toArray(Option.map(decodeVerified(call.metadata), ({ batch, units }): Batch => ({ batch, units }))))
-}
 
 /** A path without its trailing slashes. */
 const bare = (path: string) => path.replace(/\/+$/, "")

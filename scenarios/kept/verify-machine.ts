@@ -13,7 +13,8 @@
 // that waits for the scenario's release file, then says its hand-back line.
 import { Clock, Config, Effect, FileSystem, Option, Schema } from "effect"
 import { laneNote, lanePathOf } from "../../mods/orchestrate/tools.ts"
-import { batchesOf, landsOf, shownUnits, textOf, unitColumns, unitLine, unitsOf } from "../../mods/prime/units.ts"
+import { recordOf } from "../../decider/dock-record.ts"
+import { shownUnits, textOf, unitColumns, unitLine, unitsOf } from "../../mods/prime/units.ts"
 import { read, type Reads, type SessionInfo } from "../../mods/subagents/opencode/view.ts"
 import { subagents } from "../../mods/subagents/subagent-row.ts"
 import { cell, context, followed, keptOf, kernelCall, printed, prompt, quote, session, until } from "../runner/drive.ts"
@@ -21,7 +22,7 @@ import { outcomeOf, type Scenario, ScenarioFailed, Scratch } from "../runner/sce
 import { exec, type Server, SIM_OPUS } from "../runner/server.ts"
 import type { ChildProcessSpawner } from "effect/process"
 
-const COVERS = ["mods/orchestrate/", "cmd/orchestrate/", "mods/prime/units.ts", "mods/prime/tui/live.tsx", "mods/kernel/operations.ts", "mods/subagents/", "scenarios/kept/verify-machine.ts"]
+const COVERS = ["mods/orchestrate/", "cmd/orchestrate/", "mods/prime/units.ts", "mods/prime/tui/live.tsx", "decider/dock-record.ts", "mods/kernel/operations.ts", "mods/subagents/", "scenarios/kept/verify-machine.ts"]
 const WIDTH = 140
 /** The messages a TUI opened now holds of a session: the newest page the host's client reads on open (its messagePageLimit). */
 const REOPENED_PAGE = 20
@@ -34,6 +35,7 @@ const Listed = Schema.Struct({
   agent: Schema.optionalKey(Schema.String),
   outcome: Schema.optionalKey(Schema.String),
   time: Schema.optionalKey(Schema.Struct({ created: Schema.Number, busy: Schema.optionalKey(Schema.Number), idle: Schema.optionalKey(Schema.Number), updated: Schema.optionalKey(Schema.Number) })),
+  metadata: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
 })
 const decodeSessions = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({ data: Schema.Array(Listed) })))
 const decodeActive = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({ data: Schema.Record(Schema.String, Schema.Json) })))
@@ -242,8 +244,9 @@ const dockOf = (m: Machine, opened: Opened = "open") =>
     }
     const read_ = read(reads, m.root)
     const rows = subagents(read_, m.root)
-    const rootMessages = Option.getOrElse(Option.map(Option.fromUndefinedOr(read_.sessions.find((each) => each.id === m.root)), (each) => each.messages), () => [])
-    const units = unitsOf(rows, landsOf(rootMessages), yield* Clock.currentTimeMillis, batchesOf(rootMessages))
+    // The root's dock record, as the TUI reads it from the root session (mods/prime/tui/live.tsx).
+    const record = recordOf(Option.fromUndefinedOr(byId.get(m.root)))
+    const units = unitsOf(rows, record.lands, yield* Clock.currentTimeMillis, record.batches)
     const all = shownUnits(units, true)
     const cols = unitColumns(all, WIDTH)
     const line = (unit: (typeof all)[number]) => textOf(unitLine(unit, WIDTH, cols, Option.none())).trim()

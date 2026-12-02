@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test"
 import type { Row } from "@dotfiles/opencode-subagents/subagent-row"
 import { Option } from "effect"
 import { windowed } from "./rows.ts"
-import { landsOf, MARKS, namedOf, shownUnits, toneOf, TRACK_WIDTH, textOf, unitColumns, unitLine, unitsOf, type Unit } from "./units.ts"
+import { MARKS, namedOf, shownUnits, toneOf, TRACK_WIDTH, textOf, unitColumns, unitLine, unitsOf, type Unit } from "./units.ts"
 
 const NOW = 10_000_000
 const row = (id: string, role: string, unit: string, state: Row["state"], extra: Partial<Row> = {}): Row => ({ id, depth: 0, role, tone: "other", unit, state, update: `${id} says`, ...extra })
@@ -80,16 +80,6 @@ describe("a unit's stage", () => {
   test("a done unit's row: its last mark filled, the word done", () => {
     const sweep = units[1]!
     expect(textOf(unitLine(sweep, 80, unitColumns([sweep], 80), Option.none()))).toBe("sweep  ●──○──○  done       1m 00s  e says")
-  })
-
-  test("a land reads from the root's completed land calls' metadata, kernel calls too", () => {
-    const call = (status: "completed" | "error", metadata: Readonly<Record<string, string | ReadonlyArray<{ readonly path: string; readonly head: string }>>>) => ({ type: "call" as const, tool: "orchestrate", status, input: {}, metadata, completed: 7 })
-    const lands = landsOf([
-      { type: "assistant", parts: [call("completed", { action: "land", landed: [{ path: LANE, head: "abc" }] }), call("error", { action: "land", landed: [{ path: "/x", head: "d" }] })] },
-      // A cell's land, as the kernel keeps it (mods/kernel/operations.ts): no time of its own, so its kernel call's end.
-      { type: "assistant", parts: [{ ...call("completed", { action: "status" }), tool: "kernel", completed: 9, calls: [{ type: "call", tool: "work", status: "completed", input: {}, metadata: { action: "land", landed: [{ path: "/y" }] } }] }] },
-    ])
-    expect(lands).toEqual([{ path: LANE, at: 7 }, { path: "/y", at: 9 }])
   })
 })
 

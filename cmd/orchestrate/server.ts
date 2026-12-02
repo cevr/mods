@@ -120,11 +120,12 @@
  * provider's pace, here and on the owner's other hosts, until its spend shows
  * in a reading.
  */
+import * as DockRecord from "@dotfiles/decider/dock-record"
 import { formatNotificationTime } from "@dotfiles/decider/notification-time"
 import * as TuiDirs from "@dotfiles/decider/tui-dirs"
 import { dirname, join } from "node:path"
 import { Agent, Plugin, Tool } from "@opencode/plugin/effect"
-import { Array as Arr, Cause, Clock, Context, DateTime, Effect, type Fiber, FileSystem, Layer, Match, Option, Path, Predicate, Schema, SchemaGetter, type Scope, Stream } from "effect"
+import { Array as Arr, Cause, Clock, Context, DateTime, Effect, type Fiber, FileSystem, Layer, Match, Option, Path, Predicate, Schema, SchemaGetter, type Scope, Semaphore, Stream } from "effect"
 import type { ChildProcessSpawner } from "effect/process"
 import { DIGEST, DigestLog } from "@dotfiles/opencode-digest/event"
 import * as Relay from "@dotfiles/opencode-digest/relay"
@@ -884,6 +885,21 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
       // What the host's files say of a reason's referent: a receipt, a declared invariant's document (reasons.ts).
       const evidence = Context.get(recordServices, Evidence)
       const warnRecord = (title: Printable, detail: Printable) => Effect.logWarning(title, detail)
+      // The session's dock record (decider/dock-record.ts), one change at a time: the dock reads a unit's verify and
+      // landed stages from it, whenever its TUI opened. A record that could not be written fails nothing.
+      const dockLock = yield* Semaphore.make(1)
+      const dockRecorded = (sessionID: string, change: DockRecord.DockChange) =>
+        dockLock.withPermits(1)(
+          Effect.fromOption(latchChild(sessionID)).pipe(
+            Effect.flatMap((id) =>
+              ctx.session.get({ sessionID: id }).pipe(
+                Effect.flatMap((session) => ctx.session.update({ sessionID: id, metadata: DockRecord.metadataWith(Option.getOrElse(Option.fromUndefinedOr(session.metadata), () => ({})), change) })),
+              ),
+            ),
+            Effect.asVoid,
+            Effect.catchCause((cause) => Effect.logWarning("orchestrate: the dock record was not written", Cause.pretty(cause))),
+          ),
+        )
       const recordFailure = (cause: Cause.Cause<Printable>) => Effect.fail(failureText(cause))
       const recordProblem = <A, B, R>(work: Effect.Effect<A, Printable, R>, report: (why: Printable) => Effect.Effect<B>) =>
         Effect.catchCause(work, (cause) => {
@@ -1540,7 +1556,8 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
           yield* Effect.forEach(Option.toArray(file), (path) => runFiles.write(path, Tools.candidateBatchText(batch)), { discard: true }).pipe(
             Effect.catchTag("RunFileUnwritten", (unwritten) => failWith(`orchestrate: verify ${name}: the batch file ${unwritten.path} could not be written: ${unwritten.message}`)),
           )
-          // Its metadata names the batch and the units it covers: the dock shows the batch's verifier on those units' rows.
+          // The record and its metadata name the batch and the units it covers: the dock shows the batch's verifier on those units' rows.
+          yield* dockRecorded(sessionID, DockRecord.DockChange.cases.Verified.make({ batch: { batch: name, units: batchUnits.map((each) => each.unit) } }))
           return {
             text: Tools.candidateVerifyAnswer(batch, file, { ...lane, head: candidateHead }, made, Option.match(asked, { onNone: () => "origin" as const, onSome: () => "given" as const })),
             pushed: { batch: name, units: batchUnits.map((each) => each.unit) },
@@ -1590,7 +1607,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
       /**
        * A land: the units resolved to their Rifts from the run tables and the Rift list, landed by the rift plugin's
        * land. Its answer's metadata names what it pushed and each workspace's merged head, as the work tool's land does
-       * (`{ pushed, landed }`): the dock reads a unit landed from it (mods/prime/units.ts `landsOf`).
+       * (`{ pushed, landed }`): the plugin records its lands in the root's dock record (`dockRecorded`), where the dock reads a unit landed.
        */
       const land = (input: Tools.OrchestrateInput, sessionID: string) =>
         Effect.gen(function* () {
@@ -1697,14 +1714,19 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
        * at once; then one pass, where git's ancestry alone decides landed. A workspace no commitment recorded claims
        * nothing, and the same event again claims nothing new. A record that refuses is logged and fails no land.
        */
-      const landRecorded = (sessionID: string, by: string, landed: ReadonlyArray<Commitments.LandedLane>) => recordProblem(
+      const landRecorded = (sessionID: string, by: string, landed: ReadonlyArray<Commitments.LandedLane>) => Effect.andThen(
+        Effect.flatMap(Clock.currentTimeMillis, (at) =>
+          Effect.when(dockRecorded(sessionID, DockRecord.DockChange.cases.Landed.make({ lands: landed.map((lane) => ({ path: lane.path, at })) })), Effect.succeed(landed.length > 0)),
+        ),
+        recordProblem(
         Effect.gen(function* () {
           const actor: Actor = { id: by, role: "plugin" }
           const now = yield* Clock.currentTimeMillis
           const claims = Commitments.landClaimsOf(yield* commitments.read, landed)
           yield* Commitments.claimsRecorded(claims, by, sessionID, actor, now, (snapshot) => factsNow(sessionID, snapshot)).pipe(Effect.provideService(CommitmentRecord, commitments))
         }).pipe(Effect.mapError(Commitments.whyOf)),
-        (why) => warnRecord(printable("orchestrate: the land's claims were not recorded"), why),
+          (why) => warnRecord(printable("orchestrate: the land's claims were not recorded"), why),
+        ),
       )
       /** The status's pass: the claims standing weighed against git now; it claims nothing (`Commitments.passed`). */
       const passNow = (sessionID: string) => recordProblem(

@@ -413,6 +413,8 @@ const Body = Schema.Struct({
   model: Schema.optionalKey(Schema.Struct({ id: Schema.String, providerID: Schema.String, variant: Schema.optionalKey(Schema.String) })),
   /** An RPC's input. */
   input: Schema.optionalKey(Schema.Unknown),
+  /** A session update's metadata. */
+  metadata: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
 })
 type Body = typeof Body.Type
 const decodeBody = Schema.decodeUnknownExit(Schema.fromJsonString(Body))
@@ -457,6 +459,7 @@ export const SERVED = [
   "session.switchAgent",
   "session.switchModel",
   "session.view",
+  "session.update",
   "session.revert.commit",
   "agent.list",
   "model.list",
@@ -516,6 +519,7 @@ export const EVENTS = [
   "session.agent.selected",
   "session.model.selected",
   "session.viewed",
+  "session.metadata.updated",
   "shell.created",
   "shell.exited",
   "experimental.job.updated",
@@ -1046,6 +1050,12 @@ export const make = (options: Options) => {
     ...Array.from(sessions.values()).filter((each) => each.parentID === sessionID).flatMap((each) => family(each.id)),
   ]
 
+  /** As core's Session.setMetadata: the session holds `metadata`, all of it, and says so. */
+  const setMetadata = (info: SessionInfo, metadata: Readonly<Record<string, Schema.Json>>) => {
+    info.metadata = metadata
+    emit("session.metadata.updated", { sessionID: info.id, metadata })
+  }
+
   const view = (sessionID: string, info: SessionInfo, idle: number) => {
     // As core's Session.view: marks an idle the session has had, never past it and never back.
     const had = info.time.idle ?? -1
@@ -1240,6 +1250,14 @@ export const make = (options: Options) => {
         }),
       ),
     "session.view": ({ sessionID, body }) => Effect.succeed(withSession(sessionID, (info) => view(sessionID, info, body.idle ?? -1))),
+    // A session update, as far as the double keeps one: its metadata (a plugin's `session.update` comes this way).
+    "session.update": ({ sessionID, body }) =>
+      Effect.succeed(
+        withSession(sessionID, (info) => {
+          Option.map(Option.fromUndefinedOr(body.metadata), (metadata) => setMetadata(info, metadata))
+          return noContent()
+        }),
+      ),
     // The running shells; with `exited=true`, the ended ones too (server/src/handlers/shell.ts).
     "shell.list": ({ query }) =>
       Effect.succeed(json("shell.list", { location: catalogLocation, data: Array.from(shells.values()).filter((info) => info.status === "running" || query.get("exited") === "true") })),
@@ -1429,6 +1447,14 @@ export const make = (options: Options) => {
     broken: (): ReadonlyArray<string> => broken,
     events: (): ReadonlyArray<string> => events,
     running: (sessionID: string) => running.has(sessionID),
+    /**
+     * Changes a session's metadata as a plugin's `session.update` does (`change` given what it holds and the server's
+     * now): the server holds the new one and tells the TUI.
+     */
+    updateMetadata: (sessionID: string, change: (metadata: Readonly<Record<string, Schema.Json>>, at: number) => Readonly<Record<string, Schema.Json>>) => {
+      const info = sessions.get(sessionID)
+      if (info) setMetadata(info, change(Option.getOrElse(Option.fromUndefinedOr(info.metadata), () => ({})), now()))
+    },
     /** The child sessions of `sessionID`, oldest first. */
     children: (sessionID: string) => Array.from(sessions.values()).filter((each) => each.parentID === sessionID).map((each) => each.id),
     messages: (sessionID: string): ReadonlyArray<Message> => list(sessionID),

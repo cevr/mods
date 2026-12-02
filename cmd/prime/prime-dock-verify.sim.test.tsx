@@ -1,10 +1,12 @@
 // @reads all
 // @reads-reason native TUI plugin loader reads at sim-tui/app.ts: createAppFixture({
 // The dock shows a candidate batch's verifier on the units it verifies (verify-before-land), on the simulated TUI
-// (sim-tui/): the root's orchestrate verify call names the batch and its units in its metadata, and the verifier,
+// (sim-tui/): the root's orchestrate verify records the batch and its units in the root's dock record (the plugin's
+// write to the session's metadata, decider/dock-record.ts, played here as the server tells it), and the verifier,
 // described for the batch (`verifier batch-u-<sha> r1`), works those units' own rows. Unit u goes implement → verify
 // → implement → verify → landed on its own row, visible at each point (the landed one under ctrl+o, as every finished
 // unit), and no row is named for its batch; a batch of two units marks both at verify.
+import { DockChange, metadataWith } from "../../decider/dock-record.ts"
 import { Effect, Option } from "effect"
 import * as App from "../../sim-tui/app.ts"
 import { called, MODEL_REF, type Model, stall, subagent, text } from "../../sim-tui/server.ts"
@@ -24,6 +26,8 @@ const OK = "On it."
 /** One step of the run: the root's prompt, the calls it makes (a verify or land first), the agent it starts. */
 type Phase = {
   readonly prompt: string
+  /** What the phase's call records in the root's dock record, given the server's now. */
+  readonly records?: (at: number) => DockChange
   readonly call: ReadonlyArray<Parameters<typeof called>[0]>
   readonly agents: ReadonlyArray<{ readonly id: string; readonly agent: string; readonly description: string; readonly brief: string; readonly says: string }>
 }
@@ -34,13 +38,15 @@ const verifyCall = (id: string, batch: string, units: ReadonlyArray<string>) => 
   output: `orchestrate: verify ${batch}: candidate.`,
   metadata: { action: "verify", batch, units: [...units] },
 })
+const verified = (batch: string, units: ReadonlyArray<string>): DockChange => DockChange.cases.Verified.make({ batch: { batch, units } })
 const PHASES: ReadonlyArray<Phase> = [
   { prompt: "Implement u.", call: [], agents: [{ id: "call_i1", agent: "implementor", description: `implementor u r1 — the work (lane: ${LANE_U})`, brief: "Brief I1.", says: "writing u r1" }] },
-  { prompt: "Verify u.", call: [verifyCall("call_v1", BATCH_1, ["u"])], agents: [{ id: "call_r1", agent: "verifier", description: `verifier ${BATCH_1} r1`, brief: "Brief R1.", says: "checking u r1" }] },
+  { prompt: "Verify u.", records: () => verified(BATCH_1, ["u"]), call: [verifyCall("call_v1", BATCH_1, ["u"])], agents: [{ id: "call_r1", agent: "verifier", description: `verifier ${BATCH_1} r1`, brief: "Brief R1.", says: "checking u r1" }] },
   { prompt: "Implement u again.", call: [], agents: [{ id: "call_i2", agent: "implementor", description: `implementor u r2 — the fix (lane: ${LANE_U})`, brief: "Brief I2.", says: "writing u r2" }] },
-  { prompt: "Verify u again.", call: [verifyCall("call_v2", BATCH_2, ["u"])], agents: [{ id: "call_r2", agent: "verifier", description: `verifier ${BATCH_2} r1`, brief: "Brief R2.", says: "checking u r2" }] },
+  { prompt: "Verify u again.", records: () => verified(BATCH_2, ["u"]), call: [verifyCall("call_v2", BATCH_2, ["u"])], agents: [{ id: "call_r2", agent: "verifier", description: `verifier ${BATCH_2} r1`, brief: "Brief R2.", says: "checking u r2" }] },
   {
     prompt: "Land u.",
+    records: (at) => DockChange.cases.Landed.make({ lands: [{ path: LANE_U, at }] }),
     call: [{ id: "call_land", tool: "orchestrate", input: { action: "land", units: ["u"] }, output: "Landed 1 workspace(s) as one push.", metadata: { action: "land", pushed: "abc1234", landed: [{ path: LANE_U, head: "abc1234" }] } }],
     agents: [],
   },
@@ -52,7 +58,7 @@ const PHASES: ReadonlyArray<Phase> = [
       { id: "call_iw", agent: "implementor", description: "implementor w r1 — w (lane: /w/.work/mods/w)", brief: "Brief IW.", says: "writing w" },
     ],
   },
-  { prompt: "Verify v and w.", call: [verifyCall("call_vp", PAIR, ["v", "w"])], agents: [{ id: "call_rp", agent: "verifier", description: `verifier ${PAIR} r1`, brief: "Brief RP.", says: "checking the pair" }] },
+  { prompt: "Verify v and w.", records: () => verified(PAIR, ["v", "w"]), call: [verifyCall("call_vp", PAIR, ["v", "w"])], agents: [{ id: "call_rp", agent: "verifier", description: `verifier ${PAIR} r1`, brief: "Brief RP.", says: "checking the pair" }] },
 ]
 const AGENTS = PHASES.flatMap((phase) => phase.agents)
 
@@ -84,10 +90,17 @@ const play = (seed: number) =>
       const shots = new Map<Name, ReadonlyArray<string>>()
       const save = (name: Name) => Effect.sync(() => void shots.set(name, tui.text()))
       /** The root's prompt, then the frame once its agents say what they do. */
-      const step = (prompt: string, says: ReadonlyArray<string>, name: Name) =>
+      /** The prompt typed and sent, its phase's dock record written first, as the plugin writes it during the call. */
+      const send = (prompt: string) =>
         Effect.gen(function* () {
+          const records = PHASES.find((each) => each.prompt === prompt)?.records
+          if (records) tui.server.updateMetadata(tui.sessionID, (metadata, at) => metadataWith(metadata, records(at)))
           yield* tui.type(prompt)
           yield* tui.press({ name: "enter" })
+        })
+      const step = (prompt: string, says: ReadonlyArray<string>, name: Name) =>
+        Effect.gen(function* () {
+          yield* send(prompt)
           yield* tui.until(prompt, (frame) => says.every((said) => has(said)(frame)))
           yield* save(name)
         })
@@ -104,8 +117,7 @@ const play = (seed: number) =>
       yield* endAll
       yield* step("Verify u again.", ["checking u r2"], "verify-2")
       yield* endAll
-      yield* tui.type("Land u.")
-      yield* tui.press({ name: "enter" })
+      yield* send("Land u.")
       yield* tui.until("landed", has(OK))
       yield* step("Implement v and w.", ["writing v", "writing w"], "pair")
       yield* endAll

@@ -8,17 +8,18 @@
 // terminal (rows.ts, `compact`) draws none until the dock's caret goes down into
 // them (dock.ts, `opened`); resized back, they return. Past six rows the wheel
 // over them scrolls them in place, the count line under them saying where they are.
+import { recordOf } from "@dotfiles/decider/dock-record"
 import { rowOf, type PaneWorkerView } from "@dotfiles/opencode-pane-agent/worker"
 import { keptMemo } from "@dotfiles/opencode-subagents/solid/kept"
 import { subagents } from "@dotfiles/opencode-subagents/subagent-row"
 import type { BoxRenderable, MouseEvent, RGBA } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
-import { Array as Arr, Match, Option } from "effect"
+import { Match, Option } from "effect"
 import { createEffect, createMemo, createSignal, Index, on, onCleanup, Show, type Accessor } from "solid-js"
 import { wholeSecond } from "../clock.ts"
 import { follow, position } from "../dock.ts"
 import { CAP, countLine, scrolled, windowed } from "../rows.ts"
-import { batchesOf, hidden, landsOf, shownUnits, toneOf, unitColumns, unitLine, unitsOf, type StateTone, type Unit, type UnitColumns, type UnitKind, type UnitSegment } from "../units.ts"
+import { hidden, shownUnits, toneOf, unitColumns, unitLine, unitsOf, type StateTone, type Unit, type UnitColumns, type UnitKind, type UnitSegment } from "../units.ts"
 import { useNow } from "./clock.ts"
 import { FootLine, type DockFoot } from "./dock.tsx"
 import { Words } from "./words.tsx"
@@ -50,12 +51,13 @@ export function SubagentRows(props: { host: Host; sessionID: string; child: bool
   const paneWorkers = props.host.paneAgents(() => Option.some(props.sessionID))
   const paneById = createMemo(() => new Map(paneWorkers().map((worker) => [worker.id, worker] as const)))
   const family = createMemo(() => props.host.subagents(props.sessionID))
-  // Every subagent, live or not: a unit with none live stays at its last stage, and its land is read from the root's calls.
+  // Every subagent, live or not: a unit with none live stays at its last stage, and its land is read from the root's dock record.
   const all = createMemo(() => [...subagents(family(), family().root), ...paneWorkers().map(rowOf)])
-  const rootMessages = createMemo(() => Option.getOrElse(Option.map(Arr.findFirst(family().sessions, (session) => session.id === family().root), (root) => root.messages), () => []))
-  const lands = createMemo(() => landsOf(rootMessages()))
-  // The candidate batches the root's verifies built: a batch's verifier shows on its units' rows.
-  const batches = createMemo(() => batchesOf(rootMessages()))
+  // The root's dock record (decider/dock-record.ts): the workspaces its lands pushed, and the candidate batches its
+  // verifies built, a batch's verifier shown on its units' rows. The session holds it, so a TUI opened later reads it too.
+  const record = createMemo(() => recordOf(Option.fromUndefinedOr(props.host.session(family().root))))
+  const lands = () => record().lands
+  const batches = () => record().batches
   // The clock ticks while a unit is live, and settles once none is. It follows a signal set after both exist: Solid
   // may run useNow's effect at once, before a later `const` is initialised.
   const [active, setActive] = createSignal(false)
