@@ -32,7 +32,7 @@
  */
 import { Plugin, Tool } from "@opencode/plugin/effect"
 
-import { Context, Effect, Layer, Option, Schema } from "effect"
+import { Context, Effect, Layer, Option, Ref, Schema, Stream } from "effect"
 import { LIMITS } from "@dotfiles/opencode-memory/digest"
 import * as Model from "@dotfiles/opencode-memory/model"
 import {
@@ -169,7 +169,13 @@ export const make = (externals: (ctx: Plugin.Context, options: Options) => Layer
       })
 
       // Retention: off, no pass runs and nothing is removed (./retention.ts).
-      if (options.retention) yield* Effect.forkScoped(RetentionWiring.loop(settings, options.retentionEveryMs, retention))
+      // Retention ends when the server begins to shut down: its markers' sources close first, and no pass starts after.
+      const closing = yield* Ref.make(false)
+      if (options.retention) {
+        yield* Effect.forkScoped(RetentionWiring.stopSignal.pipe(Effect.andThen(Ref.set(closing, true))))
+        yield* Effect.forkScoped(ctx.event.subscribe({ types: ["location.shutdown"] }).pipe(Stream.take(1), Stream.runForEach(() => Ref.set(closing, true))))
+        yield* Effect.forkScoped(RetentionWiring.loop(settings, options.retentionEveryMs, retention, Ref.get(closing)))
+      }
 
       // The fork's session search and read, narrowed (./recall.ts): present only while the host's sqlite_fts flag is on.
       yield* Recall.register(ctx, idOf, options.host, (sessionID) => ledger.removedAt(sessionID).pipe(Effect.orElseSucceed(() => Option.none<number>())))

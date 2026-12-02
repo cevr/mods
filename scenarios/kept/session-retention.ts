@@ -5,7 +5,8 @@
 // Switched off, nothing goes and no pass logs; the dry run counts what would go. Switched on (a pass every 2 s, one
 // tree each), the old trees go by the host's remove, a restart after the first pass and the next server finishes
 // the rest, the rest stay, every summary line matches, and a read of a removed session says retention removed it.
-// While a server shuts down its neighbours' markers cannot be read, so its last passes keep every tree (protected).
+// A server that begins to shut down starts no pass. Last, keeping only seconds, a quiet root goes while the root of a
+// working agy subagent and a root holding a monitor stay.
 // Stopped again, it reports what the store holds: the removed sessions' search index rows, and the file's size, pages
 // and free pages before and after (the fork never vacuums: auto_vacuum and the freed pages are reported, not changed).
 import { Database } from "bun:sqlite"
@@ -15,6 +16,8 @@ import { outcomeOf, type Scenario, ScenarioFailed, Scratch } from "../runner/sce
 import { DEFAULT_KNOBS, RETENTION_EVERY_MS, type Server } from "../runner/server.ts"
 
 const DAY_MS = 86_400_000
+/** How long the live-work phase keeps a quiet tree, seconds. */
+const SECONDS_KEPT = 15
 /** About 60 KB of text per prompted root, under the index's 64 KB a column, so each one weighs on the file. */
 const FILLER = Arr.makeBy(6000, (i) => `word${i % 997}`).join(" ")
 const LINE = /memory retention: removed (\d+) trees \((\d+) sessions\), (\d+) protected, (\d+) failed, (\d+) waiting/g
@@ -98,6 +101,17 @@ const measure = (file: string, ids: ReadonlyArray<string>) =>
   })
 
 const sum = (rows: ReadonlyArray<ReadonlyArray<number>>, column: number) => rows.reduce((total, row) => total + (row[column] ?? 0), 0)
+/** The most pass lines one server run logged after its shutdown started: a pass already running may finish, none starts. */
+const afterShutdown = (logs: string) => {
+  const events = [...logs.matchAll(/run=(\w+) message="(shutdown started|memory retention: [^"]*)"/g)].map((match) => ({ run: match[1] ?? "", what: match[2] ?? "" }))
+  const stopped = new Set<string>()
+  const late: Array<string> = []
+  for (const event of events) {
+    if (event.what === "shutdown started") stopped.add(event.run)
+    else if (stopped.has(event.run)) late.push(event.run)
+  }
+  return Math.max(0, ...[...new Set(late)].map((run) => late.filter((each) => each === run).length))
+}
 const linesOf = (logs: string) => [...logs.matchAll(LINE)].map((match) => match.slice(1, 6).map(Number))
 
 export const sessionRetention: Scenario = {
@@ -176,6 +190,19 @@ export const sessionRetention: Scenario = {
       local(Effect.flatMap(measure(file, [...removed, ...kept]), (seen) => Ref.set(measured, Option.some(seen)))),
     )
     const after = yield* Ref.get(measured)
+
+    // Live work keeps a tree whatever its age: retention keeping seconds, a root whose agy subagent still works and a
+    // root holding a monitor stay while a quiet root made beside them goes.
+    yield* server.restart({ ...DEFAULT_KNOBS, retention: true, retentionDays: SECONDS_KEPT / 86_400 })
+    const watched = yield* session(server)
+    const monitor = yield* cell(server, watched, printed("MON", 'tools.monitor({ command: "false", intervalSeconds: 600, timeoutSeconds: 3600, note: "never done" }).then((r) => JSON.stringify(r))'), "MON")
+    const external = yield* session(server)
+    const started = yield* cell(server, external, printed("AGY", `tools.subagent({ agent: "agy", description: "hang (lane: ${server.project})", prompt: "HANG 1" }).then((h) => h.sessionID)`), "AGY", 90_000)
+    const worker = Option.getOrElse(started, () => "")
+    const quietRoot = yield* prompted(server, "QUIET_SAID")
+    const quietGone = yield* until(exists(server, quietRoot), (found) => !found, 120_000)
+    const liveWork = yield* Effect.forEach([watched, external, worker], (id) => exists(server, id))
+    yield* cell(server, external, printed("STOP", `tools.subagent.handle("${worker}").then((h) => h.stop()).then(() => "ok", (e) => "ERR " + e.message)`), "STOP", 60_000)
     const report = (label: string, seen: Option.Option<Measure>) =>
       Option.match(seen, {
         onNone: () => `${label}: not measured`,
@@ -185,8 +212,10 @@ export const sessionRetention: Scenario = {
     const indexBefore = Option.match(before, { onNone: () => 0, onSome: (m) => removed.reduce((total, id) => total + (m.rows.get(id) ?? 0), 0) })
     const indexKept = Option.match(after, { onNone: () => 0, onSome: (m) => kept.reduce((total, id) => total + (m.rows.get(id) ?? 0), 0) })
 
+    const late = afterShutdown(yield* server.logs)
     return outcomeOf(
       [
+        [late <= 1, `no pass starts after its server's shutdown started (at most ${late} finished after it in one run)`],
         [question.pipe(Option.exists((text) => text.includes("q1"))), `the asked root holds an open question (${Option.getOrElse(question, () => "none").slice(0, 120)})`],
         [quiet.held, "switched off, nothing is removed and no pass logs for three pass periods"],
         [dry.includes("Would remove now: 4 trees, 6 sessions") && dry.includes("Kept though old: 1 trees") && dry.includes("off"), `the dry run counts 4 trees, 6 sessions, 1 kept, and says retention is off (${dry.slice(0, 300)})`],
@@ -198,6 +227,10 @@ export const sessionRetention: Scenario = {
           `every pass logged one summary line of counts: 4 trees, 6 sessions, 0 failed over ${rows.length} passes (${allLines.slice(0, 3).join(" | ")})`,
         ],
         [recalled.startsWith("ERR") && recalled.includes("removed by retention on"), `a read of a removed session says retention removed it (${recalled.slice(0, 200)})`],
+        [
+          quietGone.held && worker.startsWith("ses_") && liveWork.every(Boolean),
+          `kept for ${SECONDS_KEPT} s, a quiet root went while the root of a working agy subagent, that subagent and a root holding a monitor stayed (${liveWork.join(", ")}; ${Option.getOrElse(monitor, () => "no monitor").slice(0, 80)})`,
+        ],
         [indexBefore > 0 && indexLeft === 0 && indexKept > 0, `the removed sessions' search index rows went with them (${indexBefore} before, ${indexLeft} after; kept sessions hold ${indexKept})`],
       ],
       [report("store before", before), report("store after", after)],

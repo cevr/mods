@@ -25,6 +25,8 @@ export interface Knobs {
   readonly sessionSearch: boolean
   /** Memory's session retention (`RETENTION_ON`): off, as it ships; on, a pass every `RETENTION_EVERY_MS` of one tree. */
   readonly retention?: boolean
+  /** With retention on, the days it keeps (a fraction keeps seconds); absent, the plugin's 30. */
+  readonly retentionDays?: number
 }
 
 /** How often a scratch start with retention on runs a pass, ms; each pass removes one tree. */
@@ -117,7 +119,12 @@ const overrides = (name: string, places: Places, knobs: Knobs, tree: string, bun
     Match.when("leaf", () => ({ leaf: `${tree}/opencode/scenarios/fake-leaf-notes.sh`, bun, launcher: `${tree}/opencode/cmd/leaf/open.ts`, intervalMs: 500 })),
     Match.when("orchestrate", () => ({ log: `${places.root}/agents.jsonl` })),
     Match.when("memory", () =>
-      Bool.match(knobs.retention === true, { onTrue: () => ({ retention: true, retentionEveryMs: RETENTION_EVERY_MS, retentionTrees: 1 }), onFalse: () => ({}) }),
+      Bool.match(knobs.retention === true, { onTrue: () => ({
+          retention: true,
+          retentionEveryMs: RETENTION_EVERY_MS,
+          retentionTrees: 1,
+          ...Option.match(Option.fromNullishOr(knobs.retentionDays), { onNone: () => ({}), onSome: (retentionDays) => ({ retentionDays }) }),
+        }), onFalse: () => ({}) }),
     ),
     // The scratch has no Claude login: `anthropic` here is the scripted model (`SIM_OPUS`), placed unpooled.
     Match.when("pool", () => ({ providers: {} })),
