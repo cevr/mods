@@ -116,14 +116,11 @@ const lane = (m: Machine, unit: string) =>
     yield* fs.makeDirectory(`${m.run}/${unit}`, { recursive: true }).pipe(Effect.orDie)
     yield* fs.writeFileString(`${m.run}/${unit}/spec.md`, `# ${unit}\n`).pipe(Effect.orDie)
     const said = yield* orch(m, { action: "lane", unit })
-    return yield* Option.match(lanePathOf(said), {
-      onNone: () =>
-        Effect.andThen(
-          Effect.orDie(fs.writeFileString(`${m.evidence}/lane-${unit}.txt`, `${said}\n\n${yield* context(m.server, m.root)}`)),
-          Effect.fail(new ScenarioFailed({ step: `lane ${unit}`, reason: `no lane in its answer: ${m.evidence}/lane-${unit}.txt` })),
-        ),
-      onSome: Effect.succeed,
-    })
+    const path = lanePathOf(said)
+    if (Option.isSome(path)) return path.value
+    yield* Effect.orDie(fs.writeFileString(`${m.evidence}/lane-${unit}.txt`, `${said}\n\n${yield* context(m.server, m.root)}`))
+    return yield* new ScenarioFailed({ step: `lane ${unit}`, reason: `no lane in its answer: ${m.evidence}/lane-${unit}.txt` })
+  })
   })
 
 /** An agent held working until `release` exists, then saying `line`: its session. */
