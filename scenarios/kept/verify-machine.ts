@@ -121,7 +121,6 @@ const lane = (m: Machine, unit: string) =>
     yield* Effect.orDie(fs.writeFileString(`${m.evidence}/lane-${unit}.txt`, `${said}\n\n${yield* context(m.server, m.root)}`))
     return yield* new ScenarioFailed({ step: `lane ${unit}`, reason: `no lane in its answer: ${m.evidence}/lane-${unit}.txt` })
   })
-  })
 
 /** An agent held working until `release` exists, then saying `line`: its session. */
 const startHeld = (m: Machine, agent: string, description: string, release: string, line: string) =>
