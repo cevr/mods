@@ -55,6 +55,8 @@ export const agyUnread: Scenario = {
     // and says why.
     yield* server.restart({ ...DEFAULT_KNOBS, usage: "fails", label: "dark" })
     const again = yield* session(server)
+    // Before any start, the report gives the login's row too.
+    const early = yield* until(report(server, again), (text) => /agy \/ dark/.test(text), 30_000)
     const unread = started(yield* cell(server, again, printed("U1", START("u1")), "U1", 60_000))
     const logged = yield* until(Effect.map(server.logs, (logs) => told(logs, unread.id)), (lines) => lines.length > 0, 10_000)
     // The pool report gives the login's row, and why its usage is not read.
@@ -67,7 +69,8 @@ export const agyUnread: Scenario = {
       [logged.held && logged.value.length === 1 && /level=INFO/.test(logged.value[0] ?? ""), `the server logs it once at info (${logged.value.join(" | ").slice(0, 300)})`],
       [read.id.startsWith("ses_") && !/usage not read/.test(read.note + read.observed), `a start on a read login carries no such note (${read.text.slice(0, 200)})`],
       [told(logs, read.id).length === 0, "and no such log line"],
-      [row.held, `the pool report gives the login's row and why its usage is not read (${row.value.slice(0, 400)})`],
-    ])
+      [row.held, `the pool report gives the login's row and why its usage is not read (${row.value.slice(-300)})`],
+      [early.held, `before any start the pool report gives the login's row (${early.value.slice(-300)})`],
+    ], logs.split("\n").filter((line) => line.includes("PROBE")).slice(0, 40))
   }),
 }
