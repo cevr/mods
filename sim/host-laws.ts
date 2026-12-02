@@ -859,7 +859,7 @@ export const LAWS: ReadonlyArray<Law> = [
   },
   {
     name: LAW.archived,
-    operations: ["session.update", "event.subscribe", "session.list"],
+    operations: ["session.update", "event.subscribe", "session.list", "session.get"],
     // Questions forgets an archived session's questions: the owner archives it, from a client. Mail lists the
     // sessions it may deliver to with `archived: false`.
     check: (ctx, probe) =>
@@ -872,16 +872,22 @@ export const LAWS: ReadonlyArray<Law> = [
             .pipe(Stream.runForEach((event) => Effect.when(Ref.update(archived, (n) => n + 1), Effect.succeed(event.data.sessionID === session.id)))),
           { startImmediately: true },
         )
+        // `session.get` answers `time.archived` exactly while the session is archived (Session.Info,
+        // packages/schema/src/session.ts; the projector sets and clears `time_archived`). Leaf retires a review
+        // whose session is archived by it.
+        const archivedAt = ctx.session.get({ sessionID: session.id }).pipe(Effect.map((info) => Option.isSome(Option.fromUndefinedOr(info.time.archived))))
         // A plugin's update archives it (the fork's plugin host since upstream 3c019e9199); an update with no
         // `archived` leaves it be.
         yield* ctx.session.update({ sessionID: session.id, metadata: { kept: true } })
         yield* settle
         yield* ensure((yield* Ref.get(archived)) === 0, "an update naming no archived archived the session")
+        yield* ensure(!(yield* archivedAt), "get answers time.archived for a session not archived")
         yield* ctx.session.update({ sessionID: session.id, archived: true })
         yield* waitFor(
           Ref.get(archived).pipe(Effect.map((n) => n > 0)),
           "a plugin's update with archived: true published no session.archived",
         )
+        yield* waitFor(archivedAt, "get does not answer time.archived for the archived session")
         yield* probe.client({ action: "archive", sessionID: session.id })
         yield* ctx.session.update({ sessionID: session.id, archived: true })
         yield* settle
@@ -897,7 +903,7 @@ export const LAWS: ReadonlyArray<Law> = [
   },
   {
     name: LAW.unarchived,
-    operations: ["event.subscribe", "session.list"],
+    operations: ["event.subscribe", "session.list", "session.get"],
     // Wakes owes an archived session's parked letters again once a client brings it back (session.unarchived).
     check: (ctx, probe) =>
       Effect.gen(function* () {
@@ -915,6 +921,10 @@ export const LAWS: ReadonlyArray<Law> = [
         yield* waitFor(Ref.get(archived).pipe(Effect.map((n) => n > 0)), "the client's archive published no session.archived")
         yield* probe.client({ action: "unarchive", sessionID: session.id })
         yield* waitFor(Ref.get(unarchived).pipe(Effect.map((n) => n > 0)), "the client's unarchive published no session.unarchived")
+        yield* waitFor(
+          ctx.session.get({ sessionID: session.id }).pipe(Effect.map((info) => Option.isNone(Option.fromUndefinedOr(info.time.archived)))),
+          "get still answers time.archived for the unarchived session",
+        )
         yield* probe.client({ action: "unarchive", sessionID: session.id })
         yield* settle
         yield* ensure((yield* Ref.get(unarchived)) === 1, `unarchiving twice published session.unarchived ${yield* Ref.get(unarchived)} times`)
