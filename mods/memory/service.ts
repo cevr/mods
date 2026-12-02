@@ -100,7 +100,7 @@ export class RetentionHostFailed extends Schema.TaggedError<RetentionHostFailed>
  * - `session`: one, read again; none when it is gone.
  * - `tree`: a root and its descendants as the host has them now; empty when the root is gone.
  * - `guards`: the markers other plugins keep on the tree's sessions; a source that could not be read guards every one
- *   (`unread`), a plugin not loaded guards none.
+ *   (`unread`), and so does a plugin not active (still loading, or failed).
  * - `remove`: the host's own remove call (the TUI's delete), which takes the session's descendants with it.
  */
 export class RetentionHost extends Context.Service<

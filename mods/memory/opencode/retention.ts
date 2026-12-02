@@ -9,11 +9,12 @@
 // - gone: `session.get` fails with `Session.NotFoundError`.
 // - remove: `session.remove` (core session.ts `remove`: the HTTP `DELETE /api/session/:id` and the TUI's delete), which
 //   interrupts the session, cancels its jobs and deletes it and then its children.
-// - markers, through the context's `rpc(definition)` client, each only while its plugin is active (`plugin.list`):
+// - markers, through the context's `rpc(definition)` client, from plugins `plugin.list` lists active:
 //   the wakes' `pending` (alarms and monitors: wake; latches: latch, on the asking session and the held child) and
 //   `jobs` (a starting or running job), the questions' `open` (the asking session and the one a question is put to),
 //   the queue's `get` (an item not done: its session and the subagent it names), and orchestrate's `lost` on the
-//   root (a lost unit, lane or open commitment). A call that fails or times out guards every session of the tree.
+//   root (a lost unit, lane or open commitment). A call that fails or times out, or a neighbour not active (still
+//   loading after a start, or failed), guards every session of the tree: retention removes nothing it cannot vouch for.
 // - not read: a running shell a session started (the registry is the TUI's, `Session.shells`, not the plugin's); an
 //   idle session with one has been active within its shell's life.
 //
@@ -139,10 +140,13 @@ export const layer = <C>(host: Host<C>, callTimeout: Duration.Input = CALL_TIMEO
       Effect.mapError(failed(`read ${sessionID}`)),
     )
 
-  /** One source's marks, decoded; every session of the tree when it fails, none when its plugin is not active. */
+  /**
+   * One source's marks, decoded; every session of the tree when it fails or its plugin is not active: a plugin still
+   * loading after a start, or one that failed, may hold markers it cannot answer for yet.
+   */
   const source = <S extends Schema.Top>(active: ReadonlyArray<string>, plugin: string, tree: Pick<Tree, "ids">, schema: S, call: Effect.Effect<unknown, unknown>, marks: (answer: S["Type"]) => Marks) =>
     Option.match(Option.liftPredicate(plugin, (id) => active.includes(id)), {
-      onNone: () => Effect.succeed<Marks>([]),
+      onNone: () => Effect.succeed<Marks>(tree.ids.map((id) => [id, "unread"] as const)),
       onSome: () =>
         cut(call).pipe(
           Effect.flatMap((answer) => Schema.decodeUnknownEffect(schema)(answer)),

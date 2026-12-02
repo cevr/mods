@@ -1,6 +1,6 @@
 // RetentionHost over a stand-in of OpenCode's plugin context (retention.ts `layer`): a session's activity, running
 // and archived as the rule reads them; every page of the list; a tree level by level; the markers of each
-// neighbour on the tree's sessions only; a neighbour not loaded guards nothing, one that fails guards every session.
+// neighbour on the tree's sessions only; a neighbour not active (still loading, or failed) or failing guards every session.
 import { describe, expect } from "bun:test"
 import { DateTime, Effect, Option, Schema } from "effect"
 import { it } from "effect-bun-test"
@@ -91,13 +91,13 @@ describe("the OpenCode retention host", () => {
     )
   })
 
-  it.effect("guards nothing for a neighbour not loaded, and every session for one that fails", () => {
+  it.effect("guards every session for a neighbour not active yet, and for one that fails", () => {
     const tree = { root: "ses_r", ids: ["ses_r", "ses_a"] }
     const failing = hostOf([], { plugins: Effect.succeed([PLUGINS.queue]), queue: () => Effect.fail("down"), pending: () => Effect.die("never asked") })
     return Effect.gen(function* () {
       expect(Object.fromEntries(yield* read(failing, (retention) => retention.guards(tree)))).toEqual({ ses_r: ["unread"], ses_a: ["unread"] })
-      const quiet = hostOf([], { plugins: Effect.succeed([]), pending: () => Effect.die("never asked") })
-      expect((yield* read(quiet, (retention) => retention.guards(tree))).size).toBe(0)
+      const loading = hostOf([], { plugins: Effect.succeed([PLUGINS.wake, PLUGINS.queue, PLUGINS.orchestrate]), open: () => Effect.die("never asked") })
+      expect(Object.fromEntries(yield* read(loading, (retention) => retention.guards(tree)))).toEqual({ ses_r: ["unread"], ses_a: ["unread"] })
       const blind = hostOf([], { plugins: Effect.fail("no list") })
       expect(Object.fromEntries(yield* read(blind, (retention) => retention.guards(tree)))).toEqual({ ses_r: ["unread"], ses_a: ["unread"] })
     })
