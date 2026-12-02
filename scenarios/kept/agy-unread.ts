@@ -4,7 +4,7 @@
 import { Effect, Option, Schema } from "effect"
 import { cell, printed, session, until } from "../runner/drive.ts"
 import { outcomeOf, type Scenario, Scratch } from "../runner/scenario.ts"
-import { DEFAULT_KNOBS } from "../runner/server.ts"
+import { DEFAULT_KNOBS, type Server } from "../runner/server.ts"
 
 /** An agy start as its handle first reads it: its session, the answer's note and the observation's, as JSON. */
 const START = (name: string) =>
@@ -27,6 +27,15 @@ const started = (said: Option.Option<string>) => {
 
 const UNREAD = /agy: usage not read for login dark \(.*ECONNREFUSED.*\); started because no read login has room/
 
+/** The pool report, as its status gives it; each read under a mark of its own. */
+let reads = 0
+const report = (server: Server, id: string) =>
+  Effect.suspend(() => {
+    reads += 1
+    const mark = `POOL${reads}`
+    return Effect.map(cell(server, id, printed(mark, 'tools.pool_push({ action: "status" })'), mark), (said) => Option.getOrElse(said, () => ""))
+  })
+
 /** Server log lines that tell of a start on a not-read login, for `child`. */
 const told = (logs: string, child: string) => logs.split("\n").filter((line) => line.includes(child) && /usage not read/.test(line))
 
@@ -48,6 +57,8 @@ export const agyUnread: Scenario = {
     const again = yield* session(server)
     const unread = started(yield* cell(server, again, printed("U1", START("u1")), "U1", 60_000))
     const logged = yield* until(Effect.map(server.logs, (logs) => told(logs, unread.id)), (lines) => lines.length > 0, 10_000)
+    // The pool report gives the login's row, and why its usage is not read.
+    const row = yield* until(report(server, again), (text) => /agy \/ dark/.test(text) && /usage not read: .*ECONNREFUSED/.test(text), 30_000)
     const logs = yield* server.logs
     return outcomeOf([
       [unread.id.startsWith("ses_") && unread.error === "", `the start on the not-read login runs (${unread.text.slice(0, 200)})`],
@@ -56,6 +67,7 @@ export const agyUnread: Scenario = {
       [logged.held && logged.value.length === 1 && /level=INFO/.test(logged.value[0] ?? ""), `the server logs it once at info (${logged.value.join(" | ").slice(0, 300)})`],
       [read.id.startsWith("ses_") && !/usage not read/.test(read.note + read.observed), `a start on a read login carries no such note (${read.text.slice(0, 200)})`],
       [told(logs, read.id).length === 0, "and no such log line"],
+      [row.held, `the pool report gives the login's row and why its usage is not read (${row.value.slice(0, 400)})`],
     ])
   }),
 }
