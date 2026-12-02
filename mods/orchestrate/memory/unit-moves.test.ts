@@ -1,11 +1,11 @@
 // A unit's moves, verdicts and lands as the ledger's writes, applied to the memory ledger as the binary applies them.
 import { describe, expect } from "bun:test"
 import { Effect, Option } from "effect"
-import { effectTest } from "../../sim-tui/effect-test.ts"
-import { hangGuard } from "../../tests/hang-guard.ts"
-import * as MemoryLedgerStore from "./memory/ledger-store.ts"
-import { LedgerStore } from "./service.ts"
-import { dockUnitOf, landedWrites, laneRun, laneWrites, lawOf, moveWrites, runOfBatchFile, verdictWrites } from "./unit-moves.ts"
+import { effectTest } from "../../../sim-tui/effect-test.ts"
+import { hangGuard } from "../../../tests/hang-guard.ts"
+import * as MemoryLedgerStore from "./ledger-store.ts"
+import { LedgerStore } from "../service.ts"
+import { dockUnitOf, landedWrites, laneRun, laneWrites, lawOf, moveWrites, runOfBatchFile, verdictWrites } from "../unit-moves.ts"
 
 const WHERE = { repo: "dotfiles", host: "mac" }
 const DIR = "/w/tmp/orchestrate/run-a/u"
