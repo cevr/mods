@@ -98,12 +98,14 @@ describe("read", () => {
     expect(read(models, "root").sessions.map((session) => session.model)).toEqual([undefined, "claude-opus-5-5", "gpt-6.1-sol"])
   })
 
-  test("a step's variant follows its model after a colon; an agy worker's model is the one agy reported, else none", () => {
+  test("a step's variant follows its model after a colon; an agy worker's model is the one agy reported, else none, never the host's stand-in", () => {
+    // As the subagent tool and acp_agent leave an agy child: the host's stand-in model on the session and its steps, the
+    // acp-agent's runner marking it agy's on its first turn and adding the model once agy reports it.
     const models = reads({
       root: { info: { id: "root", time: { created: 0 } } },
       a: { info: { id: "a", parentID: "root", time: { created: 1 } }, messages: [{ type: "assistant", agent: "worker", model: { id: "claude-fable-5-2", providerID: "anthropic", variant: "medium" }, content: [] }] },
-      b: { info: { id: "b", parentID: "root", model: { id: "agy" }, metadata: { agy: true, agyModel: "gemini-4-neon-high" }, time: { created: 2 } } },
-      c: { info: { id: "c", parentID: "root", model: { id: "agy" }, metadata: { agy: true }, time: { created: 3 } } },
+      b: { info: { id: "b", parentID: "root", agent: "agy", model: { id: "sim-model", variant: "default" }, metadata: { agy: true, agyModel: "gemini-4-neon-high" }, time: { created: 2 } }, messages: [{ type: "assistant", agent: "agy", model: { id: "sim-model", providerID: "sim", variant: "default" }, content: [] }] },
+      c: { info: { id: "c", parentID: "root", agent: "agy", model: { id: "sim-model", variant: "default" }, metadata: { agy: true }, time: { created: 3 } }, messages: [{ type: "assistant", agent: "agy", model: { id: "sim-model", providerID: "sim", variant: "default" }, content: [] }] },
     })
     expect(read(models, "root").sessions.map((session) => `${session.id} ${session.model ?? "none"}`)).toEqual(["root none", "a claude-fable-5-2:medium", "b gemini-4-neon-high", "c none"])
   })

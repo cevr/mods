@@ -14,7 +14,8 @@
 // It writes, under SCENARIO_OUT: `file.txt` (the file the cell wrote, or
 // "missing"), `request.json` (the parent's last model request, which holds
 // its cell's answer), `final.txt` (the last frame), `left.txt` (the agy
-// processes left after the stops; empty expected) and `done.timeout.txt` when the run does not finish.
+// processes left after the stops; empty expected), `dock.txt` (each distinct dock row of the first child seen
+// while the run went on: its model cell is agy's, never the host's stand-in) and `done.timeout.txt` when the run does not finish.
 import { BunServices } from "@effect/platform-bun"
 import { Effect, FileSystem, Option, Path, Ref, Schedule, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
@@ -98,7 +99,7 @@ export default OpenCodeDriver.use(
       username: "Demo",
       plugins: [`${root}/cmd/kernel`, `${root}/cmd/orchestrate`, { package: `${root}/cmd/acp-agent`, options: { dir: acpDir, logins: loginsDir, agy: ["env", `FAKE_AGY_LOG=${out}/fake-agy.log`, "bun", `${root}/scenarios/fake-agy.ts`] } }],
     },
-    tuiConfig: { animations: false, tabs: { mode: "off" } },
+    tuiConfig: { animations: false, tabs: { mode: "off" }, plugins: [`${root}/cmd/prime`] },
     tui: { viewport: { cols: 120, rows: 40 } },
     llm: { settlementTimeout: 180_000 },
     project: { git: true, files: { "README.md": "agy subagent scenario\n" } },
@@ -109,6 +110,9 @@ export default OpenCodeDriver.use(
       const path = yield* Path.Path
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
       const last = yield* Ref.make("")
+      // The first child's dock rows (its description names its unit), each distinct one as it was drawn.
+      const rows = yield* Ref.make<ReadonlySet<string>>(new Set())
+      const seen = (frame: Frame) => Ref.update(rows, (was) => new Set([...was, ...text(frame).split("\n").filter((line) => line.includes("write the file") && line.includes("──")).map((line) => line.trim())]))
       // The fake agy's one login, `main`, signed in (the fake keeps its sign-in as a marker in its gemini dir).
       yield* fs.makeDirectory(path.join(loginsDir, "main", ".gemini", "antigravity-cli"), { recursive: true, mode: 0o700 })
       yield* fs.writeFileString(path.join(loginsDir, "main", ".gemini", "antigravity-cli", "fake-agy-signed-in"), "")
@@ -119,6 +123,7 @@ export default OpenCodeDriver.use(
       const log = path.join(directory, "..", "logs", "opencode", "log", "opencode-local.log")
       yield* ui.submit(ASK)
       yield* ui.capture().pipe(
+        Effect.tap(seen),
         Effect.flatMap((frame) => Effect.when(Effect.fail("pending"), Effect.succeed(!text(frame).includes(DONE)))),
         Effect.retry({ schedule: Schedule.spaced("100 millis"), times: Number(Option.getOrElse(env("ACP_WAIT_TICKS"), () => "1200")) }),
         Effect.tapError(() =>
@@ -129,6 +134,16 @@ export default OpenCodeDriver.use(
           ),
         ),
       )
+      // The children have ended by now, so their units hide: the dock takes the keys (Down) and ctrl+o shows the done ones.
+      yield* ui.press("down")
+      yield* ui.press("o", { ctrl: true })
+      yield* ui.capture().pipe(
+        Effect.tap(seen),
+        Effect.flatMap((frame) => Effect.when(Effect.fail("pending"), Effect.succeed(!text(frame).split("\n").some((line) => line.includes("write the file") && line.includes("neon high"))))),
+        Effect.retry({ schedule: Schedule.spaced("100 millis"), times: 50 }),
+        Effect.ignore,
+      )
+      yield* fs.writeFileString(`${out}/dock.txt`, [...(yield* Ref.get(rows))].join("\n"))
       yield* fs.writeFileString(`${out}/file.txt`, yield* fs.readFileString(path.join(directory, FILE)).pipe(Effect.orElseSucceed(() => "missing")))
       yield* fs.writeFileString(`${out}/request.json`, yield* Ref.get(last))
       yield* fs.writeFileString(`${out}/final.txt`, text(yield* ui.capture()))
