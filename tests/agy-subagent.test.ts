@@ -47,7 +47,7 @@ const partsOf = (json: string) => {
 }
 
 /** The code the scenario's child runs: its cell keeps a binding and writes the file (scenarios/agy-subagent.ts CODE). */
-const CHILD_CODE = 'const agyCell = "kept in the child"; await tools.write({ path: "agy-subagent.txt", content: "written by agy\\n" })'
+const CHILD_CODE = 'await new Promise((done) => setTimeout(done, 1500)); const agyCell = "kept in the child"; await tools.write({ path: "agy-subagent.txt", content: "written by agy\\n" })'
 
 describe.skipIf(Option.isNone(fork))("agy as a subagent (OPENCODE_DEV, a fork with the seam)", () => {
   platformTest(
@@ -111,6 +111,9 @@ describe.skipIf(Option.isNone(fork))("agy as a subagent (OPENCODE_DEV, a fork wi
         const step = stepOf(yield* read("child.json"))
         expect([step.model, step.tokens]).toEqual([{ providerID: "antigravity", id: "gemini-4-neon", variant: "high" }, { input: 500, output: 100, reasoning: 40, cache: { read: 1500, write: 0 } }])
         expect(step.cost).toBeGreaterThan(0)
+        // agy's usage_update (1800 tokens in context) reached the step while it ran, not only at its end.
+        const live = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ tokens: Schema.Struct({ input: Schema.Number }), time: Schema.Struct({ completed: Schema.optionalKey(Schema.Unknown) }) })))(yield* read("midturn.json"))
+        expect([live.tokens.input, live.time.completed]).toEqual([1800, undefined])
       }
     }),
     hangGuard("acceptance"),

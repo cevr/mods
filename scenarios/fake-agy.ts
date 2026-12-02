@@ -16,7 +16,8 @@
 // session/new answers "Authentication required". As the main command line
 // (`-p /usage`, `-p /logout`) it answers /usage with the recorded sample,
 // asks a signed-out home for the code (good-code signs it in) the way agy
-// does, and signs out. Before its cell call it streams a thought (agent_thought_chunk), and it reports the call as
+// does, and signs out. Before its cell call it streams a thought (agent_thought_chunk) and its usage so far
+// (usage_update: 1800 tokens in context), and it reports the call as
 // agy does (tool_call pending, tool_call_update in_progress, then completed or failed with the cell's text). With FAKE_AGY_OLD=1 it is an agy older than the plugin:
 // it refuses every flag and exits 1.
 import { BunRuntime, BunServices } from "@effect/platform-bun"
@@ -147,6 +148,8 @@ const acp = Effect.gen(function* () {
     const update = (said: Schema.Json) => client.send({ method: "session/update", params: { sessionId, update: said } })
     const toolCallId = `fake-call-${(yield* Random.nextInt).toString(36)}`
     yield* update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "The cell will do it; run it." } })
+    // Its usage so far, as ACP's usage_update gives it: the tokens in context now and the window.
+    yield* update({ sessionUpdate: "usage_update", used: 1800, size: 1_048_576 })
     yield* update({ sessionUpdate: "tool_call", toolCallId, title: `Run mcp_${SERVER}_cell`, kind: "other", status: "pending", rawInput: { code } })
     const permission = yield* client.ask("session/request_permission", {
       sessionId,
