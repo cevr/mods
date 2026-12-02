@@ -28,8 +28,16 @@ export const is =
 /** Two lists the same while they are as long and each item is the same as the one at its place. */
 export const list =
   <A>(item: Same<A>): Same<ReadonlyArray<A>> =>
-  (a, b) =>
-    a === b || (a.length === b.length && a.every((value, index) => item(value, b[index])))
+  (a, b) => {
+    if (a === b) return true
+    if (a.length !== b.length) return false
+    // Walked side by side: each item of `a` against the one at its place in `b`, with no index that could miss.
+    const others = b.values()
+    return a.every((value) => {
+      const other = others.next()
+      return !other.done && item(value, other.value)
+    })
+  }
 
 type Leaf = string | number | boolean
 
