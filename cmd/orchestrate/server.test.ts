@@ -259,7 +259,7 @@ const start = (options: Record<string, unknown>, world: World = {}) =>
           const prompt = (input as { readonly prompt?: unknown }).prompt
           if (typeof prompt === "string" && prompt.includes("boom")) return Effect.fail(new Error("the child would not start"))
           // An external agent's plugin held the start: the host answers it held, with the plugin's reason.
-          if (typeof prompt === "string" && prompt.includes("held by agy")) {
+          if (String(prompt).includes("held by agy")) {
             const held = { reason: "4 agy workers already run; this one starts when one ends.", until: 1_000 }
             return Effect.succeed({ output: { sessionID: "ses_held", status: "held", held, output: "The subagent is held" }, content: "The subagent is held", metadata: { sessionID: "ses_held", status: "held" } })
           }

@@ -136,7 +136,8 @@ export function heldOf(latch: Latch, timeZone?: string): string {
   // first stop, and the time a quota or pace opens.
   if (AGY.test(latch.reason)) {
     const words = latch.reason.split(/[;:.](?:\s|$)/)[0] ?? latch.reason
-    return /quota|pace/.test(words) ? `${words} ${until}` : words
+    if (/quota|pace/.test(words)) return `${words} ${until}`
+    return words
   }
   return `rate limit ${until}`
 }
@@ -383,8 +384,15 @@ const weekday = (ms: number, timeZone: string | undefined) =>
  * 14:30`, or with its weekday when it opens on another day than it latched,
  * `Sabbath · opens Sat 18:12`.
  */
+/** What holds a latched start, in a word: the Sabbath, agy (the acp-agent plugin's hold), else its hold. */
+function holdWord(latch: Latch): string {
+  if (latch.hold === "sabbath" || /\bSabbath\b/.test(latch.reason)) return "Sabbath"
+  if (AGY.test(latch.reason)) return "agy"
+  return latch.hold
+}
+
 export function latchUpdate(latch: Latch, timeZone?: string): string {
-  const what = latch.hold === "sabbath" || /\bSabbath\b/.test(latch.reason) ? "Sabbath" : AGY.test(latch.reason) ? "agy" : latch.hold
+  const what = holdWord(latch)
   const sameDay = day(latch.opensAt, timeZone) === day(latch.at, timeZone)
   return `${what} · opens ${sameDay ? "" : `${weekday(latch.opensAt, timeZone)} `}${clock(latch.opensAt, timeZone)}`
 }

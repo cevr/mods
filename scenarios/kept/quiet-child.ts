@@ -43,7 +43,7 @@ export const quietChild: Scenario = {
       [ran.held, "the worker's shell runs"],
       [quiet.held, `while the shell runs the parent gets no report and takes no turn (${reportsOf(during, child)} reports, ${turns(during) - base} turns)`],
       [done.held, "when the shell ends and the worker is done, its report comes"],
-      [reports === 1 && !still, `exactly one report, of a finished worker (${reports}${still ? ", it says work still runs" : ""})`],
+      [reports === 1 && !still, `exactly one report, of a finished worker (${[String(reports), ...Option.toArray(Option.liftPredicate("it says work still runs", () => still))].join(", ")})`],
     ], [`note: the parent's session ends: ${plain(after.value).slice(-1200)}`])
   }),
 }

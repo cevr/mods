@@ -229,7 +229,7 @@ export const make = <R>(externals: (ctx: Plugin.Context, options: Options, paths
       // call after a stop (and the removed or archived events) are a fallback this host does not need.
       const hostReleases = yield* Ref.make(false)
       const byHost = Ref.set(hostReleases, true)
-      const fallback = (sessionID: string) => Effect.flatMap(Ref.get(hostReleases), (host) => (host ? Effect.void : workers.release(sessionID)))
+      const fallback = (sessionID: string) => Effect.when(workers.release(sessionID), Effect.map(Ref.get(hostReleases), (host) => !host))
       yield* Effect.forEach(Option.toArray(Option.fromUndefinedOr(seam.external)), (register) =>
         register({
           id: AGY_AGENT,
