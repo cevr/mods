@@ -253,11 +253,15 @@ export const verifyDock: Scenario = {
     const m = yield* machineOf("dock")
     const checks: Array<readonly [boolean, string]> = []
     const notes: Array<string> = []
+    const fs = yield* FileSystem.FileSystem
+    const progress = `${m.evidence}/verify-dock.progress.txt`
     const frame = (label: string, units: ReadonlyArray<string>, stage: Stage, all = false) =>
       Effect.gen(function* () {
         const seen = yield* frameAt(m, units, stage, all)
         const lines = either(all, seen.value.all, seen.value.live)
-        notes.push(`frame ${label}:\n  ${lines.join("\n  ") || "(no rows)"}`)
+        const shown = `frame ${label}:\n  ${lines.join("\n  ") || "(no rows)"}\n  all: ${seen.value.all.join(" / ")}`
+        notes.push(shown)
+        yield* fs.writeFileString(progress, `${shown}\n`, { flag: "a" }).pipe(Effect.orDie)
         checks.push([seen.held && batchRows(lines).length === 0, `${label}: ${units.map((unit) => rowOf(lines, unit)).join(" | ")}; rows named for a batch: ${batchRows(lines).length}`])
       })
     const u = yield* lane(m, "u")
