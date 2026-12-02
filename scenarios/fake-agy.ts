@@ -288,6 +288,11 @@ const HINT = "Run 'agy --help' for usage."
  */
 const usageCommand = Effect.gen(function* () {
   const stdio = yield* Stdio.Stdio
+  // FAKE_AGY_USAGE_FAILS=1: signed in, but the read cannot reach agy's server.
+  if (yield* Config.Boolean("FAKE_AGY_USAGE_FAILS").pipe(Config.withDefault(false))) {
+    yield* errorLines("Error: fetch failed: connect ECONNREFUSED")
+    return yield* Effect.sync(() => void (process.exitCode = 1))
+  }
   if (yield* signedIn) return yield* Stream.make(`${sample}\n`).pipe(Stream.run(stdio.stdout()))
   yield* errorLines("Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.")
   return yield* Effect.sync(() => void (process.exitCode = 1))

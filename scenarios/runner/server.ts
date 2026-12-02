@@ -21,6 +21,8 @@ export interface Knobs {
   readonly agy: Agy
   /** The agy logins folder: one login, `main`, signed in or signed out; or no login at all. */
   readonly login: Login
+  /** Whether `agy usage --json` reads (the default) or fails as a fetch that cannot reach agy's server does. */
+  readonly usage?: "reads" | "fails"
 }
 
 /** The state of the one agy login a start writes. */
@@ -176,6 +178,7 @@ const serverEnv = (places: Places, password: string, knobs: Knobs) => ({
   GIT_COMMITTER_EMAIL: "scratch@invalid",
   BUN_INSTALL_CACHE_DIR: `${places.root}/bun-cache`,
   ...Match.value(knobs.agy).pipe(Match.when("old", () => ({ FAKE_AGY_OLD: "1" })), Match.orElse(() => ({}))),
+  ...Match.value(knobs.usage).pipe(Match.when("fails", () => ({ FAKE_AGY_USAGE_FAILS: "1" })), Match.orElse(() => ({}))),
 })
 
 /** The scripted model's answer to one chat request. */
