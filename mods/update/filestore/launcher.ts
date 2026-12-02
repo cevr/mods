@@ -18,10 +18,10 @@
  * chunks; the first build adds the `session_search*` tables and triggers to the session store) and memory offers
  * sessions_search and sessions_read (cmd/memory/recall.ts). It is the environment, not a config key: the fork reads a
  * flag from the highest config document that sets `experimental`, and the resident location's own config sets one,
- * so a key in a lower document would not reach it. The next update writes the launcher on both hosts, and restarts the
- * service through it. A caller's own `OPENCODE_FLAGS` comes after, so its word on the flag wins.
+ * so a key in a lower document would not reach it. On on both hosts at once (owner, 2026-12-02): the next update writes the launcher on each host and
+ * restarts the service through it. A caller's own `OPENCODE_FLAGS` comes after, so its word on the flag wins.
  */
-export const SESSION_SEARCH: boolean = false
+export const SESSION_SEARCH: boolean = true
 
 /** The launcher's lines that turn on session search. */
 const SESSION_SEARCH_LINES: ReadonlyArray<string> = [
