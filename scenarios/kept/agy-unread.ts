@@ -1,6 +1,7 @@
 // An agy subagent that starts on a login whose usage is not read (its read fails, so no read login has room) says so
 // where its start is read: the start's answer and its handle's observation carry one note line naming the read's
-// reason, and the server logs it once at info. A start on a login read fresh carries no such note.
+// reason, and the server logs it once at info. A start on a login read fresh carries no such note. The pool report
+// gives the login's row before any start and, after it, why its usage is not read.
 import { Effect, Option, Schema } from "effect"
 import { cell, printed, session, until } from "../runner/drive.ts"
 import { outcomeOf, type Scenario, Scratch } from "../runner/scenario.ts"
@@ -71,6 +72,6 @@ export const agyUnread: Scenario = {
       [told(logs, read.id).length === 0, "and no such log line"],
       [row.held, `the pool report gives the login's row and why its usage is not read (${row.value.slice(-300)})`],
       [early.held, `before any start the pool report gives the login's row (${early.value.slice(-300)})`],
-    ], logs.split("\n").filter((line) => line.includes("PROBE")).slice(0, 40))
+    ])
   }),
 }

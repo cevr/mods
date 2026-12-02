@@ -635,12 +635,8 @@ export const make = <R = never,>(
       // The agy workers' own row (the acp-agent plugin's counted usage), read at most for 500 ms; none when that plugin is off.
       const agyWorkers = Effect.suspend(() => ctx.rpc(ACP_AGENT).lines({})).pipe(
         Effect.timeoutOption("500 millis"),
-        Effect.tap((answer) => Option.match(answer, {
-          onNone: () => Effect.logWarning("pool: PROBE the agy rows did not answer in 500 ms"),
-          onSome: (said) => Option.match(decodeAgyLines(said), { onNone: () => Effect.logWarning(`pool: PROBE the agy rows did not decode: ${String(JSON.stringify(said)).slice(0, 300)}`), onSome: (rows) => Effect.logInfo(`pool: PROBE the agy rows: ${rows.lines.length}`) }),
-        })),
         Effect.map((answer) => Option.match(Option.flatMap(answer, decodeAgyLines), { onNone: (): ReadonlyArray<string> => [], onSome: (said) => said.lines })),
-        Effect.catchCause((cause) => Effect.as(Effect.logWarning("pool: PROBE the agy rows failed", cause), [])),
+        Effect.catchCause(() => Effect.succeed<ReadonlyArray<string>>([])),
       )
       // The agy logins as the panel's accounts (the acp-agent plugin's), read at most for 500 ms; none when that plugin is off.
       const agyAccounts = Effect.suspend(() => ctx.rpc(ACP_AGENT).accounts({})).pipe(
