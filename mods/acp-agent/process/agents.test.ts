@@ -50,7 +50,7 @@ const scratch = Effect.gen(function* () {
 })
 
 /** One instance of the plugin's workers on `paths`, serving its spool, as the server loads one per folder. */
-const instance = (paths: { readonly spool: string; readonly bridge: string; readonly logins: string }, groups: Option.Option<Layer.Layer<Groups>> = Option.none(), env: Readonly<Record<string, string>> = {}) =>
+const instance = (paths: { readonly spool: string; readonly bridge: string; readonly logins: string; readonly usage: string }, groups: Option.Option<Layer.Layer<Groups>> = Option.none(), env: Readonly<Record<string, string>> = {}) =>
   Effect.gen(function* () {
     const path = yield* Path.Path
     const fake = yield* path.fromFileUrl(new URL("../../../scenarios/fake-agy.ts", import.meta.url))

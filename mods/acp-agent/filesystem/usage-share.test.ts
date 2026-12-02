@@ -2,7 +2,7 @@
 // loads the plugin twice, resident and project) share each login's last reading, so agy is read at most once every
 // five minutes per login, whoever asks; and the share's claim lets one instance read at a time.
 import { describe, expect } from "bun:test"
-import { Clock, Context, Duration, Effect, FileSystem, Layer, Option, Path, Ref, Schedule } from "effect"
+import { Context, Duration, Effect, FileSystem, Layer, Option, Path, Ref, Schedule } from "effect"
 import { TestClock } from "effect/testing"
 import { platformTest } from "../../../sim-tui/effect-test.ts"
 import { hangGuard } from "../../../tests/hang-guard.ts"
@@ -34,7 +34,7 @@ describe("the logins' usage, shared by every instance on the host", () => {
       const instance = Effect.gen(function* () {
         const seen = yield* makeSeen
         yield* Ref.set(seen.logins, ["main", "out"])
-        yield* Ref.set(seen.usage, new Map([["main", UsageRead.cases.Read.make({ windows: [{ group: "Gemini Models", span: "5h", used: 0.1 }] })], ["out", UsageRead.cases.SignedOut.make({})]]))
+        yield* Ref.set(seen.usage, new Map<string, UsageRead>([["main", UsageRead.cases.Read.make({ windows: [{ group: "Gemini Models", span: "5h", used: 0.1 }] })], ["out", UsageRead.cases.SignedOut.make({})]]))
         const services = yield* Layer.build(Layer.provide(Model.layer(), Layer.merge(doubles(seen, []), FilesystemUsageShare.layer(dir, ["agy"], processes, SELF))))
         return { workers: Context.get(services, Model.Workers), seen }
       })
