@@ -107,6 +107,8 @@ const overrides = (name: string, places: Places, knobs: Knobs, tree: string, bun
     Match.when("acp-agent", () => ({ logins: places.logins, dir: places.acp, bun, ...agyOptions(knobs, tree, bun) })),
     Match.when("wake", () => ({ backstop: "off" })),
     Match.when("orchestrate", () => ({ log: `${places.root}/agents.jsonl` })),
+    // The scratch has no Claude login: `anthropic` here is the scripted model (`SIM_OPUS`), placed unpooled.
+    Match.when("pool", () => ({ providers: {} })),
     Match.orElse(() => ({})),
   )
 
