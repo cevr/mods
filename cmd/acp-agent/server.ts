@@ -111,7 +111,7 @@ const decodeCall = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schem
 const decodeAgyStart = Schema.decodeUnknownOption(
   Schema.Struct({
     agent: Schema.Literal(AGY_AGENT),
-    model: Schema.NonEmptyTrimmedString,
+    model: Schema.NonEmptyString,
     sessionID: Schema.optionalKey(Schema.String),
     description: Schema.optionalKey(Schema.String),
   }),
