@@ -24,6 +24,23 @@ const transcriptSeam = Option.match(fork, {
   onSome: (dir) => readFileSync(join(dir, "packages/plugin/src/effect/agent.ts"), "utf8").includes("readonly tool?:"),
 })
 
+/** Whether the fork takes a step's model and full usage (ExternalAgentTurn.model/usage, its round 2). */
+const stepSeam = Option.match(fork, {
+  onNone: () => false,
+  onSome: (dir) => readFileSync(join(dir, "packages/plugin/src/effect/agent.ts"), "utf8").includes("readonly usage?:"),
+})
+
+/** An assistant message's model and usage, as the server keeps them. */
+const Step = Schema.Struct({
+  model: Schema.Struct({ providerID: Schema.String, id: Schema.String, variant: Schema.optionalKey(Schema.String) }),
+  tokens: Schema.Struct({ input: Schema.Number, output: Schema.Number, reasoning: Schema.Number, cache: Schema.Struct({ read: Schema.Number, write: Schema.Number }) }),
+  cost: Schema.Number,
+})
+
+/** The child's first assistant message's model and usage. */
+const isAssistant = Schema.is(Schema.Struct({ type: Schema.Literal("assistant") }))
+const stepOf = (json: string) => Schema.decodeUnknownSync(Step)(Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Array(Schema.Unknown)))(json).find(isAssistant))
+
 const Part = Schema.Struct({
   type: Schema.String,
   text: Schema.optionalKey(Schema.String),
@@ -96,6 +113,13 @@ describe.skipIf(Option.isNone(fork))("agy as a subagent (OPENCODE_DEV, a fork wi
         expect([call?.name, call?.state?.status, call?.state?.input?.code]).toEqual(["kernel", "completed", CHILD_CODE])
         expect(call?.state?.content?.map((said) => said.text).join("")).toContain("Created file successfully: agy-subagent.txt")
         expect(parts[2]?.text).toBe(reply)
+      }
+      // The child's step runs on agy's own model (gemini-4-neon-high is gemini-4-neon, variant high) with the usage the
+      // fake reported: 2000 input of which 1500 read from the cache, 100 output, 40 thought; priced as google's Neon.
+      if (stepSeam) {
+        const step = stepOf(yield* read("child.json"))
+        expect([step.model, step.tokens]).toEqual([{ providerID: "antigravity", id: "gemini-4-neon", variant: "high" }, { input: 500, output: 100, reasoning: 40, cache: { read: 1500, write: 0 } }])
+        expect(step.cost).toBeGreaterThan(0)
       }
     }),
     hangGuard("acceptance"),

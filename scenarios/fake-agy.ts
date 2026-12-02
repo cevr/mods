@@ -169,7 +169,7 @@ const acp = Effect.gen(function* () {
     )
     yield* update({ sessionUpdate: "tool_call_update", toolCallId, status: allowed ? "completed" : "failed", content: [{ type: "content", content: { type: "text", text: said } }] })
     yield* client.send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `cell said: ${said}` } } } })
-    yield* client.send({ id, result: { stopReason: "end_turn", usage: { inputTokens: 2000, outputTokens: 100, totalTokens: 2100 } } })
+    yield* client.send({ id, result: { stopReason: "end_turn", usage: { inputTokens: 2000, outputTokens: 100, thoughtTokens: 40, cachedReadTokens: 1500, totalTokens: 2140 } } })
   })
 
   // Each agy process names its own conversation, as agy does: a cell call says which worker it is for.
