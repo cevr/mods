@@ -13,7 +13,7 @@ import { laneNote, lanePathOf } from "../../mods/orchestrate/tools.ts"
 import { batchesOf, landsOf, shownUnits, textOf, unitColumns, unitLine, unitsOf } from "../../mods/prime/units.ts"
 import { read, type Reads, type SessionInfo } from "../../mods/subagents/opencode/view.ts"
 import { subagents } from "../../mods/subagents/subagent-row.ts"
-import { cell, printed, quote, session, until } from "../runner/drive.ts"
+import { cell, context, printed, quote, session, until } from "../runner/drive.ts"
 import { outcomeOf, type Scenario, ScenarioFailed, Scratch } from "../runner/scenario.ts"
 import { exec, type Server } from "../runner/server.ts"
 import type { ChildProcessSpawner } from "effect/process"
@@ -59,6 +59,7 @@ interface Machine {
   readonly run: string
   readonly origin: string
   readonly dir: string
+  readonly evidence: string
   readonly git: (cwd: string, args: ReadonlyArray<string>) => Effect.Effect<string, ScenarioFailed, ChildProcessSpawner.ChildProcessSpawner>
   readonly marks: { n: number }
 }
@@ -83,7 +84,7 @@ const machineOf = (name: string) =>
     }
     const run = `${server.project}/tmp/orchestrate/${name}`
     const root = yield* session(server)
-    return { server, root, run, origin, dir: scratch.dir, git, marks: { n: 0 } } satisfies Machine
+    return { server, root, run, origin, dir: scratch.dir, evidence: scratch.evidence, git, marks: { n: 0 } } satisfies Machine
   })
 
 /** A call of the root's tool from a kernel cell: its answer, or `ERR <message>`. */
@@ -116,7 +117,11 @@ const lane = (m: Machine, unit: string) =>
     yield* fs.writeFileString(`${m.run}/${unit}/spec.md`, `# ${unit}\n`).pipe(Effect.orDie)
     const said = yield* orch(m, { action: "lane", unit })
     return yield* Option.match(lanePathOf(said), {
-      onNone: () => Effect.fail(new ScenarioFailed({ step: `lane ${unit}`, reason: said.slice(0, 1500) })),
+      onNone: () =>
+        Effect.andThen(
+          Effect.orDie(fs.writeFileString(`${m.evidence}/lane-${unit}.txt`, `${said}\n\n${yield* context(m.server, m.root)}`)),
+          Effect.fail(new ScenarioFailed({ step: `lane ${unit}`, reason: `no lane in its answer: ${m.evidence}/lane-${unit}.txt` })),
+        ),
       onSome: Effect.succeed,
     })
   })
