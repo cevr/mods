@@ -288,6 +288,8 @@ const HINT = "Run 'agy --help' for usage."
  */
 const usageCommand = Effect.gen(function* () {
   const stdio = yield* Stdio.Stdio
+  // FAKE_AGY_USAGE_HANGS=1: the read never answers, as an agy stuck on its fetch.
+  if (yield* Config.Boolean("FAKE_AGY_USAGE_HANGS").pipe(Config.withDefault(false))) return yield* Effect.never
   // FAKE_AGY_USAGE_FAILS=1: signed in, but the read cannot reach agy's server.
   if (yield* Config.Boolean("FAKE_AGY_USAGE_FAILS").pipe(Config.withDefault(false))) {
     yield* errorLines("Error: fetch failed: connect ECONNREFUSED")
@@ -307,7 +309,7 @@ const main = Effect.gen(function* () {
     return
   }
   const fileTokens = yield* Config.option(Config.String("AGY_CLI_FORCE_FILE_TOKEN_STORAGE")).pipe(Effect.orDie)
-  yield* logLine({ argv: args, tokens: Match.value(Option.contains(fileTokens, "1")).pipe(Match.when(true, () => "file" as const), Match.orElse(() => "keychain" as const)) })
+  yield* logLine({ argv: args, pid: process.pid, tokens: Match.value(Option.contains(fileTokens, "1")).pipe(Match.when(true, () => "file" as const), Match.orElse(() => "keychain" as const)) })
   // `agy usage --json`, the subcommand the plugin reads a login's usage with (agy 1.5.22).
   if (Arr.get(args, 0).pipe(Option.contains("usage"))) return yield* usageCommand
   // With FAKE_AGY_NO_PRINT_USAGE=1 it is an agy whose print mode will not answer /usage: only the subcommand reads it.

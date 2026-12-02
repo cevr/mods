@@ -35,8 +35,8 @@ export interface Seen {
   readonly shared: Ref.Ref<ReadonlyMap<string, SharedReading>>
   /** Each session's note as it stands, by session. */
   readonly notes: Ref.Ref<ReadonlyMap<string, string>>
-  /** How long each /usage read takes (on the clock): zero, or long, as an agy that hangs. */
-  readonly usageTakes: Ref.Ref<Duration.Duration>
+  /** How long a /usage read takes (on the clock), by label: zero when not named, or long, as an agy that hangs. */
+  readonly usageTakes: Ref.Ref<ReadonlyMap<string, Duration.Duration>>
 }
 
 export const makeSeen = Effect.gen(function* () {
@@ -56,7 +56,7 @@ export const makeSeen = Effect.gen(function* () {
   signedInAt: yield* Ref.make<ReadonlyMap<string, number>>(new Map()),
   shared: yield* Ref.make<ReadonlyMap<string, SharedReading>>(new Map()),
     notes: yield* Ref.make<ReadonlyMap<string, string>>(new Map()),
-    usageTakes: yield* Ref.make(Duration.zero),
+    usageTakes: yield* Ref.make<ReadonlyMap<string, Duration.Duration>>(new Map()),
   }
   return seen
 })
@@ -174,7 +174,7 @@ export const around = (seen: Seen) => {
           yield* Ref.update(seen.reads, (all) => [...all, label])
           // agy's /usage is a process: its answer comes later, as other fibers run.
           yield* Effect.yieldNow
-          const takes = yield* Ref.get(seen.usageTakes)
+          const takes = Option.getOrElse(Option.fromUndefinedOr((yield* Ref.get(seen.usageTakes)).get(label)), () => Duration.zero)
           if (Duration.isGreaterThan(takes, Duration.zero)) yield* Effect.sleep(takes)
           const answers = yield* Ref.get(seen.usage)
           return Option.getOrElse(Option.fromUndefinedOr(answers.get(label)), () => UsageRead.cases.NotRead.make({ why: "the double has no reading" }))

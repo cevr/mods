@@ -4,7 +4,7 @@
 // and the workers. The cell, the sessions, the pool and the usage record are
 // the memory doubles.
 import { describe, expect } from "bun:test"
-import { Context, Duration, Effect, Fiber, FileSystem, Layer, Option, Path, Ref, Schedule, type Schema } from "effect"
+import { Context, Duration, Effect, Exit, Fiber, FileSystem, Layer, Option, Path, Ref, Schedule, type Schema, Scope } from "effect"
 import { processes } from "@dotfiles/opencode-wake/process/handle-processes"
 import { SELF } from "@dotfiles/opencode-wake/process/supervise"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
@@ -19,6 +19,7 @@ import * as Model from "../model.ts"
 import * as OpenCodeGroups from "../opencode/groups.ts"
 import { Groups, Spool } from "../service.ts"
 import * as ProcessAgents from "./agents.ts"
+import * as ProcessCli from "./cli.ts"
 import * as ProcessSpool from "./spool.ts"
 
 /** Look at `ready` every 50 ms until it holds, for up to 20 s. */
@@ -78,7 +79,94 @@ const sharedStorage = Effect.gen(function* () {
   }
 })
 
+/** Whether process `pid` still runs (`kill -0`). */
+const alive = (pid: number) =>
+  Effect.gen(function* () {
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+    return Number(yield* spawner.exitCode(ChildProcess.make("kill", ["-0", String(pid)], { stdout: "ignore", stderr: "ignore", forceKillAfter: "1 second" })).pipe(Effect.orElseSucceed(() => 1))) === 0
+  })
+
+/** Whether process `pid` is gone within a second, looked at every 50 ms. */
+const goneWithinASecond = (pid: number) =>
+  alive(pid).pipe(
+    Effect.flatMap((up) => Effect.when(Effect.fail("still running"), Effect.succeed(up))),
+    Effect.retry({ schedule: Schedule.spaced(Duration.millis(50)), times: 20 }),
+    Effect.as(true),
+    Effect.orElseSucceed(() => false),
+  )
+
+/**
+ * The workers in a scope of their own, as the plugin's: the real agy command line (cli.ts) on a fake agy whose usage
+ * read hangs and logs its pid to `log`; the rest the doubles. The start's usage reads, and its pid.
+ */
+const hungRead = (paths: { readonly spool: string; readonly bridge: string; readonly logins: string; readonly usage: string }, log: string) =>
+  Effect.gen(function* () {
+    const path = yield* Path.Path
+    const fs = yield* FileSystem.FileSystem
+    const fake = yield* path.fromFileUrl(new URL("../../../scenarios/fake-agy.ts", import.meta.url))
+    const seen = yield* makeSeen
+    const cli = ProcessCli.layer(["env", `FAKE_AGY_LOG=${log}`, "FAKE_AGY_USAGE_HANGS=1", "bun", fake])
+    const scope = yield* Scope.make()
+    const agents = ProcessAgents.layer({ argv: ["bun", fake], prepare: (geminiDir) => Effect.orDie(writeHome(paths, geminiDir, "bun", "You are a test worker.")), env: {} })
+    const services = yield* Layer.buildWithScope(Layer.provideMerge(Model.layer({ place: KNOWLTON }), Layer.mergeAll(Layer.provideMerge(agents, around(seen)), cli, FilesystemLogins.layer(paths.logins))), scope)
+    const workers = Context.get(services, Model.Workers)
+    const pid = Effect.map(
+      until(Effect.map(fs.readFileString(log).pipe(Effect.orElseSucceed(() => "")), (text) => readFakeAgyLog(text).some((line) => line.argv?.[0] === "usage"))),
+      () => 0,
+    ).pipe(Effect.andThen(Effect.map(fs.readFileString(log).pipe(Effect.orDie), (text) => readFakeAgyLog(text).flatMap((line) => Option.toArray(Option.filter(Option.fromUndefinedOr(line.pid), () => line.argv?.[0] === "usage")))[0] ?? 0)))
+    return { workers, scope, pid }
+  })
+
 describe("agy workers over ACP processes", () => {
+  platformTest(
+    "a usage read a start began on an agy that hangs ends with the plugin's scope, while the start still waits on it, whatever fiber the start came on",
+    Effect.gen(function* () {
+      const { dir, paths } = yield* scratch
+      const path = yield* Path.Path
+      const { workers, scope, pid } = yield* hungRead(paths, path.join(dir, "agy.log"))
+      // The host (or another plugin's cell) asks on a fiber of its own, which the plugin does not own: here one that cannot
+      // be interrupted.
+      yield* Effect.forkDetach(Effect.uninterruptible(workers.admit("ses_start")))
+      const read = yield* pid
+      expect(yield* alive(read)).toBe(true)
+      yield* Effect.forkDetach(Scope.close(scope, Exit.void))
+      // Gone within a second of the close: the process itself, not a flag.
+      expect(yield* goneWithinASecond(read)).toBe(true)
+    }),
+    hangGuard("process-fixture"),
+  )
+
+  platformTest(
+    "a usage read a child's turn began (the host runs the turn before it asks the admit) ends with the plugin's scope, whatever fiber the host runs the turn on",
+    Effect.gen(function* () {
+      const { dir, paths } = yield* scratch
+      const path = yield* Path.Path
+      const { workers, scope, pid } = yield* hungRead(paths, path.join(dir, "agy.log"))
+      // The host's runner owns the turn's fiber, not the plugin: here one that cannot be interrupted.
+      yield* Effect.forkDetach(Effect.uninterruptible(workers.turn({ model: Option.none(), sessionID: "ses_start", prompt: "hi", text: () => Effect.void, hold: () => Effect.never })))
+      const read = yield* pid
+      expect(yield* alive(read)).toBe(true)
+      yield* Effect.forkDetach(Scope.close(scope, Exit.void))
+      expect(yield* goneWithinASecond(read)).toBe(true)
+    }),
+    hangGuard("process-fixture"),
+  )
+
+  platformTest(
+    "a usage read left running past the start's bound ends with the plugin's scope",
+    Effect.gen(function* () {
+      const { dir, paths } = yield* scratch
+      const path = yield* Path.Path
+      const { workers, scope, pid } = yield* hungRead(paths, path.join(dir, "agy.log"))
+      expect(yield* Effect.uninterruptible(workers.admit("ses_start"))).toEqual(Option.none())
+      const read = yield* pid
+      expect(yield* alive(read)).toBe(true)
+      yield* Effect.forkDetach(Scope.close(scope, Exit.void))
+      expect(yield* goneWithinASecond(read)).toBe(true)
+    }),
+    hangGuard("process-fixture"),
+  )
+
   platformTest(
     "agy that exits mid-turn is started again on the same conversation: the turn completes with one normal reply and no error",
     Effect.gen(function* () {

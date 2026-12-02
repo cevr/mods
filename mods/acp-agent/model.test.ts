@@ -52,6 +52,10 @@ const child = (workers: typeof Model.Workers.Service, sessionID: string, prompt 
     return { fiber, written, held }
   })
 
+/** A login's week read with room, and one used up (its refresh three days on). */
+const roomy = UsageRead.cases.Read.make({ windows: [{ group: "Gemini Models", span: "weekly", used: 0.1, resetAt: WEDNESDAY_NOON + 3 * DAY }] })
+const usedUp = UsageRead.cases.Read.make({ windows: [{ group: "Gemini Models", span: "weekly", used: 1, resetAt: WEDNESDAY_NOON + 3 * DAY }] })
+
 /** Whether a hold the turn met says `words`. */
 const heldFor = (held: Ref.Ref<ReadonlyArray<string>>, words: string) => Effect.map(Ref.get(held), (all) => all.some((reason) => reason.includes(words)))
 
@@ -240,6 +244,8 @@ describe("agy workers", () => {
         const week = (used: number) => UsageRead.cases.Read.make({ windows: [{ group: "Gemini Models", span: "weekly", used, resetAt: WEDNESDAY_NOON + 3 * DAY }] })
         yield* Ref.set(seen.logins, ["full", "roomy"])
         yield* Ref.set(seen.usage, new Map([["full", week(0.6)], ["roomy", week(0.1)]]))
+        // Both read (a start goes on the first login read with room, without waiting for the others).
+        yield* settle(Effect.map(workers.lines, (lines) => lines.join("\n").includes("60%") && lines.join("\n").includes("10%")))
         yield* Fiber.join((yield* child(workers, "ses_kid")).fiber)
         expect(yield* Ref.get(seen.homes)).toEqual([homeOf("roomy")])
       }),
@@ -279,7 +285,7 @@ describe("agy workers", () => {
         yield* Deferred.succeed(gate, true)
         yield* Ref.set(seen.usage, new Map([["main", UsageRead.cases.Read.make({ windows: [{ group: "Gemini Models", span: "weekly", used: 0.1, resetAt: WEDNESDAY_NOON + 3 * DAY }] })]]))
         // agy hangs on /usage up to its own limit (cli.ts USAGE_TIMEOUT).
-        yield* Ref.set(seen.usageTakes, Duration.seconds(45))
+        yield* Ref.set(seen.usageTakes, new Map([["main", Duration.seconds(45)]]))
         const asked = yield* Clock.currentTimeMillis
         const admitting = yield* Effect.forkChild(workers.admit("ses_hang"))
         yield* settle(Effect.map(Ref.get(seen.reads), (reads) => reads.length === 1))
@@ -297,6 +303,53 @@ describe("agy workers", () => {
     ),
     hangGuard("in-memory"),
   )
+
+  for (const [first, second] of [["a", "b"], ["b", "a"]] as const) {
+    effectTest(
+      `one login's read hangs (${first}) and the other's (${second}) answers in 200 ms with room: the start is decided then, on ${second}, with no note`,
+      run([done("ok", 1, 1)], (workers, seen, gate) =>
+        Effect.gen(function* () {
+          yield* Deferred.succeed(gate, true)
+          yield* Ref.set(seen.logins, ["a", "b"])
+          yield* Ref.set(seen.usage, new Map([[first, roomy], [second, roomy]]))
+          yield* Ref.set(seen.usageTakes, new Map([[first, Duration.seconds(45)], [second, Duration.millis(200)]]))
+          const asked = yield* Clock.currentTimeMillis
+          const admitting = yield* Effect.forkChild(workers.admit("ses_start"))
+          yield* settle(Effect.map(Ref.get(seen.reads), (reads) => reads.length === 2))
+          yield* TestClock.adjust(Duration.millis(200))
+          expect(yield* Fiber.join(admitting)).toEqual(Option.none())
+          expect((yield* Clock.currentTimeMillis) - asked).toBe(200)
+          expect(yield* Ref.get(seen.notes)).toEqual(new Map())
+          // Its turn goes on that login at once, the other's read still running.
+          yield* Fiber.join((yield* child(workers, "ses_start")).fiber)
+          expect(yield* Ref.get(seen.homes)).toEqual([homeOf(second)])
+        }),
+      ),
+      hangGuard("in-memory"),
+    )
+
+    effectTest(
+      `one login's read hangs (${first}) and the other's (${second}) answers used up: the start waits to the bound, then goes on ${first} as not read yet, with the note`,
+      run([done("ok", 1, 1)], (workers, seen, gate) =>
+        Effect.gen(function* () {
+          yield* Deferred.succeed(gate, true)
+          yield* Ref.set(seen.logins, ["a", "b"])
+          yield* Ref.set(seen.usage, new Map([[first, roomy], [second, usedUp]]))
+          yield* Ref.set(seen.usageTakes, new Map([[first, Duration.seconds(45)], [second, Duration.millis(200)]]))
+          const answered = yield* Ref.make(false)
+          const admitting = yield* Effect.forkChild(Effect.tap(workers.admit("ses_start"), () => Ref.set(answered, true)))
+          yield* settle(Effect.map(Ref.get(seen.reads), (reads) => reads.length === 2))
+          yield* TestClock.adjust(Duration.millis(200))
+          yield* settle(Effect.map(workers.lines, (lines) => lines.join("\n").includes("100%")))
+          expect(yield* Ref.get(answered)).toBe(false)
+          yield* TestClock.adjust(Duration.millis(Duration.toMillis(Model.ADMIT_READ_WAIT) - 200))
+          expect(yield* Fiber.join(admitting)).toEqual(Option.none())
+          expect(yield* Ref.get(seen.notes)).toEqual(new Map([["ses_start", `agy: usage not read yet for login ${first}; started because no read login has room`]]))
+        }),
+      ),
+      hangGuard("in-memory"),
+    )
+  }
 
   effectTest(
     "a login that needs a sign-in holds the turn (never an error) until it is signed in",
