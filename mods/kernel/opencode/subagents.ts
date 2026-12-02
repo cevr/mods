@@ -114,7 +114,8 @@ export const hostOf = (ctx: Plugin.Context, lifecycle: ChildLifecycle): Host => 
     ctx.session.stop({ sessionID: sessionIDOf(sessionID) }).pipe(
       Effect.map((result) => Option.some(result.interrupted)),
       Effect.orElseSucceed(() => Option.none<boolean>()),
-      // An external agent's worker kept between turns (an agy child's) ends too: the host tells no plugin of a stop.
+      // An external agent's worker kept between turns (an agy child's) ends too. A host with the seam's release tells
+      // the acp-agent plugin itself, and the plugin then answers this call with nothing; an older host tells no plugin.
       Effect.tap(() => ctx.rpc(ACP_RELEASE).release({ sessionID }).pipe(Effect.ignoreCause)),
     ),
   lastWords: (sessionID) =>
