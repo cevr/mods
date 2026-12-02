@@ -87,7 +87,7 @@ export type SharedReading = typeof SharedReading.Type
  * The logins' last `/usage` readings, one place for every instance of the plugin on the host (each server loads it
  * more than once), so a login's agy is read at most once per READ_EVERY_MS whoever asks. `claim` lets one instance
  * read a login at a time (a claim older than its stale bound is taken over); `publish` keeps the reading and ends
- * the claim. Never fails: a share that cannot be used reads as empty and claims as granted.
+ * the claim; `release` ends it without one. Never fails: a share that cannot be used reads as empty and claims as granted.
  */
 export class UsageShare extends Context.Service<
   UsageShare,
@@ -95,6 +95,8 @@ export class UsageShare extends Context.Service<
     readonly last: (label: string) => Effect.Effect<Option.Option<SharedReading>>
     readonly claim: (label: string, now: number) => Effect.Effect<boolean>
     readonly publish: (label: string, reading: SharedReading) => Effect.Effect<void>
+    /** Gives up this instance's claim of `label` without a reading (another's, published since, is used instead). */
+    readonly release: (label: string) => Effect.Effect<void>
   }
 >()("@dotfiles/opencode-acp-agent/UsageShare") {}
 

@@ -191,6 +191,7 @@ export const memoryShare = (seen: Seen) =>
     UsageShare.of({
       last: (label) => Effect.map(Ref.get(seen.shared), (all) => Option.fromUndefinedOr(all.get(label))),
       claim: () => Effect.succeed(true),
+      release: () => Effect.void,
       publish: (label, reading) => Ref.update(seen.shared, (all) => new Map(all).set(label, reading)),
     }),
   )

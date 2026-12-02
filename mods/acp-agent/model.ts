@@ -307,6 +307,10 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
                     Effect.gen(function* () {
                       // One instance reads a login at a time; one that finds it claimed waits for its reading.
                       if (!(yield* share.claim(label, now))) return Option.none<SharedReading>()
+                      // Another instance may have read and published between the look above and this claim (its
+                      // publish ends its claim): its reading is used and the claim given up, so the login is read once.
+                      const published = Option.filter(yield* share.last(label), (one) => !Option.contains(force, label) && one.at > since)
+                      if (Option.isSome(published)) return yield* Effect.as(share.release(label), published)
                       yield* know(label, (known) => ({ ...known, attempted: Option.some(now) }))
                       const fresh = { read: yield* cli.usage(homes.home(label)), at: yield* Clock.currentTimeMillis }
                       yield* share.publish(label, fresh)

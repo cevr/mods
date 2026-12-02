@@ -68,7 +68,7 @@ describe("the logins' usage, shared by every instance on the host", () => {
   )
 
   platformTest(
-    "one claim at a time: a second claim waits until the reading is published; a claim older than the stale bound is taken over; another agy's or a stopped server's reading is not used",
+    "one claim at a time: a second claim waits until the reading is published or the claim released; a claim older than the stale bound is taken over; another agy's or a stopped server's reading is not used",
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
       const path = yield* Path.Path
@@ -76,6 +76,13 @@ describe("the logins' usage, shared by every instance on the host", () => {
       const a = Context.get(yield* Layer.build(FilesystemUsageShare.layer(dir, ["agy"], processes, SELF)), UsageShare)
       const b = Context.get(yield* Layer.build(FilesystemUsageShare.layer(dir, ["agy"], processes, SELF)), UsageShare)
       expect([yield* a.claim("main", 1_000), yield* b.claim("main", 1_000)]).toEqual([true, false])
+      // A release by another instance leaves the claim; its own ends it, and the next claim is granted.
+      yield* b.release("main")
+      expect(yield* b.claim("main", 1_000)).toBe(false)
+      yield* a.release("main")
+      expect(yield* b.claim("main", 1_000)).toBe(true)
+      yield* b.release("main")
+      expect(yield* a.claim("main", 1_000)).toBe(true)
       yield* a.publish("main", { at: 2_000, read: UsageRead.cases.SignedOut.make({}) })
       expect(Option.getOrUndefined(yield* b.last("main"))?.at).toBe(2_000)
       // A reading from another agy command line is not used.

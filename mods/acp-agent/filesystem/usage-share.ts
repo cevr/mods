@@ -84,6 +84,13 @@ export const layer = (dir: string, agy: ReadonlyArray<string>, processes: Proces
           Effect.ignore,
         )
 
-      return UsageShare.of({ last, claim, publish })
+      // Only this instance's own claim: one another took over since is theirs.
+      const release = (label: string) =>
+        fs.readFileString(claimOf(label)).pipe(
+          Effect.flatMap((text) => Effect.when(fs.remove(claimOf(label), { force: true }), Effect.succeed(Option.exists(decodeClaim(text), (one) => one.by === me)))),
+          Effect.ignore,
+        )
+
+      return UsageShare.of({ last, claim, publish, release })
     }),
   )
