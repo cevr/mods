@@ -2,7 +2,7 @@
 // An item the change left as it was writes nothing.
 import { Array as Arr, Option, Schema } from "effect"
 import { DigestEvent, VERSION } from "@dotfiles/opencode-digest/event"
-import { redact } from "@dotfiles/opencode-digest/redact"
+import { redact } from "@dotfiles/decider/redact"
 import { offered } from "./answer.ts"
 import { Item } from "./item.ts"
 

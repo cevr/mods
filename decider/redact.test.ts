@@ -45,6 +45,22 @@ describe("redact", () => {
       expect(redact(text)).toBe(text)
   })
 
+  test("takes the value of a configuration line and keeps its name", () => {
+    expect(redact("curl -H 'Authorization: Basic c2NyYXRjaDpwYXNz' x")).toBe(`curl -H 'Authorization: ${REDACTED}' x`)
+    expect(redact("Proxy-Authorization: Token abc123def")).toBe(`Proxy-Authorization: ${REDACTED}`)
+    expect(redact("Cookie: session=abc; theme=dark")).toBe(`Cookie: ${REDACTED}`)
+    expect(redact("set-cookie: sid=abc123; HttpOnly")).toBe(`set-cookie: ${REDACTED}`)
+    expect(redact("then export GH_TOKEN=abc123 && run")).toBe(`then export GH_TOKEN=${REDACTED} && run`)
+    expect(redact("export GH_TOKEN=abc123 && run")).toBe(`export GH_TOKEN=${REDACTED}`)
+    expect(redact('the config has "client_secret": "s3cr3t-value", ok')).toBe(`the config has "client_secret": ${REDACTED}, ok`)
+    expect(redact("SLACK_SIGNING_SECRET='a b c'")).toBe(`SLACK_SIGNING_SECRET=${REDACTED}`)
+    expect(redact("PORT=8080\nDATABASE_URL=postgres://u:p@h/db\n# a comment")).toBe(`PORT=${REDACTED}\nDATABASE_URL=${REDACTED}\n# a comment`)
+  })
+
+  test("leaves prose about tokens and keys whole", () => {
+    for (const text of ["max_tokens: 1000", "the tokens: input 100", "keys=3 in the map", "run with OPENCODE_DEV set"]) expect(redact(text)).toBe(text)
+  })
+
   test("misses what it says it misses: a short password and lowercase hex", () => {
     expect(redact("the password is hunter2")).toBe("the password is hunter2")
     expect(redact("0123456789abcdef0123456789abcdef01234567")).toBe("0123456789abcdef0123456789abcdef01234567")

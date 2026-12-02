@@ -12,7 +12,24 @@
  * leaves it unset. The plugin parses it strictly once per server process, so a newer Claude Code is
  * reported from the next service start.
  */
-export const launcher = (binary: string, resident: string): string => {
+/**
+ * The switch for transcript recall on every host: on, the launcher turns on the fork's `sqlite_fts` flag for every
+ * process it starts, the service among them, so OpenCode builds its session search index (in the background, in
+ * chunks; the first build adds the `session_search*` tables and triggers to the session store) and memory offers
+ * sessions_search and sessions_read (cmd/memory/recall.ts). It is the environment, not a config key: the fork reads a
+ * flag from the highest config document that sets `experimental`, and the resident location's own config sets one,
+ * so a key in a lower document would not reach it. On on both hosts at once (owner, 2026-12-02): the next update writes the launcher on each host and
+ * restarts the service through it. A caller's own `OPENCODE_FLAGS` comes after, so its word on the flag wins.
+ */
+export const SESSION_SEARCH: boolean = true
+
+/** The launcher's lines that turn on session search. */
+const SESSION_SEARCH_LINES: ReadonlyArray<string> = [
+  "# Transcript recall: the fork's session search index and tools (SESSION_SEARCH in launcher.ts); the caller's own flags win.",
+  'OPENCODE_FLAGS="sqlite_fts${OPENCODE_FLAGS:+,$OPENCODE_FLAGS}" && export OPENCODE_FLAGS',
+]
+
+export const launcher = (binary: string, resident: string, sessionSearch: boolean = SESSION_SEARCH): string => {
   const quoted = `'${binary.replaceAll("'", `'\\''`)}'`
   const header = `'x-opencode-directory:${encodeURIComponent(resident).replaceAll("'", "%27")}'`
   return [
@@ -28,6 +45,7 @@ export const launcher = (binary: string, resident: string): string => {
     "  esac",
     "fi",
     "unset claude_release_file claude_release",
+    ...SESSION_SEARCH_LINES.filter(() => sessionSearch),
     "# A started service loads the server plugins in its resident location (`residentConfig`).",
     'case "$1 $2" in',
     '"service start" | "service restart")',

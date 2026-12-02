@@ -14,7 +14,7 @@ export const agySignedOut: Scenario = {
   server: true,
   run: Effect.gen(function* () {
     const server = yield* (yield* Scratch).server
-    yield* server.restart({ agy: "fake", login: "signed-out" })
+    yield* server.restart({ ...DEFAULT_KNOBS, login: "signed-out" })
     const id = yield* session(server)
     const start = Option.getOrElse(
       yield* cell(server, id, printed("SOUT", `tools.acp_agent({ action: "start", description: "${TITLE} (lane: ${server.project})", prompt: "say hi" })`), "SOUT"),

@@ -4,7 +4,7 @@
 // nothing: the digest shows what waits on the owner.
 import { Array as Arr, Match, Option, Predicate } from "effect"
 import { DigestEvent, VERSION } from "@dotfiles/opencode-digest/event"
-import { redact } from "@dotfiles/opencode-digest/redact"
+import { redact } from "@dotfiles/decider/redact"
 import { type Event, matches, ownersOf, ownOf, type Row, type Sheet } from "./question.ts"
 
 /** The owner's own rows of a sheet, by id. */

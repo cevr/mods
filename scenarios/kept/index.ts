@@ -14,5 +14,7 @@ import { lostShell } from "./lost-shell.ts"
 import { pluginsLoad } from "./plugins-load.ts"
 import { ledgerMissing, verifyDock, verifyOrigin } from "./verify-machine.ts"
 import { quietChild } from "./quiet-child.ts"
+import { recall } from "./recall.ts"
+import { recallSwitch } from "./recall-switch.ts"
 
-export const KEPT: ReadonlyArray<Scenario> = [pluginsLoad, handbackOnce, cutCell, agyLatch, agyQuiet, agySignedOut, agyHeld, agyRelease, agyTranscript, quietChild, lostShell, dockFrame, verifyDock, verifyOrigin, ledgerMissing, leafReview]
+export const KEPT: ReadonlyArray<Scenario> = [pluginsLoad, handbackOnce, cutCell, agyLatch, agyQuiet, agySignedOut, agyHeld, agyRelease, agyTranscript, quietChild, lostShell, dockFrame, verifyDock, verifyOrigin, ledgerMissing, leafReview, recall, recallSwitch]
