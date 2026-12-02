@@ -56,6 +56,21 @@ const lateBinary = (binary: string, store: string) =>
     )
   }).pipe(Effect.provide(ledgerAt(binary, Option.some(store), 100)))
 
+describe("one ledger per server process", () => {
+  platformTest(
+    "every plugin and location naming one binary and store gets the one client, made once, whichever builds it first",
+    Effect.gen(function* () {
+      const dir = yield* scratch
+      const config = { binary: MISSING, store: Option.some(`${dir}/ledger.db`), ...ProcessLedgerStore.DEFAULTS }
+      const build = Effect.flatMap(Layer.build(ProcessLedgerStore.shared(config).pipe(Layer.provide(BunServices.layer))), (built) => Effect.succeed(Context.get(built, LedgerStore)))
+      const [first, second, third] = yield* Effect.all([build, build, build], { concurrency: 3 })
+      const other = yield* Effect.flatMap(Layer.build(ProcessLedgerStore.shared({ ...config, store: Option.some(`${dir}/other.db`) }).pipe(Layer.provide(BunServices.layer))), (built) => Effect.succeed(Context.get(built, LedgerStore)))
+      expect([first === second, second === third, other === first]).toEqual([true, true, false])
+    }),
+    hangGuard("local-pair"),
+  )
+})
+
 describe("a ledger's child ends with it", () => {
   platformTest(
     "closing the store's scope ends its child at once: it reads its stdin's end, and no shutdown waits on it",

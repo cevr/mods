@@ -63,6 +63,13 @@ export interface Server {
   readonly restart: (knobs: Knobs) => Effect.Effect<void, ScenarioFailed>
   readonly get: (route: string) => Effect.Effect<string, ScenarioFailed>
   readonly post: (route: string, body: Schema.Json) => Effect.Effect<string, ScenarioFailed>
+  /** As `post`, at another location: the folder the request names (`x-opencode-directory`). */
+  readonly postAt: (directory: string, route: string, body: Schema.Json) => Effect.Effect<string, ScenarioFailed>
+  /**
+   * Sends `signal` to the server alone and waits until it has exited: no stop of its group follows, so what it started
+   * and did not end itself is still there to be seen. The next `restart` ends the rest and starts it again.
+   */
+  readonly kill: (signal: "TERM" | "KILL") => Effect.Effect<void, ScenarioFailed>
 }
 
 const Json = Schema.fromJsonString(Schema.Json)
@@ -314,10 +321,10 @@ export const startServer = Effect.fn("scenarios.startServer")(function* (built: 
   const starts = yield* Ref.make(0)
   const entries = yield* Ref.make(0)
 
-  const request = (method: "GET" | "POST", route: string, body: Option.Option<Schema.Json>) =>
+  const request = (method: "GET" | "POST", route: string, body: Option.Option<Schema.Json>, directory: string = places.project) =>
     Effect.gen(function* () {
       const base = HttpClientRequest.make(method)(`http://127.0.0.1:${port}${route}`).pipe(
-        HttpClientRequest.setHeaders({ authorization: auth, "x-opencode-directory": encodeURIComponent(places.project), "content-type": "application/json" }),
+        HttpClientRequest.setHeaders({ authorization: auth, "x-opencode-directory": encodeURIComponent(directory), "content-type": "application/json" }),
       )
       const ask = Option.match(body, { onNone: () => base, onSome: (json) => HttpClientRequest.bodyText(base, encodeJson(json), "application/json") })
       const response = yield* client.execute(ask).pipe(Effect.timeout("20 seconds"))
@@ -388,6 +395,17 @@ export const startServer = Effect.fn("scenarios.startServer")(function* (built: 
     restart: (knobs) => stop.pipe(Effect.andThen(start(knobs)), Effect.provideService(FileSystem.FileSystem, fs), Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)),
     get: (route) => request("GET", route, Option.none()),
     post: (route, body) => request("POST", route, Option.some(body)),
+    postAt: (directory, route, body) => request("POST", route, Option.some(body), directory),
+    kill: (signal) =>
+      Effect.gen(function* () {
+        const current = yield* Ref.get(live)
+        yield* Effect.forEach(Option.toArray(current), (each) =>
+          exec("kill", "/bin/kill", [`-${signal}`, String(each.pid)], { cwd: places.root, env: {} }).pipe(
+            Effect.andThen(exec("kill", "/bin/kill", ["-0", String(each.pid)], { cwd: places.root, env: {} }).pipe(Effect.flip, Effect.retry({ schedule: Schedule.spaced("100 millis"), times: 200 }))),
+            Effect.asVoid,
+            Effect.mapError(() => new ScenarioFailed({ step: "kill", reason: `the server ${each.pid} did not exit on SIG${signal}` })),
+          ), { discard: true })
+      }).pipe(Effect.provideService(FileSystem.FileSystem, fs), Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)),
   }
   return server
 })

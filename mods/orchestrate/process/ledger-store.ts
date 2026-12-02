@@ -1,4 +1,4 @@
-// The host's ledger over Ergo's `orchestrate` binary: one long-lived `orchestrate mcp` child per plugin instance,
+// The host's ledger over Ergo's `orchestrate` binary: one long-lived `orchestrate mcp` child per server process,
 // newline-framed JSON-RPC on its stdin and stdout (a call costs well under a millisecond there, where a process per
 // call costs about ten). The child starts on the first use and again after it went away. Nothing here fails a caller:
 // writes are queued and applied in order by one fiber, a write the ledger cannot take now waits and is tried again,
@@ -7,7 +7,12 @@
 //
 // The store is the caller's: `--store <path>` when it names one, else the binary's default (one ledger per host).
 // Under `bun test` (`NODE_ENV=test`) a ledger that names no store never starts a child: no test opens the host's.
-import { Array as Arr, type Cause, Clock, Config as EffectConfig, Deferred, Duration, Effect, Exit, Fiber, Layer, Option, Queue, Ref, Schedule, Schema, Scope, Semaphore, Stream } from "effect"
+//
+// One child per server process (`shared`): every plugin and location that names the same binary and store reaches one
+// client, made once in a scope no plugin or location owns, so a location's disposal never ends it. The child's life is
+// the server's, by its stdin pipe: when the server ends (a stop, SIGTERM, SIGKILL, a crash: no finalizer need run) the
+// kernel closes the pipe's write end, and the child reads its end and exits.
+import { Array as Arr, type Cause, Clock, Config as EffectConfig, Context, Deferred, Duration, Effect, Exit, Fiber, Layer, Option, Queue, Ref, Schedule, Schema, Scope, Semaphore, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { ALREADY, callOf, type LedgerWrite, NEEDED_TOOLS, numberAt, PAGE, PAGES, paged, QueryAnswer, Refusal, refusalLine, SCHEMA, sessionRowsOf, sessionsSql, unitRowsOf, unitsSql } from "../ledger-store.ts"
 import { LedgerStore, LedgerUnavailable } from "../service.ts"
@@ -22,8 +27,8 @@ export interface Config {
 
 export const DEFAULTS = { retryMs: 30_000, callMs: 10_000 } as const
 
-/** The ledger a plugin's options name: its `ledgerStore` (none: the binary's default) and its `ledgerBinary`. */
-export const fromOptions = (store: Option.Option<string>, binary: string) => layer({ binary, store, ...DEFAULTS })
+/** The ledger a plugin's options name, its `ledgerStore` (none: the binary's default) and its `ledgerBinary`: the server process's one. */
+export const fromOptions = (store: Option.Option<string>, binary: string) => shared({ binary, store, ...DEFAULTS })
 
 const Message = Schema.Struct({
   id: Schema.optionalKey(Schema.Union([Schema.Finite, Schema.String])),
@@ -240,5 +245,30 @@ export const layer = (config: Config) =>
         units: (repo) => Effect.map(read(unitsSql(repo)), unitRowsOf),
         down: Effect.map(Ref.get(downSince), Option.map((was) => was.reason)),
       })
+    }),
+  )
+
+/**
+ * The server process's ledgers, one per binary and store. Every plugin's entry re-exports its source, so the server
+ * imports this file once and every plugin and location sees this one map. A key's first caller puts its Deferred in
+ * the map before anything yields, so callers loading at once (two plugins, many locations) all await the one client.
+ */
+const SHARED = new Map<string, Deferred.Deferred<LedgerStore["Service"]>>()
+
+/** The ledger as `layer`, made once per server process for its binary and store and never closed by any caller. */
+export const shared = (config: Config) =>
+  Layer.effect(
+    LedgerStore,
+    Effect.gen(function* () {
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+      const key = `${config.binary}\u0000${Option.getOrElse(config.store, () => "")}`
+      const found = Option.fromUndefinedOr(SHARED.get(key))
+      if (Option.isSome(found)) return yield* Deferred.await(found.value)
+      const made = Deferred.makeUnsafe<LedgerStore["Service"]>()
+      SHARED.set(key, made)
+      // The client's scope is the process's: no caller closes it, so no plugin's or location's end ends the child.
+      const built = yield* Layer.buildWithScope(layer(config), Scope.makeUnsafe()).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner), Effect.uninterruptible)
+      yield* Deferred.succeed(made, Context.get(built, LedgerStore))
+      return yield* Deferred.await(made)
     }),
   )
