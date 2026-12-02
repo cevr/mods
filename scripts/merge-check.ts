@@ -10,6 +10,9 @@
 // change none: they add no test to `affected`. Changed code anywhere (scenarios/ and tests/ included) still runs the
 // `--changed` run, which finds the tests importing it, and typechecks the root project, which checks it or imports it.
 // A package.json change is its package's. effect-debt.json runs the debt ratchet.
+// The acceptance tests a change owes are named in the tests leg's note (`owedAccepts`): each changed one, and each whose
+// relative imports reach a changed file (scripts/reach.ts `importReach`), as tests/cli-tree.test.ts reaches
+// mods/update/trees.ts, the registry of plain-Bun commands.
 // The run after the land (`gate.ts --deep`) runs every test and every repo law, and a red is reported, not a block.
 import { Array as Arr, Option } from "effect"
 import { ALL_READS, readMatcher } from "./read-declarations.ts"
@@ -21,11 +24,30 @@ export interface Package {
   readonly deps: ReadonlyArray<string>
 }
 
-/** What the selection reads of the repository: its packages, its test files (no tests/, no laws) and each test's `@reads`. */
+/**
+ * What the selection reads of the repository: its packages, its test files (no tests/, no laws) and each test's
+ * `@reads`; and its acceptance tests (tests/*.test.ts) with the files each one's imports reach.
+ */
 export interface Repo {
   readonly packages: ReadonlyArray<Package>
   readonly tests: ReadonlyArray<string>
   readonly reads: (test: string) => ReadonlyArray<string>
+  readonly accepts: ReadonlyArray<string>
+  readonly reaches: (accept: string) => ReadonlySet<string>
+}
+
+/**
+ * The acceptance tests a change owes (`bun run accept` runs them, the merge check names them): each changed one, and
+ * each whose imports reach a changed file, as `--changed` selects the other tests. tests/cli-tree.test.ts imports
+ * mods/update/trees.ts, so a new plain-Bun command (a COMMANDS entry) owes it.
+ */
+export const owedAccepts = (repo: Repo, changed: ReadonlyArray<string>): ReadonlyArray<string> => {
+  const own = changed.filter((file) => /^tests\/.*\.test\.tsx?$/.test(file))
+  const reached = repo.accepts.filter((accept) => {
+    const reaches = repo.reaches(accept)
+    return changed.some((file) => reaches.has(file))
+  })
+  return [...new Set([...own, ...reached])].toSorted()
 }
 
 /** The folders the land's `bun test --changed` looks in (tests/ is `bun run accept`). */
@@ -114,8 +136,8 @@ export const mergeLegs = (base: string, changed: ReadonlyArray<string>, repo: Re
     onEmpty: () => skipped("debt", "no changed source"),
     onNonEmpty: () => ({ name: "debt", argv: [tools.bun, "scripts/effect-debt.ts", "--check", "--since", base], note: "changed files" }),
   })
-  // The acceptance tests (tests/) are `bun run accept`'s: the land names the changed ones, so it is seen that accept owes them.
-  const owed = Arr.match(changed.filter((file) => /^tests\/.*\.test\.tsx?$/.test(file)), { onEmpty: () => "", onNonEmpty: (some) => `; accept owes ${some.join(" ")}` })
+  // The acceptance tests (tests/) are `bun run accept`'s: the land names those the change owes, so it is seen that accept owes them.
+  const owed = Arr.match(owedAccepts(repo, changed), { onEmpty: () => "", onNonEmpty: (some) => `; accept owes ${some.join(" ")}` })
   const types = Arr.match(projects, {
     onEmpty: () => skipped("types", "no changed code"),
     onNonEmpty: (some) => ({ name: "types", argv: [...tools.typecheck(some), "--no-pretty"], note: `${some.length} projects` }),

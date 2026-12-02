@@ -28,6 +28,7 @@ import { Option } from "effect"
 import { hostLocks, landLogs, scriptReceipt } from "../mods/work/process/landing.ts"
 import bunfig from "../bunfig.toml"
 import { landRuns, mergeLegs, ROOTS, type LegSpec, type Package, type Repo } from "./merge-check.ts"
+import * as Reach from "./reach.ts"
 import { readsOf } from "./read-declarations.ts"
 import { checkCommand, projects, root as ROOT } from "./typecheck.ts"
 
@@ -153,12 +154,20 @@ const isTest = (file: string) => /\.test\.tsx?$/.test(file) && !file.startsWith(
 
 /** The repository as the merge check reads it: its packages, its test files past tests/ and the laws, their `@reads`. */
 const repoOf = () =>
-  $`git ls-files -co --exclude-standard`.cwd(ROOT).quiet().text().then((out): Repo => {
+  $`git ls-files -co --exclude-standard`.cwd(ROOT).quiet().text().then((out) => Reach.load().then((workspace): Repo => {
     const lawSet = new Set(LAWS)
     const listed = out.split("\n").filter((file) => isTest(file) && !lawSet.has(file) && existsSync(path.join(ROOT, file)))
     const reads = new Map(listed.map((file) => [file, readsOf(readFileSync(path.join(ROOT, file), "utf8"))]))
-    return { packages: packagesOf(), tests: listed, reads: (file) => Option.getOrElse(Option.fromUndefinedOr(reads.get(file)), () => []) }
-  })
+    // What each acceptance test's imports reach, as `--changed` reads the other tests' (scripts/reach.ts).
+    const known = new Set(workspace.files)
+    return {
+      packages: packagesOf(),
+      tests: listed,
+      reads: (file) => Option.getOrElse(Option.fromUndefinedOr(reads.get(file)), () => []),
+      accepts: Reach.acceptanceTests(workspace),
+      reaches: (accept) => Reach.importReach(workspace, accept, known),
+    }
+  }))
 
 /** The paths changed since `base`, both sides of a rename. */
 const changesSince = (base: string) =>
