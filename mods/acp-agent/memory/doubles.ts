@@ -26,6 +26,10 @@ export interface Seen {
   readonly signedOut: Ref.Ref<ReadonlyArray<string>>
   /** The home each agent opened in, in order. */
   readonly homes: Ref.Ref<ReadonlyArray<string>>
+  /** The folder every session the host made sits in (an external agent's child runs there). */
+  readonly lane: Ref.Ref<string>
+  /** When each login was last signed in through AgyCli.signIn (its mark), by label. */
+  readonly signedInAt: Ref.Ref<ReadonlyMap<string, number>>
 }
 
 export const makeSeen = Effect.gen(function* () {
@@ -42,6 +46,8 @@ export const makeSeen = Effect.gen(function* () {
     reads: yield* Ref.make<ReadonlyArray<string>>([]),
     signedOut: yield* Ref.make<ReadonlyArray<string>>([]),
     homes: yield* Ref.make<ReadonlyArray<string>>([]),
+    lane: yield* Ref.make("/lane"),
+  signedInAt: yield* Ref.make<ReadonlyMap<string, number>>(new Map()),
   }
   return seen
 })
@@ -66,6 +72,9 @@ export const exhausted = (resetAt: string): TurnEnd => ({
  * Doubles of every contract the workers need. The agent answers prompts with `script` in turn (the last one again
  * once it runs out) after `gate` opens, so a test can hold a worker mid-turn; each open counts while its scope lasts.
  */
+/** The models the double's agy offers. */
+export const OFFERED: ReadonlyArray<string> = ["gemini-test", "gemini-4-neon-high"]
+
 export const layer = (seen: Seen, script: ReadonlyArray<TurnEnd>, gate: Effect.Effect<void> = Effect.void) => {
   const next = Ref.makeUnsafe(0)
   const agents = Layer.succeed(
@@ -79,8 +88,10 @@ export const layer = (seen: Seen, script: ReadonlyArray<TurnEnd>, gate: Effect.E
           yield* Effect.addFinalizer(() => Ref.update(seen.open, (n) => n - 1))
           return {
             conversationId: "conv-1",
-            model: "gemini-test",
+            model: Option.getOrElse(where.model, () => "gemini-test"),
             tier: Option.some("Pro"),
+            models: OFFERED,
+            resumed: Option.isSome(where.resume),
             prompt: (text: string, onText: (delta: string) => Effect.Effect<void> = () => Effect.void) =>
               Effect.gen(function* () {
                 yield* Ref.update(seen.prompts, (all) => [...all, text])
@@ -112,7 +123,7 @@ export const around = (seen: Seen) => {
           Effect.map((n) => ({ sessionID: `ses_child${n}`, directory: Option.getOrElse(directory, () => "/lane") })),
         ),
       deliver: (delivery) => Ref.update(seen.deliveries, (all) => [...all, delivery]),
-      info: (sessionID) => Effect.succeed({ directory: "/lane", title: `child ${sessionID}` }),
+      info: (sessionID) => Effect.map(Ref.get(seen.lane), (directory) => ({ directory, title: `child ${sessionID}` })),
     }),
   )
   const pool = Layer.succeed(
@@ -147,6 +158,8 @@ export const around = (seen: Seen) => {
   const cli = Layer.succeed(
     AgyCli,
     AgyCli.of({
+      models: () => Effect.succeed(OFFERED),
+      signedInAt: (home) => Effect.map(Ref.get(seen.signedInAt), (all) => Option.fromUndefinedOr(all.get(home.slice(HOMES.length)))),
       usage: (home) =>
         Effect.gen(function* () {
           const label = home.slice(HOMES.length)

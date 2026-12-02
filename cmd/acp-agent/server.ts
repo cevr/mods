@@ -20,7 +20,7 @@ import * as OpenCodeUsageLog from "@dotfiles/opencode-acp-agent/opencode/usage-l
 import * as ProcessAgents from "@dotfiles/opencode-acp-agent/process/agents"
 import * as ProcessSpool from "@dotfiles/opencode-acp-agent/process/spool"
 import { ACP_AGENT, Release } from "@dotfiles/opencode-acp-agent/rpc"
-import { type AgyCli, type Agents, type Cells, type EvenPace, Groups, type LoginHomes, type PoolQuota, type Sessions, Spool, type UsageLog } from "@dotfiles/opencode-acp-agent/service"
+import { type AgyCli, type Agents, type Cells, type EvenPace, Groups, type LoginHomes, type PoolQuota, type Sessions, Sessions as SessionsService, Spool, type UsageLog } from "@dotfiles/opencode-acp-agent/service"
 import * as FilesystemLogins from "@dotfiles/opencode-acp-agent/filesystem/logins"
 import * as ProcessCli from "@dotfiles/opencode-acp-agent/process/cli"
 import { ACP_AGENT_TOOL, AcpAgentInput, DESCRIPTION, laneOf } from "@dotfiles/opencode-acp-agent/tool"
@@ -96,13 +96,34 @@ export const live = (ctx: Plugin.Context, options: Options, paths: Paths): Layer
   )
 }
 
+/** The subagent tool, whose start of the agent "agy" may name an agy model. */
+const SUBAGENT = "subagent"
+
+/** An agy model as a caller names it: `gemini-4-neon-high`, or with the agent's prefix (`agy/…`, `external/agy/…`). */
+export const agyModelOf = (named: string): string => named.trim().replace(/^(?:external\/)?agy\//, "")
+
+/** Where a start's named model waits for its child's first turn: the child, or the parent and the child's title. */
+const modelKey = (parent: string, title: string) => `${parent}\u0000${title}`
+
+/** A tool call's input, as an object of JSON fields. */
+const decodeCall = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Json))
+/** A subagent start of "agy" that names a model. */
+const decodeAgyStart = Schema.decodeUnknownOption(
+  Schema.Struct({
+    agent: Schema.Literal(AGY_AGENT),
+    model: Schema.NonEmptyTrimmedString,
+    sessionID: Schema.optionalKey(Schema.String),
+    description: Schema.optionalKey(Schema.String),
+  }),
+)
+
 const startOf = (input: AcpAgentInput, parent: string): Effect.Effect<Model.StartInput, Tool.Error> => {
   const description = Option.fromUndefinedOr(input.description)
   const prompt = Option.fromUndefinedOr(input.prompt)
   if (Option.isNone(description) || Option.isNone(prompt))
     return Effect.fail(new Tool.Error({ message: 'acp_agent({ action: "start" }) needs description and prompt.' }))
   const cwd = Option.orElse(Option.fromUndefinedOr(input.cwd), () => laneOf(description.value))
-  return Effect.succeed({ parent, description: description.value, prompt: prompt.value, cwd })
+  return Effect.succeed({ parent, description: description.value, prompt: prompt.value, cwd, model: Option.map(Option.fromUndefinedOr(input.model), agyModelOf) })
 }
 
 /** What the tool does with one call. */
@@ -156,18 +177,62 @@ export const make = <R>(externals: (ctx: Plugin.Context, options: Options, paths
       // The external agent "agy" on a host that offers the seam (ctx.agent.external): the subagent tool starts it, each
       // turn of its child running here on the same path as an acp_agent start. A host without the seam keeps the tool only.
       const seam: { readonly external?: RegisterExternal } = ctx.agent
+      // A subagent start of "agy" that names a model: the host's tool knows only its providers' models and would
+      // refuse it, so the model is checked here (an unknown one refused with agy's list), taken off the call, and given
+      // to the child's next turn.
+      const asked = new Map<string, string>()
+      yield* Effect.forEach(Option.toArray(Option.fromUndefinedOr(seam.external)), () =>
+        ctx.tool.hook("execute.before", (event) => {
+          const call = Option.filter(decodeCall(event.input), (fields) => event.tool === SUBAGENT && Option.isSome(decodeAgyStart(fields)))
+          return Option.match(Option.flatMap(call, (fields) => Option.map(decodeAgyStart(fields), (start) => ({ fields, start }))), {
+            onNone: () => Effect.void,
+            onSome: ({ fields, start }) => {
+              const named = agyModelOf(start.model)
+              return workers.checkModel(Option.some(named)).pipe(
+                Effect.mapError((refused) => new Tool.Error({ message: refused.message })),
+                Effect.andThen(
+                  Effect.sync(() => {
+                    const child = Option.filter(Option.fromUndefinedOr(start.sessionID), (id) => id !== "")
+                    asked.set(Option.getOrElse(child, () => modelKey(event.sessionID, Option.getOrElse(Option.fromUndefinedOr(start.description), () => ""))), named)
+                    event.input = Object.fromEntries(Object.entries(fields).filter(([name]) => name !== "model"))
+                  }),
+                ),
+              )
+            },
+          })
+        }),
+      )
+      const sessions = Context.get(services, SessionsService)
+      /** The model a start named for this child's turn, taken once; none when it named none. */
+      const modelOf = (turn: ExternalTurn) =>
+        Effect.gen(function* () {
+          const byChild = Option.fromUndefinedOr(asked.get(turn.sessionID))
+          if (Option.isSome(byChild)) {
+            asked.delete(turn.sessionID)
+            return byChild
+          }
+          if (asked.size === 0) return Option.none<string>()
+          const title = yield* sessions.info(turn.sessionID).pipe(Effect.map((info) => info.title), Effect.orElseSucceed(() => ""))
+          const key = modelKey(Option.getOrElse(Option.fromUndefinedOr(turn.parentID), () => ""), title)
+          const byStart = Option.fromUndefinedOr(asked.get(key))
+          asked.delete(key)
+          return byStart
+        })
       yield* Effect.forEach(Option.toArray(Option.fromUndefinedOr(seam.external)), (register) =>
         register({
           id: AGY_AGENT,
           description: AGY_DESCRIPTION,
           run: (turn) =>
-            workers.turn({
-              sessionID: turn.sessionID,
-              parent: Option.fromUndefinedOr(turn.parentID),
-              prompt: turn.prompt,
-              text: turn.text,
-              hold: (reason, until) => turn.hold({ reason, until }),
-            }),
+            Effect.flatMap(modelOf(turn), (model) =>
+              workers.turn({
+                sessionID: turn.sessionID,
+                parent: Option.fromUndefinedOr(turn.parentID),
+                prompt: turn.prompt,
+                text: turn.text,
+                hold: (reason, until) => turn.hold({ reason, until }),
+                model,
+              }),
+            ),
         }),
       )
 

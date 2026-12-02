@@ -4,7 +4,14 @@
 // permission for the cell, calls the cell with the prompt's text as its code,
 // answers with what the cell said, and reports the turn's usage (a prompt the
 // host's subagent tool opened with its preamble line runs what follows it). A prompt
-// holding HANG is never answered, so a stop has a worker to end. Its sign-in
+// holding HANG is never answered, so a stop has a worker to end; one holding
+// CRASH ends agy mid-turn with two lines on stderr (CRASH-ONCE only the first
+// time in its gemini dir). It offers the models FAKE_MODELS (session/new, `agy
+// models`), takes one with session/set_model, and loads a conversation it kept
+// (session/load); a prompt that says the last attempt was cut off runs that
+// conversation's last prompt again. With FAKE_AGY_LOG set it appends a JSON line
+// for each start (its argv, and whether it keeps its sign-in in a file, as
+// AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 asks, or in the keychain), model and load. Its sign-in
 // is a marker file in its gemini dir, where agy keeps its own: without it
 // session/new answers "Authentication required". As the main command line
 // (`-p /usage`, `-p /logout`) it answers /usage with the recorded sample,
@@ -16,6 +23,7 @@ import { Array as Arr, Config, Console, Deferred, Effect, FileSystem, Match, Opt
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { decodeLine, encodeLine, type Message } from "../mods/acp-agent/acp.ts"
 import { McpConfig, SERVER } from "../mods/acp-agent/home.ts"
+import { encodeFakeAgyLine, type FakeAgyLine } from "./fake-agy-log.ts"
 import { CONVERSATION_META } from "../mods/acp-agent/spool.ts"
 import { USAGE_SAMPLE as sample } from "../mods/acp-agent/memory/usage-sample.ts"
 
@@ -26,6 +34,24 @@ const ToolText = Schema.Struct({ content: Schema.Array(Schema.Struct({ text: Sch
 const decodeToolText = Schema.decodeUnknownOption(ToolText)
 const Selected = Schema.Struct({ outcome: Schema.Struct({ outcome: Schema.String, optionId: Schema.optionalKey(Schema.String) }) })
 const decodeSelected = Schema.decodeUnknownOption(Selected)
+const SetModel = Schema.Struct({ sessionId: Schema.String, modelId: Schema.String })
+const decodeSetModel = Schema.decodeUnknownOption(SetModel)
+const Load = Schema.Struct({ sessionId: Schema.String })
+const decodeLoad = Schema.decodeUnknownOption(Load)
+
+/** The models the fake offers. */
+const FAKE_MODELS: ReadonlyArray<string> = ["gemini-fake", "gemini-4-neon-high", "gemini-4-hydrogen-high"]
+/** The start of the words that follow a restart (the plugin's CUT_OFF): what precedes them is the prompt again. */
+const CUT_OFF_START = "Your previous attempt at this turn was cut off"
+
+/** One JSON line to FAKE_AGY_LOG, when it is set. */
+const logLine = (said: FakeAgyLine) =>
+  Effect.gen(function* () {
+    const file = yield* Config.option(Config.String("FAKE_AGY_LOG")).pipe(Effect.orDie)
+    if (Option.isNone(file)) return
+    const fs = yield* FileSystem.FileSystem
+    yield* fs.writeFileString(file.value, `${encodeFakeAgyLine(said)}\n`, { flag: "a" }).pipe(Effect.orDie)
+  })
 
 /**
  * The sign-in's marker, where agy keeps its sign-in: `<gemini dir>/antigravity-cli/`, the gemini dir being
@@ -78,6 +104,7 @@ const acp = Effect.gen(function* () {
   const out = yield* Queue.unbounded<string>()
   yield* Stream.fromQueue(out).pipe(Stream.run(stdio.stdout()), Effect.forkScoped)
   const client = yield* channel(out)
+  const crashed = yield* Deferred.make<boolean>()
   const signed = yield* signedIn
 
   const config = yield* fs.readFileString(path.join(geminiDir, "config", "mcp_config.json")).pipe(Effect.flatMap(decodeConfig), Effect.orDie)
@@ -95,8 +122,25 @@ const acp = Effect.gen(function* () {
   )
   yield* mcp.ask("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fake-agy", version: "0" } })
 
-  const turn = Effect.fn("FakeAgy.turn")(function* (id: number | string, sessionId: string, code: string) {
+  const log = (said: FakeAgyLine) => logLine(said).pipe(Effect.provideService(FileSystem.FileSystem, fs))
+  const kept = (sessionId: string) => path.join(geminiDir, "fake-conversations", sessionId)
+  const turn = Effect.fn("FakeAgy.turn")(function* (id: number | string, sessionId: string, text: string) {
+    // A prompt after a restart: what precedes the cut-off words, else the conversation's last prompt.
+    const asked = Option.getOrElse(Arr.head(text.split(CUT_OFF_START)), () => "").trim()
+    const code = yield* Option.match(Option.liftPredicate(asked, (said) => said !== ""), {
+      onSome: Effect.succeed,
+      onNone: () => fs.readFileString(kept(sessionId)).pipe(Effect.orElseSucceed(() => "")),
+    })
+    yield* fs.makeDirectory(path.dirname(kept(sessionId)), { recursive: true }).pipe(Effect.orDie)
+    yield* fs.writeFileString(kept(sessionId), code).pipe(Effect.orDie)
     if (code.includes("HANG")) return
+    const once = path.join(geminiDir, "fake-crashed-once")
+    const crashOnce = code.includes("CRASH-ONCE") && !(yield* fs.exists(once).pipe(Effect.orElseSucceed(() => false)))
+    if (crashOnce) yield* fs.writeFileString(once, "").pipe(Effect.orDie)
+    if (crashOnce || (code.includes("CRASH") && !code.includes("CRASH-ONCE"))) {
+      yield* Console.error("fake agy: the model stream broke\nfake agy: out of memory")
+      return yield* Deferred.succeed(crashed, true)
+    }
     const permission = yield* client.ask("session/request_permission", {
       sessionId,
       toolCall: { toolCallId: "call-1", title: `Run mcp_${SERVER}_cell` },
@@ -130,9 +174,25 @@ const acp = Effect.gen(function* () {
         if (message.method === "initialize") return client.send({ id, result: { protocolVersion: 1, agentCapabilities: {} } })
         if (message.method === "session/new")
           return Match.value(signed).pipe(
-            Match.when(true, () => client.send({ id, result: { sessionId: conversation, models: { currentModelId: "fake-model" }, _meta: { antigravity: { tier: { name: "Free" } } } } })),
+            Match.when(true, () => client.send({ id, result: { sessionId: conversation, models: { currentModelId: "gemini-fake", availableModels: FAKE_MODELS.map((modelId) => ({ modelId, name: modelId })) }, _meta: { antigravity: { tier: { name: "Free" } } } } })),
             Match.orElse(() => client.send({ id, error: { code: -32000, message: "Authentication required" } })),
           )
+        if (message.method === "session/set_model")
+          return Option.match(Option.filter(decodeSetModel(message.params), (said) => FAKE_MODELS.includes(said.modelId)), {
+            onNone: () => client.send({ id, error: { code: -32602, message: "unknown model" } }),
+            onSome: (said) => Effect.andThen(log({ setModel: said.modelId }), client.send({ id, result: {} })),
+          })
+        if (message.method === "session/load")
+          return Option.match(decodeLoad(message.params), {
+            onNone: () => client.send({ id, error: { code: -32602, message: "bad load" } }),
+            onSome: (said) =>
+              Effect.gen(function* () {
+                yield* log({ load: said.sessionId })
+                const known = yield* fs.exists(kept(said.sessionId)).pipe(Effect.orElseSucceed(() => false))
+                if (!signed || !known) return yield* client.send({ id, error: { code: -32002, message: `no conversation ${said.sessionId}` } })
+                return yield* client.send({ id, result: { models: { currentModelId: "gemini-fake", availableModels: FAKE_MODELS.map((modelId) => ({ modelId, name: modelId })) } } })
+              }),
+          })
         if (message.method === "session/prompt")
           return Option.match(decodePrompt(message.params), {
             onNone: () => client.send({ id, error: { code: -32602, message: "bad prompt" } }),
@@ -146,6 +206,8 @@ const acp = Effect.gen(function* () {
     Stream.decodeText(),
     Stream.splitLines,
     Stream.runForEach((line) => Option.match(decodeLine(line), { onNone: () => Effect.void, onSome: (message) => Effect.asVoid(onMessage(message)) })),
+    // A prompt holding CRASH ends agy mid-turn, as a crash does: a failure, its words on stderr.
+    Effect.raceFirst(Effect.andThen(Deferred.await(crashed), Effect.die("fake agy crashed"))),
   )
 })
 
@@ -197,7 +259,17 @@ const main = Effect.gen(function* () {
     process.exitCode = 1
     return
   }
+  const fileTokens = yield* Config.option(Config.String("AGY_CLI_FORCE_FILE_TOKEN_STORAGE")).pipe(Effect.orDie)
+  yield* logLine({ argv: args, tokens: Match.value(Option.contains(fileTokens, "1")).pipe(Match.when(true, () => "file" as const), Match.orElse(() => "keychain" as const)) })
   if (Arr.get(args, 0).pipe(Option.contains("-p"))) return yield* print(Option.getOrElse(Arr.get(args, 1), () => ""))
+  if (Arr.get(args, 0).pipe(Option.contains("models"))) {
+    if (!(yield* signedIn)) {
+      yield* Console.log("Fetching available models...\nError: Please sign in to view available models. Launch the CLI without arguments to sign in.")
+      process.exitCode = 1
+      return
+    }
+    return yield* Console.log(["Fetching available models...", ...FAKE_MODELS.map((model) => `  ${model}`)].join("\n"))
+  }
   return yield* acp
 })
 

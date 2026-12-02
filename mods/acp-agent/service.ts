@@ -13,6 +13,9 @@ import type { Quota, Turn } from "./usage.ts"
 /** The agent could not be started or talked to: its words, never a token. */
 export class AgentFailed extends Schema.TaggedError<AgentFailed>()("AgentFailed", { message: Schema.String }) {}
 
+/** agy's process ended while a request was waiting: what is known of its end (exit code or signal, last stderr lines). */
+export class AgentExited extends Schema.TaggedError<AgentExited>()("AgentExited", { message: Schema.String }) {}
+
 /** A child session could not be made. */
 export class SessionFailed extends Schema.TaggedError<SessionFailed>()("SessionFailed", { message: Schema.String }) {}
 
@@ -29,8 +32,12 @@ export interface Conversation {
   readonly conversationId: string
   readonly model: string
   readonly tier: Option.Option<string>
+  /** The models agy offers the login, as its session lists them (none when it lists none). */
+  readonly models: ReadonlyArray<string>
+  /** The conversation is one agy loaded again (`Where.resume`), its history kept; else a new one. */
+  readonly resumed: boolean
   /** Prompt once; each piece of the answer goes to `onText` as agy streams it (agent_message_chunk). */
-  readonly prompt: (text: string, onText?: (delta: string) => Effect.Effect<void>) => Effect.Effect<TurnEnd, AgentFailed>
+  readonly prompt: (text: string, onText?: (delta: string) => Effect.Effect<void>) => Effect.Effect<TurnEnd, AgentFailed | AgentExited>
   /** Ask agy to stop the turn it is on (session/cancel); never fails. */
   readonly cancel: Effect.Effect<void>
 }
@@ -42,12 +49,16 @@ export class NeedsSignIn extends Schema.TaggedError<NeedsSignIn>()("NeedsSignIn"
 export interface Where {
   readonly cwd: string
   readonly home: string
+  /** A conversation of an agy that ended, to load again (`session/load`); a new one when agy cannot. */
+  readonly resume: Option.Option<string>
+  /** The model the caller chose (`session/set_model`); agy's default when none. */
+  readonly model: Option.Option<string>
 }
 
 /** An ACP agent: open starts it and a conversation, for as long as the scope lasts; the scope's end stops its process group. */
 export class Agents extends Context.Service<
   Agents,
-  { readonly open: (where: Where) => Effect.Effect<Conversation, AgentFailed | NeedsSignIn, Scope.Scope> }
+  { readonly open: (where: Where) => Effect.Effect<Conversation, AgentFailed | AgentExited | NeedsSignIn, Scope.Scope> }
 >()("@dotfiles/opencode-acp-agent/Agents") {}
 
 /**
@@ -81,6 +92,10 @@ export class AgyCli extends Context.Service<
     readonly usage: (home: string) => Effect.Effect<UsageRead>
     readonly signIn: (home: string, ask: (url: string) => Effect.Effect<Option.Option<string>>) => Effect.Effect<SignInEnd>
     readonly signOut: (home: string) => Effect.Effect<boolean>
+    /** The models agy offers the login (`agy models`); none when it lists none or cannot say. */
+    readonly models: (home: string) => Effect.Effect<ReadonlyArray<string>>
+    /** When a sign-in made through `signIn` (this process or another) last ended signed in; none if never. No agy runs. */
+    readonly signedInAt: (home: string) => Effect.Effect<Option.Option<number>>
   }
 >()("@dotfiles/opencode-acp-agent/AgyCli") {}
 

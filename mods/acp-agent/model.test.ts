@@ -35,7 +35,7 @@ const run = <A, E>(
     return yield* body(Context.get(services, Model.Workers), seen, gate)
   }).pipe(Effect.scoped, Effect.provide(TestClock.layer()))
 
-const START = { parent: "ses_parent", description: "worker u1 r1 — write a file", prompt: "write it", cwd: Option.some("/lane") }
+const START = { model: Option.none<string>(), parent: "ses_parent", description: "worker u1 r1 — write a file", prompt: "write it", cwd: Option.some("/lane") }
 
 describe("agy workers", () => {
   effectTest(
@@ -113,7 +113,7 @@ describe("agy workers", () => {
         const written = yield* Ref.make<ReadonlyArray<string>>([])
         const held = yield* Ref.make<ReadonlyArray<string>>([])
         const turn = (prompt: string) =>
-          workers.turn({
+          workers.turn({ model: Option.none(),
             sessionID: "ses_kid",
             parent: Option.some("ses_parent"),
             prompt,
@@ -140,7 +140,7 @@ describe("agy workers", () => {
         const written = yield* Ref.make<ReadonlyArray<string>>([])
         const held = yield* Ref.make<ReadonlyArray<string>>([])
         const fifth = yield* Effect.forkChild(
-          workers.turn({
+          workers.turn({ model: Option.none(),
             sessionID: "ses_kid",
             parent: Option.some("ses_parent"),
             prompt: "fifth",
@@ -167,7 +167,7 @@ describe("agy workers", () => {
     run([done("One.", 1, 1), done("Two.", 1, 1)], (workers, seen, gate) =>
       Effect.gen(function* () {
         yield* Deferred.succeed(gate, true)
-        const turn = (prompt: string) => workers.turn({ sessionID: "ses_kid", parent: Option.some("ses_parent"), prompt, text: () => Effect.void, hold: () => Effect.void })
+        const turn = (prompt: string) => workers.turn({ model: Option.none(), sessionID: "ses_kid", parent: Option.some("ses_parent"), prompt, text: () => Effect.void, hold: () => Effect.void })
         yield* turn("one")
         expect(yield* Ref.get(seen.open)).toBe(1)
         yield* workers.release("ses_kid")
@@ -204,7 +204,7 @@ describe("agy workers", () => {
           yield* Deferred.succeed(gate, true)
           const held = yield* Ref.make<ReadonlyArray<string>>([])
           const turn = yield* Effect.forkChild(
-            workers.turn({
+            workers.turn({ model: Option.none(),
               sessionID: "ses_kid",
               parent: Option.some("ses_parent"),
               prompt: "go",
@@ -290,8 +290,11 @@ describe("agy workers", () => {
         // Two minutes on, still signed out: the start stays held.
         yield* TestClock.adjust(Duration.minutes(2))
         expect(yield* Ref.get(seen.homes)).toEqual([])
-        // bun cmd/pool/signin.ts agy:main signs it in; the server is told nothing.
+        // Signed out all along, it was read once (at the start): never more often than every five minutes.
+        expect(yield* Ref.get(seen.reads)).toEqual(["main"])
+        // bun cmd/pool/signin.ts agy:main signs it in and leaves its mark; the server is told nothing.
         yield* Ref.set(seen.usage, new Map([["main", UsageRead.cases.Read.make({ windows: [{ group: "Gemini Models", span: "5h", used: 0.1 }] })]]))
+        yield* Ref.set(seen.signedInAt, new Map([["main", yield* Clock.currentTimeMillis]]))
         yield* TestClock.adjust(Duration.minutes(1))
         yield* settle(Effect.map(Ref.get(seen.homes), (homes) => homes.length === 1))
         expect(yield* Ref.get(seen.homes)).toEqual([homeOf("main")])
@@ -363,6 +366,8 @@ describe("agy workers", () => {
           usage: () => Deferred.await(gate),
           signIn: () => Effect.die("unused"),
           signOut: () => Effect.die("unused"),
+          models: () => Effect.succeed([]),
+          signedInAt: () => Effect.succeed(Option.none()),
         }),
       )
       const services = yield* Layer.build(Layer.provide(Model.layer(), Layer.merge(doubles(seen, [], Effect.void), pendingCli)))
