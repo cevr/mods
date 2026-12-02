@@ -135,7 +135,8 @@ const runAll = Effect.fn("scenarios.runAll")(function* (input: RunInput, chosen:
     Effect.gen(function* () {
       const built = yield* pairOf(input, scratch, spent)
       const started = yield* Clock.currentTimeMillis
-      const up = yield* startServer(built, placesOf(path, path.join(scratch, "server"), evidence), work)
+      const skills = { owner: input.home, names: [...new Set(chosen.flatMap((scenario) => scenario.skills ?? []))] }
+      const up = yield* startServer(built, placesOf(path, path.join(scratch, "server"), evidence), work, skills)
       yield* Console.log(`server: up in ${seconds((yield* Clock.currentTimeMillis) - started)} (${up.entries} plugin entries)`)
       return up
     }).pipe(Scope.provide(outer), Effect.mapError(asFailed)),

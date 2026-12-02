@@ -1,6 +1,8 @@
 // The kept-scenario runner (scenarios/runner/main.ts) on a fake scenario set (scenarios/runner/fake-set.ts): a failing
 // scenario makes the run exit 1 and is named; `--changed` picks the scenarios whose paths the diff touches, and the
-// always ones; a run stopped with SIGINT leaves no process it started and no scratch folder.
+// always ones; a run stopped with SIGINT leaves no process it started and no scratch folder; a scenario's skills are in
+// the scratch home before the server starts, and no kept scenario links one itself.
+// @reads scenarios/kept/*.ts
 import * as BunServices from "@effect/platform-bun/BunServices"
 import { Effect, FileSystem, Option, Path, Schedule, Stream } from "effect"
 import { describe, expect, it } from "effect-bun-test"
@@ -10,6 +12,8 @@ import { hangGuard } from "../tests/hang-guard.ts"
 import { pick } from "../scenarios/runner/scenario.ts"
 import { FAKE_SET, STRAY } from "../scenarios/runner/fake-set.ts"
 import { table } from "./leaks.ts"
+import { KEPT } from "../scenarios/kept/index.ts"
+import { linkSkills } from "../scenarios/runner/server.ts"
 
 /** The fake set's entry. */
 const fixture = Effect.gen(function* () {
@@ -97,6 +101,28 @@ describe("the kept-scenario runner", () => {
       )
       expect([left, table().filter((proc) => proc.args.includes(STRAY) || proc.args.includes("fake-set")).map((proc) => `${proc.pid} ${proc.ppid} ${proc.pgid} ${proc.args}`)]).toEqual([0, []])
       expect(yield* fs.exists(`${dir}/run/s`)).toBe(false)
+    }).pipe(Effect.scoped),
+    hangGuard("local-fixture"),
+  )
+
+  // A skill linked into the home after the server started was never listed (pin-04857dae, 2026-12-02: 0 of 3 within
+  // 45 s, the skills folder absent at the start, or present but unscanned since); one in place at the start was listed
+  // at once. So the runner links a scenario's skills before the start, and a scenario never links one after.
+  it.live.layer(BunServices.layer)("a scenario's skills are linked into the scratch home before the server's start, and no kept scenario links one", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const owner = yield* fs.makeTempDirectoryScoped({ prefix: "scenario-runner-owner-" })
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: "scenario-runner-home-" })
+      yield* fs.makeDirectory(`${owner}/.claude/skills/orchestrate`, { recursive: true })
+      yield* linkSkills(home, { owner, names: ["orchestrate"] })
+      expect(yield* fs.readLink(`${home}/.claude/skills/orchestrate`)).toBe(`${owner}/.claude/skills/orchestrate`)
+      const needs = (name: string) => KEPT.find((scenario) => scenario.name === name)?.skills ?? []
+      expect([needs("verify-dock"), needs("verify-origin")]).toEqual([["orchestrate"], ["orchestrate"]])
+      const kept = yield* path.fromFileUrl(new URL("../scenarios/kept/", import.meta.url))
+      const files = (yield* fs.readDirectory(kept)).filter((name) => name.endsWith(".ts"))
+      const linking = yield* Effect.filter(files, (name) => Effect.map(fs.readFileString(path.join(kept, name)), (text) => text.includes(".claude/skills")))
+      expect(linking).toEqual([])
     }).pipe(Effect.scoped),
     hangGuard("local-fixture"),
   )

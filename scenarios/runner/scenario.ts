@@ -43,6 +43,12 @@ export interface Scenario {
   readonly always: boolean
   /** Whether it needs the scratch server: those run one at a time; the rest beside them. */
   readonly server: boolean
+  /**
+   * The owner's skills (by folder name under ~/.claude/skills) the scratch server must list: linked into its home
+   * before it starts, which it scans then. One linked after the start is never certain to be listed (it waits on the
+   * host's file watcher), so a scenario never links one itself.
+   */
+  readonly skills?: ReadonlyArray<string>
   readonly run: Effect.Effect<Outcome, ScenarioFailed, Needs>
 }
 
