@@ -65,3 +65,4 @@ Name user paths, tool calls, keys, commands and observable words. Keep source se
 - [Service restart and background shells](service-restart.md): a background shell across `service restart`, a signal stop and a systemd scope stop, with the Linux leg on the installed build.
 - [Model at the next compaction](model-next.md): `/model-next`, the picker's `at next compaction`, the tray line, the apply at a compaction or an expired cache's wake.
 - [Child lifecycle](settle-child-attempts.md): held and continuing children, typed diagnostics, settlement, and rebuilt kernel handles.
+- [Leaf review tools](leaf-review-tools.md): `leaf_review_plan` and `leaf_review_changes`, the acknowledgment, the verdict as one waking message, no verdict on a close or an expiry, revisions, the launcher.
