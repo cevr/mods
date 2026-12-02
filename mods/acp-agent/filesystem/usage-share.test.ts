@@ -10,6 +10,8 @@ import { layer as doubles, makeSeen } from "../memory/doubles.ts"
 import * as Model from "../model.ts"
 import { UsageRead, UsageShare } from "../service.ts"
 import * as FilesystemUsageShare from "./usage-share.ts"
+import { processes } from "@dotfiles/opencode-wake/process/handle-processes"
+import { SELF } from "@dotfiles/opencode-wake/process/supervise"
 
 /** Look at `ready` on the real clock (the instances' reads touch real files) every 20 ms until it holds, for up to 10 s. */
 const until = <R>(ready: Effect.Effect<boolean, never, R>) =>
@@ -33,7 +35,7 @@ describe("the logins' usage, shared by every instance on the host", () => {
         const seen = yield* makeSeen
         yield* Ref.set(seen.logins, ["main", "out"])
         yield* Ref.set(seen.usage, new Map([["main", UsageRead.cases.Read.make({ windows: [{ group: "Gemini Models", span: "5h", used: 0.1 }] })], ["out", UsageRead.cases.SignedOut.make({})]]))
-        const services = yield* Layer.build(Layer.provide(Model.layer(), Layer.merge(doubles(seen, []), FilesystemUsageShare.layer(dir))))
+        const services = yield* Layer.build(Layer.provide(Model.layer(), Layer.merge(doubles(seen, []), FilesystemUsageShare.layer(dir, ["agy"], processes, SELF))))
         return { workers: Context.get(services, Model.Workers), seen }
       })
       const one = yield* instance
@@ -66,19 +68,28 @@ describe("the logins' usage, shared by every instance on the host", () => {
   )
 
   platformTest(
-    "one claim at a time: a second claim waits until the reading is published; a claim older than the stale bound is taken over",
+    "one claim at a time: a second claim waits until the reading is published; a claim older than the stale bound is taken over; another agy's or a stopped server's reading is not used",
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
       const path = yield* Path.Path
       const dir = path.join(yield* fs.makeTempDirectoryScoped({ prefix: "acp-usage-share-" }), "usage")
-      const a = Context.get(yield* Layer.build(FilesystemUsageShare.layer(dir)), UsageShare)
-      const b = Context.get(yield* Layer.build(FilesystemUsageShare.layer(dir)), UsageShare)
+      const a = Context.get(yield* Layer.build(FilesystemUsageShare.layer(dir, ["agy"], processes, SELF)), UsageShare)
+      const b = Context.get(yield* Layer.build(FilesystemUsageShare.layer(dir, ["agy"], processes, SELF)), UsageShare)
       expect([yield* a.claim("main", 1_000), yield* b.claim("main", 1_000)]).toEqual([true, false])
       yield* a.publish("main", { at: 2_000, read: UsageRead.cases.SignedOut.make({}) })
       expect(Option.getOrUndefined(yield* b.last("main"))?.at).toBe(2_000)
+      // A reading from another agy command line is not used.
+      const other = Context.get(yield* Layer.build(FilesystemUsageShare.layer(dir, ["bun", "fake-agy.ts"], processes, SELF)), UsageShare)
+      expect(Option.isNone(yield* other.last("main"))).toBe(true)
+      // Nor one a server that has stopped took.
+      const after = Context.get(yield* Layer.build(FilesystemUsageShare.layer(dir, ["agy"], { find: () => Effect.succeed(Option.none()), signal: () => Effect.void }, SELF)), UsageShare)
+      expect(Option.isNone(yield* after.last("main"))).toBe(true)
       expect(yield* b.claim("main", 3_000)).toBe(true)
       expect(yield* a.claim("main", 3_000 + FilesystemUsageShare.CLAIM_STALE_MS + 1)).toBe(true)
       expect(yield* b.claim("main", 3_000 + FilesystemUsageShare.CLAIM_STALE_MS + 2)).toBe(false)
+      // A claim whose process is gone (a server stopped mid-read) is taken over at once, though it is young.
+      const gone = Context.get(yield* Layer.build(FilesystemUsageShare.layer(dir, ["agy"], { find: () => Effect.succeed(Option.none()), signal: () => Effect.void }, SELF)), UsageShare)
+      expect(yield* gone.claim("main", 3_000 + FilesystemUsageShare.CLAIM_STALE_MS + 3)).toBe(true)
     }),
     hangGuard("process-fixture"),
   )

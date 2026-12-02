@@ -93,7 +93,7 @@ export const live = (ctx: Plugin.Context, options: Options, paths: Paths): Layer
     ProcessSpool.layer(paths.spool),
     FilesystemLogins.layer(paths.logins),
     ProcessCli.layer(argvOf(options)),
-    FilesystemUsageShare.layer(paths.usage),
+    FilesystemUsageShare.layer(paths.usage, argvOf(options), processes, SELF),
   )
   )
 }
