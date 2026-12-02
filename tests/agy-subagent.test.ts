@@ -113,7 +113,7 @@ describe.skipIf(Option.isNone(fork))("agy as a subagent (OPENCODE_DEV, a fork wi
         expect(step.cost).toBeGreaterThan(0)
         // agy's usage_update (1800 tokens in context) reached the step while it ran, not only at its end.
         const live = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ tokens: Schema.Struct({ input: Schema.Number }), time: Schema.Struct({ completed: Schema.optionalKey(Schema.Unknown) }) })))(yield* read("midturn.json"))
-        expect([live.tokens.input, live.time.completed]).toEqual([1800, undefined])
+        expect([live.tokens.input, Option.isNone(Option.fromUndefinedOr(live.time.completed))]).toEqual([1800, true])
       }
     }),
     hangGuard("acceptance"),
