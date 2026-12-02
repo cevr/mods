@@ -26,7 +26,9 @@
 //
 // The stage is read from the dock's own data, never guessed: implement while an
 // implementor, worker or other agent of the unit works or is held, verify while
-// a verifier does; landed once a land (the root's orchestrate or work land
+// a verifier does (a candidate batch's verifier works each unit the root's verify
+// call named in its metadata, on that unit's own row; a batch with none, such as
+// main's, keeps a row of its own); landed once a land (the root's orchestrate or work land
 // call, whose metadata names each workspace it pushed) took the unit's lane
 // after its last agent ended. A unit with no live agent that has not landed
 // keeps its last agent's stage, dimmed (`active` false). Nothing reads a
@@ -107,19 +109,33 @@ const withInner = (call: Call): ReadonlyArray<Call> => [
   ...Option.getOrElse(Option.fromUndefinedOr(call.calls), () => []).flatMap((inner) => withInner({ ...inner, completed: inner.completed ?? call.completed })),
 ]
 
-/** The workspaces the lands among `messages` (the root session's) pushed: each completed land call's metadata. */
-export function landsOf(messages: ReadonlyArray<Message>): ReadonlyArray<Land> {
-  return messages
+/** The completed calls among `messages`, kernel cells' inner calls too, of one of `tools`. */
+const completedOf = (messages: ReadonlyArray<Message>, tools: ReadonlyArray<string>): ReadonlyArray<Call> =>
+  messages
     .flatMap(partsOf)
     .flatMap(callOf)
     .flatMap(withInner)
-    .filter((call) => call.status === "completed" && LAND_TOOLS.includes(call.tool))
+    .filter((call) => call.status === "completed" && tools.includes(call.tool))
+
+/** The workspaces the lands among `messages` (the root session's) pushed: each completed land call's metadata. */
+export function landsOf(messages: ReadonlyArray<Message>): ReadonlyArray<Land> {
+  return completedOf(messages, LAND_TOOLS)
     .flatMap((call) =>
       Option.match(decodeLanded(call.metadata), {
         onNone: () => [],
         onSome: (landed) => landed.landed.map((each) => ({ path: each.path, at: Option.getOrElse(Option.fromUndefinedOr(call.completed), () => 0) })),
       }),
     )
+}
+
+/** A candidate batch a verify built, and the units it covers. */
+export type Batch = { readonly batch: string; readonly units: ReadonlyArray<string> }
+const Verified = Schema.Struct({ action: Schema.Literal("verify"), batch: Schema.String, units: Schema.Array(Schema.String) })
+const decodeVerified = Schema.decodeUnknownOption(Verified)
+
+/** The candidate batches the verifies among `messages` (the root session's) built: each completed verify call's metadata. */
+export function batchesOf(messages: ReadonlyArray<Message>): ReadonlyArray<Batch> {
+  return completedOf(messages, ["orchestrate"]).flatMap((call) => Option.toArray(Option.map(decodeVerified(call.metadata), ({ batch, units }): Batch => ({ batch, units }))))
 }
 
 /** A path without its trailing slashes. */
@@ -178,14 +194,32 @@ type Group = { readonly name: string; readonly rows: ReadonlyArray<Row>; readonl
 /** A unit's agents as they are gathered, in the order they started. */
 type Gathering = { readonly rows: Array<Row>; lane: Option.Option<string> }
 
-const groupsOf = (rows: ReadonlyArray<Row>): ReadonlyArray<Group> => {
+/**
+ * The units a row works: its description's unit, or, for a verifier named for a candidate batch whose units a verify
+ * named (`batches`), each of those units, so the batch's verifier shows on their rows at verify.
+ */
+const coveredOf = (named: Named, batches: ReadonlyArray<Batch>): ReadonlyArray<string> =>
+  Option.getOrElse(
+    Option.filter(
+      Option.map(
+        Arr.findLast(batches, (batch) => named.role === "verifier" && batch.batch === named.name),
+        (batch) => batch.units,
+      ),
+      Arr.isReadonlyArrayNonEmpty,
+    ),
+    () => [named.name],
+  )
+
+const groupsOf = (rows: ReadonlyArray<Row>, batches: ReadonlyArray<Batch>): ReadonlyArray<Group> => {
   const byName = new Map<string, Gathering>()
   rows.forEach((row) => {
     const named = namedOf(row)
-    const group = Option.getOrElse(Option.fromUndefinedOr(byName.get(named.name)), (): Gathering => ({ rows: [], lane: Option.none() }))
-    group.rows.push(row)
-    group.lane = Option.orElse(named.lane, () => group.lane)
-    byName.set(named.name, group)
+    for (const name of coveredOf(named, batches)) {
+      const group = Option.getOrElse(Option.fromUndefinedOr(byName.get(name)), (): Gathering => ({ rows: [], lane: Option.none() }))
+      group.rows.push(row)
+      group.lane = Option.orElse(named.lane, () => group.lane)
+      byName.set(name, group)
+    }
   })
   return [...byName].map(([name, group]) => ({ name, rows: group.rows, lane: group.lane }))
 }
@@ -261,8 +295,8 @@ const unitOf = (group: Group, lands: ReadonlyArray<Land>, now: number, units: Re
  * Every unit `rows` (all of a family's subagents, live or not, in the order they started) work, by when each first
  * started, the newest first: a new unit comes first, and no activity, state or status moves one.
  */
-export function unitsOf(rows: ReadonlyArray<Row>, lands: ReadonlyArray<Land>, now: number): ReadonlyArray<Unit> {
-  const groups = groupsOf(rows)
+export function unitsOf(rows: ReadonlyArray<Row>, lands: ReadonlyArray<Land>, now: number, batches: ReadonlyArray<Batch> = []): ReadonlyArray<Unit> {
+  const groups = groupsOf(rows, batches)
   const units = new Map(groups.flatMap((group) => group.rows.map((row) => [row.id, group.name] as const)))
   return groups.flatMap((group) => Option.toArray(unitOf(group, lands, now, units))).toReversed()
 }

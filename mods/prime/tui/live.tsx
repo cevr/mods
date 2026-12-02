@@ -18,7 +18,7 @@ import { createEffect, createMemo, createSignal, Index, on, onCleanup, Show, typ
 import { wholeSecond } from "../clock.ts"
 import { follow, position } from "../dock.ts"
 import { CAP, countLine, scrolled, windowed } from "../rows.ts"
-import { hidden, landsOf, shownUnits, toneOf, unitColumns, unitLine, unitsOf, type StateTone, type Unit, type UnitColumns, type UnitKind, type UnitSegment } from "../units.ts"
+import { batchesOf, hidden, landsOf, shownUnits, toneOf, unitColumns, unitLine, unitsOf, type StateTone, type Unit, type UnitColumns, type UnitKind, type UnitSegment } from "../units.ts"
 import { useNow } from "./clock.ts"
 import { FootLine, type DockFoot } from "./dock.tsx"
 import { Words } from "./words.tsx"
@@ -52,16 +52,17 @@ export function SubagentRows(props: { host: Host; sessionID: string; child: bool
   const family = createMemo(() => props.host.subagents(props.sessionID))
   // Every subagent, live or not: a unit with none live stays at its last stage, and its land is read from the root's calls.
   const all = createMemo(() => [...subagents(family(), family().root), ...paneWorkers().map(rowOf)])
-  const lands = createMemo(() =>
-    landsOf(Option.getOrElse(Option.map(Arr.findFirst(family().sessions, (session) => session.id === family().root), (root) => root.messages), () => [])),
-  )
+  const rootMessages = createMemo(() => Option.getOrElse(Option.map(Arr.findFirst(family().sessions, (session) => session.id === family().root), (root) => root.messages), () => []))
+  const lands = createMemo(() => landsOf(rootMessages()))
+  // The candidate batches the root's verifies built: a batch's verifier shows on its units' rows.
+  const batches = createMemo(() => batchesOf(rootMessages()))
   // The clock ticks while a unit is live, and settles once none is. It follows a signal set after both exist: Solid
   // may run useNow's effect at once, before a later `const` is initialised.
   const [active, setActive] = createSignal(false)
   const ticks = useNow(active)
   // The rows read the clock in whole seconds, the unit their ages show: every row's age turns on the same tick.
   const now = createMemo(() => wholeSecond(ticks()))
-  const units = createMemo(() => unitsOf(all(), lands(), now()))
+  const units = createMemo(() => unitsOf(all(), lands(), now(), batches()))
   createEffect(() => setActive(units().some((unit) => unit.active)))
   const list = createMemo(() => {
     if (props.lined) return shownUnits(units(), props.caret.landed())

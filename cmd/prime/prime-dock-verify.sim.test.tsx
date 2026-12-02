@@ -1,0 +1,153 @@
+// @reads all
+// @reads-reason native TUI plugin loader reads at sim-tui/app.ts: createAppFixture({
+// The dock shows a candidate batch's verifier on the units it verifies (verify-before-land), on the simulated TUI
+// (sim-tui/): the root's orchestrate verify call names the batch and its units in its metadata, and the verifier,
+// described for the batch (`verifier batch-u-<sha> r1`), works those units' own rows. Unit u goes implement → verify
+// → implement → verify → landed on its own row, visible at each point (the landed one under ctrl+o, as every finished
+// unit), and no row is named for its batch; a batch of two units marks both at verify.
+import { Effect, Option } from "effect"
+import * as App from "../../sim-tui/app.ts"
+import { called, MODEL_REF, type Model, stall, subagent, text } from "../../sim-tui/server.ts"
+
+const FILE = "cmd/prime/prime-dock-verify.sim.test.tsx"
+const { seeded } = App.runner(FILE, 1)
+const BOOT: App.BootOptions = { file: FILE, plugins: ["cmd/prime", "cmd/escape"], width: 140, height: 40 }
+
+App.bootTest(BOOT)
+
+const LANE_U = "/w/.work/mods/u"
+const BATCH_1 = "batch-u-1111111"
+const BATCH_2 = "batch-u-2222222"
+const PAIR = "batch-cand-3333333"
+const OK = "On it."
+
+/** One step of the run: the root's prompt, the calls it makes (a verify or land first), the agent it starts. */
+type Phase = {
+  readonly prompt: string
+  readonly call: ReadonlyArray<Parameters<typeof called>[0]>
+  readonly agents: ReadonlyArray<{ readonly id: string; readonly agent: string; readonly description: string; readonly brief: string; readonly says: string }>
+}
+const verifyCall = (id: string, batch: string, units: ReadonlyArray<string>) => ({
+  id,
+  tool: "orchestrate",
+  input: { action: "verify", units },
+  output: `orchestrate: verify ${batch}: candidate.`,
+  metadata: { action: "verify", batch, units: [...units] },
+})
+const PHASES: ReadonlyArray<Phase> = [
+  { prompt: "Implement u.", call: [], agents: [{ id: "call_i1", agent: "implementor", description: `implementor u r1 — the work (lane: ${LANE_U})`, brief: "Brief I1.", says: "writing u r1" }] },
+  { prompt: "Verify u.", call: [verifyCall("call_v1", BATCH_1, ["u"])], agents: [{ id: "call_r1", agent: "verifier", description: `verifier ${BATCH_1} r1`, brief: "Brief R1.", says: "checking u r1" }] },
+  { prompt: "Implement u again.", call: [], agents: [{ id: "call_i2", agent: "implementor", description: `implementor u r2 — the fix (lane: ${LANE_U})`, brief: "Brief I2.", says: "writing u r2" }] },
+  { prompt: "Verify u again.", call: [verifyCall("call_v2", BATCH_2, ["u"])], agents: [{ id: "call_r2", agent: "verifier", description: `verifier ${BATCH_2} r1`, brief: "Brief R2.", says: "checking u r2" }] },
+  {
+    prompt: "Land u.",
+    call: [{ id: "call_land", tool: "orchestrate", input: { action: "land", units: ["u"] }, output: "Landed 1 workspace(s) as one push.", metadata: { action: "land", pushed: "abc1234", landed: [{ path: LANE_U, head: "abc1234" }] } }],
+    agents: [],
+  },
+  {
+    prompt: "Implement v and w.",
+    call: [],
+    agents: [
+      { id: "call_iv", agent: "implementor", description: "implementor v r1 — v (lane: /w/.work/mods/v)", brief: "Brief IV.", says: "writing v" },
+      { id: "call_iw", agent: "implementor", description: "implementor w r1 — w (lane: /w/.work/mods/w)", brief: "Brief IW.", says: "writing w" },
+    ],
+  },
+  { prompt: "Verify v and w.", call: [verifyCall("call_vp", PAIR, ["v", "w"])], agents: [{ id: "call_rp", agent: "verifier", description: `verifier ${PAIR} r1`, brief: "Brief RP.", says: "checking the pair" }] },
+]
+const AGENTS = PHASES.flatMap((phase) => phase.agents)
+
+const model: Model = ({ text: prompt, step }) => {
+  const phase = PHASES.find((each) => each.prompt === prompt)
+  if (phase)
+    return [
+      [
+        ...phase.call.map((each) => called(each)),
+        ...phase.agents.map((each) => subagent({ id: each.id, input: { agent: each.agent, description: each.description, prompt: each.brief, background: true }, title: each.description, agent: each.agent, model: MODEL_REF })),
+      ],
+      [text(OK)],
+    ][step] ?? []
+  const agent = AGENTS.find((each) => prompt.includes(each.brief))
+  if (agent && step === 0) return [text(agent.says), stall]
+  return []
+}
+
+const has = (shown: string) => (frame: ReadonlyArray<string>) => frame.join("\n").includes(shown)
+/** The dock row of unit `name`, its text from the name on; none when the dock shows no such row. */
+const rowOf = (frame: ReadonlyArray<string>, name: string) => Option.map(Option.fromNullishOr(frame.find((line) => line.trimStart().startsWith(`${name} `))), (line) => line.trim())
+const NAMES = ["implement-1", "verify-1", "implement-2", "verify-2", "landed", "pair"] as const
+type Name = (typeof NAMES)[number]
+type Frames = (name: Name) => ReadonlyArray<string>
+
+const play = (seed: number) =>
+  App.seed(BOOT, { key: "prime-dock-verify", seed, model, title: () => "verify" }, (tui) =>
+    Effect.gen(function* () {
+      const shots = new Map<Name, ReadonlyArray<string>>()
+      const save = (name: Name) => Effect.sync(() => void shots.set(name, tui.text()))
+      /** The root's prompt, then the frame once its agents say what they do. */
+      const step = (prompt: string, says: ReadonlyArray<string>, name: Name) =>
+        Effect.gen(function* () {
+          yield* tui.type(prompt)
+          yield* tui.press({ name: "enter" })
+          yield* tui.until(prompt, (frame) => says.every((said) => has(said)(frame)))
+          yield* save(name)
+        })
+      /** Every agent of the root ends: its unit has no live agent. */
+      const endAll = Effect.gen(function* () {
+        for (const child of tui.server.children(tui.sessionID)) tui.server.release(child, " Done.")
+        yield* tui.until("the agents ended", (frame) => !has("subagent")(frame))
+      })
+      yield* step("Implement u.", ["writing u r1"], "implement-1")
+      yield* endAll
+      yield* step("Verify u.", ["checking u r1"], "verify-1")
+      yield* endAll
+      yield* step("Implement u again.", ["writing u r2"], "implement-2")
+      yield* endAll
+      yield* step("Verify u again.", ["checking u r2"], "verify-2")
+      yield* endAll
+      yield* tui.type("Land u.")
+      yield* tui.press({ name: "enter" })
+      yield* tui.until("landed", has(OK))
+      yield* step("Implement v and w.", ["writing v", "writing w"], "pair")
+      yield* endAll
+      yield* step("Verify v and w.", ["checking the pair"], "pair")
+      // ctrl+o shows the finished units: u landed.
+      yield* tui.press({ name: "down" })
+      yield* tui.until("the dock holds the keys", has("Down rows"))
+      yield* tui.press({ name: "o", ctrl: true })
+      yield* tui.until("the finished units are asked for", (frame) => has("hide finished")(frame) && Option.isSome(rowOf(frame, "u")))
+      yield* save("landed")
+      yield* tui.press({ name: "escape" })
+      return (name: Name) => Option.getOrElse(Option.fromUndefinedOr(shots.get(name)), () => [])
+    }),
+  )
+
+const played = new Map<number, Frames>()
+const scenario = (seed: number) =>
+  Option.match(Option.fromUndefinedOr(played.get(seed)), {
+    onSome: Effect.succeed,
+    onNone: () => play(seed).pipe(Effect.tap((run) => Effect.sync(() => played.set(seed, run)))),
+  })
+
+seeded("u reads implement → verify → implement → verify → landed on its own row; no row is named for its batch", ({ seed, expect }) =>
+  Effect.gen(function* () {
+    const shots = yield* scenario(seed)
+    const stages: ReadonlyArray<readonly [Name, RegExp]> = [
+      ["implement-1", /^u +◆──○──○ {2}implement +writing u r1/],
+      ["verify-1", /^u +●──◆──○ {2}verify +checking u r1/],
+      ["implement-2", /^u +◆──○──○ {2}implement +writing u r2/],
+      ["verify-2", /^u +●──◆──○ {2}verify +checking u r2/],
+      ["landed", /^u +●──●──◆ {2}landed/],
+    ]
+    for (const [name, stage] of stages) expect([name, Option.getOrElse(rowOf(shots(name), "u"), () => "")]).toEqual([name, expect.stringMatching(stage)])
+    for (const name of NAMES) expect([name, shots(name).join("\n")]).toEqual([name, expect.not.stringMatching(/batch-u-|batch-cand-/)])
+  }),
+)
+
+seeded("a batch of two units marks both at verify, each on its own row, with the verifier's update", ({ seed, expect }) =>
+  Effect.gen(function* () {
+    const pair = (yield* scenario(seed))("pair")
+    for (const unit of ["v", "w"]) expect(Option.getOrElse(rowOf(pair, unit), () => "")).toMatch(new RegExp(`^${unit} +●──◆──○ {2}verify +checking the pair`))
+  }),
+)
+
+App.closeTest()
