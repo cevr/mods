@@ -38,9 +38,12 @@ interface Window {
 /** What a stored review record says of its identities. */
 const StoredIdentity = Schema.Struct({ value: Schema.Struct({ id: Schema.String, call: Schema.String, requestedAt: Schema.Finite, generation: Schema.String }) })
 
-/** Steps in one history, and histories in one seed of a file. */
+/**
+ * Steps in one history. A history costs about 70 ms of CPU across restarts and 95 ms in one server life (a busy host,
+ * 2026-12-02), so a file's 20 seeds play few histories each to stay within the simulated file's CPU budget; a swarm
+ * (SIM_SWARM) plays more seeds for depth.
+ */
 const STEPS = 24
-export const HISTORIES = 5
 /** Every event, by the draw that picks them: a window answering is drawn more often, so verdicts are many. */
 export const EVENTS = ["request", "revise", "retry same", "retry changed", "window", "expiry", "prune", "forget", "restart", "rebuild", "archive", "sync", "window", "window"] as const
 type Event = (typeof EVENTS)[number]
