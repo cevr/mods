@@ -13,7 +13,7 @@ import { laneNote, lanePathOf } from "../../mods/orchestrate/tools.ts"
 import { batchesOf, landsOf, shownUnits, textOf, unitColumns, unitLine, unitsOf } from "../../mods/prime/units.ts"
 import { read, type Reads, type SessionInfo } from "../../mods/subagents/opencode/view.ts"
 import { subagents } from "../../mods/subagents/subagent-row.ts"
-import { cell, context, printed, quote, session, until } from "../runner/drive.ts"
+import { cell, context, followed, keptOf, kernelCall, printed, prompt, quote, session, until } from "../runner/drive.ts"
 import { outcomeOf, type Scenario, ScenarioFailed, Scratch } from "../runner/scenario.ts"
 import { exec, type Server, SIM_OPUS } from "../runner/server.ts"
 import type { ChildProcessSpawner } from "effect/process"
@@ -104,6 +104,10 @@ const call = (m: Machine, tool: string, input: Schema.Json) =>
   })
 
 const orch = (m: Machine, input: Schema.Json) => call(m, "orchestrate", input)
+
+/** Sets the project's land checks (a workspace's focused gate and the merge check) to `command`. */
+const holdChecks = (m: Machine, command: string) =>
+  Effect.forEach(["rift.focus", "rift.mergeCheck"], (key) => m.git(m.server.project, ["config", key, command]), { discard: true })
 
 /** Origin's main, as the bare origin holds it. */
 const originMain = (m: Machine) => m.git(m.origin, ["rev-parse", "refs/heads/main"])
@@ -228,7 +232,7 @@ const dockOf = (m: Machine) =>
     const rootMessages = Option.getOrElse(Option.map(Option.fromUndefinedOr(read_.sessions.find((each) => each.id === m.root)), (each) => each.messages), () => [])
     const units = unitsOf(rows, landsOf(rootMessages), yield* Clock.currentTimeMillis, batchesOf(rootMessages))
     const all = shownUnits(units, true)
-    const cols = unitColumns(all)
+    const cols = unitColumns(all, WIDTH)
     const line = (unit: (typeof all)[number]) => textOf(unitLine(unit, WIDTH, cols, Option.none())).trim()
     return { live: shownUnits(units, false).map(line), all: all.map(line) }
   })
@@ -287,10 +291,26 @@ export const verifyDock: Scenario = {
     yield* frame(`verifier of ${b2.name} (accepted) working`, ["u"], "verify")
     yield* release(m, v2.tag)
     yield* until(m.server.get(`/api/session/active`), (text) => !text.includes(v2.child), 30_000)
-    const landed = yield* orch(m, { action: "land", units: ["u"] })
+    // The land outlasts the kernel's waiting bound: its checks wait on a release file the scenario writes only once
+    // the cell is cut, so the land ends later, as a handle, every run.
+    const landHold = releaseFile(m, "land-u")
+    yield* holdChecks(m, `while [ ! -f ${landHold} ]; do sleep 0.2; done`)
+    m.marks.n += 1
+    const mark = `OUT${m.marks.n}`
+    yield* prompt(m.server, m.root, `${kernelCall(printed(mark, `tools.orchestrate(${quote({ action: "land", units: ["u"] })})`))}\nverify: say ${mark}_SAID`)
+    const cut = yield* until(context(m.server, m.root), (text) => Option.isSome(keptOf(text, mark)), 60_000)
+    const handle = keptOf(cut.value, mark)
+    checks.push([Option.isSome(handle), `the land outlasts its cell's waiting bound: the cell is cut and the land kept running as ${Option.getOrElse(handle, () => "(no handle)")}`])
+    yield* frame("land kept running past its cut cell", ["u"], "verify")
+    yield* release(m, "land-u")
+    const landed = Option.getOrElse(
+      yield* Option.match(handle, { onNone: () => Effect.succeedNone, onSome: (kept) => followed(m.server, m.root, kept, mark, 120_000) }),
+      () => "ERR no answer",
+    )
+    yield* holdChecks(m, "true")
     const pushed = yield* originMain(m)
     checks.push([pushed === b2.head, `land pushes exactly the batch's Head: (origin main ${pushed.slice(0, 10)}, Head: ${b2.head.slice(0, 10)}; ${landed.slice(0, 160)})`])
-    yield* frame("after land (all units)", ["u"], "landed", true)
+    yield* frame("after the cut land ends (all units)", ["u"], "landed", true)
     // A batch of two units: both rows read verify while its verifier works, and no row is named for the batch.
     const v = yield* lane(m, "v")
     const w = yield* lane(m, "w")

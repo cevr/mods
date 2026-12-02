@@ -1,8 +1,13 @@
 // The journal of a kernel call: what it records of each tool call a cell
 // makes, what it publishes while the call runs, and its bounds.
 import { describe, expect, test } from "bun:test"
-import { Effect, Option } from "effect"
+import { Data, Deferred, Effect, Fiber, Option } from "effect"
+import { effectTest } from "../../sim-tui/effect-test.ts"
+import { hangGuard } from "../../tests/hang-guard.ts"
 import { CONCURRENCY_KEY, concurrencyOf, journal, MAX_INPUT_CHARS, MAX_OPERATIONS, OPERATIONS_KEY, type Operation } from "./operations.ts"
+
+/** A kept call's failure. */
+class Failed extends Data.TaggedError("Failed")<{ readonly message: string }> {}
 
 const recording = () => {
   const published: Array<ReadonlyArray<Operation>> = []
@@ -15,6 +20,33 @@ const recording = () => {
 }
 
 describe("a kernel call's journal", () => {
+  effectTest("a call a cut kept running as a handle ends in its handle's record: completed with its metadata, or failed; the cut call's record stays as cut", Effect.gen(function* () {
+    const { record } = recording()
+    const land = yield* Deferred.make<{ content: string; metadata: { action: string; pushed: string; landed: ReadonlyArray<{ path: string; head: string }> } }, Failed>()
+    const check = yield* Deferred.make<{ content: string }, Failed>()
+    const landing = yield* Effect.forkChild(record.around("orchestrate", { action: "land", units: ["u"] }, Deferred.await(land)))
+    const checking = yield* Effect.forkChild(record.around("shell", { command: "bun test" }, Deferred.await(check)))
+    yield* Effect.yieldNow
+    yield* record.cut([{ output: "→ h_land", handle: Option.some("h_land") }, { output: "→ h_check", handle: Option.some("h_check") }])
+    const cut = record.metadata()
+    expect(cut[OPERATIONS_KEY]).toEqual([
+      { tool: "orchestrate", status: "running", input: { action: "land" }, output: "→ h_land", handle: "h_land" },
+      { tool: "shell", status: "running", input: { command: "bun test" }, output: "→ h_check", handle: "h_check" },
+    ])
+    expect(record.settled("h_land")).toEqual(Option.none())
+    yield* Deferred.succeed(land, { content: "Landed 1 workspace(s)", metadata: { action: "land", pushed: "abc", landed: [{ path: "/w/.work/mods/u", head: "abc" }] } })
+    yield* Fiber.join(landing)
+    yield* Deferred.fail(check, new Failed({ message: "tests failed" }))
+    yield* Effect.exit(Fiber.join(checking))
+    // The kernel call's own record is as the cut left it; each kept call's end is its handle's.
+    expect(record.metadata()).toEqual(cut)
+    expect(record.settled("h_land")).toEqual(
+      Option.some({ tool: "orchestrate", status: "completed", input: { action: "land" }, output: "Landed 1 workspace(s)", metadata: { action: "land", landed: [{ path: "/w/.work/mods/u" }] }, handle: "h_land" }),
+    )
+    expect(record.settled("h_check")).toEqual(Option.some({ tool: "shell", status: "error", input: { command: "bun test" }, error: "tests failed", handle: "h_check" }))
+  }), hangGuard("local-fixture"))
+
+
   test("records each call as it starts and ends, retaining its compact metadata, any subagent launch receipt and a land's pushed workspaces", () => Effect.runPromise(Effect.gen(function* () {
     const { record, published } = recording()
     yield* record.around("shell", { command: "git status", timeout: 5, nested: { no: 1 } }, Effect.succeed({ content: [{ type: "text", text: "clean" }], metadata: { exit: 0, secret: "x" } }))
