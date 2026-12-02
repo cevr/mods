@@ -1,12 +1,15 @@
 // The kept scenarios `bun scenarios/run.ts` runs, in order.
 import type { Scenario } from "../runner/scenario.ts"
+import { agyHeld } from "./agy-held.ts"
 import { agyLatch } from "./agy-latch.ts"
 import { agyQuiet } from "./agy-quiet.ts"
+import { agyRelease } from "./agy-release.ts"
 import { agySignedOut } from "./agy-signed-out.ts"
 import { cutCell } from "./cut-cell.ts"
 import { dockFrame } from "./dock-frame.ts"
 import { handbackOnce } from "./handback-once.ts"
 import { lostShell } from "./lost-shell.ts"
 import { pluginsLoad } from "./plugins-load.ts"
+import { quietChild } from "./quiet-child.ts"
 
-export const KEPT: ReadonlyArray<Scenario> = [pluginsLoad, handbackOnce, cutCell, agyLatch, agyQuiet, agySignedOut, lostShell, dockFrame]
+export const KEPT: ReadonlyArray<Scenario> = [pluginsLoad, handbackOnce, cutCell, agyLatch, agyQuiet, agySignedOut, agyHeld, agyRelease, quietChild, lostShell, dockFrame]
