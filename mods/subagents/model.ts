@@ -92,7 +92,8 @@ export function modelID(id: string) {
   const tokens = base.split(/[-_\s]+/).filter((token) => token !== "")
   const ending = tokens.slice(-1).join("")
   const suffixed = tokens.length > 1 && EFFORTS.has(ending)
-  const effort = variant.trim() || [ending].filter(() => suffixed).join("")
+  // A host's `default` variant names no effort.
+  const effort = [variant.trim()].filter((said) => said !== "default").join("") || [ending].filter(() => suffixed).join("")
   const words = tokens.slice(0, tokens.length - Number(suffixed)).filter((token) => /^[a-z]+$/.test(token) && !VENDORS.has(token) && !TIERS.has(token))
   return { name: words.slice(-1).join("") || base, effort }
 }

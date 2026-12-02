@@ -55,6 +55,7 @@ describe("the dock's model column", () => {
     expect(read("openai/gpt-6.1-sol")).toBe("sol")
     expect(read("gpt-5.1-codex-max")).toBe("codex max")
     expect(read("gpt-6")).toBe("gpt-6")
+    expect(read("gpt-sim-model:default")).toBe("gpt-sim-model")
     expect(read("")).toBe("")
   })
 })
