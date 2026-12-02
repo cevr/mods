@@ -60,7 +60,7 @@ describe("agy's command line in a login's home", () => {
   )
 
   platformTest(
-    "a login's usage is read with `agy usage --json` (an agy whose print mode will not answer /usage); an agy without the subcommand reads as not read, with why",
+    "a login's usage is read with `agy usage --json` (an agy whose print mode will not answer /usage); an agy without the subcommand is not read: not set up, with why",
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
       const path = yield* Path.Path
@@ -78,8 +78,9 @@ describe("agy's command line in a login's home", () => {
       ])
       const old = Context.get(yield* Layer.build(ProcessCli.layer(["env", "FAKE_AGY_OLD=1", "bun", fake])), AgyCli)
       const unread = yield* old.usage(home)
-      expect(unread._tag).toBe("NotRead")
-      expect(unread._tag === "NotRead" && unread.why).toContain("agy usage --json")
+      // Not read, with why: an agy that old is not set up for the plugin (its words say so), never a 0% reading.
+      expect(unread._tag).toBe("Unavailable")
+      expect(unread._tag === "Unavailable" && unread.why).toContain("agy usage --json")
     }),
     hangGuard("process-fixture"),
   )

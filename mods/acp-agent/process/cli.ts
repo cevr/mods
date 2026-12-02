@@ -61,12 +61,13 @@ const ptyLine = (words: ReadonlyArray<string>, bsd: boolean) => {
 export const USAGE_ARGS = ["usage", "--json"] as const
 
 /**
- * A usage read that gave no windows: an agy that does not know the subcommand (older than the plugin) is not read,
- * with its words; else a read that failed. Never 0%.
+ * A usage read that gave no windows: an agy that does not know the subcommand is older than the plugin (the host's
+ * agy is then not set up, with its words, as for an agy that refuses the plugin's other flags); else a read that
+ * failed. Never 0%.
  */
 const unread = (code: number, said: string, err: string): UsageRead => {
   if (code !== 0 && REJECTED.test(`${said}\n${err}`))
-    return UsageRead.cases.NotRead.make({ why: `this agy has no \`agy ${USAGE_ARGS.join(" ")}\` (older than 1.5.22?): ${Option.getOrElse(Option.liftPredicate(err, (text) => text !== ""), () => said)}` })
+    return UsageRead.cases.Unavailable.make({ why: `this agy does not take the plugin's flags: it has no \`agy ${USAGE_ARGS.join(" ")}\` (older than 1.5.22?): ${Option.getOrElse(Option.liftPredicate(err, (text) => text !== ""), () => said)}` })
   return UsageRead.cases.NotRead.make({ why: Option.getOrElse(Option.liftPredicate(said, (text) => text !== ""), () => Option.getOrElse(Option.liftPredicate(err, (text) => text !== ""), () => "agy's usage answered nothing readable")) })
 }
 
