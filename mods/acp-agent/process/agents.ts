@@ -10,6 +10,8 @@ import { Deferred, Effect, FileSystem, Layer, Option, Path, Queue, Ref, Schema, 
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import {
   answerChunk,
+  type Said,
+  saidOf,
   decodeLine,
   encodeLine,
   errorWords,
@@ -101,8 +103,8 @@ export const layer = (config: Config) =>
         yield* Effect.addFinalizer(() => groups.ended(agent.pid))
         const pending = yield* Ref.make(new Map<string, Deferred.Deferred<Message, AgentFailed | AgentExited>>())
         const answerText = yield* Ref.make("")
-        // Where the turn on now streams its answer.
-        const sink = yield* Ref.make<(delta: string) => Effect.Effect<void>>(() => Effect.void)
+        // Where the turn on now streams what agy says.
+        const sink = yield* Ref.make<(said: Said) => Effect.Effect<void>>(() => Effect.void)
         const lastErr = yield* Ref.make<ReadonlyArray<string>>([])
         const nextId = yield* Ref.make(1)
 
@@ -135,11 +137,10 @@ export const layer = (config: Config) =>
         const onNotice = (message: Message) =>
           Option.match(Option.filter(decodeUpdate(message.params), () => message.method === "session/update"), {
             onNone: () => Effect.void,
-            onSome: ({ update }) => {
-              const delta = answerChunk(update)
-              if (delta === "") return Effect.void
-              return Effect.andThen(Ref.update(answerText, (text) => text + delta), Effect.flatMap(Ref.get(sink), (write) => write(delta)))
-            },
+            onSome: ({ update }) =>
+              Effect.forEach(Option.toArray(saidOf(update)), (said) =>
+                Effect.andThen(Ref.update(answerText, (text) => text + answerChunk(update)), Effect.flatMap(Ref.get(sink), (write) => write(said))),
+              { discard: true }),
           })
 
         const onMessage = (message: Message): Effect.Effect<void> =>
@@ -229,9 +230,9 @@ export const layer = (config: Config) =>
             ),
         })
 
-        const prompt = Effect.fn("AcpAgents.prompt")(function* (text: string, onText: (delta: string) => Effect.Effect<void> = () => Effect.void) {
+        const prompt = Effect.fn("AcpAgents.prompt")(function* (text: string, onSaid: (said: Said) => Effect.Effect<void> = () => Effect.void) {
           yield* Ref.set(answerText, "")
-          yield* Ref.set(sink, onText)
+          yield* Ref.set(sink, onSaid)
           const message = yield* request("session/prompt", { sessionId: session.sessionId, prompt: [{ type: "text", text }] })
           const said = yield* Ref.get(answerText)
           return Option.match(Option.fromUndefinedOr(message.error), {

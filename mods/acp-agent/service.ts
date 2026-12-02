@@ -5,6 +5,7 @@
 // (the host's sessions, the kernel, the pool's RPC, the plugin's storage) and
 // memory/ (the tests').
 import { Context, type Effect, type Option, Schema, type Scope } from "effect"
+import type { Said } from "./acp.ts"
 import { type Pace, Window } from "./logins.ts"
 import type { Reply, Call } from "./spool.ts"
 import type { PromptUsage } from "./turn.ts"
@@ -36,8 +37,11 @@ export interface Conversation {
   readonly models: ReadonlyArray<string>
   /** The conversation is one agy loaded again (`Where.resume`), its history kept; else a new one. */
   readonly resumed: boolean
-  /** Prompt once; each piece of the answer goes to `onText` as agy streams it (agent_message_chunk). */
-  readonly prompt: (text: string, onText?: (delta: string) => Effect.Effect<void>) => Effect.Effect<TurnEnd, AgentFailed | AgentExited>
+  /**
+   * Prompt once; what agy says as it goes (its reply's pieces, its thinking, its tool calls) goes to `onSaid` in the
+   * order agy streams it. The turn's text is its reply's pieces alone.
+   */
+  readonly prompt: (text: string, onSaid?: (said: Said) => Effect.Effect<void>) => Effect.Effect<TurnEnd, AgentFailed | AgentExited>
   /** Ask agy to stop the turn it is on (session/cancel); never fails. */
   readonly cancel: Effect.Effect<void>
 }
@@ -136,7 +140,10 @@ export class LoginHomes extends Context.Service<
 /** The code cell a worker's tool call runs in: the kernel, bound to the worker's own session. */
 export class Cells extends Context.Service<
   Cells,
-  { readonly run: (sessionID: string, code: string) => Effect.Effect<{ readonly ok: boolean; readonly text: string }> }
+  {
+    /** Runs a cell in the session's kernel: whether it ran, what it said, and the kernel call's metadata (its calls). */
+    readonly run: (sessionID: string, code: string) => Effect.Effect<{ readonly ok: boolean; readonly text: string; readonly metadata?: Readonly<Record<string, Schema.Json>> }>
+  }
 >()("@dotfiles/opencode-acp-agent/Cells") {}
 
 /** What a finished worker tells its parent. */

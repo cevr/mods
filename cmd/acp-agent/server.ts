@@ -19,6 +19,7 @@ import * as OpenCodeSessions from "@dotfiles/opencode-acp-agent/opencode/session
 import * as OpenCodeUsageLog from "@dotfiles/opencode-acp-agent/opencode/usage-log"
 import * as ProcessAgents from "@dotfiles/opencode-acp-agent/process/agents"
 import * as ProcessSpool from "@dotfiles/opencode-acp-agent/process/spool"
+import type { ToolCall, ToolHandle } from "@dotfiles/opencode-acp-agent/transcript"
 import { ACP_AGENT, Release } from "@dotfiles/opencode-acp-agent/rpc"
 import { type AgyCli, type Agents, type Cells, type EvenPace, Groups, type LoginHomes, type PoolQuota, type Sessions, Sessions as SessionsService, Spool, type UsageLog, type UsageShare } from "@dotfiles/opencode-acp-agent/service"
 import * as FilesystemLogins from "@dotfiles/opencode-acp-agent/filesystem/logins"
@@ -64,6 +65,9 @@ interface ExternalTurn {
   readonly prompt: string
   readonly text: (delta: string) => Effect.Effect<void>
   readonly hold: (input: { readonly reason: string; readonly until: number }) => Effect.Effect<void>
+  /** The fork's transcript seam (feat/agy-transcript): absent on an older host, which takes the text alone. */
+  readonly reasoning?: (delta: string) => Effect.Effect<void>
+  readonly tool?: (call: ToolCall) => Effect.Effect<ToolHandle>
 }
 
 /**
@@ -246,6 +250,8 @@ export const make = <R>(externals: (ctx: Plugin.Context, options: Options, paths
                 prompt: turn.prompt,
                 text: turn.text,
                 hold: (reason, until) => turn.hold({ reason, until }),
+                ...Option.match(Option.fromUndefinedOr(turn.reasoning), { onNone: () => ({}), onSome: (reasoning) => ({ reasoning }) }),
+                ...Option.match(Option.fromUndefinedOr(turn.tool), { onNone: () => ({}), onSome: (tool) => ({ tool }) }),
                 model,
               }),
             ),

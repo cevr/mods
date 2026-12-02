@@ -2,7 +2,7 @@
 // agy needs, as pure values: newline-framed JSON-RPC 2.0 messages, the
 // requests it sends, the answer to a permission ask, and a turn's text out
 // of its `session/update` notifications. No I/O here.
-import { Array as Arr, Match, Option, Schema } from "effect"
+import { Array as Arr, Data, Match, Option, Schema } from "effect"
 import { MODEL_TOOL, TOOL } from "./home.ts"
 import { PromptUsage } from "./turn.ts"
 
@@ -98,20 +98,76 @@ export const permissionAnswer = (ask: PermissionAsk) => {
   })
 }
 
-/** A `session/update` notification's update, as far as this client reads it. */
+/**
+ * A `session/update` notification's update, as far as this client reads it: a chunk's `content` is one content
+ * block; a tool call's is a list of them (`{ type: "content", content: <block> }`, or a diff or terminal, unread).
+ */
 export const Update = Schema.Struct({
   sessionUpdate: Schema.String,
-  content: Schema.optionalKey(Schema.Struct({ type: Schema.optionalKey(Schema.String), text: Schema.optionalKey(Schema.String) })),
+  content: Schema.optionalKey(Schema.Unknown),
+  toolCallId: Schema.optionalKey(Schema.String),
+  title: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  kind: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  status: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  rawInput: Schema.optionalKey(Schema.Unknown),
+  rawOutput: Schema.optionalKey(Schema.Unknown),
 })
 export type Update = typeof Update.Type
 
+const TextBlock = Schema.Struct({ type: Schema.Literal("text"), text: Schema.String })
+const decodeBlock = Schema.decodeUnknownOption(TextBlock)
+const decodeCallContent = Schema.decodeUnknownOption(Schema.Array(Schema.Struct({ type: Schema.String, content: Schema.optionalKey(Schema.Unknown) })))
+const decodeRecord = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Unknown))
+const decodeString = Schema.decodeUnknownOption(Schema.String)
+
+/** What agy said in one update, as the child's transcript shows it; any other update is not shown. */
+export type Said = Data.TaggedEnum<{
+  /** Part of its reply (`agent_message_chunk`). */
+  Text: { readonly delta: string }
+  /** Part of its thinking (`agent_thought_chunk`). */
+  Thought: { readonly delta: string }
+  /** A tool call it begins (`tool_call`), by its id: its title, kind, input and status as agy reports them. */
+  Call: { readonly id: string; readonly title: Option.Option<string>; readonly kind: Option.Option<string>; readonly input: Readonly<Record<string, unknown>>; readonly status: Option.Option<string> }
+  /** A change to a call (`tool_call_update`): its status (`completed`, `failed` end it), title, and output text so far. */
+  CallUpdate: { readonly id: string; readonly status: Option.Option<string>; readonly title: Option.Option<string>; readonly output: Option.Option<string> }
+}>
+export const Said = Data.taggedEnum<Said>()
+
+/** A chunk's text: its content block's, when it is text. */
+const chunkOf = (update: Update): Option.Option<string> => Option.map(decodeBlock(update.content), (block) => block.text)
+
+/** A call's output text: its content's text blocks, joined; else its raw output when that is a string. */
+export const callOutput = (update: Update): Option.Option<string> => {
+  const texts = Option.getOrElse(decodeCallContent(update.content), () => []).flatMap((item) => Option.toArray(Option.map(decodeBlock(item.content), (block) => block.text)))
+  if (texts.length > 0) return Option.some(texts.join("\n"))
+  return decodeString(update.rawOutput)
+}
+
+const nonEmpty = (said: string | null | undefined) => Option.filter(Option.fromNullishOr(said), (text) => text !== "")
+
+/** What an update says for the transcript, or none (an update this client does not show, or a chunk with no text). */
+export const saidOf = (update: Update): Option.Option<Said> =>
+  Match.value(update.sessionUpdate).pipe(
+    Match.when("agent_message_chunk", () => Option.map(Option.filter(chunkOf(update), (text) => text !== ""), (delta) => Said.Text({ delta }))),
+    Match.when("agent_thought_chunk", () => Option.map(Option.filter(chunkOf(update), (text) => text !== ""), (delta) => Said.Thought({ delta }))),
+    Match.when("tool_call", () =>
+      Option.map(Option.fromUndefinedOr(update.toolCallId), (id) =>
+        Said.Call({ id, title: nonEmpty(update.title), kind: nonEmpty(update.kind), input: Option.getOrElse(decodeRecord(update.rawInput), () => ({})), status: nonEmpty(update.status) }),
+      ),
+    ),
+    Match.when("tool_call_update", () =>
+      Option.map(Option.fromUndefinedOr(update.toolCallId), (id) => Said.CallUpdate({ id, status: nonEmpty(update.status), title: nonEmpty(update.title), output: callOutput(update) })),
+    ),
+    Match.orElse(() => Option.none()),
+  )
+
 /** The text an update adds to the agent's answer: an `agent_message_chunk`'s text, else none. */
 export const answerChunk = (update: Update): string =>
-  Option.liftPredicate(update, (said: Update) => said.sessionUpdate === "agent_message_chunk").pipe(
-    Option.flatMap((said) => Option.fromUndefinedOr(said.content)),
-    Option.flatMap((content) => Option.fromUndefinedOr(content.text)),
-    Option.getOrElse(() => ""),
-  )
+  Option.match(saidOf(update), { onNone: () => "", onSome: (said) => (said._tag === "Text" ? said.delta : "") })
+
+/** Whether a call agy reports is its call of our cell: titled or named for our tool, as a permission ask is. */
+export const isOurCall = (call: Extract<Said, { _tag: "Call" }>): boolean =>
+  Option.exists(call.title, (title) => title.includes(MODEL_TOOL) || title === `MCP Tool ${TOOL}` || title === TOOL)
 
 /** What `session/prompt` answers: why the turn stopped and its usage. */
 export const PromptAnswer = Schema.Struct({
