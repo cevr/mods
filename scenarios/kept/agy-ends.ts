@@ -114,7 +114,7 @@ const endsScenario = (name: string, endings: ReadonlyArray<Ending>): Scenario =>
       const workersLeft = yield* Effect.filter(workers, alive)
       const after = (yield* server.logs).slice(logsBefore)
       const told = after.split("\n").filter((line) => /shutdown|deadline|Still pending|releasing|scope closes|worker .* ended/i.test(line)).slice(0, 40)
-      checks.push([said.includes("started ses_") && begun.held && readsUp.every(Boolean), `${ending}: the start ran and its usage read hung (${said.slice(0, 120)}; reads ${reads.join(",")}, up ${readsUp.join(",")})`])
+      checks.push([said.includes("ses_") && !said.includes("error ") && begun.held && readsUp.every(Boolean), `${ending}: the start ran and its usage read hung (${said.slice(0, 120)}; reads ${reads.join(",")}, up ${readsUp.join(",")})`])
       checks.push([ended.gone, `${ending}: the server (pid ${ended.pid}) ended in ${ended.ms} ms${Match.value(ended.killed).pipe(Match.when(true, () => ", by SIGKILL after 5 s"), Match.orElse(() => ""))}`])
       checks.push([settled.held, `${ending}: within 5 s of the server's end no usage read process is left (left: ${settled.value.left.join(",") || "none"}; shells: ${settled.value.shells.join(" | ").slice(0, 300) || "none"})`])
       notes.push(`${ending}: worker pids ${workers.join(",")}; still running 5 s after the server's end: ${workersLeft.join(",") || "none"}`)
