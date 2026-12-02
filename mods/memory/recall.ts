@@ -299,7 +299,10 @@ const optionalString = Schema.optional(Schema.String)
 export const ForkMatch = Schema.Struct({ messageID: optionalString, type: Schema.String, time: Schema.String, snippet: Schema.String })
 export const ForkSummary = Schema.Struct({ sessionID: Schema.String, title: Schema.String, directory: Schema.String, created: Schema.String, updated: Schema.String, parentID: optionalString })
 export const ForkResult = Schema.Struct({ ...ForkSummary.fields, matches: Schema.Array(ForkMatch) })
+/** The index's state, when the fork's search reports it (a fork ask: it does not yet). */
+export const ForkIndex = Schema.Struct({ status: Schema.String, processed: Schema.Number, total: Schema.Number })
 export const ForkSearch = Schema.Struct({
+  index: Schema.optional(ForkIndex),
   next: Schema.optional(Schema.NullOr(Schema.Number)),
   results: Schema.optional(Schema.Array(ForkResult)),
   sessions: Schema.optional(Schema.Array(ForkSummary)),
@@ -592,6 +595,13 @@ const hitOf = (host: string, sessionID: string) => (hit: typeof ForkMatch.Type) 
   snippet: mask(hit.snippet),
 })
 
+/** The note a search answers with while the index is still being built. */
+export const buildingNote = (index: typeof ForkIndex.Type): Option.Option<string> =>
+  Option.as(
+    Option.liftPredicate(index, (each) => each.status !== "done"),
+    `The search index is still being built (${index.processed} of ${index.total} indexed, newest first): these are the hits so far.`,
+  )
+
 /** What a search shows: only the sessions `keep` names, each hit with its reference, masked, capped. */
 export const searchView = (
   search: ForkSearch,
@@ -599,7 +609,7 @@ export const searchView = (
 ): SearchOutput =>
   capSearch(
     {
-      note: Option.getOrUndefined(view.note),
+      note: Option.getOrUndefined(Option.orElse(view.note, () => Option.flatMap(Option.fromUndefinedOr(search.index), buildingNote))),
       next: search.next,
       results: mapField(search.results, (results) =>
         results.flatMap((result) => Arr.filter([result], (each) => view.keep(each.sessionID)).map((each) => ({ ...maskSummaryRow(view.host, each), matches: each.matches.map(hitOf(view.host, each.sessionID)) }))),

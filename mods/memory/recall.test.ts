@@ -247,6 +247,12 @@ describe("masking and the cap", () => {
     expect(own.messages.map((turn) => turn.type)).toEqual(["system", "assistant", "shell"])
   })
 
+  test("a search while the index is still being built says so, once the fork reports it", () => {
+    const building = Recall.searchView({ index: { status: "building", processed: 10, total: 40 }, results: [] }, { host: HOST, keep: () => true, offset: 0, note: Option.none() })
+    expect(building.note).toContain("10 of 40")
+    expect(Recall.searchView({ index: { status: "done", processed: 40, total: 40 }, results: [] }, { host: HOST, keep: () => true, offset: 0, note: Option.none() }).note).toBeUndefined()
+  })
+
   test("a reference names its host, session and turn, and parses back", () => {
     const ref = Recall.refOf("mac", "ses_abc", Option.some("msg_def"))
     expect(ref).toBe("mac:ses_abc/msg_def")
