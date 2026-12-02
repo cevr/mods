@@ -19,8 +19,10 @@ export const recall: Scenario = {
     yield* prompt(server, root, `The word to keep is ${MARKER}.\nverify: say NOTED_SAID`)
     const noted = yield* until(context(server, root), (text) => text.includes("NOTED_SAID"), 30_000)
     yield* server.post(`/api/session/${root}/compact`, {})
-    const compacted = yield* until(context(server, root), (text) => text.includes('"type":"compaction"') && plain(text).includes("one call away"), 60_000)
+    const compacted = yield* until(context(server, root), (text) => text.includes('"type":"compaction"'), 60_000)
     const read = yield* cell(server, root, printed("READ", "tools.sessions_read({}).then((r) => JSON.stringify(r))"), "READ")
+    // The note is a steer that does not wake the session: it reaches the root with its next turn, the read above.
+    const told = plain(yield* context(server, root)).includes("one call away")
     const answer = Option.getOrElse(read, () => "")
     const ref = new RegExp(`"ref":"[^":/]+:${root}/msg_[A-Za-z0-9]+","messageID":"msg_[A-Za-z0-9]+","type":"user"[^}]*${MARKER}`)
 
@@ -35,10 +37,10 @@ export const recall: Scenario = {
     const started = yield* cell(server, root, printed("KIDS", `(async () => { ${both} })()`), "KIDS")
     const [siblingID = "", askerID = ""] = Option.getOrElse(started, () => "").split(" ")
     const peek = yield* until(context(server, askerID), (text) => text.includes("PEEK="), 60_000)
-    const peeked = Option.getOrElse(Option.fromNullishOr(/PEEK=([^"\\]*)/.exec(plain(peek.value))?.[1]), () => "none")
+    const peeked = Option.getOrElse(Option.fromNullishOr(/PEEK=((?:ERR|READ)[^"\\]*)/.exec(plain(peek.value))?.[1]), () => "none")
     return outcomeOf([
       [noted.held, "the root said the marker and the model answered"],
-      [compacted.held, "a forced compaction ran and the root was told its earlier turns are one call away"],
+      [compacted.held && told, "a forced compaction ran and the root was told its earlier turns are one call away"],
       [ref.test(answer), `sessions_read() after it returned the marker's turn verbatim with its reference (${answer.slice(0, 300)})`],
       [siblingID.startsWith("ses_") && askerID.startsWith("ses_"), `two subagents started (${siblingID}, ${askerID})`],
       [peeked.startsWith("ERR") && peeked.includes("outside your own session") && peeked.includes("orchestrator"), `a subagent asking for its sibling's session is refused (${peeked.slice(0, 200)})`],
