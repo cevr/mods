@@ -566,7 +566,7 @@
     "mods/kernel/opencode/sessions.ts": {"effect/noAs":1,"effect/noNullish":1},
     "mods/kernel/opencode/snapshots.test.ts": {"effect/noAsyncFunction":8,"effect/noEffectRunInTests":3,"effect/noGlobals":2},
     "mods/kernel/opencode/toolbox.test.ts": {"effect/noAsyncFunction":7,"effect/noEffectRunInTests":4,"effect/noGlobals":1,"effect/noNewError":3,"effect/noNullish":1,"effect/noRuntimeTypeof":2,"effect/noTernary":3,"effect/preferTaggedConstructors":5},
-    "mods/kernel/opencode/toolbox.ts": {"effect/noAs":5,"effect/noAsyncFunction":2,"effect/noConditionalEmptyObjectSpread":1,"effect/noGlobals":2,"effect/noNullish":18,"effect/noRuntimeTypeof":3,"effect/noTernary":13,"effect/noTryCatch":1,"effect/noUnknownParameters":7,"effect/noUnknownReturns":1,"effect/noUnsafeDictionaryType":1,"effect/preferSchemaTaggedUnion":1,"effect/preferTaggedConstructors":2},
+    "mods/kernel/opencode/toolbox.ts": {"effect/noAs":5,"effect/noAsyncFunction":2,"effect/noConditionalEmptyObjectSpread":1,"effect/noGlobals":2,"effect/noNullish":18,"effect/noRuntimeTypeof":3,"effect/noTernary":13,"effect/noTryCatch":1,"effect/noUnknownParameters":7,"effect/noUnknownReturns":1,"effect/noUnsafeDictionaryType":1},
     "mods/kernel/operations.test.ts": {"effect/noAs":5,"effect/noAsyncFunction":13,"effect/noEffectRunInTests":8,"effect/noNewError":1,"effect/noNullish":1},
     "mods/kernel/operations.ts": {"effect/noConditionalEmptyObjectSpread":2,"effect/noNullish":5,"effect/noRuntimeTypeof":14,"effect/noTernary":7,"effect/noUnknownParameters":5,"effect/noUnsafeDictionaryType":7},
     "mods/kernel/output.ts": {"effect/noTernary":3},

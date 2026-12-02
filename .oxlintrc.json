@@ -740,6 +740,34 @@
     },
     {
       "files": [
+        "mods/leaf/*.ts"
+      ],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": [
+                  "*",
+                  "!effect",
+                  "!effect/*",
+                  "!@dotfiles/decider/*",
+                  "*/**/effect",
+                  "!./*.ts",
+                  "!../../sim/seed.ts",
+                  "!../../sim/runtime.ts",
+                  "!bun:test"
+                ],
+                "message": "The leaf domain fence: its domain files import effect, @dotfiles/decider/*, its own root files, and in tests bun:test and the sim's seed runner only; never @opencode/*, node:*, bun, a vendor package or its opencode/, filestore/ or process/ folders."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": [
         "mods/subagents/*.ts"
       ],
       "rules": {

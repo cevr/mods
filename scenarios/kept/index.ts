@@ -9,9 +9,10 @@ import { agyUnread } from "./agy-unread.ts"
 import { cutCell } from "./cut-cell.ts"
 import { dockFrame } from "./dock-frame.ts"
 import { handbackOnce } from "./handback-once.ts"
+import { leafReview } from "./leaf-review.ts"
 import { lostShell } from "./lost-shell.ts"
 import { pluginsLoad } from "./plugins-load.ts"
 import { verifyDock, verifyOrigin } from "./verify-machine.ts"
 import { quietChild } from "./quiet-child.ts"
 
-export const KEPT: ReadonlyArray<Scenario> = [pluginsLoad, handbackOnce, cutCell, agyQuiet, agySignedOut, agyHeld, agyRelease, agyTranscript, agyUnread, quietChild, lostShell, dockFrame, verifyDock, verifyOrigin]
+export const KEPT: ReadonlyArray<Scenario> = [pluginsLoad, handbackOnce, cutCell, agyQuiet, agySignedOut, agyHeld, agyRelease, agyTranscript, agyUnread, quietChild, lostShell, dockFrame, verifyDock, verifyOrigin, leafReview]

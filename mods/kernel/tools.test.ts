@@ -1,9 +1,9 @@
 // The tools a cell reaches, as values: which ones its rules leave it, how the
 // model reads them, and what a tool's result is to the cell.
 import { describe, expect, test } from "bun:test"
-import { Effect, Exit } from "effect"
+import { Effect, Exit, Option } from "effect"
 import type { Json } from "./frame.ts"
-import { callable, catalog, cellValue, docsOf, contentValue, IMAGE_NOTE, notATool, plain, reachable, textOf, typeOf, actionDenied, withoutImages } from "./tools.ts"
+import { callable, catalog, cellValue, docsOf, contentValue, IMAGE_NOTE, notATool, plain, WITHHELD, withheldOf, reachable, textOf, typeOf, actionDenied, withoutImages } from "./tools.ts"
 
 describe("actionDenied", () => {
   test("a blanket rule decides; a later allow or ask for some resources reopens the action", () => {
@@ -43,6 +43,23 @@ describe("notATool", () => {
   test("names the tools there are, sorted, or none", () => {
     expect(notATool("kernel", ["tools.read", "tools.edit"])).toBe("kernel is not a tool here. Tools: tools.edit, tools.read")
     expect(notATool("kernel", [])).toBe("kernel is not a tool here. Tools: none")
+  })
+
+  test("gives a withheld tool's stated reason", () => {
+    expect(notATool("secret", ["read"], Option.some("Only a root session may."))).toBe("secret is not offered to this agent: Only a root session may. Tools: read")
+  })
+})
+
+describe("withheldOf", () => {
+  const tools = [
+    { id: "secret", description: `Keeps it.\n\n${WITHHELD}Only a root session may. Hand it to your orchestrator.` },
+    { id: "plain", description: "Says nothing of who may call it." },
+    { id: "open", description: `Anyone.\n\n${WITHHELD}Never mind.` },
+  ]
+  test("is each tool the rules deny that states why, with that reason", () => {
+    const rules = [{ action: "*", resource: "*", effect: "deny" }, { action: "open", resource: "*", effect: "allow" }]
+    expect(withheldOf(tools, rules)).toEqual([{ id: "secret", reason: "Only a root session may. Hand it to your orchestrator." }])
+    expect(withheldOf(tools, [])).toEqual([])
   })
 })
 

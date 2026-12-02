@@ -1,0 +1,13 @@
+{
+  "name": "@dotfiles/opencode-leaf",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Leaf reviews: a root session asks the owner to review a plan or a diff in Leaf, and Leaf's verdict arrives in that session later as a message, across server restarts.",
+  "exports": {
+    "./*": "./*.ts"
+  },
+  "dependencies": {
+    "@dotfiles/decider": "workspace:*"
+  }
+}

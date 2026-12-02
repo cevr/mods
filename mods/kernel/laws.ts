@@ -255,6 +255,27 @@ export const workersLaws = (name: string, layer: () => Layer.Layer<Workers>, dir
         }),
       ))
 
+    test("a tool withheld from the cell's agent answers with its stated reason, wherever the cell names it", () =>
+      check(
+        layer(),
+        Effect.gen(function* () {
+          const workers = yield* Workers
+          const directory = yield* directoryOf
+          yield* workers.start(first, directory)
+          const reason = "Only a root session may. Hand it to your orchestrator."
+          const withheld: Cell = { ...cell(""), withheld: [{ id: "secret", reason }] }
+          const told = "tools.secret is not offered to this agent: Only a root session may. Hand it to your orchestrator. Tools: tools.echo"
+          for (const source of ["tools.secret({})", 'tools("secret")', 'tools.docs("secret")', "tools.start.secret({})"]) {
+            const answer = yield* workers.evaluate(first, { ...withheld, source: `await (async () => { try { await ${source} } catch (error) { return error.message } })()` })
+            expect(answer.display).toBe(told)
+          }
+          // A tool no rule withholds still answers only that it is not one.
+          expect((yield* workers.evaluate(first, { ...withheld, source: "(() => { try { tools.nope } catch (error) { return error.message } })()" })).display).toBe(
+            "tools.nope is not a tool here. Tools: tools.echo",
+          )
+        }),
+      ))
+
     test("a cell's attach records each path once, resolved against the worker's directory, and answers what it attached", () =>
       check(
         layer(),

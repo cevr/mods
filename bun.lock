@@ -120,6 +120,14 @@
         "oxc-parser": "0.157.0",
       },
     },
+    "cmd/leaf": {
+      "name": "@dotfiles/opencode-cmd-leaf",
+      "version": "0.0.0",
+      "dependencies": {
+        "@dotfiles/decider": "workspace:*",
+        "@dotfiles/opencode-leaf": "workspace:*",
+      },
+    },
     "cmd/mail": {
       "name": "@dotfiles/opencode-cmd-mail",
       "version": "0.0.0",
@@ -367,6 +375,13 @@
         "oxc-parser",
       ],
     },
+    "mods/leaf": {
+      "name": "@dotfiles/opencode-leaf",
+      "version": "0.0.0",
+      "dependencies": {
+        "@dotfiles/decider": "workspace:*",
+      },
+    },
     "mods/mail": {
       "name": "@dotfiles/opencode-mail",
       "version": "0.0.0",
@@ -592,6 +607,8 @@
 
     "@dotfiles/opencode-cmd-kernel": ["@dotfiles/opencode-cmd-kernel@workspace:cmd/kernel"],
 
+    "@dotfiles/opencode-cmd-leaf": ["@dotfiles/opencode-cmd-leaf@workspace:cmd/leaf"],
+
     "@dotfiles/opencode-cmd-mail": ["@dotfiles/opencode-cmd-mail@workspace:cmd/mail"],
 
     "@dotfiles/opencode-cmd-memory": ["@dotfiles/opencode-cmd-memory@workspace:cmd/memory"],
@@ -641,6 +658,8 @@
     "@dotfiles/opencode-image": ["@dotfiles/opencode-image@workspace:mods/image"],
 
     "@dotfiles/opencode-kernel": ["@dotfiles/opencode-kernel@workspace:mods/kernel"],
+
+    "@dotfiles/opencode-leaf": ["@dotfiles/opencode-leaf@workspace:mods/leaf"],
 
     "@dotfiles/opencode-mail": ["@dotfiles/opencode-mail@workspace:mods/mail"],
 

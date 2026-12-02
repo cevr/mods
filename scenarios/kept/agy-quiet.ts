@@ -24,7 +24,9 @@ const CASES: ReadonlyArray<Case> = [
 
 /** The agy lines of the logs written since `from` characters: errors and warnings, and any said more than three times. */
 export const agyNoise = (logs: string) => {
-  const lines = logs.split("\n").filter((line) => /agy|acp-agent/i.test(line))
+  // A line is agy's by what it says, not by a path it names: the host's own watcher and loader lines name the plugin's
+  // folder (`…/entries/server/acp-agent`), and under load the watcher's 10 s subscribe timeout is logged as an error.
+  const lines = logs.split("\n").filter((line) => /agy|acp-agent/i.test(line.replace(/\b(?:directory|path|id)=\S+/g, "")))
   const loud = lines.filter((line) => /level=(ERROR|WARN)/.test(line))
   const messages = lines.map((line) => /message="([^"]*)"/.exec(line)?.[1] ?? line.replace(/^timestamp=\S+/, ""))
   const counts = new Map<string, number>()
