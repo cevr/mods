@@ -1,5 +1,5 @@
-// agy's own command line in one login's home (agy's HOME): its `/usage`, its
-// sign-in and its `/logout`. agy keeps the sign-in in a file in that home (loginEnv); nothing
+// agy's own command line in one login's home (agy's HOME): its usage (`agy usage
+// --json`), its sign-in and its `/logout`. agy keeps the sign-in in a file in that home (loginEnv); nothing
 // here reads, moves or prints a token. A home with no sign-in makes agy print
 // "Authentication required", a URL, and a prompt for the code. The usage read
 // takes that as "needs a sign-in" and ends agy at once (agy would otherwise
@@ -14,7 +14,10 @@ import { AgyCli, SignInEnd, UsageRead } from "../service.ts"
 import { masked } from "./agents.ts"
 import { loginEnv } from "../home.ts"
 
-/** How long a usage read may take in all. */
+/**
+ * How long a usage read may take in all. `agy usage` takes no time bound of its own (its help lists only --json and
+ * --output-format; measured, agy 1.5.22), so this one is the read's bound.
+ */
 export const USAGE_TIMEOUT = Duration.seconds(45)
 /** How long agy may take to print its sign-in URL, and to take the code once given. */
 export const SIGN_IN_STEP_TIMEOUT = Duration.seconds(60)
@@ -54,11 +57,17 @@ const ptyLine = (words: ReadonlyArray<string>, bsd: boolean) => {
   return `cat | script -qec ${quoted(inner)} /dev/null`
 }
 
-/** A /usage that gave no windows: an agy that refused the flags (too old for the plugin), else a read that failed. */
+/** The command a login's usage is read with (agy 1.5.22): it needs no terminal and prints what `readUsage` reads. */
+export const USAGE_ARGS = ["usage", "--json"] as const
+
+/**
+ * A usage read that gave no windows: an agy that does not know the subcommand (older than the plugin) is not read,
+ * with its words; else a read that failed. Never 0%.
+ */
 const unread = (code: number, said: string, err: string): UsageRead => {
   if (code !== 0 && REJECTED.test(`${said}\n${err}`))
-    return UsageRead.cases.Unavailable.make({ why: `this agy does not take the plugin's flags (${Option.getOrElse(Option.liftPredicate(err, (text) => text !== ""), () => said)})` })
-  return UsageRead.cases.NotRead.make({ why: Option.getOrElse(Option.liftPredicate(said, (text) => text !== ""), () => "agy's /usage answered nothing readable") })
+    return UsageRead.cases.NotRead.make({ why: `this agy has no \`agy ${USAGE_ARGS.join(" ")}\` (older than 1.5.22?): ${Option.getOrElse(Option.liftPredicate(err, (text) => text !== ""), () => said)}` })
+  return UsageRead.cases.NotRead.make({ why: Option.getOrElse(Option.liftPredicate(said, (text) => text !== ""), () => Option.getOrElse(Option.liftPredicate(err, (text) => text !== ""), () => "agy's usage answered nothing readable")) })
 }
 
 /** The lines a stream of agy's output carries. */
@@ -76,7 +85,7 @@ export const layer = (argv: ReadonlyArray<string>) =>
       const usage = (home: string): Effect.Effect<UsageRead> =>
         Effect.scoped(
           Effect.gen(function* () {
-            const agy = yield* spawner.spawn(command(argv, home, ["-p", "/usage", "--output-format", "json", "--print-timeout", "30s"], "ignore"))
+            const agy = yield* spawner.spawn(command(argv, home, USAGE_ARGS, "ignore"))
             const signedOut = yield* Deferred.make<UsageRead>()
             const lastErr = yield* Ref.make("")
             const errors = yield* lines(agy.stderr).pipe(
@@ -103,7 +112,7 @@ export const layer = (argv: ReadonlyArray<string>) =>
             return yield* Effect.raceFirst(answered, Deferred.await(signedOut))
           }),
         ).pipe(
-          Effect.timeoutOrElse({ duration: USAGE_TIMEOUT, orElse: () => Effect.succeed(UsageRead.cases.NotRead.make({ why: "agy's /usage did not answer in time" })) }),
+          Effect.timeoutOrElse({ duration: USAGE_TIMEOUT, orElse: () => Effect.succeed(UsageRead.cases.NotRead.make({ why: `agy ${USAGE_ARGS.join(" ")} did not answer in ${Duration.format(USAGE_TIMEOUT)}` })) }),
           // It did not start: no agy on this host (or none at the path the options give).
           Effect.catch((error) => Effect.succeed(UsageRead.cases.Unavailable.make({ why: `agy did not run: ${masked(String(error))}` }))),
         )
@@ -123,6 +132,8 @@ export const layer = (argv: ReadonlyArray<string>) =>
         Effect.scoped(
           Effect.gen(function* () {
             const input = yield* Queue.unbounded<string>()
+            // The sign-in's command is print mode's /usage, which asks a signed-out home for the code and ends with a
+            // status line (measured, agy 1.5.21); usage itself is read with the subcommand, never on a terminal.
             const words = ptyLine([...argv, "-p", "/usage", "--output-format", "json"], yield* bsdScript)
             const agy = yield* spawner.spawn(command(["sh"], home, ["-c", words], Stream.fromQueue(input).pipe(Stream.encodeText)))
             const url = yield* Deferred.make<string>()

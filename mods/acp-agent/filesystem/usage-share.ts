@@ -20,6 +20,7 @@ const encodeReading = Schema.encodeSync(Reading)
 const Claim = Schema.fromJsonString(Schema.Struct({ at: Schema.Finite, by: Schema.String, pid: Schema.Finite, start: Schema.String }))
 const decodeClaim = Schema.decodeUnknownOption(Claim)
 const encodeClaim = Schema.encodeSync(Claim)
+const decodeCode = Schema.decodeUnknownOption(Schema.Struct({ code: Schema.String }))
 
 export const layer = (dir: string, agy: ReadonlyArray<string>, processes: Processes, self: number) =>
   Layer.effect(
@@ -33,8 +34,23 @@ export const layer = (dir: string, agy: ReadonlyArray<string>, processes: Proces
       const me = `${self}-${(yield* Random.nextInt).toString(36)}`
       // This server's start, so a claim names a process another can check is still the one that made it.
       const started = Option.getOrElse(Option.map(yield* processes.find(self), (found) => found.start), () => "")
-      /** Whether the process that made a claim still runs (the same one: same pid, same start). */
-      const running = (pid: number, start: string) => Effect.map(processes.find(pid), (found) => Option.exists(found, (one) => one.start === start))
+      /**
+       * Whether the process that made a claim or a reading still runs (the same one: same pid, same start). Gone only
+       * when that is known: no process at the pid, or one that started at another time (the pid reused). A check that
+       * could not say (`ps` did not answer, or the maker's own start was not read) counts as running: taking a live
+       * reader for gone would read the login again.
+       */
+      const running = (pid: number, start: string) =>
+        Effect.gen(function* () {
+          if (!(yield* exists(pid))) return false
+          return Option.match(yield* processes.find(pid), { onNone: () => true, onSome: (found) => start === "" || found.start === start })
+        })
+      /** Whether any process has the pid: signal 0 checks without signalling; only "no such process" says none. */
+      const exists = (pid: number) =>
+        Effect.try({ try: () => process.kill(pid, 0), catch: (error) => error }).pipe(
+          Effect.as(true),
+          Effect.catch((error) => Effect.succeed(Option.exists(decodeCode(error), (said) => said.code !== "ESRCH"))),
+        )
       const fileOf = (label: string) => path.join(dir, `${label}.json`)
       const claimOf = (label: string) => path.join(dir, `${label}.claim`)
       /** Write `text` to `file` whole: a reader sees the old file or the new one, never part of one. */

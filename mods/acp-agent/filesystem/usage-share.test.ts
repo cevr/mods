@@ -13,6 +13,9 @@ import * as FilesystemUsageShare from "./usage-share.ts"
 import { processes } from "@dotfiles/opencode-wake/process/handle-processes"
 import { SELF } from "@dotfiles/opencode-wake/process/supervise"
 
+/** The processes as a host sees them once the server that wrote to the share has stopped and its pid went to another. */
+const reused = { find: (pid: number) => Effect.succeed(Option.some({ start: "another start", group: pid })), signal: () => Effect.void }
+
 /** Look at `ready` on the real clock (the instances' reads touch real files) every 20 ms until it holds, for up to 10 s. */
 const until = <R>(ready: Effect.Effect<boolean, never, R>) =>
   TestClock.withLive(
@@ -107,14 +110,14 @@ describe("the logins' usage, shared by every instance on the host", () => {
       // A reading from another agy command line is not used.
       const other = Context.get(yield* Layer.build(FilesystemUsageShare.layer(dir, ["bun", "fake-agy.ts"], processes, SELF)), UsageShare)
       expect(Option.isNone(yield* other.last("main"))).toBe(true)
-      // Nor one a server that has stopped took.
-      const after = Context.get(yield* Layer.build(FilesystemUsageShare.layer(dir, ["agy"], { find: () => Effect.succeed(Option.none()), signal: () => Effect.void }, SELF)), UsageShare)
+      // Nor one a server that has stopped took (its pid now another process's, started at another time).
+      const after = Context.get(yield* Layer.build(FilesystemUsageShare.layer(dir, ["agy"], reused, SELF)), UsageShare)
       expect(Option.isNone(yield* after.last("main"))).toBe(true)
       expect(yield* b.claim("main", 3_000)).toBe(true)
       expect(yield* a.claim("main", 3_000 + FilesystemUsageShare.CLAIM_STALE_MS + 1)).toBe(true)
       expect(yield* b.claim("main", 3_000 + FilesystemUsageShare.CLAIM_STALE_MS + 2)).toBe(false)
       // A claim whose process is gone (a server stopped mid-read) is taken over at once, though it is young.
-      const gone = Context.get(yield* Layer.build(FilesystemUsageShare.layer(dir, ["agy"], { find: () => Effect.succeed(Option.none()), signal: () => Effect.void }, SELF)), UsageShare)
+      const gone = Context.get(yield* Layer.build(FilesystemUsageShare.layer(dir, ["agy"], reused, SELF)), UsageShare)
       expect(yield* gone.claim("main", 3_000 + FilesystemUsageShare.CLAIM_STALE_MS + 3)).toBe(true)
     }),
     hangGuard("process-fixture"),

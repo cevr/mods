@@ -55,7 +55,7 @@ const decodeUsage = Schema.decodeUnknownOption(Schema.fromJsonString(UsageAnswer
 const decodeSpan = Schema.decodeUnknownOption(Span)
 
 /**
- * The windows in `agy -p /usage --output-format json`'s answer. A disabled bucket, one with no share, and a window
+ * The windows in `agy usage --json`'s answer (the same JSON as `agy -p /usage --output-format json`'s). A disabled bucket, one with no share, and a window
  * of another length are left out. None when the answer does not read, or reads but names no window ("not read",
  * never 0%).
  */
