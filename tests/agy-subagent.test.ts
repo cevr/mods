@@ -11,6 +11,7 @@ import { describe, expect } from "bun:test"
 import { Effect, FileSystem, Option, Path } from "effect"
 import { platformTest } from "../sim-tui/effect-test.ts"
 import { hangGuard } from "./hang-guard.ts"
+import { readFakeAgyLog } from "../scenarios/fake-agy-log.ts"
 import { owned } from "./owned.ts"
 
 const fork = Option.fromUndefinedOr(import.meta.env.OPENCODE_DEV)
@@ -42,6 +43,12 @@ describe.skipIf(Option.isNone(fork))("agy as a subagent (OPENCODE_DEV, a fork wi
       // Stopped after its reply (idle, its agy kept), and three times start → reply → stop: no agy or bridge is left.
       expect(request).toContain("stops: done,done,done,done,done,done,done")
       expect(yield* read("left.txt")).toBe("")
+      // A model agy lacks is refused with agy's list; the one named reached agy (session/set_model), and every agy
+      // started kept its sign-in in a file.
+      expect(request).toContain('refused: agy offers no model \\"gemini-9-nope\\". It offers: gemini-fake, gemini-4-neon-high, gemini-4-hydrogen-high.')
+      const starts = readFakeAgyLog(yield* read("fake-agy.log"))
+      expect(starts.flatMap((line) => Option.toArray(Option.fromUndefinedOr(line.setModel)))).toEqual(["gemini-4-neon-high"])
+      expect([...new Set(starts.flatMap((line) => Option.toArray(Option.fromUndefinedOr(line.tokens))))]).toEqual(["file"])
     }),
     hangGuard("acceptance"),
   )

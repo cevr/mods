@@ -36,7 +36,7 @@ const quiet = (argv: (fake: string) => ReadonlyArray<string>) => {
     )
     expect(lines).toEqual([NOT_SET_UP])
     expect(yield* workers.accounts).toEqual([])
-    const started = yield* workers.start({ parent: "ses_parent", description: "worker t r1", prompt: "1 + 1", cwd: Option.none() })
+    const started = yield* workers.start({ parent: "ses_parent", description: "worker t r1", prompt: "1 + 1", cwd: Option.none(), model: Option.none() })
     expect(started.status).toBe("latched")
     expect(started.output).toContain("agy is not set up on this host")
     expect(yield* workers.lines).toEqual([NOT_SET_UP])

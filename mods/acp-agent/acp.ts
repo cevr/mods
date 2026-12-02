@@ -35,9 +35,19 @@ export const initializeParams = {
 } as const
 
 /** What `session/new` answers that this client reads: the session, its model and agy's tier. */
+const Models = Schema.Struct({
+  currentModelId: Schema.optionalKey(Schema.String),
+  availableModels: Schema.optionalKey(Schema.Array(Schema.Struct({ modelId: Schema.String }))),
+})
+
+/** What `session/load` answers that this client reads (its session is the one it loaded). */
+export const LoadedSession = Schema.Struct({
+  models: Schema.optionalKey(Models),
+})
+
 export const NewSession = Schema.Struct({
   sessionId: Schema.String,
-  models: Schema.optionalKey(Schema.Struct({ currentModelId: Schema.optionalKey(Schema.String) })),
+  models: Schema.optionalKey(Models),
   _meta: Schema.optionalKey(
     Schema.Struct({
       antigravity: Schema.optionalKey(Schema.Struct({ tier: Schema.optionalKey(Schema.Struct({ name: Schema.optionalKey(Schema.String) })) })),
@@ -49,6 +59,13 @@ export type NewSession = typeof NewSession.Type
 /** The model a new session runs on, as agy names it. */
 export const modelOf = (session: NewSession): string =>
   Option.getOrElse(Option.flatMap(Option.fromUndefinedOr(session.models), (models) => Option.fromUndefinedOr(models.currentModelId)), () => "agy")
+
+/** The models agy offers this account, as `session/new` (or `session/load`) lists them; none when it lists none. */
+export const availableOf = (session: { readonly models?: typeof Models.Type }): ReadonlyArray<string> =>
+  Option.getOrElse(
+    Option.map(Option.flatMap(Option.fromUndefinedOr(session.models), (models) => Option.fromUndefinedOr(models.availableModels)), (all) => all.map((one) => one.modelId)),
+    () => [],
+  )
 
 /** The plan tier agy reports for the account, when it does. */
 export const tierOf = (session: NewSession): Option.Option<string> =>
