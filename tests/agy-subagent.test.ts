@@ -8,13 +8,43 @@
 // idle or not, leaves no agy or bridge process. It needs
 // OPENCODE_DEV, a fork that offers the external agent seam (ctx.agent.external).
 import { describe, expect } from "bun:test"
-import { Effect, FileSystem, Option, Path } from "effect"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
+import { Effect, FileSystem, Option, Path, Schema } from "effect"
 import { platformTest } from "../sim-tui/effect-test.ts"
 import { hangGuard } from "./hang-guard.ts"
 import { readFakeAgyLog } from "../scenarios/fake-agy-log.ts"
 import { owned } from "./owned.ts"
 
 const fork = Option.fromUndefinedOr(import.meta.env.OPENCODE_DEV)
+
+/** Whether the fork lets an external agent write reasoning and tool calls into its transcript (ExternalAgentTurn.tool). */
+const transcriptSeam = Option.match(fork, {
+  onNone: () => false,
+  onSome: (dir) => readFileSync(join(dir, "packages/plugin/src/effect/agent.ts"), "utf8").includes("readonly tool?:"),
+})
+
+const Part = Schema.Struct({
+  type: Schema.String,
+  text: Schema.optionalKey(Schema.String),
+  name: Schema.optionalKey(Schema.String),
+  state: Schema.optionalKey(Schema.Struct({
+    status: Schema.String,
+    input: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
+    content: Schema.optionalKey(Schema.Array(Schema.Struct({ type: Schema.String, text: Schema.optionalKey(Schema.String) }))),
+  })),
+})
+const Transcript = Schema.fromJsonString(Schema.Struct({ data: Schema.Array(Schema.Struct({ type: Schema.String, content: Schema.optionalKey(Schema.Unknown) })) }))
+const decodeParts = Schema.decodeUnknownSync(Schema.Array(Part))
+
+/** The child's first assistant message's parts. */
+const partsOf = (json: string) => {
+  const messages = Schema.decodeUnknownSync(Transcript)(json).data.filter((message) => message.type === "assistant")
+  return decodeParts(messages[0]?.content ?? [])
+}
+
+/** The code the scenario's child runs: its cell keeps a binding and writes the file (scenarios/agy-subagent.ts CODE). */
+const CHILD_CODE = 'const agyCell = "kept in the child"; await tools.write({ path: "agy-subagent.txt", content: "written by agy\\n" })'
 
 describe.skipIf(Option.isNone(fork))("agy as a subagent (OPENCODE_DEV, a fork with the seam)", () => {
   platformTest(
@@ -54,6 +84,19 @@ describe.skipIf(Option.isNone(fork))("agy as a subagent (OPENCODE_DEV, a fork wi
       const starts = readFakeAgyLog(yield* read("fake-agy.log"))
       expect(starts.flatMap((line) => Option.toArray(Option.fromUndefinedOr(line.setModel)))).toEqual(["gemini-4-neon-high"])
       expect([...new Set(starts.flatMap((line) => Option.toArray(Option.fromUndefinedOr(line.tokens))))]).toEqual(["file"])
+      // The child's transcript: on a fork with the transcript seam, what agy did in order (its thought, its cell call
+      // with the code in and the cell's answer out, then its reply); on an older fork, its reply alone.
+      const parts = partsOf(yield* read("child.json"))
+      const reply = "cell said: Created file successfully: agy-subagent.txt"
+      if (!transcriptSeam) expect(parts.map((part) => [part.type, part.text])).toEqual([["text", reply]])
+      else {
+        expect(parts.map((part) => part.type)).toEqual(["reasoning", "tool", "text"])
+        expect(parts[0]?.text).toBe("The cell will do it; run it.")
+        const call = parts[1]
+        expect([call?.name, call?.state?.status, call?.state?.input?.code]).toEqual(["kernel", "completed", CHILD_CODE])
+        expect(call?.state?.content?.map((said) => said.text).join("")).toContain("Created file successfully: agy-subagent.txt")
+        expect(parts[2]?.text).toBe(reply)
+      }
     }),
     hangGuard("acceptance"),
   )

@@ -16,7 +16,8 @@
 // session/new answers "Authentication required". As the main command line
 // (`-p /usage`, `-p /logout`) it answers /usage with the recorded sample,
 // asks a signed-out home for the code (good-code signs it in) the way agy
-// does, and signs out. With FAKE_AGY_OLD=1 it is an agy older than the plugin:
+// does, and signs out. Before its cell call it streams a thought (agent_thought_chunk), and it reports the call as
+// agy does (tool_call pending, tool_call_update in_progress, then completed or failed with the cell's text). With FAKE_AGY_OLD=1 it is an agy older than the plugin:
 // it refuses every flag and exits 1.
 import { BunRuntime, BunServices } from "@effect/platform-bun"
 import { Array as Arr, Config, Console, Deferred, Effect, FileSystem, Match, Option, Path, Queue, Random, Ref, Schema, Stdio, Stream } from "effect"
@@ -141,9 +142,15 @@ const acp = Effect.gen(function* () {
       yield* Console.error("fake agy: the model stream broke\nfake agy: out of memory")
       return yield* Deferred.succeed(crashed, true)
     }
+    // What agy shows of its turn as it goes: a thought, then its cell call (pending, running, then done), as ACP
+    // session/update notifications.
+    const update = (said: Schema.Json) => client.send({ method: "session/update", params: { sessionId, update: said } })
+    const toolCallId = `fake-call-${(yield* Random.nextInt).toString(36)}`
+    yield* update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "The cell will do it; run it." } })
+    yield* update({ sessionUpdate: "tool_call", toolCallId, title: `Run mcp_${SERVER}_cell`, kind: "other", status: "pending", rawInput: { code } })
     const permission = yield* client.ask("session/request_permission", {
       sessionId,
-      toolCall: { toolCallId: "call-1", title: `Run mcp_${SERVER}_cell` },
+      toolCall: { toolCallId, title: `Run mcp_${SERVER}_cell` },
       options: [
         { optionId: "allow", name: "Allow", kind: "allow_once" },
         { optionId: "reject", name: "Reject", kind: "reject_once" },
@@ -155,10 +162,12 @@ const acp = Effect.gen(function* () {
         Option.getOrElse(Option.flatMap(decodeToolText(reply.result), (result) => Option.map(Arr.head(result.content), (part) => part.text)), () => "(no text)"),
       ),
     )
+    yield* Effect.when(update({ sessionUpdate: "tool_call_update", toolCallId, status: "in_progress" }), Effect.succeed(allowed))
     const said = yield* Match.value(allowed).pipe(
       Match.when(true, () => cell),
       Match.orElse(() => Effect.succeed("(not allowed)")),
     )
+    yield* update({ sessionUpdate: "tool_call_update", toolCallId, status: allowed ? "completed" : "failed", content: [{ type: "content", content: { type: "text", text: said } }] })
     yield* client.send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `cell said: ${said}` } } } })
     yield* client.send({ id, result: { stopReason: "end_turn", usage: { inputTokens: 2000, outputTokens: 100, totalTokens: 2100 } } })
   })

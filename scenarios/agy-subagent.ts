@@ -15,7 +15,8 @@
 // "missing"), `request.json` (the parent's last model request, which holds
 // its cell's answer), `final.txt` (the last frame), `left.txt` (the agy
 // processes left after the stops; empty expected), `dock.txt` (each distinct dock row of the first child seen
-// while the run went on: its model cell is agy's, never the host's stand-in) and `done.timeout.txt` when the run does not finish.
+// while the run went on: its model cell is agy's, never the host's stand-in), `child.json` (the first child's messages: its
+// transcript) and `done.timeout.txt` when the run does not finish.
 import { BunServices } from "@effect/platform-bun"
 import { Effect, FileSystem, Option, Path, Ref, Schedule, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
@@ -104,7 +105,7 @@ export default OpenCodeDriver.use(
     llm: { settlementTimeout: 180_000 },
     project: { git: true, files: { "README.md": "agy subagent scenario\n" } },
   },
-  ({ ui, llm, directory }) =>
+  ({ ui, llm, directory, opencode }) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
       const path = yield* Path.Path
@@ -146,6 +147,10 @@ export default OpenCodeDriver.use(
       yield* fs.writeFileString(`${out}/dock.txt`, [...(yield* Ref.get(rows))].join("\n"))
       yield* fs.writeFileString(`${out}/file.txt`, yield* fs.readFileString(path.join(directory, FILE)).pipe(Effect.orElseSucceed(() => "missing")))
       yield* fs.writeFileString(`${out}/request.json`, yield* Ref.get(last))
+      // The first child's transcript, as the server keeps it: what agy did in its turn, part by part.
+      const child = childOf(yield* Ref.get(last))
+      const transcript = yield* opencode.session.context({ sessionID: child as never }).pipe(Effect.orElseSucceed(() => ({ data: [] })))
+      yield* fs.writeFileString(`${out}/child.json`, encode(transcript))
       yield* fs.writeFileString(`${out}/final.txt`, text(yield* ui.capture()))
       yield* fs.copyFile(log, `${out}/server.log`).pipe(Effect.ignore)
       // The agy and bridge processes of this run's plugin left after the stops: none expected.
