@@ -67,7 +67,7 @@ export const USAGE_ARGS = ["usage", "--json"] as const
  */
 const unread = (code: number, said: string, err: string): UsageRead => {
   if (code !== 0 && REJECTED.test(`${said}\n${err}`))
-    return UsageRead.cases.Unavailable.make({ why: `this agy does not take the plugin's flags: it has no \`agy ${USAGE_ARGS.join(" ")}\` (older than 1.5.22?): ${Option.getOrElse(Option.liftPredicate(err, (text) => text !== ""), () => said)}` })
+    return UsageRead.cases.Unavailable.make({ why: `this agy does not take the plugin's flags: it has no \`agy ${USAGE_ARGS.join(" ")}\`; update agy (1.5.22 or later has it): ${Option.getOrElse(Option.liftPredicate(err, (text) => text !== ""), () => said)}` })
   return UsageRead.cases.NotRead.make({ why: Option.getOrElse(Option.liftPredicate(said, (text) => text !== ""), () => Option.getOrElse(Option.liftPredicate(err, (text) => text !== ""), () => "agy's usage answered nothing readable")) })
 }
 
