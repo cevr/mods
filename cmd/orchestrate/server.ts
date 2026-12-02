@@ -170,6 +170,7 @@ import * as Ledger from "@dotfiles/opencode-orchestrate/ledger"
 import * as Model from "@dotfiles/opencode-orchestrate/model"
 import * as UnitMoves from "@dotfiles/opencode-orchestrate/unit-moves"
 import * as SessionReports from "@dotfiles/opencode-orchestrate/session-reports"
+import * as SessionEnds from "@dotfiles/opencode-orchestrate/session-ends"
 import * as LedgerStoreData from "@dotfiles/opencode-orchestrate/ledger-store"
 import { handBackOf } from "@dotfiles/opencode-orchestrate/unit-log"
 import * as HoldsLive from "@dotfiles/opencode-orchestrate/opencode/holds"
@@ -748,6 +749,8 @@ const WORK_LAND = "work-land"
 const LAND_READS = 20
 /** How long the status waits to learn whether the host's ledger answers. */
 const LEDGER_PROBE = "2 seconds"
+/** How often the open rows of this host's ledger are held to what the server still runs, the first a minute after the start. */
+export const SETTLE_EVERY = Duration.minutes(1)
 const ORCHESTRATE_PASS = "orchestrate-pass"
 /** The work plugin's tool and its alias: a land through either is a land event. */
 const WORK_TOOLS: ReadonlyArray<string> = ["work", "rift"]
@@ -1169,17 +1172,83 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never>(
           Effect.asVoid,
         )
       }
+      /** A session the host holds, by an id as the ledger or an event says it. */
+      const hostSession = (id: string) => Effect.flatMap(Effect.fromOption(latchChild(id)), (sessionID) => ctx.session.get({ sessionID }))
+      /** A child's run on its row: the host names its parent; a root's run is no row's. */
+      const childRun = (sessionID: string, execution: SessionEnds.Execution) =>
+        hostSession(sessionID).pipe(
+          Effect.flatMap((session) =>
+            Effect.forEach(Option.toArray(Option.fromUndefinedOr(session.parentID)), (parent) =>
+              Effect.flatMap(Clock.currentTimeMillis, (at) => ledgerStore.write(SessionEnds.executionWrites(ledgerPlace, sessionID, parent, at, execution))),
+            { discard: true }),
+          ),
+          Effect.ignore,
+        )
+      /** The host's record of an open row's session: none when neither it nor its parent is this server's to answer for. */
+      const hostRunOfRow = (row: LedgerStoreData.SessionRow) =>
+        hostSession(row.id).pipe(
+          Effect.map((session) =>
+            Option.some(
+              SessionEnds.hostRunOf(
+                { busy: Option.map(Option.fromUndefinedOr(session.time.busy), DateTime.toEpochMillis), idle: Option.map(Option.fromUndefinedOr(session.time.idle), DateTime.toEpochMillis) },
+                Option.fromUndefinedOr(session.outcome),
+              ),
+            ),
+          ),
+          Effect.catch(() =>
+            Effect.forEach(Option.toArray(row.parent), (parent) => hostSession(parent).pipe(Effect.option)).pipe(
+              Effect.map((parents) => Option.map(Arr.findFirst(parents, Option.isSome), () => SessionEnds.HostRun.cases.Gone.make({}))),
+            ),
+          ),
+        )
+      // Every open row of this host the server no longer runs ends (session-ends.ts `settledWrites`): a minute after
+      // the start, so a run the server resumes is running again first, and every minute after.
+      yield* Effect.gen(function* () {
+        const rows = yield* ledgerStore.sessions(LedgerStoreData.sessionsWhere({ host: ledgerPlace.host, open: true }))
+        const runs = new Map(yield* Effect.forEach(rows, (row) => Effect.map(hostRunOfRow(row), (run) => [row.id, run] as const), { concurrency: 4 }))
+        const now = yield* Clock.currentTimeMillis
+        yield* ledgerStore.write(SessionEnds.settledWrites(rows, (row) => Option.flatten(Option.fromUndefinedOr(runs.get(row.id))), now))
+      }).pipe(Effect.ignore, Effect.delay(SETTLE_EVERY), Effect.forever, Effect.forkScoped)
       yield* Effect.forkScoped(
-        ctx.event.subscribe({ types: ["session.created", "session.inbox.enqueued", "session.inbox.delivered", "session.inbox.cancelled", "session.deleted", "session.compaction.ended"] }).pipe(
+        ctx.event
+          .subscribe({
+            types: [
+              "session.created",
+              "session.inbox.enqueued",
+              "session.inbox.delivered",
+              "session.inbox.cancelled",
+              "session.deleted",
+              "session.compaction.ended",
+              "session.execution.started",
+              "session.execution.succeeded",
+              "session.execution.failed",
+              "session.execution.interrupted",
+            ],
+          })
+          .pipe(
           Stream.runForEach((event) => {
-            // A child session made is its row on the host's ledger, under its parent, from its start.
+            // A child session made is its row on the host's ledger, under its parent; its first run starts it.
             if (event.type === "session.created")
               return Effect.forEach(Option.toArray(Option.fromUndefinedOr(event.data.parentID)), (parent) =>
                 Effect.flatMap(Clock.currentTimeMillis, (at) => ledgerStore.write([SessionReports.created(ledgerPlace, event.data.sessionID, at, parent, Option.fromUndefinedOr(event.data.agent))])),
               { discard: true })
+            // A child's run starting or ending (session-ends.ts): its row's start, or its end and outcome.
+            if (event.type === "session.execution.started") return childRun(event.data.sessionID, SessionEnds.Execution.cases.Started.make({}))
+            if (event.type === "session.execution.succeeded") return childRun(event.data.sessionID, SessionEnds.Execution.cases.Succeeded.make({}))
+            if (event.type === "session.execution.failed") return childRun(event.data.sessionID, SessionEnds.Execution.cases.Failed.make({}))
+            if (event.type === "session.execution.interrupted") return childRun(event.data.sessionID, SessionEnds.Execution.cases.Interrupted.make({ reason: event.data.reason }))
             if (event.type === "session.compaction.ended") return compacted(event.id, event.data.sessionID)
             if (event.type === "session.deleted")
-              return Effect.sync(() => void backgrounds.delete(event.data.sessionID)).pipe(Effect.andThen(idleRoots.forget(event.data.sessionID)))
+              return Effect.sync(() => void backgrounds.delete(event.data.sessionID)).pipe(
+                Effect.andThen(idleRoots.forget(event.data.sessionID)),
+                // A removed child that had not ended ends, removed.
+                Effect.andThen(
+                  ledgerStore.sessions(LedgerStoreData.sessionsWhere({ id: event.data.sessionID })).pipe(
+                    Effect.flatMap((rows) => Effect.flatMap(Clock.currentTimeMillis, (at) => ledgerStore.write(SessionEnds.removedWrites(rows, at)))),
+                    Effect.ignore,
+                  ),
+                ),
+              )
             // Delivered or cancelled, the item no longer waits in the inbox.
             if (event.type === "session.inbox.delivered" || event.type === "session.inbox.cancelled") return idleRoots.ended(event.data.sessionID, event.data.inboxID)
             const item = event.data.item

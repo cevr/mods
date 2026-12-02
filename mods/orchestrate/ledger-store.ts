@@ -153,23 +153,41 @@ export const SessionRow = Schema.Struct({
   firstStart: Schema.Option(Schema.String),
   outcome: Schema.Option(Schema.String),
   verdict: Schema.Option(Schema.String),
+  host: Schema.Option(Schema.String),
 })
 export type SessionRow = typeof SessionRow.Type
 
-/** Which sessions a read wants: each field given narrows it; `since` is the earliest first start (ISO 8601). */
+/**
+ * Which sessions a read wants: each field given narrows it; `since` is the earliest first start (ISO 8601), `open`
+ * a session that started and has no end, `id` the one session.
+ */
 export interface SessionFilter {
   readonly parent: Option.Option<string>
   readonly agents: Option.Option<ReadonlyArray<string>>
   readonly since: Option.Option<string>
   readonly repo: Option.Option<string>
+  readonly host: Option.Option<string>
+  readonly open: boolean
+  readonly id: Option.Option<string>
 }
 
 /** The sessions a read wants, from the fields given. */
-export const sessionsWhere = (given: { readonly parent?: string; readonly agents?: ReadonlyArray<string>; readonly since?: string; readonly repo?: string }): SessionFilter => ({
+export const sessionsWhere = (given: {
+  readonly parent?: string
+  readonly agents?: ReadonlyArray<string>
+  readonly since?: string
+  readonly repo?: string
+  readonly host?: string
+  readonly open?: boolean
+  readonly id?: string
+}): SessionFilter => ({
   parent: Option.fromUndefinedOr(given.parent),
   agents: Option.fromUndefinedOr(given.agents),
   since: Option.fromUndefinedOr(given.since),
   repo: Option.fromUndefinedOr(given.repo),
+  host: Option.fromUndefinedOr(given.host),
+  open: given.open === true,
+  id: Option.fromUndefinedOr(given.id),
 })
 
 /** A unit as the ledger holds it. */
@@ -195,6 +213,9 @@ export const passes = (filter: SessionFilter, row: SessionRow): boolean => {
     holds(filter.parent, (parent) => Option.contains(row.parent, parent)) &&
     holds(filter.agents, (agents) => Option.exists(row.agent, (agent) => agents.includes(agent))) &&
     holds(filter.repo, (repo) => Option.contains(row.repo, repo)) &&
+    holds(filter.host, (host) => Option.contains(row.host, host)) &&
+    holds(filter.id, (id) => row.id === id) &&
+    (!filter.open || (Option.isSome(row.started) && Option.isNone(row.ended))) &&
     holds(filter.since, (since) => Option.exists(Option.orElse(row.firstStart, () => row.started), (start) => start >= since))
   )
 }
@@ -209,7 +230,7 @@ export const PAGES = 20
 /** One page of a read's query: its rows from `page * PAGE` on. */
 export const paged = (sql: string, page: number): string => `${sql} LIMIT ${PAGE} OFFSET ${page * PAGE}`
 
-const SESSION_COLUMNS = "id, repo, run, unit_id, role, round, parent, agent, model, started, ended, first_start, outcome, verdict"
+const SESSION_COLUMNS = "id, repo, run, unit_id, role, round, parent, agent, model, started, ended, first_start, outcome, verdict, host"
 
 /** The query that reads the sessions a filter wants, oldest first start first. */
 export const sessionsSql = (filter: SessionFilter): string => {
@@ -218,6 +239,9 @@ export const sessionsSql = (filter: SessionFilter): string => {
     ...Option.toArray(Option.map(filter.parent, (parent) => `parent = ${quoted(parent)}`)),
     ...Option.toArray(Option.map(filter.agents, (agents) => `agent IN (${[...agents, ""].map(quoted).join(", ")})`)),
     ...Option.toArray(Option.map(filter.repo, (repo) => `repo = ${quoted(repo)}`)),
+    ...Option.toArray(Option.map(filter.host, (host) => `host = ${quoted(host)}`)),
+    ...Option.toArray(Option.map(filter.id, (id) => `id = ${quoted(id)}`)),
+    ...Arr.filter(["started IS NOT NULL AND ended IS NULL"], () => filter.open),
     ...Option.toArray(Option.map(filter.since, (since) => `COALESCE(first_start, started) >= ${quoted(since)}`)),
   ]
   return `SELECT ${SESSION_COLUMNS} FROM sessions WHERE ${where.join(" AND ")} ORDER BY COALESCE(first_start, started), id`
@@ -274,6 +298,7 @@ export const sessionRowsOf = (answer: QueryAnswer): ReadonlyArray<SessionRow> =>
         firstStart: textAt(row, 11),
         outcome: textAt(row, 12),
         verdict: textAt(row, 13),
+        host: textAt(row, 14),
       })),
     ),
   )

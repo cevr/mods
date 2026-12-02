@@ -80,6 +80,23 @@ export const ledgerStoreLaws = (name: string, make: Effect.Effect<Layer.Layer<Le
         }),
       ))
 
+    test("a read takes a host's open sessions (started, no end) and one session by id; a row says its host", () =>
+      law(
+        Effect.gen(function* () {
+          const at = (minute: number) => `2026-11-04T15:0${minute}:00.000Z`
+          yield* written([
+            Ledger.sessionReport("ses_open", 1, "call", { host: "mac", parent: "ses_root", agent: "worker", started: at(1) }),
+            Ledger.sessionReport("ses_held", 1, "created", { host: "mac", parent: "ses_root", agent: "implementor" }),
+            Ledger.sessionReport("ses_done", 1, "call", { host: "mac", parent: "ses_root", agent: "worker", started: at(2), ended: at(3), outcome: "stopped" }),
+            Ledger.sessionReport("ses_away", 1, "call", { host: "workbox", parent: "ses_root", agent: "worker", started: at(4) }),
+          ])
+          const store = yield* LedgerStore
+          const ids = (rows: ReadonlyArray<SessionRow>) => rows.map((row) => row.id)
+          expect(ids(yield* store.sessions(Ledger.sessionsWhere({ host: "mac", open: true })))).toEqual(["ses_open"])
+          expect((yield* store.sessions(Ledger.sessionsWhere({ id: "ses_done" }))).map((row) => [row.id, row.host, row.outcome])).toEqual([["ses_done", Option.some("mac"), Option.some("stopped")]])
+        }),
+      ))
+
     test("a unit goes open, implement, verify, accepted and landed, each write again a no-op", () =>
       law(
         Effect.gen(function* () {

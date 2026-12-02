@@ -76,6 +76,7 @@ const rowOf = (id: string, kept: Kept): SessionRow => ({
   firstStart: kept.firstStart,
   outcome: text(kept, "outcome"),
   verdict: text(kept, "verdict"),
+  host: text(kept, "host"),
 })
 
 /** Oldest first start first, then by id. */

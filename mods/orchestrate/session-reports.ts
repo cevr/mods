@@ -150,12 +150,14 @@ export const handedBack = (where: Where, session: string, at: number, said: { re
     ...Option.match(said.file, { onNone: () => ({}), onSome: (file) => ({ file }) }),
   })
 
-/** A child session the host made under `parent`: reported as it starts, before any call of it answers. */
+/**
+ * A child session the host made under `parent`: its row, before any call of it answers. Not yet `started`: a held
+ * start makes its session and runs it later; its first run starts it (session-ends.ts `executionWrites`).
+ */
 export const created = (where: Where, session: string, at: number, parent: string, agent: Option.Option<string>): LedgerWrite =>
   sessionReport(session, at, "created", {
     repo: where.repo,
     host: where.host,
     parent,
-    started: DateTime.formatIso(DateTime.makeUnsafe(at)),
     ...Option.match(agent, { onNone: () => ({}), onSome: (each) => ({ agent: each }) }),
   })
