@@ -50,13 +50,29 @@ describe("agy workers", () => {
         yield* settle(Effect.map(Ref.get(seen.deliveries), (all) => all.length === 1))
         const [delivery] = yield* Ref.get(seen.deliveries)
         expect(delivery).toEqual({ parent: "ses_parent", child: started.sessionID, description: START.description, state: "completed", text: "Wrote it." })
-        expect(yield* Ref.get(seen.open)).toBe(0)
+        yield* settle(Effect.map(Ref.get(seen.open), (n) => n === 0))
         const turns = yield* Ref.get(seen.turns)
         expect(turns.map((turn) => [turn.sessionID, turn.model, turn.tokens.input, turn.tokens.output])).toEqual([[started.sessionID, "gemini-test", 1200, 300]])
         expect(yield* Ref.get(seen.pool)).toEqual([`started ${started.sessionID}`, `ended ${started.sessionID}`])
         const line = Option.getOrThrow(Arr.findFirst(yield* workers.lines, (row) => row.startsWith("agy (")))
         expect(line).toContain("agy (Pro)  1 turns · in 1k · out 300")
         expect(line).not.toContain("%")
+      }),
+    ),
+    hangGuard("in-memory"),
+  )
+
+  effectTest(
+    "law (c): a failed start is told its parent once; a stop that lands as its end is told adds nothing",
+    run([{ stopReason: "error", text: "", usage: Option.none(), error: Option.some("agy crashed") }], (workers, seen, gate) =>
+      Effect.gen(function* () {
+        const started = yield* workers.start(START)
+        yield* Deferred.succeed(gate, true)
+        yield* settle(Effect.map(Ref.get(seen.deliveries), (all) => all.length === 1))
+        yield* workers.stop("ses_parent", started.sessionID)
+        for (let step = 0; step < 50; step += 1) yield* Effect.yieldNow
+        expect((yield* Ref.get(seen.deliveries)).map((delivery) => delivery.state)).toEqual(["error"])
+        expect((yield* workers.list("ses_parent")).map((row) => row.state)).toEqual(["error"])
       }),
     ),
     hangGuard("in-memory"),

@@ -111,7 +111,8 @@ export const around = (seen: Seen) => {
           Effect.tap(() => Effect.yieldNow),
           Effect.map((n) => ({ sessionID: `ses_child${n}`, directory: Option.getOrElse(directory, () => "/lane") })),
         ),
-      deliver: (delivery) => Ref.update(seen.deliveries, (all) => [...all, delivery]),
+      // The host admits the letter, then answers: the caller resumes a moment later, as it does on the host.
+      deliver: (delivery) => Ref.update(seen.deliveries, (all) => [...all, delivery]).pipe(Effect.andThen(Effect.yieldNow)),
       info: (sessionID) => Effect.succeed({ directory: "/lane", title: `child ${sessionID}` }),
     }),
   )

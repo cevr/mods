@@ -18,7 +18,7 @@ export const cutCell: Scenario = {
     yield* prompt(server, id, `${kernelCall(`await tools.shell({ command: ${quote(command)}, description: "Cut me" })`)}\nverify: say CUT_SAID`)
     const cut = yield* until(context(server, id), (text) => /h_[A-Za-z0-9_-]+/.test(plain(text)) && text.includes("still running"), 60_000)
     const handle = Option.getOrElse(Option.fromNullishOr(/shell → (h_[A-Za-z0-9_-]+)/.exec(plain(cut.value))?.[1]), () => "")
-    const status = yield* until(context(server, id), (text) => plain(text).includes("[status: these calls still run") && plain(text).includes(`last: ${LAST}`), 75_000)
+    const status = yield* until(context(server, id), (text) => plain(text).includes("[status: these still run") && plain(text).includes(`last: ${LAST}`), 75_000)
     const line = Option.getOrElse(Option.fromNullishOr(new RegExp(`- [^\\n]*${handle}[^\\n]*`).exec(plain(status.value))?.[0]), () => "none")
     const cancelled = yield* cell(server, id, printed("CANCEL", `tools.handles.cancel(${quote(handle)})`), "CANCEL")
     return outcomeOf([

@@ -58,7 +58,7 @@ import type { Reply } from "@dotfiles/opencode-kernel/attachment"
 import * as FileStoreFiles from "@dotfiles/opencode-kernel/filestore/files"
 import * as Model from "@dotfiles/opencode-kernel/model"
 import * as Operations from "@dotfiles/opencode-kernel/operations"
-import type { CellTimes, Files, Notices, Sessions, Snapshots, Workers } from "@dotfiles/opencode-kernel/service"
+import type { CellTimes, Children, Files, Notices, Sessions, Snapshots, Workers } from "@dotfiles/opencode-kernel/service"
 import { KERNEL_TIME, TimeInput, type TimeAnswer } from "@dotfiles/opencode-kernel/cell-time"
 import * as OpenCodeCellTimes from "@dotfiles/opencode-kernel/opencode/cell-times"
 import { KernelSessionId } from "@dotfiles/opencode-kernel/session"
@@ -71,6 +71,7 @@ import * as ShellOutput from "@dotfiles/opencode-kernel/opencode/shell-output"
 import * as ProcessWorkers from "@dotfiles/opencode-kernel/worker/workers"
 import * as OpenCodeCacheStatus from "./cache-status.ts"
 import * as OpenCodeCallHandles from "./call-handles.ts"
+import * as OpenCodeChildren from "./children.ts"
 import { ASK_MS, AT_BOUND, type AtBound, WAIT_MS } from "@dotfiles/opencode-kernel/waiting"
 
 /**
@@ -139,6 +140,8 @@ export const contentOf = (reply: Reply): ReadonlyArray<Tool.Content> => [
 export const make = (
   externals: (ctx: Plugin.Context, options: Options) => Layer.Layer<Contracts>,
   subscribe: OpenCodeChildLifecycle.Subscribe = OpenCodeChildLifecycle.eventsOf,
+  // The session's running subagents, as its status names them; the host's by default.
+  childrenOf: (ctx: Plugin.Context, lifecycle: OpenCodeChildLifecycle.ChildLifecycle) => Layer.Layer<Children> = OpenCodeChildren.fromHost,
 ) =>
   Plugin.define({
     id: "dotfiles-opencode.kernel",
@@ -148,16 +151,16 @@ export const make = (
         Effect.mapError((error) => new Error(`dotfiles-opencode.kernel: invalid options: ${error.message}`)),
         Effect.orDie,
       )
+      const lifecycle = yield* OpenCodeChildLifecycle.make(ctx, subscribe)
       const services = yield* Layer.build(
         Model.layer({ idleMs: options.idleMs, viewChars: options.viewChars }).pipe(
           Layer.provideMerge(externals(ctx, options)),
-          Layer.provide(Layer.merge(OpenCodeCallHandles.fromContext(ctx), OpenCodeCacheStatus.fromContext(ctx))),
+          Layer.provide(Layer.mergeAll(OpenCodeCallHandles.fromContext(ctx), OpenCodeCacheStatus.fromContext(ctx), childrenOf(ctx, lifecycle))),
         ),
       )
       const kernel = Context.get(services, Model.Kernel)
       // Each session's runtime description, frozen at its first request (../../mods/kernel/frozen.ts).
       const catalogs = yield* Frozen.make((tools) => description(options, tools), description(options, []), ctx.storage)
-      const lifecycle = yield* OpenCodeChildLifecycle.make(ctx, subscribe)
       // The shells the host creates, so a kept shell call's status reads the newest line of its output.
       const shells = ShellOutput.make()
       yield* Effect.forkScoped(

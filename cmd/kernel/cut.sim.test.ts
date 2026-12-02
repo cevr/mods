@@ -372,7 +372,7 @@ describe("the status that keeps a session's cache, with no side request", () => 
       yield* since(session, 270 * SECOND)
       expect([before, statuses(world, session)]).toEqual([
         [],
-        [`[status: these calls still run. Nothing is asked of you but to go on waiting: answer in a word and end your turn; each call's end wakes this session.]\n- webfetch → h_1 · running 4m 30s`],
+        [`[status: these still run. Nothing is asked of you but to go on waiting: answer in a word and end your turn; each one's end wakes this session.]\n- webfetch → h_1 · running 4m 30s`],
       ])
     }),
     simulationBudget(60_000),

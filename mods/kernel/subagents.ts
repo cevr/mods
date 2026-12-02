@@ -20,7 +20,7 @@
 // express. Its compatibility projection never makes a current live phase
 // terminal; a phase as of an earlier server's observation defers to the host's
 // session record.
-import { Duration, Effect, Option, Schema } from "effect"
+import { Duration, Effect, Option, Predicate, Schema } from "effect"
 import { Observation, Phase, type Outcome } from "./child-lifecycle.ts"
 export type { Outcome } from "./child-lifecycle.ts"
 
@@ -123,6 +123,26 @@ const recordState = (session: Session): State => {
 export const stateOf = (session: Session): State => {
   if (session.observation) return observedState(session.observation, recordState(session))
   return recordState(session)
+}
+
+/** A phase that holds a start or a step: it waits, it does not work. */
+const held = Predicate.or(Predicate.isTagged("Latched"), Predicate.isTagged("Held"))
+
+/**
+ * What a running subagent waits on, in a few words, as its parent's status names it: its current observation's
+ * phase (its own shell, a subagent under it, the host's wake, a held start or step), else working.
+ */
+export const waitsOf = (session: Session): string => {
+  const phase = Option.filter(Option.fromUndefinedOr(session.observation), (seen) => seen.basis !== "as-of-last-observation")
+  return Option.getOrElse(
+    Option.map(phase, ({ phase }) => {
+      if (phase._tag === "Continuing") return { Shell: "waits on its shell", Child: "waits on a subagent", Wake: "waits on the host's wake" }[phase.on]
+      if (held(phase)) return "held"
+      if (phase._tag === "Recovering") return "recovering"
+      return "working"
+    }),
+    () => "working",
+  )
 }
 
 /** The words of a view of `session` with its last words and a note. */

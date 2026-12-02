@@ -184,6 +184,8 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
       const answering = yield* Semaphore.make(1)
       // Completed (and replaced) each time a worker ends or a login changes, so a held start looks again.
       const freed = yield* Ref.make(yield* Deferred.make<void>())
+      // The starts whose end was told their parent.
+      const told = yield* Ref.make<ReadonlySet<string>>(new Set())
 
       const update = (sessionID: string, change: Partial<Worker>) =>
         Ref.update(workers, (map) =>
@@ -380,10 +382,13 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
 
       const finish = Effect.fn("AcpWorkers.finish")(function* (sessionID: string, state: "completed" | "error" | "cancelled", text: string) {
         const worker = Option.fromUndefinedOr((yield* Ref.get(workers)).get(sessionID))
+        // A start's one turn ends once: its first end is told, and a later one (a stop landing as its end is told) is not.
+        const own = Option.filter(worker, (kept) => !kept.external)
+        if (Option.isSome(own) && !(yield* Ref.modify(told, (ended) => [!ended.has(sessionID), new Set(ended).add(sessionID)]))) return
         yield* Effect.logInfo(`acp-agent: worker ${sessionID} ended ${state}`)
         yield* update(sessionID, { state, note: Option.getOrElse(Arr.head(text.split("\n")), () => "") })
         yield* wake
-        yield* Effect.forEach(Option.toArray(Option.filter(worker, (kept) => !kept.external)), (kept) => sessions.deliver({ parent: kept.parent, child: sessionID, description: kept.description, state, text }), { discard: true })
+        yield* Effect.forEach(Option.toArray(own), (kept) => sessions.deliver({ parent: kept.parent, child: sessionID, description: kept.description, state, text }), { discard: true })
       })
 
       /** An acp_agent start's hold: the worker's row says it, and the start waits it out. */
