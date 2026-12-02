@@ -13,6 +13,7 @@ import type { Json, SnapshotBinding } from "./frame.ts"
 import { answerOf, CellTime, CellTimed, CellTimeNoticed, NOTICE_DESCRIPTION, noticeDue, noticeText, type CellTimeState, type TimeAnswer } from "./cell-time.ts"
 import { type CutNote, KernelSession, LoseKernel, RecordCell, ResetKernel, StartKernel, StopKernel, type Command, type Event, KernelSessionId, type KernelSessionState, type StopReason } from "./session.ts"
 import { CacheClock, CallHandles, CellTimes, Files, HANDLE_ACTIONS, Notices, Sessions, Snapshots, Toolbox, Wakes, Workers, settleOf, type CellTools, type Cut, type Detached, type HandleAction, type How, type SessionUnreadable } from "./service.ts"
+import type { CutMark } from "./operations.ts"
 import { type CacheTime, type Running, STATUS_DESCRIPTION, statusDue, statusLines, warm } from "./status.ts"
 import { CallFailed } from "./tools.ts"
 
@@ -204,19 +205,21 @@ export const layer = (config: Config) =>
       const observers = yield* FiberMap.make<string>()
 
       /** The call's end, observed from the call itself (spec rule 3), told to the registry once; a stopped call tells nothing. */
-      const observe = (id: string, call: Detached) =>
+      const observe = (id: string, call: Detached, tools: CellTools) =>
         Effect.exit(call.result).pipe(
           Effect.flatMap((exit) => {
+            // The call's end as its kernel call's record has it, written as it ended (before its answer came here).
+            const record = Option.flatMap(Option.fromUndefinedOr(tools.settled), (settled) => settled(id))
             if (Exit.isSuccess(exit)) {
               const settled = settleOf(exit.value)
-              if (settled.disposition === "started") return handles.settle(id, "started", Option.none(), Option.some(settled.to))
-              return handles.settle(id, "succeeded", Option.some(settled.value), Option.none())
+              if (settled.disposition === "started") return handles.settle(id, "started", Option.none(), Option.some(settled.to), record)
+              return handles.settle(id, "succeeded", Option.some(settled.value), Option.none(), record)
             }
             if (Cause.hasInterruptsOnly(exit.cause)) return Effect.void
             const failed = Option.getOrElse(Cause.findErrorOption(exit.cause), () => new CallFailed({ message: Cause.pretty(exit.cause) }))
             // The owner's no is final (H10): told as `declined`, which starts no turn.
-            if (failed.declined === true) return handles.settle(id, "declined", Option.some(failed.message), Option.none())
-            return handles.settle(id, "failed", Option.some(failed.message), Option.none())
+            if (failed.declined === true) return handles.settle(id, "declined", Option.some(failed.message), Option.none(), record)
+            return handles.settle(id, "failed", Option.some(failed.message), Option.none(), record)
           }),
           Effect.ensuring(Effect.sync(() => void kept.delete(id))),
         )
@@ -235,7 +238,7 @@ export const layer = (config: Config) =>
         Effect.suspend(() => {
           const ids = [...kept.keys()]
           kept.clear()
-          return Effect.forEach(ids, (id) => handles.settle(id, "lost", Option.none(), Option.none()), { discard: true })
+          return Effect.forEach(ids, (id) => handles.settle(id, "lost", Option.none(), Option.none(), Option.none()), { discard: true })
         }),
       )
       // The registry tells which handles' work is to stop.
@@ -303,12 +306,15 @@ export const layer = (config: Config) =>
             }
             kept.set(call.handle, { session, call })
             handed.push({ name: call.name, handle: call.handle })
-            yield* FiberMap.run(observers, call.handle, observe(call.handle, call))
+            yield* FiberMap.run(observers, call.handle, observe(call.handle, call, tools))
           }
           const recorded = new Set(handed.map((each) => each.handle))
           const marks = cut.calls
             .filter((each) => each.state === "pending" || each.state === "interrupted")
-            .map((each) => Option.match(Option.filter(Option.fromUndefinedOr(each.handle), (handle) => recorded.has(handle)), { onNone: () => "may have run", onSome: (handle) => `→ ${handle}` }))
+            .map((each): CutMark => {
+              const handle = Option.filter(Option.fromUndefinedOr(each.handle), (kept) => recorded.has(kept))
+              return { output: Option.match(handle, { onNone: () => "may have run", onSome: (kept) => `→ ${kept}` }), handle }
+            })
           yield* Option.match(Option.fromUndefinedOr(tools.cut), { onNone: () => Effect.void, onSome: (mark) => mark(marks) })
           const now = yield* Clock.currentTimeMillis
           const running = yield* Effect.forEach(

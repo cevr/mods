@@ -116,6 +116,8 @@ export interface Ending {
   readonly outcome: Handles.Outcome
   readonly value: Option.Option<Schema.Json>
   readonly to: Option.Option<string>
+  /** The call's end as its kernel call's record has it, which its letter carries (handle.ts `Told.record`). */
+  readonly record?: Option.Option<Schema.Json>
 }
 
 export class Registry extends Context.Service<
@@ -168,6 +170,8 @@ export const layer = (config: Config) =>
       const gone = yield* Ref.make<ReadonlySet<string>>(new Set())
       /** Each settled call's value, by handle id, with its session and size. */
       const values = new Map<string, { readonly session: string; readonly value: Schema.Json; readonly bytes: number }>()
+      /** Each settled call's record (`Ending.record`), by handle id, with its session, until its letter carries it. */
+      const records = new Map<string, { readonly session: string; readonly record: Schema.Json }>()
       const cancelled = config.cancelled ?? (() => Effect.void)
       const processes: Processes = config.processes ?? { find: () => Effect.succeed(Option.none()), signal: () => Effect.void }
       /** Shells seen that no open call took yet, newest last. */
@@ -217,6 +221,7 @@ export const layer = (config: Config) =>
               return Effect.logWarning("handles: the session did not take a letter; it goes again", { delivery: letter.delivery, message: refused.message }).pipe(Effect.as("refused" as const))
             }),
           )
+          if (sent === "sent") for (const id of letter.ids) records.delete(id)
           if (sent === "sent") yield* transact(Handles.Deliver.make({ delivery: letter.delivery }))
           if (sent === "archived") yield* transact(Handles.Park.make({ delivery: letter.delivery }))
           if (sent === "gone") yield* forget(letter.session)
@@ -344,17 +349,20 @@ export const layer = (config: Config) =>
       const forget = (session: string) =>
         Effect.gen(function* () {
           for (const [id, kept] of values) if (kept.session === session) values.delete(id)
+          for (const [id, kept] of records) if (kept.session === session) records.delete(id)
           yield* transact(Handles.Forget.make({ session }))
           // Last: a send from the session's own timer forgets it, and this ends that timer.
           yield* FiberMap.remove(timers, session)
         })
 
-      /** A handle as its letter names it, with its call's value when this instance keeps it. */
-      const withValue = (told: Handles.Told): Handles.Told =>
-        Option.getOrElse(
+      /** A handle as its letter names it, with its call's value and record when this instance keeps them. */
+      const withValue = (told: Handles.Told): Handles.Told => {
+        const valued = Option.getOrElse(
           Option.map(Option.flatMap(Option.fromNullishOr(values.get(told.id)), (kept) => encodedLength(kept.value)), (value) => ({ ...told, value })),
           () => told,
         )
+        return Option.match(Option.fromUndefinedOr(records.get(told.id)), { onNone: () => valued, onSome: (kept) => ({ ...valued, record: kept.record }) })
+      }
 
       /** Keep a call's value for `get`, within the bounds; a value past them reads `Unavailable`. */
       const keep = (id: string, session: string, value: Schema.Json) => {
@@ -408,6 +416,8 @@ export const layer = (config: Config) =>
             const state = yield* current
             for (const handle of Option.toArray(Option.fromNullishOr(state.handles.get(ending.id))))
               for (const value of Option.toArray(ending.value)) if (ending.outcome === "succeeded" || ending.outcome === "failed") keep(handle.id, handle.session, value)
+            for (const handle of Option.toArray(Option.fromNullishOr(state.handles.get(ending.id))))
+              for (const record of Option.toArray(Option.flatten(Option.fromUndefinedOr(ending.record)))) records.set(handle.id, { session: handle.session, record })
             const settle = Handles.Settle.make({ id: ending.id, disposition: ending.outcome, at: yield* Clock.currentTimeMillis })
             yield* run(Option.match(ending.to, { onNone: () => settle, onSome: (to) => ({ ...settle, to }) }))
           }),

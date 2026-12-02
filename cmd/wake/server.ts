@@ -429,7 +429,7 @@ export const make = (externals: (ctx: Plugin.Context, options: Options) => Layer
             ),
           settle: (input) =>
             Schema.decodeUnknownEffect(Handles.SettleAsk)(input).pipe(
-              Effect.flatMap((ask) => registry.settle({ id: ask.id, outcome: ask.outcome, value: Option.fromUndefinedOr(ask.value), to: Option.fromUndefinedOr(ask.to) })),
+              Effect.flatMap((ask) => registry.settle({ id: ask.id, outcome: ask.outcome, value: Option.fromUndefinedOr(ask.value), to: Option.fromUndefinedOr(ask.to), record: Option.fromUndefinedOr(ask.record) })),
               Effect.as({ settled: true }),
               Effect.orElseSucceed(() => ({ settled: false })),
             ),

@@ -161,6 +161,7 @@ const followed = (follow: Follow, id: string, input: Json, how: Option.Option<Ho
 const fromRegistry = (tools: ReadonlyMap<string, RegistryTool>, journal: Journal, follow: Follow): CellTools => ({
   listing: [...tools.values()].map((tool) => listed(tool.id, tool.description, tool.input)),
   cut: journal.cut,
+  settled: journal.settled,
   call: (id, input, how) => {
     const tool = tools.get(id)
     if (tool === undefined) return Effect.fail(new CallFailed({ message: notATool(id, tools.keys()) }))
@@ -181,6 +182,7 @@ const fromRuntime = (runtime: Runtime, journal: Journal, follow: Follow): CellTo
   return {
     listing: tools.map((tool) => listed(tool.name, tool.description, tool.input)),
     cut: journal.cut,
+    settled: journal.settled,
     call: (id, input, how) => {
       if (!names.has(id)) return Effect.fail(new CallFailed({ message: notATool(id, names) }))
       return asCallFailed(

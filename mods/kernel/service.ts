@@ -7,6 +7,7 @@ import type { FileTooLarge, FileUnreadable } from "./attachment.ts"
 import type { CellTimeState } from "./cell-time.ts"
 import type { CacheTime } from "./status.ts"
 import type { CallState, CutReason, Evaluation, Json, Listing, MapRecord, Snapshot, SnapshotBinding } from "./frame.ts"
+import type { CutMark, Operation } from "./operations.ts"
 import type { KernelSessionId } from "./session.ts"
 import type { CallFailed, Rule } from "./tools.ts"
 
@@ -183,8 +184,11 @@ export class CallHandles extends Context.Service<
   {
     /** Records a `call` handle of `session`, with what it ran and when it started; false when it was not recorded. */
     readonly open: (session: KernelSessionId, id: string, tool: string, ran: { readonly note: string; readonly startedAt: number }) => Effect.Effect<boolean>
-    /** Its end, once: a value, the reason it failed, or what it started. */
-    readonly settle: (id: string, outcome: CallOutcome, value: Option.Option<Json>, to: Option.Option<string>) => Effect.Effect<void>
+    /**
+     * Its end, once: a value, the reason it failed, or what it started; with `record`, the call's end as its kernel
+     * call's record has it, which the handle's letter carries for the transcript to read as that call's completion.
+     */
+    readonly settle: (id: string, outcome: CallOutcome, value: Option.Option<Json>, to: Option.Option<string>, record: Option.Option<Operation>) => Effect.Effect<void>
     /** The handles whose work is to be interrupted, as the registry tells them. */
     readonly cancelled: Stream.Stream<ReadonlyArray<string>>
     /** `tools.handles.<action>(input)` in a cell of `session`: `get`, `list` or `cancel`, answered at once. */
@@ -224,7 +228,9 @@ export interface CellTools {
   readonly listing: ReadonlyArray<Listing>
   readonly call: (id: string, input: Json, how?: How) => Effect.Effect<Json, CallFailed>
   /** The cell was cut: the calls still running are marked in the call's record (operations.ts `Journal.cut`). */
-  readonly cut?: (marks: ReadonlyArray<string>) => Effect.Effect<void>
+  readonly cut?: (marks: ReadonlyArray<CutMark>) => Effect.Effect<void>
+  /** How a call the cut kept as `handle` ended, as the call's record has it (operations.ts `Journal.settled`). */
+  readonly settled?: (handle: string) => Option.Option<Operation>
 }
 
 /**

@@ -42,6 +42,8 @@ export interface Operation {
   readonly output?: string
   /** Why it failed. */
   readonly error?: string
+  /** The handle a cut kept it running as: its end comes later, in the handle's letter (mods/wake/handle.ts `letterOf`). */
+  readonly handle?: string
   /** The result metadata the transcript reads: `exit`, `files` (patches cut), `sessionID`, `shellID`, a shell handle's `id`, a land's `action` and `landed` paths. */
   readonly metadata?: Record<string, unknown>
 }
@@ -176,6 +178,12 @@ export const concurrencyOf = (spans: ReadonlyArray<Span>): Concurrency => {
   return { calls: spans.length, maxInFlight: most }
 }
 
+/** What a cut writes on a call still running: `→ h…` and its handle for one kept as a handle, "may have run" for one stopped. */
+export interface CutMark {
+  readonly output: string
+  readonly handle: Option.Option<string>
+}
+
 /** One kernel call's record of its operations. */
 export interface Journal {
   /** Runs `run` as the tool call `tool(input)`, recording its start and how it ended. */
@@ -185,10 +193,15 @@ export interface Journal {
   /** When each call ran, in the order they started: every call, past `MAX_OPERATIONS` too. */
   readonly spans: () => ReadonlyArray<Span>
   /**
-   * The cell was cut: each call still running, in the order made, takes the next of `marks` as its output (`→ h…`
-   * for one kept as a handle, "may have run" for one stopped), and nothing it does later writes to this call.
+   * The cell was cut: each call still running, in the order made, takes the next of `marks` (`→ h…` for one kept
+   * as a handle, "may have run" for one stopped), and nothing it does later writes to this call.
    */
-  readonly cut: (marks: ReadonlyArray<string>) => Effect.Effect<void>
+  readonly cut: (marks: ReadonlyArray<CutMark>) => Effect.Effect<void>
+  /**
+   * How a call a cut kept as `handle` ended, recorded as this call's record would have it (completed with its
+   * metadata, or failed); none while it runs. Its handle's settle carries it, the one end of every kept call.
+   */
+  readonly settled: (handle: string) => Option.Option<Operation>
   /** Ends publishing: the call is about to settle. */
   readonly close: Effect.Effect<void>
 }
@@ -199,6 +212,7 @@ export const silent: Journal = {
   metadata: () => ({}),
   spans: () => [],
   cut: () => Effect.void,
+  settled: () => Option.none(),
   close: Effect.void,
 }
 
@@ -210,6 +224,8 @@ export const silent: Journal = {
 export const journal = (publish: (metadata: Record<string, unknown>) => Effect.Effect<void>): Journal => {
   const operations: Array<Operation> = []
   const spans: Array<Span> = []
+  /** The ends of the calls a cut kept as handles, by handle. */
+  const late = new Map<string, Operation>()
   let dropped = 0
   let open = true
   const metadata = (): Metadata => {
@@ -222,8 +238,11 @@ export const journal = (publish: (metadata: Record<string, unknown>) => Effect.E
   const published = Effect.suspend(() => (open ? publish(metadata()).pipe(Effect.ignoreCause) : Effect.void))
   const settle = (index: number, operation: Operation) =>
     Effect.suspend(() => {
-      // A call that ends after its cell closed (one a cut kept running) writes nothing to it.
+      // A call that ends after its cell closed (one a cut kept running) writes nothing to it: its handle's settle
+      // carries its end.
+      const kept = Option.flatMap(Arr.get(operations, index), (was) => Option.fromUndefinedOr(was.handle))
       if (index >= 0 && open) operations[index] = operation
+      for (const handle of Option.toArray(Option.filter(kept, () => !open))) late.set(handle, { ...operation, handle })
       return published
     })
   return {
@@ -258,11 +277,13 @@ export const journal = (publish: (metadata: Record<string, unknown>) => Effect.E
         let next = 0
         for (const [index, operation] of operations.entries()) {
           if (operation.status !== "running") continue
-          for (const mark of Option.toArray(Arr.get(marks, next))) operations[index] = { ...operation, output: mark }
+          for (const mark of Option.toArray(Arr.get(marks, next)))
+            operations[index] = { ...operation, output: mark.output, ...Option.match(mark.handle, { onNone: () => ({}), onSome: (handle) => ({ handle }) }) }
           next++
         }
         return published.pipe(Effect.andThen(Effect.sync(() => void (open = false))))
       }),
+    settled: (handle) => Option.fromUndefinedOr(late.get(handle)),
     close: Effect.sync(() => {
       open = false
     }),

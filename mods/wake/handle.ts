@@ -449,6 +449,11 @@ export interface Told {
   readonly reaped?: Reap
   /** Its call's value as JSON, when it is kept. */
   readonly value?: string
+  /**
+   * Its call's end as the cut kernel call's record would have had it (mods/kernel/operations.ts `Operation`), when
+   * kept: the letter's metadata carries it, and the transcript reads it as that call's completion.
+   */
+  readonly record?: Schema.Json
 }
 
 const NOTE_CHARS = 80
@@ -510,7 +515,13 @@ export const letterOf = (handles: ReadonlyArray<Told>): Letter => {
     description: `${counted(handles.length)} settled`,
     metadata: {
       source: "handles",
-      handles: shown.map((told) => ({ id: told.id.slice(0, TOOL_CHARS), kind: told.kind, disposition: told.disposition, at: told.at })),
+      handles: shown.map((told) => ({
+        id: told.id.slice(0, TOOL_CHARS),
+        kind: told.kind,
+        disposition: told.disposition,
+        at: told.at,
+        ...Option.match(Option.fromUndefinedOr(told.record), { onNone: () => ({}), onSome: (record) => ({ record }) }),
+      })),
       more,
     },
   }
@@ -551,7 +562,14 @@ export const Reading = Schema.Union([
 export type Reading = typeof Reading.Type
 
 export const OpenAsk = Schema.Struct({ id: Schema.String, sessionID: Schema.String, kind: Kind, tool: Schema.optionalKey(Schema.String), note: Schema.optionalKey(Schema.String), startedAt: Schema.optionalKey(Schema.Number) })
-export const SettleAsk = Schema.Struct({ id: Schema.String, outcome: Outcome, value: Schema.optionalKey(Schema.Json), to: Schema.optionalKey(Schema.String) })
+/** `record`: the call's end as its kernel call's record has it (mods/kernel/operations.ts `Operation`), for its letter to carry. */
+export const SettleAsk = Schema.Struct({
+  id: Schema.String,
+  outcome: Outcome,
+  value: Schema.optionalKey(Schema.Json),
+  to: Schema.optionalKey(Schema.String),
+  record: Schema.optionalKey(Schema.Json),
+})
 export const HandleAsk = Schema.Struct({ sessionID: Schema.String, id: Schema.String })
 export const SessionAsk = Schema.Struct({ sessionID: Schema.String })
 

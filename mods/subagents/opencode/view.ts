@@ -169,8 +169,22 @@ export function message(value: unknown): Message | undefined {
   if (metadata.source === "shell" && shellID !== undefined && state !== undefined) return { type: "shell", shellID, state, at }
   const childID = string(metadata.childID)
   if (metadata.source === "subagent" && childID !== undefined && state !== undefined) return { type: "notice", childID, state, at, text }
+  if (metadata.source === "handles") return lateEnds(metadata, at)
   if (!metadata.source) return legacyNotice(text, at)
 }
+
+/**
+ * A handle letter (mods/wake/handle.ts `letterOf`): the calls cut kernel cells kept running, ended. Each carries its
+ * call's record as its kernel call's would have had it (mods/kernel/operations.ts `Journal.settled`), so the letter
+ * reads as a step that made those calls, ended when it came: a land or a verify a cut kept running completes here.
+ */
+const lateEnds = (metadata: Fields, at: number): Message => ({
+  type: "assistant",
+  parts: list(metadata.handles)
+    .map((told) => operation(record(told).record))
+    .filter(present)
+    .map((call) => ({ ...call, completed: at })),
+})
 
 const legacyNotice = (text: string, at: number): Message | undefined => {
   // Only synthetic messages reach this legacy display fallback. Neither shape creates an outcome.
