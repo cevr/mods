@@ -21,8 +21,11 @@ export interface Knobs {
   readonly agy: Agy
   /** The agy logins folder: one login, `main`, signed in or signed out; or no login at all. */
   readonly login: Login
-  /** Whether `agy usage --json` reads (the default) or fails as a fetch that cannot reach agy's server does. */
-  readonly usage?: "reads" | "fails"
+  /**
+   * Whether `agy usage --json` reads (the default), fails as a fetch that cannot reach agy's server does, or hangs (an
+   * agy that never answers).
+   */
+  readonly usage?: "reads" | "fails" | "hangs"
   /** The one login's label (`main` when not given): a login another label names has never been read. */
   readonly label?: string
 }
@@ -182,7 +185,9 @@ const serverEnv = (places: Places, password: string, knobs: Knobs) => ({
   GIT_COMMITTER_EMAIL: "scratch@invalid",
   BUN_INSTALL_CACHE_DIR: `${places.root}/bun-cache`,
   ...Match.value(knobs.agy).pipe(Match.when("old", () => ({ FAKE_AGY_OLD: "1" })), Match.orElse(() => ({}))),
-  ...Match.value(knobs.usage).pipe(Match.when("fails", () => ({ FAKE_AGY_USAGE_FAILS: "1" })), Match.orElse(() => ({}))),
+  ...Match.value(knobs.usage).pipe(Match.when("fails", () => ({ FAKE_AGY_USAGE_FAILS: "1" })), Match.when("hangs", () => ({ FAKE_AGY_USAGE_HANGS: "1" })), Match.orElse(() => ({}))),
+  // Each fake agy start, with its pid (scenarios/fake-agy-log.ts), in the scratch home.
+  FAKE_AGY_LOG: `${places.home}/fake-agy.log`,
 })
 
 /** The scripted model's answer to one chat request. */

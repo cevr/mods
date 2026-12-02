@@ -117,7 +117,78 @@ const hungRead = (paths: { readonly spool: string; readonly bridge: string; read
     return { workers, scope, pid }
   })
 
+/** Whether process `pid` is gone within `seconds`, looked at every 50 ms. */
+const goneWithin = (pid: number, seconds: number) =>
+  alive(pid).pipe(
+    Effect.flatMap((up) => Effect.when(Effect.fail("still running"), Effect.succeed(up))),
+    Effect.retry({ schedule: Schedule.spaced(Duration.millis(50)), times: seconds * 20 }),
+    Effect.as(true),
+    Effect.orElseSucceed(() => false),
+  )
+
+/** How the stand-in server (scenarios/agy-host.ts) is ended, and the teardown it runs on SIGTERM. */
+const ENDINGS = [
+  // `opencode service stop` (client/src/effect/service.ts `terminate`): SIGTERM, up to 5 s for the process to go,
+  // then SIGKILL; the server's teardown has not reached the plugin's scope by then.
+  { name: "a service stop (SIGTERM, then SIGKILL at 5 s while its teardown has not reached the plugin)", mode: "stuck", deadline: 0, signals: ["SIGTERM", "SIGKILL"] },
+  // `opencode service restart`: the same SIGTERM, with a teardown that closes the plugin's scope.
+  { name: "a service restart (SIGTERM, its teardown closing the plugin's scope)", mode: "teardown", deadline: 0, signals: ["SIGTERM"] },
+  // SIGTERM alone, its teardown held until the server's shutdown deadline exits the process.
+  { name: "a SIGTERM whose teardown is held until the shutdown deadline exits", mode: "stuck", deadline: 1000, signals: ["SIGTERM"] },
+  { name: "a SIGKILL", mode: "stuck", deadline: 0, signals: ["SIGKILL"] },
+] as const
+
+/**
+ * The stand-in server on a fresh scratch, with one hung usage read begun by a start's admit and one by a child's turn;
+ * its pid and the two reads' pids.
+ */
+const hostWithHungReads = (mode: string, deadline: number) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+    const dir = yield* fs.makeTempDirectoryScoped({ prefix: "acp-agent-host-" })
+    const log = path.join(dir, "agy.log")
+    const host = yield* path.fromFileUrl(new URL("../../../scenarios/agy-host.ts", import.meta.url))
+    const env = { AGY_HOST_LOGINS: path.join(dir, "logins"), AGY_HOST_USAGE: path.join(dir, "usage"), AGY_HOST_LOG: log, AGY_HOST_MODE: mode, AGY_HOST_DEADLINE_MS: String(deadline) }
+    const server = yield* spawner.spawn(ChildProcess.make("bun", [host], { env, extendEnv: true, stdin: "ignore", stdout: "ignore", stderr: "ignore", forceKillAfter: "1 second" }))
+    const reads = Effect.map(fs.readFileString(log).pipe(Effect.orElseSucceed(() => "")), (text) =>
+      readFakeAgyLog(text).flatMap((line) => Option.toArray(Option.filter(Option.fromUndefinedOr(line.pid), () => line.argv?.[0] === "usage"))),
+    )
+    yield* until(Effect.map(reads, (pids) => pids.length >= 2))
+    return { server: Number(server.pid), reads: yield* reads, log }
+  })
+
+/** Whether no process whose command line holds `marker` is left within 5 s, looked at every 50 ms. */
+const noneWithin5s = (marker: string) =>
+  processesWith(marker).pipe(
+    Effect.flatMap((left) => Effect.when(Effect.fail("still running"), Effect.succeed(left.length > 0))),
+    Effect.retry({ schedule: Schedule.spaced(Duration.millis(50)), times: 100 }),
+    Effect.as(true),
+    Effect.orElseSucceed(() => false),
+  )
+
 describe("agy workers over ACP processes", () => {
+  for (const ending of ENDINGS)
+    platformTest(
+      `the server's hung usage reads, one begun by a start's admit and one by a child's turn, are gone within 5 s of ${ending.name}`,
+      Effect.gen(function* () {
+        const { server, reads, log } = yield* hostWithHungReads(ending.mode, ending.deadline)
+        expect(reads.length).toBe(2)
+        for (const pid of reads) expect(yield* alive(pid)).toBe(true)
+        for (const signal of ending.signals) {
+          const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+          yield* spawner.exitCode(ChildProcess.make("kill", [`-${signal}`, String(server)], { forceKillAfter: "1 second" })).pipe(Effect.ignore)
+          yield* goneWithin(server, 5)
+        }
+        expect(yield* goneWithin(server, 5)).toBe(true)
+        // Every process of each read (its shell, its watch, agy) carries the fake's log path on its command line.
+        expect(yield* noneWithin5s(log)).toBe(true)
+        for (const pid of reads) expect(yield* alive(pid)).toBe(false)
+      }),
+      hangGuard("process-fixture"),
+    )
+
   platformTest(
     "a usage read a start began on an agy that hangs ends with the plugin's scope, while the start still waits on it, whatever fiber the start came on",
     Effect.gen(function* () {
