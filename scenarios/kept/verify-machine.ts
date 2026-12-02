@@ -6,6 +6,9 @@
 // - verify-origin: against a real bare origin, a commit pushed to origin's main before a verify is in the candidate
 //   and the land pushes exactly the batch's Head:; one pushed after the candidate was built makes the land refuse,
 //   naming verify, and origin's main stays.
+// - Both: a TUI opened later (and, at verify-dock's end, after a server restart) reads the same stages on the same
+//   unit rows as the one open all along: the late one holds only the newest page of each session's messages, as the
+//   host's client loads on open (`REOPENED_PAGE`), the open one every message since the root began.
 // The lanes' work is committed by the scenario itself; each agent runs the scripted model, held working on a shell
 // that waits for the scenario's release file, then says its hand-back line.
 import { Clock, Config, Effect, FileSystem, Option, Schema } from "effect"
@@ -20,6 +23,8 @@ import type { ChildProcessSpawner } from "effect/process"
 
 const COVERS = ["mods/orchestrate/", "cmd/orchestrate/", "mods/prime/units.ts", "mods/prime/tui/live.tsx", "mods/kernel/operations.ts", "mods/subagents/", "scenarios/kept/verify-machine.ts"]
 const WIDTH = 140
+/** The messages a TUI opened now holds of a session: the newest page the host's client reads on open (its messagePageLimit). */
+const REOPENED_PAGE = 20
 
 /** A session as the server lists it, narrowed to what the dock's family read takes (view.ts `SessionInfo`). */
 const Listed = Schema.Struct({
@@ -33,6 +38,14 @@ const Listed = Schema.Struct({
 const decodeSessions = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({ data: Schema.Array(Listed) })))
 const decodeActive = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({ data: Schema.Record(Schema.String, Schema.Json) })))
 const decodeContext = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({ data: Schema.Array(Schema.Json) })))
+/** Which TUI reads the dock: the one open since the root began, holding every message, or one opened now. */
+type Opened = "open" | "reopened"
+/** A session's messages as the TUI `opened` holds them, oldest first. */
+const messagesOf = (m: Machine, id: string, opened: Opened) =>
+  Effect.map(
+    Effect.flatMap(m.server.get(either(opened === "open", `/api/session/${id}/context`, `/api/session/${id}/message?limit=${REOPENED_PAGE}&order=desc`)), (text) => decodeContext(text).pipe(Effect.mapError(unread("messages")))),
+    (read) => either(opened === "open", read.data, read.data.toReversed()),
+  )
 const unread = (step: string) => (cause: unknown) => new ScenarioFailed({ step, reason: String(cause) })
 /** `yes` when `chosen`, else `no`. */
 const either = <A>(chosen: boolean, yes: A, no: A): A => {
@@ -204,7 +217,7 @@ const verifyHeld = (m: Machine, batch: { readonly file: string; readonly name: s
   })
 
 /** The dock as the TUI draws it from what the server holds for the root's family: every unit's row, the live ones and all. */
-const dockOf = (m: Machine) =>
+const dockOf = (m: Machine, opened: Opened = "open") =>
   Effect.gen(function* () {
     const listed = (yield* decodeSessions(yield* m.server.get("/api/session?limit=200")).pipe(Effect.mapError(unread("sessions")))).data
     const active = Object.keys((yield* decodeActive(yield* m.server.get("/api/session/active")).pipe(Effect.mapError(unread("active")))).data)
@@ -214,7 +227,7 @@ const dockOf = (m: Machine) =>
       seen < 8 && Option.exists(parentOf(id), (parent) => parent === m.root || inFamily(parent, seen + 1))
     const family = [m.root, ...[...byId.keys()].filter((id) => inFamily(id, 0))]
     const messages = new Map<string, ReadonlyArray<unknown>>()
-    for (const id of family) messages.set(id, (yield* decodeContext(yield* m.server.get(`/api/session/${id}/context`)).pipe(Effect.mapError(unread("context")))).data)
+    for (const id of family) messages.set(id, yield* messagesOf(m, id, opened))
     const reads: Reads = {
       session: {
         get: (id) => byId.get(id),
@@ -243,6 +256,20 @@ const TRACKS = { implement: "◆──○──○", verify: "●──◆──
 type Stage = keyof typeof TRACKS
 const reads = (row: string, stage: Stage) => row.includes(`${TRACKS[stage]}  ${stage}`)
 const batchRows = (lines: ReadonlyArray<string>) => lines.filter((line) => line.startsWith("batch-"))
+/** Each row's name, track and stage: what a TUI opened later must read as the open one does (its times move on). */
+const stagesOf = (lines: ReadonlyArray<string>) => lines.map((line) => line.split(/\s+/).slice(0, 3).join(" "))
+
+/**
+ * A TUI opened now against the one open all along: the check that both read the same stages on the same rows, every
+ * unit's (ctrl+o) and none named for a batch. `open` is the open one's rows when they were read before (a restart).
+ */
+const reopenedCheck = (m: Machine, label: string, open?: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const was = open ?? (yield* dockOf(m)).all
+    const now = (yield* dockOf(m, "reopened")).all
+    const same = stagesOf(was).join("\n") === stagesOf(now).join("\n")
+    return [same && batchRows(now).length === 0, `a TUI opened ${label} reads what the open one does: open [${stagesOf(was).join(" / ")}], opened later [${stagesOf(now).join(" / ")}]`] as const
+  })
 
 /** The dock once `unit` reads `stage` on a live row (at most 30 s): the frame, and whether it came. */
 const frameAt = (m: Machine, units: ReadonlyArray<string>, stage: Stage, all = false) =>
@@ -289,6 +316,7 @@ export const verifyDock: Scenario = {
     const b2 = yield* batchOf(yield* orch(m, { action: "verify", units: ["u"] }))
     const v2 = yield* verifyHeld(m, b2, [{ unit: "u", round: 2 }], "accepted")
     yield* frame(`verifier of ${b2.name} (accepted) working`, ["u"], "verify")
+    checks.push(yield* reopenedCheck(m, "after a verify"))
     yield* release(m, v2.tag)
     yield* until(m.server.get(`/api/session/active`), (text) => !text.includes(v2.child), 30_000)
     // The land outlasts the kernel's waiting bound: its checks wait on a release file the scenario writes only once
@@ -311,6 +339,7 @@ export const verifyDock: Scenario = {
     const pushed = yield* originMain(m)
     checks.push([pushed === b2.head, `land pushes exactly the batch's Head: (origin main ${pushed.slice(0, 10)}, Head: ${b2.head.slice(0, 10)}; ${landed.slice(0, 160)})`])
     yield* frame("after the cut land ends (all units)", ["u"], "landed", true)
+    checks.push(yield* reopenedCheck(m, "after a cut land"))
     // A batch of two units: both rows read verify while its verifier works, and no row is named for the batch.
     const v = yield* lane(m, "v")
     const w = yield* lane(m, "w")
@@ -323,6 +352,12 @@ export const verifyDock: Scenario = {
     const vp = yield* verifyHeld(m, pair, [{ unit: "v", round: 1 }, { unit: "w", round: 1 }], "accepted")
     yield* frame(`verifier of ${pair.name} (two units) working`, ["v", "w"], "verify")
     yield* release(m, vp.tag)
+    yield* until(m.server.get("/api/session/active"), (text) => !text.includes(vp.child), 30_000)
+    checks.push(yield* reopenedCheck(m, "at the end"))
+    // The server restarts, as after an install: a TUI opened then reads what the open one read before it.
+    const before = (yield* dockOf(m)).all
+    yield* m.server.restart(yield* m.server.knobs)
+    checks.push(yield* reopenedCheck(m, "after a server restart", before))
     return outcomeOf(checks, notes)
   }),
 }
@@ -374,6 +409,8 @@ export const verifyOrigin: Scenario = {
     yield* step(`batch x: Base ${bx.base.slice(0, 10)} Head ${bx.head.slice(0, 10)}; land x`)
     const landX = yield* orch(m, { action: "land", units: ["x"] })
     const afterX = yield* originMain(m)
+    const opened = yield* reopenedCheck(m, "after an uncut land")
+    yield* check(opened[0], opened[1])
     yield* check(afterX === bx.head, `the land fast-forwards origin's main to exactly Head: (origin main ${afterX.slice(0, 10)}, Head: ${bx.head.slice(0, 10)}; ${landX.slice(0, 160)})`)
     // 3c: origin's main moves after the candidate is built: the land refuses, naming verify, and origin stays.
     yield* accept("y")
