@@ -2,6 +2,7 @@
 // the project entered, the message open, the rows shown past "earlier", the span the timeline points at.
 import { createSignal } from "solid-js"
 import * as Api from "./api.ts"
+import * as Draft from "./drafts.ts"
 import { isPeer, type Message, ownId, type Project, type View } from "./types.ts"
 
 /** How often the page asks again while it is visible; a write or a return to the tab asks at once. */
@@ -67,6 +68,8 @@ export const refresh = (): Promise<void> => {
   const ask: Promise<void> = Api.fetchView()
     .then(async (next) => {
       setView(next)
+      // A peer's question can be missing only because that host is down: its draft stays until it is answered.
+      setDrafts((all) => Draft.keptFor(all, new Set([...openIds(next), ...[...all.keys()].filter(isPeer)])))
       setLocked(false)
       setProblem(undefined)
       // His first visit: everything older reads as read from now on. Only the first-ever load writes it, and only a
@@ -195,6 +198,16 @@ export const [outcomes, setOutcomes] = createSignal<ReadonlyMap<string, Api.Outc
 /** The messages whose answer is on its way. */
 export const [sending, setSending] = createSignal<ReadonlySet<string>>(new Set())
 
+/** His own answers as typed, by message id (drafts.ts): each question's field shows its own, kept through a redraw. */
+export const [drafts, setDrafts] = createSignal<Draft.Drafts>(Draft.none)
+/** The draft of `id`. */
+export const draftOf = (id: string): string => Draft.draftOf(drafts(), id)
+/** `text` typed as the draft of `id`. */
+export const typeDraft = (id: string, text: string) => setDrafts((all) => Draft.typed(all, id, text))
+/** The ids of the messages a view still asks. */
+const openIds = (next: View): ReadonlySet<string> =>
+  new Set(next.projects.flatMap((each) => [...each.inbox, ...each.later]).flatMap((message) => (message.open ? [message.id] : [])))
+
 /** A code (typed, or from the link's `#pair=`) exchanged for this browser's token. */
 export const pairWith = (code: string) =>
   Api.pair(code.trim())
@@ -217,6 +230,8 @@ export const answerMessage = (message: Message, given: { readonly option: string
   void Api.answer(ownId(message.id), given, at)
     .then((outcome) => {
       setOutcomes((all) => new Map([...all, [message.id, outcome]]))
+      // Sent, or answered already: this question's draft is done with; a refused one keeps it to send again.
+      if (outcome.tag !== "refused") setDrafts((all) => Draft.answered(all, message.id))
       if (outcome.tag === "refused" && outcome.status === 421 && at === undefined) setAddressNeeded(true)
       // A token the server no longer knows (revoked, or the pairing file deleted): forget it, and pair again.
       if (outcome.tag === "refused" && outcome.status === 401 && at === undefined) {
