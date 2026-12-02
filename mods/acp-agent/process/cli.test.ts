@@ -60,6 +60,31 @@ describe("agy's command line in a login's home", () => {
   )
 
   platformTest(
+    "a login's usage is read with `agy usage --json` (an agy whose print mode will not answer /usage); an agy without the subcommand reads as not read, with why",
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: "agy-login-" })
+      // Signed in: the fake keeps its sign-in as a marker in the home's gemini dir.
+      yield* fs.makeDirectory(path.join(home, ".gemini", "antigravity-cli"), { recursive: true })
+      yield* fs.writeFileString(path.join(home, ".gemini", "antigravity-cli", "fake-agy-signed-in"), "")
+      const fake = yield* path.fromFileUrl(new URL("../../../scenarios/fake-agy.ts", import.meta.url))
+      const cli = Context.get(yield* Layer.build(ProcessCli.layer(["env", "FAKE_AGY_NO_PRINT_USAGE=1", "bun", fake])), AgyCli)
+      const read = yield* cli.usage(home)
+      expect(read._tag === "Read" && read.windows.map((window) => [window.group, window.span, Math.round(window.used * 100)])).toEqual([
+        ["Gemini Models", "weekly", 3],
+        ["Gemini Models", "5h", 8],
+        ["Claude and GPT models", "weekly", 100],
+      ])
+      const old = Context.get(yield* Layer.build(ProcessCli.layer(["env", "FAKE_AGY_OLD=1", "bun", fake])), AgyCli)
+      const unread = yield* old.usage(home)
+      expect(unread._tag).toBe("NotRead")
+      expect(unread._tag === "NotRead" && unread.why).toContain("agy usage --json")
+    }),
+    hangGuard("process-fixture"),
+  )
+
+  platformTest(
     "when agy stops waiting for the code, the sign-in ends failed at once rather than waiting on the owner",
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem

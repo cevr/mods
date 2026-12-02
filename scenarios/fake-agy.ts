@@ -13,10 +13,12 @@
 // for each start (its argv, and whether it keeps its sign-in in a file, as
 // AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 asks, or in the keychain), model and load. Its sign-in
 // is a marker file in its gemini dir, where agy keeps its own: without it
-// session/new answers "Authentication required". As the main command line
-// (`-p /usage`, `-p /logout`) it answers /usage with the recorded sample,
-// asks a signed-out home for the code (good-code signs it in) the way agy
-// does, and signs out. Before its cell call it streams a thought (agent_thought_chunk) and its usage so far
+// session/new answers "Authentication required". `agy usage --json` answers
+// with the recorded sample (signed out: agy's words and exit 1). As the print
+// mode (`-p /usage`, the sign-in's command, and `-p /logout`) it answers /usage
+// with the sample, asks a signed-out home for the code (good-code signs it in)
+// the way agy does, and signs out; with FAKE_AGY_NO_PRINT_USAGE=1 its print mode
+// refuses /usage (exit 2). Before its cell call it streams a thought (agent_thought_chunk) and its usage so far
 // (usage_update: 1800 tokens in context), and it reports the call as
 // agy does (tool_call pending, tool_call_update in_progress, then completed or failed with the cell's text). With FAKE_AGY_OLD=1 it is an agy older than the plugin:
 // it refuses every flag and exits 1.
@@ -263,6 +265,14 @@ const print = (command: string) =>
     return yield* Effect.die("agy stopped waiting for the code")
   })
 
+/** `agy usage --json`: the recorded sample when signed in; signed out, agy's words on stderr and exit 1. */
+const usageCommand = Effect.gen(function* () {
+  const stdio = yield* Stdio.Stdio
+  if (yield* signedIn) return yield* Stream.make(`${sample}\n`).pipe(Stream.run(stdio.stdout()))
+  yield* Stream.make("Error: authentication required. Run 'agy' to log in, then retry.\n").pipe(Stream.run(stdio.stderr()))
+  return yield* Effect.sync(() => void (process.exitCode = 1))
+})
+
 const main = Effect.gen(function* () {
   const args = yield* (yield* Stdio.Stdio).args
   // An agy older than the plugin (FAKE_AGY_OLD=1) knows none of its flags, and says so as a command line does.
@@ -273,6 +283,15 @@ const main = Effect.gen(function* () {
   }
   const fileTokens = yield* Config.option(Config.String("AGY_CLI_FORCE_FILE_TOKEN_STORAGE")).pipe(Effect.orDie)
   yield* logLine({ argv: args, tokens: Match.value(Option.contains(fileTokens, "1")).pipe(Match.when(true, () => "file" as const), Match.orElse(() => "keychain" as const)) })
+  // `agy usage --json`, the subcommand the plugin reads a login's usage with (agy 1.5.22).
+  if (Arr.get(args, 0).pipe(Option.contains("usage"))) return yield* usageCommand
+  // With FAKE_AGY_NO_PRINT_USAGE=1 it is an agy whose print mode will not answer /usage: only the subcommand reads it.
+  const noPrintUsage = yield* Config.Boolean("FAKE_AGY_NO_PRINT_USAGE").pipe(Config.withDefault(false))
+  if (noPrintUsage && Arr.get(args, 1).pipe(Option.contains("/usage"))) {
+    yield* Console.error("Error: print mode does not answer /usage here")
+    process.exitCode = 2
+    return
+  }
   if (Arr.get(args, 0).pipe(Option.contains("-p"))) return yield* print(Option.getOrElse(Arr.get(args, 1), () => ""))
   if (Arr.get(args, 0).pipe(Option.contains("models"))) {
     if (!(yield* signedIn)) {

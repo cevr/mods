@@ -68,6 +68,25 @@ describe("the logins' usage, shared by every instance on the host", () => {
   )
 
   platformTest(
+    "a process check that fails while the holder lives (ps could not run) is unknown, not gone: its reading is used and its claim held",
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const dir = path.join(yield* fs.makeTempDirectoryScoped({ prefix: "acp-usage-share-" }), "usage")
+      const holder = Context.get(yield* Layer.build(FilesystemUsageShare.layer(dir, ["agy"], processes, SELF)), UsageShare)
+      // Another instance whose every process check fails: ps did not answer, though this very process (the holder) runs.
+      const blind = Context.get(yield* Layer.build(FilesystemUsageShare.layer(dir, ["agy"], { find: () => Effect.succeed(Option.none()), signal: () => Effect.void }, SELF)), UsageShare)
+      expect(yield* holder.claim("main", 1_000)).toBe(true)
+      // Its claim is not taken over: a second read of the login would start.
+      expect(yield* blind.claim("main", 1_000)).toBe(false)
+      yield* holder.publish("main", { at: 2_000, read: UsageRead.cases.SignedOut.make({}) })
+      // Its reading is used: one read as from a stopped server would be read anew.
+      expect(Option.map(yield* blind.last("main"), (one) => one.at)).toEqual(Option.some(2_000))
+    }),
+    hangGuard("process-fixture"),
+  )
+
+  platformTest(
     "one claim at a time: a second claim waits until the reading is published or the claim released; a claim older than the stale bound is taken over; another agy's or a stopped server's reading is not used",
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
