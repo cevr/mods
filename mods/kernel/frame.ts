@@ -15,6 +15,10 @@ export type Json = Schema.Json
 export const Listing = Schema.Struct({ id: Schema.String, description: Schema.String, input: Schema.optionalKey(Schema.Json) })
 export interface Listing extends Schema.Schema.Type<typeof Listing> {}
 
+/** A tool the cell's agent is not offered, with the reason the tool states; a cell naming it is told that reason. */
+export const Withheld = Schema.Struct({ id: Schema.String, reason: Schema.String })
+export interface Withheld extends Schema.Schema.Type<typeof Withheld> {}
+
 /**
  * Why a binding was left out of a snapshot: it holds a function, something
  * live (a promise, a weak reference, an iterator, a module), an object of a
@@ -90,6 +94,7 @@ export const Request = Schema.Union([
     token: Schema.String,
     source: Schema.String,
     tools: Schema.Array(Listing),
+    withheld: Schema.optionalKey(Schema.Array(Withheld)),
     /** The last cut's record, as the cell reads it at `kernel.cut`. */
     cut: Schema.optionalKey(Schema.Json),
   }),

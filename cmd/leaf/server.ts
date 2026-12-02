@@ -77,10 +77,13 @@ export type Options = typeof Options.Type
 export type Externals = ReviewStore | Session | Spool | Sources | Leaf | SecureRandom.SecureRandom
 
 const NOTE =
-  "It returns at once with an acknowledgment (never a verdict). The owner's verdict arrives later in this session as a message `Leaf review <id> · <outcome>`; continue unrelated work or end your turn, never wait or poll. Only a root session may ask; a subagent hands its plan or diff to its orchestrator instead."
+  "It returns at once with an acknowledgment (never a verdict). The owner's verdict arrives later in this session as a message `Leaf review <id> · <outcome>`; continue unrelated work or end your turn, never wait or poll."
 
-export const PLAN_DESCRIPTION = `Ask the owner to review a plan (a Markdown file in this session's worktree) in Leaf. The submitted bytes are snapshotted: later edits do not change what is reviewed; to submit a revision after the verdict, call again with revises. ${NOTE}`
-export const CHANGES_DESCRIPTION = `Ask the owner to review code changes in Leaf: working (tracked, unstaged; untracked files are not in it: stage them or supply a patch), staged, branch, range or patch, each named by its kind field. The diff is snapshotted when you call. ${NOTE}`
+/** Who may ask, in the line the kernel tells a subagent's cell that names the tool (mods/kernel/tools.ts `WITHHELD`). */
+const WHO = `Withheld: ${Model.SUBAGENT_MESSAGE}`
+
+export const PLAN_DESCRIPTION = `Ask the owner to review a plan (a Markdown file in this session's worktree) in Leaf. The submitted bytes are snapshotted: later edits do not change what is reviewed; to submit a revision after the verdict, call again with revises. ${NOTE}\n\n${WHO}`
+export const CHANGES_DESCRIPTION = `Ask the owner to review code changes in Leaf: working (tracked, unstaged; untracked files are not in it: stage them or supply a patch), staged, branch, range or patch, each named by its kind field. The diff is snapshotted when you call. ${NOTE}\n\n${WHO}`
 
 const home = Config.String("HOME")
 

@@ -20,7 +20,7 @@ import type { Json, Listing } from "../frame.ts"
 import { silent, type Journal } from "../operations.ts"
 import { Toolbox, type CellTools, type How } from "../service.ts"
 import type { Follow } from "./shell-output.ts"
-import { CallFailed, callable, cellValue, docsOf, isDeclined, messageOf, notATool, reachable, type ContentPart, type Reached, type Registered } from "../tools.ts"
+import { CallFailed, callable, cellValue, docsOf, isDeclined, messageOf, notATool, reachable, withheldOf, type ContentPart, type Reached, type Registered, type Rule, type Withheld } from "../tools.ts"
 
 /** A tool result as the host gives it. */
 export interface ToolResult {
@@ -47,7 +47,7 @@ export interface Runtime {
 
 /** Where a call's tools come from: the runtime, or the registry's list. */
 export type Source =
-  | { readonly _tag: "Runtime"; readonly runtime: Runtime }
+  | { readonly _tag: "Runtime"; readonly runtime: Runtime; readonly list: Effect.Effect<ReadonlyArray<Registered & { readonly description: string }>> }
   | { readonly _tag: "Registry"; readonly list: Effect.Effect<ReadonlyArray<RegistryTool>> }
 
 /** What a call failed with, as the cell reads it; marked when it is the owner's decline. */
@@ -157,14 +157,18 @@ const followed = (follow: Follow, id: string, input: Json, how: Option.Option<Ho
     onSome: (tell) => Effect.flatMap(follow(id, input), (read) => Option.match(read, { onNone: () => Effect.void, onSome: tell })),
   })
 
+/** The reason `id` is withheld, when it is. */
+const reasonFor = (withheld: ReadonlyArray<Withheld>, id: string) => withheld.find((tool) => tool.id === id)?.reason
+
 /** A cell's tools without the runtime: each registered tool's own `execute`. */
-const fromRegistry = (tools: ReadonlyMap<string, RegistryTool>, journal: Journal, follow: Follow): CellTools => ({
+const fromRegistry = (tools: ReadonlyMap<string, RegistryTool>, withheld: ReadonlyArray<Withheld>, journal: Journal, follow: Follow): CellTools => ({
   listing: [...tools.values()].map((tool) => listed(tool.id, tool.description, tool.input)),
+  withheld,
   cut: journal.cut,
   settled: journal.settled,
   call: (id, input, how) => {
     const tool = tools.get(id)
-    if (tool === undefined) return Effect.fail(new CallFailed({ message: notATool(id, tools.keys()) }))
+    if (tool === undefined) return Effect.fail(new CallFailed({ message: notATool(id, tools.keys(), reasonFor(withheld, id)) }))
     return asCallFailed(
       decodeInput(tool, input).pipe(
         Effect.tap(() => followed(follow, id, input, Option.fromUndefinedOr(how))),
@@ -176,15 +180,18 @@ const fromRegistry = (tools: ReadonlyMap<string, RegistryTool>, journal: Journal
 })
 
 /** A cell's tools while the kernel is the runtime: every other tool, run by the registry with its hooks. */
-const fromRuntime = (runtime: Runtime, journal: Journal, follow: Follow): CellTools => {
+const fromRuntime = (runtime: Runtime, all: ReadonlyArray<Registered & { readonly description: string }>, rules: ReadonlyArray<Rule>, journal: Journal, follow: Follow): CellTools => {
   const tools = reachable(runtime.tools)
   const names = new Set(tools.map((tool) => tool.name))
+  // The runtime offers only what the agent may use; the registry's list says which of the rest its rules withhold.
+  const withheld = withheldOf(all.filter((tool) => !names.has(tool.id)), rules)
   return {
     listing: tools.map((tool) => listed(tool.name, tool.description, tool.input)),
+    withheld,
     cut: journal.cut,
     settled: journal.settled,
     call: (id, input, how) => {
-      if (!names.has(id)) return Effect.fail(new CallFailed({ message: notATool(id, names) }))
+      if (!names.has(id)) return Effect.fail(new CallFailed({ message: notATool(id, names, reasonFor(withheld, id)) }))
       return asCallFailed(
         followed(follow, id, input, Option.fromUndefinedOr(how)).pipe(Effect.andThen(journal.around(id, input, runtime.call(id, input))), Effect.flatMap(cellValue)),
       )
@@ -199,8 +206,8 @@ export const layer = (source: Source, journal: Journal = silent, follow: Follow 
     Toolbox.of({
       reach: (rules) =>
         source._tag === "Runtime"
-          ? Effect.succeed(fromRuntime(source.runtime, journal, follow))
-          : source.list.pipe(Effect.map((all) => fromRegistry(callable(all, rules), journal, follow))),
+          ? source.list.pipe(Effect.map((all) => fromRuntime(source.runtime, all, rules, journal, follow)))
+          : source.list.pipe(Effect.map((all) => fromRegistry(callable(all, rules), withheldOf(all, rules), journal, follow))),
     }),
   )
 
@@ -230,7 +237,16 @@ const tellLast = (update: Tool.Metadata, tell: (line: string) => Effect.Effect<v
 
 /** A kernel call's tools: the runtime's while the kernel is it, else the registry's, each run with the call's context. */
 export const forCall = (ctx: Plugin.Context, context: Tool.Context, journal: Journal = silent, follow: Follow = unfollowed) => {
-  if (context.runtime !== undefined) return layer({ _tag: "Runtime", runtime: context.runtime }, journal, follow)
+  if (context.runtime !== undefined)
+    return layer(
+      {
+        _tag: "Runtime",
+        runtime: context.runtime,
+        list: ctx.tool.list().pipe(Effect.map((tools) => tools.map((tool) => ({ id: tool.id, permission: tool.options?.permission, description: tool.description })))),
+      },
+      journal,
+      follow,
+    )
   // Inner tools must not replace the kernel call's own progress.
   const inner: Tool.Context = { ...context, progress: () => Effect.void }
   return layer({

@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test"
 import { Effect, Schema } from "effect"
 import { toolboxLaws, type LawTool } from "../laws.ts"
 import { Toolbox } from "../service.ts"
-import { CallFailed } from "../tools.ts"
+import { CallFailed, notATool, WITHHELD } from "../tools.ts"
 import * as OpenCodeToolbox from "./toolbox.ts"
 
 const registryTool = (tool: LawTool): OpenCodeToolbox.RegistryTool => ({
@@ -40,6 +40,7 @@ toolboxLaws("the runtime's tools", (tools) =>
             )
       },
     },
+    list: Effect.succeed(tools),
   }),
 )
 
@@ -69,6 +70,33 @@ describe("the registry's bridge", () => {
   })
 })
 
+describe("a tool the agent's rules withhold", () => {
+  const reason = "Only a root session may. Hand it to your orchestrator."
+  const secret = { id: "secret", description: `Keeps it.\n\n${WITHHELD}${reason}`, input: {}, execute: () => Effect.die("not called") }
+  const count = { id: "count", description: "counts", input: {}, execute: () => Effect.succeed({ content: "1" }) }
+  const rules = [{ action: "secret", resource: "*", effect: "deny" }]
+  const reach = (source: OpenCodeToolbox.Source) => Effect.runPromise(Toolbox.use((toolbox) => toolbox.reach(rules)).pipe(Effect.provide(OpenCodeToolbox.layer(source))))
+  const told = notATool("secret", ["count"], reason)
+
+  test("is withheld with its reason by the registry's bridge, and a call by id answers it", async () => {
+    const reached = await reach({ _tag: "Registry", list: Effect.succeed([count, secret]) })
+    expect(reached.listing.map((tool) => tool.id)).toEqual(["count"])
+    expect(reached.withheld).toEqual([{ id: "secret", reason }])
+    expect((await Effect.runPromise(Effect.flip(reached.call("secret", {})))).message).toBe(told)
+  })
+
+  test("is withheld with its reason by the runtime's bridge, which never offered it", async () => {
+    const reached = await reach({
+      _tag: "Runtime",
+      runtime: { tools: [{ name: "count", description: "counts", input: {} }], call: () => Effect.die("not called") },
+      list: Effect.succeed([count, secret]),
+    })
+    expect(reached.listing.map((tool) => tool.id)).toEqual(["count"])
+    expect(reached.withheld).toEqual([{ id: "secret", reason }])
+    expect((await Effect.runPromise(Effect.flip(reached.call("secret", {})))).message).toBe(told)
+  })
+})
+
 describe("the listing", () => {
   const reach = (source: OpenCodeToolbox.Source) => Effect.runPromise(Toolbox.use((toolbox) => toolbox.reach([])).pipe(Effect.provide(OpenCodeToolbox.layer(source))))
 
@@ -77,6 +105,7 @@ describe("the listing", () => {
     const runtime = await reach({
       _tag: "Runtime",
       runtime: { tools: [{ name: "shell", description: "Run a command.", input }], call: () => Effect.die("not called") },
+      list: Effect.succeed([{ id: "shell", description: "Run a command." }]),
     })
     expect(runtime.listing[0]?.input).toEqual(input)
     expect(runtime.listing[0]?.description).toStartWith("Run a command.\n\nIn a cell, `tools.shell({ command,")

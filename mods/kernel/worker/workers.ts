@@ -741,6 +741,7 @@ export const layer = (config: Config) =>
               token: running.token,
               source: cell.source,
               tools: cell.tools,
+              ...(cell.withheld === undefined || cell.withheld.length === 0 ? {} : { withheld: cell.withheld }),
               ...Option.match(Option.fromUndefinedOr(cell.cut), { onNone: () => ({}), onSome: (cut) => ({ cut }) }),
             })
             const ending = yield* Deferred.await(running.ended)

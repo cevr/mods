@@ -35,7 +35,7 @@ import { createRequire } from "node:module"
 import * as TuiDirs from "@dotfiles/decider/tui-dirs"
 import { resolve } from "node:path"
 import { types } from "node:util"
-import type { Evaluation, Json, Listing, MapRecord, Request, Response, Snapshot, SnapshotBinding } from "../frame.ts"
+import type { Evaluation, Json, Listing, MapRecord, Request, Response, Snapshot, SnapshotBinding, Withheld } from "../frame.ts"
 import {
   MAX_ATTACHMENTS_PER_CELL,
   MAX_CALLS_PER_CELL,
@@ -180,6 +180,7 @@ type ToolNode = (...args: unknown[]) => unknown
  */
 const makeTools = (
   listing: () => ReadonlyArray<Listing>,
+  withheld: () => ReadonlyArray<Withheld>,
   callHost: (id: string, input: unknown, mark: Mark) => Promise<Json>,
   onMap: (ledger: Ledger) => void,
 ): ToolNode => {
@@ -226,7 +227,11 @@ const makeTools = (
     typeof key === "string" && !RESERVED.has(key) && !(path === "" && ROOT.has(key))
   /** An error the cell reads, naming the tools it has. */
   const told = (words: string) => new Error(`${words}. Tools: ${ids().map(toolPath).sort().join(", ") || "none"}`)
-  const unknown = (path: string) => told(`${toolPath(path)} is not a tool here`)
+  /** A path no tool has: the reason its tool states when the agent's rules withhold it, else only that it is none. */
+  const unknown = (path: string) => {
+    const reason = withheld().find((tool) => tool.id === path)?.reason
+    return told(`${toolPath(path)} ${reason === undefined ? "is not a tool here" : `is not offered to this agent: ${reason.replace(/\.$/, "")}`}`)
+  }
   // The search index, built at the first search and kept while the tools stay the same: each cell
   // brings its listing anew, but a session's tools rarely change, so a search is a walk over postings.
   let indexed: { readonly listing: ReadonlyArray<Listing>; readonly key: string; readonly search: Searcher } | undefined
@@ -478,6 +483,7 @@ export const makeEvaluator = (host: Host, workingDirectory: string) => {
   const transpiler = new Bun.Transpiler({ loader: "ts", target: "node", replMode: true })
   const output = makeBoundedOutput({ limit: MAX_DISPLAY_CHARS, headLimit: MAX_DISPLAY_HEAD_CHARS, separator: "\n" })
   let listing: ReadonlyArray<Listing> = []
+  let withheld: ReadonlyArray<Withheld> = []
   let running = false
   let strays: string[] = []
   /** The files the running cell attached, each once. */
@@ -493,6 +499,7 @@ export const makeEvaluator = (host: Host, workingDirectory: string) => {
     "tools",
     makeTools(
       () => listing,
+      () => withheld,
       (id, input, mark) => {
         if (!running) return Promise.reject(new Error("A tool call from a cell that has ended"))
         try {
@@ -693,7 +700,7 @@ export const makeEvaluator = (host: Host, workingDirectory: string) => {
     /** A moment, on the realm's own timer: the continuations of what already settled run in it. */
     moment: () => sleep(0),
     /** Runs one cell to its end, its promise included. */
-    evaluate: async (source: string, tools: ReadonlyArray<Listing>, cut?: Json): Promise<Evaluation> => {
+    evaluate: async (source: string, tools: ReadonlyArray<Listing>, cut?: Json, withholding: ReadonlyArray<Withheld> = []): Promise<Evaluation> => {
       output.reset()
       for (const text of strays) output.append(text)
       strays = []
@@ -702,6 +709,7 @@ export const makeEvaluator = (host: Host, workingDirectory: string) => {
       sleeps = 0
       lastCut = Option.fromUndefinedOr(cut)
       listing = tools
+      withheld = withholding
       declared = []
       const failed = (cause: unknown): Evaluation => {
         output.append(errorText(cause))
@@ -905,7 +913,7 @@ export const runWorker = async (transport: Transport, workingDirectory: string, 
     active = Option.some(cell)
     calls = 0
     made.clear()
-    const result = await evaluator.evaluate(request.source, request.tools, request.cut)
+    const result = await evaluator.evaluate(request.source, request.tools, request.cut, request.withheld)
     if (retired) return
     cell.result = Option.some(result)
     await transport.endOutput(request.token)
