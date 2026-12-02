@@ -4,15 +4,15 @@
 // on their memory layers, at 20 seeds. The plugin keeps no state of a run: every answer is read from the units' logs
 // (the status script's tables) and the Rift list at the call.
 //
-// - A1, model-based, is in orch-tools-model.sim.test.ts, a file of its own for its own CPU budget.
-// - B3's changes-verdict half, and A2 to A6: a restart and a new root lose nothing, a land of a unit that is not ready
-//   warns and lands, the harm rules still refuse, no ledger is kept and old options load, and a verdict publishes the
-//   fleet target once.
+// - A1, model-based, is in orch-tools-model.sim.test.ts, and the verify-before-land law in
+//   verify-before-land.sim.test.ts: files of their own for their own CPU budgets.
+// - B3's changes-verdict half, and A2 to A6: a restart and a new root lose nothing, a land of a unit without an
+//   accepted verdict refuses, the harm rules still refuse, no ledger is kept and old options load, and the fleet
+//   target is published at land, never at a verdict.
 // - The rift tool's description, and the tool's name against the registry's.
 import { laneNote } from "@dotfiles/opencode-orchestrate/tools"
-import * as MemoryRifts from "@dotfiles/opencode-work/memory/rifts"
 import { RIFT_DESCRIPTION } from "@dotfiles/opencode-work/rift"
-import { Array as Arr, Effect, Match, Option } from "effect"
+import { Array as Arr, Effect, Option } from "effect"
 import { nearest } from "../../mods/tool-names/near-miss.ts"
 import * as Plugins from "../../sim/plugins.ts"
 import { simulationRunner } from "../../sim/seed.ts"
@@ -25,9 +25,7 @@ import {
   mergedSince,
   ORCHESTRATE,
   PLAIN,
-  requestHeadFor,
   RUN_DIR,
-  shaFor,
   stampOf,
   startsOf,
   suffixOf,
@@ -40,139 +38,6 @@ const { seeded } = simulationRunner("cmd/orchestrate/orch-tools.sim.test.ts")
 /** What a subagent's land is answered (tools.ts `parentRefusal`): merge and push are the root's. */
 const PARENT_LAND = "orchestrate: land is the root's: a subagent never lanes, lands or verifies."
 
-
-// ── Acceptance law: verify before land (implement → verify → land) ──
-
-seeded("acceptance law: implement → verify → land (candidate verify, changes returns to implement, head mismatch refuses, planner outside machine)", ({ seed, expect }) =>
-  Effect.gen(function* () {
-    const run = yield* boot(seed, true)
-    const root = yield* run.world.session(WORK)
-
-    // 1. Lane unit u, run implementor u r1 to hand-back; state is verify (never ready), status names verify.
-    const laned = yield* run.probe(root, ORCHESTRATE, { action: "lane", unit: "u" })
-    expect(laned.error).toBe(false)
-    const lanePath = suffixOf(laned.text)
-    const h1 = requestHeadFor("u", 1)
-    run.files.set(`${RUN_DIR}/u/round-1-request.md`, { text: `Head: ${h1}\n`, at: stampOf(run) })
-    yield* run.probe(root, "subagent", {
-      agent: "implementor",
-      description: `implementor u r1 ${laneNote(lanePath)}`,
-      prompt: `${HAND_BACK} implementor u r1: ready ${RUN_DIR}/u/round-1-request.md`,
-      background: true,
-    })
-    yield* run.world.until(run.settled, 60_000)
-    expect(run.logs.get("u")).toEqual({ state: "verify", round: 1 })
-    const st1 = yield* run.probe(root, ORCHESTRATE, { action: "status" })
-    expect(st1.error).toBe(false)
-    expect(st1.text).toContain('orchestrate({ action: "verify", units: ["u"] })')
-
-    // 2. Call land before any verify; refusal names verify and nothing merges.
-    const beforeLand = run.memory.landing.steps.length
-    const refused1 = yield* run.probe(root, ORCHESTRATE, { action: "land", units: ["u"] })
-    expect(refused1.error).toBe(true)
-    expect(refused1.text).toContain("verify")
-    expect(mergedSince(run, beforeLand)).toEqual([])
-
-    // 3. Call verify for u; verify-* checkout merges main + u's lane head H1 and batch file records u at H1.
-    const v1 = yield* run.probe(root, ORCHESTRATE, { action: "verify", units: ["u"] })
-    expect(v1.error).toBe(false)
-    const batch1Path = Option.getOrElse(Option.fromNullishOr(/Batch file written: (\S+\.md)\./.exec(v1.text)?.[1]), () => "")
-    expect(batch1Path).not.toBe("")
-    const batch1Text = run.files.get(batch1Path)?.text ?? ""
-    expect(batch1Text).toContain(`u r1: head ${h1}`)
-    const verify1Checkout = [...run.memory.rifts.rifts.entries()].find(([path]) => path.includes("/verify-"))
-    expect(verify1Checkout).toBeDefined()
-    expect(run.candidateMerges.length).toBe(1)
-    expect(run.candidateMerges[0]?.units).toEqual([{ unit: "u", head: h1 }])
-    expect(verify1Checkout?.[1].head).toBe(run.candidateMerges[0]?.head)
-
-    // 4. Deliver verifier changes for u; log moves to implement r2 and land still refuses.
-    const findings1Path = batch1Path.replace(/\.md$/, "-findings.md")
-    run.files.set(findings1Path, {
-      text: `verifier batch-u r1: changes ${findings1Path}\n\n| Unit | Round | Verdict |\n| --- | --- | --- |\n| u | r1 | changes |\n`,
-      at: stampOf(run),
-    })
-    yield* run.probe(root, "subagent", {
-      agent: "verifier",
-      description: "verifier batch-u r1",
-      prompt: `${HAND_BACK} verifier batch-u r1: changes ${findings1Path}`,
-      background: true,
-    })
-    yield* run.world.until(run.settled, 60_000)
-    expect(run.logs.get("u")).toEqual({ state: "implement", round: 2 })
-    const beforeLand2 = run.memory.landing.steps.length
-    const refused2 = yield* run.probe(root, ORCHESTRATE, { action: "land", units: ["u"] })
-    expect(refused2.error).toBe(true)
-    expect(refused2.text).toContain("verify")
-    expect(mergedSince(run, beforeLand2)).toEqual([])
-
-    // 5. Implementor u r2 -> H2, verify at H2, deliver accepted; advance lane to H3 -> land refuses; reset to H2 -> land succeeds, pushes, logs merged.
-    const h2 = requestHeadFor("u", 2)
-    run.files.set(`${RUN_DIR}/u/round-2-request.md`, { text: `Head: ${h2}\n`, at: stampOf(run) })
-    yield* run.probe(root, "subagent", {
-      agent: "implementor",
-      description: `implementor u r2 ${laneNote(lanePath)}`,
-      prompt: `${HAND_BACK} implementor u r2: ready ${RUN_DIR}/u/round-2-request.md`,
-      background: true,
-    })
-    yield* run.world.until(run.settled, 60_000)
-    expect(run.logs.get("u")).toEqual({ state: "verify", round: 2 })
-
-    const v2 = yield* run.probe(root, ORCHESTRATE, { action: "verify", units: ["u"] })
-    expect(v2.error).toBe(false)
-    const batch2Path = Option.getOrElse(Option.fromNullishOr(/Batch file written: (\S+\.md)\./.exec(v2.text)?.[1]), () => "")
-    expect(batch2Path).not.toBe("")
-    expect(batch2Path).not.toBe(batch1Path)
-    expect(run.files.get(batch2Path)?.text ?? "").toContain(`u r2: head ${h2}`)
-
-    const findings2Path = batch2Path.replace(/\.md$/, "-findings.md")
-    run.files.set(findings2Path, {
-      text: `verifier batch-u-2 r1: accepted ${findings2Path}\n\n| Unit | Round | Verdict |\n| --- | --- | --- |\n| u | r2 | accepted |\n`,
-      at: stampOf(run),
-    })
-    yield* run.probe(root, "subagent", {
-      agent: "verifier",
-      description: "verifier batch-u-2 r1",
-      prompt: `${HAND_BACK} verifier batch-u-2 r1: accepted ${findings2Path}`,
-      background: true,
-    })
-    yield* run.world.until(run.settled, 60_000)
-    // Verdict alone does not publish fleet target; publishing happens at land.
-    expect(run.fleet).toEqual([])
-    expect(run.logs.get("u")).toEqual({ state: "verify", round: 2 })
-
-    // Advance u's lane to H3: head mismatch -> land refuses.
-    const h3 = shaFor("u-head-h3")
-    MemoryRifts.change(run.memory.rifts, lanePath, (w) => ({ ...w, head: h3 }))
-    const beforeMismatch = run.memory.landing.steps.length
-    const mismatch = yield* run.probe(root, ORCHESTRATE, { action: "land", units: ["u"] })
-    expect(mismatch.error).toBe(true)
-    expect(mismatch.text).toContain("verify")
-    expect(mergedSince(run, beforeMismatch)).toEqual([])
-
-    // Reset u's lane back to H2: land succeeds, pushes, logs merged, and publishes fleet target.
-    MemoryRifts.change(run.memory.rifts, lanePath, (w) => ({ ...w, head: h2 }))
-    const beforeOk = run.memory.landing.steps.length
-    const landed = yield* run.probe(root, ORCHESTRATE, { action: "land", units: ["u"] })
-    expect(landed.error).toBe(false)
-    expect(mergedSince(run, beforeOk)).toEqual(["feat/u"])
-    expect(run.logs.get("u")).toEqual({ state: "merged", round: 2 })
-    expect(run.fleet.length).toBe(1)
-
-    // 6. Start planner p r1 (on worker or agy): no lane, log transition, verify, or land gate is created for p.
-    const riftsBefore = run.memory.rifts.rifts.size
-    const plannerAgent = Match.value(seed % 2).pipe(Match.when(0, () => "worker"), Match.orElse(() => "agy"))
-    yield* run.probe(root, "subagent", {
-      agent: plannerAgent,
-      description: "planner p r1",
-      prompt: `${HAND_BACK} planner p r1: ready /nonexistent/loop-probe-x/plan.md`,
-      background: true,
-    })
-    yield* run.world.until(run.settled, 60_000)
-    expect(run.logs.has("p")).toBe(false)
-    expect(run.memory.rifts.rifts.size).toBe(riftsBefore)
-  }),
-)
 
 // ── B3: changes verdict refuses land until a newer verified round is accepted ──
 
