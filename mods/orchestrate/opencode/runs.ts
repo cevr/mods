@@ -10,6 +10,7 @@
 // runs, and says so as the read's error.
 import { Array as Arr, Effect, Layer, Option, Schema } from "effect"
 import { Runs } from "../service.ts"
+import { normalizeState } from "../unit-log.ts"
 
 /** The status plugin's `status` method, as the plugin's RPC client calls it. */
 export type Status = () => Effect.Effect<unknown, unknown>
@@ -42,7 +43,7 @@ type Optional = (typeof OPTIONAL)[number]
 
 /** A unit as the runs keep it: `since`, `round` and `verdict` only when the status plugin gave them. */
 const unitOf = (given: { unit: string; state: string } & { readonly [K in Optional]?: string }) => {
-  const unit: { unit: string; state: string } & { [K in Optional]?: string } = { unit: given.unit, state: given.state }
+  const unit: { unit: string; state: string } & { [K in Optional]?: string } = { unit: given.unit, state: normalizeState(given.state) }
   for (const key of OPTIONAL) Option.map(Option.filter(Option.fromUndefinedOr(given[key]), (value) => value !== ""), (value) => (unit[key] = value))
   return unit
 }

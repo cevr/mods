@@ -150,7 +150,7 @@ seeded("the note is the ledger: the queue not done, and the implementor idle aft
     const { root, chat, child, childID } = yield* boot(seed, false)
     expect(root).toHaveLength(1)
     const note = root[0] ?? ""
-    expect(note).toContain("orchestrate: run p1:\n- alpha: ready")
+    expect(note).toContain("orchestrate: run p1:\n- alpha: verify")
     expect(note).toContain("Queue, not done:\n- [next] Land alpha")
     expect(note).not.toContain("Old thing")
     expect(note).toMatch(

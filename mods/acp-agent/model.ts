@@ -9,14 +9,15 @@
 // have no sign-in is held for one, and the worker is placed again.
 //
 // Each login's `/usage` is read at most every READ_EVERY_MS (one that needs a
-// sign-in every SIGN_IN_TICK_MS), and once more at once after a turn used up
+// sign-in also at once after a sign-in made with bun cmd/pool/signin.ts, whose
+// mark is looked at every SIGN_IN_TICK_MS), and once more at once after a turn used up
 // its quota. A reading is kept in memory, and the
 // pool's report and panel answer from it without waiting.
 import { Array as Arr, Clock, Context, Deferred, Duration, Effect, Exit, FiberMap, FiberSet, Layer, Option, Ref, Schema, Scope, Semaphore } from "effect"
 import { KNOWLTON, type Place } from "@dotfiles/decider/sabbath"
 import { admit, Admission, QUOTA_RECHECK_MS } from "./admission.ts"
-import { type Account, accountsOf, type Login, pacedGroup, READ_EVERY_MS, reportLines, SIGN_IN_TICK_MS, type Window } from "./logins.ts"
-import { type AgentFailed, AgyCli, type NeedsSignIn, Agents, Cells, EvenPace, type Conversation, LoginHomes, PoolQuota, Sessions, type SessionFailed, type TurnEnd, UsageLog, UsageRead } from "./service.ts"
+import { type Account, accountsOf, type Login, pacedGroup, READ_EVERY_MS, reportLines, type Window } from "./logins.ts"
+import { AgentExited, AgentFailed, AgyCli, type SharedReading, UsageShare, type NeedsSignIn, Agents, Cells, EvenPace, type Conversation, LoginHomes, PoolQuota, Sessions, SessionFailed, type TurnEnd, UsageLog, UsageRead } from "./service.ts"
 import type { Call, Reply } from "./spool.ts"
 import { Outcome, outcomeOf, tokensOf } from "./turn.ts"
 import { reportLine } from "./usage.ts"
@@ -43,7 +44,15 @@ export interface StartInput {
   readonly description: string
   readonly prompt: string
   readonly cwd: Option.Option<string>
+  /** The agy model the caller chose; agy's default when none. */
+  readonly model: Option.Option<string>
 }
+
+/** agy's restarts after it ended mid-turn with no progress, one wait each; one more end with none ends the turn. */
+export const RESTART_BACKOFF: ReadonlyArray<number> = [5_000, 30_000, 120_000]
+
+/** The prompt that follows a restart of agy mid-turn. */
+export const CUT_OFF = "Your previous attempt at this turn was cut off (agy stopped and was started again); the lane may hold partial work from it. Look at what is there and carry on."
 
 /** A start's answer, the subagent tool's shape: the child, running or latched with why and until when. */
 export interface Started {
@@ -101,6 +110,8 @@ export interface TurnInput {
   readonly prompt: string
   readonly text: (delta: string) => Effect.Effect<void>
   readonly hold: (reason: string, until: number) => Effect.Effect<void>
+  /** The agy model the caller chose; the child's last, else agy's default, when none. */
+  readonly model: Option.Option<string>
 }
 
 /** What is known of a login between reads. */
@@ -124,6 +135,8 @@ export class Workers extends Context.Service<
     /** One turn of a child session the host's subagent tool started on the external agent "agy"; what it used. */
     readonly turn: (input: TurnInput) => Effect.Effect<{ readonly inputTokens: number; readonly outputTokens: number }, { readonly message: string }>
     readonly stop: (parent: string, sessionID: string) => Effect.Effect<string>
+    /** A model a caller named, checked against the models agy offers; an unknown one is refused with the list. */
+    readonly checkModel: (model: Option.Option<string>) => Effect.Effect<void, SessionFailed>
     /**
      * The child session was stopped, removed or archived: its kept agy conversation ends (session/cancel, then its
      * process group); a later turn of the child opens a new one. Nothing for a session with none.
@@ -140,9 +153,10 @@ export class Workers extends Context.Service<
   }
 >()("@dotfiles/opencode-acp-agent/Workers") {}
 
-/** How the workers are configured: the place whose Sabbath holds them. */
+/** How the workers are configured: the place whose Sabbath holds them, and agy's restarts' waits (RESTART_BACKOFF). */
 export interface Config {
   readonly place: Place
+  readonly restartBackoff?: ReadonlyArray<number>
 }
 
 const running = (output: string, sessionID: string): Started => ({ sessionID, status: "running", output, until: Option.none() })
@@ -170,11 +184,20 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
       const usage = yield* UsageLog
       const homes = yield* LoginHomes
       const cli = yield* AgyCli
+      const share = yield* UsageShare
       const even = yield* EvenPace
       const workers = yield* Ref.make(new Map<string, Worker>())
       const known = yield* Ref.make(new Map<string, Known>())
       const fibers = yield* FiberMap.make<string>()
+      const backoff = Option.getOrElse(Option.fromUndefinedOr(config.restartBackoff), () => RESTART_BACKOFF)
       const kept = yield* Ref.make(new Map<string, Kept>())
+      // Each worker's cell calls so far: a turn that made one since agy last started made progress.
+      const cellCalls = yield* Ref.make(new Map<string, number>())
+      const cellsOf = (sessionID: string) => Effect.map(Ref.get(cellCalls), (all) => all.get(sessionID) ?? 0)
+      // The model each child was asked to run on, for its later turns.
+      const chosen = yield* Ref.make(new Map<string, string>())
+      // The models each login's agy offers, as its last session listed them.
+      const offered = yield* Ref.make(new Map<string, ReadonlyArray<string>>())
       // The kept conversations end with the plugin.
       yield* Effect.addFinalizer(() => Effect.flatMap(Ref.get(kept), (map) => Effect.forEach(map.keys(), close, { discard: true })))
       const background = yield* FiberSet.make()
@@ -214,13 +237,31 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
               Effect.gen(function* () {
                 const now = yield* Clock.currentTimeMillis
                 const was = Option.getOrElse(Option.fromUndefinedOr((yield* Ref.get(known)).get(label)), () => UNKNOWN)
-                // One that needs a sign-in is read every tick: a sign-in made in another process tells nothing else.
-                const every = Option.getOrElse(Option.liftPredicate(SIGN_IN_TICK_MS, () => was.signedOut), () => READ_EVERY_MS)
-                const due = Option.contains(force, label) || Option.match(was.attempted, { onNone: () => true, onSome: (at) => now - at >= every })
+                // At most every READ_EVERY_MS; one that needs a sign-in also at once after a sign-in made since its
+                // last read (signin.ts leaves its mark in the login's home, which is looked at, not read with agy).
+                const markedAt = yield* Effect.when(cli.signedInAt(homes.home(label)), Effect.succeed(was.signedOut)).pipe(Effect.map(Option.flatten))
+                const signedInSince = Option.exists(markedAt, (at) => Option.exists(was.attempted, (tried) => at >= tried))
+                const due = Option.contains(force, label) || signedInSince || Option.match(was.attempted, { onNone: () => true, onSome: (at) => now - at >= READ_EVERY_MS })
                 if (!due) return
-                yield* know(label, (known) => ({ ...known, attempted: Option.some(now) }))
-                const read = yield* cli.usage(homes.home(label))
-                const at = yield* Clock.currentTimeMillis
+                // Another instance's reading (this server's other load, or another server) taken since: used, no agy
+                // runs. A forced read wants a new one; after a sign-in, only one taken since it.
+                const since = Math.max(now - READ_EVERY_MS, Option.getOrElse(Option.liftPredicate(Option.getOrElse(markedAt, () => 0), () => signedInSince), () => 0))
+                const shared = Option.filter(yield* share.last(label), (one) => !Option.contains(force, label) && one.at > since)
+                const taken = yield* Option.match(shared, {
+                  onSome: (one) => Effect.succeed(Option.some(one)),
+                  onNone: () =>
+                    Effect.gen(function* () {
+                      // One instance reads a login at a time; one that finds it claimed waits for its reading.
+                      if (!(yield* share.claim(label, now))) return Option.none<SharedReading>()
+                      yield* know(label, (known) => ({ ...known, attempted: Option.some(now) }))
+                      const fresh = { read: yield* cli.usage(homes.home(label)), at: yield* Clock.currentTimeMillis }
+                      yield* share.publish(label, fresh)
+                      return Option.some(fresh)
+                    }),
+                })
+                if (Option.isNone(taken)) return
+                const { read, at } = taken.value
+                yield* know(label, (known) => ({ ...known, attempted: Option.some(Math.max(at, Option.getOrElse(known.attempted, () => 0))) }))
                 yield* know(label, (known) =>
                   UsageRead.match(read, {
                     Read: ({ windows }) => ({ ...known, signedOut: false, notRead: Option.none(), unavailable: Option.none(), reading: Option.some({ at, windows: windows.filter(pacedGroup) }) }),
@@ -305,7 +346,7 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
       })
 
       /** Prompt until a turn ends done or failed, adding up its tokens; a quota end holds, then prompts GO_ON. */
-      const turns = (sessionID: string, label: string, conversation: Conversation, text: string, hooks: TurnHooks, spent: Ref.Ref<Spent>): Effect.Effect<Outcome, AgentFailed> =>
+      const turns = (sessionID: string, label: string, conversation: Conversation, text: string, hooks: TurnHooks, spent: Ref.Ref<Spent>): Effect.Effect<Outcome, AgentFailed | AgentExited> =>
         Effect.gen(function* () {
           const end = yield* conversation.prompt(text, hooks.text)
           yield* count(sessionID, conversation, end)
@@ -328,13 +369,19 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
           yield* Effect.forEach(Option.toArray(was), (one) => Effect.andThen(one.conversation.cancel, Scope.close(one.scope, Exit.void)), { discard: true })
         })
 
-      /** The child's agy conversation: the one kept from its last turn, else a new one on `label`, kept for its next. */
-      const conversationOf = (sessionID: string, label: string, cwd: string): Effect.Effect<Kept, AgentFailed | NeedsSignIn> =>
+      /**
+       * The child's agy conversation: the one kept from its last turn (on the model asked, if one is), else one on
+       * `label`, kept for its next: `resume`'s loaded again when agy can, or a new one.
+       */
+      const conversationOf = (sessionID: string, label: string, cwd: string, resume: Option.Option<string>, model: Option.Option<string>): Effect.Effect<Kept, AgentFailed | AgentExited | NeedsSignIn> =>
         Effect.gen(function* () {
           const had = Option.fromUndefinedOr((yield* Ref.get(kept)).get(sessionID))
-          if (Option.isSome(had)) return had.value
+          if (Option.isSome(had) && Option.match(model, { onNone: () => true, onSome: (asked) => asked === had.value.conversation.model })) return had.value
+          // Another model asked of a kept conversation: the same conversation, loaded again on it.
+          const from = Option.orElse(resume, () => Option.map(had, (one) => one.conversation.conversationId))
+          yield* close(sessionID)
           const scope = yield* Scope.make()
-          const conversation = yield* agents.open({ cwd, home: homes.home(label) }).pipe(
+          const conversation = yield* agents.open({ cwd, home: homes.home(label), resume: from, model }).pipe(
             Scope.provide(scope),
             Effect.onError(() => Scope.close(scope, Exit.void)),
           )
@@ -349,19 +396,67 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
        * login it is placed on, its reply streamed through `hooks.text`. A login whose home turns out to have no sign-in
        * is held for one and the turn placed again. A stop ends its conversation.
        */
-      const runTurn = (sessionID: string, prompt: string, cwd: string, hooks: TurnHooks): Effect.Effect<Ran, AgentFailed> => {
+      const runTurn = (sessionID: string, prompt: string, cwd: string, hooks: TurnHooks, asked: Option.Option<string>): Effect.Effect<Ran, AgentFailed> => {
         const once: Effect.Effect<Ran, AgentFailed> = Effect.gen(function* () {
+          // The model asked of this turn, else the one asked of the child before: kept for its later turns.
+          const before = yield* Ref.get(chosen)
+          const model = Option.orElse(asked, () => Option.fromUndefinedOr(before.get(sessionID)))
+          yield* Effect.forEach(Option.toArray(model), (one) => Ref.update(chosen, (all) => new Map(all).set(sessionID, one)), { discard: true })
           const placed = yield* claim(sessionID, hooks)
           const label = Option.getOrElse(Option.map(Option.fromUndefinedOr((yield* Ref.get(kept)).get(sessionID)), (one) => one.label), () => placed)
           yield* pool.started(sessionID)
+          const spent = yield* Ref.make<Spent>({ input: 0, output: 0 })
+          // Whether any of the reply reached the host: after that, a restart waits without the host's hold.
+          const streamed = yield* Ref.make(false)
+          const hooked: TurnHooks = { hold: hooks.hold, text: (delta) => Effect.andThen(Ref.set(streamed, true), hooks.text(delta)) }
+          /**
+           * One run of agy on the turn: `restart` after agy ended mid-turn, `deaths` in a row with no progress. When
+           * agy ends again it is started again after a hold (5 s, 30 s, 2 min), on the same conversation loaded again
+           * (else a new one, given the prompt again with a word that it was cut off). The child never errors for it:
+           * only a fourth end in a row with no progress ends the turn, with a reply that says what is known.
+           */
+          const attempt = (restart: Option.Option<string>, deaths: number): Effect.Effect<Outcome, AgentFailed | NeedsSignIn> =>
+            Effect.gen(function* () {
+              const { conversation } = yield* conversationOf(sessionID, label, cwd, restart, model).pipe(
+                Effect.catchTag("AgentExited", (exited) => Effect.fail(new AgentFailed({ message: exited.message }))),
+              )
+              const quota = yield* usage.quota
+              yield* Effect.forEach(Option.toArray(conversation.tier), (tier) => usage.setQuota({ ...quota, tier }), { discard: true })
+              yield* Ref.update(offered, (map) => new Map(map).set(label, conversation.models))
+              yield* update(sessionID, { state: "running", model: conversation.model, conversation: Option.some(conversation.conversationId), login: Option.some(label), note: `working on ${label}` })
+              yield* Effect.when(sessions.runsOn(sessionID, conversation.model), Effect.succeed(conversation.model !== ""))
+              const text = Option.match(restart, {
+                onNone: () => prompt,
+                onSome: () => Option.getOrElse(Option.liftPredicate(CUT_OFF, () => conversation.resumed), () => `${prompt}\n\n${CUT_OFF}`),
+              })
+              const cellsBefore = yield* cellsOf(sessionID)
+              const wroteBefore = yield* Ref.get(streamed)
+              return yield* turns(sessionID, label, conversation, text, hooked, spent).pipe(
+                Effect.tapErrorTag("AgentFailed", () => close(sessionID)),
+                Effect.catchTag("AgentExited", (exited) =>
+                  Effect.gen(function* () {
+                    yield* close(sessionID)
+                    const progressed = (yield* cellsOf(sessionID)) !== cellsBefore || (yield* Ref.get(streamed)) !== wroteBefore
+                    const run = Option.getOrElse(Option.liftPredicate(1, () => progressed), () => deaths + 1)
+                    if (run > backoff.length) {
+                      const words = `agy stopped ${run} times in a row without progress, so this turn ends here; the lane may hold partial work. Its last end: ${exited.message}`
+                      yield* hooked.text(words)
+                      return Outcome.cases.Done.make({ text: words })
+                    }
+                    const wait = Option.getOrElse(Arr.get(backoff, run - 1), () => 120_000)
+                    const reason = `agy exited mid-turn (${exited.message}); starting it again in ${Math.round(wait / 1000)} s, on the same conversation`
+                    yield* update(sessionID, { state: "held", note: reason })
+                    const now = yield* Clock.currentTimeMillis
+                    // The host's hold comes before any text; once some was written, the turn waits on its own.
+                    if (yield* Ref.get(streamed)) yield* Effect.sleep(Duration.millis(wait))
+                    else yield* hooked.hold(reason, now + wait)
+                    return yield* attempt(Option.some(conversation.conversationId), run)
+                  }),
+                ),
+              )
+            })
           const turn = Effect.gen(function* () {
-            const { conversation } = yield* conversationOf(sessionID, label, cwd)
-            const quota = yield* usage.quota
-            yield* Effect.forEach(Option.toArray(conversation.tier), (tier) => usage.setQuota({ ...quota, tier }), { discard: true })
-            yield* update(sessionID, { model: conversation.model, conversation: Option.some(conversation.conversationId), login: Option.some(label), note: `working on ${label}` })
-            yield* Effect.when(sessions.runsOn(sessionID, conversation.model), Effect.succeed(conversation.model !== ""))
-            const spent = yield* Ref.make<Spent>({ input: 0, output: 0 })
-            const outcome = yield* turns(sessionID, label, conversation, prompt, hooks, spent).pipe(Effect.tapError(() => close(sessionID)))
+            const outcome = yield* attempt(Option.none(), 0)
             return { outcome, spent: yield* Ref.get(spent) }
           })
           return yield* turn.pipe(
@@ -371,7 +466,7 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
                 yield* know(label, (was) => ({ ...was, signedOut: true, notRead: Option.some("the login needs a sign-in") }))
                 yield* update(sessionID, { state: "latched", login: Option.none(), note: `agy login ${label} needs a sign-in; placing it again` })
                 yield* wake
-                return yield* runTurn(sessionID, prompt, cwd, hooks)
+                return yield* runTurn(sessionID, prompt, cwd, hooks, model)
               }),
             ),
           )
@@ -400,7 +495,7 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
 
       /** An acp_agent start's one turn, on the same path; it hands its answer to the parent and ends its agy. */
       const work = (sessionID: string, input: StartInput, cwd: string) =>
-        runTurn(sessionID, input.prompt, cwd, rowHooks(sessionID)).pipe(
+        runTurn(sessionID, input.prompt, cwd, rowHooks(sessionID), input.model).pipe(
           Effect.flatMap(({ outcome }) =>
             Outcome.match(outcome, {
               Done: ({ text }) => finish(sessionID, "completed", text),
@@ -436,8 +531,9 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
             }),
           )
         }
+        yield* checkModel(input.model).pipe(Effect.mapError((refused) => ({ message: refused.message })))
         const cwd = Option.getOrElse(Option.map(Option.fromUndefinedOr((yield* Ref.get(workers)).get(input.sessionID)), (worker) => worker.directory), () => ".")
-        const ran = yield* runTurn(input.sessionID, input.prompt, cwd, { hold: input.hold, text: input.text }).pipe(
+        const ran = yield* runTurn(input.sessionID, input.prompt, cwd, { hold: input.hold, text: input.text }, input.model).pipe(
           Effect.mapError((failed) => ({ message: `agy could not run: ${failed.message}` })),
           Effect.catchDefect((defect) => Effect.fail({ message: `The agy worker failed: ${String(defect)}` })),
           Effect.onInterrupt(() => finish(input.sessionID, "cancelled", "Stopped.")),
@@ -452,7 +548,26 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
         return { inputTokens: ran.spent.input, outputTokens: ran.spent.output }
       })
 
+      /**
+       * A model the caller named, checked against the models agy offers: those its sessions listed, else `agy models`
+       * on a login, read once and kept. An unknown one is refused with the list; one named while agy lists none is
+       * left to agy (its `session/set_model` answer).
+       */
+      const checkModel = Effect.fn("AcpWorkers.checkModel")(function* (asked: Option.Option<string>) {
+        if (Option.isNone(asked)) return
+        const listed = () => Effect.map(Ref.get(offered), (map) => [...new Set([...map.values()].flat())])
+        if ((yield* listed()).length === 0) {
+          const labels = yield* homes.labels.pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []))
+          const knownNow = yield* Ref.get(known)
+          const first = Arr.head(labels.filter((label) => !Option.exists(Option.fromUndefinedOr(knownNow.get(label)), (was) => was.signedOut)))
+          yield* Effect.forEach(Option.toArray(first), (label) => Effect.flatMap(cli.models(homes.home(label)), (models) => Ref.update(offered, (map) => new Map(map).set(label, models))), { discard: true })
+        }
+        const all = yield* listed()
+        if (all.length > 0 && !all.includes(asked.value)) return yield* new SessionFailed({ message: `agy offers no model "${asked.value}". It offers: ${all.join(", ")}.` })
+      })
+
       const start = Effect.fn("AcpWorkers.start")(function* (input: StartInput) {
+        yield* checkModel(input.model)
         const child = yield* sessions.child(input.parent, input.description, input.cwd)
         // The answer says what the worker meets now, from what is known (no read: a start answers at once);
         // the worker itself is placed when it runs (claim), after the reads that are due.
@@ -504,6 +619,7 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
         const map = yield* Ref.get(workers)
         const owner = Arr.findFirst(Array.from(map.entries()), ([, worker]) => Option.contains(worker.conversation, call.conversationId))
         if (Option.isNone(owner)) return { id: call.id, ok: false, text: "This cell belongs to no running agy worker." }
+        yield* Ref.update(cellCalls, (all) => new Map(all).set(owner.value[0], (all.get(owner.value[0]) ?? 0) + 1))
         const ran = yield* cells.run(owner.value[0], call.code)
         return { id: call.id, ok: ran.ok, text: ran.text }
       })
@@ -530,6 +646,6 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
         return accountsOf(yield* views, yield* Clock.currentTimeMillis)
       })
 
-      return Workers.of({ start, turn, stop, release: close, list, owns, answer, lines, accounts })
+      return Workers.of({ start, turn, stop, checkModel, release: close, list, owns, answer, lines, accounts })
     }),
   )

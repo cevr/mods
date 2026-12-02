@@ -35,6 +35,6 @@
  ↓ subagents                                                                                gpt-sim-model
  ────────────────────────────────────────────────────────────────────────────────────────────────────────
  ◆ 1 subagent
- Fix money parsing  ●──◆──○──○  build   gpt-sim-model     3s  Cents rounding checked
+ Fix money parsing  ◆──○──○  implement  gpt-sim-model     3s  Cents rounding checked
 
  ✓ Server  ○ UI  Theme  Tools  Experiments

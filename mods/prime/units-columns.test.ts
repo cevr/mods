@@ -100,10 +100,10 @@ describe("the dock's unit columns", () => {
       120,
     ).map(textOf)
     expect(drawn).toEqual([
-      "NB2-MIR          ●──◆──○──○  build                    19m  waits on its shell",
-      "ORCH-GRAPH       ●──◆──○──○  build   neon high        14s  waits on its shell",
-      "NB2-FRONT-POLY   ●──◆──○──○  build   opus high     1h 08m  running tail +1 poly-gap-h4.log",
-      "NB2-FRONT-SHELL  ●──◆──○──○  build   fable medium  7m 41s  starting",
+      "NB2-MIR          ◆──○──○  implement                   19m  waits on its shell",
+      "ORCH-GRAPH       ◆──○──○  implement  neon high        14s  waits on its shell",
+      "NB2-FRONT-POLY   ◆──○──○  implement  opus high     1h 08m  running tail +1 poly-gap-h4.log",
+      "NB2-FRONT-SHELL  ◆──○──○  implement  fable medium  7m 41s  starting",
     ])
   })
 })

@@ -11,6 +11,21 @@
 //   dispatcher, which refuses it as not enabled.
 import { Schema } from "effect"
 
+/**
+ * The environment every agy the plugin starts runs in, for the login whose home is `home`: agy's HOME is the login's
+ * folder (agy's print mode, `-p /usage` and the sign-in, takes no `--gemini-dir`: measured, agy 1.5.21 says "flags
+ * provided but not defined: -gemini-dir"), and agy keeps its sign-in in a file there, never in a keychain. Without
+ * it agy goes to macOS's keychain through /usr/bin/security, which with HOME set to a folder that has no keychain
+ * raises the "A keychain cannot be found" dialog on the owner's screen when it stores a sign-in; with it agy logs
+ * "Using file-based token storage because AGY_CLI_FORCE_FILE_TOKEN_STORAGE is set" (measured, agy 1.5.21).
+ */
+export const loginEnv = (home: string) =>
+  ({
+    HOME: home,
+    AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1",
+    AGY_CLI_DISABLE_AUTO_UPDATE: "1",
+  }) satisfies Readonly<Record<string, string>>
+
 /** The custom agent's name, as `agy acp --agent` takes it. */
 export const AGENT = "ergo-worker"
 /** The MCP server's name in the agent's config. */

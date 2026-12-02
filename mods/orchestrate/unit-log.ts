@@ -5,14 +5,12 @@
 // <path>`, protocol.md, Ending a step). The moves are the skill's one machine
 // (log.ts STATES):
 //
-//   implementor starts           → implement  r<N>   spec.md, or the last round's findings
-//   implementor ready            → ready      r<N>   (waits for its batch)
-//   implementor blocked          → blocked    r<N>
-//
-// A verifier moves
-// nothing: it verifies a batch (`verifier batch-<k> r1`), not a unit, and the
-// orchestrator logs each landed unit's moves (ready → verify at the land,
-// then merged, waiting(pr) or the next round) from the batch's findings.
+//   implementor starts                 → implement  r<N>   spec.md, or the last round's findings
+//   implementor ready / done / verify  → verify     r<N>   (awaits candidate verify)
+//   implementor blocked                → blocked    r<N>
+//   verifier changes (per unit)        → implement  r<N+1> (logged by model.ts from findings)
+//   verifier accepted                  → stays in verify   (verdict file records accepted head)
+//   land pushed                        → merged     r<N>   <pushed commit>
 //
 // Where the unit dir is comes from the paths the prompt or the hand-back
 // names (`<unit dir>/spec.md`, `<unit dir>/round-1-request.md`): the prefix up
@@ -24,11 +22,17 @@ import { Option } from "effect"
 import { described, type Step } from "./described.ts"
 import { stepOf } from "./step.ts"
 
+/** Legacy run folders that still say `ready` are read as `verify` without rewriting stored files. */
+export const normalizeState = (state: string): string => {
+  if (state === "ready") return "verify"
+  return state
+}
+
 /** One move of a unit, as log.ts takes it: the state it moves to, the round, and the note (its cause first). */
 export interface Transition {
   readonly unit: string
   /** `merged` is the land's move (its note the pushed commit first); a role's start and hand-back move to the others. */
-  readonly to: "implement" | "ready" | "blocked" | "merged"
+  readonly to: "implement" | "verify" | "blocked" | "merged"
   readonly round: number
   readonly note: string
 }
@@ -61,10 +65,13 @@ export const startOf = (agent: string, description: string | undefined): Transit
 }
 
 /** The hand-back line: `<role> <unit> r<N>: <verdict> <path>`, maybe in backticks or bold. */
-const HAND_BACK = /^[`*\s]*(implementor|verifier) ([a-z0-9][a-z0-9._-]*) r(\d+):\s*(ready|blocked|pass|issues|accepted|changes|stuck)\b[`*]*\s*([^\s`*]*)/i
+const HAND_BACK = /^[`*\s]*(implementor|verifier) ([a-z0-9][a-z0-9._-]*) r(\d+):\s*(ready|done|verify|blocked|pass|issues|accepted|changes|stuck)\b[`*]*\s*([^\s`*]*)/i
 
 /** The skill's verifier words as the record's verdicts: `pass` is `accepted`, `issues` is `changes`. */
 const VERDICT_OF: Readonly<Record<string, string>> = Object.freeze({ pass: "accepted", issues: "changes" })
+
+/** Implementor completion words that move the unit to `verify` (`ready` accepted during rollout). */
+const IMPLEMENTOR_DONE: ReadonlySet<string> = new Set(["ready", "done", "verify"])
 
 /** A role's hand-back: the unit (a verifier's batch) and verdict it names, its move, and the file it names (as written, maybe relative). */
 export interface HandBack {
@@ -102,8 +109,8 @@ export const handBackOf = (agent: string, text: string | undefined): HandBack | 
           ? undefined
           : verdict === "blocked"
             ? move("blocked")
-            : step === "implementor" && verdict === "ready"
-              ? move("ready")
+            : step === "implementor" && IMPLEMENTOR_DONE.has(verdict)
+              ? move("verify")
               : undefined
       return { role: step, unit, verdict, transition, file }
     }),

@@ -33,14 +33,14 @@ seeded("LOST1: a ready hand-back not on main is named first past the threshold a
     run.workGit.heads.set(head, { onMain: OnMain.cases.Absent.make({ missing: [head], own: [head], subject: "bill each seat once" }), at: Option.some(run.world.now()) })
     yield* run.probe(root, "subagent", { agent: "implementor", description: `implementor billing r1 (lane: ${LANE})`, prompt: `${HAND_BACK} implementor billing r1: ready ${READY}`, background: true })
     yield* run.world.until(run.settled, 60_000)
-    yield* run.world.until(() => Option.exists(Option.fromUndefinedOr(run.logs.get("billing")), (log) => log.state === "ready"), 30_000)
+    yield* run.world.until(() => Option.exists(Option.fromUndefinedOr(run.logs.get("billing")), (log) => log.state === "verify"), 30_000)
     // Fresh: within the threshold, nothing is said.
     const fresh = yield* run.probe(root, ORCHESTRATE, { action: "status" })
-    expect(fresh.text).not.toContain("ready, not landed")
-    // Its request seven hours old: named first, with its lane and what to do.
+    expect(fresh.text).not.toContain("not landed")
+    // Its request seven hours old: named first as awaiting verify, with its lane and what to do.
     run.files.set(request, { text: `Head: ${head}\n`, at: run.world.now() - 7 * HOUR })
     const late = yield* run.probe(root, ORCHESTRATE, { action: "status" })
-    expect(late.text.split("\n").slice(0, 2)).toEqual(["orchestrate: ready, not landed (1, oldest first):", `- ready, not landed 7 h: billing ${head.slice(0, 9)} ${LANE}`])
+    expect(late.text.split("\n").slice(0, 2)).toEqual(["orchestrate: not landed (1, oldest first):", `- awaiting verify 7 h: billing ${head.slice(0, 9)} ${LANE}`])
     expect(late.text).toContain("dropped r<N> superseded-by <hash>")
     // A lane with commits not on main, still two days, no session in it: the lane-first list names it.
     const orphan = { ...MemoryRifts.clean(ORPHAN, "feat/orphan"), head: "0fa0fa0fa" }

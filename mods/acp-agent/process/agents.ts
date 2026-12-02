@@ -4,7 +4,7 @@
 // stdin and stdout. The client offers no file system and no terminal; it
 // answers agy's permission asks itself (our tool once, anything else
 // rejected) and refuses any other request agy makes. What agy writes to
-// stderr is kept only as its last line, emails masked, for a failure's words.
+// stderr is kept only as its last few lines, emails masked, for a failure's words.
 // Each group is recorded with Groups while it runs, for a reap after a crash.
 import { Deferred, Effect, FileSystem, Layer, Option, Path, Queue, Ref, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
@@ -17,14 +17,16 @@ import {
   type Message,
   modelOf,
   NewSession,
+  LoadedSession,
+  availableOf,
   PermissionAsk,
   permissionAnswer,
   PromptAnswer,
   tierOf,
   Update,
 } from "../acp.ts"
-import { AGENT } from "../home.ts"
-import { AgentFailed, Agents, type Conversation, Groups, NeedsSignIn, type TurnEnd, type Where } from "../service.ts"
+import { AGENT, loginEnv } from "../home.ts"
+import { AgentExited, AgentFailed, Agents, type Conversation, Groups, NeedsSignIn, type TurnEnd, type Where } from "../service.ts"
 
 /**
  * Where agy runs from: its command line, its environment, and `prepare`, which writes the worker's agent and tool into
@@ -40,6 +42,8 @@ const EMAIL = /[\w.+-]+@[\w-]+\.[\w.]+/g
 
 /** agy's words for a home with no sign-in. */
 const SIGNED_OUT = /authentication required/i
+/** How many of agy's last stderr lines a failure's words carry. */
+const STDERR_KEPT = 5
 
 /** Text agy wrote, with any email masked. */
 export const masked = (text: string): string => text.replace(EMAIL, "<email>")
@@ -59,6 +63,7 @@ export const acpArgs = (config: Config, geminiDir: string): ReadonlyArray<string
 ]
 
 const decodeNew = Schema.decodeUnknownEffect(NewSession)
+const decodeLoaded = Schema.decodeUnknownOption(LoadedSession)
 const decodeAnswer = Schema.decodeUnknownOption(PromptAnswer)
 const decodeAsk = Schema.decodeUnknownOption(PermissionAsk)
 const decodeUpdate = Schema.decodeUnknownOption(Schema.Struct({ update: Update }))
@@ -83,7 +88,7 @@ export const layer = (config: Config) =>
         yield* config.prepare(geminiDir).pipe(Effect.provideService(FileSystem.FileSystem, fs), Effect.provideService(Path.Path, path))
         const command = ChildProcess.make(config.argv.slice(0, 1).join(""), [...acpArgs(config, geminiDir)], {
           cwd: where.cwd,
-          env: { ...config.env, HOME: where.home },
+          env: { ...config.env, ...loginEnv(where.home) },
           extendEnv: true,
           detached: true,
           stdin: Stream.fromQueue(outbox).pipe(Stream.encodeText),
@@ -94,18 +99,18 @@ export const layer = (config: Config) =>
         // Kept beyond this server's life, so a server that dies before this scope ends has the group reaped at its next start.
         yield* groups.started(agent.pid)
         yield* Effect.addFinalizer(() => groups.ended(agent.pid))
-        const pending = yield* Ref.make(new Map<string, Deferred.Deferred<Message, AgentFailed>>())
+        const pending = yield* Ref.make(new Map<string, Deferred.Deferred<Message, AgentFailed | AgentExited>>())
         const answerText = yield* Ref.make("")
         // Where the turn on now streams its answer.
         const sink = yield* Ref.make<(delta: string) => Effect.Effect<void>>(() => Effect.void)
-        const lastErr = yield* Ref.make("")
+        const lastErr = yield* Ref.make<ReadonlyArray<string>>([])
         const nextId = yield* Ref.make(1)
 
         const send = (message: Schema.JsonObject) => Queue.offer(outbox, `${encodeLine({ jsonrpc: "2.0", ...message })}\n`)
 
         const request = Effect.fn("AcpAgents.request")(function* (method: string, params: Schema.Json) {
           const id = yield* Ref.getAndUpdate(nextId, (n) => n + 1)
-          const reply = yield* Deferred.make<Message, AgentFailed>()
+          const reply = yield* Deferred.make<Message, AgentFailed | AgentExited>()
           yield* Ref.update(pending, (map) => new Map(map).set(keyOf(id), reply))
           yield* send({ id, method, params })
           return yield* Deferred.await(reply)
@@ -147,13 +152,21 @@ export const layer = (config: Config) =>
               }),
           })
 
+        // What is known of agy's end: its exit code or the signal that ended it, and its last lines on stderr.
         const gone = Effect.gen(function* () {
-          const words = Option.match(Option.liftPredicate(yield* Ref.get(lastErr), (text: string) => text !== ""), {
-            onNone: () => "agy exited",
-            onSome: (text) => `agy exited: ${text}`,
+          const how = yield* agent.exitCode.pipe(
+            Effect.map((code) => `exit code ${code}`),
+            Effect.catch((error) => Effect.succeed(Option.getOrElse(Option.map(Option.fromNullishOr(/signal: '(\w+)'/.exec(String(error))), (match) => `signal ${match[1]}`), () => "no exit status"))),
+            Effect.timeoutOption("2 seconds"),
+            Effect.map(Option.getOrElse(() => "still running, its output closed")),
+          )
+          const said = yield* Ref.get(lastErr)
+          const words = Option.match(Option.liftPredicate(said, (lines) => lines.length > 0), {
+            onNone: () => `agy exited (${how}), with nothing on stderr`,
+            onSome: (lines) => `agy exited (${how}); its last stderr lines: ${lines.join(" | ")}`,
           })
           const waiting = yield* Ref.getAndSet(pending, new Map())
-          yield* Effect.forEach(waiting.values(), (deferred) => Deferred.fail(deferred, failed(words)), { discard: true })
+          yield* Effect.forEach(waiting.values(), (deferred) => Deferred.fail(deferred, new AgentExited({ message: masked(words) })), { discard: true })
         })
 
         yield* agent.stdout.pipe(
@@ -167,7 +180,7 @@ export const layer = (config: Config) =>
         yield* agent.stderr.pipe(
           Stream.decodeText(),
           Stream.splitLines,
-          Stream.runForEach((line) => Ref.set(lastErr, masked(line).slice(0, 400))),
+          Stream.runForEach((line) => Ref.update(lastErr, (kept) => [...kept, masked(line).slice(0, 400)].filter((said) => said.trim() !== "").slice(-STDERR_KEPT))),
           Effect.ignore,
           Effect.forkScoped,
         )
@@ -179,7 +192,7 @@ export const layer = (config: Config) =>
           })
 
         yield* request("initialize", initializeParams).pipe(Effect.flatMap(result))
-        const session = yield* request("session/new", { cwd: where.cwd, mcpServers: [] }).pipe(
+        const fresh = request("session/new", { cwd: where.cwd, mcpServers: [] }).pipe(
           // The login's home has no sign-in agy takes: the login is held for one, which is no failure of the worker's.
           Effect.tap((message) =>
             Effect.when(
@@ -189,7 +202,32 @@ export const layer = (config: Config) =>
           ),
           Effect.flatMap(result),
           Effect.flatMap((said) => decodeNew(said).pipe(Effect.mapError((error) => failed(`agy's session/new answer did not decode: ${error.message}`)))),
+          Effect.map((session) => ({ session, resumed: false })),
         )
+        // A conversation of an agy that ended is loaded again, its history kept (agy replays it; nothing reads that
+        // replay: a prompt's answer starts empty); when agy cannot load it, a new one starts.
+        const { session, resumed } = yield* Option.match(where.resume, {
+          onNone: () => fresh,
+          onSome: (sessionId) =>
+            request("session/load", { sessionId, cwd: where.cwd, mcpServers: [] }).pipe(
+              Effect.flatMap(result),
+              Effect.map((said) => ({ session: { ...Option.getOrElse(decodeLoaded(said), () => ({})), sessionId }, resumed: true })),
+              Effect.catchTag("AgentFailed", () => fresh),
+            ),
+        })
+        const offered = availableOf(session)
+        // The caller's model, on agy's own channel for it; a model agy refuses fails the open with agy's words.
+        const chosen = yield* Option.match(where.model, {
+          onNone: () => Effect.succeed(modelOf(session)),
+          onSome: (modelId) =>
+            Effect.as(
+              request("session/set_model", { sessionId: session.sessionId, modelId }).pipe(
+                Effect.flatMap(result),
+                Effect.mapError((error) => failed(`agy did not take the model ${modelId}: ${error.message}`)),
+              ),
+              modelId,
+            ),
+        })
 
         const prompt = Effect.fn("AcpAgents.prompt")(function* (text: string, onText: (delta: string) => Effect.Effect<void> = () => Effect.void) {
           yield* Ref.set(answerText, "")
@@ -208,7 +246,7 @@ export const layer = (config: Config) =>
 
         const cancel = send({ method: "session/cancel", params: { sessionId: session.sessionId } }).pipe(Effect.asVoid)
 
-        return { conversationId: session.sessionId, model: modelOf(session), tier: tierOf(session), prompt, cancel } satisfies Conversation
+        return { conversationId: session.sessionId, model: chosen, tier: tierOf(session), models: offered, resumed, prompt, cancel } satisfies Conversation
       })
 
       return Agents.of({ open })

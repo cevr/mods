@@ -136,7 +136,7 @@ export default OpenCodeDriver.use(
           writeFileSync(`${out}/${name}.json`, JSON.stringify(frame))
           console.log("screenshot:", yield* ui.screenshot(name))
         })
-      const latchedRow = (frame: string) => frame.split("\n").some((line) => /Check the export +◆──○──○──○  new {5}(?:gpt-sim-model {2})? *\d[\dhms ]* {2}held: rate limit until \d\d:\d\d/.test(line))
+      const latchedRow = (frame: string) => frame.split("\n").some((line) => /Check the export +◆──○──○  implement {2}(?:gpt-sim-model {2})? *\d[\dhms ]* {2}held: rate limit until \d\d:\d\d/.test(line))
 
       yield* ui.submit(ASK)
       // The call answered latched, the parent's turn went on, and the row reads latched.

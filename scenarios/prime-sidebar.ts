@@ -98,7 +98,7 @@ export default OpenCodeDriver.use(
       const running = (frame: string) => frame.includes("◆ 1 subagent")
       // The row once it shows the worker's thought: before its first reasoning lands, it reads `starting`,
       // and a frame saved then (a slow host can) has nothing for the test to read.
-      const row = (frame: string) => frame.split("\n").some((line) => new RegExp(`${WORKER.description}  ●──◆──○──○  build   gpt-sim-model +\\d+s  `).test(line) && line.includes(WORKER.thought))
+      const row = (frame: string) => frame.split("\n").some((line) => new RegExp(`${WORKER.description}  ◆──○──○  implement  gpt-sim-model +\\d+s  `).test(line) && line.includes(WORKER.thought))
       // The sidebar titles the session in its own column, right of the transcript.
       const sidebar = (frame: string) => frame.split("\n").some((line) => line.indexOf(TITLE) >= WIDE.cols - 42)
 

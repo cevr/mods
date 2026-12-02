@@ -64,7 +64,7 @@ describe.skipIf(!fork)("a waiting subagent's wait ends with no notice (OPENCODE_
   test("while its shells run, its row waits and the dock counts it", kept.test(() => {
     expect(dock(frames["waiting-rows"])).toEqual({
       count: "◆ 1 subagent",
-      rows: [expect.stringMatching(/^Run the proof  ●──◆──○──○  build   gpt-sim-model +[\dhms ]+  waits on its shell$/)],
+      rows: [expect.stringMatching(/^Run the proof  ◆──○──○  implement  gpt-sim-model +[\dhms ]+  waits on its shell$/)],
     })
   }))
 
@@ -72,10 +72,10 @@ describe.skipIf(!fork)("a waiting subagent's wait ends with no notice (OPENCODE_
     // One active unit at build, waiting on its shells, with its time; the tab line counts it as the closed dock does.
     expect(panel(frames["waiting-panel"])).toEqual({
       tab: "◆ 1 subagent",
-      rows: [expect.stringMatching(/^Run the proof  ●──◆──○──○  build   gpt-sim-model +[\dhms ]+  waits on its shell$/)],
+      rows: [expect.stringMatching(/^Run the proof  ◆──○──○  implement  gpt-sim-model +[\dhms ]+  waits on its shell$/)],
     })
     // The caret's underline on that row.
-    expect(panelLit).toEqual([expect.stringMatching(/^Run the proof  ●──◆──○──○  build   gpt-sim-model +[\dhms ]+  waits on its shell$/)])
+    expect(panelLit).toEqual([expect.stringMatching(/^Run the proof  ◆──○──○  implement  gpt-sim-model +[\dhms ]+  waits on its shell$/)])
   }))
 
   test("killed through its handle, the proof wait sends no notice: the worker only ever heard of the short shell", kept.test(() => {

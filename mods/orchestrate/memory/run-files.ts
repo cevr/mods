@@ -2,7 +2,21 @@
 // readers are the ones the disk's adapter uses (tools.ts), over these files.
 import { Array as Arr, Clock, Effect, Layer, Option } from "effect"
 import { RunFiles } from "../service.ts"
-import { batchHeadOf, findingsBeside, findingsVerdictOf, holdsVerdict, isBatchPlace, newestRound, newestVerified, requestHeadOf, type UnitFiles, type Verified } from "../tools.ts"
+import {
+  acceptedVerdictAt,
+  batchHeadOf,
+  findingsBeside,
+  findingsVerdictOf,
+  holdsVerdict,
+  isBatchPlace,
+  newestRound,
+  newestVerified,
+  requestHeadOf,
+  verdictsInBatch,
+  type UnitFiles,
+  type UnitVerdictSeen,
+  type Verified,
+} from "../tools.ts"
 
 /** A file: its text and when it was written (epoch ms). */
 export interface File {
@@ -35,6 +49,45 @@ const unitFilesOf = (files: Files, dir: string): UnitFiles => {
   }
 }
 
+/** All verdict observations for `unit` across `runDirs` in the in-memory file map. */
+const verdictsIn = (files: Files, runDirs: ReadonlyArray<string>, unit: string): ReadonlyArray<UnitVerdictSeen> => {
+  const fromBatches = [...files.keys()].flatMap((path) =>
+    Option.match(Arr.findFirst(runDirs, (dir) => path.startsWith(under(dir))), {
+      onNone: (): ReadonlyArray<UnitVerdictSeen> => [],
+      onSome: (run) => {
+        if (!isBatchPlace(path.slice(under(run).length))) return []
+        const findingsPath = findingsBeside(path)
+        return Option.match(Option.all({ batchText: textOf(files, path), findings: fileAt(files, findingsPath) }), {
+          onNone: (): ReadonlyArray<UnitVerdictSeen> => [],
+          onSome: ({ batchText, findings }) => verdictsInBatch(path, batchText, findingsPath, findings.text, findings.at),
+        })
+      },
+    }),
+  )
+  const fromUnit = runDirs.flatMap((runDir) => {
+    const dir = `${under(runDir)}${unit}`
+    return namesIn(files, dir)
+      .filter((name) => /^round-\d+-findings\.md$/.test(name))
+      .flatMap((name) => {
+        const path = `${under(dir)}${name}`
+        return Option.toArray(
+          Option.flatMap(fileAt(files, path), (found) =>
+            Option.map(findingsVerdictOf(found.text), (verdict): UnitVerdictSeen => ({
+              batch: "",
+              batchFile: "",
+              findingsFile: path,
+              unit,
+              head: Option.none(),
+              verdict,
+              at: found.at,
+            })),
+          ),
+        )
+      })
+  })
+  return [...fromBatches, ...fromUnit]
+}
+
 /** The verify a batch file at `path` records, when it sits where a run dir's batch files go and its findings hold a verdict. */
 const verifiedAt = (files: Files, runDirs: ReadonlyArray<string>, path: string): Option.Option<Verified> =>
   Option.flatMap(Arr.findFirst(runDirs, (dir) => path.startsWith(under(dir))), (run) => {
@@ -59,6 +112,8 @@ export const layer = (files: Files) =>
           ).flatMap((dir) => Option.toArray(Option.liftPredicate(dir, () => !dir.slice(prefix.length).includes("/"))).map((found) => unitFilesOf(files, found)))
         }),
       unit: (unitDir) => Effect.sync(() => unitFilesOf(files, unitDir)),
+      verdictAt: (runDirs, unit, head) => Effect.sync(() => acceptedVerdictAt(verdictsIn(files, runDirs, unit), unit, head)),
+      read: (path) => Effect.sync(() => textOf(files, path)),
       write: (path, text) => Effect.map(Clock.currentTimeMillis, (at) => void files.set(path, { text, at })),
       writtenAt: (path) => Effect.sync(() => Option.map(fileAt(files, path), (found) => found.at)),
     }),

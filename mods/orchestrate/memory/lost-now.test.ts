@@ -87,8 +87,10 @@ const alphaIn = (state: string, findings: Option.Option<readonly [string, number
 
 describe("a unit's verifier, read from its run dir", () => {
   effectTest(
-    "in verify with no verdict on its round: named with its verifier",
-    Effect.map(lostFor(alphaIn("verify", Option.none())), (lines) => expect(lines).toEqual(["orchestrate: ready, not landed (1, oldest first):", "- ready, with its verifier: alpha a1a1a1a1a lane gone"])),
+    "in verify with no verdict past threshold: flagged as awaiting verify",
+    Effect.map(lostFor(alphaIn("verify", Option.none())), (lines) =>
+      expect(lines).toEqual(["orchestrate: not landed (1, oldest first):", "- awaiting verify 8 h: alpha a1a1a1a1a lane gone", expect.stringContaining("orchestrate land")]),
+    ),
     hangGuard("in-memory"),
   )
   effectTest(
@@ -97,7 +99,7 @@ describe("a unit's verifier, read from its run dir", () => {
     hangGuard("in-memory"),
   )
   effectTest(
-    "a changes verdict on an earlier round: a later ready round supersedes it",
+    "a changes verdict on an earlier round: a later round (legacy ready read as verify) supersedes it",
     Effect.map(
       lostFor(
         (() => {
@@ -107,15 +109,15 @@ describe("a unit's verifier, read from its run dir", () => {
           return setup
         })(),
       ),
-      (lines) => expect(lines[1]).toBe("- ready, not landed 8 h: alpha a1a1a1a1a lane gone"),
+      (lines) => expect(lines[1]).toBe("- awaiting verify 8 h: alpha a1a1a1a1a lane gone"),
     ),
     hangGuard("in-memory"),
   )
   effectTest(
-    "accepted an hour ago: within the threshold from the verdict; seven hours ago: not landed",
+    "accepted an hour ago: within the threshold from the verdict; seven hours ago: accepted, not landed",
     Effect.gen(function* () {
-      expect(yield* lostFor(alphaIn("ready", Option.some(["accepted", HOUR])))).toEqual([])
-      expect((yield* lostFor(alphaIn("ready", Option.some(["accepted", 7 * HOUR]))))[1]).toBe("- ready, not landed 7 h: alpha a1a1a1a1a lane gone")
+      expect(yield* lostFor(alphaIn("verify", Option.some(["accepted", HOUR])))).toEqual([])
+      expect((yield* lostFor(alphaIn("verify", Option.some(["accepted", 7 * HOUR]))))[1]).toBe("- accepted, not landed 7 h: alpha a1a1a1a1a lane gone")
     }),
     hangGuard("in-memory"),
   )

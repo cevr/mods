@@ -9,6 +9,7 @@ import type { Printable } from "./printable.ts"
 import { hashReasons, type HeadSeen, IDLE_MS, type LaneSeen, type LaneStatus, lostReport, lostText, OnMain, sameCommit, type SessionSeen, type UnitSeen, Verifier } from "./lost.ts"
 import { MainLine, RootHolds, RunFiles, Sessions, StepLog, WorkGit } from "./service.ts"
 import { isInternal, type Lane, lanesOf } from "./tools.ts"
+import { normalizeState } from "./unit-log.ts"
 
 /** The base's lanes as the rift plugin lists them, and the base they were made from (none when unread). */
 export interface Listed {
@@ -20,8 +21,8 @@ export interface Listed {
 /** The default branch's lands read to count those since a hand-back: more than any threshold needs. */
 const LANDS_READ = 50
 
-/** A unit state that waits on the unit's lane: its verifier, an owner, or something blocking it. */
-const WAITS = /^(verify|waiting|blocked)/
+/** A unit state that waits on the unit's lane: an owner, or something blocking it. */
+const WAITS = /^(waiting|blocked)/
 /** A queue item that waits: on the owner or on something else. */
 const QUEUE_WAITS = /^(waiting|needs-you)/
 
@@ -61,12 +62,17 @@ const sessionSeen = (id: string) =>
     return { id, busy: started && Option.isNone(idleSince), idleSince } satisfies SessionSeen
   })
 
-/** The units the tables show ready, or in verify, with their newest request's head; a unit with no head is left out. */
+/** The units the tables show in `verify` (including legacy `ready`), with their newest request's head; a unit with no head is left out. */
 const unitsSeen = (runs: ReadonlyArray<Run>, listed: Listed) =>
   Effect.gen(function* () {
     const files = yield* RunFiles
+    const runDirs = Arr.dedupe(runs.flatMap((run) => Option.toArray(Option.fromUndefinedOr(run.dir))))
     const rows = runs.flatMap((run) =>
-      Option.toArray(Option.fromUndefinedOr(run.dir)).flatMap((dir) => run.units.filter((unit) => /^(ready|verify)\b/.test(unit.state)).map((unit) => ({ dir: `${dir}/${unit.unit}`, row: unit }))),
+      Option.toArray(Option.fromUndefinedOr(run.dir)).flatMap((dir) =>
+        run.units.flatMap((unit) =>
+          Option.toArray(Option.liftPredicate({ dir: `${dir}/${unit.unit}`, row: unit }, () => /^verify\b/.test(normalizeState(unit.state)))),
+        ),
+      ),
     )
     return yield* Effect.forEach(
       rows,
@@ -77,20 +83,18 @@ const unitsSeen = (runs: ReadonlyArray<Run>, listed: Listed) =>
           const request = unit.request.value
           if (Option.isNone(request.head)) return Option.none()
           const requestAt = Option.getOrElse(yield* files.writtenAt(request.path), () => 0)
+          const accepted = yield* files.verdictAt(runDirs, row.unit, request.head.value)
           const answered = Option.filter(unit.findings, (findings) => findings.round === request.round && Option.isSome(findings.verdict))
-          const verifier = yield* Option.match(answered, {
-            // A unit in verify with no verdict on this round waits for its verifier (a deep unit before its merge).
+          const verifier = yield* Option.match(accepted, {
+            onSome: (found) => Effect.succeed<Verifier>(Verifier.cases.Answered.make({ verdict: "accepted", at: found.at })),
             onNone: () =>
-              Effect.succeed(
-                Option.match(Option.liftPredicate(row.state, (state) => /^verify\b/.test(state)), {
-                  onNone: (): Verifier => Verifier.cases.None.make({}),
-                  onSome: (): Verifier => Verifier.cases.Pending.make({}),
-                }),
-              ),
-            onSome: (findings) =>
-              Effect.map(files.writtenAt(findings.path), (at) =>
-                Verifier.cases.Answered.make({ verdict: Option.getOrElse(findings.verdict, () => ""), at: Option.getOrElse(at, () => requestAt) }),
-              ),
+              Option.match(answered, {
+                onNone: () => Effect.succeed<Verifier>(Verifier.cases.None.make({})),
+                onSome: (findings) =>
+                  Effect.map(files.writtenAt(findings.path), (at) =>
+                    Verifier.cases.Answered.make({ verdict: Option.getOrElse(findings.verdict, () => ""), at: Option.getOrElse(at, () => requestAt) }),
+                  ),
+              }),
           })
           return Option.some({
             unit: row.unit,

@@ -6,6 +6,7 @@ import { Fleet } from "../service.ts"
 export interface Asked {
   readonly report: string
   readonly batch: string
+  readonly dotfiles?: string
 }
 
 /**
@@ -23,7 +24,11 @@ export const layer = (
     Fleet.of({
       record: (input) =>
         Effect.sync(() => {
-          const each = { report: Option.getOrElse(input.report, () => ""), batch: input.batch }
+          const dotfiles = Option.flatten(Option.fromUndefinedOr(input.dotfiles))
+          const each: Asked = Option.match(dotfiles, {
+            onNone: () => ({ report: Option.getOrElse(input.report, () => ""), batch: input.batch }),
+            onSome: (sha) => ({ report: Option.getOrElse(input.report, () => ""), batch: input.batch, dotfiles: sha }),
+          })
           asked.push(each)
           return outcome(each)
         }),

@@ -51,7 +51,7 @@ describe.skipIf(!fork)("a worker waiting on its own background shell (OPENCODE_D
     expect(frames["bg-waiting"].join("\n")).toContain("Worker started.")
     // The dock counts it among the working subagents, though the host has it idle.
     expect(frames["bg-waiting"].some((line) => line.includes("◆ 1 subagent"))).toBe(true)
-    expect(rows(frames["bg-waiting"])).toEqual([expect.stringMatching(/^Run the slow check  ●──◆──○──○  build   gpt-sim-model +[\dhms ]+  waits on its shell$/)])
+    expect(rows(frames["bg-waiting"])).toEqual([expect.stringMatching(/^Run the slow check  ◆──○──○  implement  gpt-sim-model +[\dhms ]+  waits on its shell$/)])
   }))
 
   test("the parent hears the waiting line with the shell still running, then the answer the worker wrote after its shell finished", kept.test(() => {
