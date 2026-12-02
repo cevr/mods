@@ -193,7 +193,9 @@ const verifyHeld = (m: Machine, batch: { readonly file: string; readonly name: s
     const table = units.map((each) => `| ${each.unit} | r${each.round} | ${verdict} |`).join("\n")
     yield* fs.writeFileString(findings, `${line}\n\n| Unit | Round | Verdict |\n| --- | --- | --- |\n${table}\n`).pipe(Effect.orDie)
     const tag = `${batch.name}-v`
-    const child = yield* startHeld(m, "verifier", `verifier ${batch.name} r1`, releaseFile(m, tag), line)
+    // The scratch server offers no Opus, which a verifier agent must run on: a worker on the scripted model plays it.
+    // The dock reads the role from the description's first word, as it does for every start.
+    const child = yield* startHeld(m, "worker", `verifier ${batch.name} r1`, releaseFile(m, tag), line)
     return { tag, child }
   })
 
