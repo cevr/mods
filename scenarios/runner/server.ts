@@ -106,6 +106,8 @@ const overrides = (name: string, places: Places, knobs: Knobs, tree: string, bun
     Match.when("kernel", () => ({ waitMs: KERNEL_WAIT_MS })),
     Match.when("acp-agent", () => ({ logins: places.logins, dir: places.acp, bun, ...agyOptions(knobs, tree, bun) })),
     Match.when("wake", () => ({ backstop: "off" })),
+    // Leaf is the fake that approves with notes; the acknowledgment's command is the tree's launcher.
+    Match.when("leaf", () => ({ leaf: `${tree}/opencode/scenarios/fake-leaf-notes.sh`, bun, launcher: `${tree}/opencode/cmd/leaf/open.ts`, intervalMs: 500 })),
     Match.when("orchestrate", () => ({ log: `${places.root}/agents.jsonl` })),
     // The scratch has no Claude login: `anthropic` here is the scripted model (`SIM_OPUS`), placed unpooled.
     Match.when("pool", () => ({ providers: {} })),
