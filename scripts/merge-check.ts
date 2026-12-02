@@ -7,7 +7,9 @@
 //   test itself.
 // A file changes a package only inside a workspace package or a test root's folder (scripts/, testbeds/). A root file
 // (bun.lock, package.json, effect-debt.json, …), a document (`*.md`), tests/ (`bun run accept`) and scenarios/
-// change none: they select no test here. A package.json change is its package's. effect-debt.json runs the debt ratchet.
+// change none: they add no test to `affected`. Changed code anywhere (scenarios/ and tests/ included) still runs the
+// `--changed` run, which finds the tests importing it, and typechecks the root project, which checks it or imports it.
+// A package.json change is its package's. effect-debt.json runs the debt ratchet.
 // The run after the land (`gate.ts --deep`) runs every test and every repo law, and a red is reported, not a block.
 import { Array as Arr, Option } from "effect"
 import { ALL_READS, readMatcher } from "./read-declarations.ts"
@@ -94,11 +96,14 @@ const skipped = (name: string, note: string): LegSpec => ({ name, argv: ["true"]
 
 /** The merge check's legs over the paths changed since `base` (each still on disk or not). */
 export const mergeLegs = (base: string, changed: ReadonlyArray<string>, repo: Repo, tools: Tools): ReadonlyArray<LegSpec> => {
-  const sources = changed.filter((file) => /\.tsx?$/.test(file) && tools.exists(file))
+  const code = changed.filter((file) => /\.tsx?$/.test(file))
+  const sources = code.filter(tools.exists)
   const own = changedPackages(repo.packages, changed)
-  const dirs = new Set(repo.packages.map((each) => each.dir))
-  // A test root's folder outside the workspace packages (scripts, testbeds) is the root project's.
-  const reach = new Set([...own, ...dependents(repo.packages, own)].map((dir) => [".", dir][Number(dirs.has(dir))]!))
+  // A folder with no tsconfig of its own (scripts, scenarios, tests, decider, …) is the root project's. The root project
+  // also checks every package file its own files import, under its own options (noUncheckedIndexedAccess, which no
+  // package sets): so any changed code typechecks the root too. Its check is incremental (`-b`), so this costs little.
+  const projectOf = (file: string) => Option.getOrElse(Arr.findFirst(tools.projects, (project) => project !== "." && (file === project || file.startsWith(`${project}/`))), () => ".")
+  const reach = new Set([...Arr.match(code, { onEmpty: () => [], onNonEmpty: () => ["."] }), ...code.map(projectOf), ...[...dependents(repo.packages, own)].map(projectOf)])
   const projects = tools.projects.filter((project) => reach.has(project))
   const tests = affected(repo, changed).filter(tools.exists)
   const lint = Arr.match(sources, {
@@ -112,11 +117,12 @@ export const mergeLegs = (base: string, changed: ReadonlyArray<string>, repo: Re
   // The acceptance tests (tests/) are `bun run accept`'s: the land names the changed ones, so it is seen that accept owes them.
   const owed = Arr.match(changed.filter((file) => /^tests\/.*\.test\.tsx?$/.test(file)), { onEmpty: () => "", onNonEmpty: (some) => `; accept owes ${some.join(" ")}` })
   const types = Arr.match(projects, {
-    onEmpty: () => skipped("types", "no changed package"),
+    onEmpty: () => skipped("types", "no changed code"),
     onNonEmpty: (some) => ({ name: "types", argv: [...tools.typecheck(some), "--no-pretty"], note: `${some.length} projects` }),
   })
-  const run = Arr.match([...own], {
-    onEmpty: () => skipped("tests", `no changed package${owed}`),
+  // Code outside the packages (scenarios/, tests/) is still what tests import: `--changed` finds them.
+  const run = Arr.match([...own, ...code], {
+    onEmpty: () => skipped("tests", `no changed package or code${owed}`),
     onNonEmpty: () => ({ name: "tests", argv: [tools.bun, "scripts/gate.ts", "--tests", base, ...tests], note: `--changed=${base} + ${tests.length} affected${owed}` }),
   })
   return [lint, debt, types, run]

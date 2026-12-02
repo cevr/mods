@@ -115,7 +115,8 @@ test("the pool panel land (4690871f..dd97f197) selects mods/status, its direct d
     "sim/world.test.ts",
   ])
   const legs = mergeLegs("base", changed, status, { ...tools, projects: [".", "mods/pool", "mods/status", "cmd/status", "cmd/pool", "cmd/orchestrate", "sim", "mods/prime"] })
-  expect(legs.find((leg) => leg.name === "types")?.argv).toEqual(["check", "mods/status", "cmd/status", "cmd/pool", "cmd/orchestrate", "sim", "--no-pretty"])
+  // scenarios/pool.ts is the root project's, and the root project checks the package files it imports.
+  expect(legs.find((leg) => leg.name === "types")?.argv).toEqual(["check", ".", "mods/status", "cmd/status", "cmd/pool", "cmd/orchestrate", "sim", "--no-pretty"])
   expect(legs.find((leg) => leg.name === "tests")?.note).toEndWith("; accept owes tests/pool-fleet.test.ts")
 })
 
@@ -127,4 +128,25 @@ test("the legs typecheck the changed and dependent projects, the root's for a te
   const legs = mergeLegs("base", ["mods/orchestrate/primary.ts", "scripts/daily.ts"], repo, tools)
   expect(legs.find((leg) => leg.name === "types")?.argv).toEqual(["check", ".", "mods/orchestrate", "cmd/orchestrate", "--no-pretty"])
   expect(legs.find((leg) => leg.name === "tests")?.argv).toEqual(["bun", "scripts/gate.ts", "--tests", "base", "cmd/orchestrate/server.test.ts", "mods/orchestrate/sqlite/boundary.test.ts", "scripts/daily.test.ts"])
+})
+
+// Two reds landed on main because their change selected neither leg (2026-12-02): the runner's FAIL line (d6948ad1,
+// scenarios/runner/main.ts) broke scripts/scenario-runner.test.ts, which imports it through the fake set; and
+// scenarios/kept/verify-machine.ts (3667817a) brought mods/subagents/same.ts into the root project, whose
+// noUncheckedIndexedAccess it did not pass. Both plans said "no changed package".
+test("a change to scenarios/ runs the --changed tests and typechecks the root project", () => {
+  const runner = mergeLegs("base", ["scenarios/runner/main.ts"], repo, tools)
+  expect(runner.find((leg) => leg.name === "tests")?.argv).toEqual(["bun", "scripts/gate.ts", "--tests", "base"])
+  expect(runner.find((leg) => leg.name === "types")?.argv).toEqual(["check", ".", "--no-pretty"])
+  const kept = mergeLegs("base", ["scenarios/kept/index.ts", "scenarios/kept/verify-machine.ts"], repo, tools)
+  expect(kept.find((leg) => leg.name === "types")?.argv).toEqual(["check", ".", "--no-pretty"])
+})
+
+test("a package's change typechecks the root project too: the root checks the package files it imports under its own options", () => {
+  expect(mergeLegs("base", ["mods/prime/tui/table.ts"], repo, tools).find((leg) => leg.name === "types")?.argv).toEqual(["check", ".", "mods/prime", "--no-pretty"])
+})
+
+test("a folder with no tsconfig of its own is typechecked in the root project, never dropped", () => {
+  const noDecider = { ...tools, projects: [".", "mods/orchestrate", "cmd/orchestrate", "mods/prime", "sim"] }
+  expect(mergeLegs("base", ["decider/rule.ts"], repo, noDecider).find((leg) => leg.name === "types")?.argv).toEqual(["check", ".", "mods/orchestrate", "--no-pretty"])
 })
