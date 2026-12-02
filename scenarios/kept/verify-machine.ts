@@ -11,7 +11,7 @@
 //   host's client loads on open (`REOPENED_PAGE`), the open one every message since the root began.
 // The lanes' work is committed by the scenario itself; each agent runs the scripted model, held working on a shell
 // that waits for the scenario's release file, then says its hand-back line.
-import { Clock, Config, Effect, FileSystem, Option, Schema } from "effect"
+import { Clock, Effect, FileSystem, Option, Schema } from "effect"
 import { batchUnitsOf, headMatches, laneNote, lanePathOf } from "../../mods/orchestrate/tools.ts"
 import { numberAt } from "../../mods/orchestrate/ledger-store.ts"
 import { decodeDockUnits, DOCK, type DockUnits, landsOf, recordOf, unavailableOf } from "../../decider/dock-record.ts"
@@ -28,7 +28,7 @@ const COVERS = ["mods/orchestrate/", "cmd/orchestrate/", "mods/prime/units.ts", 
 const WIDTH = 140
 /** The messages a TUI opened now holds of a session: the newest page the host's client reads on open (its messagePageLimit). */
 const REOPENED_PAGE = 20
-/** The owner's orchestrate skill, linked into the scratch home: its scripts write and read the units' logs. */
+/** The owner's orchestrate skill, linked into the scratch home before the server starts (`skills`): its scripts write and read the units' logs. */
 const ORCHESTRATE_SKILL = "orchestrate"
 
 /** A session as the server lists it, narrowed to what the dock's family read takes (view.ts `SessionInfo`). */
@@ -106,15 +106,10 @@ const machineOf = (name: string) =>
       for (const [key, value] of [["rift.mergeCheck", "true"], ["rift.gate", "true"], ["rift.focus", "true"]] as const) yield* git(server.project, ["config", key, value])
       const bin = `${server.home}/../bin`
       yield* exec("work init", `${bin}/work`, ["init"], { cwd: server.project, env: { ...env, PATH: `${bin}:/usr/bin:/bin` } })
-      // The orchestrate skill's scripts (log.ts writes a unit's moves, status.ts reads them), read where the owner keeps them.
-      const skills = `${server.home}/.claude/skills`
-      yield* fs.makeDirectory(skills, { recursive: true }).pipe(Effect.orDie)
-      const owner = yield* Config.String("HOME").pipe(Effect.orDie)
-      yield* fs.symlink(`${owner}/.claude/skills/orchestrate`, `${skills}/orchestrate`).pipe(Effect.orDie)
     }
-    // The server learns a skill put in place after it started on its own time (its skills watcher). Until it lists the
-    // skill, a session's step is told the skill only as a "New skills are available" notice between its steps, which
-    // the scripted model takes for its prompt and answers with no hand-back: no agent starts before the server lists it.
+    // The orchestrate skill's scripts (log.ts writes a unit's moves, status.ts reads them) are in the scratch home from
+    // before the server's start (`skills`), which scans them: it lists the skill from its start, so no agent's step is
+    // told of it only by a "New skills are available" notice, which the scripted model would take for its prompt.
     const asked = yield* Clock.currentTimeMillis
     const known = yield* until(server.get("/api/skill"), (text) => text.includes(`"${ORCHESTRATE_SKILL}"`), 60_000)
     const listed = `the server listed the ${ORCHESTRATE_SKILL} skill after ${(yield* Clock.currentTimeMillis) - asked} ms`
@@ -353,6 +348,7 @@ export const verifyDock: Scenario = {
   covers: COVERS,
   always: false,
   server: true,
+  skills: [ORCHESTRATE_SKILL],
   run: Effect.gen(function* () {
     const m = yield* machineOf("dock")
     const checks: Array<readonly [boolean, string]> = []
@@ -439,6 +435,7 @@ export const verifyOrigin: Scenario = {
   covers: COVERS,
   always: false,
   server: true,
+  skills: [ORCHESTRATE_SKILL],
   run: Effect.gen(function* () {
     const m = yield* machineOf("origin")
     const checks: Array<readonly [boolean, string]> = []
@@ -511,6 +508,7 @@ export const ledgerMissing: Scenario = {
   covers: ["mods/orchestrate/process/ledger-store.ts", "mods/orchestrate/ledger/", "cmd/orchestrate/server.ts", "mods/prime/tui/live.tsx", "decider/dock-record.ts", "scenarios/kept/verify-machine.ts"],
   always: false,
   server: true,
+  skills: [ORCHESTRATE_SKILL],
   run: Effect.gen(function* () {
     const m = yield* machineOf("missing")
     const knobs = yield* m.server.knobs
