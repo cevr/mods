@@ -23,7 +23,7 @@ import {
   tierOf,
   Update,
 } from "../acp.ts"
-import { AGENT } from "../home.ts"
+import { AGENT, loginEnv } from "../home.ts"
 import { AgentFailed, Agents, type Conversation, Groups, NeedsSignIn, type TurnEnd, type Where } from "../service.ts"
 
 /**
@@ -83,7 +83,7 @@ export const layer = (config: Config) =>
         yield* config.prepare(geminiDir).pipe(Effect.provideService(FileSystem.FileSystem, fs), Effect.provideService(Path.Path, path))
         const command = ChildProcess.make(config.argv.slice(0, 1).join(""), [...acpArgs(config, geminiDir)], {
           cwd: where.cwd,
-          env: { ...config.env, HOME: where.home },
+          env: { ...config.env, ...loginEnv(where.home) },
           extendEnv: true,
           detached: true,
           stdin: Stream.fromQueue(outbox).pipe(Stream.encodeText),

@@ -1,5 +1,5 @@
 // agy's own command line in one login's home (agy's HOME): its `/usage`, its
-// sign-in and its `/logout`. agy keeps the sign-in in that home itself; nothing
+// sign-in and its `/logout`. agy keeps the sign-in in a file in that home (loginEnv); nothing
 // here reads, moves or prints a token. A home with no sign-in makes agy print
 // "Authentication required", a URL, and a prompt for the code. The usage read
 // takes that as "needs a sign-in" and ends agy at once (agy would otherwise
@@ -12,6 +12,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { readUsage, type Window } from "../logins.ts"
 import { AgyCli, SignInEnd, UsageRead } from "../service.ts"
 import { masked } from "./agents.ts"
+import { loginEnv } from "../home.ts"
 
 /** How long a usage read may take in all. */
 export const USAGE_TIMEOUT = Duration.seconds(45)
@@ -29,7 +30,7 @@ const Status = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ 
 const command = (argv: ReadonlyArray<string>, home: string, args: ReadonlyArray<string>, stdin: ChildProcess.CommandInput) =>
   ChildProcess.make(argv.slice(0, 1).join(""), [...argv.slice(1), ...args], {
     cwd: home,
-    env: { HOME: home, AGY_CLI_DISABLE_AUTO_UPDATE: "1" },
+    env: loginEnv(home),
     extendEnv: true,
     detached: true,
     stdin,
