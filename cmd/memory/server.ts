@@ -21,13 +21,18 @@
  * - `digestChars`: the most characters its note lines take; default 4000 (about 1k tokens).
  * - `host`: the host name a recall reference starts with (`<host>:ses_…/msg_…`); default this machine's short name.
  *
+ * - `retention`: whether passes remove old session trees (./retention.ts); default `RETENTION_ON` (off).
+ * - `retentionDays`: the days a host keeps; default 30. `retentionTrees`: trees a pass removes at most; default 5.
+ * - `retentionEveryMs`: ms between passes; default a minute. `retentionBusy`: running sessions that skip a pass; default 3.
+ *
+ * - `sessions_retention` (./retention.ts): a root's dry run of retention, on or off.
  * - `sessions_search`, `sessions_read` (./recall.ts): the fork's session search and read tools, behind its
  *   `sqlite_fts` flag, narrowed to the caller's scope, masked and capped; a kernel cell reaches them. After a
  *   compaction a session is told in one line that its earlier turns are one call away.
  */
 import { Plugin, Tool } from "@opencode/plugin/effect"
 
-import { Context, Effect, Layer, Schema } from "effect"
+import { Context, Effect, Layer, Option, Schema } from "effect"
 import { LIMITS } from "@dotfiles/opencode-memory/digest"
 import * as Model from "@dotfiles/opencode-memory/model"
 import {
@@ -47,10 +52,13 @@ import {
   SearchInput,
 } from "@dotfiles/opencode-memory/notebook"
 import * as OpenCodeSessions from "@dotfiles/opencode-memory/opencode/sessions"
-import type { MemoryStoreFailed, NoteStore, Sessions, SessionUnreadable } from "@dotfiles/opencode-memory/service"
+import * as OpenCodeRetention from "@dotfiles/opencode-memory/opencode/retention"
+import * as Retention from "@dotfiles/opencode-memory/retention"
+import { type MemoryStoreFailed, type NoteStore, RetentionHost, RetentionLedger, type Sessions, type SessionUnreadable } from "@dotfiles/opencode-memory/service"
 import * as SqliteStore from "@dotfiles/opencode-memory/sqlite/store"
 import { hostname } from "node:os"
 import * as Recall from "./recall.ts"
+import * as RetentionWiring from "./retention.ts"
 
 type SessionID = Parameters<Plugin.Context["session"]["get"]>[0]["sessionID"]
 
@@ -69,25 +77,31 @@ export const Options = Schema.Struct({
   digestNotes: Positive.pipe(withDefault(LIMITS.notes)),
   digestChars: Positive.pipe(withDefault(LIMITS.chars)),
   host: Schema.NonEmptyString.pipe(withDefault(hostname().split(".")[0]?.toLowerCase() || "host")),
+  retention: Schema.Boolean.pipe(withDefault(Retention.RETENTION_ON)),
+  retentionDays: Positive.pipe(withDefault(Retention.RETENTION_DAYS)),
+  retentionTrees: Positive.pipe(withDefault(Retention.TREES_PER_MINUTE)),
+  retentionEveryMs: Positive.pipe(withDefault(Retention.PASS_EVERY_MS)),
+  retentionBusy: Positive.pipe(withDefault(Retention.BUSY_RUNNING)),
 })
 export type Options = typeof Options.Type
 
 /** The outside systems memory runs on. */
-export type Externals = NoteStore | Sessions
+export type Externals = NoteStore | Sessions | RetentionLedger | RetentionHost
 
-/** A host's memory files: the store on the file at a path. */
-export type Files = (path: string) => Layer.Layer<NoteStore, MemoryStoreFailed>
+/** A host's memory files: the store and retention's ledger on the file at a path. */
+export type Files = (path: string) => Layer.Layer<NoteStore | RetentionLedger, MemoryStoreFailed>
 
 /** The outside systems on a host whose memory files are `files`: the memory file the options name, and OpenCode's sessions. */
 export const liveWith =
   (files: Files) =>
   (ctx: Plugin.Context, options: Options): Layer.Layer<Externals, MemoryStoreFailed> =>
-    Layer.merge(
+    Layer.mergeAll(
       files(options.path ?? SqliteStore.defaultPath()),
       OpenCodeSessions.layer(
         (sessionID) => ctx.session.get({ sessionID: idOf(sessionID) }),
         (sessionID, metadata) => ctx.session.update({ sessionID: idOf(sessionID), metadata }),
       ),
+      OpenCodeRetention.fromContext(ctx),
     )
 
 /** The outside systems on this host: its memory file on disk and OpenCode's sessions. */
@@ -112,9 +126,18 @@ export const make = (externals: (ctx: Plugin.Context, options: Options) => Layer
         Effect.orDie,
       )
       const services = yield* Layer.build(
-        Model.layer({ notes: options.digestNotes, chars: options.digestChars }).pipe(Layer.provide(externals(ctx, options))),
+        Model.layer({ notes: options.digestNotes, chars: options.digestChars }).pipe(Layer.provideMerge(externals(ctx, options))),
       ).pipe(Effect.orDie)
       const memory = Context.get(services, Model.MemoryModel)
+      const ledger = Context.get(services, RetentionLedger)
+      const retention = Context.make(RetentionLedger, ledger).pipe(Context.add(RetentionHost, Context.get(services, RetentionHost)))
+      const settings = {
+        on: options.retention,
+        days: options.retentionDays,
+        trees: options.retentionTrees,
+        busy: options.retentionBusy,
+        leaseMs: options.retentionEveryMs * RetentionWiring.LEASE_PASSES,
+      }
 
       yield* ctx.tool.transform((editor) => {
         editor.add({
@@ -142,10 +165,14 @@ export const make = (externals: (ctx: Plugin.Context, options: Options) => Layer
           options: { codemode: false },
           execute: (input, context) => memory.forget(context.sessionID, input).pipe(Effect.map(forgotText), Effect.map(text), Effect.mapError(refused)),
         })
+        editor.add(RetentionWiring.tool(ctx, idOf, settings, retention))
       })
 
+      // Retention: off, no pass runs and nothing is removed (./retention.ts).
+      if (options.retention) yield* Effect.forkScoped(RetentionWiring.loop(settings, options.retentionEveryMs, retention))
+
       // The fork's session search and read, narrowed (./recall.ts): present only while the host's sqlite_fts flag is on.
-      yield* Recall.register(ctx, idOf, options.host)
+      yield* Recall.register(ctx, idOf, options.host, (sessionID) => ledger.removedAt(sessionID).pipe(Effect.orElseSucceed(() => Option.none<number>())))
       yield* Effect.forkScoped(Recall.tellCompacted(ctx, idOf))
 
       // Last in the system prompt, after the instructions, so a session's digest never moves what precedes it. A

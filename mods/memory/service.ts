@@ -3,6 +3,7 @@
 // NoteStore owes is in laws.ts.
 import { Context, type Effect, type Option, Schema } from "effect"
 import type { Bucket, Draft, Note } from "./note.ts"
+import type { Guard, SessionFact, Tree } from "./retention.ts"
 
 /** The store could not be read or written. */
 export class MemoryStoreFailed extends Schema.TaggedError<MemoryStoreFailed>()("MemoryStoreFailed", { message: Schema.String }) {}
@@ -70,3 +71,45 @@ export class Sessions extends Context.Service<
     readonly hold: (sessionID: string, digest: string) => Effect.Effect<void, SessionUnreadable>
   }
 >()("dotfiles-opencode/memory/Sessions") {}
+
+/**
+ * What retention keeps in the memory file (one per host): the lease that lets one copy of the plugin on the host run
+ * passes, the trees it set out to remove, and when each session went, which recall tells.
+ * - `claim` takes the lease for `holder` until `now + ttl` when it is free, lapsed or already its own: whether it did.
+ * - `intend` records a tree about to be removed; `unfinished` answers, by tree, oldest first, its sessions not yet `gone`.
+ * - `gone` marks sessions of intended trees removed at `now`; `removedAt` answers when one went, none for one never
+ *   intended or not yet gone.
+ */
+export class RetentionLedger extends Context.Service<
+  RetentionLedger,
+  {
+    readonly claim: (holder: string, now: number, ttl: number) => Effect.Effect<boolean, MemoryStoreFailed>
+    readonly intend: (tree: Pick<Tree, "root" | "ids">, now: number) => Effect.Effect<void, MemoryStoreFailed>
+    readonly unfinished: Effect.Effect<ReadonlyArray<Pick<Tree, "root" | "ids">>, MemoryStoreFailed>
+    readonly gone: (sessionIDs: ReadonlyArray<string>, now: number) => Effect.Effect<void, MemoryStoreFailed>
+    readonly removedAt: (sessionID: string) => Effect.Effect<Option.Option<number>, MemoryStoreFailed>
+  }
+>()("dotfiles-opencode/memory/RetentionLedger") {}
+
+/** The host could not list its sessions, or refused a removal. */
+export class RetentionHostFailed extends Schema.TaggedError<RetentionHostFailed>()("RetentionHostFailed", { message: Schema.String }) {}
+
+/**
+ * The host as retention reads and changes it.
+ * - `sessions`: every session on the host, in every location.
+ * - `session`: one, read again; none when it is gone.
+ * - `tree`: a root and its descendants as the host has them now; empty when the root is gone.
+ * - `guards`: the markers other plugins keep on the tree's sessions; a source that could not be read guards every one
+ *   (`unread`), a plugin not loaded guards none.
+ * - `remove`: the host's own remove call (the TUI's delete), which takes the session's descendants with it.
+ */
+export class RetentionHost extends Context.Service<
+  RetentionHost,
+  {
+    readonly sessions: Effect.Effect<ReadonlyArray<SessionFact>, RetentionHostFailed>
+    readonly session: (sessionID: string) => Effect.Effect<Option.Option<SessionFact>, RetentionHostFailed>
+    readonly tree: (root: string) => Effect.Effect<ReadonlyArray<SessionFact>, RetentionHostFailed>
+    readonly guards: (tree: Pick<Tree, "root" | "ids">) => Effect.Effect<ReadonlyMap<string, ReadonlyArray<Guard>>>
+    readonly remove: (sessionID: string) => Effect.Effect<void, RetentionHostFailed>
+  }
+>()("dotfiles-opencode/memory/RetentionHost") {}

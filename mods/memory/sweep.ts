@@ -1,0 +1,103 @@
+// Retention's pass and its dry run, through the contracts (service.ts): the rule (retention.ts) decides, the host
+// removes. A pass runs only in the copy of the plugin that holds the host's lease, so one pass a minute runs per
+// host, whatever the servers and locations; it is skipped while the host is busy; it removes at most `trees` trees,
+// each awaited in turn, each read again just before its remove; it records each tree before removing it, so a pass a
+// restart cut short leaves sessions the next pass finds (a lost parent makes its child a root) and marks gone; and an
+// error on one tree is counted, never stops the pass.
+import { Boolean as Bool, Clock, Effect, Option } from "effect"
+import { chosen, cutoffOf, type Guard, guarded, ownGuards, type Preview, previewOf, type SessionFact, staleTrees, Summary, type Tree } from "./retention.ts"
+import { RetentionHost, RetentionLedger } from "./service.ts"
+
+/** The named settings a pass runs on (cmd/memory/server.ts options). */
+export interface Settings {
+  readonly on: boolean
+  readonly days: number
+  /** Trees removed per pass at most. */
+  readonly trees: number
+  /** A pass is skipped while this many sessions run. */
+  readonly busy: number
+  /** How long a pass's lease lasts: past it another copy may take over. */
+  readonly leaseMs: number
+}
+
+/** How many stale trees a pass looks at for each one it may remove: protected ones do not hold the rest up for long. */
+export const LOOKS_PER_TREE = 4
+
+type Outcome = "removed" | "protected" | "failed"
+
+/** A tree read again as the host has it now: still the same sessions, all quiet, none protected of itself. */
+const stillQuiet = (tree: Tree, now: ReadonlyArray<SessionFact>, cutoff: number): boolean =>
+  now.length > 0 &&
+  now.every((session) => tree.ids.includes(session.id) && session.activity < cutoff && ownGuards(session).length === 0)
+
+/** One tree: its markers, read again, recorded, removed by the host, and its sessions that went marked gone. */
+const removeTree = Effect.fn("Retention.removeTree")(function* (tree: Tree, byID: ReadonlyMap<string, SessionFact>, settings: Settings, now: number) {
+  const host = yield* RetentionHost
+  const ledger = yield* RetentionLedger
+  const guards = yield* host.guards(tree)
+  if (guarded(tree, byID, guards)) return "protected" satisfies Outcome
+  // Read again just before the remove: a session used or added since the list keeps its tree.
+  if (!stillQuiet(tree, yield* host.tree(tree.root), cutoffOf(now, settings.days))) return "protected" satisfies Outcome
+  yield* ledger.intend(tree, now)
+  yield* host.remove(tree.root)
+  const left = yield* Effect.forEach(tree.ids, (id) => Effect.map(host.session(id), (found) => ({ id, found })))
+  yield* ledger.gone(left.filter((each) => Option.isNone(each.found)).map((each) => each.id), now)
+  return Bool.match(left.some((each) => Option.isSome(each.found)), { onTrue: (): Outcome => "failed", onFalse: (): Outcome => "removed" })
+})
+
+/** Marks gone the sessions of trees an earlier pass set out to remove that the host no longer has. */
+const settle = Effect.fn("Retention.settle")(function* (now: number) {
+  const host = yield* RetentionHost
+  const ledger = yield* RetentionLedger
+  const ids = (yield* ledger.unfinished).flatMap((tree) => tree.ids)
+  const found = yield* Effect.forEach(ids, (id) => Effect.map(host.session(id), (session) => ({ id, session })), { concurrency: 4 })
+  yield* ledger.gone(found.filter((each) => Option.isNone(each.session)).map((each) => each.id), now)
+})
+
+/** One pass as the copy `holder`: none when another copy holds the lease, else what it did. */
+export const pass = Effect.fn("Retention.pass")(function* (settings: Settings, holder: string) {
+  const ledger = yield* RetentionLedger
+  const host = yield* RetentionHost
+  const now = yield* Clock.currentTimeMillis
+  if (!(yield* ledger.claim(holder, now, settings.leaseMs))) return Option.none<Summary>()
+  const sessions = yield* host.sessions
+  const running = sessions.filter((session) => session.running).length
+  if (running >= settings.busy) return Option.some(Summary.Busy({ busy: running }))
+  yield* settle(now)
+  const stale = staleTrees(sessions, now, settings.days)
+  const byID = new Map(sessions.map((session) => [session.id, session]))
+  const counts = { removedTrees: 0, removedSessions: 0, protectedTrees: 0, failed: 0, looked: 0 }
+  for (const tree of stale) {
+    if (counts.removedTrees >= settings.trees || counts.looked >= settings.trees * LOOKS_PER_TREE) break
+    counts.looked += 1
+    const outcome = yield* removeTree(tree, byID, settings, now).pipe(
+      Effect.catchCause((cause) => Effect.as(Effect.logWarning("memory retention: a tree could not be removed", { cause }), "failed" satisfies Outcome)),
+    )
+    if (outcome === "removed") {
+      counts.removedTrees += 1
+      counts.removedSessions += tree.ids.length
+    }
+    if (outcome === "protected") counts.protectedTrees += 1
+    if (outcome === "failed") counts.failed += 1
+  }
+  return Option.some(
+    Summary.Done({
+      removedTrees: counts.removedTrees,
+      removedSessions: counts.removedSessions,
+      protectedTrees: counts.protectedTrees,
+      failed: counts.failed,
+      waiting: stale.length - counts.looked,
+    }),
+  )
+})
+
+/** The dry run: what a pass with no limit would remove now, every stale tree's markers read. */
+export const preview = Effect.fn("Retention.preview")(function* (settings: Settings) {
+  const host = yield* RetentionHost
+  const now = yield* Clock.currentTimeMillis
+  const sessions = yield* host.sessions
+  const stale = staleTrees(sessions, now, settings.days)
+  const marked = yield* Effect.forEach(stale, (tree) => host.guards(tree), { concurrency: 4 })
+  const guards = new Map<string, ReadonlyArray<Guard>>(marked.flatMap((each) => [...each.entries()]))
+  return previewOf(chosen(sessions, guards, now, settings.days), stale.length, settings.days, settings.on) satisfies Preview
+})

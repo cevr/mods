@@ -3,13 +3,14 @@
  * namespace `opencode.session`), taken out of the catalog and offered again as sessions_search and sessions_read,
  * which a kernel cell reaches as `tools.sessions_search` and `tools.sessions_read`. Each call reads the caller's and
  * the target's sessions (`ctx.session.get`, up the parents) for the scope rule, runs the fork's own `execute`, and
- * returns its answer narrowed, masked and capped. With the flag off the fork offers neither tool, and neither does
- * this. After a compaction a session that has sessions_read is told, in one line, that its earlier turns are one
- * call away.
+ * returns its answer narrowed, masked and capped; a read of a session retention removed says so, and when. With the
+ * flag off the fork offers neither tool, and neither does this. After a compaction a session that has sessions_read
+ * is told, in one line, that its earlier turns are one call away.
  */
 import { Plugin, Tool } from "@opencode/plugin/effect"
 import { Array as Arr, Boolean as Bool, Effect, Option, Schema, Stream } from "effect"
 import * as Recall from "@dotfiles/opencode-memory/recall"
+import * as Retention from "@dotfiles/opencode-memory/retention"
 
 type Info = Tool.Info & { readonly id: string }
 type Editor = Parameters<Parameters<Plugin.Context["tool"]["transform"]>[0]>[0]
@@ -125,8 +126,23 @@ const lastCheckpoint = Effect.fn("Recall.lastCheckpoint")(function* (fork: Info,
   return Option.none<string>()
 })
 
+/** When retention removed a session (the ledger's `removedAt`); none for one it did not. */
+export type RemovedAt = (sessionID: string) => Effect.Effect<Option.Option<number>>
+
+/** A target the host no longer has that retention removed: why, in place of the scope rule's refusal. */
+const removedTarget = (ctx: Plugin.Context, idOf: IdOf, removed: RemovedAt, sessionID: string) =>
+  Effect.flatMap(nodeOf(ctx, idOf, sessionID), (node) =>
+    Option.match(node, {
+      onSome: () => Effect.void,
+      onNone: () =>
+        Effect.flatMap(removed(sessionID), (at) =>
+          Option.match(at, { onNone: () => Effect.void, onSome: (when) => Effect.fail(failure(Retention.removedText(sessionID, when))) }),
+        ),
+    }),
+  )
+
 /** The read tool over the fork's `read`. */
-const readTool = (ctx: Plugin.Context, idOf: IdOf, host: string, fork: Info): Tool.Info => ({
+const readTool = (ctx: Plugin.Context, idOf: IdOf, host: string, fork: Info, removed: RemovedAt): Tool.Info => ({
   name: Recall.SESSIONS_READ,
   description: Recall.READ_DESCRIPTION,
   input: Recall.ReadInput,
@@ -137,6 +153,7 @@ const readTool = (ctx: Plugin.Context, idOf: IdOf, host: string, fork: Info): To
       const caller = yield* callerOf(ctx, idOf, context.sessionID)
       const target = Recall.readTarget(caller.id, host, input)
       if (Recall.Target.$is("Refused")(target)) return yield* failure(target.reason)
+      yield* removedTarget(ctx, idOf, removed, target.sessionID)
       const grant = yield* grantFor(ctx, idOf, caller, target.sessionID, input.all === true)
       yield* refuse(grant)
       const checkpoint = yield* Bool.match(target.bare, { onTrue: () => lastCheckpoint(fork, target.sessionID, context), onFalse: () => Effect.succeedNone })
@@ -154,7 +171,7 @@ const forkTool = (editor: Editor, name: string): Option.Option<Info> =>
   Arr.findFirst(editor.list(), (tool) => tool.name === name && tool.options?.namespace === FORK_NAMESPACE)
 
 /** Takes the fork's two tools out of the catalog and adds sessions_search and sessions_read in their place. */
-export const register = (ctx: Plugin.Context, idOf: IdOf, host: string) =>
+export const register = (ctx: Plugin.Context, idOf: IdOf, host: string, removed: RemovedAt) =>
   ctx.tool.transform((editor) => {
     const search = forkTool(editor, "search")
     const read = forkTool(editor, "read")
@@ -162,7 +179,7 @@ export const register = (ctx: Plugin.Context, idOf: IdOf, host: string) =>
     editor.remove(search.value.id)
     editor.remove(read.value.id)
     editor.add(searchTool(ctx, idOf, host, search.value))
-    editor.add(readTool(ctx, idOf, host, read.value))
+    editor.add(readTool(ctx, idOf, host, read.value, removed))
   })
 
 /** After each compaction, a session offered sessions_read is told its earlier turns are one call away. */

@@ -3,11 +3,12 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Effect } from "effect"
-import { noteStoreLaws } from "../laws.ts"
+import { noteStoreLaws, retentionLedgerLaws } from "../laws.ts"
 import { NoteStore } from "../service.ts"
 import { defaultPath, layer } from "./store.ts"
 
 noteStoreLaws("the SQLite store", () => layer(":memory:"))
+retentionLedgerLaws("the SQLite store", () => layer(":memory:"))
 
 test("the default file is under XDG_STATE_HOME, else ~/.local/state", () => {
   expect(defaultPath({ XDG_STATE_HOME: "/state" })).toBe("/state/opencode-memory/memory.db")

@@ -1,14 +1,15 @@
 // NoteStore over one SQLite file per host (bun:sqlite): the notes, a full-text
 // index over their text and tags (FTS5, porter stemming, kept by triggers), and
-// each session's digest. WAL and a busy timeout let every OpenCode server on
+// each session's digest, and retention's ledger (ledger.ts). WAL and a busy timeout let every OpenCode server on
 // the host, each copy of the plugin and the CLI share the file.
 import { Database } from "bun:sqlite"
 import { mkdirSync } from "node:fs"
 import * as TuiDirs from "@dotfiles/decider/tui-dirs"
 import { dirname, join } from "node:path"
-import { Effect, Layer, Option } from "effect"
+import { Context, Effect, Layer, Option } from "effect"
 import type { Bucket, Note } from "../note.ts"
-import { MemoryStoreFailed, NoteStore, type Reading } from "../service.ts"
+import { MemoryStoreFailed, NoteStore, type Reading, RetentionLedger } from "../service.ts"
+import * as Ledger from "./ledger.ts"
 
 /** The host's memory file: `$XDG_STATE_HOME/opencode-memory/memory.db`, `~/.local/state` when unset. */
 export const defaultPath = (env: Readonly<Record<string, string | undefined>> = process.env): string =>
@@ -162,7 +163,7 @@ export const open = (path: string) =>
       try: () => {
         if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true })
         const db = new Database(path, { create: true, strict: true })
-        for (const statement of SCHEMA) db.run(statement)
+        for (const statement of [...SCHEMA, ...Ledger.LEDGER_SCHEMA]) db.run(statement)
         return db
       },
       catch: (cause) => new MemoryStoreFailed({ message: `open ${path}: ${messageOf(cause)}` }),
@@ -170,5 +171,8 @@ export const open = (path: string) =>
     (db) => Effect.sync(() => db.close()),
   )
 
-/** The store on the file at `path`, open for the layer's life. */
-export const layer = (path: string) => Layer.effect(NoteStore, Effect.map(open(path), make))
+/** The notes and retention's ledger on one open database. */
+export const services = (db: Database) => Context.make(NoteStore, make(db)).pipe(Context.add(RetentionLedger, Ledger.make(db)))
+
+/** The store and retention's ledger on the file at `path`, open for the layer's life. */
+export const layer = (path: string) => Layer.effectContext(Effect.map(open(path), services))
