@@ -108,7 +108,11 @@ export interface Week {
  * The pool's even weekly line (working time, with the Sabbath reserve) over the logins' weeks: the labels on or
  * under it, and when one ahead of it is back on it. The pool's own (opencode/pool.ts); a test's in memory/.
  */
-export type Pace = (weeks: ReadonlyArray<Week>, now: number) => { readonly eligible: ReadonlyArray<string>; readonly retryAt: Option.Option<number> }
+export type Pace = (weeks: ReadonlyArray<Week>, now: number) => {
+  /** The labels on or under the line, the one furthest under it first. */
+  readonly eligible: ReadonlyArray<string>
+  readonly retryAt: Option.Option<number>
+}
 
 /** A share used, in the pool's words: `23% used of 100%`. */
 const used = (share: number) => `${Math.round(share * 100)}% used of 100%`
@@ -129,6 +133,9 @@ const fullUntil = (login: Login, now: number): Option.Option<number> => {
   const until = [...full, ...Option.toArray(login.exhaustedUntil)].filter((at) => at > now)
   return Arr.match(until, { onEmpty: () => Option.none(), onNonEmpty: (all) => Option.some(Math.max(...all)) })
 }
+
+/** Whether the login's usage is known now: read, and its last read did not fail since. */
+const fresh = (login: Login) => Option.isSome(login.reading) && Option.isNone(login.notRead)
 
 /** The login's weekly window, when one was read with a reset. */
 const weekOf = (login: Login): Option.Option<Week> =>
@@ -158,18 +165,23 @@ export const place = (all: ReadonlyArray<Login>, now: number, pace: Pace): Place
     const until = Math.min(...signedIn.flatMap((login) => Option.toArray(fullUntil(login, now))))
     return held("quota", `every signed-in agy login has used its quota; the first refreshes ${formatNotificationTime(until)}.`, Option.some(until))
   }
-  // Unknown weeks are never held for it; known ones go when they are on or under the even line.
-  const cycles = open.flatMap((login) => Option.toArray(weekOf(login)))
-  const paced = pace(cycles, now)
-  const eligible = open.filter((login) => Option.isNone(weekOf(login)) || paced.eligible.includes(login.label))
+  // A login read fresh goes when its week is on or under the even line (or it has no weekly window). One whose usage
+  // is not known now (never read, or its last read failed) is never held for it, but goes only when no login read
+  // fresh has room: the pace's own logins first, as the pool's even line spends an Anthropic week.
+  const read = open.filter(fresh)
+  const paced = pace(read.flatMap((login) => Option.toArray(weekOf(login))), now)
+  const roomy = read.filter((login) => Option.isNone(weekOf(login)) || paced.eligible.includes(login.label))
+  const unknown = open.filter((login) => !fresh(login))
+  const eligible = Arr.match(roomy, { onEmpty: () => unknown, onNonEmpty: (some) => some })
   if (eligible.length === 0) {
     const until = Option.getOrElse(paced.retryAt, () => now + SIGN_IN_RECHECK_MS)
     return held("pace", `every open agy login is ahead of its even weekly pace; one is back on it ${formatNotificationTime(until)}.`, Option.some(until))
   }
-  const weekUsed = (login: Login) => Option.getOrElse(Option.map(weekOf(login), (week) => week.used), () => 0)
+  // The pace's order (furthest under the line first), a login with no weekly window after those; then the fewest running.
+  const rank = (login: Login) => Option.getOrElse(Arr.findFirstIndex(paced.eligible, (label) => label === login.label), () => paced.eligible.length)
   const best = Arr.sort(
     eligible,
-    Order.combineAll([Order.mapInput(Order.Number, weekUsed), Order.mapInput(Order.Number, (login: Login) => login.running), Order.mapInput(Order.String, (login: Login) => login.label)]),
+    Order.combineAll([Order.mapInput(Order.Number, rank), Order.mapInput(Order.Number, (login: Login) => login.running), Order.mapInput(Order.String, (login: Login) => login.label)]),
   )
   return Option.match(Arr.head(best), {
     onNone: () => held("no-login", "no agy login is open.", Option.none()),

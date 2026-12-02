@@ -6,10 +6,10 @@
 // effort: a pool that is off or failing changes nothing here. The logins' weeks
 // are paced on the pool's own even weekly line (`paceLayer`).
 import type { Plugin } from "@opencode/plugin/effect"
-import { Effect, Layer } from "effect"
+import { Array as Arr, Effect, Layer, Option, Order } from "effect"
 import type { RpcRequest } from "@dotfiles/opencode-pool/antigravity/wiring"
 import { POOL_STATUS } from "@dotfiles/opencode-pool/status"
-import { weeklyPace } from "@dotfiles/opencode-pool/weekly-pace"
+import { lineOf, weeklyPace } from "@dotfiles/opencode-pool/weekly-pace"
 import type { Pace } from "../logins.ts"
 import { EvenPace, PoolQuota } from "../service.ts"
 
@@ -17,7 +17,13 @@ import { EvenPace, PoolQuota } from "../service.ts"
 export const POOL_AGENT = "acp_agent"
 
 /** The pool's even weekly line, as it paces an Anthropic login's week (working time, the Sabbath reserve), with nothing charged ahead. */
-export const evenPace: Pace = (weeks, now) => weeklyPace(weeks, now, 0)
+/** The weeks on or under the line, the one furthest under it (the most room on its own line) first. */
+export const evenPace: Pace = (weeks, now) => {
+  const paced = weeklyPace(weeks, now, 0)
+  const room = new Map(weeks.map((week) => [week.credentialID, lineOf(week.resetAt, now) - week.used]))
+  const roomOf = (credentialID: string) => Option.getOrElse(Option.fromUndefinedOr(room.get(credentialID)), () => 0)
+  return { eligible: Arr.sort(paced.eligible, Order.flip(Order.mapInput(Order.Number, roomOf))), retryAt: paced.retryAt }
+}
 export const paceLayer = Layer.succeed(EvenPace, EvenPace.of({ pace: evenPace }))
 
 export const layer = (ctx: Plugin.Context) => {

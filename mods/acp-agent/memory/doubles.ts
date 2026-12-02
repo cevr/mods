@@ -2,7 +2,8 @@
 // answers each prompt with the next scripted turn end, a cell that echoes,
 // sessions and a pool that record what they were told, and a usage record
 // in a Ref.
-import { Array as Arr, Effect, Layer, Option, Ref } from "effect"
+import { Array as Arr, Effect, Layer, Option, Order, Ref } from "effect"
+import type { Week } from "../logins.ts"
 import { AgyCli, type SharedReading, UsageShare, Agents, Cells, type Delivery, EvenPace, Groups, LoginHomes, NeedsSignIn, PoolQuota, Sessions, SignInEnd, type TurnEnd, UsageLog, UsageRead } from "../service.ts"
 import type { Quota, Turn } from "../usage.ts"
 import { Said } from "../acp.ts"
@@ -179,8 +180,11 @@ export const around = (seen: Seen) => {
       signOut: () => Effect.succeed(true),
     }),
   )
-  // Every week is on the even line (logins.test.ts holds the pace law; opencode/pool.test.ts the pool's line).
-  const even = Layer.succeed(EvenPace, EvenPace.of({ pace: (weeks) => ({ eligible: weeks.map((week) => week.credentialID), retryAt: Option.none() }) }))
+  // Every week is on the even line, the least used furthest under it (logins.test.ts holds the pace law; opencode/pool.test.ts the pool's line).
+  const even = Layer.succeed(
+    EvenPace,
+    EvenPace.of({ pace: (weeks) => ({ eligible: Arr.sort(weeks, Order.mapInput(Order.Number, (week: Week) => week.used)).map((week) => week.credentialID), retryAt: Option.none() }) }),
+  )
   return Layer.mergeAll(cells, sessions, pool, usage, groups, homes, cli, even, memoryShare(seen))
 }
 
