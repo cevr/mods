@@ -92,7 +92,7 @@ const keep = (dir: string, serverRoot: string, dest: string, server: Option.Opti
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const errors: Array<string> = []
-    const noted = (what: string) => (cause: unknown) => Effect.sync(() => void errors.push(`${what}: ${String(cause).slice(0, 400)}`))
+    const noted = (what: string) => (cause: unknown) => Effect.sync(() => void errors.push(`${what}: ${Match.value(cause).pipe(Match.when(Match.instanceOf(ScenarioFailed), (failed) => `${failed.step}: ${failed.reason}`), Match.orElse(String)).slice(0, 400)}`))
     const copy = (from: string, to: string) =>
       Effect.flatMap(fs.exists(from), (there) =>
         Effect.when(
@@ -109,7 +109,7 @@ const keep = (dir: string, serverRoot: string, dest: string, server: Option.Opti
         yield* fs.writeFileString(`${dest}/sessions.json`, listed)
         const ids = Option.getOrElse(Option.map(decodeSessionIds(listed), (read) => read.data.map((each) => each.id)), () => [])
         yield* Effect.forEach(ids, (id) =>
-          up.get(`/api/session/${id}/message?limit=1000`).pipe(
+          up.get(`/api/session/${id}/message?limit=200`).pipe(
             Effect.flatMap((text) => fs.writeFileString(`${dest}/sessions/${id}.json`, text)),
             Effect.catch(noted(`session ${id}`)),
           ),
