@@ -897,7 +897,8 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
               ),
             ),
             Effect.asVoid,
-            Effect.catchCause((cause) => Effect.logWarning("orchestrate: the dock record was not written", Cause.pretty(cause))),
+            Effect.mapError(() => printable("its session could not be read or updated")),
+            Effect.catchCause((cause) => warnRecord(printable("orchestrate: the dock record was not written"), failureText(cause))),
           ),
         )
       const recordFailure = (cause: Cause.Cause<Printable>) => Effect.fail(failureText(cause))

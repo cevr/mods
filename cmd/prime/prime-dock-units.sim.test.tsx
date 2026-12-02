@@ -6,7 +6,9 @@
 // (each a unit of its own, named by its description), one more that finishes and a fourth unit's implementor that
 // finishes, then lands the third unit's lane from a kernel cell, as an orchestrator does (it is offered only the
 // kernel): the cell's record of its `work` land, kept by the kernel's own journal (mods/kernel/operations.ts), names
-// the workspace it pushed. The fourth unit's lane lands through a direct orchestrate call. The dock then reads one row
+// the workspace it pushed. The fourth unit's lane lands through a direct orchestrate call. The orchestrate plugin
+// records both lands in the root's dock record (decider/dock-record.ts, played here as the server tells it), which
+// the dock reads them from. The dock then reads one row
 // per unit: its name,
 // its track with its stage's diamond in its stage's column, its stage and `×2` for the unit two agents work; the landed
 // units and the finished worker (no lane: done) hide, counted neither in the tab line nor in `+N more`, until ctrl+o (named on the hint line only while the dock holds the
@@ -14,6 +16,7 @@
 // ctrl+o at its row limit and every tab; focus is an underline on the row's name, no ground; no `queued` anywhere;
 // with no subagent the dock's line is not drawn.
 import { Effect, Option, Schema } from "effect"
+import { DockChange, metadataWith } from "../../decider/dock-record.ts"
 import { journal } from "../../mods/kernel/operations.ts"
 import * as App from "../../sim-tui/app.ts"
 import { called, MODEL_REF, type Model, stall, subagent, text } from "../../sim-tui/server.ts"
@@ -110,6 +113,7 @@ const play = (seed: number) =>
       // The three that finish hide at once (no live agent), so the count tells they ended: 9 agents still work.
       yield* tui.until("the units run", (frame) => has(STARTED)(frame) && has("writing the law")(frame) && has("◆ 9 subagents")(frame))
       yield* landCell
+      tui.server.updateMetadata(tui.sessionID, (metadata, at) => metadataWith(metadata, DockChange.cases.Landed.make({ lands: [{ path: LANE, at }, { path: DIRECT, at }] })))
       yield* tui.type(LAND)
       yield* tui.press({ name: "enter" })
       yield* tui.until("the retired unit landed", (frame) => has(LANDED)(frame) && !has("retired-unit")(frame) && !has("direct-unit")(frame))
