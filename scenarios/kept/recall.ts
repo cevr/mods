@@ -10,7 +10,7 @@ const MARKER = "RECALL_MARKER_Q7"
 
 export const recall: Scenario = {
   name: "recall",
-  covers: ["mods/memory/", "cmd/memory/", "decider/redact.ts"],
+  covers: ["mods/memory/", "cmd/memory/", "decider/redact.ts", "scripts/agents.ts", "mods/orchestrate/agents.json"],
   always: false,
   server: true,
   run: Effect.gen(function* () {
@@ -36,7 +36,7 @@ export const recall: Scenario = {
       [compacted.held, "a forced compaction ran and the root was told its earlier turns are one call away"],
       [ref.test(answer), `sessions_read() after it returned the marker's turn verbatim with its reference (${answer.slice(0, 300)})`],
       [siblingID.startsWith("ses_") && askerID.startsWith("ses_"), `two subagents started (${siblingID}, ${askerID})`],
-      [peeked.startsWith("ERR") && peeked.includes("orchestrator"), `a subagent asking for its sibling's session is refused (${peeked.slice(0, 200)})`],
+      [peeked.startsWith("ERR") && peeked.includes("outside your own session") && peeked.includes("orchestrator"), `a subagent asking for its sibling's session is refused (${peeked.slice(0, 200)})`],
     ])
   }),
 }
