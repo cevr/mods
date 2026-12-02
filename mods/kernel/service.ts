@@ -6,7 +6,7 @@ import { Context, type Effect, type Option, Schema, type Stream } from "effect"
 import type { FileTooLarge, FileUnreadable } from "./attachment.ts"
 import type { CellTimeState } from "./cell-time.ts"
 import type { CacheTime, RunningChild } from "./status.ts"
-import type { CallState, CutReason, Evaluation, Json, Listing, MapRecord, Snapshot, SnapshotBinding } from "./frame.ts"
+import type { CallState, CutReason, Evaluation, Json, Listing, MapRecord, Snapshot, SnapshotBinding, Withheld } from "./frame.ts"
 import type { CutMark, Operation } from "./operations.ts"
 import type { KernelSessionId } from "./session.ts"
 import type { CallFailed, Rule } from "./tools.ts"
@@ -51,6 +51,8 @@ export interface How {
 export interface Cell {
   readonly source: string
   readonly tools: ReadonlyArray<Listing>
+  /** The tools withheld from the cell's agent, with their reasons (frame.ts `Withheld`). */
+  readonly withheld?: ReadonlyArray<Withheld>
   readonly call: (name: string, input: Json, how: How) => Effect.Effect<Answer, CallFailed>
   /** An automation's cell: no session waits on it, so it is never cut and a call's unfinished answer is only its value. */
   readonly automation?: boolean
@@ -232,6 +234,8 @@ export type HandleAction = (typeof HANDLE_ACTIONS)[number]
 /** The tools one cell may call: what `tools.list()` shows, and the call itself. */
 export interface CellTools {
   readonly listing: ReadonlyArray<Listing>
+  /** The tools the agent's rules withhold, each with the reason it states: a cell naming one is told it. */
+  readonly withheld: ReadonlyArray<Withheld>
   readonly call: (id: string, input: Json, how?: How) => Effect.Effect<Json, CallFailed>
   /** The cell was cut: the calls still running are marked in the call's record (operations.ts `Journal.cut`). */
   readonly cut?: (marks: ReadonlyArray<CutMark>) => Effect.Effect<void>

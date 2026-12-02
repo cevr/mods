@@ -147,6 +147,8 @@ export const COMMANDS: ReadonlyArray<Command> = [
   },
   // Its one real command calls an image provider: usage alone.
   { path: "cmd/image/run.ts", packages: ["effect"], probes: [{ args: [], exit: 2, says: "usage: bun run.ts <request file>" }] },
+  // The Leaf review launcher a terminal runs; it opens Leaf only for a staged review: usage alone.
+  { path: "cmd/leaf/open.ts", packages: ["effect", "@effect/platform-bun"], probes: [{ args: [], exit: 2, says: "leaf review: usage: open.ts <review id>" }] },
   {
     path: "cmd/mail/pair.ts",
     packages: ["effect"],
@@ -240,6 +242,8 @@ export const SERVER_PLUGINS: ReadonlyArray<string> = [
   "auto-title",
   "mail",
   "questions",
+  // Leaf reviews: the leaf_review_plan and leaf_review_changes tools and the reconciler that delivers the verdict.
+  "leaf",
   "wake",
   "image",
   "skills",

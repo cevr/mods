@@ -106,6 +106,8 @@ const overrides = (name: string, places: Places, knobs: Knobs, tree: string, bun
     Match.when("kernel", () => ({ waitMs: KERNEL_WAIT_MS })),
     Match.when("acp-agent", () => ({ logins: places.logins, dir: places.acp, bun, ...agyOptions(knobs, tree, bun) })),
     Match.when("wake", () => ({ backstop: "off" })),
+    // Leaf is the fake that approves with notes; the acknowledgment's command is the tree's launcher.
+    Match.when("leaf", () => ({ leaf: `${tree}/opencode/scenarios/fake-leaf-notes.sh`, bun, launcher: `${tree}/opencode/cmd/leaf/open.ts`, intervalMs: 500 })),
     Match.when("orchestrate", () => ({ log: `${places.root}/agents.jsonl` })),
     // The scratch has no Claude login: `anthropic` here is the scripted model (`SIM_OPUS`), placed unpooled.
     Match.when("pool", () => ({ providers: {} })),
@@ -220,8 +222,22 @@ export const exec = (step: string, command: string, args: ReadonlyArray<string>,
     return out
   }).pipe(Effect.scoped, Effect.mapError(failed(step)))
 
-/** The scratch home and project, once per run. */
-const prepare = Effect.fn("scenarios.prepare")(function* (places: Places, built: Built, modelPort: number, work: Option.Option<string>) {
+/** The skills a run's scenarios need: the owner's home they are read from, and their folder names. */
+export interface Skills {
+  readonly owner: string
+  readonly names: ReadonlyArray<string>
+}
+
+/** Links each of `skills` from the owner's ~/.claude/skills into the scratch home's, where the server's start scans. */
+export const linkSkills = Effect.fn("scenarios.linkSkills")(function* (home: string, skills: Skills) {
+  const fs = yield* FileSystem.FileSystem
+  const into = `${home}/.claude/skills`
+  yield* fs.makeDirectory(into, { recursive: true })
+  yield* Effect.forEach(skills.names, (name) => fs.symlink(`${skills.owner}/.claude/skills/${name}`, `${into}/${name}`), { discard: true })
+})
+
+/** The scratch home and project, once per run: the skills the run needs are in place before the server's first start. */
+const prepare = Effect.fn("scenarios.prepare")(function* (places: Places, built: Built, modelPort: number, work: Option.Option<string>, skills: Skills) {
   const fs = yield* FileSystem.FileSystem
   yield* Effect.forEach([places.home, places.project, places.bin, places.acp, `${places.root}/tmp`, `${places.root}/bun-cache`], (dir) => fs.makeDirectory(dir, { recursive: true }), { discard: true })
   yield* fs.symlink(built.bun, `${places.bin}/bun`)
@@ -237,6 +253,7 @@ const prepare = Effect.fn("scenarios.prepare")(function* (places: Places, built:
   yield* exec("project", "git", ["init", "-q", "-b", "main"], { cwd: places.project, env })
   yield* exec("project", "git", ["add", "-A"], { cwd: places.project, env })
   yield* exec("project", "git", ["commit", "-qm", "init"], { cwd: places.project, env })
+  yield* linkSkills(places.home, skills)
 }, Effect.mapError(failed("prepare")))
 
 /** The agy logins folder for `knobs`: one login, `main` (signed in as the fake agy keeps it: a marker in its gemini dir), or none. */
@@ -264,13 +281,13 @@ const readLogs = (places: Places) =>
   })
 
 /** Starts the build once and serves the scenarios; the run's scope stops it. */
-export const startServer = Effect.fn("scenarios.startServer")(function* (built: Built, places: Places, work: Option.Option<string>) {
+export const startServer = Effect.fn("scenarios.startServer")(function* (built: Built, places: Places, work: Option.Option<string>, skills: Skills) {
   const fs = yield* FileSystem.FileSystem
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
   const client = yield* HttpClient.HttpClient
   const outer = yield* Effect.scope
   const modelPort = yield* modelServer
-  yield* prepare(places, built, modelPort, work)
+  yield* prepare(places, built, modelPort, work, skills)
   const port = yield* freePort(modelPort).pipe(Effect.mapError(failed("port")))
   const password = Base64.encode(`scratch-${port}-${modelPort}`)
   const auth = `Basic ${Base64.encode(`opencode:${password}`)}`
