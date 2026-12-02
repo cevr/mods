@@ -33,6 +33,8 @@ export interface Seen {
   readonly signedInAt: Ref.Ref<ReadonlyMap<string, number>>
   /** The usage share's readings, by label. */
   readonly shared: Ref.Ref<ReadonlyMap<string, SharedReading>>
+  /** Each session's note as it stands, by session. */
+  readonly notes: Ref.Ref<ReadonlyMap<string, string>>
 }
 
 export const makeSeen = Effect.gen(function* () {
@@ -51,6 +53,7 @@ export const makeSeen = Effect.gen(function* () {
     lane: yield* Ref.make("/lane"),
   signedInAt: yield* Ref.make<ReadonlyMap<string, number>>(new Map()),
   shared: yield* Ref.make<ReadonlyMap<string, SharedReading>>(new Map()),
+    notes: yield* Ref.make<ReadonlyMap<string, string>>(new Map()),
   }
   return seen
 })
@@ -120,6 +123,12 @@ export const around = (seen: Seen) => {
     Sessions.of({
       info: (sessionID) => Effect.map(Ref.get(seen.lane), (directory) => ({ directory, title: `child ${sessionID}` })),
       runsOn: () => Effect.void,
+      note: (sessionID, note) =>
+        Ref.modify(seen.notes, (all) => {
+          const next = new Map(all)
+          Option.match(note, { onNone: () => next.delete(sessionID), onSome: (line) => next.set(sessionID, line) })
+          return [all.get(sessionID) !== next.get(sessionID), next]
+        }),
     }),
   )
   const pool = Layer.succeed(

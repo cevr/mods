@@ -61,6 +61,8 @@ export const Observation = Schema.Struct({
   started: Schema.optionalKey(Point),
   phase: Phase,
   diagnostic: Schema.optionalKey(Diagnostic),
+  /** The note the plugin running the child left on its session (decider/child-note.ts), as it stands at this read. */
+  note: Schema.optionalKey(Schema.String),
   /** Reserved: this observer never populates a requested or effective route. */
   route: Schema.optionalKey(Route),
 })

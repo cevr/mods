@@ -161,6 +161,11 @@ export class Sessions extends Context.Service<
      * (`agyModel`), which the dock shows; the dock never shows the host's stand-in model of a session so marked.
      */
     readonly runsOn: (sessionID: string, model: Option.Option<string>) => Effect.Effect<void>
+    /**
+     * Sets the worker's session note (decider/child-note.ts, which its observation carries to the start's answer and
+     * its handle), or clears it with none; whether it changed.
+     */
+    readonly note: (sessionID: string, note: Option.Option<string>) => Effect.Effect<boolean>
   }
 >()("@dotfiles/opencode-acp-agent/Sessions") {}
 

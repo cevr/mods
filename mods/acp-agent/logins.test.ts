@@ -43,7 +43,7 @@ describe("agy logins", () => {
       Placement.cases.Held.make({ hold: "pace", until: NOW + HOUR, reason: `every open agy login is ahead of its even weekly pace; one is back on it ${formatNotificationTime(NOW + HOUR)}.` }),
     )
     expect(place([login("ahead", { reading: week(0.6) }), login("behind", { reading: week(0.1) })], NOW, half)).toEqual(Placement.cases.Placed.make({ label: "behind" }))
-    expect(place([login("ahead", { reading: week(0.6) }), login("unread")], NOW, half)).toEqual(Placement.cases.Placed.make({ label: "unread" }))
+    expect(place([login("ahead", { reading: week(0.6) }), login("unread")], NOW, half)).toEqual(Placement.cases.Placed.make({ label: "unread", unread: "not read yet" }))
   })
 
   test("a login whose window is used up is held until that window refreshes", () => {

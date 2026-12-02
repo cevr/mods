@@ -302,6 +302,20 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
       const decide = Effect.andThen(refresh(Option.none()), judge)
 
       /**
+       * The worker's session note for a decision: one placed on a login whose usage is not read says so, with the read's
+       * reason, where its start is read (its answer and observation), and the server logs it once; any other clears it.
+       */
+      const noteUnread = Effect.fn("AcpWorkers.noteUnread")(function* (sessionID: string, decided: Admission) {
+        const note = Admission.match(decided, {
+          Admitted: ({ label, unread }) =>
+            Option.map(Option.fromUndefinedOr(unread), (why) => `agy: usage not read for login ${label} (${why}); started because no read login has room`),
+          Held: () => Option.none<string>(),
+        })
+        const changed = yield* sessions.note(sessionID, note)
+        yield* Effect.forEach(Option.toArray(Option.filter(note, () => changed)), (line) => Effect.logInfo(`acp-agent: ${sessionID}: ${line}`), { discard: true })
+      })
+
+      /**
        * Wait until the worker is admitted, then take its login and a running slot in one step; the login's label. Each
        * hold goes through `hooks.hold` (an external agent's turn shows it as the step's routing hold), and ends early
        * when a worker ends or a login changes.
@@ -317,6 +331,7 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
               }),
             ),
           )
+          yield* noteUnread(sessionID, decision)
           if (decision._tag === "Admitted") return decision.label
           const now = yield* Clock.currentTimeMillis
           const until = Math.max(Option.getOrElse(Option.fromUndefinedOr(decision.until), () => now + QUOTA_RECHECK_MS), now + 1_000)
@@ -577,6 +592,8 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
 
       const admitChild = Effect.fn("AcpWorkers.admit")(function* (sessionID: string) {
         const where = yield* sessions.info(sessionID).pipe(Effect.option)
+        // The logins' due reads first, so the start's answer (and its note) speaks of their usage as read now.
+        yield* refresh(Option.none())
         const decision = yield* answering.withPermits(1)(
           Effect.gen(function* () {
             const map = yield* Ref.get(workers)
@@ -605,6 +622,7 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
                 onSome: (worker): Worker => ({ ...worker, state: "latched", note }),
               })),
             )
+            yield* noteUnread(sessionID, decided)
             return decided
           }),
         )

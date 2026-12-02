@@ -248,6 +248,31 @@ describe("agy workers", () => {
   )
 
   effectTest(
+    "a worker placed on a login whose usage is not read (no read login has room) notes it on its session, with the read's reason; one on a read login has no note",
+    run([done("ok", 1, 1), done("ok", 1, 1)], (workers, seen, gate) =>
+      Effect.gen(function* () {
+        yield* Deferred.succeed(gate, true)
+        const week = (used: number) => UsageRead.cases.Read.make({ windows: [{ group: "Gemini Models", span: "weekly", used, resetAt: WEDNESDAY_NOON + 3 * DAY }] })
+        yield* Ref.set(seen.logins, ["dark"])
+        yield* Ref.set(seen.usage, new Map([["dark", UsageRead.cases.NotRead.make({ why: "fetch failed: ECONNREFUSED" })]]))
+        yield* settle(Effect.map(workers.lines, (lines) => lines.join("\n").includes("ECONNREFUSED")))
+        expect(yield* workers.admit("ses_dark")).toEqual(Option.none())
+        const unpaced = "agy: usage not read for login dark (fetch failed: ECONNREFUSED); started because no read login has room"
+        expect(yield* Ref.get(seen.notes)).toEqual(new Map([["ses_dark", unpaced]]))
+        yield* Fiber.join((yield* child(workers, "ses_dark")).fiber)
+        expect([yield* Ref.get(seen.homes), yield* Ref.get(seen.notes)]).toEqual([[homeOf("dark")], new Map([["ses_dark", unpaced]])])
+        // A read login with room: placed on it, paced, with no note.
+        yield* Ref.set(seen.logins, ["dark", "roomy"])
+        yield* Ref.set(seen.usage, new Map<string, UsageRead>([["dark", UsageRead.cases.NotRead.make({ why: "fetch failed: ECONNREFUSED" })], ["roomy", week(0.1)]]))
+        yield* settle(Effect.map(workers.lines, (lines) => lines.join("\n").includes("10%")))
+        expect(yield* workers.admit("ses_paced")).toEqual(Option.none())
+        expect((yield* Ref.get(seen.notes)).has("ses_paced")).toBe(false)
+      }),
+    ),
+    hangGuard("in-memory"),
+  )
+
+  effectTest(
     "a login that needs a sign-in holds the turn (never an error) until it is signed in",
     run([done("ok", 1, 1)], (workers, seen, gate) =>
       Effect.gen(function* () {

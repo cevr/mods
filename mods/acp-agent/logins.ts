@@ -119,7 +119,8 @@ const used = (share: number) => `${Math.round(share * 100)}% used of 100%`
 
 /** Where a worker goes: a login, or held with why and until when (none: until a login is signed in or freed). */
 export const Placement = Schema.TaggedUnion({
-  Placed: { label: Schema.String },
+  /** `unread`: the login's usage is not read (the reason), so it runs unpaced: no login read fresh has room. */
+  Placed: { label: Schema.String, unread: Schema.optionalKey(Schema.String) },
   Held: { hold: Schema.Literals(["no-login", "sign-in", "quota", "pace"]), until: Schema.optionalKey(Schema.Finite), reason: Schema.String },
 })
 export type Placement = typeof Placement.Type
@@ -152,6 +153,13 @@ const held = (hold: Extract<Placement, { _tag: "Held" }>["hold"], reason: string
   })
 
 /** The login a worker goes out on now, else why every one is held and until when. */
+/** Why a login's usage is not known now, for one placed on it: none for a login read fresh. */
+const unreadOf = (login: Login): { readonly unread?: string } =>
+  Option.match(Option.liftPredicate(login, (one) => !fresh(one)), {
+    onNone: () => ({}),
+    onSome: (one) => ({ unread: Option.getOrElse(one.notRead, () => "not read yet") }),
+  })
+
 export const place = (all: ReadonlyArray<Login>, now: number, pace: Pace): Placement => {
   const logins = all.filter((login) => Option.isNone(login.unavailable))
   const notSetUp = Arr.head(all.flatMap((login) => Option.toArray(login.unavailable)))
@@ -185,7 +193,7 @@ export const place = (all: ReadonlyArray<Login>, now: number, pace: Pace): Place
   )
   return Option.match(Arr.head(best), {
     onNone: () => held("no-login", "no agy login is open.", Option.none()),
-    onSome: (login) => Placement.cases.Placed.make({ label: login.label }),
+    onSome: (login) => Placement.cases.Placed.make({ label: login.label, ...unreadOf(login) }),
   })
 }
 

@@ -2,7 +2,8 @@
 // subagent tool made (so the subagent rows, the kernel and the guard know it);
 // the plugin reads its folder and title, and marks it as agy's.
 import type { Plugin } from "@opencode/plugin/effect"
-import { Effect, Layer, Option, Schema } from "effect"
+import { Effect, Equal, Layer, Option, Schema } from "effect"
+import { NOTE_KEY, noteOf } from "@dotfiles/decider/child-note"
 import { SessionFailed, Sessions } from "../service.ts"
 
 const SessionID = Schema.String.check(Schema.isStartingWith("ses")).pipe(Schema.brand("SessionID"))
@@ -23,4 +24,12 @@ export const layer = (ctx: Plugin.Context) =>
       if (was.agy === now.agy && was.agyModel === now.agyModel) return
       yield* ctx.session.update({ sessionID: SessionID.make(sessionID), metadata: now })
     }, (effect) => effect.pipe(Effect.tapCause((cause) => Effect.logWarning("acp-agent: the worker's model did not reach its session", cause)), Effect.ignore)),
+    note: Effect.fn("AcpSessions.note")(function* (sessionID: string, note: Option.Option<string>) {
+      const session = yield* ctx.session.get({ sessionID: SessionID.make(sessionID) })
+      const was = session.metadata ?? {}
+      if (Equal.equals(noteOf(was), note)) return false
+      const { [NOTE_KEY]: _dropped, ...rest } = was
+      yield* ctx.session.update({ sessionID: SessionID.make(sessionID), metadata: Option.match(note, { onNone: () => rest, onSome: (line) => ({ ...rest, [NOTE_KEY]: line }) }) })
+      return true
+    }, (effect) => effect.pipe(Effect.tapCause((cause) => Effect.logWarning("acp-agent: the worker's note did not reach its session", cause)), Effect.orElseSucceed(() => false))),
   }))
