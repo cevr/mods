@@ -35,15 +35,6 @@ const rpc: Rpc = (call) =>
 const trayRow = (shown: ReadonlyArray<string>) => shown.findIndex((line) => line.trimStart().startsWith(`${GLYPH} 3 open questions`))
 const on = (question: string) => (shown: ReadonlyArray<string>) => shown.some((line) => line.includes(question))
 
-/**
- * Expected red, until the fork's form is fixed: packages/tui/src/routes/session/form.tsx:1347 (fork pin c5e78268), the
- * custom answer's textarea, writes its content through `onContentChange` to `answerField()` read when the event
- * arrives, not the field the textarea was mounted for. His last key and the Enter in one input read move the form on
- * first, so that key's content event writes his text onto the third question. While this is true each case asserts the
- * fault and passes; once the fork keeps the text on its own question the case goes red: set it to false.
- */
-const FORK_FAULT = true
-
 /** How he reached his own answer's row on the second question. */
 const REACH = { arrows: [{ name: "down" }, { name: "down" }], digit: [{ name: "3" }] } as const
 
@@ -80,8 +71,8 @@ for (const [state, reach] of [
           yield* tui.type(`${TYPED.slice(-1)}\r`)
           yield* tui.until("the third question", on("keep its cache"))
           yield* tui.advance(2500)
-          expect(tui.text().some((line) => line.includes(TYPED))).toBe(FORK_FAULT)
-          expect(tui.text().some((line) => line.includes("Type your own answer"))).toBe(!FORK_FAULT)
+          expect(tui.text().some((line) => line.includes(TYPED))).toBe(false)
+          expect(tui.text().some((line) => line.includes("Type your own answer"))).toBe(true)
           // Back on the second, his answer is there as he typed it.
           yield* tui.press({ name: "TAB", shift: true })
           yield* tui.until("the second question again", on("Which colour"))
