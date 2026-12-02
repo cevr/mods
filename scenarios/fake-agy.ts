@@ -21,7 +21,8 @@
 // refuses /usage (exit 2). Before its cell call it streams a thought (agent_thought_chunk) and its usage so far
 // (usage_update: 1800 tokens in context), and it reports the call as
 // agy does (tool_call pending, tool_call_update in_progress, then completed or failed with the cell's text). With FAKE_AGY_OLD=1 it is an agy older than the plugin:
-// it refuses every flag and exits 1.
+// it refuses every flag and exits 1. FAKE_AGY_HINT=after|before adds a hint line after (or before) the error line of the
+// old agy and of a signed-out `agy usage --json`.
 import { BunRuntime, BunServices } from "@effect/platform-bun"
 import { Array as Arr, Config, Console, Deferred, Effect, FileSystem, Match, Option, Path, Queue, Random, Ref, Schema, Stdio, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
@@ -266,13 +267,29 @@ const print = (command: string) =>
   })
 
 /**
+ * agy's error line on stderr; with FAKE_AGY_HINT=after (or before) a hint line follows (or comes first), as a
+ * command line may print one ("Run 'agy --help' for usage.").
+ */
+const errorLines = (line: string) =>
+  Effect.gen(function* () {
+    const hint = yield* Config.String("FAKE_AGY_HINT").pipe(Config.withDefault(""))
+    const said = Match.value(hint).pipe(
+      Match.when("after", () => [line, HINT]),
+      Match.when("before", () => [HINT, line]),
+      Match.orElse(() => [line]),
+    )
+    yield* Console.error(said.join("\n"))
+  })
+const HINT = "Run 'agy --help' for usage."
+
+/**
  * `agy usage --json`: the recorded sample when signed in; signed out, nothing on stdout, agy's line on stderr and
  * exit 1 (measured, agy 1.5.22, an empty HOME, stdin /dev/null).
  */
 const usageCommand = Effect.gen(function* () {
   const stdio = yield* Stdio.Stdio
   if (yield* signedIn) return yield* Stream.make(`${sample}\n`).pipe(Stream.run(stdio.stdout()))
-  yield* Stream.make("Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.\n").pipe(Stream.run(stdio.stderr()))
+  yield* errorLines("Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.")
   return yield* Effect.sync(() => void (process.exitCode = 1))
 })
 
@@ -280,7 +297,7 @@ const main = Effect.gen(function* () {
   const args = yield* (yield* Stdio.Stdio).args
   // An agy older than the plugin (FAKE_AGY_OLD=1) knows none of its flags, and says so as a command line does.
   if (yield* Config.Boolean("FAKE_AGY_OLD").pipe(Config.withDefault(false))) {
-    yield* Console.error(`Error: unknown flag: ${Option.getOrElse(Arr.findFirst(args, (arg) => arg.startsWith("--")), () => "--help")}`)
+    yield* errorLines(`Error: unknown flag: ${Option.getOrElse(Arr.findFirst(args, (arg) => arg.startsWith("--")), () => "--help")}`)
     process.exitCode = 1
     return
   }

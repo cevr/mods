@@ -86,6 +86,23 @@ describe("agy's command line in a login's home", () => {
   )
 
   platformTest(
+    "a rejection or a sign-out that is not stderr's last line (a hint line after it, or before it) still reads as not set up, or as needing a sign-in",
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: "agy-login-" })
+      const fake = yield* path.fromFileUrl(new URL("../../../scenarios/fake-agy.ts", import.meta.url))
+      const read = (env: ReadonlyArray<string>) => Effect.flatMap(Layer.build(ProcessCli.layer(["env", ...env, "bun", fake])), (built) => Context.get(built, AgyCli).usage(home))
+      for (const hint of ["after", "before"]) {
+        const old = yield* read(["FAKE_AGY_OLD=1", `FAKE_AGY_HINT=${hint}`])
+        expect(old._tag === "Unavailable" && old.why).toContain("update agy (1.5.22 or later has it): Error: unknown flag: --json")
+        expect((yield* read(["FAKE_AGY_NO_PRINT_USAGE=1", `FAKE_AGY_HINT=${hint}`]))._tag).toBe("SignedOut")
+      }
+    }),
+    hangGuard("process-fixture"),
+  )
+
+  platformTest(
     "a signed-out login's `agy usage --json` (exit 1, nothing on stdout, \"Please sign in to view account usage\") reads as needing a sign-in",
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
