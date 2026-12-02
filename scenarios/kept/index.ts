@@ -8,5 +8,6 @@ import { dockFrame } from "./dock-frame.ts"
 import { handbackOnce } from "./handback-once.ts"
 import { lostShell } from "./lost-shell.ts"
 import { pluginsLoad } from "./plugins-load.ts"
+import { verifyDock, verifyOrigin } from "./verify-machine.ts"
 
-export const KEPT: ReadonlyArray<Scenario> = [pluginsLoad, handbackOnce, cutCell, agyLatch, agyQuiet, agySignedOut, lostShell, dockFrame]
+export const KEPT: ReadonlyArray<Scenario> = [pluginsLoad, handbackOnce, cutCell, agyLatch, agyQuiet, agySignedOut, lostShell, dockFrame, verifyDock, verifyOrigin]

@@ -1,0 +1,344 @@
+// The unit machine on the built pair, through the root's orchestrate tool from kernel cells, as a real root calls it,
+// with the dock read from what the server holds (the same family read, rows and units the dock draws:
+// mods/subagents/opencode/view.ts `read`, subagent-row.ts `subagents`, mods/prime/units.ts `unitsOf` and `unitLine`).
+// - verify-dock: u goes implement → verify (changes) → implement → verify (accepted) → land on its own row, its
+//   marker on its stage at each point and no row named for its batch; a batch of two units marks both at verify.
+// - verify-origin: against a real bare origin, a commit pushed to origin's main before a verify is in the candidate
+//   and the land pushes exactly the batch's Head:; one pushed after the candidate was built makes the land refuse,
+//   naming verify, and origin's main stays.
+// The lanes' work is committed by the scenario itself; each agent runs the scripted model, held working on a shell
+// that waits for the scenario's release file, then says its hand-back line.
+import { Clock, Effect, FileSystem, Option, Schema } from "effect"
+import { laneNote, lanePathOf } from "../../mods/orchestrate/tools.ts"
+import { batchesOf, landsOf, shownUnits, textOf, unitColumns, unitLine, unitsOf } from "../../mods/prime/units.ts"
+import { read, type Reads, type SessionInfo } from "../../mods/subagents/opencode/view.ts"
+import { subagents } from "../../mods/subagents/subagent-row.ts"
+import { cell, printed, quote, session, until } from "../runner/drive.ts"
+import { outcomeOf, type Scenario, ScenarioFailed, Scratch } from "../runner/scenario.ts"
+import { exec, type Server } from "../runner/server.ts"
+import type { ChildProcessSpawner } from "effect/process"
+
+const COVERS = ["mods/orchestrate/", "cmd/orchestrate/", "mods/prime/units.ts", "mods/prime/tui/live.tsx", "mods/kernel/operations.ts", "mods/subagents/", "scenarios/kept/verify-machine.ts"]
+/** The tool an agent holds on while the scenario takes its frame. */
+const HOLD_TOOL = "shell"
+const WIDTH = 140
+
+/** A session as the server lists it, narrowed to what the dock's family read takes (view.ts `SessionInfo`). */
+const Listed = Schema.Struct({
+  id: Schema.String,
+  parentID: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  title: Schema.optionalKey(Schema.String),
+  agent: Schema.optionalKey(Schema.String),
+  outcome: Schema.optionalKey(Schema.String),
+  time: Schema.optionalKey(Schema.Struct({ created: Schema.Number, busy: Schema.optionalKey(Schema.Number), idle: Schema.optionalKey(Schema.Number), updated: Schema.optionalKey(Schema.Number) })),
+})
+const decodeSessions = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({ data: Schema.Array(Listed) })))
+const decodeActive = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({ data: Schema.Record(Schema.String, Schema.Json) })))
+const decodeContext = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({ data: Schema.Array(Schema.Json) })))
+const unread = (step: string) => (cause: unknown) => new ScenarioFailed({ step, reason: String(cause) })
+/** `yes` when `chosen`, else `no`. */
+const either = <A>(chosen: boolean, yes: A, no: A): A => {
+  if (chosen) return yes
+  return no
+}
+
+const gitEnv = (home: string) => ({
+  PATH: "/usr/bin:/bin",
+  HOME: home,
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_AUTHOR_NAME: "scenario",
+  GIT_AUTHOR_EMAIL: "scenario@local",
+  GIT_COMMITTER_NAME: "scenario",
+  GIT_COMMITTER_EMAIL: "scenario@local",
+})
+
+/** One run of the machine: the server, its root session, the run's dir and the origin. */
+interface Machine {
+  readonly server: Server
+  readonly root: string
+  readonly run: string
+  readonly origin: string
+  readonly dir: string
+  readonly git: (cwd: string, args: ReadonlyArray<string>) => Effect.Effect<string, ScenarioFailed, ChildProcessSpawner.ChildProcessSpawner>
+  readonly marks: { n: number }
+}
+
+/** The project's origin: a bare clone of it made once per server, its main the project's. */
+const machineOf = (name: string) =>
+  Effect.gen(function* () {
+    const scratch = yield* Scratch
+    const fs = yield* FileSystem.FileSystem
+    const server = yield* scratch.server
+    const env = gitEnv(server.home)
+    const git = (cwd: string, args: ReadonlyArray<string>) => Effect.map(exec("git", "git", args, { cwd, env }), (out) => out.trim())
+    const origin = `${server.home}/origin.git`
+    const remotes = yield* git(server.project, ["remote"])
+    if (!remotes.split("\n").includes("origin")) {
+      yield* fs.writeFileString(`${server.project}/.git/info/exclude`, "tmp/\n.work/\n", { flag: "a" }).pipe(Effect.mapError((cause) => new ScenarioFailed({ step: "exclude", reason: String(cause) })))
+      yield* git(server.home, ["clone", "-q", "--bare", server.project, origin])
+      yield* git(server.project, ["remote", "add", "origin", origin])
+      yield* git(server.project, ["fetch", "-q", "origin"])
+      yield* git(server.project, ["remote", "set-head", "origin", "main"])
+      yield* git(server.project, ["branch", "-q", "-u", "origin/main", "main"])
+    }
+    const run = `${server.project}/tmp/orchestrate/${name}`
+    const root = yield* session(server)
+    return { server, root, run, origin, dir: scratch.dir, git, marks: { n: 0 } } satisfies Machine
+  })
+
+/** A call of the root's tool from a kernel cell: its answer, or `ERR <message>`. */
+const call = (m: Machine, tool: string, input: Schema.Json) =>
+  Effect.gen(function* () {
+    m.marks.n += 1
+    const mark = `OUT${m.marks.n}`
+    const said = yield* cell(m.server, m.root, printed(mark, `tools.${tool}(${quote(input)})`), mark, 120_000)
+    return Option.getOrElse(said, () => "ERR no answer")
+  })
+
+const orch = (m: Machine, input: Schema.Json) => call(m, "orchestrate", input)
+
+/** Origin's main, as the bare origin holds it. */
+const originMain = (m: Machine) => m.git(m.origin, ["rev-parse", "refs/heads/main"])
+
+/** A unit's log.md, as the plugin writes it. */
+const logOf = (m: Machine, unit: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    return yield* fs.readFileString(`${m.run}/${unit}/log.md`).pipe(Effect.orElseSucceed(() => ""))
+  })
+const lastLine = (text: string) => text.trim().split("\n").at(-1) ?? ""
+
+/** Lanes `unit` with its spec in the run's dir: its lane's path. */
+const lane = (m: Machine, unit: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    yield* fs.makeDirectory(`${m.run}/${unit}`, { recursive: true }).pipe(Effect.orDie)
+    yield* fs.writeFileString(`${m.run}/${unit}/spec.md`, `# ${unit}\n`).pipe(Effect.orDie)
+    const said = yield* orch(m, { action: "lane", unit })
+    return Option.getOrElse(lanePathOf(said), () => "")
+  })
+
+/** An agent held working until `release` exists, then saying `line`: its session. */
+const startHeld = (m: Machine, agent: string, description: string, release: string, line: string) =>
+  Effect.gen(function* () {
+    const hold = `verify: call ${HOLD_TOOL} ${quote({ command: `while [ ! -f ${release} ]; do sleep 0.2; done`, description: "Hold until released" })}`
+    const spec = { agent, model: "sim/sim-model", description, prompt: `${hold}\nverify: say ${line}`, background: true }
+    m.marks.n += 1
+    const mark = `START${m.marks.n}`
+    const said = yield* cell(m.server, m.root, printed(mark, `tools.subagent(${quote(spec)}).then((h) => h.sessionID)`), mark, 120_000)
+    return Option.getOrElse(said, () => "")
+  })
+
+const releaseFile = (m: Machine, tag: string) => `${m.dir}/release-${tag}`
+const release = (m: Machine, tag: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    yield* fs.writeFileString(releaseFile(m, tag), "").pipe(Effect.orDie)
+  })
+
+/** Commits round `round` in `path` and writes its request: the lane head. */
+const commitRound = (m: Machine, unit: string, path: string, round: number) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    yield* fs.writeFileString(`${path}/${unit}-r${round}.txt`, `${unit} r${round}\n`).pipe(Effect.orDie)
+    yield* m.git(path, ["add", "-A"])
+    yield* m.git(path, ["commit", "-qm", `feat: ${unit} r${round}`])
+    const head = yield* m.git(path, ["rev-parse", "HEAD"])
+    yield* fs.writeFileString(`${m.run}/${unit}/round-${round}-request.md`, `Head: ${head}\n`).pipe(Effect.orDie)
+    return head
+  })
+
+/** The implementor of round `round`, started held; the scenario takes its frame, then releases it. */
+const implementHeld = (m: Machine, unit: string, path: string, round: number) =>
+  Effect.gen(function* () {
+    const head = yield* commitRound(m, unit, path, round)
+    const tag = `${unit}-i${round}`
+    const child = yield* startHeld(m, "implementor", `implementor ${unit} r${round} — round ${round} ${laneNote(path)}`, releaseFile(m, tag), `implementor ${unit} r${round}: ready ${m.run}/${unit}/round-${round}-request.md`)
+    return { head, tag, child }
+  })
+
+/** The batch a verify answer wrote: its file, its name, and its Base: and Head: lines. */
+const batchOf = (said: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const file = Option.getOrElse(Option.fromNullishOr(/Batch file written: (\S+\.md)\./.exec(said)?.[1]), () => "")
+    const text = yield* fs.readFileString(file).pipe(Effect.orElseSucceed(() => ""))
+    return {
+      file,
+      name: file.split("/").at(-1)?.replace(/\.md$/, "") ?? "",
+      base: /^Base: ([0-9a-f]{40})$/m.exec(text)?.[1] ?? "",
+      head: /^Head: ([0-9a-f]{40})$/m.exec(text)?.[1] ?? "",
+    }
+  })
+
+/** The verifier of `batch`, started held with its findings written: the scenario takes its frame, then releases it. */
+const verifyHeld = (m: Machine, batch: { readonly file: string; readonly name: string }, units: ReadonlyArray<{ readonly unit: string; readonly round: number }>, verdict: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const findings = batch.file.replace(/\.md$/, "-findings.md")
+    const line = `verifier ${batch.name} r1: ${verdict} ${findings}`
+    const table = units.map((each) => `| ${each.unit} | r${each.round} | ${verdict} |`).join("\n")
+    yield* fs.writeFileString(findings, `${line}\n\n| Unit | Round | Verdict |\n| --- | --- | --- |\n${table}\n`).pipe(Effect.orDie)
+    const tag = `${batch.name}-v`
+    const child = yield* startHeld(m, "verifier", `verifier ${batch.name} r1`, releaseFile(m, tag), line)
+    return { tag, child }
+  })
+
+/** The dock as the TUI draws it from what the server holds for the root's family: every unit's row, the live ones and all. */
+const dockOf = (m: Machine) =>
+  Effect.gen(function* () {
+    const listed = (yield* decodeSessions(yield* m.server.get("/api/session?limit=200")).pipe(Effect.mapError(unread("sessions")))).data
+    const active = Object.keys((yield* decodeActive(yield* m.server.get("/api/session/active")).pipe(Effect.mapError(unread("active")))).data)
+    const byId = new Map(listed.map((info): readonly [string, SessionInfo] => [info.id, info]))
+    const parentOf = (id: string) => Option.flatMap(Option.fromUndefinedOr(byId.get(id)), (info) => Option.fromNullishOr(info.parentID))
+    const inFamily = (id: string, seen: number): boolean =>
+      seen < 8 && Option.exists(parentOf(id), (parent) => parent === m.root || inFamily(parent, seen + 1))
+    const family = [m.root, ...[...byId.keys()].filter((id) => inFamily(id, 0))]
+    const messages = new Map<string, ReadonlyArray<unknown>>()
+    for (const id of family) messages.set(id, (yield* decodeContext(yield* m.server.get(`/api/session/${id}/context`)).pipe(Effect.mapError(unread("context")))).data)
+    const reads: Reads = {
+      session: {
+        get: (id) => byId.get(id),
+        root: () => m.root,
+        family: () => family,
+        status: (id) => either<"running" | "idle">(active.includes(id), "running", "idle"),
+        message: { list: (id) => Option.getOrElse(Option.fromUndefinedOr(messages.get(id)), () => []) },
+        permission: { list: () => [] },
+        form: { list: () => [] },
+      },
+      shell: { list: () => [] },
+    }
+    const read_ = read(reads, m.root)
+    const rows = subagents(read_, m.root)
+    const rootMessages = Option.getOrElse(Option.map(Option.fromUndefinedOr(read_.sessions.find((each) => each.id === m.root)), (each) => each.messages), () => [])
+    const units = unitsOf(rows, landsOf(rootMessages), yield* Clock.currentTimeMillis, batchesOf(rootMessages))
+    const all = shownUnits(units, true)
+    const cols = unitColumns(all)
+    const line = (unit: (typeof all)[number]) => textOf(unitLine(unit, WIDTH, cols, Option.none())).trim()
+    return { live: shownUnits(units, false).map(line), all: all.map(line) }
+  })
+
+/** The row of `unit` among `lines`. */
+const rowOf = (lines: ReadonlyArray<string>, unit: string) => lines.find((line) => line.startsWith(`${unit} `)) ?? "(no row)"
+const TRACKS = { implement: "◆──○──○", verify: "●──◆──○", landed: "●──●──◆" } as const
+type Stage = keyof typeof TRACKS
+const reads = (row: string, stage: Stage) => row.includes(`${TRACKS[stage]}  ${stage}`)
+const batchRows = (lines: ReadonlyArray<string>) => lines.filter((line) => line.startsWith("batch-"))
+
+/** The dock once `unit` reads `stage` on a live row (at most 30 s): the frame, and whether it came. */
+const frameAt = (m: Machine, units: ReadonlyArray<string>, stage: Stage, all = false) =>
+  until(dockOf(m), (dock) => units.every((unit) => reads(rowOf(either(all, dock.all, dock.live), unit), stage)), 30_000)
+
+const waitLog = (m: Machine, unit: string, pattern: RegExp) => until(logOf(m, unit), (text) => pattern.test(lastLine(text)), 60_000)
+
+export const verifyDock: Scenario = {
+  name: "verify-dock",
+  covers: COVERS,
+  always: false,
+  server: true,
+  run: Effect.gen(function* () {
+    const m = yield* machineOf("dock")
+    const checks: Array<readonly [boolean, string]> = []
+    const notes: Array<string> = []
+    const frame = (label: string, units: ReadonlyArray<string>, stage: Stage, all = false) =>
+      Effect.gen(function* () {
+        const seen = yield* frameAt(m, units, stage, all)
+        const lines = either(all, seen.value.all, seen.value.live)
+        notes.push(`frame ${label}:\n  ${lines.join("\n  ") || "(no rows)"}`)
+        checks.push([seen.held && batchRows(lines).length === 0, `${label}: ${units.map((unit) => rowOf(lines, unit)).join(" | ")}; rows named for a batch: ${batchRows(lines).length}`])
+      })
+    const u = yield* lane(m, "u")
+    // Round 1: implement, then verify with a changes verdict.
+    const i1 = yield* implementHeld(m, "u", u, 1)
+    yield* frame("implementor r1 working", ["u"], "implement")
+    yield* release(m, i1.tag)
+    checks.push([(yield* waitLog(m, "u", /→ verify r1\b/)).held, "the implementor's hand-back moves u to verify r1"])
+    const b1 = yield* batchOf(yield* orch(m, { action: "verify", units: ["u"] }))
+    const v1 = yield* verifyHeld(m, b1, [{ unit: "u", round: 1 }], "changes")
+    yield* frame(`verifier of ${b1.name} (changes) working`, ["u"], "verify")
+    yield* release(m, v1.tag)
+    checks.push([(yield* waitLog(m, "u", /→ implement r2\b/)).held, "changes moves u back to implement r2"])
+    // Round 2: implement, verify, accepted, land.
+    const i2 = yield* implementHeld(m, "u", u, 2)
+    yield* frame("implementor r2 working", ["u"], "implement")
+    yield* release(m, i2.tag)
+    yield* waitLog(m, "u", /→ verify r2\b/)
+    const b2 = yield* batchOf(yield* orch(m, { action: "verify", units: ["u"] }))
+    const v2 = yield* verifyHeld(m, b2, [{ unit: "u", round: 2 }], "accepted")
+    yield* frame(`verifier of ${b2.name} (accepted) working`, ["u"], "verify")
+    yield* release(m, v2.tag)
+    yield* until(m.server.get(`/api/session/active`), (text) => !text.includes(v2.child), 30_000)
+    const landed = yield* orch(m, { action: "land", units: ["u"] })
+    const pushed = yield* originMain(m)
+    checks.push([pushed === b2.head, `land pushes exactly the batch's Head: (origin main ${pushed.slice(0, 10)}, Head: ${b2.head.slice(0, 10)}; ${landed.slice(0, 160)})`])
+    yield* frame("after land (all units)", ["u"], "landed", true)
+    // A batch of two units: both rows read verify while its verifier works, and no row is named for the batch.
+    const v = yield* lane(m, "v")
+    const w = yield* lane(m, "w")
+    for (const [unit, path] of [["v", v], ["w", w]] as const) {
+      const held = yield* implementHeld(m, unit, path, 1)
+      yield* release(m, held.tag)
+      yield* waitLog(m, unit, /→ verify r1\b/)
+    }
+    const pair = yield* batchOf(yield* orch(m, { action: "verify", units: ["v", "w"] }))
+    const vp = yield* verifyHeld(m, pair, [{ unit: "v", round: 1 }, { unit: "w", round: 1 }], "accepted")
+    yield* frame(`verifier of ${pair.name} (two units) working`, ["v", "w"], "verify")
+    yield* release(m, vp.tag)
+    return outcomeOf(checks, notes)
+  }),
+}
+
+export const verifyOrigin: Scenario = {
+  name: "verify-origin",
+  covers: COVERS,
+  always: false,
+  server: true,
+  run: Effect.gen(function* () {
+    const m = yield* machineOf("origin")
+    const checks: Array<readonly [boolean, string]> = []
+    const notes: Array<string> = []
+    /** Pushes one commit to origin's main from a clone of its own: the commit. */
+    const pushElsewhere = (tag: string) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const other = `${m.dir}/other-${tag}`
+        yield* m.git(m.dir, ["clone", "-q", m.origin, other])
+        yield* fs.writeFileString(`${other}/${tag}.txt`, `${tag}\n`).pipe(Effect.orDie)
+        yield* m.git(other, ["add", "-A"])
+        yield* m.git(other, ["commit", "-qm", `chore: ${tag}`])
+        yield* m.git(other, ["push", "-q", "origin", "HEAD:main"])
+        return yield* m.git(other, ["rev-parse", "HEAD"])
+      })
+    const accept = (unit: string) =>
+      Effect.gen(function* () {
+        const path = yield* lane(m, unit)
+        const held = yield* implementHeld(m, unit, path, 1)
+        yield* release(m, held.tag)
+        yield* waitLog(m, unit, /→ verify r1\b/)
+        return path
+      })
+    // 3b: a commit on origin's main before the verify is in the candidate, and the land pushes exactly Head:.
+    yield* accept("x")
+    const moved = yield* pushElsewhere("before-verify")
+    const bx = yield* batchOf(yield* orch(m, { action: "verify", units: ["x"] }))
+    checks.push([bx.base === moved, `verify builds on origin's main as origin holds it (Base: ${bx.base.slice(0, 10)}, origin main ${moved.slice(0, 10)})`])
+    const vx = yield* verifyHeld(m, bx, [{ unit: "x", round: 1 }], "accepted")
+    yield* release(m, vx.tag)
+    yield* until(m.server.get("/api/session/active"), (text) => !text.includes(vx.child), 30_000)
+    const landX = yield* orch(m, { action: "land", units: ["x"] })
+    const afterX = yield* originMain(m)
+    checks.push([afterX === bx.head, `the land fast-forwards origin's main to exactly Head: (origin main ${afterX.slice(0, 10)}, Head: ${bx.head.slice(0, 10)}; ${landX.slice(0, 160)})`])
+    // 3c: origin's main moves after the candidate is built: the land refuses, naming verify, and origin stays.
+    yield* accept("y")
+    const by = yield* batchOf(yield* orch(m, { action: "verify", units: ["y"] }))
+    const vy = yield* verifyHeld(m, by, [{ unit: "y", round: 1 }], "accepted")
+    yield* release(m, vy.tag)
+    yield* until(m.server.get("/api/session/active"), (text) => !text.includes(vy.child), 30_000)
+    const later = yield* pushElsewhere("after-verify")
+    const landY = yield* orch(m, { action: "land", units: ["y"] })
+    const afterY = yield* originMain(m)
+    checks.push([landY.startsWith("ERR") && /verify/.test(landY) && afterY === later, `a land after origin's main moved past the candidate's base refuses naming verify, origin main stays ${later.slice(0, 10)} (now ${afterY.slice(0, 10)}; ${landY.slice(0, 200)})`])
+    notes.push(`batch x: Base ${bx.base} Head ${bx.head}; batch y: Base ${by.base} Head ${by.head}`)
+    return outcomeOf(checks, notes)
+  }),
+}
