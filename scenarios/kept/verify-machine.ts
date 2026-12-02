@@ -268,13 +268,11 @@ export const verifyDock: Scenario = {
     // Round 1: implement, then verify with a changes verdict.
     const i1 = yield* implementHeld(m, "u", u, 1)
     yield* frame("implementor r1 working", ["u"], "implement")
-    yield* fs.writeFileString(progress, `implementor r1 ${i1.child}: ${(yield* context(m.server, i1.child).pipe(Effect.orElseSucceed(() => ""))).slice(-3000)}\n`, { flag: "a" }).pipe(Effect.orDie)
     yield* release(m, i1.tag)
     checks.push([(yield* waitLog(m, "u", /→ verify r1\b/)).held, "the implementor's hand-back moves u to verify r1"])
     const b1 = yield* batchOf(yield* orch(m, { action: "verify", units: ["u"] }))
     const v1 = yield* verifyHeld(m, b1, [{ unit: "u", round: 1 }], "changes")
     yield* frame(`verifier of ${b1.name} (changes) working`, ["u"], "verify")
-    yield* fs.writeFileString(progress, `verifier ${v1.child}: ${(yield* context(m.server, v1.child).pipe(Effect.orElseSucceed(() => ""))).slice(-4000)}\n`, { flag: "a" }).pipe(Effect.orDie)
     yield* release(m, v1.tag)
     checks.push([(yield* waitLog(m, "u", /→ implement r2\b/)).held, "changes moves u back to implement r2"])
     // Round 2: implement, verify, accepted, land.
