@@ -128,6 +128,7 @@ export const around = (seen: Seen) => {
       // The host admits the letter, then answers: the caller resumes a moment later, as it does on the host.
       deliver: (delivery) => Ref.update(seen.deliveries, (all) => [...all, delivery]).pipe(Effect.andThen(Effect.yieldNow)),
       info: (sessionID) => Effect.map(Ref.get(seen.lane), (directory) => ({ directory, title: `child ${sessionID}` })),
+      runsOn: () => Effect.void,
     }),
   )
   const pool = Layer.succeed(

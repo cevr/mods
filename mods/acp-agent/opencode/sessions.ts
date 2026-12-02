@@ -35,6 +35,14 @@ export const layer = (ctx: Plugin.Context) =>
       )
       return { directory: session.location.directory, title: Option.getOrElse(Option.fromUndefinedOr(session.title), () => "agy worker") }
     }),
+    // The session's other metadata stays: an update replaces it whole.
+    runsOn: Effect.fn("AcpSessions.runsOn")(function* (sessionID: string, model: Option.Option<string>) {
+      const session = yield* ctx.session.get({ sessionID: SessionID.make(sessionID) })
+      const was = session.metadata ?? {}
+      const now = { ...was, agy: true, ...Option.match(model, { onNone: () => ({}), onSome: (agyModel) => ({ agyModel }) }) }
+      if (was.agy === now.agy && was.agyModel === now.agyModel) return
+      yield* ctx.session.update({ sessionID: SessionID.make(sessionID), metadata: now })
+    }, (effect) => effect.pipe(Effect.tapCause((cause) => Effect.logWarning("acp-agent: the worker's model did not reach its session", cause)), Effect.ignore)),
     deliver: Effect.fn("AcpSessions.deliver")(function* (delivery: Delivery) {
       yield* ctx.session
         .synthetic({

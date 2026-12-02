@@ -34,6 +34,11 @@ describe.skipIf(Option.isNone(fork))("agy as a subagent (OPENCODE_DEV, a fork wi
       const read = (name: string) => fs.readFileString(path.join(out, name)).pipe(Effect.orElseSucceed(() => `(no ${name})`))
       expect([code, yield* read("done.timeout.txt")]).toEqual([0, "(no done.timeout.txt)"])
       expect(yield* read("file.txt")).toBe("written by agy\n")
+      // The dock's row of the child: its model cell is the one agy reported (gemini-4-neon-high, as "neon high"), never
+      // the host's stand-in; before agy reports one the cell is blank.
+      const dock = (yield* read("dock.txt")).split("\n").filter(Boolean)
+      expect(dock.some((row) => /[●◆○─]{7} {2}\S+ +neon high +\d+s {2}/.test(row)), dock.join("\n")).toBe(true)
+      expect(dock.filter((row) => row.includes("sim-model")), dock.join("\n")).toEqual([])
       const request = yield* read("request.json")
       // The child's reply is the fake agy's text, handed back to the parent.
       expect(request).toContain('state=\\"completed\\" description=\\"write the file\\">\\ncell said: Created file successfully: agy-subagent.txt')

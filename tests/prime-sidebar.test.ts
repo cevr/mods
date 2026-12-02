@@ -20,7 +20,7 @@ const frames: Record<(typeof names)[number], ReadonlyArray<string>> = { wide: []
 // The scenario's widths are 160 and 106.
 const WIDE = 160
 const SIDEBAR = 42
-const ROW = /^ Fix money parsing  ◆──○──○  implement  /
+const ROW = /^ Fix money parsing  ◆──○──○  implement  gpt-sim-model +\d+s  /
 
 /** The composer area: from the dock's count line to the end, left of the sidebar column. */
 function composer(frame: ReadonlyArray<string>): ReadonlyArray<string> {
@@ -57,12 +57,12 @@ describe.skipIf(!fork)("the subagent rows beside the sidebar in the Prime look (
 
   test("wide, with the sidebar open, the worker's row stays beneath the composer", kept.test(() => {
     for (const frame of [frames.wide, frames["wide-again"]])
-      expect(composer(frame)[1]?.trimEnd()).toMatch(new RegExp(`${ROW.source}Check the money parser first\\. · \\d+s$`))
+      expect(composer(frame)[1]?.trimEnd()).toMatch(new RegExp(`${ROW.source}Check the money parser first\\.$`))
   }))
 
   test("narrow, there is no sidebar and the worker's row is back under the count", kept.test(() => {
     const shown = composer(frames.narrow)
     expect(shown[0]).toStartWith(" ◆ 1 subagent")
-    expect(shown[1]).toMatch(new RegExp(`${ROW.source}Check the money parser first\\. · \\d+s$`))
+    expect(shown[1]).toMatch(new RegExp(`${ROW.source}Check the money parser first\\.$`))
   }))
 })

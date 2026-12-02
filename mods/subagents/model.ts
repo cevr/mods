@@ -75,6 +75,29 @@ function nameOf(tokens: ReadonlyArray<string>): ModelName {
   return named(head, tokens.slice(1))
 }
 
+/** Efforts a model id or its variant may name. */
+const EFFORTS = new Set(["minimal", "low", "medium", "high", "xhigh", "max"])
+/** Vendor and provider words: who makes or serves a model, never which one it is. */
+const VENDORS = new Set(["claude", "gemini", "gpt", "anthropic", "google", "openai", "xai", "vertex", "bedrock", "azure"])
+/** Words for a tier, a role or a mode: not the model's name. */
+const TIERS = new Set([...SIZES, ...NOISE, "fast", "orchestrator", "flash", "lite", "ultra", "plus"])
+
+/**
+ * A model as the dock's model column reads it: its family's name, with no vendor, version or date (`opus`, `neon`,
+ * `sol`), the last name word its id keeps, and apart the effort it runs at, from `:effort` (the session's
+ * variant) or an effort word ending the id. An id that keeps no name word reads as itself, without its provider.
+ */
+export function modelID(id: string) {
+  const [base = "", variant = ""] = id.trim().toLowerCase().split("/").slice(-1).join("").split(/[:@#]/)
+  const tokens = base.split(/[-_\s]+/).filter((token) => token !== "")
+  const ending = tokens.slice(-1).join("")
+  const suffixed = tokens.length > 1 && EFFORTS.has(ending)
+  // A host's `default` variant names no effort.
+  const effort = [variant.trim()].filter((said) => said !== "default").join("") || [ending].filter(() => suffixed).join("")
+  const words = tokens.slice(0, tokens.length - Number(suffixed)).filter((token) => /^[a-z]+$/.test(token) && !VENDORS.has(token) && !TIERS.has(token))
+  return { name: words.slice(-1).join("") || base, effort }
+}
+
 /** The short name as a row draws it: with its version, or with `short` the name alone; a fast mode ends `fast` either way. */
 export const modelLabel = (model: ModelName | undefined, short = false): string => {
   if (model === undefined) return ""
