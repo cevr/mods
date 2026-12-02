@@ -7,7 +7,7 @@
 // code mode's `execute`). Without the runtime it also skips the tools whose
 // policy lives in `execute.before` hooks (HOOKED_TOOLS), since a direct
 // `execute` skips those hooks.
-import { Effect, Predicate, Schema } from "effect"
+import { Array as Arr, Effect, Option, Predicate, Schema } from "effect"
 import type { Json, Withheld } from "./frame.ts"
 import { firstSentence } from "./summary.ts"
 
@@ -99,23 +99,38 @@ export const WITHHELD = "Withheld: "
 export type { Withheld }
 
 /** The reason a description states for withholding its tool, when it states one. */
-const reasonOf = (description: string): string | undefined =>
-  description
-    .split("\n")
-    .find((line) => line.startsWith(WITHHELD))
-    ?.slice(WITHHELD.length)
-    .trim() || undefined
+const reasonOf = (description: string): Option.Option<string> =>
+  Arr.findFirst(description.split("\n"), (line) => line.startsWith(WITHHELD)).pipe(
+    Option.map((line) => line.slice(WITHHELD.length).trim()),
+    Option.filter((reason) => reason !== ""),
+  )
 
 /** The registry's tools that `rules` deny and that state why: what a cell is told when it names one. */
 export const withheldOf = (tools: ReadonlyArray<Registered & { readonly description: string }>, rules: ReadonlyArray<Rule>): ReadonlyArray<Withheld> =>
-  tools.flatMap((tool) => {
-    const reason = reasonOf(tool.description)
-    return reason !== undefined && !CODE_TOOLS.has(tool.id) && actionDenied(tool.permission ?? tool.id, rules) ? [{ id: tool.id, reason }] : []
+  tools.flatMap((tool) =>
+    reasonOf(tool.description).pipe(
+      Option.filter(() => !CODE_TOOLS.has(tool.id) && actionDenied(Option.getOrElse(Option.fromUndefinedOr(tool.permission), () => tool.id), rules)),
+      Option.match({ onNone: () => [], onSome: (reason) => [{ id: tool.id, reason }] }),
+    ),
+  )
+
+/** The reason `id` is withheld, when it is. */
+export const reasonFor = (withheld: ReadonlyArray<Withheld>, id: string): Option.Option<string> =>
+  Option.map(
+    Arr.findFirst(withheld, (tool) => tool.id === id),
+    (tool) => tool.reason,
+  )
+
+/** Why a cell has no tool `id`: the reason it is withheld from the cell's agent, when it is, else that it is none. */
+export const notHere = (id: string, reason: Option.Option<string>) =>
+  Option.match(reason, {
+    onNone: () => `${id} is not a tool here`,
+    onSome: (words) => `${id} is not offered to this agent: ${words.replace(/\.$/, "")}`,
   })
 
 /** What a cell's call of a tool it does not have answers: the reason it is withheld, when it is. */
-export const notATool = (id: string, names: Iterable<string>, reason?: string) =>
-  `${id} ${reason === undefined ? "is not a tool here" : `is not offered to this agent: ${reason.replace(/\.$/, "")}`}. Tools: ${[...names].sort().join(", ") || "none"}`
+export const notATool = (id: string, names: Iterable<string>, reason: Option.Option<string> = Option.none()) =>
+  `${notHere(id, reason)}. Tools: ${[...names].sort().join(", ") || "none"}`
 
 /** One tool the runtime reaches, with its input as JSON Schema. */
 export interface Reached {

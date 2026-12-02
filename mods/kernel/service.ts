@@ -235,7 +235,7 @@ export type HandleAction = (typeof HANDLE_ACTIONS)[number]
 export interface CellTools {
   readonly listing: ReadonlyArray<Listing>
   /** The tools the agent's rules withhold, each with the reason it states: a cell naming one is told it. */
-  readonly withheld?: ReadonlyArray<Withheld>
+  readonly withheld: ReadonlyArray<Withheld>
   readonly call: (id: string, input: Json, how?: How) => Effect.Effect<Json, CallFailed>
   /** The cell was cut: the calls still running are marked in the call's record (operations.ts `Journal.cut`). */
   readonly cut?: (marks: ReadonlyArray<CutMark>) => Effect.Effect<void>

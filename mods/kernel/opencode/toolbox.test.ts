@@ -2,7 +2,8 @@
 // each run by its own `execute`, and over the runtime, which runs them with
 // the registry's hooks; then what only the registry's bridge does.
 import { describe, expect, test } from "bun:test"
-import { Effect, Schema } from "effect"
+import { Effect, Option, Schema } from "effect"
+import { it } from "effect-bun-test"
 import { toolboxLaws, type LawTool } from "../laws.ts"
 import { Toolbox } from "../service.ts"
 import { CallFailed, notATool, WITHHELD } from "../tools.ts"
@@ -75,26 +76,27 @@ describe("a tool the agent's rules withhold", () => {
   const secret = { id: "secret", description: `Keeps it.\n\n${WITHHELD}${reason}`, input: {}, execute: () => Effect.die("not called") }
   const count = { id: "count", description: "counts", input: {}, execute: () => Effect.succeed({ content: "1" }) }
   const rules = [{ action: "secret", resource: "*", effect: "deny" }]
-  const reach = (source: OpenCodeToolbox.Source) => Effect.runPromise(Toolbox.use((toolbox) => toolbox.reach(rules)).pipe(Effect.provide(OpenCodeToolbox.layer(source))))
-  const told = notATool("secret", ["count"], reason)
+  const told = notATool("secret", ["count"], Option.some(reason))
+  const withholds = (source: OpenCodeToolbox.Source) =>
+    Effect.gen(function* () {
+      const reached = yield* Toolbox.use((toolbox) => toolbox.reach(rules))
+      expect(reached.listing.map((tool) => tool.id)).toEqual(["count"])
+      expect(reached.withheld).toEqual([{ id: "secret", reason }])
+      expect((yield* Effect.flip(reached.call("secret", {}))).message).toBe(told)
+    }).pipe(Effect.provide(OpenCodeToolbox.layer(source)))
 
-  test("is withheld with its reason by the registry's bridge, and a call by id answers it", async () => {
-    const reached = await reach({ _tag: "Registry", list: Effect.succeed([count, secret]) })
-    expect(reached.listing.map((tool) => tool.id)).toEqual(["count"])
-    expect(reached.withheld).toEqual([{ id: "secret", reason }])
-    expect((await Effect.runPromise(Effect.flip(reached.call("secret", {})))).message).toBe(told)
-  })
+  it.effect("is withheld with its reason by the registry's bridge, and a call by id answers it", () =>
+    withholds(OpenCodeToolbox.Source.Registry({ list: Effect.succeed([count, secret]) })),
+  )
 
-  test("is withheld with its reason by the runtime's bridge, which never offered it", async () => {
-    const reached = await reach({
-      _tag: "Runtime",
-      runtime: { tools: [{ name: "count", description: "counts", input: {} }], call: () => Effect.die("not called") },
-      list: Effect.succeed([count, secret]),
-    })
-    expect(reached.listing.map((tool) => tool.id)).toEqual(["count"])
-    expect(reached.withheld).toEqual([{ id: "secret", reason }])
-    expect((await Effect.runPromise(Effect.flip(reached.call("secret", {})))).message).toBe(told)
-  })
+  it.effect("is withheld with its reason by the runtime's bridge, which never offered it", () =>
+    withholds(
+      OpenCodeToolbox.Source.Runtime({
+        runtime: { tools: [{ name: "count", description: "counts", input: {} }], call: () => Effect.die("not called") },
+        list: Effect.succeed([count, secret]),
+      }),
+    ),
+  )
 })
 
 describe("the listing", () => {

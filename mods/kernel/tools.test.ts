@@ -1,7 +1,7 @@
 // The tools a cell reaches, as values: which ones its rules leave it, how the
 // model reads them, and what a tool's result is to the cell.
 import { describe, expect, test } from "bun:test"
-import { Effect, Exit } from "effect"
+import { Effect, Exit, Option } from "effect"
 import type { Json } from "./frame.ts"
 import { callable, catalog, cellValue, docsOf, contentValue, IMAGE_NOTE, notATool, plain, WITHHELD, withheldOf, reachable, textOf, typeOf, actionDenied, withoutImages } from "./tools.ts"
 
@@ -46,7 +46,7 @@ describe("notATool", () => {
   })
 
   test("gives a withheld tool's stated reason", () => {
-    expect(notATool("secret", ["read"], "Only a root session may.")).toBe("secret is not offered to this agent: Only a root session may. Tools: read")
+    expect(notATool("secret", ["read"], Option.some("Only a root session may."))).toBe("secret is not offered to this agent: Only a root session may. Tools: read")
   })
 })
 

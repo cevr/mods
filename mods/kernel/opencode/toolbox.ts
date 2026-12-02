@@ -15,12 +15,12 @@
 // output (encoded by the tool's output schema), else its text, else null; an
 // image in it reaches the cell as a marker (../tools.ts, `cellValue`).
 import type { Plugin, Tool } from "@opencode/plugin/effect"
-import { Array as Arr, Cause, Effect, JsonSchema, Layer, Option, Schema, SchemaRepresentation } from "effect"
+import { Array as Arr, Cause, Data, Effect, JsonSchema, Layer, Option, Schema, SchemaRepresentation } from "effect"
 import type { Json, Listing } from "../frame.ts"
 import { silent, type Journal } from "../operations.ts"
 import { Toolbox, type CellTools, type How } from "../service.ts"
 import type { Follow } from "./shell-output.ts"
-import { CallFailed, callable, cellValue, docsOf, isDeclined, messageOf, notATool, reachable, withheldOf, type ContentPart, type Reached, type Registered, type Rule, type Withheld } from "../tools.ts"
+import { CallFailed, callable, cellValue, docsOf, isDeclined, messageOf, notATool, reachable, reasonFor, withheldOf, type ContentPart, type Reached, type Registered, type Rule, type Withheld } from "../tools.ts"
 
 /** A tool result as the host gives it. */
 export interface ToolResult {
@@ -46,9 +46,12 @@ export interface Runtime {
 }
 
 /** Where a call's tools come from: the runtime, or the registry's list. */
-export type Source =
-  | { readonly _tag: "Runtime"; readonly runtime: Runtime; readonly list: Effect.Effect<ReadonlyArray<Registered & { readonly description: string }>> }
-  | { readonly _tag: "Registry"; readonly list: Effect.Effect<ReadonlyArray<RegistryTool>> }
+export type Source = Data.TaggedEnum<{
+  /** The runtime's tools, and the registry's list, which says which of the rest the agent's rules withhold. */
+  Runtime: { readonly runtime: Runtime; readonly list: Effect.Effect<ReadonlyArray<Registered & { readonly description: string }>> }
+  Registry: { readonly list: Effect.Effect<ReadonlyArray<RegistryTool>> }
+}>
+export const Source = Data.taggedEnum<Source>()
 
 /** What a call failed with, as the cell reads it; marked when it is the owner's decline. */
 const failedOf = <E>(error: E) => {
@@ -157,9 +160,6 @@ const followed = (follow: Follow, id: string, input: Json, how: Option.Option<Ho
     onSome: (tell) => Effect.flatMap(follow(id, input), (read) => Option.match(read, { onNone: () => Effect.void, onSome: tell })),
   })
 
-/** The reason `id` is withheld, when it is. */
-const reasonFor = (withheld: ReadonlyArray<Withheld>, id: string) => withheld.find((tool) => tool.id === id)?.reason
-
 /** A cell's tools without the runtime: each registered tool's own `execute`. */
 const fromRegistry = (tools: ReadonlyMap<string, RegistryTool>, withheld: ReadonlyArray<Withheld>, journal: Journal, follow: Follow): CellTools => ({
   listing: [...tools.values()].map((tool) => listed(tool.id, tool.description, tool.input)),
@@ -237,20 +237,9 @@ const tellLast = (update: Tool.Metadata, tell: (line: string) => Effect.Effect<v
 
 /** A kernel call's tools: the runtime's while the kernel is it, else the registry's, each run with the call's context. */
 export const forCall = (ctx: Plugin.Context, context: Tool.Context, journal: Journal = silent, follow: Follow = unfollowed) => {
-  if (context.runtime !== undefined)
-    return layer(
-      {
-        _tag: "Runtime",
-        runtime: context.runtime,
-        list: ctx.tool.list().pipe(Effect.map((tools) => tools.map((tool) => ({ id: tool.id, permission: tool.options?.permission, description: tool.description })))),
-      },
-      journal,
-      follow,
-    )
   // Inner tools must not replace the kernel call's own progress.
   const inner: Tool.Context = { ...context, progress: () => Effect.void }
-  return layer({
-    _tag: "Registry",
-    list: ctx.tool.list().pipe(Effect.map((tools) => tools.map((tool) => registered(tool, inner)))),
-  }, journal, follow)
+  const list = ctx.tool.list().pipe(Effect.map((tools) => tools.map((tool) => registered(tool, inner))))
+  if (context.runtime !== undefined) return layer(Source.Runtime({ runtime: context.runtime, list }), journal, follow)
+  return layer(Source.Registry({ list }), journal, follow)
 }

@@ -94,7 +94,7 @@ export const Request = Schema.Union([
     token: Schema.String,
     source: Schema.String,
     tools: Schema.Array(Listing),
-    withheld: Schema.optionalKey(Schema.Array(Withheld)),
+    withheld: Schema.Array(Withheld),
     /** The last cut's record, as the cell reads it at `kernel.cut`. */
     cut: Schema.optionalKey(Schema.Json),
   }),

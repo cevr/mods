@@ -358,7 +358,7 @@ export const layer = (config: Config) =>
         const added = CELL_HANDLE_ACTIONS.filter((action) => !own.has(`handles.${action}`))
         return {
           listing: [...tools.listing, ...added.map((action) => ({ id: `handles.${action}`, description: HANDLE_WORDS[action] }))],
-          ...(tools.withheld === undefined ? {} : { withheld: tools.withheld }),
+          withheld: tools.withheld,
           call: (id, input, how) =>
             Option.match(
               Arr.findFirst(added, (action) => `handles.${action}` === id),
@@ -441,7 +441,7 @@ export const layer = (config: Config) =>
                 .evaluate(session, {
                   source: call.code,
                   tools: reached.listing,
-                  ...(reached.withheld === undefined ? {} : { withheld: reached.withheld }),
+                  withheld: reached.withheld,
                   call: reached.call,
                   ...Option.match(Option.fromUndefinedOr(call.asking), { onNone: () => ({}), onSome: (asking) => ({ asking }) }),
                   ...Option.match(lastCut, { onNone: () => ({}), onSome: (cut) => ({ cut }) }),

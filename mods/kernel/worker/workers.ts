@@ -26,7 +26,7 @@
 import { join } from "node:path"
 import { Clock, Deferred, Effect, Exit, Fiber, Layer, Option, Predicate, Schema, Scope, Stream } from "effect"
 import { ABORTED } from "../model.ts"
-import { CutReason, Evaluation, Response, type CallState, type Json, type Request, type SnapshotBinding } from "../frame.ts"
+import { CutReason, Evaluation, Response, type CallState, type Json, type Request, type SnapshotBinding, type Withheld } from "../frame.ts"
 import type { KernelSessionId } from "../session.ts"
 import { Unfinished, WorkerLost, Workers, type Answer, type Cell, type CellResult, type Cut } from "../service.ts"
 import { MAX_DISPLAY_CHARS, MAX_DISPLAY_HEAD_CHARS, MAX_REPLY_BYTES, READY_MS } from "../limits.ts"
@@ -741,7 +741,7 @@ export const layer = (config: Config) =>
               token: running.token,
               source: cell.source,
               tools: cell.tools,
-              ...(cell.withheld === undefined || cell.withheld.length === 0 ? {} : { withheld: cell.withheld }),
+              withheld: Option.getOrElse(Option.fromUndefinedOr(cell.withheld), (): ReadonlyArray<Withheld> => []),
               ...Option.match(Option.fromUndefinedOr(cell.cut), { onNone: () => ({}), onSome: (cut) => ({ cut }) }),
             })
             const ending = yield* Deferred.await(running.ended)

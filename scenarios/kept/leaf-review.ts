@@ -40,7 +40,8 @@ export const leafReview: Scenario = {
 
     // A subagent's cell names both review tools: each answers why it is not offered, and nothing reaches the spool.
     const spool = `${server.home}/.local/state/opencode/leaf-review`
-    const spooled = Effect.flatMap(fs.exists(spool), (there) => (there ? fs.readDirectory(spool, { recursive: true }) : Effect.succeed([])))
+    // No spool folder yet is an empty spool.
+    const spooled = fs.readDirectory(spool, { recursive: true }).pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []))
     const spoolBefore = yield* spooled
     const asks = `await (async () => { ${printed("CHILD_PLAN", `tools.leaf_review_plan({ path: "plan.md" })`)} })()\nawait (async () => { ${printed("CHILD_CHANGES", "tools.leaf_review_changes({})")} })()`
     const spawned = yield* cell(server, parent, printed("CHILD", `tools.subagent({ agent: "worker", model: "sim/sim-model", description: "Leaf child", prompt: ${quote(kernelCall(asks))} }).then((h) => h.sessionID)`), "CHILD")

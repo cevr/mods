@@ -46,6 +46,7 @@ import {
   MAX_SOURCE_CHARS,
 } from "../limits.ts"
 import { makeBoundedOutput } from "../output.ts"
+import { notHere, reasonFor } from "../tools.ts"
 import { encodeFrame, makeFrameReader, outputMarker, oversized, REQUEST_FD, RESPONSE_FD } from "../wire.ts"
 import { decodeBinding, encodeSnapshot } from "./codec.ts"
 import * as Fanout from "./fanout.ts"
@@ -228,10 +229,7 @@ const makeTools = (
   /** An error the cell reads, naming the tools it has. */
   const told = (words: string) => new Error(`${words}. Tools: ${ids().map(toolPath).sort().join(", ") || "none"}`)
   /** A path no tool has: the reason its tool states when the agent's rules withhold it, else only that it is none. */
-  const unknown = (path: string) => {
-    const reason = withheld().find((tool) => tool.id === path)?.reason
-    return told(`${toolPath(path)} ${reason === undefined ? "is not a tool here" : `is not offered to this agent: ${reason.replace(/\.$/, "")}`}`)
-  }
+  const unknown = (path: string) => told(notHere(toolPath(path), reasonFor(withheld(), path)))
   // The search index, built at the first search and kept while the tools stay the same: each cell
   // brings its listing anew, but a session's tools rarely change, so a search is a walk over postings.
   let indexed: { readonly listing: ReadonlyArray<Listing>; readonly key: string; readonly search: Searcher } | undefined
@@ -700,7 +698,7 @@ export const makeEvaluator = (host: Host, workingDirectory: string) => {
     /** A moment, on the realm's own timer: the continuations of what already settled run in it. */
     moment: () => sleep(0),
     /** Runs one cell to its end, its promise included. */
-    evaluate: async (source: string, tools: ReadonlyArray<Listing>, cut?: Json, withholding: ReadonlyArray<Withheld> = []): Promise<Evaluation> => {
+    evaluate: async (source: string, tools: ReadonlyArray<Listing>, withholding: ReadonlyArray<Withheld>, cut?: Json): Promise<Evaluation> => {
       output.reset()
       for (const text of strays) output.append(text)
       strays = []
@@ -913,7 +911,7 @@ export const runWorker = async (transport: Transport, workingDirectory: string, 
     active = Option.some(cell)
     calls = 0
     made.clear()
-    const result = await evaluator.evaluate(request.source, request.tools, request.cut, request.withheld)
+    const result = await evaluator.evaluate(request.source, request.tools, request.withheld, request.cut)
     if (retired) return
     cell.result = Option.some(result)
     await transport.endOutput(request.token)
