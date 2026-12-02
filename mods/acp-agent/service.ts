@@ -127,6 +127,8 @@ export class Sessions extends Context.Service<
     readonly deliver: (delivery: Delivery) => Effect.Effect<void>
     /** A session's folder and title: an external agent's child, made by the host. */
     readonly info: (sessionID: string) => Effect.Effect<{ readonly directory: string; readonly title: string }, SessionFailed>
+    /** Marks a worker's session with the model agy reports it runs on (its metadata's `agyModel`), which the dock shows. */
+    readonly runsOn: (sessionID: string, model: string) => Effect.Effect<void>
   }
 >()("@dotfiles/opencode-acp-agent/Sessions") {}
 

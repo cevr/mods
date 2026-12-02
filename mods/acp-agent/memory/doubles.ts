@@ -113,6 +113,7 @@ export const around = (seen: Seen) => {
         ),
       deliver: (delivery) => Ref.update(seen.deliveries, (all) => [...all, delivery]),
       info: (sessionID) => Effect.succeed({ directory: "/lane", title: `child ${sessionID}` }),
+      runsOn: () => Effect.void,
     }),
   )
   const pool = Layer.succeed(

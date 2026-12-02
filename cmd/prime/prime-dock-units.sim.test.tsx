@@ -153,15 +153,16 @@ seeded("a row per unit: its name, its track with its stage's diamond in its colu
     const rest = shots("rest")
     const routes = textOf(Option.getOrElse(rowOf(rest, "dock-routes"), () => []))
     const batch = textOf(Option.getOrElse(rowOf(rest, "batch-7"), () => []))
-    expect(routes).toMatch(/ dock-routes +●──◆──○──○ {2}build {2}×2 {2}(running bun test|writing the law) · \d+s/)
-    expect(batch).toMatch(/ batch-7 +●──●──◆──○ {2}verify {5}reading the batch · \d+s/)
+    expect(routes).toMatch(/ dock-routes +●──◆──○──○ {2}build {2}×2 {2}gpt-sim-model {2}(running bun test|writing the law) · \d+s/)
+    expect(batch).toMatch(/ batch-7 +●──●──◆──○ {2}verify {5}gpt-sim-model {2}reading the batch · \d+s/)
     expect(textOf(Option.getOrElse(rowOf(rest, "Explore parser 6"), () => []))).toMatch(/Explore parser 6 +●──◆──○──○ {2}build/)
     // The tracks share their columns, each stage's diamond on its stage's.
     const track = routes.indexOf("●")
     expect(batch.indexOf("●")).toBe(track)
     expect([routes.indexOf("◆", track), batch.indexOf("◆", track)]).toEqual([track + 3, track + 6])
-    // No role or model repeated on the row; the landed unit hides; no queue count.
-    expect(routes).not.toMatch(/implementor|gpt|opus/)
+    // No role on the row, its model once, in its column; the landed unit hides; no queue count.
+    expect(routes).not.toMatch(/implementor/)
+    expect(routes.match(/gpt-sim-model/g)).toHaveLength(1)
     expect(linesOf(rest).join("\n")).not.toContain("retired-unit")
     expect(linesOf(rest).join("\n")).not.toContain("direct-unit")
     expect(Option.isNone(rowOf(rest, "Check the logs"))).toBe(true)

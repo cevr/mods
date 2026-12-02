@@ -86,6 +86,8 @@ export type Row = {
   readonly tone: Tone
   /** The model it runs on, by its short name (model.ts), when the data says. */
   readonly model?: ModelName
+  /** The id of that model as its session says it, with `:effort` when the session names one (`claude-fable-5-2:medium`). */
+  readonly modelID?: string
   /**
    * What the parent called the work: the subagent call's description, without
    * the role word when it names the row's role, else the child's title.
@@ -459,6 +461,7 @@ function wordedRows(family: Family, rootSessionID: string, options: ReadOptions)
       role,
       tone: tone(role),
       ...(model === undefined ? {} : { model }),
+      modelID: session.model,
       unit: unit || session.title || "subagent",
       parent: session.parentID,
     }

@@ -43,7 +43,8 @@ const ASK = "Fix the money parser with one worker."
 const STARTED = "A worker is on it."
 const TITLE = "money worker"
 const WORKER = { id: "call_fix", description: "Fix money parsing", prompt: "Worker brief.", thought: "Check the money parser first." }
-const ROW = /^ Fix money parsing  ●──◆──○──○  build   /
+// The model column (the sim's model, which keeps no name word, as its id) sits between the stage and the status.
+const ROW = /^ Fix money parsing  ●──◆──○──○  build   gpt-sim-model  /
 
 const model: Model = ({ text: prompt, step }) => {
   // The worker thinks, then holds, so it runs throughout.
@@ -80,7 +81,7 @@ const play = (seed: number) => {
       const has = (shown: string) => (frame: ReadonlyArray<string>) => frame.join("\n").includes(shown)
       const running = has("◆ 1 subagent")
       // The row once it shows the worker's thought.
-      const row = has(`${WORKER.description}  ●──◆──○──○  build   ${WORKER.thought} · `)
+      const row = has(`${WORKER.description}  ●──◆──○──○  build   gpt-sim-model  ${WORKER.thought} · `)
       // The sidebar titles the session in its own column, right of the transcript.
       const sidebar = (frame: ReadonlyArray<string>) => frame.some((line) => line.indexOf(TITLE) >= WIDE - SIDEBAR)
       yield* tui.type(ASK)

@@ -98,6 +98,16 @@ describe("read", () => {
     expect(read(models, "root").sessions.map((session) => session.model)).toEqual([undefined, "claude-opus-5-5", "gpt-6.1-sol"])
   })
 
+  test("a step's variant follows its model after a colon; an agy worker's model is the one agy reported, else none", () => {
+    const models = reads({
+      root: { info: { id: "root", time: { created: 0 } } },
+      a: { info: { id: "a", parentID: "root", time: { created: 1 } }, messages: [{ type: "assistant", agent: "worker", model: { id: "claude-fable-5-2", providerID: "anthropic", variant: "medium" }, content: [] }] },
+      b: { info: { id: "b", parentID: "root", model: { id: "agy" }, metadata: { agy: true, agyModel: "gemini-4-neon-high" }, time: { created: 2 } } },
+      c: { info: { id: "c", parentID: "root", model: { id: "agy" }, metadata: { agy: true }, time: { created: 3 } } },
+    })
+    expect(read(models, "root").sessions.map((session) => session.model)).toEqual([undefined, "claude-fable-5-2:medium", "gemini-4-neon-high", undefined])
+  })
+
   test("assistant steps with their words and calls, and the subagent stop notices; nothing else", () => {
     expect(family.sessions[0]?.messages).toEqual([
       {

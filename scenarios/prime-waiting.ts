@@ -107,7 +107,7 @@ export default OpenCodeDriver.use(
       const holds = (frame: string) => dockOf(lines(frame)).open
       const counted = (frame: string) => lines(frame).some((line) => /^ ◆ \d+ subagents?\b/.test(line))
       const countLine = (count: string) => (frame: string) => lines(frame).some((line) => line.trim() === count)
-      const row = (frame: string) => frame.split("\n").some((line) => line.includes("Run the proof  ●──◆──○──○  waits on its shell ("))
+      const row = (frame: string) => frame.split("\n").some((line) => line.includes("Run the proof  ●──◆──○──○  build   gpt-sim-model  waits on its shell ("))
 
       yield* ui.submit(ASK)
       // It has said it waits and ended its turn; both shells still run.

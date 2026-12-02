@@ -359,6 +359,7 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
             const quota = yield* usage.quota
             yield* Effect.forEach(Option.toArray(conversation.tier), (tier) => usage.setQuota({ ...quota, tier }), { discard: true })
             yield* update(sessionID, { model: conversation.model, conversation: Option.some(conversation.conversationId), login: Option.some(label), note: `working on ${label}` })
+            yield* Effect.when(sessions.runsOn(sessionID, conversation.model), Effect.succeed(conversation.model !== ""))
             const spent = yield* Ref.make<Spent>({ input: 0, output: 0 })
             const outcome = yield* turns(sessionID, label, conversation, prompt, hooks, spent).pipe(Effect.tapError(() => close(sessionID)))
             return { outcome, spent: yield* Ref.get(spent) }

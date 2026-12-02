@@ -53,10 +53,10 @@ const play = (seed: number) =>
 seeded("a unit waiting on its worker says so, the worker sits under it on a branch, and a working unit keeps its stage", ({ seed, expect }) =>
   Effect.gen(function* () {
     const rows = rowsOf(yield* play(seed))
-    const parse = rows.indexOf("parse    ●──◆──○──○  waits on scan")
+    const parse = rows.indexOf("parse    ●──◆──○──○  build   gpt-sim-model  waits on scan")
     expect(parse, rows.join("\n")).toBeGreaterThanOrEqual(0)
-    expect(rows[parse + 1]).toBe("└─ scan  ●──◆──○──○  build   working on scan")
-    expect(rows).toContain("pool     ●──◆──○──○  build   working on pool")
+    expect(rows[parse + 1]).toBe("└─ scan  ●──◆──○──○  build   gpt-sim-model  working on scan")
+    expect(rows).toContain("pool     ●──◆──○──○  build   gpt-sim-model  working on pool")
     expect(rows).toHaveLength(3)
   }),
 )

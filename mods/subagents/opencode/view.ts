@@ -14,7 +14,7 @@ export type SessionInfo = {
   readonly parentID?: string | null
   readonly title?: string
   readonly agent?: string
-  readonly model?: { readonly id: string }
+  readonly model?: { readonly id: string; readonly variant?: string }
   readonly outcome?: string
   readonly time?: { readonly created: number; readonly busy?: number; readonly idle?: number; readonly updated?: number }
   /** The session's metadata: a latched child's carries the wakes' `latch` mark. */
@@ -184,15 +184,32 @@ const legacyNotice = (text: string, at: number): Message | undefined => {
 const field = (value: unknown, key: string): unknown =>
   value !== null && typeof value === "object" ? Reflect.get(value, key) : undefined
 
-/** The model the latest assistant step ran on, by id: read from the newest item back, so older steps go unread. */
+/** A field's text, else empty. */
+const textAt = (fields: Fields, key: string) => string(fields[key]) || ""
+
+/** A model reference as `id`, or `id:variant` when it runs at one; empty with no id. */
+const refOf = (model: Fields) => [textAt(model, "id"), ...[textAt(model, "variant")].filter((variant) => variant !== "" && textAt(model, "id") !== "")].join(":")
+
+/** The model the latest assistant step ran on (`refOf`): read from the newest item back, so older steps go unread. */
 export const stepModel = (items: ReadonlyArray<unknown>): string | undefined => {
   for (let index = items.length - 1; index >= 0; index--) {
     const item = items[index]
     if (field(item, "type") !== "assistant") continue
-    const id = string(field(field(item, "model"), "id"))
+    const id = refOf(record(field(item, "model")))
     if (id) return id
   }
   return undefined
+}
+
+/**
+ * The model a session runs on: an agy worker's (metadata `agy`) is the one agy reported (`agyModel`, which the
+ * acp-agent mod writes once agy answers), else none (empty), never the host's stand-in; any other's its latest step's, else
+ * the session's.
+ */
+const modelOf = (stepped: Transcript["model"], info: ReturnType<Reads["session"]["get"]>): string => {
+  const metadata = record(info && info.metadata)
+  if (metadata.agy === true) return textAt(metadata, "agyModel")
+  return [stepped, refOf(record(info && info.model))].find(Boolean) || ""
 }
 
 /** The running shells of the registry, by the session that started each. */
@@ -238,7 +255,7 @@ export const transcript = (items: ReadonlyArray<unknown>, convert: Convert): Tra
  * registry says nothing is.
  */
 export function ownedSessionOf(id: string, told: Transcript, info: ReturnType<Reads["session"]["get"]>, owner: OwnedRow, registry: Registry): Session {
-  const model = told.model ?? info?.model?.id
+  const model = modelOf(told.model, info)
   const { child: _child, ...phase } = owner
   return {
     id,
@@ -274,7 +291,7 @@ export function sessionOf(
 ): Session {
   const info = reads.session.get(id)
   const time = info?.time
-  const model = stepped ?? info?.model?.id
+  const model = modelOf(stepped, info)
   const latch = latchOf(record(record(info && info.metadata).latch))
   const session: Session = {
     id,
