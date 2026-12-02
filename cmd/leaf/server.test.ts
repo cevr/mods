@@ -3,6 +3,7 @@
 // the one review a series admits at a time.
 import { expect } from "bun:test"
 import { Effect, Exit } from "effect"
+import { SUBAGENT_MESSAGE } from "@dotfiles/opencode-leaf/model"
 import { LAUNCH_RESULT_MS } from "@dotfiles/opencode-leaf/review"
 import * as Seed from "../../sim/seed.ts"
 import * as World from "../../sim/world.ts"
@@ -31,7 +32,8 @@ Seed.simulationTest(
     // The command names the review and the generation staged for it: a later staging has a command of its own.
     expect(answer.output).toContain(`run this in a terminal on this host: /opt/bun '/tree/it'\\''s here/open.ts' ${id} ${m.reviews.get(id)?.staging.generation}\n`)
     expect(m.reviews.get(id)?.staging.generation).toMatch(/^g[0-9a-f]{40}$/)
-    for (const words of ["never wait or poll", "subagent"]) {
+    // The line the kernel tells a subagent's cell that names the tool: only a root session asks; hand it to the orchestrator.
+    for (const words of ["never wait or poll", `\n\nWithheld: ${SUBAGENT_MESSAGE}`]) {
       expect(PLAN_DESCRIPTION).toContain(words)
       expect(CHANGES_DESCRIPTION).toContain(words)
     }
