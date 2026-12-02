@@ -14,10 +14,10 @@
 // mark is looked at every SIGN_IN_TICK_MS), and once more at once after a turn used up
 // its quota. A reading is kept in memory, and the
 // pool's report and panel answer from it without waiting.
-import { Array as Arr, Clock, Context, Deferred, Duration, Effect, Exit, FiberSet, Layer, Option, Ref, Schema, Scope, Semaphore } from "effect"
+import { Array as Arr, Clock, Context, Deferred, Duration, Effect, Exit, Fiber, FiberSet, Match, Layer, Option, Ref, Schema, Scope, Semaphore } from "effect"
 import { KNOWLTON, type Place } from "@dotfiles/decider/sabbath"
 import { admit, Admission, QUOTA_RECHECK_MS } from "./admission.ts"
-import { type Account, accountsOf, type Login, pacedGroup, READ_EVERY_MS, reportLines, type Window } from "./logins.ts"
+import { type Account, accountsOf, type Login, NOT_READ_YET, pacedGroup, READ_EVERY_MS, reportLines, type Window } from "./logins.ts"
 import { AgentExited, AgentFailed, AgyCli, type SharedReading, UsageShare, type NeedsSignIn, Agents, Cells, EvenPace, type Conversation, LoginHomes, PoolQuota, Sessions, SessionFailed, type TurnEnd, UsageLog, UsageRead } from "./service.ts"
 import * as Transcript from "./transcript.ts"
 import type { Said } from "./acp.ts"
@@ -35,6 +35,13 @@ export const State = Schema.Literals(["latched", "running", "held", "completed",
 export type State = typeof State.Type
 
 /** agy's restarts after it ended mid-turn with no progress, one wait each; one more end with none ends the turn. */
+/**
+ * The longest a start waits on the logins' due usage reads before it is decided on what is known. A healthy read is one
+ * short agy process; the host's subagent tool answers its caller only after the admit, so this bounds how long a start
+ * can stall on an agy that hangs (its read's own limit is cli.ts USAGE_TIMEOUT, 45 s).
+ */
+export const ADMIT_READ_WAIT = Duration.seconds(4)
+
 export const RESTART_BACKOFF: ReadonlyArray<number> = [5_000, 30_000, 120_000]
 
 /** The prompt that follows a restart of agy mid-turn. */
@@ -308,7 +315,11 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
       const noteUnread = Effect.fn("AcpWorkers.noteUnread")(function* (sessionID: string, decided: Admission) {
         const note = Admission.match(decided, {
           Admitted: ({ label, unread }) =>
-            Option.map(Option.fromUndefinedOr(unread), (why) => `agy: usage not read for login ${label} (${why}); started because no read login has room`),
+            Option.map(Option.fromUndefinedOr(unread), (why) =>
+              Match.value(why).pipe(
+                Match.when(NOT_READ_YET, () => `agy: usage not read yet for login ${label}; started because no read login has room`),
+                Match.orElse(() => `agy: usage not read for login ${label} (${why}); started because no read login has room`),
+              )),
           Held: () => Option.none<string>(),
         })
         const changed = yield* sessions.note(sessionID, note)
@@ -592,8 +603,12 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
 
       const admitChild = Effect.fn("AcpWorkers.admit")(function* (sessionID: string) {
         const where = yield* sessions.info(sessionID).pipe(Effect.option)
-        // The logins' due reads first, so the start's answer (and its note) speaks of their usage as read now.
-        yield* refresh(Option.none())
+        // The logins' due reads first, so the start's answer (and its note) speaks of their usage as read now; but a start
+        // waits at most ADMIT_READ_WAIT on them (agy may hang up to its usage limit): past it the read goes on in the
+        // background, the start is decided on what is known, and the turn's claim, which waits for that read, replaces
+        // the note.
+        const due = yield* FiberSet.run(background, refresh(Option.none()))
+        yield* Fiber.await(due).pipe(Effect.timeoutOption(ADMIT_READ_WAIT))
         const decision = yield* answering.withPermits(1)(
           Effect.gen(function* () {
             const map = yield* Ref.get(workers)

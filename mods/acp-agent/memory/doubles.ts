@@ -2,7 +2,7 @@
 // answers each prompt with the next scripted turn end, a cell that echoes,
 // sessions and a pool that record what they were told, and a usage record
 // in a Ref.
-import { Array as Arr, Effect, Layer, Option, Order, Ref } from "effect"
+import { Array as Arr, Duration, Effect, Layer, Option, Order, Ref } from "effect"
 import type { Week } from "../logins.ts"
 import { AgyCli, type SharedReading, UsageShare, Agents, Cells, EvenPace, Groups, LoginHomes, NeedsSignIn, PoolQuota, Sessions, SignInEnd, type TurnEnd, UsageLog, UsageRead } from "../service.ts"
 import type { Quota, Turn } from "../usage.ts"
@@ -35,6 +35,8 @@ export interface Seen {
   readonly shared: Ref.Ref<ReadonlyMap<string, SharedReading>>
   /** Each session's note as it stands, by session. */
   readonly notes: Ref.Ref<ReadonlyMap<string, string>>
+  /** How long each /usage read takes (on the clock): zero, or long, as an agy that hangs. */
+  readonly usageTakes: Ref.Ref<Duration.Duration>
 }
 
 export const makeSeen = Effect.gen(function* () {
@@ -54,6 +56,7 @@ export const makeSeen = Effect.gen(function* () {
   signedInAt: yield* Ref.make<ReadonlyMap<string, number>>(new Map()),
   shared: yield* Ref.make<ReadonlyMap<string, SharedReading>>(new Map()),
     notes: yield* Ref.make<ReadonlyMap<string, string>>(new Map()),
+    usageTakes: yield* Ref.make(Duration.zero),
   }
   return seen
 })
@@ -171,6 +174,8 @@ export const around = (seen: Seen) => {
           yield* Ref.update(seen.reads, (all) => [...all, label])
           // agy's /usage is a process: its answer comes later, as other fibers run.
           yield* Effect.yieldNow
+          const takes = yield* Ref.get(seen.usageTakes)
+          if (Duration.isGreaterThan(takes, Duration.zero)) yield* Effect.sleep(takes)
           const answers = yield* Ref.get(seen.usage)
           return Option.getOrElse(Option.fromUndefinedOr(answers.get(label)), () => UsageRead.cases.NotRead.make({ why: "the double has no reading" }))
         }),

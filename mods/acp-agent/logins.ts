@@ -153,11 +153,14 @@ const held = (hold: Extract<Placement, { _tag: "Held" }>["hold"], reason: string
   })
 
 /** The login a worker goes out on now, else why every one is held and until when. */
+/** The reason a login never read (or whose first read still runs) gives for its usage not being known. */
+export const NOT_READ_YET = "not read yet"
+
 /** Why a login's usage is not known now, for one placed on it: none for a login read fresh. */
 const unreadOf = (login: Login): { readonly unread?: string } =>
   Option.match(Option.liftPredicate(login, (one) => !fresh(one)), {
     onNone: () => ({}),
-    onSome: (one) => ({ unread: Option.getOrElse(one.notRead, () => "not read yet") }),
+    onSome: (one) => ({ unread: Option.getOrElse(one.notRead, () => NOT_READ_YET) }),
   })
 
 export const place = (all: ReadonlyArray<Login>, now: number, pace: Pace): Placement => {

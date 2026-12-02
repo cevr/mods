@@ -273,6 +273,32 @@ describe("agy workers", () => {
   )
 
   effectTest(
+    "a start waits at most ADMIT_READ_WAIT on a usage read that hangs: it is decided on what is known, its note says the login is not read yet, and once the read ends the turn's claim clears it",
+    run([done("ok", 1, 1)], (workers, seen, gate) =>
+      Effect.gen(function* () {
+        yield* Deferred.succeed(gate, true)
+        yield* Ref.set(seen.usage, new Map([["main", UsageRead.cases.Read.make({ windows: [{ group: "Gemini Models", span: "weekly", used: 0.1, resetAt: WEDNESDAY_NOON + 3 * DAY }] })]]))
+        // agy hangs on /usage up to its own limit (cli.ts USAGE_TIMEOUT).
+        yield* Ref.set(seen.usageTakes, Duration.seconds(45))
+        const asked = yield* Clock.currentTimeMillis
+        const admitting = yield* Effect.forkChild(workers.admit("ses_hang"))
+        yield* settle(Effect.map(Ref.get(seen.reads), (reads) => reads.length === 1))
+        yield* TestClock.adjust(Model.ADMIT_READ_WAIT)
+        // The start answers once the bound is up (a join that waited longer would never return here), admitted.
+        expect(yield* Fiber.join(admitting)).toEqual(Option.none())
+        expect((yield* Clock.currentTimeMillis) - asked).toBe(Duration.toMillis(Model.ADMIT_READ_WAIT))
+        expect(yield* Ref.get(seen.notes)).toEqual(new Map([["ses_hang", "agy: usage not read yet for login main; started because no read login has room"]]))
+        // The read goes on in the background; the turn's claim waits for it, finds the login read with room, and clears the note.
+        const one = yield* child(workers, "ses_hang")
+        yield* TestClock.adjust(Duration.seconds(45))
+        yield* Fiber.join(one.fiber)
+        expect([yield* Ref.get(seen.reads), yield* Ref.get(seen.homes), yield* Ref.get(seen.notes)]).toEqual([["main"], [homeOf("main")], new Map()])
+      }),
+    ),
+    hangGuard("in-memory"),
+  )
+
+  effectTest(
     "a login that needs a sign-in holds the turn (never an error) until it is signed in",
     run([done("ok", 1, 1)], (workers, seen, gate) =>
       Effect.gen(function* () {
