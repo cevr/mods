@@ -10,6 +10,8 @@ export interface Paths {
   readonly bridge: string
   /** The agy logins' parent folder (filesystem/logins.ts): each login's home, agy's HOME. */
   readonly logins: string
+  /** The logins' last `/usage` readings, shared by every instance of the plugin on the host (filesystem/usage-share.ts). */
+  readonly usage: string
 }
 
 const encodeConfig = Schema.encodeSync(Schema.fromJsonString(McpConfig))

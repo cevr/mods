@@ -20,9 +20,10 @@ import * as OpenCodeUsageLog from "@dotfiles/opencode-acp-agent/opencode/usage-l
 import * as ProcessAgents from "@dotfiles/opencode-acp-agent/process/agents"
 import * as ProcessSpool from "@dotfiles/opencode-acp-agent/process/spool"
 import { ACP_AGENT, Release } from "@dotfiles/opencode-acp-agent/rpc"
-import { type AgyCli, type Agents, type Cells, type EvenPace, Groups, type LoginHomes, type PoolQuota, type Sessions, Sessions as SessionsService, Spool, type UsageLog } from "@dotfiles/opencode-acp-agent/service"
+import { type AgyCli, type Agents, type Cells, type EvenPace, Groups, type LoginHomes, type PoolQuota, type Sessions, Sessions as SessionsService, Spool, type UsageLog, type UsageShare } from "@dotfiles/opencode-acp-agent/service"
 import * as FilesystemLogins from "@dotfiles/opencode-acp-agent/filesystem/logins"
 import * as ProcessCli from "@dotfiles/opencode-acp-agent/process/cli"
+import * as FilesystemUsageShare from "@dotfiles/opencode-acp-agent/filesystem/usage-share"
 import { ACP_AGENT_TOOL, AcpAgentInput, DESCRIPTION, laneOf } from "@dotfiles/opencode-acp-agent/tool"
 import { definitions } from "@dotfiles/opencode-orchestrate/role"
 import { Plugin, Tool } from "@opencode/plugin/effect"
@@ -41,7 +42,7 @@ export const Options = Schema.Struct({
 })
 export type Options = typeof Options.Type
 
-export type Externals = Agents | Cells | Sessions | PoolQuota | UsageLog | Spool | Groups | LoginHomes | AgyCli | EvenPace
+export type Externals = Agents | Cells | Sessions | PoolQuota | UsageLog | Spool | Groups | LoginHomes | AgyCli | EvenPace | UsageShare
 
 /** agy's command line: the option's, else `agy` from PATH. */
 const argvOf = (options: Options): ReadonlyArray<string> => Option.getOrElse(Option.fromUndefinedOr(options.agy), () => ["agy"])
@@ -92,6 +93,7 @@ export const live = (ctx: Plugin.Context, options: Options, paths: Paths): Layer
     ProcessSpool.layer(paths.spool),
     FilesystemLogins.layer(paths.logins),
     ProcessCli.layer(argvOf(options)),
+    FilesystemUsageShare.layer(paths.usage),
   )
   )
 }
@@ -156,7 +158,7 @@ export const make = <R>(externals: (ctx: Plugin.Context, options: Options, paths
       const dir = Option.getOrElse(Option.fromUndefinedOr(options.dir), () => path.join(TuiDirs.dirs().state, "opencode-acp-agent"))
       const bridge = yield* path.fromFileUrl(new URL("./bridge.ts", import.meta.url)).pipe(Effect.orDie)
       const logins = yield* Option.match(Option.fromUndefinedOr(options.logins), { onNone: () => FilesystemLogins.defaultParent, onSome: Effect.succeed })
-      const paths: Paths = { spool: path.join(dir, "spool"), bridge, logins }
+      const paths: Paths = { spool: path.join(dir, "spool"), bridge, logins, usage: path.join(dir, "usage") }
 
       const services = yield* Layer.build(Layer.provideMerge(Model.layer(), externals(ctx, options, paths)))
       const workers = Context.get(services, Model.Workers)

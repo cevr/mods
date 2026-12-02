@@ -43,7 +43,7 @@ const scratch = Effect.gen(function* () {
   const path = yield* Path.Path
   const dir = yield* fs.makeTempDirectoryScoped({ prefix: "acp-agent-" })
   const bridge = yield* path.fromFileUrl(new URL("../../../cmd/acp-agent/bridge.ts", import.meta.url))
-  const paths = { spool: path.join(dir, "spool"), bridge, logins: path.join(dir, "logins") }
+  const paths = { spool: path.join(dir, "spool"), bridge, logins: path.join(dir, "logins"), usage: path.join(dir, "usage") }
   yield* fs.makeDirectory(path.join(paths.logins, "main", ".gemini", "antigravity-cli"), { recursive: true })
   yield* fs.writeFileString(path.join(paths.logins, "main", ".gemini", "antigravity-cli", "fake-agy-signed-in"), "")
   return { dir, paths }

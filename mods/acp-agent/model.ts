@@ -17,7 +17,7 @@ import { Array as Arr, Clock, Context, Deferred, Duration, Effect, Exit, FiberMa
 import { KNOWLTON, type Place } from "@dotfiles/decider/sabbath"
 import { admit, Admission, QUOTA_RECHECK_MS } from "./admission.ts"
 import { type Account, accountsOf, type Login, pacedGroup, READ_EVERY_MS, reportLines, type Window } from "./logins.ts"
-import { AgentExited, AgentFailed, AgyCli, type NeedsSignIn, Agents, Cells, EvenPace, type Conversation, LoginHomes, PoolQuota, Sessions, SessionFailed, type TurnEnd, UsageLog, UsageRead } from "./service.ts"
+import { AgentExited, AgentFailed, AgyCli, type SharedReading, UsageShare, type NeedsSignIn, Agents, Cells, EvenPace, type Conversation, LoginHomes, PoolQuota, Sessions, SessionFailed, type TurnEnd, UsageLog, UsageRead } from "./service.ts"
 import type { Call, Reply } from "./spool.ts"
 import { Outcome, outcomeOf, tokensOf } from "./turn.ts"
 import { reportLine } from "./usage.ts"
@@ -184,6 +184,7 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
       const usage = yield* UsageLog
       const homes = yield* LoginHomes
       const cli = yield* AgyCli
+      const share = yield* UsageShare
       const even = yield* EvenPace
       const workers = yield* Ref.make(new Map<string, Worker>())
       const known = yield* Ref.make(new Map<string, Known>())
@@ -242,9 +243,25 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
                 const signedInSince = Option.exists(markedAt, (at) => Option.exists(was.attempted, (tried) => at >= tried))
                 const due = Option.contains(force, label) || signedInSince || Option.match(was.attempted, { onNone: () => true, onSome: (at) => now - at >= READ_EVERY_MS })
                 if (!due) return
-                yield* know(label, (known) => ({ ...known, attempted: Option.some(now) }))
-                const read = yield* cli.usage(homes.home(label))
-                const at = yield* Clock.currentTimeMillis
+                // Another instance's reading (this server's other load, or another server) taken since: used, no agy
+                // runs. A forced read wants a new one; after a sign-in, only one taken since it.
+                const since = Math.max(now - READ_EVERY_MS, Option.getOrElse(Option.liftPredicate(Option.getOrElse(markedAt, () => 0), () => signedInSince), () => 0))
+                const shared = Option.filter(yield* share.last(label), (one) => !Option.contains(force, label) && one.at > since)
+                const taken = yield* Option.match(shared, {
+                  onSome: (one) => Effect.succeed(Option.some(one)),
+                  onNone: () =>
+                    Effect.gen(function* () {
+                      // One instance reads a login at a time; one that finds it claimed waits for its reading.
+                      if (!(yield* share.claim(label, now))) return Option.none<SharedReading>()
+                      yield* know(label, (known) => ({ ...known, attempted: Option.some(now) }))
+                      const fresh = { read: yield* cli.usage(homes.home(label)), at: yield* Clock.currentTimeMillis }
+                      yield* share.publish(label, fresh)
+                      return Option.some(fresh)
+                    }),
+                })
+                if (Option.isNone(taken)) return
+                const { read, at } = taken.value
+                yield* know(label, (known) => ({ ...known, attempted: Option.some(Math.max(at, Option.getOrElse(known.attempted, () => 0))) }))
                 yield* know(label, (known) =>
                   UsageRead.match(read, {
                     Read: ({ windows }) => ({ ...known, signedOut: false, notRead: Option.none(), unavailable: Option.none(), reading: Option.some({ at, windows: windows.filter(pacedGroup) }) }),

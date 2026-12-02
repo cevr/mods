@@ -73,6 +73,25 @@ export const UsageRead = Schema.TaggedUnion({
 })
 export type UsageRead = typeof UsageRead.Type
 
+/** A login's last `/usage` reading and when it was taken, as every instance of the plugin on the host shares it. */
+export const SharedReading = Schema.Struct({ at: Schema.Finite, read: UsageRead })
+export type SharedReading = typeof SharedReading.Type
+
+/**
+ * The logins' last `/usage` readings, one place for every instance of the plugin on the host (each server loads it
+ * more than once), so a login's agy is read at most once per READ_EVERY_MS whoever asks. `claim` lets one instance
+ * read a login at a time (a claim older than its stale bound is taken over); `publish` keeps the reading and ends
+ * the claim. Never fails: a share that cannot be used reads as empty and claims as granted.
+ */
+export class UsageShare extends Context.Service<
+  UsageShare,
+  {
+    readonly last: (label: string) => Effect.Effect<Option.Option<SharedReading>>
+    readonly claim: (label: string, now: number) => Effect.Effect<boolean>
+    readonly publish: (label: string, reading: SharedReading) => Effect.Effect<void>
+  }
+>()("@dotfiles/opencode-acp-agent/UsageShare") {}
+
 /** How a sign-in in a login's home ended. */
 export const SignInEnd = Schema.TaggedUnion({
   SignedIn: {},
