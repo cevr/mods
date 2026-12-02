@@ -20,7 +20,7 @@ import type { ChildProcessSpawner } from "effect/process"
 
 const COVERS = ["mods/orchestrate/", "cmd/orchestrate/", "mods/prime/units.ts", "mods/prime/tui/live.tsx", "mods/kernel/operations.ts", "mods/subagents/", "scenarios/kept/verify-machine.ts"]
 /** The tool an agent holds on while the scenario takes its frame. */
-const HOLD_TOOL = "shell"
+const HOLD_TOOL = "bash"
 const WIDTH = 140
 
 /** A session as the server lists it, narrowed to what the dock's family read takes (view.ts `SessionInfo`). */
