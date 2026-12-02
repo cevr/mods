@@ -1,5 +1,5 @@
 // agy's own command line in one login's home (agy's HOME): its `/usage`, its
-// sign-in and its `/logout`. agy keeps the sign-in in that home itself; nothing
+// sign-in and its `/logout`. agy keeps the sign-in in a file in that home (loginEnv); nothing
 // here reads, moves or prints a token. A home with no sign-in makes agy print
 // "Authentication required", a URL, and a prompt for the code. The usage read
 // takes that as "needs a sign-in" and ends agy at once (agy would otherwise
@@ -7,11 +7,12 @@
 // code from a terminal only), shows the URL to the owner and hands agy the
 // code they paste. Each agy runs in a process group of its own, ended with its
 // scope, under a time bound.
-import { Deferred, Duration, Effect, Fiber, Layer, Option, Queue, Ref, Schema, Stream } from "effect"
+import { Deferred, Duration, Effect, Fiber, FileSystem, Layer, Option, Path, Queue, Ref, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { readUsage, type Window } from "../logins.ts"
 import { AgyCli, SignInEnd, UsageRead } from "../service.ts"
 import { masked } from "./agents.ts"
+import { loginEnv } from "../home.ts"
 
 /** How long a usage read may take in all. */
 export const USAGE_TIMEOUT = Duration.seconds(45)
@@ -19,6 +20,10 @@ export const USAGE_TIMEOUT = Duration.seconds(45)
 export const SIGN_IN_STEP_TIMEOUT = Duration.seconds(60)
 
 const SIGNED_OUT = /authentication required/i
+/** The file a sign-in made here leaves in the login's home, so a server holding a worker for it reads it again at once. */
+export const SIGNED_IN_MARK = ".agy-signed-in"
+/** A model id as agy names its models (`gemini-4-neon-high`, `claude-opus-5-5`). */
+const MODEL_ID = /\b(?:gemini|claude|gpt)-[a-z0-9][a-z0-9.@-]*/g
 /** What a command line says when it does not know a flag or command it was given: an agy older than the plugin. */
 const REJECTED = /unknown (flag|command|option|shorthand)|flag provided but not defined|unrecognized (option|argument|arguments)|invalid (flag|option)/i
 const URL_LINE = /^\s*(https:\/\/\S+)\s*$/
@@ -29,7 +34,7 @@ const Status = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ 
 const command = (argv: ReadonlyArray<string>, home: string, args: ReadonlyArray<string>, stdin: ChildProcess.CommandInput) =>
   ChildProcess.make(argv.slice(0, 1).join(""), [...argv.slice(1), ...args], {
     cwd: home,
-    env: { HOME: home, AGY_CLI_DISABLE_AUTO_UPDATE: "1" },
+    env: loginEnv(home),
     extendEnv: true,
     detached: true,
     stdin,
@@ -64,6 +69,9 @@ export const layer = (argv: ReadonlyArray<string>) =>
     AgyCli,
     Effect.gen(function* () {
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+      const fs = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const mark = (home: string) => path.join(home, SIGNED_IN_MARK)
 
       const usage = (home: string): Effect.Effect<UsageRead> =>
         Effect.scoped(
@@ -162,7 +170,11 @@ export const layer = (argv: ReadonlyArray<string>) =>
             if (Option.isNone(code)) return SignInEnd.cases.Skipped.make({})
             yield* Ref.set(given, code.value)
             yield* Queue.offer(input, `${code.value}\n`)
-            if (Option.contains(yield* finalStatus, "SUCCESS")) return SignInEnd.cases.SignedIn.make({})
+            if (Option.contains(yield* finalStatus, "SUCCESS")) {
+              // The server that holds a worker for this login sees the mark at its next look (signedInAt).
+              yield* fs.writeFileString(mark(home), "").pipe(Effect.ignore)
+              return SignInEnd.cases.SignedIn.make({})
+            }
             return yield* failed("agy did not take the code")
           }),
         ).pipe(Effect.catch((error) => Effect.succeed(SignInEnd.cases.Failed.make({ why: `agy did not run: ${masked(String(error))}` }))))
@@ -180,6 +192,27 @@ export const layer = (argv: ReadonlyArray<string>) =>
           Effect.orElseSucceed(() => false),
         )
 
-      return AgyCli.of({ usage, signIn, signOut })
+      // `agy models` lists the account's models (it needs a sign-in, measured, agy 1.5.21: signed out it says so and
+      // exits 1); their ids are read from its lines, whatever the table around them.
+      const models = (home: string): Effect.Effect<ReadonlyArray<string>> =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const agy = yield* spawner.spawn(command(argv, home, ["models"], "ignore"))
+            yield* agy.stderr.pipe(Stream.runDrain, Effect.forkScoped)
+            const said = yield* agy.stdout.pipe(Stream.decodeText(), Stream.mkString)
+            return [...new Set(said.match(MODEL_ID) ?? [])]
+          }),
+        ).pipe(
+          Effect.timeoutOrElse({ duration: USAGE_TIMEOUT, orElse: () => Effect.succeed([]) }),
+          Effect.orElseSucceed((): ReadonlyArray<string> => []),
+        )
+
+      const signedInAt = (home: string): Effect.Effect<Option.Option<number>> =>
+        fs.stat(mark(home)).pipe(
+          Effect.map((info) => Option.map(info.mtime, (at) => at.getTime())),
+          Effect.orElseSucceed(() => Option.none<number>()),
+        )
+
+      return AgyCli.of({ usage, signIn, signOut, models, signedInAt })
     }),
   )

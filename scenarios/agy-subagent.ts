@@ -74,7 +74,9 @@ for (const n of [1, 2, 3]) {
 /** The parent's next answer to a request whose JSON is `s`. */
 const answer = (s: string): Stream.Stream<Llm.Output> => {
   if (s.includes("You name conversations")) return say("agy subagent")
-  if (!s.includes("call_agy")) return cell("call_agy", `await tools.subagent(${encode({ agent: "agy", description: "write the file", prompt: CODE })})`)
+  // A model agy does not offer is refused with the list it offers; one it offers is the one the child runs on.
+  if (!s.includes("call_bad")) return cell("call_bad", `await tools.subagent(${encode({ agent: "agy", model: "gemini-9-nope", description: "a model agy lacks", prompt: "1" })}).then(() => "taken", (error) => "refused: " + error.message)`)
+  if (!s.includes("call_agy")) return cell("call_agy", `await tools.subagent(${encode({ agent: "agy", model: "gemini-4-neon-high", description: "write the file", prompt: CODE })})`)
   if (!LETTER.test(s)) return say(STARTED)
   // The child's binding is not the parent's: its cell ran in the child's own kernel.
   if (!s.includes("call_parent")) return cell("call_parent", `"parent sees " + typeof agyCell`)
@@ -94,7 +96,7 @@ export default OpenCodeDriver.use(
     config: {
       autoupdate: false,
       username: "Demo",
-      plugins: [`${root}/cmd/kernel`, `${root}/cmd/orchestrate`, { package: `${root}/cmd/acp-agent`, options: { dir: acpDir, logins: loginsDir, agy: ["bun", `${root}/scenarios/fake-agy.ts`] } }],
+      plugins: [`${root}/cmd/kernel`, `${root}/cmd/orchestrate`, { package: `${root}/cmd/acp-agent`, options: { dir: acpDir, logins: loginsDir, agy: ["env", `FAKE_AGY_LOG=${out}/fake-agy.log`, "bun", `${root}/scenarios/fake-agy.ts`] } }],
     },
     tuiConfig: { animations: false, tabs: { mode: "off" } },
     tui: { viewport: { cols: 120, rows: 40 } },

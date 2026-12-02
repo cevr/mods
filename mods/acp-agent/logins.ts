@@ -24,9 +24,9 @@ export const READ_EVERY_MS = 5 * 60_000
 export const SIGN_IN_RECHECK_MS = 5 * 60_000
 
 /**
- * A login that needs a sign-in is read again this often while a worker waits on it, and a worker held for a sign-in
- * looks again as often: a sign-in made with `bun cmd/pool/signin.ts agy:<label>` (another process, which tells
- * the server nothing) is used within this tick.
+ * A worker held for a sign-in looks again this often: a sign-in made with `bun cmd/pool/signin.ts agy:<label>`
+ * (another process, which tells the server nothing but leaves its mark in the login's home) is read and used within
+ * this tick. The look runs no agy: the login's `/usage` is still read at most every READ_EVERY_MS otherwise.
  */
 export const SIGN_IN_TICK_MS = 60_000
 

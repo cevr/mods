@@ -17,6 +17,7 @@ export const AcpAgentInput = toolInput(
     prompt: Schema.optionalKey(Schema.String).annotate({ description: "Start: the task, with all the context it needs." }),
     cwd: Schema.optionalKey(Schema.String).annotate({ description: "Start: the folder it works in (its lane); default the description's `(lane: <path>)`, else this session's folder." }),
     sessionID: Schema.optionalKey(Schema.String).annotate({ description: "Stop: the worker's sessionID, as start answered it." }),
+    model: Schema.optionalKey(Schema.String).annotate({ description: "Start: the agy model it runs on (`gemini-4-neon-high`, say); default agy's own. One agy does not offer is refused with the list it offers." }),
   }),
 )
 export type AcpAgentInput = typeof AcpAgentInput.Type
@@ -24,7 +25,7 @@ export type AcpAgentInput = typeof AcpAgentInput.Type
 export const DESCRIPTION = [
   "Run an agy (Antigravity) worker as a subagent, over the Agent Client Protocol, on the owner's own agy sign-in and quota.",
   "Its one tool is the code cell (the kernel) in its own child session, so it works through the same tools, guard and Sabbath as any subagent; agy's own prompt and tools are replaced by the worker prompt.",
-  '- { action: "start", description, prompt, cwd? }: answers at once with { sessionID, status: "running" | "latched", output }; a held start (the Sabbath, agy\'s quota used up, or four agy workers already running) latches and starts by itself. Its result arrives as a <background-result kind="subagent"> message: do not poll or wait for it.',
+  '- { action: "start", description, prompt, cwd?, model? }: answers at once with { sessionID, status: "running" | "latched", output }; a held start (the Sabbath, agy\'s quota used up, or four agy workers already running) latches and starts by itself. Its result arrives as a <background-result kind="subagent"> message: do not poll or wait for it.',
   '- { action: "list" }: this session\'s agy workers, their state and model.',
   '- { action: "stop", sessionID }: stops one; its agy process ends.',
   "Use it only when asked for agy; it is not a default subagent.",

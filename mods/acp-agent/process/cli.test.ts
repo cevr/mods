@@ -4,10 +4,37 @@ import { describe, expect } from "bun:test"
 import { Context, Effect, FileSystem, Layer, Option, Path, Ref } from "effect"
 import { platformTest } from "../../../sim-tui/effect-test.ts"
 import { hangGuard } from "../../../tests/hang-guard.ts"
+import { readFakeAgyLog } from "../../../scenarios/fake-agy-log.ts"
 import { AgyCli, SignInEnd } from "../service.ts"
 import * as ProcessCli from "./cli.ts"
 
 describe("agy's command line in a login's home", () => {
+  platformTest(
+    "every agy it starts (usage, sign-in, models, sign-out) keeps the login's sign-in in a file in its home, never in a keychain",
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: "agy-login-" })
+      const log = path.join(home, "..", `${path.basename(home)}-fake-agy.log`)
+      yield* Effect.addFinalizer(() => Effect.ignore(fs.remove(log, { force: true })))
+      const fake = yield* path.fromFileUrl(new URL("../../../scenarios/fake-agy.ts", import.meta.url))
+      const cli = Context.get(yield* Layer.build(ProcessCli.layer(["env", `FAKE_AGY_LOG=${log}`, "bun", fake])), AgyCli)
+
+      expect((yield* cli.usage(home))._tag).toBe("SignedOut")
+      expect(yield* cli.models(home)).toEqual([])
+      expect(Option.isNone(yield* cli.signedInAt(home))).toBe(true)
+      expect(yield* cli.signIn(home, () => Effect.succeed(Option.some("good-code")))).toEqual(SignInEnd.cases.SignedIn.make({}))
+      // The sign-in leaves its mark, which a server holding a worker for the login looks at (no agy runs for it).
+      expect(Option.isSome(yield* cli.signedInAt(home))).toBe(true)
+      expect(yield* cli.models(home)).toEqual(["gemini-fake", "gemini-4-neon-high", "gemini-4-hydrogen-high"])
+      expect(yield* cli.signOut(home)).toBe(true)
+      const starts = readFakeAgyLog(yield* fs.readFileString(log))
+      expect(starts.length).toBeGreaterThanOrEqual(5)
+      expect(starts.map((start) => start.tokens)).toEqual(starts.map(() => "file"))
+    }),
+    hangGuard("process-fixture"),
+  )
+
   platformTest(
     "a home with no sign-in reads as needing one; the code pasted signs it in, /usage then reads, and /logout signs it out",
     Effect.gen(function* () {
