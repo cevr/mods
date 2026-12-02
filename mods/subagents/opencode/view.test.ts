@@ -105,7 +105,7 @@ describe("read", () => {
       b: { info: { id: "b", parentID: "root", model: { id: "agy" }, metadata: { agy: true, agyModel: "gemini-4-neon-high" }, time: { created: 2 } } },
       c: { info: { id: "c", parentID: "root", model: { id: "agy" }, metadata: { agy: true }, time: { created: 3 } } },
     })
-    expect(read(models, "root").sessions.map((session) => session.model)).toEqual([undefined, "claude-fable-5-2:medium", "gemini-4-neon-high", undefined])
+    expect(read(models, "root").sessions.map((session) => `${session.id} ${session.model ?? "none"}`)).toEqual(["root none", "a claude-fable-5-2:medium", "b gemini-4-neon-high", "c none"])
   })
 
   test("assistant steps with their words and calls, and the subagent stop notices; nothing else", () => {
