@@ -4,7 +4,8 @@
 // `--changed`, and the always ones), one line each, and ends with `scenarios: <n> pass, <m> fail`; exit 0 only when
 // none failed. Evidence goes under `<run>/evidence`, the compiled pair under `<run>/compiled` (kept for
 // `--resume-compiled`). On any end, a fail or SIGINT included, the server stops, every process the run started
-// (every descendant sampled while it ran, scripts/leaks.ts) is stopped, and the scratch `<run>/s` is removed.
+// (every descendant sampled while it ran, scripts/leaks.ts) is stopped, and the scratch `<run>/s` is removed. A
+// failing scenario's scratch is kept first, under `<run>/evidence/<name>-kept` (`keep`), its FAIL line naming it.
 import { Array as Arr, Cause, Clock, Config, Console, Data, Duration, Effect, Exit, FileSystem, Match, Option, Path, Ref, Schema, Scope, SynchronizedRef } from "effect"
 import { Command, Flag } from "effect/cli"
 import { stop as stopProcs, watch } from "../../scripts/leaks.ts"
@@ -77,6 +78,47 @@ const pairOf = (input: RunInput, scratch: string, spent: Ref.Ref<Option.Option<s
     return built
   })
 
+/** The server's scratch a kept copy leaves out: its binaries and caches, the made-up logins, and the database files. */
+const KEEP_EXCLUDED = ["bin", "bun-cache", ".cache", "node_modules", "agy-logins", "*.db", "*.db-wal", "*.db-shm"]
+const SessionIds = Schema.fromJsonString(Schema.Struct({ data: Schema.Array(Schema.Struct({ id: Schema.String })) }))
+const decodeSessionIds = Schema.decodeUnknownOption(SessionIds)
+
+/**
+ * A failing scenario's scratch, kept under `dest` before the run removes it: the scenario's own dir, the server's
+ * (the project with each run dir and unit log, the lanes, the log folder, the plugins' files), and every session the
+ * server holds with its messages as the API returns them. What cannot be kept is said in `dest/keep-errors.txt`.
+ */
+const keep = (dir: string, serverRoot: string, dest: string, server: Option.Option<Server>) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const errors: Array<string> = []
+    const noted = (what: string) => (cause: unknown) => Effect.sync(() => void errors.push(`${what}: ${String(cause).slice(0, 400)}`))
+    const copy = (from: string, to: string) =>
+      Effect.flatMap(fs.exists(from), (there) =>
+        Effect.when(
+          exec("keep", "/usr/bin/rsync", ["-a", ...KEEP_EXCLUDED.flatMap((each) => ["--exclude", each]), `${from}/`, `${to}/`], { cwd: "/", env: { PATH: "/usr/bin:/bin" } }).pipe(Effect.catch(noted(`copy ${from}`))),
+          Effect.succeed(there),
+        ),
+      ).pipe(Effect.catch(noted(`copy ${from}`)))
+    yield* fs.makeDirectory(`${dest}/sessions`, { recursive: true })
+    yield* copy(dir, `${dest}/scenario`)
+    yield* copy(serverRoot, `${dest}/server`)
+    yield* Effect.forEach(Option.toArray(server), (up) =>
+      Effect.gen(function* () {
+        const listed = yield* up.get("/api/session?limit=500")
+        yield* fs.writeFileString(`${dest}/sessions.json`, listed)
+        const ids = Option.getOrElse(Option.map(decodeSessionIds(listed), (read) => read.data.map((each) => each.id)), () => [])
+        yield* Effect.forEach(ids, (id) =>
+          up.get(`/api/session/${id}/message?limit=1000`).pipe(
+            Effect.flatMap((text) => fs.writeFileString(`${dest}/sessions/${id}.json`, text)),
+            Effect.catch(noted(`session ${id}`)),
+          ),
+        )
+      }).pipe(Effect.catch(noted("sessions"))),
+    )
+    if (errors.length > 0) yield* fs.writeFileString(`${dest}/keep-errors.txt`, `${errors.join("\n")}\n`)
+  }).pipe(Effect.catch((cause) => Console.error(`scenarios: ${dest} could not be kept: ${String(cause)}`)))
+
 /** Runs `scenarios`, prints a line each, writes their evidence; answers how many failed. */
 const runAll = Effect.fn("scenarios.runAll")(function* (input: RunInput, chosen: ReadonlyArray<Scenario>) {
   const fs = yield* FileSystem.FileSystem
@@ -117,7 +159,11 @@ const runAll = Effect.fn("scenarios.runAll")(function* (input: RunInput, chosen:
       const took = seconds((yield* Clock.currentTimeMillis) - started)
       yield* fs.writeFileString(path.join(evidence, `${scenario.name}.txt`), `${outcome.evidence.join("\n")}\n`)
       const first = Option.getOrElse(Arr.findFirst(outcome.evidence, (each) => each.startsWith("FAIL")), () => "")
-      yield* Console.log(Option.getOrElse(Option.map(Option.liftPredicate(first, () => !outcome.pass), (why) => `FAIL ${scenario.name} (${took}): ${why.slice(5, 400)} [evidence: ${path.join(evidence, `${scenario.name}.txt`)}]`), () => `PASS ${scenario.name} (${took})`))
+      // A failing scenario's scratch stays, under its evidence; a passing one's goes with the run's scratch.
+      const kept = path.join(evidence, `${scenario.name}-kept`)
+      const started_ = Option.flatMap(yield* SynchronizedRef.get(held), (exit) => Exit.getSuccess(exit))
+      if (!outcome.pass) yield* keep(dir, path.join(scratch, "server"), kept, Option.filter(started_, () => scenario.server))
+      yield* Console.log(Option.getOrElse(Option.map(Option.liftPredicate(first, () => !outcome.pass), (why) => `FAIL ${scenario.name} (${took}): ${why.slice(5, 400)} [evidence: ${path.join(evidence, `${scenario.name}.txt`)}] [kept: ${kept}]`), () => `PASS ${scenario.name} (${took})`))
       return outcome.pass
     })
   const started = yield* Clock.currentTimeMillis
