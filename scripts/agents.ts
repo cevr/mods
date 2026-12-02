@@ -57,6 +57,9 @@ const WRITTEN = "Written by dotfiles opencode/scripts/agents.ts from the orchest
  * it asks the owner as before.
  * The `kernel` stays too, so a role runs cells as a primary does: the
  * kernel is its runtime, and a cell reaches only the tools these rules allow.
+ * So do memory's transcript reads, `sessions_search` and `sessions_read`
+ * (cmd/memory/recall.ts), which let a role read its own and its subagents'
+ * earlier turns and nothing wider.
  */
 export const PERMISSIONS = immutable([
   { action: "*", resource: "*", effect: "deny" },
@@ -75,6 +78,8 @@ export const PERMISSIONS = immutable([
   { action: "ask_orchestrator", resource: "*", effect: "allow" },
   { action: "answer_subagent", resource: "*", effect: "allow" },
   { action: "kernel", resource: "*", effect: "allow" },
+  { action: "sessions_search", resource: "*", effect: "allow" },
+  { action: "sessions_read", resource: "*", effect: "allow" },
 ] as const)
 
 export interface Built {

@@ -50,7 +50,7 @@ export const DigestEvent = Schema.TaggedUnion({
   Check: { v: Version, t: Time, root: text, ok: Schema.Boolean, text },
   /**
    * A queue item as it now stands: the answers its form offers (`choices`: the agent's, else the queue's own), and
-   * the owner's answer once he gave one (redacted, mods/digest/redact.ts).
+   * the owner's answer once he gave one (redacted, decider/redact.ts).
    */
   Item: { v: Version, t: Time, root: text, id: text, text, state: text, owner: text, who: maybe(text), level: maybe(Level), unit: maybe(text), choices: maybe(Schema.Array(text)), answer: maybe(text) },
   /** A queue item removed. */
@@ -58,7 +58,7 @@ export const DigestEvent = Schema.TaggedUnion({
   /** A question asked of the owner. */
   Asked: { v: Version, t: Time, root: text, session: text, id: text, question: text, header: maybe(text), options: Schema.Array(text), assume: text },
   /**
-   * The owner's answer (redacted, mods/digest/redact.ts), whether it is what the agent assumed, and where he gave it:
+   * The owner's answer (redacted, decider/redact.ts), whether it is what the agent assumed, and where he gave it:
    * `tray` (the TUI) or `page` (the digest page). The log's record of who closed the question, and when.
    */
   Answered: { v: Version, t: Time, root: text, session: text, id: text, answer: text, matches: Schema.Boolean, question: maybe(text), assume: maybe(text), via: maybe(text) },

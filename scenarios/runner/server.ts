@@ -166,6 +166,9 @@ const serverEnv = (places: Places, password: string, knobs: Knobs) => ({
   OPENCODE_DISABLE_AUTOUPDATE: "1",
   OPENCODE_DISABLE_LSP_DOWNLOAD: "1",
   OPENCODE_DISABLE_FREE_MODELS: "1",
+  // Session search on, as the owner's hosts run it once SESSION_SEARCH (mods/update/filestore/launcher.ts) is on: the
+  // index builds in the scratch store and memory offers sessions_search and sessions_read (scenarios/kept/recall.ts).
+  OPENCODE_FLAGS: "sqlite_fts",
   HTTPS_PROXY: "http://127.0.0.1:9",
   HTTP_PROXY: "http://127.0.0.1:9",
   NO_PROXY: "127.0.0.1,localhost",
