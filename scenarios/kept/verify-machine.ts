@@ -20,6 +20,8 @@ import type { ChildProcessSpawner } from "effect/process"
 
 const COVERS = ["mods/orchestrate/", "cmd/orchestrate/", "mods/prime/units.ts", "mods/prime/tui/live.tsx", "mods/kernel/operations.ts", "mods/subagents/", "scenarios/kept/verify-machine.ts"]
 const WIDTH = 140
+/** The agent that plays a batch's verifier. */
+const VERIFIER_AGENT = "build"
 
 /** A session as the server lists it, narrowed to what the dock's family read takes (view.ts `SessionInfo`). */
 const Listed = Schema.Struct({
@@ -193,9 +195,9 @@ const verifyHeld = (m: Machine, batch: { readonly file: string; readonly name: s
     const table = units.map((each) => `| ${each.unit} | r${each.round} | ${verdict} |`).join("\n")
     yield* fs.writeFileString(findings, `${line}\n\n| Unit | Round | Verdict |\n| --- | --- | --- |\n${table}\n`).pipe(Effect.orDie)
     const tag = `${batch.name}-v`
-    // The scratch server offers no Opus, which a verifier agent must run on: a worker on the scripted model plays it.
-    // The dock reads the role from the description's first word, as it does for every start.
-    const child = yield* startHeld(m, "worker", `verifier ${batch.name} r1`, releaseFile(m, tag), line)
+    // The scratch server offers no Opus, which a verifier (and a worker described as one) must run on: build, asked by
+    // name, plays it on the scripted model. The dock reads the role from the description's first word, as for every start.
+    const child = yield* startHeld(m, VERIFIER_AGENT, `verifier ${batch.name} r1`, releaseFile(m, tag), line)
     return { tag, child }
   })
 
