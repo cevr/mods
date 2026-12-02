@@ -75,6 +75,8 @@ interface Machine {
   readonly evidence: string
   readonly git: (cwd: string, args: ReadonlyArray<string>) => Effect.Effect<string, ScenarioFailed, ChildProcessSpawner.ChildProcessSpawner>
   readonly marks: { n: number }
+  /** How long each hand-back took to end its agent and to move its unit's log, for the evidence. */
+  readonly timings: Array<string>
 }
 
 /** The project's origin: a bare clone of it made once per server, its main the project's. */
@@ -106,7 +108,7 @@ const machineOf = (name: string) =>
     }
     const run = `${server.project}/tmp/orchestrate/${name}`
     const root = yield* session(server)
-    return { server, root, run, origin, dir: scratch.dir, evidence: scratch.evidence, git, marks: { n: 0 } } satisfies Machine
+    return { server, root, run, origin, dir: scratch.dir, evidence: scratch.evidence, git, marks: { n: 0 }, timings: [] } satisfies Machine
   })
 
 /** A call of the root's tool from a kernel cell: its answer, or `ERR <message>`. */
@@ -283,10 +285,15 @@ const frameAt = (m: Machine, units: ReadonlyArray<string>, stage: Stage, all = f
  * (`child`) has ended (at most 120 s): its own pace under load is not what the check judges.
  */
 const waitLog = (m: Machine, unit: string, pattern: RegExp, child: string) =>
-  Effect.andThen(
-    until(m.server.get("/api/session/active"), (text) => !text.includes(child), 120_000),
-    until(logOf(m, unit), (text) => pattern.test(lastLine(text)), 60_000),
-  )
+  Effect.gen(function* () {
+    const began = yield* Clock.currentTimeMillis
+    const ended = yield* until(m.server.get("/api/session/active"), (text) => !text.includes(child), 120_000)
+    const endedAt = yield* Clock.currentTimeMillis
+    const logged = yield* until(logOf(m, unit), (text) => pattern.test(lastLine(text)), 60_000)
+    const loggedAt = yield* Clock.currentTimeMillis
+    m.timings.push(`${unit} ${pattern.source}: agent ${child} ended after ${endedAt - began} ms (${either(ended.held, "seen", "not seen")}), log ${either(logged.held, "moved", "not moved")} ${loggedAt - endedAt} ms later; last line "${lastLine(logged.value)}"`)
+    return logged
+  })
 
 export const verifyDock: Scenario = {
   name: "verify-dock",
@@ -369,7 +376,7 @@ export const verifyDock: Scenario = {
     const before = (yield* dockOf(m)).all
     yield* m.server.restart(yield* m.server.knobs)
     checks.push(yield* reopenedCheck(m, "after a server restart", before))
-    return outcomeOf(checks, notes)
+    return outcomeOf(checks, [...notes, ...m.timings.map((line) => `timing ${line}`)])
   }),
 }
 
@@ -435,6 +442,6 @@ export const verifyOrigin: Scenario = {
     const afterY = yield* originMain(m)
     yield* check(landY.startsWith("ERR") && /verify/.test(landY) && afterY === later, `a land after origin's main moved past the candidate's base refuses naming verify, origin main stays ${later.slice(0, 10)} (now ${afterY.slice(0, 10)}; ${landY.slice(0, 200)})`)
     notes.push(`batch x: Base ${bx.base} Head ${bx.head}; batch y: Base ${by.base} Head ${by.head}`)
-    return outcomeOf(checks, notes)
+    return outcomeOf(checks, [...notes, ...m.timings.map((line) => `timing ${line}`)])
   }),
 }
