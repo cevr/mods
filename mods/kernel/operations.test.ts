@@ -35,6 +35,9 @@ describe("a kernel call's journal", () => {
     const landed = { action: "land", source: "/w/mods", path: "/w/.work/mods/x", pushed: "abc", landed: [{ path: "/w/.work/mods/x", head: "abc" }] }
     yield* record.around("work", { action: "land" }, Effect.succeed({ content: "Landed 1 workspace(s)", metadata: landed }))
     expect(published.at(-1)?.at(-1)?.metadata).toEqual({ action: "land", landed: [{ path: "/w/.work/mods/x" }] })
+    // A candidate verify keeps its batch and units: the dock shows the batch's verifier on those units' rows.
+    yield* record.around("orchestrate", { action: "verify" }, Effect.succeed({ content: "orchestrate: verify batch-cand-1234567", metadata: { action: "verify", batch: "batch-cand-1234567", units: ["v", "w"] } }))
+    expect(published.at(-1)?.at(-1)?.metadata).toEqual({ action: "verify", batch: "batch-cand-1234567", units: ["v", "w"] })
   })))
 
   test("a shell command moved to the background keeps its shell's ID, which its stop notice names", async () => {

@@ -80,6 +80,9 @@ const textOf = (content: unknown): string => {
 /** A land's answer (the work and orchestrate tools'): the workspaces it pushed. */
 const decodeLand = Schema.decodeUnknownOption(Schema.Struct({ action: Schema.Literal("land"), landed: Schema.Array(Schema.Struct({ path: Schema.String })) }))
 
+/** A candidate verify's answer (the orchestrate tool's): its batch and the units it covers. */
+const decodeVerify = Schema.decodeUnknownOption(Schema.Struct({ action: Schema.Literal("verify"), batch: Schema.String, units: Schema.Array(Schema.String) }))
+
 /** The result metadata the transcript reads, bounded. */
 const briefMetadata = (tool: string, metadata: unknown): Record<string, unknown> | undefined => {
   if (!isRecord(metadata)) return undefined
@@ -103,6 +106,14 @@ const briefMetadata = (tool: string, metadata: unknown): Record<string, unknown>
   if (Option.isSome(land)) {
     brief.action = "land"
     brief.landed = land.value.landed.slice(0, 20).map((each) => ({ path: cut(each.path, MAX_INPUT_CHARS) }))
+  }
+  // A candidate verify keeps its batch and units: the dock shows the batch's verifier on those units' rows
+  // (mods/prime/units.ts `batchesOf`), and an orchestrator verifies from a cell.
+  const verify = decodeVerify(metadata)
+  if (Option.isSome(verify)) {
+    brief.action = "verify"
+    brief.batch = cut(verify.value.batch, MAX_INPUT_CHARS)
+    brief.units = verify.value.units.slice(0, 20).map((unit) => cut(unit, MAX_INPUT_CHARS))
   }
   if (Array.isArray(metadata.files))
     brief.files = metadata.files.slice(0, 20).flatMap((file) => {
