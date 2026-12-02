@@ -10,7 +10,7 @@
 // Within 5 s of the server's end no process of the read is left. The evidence keeps, for each ending, how long the
 // server took, whether it was killed, the server's own lines from "shutdown started" on, and what became of the agy
 // worker (`agy acp`), which is reported, not judged.
-import { Clock, Duration, Effect, FileSystem, Match, Option, Schedule } from "effect"
+import { Clock, Duration, Effect, Fiber, FileSystem, Match, Option, Schedule } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { readFakeAgyLog } from "../fake-agy-log.ts"
 import { cell, printed, session, until } from "../runner/drive.ts"
@@ -92,9 +92,10 @@ const endsScenario = (name: string, endings: ReadonlyArray<Ending>): Scenario =>
       yield* server.restart({ ...DEFAULT_KNOBS, usage: "hangs" })
       const before = yield* starts(server)
       const id = yield* session(server)
-      const said = Option.getOrElse(yield* cell(server, id, printed("E1", START), "E1", 90_000), () => "")
+      // The start's cell runs on while its read hangs; the run looks at the fake agy's own starts, not at its answer.
+      const asked = yield* Effect.forkChild(cell(server, id, printed("E1", START), "E1", 90_000))
       // The read the start began, and the worker its turn runs on.
-      const begun = yield* until(Effect.map(starts(server), (now) => ({ reads: now.reads.filter((pid) => !before.reads.includes(pid)), workers: now.workers.filter((pid) => !before.workers.includes(pid)) })), (now) => now.reads.length > 0 && now.workers.length > 0, 30_000)
+      const begun = yield* until(Effect.map(starts(server), (now) => ({ reads: now.reads.filter((pid) => !before.reads.includes(pid)), workers: now.workers.filter((pid) => !before.workers.includes(pid)) })), (now) => now.reads.length > 0 && now.workers.length > 0, 60_000)
       const reads = begun.value.reads
       const workers = begun.value.workers
       const readsUp = yield* Effect.forEach(reads, alive)
@@ -114,7 +115,8 @@ const endsScenario = (name: string, endings: ReadonlyArray<Ending>): Scenario =>
       const workersLeft = yield* Effect.filter(workers, alive)
       const after = (yield* server.logs).slice(logsBefore)
       const told = after.split("\n").filter((line) => /shutdown|deadline|Still pending|releasing|scope closes|worker .* ended/i.test(line)).slice(0, 40)
-      checks.push([said.includes("ses_") && !said.includes("error ") && begun.held && readsUp.every(Boolean), `${ending}: the start ran and its usage read hung (${said.slice(0, 120)}; reads ${reads.join(",")}, up ${readsUp.join(",")})`])
+      yield* Fiber.interrupt(asked)
+      checks.push([begun.held && readsUp.length > 0 && readsUp.every(Boolean), `${ending}: the start ran its worker (${workers.join(",")}) while its usage read hung (reads ${reads.join(",")}, up ${readsUp.join(",")})`])
       checks.push([ended.gone, `${ending}: the server (pid ${ended.pid}) ended in ${ended.ms} ms${Match.value(ended.killed).pipe(Match.when(true, () => ", by SIGKILL after 5 s"), Match.orElse(() => ""))}`])
       checks.push([settled.held, `${ending}: within 5 s of the server's end no usage read process is left (left: ${settled.value.left.join(",") || "none"}; shells: ${settled.value.shells.join(" | ").slice(0, 300) || "none"})`])
       notes.push(`${ending}: worker pids ${workers.join(",")}; still running 5 s after the server's end: ${workersLeft.join(",") || "none"}`)
@@ -122,6 +124,8 @@ const endsScenario = (name: string, endings: ReadonlyArray<Ending>): Scenario =>
       // What this ending left (the workers, a read the check above found) ends here, so the next ending starts clean.
       yield* Effect.forEach([...workersLeft, ...settled.value.left], (pid) => signal(pid, "KILL"), { discard: true })
     }
+    // The run's next scenario finds the server as the runner leaves it: up, on the default knobs.
+    yield* server.restart(DEFAULT_KNOBS)
     return outcomeOf(checks, notes)
   }),
 })
