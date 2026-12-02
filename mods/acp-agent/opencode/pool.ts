@@ -13,7 +13,7 @@ import { lineOf, weeklyPace } from "@dotfiles/opencode-pool/weekly-pace"
 import type { Pace } from "../logins.ts"
 import { EvenPace, PoolQuota } from "../service.ts"
 
-/** The agent name the pool counts agy workers under. */
+/** The agent name the pool counts agy workers under (the pool's own key for them, not a tool). */
 export const POOL_AGENT = "acp_agent"
 
 /** The pool's even weekly line, as it paces an Anthropic login's week (working time, the Sabbath reserve), with nothing charged ahead. */

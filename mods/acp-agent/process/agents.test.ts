@@ -4,7 +4,7 @@
 // and the workers. The cell, the sessions, the pool and the usage record are
 // the memory doubles.
 import { describe, expect } from "bun:test"
-import { Context, Duration, Effect, FileSystem, Layer, Option, Path, Ref, Schedule, type Schema } from "effect"
+import { Context, Duration, Effect, Fiber, FileSystem, Layer, Option, Path, Ref, Schedule, type Schema } from "effect"
 import { processes } from "@dotfiles/opencode-wake/process/handle-processes"
 import { SELF } from "@dotfiles/opencode-wake/process/supervise"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
@@ -89,7 +89,7 @@ describe("agy workers over ACP processes", () => {
       yield* Ref.set(seen.lane, dir)
       const written = yield* Ref.make<ReadonlyArray<string>>([])
       const holds = yield* Ref.make<ReadonlyArray<string>>([])
-      const used = yield* workers.turn({ model: Option.none(), sessionID: "ses_kid", parent: Option.some("ses_parent"), prompt: "CRASH-ONCE", text: (delta) => Ref.update(written, (all) => [...all, delta]), hold: (reason) => Ref.update(holds, (all) => [...all, reason]) })
+      const used = yield* workers.turn({ model: Option.none(), sessionID: "ses_kid", prompt: "CRASH-ONCE", text: (delta) => Ref.update(written, (all) => [...all, delta]), hold: (reason) => Ref.update(holds, (all) => [...all, reason]) })
       expect(used.tokens.output).toBe(100)
       expect(yield* Ref.get(written)).toEqual(["cell said: ses_kid ran CRASH-ONCE"])
       const held = yield* Ref.get(holds)
@@ -112,7 +112,7 @@ describe("agy workers over ACP processes", () => {
       yield* Ref.set(seen.lane, dir)
       const written = yield* Ref.make<ReadonlyArray<string>>([])
       const holds = yield* Ref.make(0)
-      yield* workers.turn({ model: Option.none(), sessionID: "ses_kid", parent: Option.some("ses_parent"), prompt: "CRASH", text: (delta) => Ref.update(written, (all) => [...all, delta]), hold: () => Ref.update(holds, (n) => n + 1) })
+      yield* workers.turn({ model: Option.none(), sessionID: "ses_kid", prompt: "CRASH", text: (delta) => Ref.update(written, (all) => [...all, delta]), hold: () => Ref.update(holds, (n) => n + 1) })
       expect(yield* Ref.get(holds)).toBe(3)
       const said = yield* Ref.get(written)
       expect(said).toHaveLength(1)
@@ -124,18 +124,18 @@ describe("agy workers over ACP processes", () => {
   )
 
   platformTest(
-    "a model the caller names reaches agy as session/set_model and shows in the worker's row; one agy does not offer is refused with the list it offers",
+    "a model the caller names reaches agy as session/set_model and is the model its turn is counted on; one agy does not offer is refused with the list it offers",
     Effect.gen(function* () {
       const { dir, paths } = yield* scratch
       const path = yield* Path.Path
       const log = path.join(dir, "fake-agy.log")
       const { workers, seen } = yield* instance(paths, Option.none(), { FAKE_AGY_LOG: log })
       yield* Ref.set(seen.lane, dir)
-      yield* workers.turn({ model: Option.some("gemini-4-neon-high"), sessionID: "ses_kid", parent: Option.some("ses_parent"), prompt: "1 + 1", text: () => Effect.void, hold: () => Effect.void })
+      yield* workers.turn({ model: Option.some("gemini-4-neon-high"), sessionID: "ses_kid", prompt: "1 + 1", text: () => Effect.void, hold: () => Effect.void })
       const lines = readFakeAgyLog(yield* (yield* FileSystem.FileSystem).readFileString(log))
       expect(lines.flatMap((line) => Option.toArray(Option.fromUndefinedOr(line.setModel)))).toEqual(["gemini-4-neon-high"])
       expect(lines.flatMap((line) => Option.toArray(Option.fromUndefinedOr(line.tokens)))).toEqual(["file"])
-      expect((yield* workers.list("ses_parent")).map((row) => row.model)).toEqual(["gemini-4-neon-high"])
+      expect((yield* Ref.get(seen.turns)).map((turn) => turn.model)).toEqual(["gemini-4-neon-high"])
       const refused = yield* workers.checkModel(Option.some("gemini-9-nope")).pipe(Effect.flip)
       expect(refused.message).toBe('agy offers no model "gemini-9-nope". It offers: gemini-fake, gemini-4-neon-high, gemini-4-hydrogen-high.')
       yield* workers.release("ses_kid")
@@ -153,7 +153,7 @@ describe("agy workers over ACP processes", () => {
       yield* Ref.set(seen.lane, dir)
       const written = yield* Ref.make<ReadonlyArray<string>>([])
       const turn = (prompt: string) =>
-        workers.turn({ model: Option.none(), sessionID: "ses_kid", parent: Option.some("ses_parent"), prompt, text: (delta) => Ref.update(written, (all) => [...all, delta]), hold: () => Effect.void })
+        workers.turn({ model: Option.none(), sessionID: "ses_kid", prompt, text: (delta) => Ref.update(written, (all) => [...all, delta]), hold: () => Effect.void })
       yield* turn("1 + 1")
       const running = yield* processesWith(dir)
       expect(running.length).toBeGreaterThanOrEqual(2)
@@ -179,12 +179,13 @@ describe("agy workers over ACP processes", () => {
       // The idle instance serves first, so it sees every call as soon as the owner does.
       yield* instance(paths)
       const { workers, seen } = yield* instance(paths)
-      const start = { parent: "ses_parent", description: "worker t r1", cwd: Option.some(dir), model: Option.none<string>() }
+      yield* Ref.set(seen.lane, dir)
       const runs = [1, 2, 3, 4, 5]
       for (const run of runs) {
-        const started = yield* workers.start({ ...start, prompt: `${run} + ${run}` })
-        yield* until(Effect.map(Ref.get(seen.deliveries), (all) => all.length === run))
-        expect((yield* Ref.get(seen.deliveries)).at(-1)?.text).toBe(`cell said: ${started.sessionID} ran ${run} + ${run}`)
+        const written = yield* Ref.make<ReadonlyArray<string>>([])
+        yield* workers.turn({ model: Option.none(), sessionID: `ses_kid${run}`, prompt: `${run} + ${run}`, text: (delta) => Ref.update(written, (all) => [...all, delta]), hold: () => Effect.void })
+        expect(yield* Ref.get(written)).toEqual([`cell said: ses_kid${run} ran ${run} + ${run}`])
+        yield* workers.release(`ses_kid${run}`)
       }
       yield* until(Effect.map(processesWith(dir), (pids) => pids.length === 0))
     }),
@@ -192,31 +193,31 @@ describe("agy workers over ACP processes", () => {
   )
 
   platformTest(
-    "a worker's cell call reaches the cell through the tool server, its answer and usage come back, and a stop leaves no process",
+    "a worker's cell call reaches the cell through the tool server, its answer and usage come back, and a stopped turn leaves no process",
     Effect.gen(function* () {
       const { dir, paths } = yield* scratch
       const { workers, seen } = yield* instance(paths)
-      const start = { parent: "ses_parent", description: "worker t r1", cwd: Option.some(dir), model: Option.none<string>() }
+      yield* Ref.set(seen.lane, dir)
+      const written = yield* Ref.make<ReadonlyArray<string>>([])
+      const turn = (sessionID: string, prompt: string) =>
+        workers.turn({ model: Option.none(), sessionID, prompt, text: (delta) => Ref.update(written, (all) => [...all, delta]), hold: () => Effect.void })
 
-      const first = yield* workers.start({ ...start, prompt: "1 + 1" })
-      expect(first.status).toBe("running")
-      yield* until(Effect.map(Ref.get(seen.deliveries), (all) => all.length === 1))
-      const [delivery] = yield* Ref.get(seen.deliveries)
-      expect(delivery?.state).toBe("completed")
-      expect(delivery?.text).toBe(`cell said: ${first.sessionID} ran 1 + 1`)
-      const [turn] = yield* Ref.get(seen.turns)
-      expect([turn?.model, turn?.tokens.input, turn?.tokens.output]).toEqual(["gemini-fake", 2000, 100])
+      yield* turn("ses_kid1", "1 + 1")
+      expect(yield* Ref.get(written)).toEqual(["cell said: ses_kid1 ran 1 + 1"])
+      const [counted] = yield* Ref.get(seen.turns)
+      expect([counted?.model, counted?.tokens.input, counted?.tokens.output]).toEqual(["gemini-fake", 2000, 100])
       expect((yield* Ref.get(seen.quota)).tier).toBe("Free")
       expect(yield* workers.lines).toContain("agy (Free)  1 turns · in 2k · out 100 · cache 2k counted")
+      yield* workers.release("ses_kid1")
       yield* until(Effect.map(processesWith(dir), (pids) => pids.length === 0))
 
-      const second = yield* workers.start({ ...start, prompt: "HANG" })
-      yield* until(Effect.map(workers.list("ses_parent"), (rows) => rows.some((row) => row.sessionID === second.sessionID && row.note === "working on main")))
-      expect((yield* processesWith(dir)).length).toBeGreaterThanOrEqual(2)
+      // A turn that hangs, stopped: its agy and tool server end with it.
+      const second = yield* Effect.forkChild(turn("ses_kid2", "HANG"))
+      // Its agy and the tool server agy starts for its conversation.
+      yield* until(Effect.map(processesWith(dir), (pids) => pids.length >= 2))
       expect((yield* Ref.get(seen.groups)).length).toBe(1)
-      expect(yield* workers.stop("ses_parent", second.sessionID)).toContain("Stopped")
+      yield* Fiber.interrupt(second)
       yield* until(Effect.map(processesWith(dir), (pids) => pids.length === 0))
-      expect((yield* Ref.get(seen.deliveries)).map((sent) => sent.state)).toEqual(["completed", "cancelled"])
       expect(yield* Ref.get(seen.groups)).toEqual([])
     }),
     hangGuard("process-fixture"),

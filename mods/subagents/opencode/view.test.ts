@@ -99,7 +99,7 @@ describe("read", () => {
   })
 
   test("a step's variant follows its model after a colon; an agy worker's model is its session's when the host carries agy's, else the one agy reported, else none, never the host's stand-in", () => {
-    // As the subagent tool and acp_agent leave an agy child: the host's stand-in model on the session and its steps, the
+    // As the subagent tool leaves an agy child: the host's stand-in model on the session and its steps, the
     // acp-agent's runner marking it agy's on its first turn and adding the model once agy reports it.
     const models = reads({
       root: { info: { id: "root", time: { created: 0 } } },

@@ -1,7 +1,7 @@
 // An Antigravity worker starts one way: the host's subagent tool on agent "agy", a child session like any other's.
 // With the acp-agent plugin loaded (beside orchestrate, whose agents are the kinds a session runs as), a session of
 // every agent kind the location knows is offered no tool of the plugin's own: the retired `acp_agent` is gone.
-import { Array as Arr, Effect, Layer, Path } from "effect"
+import { Array as Arr, Effect, Layer, Option, Path } from "effect"
 import { layer as doubles, makeSeen } from "@dotfiles/opencode-acp-agent/memory/doubles"
 import { Spool } from "@dotfiles/opencode-acp-agent/service"
 import * as Plugins from "../../sim/plugins.ts"
@@ -43,6 +43,6 @@ simulationTest(
     if (missing.length > 0) return yield* Effect.die(`no request from ${missing.join(", ")} (of ${kinds.join(", ")})`)
     const withTool = [...offered].flatMap(([agent, tools]) => Arr.filter([agent], () => tools.includes("acp_agent")))
     if (withTool.length > 0) return yield* Effect.die(`acp_agent is offered to: ${withTool.join(", ")}`)
-    if (![...offered.values()].every((tools) => tools.includes("subagent"))) return yield* Effect.die("the subagent tool is not offered")
+    if (!Option.exists(Option.fromUndefinedOr(offered.get("orchestrator")), (tools) => tools.includes("subagent"))) return yield* Effect.die("the orchestrator is not offered the subagent tool")
   }),
 )

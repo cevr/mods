@@ -150,26 +150,10 @@ export class Cells extends Context.Service<
   }
 >()("@dotfiles/opencode-acp-agent/Cells") {}
 
-/** What a finished worker tells its parent. */
-export interface Delivery {
-  readonly parent: string
-  readonly child: string
-  readonly description: string
-  readonly state: "completed" | "error" | "cancelled"
-  readonly text: string
-}
-
-/** The host's sessions: a child session for each worker, and the result letter to its parent. */
+/** The host's sessions: each worker's child session, as the host's subagent tool made it. */
 export class Sessions extends Context.Service<
   Sessions,
   {
-    /** A child of `parent` titled `title`, in `directory` (the lane), else in the parent's. */
-    readonly child: (
-      parent: string,
-      title: string,
-      directory: Option.Option<string>,
-    ) => Effect.Effect<{ readonly sessionID: string; readonly directory: string }, SessionFailed>
-    readonly deliver: (delivery: Delivery) => Effect.Effect<void>
     /** A session's folder and title: an external agent's child, made by the host. */
     readonly info: (sessionID: string) => Effect.Effect<{ readonly directory: string; readonly title: string }, SessionFailed>
     /**

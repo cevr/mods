@@ -4,13 +4,12 @@
 // in a Ref.
 import { Array as Arr, Effect, Layer, Option, Order, Ref } from "effect"
 import type { Week } from "../logins.ts"
-import { AgyCli, type SharedReading, UsageShare, Agents, Cells, type Delivery, EvenPace, Groups, LoginHomes, NeedsSignIn, PoolQuota, Sessions, SignInEnd, type TurnEnd, UsageLog, UsageRead } from "../service.ts"
+import { AgyCli, type SharedReading, UsageShare, Agents, Cells, EvenPace, Groups, LoginHomes, NeedsSignIn, PoolQuota, Sessions, SignInEnd, type TurnEnd, UsageLog, UsageRead } from "../service.ts"
 import type { Quota, Turn } from "../usage.ts"
 import { Said } from "../acp.ts"
 
-/** What the doubles saw: deliveries, prompts, pool calls and how many agents are open. */
+/** What the doubles saw: prompts, pool calls and how many agents are open. */
 export interface Seen {
-  readonly deliveries: Ref.Ref<ReadonlyArray<Delivery>>
   readonly prompts: Ref.Ref<ReadonlyArray<string>>
   readonly pool: Ref.Ref<ReadonlyArray<string>>
   readonly open: Ref.Ref<number>
@@ -38,7 +37,6 @@ export interface Seen {
 
 export const makeSeen = Effect.gen(function* () {
   const seen: Seen = {
-    deliveries: yield* Ref.make<ReadonlyArray<Delivery>>([]),
     prompts: yield* Ref.make<ReadonlyArray<string>>([]),
     pool: yield* Ref.make<ReadonlyArray<string>>([]),
     open: yield* Ref.make(0),
@@ -114,21 +112,12 @@ export const layer = (seen: Seen, script: ReadonlyArray<TurnEnd>, gate: Effect.E
   return Layer.merge(agents, around(seen))
 }
 
-/** Doubles of every contract but the agent: a cell that echoes, and sessions, a pool and a usage record that keep what they are told. */
+/** Doubles of every contract but the agent: a cell that echoes, sessions in one folder, and a pool and a usage record that keep what they are told. */
 export const around = (seen: Seen) => {
   const cells = Layer.succeed(Cells, Cells.of({ run: (sessionID, code) => Effect.succeed({ ok: true, text: `${sessionID} ran ${code}` }) }))
-  const children = Ref.makeUnsafe(0)
   const sessions = Layer.succeed(
     Sessions,
     Sessions.of({
-      // The host makes a session asynchronously: starts made at once all reach their answers after every child is made.
-      child: (_parent, _title, directory) =>
-        Ref.updateAndGet(children, (n) => n + 1).pipe(
-          Effect.tap(() => Effect.yieldNow),
-          Effect.map((n) => ({ sessionID: `ses_child${n}`, directory: Option.getOrElse(directory, () => "/lane") })),
-        ),
-      // The host admits the letter, then answers: the caller resumes a moment later, as it does on the host.
-      deliver: (delivery) => Ref.update(seen.deliveries, (all) => [...all, delivery]).pipe(Effect.andThen(Effect.yieldNow)),
       info: (sessionID) => Effect.map(Ref.get(seen.lane), (directory) => ({ directory, title: `child ${sessionID}` })),
       runsOn: () => Effect.void,
     }),

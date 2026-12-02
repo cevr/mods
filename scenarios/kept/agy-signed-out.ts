@@ -1,5 +1,5 @@
-// A start on a host whose one agy login is signed out is held for a sign-in, never failed: the worker's row in the
-// list is latched and says why, and its stop withdraws it. The server is started again as the other scenarios have it after.
+// An agy subagent started on a host whose one agy login is signed out is held for a sign-in, never failed: its
+// handle reads its turn held and says why, and its stop ends it. The server is started again as the other scenarios have it after.
 import { Effect, Option, Ref } from "effect"
 import { cell, printed, quote, session, until } from "../runner/drive.ts"
 import { outcomeOf, type Scenario, Scratch } from "../runner/scenario.ts"
@@ -17,24 +17,26 @@ export const agySignedOut: Scenario = {
     yield* server.restart({ agy: "fake", login: "signed-out" })
     const id = yield* session(server)
     const start = Option.getOrElse(
-      yield* cell(server, id, printed("SOUT", `tools.acp_agent({ action: "start", description: "${TITLE} (lane: ${server.project})", prompt: "say hi" })`), "SOUT"),
+      yield* cell(server, id, printed("SOUT", `tools.subagent({ agent: "agy", description: "${TITLE} (lane: ${server.project})", prompt: "say hi" }).then((h) => h.sessionID, (e) => "ERR " + e.message)`), "SOUT"),
       () => "no answer",
     )
     const sessionID = Option.getOrElse(Option.fromNullishOr(/ses_[A-Za-z0-9]+/.exec(start)?.[0]), () => "")
     // Each read prints under a mark of its own: a cell's mark is read from the whole session.
     const reads = yield* Ref.make(0)
-    const list = Effect.flatMap(Ref.updateAndGet(reads, (n) => n + 1), (n) =>
-      Effect.map(cell(server, id, printed(`LIST${n}`, 'tools.acp_agent({ action: "list" })'), `LIST${n}`), (said) => Option.getOrElse(said, () => "")),
+    const phase = Effect.flatMap(Ref.updateAndGet(reads, (n) => n + 1), (n) =>
+      Effect.map(
+        cell(server, id, printed(`PHASE${n}`, `tools.subagent.handle(${quote(sessionID)}).then((h) => h.refresh()).then((h) => [h.state, h.observation?.phase?._tag ?? "none", h.observation?.phase?.reason ?? ""].join(" "))`), `PHASE${n}`),
+        (said) => Option.getOrElse(said, () => ""),
+      ),
     )
-    const row = (text: string) => Option.getOrElse(Option.fromNullishOr(text.split("\n").find((line) => line.includes(sessionID) && sessionID !== "")), () => "")
-    const held = yield* until(Effect.map(list, row), (line) => /\slatched\s/.test(line) && /sign/i.test(line), 30_000)
-    const stopped = yield* cell(server, id, printed("SSTOP", `tools.acp_agent({ action: "stop", sessionID: ${quote(sessionID)} })`), "SSTOP")
+    const held = yield* until(phase, (line) => / Held /.test(line) && /sign/i.test(line), 30_000)
+    const stopped = yield* cell(server, id, printed("SSTOP", `tools.subagent.handle(${quote(sessionID)}).then((h) => h.stop()).then(() => "ok", (e) => "ERR " + e.message)`), "SSTOP")
     yield* server.restart(DEFAULT_KNOBS)
     return outcomeOf([
       [sessionID !== "" && !start.startsWith("ERR"), `a start on the signed-out login answers with a session, not an error ("${start.slice(0, 200)}")`],
-      [held.held, `its row is latched for a sign-in ("${held.value.trim().slice(0, 240)}")`],
-      [!/error/.test(held.value), "never an error row"],
-      [!Option.getOrElse(stopped, () => "ERR").startsWith("ERR"), `its stop withdraws it (${Option.getOrElse(stopped, () => "no answer").slice(0, 160)})`],
+      [held.held, `its turn is held for a sign-in ("${held.value.trim().slice(0, 240)}")`],
+      [!/^error/.test(held.value), "never an error"],
+      [!Option.getOrElse(stopped, () => "ERR").startsWith("ERR"), `its stop ends it (${Option.getOrElse(stopped, () => "no answer").slice(0, 160)})`],
     ])
   }),
 }

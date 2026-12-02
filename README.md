@@ -1487,10 +1487,9 @@ like any subagent's (its row, stop, follow-ups by `sessionID`, the
 on the plugin: one agy conversation per child, kept for its next turn, its
 `agent_message_chunk`s streamed as the child's reply, a stop sending
 `session/cancel` and ending its process group. A hold (below) is the step's
-routing hold, published before any text, never an error. The tool `acp_agent`
-(`{ action: "start", description, prompt }`, `stop`, `list`) stays, on every
-fork; its start runs the same turn path and answers at once with the worker's
-session id, the answer reaching the parent later as a letter.
+routing hold, published before any text, never an error. This is the one way
+to start an agy worker: the plugin offers no tool of its own, and on a host
+without the seam it starts none.
 
 - **Every role.** Orchestrate takes an agy worker as any role: an
   implementor or verifier start on agent `agy` is read by its description
@@ -1510,23 +1509,25 @@ session id, the answer reaching the parent later as a letter.
   after the Sabbath check and the guard's judge (`mods/guard/judge.ts`).
 - **Usage.** Each turn's tokens and model are counted by us and kept in the
   plugin's storage; agy's tier comes from `session/new`, and an exhausted
-  turn's reset time from its outcome. The pool report and `acp_agent list`
-  show one line: the turns and tokens since the last known reset, the tier,
+  turn's reset time from its outcome. The pool report shows one
+  line: the turns and tokens since the last known reset, the tier,
   and "out until <time>" when exhausted. ACP gives no share used, so the line
   says "share not reported by ACP" and never a percent.
 - **Pace.** A start is held, never refused, during the Sabbath, while agy is
   out of quota, and past four running workers; it starts when the hold
-  clears. A running worker whose turn runs out of quota waits for the reset,
+  clears. A worker goes to a login whose usage was read fresh and has room,
+  the one furthest under the pool's even weekly line first; to a login whose
+  usage is not known (never read, or its last read failed) only when no read
+  login has room; never to a signed-out or used-up one. A running worker whose turn runs out of quota waits for the reset,
   then goes on.
 - **Nothing leaks.** Each worker's agy runs in its own process group, ended
   on finish, stop and server stop. Each group is also kept in the plugin's
   storage with its leader's start time, so a group a crashed server left is
   ended at the next load, by the wake registry's process contract.
 
-`tests/acp-agent.test.ts` drives it in real OpenCode with a fake agy
-(`scenarios/fake-agy.ts`), and `tests/agy-subagent.test.ts` (`scenarios/agy-subagent.ts`)
-drives `subagent({ agent: "agy" })` on a fork with the seam; `ACP_REAL=1` runs `scenarios/acp-agent.ts` on the
-real agy.
+`tests/agy-subagent.test.ts` (`scenarios/agy-subagent.ts`) drives
+`subagent({ agent: "agy" })` in real OpenCode on a fork with the seam, with a
+fake agy (`scenarios/fake-agy.ts`).
 
 ## Pool
 
