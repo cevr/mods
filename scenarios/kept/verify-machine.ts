@@ -111,11 +111,13 @@ const machineOf = (name: string) =>
     // The server learns a skill put in place after it started on its own time (its skills watcher). Until it lists the
     // skill, a session's step is told the skill only as a "New skills are available" notice between its steps, which
     // the scripted model takes for its prompt and answers with no hand-back: no agent starts before the server lists it.
+    const asked = yield* Clock.currentTimeMillis
     const known = yield* until(server.get("/api/skill"), (text) => text.includes(`"${ORCHESTRATE_SKILL}"`), 60_000)
+    const listed = `the server listed the ${ORCHESTRATE_SKILL} skill after ${(yield* Clock.currentTimeMillis) - asked} ms`
     if (!known.held) return yield* new ScenarioFailed({ step: "skill", reason: `the server never listed the ${ORCHESTRATE_SKILL} skill: ${known.value.slice(0, 400)}` })
     const run = `${server.project}/tmp/orchestrate/${name}`
     const root = yield* session(server)
-    return { server, root, run, origin, dir: scratch.dir, evidence: scratch.evidence, git, marks: { n: 0 }, timings: [] } satisfies Machine
+    return { server, root, run, origin, dir: scratch.dir, evidence: scratch.evidence, git, marks: { n: 0 }, timings: [listed] } satisfies Machine
   })
 
 /** A call of the root's tool from a kernel cell: its answer, or `ERR <message>`. */
