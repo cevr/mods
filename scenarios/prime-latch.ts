@@ -25,6 +25,7 @@
 import { Effect, Schedule, Stream } from "effect"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { Llm, OpenCodeDriver } from "./test-driver.ts"
+import { ledgerOptions } from "../tests/ledger.ts"
 
 const root = process.cwd()
 const out = process.env.SCENARIO_OUT ?? "out"
@@ -87,7 +88,7 @@ export default OpenCodeDriver.use(
       username: "Demo",
       // The call log stays in the run's output.
       plugins: [
-        { package: `${root}/cmd/orchestrate`, options: { now: PIN, log: `${out}/agents.jsonl` } },
+        { package: `${root}/cmd/orchestrate`, options: { now: PIN, ...ledgerOptions(out) } },
         { package: `${root}/cmd/wake`, options: { backstop: "off" } },
         { package: pool },
       ],

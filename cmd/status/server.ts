@@ -2,20 +2,24 @@
  * The status mod's server half: an OpenCode server plugin answering the
  * status RPC (`@dotfiles/opencode-status/status`) the /pool pane reads. The
  * composition root: it decodes the options, builds the status model
- * (`@dotfiles/opencode-status/model`) on the call log (its `filestore/`
- * implementation) and the runs (its `process/` implementation), and registers
+ * (`@dotfiles/opencode-status/model`) on orchestrate's subagent calls as the
+ * host's ledger holds them (its `ledger/` implementation, over orchestrate's
+ * ledger client) and the runs (its `process/` implementation), and registers
  * the RPC.
  *
  * Options (all optional; an absent one takes its default, a malformed one stops the plugin):
- * - `log`: orchestrate's call log, default `~/.cache/orchestrate/opencode-agents.jsonl`.
+ * - `ledgerStore`: the host's ledger store orchestrate's subagents are read from; absent, the `orchestrate` binary's default
+ *   (one ledger per host). A test names a scratch store.
+ * - `ledgerBinary`: the `orchestrate` binary, default `~/.local/bin/orchestrate`.
  * - `statusScript`: the orchestrate skill's status script, default
  *   `~/.claude/skills/orchestrate/scripts/status.ts`.
  */
 import { Plugin } from "@opencode/plugin/effect"
 import * as TuiDirs from "@dotfiles/decider/tui-dirs"
 import { join } from "node:path"
-import { Context, Effect, Layer, Schema } from "effect"
-import * as CallLogFile from "@dotfiles/opencode-status/filestore/call-log"
+import { Context, Effect, Layer, Option, Schema } from "effect"
+import * as ProcessLedgerStore from "@dotfiles/opencode-orchestrate/process/ledger-store"
+import * as LedgerCallLog from "@dotfiles/opencode-status/ledger/call-log"
 import * as Model from "@dotfiles/opencode-status/model"
 import * as RunScript from "@dotfiles/opencode-status/process/run-tables"
 import type { CallLog, RunTables } from "@dotfiles/opencode-status/service"
@@ -32,7 +36,8 @@ const withDefault =
     schema.pipe(Schema.withDecodingDefaultType(Effect.succeed(fallback)))
 
 export const Options = Schema.Struct({
-  log: Schema.String.pipe(withDefault(join(TuiDirs.dirs().home, ".cache/orchestrate/opencode-agents.jsonl"))),
+  ledgerStore: Schema.optionalKey(Schema.String),
+  ledgerBinary: Schema.String.pipe(withDefault(join(TuiDirs.dirs().home, ".local/bin/orchestrate"))),
   statusScript: Schema.String.pipe(withDefault(join(TuiDirs.dirs().home, ".claude/skills/orchestrate/scripts/status.ts"))),
 })
 export type Options = typeof Options.Type
@@ -40,12 +45,12 @@ export type Options = typeof Options.Type
 /** The outside systems the model runs on. */
 export type Externals = CallLog | RunTables
 
-/** The live systems: the call log file and the status script. */
-export const live = (options: Options): Layer.Layer<Externals> =>
-  Layer.merge(CallLogFile.layer(options.log), RunScript.layer(options.statusScript))
+/** The live systems: the host's ledger and the status script. */
+export const live = (options: Options) =>
+  Layer.merge(LedgerCallLog.layer.pipe(Layer.provide(ProcessLedgerStore.fromOptions(Option.fromUndefinedOr(options.ledgerStore), options.ledgerBinary))), RunScript.layer(options.statusScript))
 
 /** The plugin on `externals`: the live systems in OpenCode, test layers in the seam tests. */
-export const make = (externals: (options: Options) => Layer.Layer<Externals>) =>
+export const make = <R = never>(externals: (options: Options) => Layer.Layer<Externals, never, R>) =>
   Plugin.define({
     id: "dotfiles-opencode.status",
     effect: Effect.fn("Status.plugin")(function* (ctx) {

@@ -16,6 +16,7 @@
 import { Deferred, Effect, Schedule, Stream } from "effect"
 import { readFileSync, writeFileSync } from "node:fs"
 import { Llm, OpenCodeDriver } from "./test-driver.ts"
+import { ledgerOptions } from "../tests/ledger.ts"
 import { stamp } from "../tests/hang-guard.ts"
 
 const root = process.cwd()
@@ -61,7 +62,7 @@ type Entry = { readonly package: string; readonly options: Readonly<Record<strin
 const plugins: Array<Entry> = [
   { package: `${root}/cmd/queue`, options: { dir: `${out}/${label}-queues` } },
   // A Wednesday afternoon, so the Sabbath never stops the subagents.
-  { package: `${root}/cmd/orchestrate`, options: { now: "2026-11-04T15:00:00Z", log: `${out}/${label}-agents.jsonl` } },
+  { package: `${root}/cmd/orchestrate`, options: { now: "2026-11-04T15:00:00Z", ...ledgerOptions(`${out}/${label}`) } },
   // Prime and Queue read child state from Kernel even when the model calls the tools directly.
   { package: `${root}/cmd/kernel`, options: { codeOnly: via === "kernel" } },
 ]

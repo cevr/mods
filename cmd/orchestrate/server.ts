@@ -36,7 +36,11 @@
  *   until the rest ends (restart-hold.ts).
  *
  * Options (all optional; an absent one takes its default, a malformed one stops the plugin):
- * - `log`: path of the call log, default `~/.cache/orchestrate/opencode-agents.jsonl`.
+ * - `ledgerStore`: the host's ledger store (mods/orchestrate/ledger-store.ts), where every subagent's session and every
+ *   unit's moves, verdicts and lands are written; absent, the `orchestrate` binary's default (one ledger per host). A
+ *   test names a scratch store.
+ * - `ledgerBinary`: the `orchestrate` binary, default `~/.local/bin/orchestrate`. One missing, too old or refused
+ *   fails no call: the writes wait, and the status says `ledger unavailable: <why>` once a session.
  * - `now`: a fixed time (ISO 8601) for the Sabbath clock, for tests.
  * - `place`: `{ name, lat, lon, timeZone }` for the Sabbath, default Knowlton, QC.
  * - `fullAgent`: true lets an untyped or general call run as asked.
@@ -125,7 +129,7 @@ import { formatNotificationTime } from "@dotfiles/decider/notification-time"
 import * as TuiDirs from "@dotfiles/decider/tui-dirs"
 import { dirname, join } from "node:path"
 import { Agent, Plugin, Tool } from "@opencode/plugin/effect"
-import { Array as Arr, Cause, Clock, Context, DateTime, Effect, type Fiber, FileSystem, Layer, Match, Option, Path, Predicate, Schema, SchemaGetter, type Scope, Semaphore, Stream } from "effect"
+import { Array as Arr, Cause, Clock, Context, DateTime, Duration, Effect, type Fiber, FileSystem, Layer, Match, Option, Path, Predicate, Schedule, Schema, SchemaGetter, type Scope, Semaphore, Stream } from "effect"
 import type { ChildProcessSpawner } from "effect/process"
 import { DIGEST, DigestLog } from "@dotfiles/opencode-digest/event"
 import * as Relay from "@dotfiles/opencode-digest/relay"
@@ -143,11 +147,14 @@ import { observedPhase } from "../../mods/kernel/opencode/subagents.ts"
 import * as CodexAdmissionLive from "@dotfiles/opencode-orchestrate/codex/admission"
 import { keepMessage, WINDOW } from "@dotfiles/opencode-orchestrate/compaction"
 import { messagesWithoutPlanMode, movedTo, REPLACED, systemWithoutPlanMode } from "@dotfiles/opencode-orchestrate/primary"
-import * as CallLogLive from "@dotfiles/opencode-orchestrate/filestore/call-log"
-import * as HeavyAgentsLive from "@dotfiles/opencode-orchestrate/filestore/heavy-agents"
+import * as CallLogLive from "@dotfiles/opencode-orchestrate/ledger/call-log"
+import * as HeavyAgentsLive from "@dotfiles/opencode-orchestrate/ledger/heavy-agents"
+import * as StepLogLive from "@dotfiles/opencode-orchestrate/ledger/step-log"
+import * as GitLedgerPlace from "@dotfiles/opencode-orchestrate/git/ledger-place"
+import * as MemoryLedgerStore from "@dotfiles/opencode-orchestrate/memory/ledger-store"
+import * as ProcessLedgerStore from "@dotfiles/opencode-orchestrate/process/ledger-store"
 import { footerFor, isHeavy, withFooter } from "@dotfiles/opencode-orchestrate/heavy"
 import * as HeavyHostLive from "@dotfiles/opencode-orchestrate/node/heavy-host"
-import * as StepLogLive from "@dotfiles/opencode-orchestrate/filestore/step-log"
 import * as RunRecordsLive from "@dotfiles/opencode-orchestrate/filestore/run-records"
 import * as GitFleet from "@dotfiles/opencode-orchestrate/git/fleet"
 import * as GitMainLine from "@dotfiles/opencode-orchestrate/git/main-line"
@@ -161,6 +168,9 @@ import * as SkillLive from "@dotfiles/opencode-orchestrate/git/skill"
 import { Draft, IDLE, MARK, type Run as RunTable } from "@dotfiles/opencode-orchestrate/idle"
 import * as Ledger from "@dotfiles/opencode-orchestrate/ledger"
 import * as Model from "@dotfiles/opencode-orchestrate/model"
+import * as UnitMoves from "@dotfiles/opencode-orchestrate/unit-moves"
+import * as SessionReports from "@dotfiles/opencode-orchestrate/session-reports"
+import * as LedgerStoreData from "@dotfiles/opencode-orchestrate/ledger-store"
 import { handBackOf } from "@dotfiles/opencode-orchestrate/unit-log"
 import * as HoldsLive from "@dotfiles/opencode-orchestrate/opencode/holds"
 import * as LatchesLive from "@dotfiles/opencode-orchestrate/opencode/latches"
@@ -192,6 +202,8 @@ import { heldUntil } from "@dotfiles/opencode-orchestrate/restart-hold"
 import { KNOWLTON, local, Place, rest } from "@dotfiles/opencode-orchestrate/sabbath"
 import {
   type CallLog,
+  LedgerPlace,
+  LedgerStore,
   CommitmentRecord,
   Evidence,
   type CodexAdmission,
@@ -220,7 +232,8 @@ import type { Status } from "@dotfiles/opencode-orchestrate/tool-call"
 /** The kernel's time answer, as status reads it: an answer that does not read is no line. */
 const decodeTimes = Schema.decodeUnknownOption(TimeAnswer)
 
-export const DEFAULT_LOG = join(TuiDirs.dirs().home, ".cache/orchestrate/opencode-agents.jsonl")
+/** The `orchestrate` binary whose ledger the plugin writes its subagents and units to (one ledger per host). */
+export const DEFAULT_LEDGER_BINARY = join(TuiDirs.dirs().home, ".local/bin/orchestrate")
 /** The orchestrate skill's Codex admission: `admit: …` exit 0, `hold: …[; opens about <time>Z]` exit 1. */
 export const CODEX_BUDGET = join(TuiDirs.dirs().home, ".claude/skills/orchestrate/scripts/budget.ts")
 /** The orchestrate skill's log.ts, the units' logs' one writer. */
@@ -263,7 +276,10 @@ export const SUBAGENTS: Subagents = "orchestrator"
 
 /** The options. An older config's `ledger`, `cadence`, `guard`, `drops` and its retired role's first-model key are extra keys, ignored as any is. */
 export const Options = Schema.Struct({
-  log: Schema.String.pipe(withDefault(DEFAULT_LOG)),
+  /** The ledger store: absent, the `orchestrate` binary's default, the host's one ledger; a test names a scratch one. */
+  ledgerStore: Schema.optional(Schema.String),
+  /** The `orchestrate` binary: one missing, too old or refused leaves the plugin running, and its status says why. */
+  ledgerBinary: Schema.String.pipe(withDefault(DEFAULT_LEDGER_BINARY)),
   now: Schema.optional(Instant),
   place: Place.pipe(withDefault<Place>(KNOWLTON)),
   fullAgent: Schema.Boolean.pipe(withDefault(false)),
@@ -389,21 +405,39 @@ const aliveOf =
  * The host the heavy-check footer reads: its cores and load from Node's `os`, its heavy agents working now from the
  * call log (every root's on the host), each counted while its session works.
  */
-export const liveHeavy = (ctx: Plugin.Context, options: Options, background: Background): Layer.Layer<HeavyHost> =>
-  HeavyHostLive.layer(HeavyAgentsLive.working(CallLogLive.read(options.log), aliveOf(ctx, background)))
+export const liveHeavy = (ctx: Plugin.Context, _options: Options, background: Background): Layer.Layer<HeavyHost, never, LedgerStore> =>
+  Layer.unwrap(
+    Effect.map(LedgerStore, (store) =>
+      HeavyHostLive.layer((except) => HeavyAgentsLive.working(HeavyAgentsLive.heavyChildren, aliveOf(ctx, background))(except).pipe(Effect.provideService(LedgerStore, store))),
+    ),
+  )
+
+/** The ledger services a plugin writes to and reads: the host's one store and where its writes come from. */
+export type LedgerServices = LedgerStore | LedgerPlace
+
+/** The ledger a plugin start uses, on what it needs of the host: `R`, its paths and processes for the live one, nothing for a stand-in. */
+export type LedgerLayer<R = never> = (ctx: Plugin.Context, options: Options) => Layer.Layer<LedgerServices, never, R>
+
+/** The host's ledger through the `orchestrate` binary the options name, written as this checkout's repository on this host. */
+export const liveLedger: LedgerLayer<ChildProcessSpawner.ChildProcessSpawner | Path.Path> = (ctx, options) =>
+  Layer.merge(ProcessLedgerStore.fromOptions(Option.fromUndefinedOr(options.ledgerStore), options.ledgerBinary), GitLedgerPlace.layer(ctx.location.directory, HeavyHostLive.hostName()))
+
+/** A ledger in memory, one per plugin start, as this location's folder: what a host with no binary (a test's) keeps. */
+export const memoryLedger: LedgerLayer = (ctx) =>
+  Layer.merge(MemoryLedgerStore.layer, Layer.succeed(LedgerPlace, LedgerPlace.of({ repo: ctx.location.directory.split("/").at(-1) ?? "repository", host: "test" })))
 
 /**
  * The outside systems as OpenCode, the filesystem and processes provide them;
  * `start` runs a latched child through the subagent tool.
  */
-export const live = (ctx: Plugin.Context, options: Options, start: LatchesLive.Start, background: Background): Layer.Layer<Externals> =>
+export const live = (ctx: Plugin.Context, options: Options, start: LatchesLive.Start, background: Background): Layer.Layer<Externals, never, LedgerServices> =>
   Layer.merge(
     hosted(ctx, start, background),
     Layer.mergeAll(
-      CallLogLive.layer(options.log),
+      CallLogLive.layer,
       UnitLogsLive.layer(options.unitLog),
       CodexAdmissionLive.layer(options.codex === false ? CODEX_BUDGET : options.codex.script),
-      StepLogLive.layer(options.log),
+      StepLogLive.layer,
       SkillLive.layer(options.skill),
       RunRecordsLive.layer,
       GitFleet.layer(Option.fromNullishOr(options.fleet)),
@@ -710,6 +744,10 @@ const decodePrompted = Schema.decodeUnknownOption(Schema.Struct({ prompt: Schema
 /** The record's actors of a land event (`orchestrate land`'s, the work tool's) and of the status's pass. */
 const ORCHESTRATE_LAND = "orchestrate-land"
 const WORK_LAND = "work-land"
+/** How many times a land reads a ledger that is down again, a retry apart, before it gives the land's rows up. */
+const LAND_READS = 20
+/** How long the status waits to learn whether the host's ledger answers. */
+const LEDGER_PROBE = "2 seconds"
 const ORCHESTRATE_PASS = "orchestrate-pass"
 /** The work plugin's tool and its alias: a land through either is a land event. */
 const WORK_TOOLS: ReadonlyArray<string> = ["work", "rift"]
@@ -722,10 +760,11 @@ type ForkTask = (scope: Scope.Scope) => <A, E, R>(task: Effect.Effect<A, E, R>) 
  * heavy-check footer reads; the plugin OpenCode loads always has it (`liveHeavy`), and only the seam tests written
  * before the footer leave it out.
  */
-export const withTaskFork = (forkTask: ForkTask) => <R = never>(
-  externals: (ctx: Plugin.Context, options: Options, start: LatchesLive.Start, background: Background) => Layer.Layer<Externals>,
-  heavy?: (ctx: Plugin.Context, options: Options, background: Background) => Layer.Layer<HeavyHost>,
+export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never>(
+  externals: (ctx: Plugin.Context, options: Options, start: LatchesLive.Start, background: Background) => Layer.Layer<Externals, never, LedgerServices>,
+  heavy?: (ctx: Plugin.Context, options: Options, background: Background) => Layer.Layer<HeavyHost, never, LedgerStore>,
   record: RecordLayer<R> = namedRecord,
+  ledger: LedgerLayer<L> = memoryLedger,
 ) =>
   Plugin.define({
     id: "dotfiles-opencode.orchestrate",
@@ -742,9 +781,16 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
       // The footer of a heavy role's prompt (heavy.ts), its share read from the host as the prompt goes; `self`, the
       // agent's own session when it has one, is not counted. A reading that fails or is slow takes the host's cores
       // with no other agent working: the prompt never waits on it and the start is never refused for it.
+      // The host's ledger (mods/orchestrate/ledger-store.ts), one for the plugin's life: every subagent's session, every
+      // unit's moves and verdicts and lands are written there, and the dock and the footer read it. One that does not
+      // answer fails nothing: its writes wait, and the status says why once a session.
+      const ledgerServices = yield* Layer.build(ledger(ctx, options))
+      const ledgerLayer = Layer.succeedContext(ledgerServices)
+      const ledgerStore = Context.get(ledgerServices, LedgerStore)
+      const ledgerPlace = Context.get(ledgerServices, LedgerPlace)
       const host = yield* Option.match(Option.fromNullishOr(heavy), {
         onNone: () => Effect.succeedNone,
-        onSome: (layer) => Layer.build(layer(ctx, options, ownBackground)).pipe(Effect.map((built) => Option.some(Context.get(built, HeavyHost)))),
+        onSome: (layer) => Layer.build(layer(ctx, options, ownBackground).pipe(Layer.provide(ledgerLayer))).pipe(Effect.map((built) => Option.some(Context.get(built, HeavyHost)))),
       })
       const footerNow = (agent: string, self: Option.Option<string>): Effect.Effect<Option.Option<string>> =>
         Option.match(
@@ -809,7 +855,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
           Model.verdictLayer,
           Model.idleLayer({ place: options.place, ...(options.now === undefined ? {} : { now: options.now }) }),
           Model.driftLayer({ place: options.place, ...(options.now === undefined ? {} : { now: options.now }) }),
-        ).pipe(Layer.provideMerge(externals(ctx, options, start, ownBackground))),
+        ).pipe(Layer.provideMerge(externals(ctx, options, start, ownBackground)), Layer.provideMerge(ledgerLayer)),
       )
       const orchestrate = Context.get(services, Model.Orchestrate)
       const verdicts = Context.get(services, Model.Verdicts)
@@ -995,6 +1041,25 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
         return PoolStatus.poolStatusRows(pools, agy)
       })
 
+      // A ledger that does not answer is said once a session, in its status; its writes wait and the next read tries again.
+      const ledgerToldIn = new Set<string>()
+      /** Why the host's ledger does not answer now, read with a bounded probe; none while it answers or the probe is slow. */
+      const ledgerDown = Effect.suspend(() => ledgerStore.units(ledgerPlace.repo)).pipe(
+        Effect.timeoutOption(LEDGER_PROBE),
+        Effect.as(Option.none<string>()),
+        Effect.catchTag("LedgerUnavailable", (unavailable) => Effect.succeedSome(unavailable.reason)),
+      )
+      /** The status's ledger line: "ledger unavailable: <reason>", the first time a session's status finds it down. */
+      const ledgerNotice = (sessionID: string) =>
+        Effect.map(Effect.when(ledgerDown, Effect.sync(() => !ledgerToldIn.has(sessionID))), (down) =>
+          Option.match(Option.flatten(down), {
+            onNone: (): ReadonlyArray<string> => [],
+            onSome: (reason) => {
+              ledgerToldIn.add(sessionID)
+              return [LedgerStoreData.unavailableLine(reason)]
+            },
+          }),
+        )
       /** Status: lost work first (lost-now.ts), then the run tables, each open unit's lane, the caller's hour in cells, commitments and pool rows. */
       const status = (sessionID: string) =>
         Effect.gen(function* () {
@@ -1015,7 +1080,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
             Effect.catchCause(() => Effect.succeedNone),
             Effect.map((answer) => Tools.cellTimeLines(Option.map(Option.flatMap(answer, decodeTimes), (read) => read.times), Math.round(UNWELL_SHARE * 100))),
           )
-          return [...lost, answer, ...cells, ...section.lines, ...quota].join("\n")
+          return [...(yield* ledgerNotice(sessionID)), ...lost, answer, ...cells, ...section.lines, ...quota].join("\n")
         })
 
       // A root that compacted is told its status, its ledger and the re-read, once per compaction, by this location's
@@ -1105,8 +1170,13 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
         )
       }
       yield* Effect.forkScoped(
-        ctx.event.subscribe({ types: ["session.inbox.enqueued", "session.inbox.delivered", "session.inbox.cancelled", "session.deleted", "session.compaction.ended"] }).pipe(
+        ctx.event.subscribe({ types: ["session.created", "session.inbox.enqueued", "session.inbox.delivered", "session.inbox.cancelled", "session.deleted", "session.compaction.ended"] }).pipe(
           Stream.runForEach((event) => {
+            // A child session made is its row on the host's ledger, under its parent, from its start.
+            if (event.type === "session.created")
+              return Effect.forEach(Option.toArray(Option.fromUndefinedOr(event.data.parentID)), (parent) =>
+                Effect.flatMap(Clock.currentTimeMillis, (at) => ledgerStore.write([SessionReports.created(ledgerPlace, event.data.sessionID, at, parent, Option.fromUndefinedOr(event.data.agent))])),
+              { discard: true })
             if (event.type === "session.compaction.ended") return compacted(event.id, event.data.sessionID)
             if (event.type === "session.deleted")
               return Effect.sync(() => void backgrounds.delete(event.data.sessionID)).pipe(Effect.andThen(idleRoots.forget(event.data.sessionID)))
@@ -1125,6 +1195,19 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
         ),
         { startImmediately: true },
       )
+      // The dock's units, as the host's ledger holds them (decider/dock-record.ts `DOCK`): every unit of this
+      // repository, its lane, phase and round, and when it was seen landed; or why the ledger does not answer, at once.
+      yield* ctx.rpc
+        .register(DockRecord.DOCK, {
+          units: () =>
+            Effect.suspend(() => ledgerStore.units(ledgerPlace.repo)).pipe(
+              Effect.map((units): DockRecord.DockUnits => ({ units: units.map(UnitMoves.dockUnitOf) })),
+              Effect.timeoutOption(LEDGER_PROBE),
+              Effect.map(Option.getOrElse((): DockRecord.DockUnits => ({ unavailable: "the ledger did not answer in time" }))),
+              Effect.catchTag("LedgerUnavailable", (unavailable) => Effect.succeed<DockRecord.DockUnits>({ unavailable: unavailable.reason })),
+            ),
+        })
+        .pipe(Effect.orDie)
       yield* ctx.rpc
         .register(IDLE, {
           draft: (input) =>
@@ -1373,10 +1456,12 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
       const refusedInput = (input: Tools.OrchestrateInput) => Option.orElse(Tools.inputRefusal(input), () => Tools.nameRefusal(input))
 
       /** A lane's digest lines, with its run dir when the unit's folder is found; off the call's path, never failing it. */
-      const noteLane = (root: string, unit: string, lane: Tools.Lane) =>
+      const noteLane = (root: string, unit: string, lane: Tools.Lane, run: Option.Option<string>) =>
         runs.list.pipe(
           Effect.flatMap((tables) => unitDirOf(unit, tables)),
           Effect.orElseSucceed(() => Option.none<string>()),
+          // The unit opened on the host's ledger with its lane, under its run.
+          Effect.tap((dir) => ledgerStore.write(UnitMoves.laneWrites(ledgerPlace, UnitMoves.laneRun(dir, run), unit, lane))),
           Effect.flatMap((dir) => digest.lane(root, unit, lane, Option.map(dir, dirname))),
           fork,
           Effect.asVoid,
@@ -1403,13 +1488,13 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
               onNone: () => Effect.succeed(found),
               onSome: (text) => describeRift({ sessionID, path: found.path, purpose: text }).pipe(Effect.map((answer) => answer.rift)),
             })
-            yield* noteLane(sessionID, unit, lane)
+            yield* noteLane(sessionID, unit, lane, Option.fromUndefinedOr(input.run))
             return { answer: Tools.laneAnswer(unit, lane, false, [...warnings, ...Tools.laneWarnings(unit, lane, listed.workrift)]), start: Option.none<string>(), path: lane.path }
           }
           // `mark`: the lane is marked as made here, on its branch, so a later switch to another branch is refused.
           const ask = { sessionID, branch, name: decided.make, mark: true, ...Option.match(purpose, { onNone: () => ({}), onSome: (text) => ({ purpose: text }) }) }
           const created = yield* createRift(Option.match(source, { onNone: () => ask, onSome: (directory) => ({ ...ask, source: directory }) }))
-          yield* noteLane(sessionID, unit, created.rift)
+          yield* noteLane(sessionID, unit, created.rift, Option.fromUndefinedOr(input.run))
           // The record keeps the lane's workspace (a land of it claims for the unit) and the commit it started at (shown only).
           return { answer: Tools.laneAnswer(unit, created.rift, true, warnings), start: Option.some(created.rift.head), path: created.rift.path }
         })
@@ -1608,7 +1693,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
       /**
        * A land: the units resolved to their Rifts from the run tables and the Rift list, landed by the rift plugin's
        * land. Its answer's metadata names what it pushed and each workspace's merged head, as the work tool's land does
-       * (`{ pushed, landed }`): the plugin records its lands in the root's dock record (`dockRecorded`), where the dock reads a unit landed.
+       * (`{ pushed, landed }`): the plugin writes its lands to the host's ledger (`landRecorded`), where the dock reads a unit landed.
        */
       const land = (input: Tools.OrchestrateInput, sessionID: string) =>
         Effect.gen(function* () {
@@ -1657,7 +1742,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
           { discard: true })
           // The land event: each workspace the work land pushed, with the head it merged (its structured answer, the one
           // source of what landed); a land that did not push names none.
-          yield* landRecorded(sessionID, ORCHESTRATE_LAND, landed.landed ?? [])
+          yield* landRecorded(sessionID, ORCHESTRATE_LAND, landed.landed ?? [], Option.fromUndefinedOr(landed.pushed))
           const section = yield* recordSection(sessionID, false)
           const quota = yield* poolQuotaRows
           const pushed = Option.match(Option.all({ pushed: Option.fromUndefinedOr(landed.pushed), landed: Option.fromUndefinedOr(landed.landed) }), {
@@ -1715,9 +1800,16 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
        * at once; then one pass, where git's ancestry alone decides landed. A workspace no commitment recorded claims
        * nothing, and the same event again claims nothing new. A record that refuses is logged and fails no land.
        */
-      const landRecorded = (sessionID: string, by: string, landed: ReadonlyArray<Commitments.LandedLane>) => Effect.andThen(
-        Effect.flatMap(Clock.currentTimeMillis, (at) =>
-          Effect.when(dockRecorded(sessionID, DockRecord.DockChange.cases.Landed.make({ lands: landed.map((lane) => ({ path: lane.path, at })) })), Effect.succeed(landed.length > 0)),
+      const landRecorded = (sessionID: string, by: string, landed: ReadonlyArray<Commitments.LandedLane>, pushed: Option.Option<string>) => Effect.andThen(
+        // Each landed lane's units seen landed on the host's ledger, where the dock reads them landed.
+        // A ledger down reads again later, off the land's call.
+        Effect.suspend(() => ledgerStore.units(ledgerPlace.repo)).pipe(
+          Effect.retry({ schedule: Schedule.spaced(Duration.millis(ProcessLedgerStore.DEFAULTS.retryMs)), times: LAND_READS }),
+          Effect.flatMap((units) => ledgerStore.write(UnitMoves.landedWrites(units, landed, pushed))),
+          Effect.catchTag("LedgerUnavailable", (unavailable) => warnRecord(printable("orchestrate: a land was not written to the ledger"), printable(unavailable.reason))),
+          Effect.when(Effect.succeed(landed.length > 0)),
+          fork,
+          Effect.asVoid,
         ),
         recordProblem(
         Effect.gen(function* () {
@@ -1743,9 +1835,9 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
       // that did not push, an older work plugin) is no event, and nothing here fails the tool's call.
       yield* ctx.tool.hook("execute.after", (event) => {
         if (!WORK_TOOLS.includes(event.tool) || event.status !== "completed") return Effect.void
-        return Option.match(Commitments.workLandedOf(event.result.metadata), {
+        return Option.match(Commitments.workLandOf(event.result.metadata), {
           onNone: () => Effect.void,
-          onSome: (landed) => landRecorded(event.sessionID, WORK_LAND, landed),
+          onSome: (land) => landRecorded(event.sessionID, WORK_LAND, land.landed, Option.some(land.pushed)),
         }).pipe(Effect.catchCauseIf(Cause.hasDies, (cause) =>
           warnRecord(printable("orchestrate: a work land's event was not read"), failureText(cause)),
         ))
@@ -1961,4 +2053,4 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
 
 export const make = withTaskFork(Effect.forkIn)
 
-export default make(live, liveHeavy, liveRecord)
+export default make(live, liveHeavy, liveRecord, liveLedger)

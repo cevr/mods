@@ -22,6 +22,9 @@ export interface Config {
 
 export const DEFAULTS = { retryMs: 30_000, callMs: 10_000 } as const
 
+/** The ledger a plugin's options name: its `ledgerStore` (none: the binary's default) and its `ledgerBinary`. */
+export const fromOptions = (store: Option.Option<string>, binary: string) => layer({ binary, store, ...DEFAULTS })
+
 const Message = Schema.Struct({
   id: Schema.optionalKey(Schema.Union([Schema.Finite, Schema.String])),
   result: Schema.optionalKey(Schema.Json),

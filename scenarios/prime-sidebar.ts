@@ -14,6 +14,7 @@
 import { Deferred, Effect, Schedule, Stream } from "effect"
 import { cpSync, readFileSync, writeFileSync } from "node:fs"
 import { Llm, OpenCodeDriver } from "./test-driver.ts"
+import { ledgerOptions } from "../tests/ledger.ts"
 
 const root = process.cwd()
 const out = process.env.SCENARIO_OUT ?? "out"
@@ -34,7 +35,7 @@ export default OpenCodeDriver.use(
       autoupdate: false,
       username: "Demo",
       // Orchestrate runs the untyped call as its worker role. A Wednesday afternoon, so the Sabbath never stops it.
-      plugins: [{ package: `${root}/cmd/orchestrate`, options: { now: "2026-11-04T15:00:00Z", log: `${out}/agents.jsonl` } }],
+      plugins: [{ package: `${root}/cmd/orchestrate`, options: { now: "2026-11-04T15:00:00Z", ...ledgerOptions(out) } }],
     },
     tuiConfig: {
       animations: false,

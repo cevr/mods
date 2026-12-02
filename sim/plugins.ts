@@ -35,19 +35,19 @@ import * as OpenCodeOpener from "@dotfiles/opencode-wake/opencode/opener"
 import * as OpenCodeStore from "@dotfiles/opencode-wake/opencode/store"
 import { Checks } from "@dotfiles/opencode-wake/service"
 import type { CallLine } from "@dotfiles/opencode-orchestrate/call-line"
-import * as CallLogTest from "@dotfiles/opencode-orchestrate/memory/call-log"
 import * as CodexAdmissionTest from "@dotfiles/opencode-orchestrate/memory/codex-admission"
 import * as FleetTest from "@dotfiles/opencode-orchestrate/memory/fleet"
 import * as MainLineTest from "@dotfiles/opencode-orchestrate/memory/main-line"
 import * as RunFilesTest from "@dotfiles/opencode-orchestrate/memory/run-files"
 import * as WorkGitTest from "@dotfiles/opencode-orchestrate/memory/work-git"
 import * as SkillTest from "@dotfiles/opencode-orchestrate/memory/skill"
-import { unitsIn } from "@dotfiles/opencode-orchestrate/filestore/step-log"
-import { callsIn } from "@dotfiles/opencode-orchestrate/ledger"
+import * as LedgerCallLog from "@dotfiles/opencode-orchestrate/ledger/call-log"
+import * as LedgerStepLog from "@dotfiles/opencode-orchestrate/ledger/step-log"
+import * as MemoryLedgerStore from "@dotfiles/opencode-orchestrate/memory/ledger-store"
 import { HEARTBEAT_MS, IDLE, type Reported, reportsOf, type Seen } from "@dotfiles/opencode-orchestrate/idle"
 import type { Pace } from "@dotfiles/opencode-orchestrate/pace"
-import { StepLog, UnitLogs } from "@dotfiles/opencode-orchestrate/service"
-import { hosted, make as makeOrchestrate, type RecordLayer } from "@dotfiles/opencode-cmd-orchestrate/server"
+import { CallLog, LedgerPlace, UnitLogs } from "@dotfiles/opencode-orchestrate/service"
+import { hosted, type LedgerLayer, make as makeOrchestrate, type RecordLayer } from "@dotfiles/opencode-cmd-orchestrate/server"
 import { make as makeQueue } from "@dotfiles/opencode-cmd-queue/server"
 import { make as makeDigest } from "@dotfiles/opencode-cmd-digest/server"
 import * as MemoryDigest from "@dotfiles/opencode-digest/memory/log"
@@ -55,7 +55,7 @@ import * as MemoryQueue from "@dotfiles/opencode-queue/memory/store"
 import { make as makeStatus } from "@dotfiles/opencode-cmd-status/server"
 import * as StatusCallLog from "@dotfiles/opencode-status/memory/call-log"
 import { RunTables, RunsUnreadable } from "@dotfiles/opencode-status/service"
-import { Effect, Layer, Option, Result, Schema } from "effect"
+import { Effect, Layer, Option, Result } from "effect"
 import { hostSystems, make as makeWork } from "../cmd/work/server.ts"
 import * as MemoryDebts from "../mods/work/memory/debts.ts"
 import * as MemoryLanding from "../mods/work/memory/landing.ts"
@@ -156,6 +156,8 @@ export const guard = (machine: GuardMachine) =>
 export interface OrchestrateDoubles {
   /** The call log's lines, as the plugin writes them. */
   readonly lines?: Array<CallLine>
+  /** The host's ledger the plugin writes and reads (memory/ledger-store.ts); a fresh one by default. */
+  readonly ledger?: MemoryLedgerStore.Memory
   /** The Codex admission's answer for a model and role; none fails open, as the script with no admission line does. */
   readonly codex?: (model: string, role: string) => Option.Option<Pace>
   /** The units' logs: where a unit's dir is and how a move is written; none found and nothing written by default. */
@@ -173,21 +175,15 @@ export interface OrchestrateDoubles {
   readonly workGit?: WorkGitTest.World
 }
 
-/** A call log line as the file holds it: JSON. */
-const LineJson = Schema.fromJsonString(Schema.Unknown)
-
 /**
- * The steps each session started, read back from the call log's `lines` as the file's step log reads the file
- * (`filestore/step-log.ts` `unitsIn`, over each line as JSON): one log, written by the plugin's CallLog, read by its
- * StepLog, as on disk.
+ * The call log as the plugin's ledger adapter writes it (ledger/call-log.ts), each line also kept in `lines` for a test
+ * to read: one host ledger in memory, written by the plugin's CallLog and read back by its StepLog, as on the host.
  */
-export const stepLogOf = (lines: ReadonlyArray<unknown>) => {
-  const text = () => lines.map((line) => Schema.encodeSync(LineJson)(line)).join("\n")
-  return Layer.succeed(
-    StepLog,
-    StepLog.of({ units: (sessionID) => Effect.sync(() => unitsIn(text(), sessionID)), calls: (sessionID) => Effect.sync(() => callsIn(text(), sessionID)) }),
-  )
-}
+export const teedCallLog = (lines: Array<CallLine>) =>
+  Layer.effect(
+    CallLog,
+    Effect.map(CallLog, (ledgerLog) => CallLog.of({ append: (line) => Effect.andThen(Effect.sync(() => void lines.push(line)), ledgerLog.append(line)) })),
+  ).pipe(Layer.provide(LedgerCallLog.layer))
 
 /**
  * The orchestrate plugin (`cmd/orchestrate/server.ts`'s `make`) on the world: everything that goes through OpenCode
@@ -199,14 +195,17 @@ export const stepLogOf = (lines: ReadonlyArray<unknown>) => {
  */
 export const orchestrate = (doubles: OrchestrateDoubles = {}, record?: RecordLayer) => {
   const lines = doubles.lines ?? []
+  // The host's ledger, one for the plugin's life, its restarts too, as the host's one file is.
+  const memory = doubles.ledger ?? MemoryLedgerStore.empty()
+  const ledger: LedgerLayer = () => Layer.merge(MemoryLedgerStore.layerOn(memory), Layer.succeed(LedgerPlace, LedgerPlace.of({ repo: "world", host: "sim" })))
   return makeOrchestrate((ctx, options, start, background) =>
     Layer.mergeAll(
       hosted(ctx, start, background),
       // No unit's log.md is found by default: the world runs no log.ts.
       Layer.succeed(UnitLogs, UnitLogs.of(doubles.unitLogs ?? { find: () => Effect.succeed(void 0), append: () => Effect.void })),
-      CallLogTest.layer(lines),
+      teedCallLog(lines),
       CodexAdmissionTest.layer((model, role) => Option.getOrUndefined((doubles.codex ?? (() => Option.none()))(model, role))),
-      stepLogOf(lines),
+      LedgerStepLog.layer,
       SkillTest.skill({ history: [] }),
       SkillTest.records({ seen: new Map() }),
       FleetTest.layer(doubles.fleet ?? []),
@@ -216,6 +215,7 @@ export const orchestrate = (doubles: OrchestrateDoubles = {}, record?: RecordLay
     ),
     void 0,
     record,
+    ledger,
   )
 }
 

@@ -2,6 +2,7 @@
 // its rows use. The components own this contract; opencode/host.ts fills it
 // from OpenCode's plugin context, handing the host's values over as they are,
 // so every read stays reactive inside a Solid computation.
+import type { DockUnits } from "@dotfiles/decider/dock-record"
 import type { PaneWorkerView } from "@dotfiles/opencode-pane-agent/worker"
 import type { Family } from "@dotfiles/opencode-subagents/family"
 import type { RGBA } from "@opentui/core"
@@ -119,6 +120,11 @@ export interface Host {
    * component lives; none until the first reading, or with no session.
    */
   jobs(sessionID: Accessor<Option.Option<string>>): Accessor<Option.Option<Jobs>>
+  /**
+   * The units of the root the accessor names, as the host's ledger holds them (the orchestrate plugin's dock RPC):
+   * each with its lane and when it landed, or why the ledger does not answer; none until the first reading.
+   */
+  dock(sessionID: Accessor<Option.Option<string>>): Accessor<Option.Option<DockUnits>>
   /** Stops one of the session's running jobs; its end letter still wakes the session: why not, or none once asked. */
   killJob(sessionID: string, id: string): Promise<Option.Option<string>>
   /** Every session of the session's family. */

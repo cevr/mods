@@ -74,9 +74,9 @@ const keyText = (key: { readonly repo: string; readonly run: string; readonly un
 export const unitOpen = (key: { readonly repo: string; readonly run: string; readonly unit: string }, lane: Option.Option<string>, branch: Option.Option<string>): LedgerWrite =>
   LedgerWrite.cases.UnitOpen.make({ commandId: `open:${keyText(key)}`, ...key, title: key.unit, lane, branch, requires: [VERIFY] })
 
-/** A unit's phase and round. */
-export const unitPlan = (key: { readonly repo: string; readonly run: string; readonly unit: string }, phase: Phase, round: number): LedgerWrite =>
-  LedgerWrite.cases.UnitPlan.make({ commandId: `plan:${keyText(key)}:${phase}:${round}`, ...key, phase: Option.some(phase), round: Option.some(round), law: Option.none() })
+/** A unit's phase and round, with its acceptance law when its spec states one. */
+export const unitPlan = (key: { readonly repo: string; readonly run: string; readonly unit: string }, phase: Phase, round: number, law: Option.Option<string> = Option.none()): LedgerWrite =>
+  LedgerWrite.cases.UnitPlan.make({ commandId: `plan:${keyText(key)}:${phase}:${round}`, ...key, phase: Option.some(phase), round: Option.some(round), law })
 
 /** A verifier's verdict on a unit at a head, as a verify receipt (its id the command's): exit 0 when accepted. */
 export const verifyReceipt = (key: { readonly repo: string; readonly run: string; readonly unit: string }, input: { readonly batch: string; readonly round: number; readonly head: string; readonly verdict: string }): LedgerWrite => {

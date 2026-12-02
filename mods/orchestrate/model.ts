@@ -47,6 +47,8 @@ import {
   CodexAdmission,
   Latches,
   Fleet,
+  LedgerPlace,
+  LedgerStore,
   Models,
   Remind,
   PoolPace,
@@ -65,6 +67,8 @@ import { descriptionOf, type Drift, noteOf, stepOf } from "./skill-drift.ts"
 import { batchUnitsOf, findingsRowsOf } from "./tools.ts"
 import { FLEET_DESCRIPTION, findingsOf, type FleetOutcome, fleetLineOf } from "./fleet.ts"
 import { handBackOf, startOf, type Transition, unitDirsIn } from "./unit-log.ts"
+import { lawOf, moveWrites, verdictWrites } from "./unit-moves.ts"
+import { handedBack } from "./session-reports.ts"
 import { AGY, isStep } from "./described.ts"
 import {
   type CodexNeverImplements,
@@ -221,6 +225,9 @@ export const layer = (config: Config) =>
       const latches = yield* Latches
       const units = yield* UnitLogs
       const runFiles = yield* RunFiles
+      // The host's ledger (ledger-store.ts): each unit move and verdict as its unit's rows, each hand-back as its session's.
+      const ledger = yield* LedgerStore
+      const where = yield* LedgerPlace
       /** Verifier hand-backs already applied (sessionID + last words), so repeated idle events do not duplicate moves. */
       const seenVerifiers = new Set<string>()
       /** The providers a model counts as Codex's on, beside role.ts `CODEX_PROVIDERS`: the `codex` option's. */
@@ -230,7 +237,11 @@ export const layer = (config: Config) =>
       const move = Effect.fnUntraced(function* (transition: Transition, named: ReadonlyArray<string>, directories: ReadonlyArray<string | undefined>) {
         for (const directory of [...new Set(directories)]) {
           const dir = yield* units.find({ unit: transition.unit, named, ...(directory === undefined ? {} : { directory }) })
-          if (dir !== undefined) return yield* units.append(dir, transition)
+          if (dir === undefined) continue
+          yield* units.append(dir, transition)
+          // An implement move plans the unit with the law its spec states.
+          const spec = yield* Option.match(Option.liftPredicate(dir, () => transition.to === "implement"), { onNone: () => Effect.succeedNone, onSome: (unitDir) => runFiles.read(`${unitDir}/spec.md`) })
+          return yield* ledger.write(moveWrites(where, dir, transition, Option.flatMap(spec, lawOf)))
         }
       })
 
@@ -289,6 +300,13 @@ export const layer = (config: Config) =>
         const report = Option.orElse(findingsOf(words), () => Option.fromUndefinedOr(said.file))
         const fileName = Option.getOrElse(Option.flatMap(report, (path) => Arr.last(path.split("/"))), () => "findings")
         const runDirs = Option.match(report, { onNone: () => [], onSome: runDirsOfFindings })
+        // The verdict on each unit of its batch, as a verify receipt at the head the batch file lists.
+        const batchFile = Option.map(Option.filter(report, (path) => path.endsWith("-findings.md")), (path) => path.replace(/-findings\.md$/, ".md"))
+        const batchText = yield* Option.match(batchFile, { onNone: () => Effect.succeedNone, onSome: runFiles.read })
+        const findingsText = yield* Option.match(report, { onNone: () => Effect.succeedNone, onSome: runFiles.read })
+        yield* Effect.forEach(Option.toArray(Option.all({ file: batchFile, text: batchText })), ({ file, text }) =>
+          ledger.write(verdictWrites(where, file, text, Option.getOrElse(findingsText, () => ""), said.verdict)),
+        )
         const targets = yield* changesTargets(said, words, report)
         for (const each of targets) {
           const named = [...unitDirsIn(said.file, each.unit), ...runDirs.map((dir) => `${dir}/${each.unit}`)]
@@ -306,6 +324,8 @@ export const layer = (config: Config) =>
         const said = Option.fromUndefinedOr(handBackOf(agent.value, words))
         if (Option.isNone(said)) return
         const directories = [yield* sessions.directoryOf(sessionID), yield* sessions.directoryOf(parent.value)]
+        // The child's session row ends with its verdict.
+        yield* ledger.write([handedBack(where, sessionID, yield* Clock.currentTimeMillis, { ...said.value, file: Option.fromUndefinedOr(said.value.file) })])
         if (said.value.role === "verifier") return yield* verifierHandBack(sessionID, said.value, Option.getOrElse(Option.fromUndefinedOr(words), () => ""), directories)
         const transition = Option.fromUndefinedOr(said.value.transition)
         if (Option.isNone(transition)) return

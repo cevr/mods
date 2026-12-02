@@ -2,13 +2,15 @@
 // @reads-reason native TUI plugin loader reads at sim-tui/app.ts: createAppFixture({
 // The dock shows a candidate batch's verifier on the units it verifies (verify-before-land), on the simulated TUI
 // (sim-tui/): the root's orchestrate verify records the batch and its units in the root's dock record (the plugin's
-// write to the session's metadata, decider/dock-record.ts, played here as the server tells it), and the verifier,
+// write to the session's metadata, decider/dock-record.ts, played here as the server tells it), its land the unit
+// landed on the host's ledger (the plugin's dock RPC, stood in for by sim-tui/dock-ledger.ts), and the verifier,
 // described for the batch (`verifier batch-u-<sha> r1`), works those units' own rows. Unit u goes implement → verify
 // → implement → verify → landed on its own row, visible at each point (the landed one under ctrl+o, as every finished
 // unit), and no row is named for its batch; a batch of two units marks both at verify.
 import { DockChange, metadataWith } from "../../decider/dock-record.ts"
 import { Effect, Option } from "effect"
 import * as App from "../../sim-tui/app.ts"
+import { dockLedger, type Landed } from "../../sim-tui/dock-ledger.ts"
 import { called, MODEL_REF, type Model, stall, subagent, text } from "../../sim-tui/server.ts"
 
 const FILE = "cmd/prime/prime-dock-verify.sim.test.tsx"
@@ -28,6 +30,8 @@ type Phase = {
   readonly prompt: string
   /** What the phase's call records in the root's dock record, given the server's now. */
   readonly records?: (at: number) => DockChange
+  /** What the phase's land writes to the host's ledger, given the server's now. */
+  readonly lands?: (at: number) => ReadonlyArray<Landed>
   readonly call: ReadonlyArray<Parameters<typeof called>[0]>
   readonly agents: ReadonlyArray<{ readonly id: string; readonly agent: string; readonly description: string; readonly brief: string; readonly says: string }>
 }
@@ -46,7 +50,7 @@ const PHASES: ReadonlyArray<Phase> = [
   { prompt: "Verify u again.", records: () => verified(BATCH_2, ["u"]), call: [verifyCall("call_v2", BATCH_2, ["u"])], agents: [{ id: "call_r2", agent: "verifier", description: `verifier ${BATCH_2} r1`, brief: "Brief R2.", says: "checking u r2" }] },
   {
     prompt: "Land u.",
-    records: (at) => DockChange.cases.Landed.make({ lands: [{ path: LANE_U, at }] }),
+    lands: (at) => [{ path: LANE_U, at }],
     call: [{ id: "call_land", tool: "orchestrate", input: { action: "land", units: ["u"] }, output: "Landed 1 workspace(s) as one push.", metadata: { action: "land", pushed: "abc1234", landed: [{ path: LANE_U, head: "abc1234" }] } }],
     agents: [],
   },
@@ -84,8 +88,10 @@ const NAMES = ["implement-1", "verify-1", "implement-2", "verify-2", "landed", "
 type Name = (typeof NAMES)[number]
 type Frames = (name: Name) => ReadonlyArray<string>
 
-const play = (seed: number) =>
-  App.seed(BOOT, { key: "prime-dock-verify", seed, model, title: () => "verify" }, (tui) =>
+const play = (seed: number) => {
+  // The host's ledger the dock reads a land from, as the orchestrate plugin writes it (sim-tui/dock-ledger.ts).
+  const ledger = dockLedger()
+  return App.seed(BOOT, { key: "prime-dock-verify", seed, model, title: () => "verify", rpc: ledger.rpc }, (tui) =>
     Effect.gen(function* () {
       const shots = new Map<Name, ReadonlyArray<string>>()
       const save = (name: Name) => Effect.sync(() => void shots.set(name, tui.text()))
@@ -93,8 +99,11 @@ const play = (seed: number) =>
       /** The prompt typed and sent, its phase's dock record written first, as the plugin writes it during the call. */
       const send = (prompt: string) =>
         Effect.gen(function* () {
-          const records = PHASES.find((each) => each.prompt === prompt)?.records
+          const phase = PHASES.find((each) => each.prompt === prompt)
+          const records = phase?.records
           if (records) tui.server.updateMetadata(tui.sessionID, (metadata, at) => metadataWith(metadata, records(at)))
+          const lands = phase?.lands
+          if (lands) ledger.landed(lands(tui.server.clock()))
           yield* tui.type(prompt)
           yield* tui.press({ name: "enter" })
         })
@@ -132,6 +141,7 @@ const play = (seed: number) =>
       return (name: Name) => Option.getOrElse(Option.fromUndefinedOr(shots.get(name)), () => [])
     }),
   )
+}
 
 const played = new Map<number, Frames>()
 const scenario = (seed: number) =>

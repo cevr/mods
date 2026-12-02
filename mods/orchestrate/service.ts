@@ -17,6 +17,7 @@ import type { Command, Context as RecordContext, RecordEvent, RecordRefused, Sna
 import type { DocumentSeen, ReceiptSeen } from "./reasons.ts"
 import type { Transition } from "./unit-log.ts"
 import type { LedgerWrite, SessionFilter, SessionRow, UnitRow } from "./ledger-store.ts"
+import type { Where } from "./session-reports.ts"
 
 /** The host's ledger does not answer now: no binary, one too old, a store it refuses, or a child that went away. */
 export class LedgerUnavailable extends Schema.TaggedError<LedgerUnavailable>()("LedgerUnavailable", { reason: Schema.String }) {}
@@ -40,6 +41,9 @@ export class LedgerStore extends Context.Service<
     readonly down: Effect.Effect<Option.Option<string>>
   }
 >()("dotfiles-opencode/orchestrate/LedgerStore") {}
+
+/** Where the plugin's ledger writes come from: its repository's name and the host's (session-reports.ts `Where`). */
+export class LedgerPlace extends Context.Service<LedgerPlace, Where>()("dotfiles-opencode/orchestrate/LedgerPlace") {}
 
 /** Where the call log's lines go, in order. Appending never fails: a lost line costs the pane a row, not the call. */
 export class CallLog extends Context.Service<

@@ -1148,7 +1148,7 @@ The model (the domain files at `mods/orchestrate/`):
 - Rejections: `SabbathRest` (when work resumes) and `StillLatched` (a
   follow-up to a child whose latch has not opened). `PaceHeld` (whose pace,
   the reason, and when it opens) refuses a held start only when no latch can
-  be kept for it. The call log records each one as a `denied` line.
+  be kept for it. The ledger records each one as a `denied` event row.
 - Aggregate: `ToolCall`, keyed by the session and call id, with its
   commands, facts and their rejections in `tool-call.ts`. Every command
   goes through its `decide`; `model.ts` holds the handlers. A kernel cell's
@@ -1157,21 +1157,29 @@ The model (the domain files at `mods/orchestrate/`):
   (`role.ts`, over `agents.json`), the compaction window and keep-list (`compaction.ts`),
   the pace answers and `PaceHeld` (`pace.ts`), and a unit's moves on a role's
   start and hand-back (`unit-log.ts`).
-- Views: the call log, `~/.cache/orchestrate/opencode-agents.jsonl`. It has
-  one line per fact or rejection (`call-line.ts`), and the status pane reads
-  it.
+- Views: the host's ledger, the `orchestrate` binary's store (one per host,
+  `ledger-store.ts`, over one `orchestrate mcp` child the plugin keeps). Each
+  call line (`call-line.ts`) is its child's session row (`session-reports.ts`:
+  agent, role, unit, round, model, start, end, outcome, verdict) and, for a
+  start, a latch or a refusal, an event row of its routing codes; each unit
+  move, verdict and land is its unit's row, receipt or landing
+  (`unit-moves.ts`). The status pane, the dock, the heavy-check footer and the
+  compaction ledger read it. A binary that is missing, too old or refused
+  fails no call: the writes wait and retry, and the status says
+  `ledger unavailable: <why>` once a session.
 - Contracts: the pool's pace (`PoolPace`), the Codex admission script
   (`CodexAdmission`), sessions, models, the latches (`Latches`: the wakes
   keep a latch, and a latched child starts through the subagent tool),
-  the call log and the units' logs (`UnitLogs`), each a `Context.Service` in `service.ts`, with what every
-  implementation owes in `laws.ts`. They are implemented in `filestore/`
-  (the call log, and the units' logs through the skill's log.ts), `opencode/` (sessions, models, the
+  the host's ledger (`LedgerStore`), the call log and the step log over it, and the units' logs (`UnitLogs`), each a `Context.Service` in `service.ts`, with what every
+  implementation owes in `laws.ts`. They are implemented in `process/` (the
+  ledger, through the `orchestrate` binary), `ledger/` (the call log, the step log and the heavy agents, over the ledger), `filestore/`
+  (the units' logs through the skill's log.ts), `opencode/` (sessions, models, the
   latches and the pool's pace over OpenCode's plugin context and RPC) and `codex/` (the
   admission script); `memory/` holds the doubles the plugin's seam test
   runs on.
 
 The aggregate stores events, not state. The status pane reads the history
-as the call log, and no command needs the folded state.
+as the ledger's session rows, and no command needs the folded state.
 
 The route (`role.ts`): a role or any other agent asked by name runs as
 asked, and a former role name as its role. An untyped or general call runs
@@ -4400,7 +4408,7 @@ A new subagent passes `dotfiles-opencode.pool`'s `pace` RPC in the
 pool and unavailable pace RPCs fail open, as the Claude hook does for an
 unreachable host.
 
-To see what admitted a start, read its line in `~/.cache/orchestrate/opencode-agents.jsonl`. A new subagent's `call` or `latched` line carries the pool's answer as `pace: { ok, measured, reason }`, or the cause as `pace: { failOpen: "no pool: …" | "timeout: …" | "error: …" | "undecodable: …" }`. When the Codex admission is asked, its answer goes in `codex` the same way. A follow-up asks no pace and records none.
+To see what admitted a start, read its event row in the host's ledger (`orchestrate query -sql "SELECT kind, summary FROM event_log WHERE kind IN ('subagent-call','latched','denied')"`). A new subagent's `subagent-call` or `latched` row carries the pool's answer as `pace=ok|held|failopen`, and the Codex admission's as `codex=…` when it is asked. A follow-up asks no pace and records none.
 
 The shared Claude `budget.ts` scans `~/.claude/projects` transcripts, so it
 cannot measure OpenCode's load or estimate its agent costs. Instead, this

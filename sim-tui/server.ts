@@ -1451,6 +1451,8 @@ export const make = (options: Options) => {
      * Changes a session's metadata as a plugin's `session.update` does (`change` given what it holds and the server's
      * now): the server holds the new one and tells the TUI.
      */
+    /** The server's now (epoch ms), as a plugin's write would stamp it. */
+    clock: (): number => now(),
     updateMetadata: (sessionID: string, change: (metadata: Readonly<Record<string, Schema.Json>>, at: number) => Readonly<Record<string, Schema.Json>>) => {
       const info = sessions.get(sessionID)
       if (info) setMetadata(info, change(Option.getOrElse(Option.fromUndefinedOr(info.metadata), () => ({})), now()))

@@ -12,6 +12,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { chatResponse } from "../../sim/verify-model.ts"
 import type { Built } from "./pair.ts"
 import { ScenarioFailed } from "./scenario.ts"
+import { LEDGER_BINARY, ledgerOptions } from "../../tests/ledger.ts"
 
 /** How the agy of a start behaves: the fake agy, none on PATH, or a fake one older than the plugin. */
 export type Agy = "fake" | "absent" | "old"
@@ -21,7 +22,12 @@ export interface Knobs {
   readonly agy: Agy
   /** The agy logins folder: one login, `main`, signed in or signed out; or no login at all. */
   readonly login: Login
+  /** The `orchestrate` binary the ledger's plugins run: the host's (absent), or a path with none (`missing`). */
+  readonly ledger?: "present" | "missing"
 }
+
+/** A binary path with nothing at it: the ledger a `missing` start gives its plugins. */
+export const MISSING_LEDGER_BINARY = "/nonexistent/loop-probe-x/orchestrate"
 
 /** The state of the one agy login a start writes. */
 export type Login = "signed-in" | "signed-out" | "none"
@@ -43,6 +49,8 @@ export const LEFT_OUT = ["update", "digest"] as const
 export interface Server {
   readonly project: string
   readonly home: string
+  /** The folder of the scratch ledger store the start's ledger plugins write (tests/ledger.ts `ledgerStoreIn`). */
+  readonly ledgerDir: string
   readonly tree: string
   readonly entries: number
   /** Every log line the server wrote so far: its output and its log folder. */
@@ -100,13 +108,19 @@ const agyOptions = (knobs: Knobs, tree: string, bun: string): Record<string, Sch
     Match.orElse(() => ({ agy: [bun, `${tree}/opencode/scenarios/fake-agy.ts`] })),
   )
 
+/** The ledger options of a start: the scratch store under its root, and the binary the knobs name. */
+const ledgerOf = (places: Places, knobs: Knobs): Record<string, Schema.Json> =>
+  ledgerOptions(places.root, Match.value(knobs.ledger).pipe(Match.when("missing", () => MISSING_LEDGER_BINARY), Match.orElse(() => LEDGER_BINARY)))
+
 /** The options a start sets on a plugin, over the tree's own. */
 const overrides = (name: string, places: Places, knobs: Knobs, tree: string, bun: string): Record<string, Schema.Json> =>
   Match.value(name).pipe(
     Match.when("kernel", () => ({ waitMs: KERNEL_WAIT_MS })),
     Match.when("acp-agent", () => ({ logins: places.logins, dir: places.acp, bun, ...agyOptions(knobs, tree, bun) })),
     Match.when("wake", () => ({ backstop: "off" })),
-    Match.when("orchestrate", () => ({ log: `${places.root}/agents.jsonl` })),
+    // The ledger's plugins write and read a scratch store, never the host's: the binary's own, or none with `missing`.
+    Match.when("orchestrate", () => ledgerOf(places, knobs)),
+    Match.when("status", () => ledgerOf(places, knobs)),
     // The scratch has no Claude login: `anthropic` here is the scripted model (`SIM_OPUS`), placed unpooled.
     Match.when("pool", () => ({ providers: {} })),
     Match.orElse(() => ({})),
@@ -342,6 +356,7 @@ export const startServer = Effect.fn("scenarios.startServer")(function* (built: 
   const server: Server = {
     project: places.project,
     home: places.home,
+    ledgerDir: places.root,
     tree: built.tree,
     entries: yield* Ref.get(entries),
     logs: readLogs(places).pipe(Effect.provideService(FileSystem.FileSystem, fs)),

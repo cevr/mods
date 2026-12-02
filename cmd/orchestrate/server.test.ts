@@ -43,7 +43,7 @@ import { parseModel, type Pace } from "@dotfiles/opencode-orchestrate/pace"
 import { definitions, ORCHESTRATOR, orchestrator } from "@dotfiles/opencode-orchestrate/role"
 import { KNOWLTON, rest } from "@dotfiles/opencode-orchestrate/sabbath"
 import { type Offered, Remind, RootHolds } from "@dotfiles/opencode-orchestrate/service"
-import Orchestrate, { CODEX_BUDGET, DEFAULT_LOG, Options, SKILL_DIR, SUBAGENTS, type StepHostSession, stepSessionOf, UNIT_LOG, withTaskFork } from "./server.ts"
+import Orchestrate, { CODEX_BUDGET, DEFAULT_LEDGER_BINARY, Options, SKILL_DIR, SUBAGENTS, type StepHostSession, stepSessionOf, UNIT_LOG, withTaskFork } from "./server.ts"
 import { hangGuard, stamp } from "../../tests/hang-guard.ts"
 
 /** This test file's folder. */
@@ -1877,7 +1877,7 @@ describe("a turn resumed after a restart", () => {
 describe("the options", () => {
   const decode = Schema.decodeUnknownSync(Options)
   const defaults = {
-    log: DEFAULT_LOG,
+    ledgerBinary: DEFAULT_LEDGER_BINARY,
     place: KNOWLTON,
     fullAgent: false,
     codex: { providers: ["openai"], script: CODEX_BUDGET },
@@ -1888,16 +1888,17 @@ describe("the options", () => {
 
   test("each absent option takes its default; an undefined one is absent", () => {
     expect(decode({})).toEqual(defaults)
-    expect(decode({ log: undefined, now: undefined, place: undefined, codex: undefined })).toEqual(defaults)
+    expect(decode({ ledgerBinary: undefined, now: undefined, place: undefined, codex: undefined })).toEqual(defaults)
     expect(decode({ codex: {} }).codex).toEqual(defaults.codex)
   })
 
   test("the ones given are read as the plugin uses them", () => {
     const place = { name: "Lisbon", lat: 38.7, lon: -9.1, timeZone: "Europe/Lisbon" }
     expect(
-      decode({ log: "/l.jsonl", now: WEDNESDAY, place, fullAgent: true, codex: { providers: ["openai", "sim"] } }),
+      decode({ ledgerStore: "/l.db", ledgerBinary: "/o", now: WEDNESDAY, place, fullAgent: true, codex: { providers: ["openai", "sim"] } }),
     ).toEqual({
-      log: "/l.jsonl",
+      ledgerStore: "/l.db",
+      ledgerBinary: "/o",
       now: Date.parse(WEDNESDAY),
       place,
       fullAgent: true,
@@ -1916,7 +1917,7 @@ describe("the options", () => {
 
   test("a malformed option stops the plugin at setup, naming the option", async () => {
     const malformed: ReadonlyArray<readonly [Record<string, unknown>, string]> = [
-      [{ log: null }, '["log"]'],
+      [{ ledgerStore: null }, '["ledgerStore"]'],
       [{ now: "someday" }, '["now"]'],
       [{ place: "home" }, '["place"]'],
       [{ place: { name: "Lisbon" } }, '["place"]["lat"]'],

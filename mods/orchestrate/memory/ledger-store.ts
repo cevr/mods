@@ -147,29 +147,38 @@ const once = (state: State, write: LedgerWrite, now: string): Applied => {
   return { ...next, commands: new Map(next.commands).set(write.commandId, payload) }
 }
 
-export const layer = Layer.effect(
-  LedgerStore,
-  Effect.gen(function* () {
-    const state = yield* Ref.make(EMPTY)
-    const write = Effect.fn("MemoryLedgerStore.write")(function* (writes: ReadonlyArray<LedgerWrite>) {
-      for (const each of writes) {
-        const now = DateTime.formatIso(DateTime.makeUnsafe(yield* Clock.currentTimeMillis)).replace(/\.\d+Z$/, "Z")
-        const outcome = yield* Ref.modify(state, (was): readonly [Option.Option<Refusal>, State] => {
-          const next = once(was, each, now)
-          if ("refused" in next) return [Option.some(next.refused), was]
-          return [Option.none(), next]
-        })
-        yield* Effect.forEach(Option.toArray(Option.filter(outcome, (refusal) => !ALREADY.includes(refusal._tag))), (refusal) =>
-          Effect.logWarning("orchestrate: the ledger refused a write").pipe(Effect.annotateLogs({ command: each.commandId, refusal: refusalLine(refusal) })),
-        )
-      }
-    })
-    return LedgerStore.of({
-      write,
-      settled: Effect.void,
-      sessions: (filter) => Effect.map(Ref.get(state), (now) => [...now.sessions].flatMap(([id, kept]) => Option.toArray(Option.liftPredicate(rowOf(id, kept), (row) => passes(filter, row)))).toSorted(byStart)),
-      units: (repo) => Effect.map(Ref.get(state), (now) => [...now.units.values()].flatMap(({ requires: _, ...row }) => Option.toArray(Option.liftPredicate(row, (unit) => unit.repo === repo)))),
-      down: Effect.succeedNone,
-    })
-  }),
-)
+/** A ledger's memory, to keep across a plugin's restarts as the host's one file is (`layerOn`). */
+export type Memory = Ref.Ref<State>
+
+/** A ledger's memory, empty. */
+export const empty = (): Memory => Ref.makeUnsafe(EMPTY)
+
+/** The store over `state`: every write applied to it, every read from it. */
+const storeOn = (state: Memory) => {
+  const write = Effect.fn("MemoryLedgerStore.write")(function* (writes: ReadonlyArray<LedgerWrite>) {
+    for (const each of writes) {
+      const now = DateTime.formatIso(DateTime.makeUnsafe(yield* Clock.currentTimeMillis)).replace(/\.\d+Z$/, "Z")
+      const outcome = yield* Ref.modify(state, (was): readonly [Option.Option<Refusal>, State] => {
+        const next = once(was, each, now)
+        if ("refused" in next) return [Option.some(next.refused), was]
+        return [Option.none(), next]
+      })
+      yield* Effect.forEach(Option.toArray(Option.filter(outcome, (refusal) => !ALREADY.includes(refusal._tag))), (refusal) =>
+        Effect.logWarning("orchestrate: the ledger refused a write").pipe(Effect.annotateLogs({ command: each.commandId, refusal: refusalLine(refusal) })),
+      )
+    }
+  })
+  return LedgerStore.of({
+    write,
+    settled: Effect.void,
+    sessions: (filter) => Effect.map(Ref.get(state), (now) => [...now.sessions].flatMap(([id, kept]) => Option.toArray(Option.liftPredicate(rowOf(id, kept), (row) => passes(filter, row)))).toSorted(byStart)),
+    units: (repo) => Effect.map(Ref.get(state), (now) => [...now.units.values()].flatMap(({ requires: _, ...row }) => Option.toArray(Option.liftPredicate(row, (unit) => unit.repo === repo)))),
+    down: Effect.succeedNone,
+  })
+}
+
+/** The store over `memory`, which outlives the layer: what a plugin restarted on one world reads again. */
+export const layerOn = (memory: Memory) => Layer.sync(LedgerStore, () => storeOn(memory))
+
+/** A store of its own, empty, for the layer's life. */
+export const layer = Layer.effect(LedgerStore, Effect.map(Ref.make(EMPTY), storeOn))

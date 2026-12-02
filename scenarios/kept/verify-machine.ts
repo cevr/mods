@@ -12,14 +12,16 @@
 // The lanes' work is committed by the scenario itself; each agent runs the scripted model, held working on a shell
 // that waits for the scenario's release file, then says its hand-back line.
 import { Clock, Config, Effect, FileSystem, Option, Schema } from "effect"
-import { laneNote, lanePathOf } from "../../mods/orchestrate/tools.ts"
-import { recordOf } from "../../decider/dock-record.ts"
+import { batchUnitsOf, headMatches, laneNote, lanePathOf } from "../../mods/orchestrate/tools.ts"
+import { numberAt } from "../../mods/orchestrate/ledger-store.ts"
+import { decodeDockUnits, DOCK, type DockUnits, landsOf, recordOf, unavailableOf } from "../../decider/dock-record.ts"
+import { ledgerQuery, ledgerSessions, ledgerUnits } from "../../tests/ledger.ts"
 import { shownUnits, textOf, unitColumns, unitLine, unitsOf } from "../../mods/prime/units.ts"
 import { read, type Reads, type SessionInfo } from "../../mods/subagents/opencode/view.ts"
 import { subagents } from "../../mods/subagents/subagent-row.ts"
 import { cell, context, followed, keptOf, kernelCall, printed, prompt, quote, session, until } from "../runner/drive.ts"
 import { outcomeOf, type Scenario, ScenarioFailed, Scratch } from "../runner/scenario.ts"
-import { exec, type Server, SIM_OPUS } from "../runner/server.ts"
+import { exec, MISSING_LEDGER_BINARY, type Server, SIM_OPUS } from "../runner/server.ts"
 import type { ChildProcessSpawner } from "effect/process"
 
 const COVERS = ["mods/orchestrate/", "cmd/orchestrate/", "mods/prime/units.ts", "mods/prime/tui/live.tsx", "decider/dock-record.ts", "mods/kernel/operations.ts", "mods/subagents/", "scenarios/kept/verify-machine.ts"]
@@ -89,7 +91,9 @@ const machineOf = (name: string) =>
     const server = yield* scratch.server
     const env = gitEnv(server.home)
     const git = (cwd: string, args: ReadonlyArray<string>) => Effect.map(exec("git", "git", args, { cwd, env }), (out) => out.trim())
-    const origin = `${server.home}/origin.git`
+    // Named as the repository is (`project`): the ledger's rows name the repository by its origin's last segment, else
+    // its checkout's folder, so the plugin started before the origin was added writes under the same name.
+    const origin = `${server.home}/project.git`
     const remotes = yield* git(server.project, ["remote"])
     if (!remotes.split("\n").includes("origin")) {
       yield* fs.writeFileString(`${server.project}/.git/info/exclude`, "tmp/\n.work/\n", { flag: "a" }).pipe(Effect.mapError((cause) => new ScenarioFailed({ step: "exclude", reason: String(cause) })))
@@ -213,6 +217,8 @@ const batchOf = (said: string) =>
       name: file.split("/").at(-1)?.replace(/\.md$/, "") ?? "",
       base: /^Base: ([0-9a-f]{40})$/m.exec(text)?.[1] ?? "",
       head: /^Head: ([0-9a-f]{40})$/m.exec(text)?.[1] ?? "",
+      /** Each unit it lists, with the lane head it verifies. */
+      units: batchUnitsOf(text),
     }
   })
 
@@ -255,13 +261,51 @@ const dockOf = (m: Machine, opened: Opened = "open") =>
     }
     const read_ = read(reads, m.root)
     const rows = subagents(read_, m.root)
-    // The root's dock record, as the TUI reads it from the root session (mods/prime/tui/live.tsx).
+    // The root's dock record, as the TUI reads it from the root session, and the units the host's ledger holds, as the
+    // TUI reads them over the plugin's dock RPC (mods/prime/tui/live.tsx).
     const record = recordOf(Option.fromUndefinedOr(byId.get(m.root)))
-    const units = unitsOf(rows, record.lands, yield* Clock.currentTimeMillis, record.batches)
+    const ledger = yield* dockUnitsOf(m)
+    const units = unitsOf(rows, Option.match(ledger, { onNone: () => [], onSome: landsOf }), yield* Clock.currentTimeMillis, record.batches)
     const all = shownUnits(units, true)
     const cols = unitColumns(all, WIDTH)
     const line = (unit: (typeof all)[number]) => textOf(unitLine(unit, WIDTH, cols, Option.none())).trim()
-    return { live: shownUnits(units, false).map(line), all: all.map(line) }
+    return { live: shownUnits(units, false).map(line), all: all.map(line), ledger: Option.flatMap(ledger, unavailableOf) }
+  })
+
+const DockAnswer = Schema.fromJsonString(Schema.Struct({ output: Schema.Unknown }))
+/** The plugin's dock RPC answer for the root, as the TUI reads it (mods/prime/opencode/dock.ts); none when it does not answer. */
+const dockUnitsOf = (m: Machine): Effect.Effect<Option.Option<DockUnits>> =>
+  m.server.post(`/api/rpc/${DOCK.id}/units`, { input: { sessionID: m.root } }).pipe(
+    Effect.flatMap(Schema.decodeUnknownEffect(DockAnswer)),
+    Effect.map((answer) => decodeDockUnits(answer.output)),
+    Effect.orElseSucceed(() => Option.none<DockUnits>()),
+  )
+
+/** The repository's name the ledger's rows carry: its origin's last segment, `project` (machineOf). */
+const REPO = "project"
+
+/**
+ * The ledger after u landed (law (i)): the scratch store, read through the binary's own `query` as any reader does,
+ * holds u landed at the head its accepted batch verified, its two verify receipts (changes, then accepted), and the
+ * root's four sessions on it with their roles, rounds and verdicts.
+ */
+const ledgerLanded = (m: Machine, unitHead: string, pushed: string) =>
+  Effect.gen(function* () {
+    const dir = m.server.ledgerDir
+    const read = Effect.sync(() => ledgerUnits(dir, REPO).filter((unit) => unit.id === "u"))
+    const seen = yield* until(read, (units) => units.some((unit) => unit.status === "landed"), 30_000)
+    const landedRight = seen.value.some((unit) => unit.status === "landed" && Option.contains(unit.landed, pushed) && Option.exists(unit.head, (head) => headMatches(head, unitHead)))
+    const receipts = ledgerQuery(dir, "SELECT exit_code FROM receipts WHERE unit_id = 'u' ORDER BY seq_order").rows.flatMap((row) => Option.toArray(numberAt(row, 0)))
+    // A verifier's session names its batch as its unit: read as `batch`, the batch's name changing every run.
+    const sessions = ledgerSessions(dir)
+      .filter((row) => Option.contains(row.parent, m.root) && Option.isSome(row.role))
+      .map((row) => [row.role, row.unit, row.round, row.verdict].map((field) => Option.getOrElse(Option.map(field, String), () => "-")).join(" ").replace(/ batch-\S+/, " batch"))
+    const units = seen.value.map((each) => `${each.run}/${each.id} ${each.status} phase ${each.phase} r${each.round} head ${Option.getOrElse(each.head, () => "-")} landed ${Option.getOrElse(each.landed, () => "-")}`)
+    const sessionsRight = sessions.join(" / ") === ["implementor u 1 ready", "verifier batch 1 changes", "implementor u 2 ready", "verifier batch 1 accepted"].join(" / ")
+    return [
+      seen.held && landedRight && receipts.join(",") === "1,0" && sessionsRight,
+      `the ledger holds u landed at its verified head (${unitHead.slice(0, 10)}, pushed ${pushed.slice(0, 10)}): units [${units.join(" / ")}]; verify receipts' exits [${receipts.join(",")}]; the root's sessions [${sessions.join(" / ")}]`,
+    ] as const
   })
 
 /** The row of `unit` among `lines`. */
@@ -367,6 +411,7 @@ export const verifyDock: Scenario = {
     checks.push([pushed === b2.head, `land pushes exactly the batch's Head: (origin main ${pushed.slice(0, 10)}, Head: ${b2.head.slice(0, 10)}; ${landed.slice(0, 160)})`])
     yield* frame("after the cut land ends (all units)", ["u"], "landed", true)
     checks.push(yield* reopenedCheck(m, "after a cut land"))
+    checks.push(yield* ledgerLanded(m, Option.getOrElse(Option.map(Option.fromUndefinedOr(b2.units.find((each) => each.unit === "u")), (each) => each.head), () => b2.head), pushed))
     // A batch of two units: both rows read verify while its verifier works, and no row is named for the batch.
     const v = yield* lane(m, "v")
     const w = yield* lane(m, "w")
@@ -452,5 +497,46 @@ export const verifyOrigin: Scenario = {
     yield* check(landY.startsWith("ERR") && /verify/.test(landY) && afterY === later, `a land after origin's main moved past the candidate's base refuses naming verify, origin main stays ${later.slice(0, 10)} (now ${afterY.slice(0, 10)}; ${landY.slice(0, 200)})`)
     notes.push(`batch x: Base ${bx.base} Head ${bx.head}; batch y: Base ${by.base} Head ${by.head}`)
     return outcomeOf(checks, [...notes, ...m.timings.map((line) => `timing ${line}`)])
+  }),
+}
+
+/**
+ * ledger-missing (law (ii)): with the `orchestrate` binary set to a path with none, a unit's lane, its implementor's
+ * start and hand-back and its move still run as with one; the root's status says `ledger unavailable: <why>` once,
+ * its next status not again; the dock still shows the unit's row, with the one line saying why. The server then
+ * starts again with the host's binary.
+ */
+export const ledgerMissing: Scenario = {
+  name: "ledger-missing",
+  covers: ["mods/orchestrate/process/ledger-store.ts", "mods/orchestrate/ledger/", "cmd/orchestrate/server.ts", "mods/prime/tui/live.tsx", "decider/dock-record.ts", "scenarios/kept/verify-machine.ts"],
+  always: false,
+  server: true,
+  run: Effect.gen(function* () {
+    const m = yield* machineOf("missing")
+    const knobs = yield* m.server.knobs
+    const checks: Array<readonly [boolean, string]> = []
+    const missing = Effect.gen(function* () {
+      yield* m.server.restart({ ...knobs, ledger: "missing" })
+      const path = yield* lane(m, "z")
+      const held = yield* implementHeld(m, "z", path, 1)
+      yield* frameAt(m, ["z"], "implement")
+      yield* release(m, held.tag)
+      const moved = yield* waitLog(m, "z", /→ verify r1\b/, held.child)
+      checks.push([moved.held, "with no binary the implementor's hand-back still moves z to verify r1"])
+      const first = yield* orch(m, { action: "status" })
+      const second = yield* orch(m, { action: "status" })
+      const said = (text: string) => text.split("\n").filter((line) => line.startsWith("ledger unavailable: ")).length
+      checks.push([
+        said(first) === 1 && first.includes(MISSING_LEDGER_BINARY) && said(second) === 0,
+        `the root's status says the ledger is unavailable once (first status: ${said(first)} line(s), naming the path: ${first.includes(MISSING_LEDGER_BINARY)}; the next: ${said(second)})`,
+      ])
+      const dock = yield* dockOf(m)
+      checks.push([
+        Option.exists(dock.ledger, (line) => line.startsWith("ledger unavailable: ")) && dock.all.some((row) => row.startsWith("z ")),
+        `the dock shows z's row and the ledger's line: [${dock.all.join(" / ")}] ${Option.getOrElse(dock.ledger, () => "(no line)")}`,
+      ])
+    })
+    yield* missing.pipe(Effect.ensuring(Effect.ignore(m.server.restart(knobs))))
+    return outcomeOf(checks, m.timings.map((line) => `timing ${line}`))
   }),
 }

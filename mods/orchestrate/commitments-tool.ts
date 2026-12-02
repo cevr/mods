@@ -418,6 +418,9 @@ const decodeWorkLanded = Schema.decodeUnknownOption(WorkLanded)
  */
 export const workLandedOf = flow(decodeWorkLanded, Option.map((pushed) => pushed.landed))
 
+/** A work land's answer: the commit it pushed and each workspace it landed with the head it merged. */
+export const workLandOf = decodeWorkLanded
+
 /** One claim: the commitment, its run and owner, and the commit that holds its work. */
 export interface Claim {
   readonly id: string

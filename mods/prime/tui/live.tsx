@@ -8,7 +8,7 @@
 // terminal (rows.ts, `compact`) draws none until the dock's caret goes down into
 // them (dock.ts, `opened`); resized back, they return. Past six rows the wheel
 // over them scrolls them in place, the count line under them saying where they are.
-import { recordOf } from "@dotfiles/decider/dock-record"
+import { landsOf, recordOf, unavailableOf } from "@dotfiles/decider/dock-record"
 import { rowOf, type PaneWorkerView } from "@dotfiles/opencode-pane-agent/worker"
 import { keptMemo } from "@dotfiles/opencode-subagents/solid/kept"
 import { subagents } from "@dotfiles/opencode-subagents/subagent-row"
@@ -53,11 +53,15 @@ export function SubagentRows(props: { host: Host; sessionID: string; child: bool
   const family = createMemo(() => props.host.subagents(props.sessionID))
   // Every subagent, live or not: a unit with none live stays at its last stage, and its land is read from the root's dock record.
   const all = createMemo(() => [...subagents(family(), family().root), ...paneWorkers().map(rowOf)])
-  // The root's dock record (decider/dock-record.ts): the workspaces its lands pushed, and the candidate batches its
-  // verifies built, a batch's verifier shown on its units' rows. The session holds it, so a TUI opened later reads it too.
+  // The root's dock record (decider/dock-record.ts): the candidate batches its verifies built, a batch's verifier shown
+  // on its units' rows. The session holds it, so a TUI opened later reads it too.
   const record = createMemo(() => recordOf(Option.fromUndefinedOr(props.host.session(family().root))))
-  const lands = () => record().lands
   const batches = () => record().batches
+  // The units as the host's ledger holds them (the orchestrate plugin's dock RPC): the workspaces its lands pushed, read
+  // by any TUI opened at any time. A ledger that does not answer lands none, and its line says why.
+  const ledger = props.host.dock(() => Option.some(family().root))
+  const lands = createMemo(() => Option.match(ledger(), { onNone: () => [], onSome: landsOf }))
+  const ledgerLine = createMemo(() => Option.flatMap(ledger(), unavailableOf))
   // The clock ticks while a unit is live, and settles once none is. It follows a signal set after both exist: Solid
   // may run useNow's effect at once, before a later `const` is initialised.
   const [active, setActive] = createSignal(false)
@@ -79,7 +83,7 @@ export function SubagentRows(props: { host: Host; sessionID: string; child: bool
   // the top then. The rows' ids go to the caret while hidden too: Down into a collapsed dock opens them.
   return (
     <Show when={list().length > 0 && props.caret.shows()}>
-      <Strip host={props.host} sessionID={props.sessionID} child={props.child} list={list} paneById={paneById} caret={props.caret} />
+      <Strip host={props.host} sessionID={props.sessionID} child={props.child} list={list} paneById={paneById} caret={props.caret} notice={ledgerLine} />
     </Show>
   )
 }
@@ -97,6 +101,8 @@ function Strip(props: {
   list: Accessor<ReadonlyArray<Unit>>
   paneById: Accessor<ReadonlyMap<string, PaneWorkerView>>
   caret: Caret
+  /** A line under the rows: why the ledger does not answer, while it does not. */
+  notice: Accessor<Option.Option<string>>
 }) {
   const [offset, setOffset] = createSignal(0)
   // The window follows the caret, moved as little as holds it.
@@ -152,6 +158,13 @@ function Strip(props: {
           />
         )}
       </Index>
+      <Show when={Option.getOrUndefined(props.notice())}>
+        {(line) => (
+          <text wrapMode="none" truncate fg={props.host.theme().text.faint}>
+            {line()}
+          </text>
+        )}
+      </Show>
       <Show when={footLine()}>{(line) => <FootLine host={props.host} text={line()} foot={props.caret.foot} />}</Show>
     </box>
   )

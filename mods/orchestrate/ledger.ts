@@ -3,8 +3,8 @@
 // and the other plugins already keep, one line each. Nothing here is stored.
 //
 // - Its queue's items that are not done (the queue plugin's).
-// - Its subagents now, from the call log's lines (its starts, latches and
-//   follow-ups) and each child's session: those running, those latched, and
+// - Its subagents now, from the host's ledger (its children's session rows:
+//   starts, latches and follow-ups, ledger/step-log.ts) and each child's session: those running, those latched, and
 //   each idle one whose hand-back no later call of the root answered (a
 //   follow-up to that child, or a step of the unit its hand-back names),
 //   flagged `not woken since`. A verifier's `accepted` asks for no answer; a
@@ -17,11 +17,9 @@
 // the units the root started steps of, so the root is never left without a
 // note (`unreadTables`).
 import { Array as Arr, DateTime, Option, Order, Schema } from "effect"
-import { described } from "./described.ts"
-import { unitOf } from "./idle.ts"
 import type { HandBack } from "./unit-log.ts"
 
-// ── The root's calls, from the call log ──
+// ── The root's calls, from the host's ledger (ledger/step-log.ts) ──
 
 /** A subagent the root started or latched: its session, agent, description, when it was started and last called (epoch ms). */
 export const Child = Schema.Struct({
@@ -41,89 +39,6 @@ export interface Calls {
 }
 
 export const NO_CALLS: Calls = { children: [], units: new Map() }
-
-/** A call log line, as far as the ledger reads it (call-line.ts writes it). */
-const LogLine = Schema.Struct({
-  kind: Schema.String,
-  at: Schema.String,
-  sessionID: Schema.String,
-  callID: Schema.OptionFromOptionalKey(Schema.String),
-  agent: Schema.OptionFromOptionalKey(Schema.String),
-  child: Schema.OptionFromOptionalKey(Schema.String),
-  description: Schema.OptionFromOptionalKey(Schema.String),
-})
-type LogLine = typeof LogLine.Type
-const decodeLine = Schema.decodeUnknownOption(Schema.fromJsonString(LogLine))
-
-/** A new start waiting for its child: what its call said. */
-interface Waiting {
-  readonly agent: string
-  readonly description: Option.Option<string>
-  readonly at: number
-}
-
-/** The reading so far, in the log's order. */
-interface Reading {
-  readonly children: Map<string, Child>
-  readonly units: Map<string, number>
-  readonly waiting: Map<string, Waiting>
-}
-
-const known = <A>(map: ReadonlyMap<string, A>, key: string): Option.Option<A> => Option.fromUndefinedOr(map.get(key))
-
-/** The unit a step's description names, when it names one. */
-const stepUnit = (description: Option.Option<string>): Option.Option<string> =>
-  description.pipe(
-    Option.flatMap((text) => Option.fromUndefinedOr(described(text))),
-    Option.flatMap((step) => Option.fromUndefinedOr(unitOf(step.rest))),
-  )
-
-/** A `call` or `latched` line: the unit's newest step, and a start or follow-up of its child, or a start waiting for its child. */
-const readCall = (reading: Reading, line: LogLine, at: number) => {
-  Option.map(stepUnit(line.description), (unit) => reading.units.set(unit, Math.max(Option.getOrElse(known(reading.units, unit), () => 0), at)))
-  const agent = Option.getOrElse(line.agent, () => "subagent")
-  if (Option.isNone(line.child)) {
-    reading.waiting.set(Option.getOrElse(line.callID, () => ""), { agent, description: line.description, at })
-    return
-  }
-  const child = line.child.value
-  reading.children.set(
-    child,
-    Option.match(known(reading.children, child), {
-      onNone: () => ({ child, agent, description: line.description, startedAt: at, calledAt: at }),
-      onSome: (seen) => ({ ...seen, calledAt: Math.max(seen.calledAt, at) }),
-    }),
-  )
-}
-
-/** A `done` line: the child of the start it answers, when that start waited for one. */
-const readDone = (reading: Reading, line: LogLine) => {
-  const callID = Option.getOrElse(line.callID, () => "")
-  const call = known(reading.waiting, callID)
-  const child = Option.filter(line.child, (id) => !reading.children.has(id))
-  if (Option.isNone(call) || Option.isNone(child)) return
-  reading.waiting.delete(callID)
-  reading.children.set(child.value, { child: child.value, agent: call.value.agent, description: call.value.description, startedAt: call.value.at, calledAt: call.value.at })
-}
-
-const byCalled = Order.mapInput(Order.flip(Order.Number), (child: Child) => child.calledAt)
-
-/**
- * The calls `sessionID` made, from the call log's text: each `call` or `latched` line with a child is a start or a
- * follow-up of it; one without (a new start, whose child the host names only as it answers) gets its child from
- * the `done` line of the same call after it. A line that does not read is skipped.
- */
-export const callsIn = (text: string, sessionID: string): Calls => {
-  const reading: Reading = { children: new Map(), units: new Map(), waiting: new Map() }
-  for (const raw of text.split("\n")) {
-    const line = Option.filter(decodeLine(raw), (each) => each.sessionID === sessionID)
-    const at = Option.map(Option.flatMap(line, (each) => DateTime.make(each.at)), DateTime.toEpochMillis)
-    if (Option.isNone(line) || Option.isNone(at)) continue
-    if (line.value.kind === "call" || line.value.kind === "latched") readCall(reading, line.value, at.value)
-    if (line.value.kind === "done") readDone(reading, line.value)
-  }
-  return { children: Arr.sort([...reading.children.values()], byCalled), units: reading.units }
-}
 
 // ── What the other plugins hold ──
 
@@ -186,7 +101,7 @@ export const unanswered = (child: Child, idleSince: number, handBack: Option.Opt
     Option.filter(handBack, (back) => back.verdict !== "accepted"),
     {
       onNone: () => false,
-      onSome: (back) => child.calledAt <= idleSince && Option.getOrElse(known(units, back.unit), () => 0) <= idleSince && open(back.unit),
+      onSome: (back) => child.calledAt <= idleSince && Option.getOrElse(Option.fromUndefinedOr(units.get(back.unit)), () => 0) <= idleSince && open(back.unit),
     },
   )
 
