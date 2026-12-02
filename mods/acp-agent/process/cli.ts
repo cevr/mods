@@ -1,9 +1,9 @@
 // agy's own command line in one login's home (agy's HOME): its usage (`agy usage
 // --json`), its sign-in and its `/logout`. agy keeps the sign-in in a file in that home (loginEnv); nothing
-// here reads, moves or prints a token. A home with no sign-in makes agy print
-// "Authentication required", a URL, and a prompt for the code. The usage read
-// takes that as "needs a sign-in" and ends agy at once (agy would otherwise
-// wait a minute). The sign-in runs agy on a terminal of its own (agy reads the
+// here reads, moves or prints a token. On a home with no sign-in, `agy usage
+// --json` says "Please sign in to view account usage" and exits 1: the usage
+// read takes that as "needs a sign-in". Print mode there prints
+// "Authentication required", a URL, and a prompt for the code. The sign-in runs agy on a terminal of its own (agy reads the
 // code from a terminal only), shows the URL to the owner and hands agy the
 // code they paste. Each agy runs in a process group of its own, ended with its
 // scope, under a time bound.
@@ -22,7 +22,14 @@ export const USAGE_TIMEOUT = Duration.seconds(45)
 /** How long agy may take to print its sign-in URL, and to take the code once given. */
 export const SIGN_IN_STEP_TIMEOUT = Duration.seconds(60)
 
+/** What print mode (the sign-in's command) says of a home with no sign-in, as it asks for the code (agy 1.5.21). */
 const SIGNED_OUT = /authentication required/i
+/**
+ * What `agy usage --json` says of a home with no sign-in: exit 1, nothing on stdout, and on stderr "Error: Please sign
+ * in to view account usage. Launch the CLI without arguments to sign in." (measured, agy 1.5.22, an empty HOME). The
+ * read meets only the subcommand, so print mode's words are left to the sign-in.
+ */
+const USAGE_SIGNED_OUT = /please sign in to view account usage/i
 /** The file a sign-in made here leaves in the login's home, so a server holding a worker for it reads it again at once. */
 export const SIGNED_IN_MARK = ".agy-signed-in"
 /** A model id as agy names its models (`gemini-4-neon-high`, `claude-opus-5-5`). */
@@ -93,7 +100,7 @@ export const layer = (argv: ReadonlyArray<string>) =>
               Stream.runForEach((line) =>
                 Effect.andThen(
                   Ref.set(lastErr, masked(line).trim().slice(0, 200)),
-                  Effect.when(Deferred.succeed(signedOut, UsageRead.cases.SignedOut.make({})), Effect.succeed(SIGNED_OUT.test(line))),
+                  Effect.when(Deferred.succeed(signedOut, UsageRead.cases.SignedOut.make({})), Effect.succeed(USAGE_SIGNED_OUT.test(line))),
                 ),
               ),
               Effect.ignore,
