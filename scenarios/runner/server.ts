@@ -23,6 +23,8 @@ export interface Knobs {
   readonly login: Login
   /** Whether `agy usage --json` reads (the default) or fails as a fetch that cannot reach agy's server does. */
   readonly usage?: "reads" | "fails"
+  /** The one login's label (`main` when not given): a login another label names has never been read. */
+  readonly label?: string
 }
 
 /** The state of the one agy login a start writes. */
@@ -245,7 +247,7 @@ const writeLogins = Effect.fn("scenarios.writeLogins")(function* (places: Places
   yield* fs.remove(places.logins, { recursive: true, force: true })
   yield* fs.makeDirectory(places.logins, { recursive: true, mode: 0o700 })
   if (knobs.login === "none") return
-  const marker = `${places.logins}/main/.gemini/antigravity-cli`
+  const marker = `${places.logins}/${knobs.label ?? "main"}/.gemini/antigravity-cli`
   yield* fs.makeDirectory(marker, { recursive: true })
   if (knobs.login === "signed-in") yield* fs.writeFileString(`${marker}/fake-agy-signed-in`, "")
 }, Effect.mapError(failed("logins")))
