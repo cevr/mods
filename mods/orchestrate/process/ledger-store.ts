@@ -7,7 +7,7 @@
 //
 // The store is the caller's: `--store <path>` when it names one, else the binary's default (one ledger per host).
 // Under `bun test` (`NODE_ENV=test`) a ledger that names no store never starts a child: no test opens the host's.
-import { Array as Arr, Clock, Config as EffectConfig, Deferred, Duration, Effect, Exit, Fiber, Layer, Option, Queue, Ref, Schedule, Schema, Scope, Semaphore, Stream } from "effect"
+import { Array as Arr, type Cause, Clock, Config as EffectConfig, Deferred, Duration, Effect, Exit, Fiber, Layer, Option, Queue, Ref, Schedule, Schema, Scope, Semaphore, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { ALREADY, callOf, type LedgerWrite, NEEDED_TOOLS, numberAt, PAGE, PAGES, paged, QueryAnswer, Refusal, refusalLine, SCHEMA, sessionRowsOf, sessionsSql, unitRowsOf, unitsSql } from "../ledger-store.ts"
 import { LedgerStore, LedgerUnavailable } from "../service.ts"
@@ -73,10 +73,12 @@ export const layer = (config: Config) =>
         if (underTest && Option.isNone(config.store)) return yield* unavailable("a test names no ledger store, so none is opened")
         const scope = yield* Scope.fork(home)
         const started = Effect.gen(function* () {
-          const outbox = yield* Queue.unbounded<string>()
+          // Its stdin: ended as the child's scope closes, so the child reads its end and exits before any kill.
+          const outbox = yield* Queue.unbounded<string, Cause.Done>()
           const args = ["mcp", ...Option.match(config.store, { onNone: () => [], onSome: (store) => ["--store", store] })]
           const command = ChildProcess.make(config.binary, args, { extendEnv: true, stdin: Stream.fromQueue(outbox).pipe(Stream.encodeText), forceKillAfter: "1 second" })
           const process = yield* spawner.spawn(command).pipe(Effect.mapError((error) => unavailable(`no orchestrate binary runs at ${config.binary}: ${error.message}`)))
+          yield* Effect.addFinalizer(() => Queue.end(outbox))
           const pending = yield* Ref.make(new Map<string, Deferred.Deferred<Message, LedgerUnavailable>>())
           const lastErr = yield* Ref.make("")
           const nextId = yield* Ref.make(1)

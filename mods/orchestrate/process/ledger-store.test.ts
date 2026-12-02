@@ -6,7 +6,7 @@ import { Database } from "bun:sqlite"
 import { describe, expect, test } from "bun:test"
 import { env, file } from "bun"
 import * as BunServices from "@effect/platform-bun/BunServices"
-import { Effect, FileSystem, Layer, Option, Schedule } from "effect"
+import { Clock, Context, Effect, Exit, FileSystem, Layer, Option, Schedule, Scope } from "effect"
 import { platformTest } from "../../../sim-tui/effect-test.ts"
 import { hangGuard } from "../../../tests/hang-guard.ts"
 import { ledgerStoreLaws } from "../laws.ts"
@@ -55,6 +55,25 @@ const lateBinary = (binary: string, store: string) =>
       Effect.retry({ schedule: Schedule.spaced("50 millis"), times: 100 }),
     )
   }).pipe(Effect.provide(ledgerAt(binary, Option.some(store), 100)))
+
+describe("a ledger's child ends with it", () => {
+  platformTest(
+    "closing the store's scope ends its child at once: it reads its stdin's end, and no shutdown waits on it",
+    Effect.gen(function* () {
+      if (!real) return
+      const dir = yield* scratch
+      const scope = yield* Scope.make()
+      const built = yield* Layer.buildWithScope(ledgerAt(BIN, Option.some(`${dir}/ledger.db`)), scope)
+      const store = Context.get(built, LedgerStore)
+      yield* store.write([Ledger.sessionReport("ses_open", 1, "call", { parent: "ses_root", agent: "worker" })])
+      yield* store.settled
+      const began = yield* Clock.currentTimeMillis
+      yield* Scope.close(scope, Exit.void)
+      expect((yield* Clock.currentTimeMillis) - began).toBeLessThan(900)
+    }),
+    hangGuard("local-pair"),
+  )
+})
 
 describe("a ledger that cannot answer fails nothing", () => {
   platformTest(
