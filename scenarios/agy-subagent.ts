@@ -149,7 +149,7 @@ export default OpenCodeDriver.use(
       yield* fs.writeFileString(`${out}/request.json`, yield* Ref.get(last))
       // The first child's transcript, as the server keeps it: what agy did in its turn, part by part.
       const child = childOf(yield* Ref.get(last))
-      const transcript = yield* opencode.session.context({ sessionID: child as never }).pipe(Effect.orElseSucceed(() => ({ data: [] })))
+      const transcript = yield* opencode.session.context({ sessionID: child as never }).pipe(Effect.orElseSucceed(() => []))
       yield* fs.writeFileString(`${out}/child.json`, encode(transcript))
       yield* fs.writeFileString(`${out}/final.txt`, text(yield* ui.capture()))
       yield* fs.copyFile(log, `${out}/server.log`).pipe(Effect.ignore)

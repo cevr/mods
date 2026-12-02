@@ -34,12 +34,12 @@ const Part = Schema.Struct({
     content: Schema.optionalKey(Schema.Array(Schema.Struct({ type: Schema.String, text: Schema.optionalKey(Schema.String) }))),
   })),
 })
-const Transcript = Schema.fromJsonString(Schema.Struct({ data: Schema.Array(Schema.Struct({ type: Schema.String, content: Schema.optionalKey(Schema.Unknown) })) }))
+const Transcript = Schema.fromJsonString(Schema.Array(Schema.Struct({ type: Schema.String, content: Schema.optionalKey(Schema.Unknown) })))
 const decodeParts = Schema.decodeUnknownSync(Schema.Array(Part))
 
 /** The child's first assistant message's parts. */
 const partsOf = (json: string) => {
-  const messages = Schema.decodeUnknownSync(Transcript)(json).data.filter((message) => message.type === "assistant")
+  const messages = Schema.decodeUnknownSync(Transcript)(json).filter((message) => message.type === "assistant")
   return decodeParts(messages[0]?.content ?? [])
 }
 
