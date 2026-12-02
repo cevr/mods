@@ -3,16 +3,16 @@
 // model: the root starts five background subagents (each runs one command,
 // then works on), two background shells, an alarm and a monitor, and ends its
 // turn. Then, at 160 columns and again at 80, Down puts the dock's caret on
-// its tab line (the Subagents tab) and → walks it: Shells (Down onto its
+// its tab line (the Subagents tab) and → walks it: Jobs (Down onto its
 // first row), Wakes and Monitors, the caret on each one's first row.
 // Run: OPENCODE_DEV=<opencode checkout> SCENARIO_OUT=out OPENCODE_DRIVE_MEDIA_DIR=<dir> bunx opencode-drive run scenarios/prime-panel.ts
 //
 // It writes, under SCENARIO_OUT, `panel-<cols>-<tab>.txt` and `.json` for each
-// tab at each width (`subagents`, `shell`, `wakes`, `monitors`),
+// tab at each width (`subagents`, `jobs`, `wakes`, `monitors`),
 // `panel-<cols>-dock`: the session with the prompt holding the keys, its
 // `↓ subagents` hint and dock, and `panel-160-tick`: the Subagents tab again
 // once its rows' times moved on. It waits on what the frame shows, never on a
-// clock: Shell, Wakes and Monitors are kept only once their rows match `ROWS`
+// clock: Jobs, Wakes and Monitors are kept only once their rows match `ROWS`
 // (scenarios/prime-panel-rows.ts), what tests/prime-panel.test.ts asserts; a
 // wait that runs out writes `panel-<name>.timeout.txt`.
 import { Deferred, Effect, Option, Schedule, Stream } from "effect"
@@ -132,11 +132,11 @@ export default OpenCodeDriver.use(
             yield* until("160-tick", (frame) => corpusTime(frame) !== "" && corpusTime(frame) !== was)
             yield* keep("160-tick")
           }
-          // → to Shells, Down onto its first row; → on to Wakes and Monitors, the caret on their first row.
+          // → to Jobs, Down onto its first row; → on to Wakes and Monitors, the caret on their first row.
           yield* ui.press("right")
           yield* ui.press("down")
-          yield* until(`${cols}-shell`, (frame, lit) => listed("shell", frame, lit) && hintsFit(panelOf(frame, lit).footer, FOOTERS.shell, cols))
-          yield* keep(`${cols}-shell`)
+          yield* until(`${cols}-jobs`, (frame, lit) => listed("jobs", frame, lit) && hintsFit(panelOf(frame, lit).footer, FOOTERS.jobs, cols))
+          yield* keep(`${cols}-jobs`)
           yield* ui.press("right")
           yield* until(`${cols}-wakes`, (frame, lit) => listed("wakes", frame, lit))
           yield* keep(`${cols}-wakes`)
