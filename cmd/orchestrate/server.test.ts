@@ -258,6 +258,11 @@ const start = (options: Record<string, unknown>, world: World = {}) =>
           ran.push({ input: input as Record<string, unknown>, context: context as Record<string, unknown> })
           const prompt = (input as { readonly prompt?: unknown }).prompt
           if (typeof prompt === "string" && prompt.includes("boom")) return Effect.fail(new Error("the child would not start"))
+          // An external agent's plugin held the start: the host answers it held, with the plugin's reason.
+          if (String(prompt).includes("held by agy")) {
+            const held = { reason: "4 agy workers already run; this one starts when one ends.", until: 1_000 }
+            return Effect.succeed({ output: { sessionID: "ses_held", status: "held", held, output: "The subagent is held" }, content: "The subagent is held", metadata: { sessionID: "ses_held", status: "held" } })
+          }
           return Effect.succeed({ output: { sessionID: "ses_ran", status: "running", output: "working" }, content: "working" })
         }),
     }
@@ -813,6 +818,22 @@ describe("a latch", () => {
         expect(answer.content).toContain(": running.")
         expect(answer.content).not.toContain("is latched")
         expect(reads).toEqual([8])
+      }),
+    ), hangGuard("local-fixture"))
+
+  test("the host's held answer for an external agent's start stays held: its reason and opening time, never read over as running", () =>
+    scenario(
+      Effect.gen(function* () {
+        const plugin = yield* start({ now: WEDNESDAY }, { model, readStart: (child) => [{
+          child, mark: MarkRead.cases.Unreadable.make({}), fact: RowFact.cases.NoFact.make({}), at: now,
+          observation: { child, version: 1, revision: 3, basis: "current", phase: Phase.cases.Running.make({}) },
+        }] })
+        const call = yield* plugin.call("subagent", "root", { agent: "explore", description: "look", prompt: "held by agy" })
+        const answer = yield* plugin.runTool(call.input)
+        expect(answer.output).toMatchObject({ sessionID: "ses_held", status: "held", held: { reason: "4 agy workers already run; this one starts when one ends.", until: 1_000 } })
+        expect(answer.metadata).toEqual({ sessionID: "ses_held", status: "held" })
+        yield* plugin.finish({ status: "completed", result: answer })
+        expect(plugin.logged().at(-1)).toContain('"status":"held"')
       }),
     ), hangGuard("local-fixture"))
 

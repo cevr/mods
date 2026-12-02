@@ -36,9 +36,19 @@ export interface Running {
   readonly last: Option.Option<string>
 }
 
+/** A subagent of the session still at work (or waiting on its own work), as its status names it. */
+export interface RunningChild {
+  readonly id: string
+  readonly name: string
+  /** What it waits on, in a few words: `working`, `waits on its shell`, … */
+  readonly waits: string
+  /** How long it has run. */
+  readonly ranMs: number
+}
+
 /** The status's first line: nothing is asked of the model but to keep waiting. */
 export const STATUS =
-  "[status: these calls still run. Nothing is asked of you but to go on waiting: answer in a word and end your turn; each call's end wakes this session.]"
+  "[status: these still run. Nothing is asked of you but to go on waiting: answer in a word and end your turn; each one's end wakes this session.]"
 
 /** The wake's description, as the transcript names it. */
 export const STATUS_DESCRIPTION = "Calls still running"
@@ -57,5 +67,12 @@ const lineOf = (call: Running): string => {
   return Option.match(call.last, { onNone: () => head, onSome: (last) => `${head} · last: ${last}` })
 }
 
-/** The status of the running calls: the plain first line, then a line per call. */
-export const statusLines = (calls: ReadonlyArray<Running>): ReadonlyArray<string> => [STATUS, ...calls.map(lineOf)]
+/** One subagent's line: its name and session, what it waits on, how long it has run. */
+const childLine = (child: RunningChild): string => `- subagent ${child.name} (${child.id}) · ${child.waits} · ${ran(child.ranMs)}`
+
+/** The status of the running calls and subagents: the plain first line, then a line each. */
+export const statusLines = (calls: ReadonlyArray<Running>, children: ReadonlyArray<RunningChild> = []): ReadonlyArray<string> => [
+  STATUS,
+  ...calls.map(lineOf),
+  ...children.map(childLine),
+]

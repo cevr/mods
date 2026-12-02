@@ -10,7 +10,7 @@ describe("the status of running calls", () => {
 
   test("law 3: says plainly that nothing is asked of the model but to keep waiting, then names each call", () => {
     expect(statusLines([{ name: "shell", handle: "h_1", ranMs: 270_400, last: Option.some("compiling 12/40") }])).toEqual([
-      "[status: these calls still run. Nothing is asked of you but to go on waiting: answer in a word and end your turn; each call's end wakes this session.]",
+      "[status: these still run. Nothing is asked of you but to go on waiting: answer in a word and end your turn; each one's end wakes this session.]",
       "- shell → h_1 · running 4m 30s · last: compiling 12/40",
     ])
   })

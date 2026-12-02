@@ -12,7 +12,7 @@ import { imageOf, MAX_IMAGE_BYTES, replyOf, type Reply } from "./attachment.ts"
 import type { Json, SnapshotBinding } from "./frame.ts"
 import { answerOf, CellTime, CellTimed, CellTimeNoticed, NOTICE_DESCRIPTION, noticeDue, noticeText, type CellTimeState, type TimeAnswer } from "./cell-time.ts"
 import { type CutNote, KernelSession, LoseKernel, RecordCell, ResetKernel, StartKernel, StopKernel, type Command, type Event, KernelSessionId, type KernelSessionState, type StopReason } from "./session.ts"
-import { CacheClock, CallHandles, CellTimes, Files, HANDLE_ACTIONS, Notices, Sessions, Snapshots, Toolbox, Wakes, Workers, settleOf, type CellTools, type Cut, type Detached, type HandleAction, type How, type SessionUnreadable } from "./service.ts"
+import { CacheClock, CallHandles, CellTimes, Children, Files, HANDLE_ACTIONS, Notices, Sessions, Snapshots, Toolbox, Wakes, Workers, settleOf, type CellTools, type Cut, type Detached, type HandleAction, type How, type SessionUnreadable } from "./service.ts"
 import type { CutMark } from "./operations.ts"
 import { type CacheTime, type Running, STATUS_DESCRIPTION, statusDue, statusLines, warm } from "./status.ts"
 import { CallFailed } from "./tools.ts"
@@ -140,6 +140,8 @@ export const layer = (config: Config) =>
       const handles = yield* CallHandles
       const cacheClock = yield* CacheClock
       const wakes = yield* Wakes
+      // Without a host to say, a session has no running subagents to name.
+      const children = yield* Effect.serviceOption(Children)
       /** Each session's last hour in cells, read from the store at its first use: a restart keeps it. */
       const times = yield* SynchronizedRef.make<ReadonlyMap<KernelSessionId, CellTimeState>>(new Map())
       /** The sessions' views, each read once; the map with any read now. */
@@ -264,13 +266,19 @@ export const layer = (config: Config) =>
           ({ handle, call }) => runningCall(call, handle, now),
         )
 
-      /** At its due time, one status of the session's kept calls as a wake; none while a cell runs or nothing runs. */
+      /**
+       * At its due time, one status of the session's kept calls and running subagents as a wake, all in one message;
+       * none while a cell runs or nothing runs. Its due time is set from the session's newest request, so any request
+       * in between (a turn a child's own message woke) puts it off to the next lifetime: never two in one.
+       */
       const tellStatus = (session: string) =>
         Effect.gen(function* () {
           if (busy.has(session)) return
-          const calls = yield* runningOf(session, yield* Clock.currentTimeMillis)
-          if (calls.length === 0) return
-          yield* wakes.wake(KernelSessionId.make(session), { text: statusLines(calls).join("\n"), description: STATUS_DESCRIPTION })
+          const now = yield* Clock.currentTimeMillis
+          const calls = yield* runningOf(session, now)
+          const kids = yield* Option.match(children, { onNone: () => Effect.succeed([]), onSome: (host) => host.running(KernelSessionId.make(session), now) })
+          if (calls.length === 0 && kids.length === 0) return
+          yield* wakes.wake(KernelSessionId.make(session), { text: statusLines(calls, kids).join("\n"), description: STATUS_DESCRIPTION })
         })
 
       /** Sets the session's timer from its newest request (a request restarts it): one status before that cache lapses. */

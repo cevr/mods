@@ -252,7 +252,9 @@ const readLogs = (places: Places) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const folder = `${places.home}/.local/share/opencode/log`
-    const named = yield* fs.readDirectory(folder).pipe(Effect.orElseSucceed(() => []))
+    // The log files alone, not what else lands there (the stall plugin's profiles): a reader that slices by length
+    // needs the server's own log last.
+    const named = (yield* fs.readDirectory(folder).pipe(Effect.orElseSucceed(() => []))).filter((name) => name.endsWith(".log"))
     const own = (yield* fs.readDirectory(places.logs).pipe(Effect.orElseSucceed(() => []))).filter((name) => name.startsWith("server-")).map((name) => `${places.logs}/${name}`)
     const texts = yield* Effect.forEach([...own, ...named.map((name) => `${folder}/${name}`)], (file) => fs.readFileString(file).pipe(Effect.orElseSucceed(() => "")))
     return texts.join("\n")

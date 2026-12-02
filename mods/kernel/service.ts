@@ -5,7 +5,7 @@
 import { Context, type Effect, type Option, Schema, type Stream } from "effect"
 import type { FileTooLarge, FileUnreadable } from "./attachment.ts"
 import type { CellTimeState } from "./cell-time.ts"
-import type { CacheTime } from "./status.ts"
+import type { CacheTime, RunningChild } from "./status.ts"
 import type { CallState, CutReason, Evaluation, Json, Listing, MapRecord, Snapshot, SnapshotBinding } from "./frame.ts"
 import type { CutMark, Operation } from "./operations.ts"
 import type { KernelSessionId } from "./session.ts"
@@ -210,6 +210,12 @@ export class CacheClock extends Context.Service<
     readonly sent: Stream.Stream<{ readonly session: string } & CacheTime>
   }
 >()("dotfiles-opencode/kernel/CacheClock") {}
+
+/** A session's subagents still at work, as its status names them (status.ts `RunningChild`). */
+export class Children extends Context.Service<
+  Children,
+  { readonly running: (session: KernelSessionId, now: number) => Effect.Effect<ReadonlyArray<RunningChild>> }
+>()("dotfiles-opencode/kernel/Children") {}
 
 /** Wakes an idle session with a message it reads at once (a status of its running calls). */
 export class Wakes extends Context.Service<

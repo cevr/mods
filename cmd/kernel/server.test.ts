@@ -12,11 +12,14 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Tool } from "@opencode/plugin/effect"
-import { Cause, Deferred, Effect, Exit, Fiber, Layer, Option, Queue, Schema, Scope, Stream } from "effect"
+import { Array as Arr, Cause, Deferred, Effect, Exit, Fiber, Layer, Option, Queue, Schema, Scope, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import type { Json } from "@dotfiles/opencode-kernel/frame"
 import { STATUS } from "@dotfiles/opencode-kernel/status"
 import * as Handles from "@dotfiles/opencode-wake/handle"
+import { Children } from "@dotfiles/opencode-kernel/service"
+import type { RunningChild } from "@dotfiles/opencode-kernel/status"
+import * as OpenCodeChildLifecycle from "@dotfiles/opencode-kernel/opencode/child-lifecycle"
 import { CACHE_LEDGER } from "@dotfiles/opencode-cache/request-log"
 import type { Reached, Rule } from "@dotfiles/opencode-kernel/tools"
 import * as FileStoreFiles from "@dotfiles/opencode-kernel/filestore/files"
@@ -74,6 +77,10 @@ interface World {
   readonly registry?: Registry
   /** The cache mod's clock of ses_1's newest request (its CACHE_LEDGER `clock`), stood in; without it none is known. */
   readonly cache?: { readonly at: number; readonly ttlMs: number }
+  /** ses_1's subagents still at work, as the host's children say (cmd/kernel/children.ts), stood in. */
+  readonly children?: ReadonlyArray<RunningChild>
+  /** The cache mod's `sent` events, each a request as it goes out; without it none comes. */
+  readonly sent?: Queue.Queue<{ readonly sessionID: string; readonly at: number; readonly ttlMs: number }>
 }
 
 /** A handle's reading, as the wakes' registry answers `get` (mods/wake/handle.ts `Reading`). */
@@ -130,7 +137,10 @@ const start = (options: Record<string, unknown> = {}, world: World = {}, stored:
       rpc: Object.assign(
         (definition: { readonly id: string }) => {
           if (definition.id === CACHE_LEDGER.id)
-            return { clock: () => Effect.succeed(Option.getOrElse(Option.fromUndefinedOr(world.cache), () => ({}))), events: { subscribe: () => Stream.never } }
+            return {
+              clock: () => Effect.succeed(Option.getOrElse(Option.fromUndefinedOr(world.cache), () => ({}))),
+              events: { subscribe: () => Option.match(Option.fromUndefinedOr(world.sent), { onNone: () => Stream.never, onSome: (sent) => Stream.fromQueue(sent) }) },
+            }
           return Option.getOrThrow(Option.map(Option.fromUndefinedOr(world.registry), (registry) => registry.client))
         },
         { register: () => Effect.succeed({ events: { emit: () => Effect.void }, dispose: Effect.void }) },
@@ -193,6 +203,8 @@ const start = (options: Record<string, unknown> = {}, world: World = {}, stored:
         }),
         OpenCodeCellTimes.notices({ parentOf: () => Effect.succeedNone, tell: () => Effect.void }),
       ),
+      OpenCodeChildLifecycle.eventsOf,
+      () => Layer.succeed(Children, Children.of({ running: (session) => Effect.succeed(Arr.filter(world.children ?? [], () => session === "ses_1")) })),
     ).effect(host)
     expect(added).toBeDefined()
     const tool = added
@@ -704,6 +716,46 @@ describe("as the runtime", () => {
         ])
         for (const form of forms) expect(yield* call(`const id = "${id}"; const ms = 10; typeof (await ${form})`, { runtime })).toBe("object")
       }),
+    ), hangGuard("process-fixture"))
+
+  test("law (b): an idle parent with two subagents running gets one combined status at its cache's margin, none earlier and none again that lifetime", () =>
+    scenario(
+      Effect.gen(function* () {
+        const sent = yield* Queue.unbounded<{ readonly sessionID: string; readonly at: number; readonly ttlMs: number }>()
+        const children: ReadonlyArray<RunningChild> = [
+          { id: "ses_a", name: "implementor dock r1", waits: "waits on its shell", ranMs: 120_000 },
+          { id: "ses_b", name: "verifier dock r1", waits: "working", ranMs: 60_000 },
+        ]
+        const { synthetics } = yield* start({}, { cache: { at: 0, ttlMs: 300_000 }, children, sent })
+        const statuses = () => synthetics.filter((each) => each.sessionID === "ses_1").map((each) => each.text)
+        // The parent's last request, then it goes idle while its children run (their own notes, if any, are the fork's).
+        yield* Queue.offer(sent, { sessionID: "ses_1", at: 0, ttlMs: 300_000 })
+        yield* TestClock.adjust(269_999)
+        expect(statuses()).toEqual([])
+        yield* TestClock.adjust(1)
+        expect(statuses()).toEqual([[STATUS, "- subagent implementor dock r1 (ses_a) · waits on its shell · 2m 0s", "- subagent verifier dock r1 (ses_b) · working · 1m 0s"].join("\n")])
+        // No request since: the lifetime it was for is spent, and nothing more is told.
+        yield* TestClock.adjust(600_000)
+        expect(statuses()).toHaveLength(1)
+      }).pipe(Effect.provide(TestClock.layer())),
+    ), hangGuard("process-fixture"))
+
+  test("law (b): a request in between (a turn another message woke) puts the status off to that request's lifetime: never two in one", () =>
+    scenario(
+      Effect.gen(function* () {
+        const sent = yield* Queue.unbounded<{ readonly sessionID: string; readonly at: number; readonly ttlMs: number }>()
+        const children: ReadonlyArray<RunningChild> = [{ id: "ses_a", name: "implementor dock r1", waits: "waits on its shell", ranMs: 0 }]
+        const { synthetics } = yield* start({}, { cache: { at: 0, ttlMs: 3_600_000 }, children, sent })
+        const statuses = () => synthetics.filter((each) => each.sessionID === "ses_1")
+        // An orchestrator's hour cache: due at 55 minutes; a turn at 40 minutes renews it.
+        yield* Queue.offer(sent, { sessionID: "ses_1", at: 0, ttlMs: 3_600_000 })
+        yield* TestClock.adjust(2_400_000)
+        yield* Queue.offer(sent, { sessionID: "ses_1", at: 2_400_000, ttlMs: 3_600_000 })
+        yield* TestClock.adjust(3_299_999)
+        expect(statuses()).toEqual([])
+        yield* TestClock.adjust(1)
+        expect(statuses()).toHaveLength(1)
+      }).pipe(Effect.provide(TestClock.layer())),
     ), hangGuard("process-fixture"))
 
   test("a cell reaches every tool through it, subagent included, and a refusal throws", () =>

@@ -125,12 +125,22 @@ export type Wait =
   | { readonly on: "host" }
 
 /** A latch's hold in a few words: `sign-in` when only a new sign-in clears it, else what holds it until it opens. */
+/** A hold the acp-agent plugin gave an agy start: its reasons name agy. */
+const AGY = /\bagy\b/
+
 export function heldOf(latch: Latch, timeZone?: string): string {
   // Its weekday only when it opens on another day than it latched.
   const sameDay = day(latch.opensAt, timeZone) === day(latch.at, timeZone)
   const until = ["until", weekday(latch.opensAt, timeZone), clock(latch.opensAt, timeZone)].filter((_, at) => at !== 1 || !sameDay).join(" ")
-  if (latch.hold === "sabbath") return `Sabbath ${until}`
+  if (latch.hold === "sabbath" || /\bSabbath\b/.test(latch.reason)) return `Sabbath ${until}`
   if (/sign.?in|no logins/i.test(latch.reason)) return "sign-in"
+  // An agy start the acp-agent plugin holds (its cap, its logins' quota or pace, no login): its own words, up to the
+  // first stop, and the time a quota or pace opens.
+  if (AGY.test(latch.reason)) {
+    const words = latch.reason.split(/[;:.](?:\s|$)/)[0] ?? latch.reason
+    if (/quota|pace/.test(words)) return `${words} ${until}`
+    return words
+  }
   return `rate limit ${until}`
 }
 
@@ -376,8 +386,15 @@ const weekday = (ms: number, timeZone: string | undefined) =>
  * 14:30`, or with its weekday when it opens on another day than it latched,
  * `Sabbath · opens Sat 18:12`.
  */
+/** What holds a latched start, in a word: the Sabbath, agy (the acp-agent plugin's hold), else its hold. */
+function holdWord(latch: Latch): string {
+  if (latch.hold === "sabbath" || /\bSabbath\b/.test(latch.reason)) return "Sabbath"
+  if (AGY.test(latch.reason)) return "agy"
+  return latch.hold
+}
+
 export function latchUpdate(latch: Latch, timeZone?: string): string {
-  const what = latch.hold === "sabbath" ? "Sabbath" : latch.hold
+  const what = holdWord(latch)
   const sameDay = day(latch.opensAt, timeZone) === day(latch.at, timeZone)
   return `${what} · opens ${sameDay ? "" : `${weekday(latch.opensAt, timeZone)} `}${clock(latch.opensAt, timeZone)}`
 }

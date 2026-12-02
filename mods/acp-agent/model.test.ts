@@ -50,13 +50,29 @@ describe("agy workers", () => {
         yield* settle(Effect.map(Ref.get(seen.deliveries), (all) => all.length === 1))
         const [delivery] = yield* Ref.get(seen.deliveries)
         expect(delivery).toEqual({ parent: "ses_parent", child: started.sessionID, description: START.description, state: "completed", text: "Wrote it." })
-        expect(yield* Ref.get(seen.open)).toBe(0)
+        yield* settle(Effect.map(Ref.get(seen.open), (n) => n === 0))
         const turns = yield* Ref.get(seen.turns)
         expect(turns.map((turn) => [turn.sessionID, turn.model, turn.tokens.input, turn.tokens.output])).toEqual([[started.sessionID, "gemini-test", 1200, 300]])
         expect(yield* Ref.get(seen.pool)).toEqual([`started ${started.sessionID}`, `ended ${started.sessionID}`])
         const line = Option.getOrThrow(Arr.findFirst(yield* workers.lines, (row) => row.startsWith("agy (")))
         expect(line).toContain("agy (Pro)  1 turns · in 1k · out 300")
         expect(line).not.toContain("%")
+      }),
+    ),
+    hangGuard("in-memory"),
+  )
+
+  effectTest(
+    "law (c): a failed start is told its parent once; a stop that lands as its end is told adds nothing",
+    run([{ stopReason: "error", text: "", usage: Option.none(), error: Option.some("agy crashed") }], (workers, seen, gate) =>
+      Effect.gen(function* () {
+        const started = yield* workers.start(START)
+        yield* Deferred.succeed(gate, true)
+        yield* settle(Effect.map(Ref.get(seen.deliveries), (all) => all.length === 1))
+        yield* workers.stop("ses_parent", started.sessionID)
+        for (let step = 0; step < 50; step += 1) yield* Effect.yieldNow
+        expect((yield* Ref.get(seen.deliveries)).map((delivery) => delivery.state)).toEqual(["error"])
+        expect((yield* workers.list("ses_parent")).map((row) => row.state)).toEqual(["error"])
       }),
     ),
     hangGuard("in-memory"),
@@ -126,6 +142,26 @@ describe("agy workers", () => {
         expect(yield* turn("once more")).toEqual({ inputTokens: 10, outputTokens: 20 })
         // One agy for both turns; the host hands the reply to the parent, so the plugin sends no letter.
         expect([yield* Ref.get(seen.open), (yield* Ref.get(seen.prompts)).length, (yield* Ref.get(seen.deliveries)).length, (yield* Ref.get(held)).length]).toEqual([1, 2, 0, 0])
+      }),
+    ),
+    hangGuard("in-memory"),
+  )
+
+  effectTest(
+    "the host's admit: four children are admitted, the fifth is held on the cap with an opening time, and a release withdraws a held start that never ran",
+    run([done("Done.", 1, 1)], (workers) =>
+      Effect.gen(function* () {
+        const answers: Array<Option.Option<{ readonly reason: string; readonly until: number }>> = []
+        for (const n of [1, 2, 3, 4, 5]) answers.push(yield* workers.admit(`ses_kid${n}`))
+        expect(answers.slice(0, 4).every(Option.isNone)).toBe(true)
+        const fifth = Option.getOrThrow(answers[4]!)
+        expect(fifth.reason).toBe("4 agy workers already run; this one starts when one ends.")
+        expect(fifth.until).toBeGreaterThan(WEDNESDAY_NOON)
+        // Asked again (a follow-up, or the host asking twice), the fifth does not count itself.
+        expect(Option.isSome(yield* workers.admit("ses_kid5"))).toBe(true)
+        // A stop of one admitted child that never ran frees its slot: the fifth is admitted now.
+        yield* workers.release("ses_kid1")
+        expect(yield* workers.admit("ses_kid5")).toEqual(Option.none())
       }),
     ),
     hangGuard("in-memory"),

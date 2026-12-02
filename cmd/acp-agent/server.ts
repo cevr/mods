@@ -27,7 +27,7 @@ import * as FilesystemUsageShare from "@dotfiles/opencode-acp-agent/filesystem/u
 import { ACP_AGENT_TOOL, AcpAgentInput, DESCRIPTION, laneOf } from "@dotfiles/opencode-acp-agent/tool"
 import { definitions } from "@dotfiles/opencode-orchestrate/role"
 import { Plugin, Tool } from "@opencode/plugin/effect"
-import { Context, Effect, FileSystem, Layer, Option, Path, Schema, type Scope, Stream } from "effect"
+import { Context, Effect, FileSystem, Layer, Option, Path, Ref, Schema, type Scope, Stream } from "effect"
 import type { ChildProcessSpawner } from "effect/process"
 
 export const Options = Schema.Struct({
@@ -66,11 +66,16 @@ interface ExternalTurn {
   readonly hold: (input: { readonly reason: string; readonly until: number }) => Effect.Effect<void>
 }
 
-/** The seam's registration, read structurally: a host without it has no `external`. */
+/**
+ * The seam's registration, read structurally: a host without it has no `external`. `admit` and `release` are the
+ * fork's later hooks (feat/quiet-reports): a host that predates them never calls them, and works without them.
+ */
 type RegisterExternal = (agent: {
   readonly id: string
   readonly description: string
   readonly run: (turn: ExternalTurn) => Effect.Effect<{ readonly inputTokens?: number; readonly outputTokens?: number } | void, { readonly message: string }>
+  readonly admit: (sessionID: string) => Effect.Effect<{ readonly held?: { readonly reason: string; readonly until: number } }>
+  readonly release: (sessionID: string) => Effect.Effect<void>
 }) => Effect.Effect<unknown, never, Scope.Scope>
 
 const text = (value: string) => ({ content: [{ type: "text" as const, text: value }] })
@@ -220,10 +225,19 @@ export const make = <R>(externals: (ctx: Plugin.Context, options: Options, paths
           asked.delete(key)
           return byStart
         })
+      // Whether the host calls the seam's admit or release: it then releases each child itself, and the kernel's release
+      // call after a stop (and the removed or archived events) are a fallback this host does not need.
+      const hostReleases = yield* Ref.make(false)
+      const byHost = Ref.set(hostReleases, true)
+      const fallback = (sessionID: string) => Effect.when(workers.release(sessionID), Effect.map(Ref.get(hostReleases), (host) => !host))
       yield* Effect.forEach(Option.toArray(Option.fromUndefinedOr(seam.external)), (register) =>
         register({
           id: AGY_AGENT,
           description: AGY_DESCRIPTION,
+          admit: (sessionID) =>
+            Effect.andThen(byHost, workers.admit(sessionID)).pipe(Effect.map(Option.match({ onNone: () => ({}), onSome: (held) => ({ held }) }))),
+          release: (sessionID) =>
+            Effect.andThen(byHost, workers.release(sessionID)).pipe(Effect.andThen(Effect.logInfo(`acp-agent: the host released ${sessionID}`))),
           run: (turn) =>
             Effect.flatMap(modelOf(turn), (model) =>
               workers.turn({
@@ -243,13 +257,13 @@ export const make = <R>(externals: (ctx: Plugin.Context, options: Options, paths
           lines: () => Effect.map(workers.lines, (lines) => ({ lines })),
           accounts: () => Effect.map(workers.accounts, (accounts) => ({ accounts })),
           release: (input) =>
-            Option.match(decodeRelease(input), { onNone: () => Effect.succeed({}), onSome: ({ sessionID }) => Effect.as(workers.release(sessionID), {}) }),
+            Option.match(decodeRelease(input), { onNone: () => Effect.succeed({}), onSome: ({ sessionID }) => Effect.as(fallback(sessionID), {}) }),
         })
         .pipe(Effect.orDie)
-      // A child removed or archived ends the agy it kept; a stop of an idle child comes through `release`, as the
-      // host publishes nothing for it.
+      // On a host without the seam's release: a child removed or archived ends the agy it kept, and a stop of an idle
+      // child comes through the RPC's `release` (the kernel's call after a stop), as that host tells the plugin of neither.
       yield* ctx.event.subscribe({ types: ["session.deleted", "session.archived"] }).pipe(
-        Stream.runForEach((event) => workers.release(event.data.sessionID)),
+        Stream.runForEach((event) => fallback(event.data.sessionID)),
         Effect.ignoreCause,
         Effect.forkScoped({ startImmediately: true }),
       )

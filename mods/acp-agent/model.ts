@@ -135,6 +135,12 @@ export class Workers extends Context.Service<
     /** One turn of a child session the host's subagent tool started on the external agent "agy"; what it used. */
     readonly turn: (input: TurnInput) => Effect.Effect<{ readonly inputTokens: number; readonly outputTokens: number }, { readonly message: string }>
     readonly stop: (parent: string, sessionID: string) => Effect.Effect<string>
+    /**
+     * The host's subagent tool asks before it answers a start (or a follow-up) of child `sessionID`: held, with why and
+     * until when, or none to run now. The same decision as an acp_agent start's answer, on what is known now (no read);
+     * the child counts as starting from then, so the next start's answer counts it. Its turn waits out the hold itself.
+     */
+    readonly admit: (sessionID: string) => Effect.Effect<Option.Option<{ readonly reason: string; readonly until: number }>>
     /** A model a caller named, checked against the models agy offers; an unknown one is refused with the list. */
     readonly checkModel: (model: Option.Option<string>) => Effect.Effect<void, SessionFailed>
     /**
@@ -207,6 +213,8 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
       const answering = yield* Semaphore.make(1)
       // Completed (and replaced) each time a worker ends or a login changes, so a held start looks again.
       const freed = yield* Ref.make(yield* Deferred.make<void>())
+      // The starts whose end was told their parent.
+      const told = yield* Ref.make<ReadonlySet<string>>(new Set())
 
       const update = (sessionID: string, change: Partial<Worker>) =>
         Ref.update(workers, (map) =>
@@ -478,10 +486,13 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
 
       const finish = Effect.fn("AcpWorkers.finish")(function* (sessionID: string, state: "completed" | "error" | "cancelled", text: string) {
         const worker = Option.fromUndefinedOr((yield* Ref.get(workers)).get(sessionID))
+        // A start's one turn ends once: its first end is told, and a later one (a stop landing as its end is told) is not.
+        const own = Option.filter(worker, (kept) => !kept.external)
+        if (Option.isSome(own) && !(yield* Ref.modify(told, (ended) => [!ended.has(sessionID), new Set(ended).add(sessionID)]))) return
         yield* Effect.logInfo(`acp-agent: worker ${sessionID} ended ${state}`)
         yield* update(sessionID, { state, note: Option.getOrElse(Arr.head(text.split("\n")), () => "") })
         yield* wake
-        yield* Effect.forEach(Option.toArray(Option.filter(worker, (kept) => !kept.external)), (kept) => sessions.deliver({ parent: kept.parent, child: sessionID, description: kept.description, state, text }), { discard: true })
+        yield* Effect.forEach(Option.toArray(own), (kept) => sessions.deliver({ parent: kept.parent, child: sessionID, description: kept.description, state, text }), { discard: true })
       })
 
       /** An acp_agent start's hold: the worker's row says it, and the start waits it out. */
@@ -533,6 +544,8 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
             }),
           )
         }
+        // A child the host's admit counted first is known by then, without its parent: the turn names it.
+        if (Option.exists(known, (worker) => worker.parent === "") && Option.isSome(input.parent)) yield* update(input.sessionID, { parent: input.parent.value })
         yield* checkModel(input.model).pipe(Effect.mapError((refused) => ({ message: refused.message })))
         const cwd = Option.getOrElse(Option.map(Option.fromUndefinedOr((yield* Ref.get(workers)).get(input.sessionID)), (worker) => worker.directory), () => ".")
         const ran = yield* runTurn(input.sessionID, input.prompt, cwd, { hold: input.hold, text: input.text }, input.model).pipe(
@@ -648,6 +661,59 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
         return accountsOf(yield* views, yield* Clock.currentTimeMillis)
       })
 
-      return Workers.of({ start, turn, stop, checkModel, release: close, list, owns, answer, lines, accounts })
+      const admitChild = Effect.fn("AcpWorkers.admit")(function* (sessionID: string) {
+        const where = yield* sessions.info(sessionID).pipe(Effect.option)
+        const decision = yield* answering.withPermits(1)(
+          Effect.gen(function* () {
+            const map = yield* Ref.get(workers)
+            const had = Option.fromUndefinedOr(map.get(sessionID))
+            // A child already running (its turn claimed a slot first) is admitted; one its turn holds says that hold.
+            if (Option.exists(had, active)) return Admission.cases.Admitted.make({ label: Option.getOrElse(Option.flatMap(had, (worker) => worker.login), () => "") })
+            const others = Array.from(map.entries()).filter(([id]) => id !== sessionID).map(([, worker]) => worker)
+            const decided = admit({
+              now: yield* Clock.currentTimeMillis,
+              running: others.filter(active).length + others.filter((worker) => worker.state === "latched").length,
+              logins: yield* views,
+              place: config.place,
+              pace: even.pace,
+            })
+            const note = Admission.match(decided, { Admitted: () => "starting agy", Held: (held) => held.reason })
+            yield* Ref.update(workers, (all) =>
+              new Map(all).set(sessionID, Option.match(had, {
+                onNone: (): Worker => ({
+                  parent: "",
+                  description: Option.match(where, { onNone: () => "", onSome: (info) => info.title }),
+                  directory: Option.match(where, { onNone: () => ".", onSome: (info) => info.directory }),
+                  state: "latched",
+                  model: "agy",
+                  note,
+                  conversation: Option.none(),
+                  login: Option.none(),
+                  external: true,
+                }),
+                onSome: (worker): Worker => ({ ...worker, state: "latched", note }),
+              })),
+            )
+            return decided
+          }),
+        )
+        if (decision._tag === "Admitted") return Option.none()
+        const now = yield* Clock.currentTimeMillis
+        return Option.some({ reason: decision.reason, until: Math.max(Option.getOrElse(Option.fromUndefinedOr(decision.until), () => now + QUOTA_RECHECK_MS), now + 1_000) })
+      })
+
+      /** The child was stopped, removed or archived: its kept agy ends, and a start admitted that never ran is withdrawn. */
+      const release = (sessionID: string) =>
+        Effect.andThen(
+          close(sessionID),
+          Effect.gen(function* () {
+            const worker = Option.fromUndefinedOr((yield* Ref.get(workers)).get(sessionID))
+            if (!Option.exists(worker, (kept) => kept.state === "latched")) return
+            yield* update(sessionID, { state: "cancelled", note: "Stopped." })
+            yield* wake
+          }),
+        )
+
+      return Workers.of({ start, turn, stop, admit: admitChild, checkModel, release, list, owns, answer, lines, accounts })
     }),
   )

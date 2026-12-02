@@ -794,6 +794,13 @@ describe("a latched subagent call", () => {
     expect(callBody(run[0]!).reply).toBe(false)
   })
 
+  test("the host's held answer for an agy start reads the same: latched, not ran, no reply", () => {
+    const part = call("subagent", { agent: "agy", description: "Fix money parsing", prompt: "Brief." }, "completed", { sessionID: "ses_c", status: "held" })
+    const run: Call[] = [{ tool: "subagent", part }]
+    expect(headerRuns(run).map((item) => item.text).join("")).toBe("Latched 1 agent")
+    expect(callBody(run[0]!).reply).toBe(false)
+  })
+
   test("joins the launches next to it, as a background start does", () => {
     const launch = call("subagent", { agent: "general", description: "fix-a", prompt: "A.", background: true })
     const part = latchedCall()

@@ -448,6 +448,13 @@ describe("what a live row that does not work waits on", () => {
     expect(read(held({ reason: "every pool account needs a new sign-in (a). Sign in to them again" })).map((row) => row.wait)).toEqual([{ on: "held", what: "sign-in" }])
   })
 
+  test("an agy start the acp-agent plugin holds says what holds it: its cap, its logins' quota until it opens, the Sabbath", () => {
+    const agy = (reason: string) => read(held({ hold: "pool", reason })).map((row) => [row.wait, row.update])
+    expect(agy("4 agy workers already run; this one starts when one ends.")).toEqual([[{ on: "held", what: "4 agy workers already run" }, "agy · opens 14:20"]])
+    expect(agy("every signed-in agy login has used its quota; the first refreshes Nov 4, 2026, 9:20:00 AM EST.")).toEqual([[{ on: "held", what: "every signed-in agy login has used its quota until 14:20" }, "agy · opens 14:20"]])
+    expect(agy("It is the Sabbath; agent work resumes after it.")).toEqual([[{ on: "held", what: "Sabbath until 14:20" }, "Sabbath · opens 14:20"]])
+  })
+
   test("its shell, the subagent under it by its session, the owner's question", () => {
     expect(read(child("a", { shells: [{ id: "sh_1", command: "bun test" }] })).map((row) => row.wait)).toEqual([{ on: "shell" }])
     const parent = child("a", { messages: [step([launch("b", { description: "worker probe r1" })])] })
