@@ -26,6 +26,8 @@ const COVERS = ["mods/orchestrate/", "cmd/orchestrate/", "mods/prime/units.ts", 
 const WIDTH = 140
 /** The messages a TUI opened now holds of a session: the newest page the host's client reads on open (its messagePageLimit). */
 const REOPENED_PAGE = 20
+/** The owner's orchestrate skill, linked into the scratch home: its scripts write and read the units' logs. */
+const ORCHESTRATE_SKILL = "orchestrate"
 
 /** A session as the server lists it, narrowed to what the dock's family read takes (view.ts `SessionInfo`). */
 const Listed = Schema.Struct({
@@ -106,6 +108,11 @@ const machineOf = (name: string) =>
       const owner = yield* Config.String("HOME").pipe(Effect.orDie)
       yield* fs.symlink(`${owner}/.claude/skills/orchestrate`, `${skills}/orchestrate`).pipe(Effect.orDie)
     }
+    // The server learns a skill put in place after it started on its own time (its skills watcher). Until it lists the
+    // skill, a session's step is told the skill only as a "New skills are available" notice between its steps, which
+    // the scripted model takes for its prompt and answers with no hand-back: no agent starts before the server lists it.
+    const known = yield* until(server.get("/api/skill"), (text) => text.includes(`"${ORCHESTRATE_SKILL}"`), 60_000)
+    if (!known.held) return yield* new ScenarioFailed({ step: "skill", reason: `the server never listed the ${ORCHESTRATE_SKILL} skill: ${known.value.slice(0, 400)}` })
     const run = `${server.project}/tmp/orchestrate/${name}`
     const root = yield* session(server)
     return { server, root, run, origin, dir: scratch.dir, evidence: scratch.evidence, git, marks: { n: 0 }, timings: [] } satisfies Machine
