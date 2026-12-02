@@ -78,14 +78,16 @@ export function background(part: ToolPart) {
 
 /**
  * Whether a subagent call was latched: held, its start kept for later
- * (orchestrate's latched answer, `metadata.status: "latched"`), so it
+ * (orchestrate's latched answer, `metadata.status: "latched"`, or the host's
+ * held answer for an external agent's start, `metadata.status: "held"`), so it
  * answered at once, as a background start does, and its reply comes later.
  */
 export function latched(part: ToolPart) {
   return Option.match(readLaunchStatus(toolMetadata(part).status), {
     onSome: (status) => {
       switch (status) {
-        case "latched": return true
+        case "latched":
+        case "held": return true
         case "completed":
         case "running":
         case "checking":
@@ -107,6 +109,7 @@ export function agentReplySlot(part: ToolPart): boolean {
     // Native launches keep this receipt while the child's message arrives separately.
     case "running": return true
     case "latched":
+    case "held":
     case "checking":
     case "unknown": return false
   }

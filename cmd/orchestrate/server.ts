@@ -646,6 +646,8 @@ const SubagentOutput = Schema.Struct({
       local: Schema.String,
     }),
   ),
+  /** The host's held answer for an external agent's start (status "held"): why its plugin held it, and until when. */
+  held: Schema.optionalKey(Schema.Struct({ reason: Schema.String, until: Schema.Number })),
   /** What the parent is told first of where it runs (a lowered effort, a latch), as data for a kernel cell's handle. */
   note: Schema.optionalKey(Schema.String),
   /** The model it runs on, when the guard chose one. */
@@ -1265,6 +1267,9 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
               const output = result.output
               if (!isObject(output) || !Predicate.isString(output.sessionID)) return Effect.succeed(result)
               const child = output.sessionID
+              // The host answered an external agent's start held (its plugin held it: the Sabbath, its quota, its cap):
+              // a latched start, its reason and opening time as the host said them; an owner read would say it runs.
+              if (output.status === "held") return Effect.succeed({ ...result, metadata: { ...result.metadata, sessionID: child, status: "held" } })
               return startObservation(ctx, child).pipe(Effect.map(({ standalone, answer }) => {
                 if (standalone) return result
                 const witnessed = launchResult(child, answer)

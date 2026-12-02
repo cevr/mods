@@ -174,6 +174,15 @@ const Latch = Schema.Struct({
   recheckAt: Schema.optionalKey(Schema.Finite),
 })
 const decodeLatch = Schema.decodeUnknownOption(Latch)
+/** A start the host answered held: an external agent's plugin held it (the Sabbath, its quota, its cap) until `until`. */
+const HostHeld = Schema.Struct({ reason: Schema.String, until: Schema.Finite })
+const decodeHostHeld = Schema.decodeUnknownOption(HostHeld)
+
+/** A held start's observation: it waits, unsent, for its hold; it runs by itself once the hold opens. */
+const heldOf = (raw: Json, child: string): Observation => {
+  const held = Option.getOrElse(decodeHostHeld(raw), () => HostHeld.make({ reason: "held by its agent", until: 0 }))
+  return { version: 1, child, phase: Phase.cases.Held.make(held) }
+}
 
 const latchOf = (raw: Json, child: string): Observation => {
   const latch = Option.getOrElse(decodeLatch(raw), () => Latch.make({}))
@@ -200,6 +209,7 @@ export const runSubagent = (input: Json, call: CallTool): Promise<SubagentHandle
       Option.flatMap(readLaunchStatus(started.status), (status) => {
         switch (status) {
           case "latched": return Option.some(latchOf(started.latch, child))
+          case "held": return Option.some(heldOf(started.held, child))
           case "checking":
           case "unknown": return Option.some(unknown(child))
           case "running":

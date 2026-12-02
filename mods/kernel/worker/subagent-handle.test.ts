@@ -49,6 +49,16 @@ test("the launch decoder reads a structured latch without extending the old stat
   })),
 )
 
+test("a start the host answered held (an external agent's plugin held it) is a held start: its reason and opening time, never a failure", () =>
+  Effect.runPromise(Effect.gen(function* () {
+    const handle = yield* Effect.promise(() => runSubagent({ ...ask, agent: "agy" }, () =>
+      Effect.runPromise(Effect.succeed({ sessionID: "ses_c", status: "held", held: { reason: "4 agy workers already run; this one starts when one ends.", until: 900 }, output: "The subagent is held" })),
+    ))
+    expect(handle.state).toBe("running")
+    expect(handle.observation?.phase).toEqual(Phase.cases.Held.make({ reason: "4 agy workers already run; this one starts when one ends.", until: 900 }))
+  })),
+)
+
 const orders = [
   [0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0],
 ]
