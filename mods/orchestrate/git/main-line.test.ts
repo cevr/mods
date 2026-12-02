@@ -68,7 +68,7 @@ mainLineLaws(
 
 describe("git's MainLine.mergeCandidate", () => {
   effectTest(
-    "merges lane heads from separate checkouts onto base and fails cleanly on conflict",
+    "merges lane heads from separate checkouts onto base (one lane fast-forwards), moves a lane to the candidate, and fails cleanly on conflict",
     Effect.gen(function* () {
       const held = yield* Effect.acquireRelease(
         Effect.sync(() => scratch("merge-cand-")),
@@ -107,6 +107,14 @@ describe("git's MainLine.mergeCandidate", () => {
       expect(mergedHead).not.toBe(baseSha)
       expect(git(verifyOk, ["show", "HEAD:a.txt"])).toBe("from a")
       expect(git(verifyOk, ["show", "HEAD:b.txt"])).toBe("from b")
+      // A land moves a lane, fast-forward only, to the candidate its batch accepted: main then fast-forwards to it.
+      expect(yield* main.advance(laneA.path, verifyOk, mergedHead)).toBe(true)
+      expect(git(laneA.path, ["rev-parse", "HEAD"])).toBe(mergedHead)
+      // One lane over its base fast-forwards: the candidate is the lane head itself, the commit its land pushes.
+      const verifyOne = `${held.path}/verify-one`
+      spawnSync(["git", "clone", "-q", baseRepo, verifyOne], { env: ENV, stdin: "ignore", stdout: "ignore", stderr: "ignore" })
+      git(verifyOne, ["checkout", "-q", "--detach", baseSha])
+      expect(yield* main.mergeCandidate(verifyOne, baseSha, [{ unit: "b", path: laneB.path, head: laneB.head, branch: laneB.branch }])).toBe(laneB.head)
 
       const laneC = yield* makeLane("lane-c", "feat/c", "shared.txt", "from c\n")
       const laneD = yield* makeLane("lane-d", "feat/d", "shared.txt", "from d\n")

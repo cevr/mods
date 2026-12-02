@@ -62,7 +62,10 @@ const defaultCandidateMerge: CandidateMerger = (_verifyCheckout, base, units) =>
       .join("")
   })
 
-export const layer = (world: World, refs: Refs = () => Option.none(), mergeCandidate: CandidateMerger = defaultCandidateMerge) =>
+/** Optional hook for a land moving a lane to its batch's candidate in memory tests; by default no lane moves. */
+export type Advancer = (lane: string, from: string, head: string) => Effect.Effect<boolean>
+
+export const layer = (world: World, refs: Refs = () => Option.none(), mergeCandidate: CandidateMerger = defaultCandidateMerge, advance: Advancer = () => Effect.succeed(false)) =>
   Layer.succeed(
     MainLine,
     MainLine.of({
@@ -116,5 +119,6 @@ export const layer = (world: World, refs: Refs = () => Option.none(), mergeCandi
           ),
         ),
       mergeCandidate,
+      advance,
     }),
   )

@@ -166,6 +166,7 @@ export interface OrchestrateDoubles {
   readonly mainLine?: MainLineTest.World
   readonly refs?: MainLineTest.Refs
   readonly mergeCandidate?: MainLineTest.CandidateMerger
+  readonly advance?: MainLineTest.Advancer
   /** The runs' files (memory/run-files.ts); none by default. */
   readonly files?: RunFilesTest.Files
   /** The lanes' heads against the default branch, their activity and the processes in them (memory/work-git.ts); all on main by default. */
@@ -209,7 +210,7 @@ export const orchestrate = (doubles: OrchestrateDoubles = {}, record?: RecordLay
       SkillTest.skill({ history: [] }),
       SkillTest.records({ seen: new Map() }),
       FleetTest.layer(doubles.fleet ?? []),
-      MainLineTest.layer(doubles.mainLine ?? (() => Option.none()), doubles.refs, doubles.mergeCandidate),
+      MainLineTest.layer(doubles.mainLine ?? (() => Option.none()), doubles.refs, doubles.mergeCandidate, doubles.advance),
       RunFilesTest.layer(doubles.files ?? new Map()),
       WorkGitTest.layer(doubles.workGit ?? WorkGitTest.world()),
     ),

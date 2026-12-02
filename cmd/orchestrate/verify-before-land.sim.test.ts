@@ -141,6 +141,10 @@ seeded("acceptance law: implement → verify → land (candidate verify, changes
     expect(landed.error).toBe(false)
     expect(mergedSince(run, beforeOk)).toEqual(["feat/u"])
     expect(run.logs.get("u")).toEqual({ state: "merged", round: 2 })
+    // The land pushed exactly what was verified: main fast-forwarded to the batch's candidate, its Head: line.
+    const candidate2 = run.candidateMerges[1]?.head ?? ""
+    expect(run.files.get(batch2Path)?.text ?? "").toContain(`Head: ${candidate2}`)
+    expect(run.memory.main.line().at(-1)?.sha).toBe(candidate2)
     expect(run.fleet.length).toBe(1)
 
     // 6. Start planner p r1 (on worker or agy): no lane, log transition, verify, or land gate is created for p.

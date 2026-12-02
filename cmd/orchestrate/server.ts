@@ -1495,8 +1495,8 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
           const accepted = yield* acceptedOf(tables, listed)
           const resolved = Tools.resolveVerify(input, tables, listed.rifts, listed.workrift, accepted)
           if ("refused" in resolved) return yield* failWith(resolved.refused)
-          if ("nothing" in resolved) return resolved.nothing
-          if ("rawBatch" in resolved) return yield* verifyBatch(resolved.rawBatch, input, sessionID)
+          if ("nothing" in resolved) return { text: resolved.nothing, pushed: {} }
+          if ("rawBatch" in resolved) return { text: yield* verifyBatch(resolved.rawBatch, input, sessionID), pushed: {} }
           const tip = yield* mainLine.tip(checkout, asked)
           if (Option.isNone(tip))
             return yield* failWith(
@@ -1533,8 +1533,44 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
           yield* Effect.forEach(Option.toArray(file), (path) => runFiles.write(path, Tools.candidateBatchText(batch)), { discard: true }).pipe(
             Effect.catchTag("RunFileUnwritten", (unwritten) => failWith(`orchestrate: verify ${name}: the batch file ${unwritten.path} could not be written: ${unwritten.message}`)),
           )
-          return Tools.candidateVerifyAnswer(batch, file, { ...lane, head: candidateHead }, made, Option.match(asked, { onNone: () => "origin" as const, onSome: () => "given" as const }))
+          // Its metadata names the batch and the units it covers: the dock shows the batch's verifier on those units' rows.
+          return {
+            text: Tools.candidateVerifyAnswer(batch, file, { ...lane, head: candidateHead }, made, Option.match(asked, { onNone: () => "origin" as const, onSome: () => "given" as const })),
+            pushed: { batch: name, units: batchUnits.map((each) => each.unit) },
+          }
         })
+
+      /**
+       * Before a land: each lane whose accepted batch built a merge candidate (main moved under the lane, or the batch
+       * held several units) moves forward to that candidate, so the land fast-forwards main to the very commit the
+       * verifier accepted. Refused, naming verify, when main moved since the batch was built or the candidate is gone.
+       */
+      const toCandidates = (rifts: ReadonlyArray<{ readonly path: string; readonly unit: string }>, lanes: ReadonlyArray<Tools.Lane>, accepted: ReadonlyMap<string, Tools.AcceptedVerdict>) =>
+        Effect.forEach(
+          rifts.flatMap((rift) =>
+            Option.toArray(
+              Option.flatMap(Option.fromUndefinedOr(accepted.get(rift.unit)), (verdict) =>
+                Option.map(
+                  Option.filter(
+                    Option.all({ candidate: verdict.candidate, lane: Arr.findFirst(lanes, (lane) => lane.path === rift.path) }),
+                    ({ candidate, lane }) => !Tools.headMatches(candidate.head, lane.head),
+                  ),
+                  ({ candidate, lane }) => ({ unit: rift.unit, lane, candidate, batch: verdict.batch }),
+                ),
+              ),
+            ),
+          ),
+          (move) =>
+            Effect.gen(function* () {
+              const tip = yield* mainLine.tip(checkout, Option.none())
+              if (!Option.exists(tip, (main) => Tools.headMatches(move.candidate.base, main.head)))
+                return yield* failWith(Tools.movedMainRefusal(move.unit, move.batch, move.candidate.base, Option.map(tip, (main) => main.head)))
+              const from = Arr.findFirst(lanes, (lane) => lane.path !== move.lane.path && Tools.headMatches(move.candidate.head, lane.head))
+              const advanced = yield* Option.match(from, { onNone: () => Effect.succeed(false), onSome: (verify) => mainLine.advance(move.lane.path, verify.path, move.candidate.head) })
+              if (!advanced) return yield* failWith(Tools.candidateGoneRefusal(move.unit, move.batch, move.candidate.head))
+            }),
+          { discard: true },
+        )
 
       /**
        * A land: the units resolved to their Rifts from the run tables and the Rift list, landed by the rift plugin's
@@ -1550,6 +1586,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
           if ("refused" in resolved) return yield* failWith(resolved.refused)
           if ("nothing" in resolved) return { text: resolved.nothing, pushed: {} }
           const rifts = resolved.rifts.map((rift) => ({ path: rift.path, unit: rift.unit }))
+          yield* toCandidates(rifts, listed.rifts, accepted)
           const dirs = yield* Effect.forEach(rifts, (rift) => unitDirOf(rift.unit, tables))
           const landed = yield* riftRpc()
             .land({ sessionID, rifts })
@@ -1731,7 +1768,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
                     Effect.map((text) => ({ text, pushed: {} })),
                   ),
                 ),
-                Match.when("verify", () => Effect.map(verify(input, context.sessionID), (text) => ({ text, pushed: {} }))),
+                Match.when("verify", () => verify(input, context.sessionID)),
                 Match.when("land", () => land(input, context.sessionID)),
                 Match.exhaustive,
               )

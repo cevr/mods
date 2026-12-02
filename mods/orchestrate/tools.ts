@@ -418,6 +418,14 @@ export type Resolved = { readonly rifts: ReadonlyArray<UnitRift>; readonly warni
 export const unverifiedRefusal = (units: ReadonlyArray<string>): string =>
   `orchestrate: cannot land ${units.join(", ")}: no accepted verdict at the current lane head. Verify first: ${verifyUnitsCallOf(units)}.`
 
+/** A land refused because main moved since the unit's batch built its candidate: the candidate no longer fast-forwards. */
+export const movedMainRefusal = (unit: string, batch: string, base: string, tip: Option.Option<string>): string =>
+  `orchestrate: cannot land ${unit}: main moved since ${batch} was verified (built on ${base.slice(0, 7)}, main is ${Option.match(tip, { onNone: () => "unread", onSome: (head) => head.slice(0, 7) })}), so its candidate no longer fast-forwards. Verify again: ${verifyUnitsCallOf([unit])}.`
+
+/** A land refused because the candidate its batch accepted is in no checkout any more, or the lane would not move to it. */
+export const candidateGoneRefusal = (unit: string, batch: string, head: string): string =>
+  `orchestrate: cannot land ${unit}: the candidate ${head.slice(0, 7)} that ${batch} accepted is in no verify checkout, or ${unit}'s lane does not fast-forward to it. Verify again: ${verifyUnitsCallOf([unit])}.`
+
 /** What a land with no units answers when no unit is awaiting verify or accepted with a lane. */
 export const nothingToLand = (runs: ReadonlyArray<Run>): string =>
   `orchestrate: no unit has an accepted verdict at its current lane head, so nothing landed. Verify units first: ${VERIFY_CALL}.${Arr.match(unitsIn(runs, "verify"), { onEmpty: () => "", onNonEmpty: (waiting) => ` In verify with no lane or two: ${waiting.join(", ")}.` })}`
@@ -862,6 +870,14 @@ export interface AcceptedVerdict {
   readonly unit: string
   readonly head: string
   readonly at: number
+  /** The batch's candidate (its `Head:`) and the main it was built on (its `Base:`): what a land pushes, when known. */
+  readonly candidate: Option.Option<Candidate>
+}
+
+/** A candidate batch's commit (`Head:`) and the main it merged the units onto (`Base:`). */
+export interface Candidate {
+  readonly head: string
+  readonly base: string
 }
 
 /** One verdict observation for a unit (from a batch's findings or a unit's own findings file). */
@@ -873,7 +889,16 @@ export interface UnitVerdictSeen {
   readonly head: Option.Option<string>
   readonly verdict: string
   readonly at: number
+  /** The batch's candidate, for a candidate batch (none for a unit's own findings). */
+  readonly candidate?: Candidate
 }
+
+/** A candidate batch's `Base:` and `Head:` lines, when it has both. */
+const candidateOf = (batchText: string): Option.Option<Candidate> =>
+  Option.all({
+    base: Option.fromNullishOr(/^Base: ([0-9a-f]{7,40})$/m.exec(batchText)?.[1]),
+    head: Option.fromNullishOr(/^Head: ([0-9a-f]{7,40})$/m.exec(batchText)?.[1]),
+  })
 
 /** Extracts each unit's verdict observation from one (batch file, findings file) pair. */
 export const verdictsInBatch = (batchFile: string, batchText: string, findingsFile: string, findingsText: string, at: number): ReadonlyArray<UnitVerdictSeen> => {
@@ -881,19 +906,20 @@ export const verdictsInBatch = (batchFile: string, batchText: string, findingsFi
   if (listed.length === 0) return []
   const batch = baseOf(batchFile).replace(/\.md$/, "")
   const rows = findingsRowsOf(findingsText)
+  const candidate = Option.match(candidateOf(batchText), { onNone: () => ({}), onSome: (found) => ({ candidate: found }) })
   if (rows.length > 0) {
     return listed.flatMap((entry) =>
       Option.toArray(
         Option.map(
           Arr.findFirst(rows, (row) => row.unit === entry.unit),
-          (row): UnitVerdictSeen => ({ batch, batchFile, findingsFile, unit: entry.unit, head: Option.some(entry.head), verdict: row.verdict, at }),
+          (row): UnitVerdictSeen => ({ batch, batchFile, findingsFile, unit: entry.unit, head: Option.some(entry.head), verdict: row.verdict, at, ...candidate }),
         ),
       ),
     )
   }
   return Option.match(findingsVerdictOf(findingsText), {
     onNone: (): ReadonlyArray<UnitVerdictSeen> => [],
-    onSome: (verdict) => listed.map((entry): UnitVerdictSeen => ({ batch, batchFile, findingsFile, unit: entry.unit, head: Option.some(entry.head), verdict, at })),
+    onSome: (verdict) => listed.map((entry): UnitVerdictSeen => ({ batch, batchFile, findingsFile, unit: entry.unit, head: Option.some(entry.head), verdict, at, ...candidate })),
   })
 }
 
@@ -902,8 +928,10 @@ export const verdictsInBatch = (batchFile: string, batchText: string, findingsFi
  */
 export const acceptedVerdictAt = (verdicts: ReadonlyArray<UnitVerdictSeen>, unit: string, head: string): Option.Option<AcceptedVerdict> => {
   const ours = verdicts.filter((each) => each.unit === unit)
+  // A land moves the lane to its batch's candidate before it pushes: the verdict holds at either head.
+  const atCandidate = (each: UnitVerdictSeen) => Option.exists(Option.fromUndefinedOr(each.candidate), (candidate) => headMatches(candidate.head, head))
   const newest = Arr.reduce(
-    ours.filter((each) => each.verdict === "accepted" && Option.exists(each.head, (recorded) => headMatches(recorded, head))),
+    ours.filter((each) => each.verdict === "accepted" && (Option.exists(each.head, (recorded) => headMatches(recorded, head)) || atCandidate(each))),
     Option.none<UnitVerdictSeen>(),
     (best, each) => Option.orElse(Option.filter(best, (found) => found.at >= each.at), () => Option.some(each)),
   )
@@ -919,8 +947,9 @@ export const acceptedVerdictAt = (verdicts: ReadonlyArray<UnitVerdictSeen>, unit
       batchFile: found.batchFile,
       findingsFile: found.findingsFile,
       unit: found.unit,
-      head: recorded,
+      head: Option.getOrElse(Option.liftPredicate(head, () => atCandidate(found)), () => recorded),
       at: found.at,
+      candidate: Option.fromUndefinedOr(found.candidate),
     }))
   })
 }

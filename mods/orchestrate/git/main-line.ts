@@ -94,7 +94,9 @@ export const layer = Layer.succeed(
           "user.email=orchestrate@local",
           "merge",
           "--no-edit",
-          "--no-ff",
+          // A unit whose lane already holds the base fast-forwards: the candidate is then its own lane head, the
+          // very commit its land pushes.
+          "--ff",
           resolved.value,
         ])
         if (Option.isNone(merged) || merged.value.code !== 0) {
@@ -112,6 +114,11 @@ export const layer = Layer.succeed(
       }
       const head = yield* commitAt(verifyCheckout, "HEAD")
       return Option.getOrElse(head, () => base)
+    }),
+    advance: Effect.fn("MainLine.advance")(function* (lane: string, from: string, head: string) {
+      if (Option.isNone(yield* commitAt(lane, head))) yield* run(lane, ["fetch", "--no-tags", from, "HEAD"])
+      yield* run(lane, ["merge", "--ff-only", "--quiet", head])
+      return Option.exists(yield* commitAt(lane, "HEAD"), (at) => at === head)
     }),
   }),
 )

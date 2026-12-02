@@ -248,7 +248,7 @@ const acceptedMapOf = (entries: ReadonlyArray<readonly [string, Lane]>): Readonl
   new Map(
     entries.map(([unit, lane]) => [
       unit,
-      { batch: `batch-${unit}`, batchFile: `/run/verify-${unit}/batch-${unit}.md`, findingsFile: `/run/verify-${unit}/batch-${unit}-findings.md`, unit, head: lane.head, at: NOW },
+      { batch: `batch-${unit}`, batchFile: `/run/verify-${unit}/batch-${unit}.md`, findingsFile: `/run/verify-${unit}/batch-${unit}-findings.md`, unit, head: lane.head, at: NOW, candidate: Option.none() },
     ]),
   )
 
@@ -706,7 +706,7 @@ describe("a land", () => {
       refused: unverifiedRefusal(["beta"]),
     })
     const stale: ReadonlyMap<string, AcceptedVerdict> = new Map([
-      ["alpha", { batch: "batch-alpha", batchFile: "/run/batch-alpha.md", findingsFile: "/run/batch-alpha-findings.md", unit: "alpha", head: "deadbee", at: NOW }],
+      ["alpha", { batch: "batch-alpha", batchFile: "/run/batch-alpha.md", findingsFile: "/run/batch-alpha-findings.md", unit: "alpha", head: "deadbee", at: NOW, candidate: Option.none() }],
     ])
     expect(resolveLand({ action: "land", units: ["alpha"] }, runs, [alpha], false, stale)).toEqual({
       refused: unverifiedRefusal(["alpha"]),

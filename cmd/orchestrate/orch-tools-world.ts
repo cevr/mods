@@ -113,11 +113,25 @@ const requestHeadOf = (files: MemoryRunFiles.Files, unit: string): Option.Option
  */
 export const laneHeadOf = (files: MemoryRunFiles.Files, unit: string): string => Option.getOrElse(requestHeadOf(files, unit), () => shaFor(`lane ${unit}`))
 
-const mainLineOf = (landing: MemoryLanding.World, files: MemoryRunFiles.Files, earlier: number, fastForward: ReadonlyArray<string>) => {
+const mainLineOf = (landing: MemoryLanding.World, files: MemoryRunFiles.Files, earlier: number, fastForward: ReadonlyArray<string>, advanced: ReadonlyMap<string, string>) => {
   const line: Array<MemoryMainLine.Entry> = [{ sha: shaFor("root"), subject: "root", merged: [] }]
   // The merges main held before the run: no unit of the run is in them.
   for (let n = 1; n <= earlier; n += 1) line.push({ sha: shaFor(`earlier ${n}`), subject: `Merge branch 'feat/earlier-${n}'`, merged: [shaFor(`earlier tip ${n}`)] })
   const pushes: Array<string> = []
+  const unitOf = (branch: string) => branch.split("/").at(-1) ?? branch
+  /** What a land of `branch` puts on the line: its own commits (fast-forward), its batch's candidate, else a merge. */
+  const entriesOf = (branch: string): ReadonlyArray<MemoryMainLine.Entry> => {
+    const heads = headOf(branch)
+    if (fastForward.includes(unitOf(branch)) && heads.length > 0)
+      return [{ sha: shaFor(`commit ${line.length} ${branch}`), subject: `feat: ${branch}`, merged: [] }, ...heads.map((sha) => ({ sha, subject: `test: ${branch}`, merged: [] }))]
+    // A merge takes in the lane's head, as git's does the branch it merges; a lane a land moved to its batch's
+    // candidate fast-forwards main to that very commit instead (once for a batch's lanes).
+    const merge = (): ReadonlyArray<MemoryMainLine.Entry> => [{ sha: shaFor(`merge ${line.length} ${branch}`), subject: `Merge branch '${branch}'`, merged: [laneHeadOf(files, unitOf(branch))] }]
+    return Option.match(Option.fromUndefinedOr(advanced.get(unitOf(branch))), {
+      onNone: merge,
+      onSome: (candidate) => Arr.filter([{ sha: candidate, subject: `Merge candidate for '${branch}'`, merged: [laneHeadOf(files, unitOf(branch))] }], (entry) => line.at(-1)?.sha !== entry.sha),
+    })
+  }
   const read = { steps: 0, pending: Arr.empty<string>() }
   /** The newest request head of the unit a branch is named for (its last segment). */
   const headOf = (branch: string): ReadonlyArray<string> => Option.toArray(requestHeadOf(files, branch.split("/").at(-1) ?? branch))
@@ -126,13 +140,7 @@ const mainLineOf = (landing: MemoryLanding.World, files: MemoryRunFiles.Files, e
       if (step.startsWith("start ")) read.pending = []
       if (step.startsWith("merge ")) read.pending.push(step.slice("merge ".length))
       if (step.startsWith("push ") && read.pending.length > 0) {
-        for (const branch of read.pending) {
-          const heads = headOf(branch)
-          const fast = fastForward.includes(branch.split("/").at(-1) ?? branch) && heads.length > 0
-          if (fast) line.push({ sha: shaFor(`commit ${line.length} ${branch}`), subject: `feat: ${branch}`, merged: [] }, ...heads.map((sha) => ({ sha, subject: `test: ${branch}`, merged: [] })))
-          // A merge takes in the lane's head, as git's does the branch it merges.
-          else line.push({ sha: shaFor(`merge ${line.length} ${branch}`), subject: `Merge branch '${branch}'`, merged: [laneHeadOf(files, branch.split("/").at(-1) ?? branch)] })
-        }
+        for (const branch of read.pending) line.push(...entriesOf(branch))
         pushes.push(line.at(-1)?.sha ?? "")
         read.pending = []
       }
@@ -160,11 +168,13 @@ const headed = (lanes: Map<string, Workspace>, files: MemoryRunFiles.Files): Map
 
 /** The memory world under every work plugin copy: the two warm sources, their Rifts, the landing, the debts. */
 const riftWorldOf = (files: MemoryRunFiles.Files, earlier: number, fastForward: ReadonlyArray<string>) => {
+  // Each unit a land moved to its batch's candidate (MainLine.advance), by unit: the commit its push fast-forwards to.
+  const advanced = new Map<string, string>()
   const landing = MemoryLanding.world({
     [WORK]: MemoryLanding.config("main", "bun run gate", "bun run accept"),
     [PLAIN]: MemoryLanding.config("main", "bun run gate", "bun run accept"),
   })
-  const main = mainLineOf(landing, files, earlier, fastForward)
+  const main = mainLineOf(landing, files, earlier, fastForward, advanced)
   // A push answers its last merge's commit, as the line holds it.
   landing.headOf = (push) => {
     main.line()
@@ -183,7 +193,7 @@ const riftWorldOf = (files: MemoryRunFiles.Files, earlier: number, fastForward: 
         ),
       ),
   }
-  return { rifts, landing, debts: MemoryDebts.world(), main }
+  return { rifts, landing, debts: MemoryDebts.world(), main, advanced }
 }
 
 /** A tool's answer: its text, and whether it failed (a refusal, or the tool's own failure). */
@@ -316,6 +326,12 @@ export const boot = Effect.fn("OrchTools.boot")(function* (seed: number, orchest
         MemoryRifts.change(memory.rifts, verifyCheckout, (workspace) => ({ ...workspace, head: candidateHead }))
         candidateMerges.push({ checkout: verifyCheckout, base, units: units.map((u) => ({ unit: u.unit, head: u.head })), head: candidateHead })
         return candidateHead
+      }),
+    advance: (lane, _from, head) =>
+      Effect.sync(() => {
+        MemoryRifts.change(memory.rifts, lane, (workspace) => ({ ...workspace, head }))
+        memory.advanced.set(lane.split("/").at(-1) ?? lane, head)
+        return true
       }),
     unitLogs: {
       find: ({ unit }) => Effect.succeed(`${RUN_DIR}/${unit}`),
