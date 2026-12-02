@@ -140,8 +140,11 @@ export class Spool extends Context.Service<
     readonly discard: (id: ReviewId, series: Option.Option<ReviewId>) => Effect.Effect<void, SpoolFailed>
     /** The review and series folders directly under the spool's `reviews/`, `series/` and `leaf-data/` whose names are review ids; nothing else. */
     readonly folders: Effect.Effect<ReadonlyArray<Folder>, SpoolFailed>
-    /** Removes a folder `folders` listed: a review's, or a series' plan and Leaf's data; nothing there is no failure. */
-    readonly forget: (folder: Folder) => Effect.Effect<void, SpoolFailed>
+    /**
+     * Removes a folder `folders` listed: a review's, or a series' plan and Leaf's data; nothing there is no failure.
+     * Whether this call removed something: of several locations forgetting one folder at once, only one did.
+     */
+    readonly forget: (folder: Folder) => Effect.Effect<boolean, SpoolFailed>
     /** A signal each time something in the spool may have changed. */
     readonly changes: Stream.Stream<unknown>
   }

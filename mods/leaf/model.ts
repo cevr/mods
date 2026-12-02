@@ -721,8 +721,11 @@ export const layerNotifying = (wake: Effect.Effect<void>) => Layer.effect(
                   const due = each.modifiedAt + ORPHAN_GRACE_MS
                   if (!orphan) return Effect.succeed(Option.none<number>())
                   if (now < due) return Effect.succeed(Option.some(due))
+                  // Another location's pass may forget it at the same moment: only the pass that removed it reports it.
                   return spool.forget(each).pipe(
-                    Effect.andThen(Effect.logWarning("leaf: removed a spool folder no record names").pipe(Effect.annotateLogs({ kind: each.kind, id: each.id }))),
+                    Effect.tap((removed) =>
+                      Effect.when(Effect.logWarning("leaf: removed a spool folder no record names").pipe(Effect.annotateLogs({ kind: each.kind, id: each.id })), Effect.succeed(removed)),
+                    ),
                     Effect.as(Option.none<number>()),
                   )
                 }),
