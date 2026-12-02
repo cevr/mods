@@ -174,7 +174,9 @@ const implementHeld = (m: Machine, unit: string, path: string, round: number) =>
 const batchOf = (said: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
-    const file = Option.getOrElse(Option.fromNullishOr(/Batch file written: (\S+\.md)\./.exec(said)?.[1]), () => "")
+    const found = Option.fromNullishOr(/Batch file written: (\S+\.md)\./.exec(said)?.[1])
+    if (Option.isNone(found)) return yield* new ScenarioFailed({ step: "verify", reason: `no batch file in the verify answer: ${said.slice(0, 1500)}` })
+    const file = found.value
     const text = yield* fs.readFileString(file).pipe(Effect.orElseSucceed(() => ""))
     return {
       file,
@@ -279,7 +281,7 @@ export const verifyDock: Scenario = {
     const i2 = yield* implementHeld(m, "u", u, 2)
     yield* frame("implementor r2 working", ["u"], "implement")
     yield* release(m, i2.tag)
-    yield* waitLog(m, "u", /→ verify r2\b/)
+    checks.push([(yield* waitLog(m, "u", /→ verify r2\b/)).held, "the implementor's r2 hand-back moves u to verify r2"])
     const b2 = yield* batchOf(yield* orch(m, { action: "verify", units: ["u"] }))
     const v2 = yield* verifyHeld(m, b2, [{ unit: "u", round: 2 }], "accepted")
     yield* frame(`verifier of ${b2.name} (accepted) working`, ["u"], "verify")
