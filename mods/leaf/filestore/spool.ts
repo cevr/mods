@@ -31,7 +31,7 @@
 // planted at that name is never followed) and renamed into place, so a reader
 // sees all of it or none. The launcher (`cmd/leaf/open.ts`) reaches the same
 // files through `folder` and `Launch`.
-import { Array as Arr, Clock, Config, Effect, FileSystem, Layer, Match, Option, Path, Schema, Stream } from "effect"
+import { Array as Arr, Clock, Config, Effect, FileSystem, Layer, Match, Option, Path, Schema, Semaphore, Stream } from "effect"
 import type { PlatformError } from "effect/PlatformError"
 import { RESULT_MAX_BYTES } from "../result.ts"
 import { Generation, Kind, ReviewId } from "../review.ts"
@@ -98,6 +98,9 @@ export const layout = (path: Path.Path, rootDir: string, id: ReviewId, series: R
 
 export const isNotFound = (error: PlatformError) => error.reason._tag === "NotFound"
 
+/** A folder another load of the plugin made first: OpenCode starts one load per location, several at once. */
+const isAlreadyExists = (error: PlatformError) => error.reason._tag === "AlreadyExists"
+
 /** Something below the root that is not what the spool made: a link, a file where a folder goes, a name that is no id. */
 export class Unsafe extends Schema.TaggedError<Unsafe>()("Unsafe", { reason: Schema.String }) {}
 
@@ -110,14 +113,20 @@ export const SERIES = (series: ReviewId) => ["series", series] as const
 export const DATA = (series: ReviewId) => ["leaf-data", series] as const
 export const STAGING = (id: ReviewId, generation: Generation) => ["reviews", id, generation] as const
 
-/** One step: `dir` must be a real directory, not a link; `make` creates it when absent. Made private on the way. */
+/**
+ * One step: `dir` must be a real directory, not a link; `make` creates it when absent, and one another load made
+ * between the look and the make is as good (then looked at again, so a link planted there is still refused). Made
+ * private on the way; one removed meanwhile (another location's pass) is absent.
+ */
 const step = (fs: FileSystem.FileSystem, dir: string, make: { readonly recursive: boolean } | false) =>
   fs.lstat(dir).pipe(
     Effect.map(Option.some),
     Effect.catchIf(isNotFound, () =>
       Match.value(make).pipe(
         Match.when(false, () => Effect.succeedNone),
-        Match.orElse((how) => fs.makeDirectory(dir, { recursive: how.recursive, mode: 0o700 }).pipe(Effect.andThen(fs.lstat(dir)), Effect.map(Option.some))),
+        Match.orElse((how) =>
+          fs.makeDirectory(dir, { recursive: how.recursive, mode: 0o700 }).pipe(Effect.catchIf(isAlreadyExists, () => Effect.void), Effect.andThen(fs.lstat(dir)), Effect.map(Option.some)),
+        ),
       ),
     ),
     Effect.flatMap(
@@ -125,7 +134,7 @@ const step = (fs: FileSystem.FileSystem, dir: string, make: { readonly recursive
         onNone: () => Effect.succeedNone,
         onSome: (info) =>
           Match.value(info.type).pipe(
-            Match.when("Directory", () => fs.chmod(dir, 0o700).pipe(Effect.as(Option.some(dir)))),
+            Match.when("Directory", () => fs.chmod(dir, 0o700).pipe(Effect.as(Option.some(dir)), Effect.catchIf(isNotFound, () => Effect.succeedNone))),
             Match.orElse((type) => Effect.fail(new Unsafe({ reason: `${dir} is a ${type}, not the spool's folder` }))),
           ),
       }),
@@ -296,6 +305,14 @@ const made = (fs: FileSystem.FileSystem, path: Path.Path, at: Anchor, names: Rea
     Option.match({ onNone: () => Effect.fail(new Unsafe({ reason: `${names.join("/")} vanished while it was made` })), onSome: Effect.succeed }),
   )
 
+/**
+ * The passes of every load of the plugin in this process forget one folder at a time. A server loads the plugin once
+ * per location, all in one process, and their passes may forget the same orphan at once: a series is two folders, so
+ * without this two passes could each win one of them and both report it. One at a time, the first removes both and the
+ * next finds nothing.
+ */
+const forgetting = Semaphore.makeUnsafe(1)
+
 /** The spool configured at `rootDir`, on the host's files: its root opened once, as `anchor` says. */
 export const layerAt = (rootDir: string) =>
   Layer.effect(
@@ -323,9 +340,27 @@ export const layerAt = (rootDir: string) =>
           yield* writeWhole(fs, path, review, "launch.json", encoder.encode(encodeLaunch(launch)))
         }).pipe(Effect.mapError(failed(`staging ${staging.id}`)))
 
-      /** Removes the folder `names` when it is there: reached step by step, so a link on the way refuses it. */
+      /**
+       * Removes the folder `names` when it is there: reached step by step, so a link on the way refuses it. Another
+       * location's pass may forget the same folder at the same time, so the folder is first renamed, whole and at once,
+       * into a fresh private folder beside it (a name no listing reads): one pass wins it and removes it alone; a pass
+       * that finds it gone already has nothing to do.
+       */
       const removeFolder = (names: ReadonlyArray<string>) =>
-        folder(fs, path, at, names, false).pipe(Effect.flatMap(Option.match({ onNone: () => Effect.void, onSome: (dir) => fs.remove(dir, { recursive: true }) })))
+        folder(fs, path, at, names, false).pipe(
+          Effect.flatMap(
+            Option.match({
+              onNone: () => Effect.succeed(false),
+              onSome: (dir) =>
+                Effect.acquireUseRelease(
+                  fs.makeTempDirectory({ directory: path.dirname(dir), prefix: ".gone-" }),
+                  (gone) => fs.rename(dir, path.join(gone, "folder")).pipe(Effect.as(true), Effect.catchIf(isNotFound, () => Effect.succeed(false))),
+                  // A folder left behind is never listed (no review id names it), so a failed remove harms nothing.
+                  (gone) => fs.remove(gone, { recursive: true }).pipe(Effect.exit, Effect.asVoid),
+                ),
+            }),
+          ),
+        )
 
       const decodeId = Schema.decodeUnknownOption(ReviewId)
       /**
@@ -376,7 +411,8 @@ export const layerAt = (rootDir: string) =>
         forget: (each) =>
           Match.value(each.kind).pipe(
             Match.when("review", () => removeFolder(REVIEWS(each.id))),
-            Match.orElse(() => removeFolder(SERIES(each.id)).pipe(Effect.andThen(removeFolder(DATA(each.id))))),
+            Match.orElse(() => Effect.zipWith(removeFolder(SERIES(each.id)), removeFolder(DATA(each.id)), (plan, data) => plan || data)),
+            forgetting.withPermits(1),
             Effect.mapError(failed(`forgetting ${each.kind} ${each.id}`)),
           ),
         discard: (id, series) =>
@@ -384,7 +420,7 @@ export const layerAt = (rootDir: string) =>
             yield* removeFolder(REVIEWS(id))
             yield* Option.match(series, {
               onNone: () => Effect.void,
-              onSome: (each) => removeFolder(SERIES(each)).pipe(Effect.andThen(removeFolder(DATA(each)))),
+              onSome: (each) => removeFolder(SERIES(each)).pipe(Effect.andThen(removeFolder(DATA(each))), Effect.asVoid),
             })
           }).pipe(Effect.mapError(failed(`discarding ${id}`))),
         staged: (id) =>
