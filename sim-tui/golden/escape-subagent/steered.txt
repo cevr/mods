@@ -35,6 +35,6 @@
  ↑ back to parent                                                                           gpt-sim-model
  ────────────────────────────────────────────────────────────────────────────────────────────────────────
  ◆ 1 subagent
- › Fix money parsing  ●──◆──○──○  build   gpt-sim-model  Reading the parser · 3s
+ › Fix money parsing  ●──◆──○──○  build   gpt-sim-model      3s  Reading the parser
 
  ✓ Server  ⦿ UI  Theme  Tools  Experiments

@@ -53,10 +53,10 @@ const STEPS: ReadonlyArray<{ readonly id: string; readonly name: string; readonl
   { id: "call_monitor", name: "monitor", input: { command: MONITOR, intervalSeconds: 1, until: "^READY$", note: "the service is up" } },
 ]
 
-/** The time the dock's Corpus HP row shows, as a Prime row ends: `· 12s`. */
+/** The time the dock's Corpus HP row shows, in its column before the status: `12s`. */
 const corpusTime = (frame: string) =>
   Option.fromNullishOr(panelOf(frame, []).rows.find((row) => row.includes("Corpus HP"))).pipe(
-    Option.flatMap((row) => Option.fromNullishOr(/ (\d+s)$/.exec(row)?.[1])),
+    Option.flatMap((row) => Option.fromNullishOr(/ (\d+s) {2}\S/.exec(row)?.[1])),
     Option.getOrElse(() => ""),
   )
 

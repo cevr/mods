@@ -153,8 +153,8 @@ seeded("a row per unit: its name, its track with its stage's diamond in its colu
     const rest = shots("rest")
     const routes = textOf(Option.getOrElse(rowOf(rest, "dock-routes"), () => []))
     const batch = textOf(Option.getOrElse(rowOf(rest, "batch-7"), () => []))
-    expect(routes).toMatch(/ dock-routes +●──◆──○──○ {2}build {2}×2 {2}gpt-sim-model {2}(running bun test|writing the law) · \d+s/)
-    expect(batch).toMatch(/ batch-7 +●──●──◆──○ {2}verify {5}gpt-sim-model {2}reading the batch · \d+s/)
+    expect(routes).toMatch(/ dock-routes +●──◆──○──○ {2}build {2}×2 {2}gpt-sim-model +\d+s {2}(running bun test|writing the law)/)
+    expect(batch).toMatch(/ batch-7 +●──●──◆──○ {2}verify {5}gpt-sim-model +\d+s {2}reading the batch/)
     expect(textOf(Option.getOrElse(rowOf(rest, "Explore parser 6"), () => []))).toMatch(/Explore parser 6 +●──◆──○──○ {2}build/)
     // The tracks share their columns, each stage's diamond on its stage's.
     const track = routes.indexOf("●")

@@ -44,7 +44,7 @@ const STARTED = "A worker is on it."
 const TITLE = "money worker"
 const WORKER = { id: "call_fix", description: "Fix money parsing", prompt: "Worker brief.", thought: "Check the money parser first." }
 // The model column (the sim's model, which keeps no name word, as its id) sits between the stage and the status.
-const ROW = /^ Fix money parsing  ●──◆──○──○  build   gpt-sim-model  /
+const ROW = /^ Fix money parsing  ●──◆──○──○  build   gpt-sim-model +\d+s  /
 
 const model: Model = ({ text: prompt, step }) => {
   // The worker thinks, then holds, so it runs throughout.
@@ -81,7 +81,7 @@ const play = (seed: number) => {
       const has = (shown: string) => (frame: ReadonlyArray<string>) => frame.join("\n").includes(shown)
       const running = has("◆ 1 subagent")
       // The row once it shows the worker's thought.
-      const row = has(`${WORKER.description}  ●──◆──○──○  build   gpt-sim-model  ${WORKER.thought} · `)
+      const row = (frame: ReadonlyArray<string>) => frame.some((line) => new RegExp(`${WORKER.description}  ●──◆──○──○  build   gpt-sim-model +\\d+s  `).test(line) && line.includes(WORKER.thought))
       // The sidebar titles the session in its own column, right of the transcript.
       const sidebar = (frame: ReadonlyArray<string>) => frame.some((line) => line.indexOf(TITLE) >= WIDE - SIDEBAR)
       yield* tui.type(ASK)
@@ -126,7 +126,7 @@ seeded("wide, with the sidebar open, the worker's row stays beneath the composer
   Effect.gen(function* () {
     const frames = yield* scenario(seed)
     for (const frame of [frames.wide, frames["wide-again"]])
-      expect(composer(frame)[1]?.trimEnd()).toMatch(new RegExp(`${ROW.source}Check the money parser first\\. · \\d+s$`))
+      expect(composer(frame)[1]?.trimEnd()).toMatch(new RegExp(`${ROW.source}Check the money parser first\\.$`))
   }),
 )
 
@@ -136,7 +136,7 @@ seeded("narrow, there is no sidebar and the worker's row is back under the count
     expect(yield* golden(frames, ["narrow"])).toEqual([])
     const shown = composer(frames.narrow)
     expect(shown[0]).toStartWith(" ◆ 1 subagent")
-    expect(shown[1]).toMatch(new RegExp(`${ROW.source}Check the money parser first\\. · \\d+s$`))
+    expect(shown[1]).toMatch(new RegExp(`${ROW.source}Check the money parser first\\.$`))
   }),
 )
 

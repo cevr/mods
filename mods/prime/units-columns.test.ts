@@ -7,7 +7,7 @@ import { Array as Arr, Option } from "effect"
 import { shownUnits, textOf, unitColumns, unitLine, unitsOf, type UnitSegment } from "./units.ts"
 
 const NOW = 10_000_000
-const STATUS: ReadonlyArray<UnitSegment["kind"]> = ["update", "wait", "time"]
+const STATUS: ReadonlyArray<UnitSegment["kind"]> = ["update", "wait"]
 
 /** Where each kind of segment starts on a line. */
 const startOf = (segments: ReadonlyArray<UnitSegment>, kinds: ReadonlyArray<UnitSegment["kind"]>) =>
@@ -63,7 +63,7 @@ const mix = (seed: number): ReadonlyArray<Row> => {
 }
 
 describe("the dock's unit columns", () => {
-  test("for any mix of rows at widths 60 to 200, every row's status starts at one column, and so does the model column", () => {
+  test("for any mix of rows at widths 60 to 200, every row's status starts at one column, so does the model column, and the time column before it", () => {
     for (let seed = 1; seed <= 200; seed++) {
       const rows = mix(seed)
       for (const width of [60, 72, 90, 120, 160, 200]) {
@@ -76,11 +76,19 @@ describe("the dock's unit columns", () => {
         // Shown, the column is on every row, blank where a row has no model.
         expect([seed, width, new Set(drawn.map((line) => Option.isSome(startOf(line, ["model"])))).size]).toEqual([seed, width, 1])
         for (const line of drawn) expect(Array.from(textOf(line)).length).toBeLessThanOrEqual(width)
+        // The time is its own column before the status: it starts and ends at one x on every row, the status after it.
+        const times = new Set(drawn.flatMap((line) => Option.toArray(Option.map(startOf(line, ["time"]), (at) => `${at}+${Array.from(textOf(line.filter((segment) => segment.kind === "time"))).length}`))))
+        expect([seed, width, times.size]).toEqual([seed, width, 1])
+        for (const line of drawn)
+          Option.map(Option.all([startOf(line, ["update", "wait"]), startOf(line, ["time"])]), ([status, time]) => {
+            const long = Array.from(textOf(line.filter((segment) => segment.kind === "time"))).length
+            expect([seed, width, status - time - long]).toEqual([seed, width, 2])
+          })
       }
     }
   })
 
-  test("the owner's dock at 120 columns: two working rows and two waiting on their shells, their status in one column, a model blank where none is known", () => {
+  test("the owner's dock at 120 columns: two working rows and two waiting on their shells, their status in one column, a model blank where none is known, each time right-aligned in its column before the status", () => {
     const row = (id: string, unit: string, extra: Partial<Row>): Row => ({ id, depth: 0, role: "implementor", tone: "other", unit: `${unit} r2 (lane: /w/${unit})`, state: "working", update: "", ...extra })
     const drawn = lines(
       [
@@ -92,10 +100,10 @@ describe("the dock's unit columns", () => {
       120,
     ).map(textOf)
     expect(drawn).toEqual([
-      "NB2-MIR          ●──◆──○──○  build                 waits on its shell (19m)",
-      "ORCH-GRAPH       ●──◆──○──○  build   neon high     waits on its shell (14s)",
-      "NB2-FRONT-POLY   ●──◆──○──○  build   opus high     running tail +1 poly-gap-h4.log · 1h 08m",
-      "NB2-FRONT-SHELL  ●──◆──○──○  build   fable medium  starting · 7m 41s",
+      "NB2-MIR          ●──◆──○──○  build                    19m  waits on its shell",
+      "ORCH-GRAPH       ●──◆──○──○  build   neon high        14s  waits on its shell",
+      "NB2-FRONT-POLY   ●──◆──○──○  build   opus high     1h 08m  running tail +1 poly-gap-h4.log",
+      "NB2-FRONT-SHELL  ●──◆──○──○  build   fable medium  7m 41s  starting",
     ])
   })
 })

@@ -181,7 +181,7 @@ seeded("a worker the owner says continues on its shell leaves once the registry 
 seeded("a worker whose shell still runs stays counted and listed, its run thirty hours old", () =>
   play(BOOT, "long-shell", RUNS, { lose: false, age: 30 * HOUR }).pipe(
     Effect.tap((seen) =>
-      Effect.sync(() => expect(seen).toEqual({ counted: true, listed: true, row: expect.stringMatching(/running bash b17-m2b\.sh · 30h/) })),
+      Effect.sync(() => expect(seen).toEqual({ counted: true, listed: true, row: expect.stringMatching(/30h 00m  running bash b17-m2b\.sh/) })),
     ),
   ),
 )

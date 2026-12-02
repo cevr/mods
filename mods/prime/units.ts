@@ -5,21 +5,21 @@
 // named by its description. Each unit is one row, in columns every row of the
 // list shares, a column left blank on a row that has nothing for it:
 //
-//   dock-routes        ●──◆──○──○  build  ×2  opus high     running bun test mods/prime · 12m
-//   batch-main-3a15881 ●──●──◆──○  verify     fable medium  editing · 1h 26m
+//   dock-routes        ●──◆──○──○  build  ×2  opus high        12m  running bun test mods/prime
+//   batch-main-3a15881 ●──●──◆──○  verify     fable medium  1h 26m  editing
 //
 // its name, its track (new, build, verify, landed: the stages behind it done,
 // its own a diamond, the ones ahead open), its stage's word, how many of its
 // agents work it now when more than one, the model its agent runs on (its
-// family's name and effort), then its status: what its newest agent last said
-// or did and how long since. A unit no agent works while one is live (waiting,
+// family's name and effort), how long since, then its status: what its newest
+// agent last said or did. A unit no agent works while one is live (waiting,
 // blocked or held) has what it waits on as its status, from the row's `wait`:
 //
-//   dock-waits         ●──◆──○──○  build   opus high  waits on scan-rows
-//   ├─ scan-rows       ●──◆──○──○  build   neon       reading mods/prime/units.ts · 1m 00s
-//   └─ probe-tree      ●──◆──○──○  build              waits on its shell (4m 00s)
-//   handle-cleanup     ●──◆──○──○  build   opus high  waits on you: Drop the old handles?
-//   └─ wake-scan       ◆──○──○──○  new     neon       held: rate limit until 14:20
+//   dock-waits         ●──◆──○──○  build   opus high     5m 00s  waits on scan-rows
+//   ├─ scan-rows       ●──◆──○──○  build   neon          1m 00s  reading mods/prime/units.ts
+//   └─ probe-tree      ●──◆──○──○  build                 4m 00s  waits on its shell
+//   handle-cleanup     ●──◆──○──○  build   opus high        10m  waits on you: Drop the old handles?
+//   └─ wake-scan       ◆──○──○──○  new     neon          2m 00s  held: rate limit until 14:20
 //
 // A unit started by another unit's agent sits under it, its tree lines one
 // level per parent (`planted`). Only the subagent tree is drawn: which unit
@@ -168,7 +168,7 @@ export type Unit = {
   readonly state: State
   /** How long since its newest agent entered its state (live), else since it ended or the unit landed. */
   readonly age: Option.Option<number>
-  /** While no agent of it works but one is live: what it waits on, in a few words (`waits on its shell (3m)`). */
+  /** While no agent of it works but one is live: what it waits on, in a few words (`waits on its shell`). */
   readonly wait: Option.Option<string>
   /** The unit whose agent started its newest agent, when that is not the root. */
   readonly parent: Option.Option<string>
@@ -218,7 +218,7 @@ const leadOf = (rows: ReadonlyArray<Row>, newest: Row): Row =>
 const waitText = (wait: Wait, since: Option.Option<number>, units: ReadonlyMap<string, string>, now: number): string =>
   Match.value(wait).pipe(
     Match.when({ on: "held" }, (held) => `held: ${held.what}`),
-    Match.when({ on: "shell" }, () => `waits on its shell${Option.match(since, { onNone: () => "", onSome: (at) => ` (${duration(now - at)})` })}`),
+    Match.when({ on: "shell" }, () => "waits on its shell"),
     Match.when({ on: "child" }, (child) => `waits on ${Option.getOrElse(Option.fromUndefinedOr(units.get(child.id)), () => "its subagent")}`),
     Match.when({ on: "you" }, (you) => `waits on you: ${you.what}`),
     Match.when({ on: "host" }, () => "waits on the host"),
@@ -342,7 +342,6 @@ const STAGE_WIDTH = 6
 /** The least room an update is shown in; with less it drops. */
 const UPDATE_MIN = 8
 const GAP = "  "
-const SEP = " · "
 
 const cells = (text: string) => Array.from(text).length
 
@@ -351,15 +350,25 @@ export const countOf = (unit: Pick<Unit, "working">): string => [`×${unit.worki
 
 /** The widest the model column grows; a longer name is cut. */
 const MODEL_MAX = 16
-/** The least room a row's status keeps, its age beside it, before a column gives way. */
-const STATUS_ROOM = 20
+/** The least room a row's status keeps before a column gives way. */
+const STATUS_MIN = 12
+/** The time column's least width: `1h 08m`. */
+const TIME_MIN = 6
 
 /**
  * The columns every row of one list shares, so each starts at one x on every row: the name's width (the tree lines
  * inside it), whether the track shows, the count's and the model's widths (0: none), and whether the model column
- * shows the effort.
+ * shows the effort, and the time column's width.
  */
-export type UnitColumns = { readonly name: number; readonly track: boolean; readonly count: number; readonly model: number; readonly effort: boolean }
+export type UnitColumns = {
+  readonly name: number
+  readonly track: boolean
+  readonly count: number
+  readonly model: number
+  readonly effort: boolean
+  /** The time column's width, before the status. */
+  readonly time: number
+}
 
 /** A unit's model as its column reads it: its name, the effort after it when `effort`. */
 const modelText = (unit: Pick<Unit, "model" | "effort">, effort: boolean) =>
@@ -370,28 +379,29 @@ const countCells = (count: number) => Number(count > 0) * (1 + count)
 
 /** Cells a row takes before its status, in `cols`. */
 const columnsWidth = (cols: UnitColumns) =>
-  cols.name + cells(GAP) + Number(cols.track) * (TRACK_WIDTH + cells(GAP)) + STAGE_WIDTH + countCells(cols.count) + Number(cols.model > 0) * (cells(GAP) + cols.model) + cells(GAP)
+  cols.name + cells(GAP) + Number(cols.track) * (TRACK_WIDTH + cells(GAP)) + STAGE_WIDTH + countCells(cols.count) + Number(cols.model > 0) * (cells(GAP) + cols.model) + cells(GAP) + cols.time + cells(GAP)
 
 /**
  * The columns of `units` on rows `width` cells wide, each wide enough for its widest entry. While the status cannot
  * keep its least room the model's effort goes first, then the model, then the track, then the name gives up its
- * width down to `NAME_MIN`; past that the rows are cut where the width ends.
+ * width down to `NAME_MIN`; the time column stays.
  */
 export function unitColumns(units: ReadonlyArray<Unit>, width: number): UnitColumns {
   const widest = (texts: ReadonlyArray<string>) => Math.max(0, ...texts.map(cells))
   const name = Math.min(NAME_MAX, widest(units.map((unit) => `${unit.branch}${unit.name}`)))
   const count = widest(units.map(countOf))
+  const time = Math.max(TIME_MIN, widest(units.flatMap((unit) => Option.toArray(Option.map(unit.age, duration)))))
   const model = (effort: boolean) => Math.min(MODEL_MAX, widest(units.map((unit) => modelText(unit, effort))))
   const options: ReadonlyArray<UnitColumns> = [
-    { name, track: true, count, model: model(true), effort: true },
-    { name, track: true, count, model: model(false), effort: false },
-    { name, track: true, count, model: 0, effort: false },
-    { name, track: false, count, model: 0, effort: false },
+    { name, track: true, count, model: model(true), effort: true, time },
+    { name, track: true, count, model: model(false), effort: false, time },
+    { name, track: true, count, model: 0, effort: false, time },
+    { name, track: false, count, model: 0, effort: false, time },
   ]
-  const fits = (cols: UnitColumns) => columnsWidth(cols) + STATUS_ROOM <= width
+  const fits = (cols: UnitColumns) => columnsWidth(cols) + STATUS_MIN <= width
   return Option.getOrElse(Arr.findFirst(options, fits), () => {
-    const bare: UnitColumns = { name: 0, track: false, count, model: 0, effort: false }
-    return { ...bare, name: Math.max(Math.min(name, NAME_MIN), Math.min(name, width - columnsWidth(bare) - STATUS_ROOM)) }
+    const bare: UnitColumns = { name: 0, track: false, count, model: 0, effort: false, time }
+    return { ...bare, name: Math.max(Math.min(name, NAME_MIN), Math.min(name, width - columnsWidth(bare) - STATUS_MIN)) }
   })
 }
 
@@ -418,8 +428,9 @@ export const track = (stage: Stage, done: boolean): ReadonlyArray<UnitSegment> =
 
 /**
  * One unit as one line of at most `width` cells, in the list's shared columns (`unitColumns`): its name, its track,
- * its stage, its count and its model, each in its column and blank where the unit has none, then its status, which
- * starts at one x on every row: what it waits on, else what it last said or did and how long since. `mark` leads
+ * its stage, its count, its model and how long since its newest agent entered its state (right-aligned), each in its
+ * column and blank where the unit has none, then its status, which starts at one x on every row and runs to the row's
+ * end: what it waits on, else what it last said or did. `mark` leads
  * inside a subagent's view with the mark column (`true` for the unit of the session shown).
  */
 export function unitLine(unit: Unit, width: number, cols: UnitColumns, mark: Option.Option<boolean>): ReadonlyArray<UnitSegment> {
@@ -437,11 +448,15 @@ export function unitLine(unit: Unit, width: number, cols: UnitColumns, mark: Opt
     ...Arr.filter([{ text: ` ${countOf(unit).padEnd(cols.count)}`, kind: "count" as const }], () => cols.count > 0),
     ...Arr.filter([gap, { text: fit(modelText(unit, cols.effort), cols.model).padEnd(cols.model), kind: "model" as const }], () => cols.model > 0),
     gap,
+    // How long, right-aligned in its column, so its digits changing moves no other cell.
+    { text: Option.getOrElse(Option.map(unit.age, duration), () => "").padStart(cols.time), kind: "time" },
+    gap,
   ]
-  const room = width - columns.reduce((sum, segment) => sum + cells(segment.text), 0)
+  // The status runs to the row's end, the one cell whose length varies.
+  const room = Math.max(0, width - columns.reduce((sum, segment) => sum + cells(segment.text), 0))
   const status = Option.match(unit.wait, {
-    onSome: (wait): ReadonlyArray<UnitSegment> => [{ text: wait, kind: "wait" }],
-    onNone: () => statusOf(unit, room),
+    onSome: (wait): ReadonlyArray<UnitSegment> => [{ text: fit(wait, room), kind: "wait" }],
+    onNone: () => Arr.filter([{ text: fit(unit.update, room), kind: "update" as const }], () => unit.update !== "" && room >= Math.min(UPDATE_MIN, cells(unit.update))),
   })
   return cut([...columns, ...status], width)
 }
@@ -454,21 +469,6 @@ const named = (unit: Unit, room: number): ReadonlyArray<UnitSegment> => {
   const branch = fit(unit.branch, room)
   const left = room - cells(branch)
   return [...Arr.filter([{ text: branch, kind: "branch" as const }], () => branch !== ""), { text: fit(unit.name, left).padEnd(left), kind: "name" }]
-}
-
-/** What a working unit last said or did, cut to `room` with its age kept beside it; with too little room, the age alone. */
-function statusOf(unit: Unit, room: number): ReadonlyArray<UnitSegment> {
-  const time = Option.map(unit.age, duration)
-  const tail = Option.match(time, { onNone: () => 0, onSome: (text) => cells(SEP) + cells(text) })
-  const left = room - tail
-  const update = Arr.filter([fit(unit.update, left)], () => unit.update !== "" && left >= Math.min(UPDATE_MIN, cells(unit.update)))
-  return [
-    ...update.map((text): UnitSegment => ({ text, kind: "update" })),
-    ...Option.match(time, {
-      onNone: (): ReadonlyArray<UnitSegment> => [],
-      onSome: (text): ReadonlyArray<UnitSegment> => [...Arr.filter([{ text: SEP, kind: "faint" as const }], () => update.length > 0), { text, kind: "time" }],
-    }),
-  ]
 }
 
 /** `segments` cut where `width` ends, nothing drawn after the cut, and no padding at the line's end. */
