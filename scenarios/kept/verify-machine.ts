@@ -278,7 +278,15 @@ const reopenedCheck = (m: Machine, label: string, open?: ReadonlyArray<string>) 
 const frameAt = (m: Machine, units: ReadonlyArray<string>, stage: Stage, all = false) =>
   until(dockOf(m), (dock) => units.every((unit) => reads(rowOf(either(all, dock.all, dock.live), unit), stage)), 30_000)
 
-const waitLog = (m: Machine, unit: string, pattern: RegExp) => until(logOf(m, unit), (text) => pattern.test(lastLine(text)), 60_000)
+/**
+ * `unit`'s log once its last line matches `pattern` (at most 60 s), read after the agent whose hand-back moves it
+ * (`child`) has ended (at most 120 s): its own pace under load is not what the check judges.
+ */
+const waitLog = (m: Machine, unit: string, pattern: RegExp, child: string) =>
+  Effect.andThen(
+    until(m.server.get("/api/session/active"), (text) => !text.includes(child), 120_000),
+    until(logOf(m, unit), (text) => pattern.test(lastLine(text)), 60_000),
+  )
 
 export const verifyDock: Scenario = {
   name: "verify-dock",
@@ -305,17 +313,17 @@ export const verifyDock: Scenario = {
     const i1 = yield* implementHeld(m, "u", u, 1)
     yield* frame("implementor r1 working", ["u"], "implement")
     yield* release(m, i1.tag)
-    checks.push([(yield* waitLog(m, "u", /→ verify r1\b/)).held, "the implementor's hand-back moves u to verify r1"])
+    checks.push([(yield* waitLog(m, "u", /→ verify r1\b/, i1.child)).held, "the implementor's hand-back moves u to verify r1"])
     const b1 = yield* batchOf(yield* orch(m, { action: "verify", units: ["u"] }))
     const v1 = yield* verifyHeld(m, b1, [{ unit: "u", round: 1 }], "changes")
     yield* frame(`verifier of ${b1.name} (changes) working`, ["u"], "verify")
     yield* release(m, v1.tag)
-    checks.push([(yield* waitLog(m, "u", /→ implement r2\b/)).held, "changes moves u back to implement r2"])
+    checks.push([(yield* waitLog(m, "u", /→ implement r2\b/, v1.child)).held, "changes moves u back to implement r2"])
     // Round 2: implement, verify, accepted, land.
     const i2 = yield* implementHeld(m, "u", u, 2)
     yield* frame("implementor r2 working", ["u"], "implement")
     yield* release(m, i2.tag)
-    checks.push([(yield* waitLog(m, "u", /→ verify r2\b/)).held, "the implementor's r2 hand-back moves u to verify r2"])
+    checks.push([(yield* waitLog(m, "u", /→ verify r2\b/, i2.child)).held, "the implementor's r2 hand-back moves u to verify r2"])
     const b2 = yield* batchOf(yield* orch(m, { action: "verify", units: ["u"] }))
     const v2 = yield* verifyHeld(m, b2, [{ unit: "u", round: 2 }], "accepted")
     yield* frame(`verifier of ${b2.name} (accepted) working`, ["u"], "verify")
@@ -349,7 +357,7 @@ export const verifyDock: Scenario = {
     for (const [unit, path] of [["v", v], ["w", w]] as const) {
       const held = yield* implementHeld(m, unit, path, 1)
       yield* release(m, held.tag)
-      yield* waitLog(m, unit, /→ verify r1\b/)
+      yield* waitLog(m, unit, /→ verify r1\b/, held.child)
     }
     const pair = yield* batchOf(yield* orch(m, { action: "verify", units: ["v", "w"] }))
     const vp = yield* verifyHeld(m, pair, [{ unit: "v", round: 1 }, { unit: "w", round: 1 }], "accepted")
@@ -397,7 +405,7 @@ export const verifyOrigin: Scenario = {
         const path = yield* lane(m, unit)
         const held = yield* implementHeld(m, unit, path, 1)
         yield* release(m, held.tag)
-        yield* waitLog(m, unit, /→ verify r1\b/)
+        yield* waitLog(m, unit, /→ verify r1\b/, held.child)
         return path
       })
     // 3b: a commit on origin's main before the verify is in the candidate, and the land pushes exactly Head:.
