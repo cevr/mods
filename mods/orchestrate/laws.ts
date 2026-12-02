@@ -633,13 +633,13 @@ export const unitLogsLaws = (name: string, make: Effect.Effect<UnitLogsProbe, ne
           const dir = yield* probe.make("tmp/orchestrate/web/auth")
           yield* logs.append(dir, { unit: "auth", to: "implement", round: 1, note: "spec.md" })
           yield* logs.append(dir, { unit: "auth", to: "implement", round: 1, note: "spec.md" })
-          yield* logs.append(dir, { unit: "auth", to: "ready", round: 1, note: "round-1-request.md ready" })
+          yield* logs.append(dir, { unit: "auth", to: "verify", round: 1, note: "round-1-request.md ready" })
           yield* logs.append(dir, { unit: "auth", to: "implement", round: 2, note: "round-1-findings.md" })
-          yield* logs.append(dir, { unit: "auth", to: "ready", round: 1, note: "late" })
+          yield* logs.append(dir, { unit: "auth", to: "verify", round: 1, note: "late" })
           expect(yield* probe.moves(dir)).toEqual([
             "new → implement r1 spec.md",
-            "implement → ready r1 round-1-request.md ready",
-            "ready → implement r2 round-1-findings.md",
+            "implement → verify r1 round-1-request.md ready",
+            "verify → implement r2 round-1-findings.md",
           ])
         }),
       ))
@@ -697,11 +697,22 @@ export const runsLaws = (name: string, layer: (world: RunsWorld) => Layer.Layer<
       },
       { name: "p2", units: [] },
     ]
-    test("the runs, each with its dir when given, its units' states, the time each entered it, its round and verdict, in order", () =>
+    test("the runs, each with its dir when given, its units' states (legacy ready read as verify), the time each entered it, its round and verdict, in order", () =>
       check(
         layer(runs),
         Effect.gen(function* () {
-          expect(yield* (yield* Runs).list).toEqual(runs)
+          expect(yield* (yield* Runs).list).toEqual([
+            {
+              name: "p1",
+              dir: "/repo/tmp/orchestrate/p1",
+              units: [
+                { unit: "alpha", state: "implement" },
+                { unit: "beta", state: "merged 1234567" },
+                { unit: "gamma", state: "verify", since: "2026-11-06T10:00Z", round: "2", verdict: "changes r1" },
+              ],
+            },
+            { name: "p2", units: [] },
+          ])
         }),
       ))
 
@@ -952,6 +963,33 @@ export const runFilesLaws = (name: string, make: Effect.Effect<RunFilesProbe, ne
           const unwritable = yield* probe.unwritable
           const failed = yield* Effect.forEach(Option.toArray(unwritable), (blocked) => Effect.flip(files.write(blocked, "x")))
           expect(failed.map((each) => each._tag)).toEqual(Option.toArray(Option.as(unwritable, "RunFileUnwritten")))
+        }),
+      ))
+
+    test("verdictAt matches an accepted verdict at the unit's exact head (or prefix), rejects head mismatch, and rejects when a newer changes verdict exists", () =>
+      scenario(make, (probe) => probe.layer, (probe) =>
+        Effect.gen(function* () {
+          const files = yield* RunFiles
+          const dir = `${probe.root}/run-verdicts`
+          const h1 = lawSha(21)
+          const h2 = lawSha(22)
+          const b1 = `${dir}/verify-u-1/batch-u-1.md`
+          const f1 = `${dir}/verify-u-1/batch-u-1-findings.md`
+          yield* probe.put(b1, `# batch-u-1\n\nBase: ${lawSha(20)}\nHead: ${lawSha(29)}\n\n## Units (1)\n\n- u r1: head ${h1}\n`, LAW_T0 + 1_000)
+          yield* probe.put(f1, `verifier batch-u-1 r1: accepted ${f1}\n\n| Unit | Round | Verdict |\n| --- | --- | --- |\n| u | r1 | accepted |\n`, LAW_T0 + 2_000)
+          // Full head and 7-hex prefix both match.
+          const matched = yield* files.verdictAt([dir], "u", h1)
+          expect(Option.isSome(matched)).toBe(true)
+          expect(Option.map(matched, (v) => ({ batch: v.batch, unit: v.unit, head: v.head }))).toEqual(Option.some({ batch: "batch-u-1", unit: "u", head: h1 }))
+          expect(Option.isSome(yield* files.verdictAt([dir], "u", h1.slice(0, 7)))).toBe(true)
+          // Different head does not match.
+          expect(yield* files.verdictAt([dir], "u", h2)).toEqual(Option.none())
+          // Newer changes verdict supersedes accepted.
+          const b2 = `${dir}/verify-u-2/batch-u-2.md`
+          const f2 = `${dir}/verify-u-2/batch-u-2-findings.md`
+          yield* probe.put(b2, `# batch-u-2\n\nBase: ${lawSha(20)}\nHead: ${lawSha(30)}\n\n## Units (1)\n\n- u r1: head ${h1}\n`, LAW_T0 + 3_000)
+          yield* probe.put(f2, `verifier batch-u-2 r1: changes ${f2}\n\n| Unit | Round | Verdict |\n| --- | --- | --- |\n| u | r1 | changes |\n`, LAW_T0 + 4_000)
+          expect(yield* files.verdictAt([dir], "u", h1)).toEqual(Option.none())
         }),
       ))
   })

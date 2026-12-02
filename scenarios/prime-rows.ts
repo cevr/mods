@@ -137,13 +137,13 @@ export default OpenCodeDriver.use(
         frame.split("\n").filter((line) => (typeof needle === "string" ? line.includes(needle) : needle.test(line))).length
 
       yield* ui.submit(ASK)
-      yield* until("rows-thinking", (frame) => frame.includes(STARTED) && rows(frame, /Fix .+ +●──◆──○──○  build   Check the .+ first\. · \d+s$/) === 2)
+      yield* until("rows-thinking", (frame) => frame.includes(STARTED) && rows(frame, /Fix .+ +◆──○──○  implement  Check the .+ first\. · \d+s$/) === 2)
       yield* save("rows-thinking")
 
       yield* Deferred.succeed(think, undefined)
       yield* until(
         "rows-shell",
-        (frame) => rows(frame, /Fix money parsing  ●──◆──○──○  build   Run the money tests · \d+s$/) === 1 && rows(frame, /Fix CSV quoting +●──◆──○──○  waits on its shell \([\dms ]+\)$/) === 1,
+        (frame) => rows(frame, /Fix money parsing  ◆──○──○  implement  Run the money tests · \d+s$/) === 1 && rows(frame, /Fix CSV quoting +◆──○──○  waits on its shell \([\dms ]+\)$/) === 1,
       )
       yield* save("rows-shell")
 
@@ -153,7 +153,7 @@ export default OpenCodeDriver.use(
         (frame) =>
           rows(frame, /Fix money parsing +[●◆○]──/) === 0 &&
           frame.includes("Worker finished · Fix money parsing") &&
-          rows(frame, /Fix CSV quoting +●──◆──○──○  build   .+ · \d+s$/) === 1,
+          rows(frame, /Fix CSV quoting +◆──○──○  implement  .+ · \d+s$/) === 1,
       )
       yield* save("rows-done")
 

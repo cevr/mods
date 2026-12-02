@@ -35,6 +35,6 @@
  ↓ subagents                                                                                gpt-sim-model
  ────────────────────────────────────────────────────────────────────────────────────────────────────────
  ◆ 1 subagent
- Fix money parsing  ●──◆──○──○  build   Check the money parser first. · 0s
+ Fix money parsing  ◆──○──○  implement  Check the money parser first. · 0s
 
  ✓ Server  ● UI  Theme  Tools  Experiments

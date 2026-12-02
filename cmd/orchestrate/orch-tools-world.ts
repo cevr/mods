@@ -239,6 +239,7 @@ export const boot = Effect.fn("OrchTools.boot")(function* (seed: number, orchest
   // The units' logs: written by the orchestrate plugin, as log.ts writes log.md; read by the status script.
   const logs = new Map<string, UnitLog>()
   const fleet: Array<Asked> = []
+  const candidateMerges: Array<{ readonly checkout: string; readonly base: string; readonly units: ReadonlyArray<{ readonly unit: string; readonly head: string }>; readonly head: string }> = []
   // The runs' files (requests, findings, batch files), outside every plugin copy: a restart keeps them, as a disk does.
   const files: MemoryRunFiles.Files = new Map()
   const memory = riftWorldOf(files, options.merges ?? 0, options.fastForward ?? [])
@@ -309,6 +310,13 @@ export const boot = Effect.fn("OrchTools.boot")(function* (seed: number, orchest
       Option.orElse(Option.liftPredicate(FORK_HEAD, () => checkout === FLEET.fork && rev === "HEAD"), () =>
         Option.liftPredicate(rev, (sha) => checkout === FLEET.dotfiles && /^[0-9a-f]{40}$/.test(sha)),
       ),
+    mergeCandidate: (verifyCheckout, base, units) =>
+      Effect.sync(() => {
+        const candidateHead = shaFor(`candidate ${base} ${units.map((u) => `${u.unit}:${u.head}`).join(" ")}`)
+        MemoryRifts.change(memory.rifts, verifyCheckout, (workspace) => ({ ...workspace, head: candidateHead }))
+        candidateMerges.push({ checkout: verifyCheckout, base, units: units.map((u) => ({ unit: u.unit, head: u.head })), head: candidateHead })
+        return candidateHead
+      }),
     unitLogs: {
       find: ({ unit }) => Effect.succeed(`${RUN_DIR}/${unit}`),
       append: (dir, transition) => Effect.sync(() => void logs.set(dir.split("/").at(-1) ?? transition.unit, { state: transition.to, round: transition.round })),
@@ -333,7 +341,7 @@ export const boot = Effect.fn("OrchTools.boot")(function* (seed: number, orchest
   })
   /** The children of a session, in the order made. */
   const children = (parent: string) => [...world.sessions.values()].filter((session) => Option.contains(session.parentID, parent))
-  return { world, offered, logs, fleet, files, memory, workGit, woken, probe, idle, settled, children }
+  return { world, offered, logs, fleet, files, memory, workGit, woken, candidateMerges, probe, idle, settled, children }
 })
 
 export type Run = Effect.Success<ReturnType<typeof boot>>
@@ -347,8 +355,20 @@ export const FINDINGS = "/nonexistent/loop-probe-x/batch-findings.md"
 /** The workspace a lane's answer ends with: its `(lane: <path>)` (tools.ts `lanePathOf`, which takes the old `(rift: <path>)` too). */
 export const suffixOf = (answer: string): string => Option.getOrElse(lanePathOf(answer), () => "")
 
-/** The warning a land of a unit the logs show in another state than `ready` starts with. */
-export const warningOf = (unit: string, state: string) => `orchestrate: warning: ${unit} is ${state}, not ready; landed as asked.`
+/** Runs candidate verify for `units` and records an accepted verifier findings file at their verified heads. */
+export const verifyAndAccept = Effect.fn("OrchTools.verifyAndAccept")(function* (run: Run, root: string, units: ReadonlyArray<string>) {
+  const verified = yield* run.probe(root, ORCHESTRATE, { action: "verify", units: [...units] })
+  const batchPath = Option.getOrElse(Option.fromNullishOr(/Batch file written: (\S+\.md)\./.exec(verified.text)?.[1]), () => "")
+  if (batchPath === "") return verified
+  const findingsPath = batchPath.replace(/\.md$/, "-findings.md")
+  const batchName = Option.getOrElse(Arr.last(batchPath.split("/")), () => "batch").replace(/\.md$/, "")
+  const rows = units.map((unit) => `| ${unit} | r${run.logs.get(unit)?.round ?? 1} | accepted |`).join("\n")
+  run.files.set(findingsPath, {
+    text: `verifier ${batchName} r1: accepted ${findingsPath}\n\n| Unit | Round | Verdict |\n| --- | --- | --- |\n${rows}\n`,
+    at: stampOf(run),
+  })
+  return verified
+})
 
 /** The branches the land steps since `from` merged, in order. */
 export const mergedSince = (run: Run, from: number) =>
@@ -356,7 +376,12 @@ export const mergedSince = (run: Run, from: number) =>
 export const startsOf = (run: Run) => run.memory.landing.steps.filter((step) => step.startsWith("start ")).length
 
 /** The state a unit's log is in after its implementor hands back `verdict` (`none`: still implementing). */
-export const stateOf = (verdict: "ready" | "blocked" | "none"): string => Match.value(verdict).pipe(Match.when("none", () => "implement"), Match.orElse((said) => said))
+export const stateOf = (verdict: "ready" | "blocked" | "none"): string =>
+  Match.value(verdict).pipe(
+    Match.when("none", () => "implement"),
+    Match.when("ready", () => "verify"),
+    Match.orElse((said) => said),
+  )
 
 /** A prompt: `none` asks plainly, any other verdict ends with that hand-back line. */
 export const promptOf = (verdict: string, plain: string, line: string): string => Match.value(verdict).pipe(Match.when("none", () => plain), Match.orElse(() => `${HAND_BACK} ${line}`))

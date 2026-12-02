@@ -35,14 +35,14 @@ import * as MainLineTest from "@dotfiles/opencode-orchestrate/memory/main-line"
 import * as RunFilesTest from "@dotfiles/opencode-orchestrate/memory/run-files"
 import * as WorkGitTest from "@dotfiles/opencode-orchestrate/memory/work-git"
 import { FLEET_DESCRIPTION, FleetOutcome } from "@dotfiles/opencode-orchestrate/fleet"
-import { RECHECK_MS } from "@dotfiles/opencode-orchestrate/model"
+import { RECHECK_MS, verdictLayer, Verdicts } from "@dotfiles/opencode-orchestrate/model"
 import * as OpenCodePoolPace from "@dotfiles/opencode-orchestrate/opencode/pool-pace"
 import * as OpenCodeRuns from "@dotfiles/opencode-orchestrate/opencode/runs"
 import * as OpenCodeSteer from "@dotfiles/opencode-orchestrate/opencode/steer"
 import { parseModel, type Pace } from "@dotfiles/opencode-orchestrate/pace"
 import { definitions, ORCHESTRATOR, orchestrator } from "@dotfiles/opencode-orchestrate/role"
 import { KNOWLTON, rest } from "@dotfiles/opencode-orchestrate/sabbath"
-import { type Offered, RootHolds } from "@dotfiles/opencode-orchestrate/service"
+import { type Offered, Remind, RootHolds } from "@dotfiles/opencode-orchestrate/service"
 import Orchestrate, { CODEX_BUDGET, DEFAULT_LOG, Options, SKILL_DIR, SUBAGENTS, type StepHostSession, stepSessionOf, UNIT_LOG, withTaskFork } from "./server.ts"
 import { hangGuard, stamp } from "../../tests/hang-guard.ts"
 
@@ -1367,22 +1367,28 @@ describe("an idle root with units to move or to land", () => {
       }),
     ))
 
-  test("ready units from the status plugin: each is ready to land at once, however few and however fresh; no cadence holds one", () =>
+  test("verify and accepted units from the status plugin: unverified legacy ready/verify nudges to verify, accepted nudges to land", () =>
     scenario(
       Effect.gen(function* () {
-        const ready = (units: ReadonlyArray<{ readonly unit: string; readonly since?: string; readonly cadence?: string }>) =>
-          start({ now: WEDNESDAY }, { ...world, runs: [{ name: "p5", units: [{ unit: "closure-flake", state: "merged abc1234" }, ...units.map((unit) => ({ ...unit, state: "ready" }))] }] })
+        const withUnits = (units: ReadonlyArray<{ readonly unit: string; readonly state: string; readonly since?: string; readonly verdict?: string; readonly cadence?: string }>) =>
+          start({ now: WEDNESDAY }, { ...world, runs: [{ name: "p5", units: [{ unit: "closure-flake", state: "merged abc1234" }, ...units] }] })
         const minutesAgo = (minutes: number) => new Date(stamp() - minutes * 60_000).toISOString().slice(0, 16) + "Z"
-        const one = yield* ready([{ unit: "hotfix", since: minutesAgo(1) }])
-        // An older run table's cadence is passed over: three wanted, one ready, it is still ready to land.
-        const slow = yield* ready([{ unit: "lexer", since: minutesAgo(5), cadence: "3 ready or 60 min" }])
-        const three = yield* ready([{ unit: "lexer" }, { unit: "parser" }, { unit: "docs" }])
-        for (const plugin of [one, slow, three]) yield* plugin.idle("root")
+        // Legacy "ready" without an accepted verdict reads as awaiting verify.
+        const legacy = yield* withUnits([{ unit: "hotfix", state: "ready", since: minutesAgo(1) }])
+        // Accepted verify units nudge to land immediately, ignoring any older cadence field.
+        const slow = yield* withUnits([{ unit: "lexer", state: "verify", verdict: "accepted r1", since: minutesAgo(5), cadence: "3 ready or 60 min" }])
+        const three = yield* withUnits([
+          { unit: "lexer", state: "verify", verdict: "accepted r1" },
+          { unit: "parser", state: "verify", verdict: "accepted r1" },
+          { unit: "docs", state: "verify", verdict: "accepted r1" },
+        ])
+        for (const plugin of [legacy, slow, three]) yield* plugin.idle("root")
         const LAND = 'land them with orchestrate({ action: "land" }).'
-        for (const plugin of [one, slow, three]) yield* plugin.complete
-        expect(one.nudges.map((nudge) => nudge.text)).toEqual([`idle with units ready to land: hotfix; ${LAND}`])
-        expect(slow.nudges.map((nudge) => nudge.text)).toEqual([`idle with units ready to land: lexer; ${LAND}`])
-        expect(three.nudges.map((nudge) => nudge.text)).toEqual([`idle with units ready to land: lexer, parser, docs; ${LAND}`])
+        const VERIFY = 'verify them with orchestrate({ action: "verify" }).'
+        for (const plugin of [legacy, slow, three]) yield* plugin.complete
+        expect(legacy.nudges.map((nudge) => nudge.text)).toEqual([`idle with units awaiting verify: hotfix; ${VERIFY}`])
+        expect(slow.nudges.map((nudge) => nudge.text)).toEqual([`idle with units accepted to land: lexer; ${LAND}`])
+        expect(three.nudges.map((nudge) => nudge.text)).toEqual([`idle with units accepted to land: lexer, parser, docs; ${LAND}`])
       }),
     ))
 
@@ -1675,7 +1681,7 @@ describe("a verifier's verdict and a root's compaction, with no machine", () => 
         expect(brief.text).toBe(
           [
             "orchestrate: run app:",
-            "- alpha: ready · no lane",
+            "- alpha: verify · no lane",
             "- beta: implement · no lane",
             "next: wait for the hand-backs of beta (implementing).",
             "",
@@ -1711,7 +1717,7 @@ describe("a verifier's verdict and a root's compaction, with no machine", () => 
     expect(stepSessionOf(fresh)).toEqual({ started: false, stopped: false, directory: "/work" })
   })
 
-  test("B3: an accepted verdict asks the fleet to record the target its batch file names, by the verifier's report, never its checkout; changes asks nothing", () =>
+  test("B3: a verifier's accepted verdict does not publish the fleet target at verdict (fleet publishes at land)", () =>
     scenario(
       Effect.gen(function* () {
         const fleet: Array<FleetTest.Asked> = []
@@ -1725,21 +1731,14 @@ describe("a verifier's verdict and a root's compaction, with no machine", () => 
         yield* plugin.idle("ses_v")
         yield* begin(plugin, { agent: "implementor", description: "implementor alpha r1", prompt: "go", background: true }, "ses_i")
         yield* plugin.idle("ses_i")
-        yield* plugin.complete
-        expect(fleet).toEqual([])
         yield* begin(plugin, verifier("batch-2"), "ses_w")
         yield* plugin.idle("ses_w")
         yield* plugin.complete
-        expect(fleet).toEqual([{ report: "/run/batch-2-findings.md", batch: "batch-2" }])
-        // The verifier goes idle again on the same verdict: published once.
-        yield* plugin.idle("ses_w")
-        yield* plugin.idle("ses_w")
-        yield* plugin.complete
-        expect(fleet).toEqual([{ report: "/run/batch-2-findings.md", batch: "batch-2" }])
+        expect(fleet).toEqual([])
       }),
     ))
 
-  test("agy runs every role: a verifier, implementor or planner start on agent agy is accepted on agy with no pace hold, a new step's prompt opens with its protocol, and an agy verifier's accepted verdict is taken as a Claude verifier's", () =>
+  test("agy runs every role: a verifier, implementor or planner start on agent agy is accepted on agy with no pace hold, and a new step's prompt opens with its protocol", () =>
     scenario(
       Effect.gen(function* () {
         const fleet: Array<FleetTest.Asked> = []
@@ -1763,118 +1762,52 @@ describe("a verifier's verdict and a root's compaction, with no machine", () => 
         yield* plugin.finish({ input: asks[0], status: "completed", result: { metadata: { sessionID: "ses_g", status: "running" } } })
         yield* plugin.idle("ses_g")
         yield* plugin.complete
-        expect(fleet).toEqual([{ report: "/run/batch-5-findings.md", batch: "batch-5" }])
+        // Verdict alone does not publish the fleet target; publishing happens at land.
+        expect(fleet).toEqual([])
       }),
     ))
 
-  test("M1, M2: an accepted batch whose target is refused says NOT published where the orchestrator reads it: its root's context and the run's log.md; a published one only logs", () =>
-    scenario(
+  test("M1, M2: Verdicts.publish at land records once per (batch, pushed commit), logs published/refused, reminds root on refusal, and stays silent for other repositories", () => {
+    const fleet: Array<FleetTest.Asked> = []
+    const logged: Array<{ readonly near: string; readonly line: string }> = []
+    const reminded: Array<{ readonly sessionID: string; readonly text: string; readonly description: string }> = []
+    const target = { dotfiles: "d".repeat(40), fork: "f".repeat(40), batch: "batch-1" }
+    const outcomes = new Map<string, FleetOutcome>([
+      ["batch-1", FleetOutcome.Recorded({ target })],
+      ["batch-2", FleetOutcome.Refused({ reason: "the batch file /run/batch-2.md lacks the fork head" })],
+    ])
+    const fleetOutcome = (asked: FleetTest.Asked) => Option.getOrElse(Option.fromNullishOr(outcomes.get(asked.batch)), () => FleetOutcome.Off())
+    const fleetCovers = (directory: string) => Option.some(directory.startsWith("/checkouts/dotfiles"))
+    const layer = verdictLayer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          FleetTest.layer(fleet, fleetOutcome, fleetCovers),
+          SkillTest.records({ seen: new Map(), logged }),
+          Layer.succeed(Remind, Remind.of({ remind: (sessionID, note) => Effect.sync(() => void reminded.push({ sessionID, ...note })) })),
+        ),
+      ),
+    )
+    return scenario(
       Effect.gen(function* () {
-        const fleet: Array<FleetTest.Asked> = []
-        const logged: Array<{ readonly near: string; readonly line: string }> = []
-        const sessions = steps({
-          ses_v: { agent: "verifier", lastWords: "verifier batch-1 r1: accepted /run/batch-1-findings.md", directory: "/checkouts/dotfiles" },
-          ses_w: { agent: "verifier", lastWords: "verifier batch-2 r1: accepted /run/batch-2-findings.md", directory: "/checkouts/dotfiles" },
-        })
-        const target = { dotfiles: "d".repeat(40), fork: "f".repeat(40), batch: "batch-1" }
-        const outcomes = new Map<string, FleetOutcome>([
-          ["batch-1", FleetOutcome.Recorded({ target })],
-          ["batch-2", FleetOutcome.Refused({ reason: "the batch file /run/batch-2.md lacks the fork head" })],
-        ])
-        const fleetOutcome = (asked: FleetTest.Asked) => Option.getOrElse(Option.fromNullishOr(outcomes.get(asked.batch)), () => FleetOutcome.Off())
-        const plugin = yield* start({ now: WEDNESDAY }, { sessions, fleet, fleetOutcome, records: { seen: new Map(), logged } })
-        yield* begin(plugin, verifier("batch-1"), "ses_v")
-        yield* plugin.idle("ses_v")
-        yield* plugin.complete
+        const verdicts = yield* Verdicts
+        // Dotfiles land: published once (second identical call deduplicated).
+        yield* verdicts.publish({ root: Option.some("root"), batch: "batch-1", report: Option.some("/run/batch-1-findings.md"), checkout: "/checkouts/dotfiles", dotfiles: target.dotfiles })
+        yield* verdicts.publish({ root: Option.some("root"), batch: "batch-1", report: Option.some("/run/batch-1-findings.md"), checkout: "/checkouts/dotfiles", dotfiles: target.dotfiles })
+        expect(fleet).toEqual([{ report: "/run/batch-1-findings.md", batch: "batch-1", dotfiles: target.dotfiles }])
         expect(logged.some((each) => each.line.includes("fleet: batch-1 accepted; published the verified target"))).toBe(true)
-        expect(plugin.briefs.filter((brief) => brief.description === FLEET_DESCRIPTION)).toEqual([])
-        yield* begin(plugin, verifier("batch-2"), "ses_w")
-        yield* plugin.idle("ses_w")
+        expect(reminded).toEqual([])
+        // Refused land publish: logged and reminded to root.
+        yield* verdicts.publish({ root: Option.some("root"), batch: "batch-2", report: Option.some("/run/batch-2-findings.md"), checkout: "/checkouts/dotfiles", dotfiles: "e".repeat(40) })
         const said = "fleet: batch-2 accepted, but NOT published: the batch file /run/batch-2.md lacks the fork head. Every host stays on the last published target."
-        yield* plugin.complete
-        expect(plugin.briefs.filter((brief) => brief.description === FLEET_DESCRIPTION)).toHaveLength(1)
-        const [told] = plugin.briefs.filter((brief) => brief.description === FLEET_DESCRIPTION)
-        expect([told?.sessionID, told?.text.endsWith(said)]).toEqual(["root", true])
-        const refusals = logged.filter((each) => each.line.endsWith(said))
-        expect(refusals.map((each) => each.near)).toEqual(["/run/batch-2-findings.md"])
-      }),
-    ))
-
-  test("M1, M2: another repository's accepted batch (a Bite verifier's, no heads line) is none of the fleet's: no record, no notice, no log; a dotfiles one still publishes", () =>
-    scenario(
-      Effect.gen(function* () {
-        const fleet: Array<FleetTest.Asked> = []
-        const logged: Array<{ readonly near: string; readonly line: string }> = []
-        const bite = "/workspaces/.work/bite/scratchpad/batches/batch-288-findings.md"
-        const sessions = steps({
-          ses_b: { agent: "verifier", lastWords: `verifier batch-288 r1: accepted ${bite}`, directory: "/workspaces/.work/bite/verify-batch-288" },
-          ses_d: { agent: "verifier", lastWords: "verifier batch-1 r1: accepted /run/batch-1-findings.md", directory: "/checkouts/dotfiles" },
-        })
-        const target = { dotfiles: "d".repeat(40), fork: "f".repeat(40), batch: "batch-1" }
-        // Were the Bite batch recorded, its batch file would be refused: it has no heads line.
-        const fleetOutcome = (asked: FleetTest.Asked) => {
-          if (asked.batch === "batch-1") return FleetOutcome.Recorded({ target })
-          return FleetOutcome.Refused({ reason: `the batch file ${asked.batch}.md has no heads line; write one` })
-        }
-        const fleetCovers = (directory: string) => Option.some(directory.startsWith("/checkouts/dotfiles"))
-        const plugin = yield* start({ now: WEDNESDAY }, { sessions, fleet, fleetOutcome, fleetCovers, records: { seen: new Map(), logged } })
-        yield* begin(plugin, verifier("batch-288"), "ses_b")
-        yield* plugin.idle("ses_b")
-        yield* begin(plugin, verifier("batch-1"), "ses_d")
-        yield* plugin.idle("ses_d")
-        yield* plugin.complete
-        expect(logged.some((each) => each.line.includes("fleet: batch-1 accepted; published the verified target"))).toBe(true)
-        expect(fleet).toEqual([{ report: "/run/batch-1-findings.md", batch: "batch-1" }])
-        expect(plugin.briefs.filter((brief) => brief.description === FLEET_DESCRIPTION)).toEqual([])
+        expect(reminded).toEqual([{ sessionID: "root", text: expect.stringContaining(said), description: FLEET_DESCRIPTION }])
+        expect(logged.flatMap((each) => Arr.filter([each.near], () => each.line.endsWith(said)))).toEqual(["/run/batch-2-findings.md"])
+        // Another repository's land: not covered, silent.
+        yield* verdicts.publish({ root: Option.some("root"), batch: "batch-288", report: Option.some("/bite/batch-288-findings.md"), checkout: "/workspaces/.work/bite", dotfiles: "a".repeat(40) })
+        expect(fleet).toHaveLength(2)
         expect(logged.filter((each) => each.line.includes("batch-288"))).toEqual([])
-      }),
-    ))
-
-  test("M1, M2: a verifier's hand-back with a parenthetical between its verdict and its findings path records by that path", () =>
-    scenario(
-      Effect.gen(function* () {
-        const fleet: Array<FleetTest.Asked> = []
-        const findings = "/private/var/folders/qd/T/opencode/verify-1115cj/batch-2026-11-15cj-findings.md"
-        const sessions = steps({
-          ses_v: {
-            agent: "verifier",
-            lastWords: `verifier batch-2026-11-15cj r1: accepted (sidebar-fit accepted, status-pct accepted) ${findings}\n\nTwo units accepted.`,
-            directory: "/checkouts/dotfiles",
-          },
-        })
-        const plugin = yield* start({ now: WEDNESDAY }, { sessions, fleet })
-        yield* begin(plugin, verifier("batch-2026-11-15cj"), "ses_v")
-        yield* plugin.idle("ses_v")
-        yield* plugin.complete
-        expect(fleet).toEqual([{ report: findings, batch: "batch-2026-11-15cj" }])
-      }),
-    ))
-
-  test("M1, M2: a verifier whose folder is no git checkout falls back to its root's folder: a dotfiles root publishes, another repository's root stays silent", () =>
-    scenario(
-      Effect.gen(function* () {
-        // The plain folder's origin does not read; a checkout answers whether it is the dotfiles.
-        const fleetCovers = (directory: string) =>
-          Option.liftPredicate(directory.startsWith("/checkouts/dotfiles"), () => directory.startsWith("/checkouts/"))
-        const run = (rootDirectory: string) =>
-          Effect.gen(function* () {
-            const fleet: Array<FleetTest.Asked> = []
-            const sessions = {
-              ...steps({ ses_v: { agent: "verifier", lastWords: "verifier batch-1 r1: accepted /run/batch-1-findings.md", directory: "/tmp/run" } }),
-              root: { directory: rootDirectory },
-            }
-            const plugin = yield* start({ now: WEDNESDAY }, { sessions, fleet, fleetCovers })
-            yield* begin(plugin, verifier("batch-1"), "ses_v")
-            yield* plugin.idle("ses_v")
-            yield* plugin.complete
-            return fleet
-          })
-        const dotfiles = yield* run("/checkouts/dotfiles")
-        expect(dotfiles).toEqual([{ report: "/run/batch-1-findings.md", batch: "batch-1" }])
-        const bite = yield* run("/checkouts/bite")
-        expect(bite).toEqual([])
-      }),
-    ))
+      }).pipe(Effect.provide(layer)),
+    )
+  })
 })
 
 // orch-late-drop item 2: a restart in the Sabbath rest (a crash, a restart by hand) resumes the turns the old server

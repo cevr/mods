@@ -7,7 +7,7 @@ import { Effect } from "effect"
 import { FOLLOW_UP, PARENT_REFUSAL } from "@dotfiles/opencode-orchestrate/commitments-tool"
 import { simulationRunner } from "../../sim/seed.ts"
 import { scratch } from "../../tests/scratch.ts"
-import { boot, ORCHESTRATE, type Run, WORK } from "./orch-tools-world.ts"
+import { boot, implement, ORCHESTRATE, type Run, verifyAndAccept, WORK } from "./orch-tools-world.ts"
 
 const { seeded } = simulationRunner("cmd/orchestrate/commitments.sim.test.ts")
 
@@ -72,6 +72,8 @@ seeded("a land through the work tool and one through orchestrate land each claim
       expect(read.text.split("\n").map((line) => line.split(" ").slice(0, 2).join(" "))).toEqual(["commitments: 2", "land-by-orchestrate [held]", "land-by-work [held]"])
       const worked = yield* run.probe(root, "rift", { action: "land", rifts: [byWork] })
       expect(worked.text).toStartWith("Landed 1 workspace(s) as one push")
+      yield* implement(run, root, "land-by-orchestrate", 1, "implementor land-by-orchestrate r1", "ready")
+      yield* verifyAndAccept(run, root, ["land-by-orchestrate"])
       const orchestrated = yield* run.probe(root, ORCHESTRATE, { action: "land", units: ["land-by-orchestrate"] })
       expect(orchestrated.error).toBe(false)
       const listed = yield* run.probe(root, COMMITMENTS, { action: "list", all: true })

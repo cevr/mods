@@ -2,7 +2,7 @@
 // read is a git command at the call, local refs as they are; one that fails reads as none.
 import { readableStreamToText, spawn } from "bun"
 import { Effect, Layer, Option } from "effect"
-import { MainLine } from "../service.ts"
+import { CandidateMergeConflict, type CandidateUnit, MainLine } from "../service.ts"
 import type { Merge } from "../tools.ts"
 
 /** A finished git command: its exit code and its output, trimmed; none when it does not start. */
@@ -10,6 +10,19 @@ const run = (cwd: string, args: ReadonlyArray<string>): Effect.Effect<Option.Opt
   Effect.try(() => spawn(["git", "-C", cwd, ...args], { stdin: "ignore", stdout: "pipe", stderr: "ignore" })).pipe(
     Effect.flatMap((child) => Effect.all({ code: Effect.tryPromise(() => child.exited), text: Effect.tryPromise(() => readableStreamToText(child.stdout)) }, { concurrency: 2 })),
     Effect.map(({ code, text }) => Option.some({ code, text: text.trim() })),
+    Effect.orElseSucceed(() => Option.none()),
+  )
+
+/** A finished git command capturing both stdout and stderr (for merge diagnostics). */
+const runWithError = (cwd: string, args: ReadonlyArray<string>): Effect.Effect<Option.Option<{ readonly code: number; readonly out: string; readonly err: string }>> =>
+  Effect.try(() => spawn(["git", "-C", cwd, ...args], { stdin: "ignore", stdout: "pipe", stderr: "pipe" })).pipe(
+    Effect.flatMap((child) =>
+      Effect.all(
+        { code: Effect.tryPromise(() => child.exited), out: Effect.tryPromise(() => readableStreamToText(child.stdout)), err: Effect.tryPromise(() => readableStreamToText(child.stderr)) },
+        { concurrency: 3 },
+      ),
+    ),
+    Effect.map(({ code, out, err }) => Option.some({ code, out: out.trim(), err: err.trim() })),
     Effect.orElseSucceed(() => Option.none()),
   )
 
@@ -60,5 +73,45 @@ export const layer = Layer.succeed(
         .filter((sha) => FULL.test(sha))
     }),
     commitOf: (checkout, rev) => commitAt(checkout, rev),
+    mergeCandidate: Effect.fn("MainLine.mergeCandidate")(function* (verifyCheckout: string, base: string, units: ReadonlyArray<CandidateUnit>) {
+      for (const each of units) {
+        const present = yield* commitAt(verifyCheckout, each.head)
+        if (Option.isNone(present)) {
+          const ref = Option.match(Option.fromUndefinedOr(each.branch), { onNone: () => "HEAD", onSome: (branch) => `refs/heads/${branch}` })
+          yield* run(verifyCheckout, ["fetch", "--no-tags", each.path, ref])
+          if (Option.isNone(yield* commitAt(verifyCheckout, each.head))) {
+            yield* run(verifyCheckout, ["fetch", "--no-tags", each.path, "HEAD"])
+          }
+        }
+        const resolved = yield* commitAt(verifyCheckout, each.head)
+        if (Option.isNone(resolved)) {
+          return yield* new CandidateMergeConflict({ unit: each.unit, head: each.head, message: `commit ${each.head} could not be fetched from ${each.path}` })
+        }
+        const merged = yield* runWithError(verifyCheckout, [
+          "-c",
+          "user.name=orchestrate",
+          "-c",
+          "user.email=orchestrate@local",
+          "merge",
+          "--no-edit",
+          "--no-ff",
+          resolved.value,
+        ])
+        if (Option.isNone(merged) || merged.value.code !== 0) {
+          yield* run(verifyCheckout, ["merge", "--abort"])
+          const message = Option.match(merged, {
+            onNone: () => "git merge could not start",
+            onSome: (ran) => {
+              if (ran.err !== "") return ran.err
+              if (ran.out !== "") return ran.out
+              return `git merge exited ${ran.code}`
+            },
+          })
+          return yield* new CandidateMergeConflict({ unit: each.unit, head: each.head, message })
+        }
+      }
+      const head = yield* commitAt(verifyCheckout, "HEAD")
+      return Option.getOrElse(head, () => base)
+    }),
   }),
 )

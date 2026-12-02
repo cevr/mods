@@ -231,9 +231,6 @@ const SUBAGENT = "subagent"
 /** The host's built-in primary agent, which the orchestrator is derived from. */
 const BUILD = "build"
 
-/** How many merges on the default branch a verify reads at most. */
-const MERGES_READ = 1_000
-
 /**
  * An option that takes `fallback` when absent. A present value must decode.
  * `undefined` counts as absent: a host passing options in-process leaves an
@@ -919,51 +916,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
       const digest = Digest.make(Context.get(yield* Layer.build(Relay.layer((line) => ctx.rpc(DIGEST).append({ line }))), DigestLog), checkout)
       /** The run dirs the run tables name, once each. */
       const runDirsOf = (tables: ReadonlyArray<RunTable>): ReadonlyArray<string> => Arr.dedupe(tables.flatMap((run) => Option.toArray(Option.fromUndefinedOr(run.dir))))
-      /**
-       * The units of the run dirs whose newest request's head `head` holds and `base` does not, by one read of the
-       * range's commits: what a verify of main covers, landed by a merge or a fast-forward alike.
-       */
-      const unitsBetween = (dirs: ReadonlyArray<string>, base: string, head: string) =>
-        Effect.all([Effect.forEach(dirs, (dir) => runFiles.units(dir)), mainLine.between(checkout, base, head)]).pipe(
-          Effect.map(([each, commits]) =>
-            each.flat().flatMap((unit): ReadonlyArray<Tools.RangeUnit> =>
-              Option.toArray(
-                Option.flatMap(unit.request, (request) =>
-                  Option.map(
-                    Option.filter(request.head, (commit) => Tools.inRange(commits, commit)),
-                    () => ({ unit: unit.unit, dir: unit.dir, round: request.round, spec: `${unit.dir}/spec.md`, request: request.path }),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        )
-      /**
-       * The last verify the run dirs record, the base a verify of main at `head` takes from it (with none, from the
-       * newest merges), and the first-parent merges since that base.
-       */
-      const rangeOf = (dirs: ReadonlyArray<string>, head: string) =>
-        Effect.gen(function* () {
-          const last = yield* runFiles.verified(dirs)
-          const newest = yield* Option.match(last, {
-            onNone: () => mainLine.merges(checkout, head, Option.none(), Tools.FIRST_VERIFY_BACK + 1),
-            onSome: () => Effect.succeed<ReadonlyArray<Tools.Merge>>([]),
-          })
-          const base = Tools.verifyBaseOf(head, last, newest)
-          const merges = yield* mainLine.merges(checkout, head, Option.some(base), MERGES_READ)
-          return { last, base, merges }
-        })
-      /** The default branch since the last verify the run dirs record, its lands counted (`landsOf`); none with no run dir or no default branch. */
-      const mainSince = (tables: ReadonlyArray<RunTable>, at: Option.Option<string>) =>
-        Effect.gen(function* () {
-          const dirs = runDirsOf(tables)
-          if (dirs.length === 0) return Option.none<Tools.MainSince>()
-          const tip = yield* mainLine.tip(checkout, at)
-          if (Option.isNone(tip)) return Option.none()
-          const { last, base, merges } = yield* rangeOf(dirs, tip.value.head)
-          const units = yield* unitsBetween(dirs, base, tip.value.head)
-          return Option.some({ branch: tip.value.branch, head: tip.value.head, base, lands: Tools.landsOf(merges.length, units.length), last })
-        })
+
       /** The unit's dir: the one a run dir of the tables holds, else the one the unit logs find under the checkout. */
       const unitDirOf = (unit: string, tables: ReadonlyArray<RunTable>) =>
         unitLogs.find({ unit, named: runDirsOf(tables).map((dir) => `${dir}/${unit}`), directory: checkout }).pipe(Effect.map(Option.fromUndefinedOr))
@@ -1023,17 +976,17 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
         return PoolStatus.poolStatusRows(pools, agy)
       })
 
-      /** Status: lost work first (lost-now.ts), then the verify-due line, the run tables, each open unit's lane, the caller's hour in cells, commitments and pool rows. */
+      /** Status: lost work first (lost-now.ts), then the run tables, each open unit's lane, the caller's hour in cells, commitments and pool rows. */
       const status = (sessionID: string) =>
         Effect.gen(function* () {
           const tables = yield* runs.list
-          const since = yield* mainSince(tables, Option.none())
           const now = yield* Clock.currentTimeMillis
           const listed = yield* lanesNow(sessionID)
           const lost = yield* lostOf(sessionID, tables, listed, now)
+          const accepted = yield* acceptedOf(tables, listed)
           const answer = Match.value(tables.some((run) => run.units.length > 0)).pipe(
-            Match.when(true, () => Tools.statusAnswer(tables, listed.rifts, listed.workrift, since, now)),
-            Match.orElse(() => Tools.statusAnswer([], [], false, since, now)),
+            Match.when(true, () => Tools.statusAnswer(tables, listed.rifts, listed.workrift, accepted)),
+            Match.orElse(() => Tools.statusAnswer([], [], false, accepted)),
           )
           const section = yield* recordSection(sessionID, true)
           const quota = yield* poolQuotaRows
@@ -1460,47 +1413,128 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
 
 
 
-      /** The fleet's heads for a verify at `head`: the dotfiles commit of `head` and the fork's checked-out commit, each by `git rev-parse`; none unless both resolve. */
-      const fleetHeads = (head: string) =>
+      /** Accepted verdicts for open units and any explicitly asked units, matching each lane's exact current head. */
+      const acceptedOf = (
+        tables: ReadonlyArray<RunTable>,
+        listed: { readonly rifts: ReadonlyArray<Tools.Lane>; readonly workrift: boolean },
+        asked: ReadonlyArray<Tools.LandUnit> = [],
+      ) =>
+        Effect.gen(function* () {
+          const dirs = runDirsOf(tables)
+          if (dirs.length === 0) return new Map<string, Tools.AcceptedVerdict>()
+          const same = (a: string, b: string) => a.replace(/\/+$/, "") === b.replace(/\/+$/, "")
+          const byName = Arr.dedupe([
+            ...tables.flatMap((run) => run.units.filter(Tools.isOpen).map((unit) => unit.unit)),
+            ...asked.flatMap((each) => Option.toArray(Option.liftPredicate(each, Predicate.isString))),
+          ])
+          const candidates: Array<{ readonly unit: string; readonly head: string }> = []
+          for (const each of asked) {
+            if (Predicate.isString(each)) continue
+            const found = Arr.findFirst(listed.rifts, (lane) => same(lane.path, each.path))
+            if (Option.isSome(found)) candidates.push({ unit: each.unit, head: found.value.head })
+          }
+          for (const unit of byName) {
+            if (candidates.some((c) => c.unit === unit)) continue
+            const lanes = Tools.lanesOf(unit, listed.rifts, listed.workrift)
+            const only = Arr.head(lanes)
+            if (lanes.length === 1 && Option.isSome(only)) candidates.push({ unit, head: only.value.head })
+          }
+          const pairs = yield* Effect.forEach(
+            candidates,
+            ({ unit, head }) => Effect.map(runFiles.verdictAt(dirs, unit, head), Option.map((found) => [unit, found] as const)),
+            { concurrency: 4 },
+          )
+          return new Map(Arr.getSomes(pairs))
+        })
+
+      /** The fleet's heads for a candidate verify at `candidateHead`: the candidate's dotfiles commit and the fork's HEAD; none unless both resolve. */
+      const fleetHeads = (candidateHead: string) =>
         Option.match(Option.fromNullishOr(options.fleet), {
           onNone: () => Effect.succeedNone,
           onSome: (fleet) =>
-            Effect.all([mainLine.commitOf(fleet.dotfiles, head), mainLine.commitOf(fleet.fork, "HEAD")]).pipe(
-              Effect.map(([dotfiles, fork]) => Option.zipWith(dotfiles, fork, (d, f) => ({ dotfiles: d, fork: f }))),
+            mainLine.commitOf(fleet.fork, "HEAD").pipe(
+              Effect.map((fork) =>
+                Option.flatMap(
+                  Option.liftPredicate(candidateHead, (sha) => /^[0-9a-f]{40}$/.test(sha)),
+                  (dotfiles) => Option.map(fork, (f) => ({ dotfiles, fork: f })),
+                ),
+              ),
             ),
         })
 
+      /** Unit metadata recorded in a candidate batch file for one unit at its lane head. */
+      const candidateUnitOf = (unit: string, lane: Tools.Lane, tables: ReadonlyArray<RunTable>) =>
+        Effect.gen(function* () {
+          const dir = yield* unitDirOf(unit, tables)
+          const files = yield* Option.match(dir, { onNone: () => Effect.succeedNone, onSome: (d) => Effect.map(runFiles.unit(d), Option.some) })
+          const request = Option.flatMap(files, (each) => each.request)
+          const round = Option.getOrElse(
+            Option.orElse(Option.map(request, (each) => each.round), () => Tools.roundIn(unit, tables)),
+            () => 1,
+          )
+          return {
+            unit,
+            round,
+            head: lane.head,
+            dir,
+            spec: Option.map(dir, (d) => `${d}/spec.md`),
+            request: Option.map(request, (each) => each.path),
+          } satisfies Tools.CandidateBatchUnit
+        })
+
       /**
-       * A verify of main (no batch): named `main-<short head>`, from the last verified head (else the fifth merge back) to
-       * `head` (else origin's default branch head, read now); its batch file written into the run dir, its clean
-       * checkout, and the subagent call that starts its verifier.
+       * A candidate verify: merges `origin/HEAD` (or `head`) with the named (default: all awaiting-verify) units'
+       * lane heads in `verify-<batch>`, writes the batch file recording each unit's verified lane head, and returns
+       * the verifier subagent call.
        */
-      const verifyMain = (input: Tools.OrchestrateInput, sessionID: string) =>
+      const verify = (input: Tools.OrchestrateInput, sessionID: string) =>
         Effect.gen(function* () {
           const asked = Option.fromUndefinedOr(input.head)
           const tables = yield* runs.list
+          const listed = yield* listLanes(sessionID, Option.none())
+          const accepted = yield* acceptedOf(tables, listed)
+          const resolved = Tools.resolveVerify(input, tables, listed.rifts, listed.workrift, accepted)
+          if ("refused" in resolved) return yield* failWith(resolved.refused)
+          if ("nothing" in resolved) return resolved.nothing
+          if ("rawBatch" in resolved) return yield* verifyBatch(resolved.rawBatch, input, sessionID)
           const tip = yield* mainLine.tip(checkout, asked)
           if (Option.isNone(tip))
             return yield* failWith(
-              `orchestrate: verify: ${Option.match(asked, { onNone: () => "no default branch (origin/HEAD, main or master) reads here", onSome: (head) => `${head} is no commit here` })}, so main cannot be verified. Name a batch you wrote: ${Tools.verifyCallOf("batch-<k>")}.`,
+              `orchestrate: verify: ${Option.match(asked, { onNone: () => "no default branch (origin/HEAD, main or master) reads here", onSome: (head) => `${head} is no commit here` })}, so no candidate can be built.`,
             )
-          const head = tip.value.head
-          const name = Tools.mainVerifyName(head)
+          const base = tip.value.head
+          const name = Option.getOrElse(Option.fromUndefinedOr(input.batch), () => Tools.candidateBatchName(resolved.units, base))
+          const { lane, made } = yield* verifyLane(sessionID, name, base)
+          const candidateHead = yield* Match.value(made || lane.head === base).pipe(
+            Match.when(true, () =>
+              mainLine
+                .mergeCandidate(
+                  lane.path,
+                  base,
+                  resolved.units.map(({ unit, lane: unitLane }) => ({
+                    unit,
+                    path: unitLane.path,
+                    head: unitLane.head,
+                    ...Option.match(Option.fromUndefinedOr(unitLane.branch), { onNone: () => ({}), onSome: (branch) => ({ branch }) }),
+                  })),
+                )
+                .pipe(
+                  Effect.catchTag("CandidateMergeConflict", (conflict) =>
+                    failWith(`orchestrate: verify ${name}: merging ${conflict.unit} (${conflict.head.slice(0, 10)}) onto ${base.slice(0, 10)} conflicted: ${conflict.message}`),
+                  ),
+                ),
+            ),
+            Match.orElse(() => Effect.succeed(lane.head)),
+          )
           const dirs = runDirsOf(tables)
-          const { last, base, merges } = yield* rangeOf(dirs, head)
-          const units = yield* unitsBetween(dirs, base, head)
-          const batch: Tools.MainBatch = { name, base, head, last, merges, units, heads: yield* fleetHeads(head) }
-          const file = Option.map(Tools.mainRunDirOf(dirs, units), (dir) => Tools.mainBatchPathOf(dir, name))
-          yield* Effect.forEach(Option.toArray(file), (path) => runFiles.write(path, Tools.mainBatchText(batch)), { discard: true }).pipe(
+          const batchUnits = yield* Effect.forEach(resolved.units, ({ unit, lane: unitLane }) => candidateUnitOf(unit, unitLane, tables))
+          const batch: Tools.CandidateBatch = { name, base, head: candidateHead, units: batchUnits, heads: yield* fleetHeads(candidateHead) }
+          const file = Option.map(Tools.candidateRunDirOf(dirs, batchUnits), (dir) => Tools.candidateBatchPathOf(dir, name))
+          yield* Effect.forEach(Option.toArray(file), (path) => runFiles.write(path, Tools.candidateBatchText(batch)), { discard: true }).pipe(
             Effect.catchTag("RunFileUnwritten", (unwritten) => failWith(`orchestrate: verify ${name}: the batch file ${unwritten.path} could not be written: ${unwritten.message}`)),
           )
-          const { lane, made } = yield* verifyLane(sessionID, name, head)
-          return Tools.mainVerifyAnswer(batch, file, lane, made, Option.match(asked, { onNone: () => "origin" as const, onSome: () => "given" as const }))
+          return Tools.candidateVerifyAnswer(batch, file, { ...lane, head: candidateHead }, made, Option.match(asked, { onNone: () => "origin" as const, onSome: () => "given" as const }))
         })
-
-      /** A verify: of the batch named, else of main since the last verify. */
-      const verify = (input: Tools.OrchestrateInput, sessionID: string) =>
-        Option.match(Option.fromUndefinedOr(input.batch), { onNone: () => verifyMain(input, sessionID), onSome: (batch) => verifyBatch(batch, input, sessionID) })
 
       /**
        * A land: the units resolved to their Rifts from the run tables and the Rift list, landed by the rift plugin's
@@ -1511,20 +1545,22 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
         Effect.gen(function* () {
           const tables = yield* runs.list
           const listed = yield* listLanes(sessionID, Option.none())
-          const resolved = Tools.resolveLand(input, tables, listed.rifts, listed.workrift)
+          const accepted = yield* acceptedOf(tables, listed, Option.getOrElse(Option.fromUndefinedOr(input.units), () => []))
+          const resolved = Tools.resolveLand(input, tables, listed.rifts, listed.workrift, accepted)
           if ("refused" in resolved) return yield* failWith(resolved.refused)
           if ("nothing" in resolved) return { text: resolved.nothing, pushed: {} }
           const rifts = resolved.rifts.map((rift) => ({ path: rift.path, unit: rift.unit }))
-          // The warnings, read before the land: a verify due on main, each unit's open `changes` verdict, each unit not ready.
-          const [since, dirs] = yield* Effect.all([mainSince(tables, Option.none()), Effect.forEach(rifts, (rift) => unitDirOf(rift.unit, tables))])
-          const files = yield* Effect.forEach(Arr.getSomes(dirs), (dir) => runFiles.unit(dir))
-          const now = yield* Clock.currentTimeMillis
-          const due = Option.toArray(Option.flatMap(since, (read) => Tools.dueWarning(read, now)))
+          const dirs = yield* Effect.forEach(rifts, (rift) => unitDirOf(rift.unit, tables))
           const landed = yield* riftRpc()
             .land({ sessionID, rifts })
             .pipe(Effect.flatMap(Schema.decodeUnknownEffect(LandAnswered)), Effect.mapError(unanswered), Effect.flatMap(answeredOr))
-          // The log follows the land: each unit the land pushed, whose dir is known and whose run table holds it, moves to
-          // `merged <pushed commit>`. A missed line changes no answer: status.ts reads git.
+          // The log follows the land: each unit the land pushed moves to `merged <pushed commit>`, and the fleet
+          // target publishes from the accepted batch at the pushed commit.
+          const newestAccepted = Arr.reduce(
+            rifts.flatMap((rift) => Option.toArray(Option.fromUndefinedOr(accepted.get(rift.unit)))),
+            Option.none<Tools.AcceptedVerdict>(),
+            (best, each) => Option.orElse(Option.filter(best, (found) => found.at >= each.at), () => Option.some(each)),
+          )
           yield* Effect.forEach(Option.toArray(Tools.pushedOf(landed.text)), (pushed) =>
             Effect.forEach(
               rifts.flatMap((rift, at) =>
@@ -1532,7 +1568,22 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
               ),
               (move) => unitLogs.append(move.dir, { unit: move.unit, to: "merged", round: move.round, note: pushed }),
               { discard: true },
-            ).pipe(Effect.andThen(digest.landed(sessionID, rifts.map((rift) => rift.unit), pushed))),
+            ).pipe(
+              Effect.andThen(digest.landed(sessionID, rifts.map((rift) => rift.unit), pushed)),
+              Effect.andThen(
+                Option.match(newestAccepted, {
+                  onNone: () => Effect.void,
+                  onSome: (verdict) =>
+                    verdicts.publish({
+                      root: Option.some(sessionID),
+                      batch: verdict.batch,
+                      report: Option.some(verdict.findingsFile),
+                      checkout,
+                      dotfiles: pushed,
+                    }),
+                }),
+              ),
+            ),
           { discard: true })
           // The land event: each workspace the work land pushed, with the head it merged (its structured answer, the one
           // source of what landed); a land that did not push names none.
@@ -1543,7 +1594,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
             onNone: () => ({}),
             onSome: (both) => both,
           })
-          return { text: [Tools.landAnswer([...due, ...Tools.changesWarnings(files), ...resolved.warnings], landed.text), ...section.lines, ...quota].join("\n"), pushed }
+          return { text: [Tools.landAnswer(resolved.warnings, landed.text), ...section.lines, ...quota].join("\n"), pushed }
         })
 
       /** Who calls the record: the root, or a subagent's session as a worker. */

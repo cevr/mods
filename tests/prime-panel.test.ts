@@ -58,8 +58,8 @@ const scenario = async (dir: string) => {
 const lane = (row: string) => /^(.+?) {2,}([●◆○─]{10}) {2}(\S+) {2,}(\S.*?) · (\d+s)$/.exec(row)
 /** The stage a lane's role works its unit at. */
 const stageOf = (role: string) => {
-  if (role === "verifier") return ["verify", "●──●──◆──○"] as const
-  return ["build", "●──◆──○──○"] as const
+  if (role === "verifier") return ["verify", "●──◆──○"] as const
+  return ["implement", "◆──○──○"] as const
 }
 const cellsOf = (line: string) => Array.from(line).length
 

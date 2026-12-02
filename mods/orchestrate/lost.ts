@@ -199,19 +199,24 @@ const unitLine = (seen: UnitSeen, lanes: ReadonlyArray<LaneSeen>, lands: Readonl
   if (onMainNow(seen.onMain) || changesAsked(seen.verifier)) return Option.none()
   const lane = Option.getOrElse(seen.lane, () => "lane gone")
   const head = seen.head.slice(0, 9)
-  if (Verifier.guards.Pending(seen.verifier)) return Option.some(`- ready, with its verifier: ${seen.unit} ${head} ${lane}`)
+  if (Verifier.guards.Pending(seen.verifier)) return Option.some(`- verifying: ${seen.unit} ${head} ${lane}`)
   const since = Verifier.match(seen.verifier, { None: () => seen.requestAt, Pending: () => seen.requestAt, Answered: (answered) => answered.at })
   if (now - since < IDLE_MS && landsAfter(lands, since) < LANDS_PAST) return Option.none()
   const unknown = OnMain.match(seen.onMain, { Landed: () => "", Equivalent: () => "", Absent: () => "", Unknown: () => " · head not in this repository" })
-  return Option.some(`- ready, not landed ${ageOf(now - since)}: ${seen.unit} ${head} ${lane}${unknown}${carriedText(carriersOf(seen.head, Option.getOrElse(seen.lane, () => ""), lanes))}`)
+  const label = Verifier.match(seen.verifier, {
+    None: () => "awaiting verify",
+    Pending: () => "verifying",
+    Answered: () => "accepted, not landed",
+  })
+  return Option.some(`- ${label} ${ageOf(now - since)}: ${seen.unit} ${head} ${lane}${unknown}${carriedText(carriersOf(seen.head, Option.getOrElse(seen.lane, () => ""), lanes))}`)
 }
 
 const byRequest = Order.mapInput(Order.Number, (seen: UnitSeen) => seen.requestAt)
 
-/** The unit-first list: each ready unit past the threshold whose head never reached the default branch; one with its verifier is named, not counted lost. */
-export const readyNotLanded = (units: ReadonlyArray<UnitSeen>, lanes: ReadonlyArray<LaneSeen>, lands: ReadonlyArray<number>, now: number): ReadonlyArray<string> =>
+/** The unit-first list: each unit in `verify` past the threshold whose head never reached the default branch, distinguishing unverified from accepted-not-landed. */
+export const unlandedUnits = (units: ReadonlyArray<UnitSeen>, lanes: ReadonlyArray<LaneSeen>, lands: ReadonlyArray<number>, now: number): ReadonlyArray<string> =>
   section(
-    "orchestrate: ready, not landed",
+    "orchestrate: not landed",
     Arr.sort(units, byRequest).flatMap((seen) => Option.toArray(unitLine(seen, lanes, lands, now))),
   )
 
@@ -265,8 +270,8 @@ export const LOST_FIX =
 
 /** Both lists, the unit-first first (it names the unit and its request), then the lane-first, then what to do; none when nothing is lost. */
 export const lostText = (units: ReadonlyArray<UnitSeen>, lanes: ReadonlyArray<LaneSeen>, lands: ReadonlyArray<number>, now: number): ReadonlyArray<string> => {
-  const lines = [...readyNotLanded(units, lanes, lands, now), ...lostLanes(lanes, now, lanesNamed(units, lanes, lands, now))]
-  return Arr.match(Arr.filter(lines, (line) => line.startsWith("- ") && !line.startsWith("- ready, with its verifier")), {
+  const lines = [...unlandedUnits(units, lanes, lands, now), ...lostLanes(lanes, now, lanesNamed(units, lanes, lands, now))]
+  return Arr.match(Arr.filter(lines, (line) => line.startsWith("- ") && !line.startsWith("- verifying:")), {
     onEmpty: () => lines,
     onNonEmpty: () => [...lines, LOST_FIX],
   })

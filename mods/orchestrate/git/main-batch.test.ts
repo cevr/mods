@@ -1,26 +1,40 @@
-// A verify of main publishes the fleet target like any batch: the batch file it writes is the one git/fleet.ts reads
-// beside its verifier's findings when the verdict is accepted, and that file's heads line is the one fleet reads. A batch
-// file names its head as the fleet reads it (one reader, fleet.ts `headsOf`), so the verify-due count starts where the
-// fleet's target is.
+// Candidate verify batch files publish the fleet target at land: the batch file verify writes is the one git/fleet.ts
+// reads beside its verifier's findings, its `Heads:` line is the one fleet reads, and its unit lines record each
+// unit's verified lane head.
 import { expect, test } from "bun:test"
 import { Option, Result } from "effect"
 import { headsOf } from "../fleet.ts"
-import { batchHeadOf, mainBatchPathOf, mainBatchText, mainFindingsPathOf, mainVerifyName, UNIT_NAME } from "../tools.ts"
+import {
+  batchHeadOf,
+  batchUnitsOf,
+  candidateBatchName,
+  candidateBatchPathOf,
+  candidateBatchText,
+  candidateFindingsPathOf,
+  UNIT_NAME,
+} from "../tools.ts"
 import { batchFileOf } from "./fleet.ts"
 
 const shaOf = (n: number) => n.toString(16).padStart(40, "0")
 
-test("a verify of main's batch file is the one the fleet reads when its verifier's findings are accepted", () => {
-  const head = "abc1234".padEnd(40, "0")
-  const name = mainVerifyName(head)
-  const file = mainBatchPathOf("/run", name)
-  // The names round 2 settled: batch `batch-main-<short>`, file `verify-main-<short>/batch-main-<short>.md`.
-  expect([name, file]).toEqual(["batch-main-abc1234", "/run/verify-main-abc1234/batch-main-abc1234.md"])
-  // The verifier is `verifier <name> r1`; its findings sit beside the batch file, and batchFileOf reads `<dir>/<batch>.md`.
-  expect(batchFileOf(mainFindingsPathOf(file), name)).toBe(file)
+test("a candidate verify batch file is the one the fleet reads beside its verifier's findings, and records each unit's head", () => {
+  const base = shaOf(7)
+  const laneHead = "abc1234".padEnd(40, "0")
+  const candHead = "def5678".padEnd(40, "0")
+  const name = candidateBatchName([{ unit: "auth", lane: { path: "/w/auth", head: laneHead, state: "clean" } }], base)
+  const file = candidateBatchPathOf("/run", name)
+  expect([name, file]).toEqual(["batch-auth-abc1234", "/run/verify-auth-abc1234/batch-auth-abc1234.md"])
+  expect(batchFileOf(candidateFindingsPathOf(file), name)).toBe(file)
   expect(UNIT_NAME.test(name)).toBe(true)
-  const text = mainBatchText({ name, base: shaOf(7), head, last: Option.none(), merges: [], units: [], heads: Option.some({ dotfiles: head, fork: shaOf(77) }) })
-  expect(headsOf(text)).toEqual(Result.succeed({ dotfiles: head, fork: shaOf(77) }))
+  const text = candidateBatchText({
+    name,
+    base,
+    head: candHead,
+    units: [{ unit: "auth", round: 1, head: laneHead, dir: Option.some("/run/auth"), spec: Option.some("/run/auth/spec.md"), request: Option.some("/run/auth/round-1-request.md") }],
+    heads: Option.some({ dotfiles: candHead, fork: shaOf(77) }),
+  })
+  expect(headsOf(text)).toEqual(Result.succeed({ dotfiles: candHead, fork: shaOf(77) }))
+  expect(batchUnitsOf(text)).toEqual([{ unit: "auth", round: 1, head: laneHead }])
 })
 
 test("a batch file's head is its Head: line, else the dotfiles commit of a heads line the fleet would publish; a heads line it refuses names none", () => {
