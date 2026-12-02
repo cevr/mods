@@ -301,7 +301,7 @@ export const verifyDock: Scenario = {
     const cut = yield* until(context(m.server, m.root), (text) => Option.isSome(keptOf(text, mark)), 60_000)
     const handle = keptOf(cut.value, mark)
     checks.push([Option.isSome(handle), `the land outlasts its cell's waiting bound: the cell is cut and the land kept running as ${Option.getOrElse(handle, () => "(no handle)")}`])
-    yield* frame("land kept running past its cut cell", ["u"], "verify")
+    yield* frame("land kept running past its cut cell (all units)", ["u"], "verify", true)
     yield* release(m, "land-u")
     const landed = Option.getOrElse(
       yield* Option.match(handle, { onNone: () => Effect.succeedNone, onSome: (kept) => followed(m.server, m.root, kept, mark, 120_000) }),
