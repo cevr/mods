@@ -16,5 +16,6 @@ import { verifyDock, verifyOrigin } from "./verify-machine.ts"
 import { quietChild } from "./quiet-child.ts"
 import { recall } from "./recall.ts"
 import { recallSwitch } from "./recall-switch.ts"
+import { sessionRetention } from "./session-retention.ts"
 
-export const KEPT: ReadonlyArray<Scenario> = [pluginsLoad, handbackOnce, cutCell, agyLatch, agyQuiet, agySignedOut, agyHeld, agyRelease, agyTranscript, quietChild, lostShell, dockFrame, verifyDock, verifyOrigin, leafReview, recall, recallSwitch]
+export const KEPT: ReadonlyArray<Scenario> = [pluginsLoad, handbackOnce, cutCell, agyLatch, agyQuiet, agySignedOut, agyHeld, agyRelease, agyTranscript, quietChild, lostShell, dockFrame, verifyDock, verifyOrigin, leafReview, recall, recallSwitch, sessionRetention]

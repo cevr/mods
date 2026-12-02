@@ -23,7 +23,12 @@ export interface Knobs {
   readonly login: Login
   /** The fork's session search (`sqlite_fts`) and memory's sessions_search and sessions_read: on, as SESSION_SEARCH ships. */
   readonly sessionSearch: boolean
+  /** Memory's session retention (`RETENTION_ON`): off, as it ships; on, a pass every `RETENTION_EVERY_MS` of one tree. */
+  readonly retention?: boolean
 }
+
+/** How often a scratch start with retention on runs a pass, ms; each pass removes one tree. */
+export const RETENTION_EVERY_MS = 2000
 
 /** The state of the one agy login a start writes. */
 export type Login = "signed-in" | "signed-out" | "none"
@@ -51,8 +56,8 @@ export interface Server {
   readonly logs: Effect.Effect<string>
   readonly knobs: Effect.Effect<Knobs>
   readonly pid: Effect.Effect<number>
-  /** Stops the server (SIGTERM, as a service stop) and starts it again with `knobs`. */
-  readonly restart: (knobs: Knobs) => Effect.Effect<void, ScenarioFailed>
+  /** Stops the server (SIGTERM, as a service stop), runs `whileStopped` (its store closed), and starts it again with `knobs`. */
+  readonly restart: (knobs: Knobs, whileStopped?: Effect.Effect<void, ScenarioFailed>) => Effect.Effect<void, ScenarioFailed>
   readonly get: (route: string) => Effect.Effect<string, ScenarioFailed>
   readonly post: (route: string, body: Schema.Json) => Effect.Effect<string, ScenarioFailed>
 }
@@ -111,6 +116,9 @@ const overrides = (name: string, places: Places, knobs: Knobs, tree: string, bun
     // Leaf is the fake that approves with notes; the acknowledgment's command is the tree's launcher.
     Match.when("leaf", () => ({ leaf: `${tree}/opencode/scenarios/fake-leaf-notes.sh`, bun, launcher: `${tree}/opencode/cmd/leaf/open.ts`, intervalMs: 500 })),
     Match.when("orchestrate", () => ({ log: `${places.root}/agents.jsonl` })),
+    Match.when("memory", () =>
+      Bool.match(knobs.retention === true, { onTrue: () => ({ retention: true, retentionEveryMs: RETENTION_EVERY_MS, retentionTrees: 1 }), onFalse: () => ({}) }),
+    ),
     // The scratch has no Claude login: `anthropic` here is the scripted model (`SIM_OPUS`), placed unpooled.
     Match.when("pool", () => ({ providers: {} })),
     Match.orElse(() => ({})),
@@ -370,7 +378,7 @@ export const startServer = Effect.fn("scenarios.startServer")(function* (built: 
     logs: readLogs(places).pipe(Effect.provideService(FileSystem.FileSystem, fs)),
     knobs: Ref.get(knobsRef),
     pid: Effect.map(Ref.get(live), (current) => Option.getOrElse(Option.map(current, (each) => each.pid), () => 0)),
-    restart: (knobs) => stop.pipe(Effect.andThen(start(knobs)), Effect.provideService(FileSystem.FileSystem, fs), Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)),
+    restart: (knobs, whileStopped = Effect.void) => stop.pipe(Effect.andThen(whileStopped), Effect.andThen(start(knobs)), Effect.provideService(FileSystem.FileSystem, fs), Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)),
     get: (route) => request("GET", route, Option.none()),
     post: (route, body) => request("POST", route, Option.some(body)),
   }
