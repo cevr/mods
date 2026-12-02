@@ -28,6 +28,9 @@ export type Login = "signed-in" | "signed-out" | "none"
 
 export const DEFAULT_KNOBS: Knobs = { agy: "fake", login: "signed-in" }
 
+/** The scripted model's id as an Opus, served under the `anthropic` provider: a verifier's model here. */
+export const SIM_OPUS = "claude-opus-sim"
+
 /** How long a kernel cell waits on a call before it is cut into a handle. */
 export const KERNEL_WAIT_MS = 4000
 
@@ -119,7 +122,10 @@ export const serverConfig = (text: string, places: Places, knobs: Knobs, tree: s
     return { config: { ...config, plugins }, entries: plugins.filter((entry) => !packageOf(entry).startsWith("-")).length }
   })
 
-/** The scratch project's config: the scripted model under two providers, one with a short cache. */
+/**
+ * The scratch project's config: the scripted model under two providers, one with a short cache, and as an Opus under
+ * `anthropic`, the only model orchestrate lets a verifier run on.
+ */
 const projectConfig = (modelPort: number) => {
   const model = { name: "Sim", capabilities: { tools: true, input: ["text"], output: ["text"] }, limit: { context: 1000000, output: 16000 } }
   const provider = (cache: Record<string, Schema.Json>) => ({
@@ -130,10 +136,14 @@ const projectConfig = (modelPort: number) => {
   })
   return {
     model: "sim/sim-model",
-    enabled_providers: ["sim", "simshort"],
+    enabled_providers: ["sim", "simshort", "anthropic"],
     experimental: { subagent_depth: 4 },
     permissions: ["execute", "read", "subagent", "edit", "question", "webfetch"].map((action) => ({ action, resource: "*", effect: "allow" })),
-    providers: { sim: provider({}), simshort: provider({ cache: { ttl: SHORT_TTL } }) },
+    providers: {
+      sim: provider({}),
+      simshort: provider({ cache: { ttl: SHORT_TTL } }),
+      anthropic: { ...provider({}), name: "Sim as Opus", models: { [SIM_OPUS]: model } },
+    },
   }
 }
 

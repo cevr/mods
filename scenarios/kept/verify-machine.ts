@@ -15,13 +15,11 @@ import { read, type Reads, type SessionInfo } from "../../mods/subagents/opencod
 import { subagents } from "../../mods/subagents/subagent-row.ts"
 import { cell, context, printed, quote, session, until } from "../runner/drive.ts"
 import { outcomeOf, type Scenario, ScenarioFailed, Scratch } from "../runner/scenario.ts"
-import { exec, type Server } from "../runner/server.ts"
+import { exec, type Server, SIM_OPUS } from "../runner/server.ts"
 import type { ChildProcessSpawner } from "effect/process"
 
 const COVERS = ["mods/orchestrate/", "cmd/orchestrate/", "mods/prime/units.ts", "mods/prime/tui/live.tsx", "mods/kernel/operations.ts", "mods/subagents/", "scenarios/kept/verify-machine.ts"]
 const WIDTH = 140
-/** The agent that plays a batch's verifier. */
-const VERIFIER_AGENT = "explore"
 
 /** A session as the server lists it, narrowed to what the dock's family read takes (view.ts `SessionInfo`). */
 const Listed = Schema.Struct({
@@ -132,17 +130,11 @@ const lane = (m: Machine, unit: string) =>
   })
 
 /** An agent held working until the scenario writes `release`, then saying `line`: its session. */
-const startHeld = (m: Machine, agent: string, description: string, release: string, line: string) =>
+const startHeld = (m: Machine, agent: string, model: string, description: string, release: string, line: string) =>
   Effect.gen(function* () {
-    // An agent with the kernel waits in a cell until the release file exists; one without (explore) reads a named pipe,
-    // which blocks until the scenario writes to it. Either way it works, its tool running, till then.
-    const waiting = `verify: call kernel ${quote({ code: `while (!(await Bun.file(${quote(release)}).exists())) await Bun.sleep(200); console.log("released")` })}`
-    let hold = waiting
-    if (agent === VERIFIER_AGENT) {
-      yield* exec("mkfifo", "/usr/bin/mkfifo", [release], { cwd: m.dir, env: { PATH: "/usr/bin:/bin" } })
-      hold = `verify: call read ${quote({ path: release })}`
-    }
-    const spec = { agent, model: "sim/sim-model", description, prompt: `${hold}\nverify: say ${line}`, background: true }
+    // A kernel cell that waits, no tool called, until the scenario writes the release file: the agent works till then.
+    const hold = `verify: call kernel ${quote({ code: `while (!(await Bun.file(${quote(release)}).exists())) await Bun.sleep(200); console.log("released")` })}`
+    const spec = { agent, model, description, prompt: `${hold}\nverify: say ${line}`, background: true }
     m.marks.n += 1
     const mark = `START${m.marks.n}`
     const said = yield* cell(m.server, m.root, printed(mark, `tools.subagent(${quote(spec)}).then((h) => h.sessionID)`), mark, 120_000)
@@ -150,9 +142,12 @@ const startHeld = (m: Machine, agent: string, description: string, release: stri
   })
 
 const releaseFile = (m: Machine, tag: string) => `${m.dir}/release-${tag}`
-/** Releases the agent held on `tag`: its release file written, or one line into its pipe (bounded, should no reader open it). */
+/** Releases the agent held on `tag`: its release file written. */
 const release = (m: Machine, tag: string) =>
-  Effect.asVoid(exec("release", "/bin/sh", ["-c", `printf 'released\\n' > ${releaseFile(m, tag)}`], { cwd: m.dir, env: { PATH: "/usr/bin:/bin" } }).pipe(Effect.timeout("20 seconds"), Effect.ignore))
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    yield* fs.writeFileString(releaseFile(m, tag), "").pipe(Effect.orDie)
+  })
 
 /** Commits round `round` in `path` and writes its request: the lane head. */
 const commitRound = (m: Machine, unit: string, path: string, round: number) =>
@@ -171,7 +166,7 @@ const implementHeld = (m: Machine, unit: string, path: string, round: number) =>
   Effect.gen(function* () {
     const head = yield* commitRound(m, unit, path, round)
     const tag = `${unit}-i${round}`
-    const child = yield* startHeld(m, "implementor", `implementor ${unit} r${round} — round ${round} ${laneNote(path)}`, releaseFile(m, tag), `implementor ${unit} r${round}: ready ${m.run}/${unit}/round-${round}-request.md`)
+    const child = yield* startHeld(m, "implementor", "sim/sim-model", `implementor ${unit} r${round} — round ${round} ${laneNote(path)}`, releaseFile(m, tag), `implementor ${unit} r${round}: ready ${m.run}/${unit}/round-${round}-request.md`)
     return { head, tag, child }
   })
 
@@ -198,9 +193,7 @@ const verifyHeld = (m: Machine, batch: { readonly file: string; readonly name: s
     const table = units.map((each) => `| ${each.unit} | r${each.round} | ${verdict} |`).join("\n")
     yield* fs.writeFileString(findings, `${line}\n\n| Unit | Round | Verdict |\n| --- | --- | --- |\n${table}\n`).pipe(Effect.orDie)
     const tag = `${batch.name}-v`
-    // The scratch server offers no Opus, which a verifier (and a worker described as one) must run on: explore, asked by
-    // name, plays it on the scripted model. The dock reads the role from the description's first word, as for every start.
-    const child = yield* startHeld(m, VERIFIER_AGENT, `verifier ${batch.name} r1`, releaseFile(m, tag), line)
+    const child = yield* startHeld(m, "verifier", `anthropic/${SIM_OPUS}`, `verifier ${batch.name} r1`, releaseFile(m, tag), line)
     return { tag, child }
   })
 
