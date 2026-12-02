@@ -8,7 +8,6 @@
  * call away.
  */
 import { Plugin, Tool } from "@opencode/plugin/effect"
-import { Session } from "@opencode/schema/session"
 import { Array as Arr, Boolean as Bool, Effect, Option, Schema, Stream } from "effect"
 import * as Recall from "@dotfiles/opencode-memory/recall"
 
@@ -24,14 +23,17 @@ const MAX_DEPTH = 32
 /** Pages of the caller's own turns a bare read looks back through for its last checkpoint. */
 const CHECKPOINT_PAGES = 20
 
-/** A session id as the host's calls take it; none for text that is not one. */
-const idOf = Schema.decodeUnknownOption(Session.ID)
+type SessionID = Parameters<Plugin.Context["session"]["get"]>[0]["sessionID"]
+
+/** A session id as the host's calls take it (the plugin's own `idOf`); none for text that is not one. */
+export type IdOf = (sessionID: string) => SessionID
+const sessionIdOf = (idOf: IdOf) => (text: string): Option.Option<SessionID> => Option.map(Option.liftPredicate(text, Recall.isSessionID), idOf)
 
 const failure = (message: string) => new Tool.Error({ message })
 
 /** A session as the scope rule reads it; none when it cannot be read. */
-const nodeOf = (ctx: Plugin.Context, sessionID: string): Effect.Effect<Option.Option<Recall.SessionNode>> =>
-  Option.match(idOf(sessionID), {
+const nodeOf = (ctx: Plugin.Context, idOf: IdOf, sessionID: string): Effect.Effect<Option.Option<Recall.SessionNode>> =>
+  Option.match(sessionIdOf(idOf)(sessionID), {
     onNone: () => Effect.succeedNone,
     onSome: (id) =>
       ctx.session.get({ sessionID: id }).pipe(
@@ -41,11 +43,11 @@ const nodeOf = (ctx: Plugin.Context, sessionID: string): Effect.Effect<Option.Op
   })
 
 /** A session and its ancestors, the session first, as far as they read. */
-const chainOf = Effect.fn("Recall.chainOf")(function* (ctx: Plugin.Context, sessionID: string) {
+const chainOf = Effect.fn("Recall.chainOf")(function* (ctx: Plugin.Context, idOf: IdOf, sessionID: string) {
   const chain: Array<Recall.SessionNode> = []
   let next = Option.some(sessionID)
   while (Option.isSome(next) && chain.length < MAX_DEPTH) {
-    const node = yield* nodeOf(ctx, next.value)
+    const node = yield* nodeOf(ctx, idOf, next.value)
     if (Option.isNone(node)) break
     chain.push(node.value)
     next = node.value.parentID
@@ -53,8 +55,8 @@ const chainOf = Effect.fn("Recall.chainOf")(function* (ctx: Plugin.Context, sess
   return chain
 })
 
-const callerOf = Effect.fn("Recall.callerOf")(function* (ctx: Plugin.Context, sessionID: string) {
-  const caller = yield* nodeOf(ctx, sessionID)
+const callerOf = Effect.fn("Recall.callerOf")(function* (ctx: Plugin.Context, idOf: IdOf, sessionID: string) {
+  const caller = yield* nodeOf(ctx, idOf, sessionID)
   if (Option.isNone(caller)) return yield* failure("Your own session could not be read.")
   return caller.value
 })
@@ -73,23 +75,23 @@ const runRead = (tool: Info, input: Recall.ForkReadInput, context: Tool.Context)
 const unread = (error: Schema.SchemaError) => failure(`The session tools answered in a form recall does not read: ${error.message}`)
 
 /** The scope rule's grant for each session, read up its parents once each. */
-const grantsOf = (ctx: Plugin.Context, caller: Recall.SessionNode, ids: ReadonlyArray<string>, all: boolean) =>
+const grantsOf = (ctx: Plugin.Context, idOf: IdOf, caller: Recall.SessionNode, ids: ReadonlyArray<string>, all: boolean) =>
   Effect.map(
-    Effect.forEach(Arr.dedupe(ids), (id) => Effect.map(chainOf(ctx, id), (chain) => [id, Recall.access(caller, chain, all)] as const), { concurrency: 8 }),
+    Effect.forEach(Arr.dedupe(ids), (id) => Effect.map(chainOf(ctx, idOf, id), (chain) => [id, Recall.access(caller, chain, all)] as const), { concurrency: 8 }),
     (pairs) => new Map(pairs),
   )
 
 /** The scope rule for a target other than the caller; the caller's own session is its family. */
-const grantFor = (ctx: Plugin.Context, caller: Recall.SessionNode, sessionID: string, all: boolean) =>
+const grantFor = (ctx: Plugin.Context, idOf: IdOf, caller: Recall.SessionNode, sessionID: string, all: boolean) =>
   Bool.match(sessionID === caller.id, {
     onTrue: () => Effect.succeed(Recall.Grant.Granted({ family: true })),
-    onFalse: () => Effect.map(chainOf(ctx, sessionID), (chain) => Recall.access(caller, chain, all)),
+    onFalse: () => Effect.map(chainOf(ctx, idOf, sessionID), (chain) => Recall.access(caller, chain, all)),
   })
 
 const refuse = (grant: Recall.Grant) => Bool.match(Recall.Grant.$is("Refused")(grant), { onTrue: () => Effect.fail(failure(Recall.Grant.$is("Refused")(grant) && grant.reason || "")), onFalse: () => Effect.void })
 
 /** The search tool over the fork's `search`. */
-const searchTool = (ctx: Plugin.Context, host: string, fork: Info): Tool.Info => ({
+const searchTool = (ctx: Plugin.Context, idOf: IdOf, host: string, fork: Info): Tool.Info => ({
   name: Recall.SESSIONS_SEARCH,
   description: Recall.SEARCH_DESCRIPTION,
   input: Recall.SearchInput,
@@ -97,13 +99,13 @@ const searchTool = (ctx: Plugin.Context, host: string, fork: Info): Tool.Info =>
   options: { codemode: false },
   execute: (input: Recall.SearchInput, context: Tool.Context) =>
     Effect.gen(function* () {
-      const caller = yield* callerOf(ctx, context.sessionID)
+      const caller = yield* callerOf(ctx, idOf, context.sessionID)
       const plan = Recall.searchPlan(caller, Option.fromUndefinedOr(input.in))
       if (Recall.Plan.$is("Refused")(plan)) return yield* failure(plan.reason)
-      if (Recall.Plan.$is("Session")(plan)) yield* refuse(yield* grantFor(ctx, caller, plan.sessionID, false))
+      if (Recall.Plan.$is("Session")(plan)) yield* refuse(yield* grantFor(ctx, idOf, caller, plan.sessionID, false))
       const answer = yield* runSearch(fork, Recall.forkSearchInput(plan, input), context)
       const ids = [...(answer.results ?? []).map((row) => row.sessionID), ...(answer.sessions ?? []).map((row) => row.sessionID)]
-      const grants = yield* grantsOf(ctx, caller, ids, Recall.Plan.$is("All")(plan))
+      const grants = yield* grantsOf(ctx, idOf, caller, ids, Recall.Plan.$is("All")(plan))
       const keep = Recall.keeps(plan, (id) => Option.fromUndefinedOr(grants.get(id)))
       const viewed = Recall.searchView(answer, { host, keep, offset: Option.getOrElse(Option.fromUndefinedOr(input.offset), () => 0), note: Option.none() })
       return { output: Recall.trim(viewed, plan, Option.fromUndefinedOr(input.limit)) }
@@ -124,7 +126,7 @@ const lastCheckpoint = Effect.fn("Recall.lastCheckpoint")(function* (fork: Info,
 })
 
 /** The read tool over the fork's `read`. */
-const readTool = (ctx: Plugin.Context, host: string, fork: Info): Tool.Info => ({
+const readTool = (ctx: Plugin.Context, idOf: IdOf, host: string, fork: Info): Tool.Info => ({
   name: Recall.SESSIONS_READ,
   description: Recall.READ_DESCRIPTION,
   input: Recall.ReadInput,
@@ -132,10 +134,10 @@ const readTool = (ctx: Plugin.Context, host: string, fork: Info): Tool.Info => (
   options: { codemode: false },
   execute: (input: Recall.ReadInput, context: Tool.Context) =>
     Effect.gen(function* () {
-      const caller = yield* callerOf(ctx, context.sessionID)
+      const caller = yield* callerOf(ctx, idOf, context.sessionID)
       const target = Recall.readTarget(caller.id, host, input)
       if (Recall.Target.$is("Refused")(target)) return yield* failure(target.reason)
-      const grant = yield* grantFor(ctx, caller, target.sessionID, input.all === true)
+      const grant = yield* grantFor(ctx, idOf, caller, target.sessionID, input.all === true)
       yield* refuse(grant)
       const checkpoint = yield* Bool.match(target.bare, { onTrue: () => lastCheckpoint(fork, target.sessionID, context), onFalse: () => Effect.succeedNone })
       const anchor = Option.orElse(target.messageID, () => checkpoint)
@@ -152,25 +154,25 @@ const forkTool = (editor: Editor, name: string): Option.Option<Info> =>
   Arr.findFirst(editor.list(), (tool) => tool.name === name && tool.options?.namespace === FORK_NAMESPACE)
 
 /** Takes the fork's two tools out of the catalog and adds sessions_search and sessions_read in their place. */
-export const register = (ctx: Plugin.Context, host: string) =>
+export const register = (ctx: Plugin.Context, idOf: IdOf, host: string) =>
   ctx.tool.transform((editor) => {
     const search = forkTool(editor, "search")
     const read = forkTool(editor, "read")
     if (Option.isNone(search) || Option.isNone(read)) return
     editor.remove(search.value.id)
     editor.remove(read.value.id)
-    editor.add(searchTool(ctx, host, search.value))
-    editor.add(readTool(ctx, host, read.value))
+    editor.add(searchTool(ctx, idOf, host, search.value))
+    editor.add(readTool(ctx, idOf, host, read.value))
   })
 
 /** After each compaction, a session offered sessions_read is told its earlier turns are one call away. */
-export const tellCompacted = (ctx: Plugin.Context) =>
+export const tellCompacted = (ctx: Plugin.Context, idOf: IdOf) =>
   ctx.event.subscribe({ types: ["session.compaction.ended"] }).pipe(
     Stream.runForEach((event) =>
       Effect.gen(function* () {
         const tools = yield* ctx.tool.list()
         if (!tools.some((tool) => tool.name === Recall.SESSIONS_READ)) return
-        const sessionID = idOf(event.data.sessionID)
+        const sessionID = sessionIdOf(idOf)(event.data.sessionID)
         if (Option.isNone(sessionID)) return
         const session = yield* ctx.session.get({ sessionID: sessionID.value })
         if (session.location.directory !== ctx.location.directory) return

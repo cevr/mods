@@ -145,6 +145,9 @@ export const Plan = Data.taggedEnum<Plan>()
 
 const SESSION_ID = /^ses_[A-Za-z0-9]+$/
 
+/** Whether text is a session id (`ses_…`). */
+export const isSessionID = (text: string): boolean => SESSION_ID.test(text)
+
 /** What a search with `within` covers for `caller`; a session id is checked against the scope rule by its caller. */
 export const searchPlan = (caller: SessionNode, within: Option.Option<string>): Plan =>
   Match.value(Option.getOrElse(within, () => Option.match(caller.parentID, { onNone: () => "project", onSome: () => "self" }))).pipe(

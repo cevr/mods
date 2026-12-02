@@ -145,8 +145,8 @@ export const make = (externals: (ctx: Plugin.Context, options: Options) => Layer
       })
 
       // The fork's session search and read, narrowed (./recall.ts): present only while the host's sqlite_fts flag is on.
-      yield* Recall.register(ctx, options.host)
-      yield* Effect.forkScoped(Recall.tellCompacted(ctx))
+      yield* Recall.register(ctx, idOf, options.host)
+      yield* Effect.forkScoped(Recall.tellCompacted(ctx, idOf))
 
       // Last in the system prompt, after the instructions, so a session's digest never moves what precedes it. A
       // compaction's summary request and a generate request (the host's goal check, cache warming) get it too: each
