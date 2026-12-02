@@ -314,6 +314,12 @@ export const verifyOrigin: Scenario = {
     const m = yield* machineOf("origin")
     const checks: Array<readonly [boolean, string]> = []
     const notes: Array<string> = []
+    const fs = yield* FileSystem.FileSystem
+    const progress = `${m.evidence}/verify-origin.progress.txt`
+    /** A check, written to the progress file as it comes, so a run cut short still shows how far it got. */
+    const check = (held: boolean, line: string) =>
+      Effect.andThen(fs.writeFileString(progress, `${either(held, "PASS", "FAIL")} ${line}\n`, { flag: "a" }).pipe(Effect.orDie), Effect.sync(() => checks.push([held, line])))
+    const step = (line: string) => fs.writeFileString(progress, `step ${line}\n`, { flag: "a" }).pipe(Effect.orDie)
     /** Pushes one commit to origin's main from a clone of its own: the commit. */
     const pushElsewhere = (tag: string) =>
       Effect.gen(function* () {
@@ -337,14 +343,16 @@ export const verifyOrigin: Scenario = {
     // 3b: a commit on origin's main before the verify is in the candidate, and the land pushes exactly Head:.
     yield* accept("x")
     const moved = yield* pushElsewhere("before-verify")
+    yield* step(`origin main moved to ${moved.slice(0, 10)}; verify x`)
     const bx = yield* batchOf(yield* orch(m, { action: "verify", units: ["x"] }))
-    checks.push([bx.base === moved, `verify builds on origin's main as origin holds it (Base: ${bx.base.slice(0, 10)}, origin main ${moved.slice(0, 10)})`])
+    yield* check(bx.base === moved, `verify builds on origin's main as origin holds it (Base: ${bx.base.slice(0, 10)}, origin main ${moved.slice(0, 10)})`)
     const vx = yield* verifyHeld(m, bx, [{ unit: "x", round: 1 }], "accepted")
     yield* release(m, vx.tag)
     yield* until(m.server.get("/api/session/active"), (text) => !text.includes(vx.child), 30_000)
+    yield* step(`batch x: Base ${bx.base.slice(0, 10)} Head ${bx.head.slice(0, 10)}; land x`)
     const landX = yield* orch(m, { action: "land", units: ["x"] })
     const afterX = yield* originMain(m)
-    checks.push([afterX === bx.head, `the land fast-forwards origin's main to exactly Head: (origin main ${afterX.slice(0, 10)}, Head: ${bx.head.slice(0, 10)}; ${landX.slice(0, 160)})`])
+    yield* check(afterX === bx.head, `the land fast-forwards origin's main to exactly Head: (origin main ${afterX.slice(0, 10)}, Head: ${bx.head.slice(0, 10)}; ${landX.slice(0, 160)})`)
     // 3c: origin's main moves after the candidate is built: the land refuses, naming verify, and origin stays.
     yield* accept("y")
     const by = yield* batchOf(yield* orch(m, { action: "verify", units: ["y"] }))
@@ -352,9 +360,10 @@ export const verifyOrigin: Scenario = {
     yield* release(m, vy.tag)
     yield* until(m.server.get("/api/session/active"), (text) => !text.includes(vy.child), 30_000)
     const later = yield* pushElsewhere("after-verify")
+    yield* step(`batch y: Base ${by.base.slice(0, 10)}; origin main moved to ${later.slice(0, 10)}; land y`)
     const landY = yield* orch(m, { action: "land", units: ["y"] })
     const afterY = yield* originMain(m)
-    checks.push([landY.startsWith("ERR") && /verify/.test(landY) && afterY === later, `a land after origin's main moved past the candidate's base refuses naming verify, origin main stays ${later.slice(0, 10)} (now ${afterY.slice(0, 10)}; ${landY.slice(0, 200)})`])
+    yield* check(landY.startsWith("ERR") && /verify/.test(landY) && afterY === later, `a land after origin's main moved past the candidate's base refuses naming verify, origin main stays ${later.slice(0, 10)} (now ${afterY.slice(0, 10)}; ${landY.slice(0, 200)})`)
     notes.push(`batch x: Base ${bx.base} Head ${bx.head}; batch y: Base ${by.base} Head ${by.head}`)
     return outcomeOf(checks, notes)
   }),
