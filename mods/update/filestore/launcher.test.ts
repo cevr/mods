@@ -77,5 +77,8 @@ describe("the opencode launcher", () => {
     expect(flags(true, {})).toBe("flags=sqlite_fts")
     expect(flags(true, { OPENCODE_FLAGS: "-sqlite_fts" })).toBe("flags=sqlite_fts,-sqlite_fts")
     expect(launcher(binary, "/home/x/resident")).toBe(launcher(binary, "/home/x/resident", SESSION_SEARCH))
+    // On by default: every host's launcher gains the line.
+    expect(SESSION_SEARCH).toBe(true)
+    expect(launcher(binary, "/home/x/resident").split("\n")).toContain('OPENCODE_FLAGS="sqlite_fts${OPENCODE_FLAGS:+,$OPENCODE_FLAGS}" && export OPENCODE_FLAGS')
   })
 })
