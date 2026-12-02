@@ -341,6 +341,26 @@ export const reach = (
   return seen
 }
 
+/**
+ * The workspace files `seed` reaches through its relative imports alone, as `bun test --changed` follows a test's
+ * imports: never a whole package, so an acceptance test is owed only by a change to a file it imports.
+ */
+export const importReach = (workspace: Workspace, seed: string, known: ReadonlySet<string> = new Set(workspace.files)): ReadonlySet<string> => {
+  const seen = new Set([seed])
+  // A for-of over an array also visits what is pushed onto it while it runs: a walk in order of discovery.
+  const order = [seed]
+  for (const file of order) {
+    if (!SOURCE.test(file)) continue
+    const relative = scan(file, sourceText(file)).imports.filter((specifier) => specifier.startsWith("."))
+    for (const local of relative.flatMap((specifier) => Option.toArray(Option.fromUndefinedOr(resolveLocal(known, file, specifier, workspace.links))))) {
+      if (seen.has(local)) continue
+      seen.add(local)
+      order.push(local)
+    }
+  }
+  return seen
+}
+
 /** A file's edges: workspace files, or package directories. */
 const edgesOf = (workspace: Workspace, known: ReadonlySet<string>, file: string): ReadonlyArray<string> => {
   const { imports, code } = scan(file, sourceText(file))
