@@ -1,0 +1,105 @@
+// The ledger over the real binary: the LedgerStore laws on a store in a scratch dir, and what it does when it cannot
+// answer. The laws' real half needs the binary (`ORCHESTRATE_BIN`, else ~/.local/bin/orchestrate); without it they
+// skip by name, loudly. No test here opens the host's ledger: every layer names a scratch store, and the one that
+// names none shows it is refused under test.
+import { Database } from "bun:sqlite"
+import { describe, expect, test } from "bun:test"
+import { env, file } from "bun"
+import * as BunServices from "@effect/platform-bun/BunServices"
+import { Effect, FileSystem, Layer, Option, Schedule } from "effect"
+import { platformTest } from "../../../sim-tui/effect-test.ts"
+import { hangGuard } from "../../../tests/hang-guard.ts"
+import { ledgerStoreLaws } from "../laws.ts"
+import * as Ledger from "../ledger-store.ts"
+import { LedgerStore } from "../service.ts"
+import * as ProcessLedgerStore from "./ledger-store.ts"
+
+const BIN = Option.getOrElse(Option.fromUndefinedOr(env.ORCHESTRATE_BIN), () => `${Option.getOrElse(Option.fromUndefinedOr(env.HOME), () => "/nonexistent/loop-probe-x")}/.local/bin/orchestrate`)
+/** Whether the binary is there: a missing file reads as size 0. */
+const real = file(BIN).size > 0
+const MISSING = "/nonexistent/loop-probe-x/orchestrate"
+
+const ledgerAt = (binary: string, store: Option.Option<string>, retryMs: number = ProcessLedgerStore.DEFAULTS.retryMs) =>
+  ProcessLedgerStore.layer({ binary, store, retryMs, callMs: 5_000 }).pipe(Layer.provide(BunServices.layer))
+
+const scratch = Effect.flatMap(FileSystem.FileSystem, (fs) => fs.makeTempDirectoryScoped({ prefix: "ledger-law-" }))
+
+if (real)
+  ledgerStoreLaws(
+    "the orchestrate binary's LedgerStore",
+    Effect.map(scratch, (dir) => ledgerAt(BIN, Option.some(`${dir}/ledger.db`))).pipe(Effect.provide(BunServices.layer), Effect.orDie),
+  )
+else test.skip(`SKIPPED the real half of the LedgerStore laws: no orchestrate binary at ${BIN}`, () => {})
+
+/** What a ledger that cannot answer does: a write and `settled` return, a read fails with the reason, `down` says it. */
+const downWith = (layer: Layer.Layer<LedgerStore>) =>
+  Effect.gen(function* () {
+    const store = yield* LedgerStore
+    yield* store.write([Ledger.sessionReport("ses_down", 1, "call", { parent: "ses_root", agent: "worker" })])
+    yield* store.settled
+    const read = yield* store.sessions(Ledger.sessionsWhere({ parent: "ses_root" })).pipe(Effect.flip)
+    return { read: read.reason, down: yield* store.down }
+  }).pipe(Effect.provide(layer))
+
+/** A write while `binary` is missing, a read that says so, then the binary put there: the rows once the write lands. */
+const lateBinary = (binary: string, store: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const ledger = yield* LedgerStore
+    yield* ledger.write([Ledger.sessionReport("ses_late", 1, "call", { parent: "ses_root", agent: "worker" })])
+    expect((yield* ledger.sessions(Ledger.sessionsWhere({ parent: "ses_root" })).pipe(Effect.flip)).reason).toContain("no orchestrate binary")
+    yield* fs.symlink(BIN, binary)
+    return yield* ledger.settled.pipe(
+      Effect.andThen(ledger.sessions(Ledger.sessionsWhere({ parent: "ses_root" }))),
+      Effect.filterOrFail((found) => found.length > 0, () => "not yet"),
+      Effect.retry({ schedule: Schedule.spaced("50 millis"), times: 100 }),
+    )
+  }).pipe(Effect.provide(ledgerAt(binary, Option.some(store), 100)))
+
+describe("a ledger that cannot answer fails nothing", () => {
+  platformTest(
+    "a missing binary: the write is queued, the read says why",
+    Effect.gen(function* () {
+      const dir = yield* scratch
+      const seen = yield* downWith(ledgerAt(MISSING, Option.some(`${dir}/ledger.db`)))
+      expect(seen.read).toContain(`no orchestrate binary runs at ${MISSING}`)
+      expect(seen.down).toEqual(Option.some(seen.read))
+    }),
+    hangGuard("local-pair"),
+  )
+
+  platformTest(
+    "a store at a newer schema: the binary refuses it, and the read says so",
+    Effect.gen(function* () {
+      if (!real) return
+      const dir = yield* scratch
+      const future = new Database(`${dir}/future.db`, { create: true })
+      future.run("PRAGMA user_version = 99")
+      future.run("CREATE TABLE kept (a)")
+      future.close()
+      const seen = yield* downWith(ledgerAt(BIN, Option.some(`${dir}/future.db`)))
+      expect(seen.read).toContain("incompatible sqlite user_version 99")
+    }),
+    hangGuard("local-pair"),
+  )
+
+  platformTest(
+    "under test, a ledger that names no store starts no binary",
+    Effect.gen(function* () {
+      const seen = yield* downWith(ledgerAt(BIN, Option.none()))
+      expect(seen.read).toBe("a test names no ledger store, so none is opened")
+    }),
+    hangGuard("local-pair"),
+  )
+
+  platformTest(
+    "a write queued while the binary is missing lands once it is there",
+    Effect.gen(function* () {
+      if (!real) return
+      const dir = yield* scratch
+      const rows = yield* lateBinary(`${dir}/orchestrate`, `${dir}/ledger.db`)
+      expect(rows.map((row) => [row.id, row.agent])).toEqual([["ses_late", Option.some("worker")]])
+    }),
+    hangGuard("local-fixture"),
+  )
+})

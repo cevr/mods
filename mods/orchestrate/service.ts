@@ -16,6 +16,30 @@ import type { AcceptedVerdict, Merge, UnitFiles, Verified } from "./tools.ts"
 import type { Command, Context as RecordContext, RecordEvent, RecordRefused, Snapshot, StoredEvent, SubjectKind } from "./record.ts"
 import type { DocumentSeen, ReceiptSeen } from "./reasons.ts"
 import type { Transition } from "./unit-log.ts"
+import type { LedgerWrite, SessionFilter, SessionRow, UnitRow } from "./ledger-store.ts"
+
+/** The host's ledger does not answer now: no binary, one too old, a store it refuses, or a child that went away. */
+export class LedgerUnavailable extends Schema.TaggedError<LedgerUnavailable>()("LedgerUnavailable", { reason: Schema.String }) {}
+
+/**
+ * The host's ledger (ledger-store.ts): Ergo's `orchestrate` binary, one store per host.
+ * - `write`: queues writes, applied in order; it never fails and never waits on the ledger. A write the ledger cannot
+ *   take now stays queued and is tried again later; one it refuses (a bug of the writer's) is logged and dropped; the
+ *   same command again (its id) is a no-op.
+ * - `settled`: waits until the writes queued so far are applied, or the ledger is down (never longer).
+ * - `sessions` and `units`: rows as the ledger holds them after the writes queued so far, or `LedgerUnavailable`.
+ * - `down`: why the ledger is not used now; none while it answers.
+ */
+export class LedgerStore extends Context.Service<
+  LedgerStore,
+  {
+    readonly write: (writes: ReadonlyArray<LedgerWrite>) => Effect.Effect<void>
+    readonly settled: Effect.Effect<void>
+    readonly sessions: (filter: SessionFilter) => Effect.Effect<ReadonlyArray<SessionRow>, LedgerUnavailable>
+    readonly units: (repo: string) => Effect.Effect<ReadonlyArray<UnitRow>, LedgerUnavailable>
+    readonly down: Effect.Effect<Option.Option<string>>
+  }
+>()("dotfiles-opencode/orchestrate/LedgerStore") {}
 
 /** Where the call log's lines go, in order. Appending never fails: a lost line costs the pane a row, not the call. */
 export class CallLog extends Context.Service<

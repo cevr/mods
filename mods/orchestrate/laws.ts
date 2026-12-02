@@ -4,6 +4,8 @@ import { describe, expect, test } from "bun:test"
 import { Array as Arr, Effect, Layer, Option, type Scope } from "effect"
 import type { CallLine } from "./call-line.ts"
 import { type ModelRef, type Pace, paceOfReply } from "./pace.ts"
+import * as Ledger from "./ledger-store.ts"
+import type { LedgerWrite, SessionRow } from "./ledger-store.ts"
 import { type Holds, NO_HOLDS, type Run } from "./idle.ts"
 import { type Actor, type Command, Command as Commands, EMPTY, fold, type RecordEvent } from "./record.ts"
 import {
@@ -13,6 +15,8 @@ import {
   type LatchRequest,
   Latches,
   type LatchStart,
+  LedgerStore,
+  type LedgerUnavailable,
   MainLine,
   Models,
   type Offered,
@@ -32,6 +36,92 @@ const check = <A, E, R>(layer: Layer.Layer<R>, body: Effect.Effect<A, E, R>) =>
 /** A law over a probe `make` gives within the test's scope, its body on the probe's layer. */
 const scenario = <P, S, E>(make: Effect.Effect<P, never, Scope.Scope>, layerOf: (probe: P) => Layer.Layer<S>, body: (probe: P) => Effect.Effect<void, E, S>) =>
   Effect.runPromise(Effect.scoped(Effect.flatMap(make, (probe) => body(probe).pipe(Effect.provide(layerOf(probe))))))
+
+// ── LedgerStore ──
+
+const KEY = { repo: "law-repo", run: "law-run", unit: "law-unit" }
+
+/** `make` gives a ledger on a fresh, empty store within the test's scope. */
+export const ledgerStoreLaws = (name: string, make: Effect.Effect<Layer.Layer<LedgerStore>, never, Scope.Scope>) =>
+  describe(`${name} keeps the LedgerStore laws`, () => {
+    const law = (body: Effect.Effect<void, LedgerUnavailable, LedgerStore>) => scenario(make, (layer) => layer, () => body)
+    const written = (writes: ReadonlyArray<LedgerWrite>) => Effect.flatMap(LedgerStore, (store) => Effect.andThen(store.write(writes), store.settled))
+
+    test("a session's reports merge by rev, in any order and however often they come", () =>
+      law(
+        Effect.gen(function* () {
+          const late = Ledger.sessionReport("ses_law", 2000, "handback", { verdict: "accepted", ended: "2026-11-04T15:05:00.000Z", outcome: "succeeded" })
+          const start = Ledger.sessionReport("ses_law", 1000, "call", { repo: "law-repo", parent: "ses_root", agent: "verifier", role: "verifier", unit: "batch-law", round: 1, model: "sim/sim", started: "2026-11-04T15:00:00.000Z" })
+          const older = Ledger.sessionReport("ses_law", 1500, "stale", { verdict: "changes" })
+          yield* written([late, start, start, older, late])
+          const rows = yield* (yield* LedgerStore).sessions(Ledger.sessionsWhere({ parent: "ses_root" }))
+          expect(rows.map((row) => [row.id, row.agent, row.role, row.unit, row.round, row.verdict, row.outcome, row.started, row.firstStart])).toEqual([
+            ["ses_law", Option.some("verifier"), Option.some("verifier"), Option.some("batch-law"), Option.some(1), Option.some("accepted"), Option.some("succeeded"), Option.some("2026-11-04T15:00:00.000Z"), Option.some("2026-11-04T15:00:00.000Z")],
+          ])
+        }),
+      ))
+
+    test("a read takes the sessions its filter names, oldest first start first", () =>
+      law(
+        Effect.gen(function* () {
+          const at = (minute: number) => `2026-11-04T15:0${minute}:00.000Z`
+          yield* written([
+            Ledger.sessionReport("ses_b", 1, "call", { repo: "law-repo", parent: "ses_root", agent: "implementor", started: at(2) }),
+            Ledger.sessionReport("ses_a", 1, "call", { repo: "law-repo", parent: "ses_root", agent: "worker", started: at(1) }),
+            Ledger.sessionReport("ses_c", 1, "call", { repo: "other", parent: "ses_other", agent: "implementor", started: at(3) }),
+          ])
+          const store = yield* LedgerStore
+          const ids = (rows: ReadonlyArray<SessionRow>) => rows.map((row) => row.id)
+          expect(ids(yield* store.sessions(Ledger.sessionsWhere({ parent: "ses_root" })))).toEqual(["ses_a", "ses_b"])
+          expect(ids(yield* store.sessions(Ledger.sessionsWhere({ agents: ["implementor"] })))).toEqual(["ses_b", "ses_c"])
+          expect(ids(yield* store.sessions(Ledger.sessionsWhere({ since: at(2) })))).toEqual(["ses_b", "ses_c"])
+          expect(ids(yield* store.sessions(Ledger.sessionsWhere({ repo: "law-repo", agents: ["implementor", "verifier"] })))).toEqual(["ses_b"])
+          expect(ids(yield* store.sessions(Ledger.sessionsWhere({ agents: [] })))).toEqual([])
+        }),
+      ))
+
+    test("a unit goes open, implement, verify, accepted and landed, each write again a no-op", () =>
+      law(
+        Effect.gen(function* () {
+          const steps = [
+            Ledger.unitOpen(KEY, Option.some("/w/law-unit"), Option.some("feat/law-unit")),
+            Ledger.unitPlan(KEY, "implement", 1),
+            Ledger.unitPlan(KEY, "verify", 1),
+            Ledger.verifyReceipt(KEY, { batch: "batch-law", round: 1, head: "h1", verdict: "changes" }),
+            Ledger.unitPlan(KEY, "implement", 2),
+            Ledger.unitPlan(KEY, "verify", 2),
+            Ledger.verifyReceipt(KEY, { batch: "batch-law-2", round: 2, head: "h2", verdict: "accepted" }),
+            Ledger.unitAccept(KEY, "h2"),
+            Ledger.unitLanded(KEY, "h2", Option.some("c9")),
+          ]
+          yield* written([...steps, ...steps])
+          const units = yield* (yield* LedgerStore).units("law-repo")
+          expect(units.map((unit) => [unit.run, unit.id, unit.status, unit.phase, unit.round, unit.head, unit.landed, unit.lane])).toEqual([
+            ["law-run", "law-unit", "landed", "verify", 2, Option.some("h2"), Option.some("c9"), Option.some("/w/law-unit")],
+          ])
+          expect(yield* (yield* LedgerStore).units("other")).toEqual([])
+        }),
+      ))
+
+    test("an accept with no passing verify at its head is refused, and fails nothing", () =>
+      law(
+        Effect.gen(function* () {
+          yield* written([Ledger.unitOpen(KEY, Option.none(), Option.none()), Ledger.verifyReceipt(KEY, { batch: "batch-law", round: 1, head: "h1", verdict: "changes" }), Ledger.unitAccept(KEY, "h1")])
+          const units = yield* (yield* LedgerStore).units("law-repo")
+          expect(units.map((unit) => [unit.status, unit.head])).toEqual([["open", Option.none()]])
+        }),
+      ))
+
+    test("a write for a unit never opened fails nothing, and the ledger still answers", () =>
+      law(
+        Effect.gen(function* () {
+          yield* written([Ledger.unitPlan(KEY, "verify", 3), Ledger.unitLanded(KEY, "h1", Option.none()), Ledger.eventRecord({ repo: "law-repo", run: "law-run", kind: "denied", unit: Option.none(), summary: "tool=subagent", sourceKey: "law:1" })])
+          yield* written([Ledger.eventRecord({ repo: "law-repo", run: "law-run", kind: "denied", unit: Option.none(), summary: "tool=subagent", sourceKey: "law:1" })])
+          expect(yield* (yield* LedgerStore).units("law-repo")).toEqual([])
+          expect(yield* (yield* LedgerStore).down).toEqual(Option.none())
+        }),
+      ))
+  })
 
 // ── CallLog ──
 

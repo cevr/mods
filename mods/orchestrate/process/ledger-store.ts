@@ -1,0 +1,239 @@
+// The host's ledger over Ergo's `orchestrate` binary: one long-lived `orchestrate mcp` child per plugin instance,
+// newline-framed JSON-RPC on its stdin and stdout (a call costs well under a millisecond there, where a process per
+// call costs about ten). The child starts on the first use and again after it went away. Nothing here fails a caller:
+// writes are queued and applied in order by one fiber, a write the ledger cannot take now waits and is tried again,
+// and a read answers `LedgerUnavailable` with the reason. A binary that is missing, one too old for schema 8, or a
+// store it refuses (`incompatible sqlite user_version`) is the reason, tried again after `retryMs`.
+//
+// The store is the caller's: `--store <path>` when it names one, else the binary's default (one ledger per host).
+// Under `bun test` (`NODE_ENV=test`) a ledger that names no store never starts a child: no test opens the host's.
+import { Array as Arr, Clock, Config as EffectConfig, Deferred, Duration, Effect, Exit, Fiber, Layer, Option, Queue, Ref, Schedule, Schema, Scope, Semaphore, Stream } from "effect"
+import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import { ALREADY, callOf, type LedgerWrite, NEEDED_TOOLS, numberAt, PAGE, PAGES, paged, QueryAnswer, Refusal, refusalLine, SCHEMA, sessionRowsOf, sessionsSql, unitRowsOf, unitsSql } from "../ledger-store.ts"
+import { LedgerStore, LedgerUnavailable } from "../service.ts"
+
+/** Where the binary is, the store it opens (none: its default), and how long a call and a pause after a failure last. */
+export interface Config {
+  readonly binary: string
+  readonly store: Option.Option<string>
+  readonly retryMs: number
+  readonly callMs: number
+}
+
+export const DEFAULTS = { retryMs: 30_000, callMs: 10_000 } as const
+
+const Message = Schema.Struct({
+  id: Schema.optionalKey(Schema.Union([Schema.Finite, Schema.String])),
+  result: Schema.optionalKey(Schema.Json),
+  error: Schema.optionalKey(Schema.Struct({ code: Schema.Finite, message: Schema.String })),
+})
+type Message = typeof Message.Type
+const decodeLine = Schema.decodeUnknownOption(Schema.fromJsonString(Message))
+const encodeLine = Schema.encodeSync(Schema.fromJsonString(Schema.Json))
+const ToolAnswer = Schema.Struct({ content: Schema.Array(Schema.Struct({ type: Schema.String, text: Schema.optionalKey(Schema.String) })), isError: Schema.optionalKey(Schema.Boolean) })
+const decodeToolAnswer = Schema.decodeUnknownOption(ToolAnswer)
+const decodeRefusal = Schema.decodeUnknownOption(Schema.fromJsonString(Refusal))
+const decodeQuery = Schema.decodeUnknownOption(Schema.fromJsonString(QueryAnswer))
+const ToolList = Schema.Struct({ tools: Schema.Array(Schema.Struct({ name: Schema.String })) })
+const decodeToolList = Schema.decodeUnknownOption(ToolList)
+
+/** A command the binary refused: the write is dropped, a read gives way to it. */
+class Refused extends Schema.TaggedError<Refused>()("Refused", { refusal: Refusal }) {}
+
+/** One child: its requests, and the scope that ends it. */
+interface Child {
+  readonly call: (tool: string, args: Readonly<Record<string, Schema.Json>>) => Effect.Effect<string, LedgerUnavailable | Refused>
+  readonly scope: Scope.Closeable
+}
+
+const unavailable = (reason: string) => new LedgerUnavailable({ reason })
+
+export const layer = (config: Config) =>
+  Layer.effect(
+    LedgerStore,
+    Effect.gen(function* () {
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+      const home = yield* Effect.scope
+      const underTest = (yield* EffectConfig.String("NODE_ENV").pipe(EffectConfig.withDefault(""), Effect.orElseSucceed(() => ""))) === "test"
+      const child = yield* Ref.make(Option.none<Child>())
+      const downSince = yield* Ref.make(Option.none<{ readonly reason: string; readonly at: number }>())
+      const one = yield* Semaphore.make(1)
+
+      const wentDown = (reason: string) =>
+        Effect.flatMap(Clock.currentTimeMillis, (at) => Ref.set(downSince, Option.some({ reason, at }))).pipe(
+          Effect.andThen(Ref.getAndSet(child, Option.none())),
+          Effect.flatMap((was) => Effect.forEach(Option.toArray(was), (gone) => Scope.close(gone.scope, Exit.void), { discard: true })),
+        )
+
+      /** A child started, initialized and checked: it offers schema 8's tools and opens its store at schema 8 or later. */
+      const start = Effect.fn("LedgerStore.start")(function* () {
+        if (underTest && Option.isNone(config.store)) return yield* unavailable("a test names no ledger store, so none is opened")
+        const scope = yield* Scope.fork(home)
+        const started = Effect.gen(function* () {
+          const outbox = yield* Queue.unbounded<string>()
+          const args = ["mcp", ...Option.match(config.store, { onNone: () => [], onSome: (store) => ["--store", store] })]
+          const command = ChildProcess.make(config.binary, args, { extendEnv: true, stdin: Stream.fromQueue(outbox).pipe(Stream.encodeText), forceKillAfter: "1 second" })
+          const process = yield* spawner.spawn(command).pipe(Effect.mapError((error) => unavailable(`no orchestrate binary runs at ${config.binary}: ${error.message}`)))
+          const pending = yield* Ref.make(new Map<string, Deferred.Deferred<Message, LedgerUnavailable>>())
+          const lastErr = yield* Ref.make("")
+          const nextId = yield* Ref.make(1)
+          const request = Effect.fn("LedgerStore.request")(function* (method: string, params: Schema.Json) {
+            const id = yield* Ref.getAndUpdate(nextId, (n) => n + 1)
+            const reply = yield* Deferred.make<Message, LedgerUnavailable>()
+            yield* Ref.update(pending, (map) => new Map(map).set(String(id), reply))
+            yield* Queue.offer(outbox, `${encodeLine({ jsonrpc: "2.0", id, method, params })}\n`)
+            const answer = yield* Deferred.await(reply).pipe(
+              Effect.timeoutOption(Duration.millis(config.callMs)),
+              Effect.flatMap(Option.match({ onNone: () => Effect.fail(unavailable(`the ledger did not answer ${method} in ${config.callMs} ms`)), onSome: Effect.succeed })),
+            )
+            return yield* Option.match(Option.fromUndefinedOr(answer.error), { onNone: () => Effect.succeed(answer.result), onSome: (error) => Effect.fail(unavailable(`the ledger answered ${method} with an error: ${error.message}`)) })
+          })
+          const onMessage = (message: Message) =>
+            Option.match(Option.fromUndefinedOr(message.id), {
+              onNone: () => Effect.void,
+              onSome: (id) =>
+                Ref.modify(pending, (map) => {
+                  const next = new Map(map)
+                  next.delete(String(id))
+                  return [Option.fromUndefinedOr(map.get(String(id))), next] as const
+                }).pipe(Effect.flatMap((reply) => Effect.forEach(Option.toArray(reply), (deferred) => Deferred.succeed(deferred, message), { discard: true }))),
+            })
+          const gone = Effect.gen(function* () {
+            const said = yield* Ref.get(lastErr)
+            const reason = Option.match(Option.liftPredicate(said, (line) => line !== ""), { onNone: () => "the ledger's process ended", onSome: (line) => line.replace(/^orchestrate: /, "") })
+            const waiting = yield* Ref.getAndSet(pending, new Map())
+            yield* Effect.forEach(waiting.values(), (deferred) => Deferred.fail(deferred, unavailable(reason)), { discard: true })
+            yield* wentDown(reason)
+          })
+          // stderr is read first, so the words of a child that refuses its store are kept before its stdout closes.
+          const errors = yield* process.stderr.pipe(
+            Stream.decodeText(),
+            Stream.splitLines,
+            Stream.runForEach((line) => Effect.when(Ref.set(lastErr, line.slice(0, 300)), Effect.succeed(line.trim() !== ""))),
+            Effect.ignore,
+            Effect.forkIn(scope),
+          )
+          yield* process.stdout.pipe(
+            Stream.decodeText(),
+            Stream.splitLines,
+            Stream.runForEach((line) => Option.match(decodeLine(line), { onNone: () => Effect.void, onSome: onMessage })),
+            Effect.ignore,
+            Effect.andThen(Fiber.await(errors).pipe(Effect.timeoutOption("1 second"))),
+            Effect.andThen(gone),
+            Effect.forkIn(scope),
+          )
+          const call = (tool: string, args: Readonly<Record<string, Schema.Json>>) =>
+            request("tools/call", { name: tool, arguments: args }).pipe(
+              Effect.flatMap((result) =>
+                Option.match(decodeToolAnswer(result), {
+                  onNone: () => Effect.fail(unavailable(`the ledger's ${tool} answer did not read`)),
+                  onSome: (answer) => {
+                    const text = answer.content.map((part) => part.text ?? "").join("")
+                    if (answer.isError !== true) return Effect.succeed(text)
+                    return Effect.fail(Option.match(decodeRefusal(text), { onNone: () => unavailable(`the ledger failed ${tool}: ${text.slice(0, 200)}`), onSome: (refusal) => new Refused({ refusal }) }))
+                  },
+                }),
+              ),
+            )
+          yield* request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "opencode-orchestrate", version: "1" } })
+          yield* Queue.offer(outbox, `${encodeLine({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`)
+          const offered = Option.match(decodeToolList(yield* request("tools/list", {})), { onNone: (): ReadonlyArray<string> => [], onSome: (list) => list.tools.map((tool) => tool.name) })
+          const missing = NEEDED_TOOLS.filter((tool) => !offered.includes(tool))
+          if (missing.length > 0) return yield* unavailable(`the orchestrate binary at ${config.binary} is too old: it has no ${missing.join(", ")} (schema ${SCHEMA} needed)`)
+          const schema = yield* call("query", { sql: "SELECT schema_version FROM schema_meta" }).pipe(
+            Effect.map((text) => Option.flatMap(Option.flatMap(decodeQuery(text), (answer) => Arr.head(answer.rows)), (row) => numberAt(row, 0))),
+            Effect.catchTag("Refused", (refused) => Effect.fail(unavailable(`the ledger refused to read its schema: ${refusalLine(refused.refusal)}`))),
+          )
+          const version = Option.getOrElse(schema, () => 0)
+          if (version < SCHEMA) return yield* unavailable(`the ledger's store is at schema ${version}, older than ${SCHEMA}`)
+          return { call, scope } satisfies Child
+        })
+        return yield* started.pipe(Effect.tapError(() => Scope.close(scope, Exit.void)), Effect.provideService(Scope.Scope, scope))
+      })
+
+      /** The child now: the one running, else a new one unless the last failure is newer than `retryMs`. */
+      const connected = one.withPermits(1)(
+        Effect.gen(function* () {
+          const running = yield* Ref.get(child)
+          if (Option.isSome(running)) return running.value
+          const now = yield* Clock.currentTimeMillis
+          const down = Option.filter(yield* Ref.get(downSince), (was) => now - was.at < config.retryMs)
+          if (Option.isSome(down)) return yield* unavailable(down.value.reason)
+          const made = yield* start().pipe(Effect.tapError((error) => wentDown(error.reason)))
+          yield* Ref.set(child, Option.some(made))
+          yield* Ref.set(downSince, Option.none())
+          return made
+        }),
+      )
+
+      const call = (tool: string, args: Readonly<Record<string, Schema.Json>>) =>
+        Effect.flatMap(connected, (each) => each.call(tool, args).pipe(Effect.tapErrorTag("LedgerUnavailable", (error) => wentDown(error.reason))))
+
+      // ── Writes: one fiber applies them in order ──
+      const queue = yield* Queue.unbounded<{ readonly write: LedgerWrite; readonly done: Deferred.Deferred<void> }>()
+      const last = yield* Ref.make(Option.none<Deferred.Deferred<void>>())
+      const applied = (write: LedgerWrite): Effect.Effect<void> => {
+        const { tool, args } = callOf(write)
+        return call(tool, args).pipe(
+          Effect.asVoid,
+          Effect.catchTag("Refused", (refused) =>
+            Effect.when(
+              Effect.logWarning("orchestrate: the ledger refused a write").pipe(Effect.annotateLogs({ command: write.commandId, refusal: refusalLine(refused.refusal) })),
+              Effect.succeed(!ALREADY.includes(refused.refusal._tag)),
+            ),
+          ),
+          Effect.catchTag("LedgerUnavailable", () => Effect.sleep(Duration.millis(config.retryMs)).pipe(Effect.andThen(Effect.suspend(() => applied(write))))),
+        )
+      }
+      yield* Queue.take(queue).pipe(
+        Effect.flatMap((next) => applied(next.write).pipe(Effect.andThen(Deferred.done(next.done, Exit.void)))),
+        Effect.forever,
+        Effect.forkIn(home),
+      )
+
+      const write = Effect.fn("LedgerStore.write")(function* (writes: ReadonlyArray<LedgerWrite>) {
+        for (const each of writes) {
+          const done = yield* Deferred.make<void>()
+          yield* Ref.set(last, Option.some(done))
+          yield* Queue.offer(queue, { write: each, done })
+        }
+      })
+
+      const isDown = Effect.map(Ref.get(downSince), Option.isSome)
+      /** The writes queued so far applied, or the ledger down: whichever comes first, within one call's time. */
+      const settled = Effect.gen(function* () {
+        const waiting = yield* Ref.get(last)
+        if (Option.isNone(waiting) || (yield* isDown)) return
+        const downs = isDown.pipe(Effect.repeat({ until: (down) => down, schedule: Schedule.spaced("50 millis") }), Effect.asVoid)
+        yield* Effect.raceFirst(Deferred.await(waiting.value), downs).pipe(Effect.timeoutOption(Duration.millis(config.callMs)), Effect.asVoid)
+      })
+
+      const page = (sql: string, n: number) =>
+        call("query", { sql: paged(sql, n), limit: PAGE }).pipe(
+          Effect.catchTag("Refused", (refused) => Effect.fail(unavailable(`the ledger refused a read: ${refusalLine(refused.refusal)}`))),
+          Effect.flatMap((text) => Option.match(decodeQuery(text), { onNone: () => Effect.fail(unavailable("the ledger's query answer did not read")), onSome: Effect.succeed })),
+        )
+      /** Every row of `sql`, a page at a time, at most `PAGES` of them. */
+      const read = (sql: string): Effect.Effect<QueryAnswer, LedgerUnavailable> =>
+        Effect.andThen(
+          settled,
+          Effect.gen(function* () {
+            const rows: Array<QueryAnswer["rows"][number]> = []
+            for (let n = 0; n < PAGES; n++) {
+              const answer = yield* page(sql, n)
+              rows.push(...answer.rows)
+              if (answer.rows.length < PAGE) return { ...answer, rows }
+            }
+            return { columns: [], rows, truncated: true }
+          }),
+        )
+
+      return LedgerStore.of({
+        write,
+        settled,
+        sessions: (filter) => Effect.map(read(sessionsSql(filter)), sessionRowsOf),
+        units: (repo) => Effect.map(read(unitsSql(repo)), unitRowsOf),
+        down: Effect.map(Ref.get(downSince), Option.map((was) => was.reason)),
+      })
+    }),
+  )
