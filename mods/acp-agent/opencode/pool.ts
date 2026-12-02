@@ -10,13 +10,15 @@ import { Effect, Layer } from "effect"
 import type { RpcRequest } from "@dotfiles/opencode-pool/antigravity/wiring"
 import { POOL_STATUS } from "@dotfiles/opencode-pool/status"
 import { weeklyPace } from "@dotfiles/opencode-pool/weekly-pace"
+import type { Pace } from "../logins.ts"
 import { EvenPace, PoolQuota } from "../service.ts"
 
 /** The agent name the pool counts agy workers under. */
 export const POOL_AGENT = "acp_agent"
 
 /** The pool's even weekly line, as it paces an Anthropic login's week (working time, the Sabbath reserve), with nothing charged ahead. */
-export const paceLayer = Layer.succeed(EvenPace, EvenPace.of({ pace: (weeks, now) => weeklyPace(weeks, now, 0) }))
+export const evenPace: Pace = (weeks, now) => weeklyPace(weeks, now, 0)
+export const paceLayer = Layer.succeed(EvenPace, EvenPace.of({ pace: evenPace }))
 
 export const layer = (ctx: Plugin.Context) => {
   // Bounded: a pool that is not loaded or not answering never holds a worker.
