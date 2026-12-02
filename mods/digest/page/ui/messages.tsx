@@ -6,7 +6,7 @@ import { createSignal, For, Match, Show, Switch } from "solid-js"
 import { Accordion, AccordionHeader, AccordionItem, AccordionPanel, AccordionTrigger } from "@ui-sdk/solid/accordion"
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/solid/collapsible"
 import type { Outcome } from "./api.ts"
-import { answerMessage, answers, editing, enter, hereByAddress, hot, marksLocked, mayAct, openId, openedByName, outcomes, pairProblem, pairWith, peerLocked, peerOrigin, project, renameProject, sending, setEditing, showAll, shownAll, toggleLater, toggleOpen, toggleRead, view, wide } from "./state.ts"
+import { answerMessage, answers, draftOf, editing, enter, hereByAddress, hot, marksLocked, mayAct, openId, openedByName, outcomes, pairProblem, pairWith, peerLocked, peerOrigin, project, renameProject, sending, setEditing, showAll, shownAll, toggleLater, toggleOpen, toggleRead, typeDraft, view, wide } from "./state.ts"
 import { type Ask, inSpan, isPeer, type Message, type Project, type Unit } from "./types.ts"
 
 /** How far a row must travel before its swipe acts, in px. */
@@ -207,7 +207,16 @@ function AskBlock(props: { readonly message: Message; readonly ask: Ask }) {
         </div>
       </Show>
       <form class="own" onSubmit={submit}>
-        <textarea ref={(input: HTMLTextAreaElement) => (field = input)} aria-label="Your own answer" placeholder="Or answer in your own words" rows={2} maxlength={4000} disabled={!can()} />
+        <textarea
+          ref={(input: HTMLTextAreaElement) => (field = input)}
+          aria-label="Your own answer"
+          placeholder="Or answer in your own words"
+          rows={2}
+          maxlength={4000}
+          disabled={!can()}
+          value={draftOf(props.message.id)}
+          onInput={(event: InputEvent & { currentTarget: HTMLTextAreaElement }) => typeDraft(props.message.id, event.currentTarget.value)}
+        />
         <button type="submit" disabled={!can()}>
           {busy() ? "Sending…" : "Send"}
         </button>
@@ -419,7 +428,10 @@ function Rows(props: { readonly messages: ReadonlyArray<Message>; readonly cut: 
   return (
     <>
       <Accordion class="rows" aria-label={props.label} value={openIds()} onValueChange={onChange} hiddenUntilFound>
-        <For each={shown()}>{(message) => <Row message={message} />}</For>
+        {/* A row is its message's, by id: a new view redraws it in place, its field (and his keyboard) kept. */}
+        <For each={shown()} keyed={(message: Message) => message.id}>
+          {(message) => <Row message={message()} />}
+        </For>
       </Accordion>
       <Show when={!all() && props.messages.length > props.cut}>
         <button type="button" class="more" onClick={() => showAll(props.key)}>
