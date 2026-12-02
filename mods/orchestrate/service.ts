@@ -280,6 +280,8 @@ export class MainLine extends Context.Service<
     readonly between: (checkout: string, base: string, head: string) => Effect.Effect<ReadonlyArray<string>>
     readonly commitOf: (checkout: string, rev: string) => Effect.Effect<Option.Option<string>>
     readonly mergeCandidate: (verifyCheckout: string, base: string, units: ReadonlyArray<CandidateUnit>) => Effect.Effect<string, CandidateMergeConflict>
+    /** Brings `checkout`'s view of origin up to date (`git fetch origin`); one with no origin, or a fetch that fails, keeps what it had. */
+    readonly fetch: (checkout: string) => Effect.Effect<void>
     /** Moves `lane`'s branch forward, fast-forward only, to `head`, the commit checked out in `from` (a verify checkout): whether the lane is at `head` after. */
     readonly advance: (lane: string, from: string, head: string) => Effect.Effect<boolean>
   }

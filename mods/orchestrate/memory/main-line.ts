@@ -119,6 +119,7 @@ export const layer = (world: World, refs: Refs = () => Option.none(), mergeCandi
           ),
         ),
       mergeCandidate,
+      fetch: () => Effect.void,
       advance,
     }),
   )

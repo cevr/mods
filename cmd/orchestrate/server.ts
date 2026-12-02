@@ -1497,6 +1497,8 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
           if ("refused" in resolved) return yield* failWith(resolved.refused)
           if ("nothing" in resolved) return { text: resolved.nothing, pushed: {} }
           if ("rawBatch" in resolved) return { text: yield* verifyBatch(resolved.rawBatch, input, sessionID), pushed: {} }
+          // Origin's main as origin holds it now, not as the checkout last fetched it: the candidate is built on it.
+          yield* mainLine.fetch(checkout)
           const tip = yield* mainLine.tip(checkout, asked)
           if (Option.isNone(tip))
             return yield* failWith(
@@ -1541,36 +1543,44 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
         })
 
       /**
-       * Before a land: each lane whose accepted batch built a merge candidate (main moved under the lane, or the batch
-       * held several units) moves forward to that candidate, so the land fast-forwards main to the very commit the
-       * verifier accepted. Refused, naming verify, when main moved since the batch was built or the candidate is gone.
+       * Before a land, with origin fetched: each unit's accepted batch must still sit on origin's main (its `Base:`),
+       * else the land is refused, naming verify (main moved since the candidate was built; a batch whose candidate main
+       * already holds passes). A lane whose candidate is a merge (several units, or main under the lane moved before
+       * the verify) then moves forward to that candidate, so the land fast-forwards main to the very commit the
+       * verifier accepted; refused, naming verify, when the candidate is gone.
        */
       const toCandidates = (rifts: ReadonlyArray<{ readonly path: string; readonly unit: string }>, lanes: ReadonlyArray<Tools.Lane>, accepted: ReadonlyMap<string, Tools.AcceptedVerdict>) =>
-        Effect.forEach(
-          rifts.flatMap((rift) =>
+        Effect.gen(function* () {
+          const checked = rifts.flatMap((rift) =>
             Option.toArray(
               Option.flatMap(Option.fromUndefinedOr(accepted.get(rift.unit)), (verdict) =>
-                Option.map(
-                  Option.filter(
-                    Option.all({ candidate: verdict.candidate, lane: Arr.findFirst(lanes, (lane) => lane.path === rift.path) }),
-                    ({ candidate, lane }) => !Tools.headMatches(candidate.head, lane.head),
-                  ),
-                  ({ candidate, lane }) => ({ unit: rift.unit, lane, candidate, batch: verdict.batch }),
-                ),
+                Option.map(Option.all({ candidate: verdict.candidate, lane: Arr.findFirst(lanes, (lane) => lane.path === rift.path) }), ({ candidate, lane }) => ({
+                  unit: rift.unit,
+                  lane,
+                  candidate,
+                  batch: verdict.batch,
+                })),
               ),
             ),
-          ),
-          (move) =>
-            Effect.gen(function* () {
-              const tip = yield* mainLine.tip(checkout, Option.none())
-              if (!Option.exists(tip, (main) => Tools.headMatches(move.candidate.base, main.head)))
-                return yield* failWith(Tools.movedMainRefusal(move.unit, move.batch, move.candidate.base, Option.map(tip, (main) => main.head)))
-              const from = Arr.findFirst(lanes, (lane) => lane.path !== move.lane.path && Tools.headMatches(move.candidate.head, lane.head))
-              const advanced = yield* Option.match(from, { onNone: () => Effect.succeed(false), onSome: (verify) => mainLine.advance(move.lane.path, verify.path, move.candidate.head) })
-              if (!advanced) return yield* failWith(Tools.candidateGoneRefusal(move.unit, move.batch, move.candidate.head))
-            }),
-          { discard: true },
-        )
+          )
+          if (checked.length === 0) return
+          yield* mainLine.fetch(checkout)
+          const tip = Option.map(yield* mainLine.tip(checkout, Option.none()), (main) => main.head)
+          const onMain = (head: string) => Option.exists(tip, (main) => Tools.headMatches(head, main))
+          yield* Effect.forEach(
+            checked,
+            (move) =>
+              Effect.gen(function* () {
+                if (onMain(move.candidate.head)) return
+                if (!onMain(move.candidate.base)) return yield* failWith(Tools.movedMainRefusal(move.unit, move.batch, move.candidate.base, tip))
+                if (Tools.headMatches(move.candidate.head, move.lane.head)) return
+                const from = Arr.findFirst(lanes, (lane) => lane.path !== move.lane.path && Tools.headMatches(move.candidate.head, lane.head))
+                const advanced = yield* Option.match(from, { onNone: () => Effect.succeed(false), onSome: (verify) => mainLine.advance(move.lane.path, verify.path, move.candidate.head) })
+                if (!advanced) return yield* failWith(Tools.candidateGoneRefusal(move.unit, move.batch, move.candidate.head))
+              }),
+            { discard: true },
+          )
+        })
 
       /**
        * A land: the units resolved to their Rifts from the run tables and the Rift list, landed by the rift plugin's

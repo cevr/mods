@@ -115,6 +115,7 @@ export const layer = Layer.succeed(
       const head = yield* commitAt(verifyCheckout, "HEAD")
       return Option.getOrElse(head, () => base)
     }),
+    fetch: (checkout) => Effect.asVoid(run(checkout, ["fetch", "--quiet", "--no-tags", "origin"])),
     advance: Effect.fn("MainLine.advance")(function* (lane: string, from: string, head: string) {
       if (Option.isNone(yield* commitAt(lane, head))) yield* run(lane, ["fetch", "--no-tags", from, "HEAD"])
       yield* run(lane, ["merge", "--ff-only", "--quiet", head])
