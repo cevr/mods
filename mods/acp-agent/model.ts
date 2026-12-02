@@ -18,8 +18,12 @@ import { KNOWLTON, type Place } from "@dotfiles/decider/sabbath"
 import { admit, Admission, QUOTA_RECHECK_MS } from "./admission.ts"
 import { type Account, accountsOf, type Login, pacedGroup, READ_EVERY_MS, reportLines, type Window } from "./logins.ts"
 import { AgentExited, AgentFailed, AgyCli, type SharedReading, UsageShare, type NeedsSignIn, Agents, Cells, EvenPace, type Conversation, LoginHomes, PoolQuota, Sessions, SessionFailed, type TurnEnd, UsageLog, UsageRead } from "./service.ts"
+import * as Transcript from "./transcript.ts"
+import type { Said } from "./acp.ts"
+import type { ToolCall, ToolHandle, Transcript as Written } from "./transcript.ts"
+import { type StepModel, stepModelOf, type StepUsage, stepUsageOf } from "./step.ts"
 import type { Call, Reply } from "./spool.ts"
-import { Outcome, outcomeOf, tokensOf } from "./turn.ts"
+import { Outcome, outcomeOf, type Tokens, tokensOf } from "./turn.ts"
 import { reportLine } from "./usage.ts"
 
 /** The words a worker that ran out of quota is prompted with once it is back. */
@@ -84,10 +88,34 @@ interface Kept {
   readonly label: string
 }
 
-/** The tokens a turn's prompts used. */
-interface Spent {
-  readonly input: number
-  readonly output: number
+/** The tokens a turn's prompts used, and their cost in USD when agy reported one. */
+export interface Spent {
+  readonly tokens: Tokens
+  readonly cost: Option.Option<number>
+}
+
+/**
+ * The step's usage while a prompt runs: what the turn's earlier prompts spent and, for this one, the token figures agy
+ * gave, else the tokens in its context now as input (the figure the host's live context reads).
+ */
+const liveUsage = (was: Spent, said: Extract<Said, { _tag: "Usage" }>): StepUsage => {
+  const now = Option.match(said.tokens, {
+    onSome: tokensOf,
+    onNone: () => ({ ...NOTHING_SPENT.tokens, input: Option.getOrElse(said.used, () => 0) }),
+  })
+  const tokens = { input: was.tokens.input + now.input, output: was.tokens.output + now.output, cacheRead: was.tokens.cacheRead + now.cacheRead, cacheWrite: was.tokens.cacheWrite + now.cacheWrite, thought: was.tokens.thought + now.thought }
+  return stepUsageOf(tokens, was.cost)
+}
+
+const NOTHING_SPENT: Spent = { tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, thought: 0 }, cost: Option.none() }
+
+/** `was` and a prompt's end added up. */
+const spentWith = (was: Spent, end: TurnEnd): Spent => {
+  const more = Option.match(end.usage, { onNone: () => NOTHING_SPENT.tokens, onSome: tokensOf })
+  return {
+    tokens: { input: was.tokens.input + more.input, output: was.tokens.output + more.output, cacheRead: was.tokens.cacheRead + more.cacheRead, cacheWrite: was.tokens.cacheWrite + more.cacheWrite, thought: was.tokens.thought + more.thought },
+    cost: Option.match(Option.fromUndefinedOr(end.cost), { onNone: () => was.cost, onSome: (cost) => Option.some(Option.getOrElse(was.cost, () => 0) + cost) }),
+  }
 }
 
 /** What a turn came to: its outcome and the tokens it used. */
@@ -101,6 +129,14 @@ export interface TurnHooks {
   /** Holds the turn until `until` (epoch ms), saying why; called before any text. */
   readonly hold: (reason: string, until: number) => Effect.Effect<void>
   readonly text: (delta: string) => Effect.Effect<void>
+  /** Where agy's thinking goes, when the host's turn takes it (the transcript seam). */
+  readonly reasoning: Option.Option<(delta: string) => Effect.Effect<void>>
+  /** Where agy's tool calls go, when the host's turn takes them (the transcript seam). */
+  readonly tool: Option.Option<(call: ToolCall) => Effect.Effect<ToolHandle>>
+  /** Where the step's model goes, before its first write, when the host's turn takes it. */
+  readonly model: Option.Option<(model: StepModel) => Effect.Effect<void>>
+  /** Where the step's usage so far goes, after each prompt, when the host's turn takes it. */
+  readonly usage: Option.Option<(usage: StepUsage) => Effect.Effect<void>>
 }
 
 /** One turn of the external agent: the child session, its parent, the prompt, and the host's channels. */
@@ -110,6 +146,14 @@ export interface TurnInput {
   readonly prompt: string
   readonly text: (delta: string) => Effect.Effect<void>
   readonly hold: (reason: string, until: number) => Effect.Effect<void>
+  /** The turn's thinking channel, on a host with the transcript seam. */
+  readonly reasoning?: (delta: string) => Effect.Effect<void>
+  /** The turn's tool-call channel, on a host with the transcript seam. */
+  readonly tool?: (call: ToolCall) => Effect.Effect<ToolHandle>
+  /** The turn's model channel (the step's model), on a host that takes it. */
+  readonly stepModel?: (model: StepModel) => Effect.Effect<void>
+  /** The turn's usage channel (the step's usage so far), on a host that takes it. */
+  readonly stepUsage?: (usage: StepUsage) => Effect.Effect<void>
   /** The agy model the caller chose; the child's last, else agy's default, when none. */
   readonly model: Option.Option<string>
 }
@@ -133,7 +177,7 @@ export class Workers extends Context.Service<
   {
     readonly start: (input: StartInput) => Effect.Effect<Started, SessionFailed>
     /** One turn of a child session the host's subagent tool started on the external agent "agy"; what it used. */
-    readonly turn: (input: TurnInput) => Effect.Effect<{ readonly inputTokens: number; readonly outputTokens: number }, { readonly message: string }>
+    readonly turn: (input: TurnInput) => Effect.Effect<Spent, { readonly message: string }>
     readonly stop: (parent: string, sessionID: string) => Effect.Effect<string>
     /**
      * The host's subagent tool asks before it answers a start (or a follow-up) of child `sessionID`: held, with why and
@@ -215,6 +259,8 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
       const freed = yield* Ref.make(yield* Deferred.make<void>())
       // The starts whose end was told their parent.
       const told = yield* Ref.make<ReadonlySet<string>>(new Set())
+      // Each child's turn on now: where its cells end their calls in its transcript.
+      const scribes = yield* Ref.make<ReadonlyMap<string, Written>>(new Map())
 
       const update = (sessionID: string, change: Partial<Worker>) =>
         Ref.update(workers, (map) =>
@@ -354,15 +400,17 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
       })
 
       /** Prompt until a turn ends done or failed, adding up its tokens; a quota end holds, then prompts GO_ON. */
-      const turns = (sessionID: string, label: string, conversation: Conversation, text: string, hooks: TurnHooks, spent: Ref.Ref<Spent>): Effect.Effect<Outcome, AgentFailed | AgentExited> =>
+      const turns = (sessionID: string, label: string, conversation: Conversation, text: string, hooks: TurnHooks, spent: Ref.Ref<Spent>, written: Written): Effect.Effect<Outcome, AgentFailed | AgentExited> =>
         Effect.gen(function* () {
-          const end = yield* conversation.prompt(text, hooks.text)
+          const end = yield* conversation.prompt(text, written.said)
           yield* count(sessionID, conversation, end)
-          yield* Effect.forEach(Option.toArray(end.usage), (said) => Ref.update(spent, (was) => ({ input: was.input + tokensOf(said).input, output: was.output + tokensOf(said).output })), { discard: true })
+          const sofar = yield* Ref.updateAndGet(spent, (was) => spentWith(was, end))
+          // The step's usage so far, so the host's live figures move with it.
+          yield* Effect.forEach(Option.toArray(hooks.usage), (report) => report(stepUsageOf(sofar.tokens, sofar.cost)), { discard: true })
           const outcome = outcomeOf(end.stopReason, end.text, end.error, yield* Clock.currentTimeMillis)
           if (outcome._tag !== "Exhausted") return outcome
           yield* exhausted(sessionID, label, outcome, hooks)
-          return yield* turns(sessionID, label, conversation, GO_ON, hooks, spent)
+          return yield* turns(sessionID, label, conversation, GO_ON, hooks, spent, written)
         })
 
       /** End a kept conversation: agy's session/cancel, then its process group (the scope's end). */
@@ -415,10 +463,16 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
           const placed = yield* claim(sessionID, hooks)
           const label = Option.getOrElse(Option.map(Option.fromUndefinedOr((yield* Ref.get(kept)).get(sessionID)), (one) => one.label), () => placed)
           yield* pool.started(sessionID)
-          const spent = yield* Ref.make<Spent>({ input: 0, output: 0 })
+          const spent = yield* Ref.make<Spent>(NOTHING_SPENT)
           // Whether any of the reply reached the host: after that, a restart waits without the host's hold.
           const streamed = yield* Ref.make(false)
-          const hooked: TurnHooks = { hold: hooks.hold, text: (delta) => Effect.andThen(Ref.set(streamed, true), hooks.text(delta)) }
+          const hooked: TurnHooks = { ...hooks, text: (delta) => Effect.andThen(Ref.set(streamed, true), hooks.text(delta)) }
+          // What agy does in the turn goes into the child's transcript as it comes; its cells end their calls there.
+          // agy's usage while a prompt runs: the step's live figures, on what the turn's earlier prompts spent.
+          const live = (said: Extract<Said, { _tag: "Usage" }>) =>
+            Effect.forEach(Option.toArray(hooks.usage), (report) => Effect.flatMap(Ref.get(spent), (was) => report(liveUsage(was, said))), { discard: true })
+          const written = yield* Transcript.make({ text: hooked.text, reasoning: hooks.reasoning, tool: hooks.tool, usage: live })
+          yield* Ref.update(scribes, (all) => new Map(all).set(sessionID, written))
           /**
            * One run of agy on the turn: `restart` after agy ended mid-turn, `deaths` in a row with no progress. When
            * agy ends again it is started again after a hold (5 s, 30 s, 2 min), on the same conversation loaded again
@@ -435,17 +489,20 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
               yield* Ref.update(offered, (map) => new Map(map).set(label, conversation.models))
               yield* update(sessionID, { state: "running", model: conversation.model, conversation: Option.some(conversation.conversationId), login: Option.some(label), note: `working on ${label}` })
               yield* sessions.runsOn(sessionID, Option.liftPredicate(conversation.model, (one) => one !== ""))
+              // The step runs on agy's model, named before anything is written: the child shows it as it runs.
+              yield* Effect.forEach(Option.toArray(Option.liftPredicate(conversation.model, (one) => one !== "")), (one) => Option.match(hooks.model, { onNone: () => Effect.void, onSome: (name) => name(stepModelOf(one)) }), { discard: true })
               const text = Option.match(restart, {
                 onNone: () => prompt,
                 onSome: () => Option.getOrElse(Option.liftPredicate(CUT_OFF, () => conversation.resumed), () => `${prompt}\n\n${CUT_OFF}`),
               })
               const cellsBefore = yield* cellsOf(sessionID)
               const wroteBefore = yield* Ref.get(streamed)
-              return yield* turns(sessionID, label, conversation, text, hooked, spent).pipe(
+              return yield* turns(sessionID, label, conversation, text, hooked, spent, written).pipe(
                 Effect.tapErrorTag("AgentFailed", () => close(sessionID)),
                 Effect.catchTag("AgentExited", (exited) =>
                   Effect.gen(function* () {
                     yield* close(sessionID)
+                    yield* written.restarted(`agy exited before this call finished (${exited.message}); it is started again`)
                     const progressed = (yield* cellsOf(sessionID)) !== cellsBefore || (yield* Ref.get(streamed)) !== wroteBefore
                     const run = Option.getOrElse(Option.liftPredicate(1, () => progressed), () => deaths + 1)
                     if (run > backoff.length) {
@@ -471,6 +528,7 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
           })
           return yield* turn.pipe(
             Effect.ensuring(Effect.andThen(pool.ended(sessionID), wake)),
+            Effect.ensuring(Ref.update(scribes, (all) => Option.match(Option.liftPredicate(all.get(sessionID), (kept) => kept === written), { onNone: () => all, onSome: () => new Map(Array.from(all).filter(([id]) => id !== sessionID)) }))),
             Effect.catchTag("NeedsSignIn", () =>
               Effect.gen(function* () {
                 yield* know(label, (was) => ({ ...was, signedOut: true, notRead: Option.some("the login needs a sign-in") }))
@@ -504,6 +562,11 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
             yield* Effect.sleep(Duration.millis(Math.max(until - now, 0)))
           }),
         text: () => Effect.void,
+        // An acp_agent start has no host turn to write into: its transcript is the host's own (a known follow-up).
+        reasoning: Option.none(),
+        tool: Option.none(),
+        model: Option.none(),
+        usage: Option.none(),
       })
 
       /** An acp_agent start's one turn, on the same path; it hands its answer to the parent and ends its agy. */
@@ -548,7 +611,7 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
         if (Option.exists(known, (worker) => worker.parent === "") && Option.isSome(input.parent)) yield* update(input.sessionID, { parent: input.parent.value })
         yield* checkModel(input.model).pipe(Effect.mapError((refused) => ({ message: refused.message })))
         const cwd = Option.getOrElse(Option.map(Option.fromUndefinedOr((yield* Ref.get(workers)).get(input.sessionID)), (worker) => worker.directory), () => ".")
-        const ran = yield* runTurn(input.sessionID, input.prompt, cwd, { hold: input.hold, text: input.text }, input.model).pipe(
+        const ran = yield* runTurn(input.sessionID, input.prompt, cwd, { hold: input.hold, text: input.text, reasoning: Option.fromUndefinedOr(input.reasoning), tool: Option.fromUndefinedOr(input.tool), model: Option.fromUndefinedOr(input.stepModel), usage: Option.fromUndefinedOr(input.stepUsage) }, input.model).pipe(
           Effect.mapError((failed) => ({ message: `agy could not run: ${failed.message}` })),
           Effect.catchDefect((defect) => Effect.fail({ message: `The agy worker failed: ${String(defect)}` })),
           Effect.onInterrupt(() => finish(input.sessionID, "cancelled", "Stopped.")),
@@ -560,7 +623,7 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
           return yield* Effect.fail({ message: ran.outcome.reason })
         }
         yield* finish(input.sessionID, "completed", ran.outcome.text)
-        return { inputTokens: ran.spent.input, outputTokens: ran.spent.output }
+        return ran.spent
       })
 
       /**
@@ -636,6 +699,9 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
         if (Option.isNone(owner)) return { id: call.id, ok: false, text: "This cell belongs to no running agy worker." }
         yield* Ref.update(cellCalls, (all) => new Map(all).set(owner.value[0], (all.get(owner.value[0]) ?? 0) + 1))
         const ran = yield* cells.run(owner.value[0], call.code)
+        // The cell's call in the child's transcript ends with what it answered and the kernel's record of its calls.
+        const scribe = Option.fromUndefinedOr((yield* Ref.get(scribes)).get(owner.value[0]))
+        yield* Effect.forEach(Option.toArray(scribe), (written) => written.cell(call.code, ran), { discard: true })
         return { id: call.id, ok: ran.ok, text: ran.text }
       })
 

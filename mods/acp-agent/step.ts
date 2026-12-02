@@ -1,0 +1,70 @@
+// What agy's step ran on and used, in the shapes the host's external agent turn takes (ExternalAgentModel and
+// ExternalAgentUsage, the fork's "Model and usage of a step"): the child's messages then carry agy's own model, its
+// variant and its cache figures as a regular session's do, and the host prices the step from the catalogue entry
+// named here (an API-price equivalent: agy's quota is not billed per token).
+import { Option } from "effect"
+import type { Tokens } from "./turn.ts"
+
+/** The provider agy's models show under: none of the host's own, so the step is never routed or billed by the pool. */
+export const AGY_PROVIDER = "antigravity"
+
+/** A step's model, as the host's turn takes it. */
+export interface StepModel {
+  readonly providerID: string
+  readonly id: string
+  readonly variant?: string
+  readonly name?: string
+  readonly contextLimit?: number
+  readonly pricedAs?: { readonly providerID: string; readonly modelID: string }
+}
+
+/** A step's usage, as the host's turn takes it. */
+export interface StepUsage {
+  readonly inputTokens: number
+  readonly outputTokens: number
+  readonly reasoningTokens: number
+  readonly cacheReadTokens: number
+  readonly cacheWriteTokens: number
+  readonly cost?: number
+}
+
+/**
+ * agy's models, by their id without the effort suffix: the name and context window the host shows, and the catalogue
+ * (models.dev) entry whose prices cost the step. A model not listed shows by its ids and is priced by none.
+ */
+const CATALOGUE = new Map([
+  ["gemini-4-neon", { name: "Gemini 4 Neon", contextLimit: 1_048_576, pricedAs: { providerID: "google", modelID: "gemini-4-neon" } }],
+  ["gemini-4-hydrogen", { name: "Gemini 4 Hydrogen", contextLimit: 1_048_576, pricedAs: { providerID: "google", modelID: "gemini-4-hydrogen" } }],
+  ["gemini-4-carbon", { name: "Gemini 4 Carbon", contextLimit: 1_048_576, pricedAs: { providerID: "google", modelID: "gemini-4-carbon" } }],
+  ["gemini-4-argon", { name: "Gemini 4 Argon", contextLimit: 1_048_576, pricedAs: { providerID: "google", modelID: "gemini-4-argon" } }],
+])
+
+/** The effort a model id ends in (`gemini-4-neon-high`): the host's variant. */
+const EFFORT = /^(.+)-(minimal|low|medium|high|xhigh|max)$/
+
+/** The step's model for the id agy reports it runs on: `gemini-4-neon-high` is gemini-4-neon, variant high. */
+export const stepModelOf = (agyModel: string): StepModel => {
+  const effort = Option.fromNullishOr(EFFORT.exec(agyModel))
+  const id = Option.getOrElse(Option.flatMap(effort, (match) => Option.fromUndefinedOr(match[1])), () => agyModel)
+  const variant = Option.flatMap(effort, (match) => Option.fromUndefinedOr(match[2]))
+  return {
+    providerID: AGY_PROVIDER,
+    id,
+    ...Option.match(variant, { onNone: () => ({}), onSome: (effortOf) => ({ variant: effortOf }) }),
+    ...Option.match(Option.fromUndefinedOr(CATALOGUE.get(id)), { onNone: () => ({}), onSome: (entry) => ({ name: entry.name, contextLimit: entry.contextLimit, pricedAs: entry.pricedAs }) }),
+  }
+}
+
+/**
+ * The step's usage from the tokens agy reported. agy's input counts the prompt whole, its cached part included (as
+ * Gemini's prompt count does); the host's input is the part not read from or written to the cache. A cost only when
+ * agy gave one; else the host prices the step.
+ */
+export const stepUsageOf = (tokens: Tokens, cost: Option.Option<number>): StepUsage => ({
+  inputTokens: Math.max(tokens.input - tokens.cacheRead - tokens.cacheWrite, 0),
+  outputTokens: tokens.output,
+  reasoningTokens: tokens.thought,
+  cacheReadTokens: tokens.cacheRead,
+  cacheWriteTokens: tokens.cacheWrite,
+  ...Option.match(cost, { onNone: () => ({}), onSome: (spent) => ({ cost: spent }) }),
+})

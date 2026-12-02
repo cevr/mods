@@ -14,7 +14,7 @@ export type SessionInfo = {
   readonly parentID?: string | null
   readonly title?: string
   readonly agent?: string
-  readonly model?: { readonly id: string; readonly variant?: string }
+  readonly model?: { readonly id: string; readonly providerID?: string; readonly variant?: string }
   readonly outcome?: string
   readonly time?: { readonly created: number; readonly busy?: number; readonly idle?: number; readonly updated?: number }
   /** The session's metadata: a latched child's carries the wakes' `latch` mark. */
@@ -222,14 +222,22 @@ export const stepModel = (items: ReadonlyArray<unknown>): string | undefined => 
 const AGY_AGENT = "agy"
 
 /**
- * The model a session runs on: an agy worker's (its agent is `agy`, or metadata `agy` for an acp_agent start) is the one agy reported (`agyModel`, which the
- * acp-agent mod writes once agy answers), else none (empty), never the host's stand-in; any other's its latest step's, else
- * the session's.
+ * The provider an agy worker's steps name (the acp-agent mod's `AGY_PROVIDER`): on a host that takes a step's model, an
+ * agy child's session carries agy's own model under it.
+ */
+const AGY_PROVIDER = "antigravity"
+
+/**
+ * The model a session runs on: its latest step's, else the session's. An agy worker (its agent is `agy`, or metadata
+ * `agy` for an acp_agent start) on an older host, whose session holds the host's stand-in, shows the model agy reported
+ * (`agyModel`, which the acp-agent mod writes once agy answers), else none (empty).
  */
 const modelOf = (stepped: Transcript["model"], info: ReturnType<Reads["session"]["get"]>): string => {
   const metadata = record(info && info.metadata)
-  if (metadata.agy === true || info?.agent === AGY_AGENT) return textAt(metadata, "agyModel")
-  return [stepped, refOf(record(info && info.model))].find(Boolean) || ""
+  const named = record(info && info.model)
+  const standIn = textAt(named, "providerID") !== AGY_PROVIDER
+  if ((metadata.agy === true || info?.agent === AGY_AGENT) && standIn) return textAt(metadata, "agyModel")
+  return [stepped, refOf(named)].find(Boolean) || ""
 }
 
 /** The running shells of the registry, by the session that started each. */

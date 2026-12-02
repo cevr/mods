@@ -136,10 +136,10 @@ describe("agy workers", () => {
             text: (delta) => Ref.update(written, (all) => [...all, delta]),
             hold: (reason) => Ref.update(held, (all) => [...all, reason]),
           })
-        expect(yield* turn("write it")).toEqual({ inputTokens: 1200, outputTokens: 300 })
+        expect(yield* turn("write it")).toMatchObject({ tokens: { input: 1200, output: 300 } })
         expect(yield* Ref.get(written)).toEqual(["Wrote it."])
         expect(yield* workers.answer({ id: "c1", conversationId: "conv-1", code: "1 + 1" })).toEqual({ id: "c1", ok: true, text: "ses_kid ran 1 + 1" })
-        expect(yield* turn("once more")).toEqual({ inputTokens: 10, outputTokens: 20 })
+        expect(yield* turn("once more")).toMatchObject({ tokens: { input: 10, output: 20 } })
         // One agy for both turns; the host hands the reply to the parent, so the plugin sends no letter.
         expect([yield* Ref.get(seen.open), (yield* Ref.get(seen.prompts)).length, (yield* Ref.get(seen.deliveries)).length, (yield* Ref.get(held)).length]).toEqual([1, 2, 0, 0])
       }),
@@ -191,7 +191,7 @@ describe("agy workers", () => {
         yield* settle(Effect.map(Ref.get(held), (all) => all.length === 1))
         expect([(yield* Ref.get(held))[0], (yield* Ref.get(written)).length]).toEqual(["4 agy workers already run; this one starts when one ends.", 0])
         yield* Deferred.succeed(gate, true)
-        expect(yield* Fiber.join(fifth)).toEqual({ inputTokens: 1, outputTokens: 1 })
+        expect(yield* Fiber.join(fifth)).toMatchObject({ tokens: { input: 1, output: 1 } })
         expect(yield* Ref.get(written)).toEqual(["Done."])
       }),
     ),
@@ -209,7 +209,7 @@ describe("agy workers", () => {
         yield* workers.release("ses_kid")
         yield* workers.release("ses_kid")
         expect(yield* Ref.get(seen.open)).toBe(0)
-        expect(yield* turn("two")).toEqual({ inputTokens: 1, outputTokens: 1 })
+        expect(yield* turn("two")).toMatchObject({ tokens: { input: 1, output: 1 } })
         expect(yield* Ref.get(seen.open)).toBe(1)
       }),
     ),
@@ -251,7 +251,7 @@ describe("agy workers", () => {
           yield* settle(Effect.map(Ref.get(held), (all) => all.length === 1))
           expect((yield* Ref.get(held))[0]).toContain("Sabbath")
           yield* TestClock.adjust(Duration.hours(36))
-          expect(yield* Fiber.join(turn)).toEqual({ inputTokens: 1, outputTokens: 1 })
+          expect(yield* Fiber.join(turn)).toMatchObject({ tokens: { input: 1, output: 1 } })
         }),
       SATURDAY_NOON,
     ),

@@ -98,7 +98,7 @@ describe("read", () => {
     expect(read(models, "root").sessions.map((session) => session.model)).toEqual([undefined, "claude-opus-5-5", "gpt-6.1-sol"])
   })
 
-  test("a step's variant follows its model after a colon; an agy worker's model is the one agy reported, else none, never the host's stand-in", () => {
+  test("a step's variant follows its model after a colon; an agy worker's model is its session's when the host carries agy's, else the one agy reported, else none, never the host's stand-in", () => {
     // As the subagent tool and acp_agent leave an agy child: the host's stand-in model on the session and its steps, the
     // acp-agent's runner marking it agy's on its first turn and adding the model once agy reports it.
     const models = reads({
@@ -108,8 +108,10 @@ describe("read", () => {
       c: { info: { id: "c", parentID: "root", agent: "agy", model: { id: "sim-model", variant: "default" }, metadata: { agy: true }, time: { created: 3 } }, messages: [{ type: "assistant", agent: "agy", model: { id: "sim-model", providerID: "sim", variant: "default" }, content: [] }] },
       // Just made by the subagent tool, before the runner's first turn marks it: its agent alone makes it agy's.
       d: { info: { id: "d", parentID: "root", agent: "agy", model: { id: "sim-model", variant: "default" }, time: { created: 4 } }, messages: [{ type: "assistant", agent: "agy", model: { id: "sim-model", providerID: "sim", variant: "default" }, content: [] }] },
+      // On a host that takes a step's model: the session and its steps carry agy's own, read like any other child's.
+      e: { info: { id: "e", parentID: "root", agent: "agy", model: { id: "gemini-4-neon", providerID: "antigravity", variant: "high" }, metadata: { agy: true, agyModel: "gemini-4-neon-high" }, time: { created: 5 } }, messages: [{ type: "assistant", agent: "agy", model: { id: "gemini-4-neon", providerID: "antigravity", variant: "high" }, content: [] }] },
     })
-    expect(read(models, "root").sessions.map((session) => `${session.id} ${session.model ?? "none"}`)).toEqual(["root none", "a claude-fable-5-2:medium", "b gemini-4-neon-high", "c none", "d none"])
+    expect(read(models, "root").sessions.map((session) => `${session.id} ${session.model ?? "none"}`)).toEqual(["root none", "a claude-fable-5-2:medium", "b gemini-4-neon-high", "c none", "d none", "e gemini-4-neon:high"])
   })
 
   test("assistant steps with their words and calls, and the subagent stop notices; nothing else", () => {

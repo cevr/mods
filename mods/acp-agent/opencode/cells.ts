@@ -106,7 +106,8 @@ export const layer = (ctx: Plugin.Context, place: Place) =>
           call,
         }
         return yield* kernel.value.execute({ code }, { ...base, id: yield* callID, tool: { call }, runtime }).pipe(
-          Effect.map((result) => ({ ok: true, text: textOf(result) })),
+          // The kernel's metadata (its calls, its cut) goes with the answer: the cell's call in the transcript shows it.
+          Effect.map((result) => ({ ok: true, text: textOf(result), ...Option.match(Option.fromUndefinedOr(result.metadata), { onNone: () => ({}), onSome: (metadata) => ({ metadata }) }) })),
           Effect.catch((error) => Effect.succeed({ ok: false, text: error.message })),
         )
       }),

@@ -15,9 +15,10 @@
 // "missing"), `request.json` (the parent's last model request, which holds
 // its cell's answer), `final.txt` (the last frame), `left.txt` (the agy
 // processes left after the stops; empty expected), `dock.txt` (each distinct dock row of the first child seen
-// while the run went on: its model cell is agy's, never the host's stand-in) and `done.timeout.txt` when the run does not finish.
+// while the run went on: its model cell is agy's, never the host's stand-in), `child.json` (the first child's messages: its
+// transcript), `midturn.json` (a child's step seen running with usage already on it) and `done.timeout.txt` when the run does not finish.
 import { BunServices } from "@effect/platform-bun"
-import { Effect, FileSystem, Option, Path, Ref, Schedule, Schema, Stream } from "effect"
+import { Array as Arr, Effect, Fiber, FileSystem, Option, Path, Ref, Schedule, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { Llm, OpenCodeDriver } from "./test-driver.ts"
 
@@ -37,11 +38,17 @@ const text = (frame: Frame) => frame.lines.map((line) => line.spans.map((span) =
 const ASK = "Have agy write the file as a subagent."
 const FILE = "agy-subagent.txt"
 /** The child's cell: keep a binding in its kernel, and write the file. */
-const CODE = `const agyCell = "kept in the child"; await tools.write({ path: "${FILE}", content: "written by agy\\n" })`
+const CODE = `await new Promise((done) => setTimeout(done, 1500)); const agyCell = "kept in the child"; await tools.write({ path: "${FILE}", content: "written by agy\\n" })`
 const STARTED = "The agy subagent is running."
 const DONE = "The agy subagent answered."
 /** The child's reply, handed to the parent as a background result. */
 const LETTER = /<background-result kind=\\"subagent\\" sessionID=/
+
+/** A child's step still running with usage already on it: agy's usage reached the host mid-turn. */
+const LiveStep = Schema.Struct({ type: Schema.Literal("assistant"), tokens: Schema.Struct({ input: Schema.Number }), time: Schema.Struct({ completed: Schema.optionalKey(Schema.Unknown) }) })
+const decodeLive = Schema.decodeUnknownOption(LiveStep)
+const liveIn = (messages: ReadonlyArray<unknown>) =>
+  messages.flatMap((message) => Option.toArray(Option.filter(decodeLive(message), (step) => step.tokens.input > 0 && Option.isNone(Option.fromUndefinedOr(step.time.completed)))))
 
 const say = (words: string): Stream.Stream<Llm.Output> => Stream.make(Llm.text(words), Llm.finish())
 const cell = (id: string, code: string): Stream.Stream<Llm.Output> => Stream.make(Llm.toolCall({ index: 0, id, name: "kernel", input: { code } }), Llm.finish("tool-calls"))
@@ -104,7 +111,7 @@ export default OpenCodeDriver.use(
     llm: { settlementTimeout: 180_000 },
     project: { git: true, files: { "README.md": "agy subagent scenario\n" } },
   },
-  ({ ui, llm, directory }) =>
+  ({ ui, llm, directory, opencode }) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
       const path = yield* Path.Path
@@ -121,6 +128,16 @@ export default OpenCodeDriver.use(
         return Stream.unwrap(Effect.as(Effect.when(Ref.set(last, s), Effect.succeed(!s.includes("You name conversations"))), answer(s)))
       })
       const log = path.join(directory, "..", "logs", "opencode", "log", "opencode-local.log")
+      // Watches the children while the run goes on for a step with usage before its end; the first one is kept.
+      const watching = yield* opencode.session.list().pipe(
+        Effect.map((page) => page.data.filter((session) => Option.isSome(Option.fromNullishOr(session.parentID)))),
+        Effect.flatMap((children) => Effect.forEach(children, (session) => opencode.session.context({ sessionID: session.id }))),
+        Effect.flatMap((all) => Option.match(Arr.head(liveIn(all.flat())), { onNone: () => Effect.fail("pending"), onSome: Effect.succeed })),
+        Effect.retry({ schedule: Schedule.spaced("100 millis"), times: 900 }),
+        Effect.flatMap((step) => fs.writeFileString(out + "/midturn.json", encode(step))),
+        Effect.ignore,
+        Effect.forkChild,
+      )
       yield* ui.submit(ASK)
       yield* ui.capture().pipe(
         Effect.tap(seen),
@@ -143,9 +160,18 @@ export default OpenCodeDriver.use(
         Effect.retry({ schedule: Schedule.spaced("100 millis"), times: 50 }),
         Effect.ignore,
       )
+      yield* Fiber.interrupt(watching)
       yield* fs.writeFileString(`${out}/dock.txt`, [...(yield* Ref.get(rows))].join("\n"))
       yield* fs.writeFileString(`${out}/file.txt`, yield* fs.readFileString(path.join(directory, FILE)).pipe(Effect.orElseSucceed(() => "missing")))
       yield* fs.writeFileString(`${out}/request.json`, yield* Ref.get(last))
+      // The first child's transcript, as the server keeps it: what agy did in its turn, part by part.
+      const child = childOf(yield* Ref.get(last))
+      const listed = yield* opencode.session.list().pipe(Effect.map((page) => page.data), Effect.orElseSucceed(() => []))
+      const transcript = yield* Effect.forEach(listed.filter((session) => session.id === child), (session) => opencode.session.context({ sessionID: session.id })).pipe(
+        Effect.map((found) => Option.getOrElse(Option.fromUndefinedOr(found[0]), () => [])),
+        Effect.orElseSucceed(() => []),
+      )
+      yield* fs.writeFileString(`${out}/child.json`, encode(transcript))
       yield* fs.writeFileString(`${out}/final.txt`, text(yield* ui.capture()))
       yield* fs.copyFile(log, `${out}/server.log`).pipe(Effect.ignore)
       // The agy and bridge processes of this run's plugin left after the stops: none expected.

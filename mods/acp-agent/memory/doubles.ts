@@ -5,6 +5,7 @@
 import { Array as Arr, Effect, Layer, Option, Ref } from "effect"
 import { AgyCli, type SharedReading, UsageShare, Agents, Cells, type Delivery, EvenPace, Groups, LoginHomes, NeedsSignIn, PoolQuota, Sessions, SignInEnd, type TurnEnd, UsageLog, UsageRead } from "../service.ts"
 import type { Quota, Turn } from "../usage.ts"
+import { Said } from "../acp.ts"
 
 /** What the doubles saw: deliveries, prompts, pool calls and how many agents are open. */
 export interface Seen {
@@ -95,13 +96,13 @@ export const layer = (seen: Seen, script: ReadonlyArray<TurnEnd>, gate: Effect.E
             tier: Option.some("Pro"),
             models: OFFERED,
             resumed: Option.isSome(where.resume),
-            prompt: (text: string, onText: (delta: string) => Effect.Effect<void> = () => Effect.void) =>
+            prompt: (text: string, onSaid: (said: Said) => Effect.Effect<void> = () => Effect.void) =>
               Effect.gen(function* () {
                 yield* Ref.update(seen.prompts, (all) => [...all, text])
                 yield* gate
                 const index = yield* Ref.getAndUpdate(next, (n) => n + 1)
                 const end = Option.getOrElse(Arr.get(script, Math.min(index, script.length - 1)), () => done("", 0, 0))
-                yield* Effect.when(onText(end.text), Effect.succeed(end.text !== ""))
+                yield* Effect.when(onSaid(Said.Text({ delta: end.text })), Effect.succeed(end.text !== ""))
                 return end
               }),
             cancel: Effect.void,

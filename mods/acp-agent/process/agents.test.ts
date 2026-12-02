@@ -90,7 +90,7 @@ describe("agy workers over ACP processes", () => {
       const written = yield* Ref.make<ReadonlyArray<string>>([])
       const holds = yield* Ref.make<ReadonlyArray<string>>([])
       const used = yield* workers.turn({ model: Option.none(), sessionID: "ses_kid", parent: Option.some("ses_parent"), prompt: "CRASH-ONCE", text: (delta) => Ref.update(written, (all) => [...all, delta]), hold: (reason) => Ref.update(holds, (all) => [...all, reason]) })
-      expect(used.outputTokens).toBe(100)
+      expect(used.tokens.output).toBe(100)
       expect(yield* Ref.get(written)).toEqual(["cell said: ses_kid ran CRASH-ONCE"])
       const held = yield* Ref.get(holds)
       expect(held.length).toBe(1)
@@ -207,7 +207,7 @@ describe("agy workers over ACP processes", () => {
       const [turn] = yield* Ref.get(seen.turns)
       expect([turn?.model, turn?.tokens.input, turn?.tokens.output]).toEqual(["gemini-fake", 2000, 100])
       expect((yield* Ref.get(seen.quota)).tier).toBe("Free")
-      expect(yield* workers.lines).toContain("agy (Free)  1 turns · in 2k · out 100 · cache 0 counted")
+      expect(yield* workers.lines).toContain("agy (Free)  1 turns · in 2k · out 100 · cache 2k counted")
       yield* until(Effect.map(processesWith(dir), (pids) => pids.length === 0))
 
       const second = yield* workers.start({ ...start, prompt: "HANG" })
