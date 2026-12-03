@@ -40,6 +40,11 @@ export const layer = Layer.effect(
       units: Effect.fn("LedgerStepLog.units")(function* (sessionID: string) {
         return [...new Set((yield* children(sessionID)).flatMap((row) => Option.toArray(row.unit)))]
       }),
+      // The sessions that started a step: the parents of this project's children that name a unit, once each.
+      sessions: store.sessions(sessionsWhere({})).pipe(
+        Effect.map((rows) => Arr.dedupe(rows.flatMap((row) => Option.toArray(Option.flatMap(Option.liftPredicate(row, (each) => Option.isSome(each.unit)), (each) => each.parent))))),
+        Effect.orElseSucceed((): ReadonlyArray<string> => []),
+      ),
       calls: Effect.fn("LedgerStepLog.calls")(function* (sessionID: string) {
         const rows = yield* children(sessionID)
         if (rows.length === 0) return NO_CALLS

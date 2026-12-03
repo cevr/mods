@@ -201,6 +201,16 @@ export interface LostAnswer {
   readonly lines: ReadonlyArray<string>
   readonly keys: ReadonlyArray<string>
   readonly hashes: ReadonlyArray<{ readonly hash: string; readonly why: string }>
+  /**
+   * Set only when every read behind the answer succeeded: `NOTHING` (a read that failed) has none. Retention
+   * (mods/memory/opencode/retention.ts) reads an answer without it as "cannot vouch", never as "nothing lost".
+   */
+  readonly complete?: true
+  /**
+   * The location whose project the answer covers: the checkout this plugin copy runs in. Its record, units and lanes
+   * are that project's; a session of another project is not seen, so the answer says nothing of it.
+   */
+  readonly covers?: { readonly location: string }
 }
 
 export const NOTHING: LostAnswer = { lines: [], keys: [], hashes: [] }
@@ -259,6 +269,7 @@ export const lostAnswer = Effect.fn("Orchestrate.lostAnswer")(function* (
         lines: Arr.match(report.keys, { onEmpty: () => [], onNonEmpty: () => report.lines }),
         keys: report.keys,
         hashes: [...hashReasons(each.hashes, each.lands, now)].map(([hash, why]) => ({ hash, why })),
+        complete: true,
       }
     },
   })

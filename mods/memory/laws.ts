@@ -1,9 +1,9 @@
-// What every NoteStore owes, as a shared test suite. Each implementation's test
+// What every NoteStore and RetentionLedger owes, as a shared test suite. Each implementation's test
 // beside it runs the suite over its Layer.
 import { describe, expect, test } from "bun:test"
 import { Effect, type Layer, Option } from "effect"
 import { type Draft, matchQuery, visible } from "./note.ts"
-import { NoteStore } from "./service.ts"
+import { NoteStore, RetentionLedger } from "./service.ts"
 
 const draft = (fields: Partial<Draft> & Pick<Draft, "text">): Draft => ({
   scope: "project",
@@ -19,9 +19,15 @@ const draft = (fields: Partial<Draft> & Pick<Draft, "text">): Draft => ({
   ...fields,
 })
 
+/** Runs one case on a fresh implementation. */
+const checkOn =
+  <I>(fresh: () => Layer.Layer<I, unknown>) =>
+  <A, E>(body: Effect.Effect<A, E, I>) =>
+    Effect.runPromise(Effect.scoped(body.pipe(Effect.provide(fresh()))))
+
 /** `fresh` gives a new, empty store for each case. */
 export const noteStoreLaws = (name: string, fresh: () => Layer.Layer<NoteStore, unknown>) => {
-  const check = <A, E>(body: Effect.Effect<A, E, NoteStore>) => Effect.runPromise(Effect.scoped(body.pipe(Effect.provide(fresh()))))
+  const check = checkOn(fresh)
   describe(`${name} keeps the NoteStore laws`, () => {
     test("add gives rising ids and keeps every field; get reads it back; an unknown id reads as none", () =>
       check(
@@ -116,6 +122,49 @@ export const noteStoreLaws = (name: string, fresh: () => Layer.Layer<NoteStore, 
           expect(yield* store.keptDigest("ses_1")).toEqual(Option.some("first"))
           yield* store.keepDigest("ses_2", "", 1_000)
           expect(yield* store.keptDigest("ses_2")).toEqual(Option.some(""))
+        }),
+      ))
+  })
+}
+
+/** `fresh` gives a new, empty ledger for each case. */
+export const retentionLedgerLaws = (name: string, fresh: () => Layer.Layer<RetentionLedger, unknown>) => {
+  const check = checkOn(fresh)
+  describe(`${name} keeps the RetentionLedger laws`, () => {
+    test("one holder at a time: a free lease is taken, renewed by its holder, refused to another until it lapses", () =>
+      check(
+        Effect.gen(function* () {
+          const ledger = yield* RetentionLedger
+          expect(yield* ledger.claim("a", 1_000, 100)).toBe(true)
+          expect(yield* ledger.claim("b", 1_050, 100)).toBe(false)
+          expect(yield* ledger.claim("a", 1_090, 100)).toBe(true)
+          expect(yield* ledger.claim("b", 1_150, 100)).toBe(false)
+          expect(yield* ledger.claim("b", 1_190, 100)).toBe(true)
+          expect(yield* ledger.claim("a", 1_200, 100)).toBe(false)
+        }),
+      ))
+
+    test("an intended tree stays unfinished until each of its sessions is gone; recall reads when each went", () =>
+      check(
+        Effect.gen(function* () {
+          const ledger = yield* RetentionLedger
+          yield* ledger.intend({ root: "ses_r", ids: ["ses_r", "ses_c"] }, 1_000)
+          yield* ledger.intend({ root: "ses_s", ids: ["ses_s"] }, 2_000)
+          expect(yield* ledger.unfinished).toEqual([
+            { root: "ses_r", ids: ["ses_c", "ses_r"] },
+            { root: "ses_s", ids: ["ses_s"] },
+          ])
+          expect(yield* ledger.removedAt("ses_c")).toEqual(Option.none())
+          yield* ledger.gone(["ses_r"], 3_000)
+          expect(yield* ledger.unfinished).toEqual([
+            { root: "ses_r", ids: ["ses_c"] },
+            { root: "ses_s", ids: ["ses_s"] },
+          ])
+          yield* ledger.gone(["ses_c", "ses_r"], 4_000)
+          expect(yield* ledger.unfinished).toEqual([{ root: "ses_s", ids: ["ses_s"] }])
+          expect(yield* ledger.removedAt("ses_r")).toEqual(Option.some(3_000))
+          expect(yield* ledger.removedAt("ses_c")).toEqual(Option.some(4_000))
+          expect(yield* ledger.removedAt("ses_x")).toEqual(Option.none())
         }),
       ))
   })

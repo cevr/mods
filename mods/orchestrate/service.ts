@@ -264,6 +264,8 @@ export class StepLog extends Context.Service<
   StepLog,
   {
     readonly units: (sessionID: string) => Effect.Effect<ReadonlyArray<string>>
+    /** Every session that started a step of some unit, once each. */
+    readonly sessions: Effect.Effect<ReadonlyArray<string>>
     readonly calls: (sessionID: string) => Effect.Effect<Calls>
   }
 >()("dotfiles-opencode/orchestrate/StepLog") {}

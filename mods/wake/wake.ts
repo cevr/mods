@@ -541,7 +541,15 @@ export const shownOf = (entry: Exclude<Entry, Job>): Shown => ({
 })
 
 /** What `pending` answers. */
-export const Pending = Schema.Struct({ now: Schema.Number, entries: Schema.Array(Shown), notices: Schema.Array(Notice) })
+export const Pending = Schema.Struct({
+  now: Schema.Number,
+  entries: Schema.Array(Shown),
+  notices: Schema.Array(Notice),
+  /** Set only when the store's read succeeded: retention (mods/memory/opencode/retention.ts) reads an answer without it as "cannot vouch", never as "none pending". */
+  complete: Schema.optional(Schema.Literal(true)),
+  /** What the answer covers: "host", every session of this host (the entries are the plugin's storage, one per host). */
+  covers: Schema.optional(Schema.Literal("host")),
+})
 export type Pending = typeof Pending.Type
 
 /**
@@ -575,7 +583,14 @@ export const Steered = Schema.Union([
 export type Steered = typeof Steered.Type
 
 /** What `jobs` answers: the server's clock, and the session's jobs, running first, then ended, newest first within each. */
-export const Board = Schema.Struct({ now: Schema.Number, jobs: Schema.Array(JobShown) })
+export const Board = Schema.Struct({
+  now: Schema.Number,
+  jobs: Schema.Array(JobShown),
+  /** Set only when the board's reads succeeded (see `Pending`'s). */
+  complete: Schema.optional(Schema.Literal(true)),
+  /** What the answer covers: "host" (the entries are the plugin's storage and the runner's records, one per host). */
+  covers: Schema.optional(Schema.Literal("host")),
+})
 export type Board = typeof Board.Type
 
 /** What `kill` answers: the job was asked to stop, or why not. */

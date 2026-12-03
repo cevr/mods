@@ -78,9 +78,9 @@ seeded("LOST2: the queue check's RPC answers an orchestrator status's own lost l
       })
     const told = yield* lost(root)
     const why = "not on main: 2 commits not there, committed 2 d ago; land it, or mark it superseded or dropped"
-    expect(told).toEqual({ lines: status.text.split("\n").slice(0, 3), keys: [ORPHAN], hashes: [{ hash: "0fa0fa0fa", why }] })
+    expect(told).toEqual({ lines: status.text.split("\n").slice(0, 3), keys: [ORPHAN], hashes: [{ hash: "0fa0fa0fa", why }], complete: true, covers: { location: "/scratch/work" } })
     // A root that started no unit's step hears of no lane: only of the commits its own queue names.
-    expect(yield* lost(other)).toEqual({ lines: [], keys: [], hashes: [{ hash: "0fa0fa0fa", why }] })
+    expect(yield* lost(other)).toEqual({ lines: [], keys: [], hashes: [{ hash: "0fa0fa0fa", why }], complete: true, covers: { location: "/scratch/work" } })
   }),
 )
 

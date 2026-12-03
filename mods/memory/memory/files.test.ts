@@ -4,7 +4,8 @@
 // read: cmd/memory/memory.sim.test.ts (the CLI reads the plugin's file) and
 // cmd/memory/memory-faults.sim.test.ts (the file holds exactly the notes kept).
 import { Effect, Layer } from "effect"
-import { noteStoreLaws } from "../laws.ts"
+import { noteStoreLaws, retentionLedgerLaws } from "../laws.ts"
 import * as MemoryFiles from "./files.ts"
 
 noteStoreLaws("the in-memory memory files", () => Layer.unwrap(Effect.map(MemoryFiles.make, (held) => held.files("/state/memory.db"))))
+retentionLedgerLaws("the in-memory memory files", () => Layer.unwrap(Effect.map(MemoryFiles.make, (held) => held.files("/state/memory.db"))))

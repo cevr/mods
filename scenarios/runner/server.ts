@@ -33,10 +33,30 @@ export interface Knobs {
   readonly label?: string
   /** The fork's session search (`sqlite_fts`) and memory's sessions_search and sessions_read: on, as SESSION_SEARCH ships. */
   readonly sessionSearch: boolean
+  /** Memory's session retention (`RETENTION_ON`): off, as it ships; on, a pass every `RETENTION_EVERY_MS` of one tree. */
+  readonly retention?: boolean
+  /** With retention on, the days it keeps (a fraction keeps seconds); absent, the plugin's 30. */
+  readonly retentionDays?: number
+  /** With retention on, ms between passes; absent, `RETENTION_EVERY_MS`. */
+  readonly retentionEveryMs?: number
+  /** With retention on, the quiet after a start before the first pass, ms; absent, none (0): readiness alone guards. */
+  readonly retentionStartQuietMs?: number
+  /** Start in the scratch home and ask readiness there: no location is open on the project until a request opens it. */
+  readonly cold?: boolean
+  /** With retention on, trees a pass removes at most; absent, one. */
+  readonly retentionTrees?: number
 }
 
 /** A binary path with nothing at it: the ledger a `missing` start gives its plugins. */
 export const MISSING_LEDGER_BINARY = "/nonexistent/loop-probe-x/orchestrate"
+/**
+ * The directory a start runs in and asks its readiness from: the project, or with `cold` the scratch home, so the
+ * server's only location is one that is not the project's (a service started with no client on the project).
+ */
+const residentOf = (places: Places, knobs: Knobs) => Bool.match(knobs.cold === true, { onTrue: () => places.home, onFalse: () => places.project })
+
+/** How often a scratch start with retention on runs a pass, ms; each pass removes one tree. */
+export const RETENTION_EVERY_MS = 2000
 
 /** The state of the one agy login a start writes. */
 export type Login = "signed-in" | "signed-out" | "none"
@@ -66,9 +86,11 @@ export interface Server {
   readonly logs: Effect.Effect<string>
   readonly knobs: Effect.Effect<Knobs>
   readonly pid: Effect.Effect<number>
-  /** Stops the server (SIGTERM, as a service stop) and starts it again with `knobs`. */
-  readonly restart: (knobs: Knobs) => Effect.Effect<void, ScenarioFailed>
+  /** Stops the server (SIGTERM, as a service stop), runs `whileStopped` (its store closed), and starts it again with `knobs`. */
+  readonly restart: (knobs: Knobs, whileStopped?: Effect.Effect<void, ScenarioFailed>) => Effect.Effect<void, ScenarioFailed>
   readonly get: (route: string) => Effect.Effect<string, ScenarioFailed>
+  /** A GET as a client in `directory` sends it: it opens that location if none is open. */
+  readonly getIn: (route: string, directory: string) => Effect.Effect<string, ScenarioFailed>
   readonly post: (route: string, body: Schema.Json) => Effect.Effect<string, ScenarioFailed>
   /** As `post`, at another location: the folder the request names (`x-opencode-directory`). */
   readonly postAt: (directory: string, route: string, body: Schema.Json) => Effect.Effect<string, ScenarioFailed>
@@ -141,6 +163,15 @@ const overrides = (name: string, places: Places, knobs: Knobs, tree: string, bun
     // The ledger's plugins write and read a scratch store, never the host's: the binary's own, or none with `missing`.
     Match.when("orchestrate", () => ledgerOf(places, knobs)),
     Match.when("status", () => ledgerOf(places, knobs)),
+    Match.when("memory", () =>
+      Bool.match(knobs.retention === true, { onTrue: () => ({
+          retention: true,
+          retentionEveryMs: knobs.retentionEveryMs ?? RETENTION_EVERY_MS,
+          retentionStartQuietMs: knobs.retentionStartQuietMs ?? 0,
+          retentionTrees: knobs.retentionTrees ?? 1,
+          ...Option.match(Option.fromNullishOr(knobs.retentionDays), { onNone: () => ({}), onSome: (retentionDays) => ({ retentionDays }) }),
+        }), onFalse: () => ({}) }),
+    ),
     // The scratch has no Claude login: `anthropic` here is the scripted model (`SIM_OPUS`), placed unpooled.
     Match.when("pool", () => ({ providers: {} })),
     Match.orElse(() => ({})),
@@ -352,8 +383,8 @@ export const startServer = Effect.fn("scenarios.startServer")(function* (built: 
     }).pipe(Effect.mapError(failed(`${method} ${route.split("?")[0]}`)))
 
   /** Ready: the plugin list answers with every tree plugin settled (active or failed). */
-  const ready = (want: number) =>
-    request("GET", "/api/plugin", Option.none()).pipe(
+  const ready = (want: number, directory: string) =>
+    request("GET", "/api/plugin", Option.none(), directory).pipe(
       Effect.flatMap((text) => Schema.decodeUnknownEffect(Plugins)(text).pipe(Effect.mapError(failed("plugins")))),
       Effect.filterOrFail(
         (plugins) => plugins.data.filter((each) => each.id.startsWith("dotfiles-opencode.")).length >= want && plugins.data.every((each) => ["active", "failed"].includes(each.state.status)),
@@ -371,7 +402,7 @@ export const startServer = Effect.fn("scenarios.startServer")(function* (built: 
       const n = yield* Ref.updateAndGet(starts, (count) => count + 1)
       const scope = yield* Scope.fork(outer)
       const command = ChildProcess.make(`${places.bin}/opencode`, ["serve", "--hostname", "127.0.0.1", "--port", String(port)], {
-        cwd: places.project,
+        cwd: residentOf(places, knobs),
         env: serverEnv(places, password, knobs),
         extendEnv: false,
         stdin: "ignore",
@@ -382,7 +413,7 @@ export const startServer = Effect.fn("scenarios.startServer")(function* (built: 
       yield* Ref.set(live, Option.some({ scope, pid: handle.pid }))
       yield* Ref.set(knobsRef, knobs)
       yield* Ref.set(entries, written.entries)
-      yield* ready(written.entries - 1)
+      yield* ready(written.entries - 1, residentOf(places, knobs))
     })
 
   /** SIGTERM to the server alone, as a service stop sends; its group goes when the scope closes. */
@@ -410,8 +441,9 @@ export const startServer = Effect.fn("scenarios.startServer")(function* (built: 
     logs: readLogs(places).pipe(Effect.provideService(FileSystem.FileSystem, fs)),
     knobs: Ref.get(knobsRef),
     pid: Effect.map(Ref.get(live), (current) => Option.getOrElse(Option.map(current, (each) => each.pid), () => 0)),
-    restart: (knobs) => stop.pipe(Effect.andThen(start(knobs)), Effect.provideService(FileSystem.FileSystem, fs), Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)),
+    restart: (knobs, whileStopped = Effect.void) => stop.pipe(Effect.andThen(whileStopped), Effect.andThen(start(knobs)), Effect.provideService(FileSystem.FileSystem, fs), Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)),
     get: (route) => request("GET", route, Option.none()),
+    getIn: (route, directory) => request("GET", route, Option.none(), directory),
     post: (route, body) => request("POST", route, Option.some(body)),
     postAt: (directory, route, body) => request("POST", route, Option.some(body), directory),
     kill: (signal) =>

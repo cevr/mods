@@ -161,17 +161,18 @@ export interface Member {
  * host's pool reads only the peers its entry lists. A Map, so a host name such as `constructor` finds no member.
  *
  * - The MacBook and the old workbox (`bite-cristian`) read each other.
- * - The Hetzner workbox (`bite-cristian-hel`, owner 2026-12-02: it runs beside the old one for the month and takes
- *   its runs one at a time) reads no peer, and no member reads it, until a human pairs them: it has no SSH key the
- *   Mac accepts, and the Mac has no `bite-hel` destination yet. A peer that does not answer withholds every lease
- *   grant and makes the reader's Antigravity measure unknown, so listing it before then would cost the Mac its
- *   resets. With no peer to ask for a lease it claims no reset on its own (`poolEntry`). Once paired, the Mac
- *   lists `{ name: "hel", ssh: "bite-hel" }` and hel lists `{ name: "macbook", ssh: "cvr@cristians-macbook-pro" }`.
+ * - The MacBook and the Hetzner workbox (`bite-cristian-hel`, owner 2026-12-02: it runs beside the old one for the
+ *   month and takes its runs one at a time) read each other: paired over SSH both ways (owner 2026-12-03, "Yes, place
+ *   the key"), the Mac reaching it as `bite-hel`. Having a peer to ask for the lease, hel claims resets on its own
+ *   like the others (`poolEntry`).
+ * - The two workboxes are not peers: neither reads the other. Peering is symmetric: a member reads exactly the
+ *   members that read it. A peer that does not answer withholds every lease grant and makes the reader's
+ *   Antigravity measure unknown, so a member lists only a peer its SSH reaches.
  */
 export const FLEET: ReadonlyMap<string, Member> = new Map([
-  ["cristians-macbook-pro", { name: "macbook", peers: [{ name: "workbox", ssh: "bite-workbox" }] }],
+  ["cristians-macbook-pro", { name: "macbook", peers: [{ name: "workbox", ssh: "bite-workbox" }, { name: "hel", ssh: "bite-hel" }] }],
   ["bite-cristian", { name: "workbox", peers: [{ name: "macbook", ssh: "cvr@cristians-macbook-pro" }] }],
-  ["bite-cristian-hel", { name: "hel", peers: [] }],
+  ["bite-cristian-hel", { name: "hel", peers: [{ name: "macbook", ssh: "cvr@cristians-macbook-pro" }] }],
 ])
 
 /** The name a host with an empty or unreadable host name goes by: never a member, and never empty (the pool refuses an empty `fleet.host`). */

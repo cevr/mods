@@ -356,6 +356,7 @@ export const make = (externals: (ctx: Plugin.Context, options: Options) => Layer
           pending: (input) =>
             Schema.decodeUnknownEffect(PendingInput)(input).pipe(
               Effect.flatMap(({ sessionIDs }) => wakes.pending(sessionIDs)),
+              Effect.map((answer): Pending => ({ ...answer, complete: true, covers: "host" })),
               Effect.catch(() => Clock.currentTimeMillis.pipe(Effect.map((now): Pending => ({ now, entries: [], notices: [] })))),
             ),
           due: (input) =>
@@ -394,6 +395,7 @@ export const make = (externals: (ctx: Plugin.Context, options: Options) => Layer
           jobs: (input) =>
             Schema.decodeUnknownEffect(SessionAsk)(input).pipe(
               Effect.flatMap(({ sessionID }) => wakes.board(sessionID)),
+              Effect.map((answer): Board => ({ ...answer, complete: true, covers: "host" })),
               Effect.catch(() => Clock.currentTimeMillis.pipe(Effect.map((now): Board => ({ now, jobs: [] })))),
             ),
           kill: (input) =>

@@ -684,7 +684,14 @@ export const QUESTIONS = {
  * What `open` answers: the owner's open questions, and beside them, `held`, the open ones put to a session (each
  * naming it, `to`), which the owner does not answer unless they choose to.
  */
-export const Open = Schema.Struct({ questions: Schema.Array(Question), held: Schema.optional(Schema.Array(Question)) })
+export const Open = Schema.Struct({
+  questions: Schema.Array(Question),
+  held: Schema.optional(Schema.Array(Question)),
+  /** Set only when the store's reads succeeded: retention (mods/memory/opencode/retention.ts) reads an answer without it as "cannot vouch", never as "none open". */
+  complete: Schema.optional(Schema.Literal(true)),
+  /** What the answer covers: "host", every session of this host (the questions are the plugin's storage, one per host). */
+  covers: Schema.optional(Schema.Literal("host")),
+})
 export type Open = typeof Open.Type
 
 /** What `put` answers: done, with what opened and closed, or why not. */

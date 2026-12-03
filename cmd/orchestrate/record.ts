@@ -21,12 +21,13 @@ import * as TuiDirs from "@dotfiles/decider/tui-dirs"
 import * as Commitments from "@dotfiles/opencode-orchestrate/commitments-tool"
 import * as GitMainLine from "@dotfiles/opencode-orchestrate/git/main-line"
 import type { Actor } from "@dotfiles/opencode-orchestrate/record"
-import { CommitmentRecord, MainLine } from "@dotfiles/opencode-orchestrate/service"
+import { CommitmentRecord, MainLine, RecordFailed } from "@dotfiles/opencode-orchestrate/service"
 import * as ErgoRegister from "@dotfiles/opencode-orchestrate/sqlite/ergo-register"
 import { platform } from "@dotfiles/opencode-orchestrate/node/platform"
 import { diagnostic, failureText, joined, printed, type Printable, printable } from "@dotfiles/opencode-orchestrate/printable"
 import * as Reasons from "@dotfiles/opencode-orchestrate/reasons"
 import * as SqliteRecord from "@dotfiles/opencode-orchestrate/sqlite/record"
+import * as RecordFile from "@dotfiles/opencode-orchestrate/filestore/record-file"
 
 const USAGE = "usage: bun cmd/orchestrate/record.ts <action> [--json '<fields>'] [--file <db>] [--checkout <dir>] [--actor <id>]"
 
@@ -140,7 +141,13 @@ const recordOf = (call: Call) =>
       const file = yield* Effect.mapError(fileOf(call), (cause) => printed`record: no file: ${diagnostic(cause)}`)
       const now = yield* Clock.currentTimeMillis
       const opened = yield* Effect.mapError(SqliteRecord.open(file, { readonly: READS.includes(call.action), now }), (failed) => failed.message)
-      return SqliteRecord.make(opened.db, opened.refusal)
+      const store = SqliteRecord.make(opened.db, opened.refusal)
+      // Each change marks the record changed, as the plugin's copies do: a retention index entry read from this
+      // record before it is no longer fresh (mods/orchestrate/retention-index.ts). A mark not written fails the call.
+      return CommitmentRecord.of({
+        ...store,
+        run: (command, context) => Effect.tap(store.run(command, context), () => Effect.mapError(RecordFile.touch(file), (cause) => new RecordFailed({ message: printed`record: the change mark was not written: ${diagnostic(cause)}` }))),
+      })
     }),
   ).pipe(Layer.merge(Reasons.evidenceLayer), Layer.provide(HOST))
 

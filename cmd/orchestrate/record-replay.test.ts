@@ -6,6 +6,7 @@ import { Database } from "bun:sqlite"
 import { expect } from "bun:test"
 import { file, spawnSync, write } from "bun"
 import { Array as Arr, Effect, FileSystem, Layer, Match, Option, Ref, Schema } from "effect"
+import * as RecordFile from "@dotfiles/opencode-orchestrate/filestore/record-file"
 import { evidenceOf, noEvidence, type ReceiptSeen } from "@dotfiles/opencode-orchestrate/reasons"
 import { ACTIONS } from "@dotfiles/opencode-orchestrate/commitments-tool"
 import { Command, isoOf } from "@dotfiles/opencode-orchestrate/record"
@@ -68,7 +69,8 @@ simulationTest("every CLI and registered commitments write refuses a future file
   yield* current.store.run(Command.cases.add.make({ run: "one", sourceKind: "plan-part", sourceRef: "p:1", parts: [{ id: "base", title: "pending", ownerLane: Option.some("lane") }, { id: "other", title: "pending" }, { id: "closed", title: "past" }] }), ctx)
   yield* current.store.run(Command.cases.invariant.make({ id: "guard", anchor: "guard", observed }), ctx)
   yield* current.store.run(Command.cases.decide.make({ id: "closed", why: "held", reason: { reasonClass: "guarantee", referent: "invariant/guard" } }), ctx)
-  const held = yield* boot(1, true, {}, () => Layer.merge(
+  const held = yield* boot(1, true, {}, () => Layer.mergeAll(
+    RecordFile.layer(Option.none()),
     Layer.succeed(CommitmentRecord, current.store),
     Layer.succeed(Evidence, evidenceOf(new Map(), new Map([[docPath, observed]]))),
   ))
@@ -111,7 +113,7 @@ simulationTest("20 exact replays ignore receipt lifecycle through the CLI and re
     }),
     document: () => Effect.die("the receipt matrix reads no documents"),
   }))
-  const run = yield* boot(1, true, {}, () => Layer.merge(Sqlite.layerScratch(`${dir.path}/tool.db`), supplied))
+  const run = yield* boot(1, true, {}, () => Layer.mergeAll(Sqlite.layerScratch(`${dir.path}/tool.db`), supplied, RecordFile.layer(Option.some(`${dir.path}/tool.db`))))
   const root = yield* run.world.session(WORK)
   const child = yield* run.world.session(WORK, { parentID: root })
   let cases = 0
@@ -156,7 +158,7 @@ simulationTest("the CLI and registered tool replay after the original commitment
   const store = opened.store
   yield* store.run(Command.cases.add.make({ run: "one", sourceKind: "plan-part", sourceRef: "p:1", parts: [{ id: "base", title: "pending" }] }), { actor, now: NOW })
   yield* store.run(Command.cases.invariant.make({ id: "guard", anchor: "guard", observed: { path: "docs/record.md", blob: "b".repeat(40), commit: CHECKOUT } }), { actor, now: NOW })
-  const run = yield* boot(1, true, {}, () => Layer.merge(Sqlite.layerScratch(path), noEvidence))
+  const run = yield* boot(1, true, {}, () => Layer.mergeAll(Sqlite.layerScratch(path), noEvidence, RecordFile.layer(Option.some(path))))
   const root = yield* run.world.session(WORK)
   const child = yield* run.world.session(WORK, { parentID: root })
   const call = cli(dir.path, path)

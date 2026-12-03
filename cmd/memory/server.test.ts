@@ -6,9 +6,10 @@
 // request of a session. tests/memory.test.ts runs it in OpenCode, on a
 // scripted model.
 import { describe, expect, test } from "bun:test"
-import { Effect, Exit, Layer, type Scope, Stream } from "effect"
+import { Effect, Exit, Layer, Option, type Scope, Stream } from "effect"
 import { HEADING } from "@dotfiles/opencode-memory/digest"
 import { MAX_TEXT } from "@dotfiles/opencode-memory/note"
+import * as MemoryRetention from "@dotfiles/opencode-memory/memory/retention"
 import * as OpenCodeSessions from "@dotfiles/opencode-memory/opencode/sessions"
 import * as SqliteStore from "@dotfiles/opencode-memory/sqlite/store"
 import Memory, { make } from "./server.ts"
@@ -33,6 +34,13 @@ const SESSIONS: Record<string, OpenCodeSessions.SessionView> = {
   child: { projectID: "p1", location: { directory: "/work/p1" }, parentID: "a" },
 }
 
+/** The host's sessions as retention reads them: one quiet tree of two since 1970, and a session active now. */
+const RETAINED = MemoryRetention.world([
+  { id: "ses_old", parentID: Option.none(), activity: 0, running: false, archived: false },
+  { id: "ses_old_kid", parentID: Option.some("ses_old"), activity: 1_000, running: false, archived: false },
+  { id: "ses_new", parentID: Option.none(), activity: Number.MAX_SAFE_INTEGER, running: false, archived: false },
+])
+
 const start = (options: Record<string, unknown> = {}) =>
   Effect.gen(function* () {
     const tools = new Map<string, ToolDef>()
@@ -50,6 +58,8 @@ const start = (options: Record<string, unknown> = {}) =>
       },
       event: { subscribe: () => Stream.empty },
       session: {
+        get: (input: { readonly sessionID: string }) =>
+          Option.match(Option.fromNullishOr(SESSIONS[input.sessionID]), { onNone: () => Effect.fail(`no session ${input.sessionID}`), onSome: Effect.succeed }),
         hook: (name: string, callback: (event: ContextEvent) => Effect.Effect<void>) =>
           Effect.sync(() => {
             hooks.set(name, [...(hooks.get(name) ?? []), callback])
@@ -58,12 +68,13 @@ const start = (options: Record<string, unknown> = {}) =>
       },
     } as unknown as Host
     const externals = () =>
-      Layer.merge(
+      Layer.mergeAll(
         SqliteStore.layer(":memory:"),
         OpenCodeSessions.layer(
           (id) => (SESSIONS[id] === undefined ? Effect.fail(new Error(`no session ${id}`)) : Effect.succeed(SESSIONS[id]!)),
           () => Effect.void,
         ),
+        MemoryRetention.layer(RETAINED),
       )
     yield* make(externals).effect(host)
 
@@ -85,11 +96,11 @@ const start = (options: Record<string, unknown> = {}) =>
 const run = <A, E>(body: Effect.Effect<A, E, Scope.Scope>) => Effect.runPromise(Effect.scoped(body))
 
 describe("the memory plugin", () => {
-  test("registers the three tools, each telling what is worth saving", () =>
+  test("registers the three memory tools, each telling what is worth saving, and the retention dry run", () =>
     run(
       Effect.gen(function* () {
         const plugin = yield* start()
-        expect([...plugin.tools.keys()]).toEqual(["memory_save", "memory_search", "memory_forget"])
+        expect([...plugin.tools.keys()]).toEqual(["memory_save", "memory_search", "memory_forget", "sessions_retention"])
         expect(plugin.tools.get("memory_save")!.description).toContain("Do not save task state")
       }),
     ))
@@ -206,6 +217,18 @@ describe("the memory plugin", () => {
         for (const fact of ["alpha one", "beta two", "gamma three"]) yield* plugin.call("memory_save", "a", { text: `fact ${fact}` })
         const digest = (yield* plugin.request("a2"))[1] ?? ""
         expect(digest.split("\n").filter((line) => line.startsWith("- #"))).toHaveLength(2)
+      }),
+    ))
+
+  test("the retention dry run counts what would go for a root, removing nothing, and refuses a subagent", () =>
+    run(
+      Effect.gen(function* () {
+        const plugin = yield* start()
+        const said = yield* plugin.call("sessions_retention", "a", {})
+        expect(said.text).toContain("Retention: 30 days, off")
+        expect(said.text).toContain("Would remove now: 1 trees, 2 sessions, last active between 1970-01-01 and 1970-01-01.")
+        expect(RETAINED.removes).toEqual([])
+        expect(yield* plugin.call("sessions_retention", "child", {})).toEqual({ ok: false, text: "Only a root session runs the retention dry run; ask your orchestrator." })
       }),
     ))
 

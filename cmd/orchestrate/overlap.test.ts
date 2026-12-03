@@ -3,6 +3,7 @@
 import { expect, test } from "bun:test"
 import { Array as Arr, Cause, Data, Effect, Exit, Layer, Option, Ref, Schema } from "effect"
 import * as PrintableModule from "@dotfiles/opencode-orchestrate/printable"
+import * as RecordFile from "@dotfiles/opencode-orchestrate/filestore/record-file"
 import { noEvidence } from "@dotfiles/opencode-orchestrate/reasons"
 import { CommitmentRecord } from "@dotfiles/opencode-orchestrate/service"
 import { textsOf } from "../../sim/canary.ts"
@@ -159,9 +160,10 @@ simulationTest("the host receives a redacted failure, not the raw defect, from e
   const value = embedded(12)
   const defect = Effect.die(new Error(`scratch reader defect: ${value}`))
   const encode = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))
-  const run = yield* boot(1, true, {}, () => Layer.merge(
+  const run = yield* boot(1, true, {}, () => Layer.mergeAll(
     Layer.succeed(CommitmentRecord, CommitmentRecord.of({ read: defect, run: () => defect, replayed: () => defect, history: () => defect, events: defect })),
     noEvidence,
+    RecordFile.layer(Option.none()),
   ))
   const root = yield* run.world.session(WORK)
   const child = yield* run.world.session(WORK, { parentID: root })
@@ -237,9 +239,10 @@ test("opaque defects never invoke getters or render hooks", () => {
 simulationTest("registered tool refusals, status and logs redact diagnostic leaves before the host renders them", Effect.scoped(Effect.gen(function* () {
   const current = yield* Ref.make<unknown>("scratch")
   const defect = Ref.get(current).pipe(Effect.flatMap(Effect.die))
-  const run = yield* boot(1, true, {}, () => Layer.merge(
+  const run = yield* boot(1, true, {}, () => Layer.mergeAll(
     Layer.succeed(CommitmentRecord, CommitmentRecord.of({ read: defect, run: () => defect, replayed: () => defect, history: () => defect, events: defect })),
     noEvidence,
+    RecordFile.layer(Option.none()),
   ))
   const root = yield* run.world.session(WORK)
   const child = yield* run.world.session(WORK, { parentID: root })

@@ -316,17 +316,18 @@ describe("the pool's entry", () => {
 })
 
 describe("the pool's fleet", () => {
-  test("on the MacBook and the workbox, paces OpenAI on the ChatGPT account and reads the other host over SSH", () => {
+  test("on the MacBook and the workboxes, paces OpenAI on the ChatGPT account and reads its peers over SSH: the Mac reads both workboxes", () => {
     expect(poolEntry(`${MODS}/pool`, undefined, { host: "Cristians-MacBook-Pro.local" })).toEqual({
       package: `${MODS}/pool`,
       options: {
         cacheLifeMs: 3_600_000,
         paced: { openai: "openai" },
-        fleet: { host: "Cristians-MacBook-Pro.local", peers: [{ name: "workbox", ssh: "bite-workbox" }] },
+        fleet: { host: "Cristians-MacBook-Pro.local", peers: [{ name: "workbox", ssh: "bite-workbox" }, { name: "hel", ssh: "bite-hel" }] },
       },
     })
     expect(peersOf("bite-cristian")).toEqual([{ name: "macbook", ssh: "cvr@cristians-macbook-pro" }])
-    expect(peersOf("cristians-macbook-pro")).toEqual([{ name: "workbox", ssh: "bite-workbox" }])
+    expect(peersOf("cristians-macbook-pro")).toEqual([{ name: "workbox", ssh: "bite-workbox" }, { name: "hel", ssh: "bite-hel" }])
+    expect(peersOf("bite-cristian-hel")).toEqual([{ name: "macbook", ssh: "cvr@cristians-macbook-pro" }])
   })
 
   test("mail listens on the Tailscale address on the owner's hosts only, and nowhere without one", () => {
@@ -375,16 +376,28 @@ describe("the pool's fleet", () => {
     })
   })
 
-  test("the Hetzner workbox joins under its own name: mail on its tailnet address, the digest naming it hel beside the others; its pool reads no peer and none reads it until a human pairs them, so it claims no reset on its own (it could ask no peer for the lease)", () => {
+  test("the Hetzner workbox joins under its own name: mail on its tailnet address, the digest naming it hel beside the others; paired with the MacBook, its pool reads the macbook peer and claims resets on its own like every member", () => {
     expect(mailEntry(`${MODS}/mail`, { host: "bite-cristian-hel", tailscale: "100.64.0.3" })).toEqual({ package: `${MODS}/mail`, options: { listen: { hostname: "100.64.0.3" } } })
+    // No `resets` key: the pool's default (mods/pool/model.ts `autoClaims`) claims resets automatically.
     expect(poolEntry(`${MODS}/pool`, "/g", { host: "bite-cristian-hel" })).toEqual({
       package: `${MODS}/pool`,
-      options: { cacheLifeMs: 3_600_000, sources: [{ kind: "store", dir: "/g" }], paced: { openai: "openai" }, fleet: { host: "bite-cristian-hel", peers: [] }, resets: { auto: false } },
+      options: { cacheLifeMs: 3_600_000, sources: [{ kind: "store", dir: "/g" }], paced: { openai: "openai" }, fleet: { host: "bite-cristian-hel", peers: [{ name: "macbook", ssh: "cvr@cristians-macbook-pro" }] } },
     })
-    // No member reads it yet either: an unread peer withholds every lease grant and makes Antigravity unknown on the reader.
-    for (const host of [...FLEET.keys()]) expect(peersOf(host).map((peer) => peer.name)).not.toContain("hel")
-    // The members that read a peer keep claiming resets as before.
-    for (const host of ["bite-cristian", "Cristians-MacBook-Pro.local"]) expect(jsonOf(poolEntry(`${MODS}/pool`, "/g", { host }))).not.toContain('"resets"')
+    // The old workbox and hel are not peers.
+    expect(peersOf("bite-cristian").map((peer) => peer.name)).not.toContain("hel")
+    expect(peersOf("bite-cristian-hel").map((peer) => peer.name)).not.toContain("workbox")
+    // Every member reads a peer, so none withholds its resets.
+    for (const host of FLEET.keys()) expect(jsonOf(poolEntry(`${MODS}/pool`, "/g", { host }))).not.toContain('"resets"')
+  })
+
+  test("law: peering is symmetric: a member reads exactly the members that read it, each peer by that member's own name", () => {
+    for (const [host, member] of FLEET) {
+      for (const peer of member.peers) {
+        const read = [...FLEET.values()].filter((other) => other.name === peer.name)
+        expect([host, peer.name, read.length]).toEqual([host, peer.name, 1])
+        for (const other of read) expect([host, other.name, other.peers.map((each) => each.name)]).toEqual([host, other.name, expect.arrayContaining([member.name])])
+      }
+    }
   })
 
   test("no workbox is the only one: each member's digest names every other member, so a third (or a fourth) is seen by all, and a member's pool reads only members", () => {
