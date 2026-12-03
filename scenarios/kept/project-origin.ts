@@ -23,7 +23,8 @@ export const gitEnv = (home: string) => ({
 
 /**
  * The project's origin, `<home>/project.git`, made the first time: a bare clone of the project, registered as `REPO` on
- * the scratch store, the project tracking its main, and the project a work base whose checks are the scratch's `true`.
+ * the scratch store, the project tracking its main, the project a work base whose checks are the scratch's `true`, and the server started again
+ * so its plugins open the project on its origin.
  */
 export const projectOrigin = (server: Server): Effect.Effect<string, ScenarioFailed, FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner> =>
   Effect.gen(function* () {
@@ -45,6 +46,11 @@ export const projectOrigin = (server: Server): Effect.Effect<string, ScenarioFai
     for (const [key, value] of [["rift.mergeCheck", "true"], ["rift.gate", "true"], ["rift.focus", "true"]] as const) yield* git(server.project, ["config", key, value])
     const bin = `${server.home}/../bin`
     yield* exec("work init", `${bin}/work`, ["init"], { cwd: server.project, env: { ...env, PATH: `${bin}:/usr/bin:/bin` } })
+    // The orchestrate plugin keys the project's commitment record by its origin when it opens the location: a start
+    // after the origin is added opens it on the origin's record, as an owner's checkout (which has had its origin all
+    // along) is opened. A plugin opened before would write to the checkout's local record, which the next start no
+    // longer reads.
+    yield* server.restart(yield* server.knobs)
     return origin
   })
 
