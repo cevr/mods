@@ -29,9 +29,9 @@ const TOKEN_URL = `${Provider.ORIGIN}/v1/oauth/token`
 
 const slot = (label: string) => `${STORE}/.slots/anthropic/${encodeURIComponent(label)}`
 
-/** A login as the store's own sign-in writes it, expired: its next use refreshes it. */
+/** A login as the store's own sign-in writes it, its account's email recorded, expired: its next use refreshes it. */
 const expired = (slots: MemorySlots.MemorySlots, label: string, tokens: { readonly access: string; readonly refresh: string }) =>
-  slots.put(slot(label), encodeRefresh({ type: "oauth", ...tokens, expires: World.START - 1000, metadata: { owner: "store" } }, { ...tokens, expires: World.START - 1000 }))
+  slots.put(slot(label), encodeRefresh({ type: "oauth", ...tokens, expires: World.START - 1000, metadata: { owner: "store", email: `${label}@example.test` } }, { ...tokens, expires: World.START - 1000 }))
 
 /** The owner at the command: pastes one code, with the state of the URL it printed. */
 const owner = (): Prompter => {
@@ -49,12 +49,12 @@ const owner = (): Prompter => {
   }
 }
 
-/** The token endpoint the command trades the code at: the provider's new sign-in of `account`. */
+/** The token endpoint the command trades the code at: the provider's new sign-in of `account`, its grant naming the account's email. */
 const codeEndpoint = (provider: () => Provider.Provider, account: string) =>
   HttpClient.make((request) =>
     Effect.sync(() => {
       const tokens = provider().signIn(account)
-      return HttpClientResponse.fromWeb(request, Response.json({ access_token: tokens.access, refresh_token: tokens.refresh, expires_in: 8 * 3600 }))
+      return HttpClientResponse.fromWeb(request, Response.json({ access_token: tokens.access, refresh_token: tokens.refresh, expires_in: 8 * 3600, account: { uuid: `uuid-${account}`, email_address: `${account}@example.test` } }))
     }),
   )
 

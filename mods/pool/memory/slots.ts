@@ -38,6 +38,7 @@ export const make = () => {
         files.set(path, content)
         return Effect.void
       }),
+    remove: (path) => Effect.sync(() => void files.delete(path)),
     tryLock: (dir) =>
       Effect.sync(() => {
         if (locks.has(dir)) return Option.none()
