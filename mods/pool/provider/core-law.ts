@@ -18,7 +18,9 @@
  */
 import * as BunRuntime from "@effect/platform-bun/BunRuntime"
 import * as BunServices from "@effect/platform-bun/BunServices"
-import { Array as Arr, Console, Data, Effect, Exit, FileSystem, Option, Order, Path } from "effect"
+import { Array as Arr, Console, Data, Effect, Exit, FileSystem, Option, Order, Path, type PlatformError as Platform } from "effect"
+
+type PlatformError = Platform.PlatformError
 
 export const ROOTS = ["mods/pool", "cmd/pool"] as const
 /** A provider's own folder, under either root: the only place its name may stand. */
@@ -102,14 +104,15 @@ export const inScope = (file: string): boolean =>
 
 class CoreNamesProvider extends Data.TaggedError("CoreNamesProvider")<{ readonly count: number }> {}
 
-const filesUnder = (root: string, target: string) =>
+/** The files under `target` (from `root`), or `target` itself when it is a file: no installed package is walked. */
+const filesUnder = (root: string, target: string): Effect.Effect<ReadonlyArray<string>, PlatformError, FileSystem.FileSystem | Path.Path> =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
     const whole = path.join(root, target)
-    const info = yield* fs.stat(whole)
-    if (info.type !== "Directory") return [target]
-    return (yield* fs.readDirectory(whole, { recursive: true })).map((entry) => path.join(target, entry))
+    if ((yield* fs.stat(whole)).type !== "Directory") return [target]
+    const entries = (yield* fs.readDirectory(whole)).filter((entry) => entry !== "node_modules")
+    return (yield* Effect.forEach(entries, (entry) => filesUnder(root, path.join(target, entry)), { concurrency: 8 })).flat()
   })
 
 export const program = (root: string, args: ReadonlyArray<string>) =>
