@@ -246,6 +246,8 @@ const start = (options: Record<string, unknown> = {}, world: World = {}, stored:
      */
     const request = (sessionID: string, tools: ReadonlyArray<Reached>, hook: "context" | "compaction" = "context") =>
       offer(sessionID, tools, hook).pipe(Effect.map((offered) => offered.kernel))
+    /** The messages a request carries, its conversation being one user prompt ("PROMPT"): the tools-changed notice of the request that finds a change goes before it. */
+    const carried = (sessionID: string, tools: ReadonlyArray<Reached>) => offer(sessionID, tools).pipe(Effect.map((offered) => offered.carried))
     /**
      * The same request, with the definitions the fork offers beside the kernel: each of `tools`
      * the runtime names direct. The kernel's description and the names of every tool it offers.
@@ -260,13 +262,14 @@ const start = (options: Record<string, unknown> = {}, world: World = {}, stored:
           sessionID,
           agent: "build",
           tools: { kernel: { description: live, input: {} }, ...Object.fromEntries(direct.map((item) => [item.name, { description: item.description, input: item.input }])) },
+          messages: [{ role: "user", content: [{ type: "text", text: "PROMPT" }] }],
         }
         for (const callback of hooks.get(hook) ?? []) yield* callback(event)
-        return { kernel: event.tools.kernel!.description, tools: Object.keys(event.tools) }
+        return { kernel: event.tools.kernel!.description, tools: Object.keys(event.tools), carried: event.messages.map((message) => message.content.map((part) => part.text).join("")) }
       })
     /** The host creates a shell: its `shell.created`. */
     const shellCreated = (info: ShellInfo) => Queue.offer(shellsCreated, { type: "shell.created", data: { info } })
-    return { call, parts, fail, entries, agentRules, tool, deleteSession, request, offer, synthetics, announced, work, shellCreated }
+    return { call, parts, fail, entries, agentRules, tool, deleteSession, request, offer, carried, synthetics, announced, work, shellCreated }
   })
 
 /** A shell as the host's `shell.created` carries it, as much as the kernel reads. */
@@ -283,6 +286,7 @@ interface RequestEvent {
   readonly sessionID: string
   readonly agent: string
   readonly tools: Record<string, { description: string; input: unknown }>
+  readonly messages: Array<{ readonly role: string; readonly content: ReadonlyArray<{ readonly type: string; readonly text: string }> }>
 }
 
 const scenario = <A, E>(body: Effect.Effect<A, E, Scope.Scope>) => Effect.runPromise(Effect.scoped(body))
@@ -816,18 +820,17 @@ describe("a session's frozen description", () => {
   test("keeps its bytes when an MCP tool joins mid-session; the tool is callable, its docs readable, and told once", () =>
     scenario(
       Effect.gen(function* () {
-        const { call, request, synthetics, announced } = yield* start()
+        const { call, request, carried, synthetics } = yield* start()
         const first = yield* request("ses_1", [kernel, read])
         expect(first).toContain("- tools.read(input: { path?: string }): Read a file.")
         // The browse MCP server connects: the live description changes, the session's does not.
         const joined = [kernel, read, browse]
         expect(yield* request("ses_1", joined)).toBe(first)
-        yield* Queue.take(announced)
         expect(yield* request("ses_1", joined)).toBe(first)
         expect(yield* request("ses_1", joined, "compaction")).toBe(first)
-        expect(synthetics).toHaveLength(1)
-        expect(synthetics[0]).toMatchObject({ sessionID: "ses_1", resume: false })
-        expect(synthetics[0]?.text).toContain("- tools.browse_snapshot: Snapshot the page.")
+        // Told in the requests themselves, never by a message stored in the session (which would make a request of its own).
+        expect((yield* carried("ses_1", joined))[0]).toContain("- tools.browse_snapshot: Snapshot the page.")
+        expect(synthetics).toHaveLength(0)
         // The runtime reaches the live tools, so the new one runs, and its docs are there.
         const runtime: Runtime = { tools: joined, call: (name) => Effect.succeed({ output: `ran ${name}` }) }
         expect(yield* call("await tools.browse_snapshot({})", { runtime })).toBe("ran browse_snapshot")
@@ -836,10 +839,28 @@ describe("a session's frozen description", () => {
       }),
     ))
 
+  test("the request that finds a change carries the notice before the user's prompt, which stays last; every later one carries it there, byte for byte, also after a restart; nothing is stored in the session", () =>
+    scenario(
+      Effect.gen(function* () {
+        const stored = new Map<string, Json>()
+        const { request, carried, synthetics } = yield* start({}, {}, stored)
+        yield* request("ses_1", [kernel, read])
+        // A restart or an install adds a tool: the very first request after it already tells the model.
+        const first = yield* carried("ses_1", [kernel, read, browse])
+        expect(first).toHaveLength(2)
+        expect(first[0]).toContain("- tools.browse_snapshot: Snapshot the page.")
+        expect(first[1]).toBe("PROMPT")
+        expect(yield* carried("ses_1", [kernel, read, browse])).toEqual(first)
+        const restarted = yield* start({}, {}, stored)
+        expect(yield* restarted.carried("ses_1", [kernel, read, browse])).toEqual(first)
+        expect(synthetics).toHaveLength(0)
+      }),
+    ))
+
   test("a subagent freezes its own at its first request; a gone tool is told and its call throws", () =>
     scenario(
       Effect.gen(function* () {
-        const { fail, request, synthetics, announced } = yield* start()
+        const { fail, request, carried } = yield* start()
         const parent = yield* request("ses_1", [kernel, read, browse])
         const child = yield* request("ses_child", [kernel, read])
         expect(child).not.toBe(parent)
@@ -847,9 +868,8 @@ describe("a session's frozen description", () => {
         expect(yield* request("ses_child", [kernel, read])).toBe(child)
         // browse disconnects: the parent keeps its text and is told; the child never had it.
         expect(yield* request("ses_1", [kernel, read])).toBe(parent)
-        yield* Queue.take(announced)
-        expect(synthetics.map((item) => item.sessionID)).toEqual(["ses_1"])
-        expect(synthetics[0]?.text).toContain("Gone (a call now throws):\n- tools.browse_snapshot")
+        expect((yield* carried("ses_1", [kernel, read]))[0]).toContain("Gone (a call now throws):\n- tools.browse_snapshot")
+        expect(yield* carried("ses_child", [kernel, read])).toEqual(["PROMPT"])
         const runtime: Runtime = { tools: [read], call: () => Effect.die("not called") }
         expect(yield* fail("await tools.browse_snapshot({})", { runtime })).toContain("tools.browse_snapshot is not a tool here")
       }),
@@ -862,23 +882,24 @@ describe("a session's frozen description", () => {
         const search: Reached = { name: "memory_search", description: "Search the notes. It ranks them.", input: {} }
         const forget: Reached = { name: "memory_forget", description: "Forget a note. It drops it.", input: {} }
         const stored = new Map<string, Json>()
-        const { offer, synthetics, announced } = yield* start({}, {}, stored)
-        const first = yield* offer("ses_1", [kernel, read, save, search])
+        const { offer } = yield* start({}, {}, stored)
+        // What a request offers, the notice it may carry aside.
+        const offered = (request: { readonly kernel: string; readonly tools: ReadonlyArray<string> }) => ({ kernel: request.kernel, tools: request.tools })
+        const first = offered(yield* offer("ses_1", [kernel, read, save, search]))
         expect(first.tools).toEqual(["kernel", "memory_save", "memory_search"])
         expect(first.kernel).not.toContain("tools.memory_")
         // memory_forget joins mid-session: the definitions stay as they were, byte for byte.
         const joined = [kernel, read, save, search, forget]
-        expect(yield* offer("ses_1", joined)).toEqual(first)
-        yield* Queue.take(announced)
-        expect(synthetics[0]?.text).toContain("- tools.memory_forget: Forget a note.")
-        expect(yield* offer("ses_1", joined, "compaction")).toEqual(first)
+        expect(offered(yield* offer("ses_1", joined))).toEqual(first)
+        expect((yield* offer("ses_1", joined)).carried[0]).toContain("- tools.memory_forget: Forget a note.")
+        expect(offered(yield* offer("ses_1", joined, "compaction"))).toEqual(first)
         // A session that starts now is offered all three.
         expect((yield* offer("ses_2", joined)).tools).toEqual(["kernel", "memory_save", "memory_search", "memory_forget"])
         // A session frozen with none (the memory plugin came late) keeps none, across a restart too.
-        const bare = yield* offer("ses_3", [kernel, read])
+        const bare = offered(yield* offer("ses_3", [kernel, read]))
         const restarted = yield* start({}, {}, stored)
-        expect(yield* restarted.offer("ses_3", joined)).toEqual(bare)
-        expect(yield* restarted.offer("ses_1", joined)).toEqual(first)
+        expect(offered(yield* restarted.offer("ses_3", joined))).toEqual(bare)
+        expect(offered(yield* restarted.offer("ses_1", joined))).toEqual(first)
       }),
     ))
 

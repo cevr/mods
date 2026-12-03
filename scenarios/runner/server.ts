@@ -85,6 +85,8 @@ export interface Server {
   /** A GET as a client in `directory` sends it: it opens that location if none is open. */
   readonly getIn: (route: string, directory: string) => Effect.Effect<string, ScenarioFailed>
   readonly post: (route: string, body: Schema.Json) => Effect.Effect<string, ScenarioFailed>
+  /** The scripted model's latest request bodies, oldest first: what the model was offered and sent. */
+  readonly requests: Effect.Effect<ReadonlyArray<string>>
 }
 
 const Json = Schema.fromJsonString(Schema.Json)
@@ -228,22 +230,27 @@ const serverEnv = (places: Places, password: string, knobs: Knobs) => ({
   FAKE_AGY_LOG: `${places.home}/fake-agy.log`,
 })
 
-/** The scripted model's answer to one chat request. */
-const model = (served: Ref.Ref<number>) =>
+/** How many of the model's latest request bodies a run keeps for its scenarios to read (`Server.requests`). */
+const KEPT_REQUESTS = 400
+
+/** The scripted model's answer to one chat request; its body is kept, the newest KEPT_REQUESTS of them. */
+const model = (served: Ref.Ref<number>, bodies: Ref.Ref<ReadonlyArray<string>>) =>
   Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest
     if (!request.url.endsWith("/chat/completions")) return HttpServerResponse.text("not found", { status: 404 })
     const body = yield* request.text
+    yield* Ref.update(bodies, (kept) => [...kept, body].slice(-KEPT_REQUESTS))
     const count = yield* Ref.updateAndGet(served, (n) => n + 1)
     return HttpServerResponse.text(chatResponse(body, `scn${count}`).join(""), { contentType: "text/event-stream" })
   }).pipe(Effect.orDie)
 
-/** Starts the scripted model in the run's scope; answers its port. */
+/** Starts the scripted model in the run's scope; answers its port and the request bodies it was sent. */
 export const modelServer = Effect.gen(function* () {
   const served = yield* Ref.make(0)
-  yield* HttpServer.serveEffect(model(served))
+  const bodies = yield* Ref.make<ReadonlyArray<string>>([])
+  yield* HttpServer.serveEffect(model(served, bodies))
   const server = yield* HttpServer.HttpServer
-  return Number(HttpServer.formatAddress(server.address).split(":").at(-1))
+  return { port: Number(HttpServer.formatAddress(server.address).split(":").at(-1)), requests: Ref.get(bodies) }
 })
 
 /** A free loopback port (never 8240): a listener on port 0 tells it, and lets it go. */
@@ -331,7 +338,8 @@ export const startServer = Effect.fn("scenarios.startServer")(function* (built: 
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
   const client = yield* HttpClient.HttpClient
   const outer = yield* Effect.scope
-  const modelPort = yield* modelServer
+  const scripted = yield* modelServer
+  const modelPort = scripted.port
   yield* prepare(places, built, modelPort, work, skills)
   const port = yield* freePort(modelPort).pipe(Effect.mapError(failed("port")))
   const password = Base64.encode(`scratch-${port}-${modelPort}`)
@@ -416,6 +424,7 @@ export const startServer = Effect.fn("scenarios.startServer")(function* (built: 
     get: (route) => request("GET", route, Option.none()),
     getIn: (route, directory) => request("GET", route, Option.none(), directory),
     post: (route, body) => request("POST", route, Option.some(body)),
+    requests: scripted.requests,
   }
   return server
 })

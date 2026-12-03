@@ -8,7 +8,9 @@
 //   `<host>:ses_…/msg_…`; a tool's full input and output only inside the caller's own family (`fullFor`); another
 //   session's system messages never; an auth or pool tool's call, and a call or shell turn that reads a .env file or
 //   an auth store, shows its name and never its output; every string passes the known secret shapes
-//   (@dotfiles/decider/redact), and a run of a cut secret beside an ellipsis goes too.
+//   (@dotfiles/decider/redact), and a run of a cut secret beside an ellipsis goes too. A search hit is that same
+//   read of its turn (`hitSnippet`): its snippet is made from what the read shows, and a hit that matches only
+//   withheld or summarised text is dropped, so a search never shows, nor finds by, what a read withholds.
 // - How much: an answer is at most CAP_BYTES of JSON; a read over it drops the turns farthest from its anchor and
 //   says where to read on (`older`, `newer`), a search drops its last results, and a string still too long is cut.
 //
@@ -17,6 +19,7 @@
 import { Array as Arr, Boolean as Bool, Data, Match, Option, Predicate, Schema } from "effect"
 import { REDACTED, redact } from "@dotfiles/decider/redact"
 import { toolInput } from "@dotfiles/decider/tool-input"
+import * as Pages from "./recall-pages.ts"
 
 export const SESSIONS_SEARCH = "sessions_search"
 export const SESSIONS_READ = "sessions_read"
@@ -91,9 +94,10 @@ export const SearchInput = toolInput(
     }),
     in: Schema.optional(Within),
     directory: Schema.optional(Schema.String).annotate({ description: "Only sessions in this directory or below it." }),
-    subagents: Schema.optional(Schema.Boolean).annotate({ description: "When listing, include subagent sessions (default false)." }),
-    limit: Schema.optional(Schema.Int).annotate({ description: "Most sessions: default 5 when searching (at most 20), 20 when listing (at most 100)." }),
+    subagents: Schema.optional(Schema.Boolean).annotate({ description: "Include subagent sessions: default true when searching, false when listing." }),
+    limit: Schema.optional(Schema.Int).annotate({ description: "Page size: sessions, default 5 when searching (at most 20) and 20 when listing (at most 100); searching one session (in: its id), its matches, default 3 (at most 20)." }),
     offset: Schema.optional(Schema.Int).annotate({ description: "When listing, skip this many sessions (the answer's next)." }),
+    cursor: Schema.optional(Schema.String).annotate({ description: "When searching, go on from the answer's cursor (same query and scope): the next page of matches." }),
   }),
 )
 export type SearchInput = typeof SearchInput.Type
@@ -188,7 +192,9 @@ export const forkSearchInput = (plan: Plan, input: SearchInput): ForkSearchInput
     query: input.query,
     directory: input.directory,
     offset: input.offset,
-    subagents: family || input.subagents === true,
+    // A search reaches subagent sessions unless asked not to (a root's own subagents are its family); a list leaves
+    // them out unless asked.
+    subagents: family || Bool.match(searching, { onTrue: () => input.subagents !== false, onFalse: () => input.subagents === true }),
     limit: Bool.match(family, { onFalse: () => input.limit, onTrue: () => Bool.match(searching, { onTrue: () => 20, onFalse: () => 100 }) }),
   }
   return Plan.$match(plan, {
@@ -299,6 +305,7 @@ const optionalString = Schema.optional(Schema.String)
 export const ForkMatch = Schema.Struct({ messageID: optionalString, type: Schema.String, time: Schema.String, snippet: Schema.String })
 export const ForkSummary = Schema.Struct({ sessionID: Schema.String, title: Schema.String, directory: Schema.String, created: Schema.String, updated: Schema.String, parentID: optionalString })
 export const ForkResult = Schema.Struct({ ...ForkSummary.fields, matches: Schema.Array(ForkMatch) })
+export type ForkResult = typeof ForkResult.Type
 /** The index's state, when the fork's search reports it (a fork ask: it does not yet). */
 export const ForkIndex = Schema.Struct({ status: Schema.String, processed: Schema.Number, total: Schema.Number })
 export const ForkSearch = Schema.Struct({
@@ -326,17 +333,21 @@ export type ForkRead = typeof ForkRead.Type
 
 const Summary = Schema.Struct({ ref: Schema.String, ...ForkSummary.fields })
 const Hit = Schema.Struct({ ref: Schema.String, ...ForkMatch.fields })
+const ResultRow = Schema.Struct({ ...Summary.fields, matches: Schema.Array(Hit) })
+export type ResultRow = typeof ResultRow.Type
 export const SearchOutput = Schema.Struct({
   note: optionalString,
   next: Schema.optional(Schema.NullOr(Schema.Number)),
-  results: Schema.optional(Schema.Array(Schema.Struct({ ...Summary.fields, matches: Schema.Array(Hit) }))),
+  /** A search's place to go on from, while more may match: pass it back as `cursor`. */
+  cursor: optionalString,
+  results: Schema.optional(Schema.Array(ResultRow)),
   sessions: Schema.optional(Schema.Array(Summary)),
 })
 export type SearchOutput = typeof SearchOutput.Type
 const Turn = Schema.Struct({ ref: Schema.String, ...ForkMessage.fields })
 export const ReadOutput = Schema.Struct({ note: optionalString, session: Summary, older: optionalString, newer: optionalString, messages: Schema.Array(Turn) })
 export type ReadOutput = typeof ReadOutput.Type
-type Turn = typeof Turn.Type
+export type Turn = typeof Turn.Type
 
 // ---------------------------------------------------------------------------------------------------------------
 // Masking
@@ -587,13 +598,138 @@ export const readView = (
     view.direction,
   )
 
-const hitOf = (host: string, sessionID: string) => (hit: typeof ForkMatch.Type) => ({
-  ref: refOf(host, sessionID, Option.fromUndefinedOr(hit.messageID)),
-  messageID: hit.messageID,
-  type: hit.type,
-  time: hit.time,
-  snippet: mask(hit.snippet),
-})
+// ---------------------------------------------------------------------------------------------------------------
+// Search hits: one rule with read
+
+/** Text folded as the index folds it for matching: diacritics off, lower case; each character's offset kept. */
+const foldWithOffsets = (text: string) => {
+  let folded = ""
+  const offsets: Array<number> = []
+  let offset = 0
+  for (const char of text) {
+    const piece = foldWord(char)
+    for (let at = 0; at < piece.length; at++) offsets.push(offset)
+    folded += piece
+    offset += char.length
+  }
+  return { folded, offsets }
+}
+
+const foldWord = (text: string): string => text.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase()
+
+/** A word's stem as the fork's snippet centring takes it: common English endings off (porter, roughly). */
+const stemOf = (word: string): string => {
+  const stripped = word.replace(/(?:ies|ing|ed|es|s|ly|er|est|tion|ment|ness)$/, (suffix) => Bool.match(word.length - suffix.length >= 3, { onTrue: () => "", onFalse: () => suffix }))
+  return Bool.match(stripped.length >= 4, { onTrue: () => stripped.replace(/([bcdfghjklmnpqrstvwxyz])\1$/, "$1"), onFalse: () => stripped })
+}
+
+/** A query term: its folded word, whether it ends in `*` (a prefix), and whether NOT stands before it. */
+interface Term {
+  readonly word: string
+  readonly prefix: boolean
+  readonly negated: boolean
+}
+
+const OPERATORS = new Set(["and", "or", "not", "near"])
+
+/** The terms of a query, as the fork reads it: plain words OR'd, or FTS5 syntax (quotes, `*`, AND, OR, NOT). */
+export const termsOf = (query: string): ReadonlyArray<Term> => {
+  const pieces = query.split(/\s+/).filter((piece) => piece !== "")
+  return pieces.flatMap((piece, at) =>
+    foldWord(piece)
+      .split(/[^\p{L}\p{N}*]+/u)
+      .filter((word) => word.replaceAll("*", "") !== "" && !OPERATORS.has(word))
+      .map((word) => ({ word: word.replaceAll("*", ""), prefix: word.endsWith("*"), negated: Option.contains(Arr.get(pieces, at - 1), "NOT") })),
+  )
+}
+
+/** Whether the query uses FTS5 syntax: then every word it asks for must show, not one of them. */
+const strict = (query: string): boolean => /["*]|\b(?:AND|NOT|NEAR)\b/.test(query)
+
+/** Whether a folded token answers a term: the same word, the same stem, or the prefix a `term*` asks for. */
+const answers = (term: Term) => (token: string): boolean =>
+  token === term.word || stemOf(token) === stemOf(term.word) || (term.prefix && token.startsWith(term.word))
+
+/** The folded tokens of a text, each with where it starts in the folded text. */
+const tokensOf = (folded: string): ReadonlyArray<{ readonly token: string; readonly at: number }> =>
+  [...folded.matchAll(/[\p{L}\p{N}]+/gu)].map((found) => ({ token: found[0], at: found.index }))
+
+/** Narrows `[start, end)` to whole whitespace-separated tokens, so a cut never keeps part of one. */
+const tokenBounds = (text: string, start: number, end: number) => {
+  const inside = (at: number) => at > 0 && at < text.length && /\S/.test(text.charAt(at - 1)) && /\S/.test(text.charAt(at))
+  let from = start
+  if (inside(from)) while (from < end && /\S/.test(text.charAt(from))) from++
+  let to = end
+  if (inside(to)) while (to > from && /\S/.test(text.charAt(to - 1))) to--
+  return { start: from, end: Math.max(from, to) }
+}
+
+/** Characters of context on each side of a snippet's match (the fork's own). */
+const SNIPPET_CONTEXT = 120
+
+/** The snippet of `text` around `origin`, cut on token borders. */
+const snippetAt = (text: string, origin: number): string => {
+  const { start, end } = tokenBounds(text, Math.max(0, origin - SNIPPET_CONTEXT), Math.min(text.length, origin + SNIPPET_CONTEXT))
+  const body = text.slice(start, end).replace(/\s+/g, " ").trim()
+  return [Bool.match(start > 0, { onTrue: () => "…", onFalse: () => "" }), body, Bool.match(end < text.length, { onTrue: () => "…", onFalse: () => "" })].join("")
+}
+
+/**
+ * The snippet a hit shows, made from `visible` (the turn as a read shows it to this caller), or none when the query
+ * does not match what shows. A hit whose match lies only in a withheld output, or in what a read without `full`
+ * leaves out, is dropped whole: its presence alone would say the hidden text holds the word. A plain query keeps a
+ * hit when one of its words shows; an FTS5 query (AND, NOT, quotes, `*`) only when every word it asks for shows and
+ * nothing it negates is hidden from the caller.
+ */
+export const hitSnippet = (visible: string, query: string, hidden: boolean): Option.Option<string> => {
+  const { folded, offsets } = foldWithOffsets(visible)
+  const tokens = tokensOf(folded)
+  const terms = termsOf(query)
+  const wanted = terms.filter((term) => !term.negated)
+  const firstOf = (term: Term) => Arr.findFirst(tokens, (each) => answers(term)(each.token))
+  const found = wanted.flatMap((term) => Option.toArray(firstOf(term)))
+  const strictly = strict(query)
+  const holds = Bool.match(strictly, {
+    onTrue: () => found.length === wanted.length && wanted.length > 0 && (!hidden || terms.every((term) => !term.negated)),
+    onFalse: () => found.length > 0,
+  })
+  return Option.map(
+    Option.filter(Arr.head(found.toSorted((left, right) => left.at - right.at)), () => holds),
+    (first) => mask(snippetAt(visible, Option.getOrElse(Arr.get(offsets, first.at), () => 0))),
+  )
+}
+
+/** The strings of a turn as a read shows it: its text, then each call's summary or its input, output and error. */
+const callStrings = (call: string | ForkCall): ReadonlyArray<string> =>
+  Match.value(call).pipe(
+    Match.when(Predicate.isString, (summary) => [summary]),
+    Match.orElse((detail) => [detail.input, detail.output, detail.error].filter(Predicate.isString)),
+  )
+
+/** A turn as a read shows it, as one text to match a query in. */
+export const turnText = (turn: Turn): string =>
+  [...Option.toArray(Option.fromUndefinedOr(turn.text)), ...listOf(Option.fromUndefinedOr(turn.calls)).flatMap(callStrings)].join("\n")
+
+/** Whether a read leaves part of the fork's turn out for this caller: a withheld output, or a call shown as a summary. */
+const hides = (turn: Turn): boolean => turnText(turn).includes("[withheld: ") || listOf(Option.fromUndefinedOr(turn.calls)).some(Predicate.isString)
+
+/** A turn as a read shows it, for a search hit: the same masking, the same withholding, the same `full`. */
+export const hitTurn = (message: ForkMessage, ref: string): Turn => maskTurn(message, ref)
+
+/** How a search reaches a hit's turn as a read shows it to the caller; none when it cannot be read. */
+export type TurnOf = (sessionID: string, messageID: string) => Option.Option<Turn>
+
+const hitOf = (host: string, sessionID: string, query: string, turnOf: TurnOf) => (hit: typeof ForkMatch.Type): ReadonlyArray<typeof Hit.Type> =>
+  Option.toArray(
+    Option.map(
+      Option.match(Option.fromUndefinedOr(hit.messageID), {
+        // A title hit: the title shows whole in every answer, so its own snippet stands.
+        onNone: () => Option.some(mask(hit.snippet)),
+        onSome: (messageID) => Option.flatMap(turnOf(sessionID, messageID), (turn) => hitSnippet(turnText(turn), query, hides(turn))),
+      }),
+      (snippet) => ({ ref: refOf(host, sessionID, Option.fromUndefinedOr(hit.messageID)), messageID: hit.messageID, type: hit.type, time: hit.time, snippet }),
+    ),
+  )
 
 /** The note a search answers with while the index is still being built. */
 export const buildingNote = (index: typeof ForkIndex.Type): Option.Option<string> =>
@@ -602,22 +738,92 @@ export const buildingNote = (index: typeof ForkIndex.Type): Option.Option<string
     `The search index is still being built (${index.processed} of ${index.total} indexed, newest first): these are the hits so far.`,
   )
 
-/** What a search shows: only the sessions `keep` names, each hit with its reference, masked, capped. */
+/**
+ * What a search shows: only the sessions `keep` names, each hit with its reference and a snippet made from its turn
+ * as a read shows it (`turnOf`, `hitSnippet`), never the fork's own snippet of text a read withholds; a result
+ * left with no hit goes. Capped.
+ */
 export const searchView = (
   search: ForkSearch,
-  view: { readonly host: string; readonly keep: (sessionID: string) => boolean; readonly offset: number; readonly note: Option.Option<string> },
+  view: {
+    readonly host: string
+    readonly keep: (sessionID: string) => boolean
+    readonly offset: number
+    readonly note: Option.Option<string>
+    readonly query: string
+    readonly turnOf: TurnOf
+  },
 ): SearchOutput =>
   capSearch(
     {
       note: Option.getOrUndefined(Option.orElse(view.note, () => Option.flatMap(Option.fromUndefinedOr(search.index), buildingNote))),
       next: search.next,
       results: mapField(search.results, (results) =>
-        results.flatMap((result) => Arr.filter([result], (each) => view.keep(each.sessionID)).map((each) => ({ ...maskSummaryRow(view.host, each), matches: each.matches.map(hitOf(view.host, each.sessionID)) }))),
+        results.flatMap((result) =>
+          Arr.filter([result], (each) => view.keep(each.sessionID)).flatMap((each) => {
+            const matches = each.matches.flatMap(hitOf(view.host, each.sessionID, view.query, view.turnOf))
+            return Arr.filter([{ ...maskSummaryRow(view.host, each), matches }], () => matches.length > 0)
+          }),
+        ),
       ),
       sessions: mapField(search.sessions, (rows) => rows.flatMap((row) => Arr.filter([row], (each) => view.keep(each.sessionID)).map((each) => maskSummaryRow(view.host, each)))),
     },
     view.offset,
   )
+
+// ---------------------------------------------------------------------------------------------------------------
+// A search's pages (recall-pages.ts walks the fork's)
+
+/** How many units a search page holds: sessions, or one session's matches when it is searched alone. */
+export const pageSize = (plan: Plan, limit: Option.Option<number>): number =>
+  Math.min(20, Math.max(1, Option.getOrElse(limit, () => Bool.match(Plan.$is("Session")(plan), { onTrue: () => 3, onFalse: () => 5 }))))
+
+/** A fork page's units in rank order: its sessions, or, searching one session alone, its matches, each a one-match result. */
+export const unitsOf = (plan: Plan, search: ForkSearch): ReadonlyArray<ForkResult> => {
+  const results = listOf(Option.fromUndefinedOr(search.results))
+  return Bool.match(Plan.$is("Session")(plan), { onTrue: () => results.flatMap((result) => result.matches.map((match) => ({ ...result, matches: [match] }))), onFalse: () => results })
+}
+
+/** A unit as the caller sees it (searchView's rule): none when it is outside the scope or every hit in it is withheld. */
+export const unitView = (unit: ForkResult, view: { readonly host: string; readonly keep: (sessionID: string) => boolean; readonly query: string; readonly turnOf: TurnOf }): Option.Option<ResultRow> =>
+  Arr.head(listOf(Option.fromUndefinedOr(searchView({ results: [unit] }, { ...view, offset: 0, note: Option.none() }).results)))
+
+/** One session's row from rows of its own visible matches, best first. */
+export const mergeRows = (rows: Arr.NonEmptyReadonlyArray<ResultRow>): ResultRow => ({ ...Arr.headNonEmpty(rows), matches: rows.flatMap((row) => row.matches) })
+
+/** What an answer says when the bound ended its walk with more ranked. */
+export const MORE = "More may match: pass cursor to search on."
+
+/** What an answer says on a fork whose search does not page: only its best-ranked hits were searched. */
+export const NO_PAGING = "This host's session search does not page: only its best-ranked matches were searched, so some may be missing; try more distinctive words."
+
+/**
+ * A search's answer for a walked page: its units in rank order (searching one session alone, its matches as one
+ * result) and the cursor to go on from. Over the cap, units drop from the end and the cursor goes back to just after
+ * the last one kept, so none is lost to the walk.
+ */
+export const pagedSearch = (plan: Plan, walked: Pages.Walked<ResultRow>, notes: ReadonlyArray<string>): SearchOutput => {
+  const build = (count: number): SearchOutput => {
+    const rows = walked.taken.slice(0, count).map((taken) => taken.view)
+    const results = Bool.match(Plan.$is("Session")(plan), {
+      onTrue: () => Option.toArray(Option.map(Arr.head(rows), (first) => ({ ...first, matches: rows.flatMap((row) => row.matches) }))),
+      onFalse: () => rows,
+    })
+    // A cursor only beside a visible unit: an answer that found none is the answer for a word found nowhere.
+    const rest = Option.filter(
+      Option.orElse(Option.map(Option.filter(Arr.get(walked.taken, count - 1), () => count < walked.taken.length), (taken) => taken.at), () => walked.rest),
+      () => count > 0,
+    )
+    const note = [...notes, ...Arr.filter([MORE], () => walked.bounded && Option.isSome(rest))].join(" ")
+    return {
+      results,
+      ...Option.match(Option.liftPredicate(note, (text) => text.length > 0), { onNone: () => ({}), onSome: (text) => ({ note: text }) }),
+      ...Option.match(rest, { onNone: () => ({}), onSome: (cursor) => ({ cursor: Pages.cursorText(cursor) }) }),
+    }
+  }
+  const fits = Arr.findFirst(Arr.makeBy(walked.taken.length, (index) => walked.taken.length - index), (count) => count === 1 || searchBytes(build(count)) <= CAP_BYTES)
+  return capSearch(build(Option.getOrElse(fits, () => 0)), 0)
+}
 
 /** The newest compaction turn of a page of the caller's own turns: the checkpoint a bare sessions_read reads before. */
 export const checkpointOf = (read: ForkRead): Option.Option<string> =>
