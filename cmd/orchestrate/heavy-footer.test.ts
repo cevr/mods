@@ -15,7 +15,9 @@
 import { describe, expect } from "bun:test"
 import { Effect, Exit, Layer, Option, Predicate, Queue, Stream } from "effect"
 import { type Latch, type LatchAsk, OPENER } from "@dotfiles/opencode-wake/latch"
-import { working } from "@dotfiles/opencode-orchestrate/filestore/heavy-agents"
+import { heavyChildren, working } from "@dotfiles/opencode-orchestrate/ledger/heavy-agents"
+import * as Ledger from "@dotfiles/opencode-orchestrate/ledger-store"
+import * as MemoryLedgerStore from "@dotfiles/opencode-orchestrate/memory/ledger-store"
 import * as FileUnitLogs from "@dotfiles/opencode-orchestrate/filestore/unit-logs"
 import { FOOTER_MARK, footerOf, shareOf, withFooter } from "@dotfiles/opencode-orchestrate/heavy"
 import { NO_HOLDS } from "@dotfiles/opencode-orchestrate/idle"
@@ -33,7 +35,7 @@ import * as SessionsTest from "@dotfiles/opencode-orchestrate/memory/sessions"
 import * as SkillTest from "@dotfiles/opencode-orchestrate/memory/skill"
 import * as StepLogTest from "@dotfiles/opencode-orchestrate/memory/step-log"
 import * as OpenCodeLatches from "@dotfiles/opencode-orchestrate/opencode/latches"
-import { HostUnread, Remind, RootHolds, Runs, Steer, Tell } from "@dotfiles/opencode-orchestrate/service"
+import { HostUnread, LedgerStore, Remind, RootHolds, Runs, Steer, Tell } from "@dotfiles/opencode-orchestrate/service"
 import { TestClock } from "effect/testing"
 import { effectTest } from "../../sim-tui/effect-test.ts"
 import Orchestrate, { make } from "./server.ts"
@@ -338,31 +340,39 @@ describe("the heavy footer", () => {
   )
 })
 
-describe("the heavy agents working (filestore/heavy-agents.ts)", () => {
-  const log = [
-    `{"kind":"call","at":"2026-11-04T14:00:00.000Z","sessionID":"root","callID":"a","from":"build","agent":"implementor","reason":"kept","child":"one"}`,
-    `{"kind":"call","at":"2026-11-04T14:30:00.000Z","sessionID":"root","callID":"b","from":"build","agent":"implementor","reason":"kept","child":"two"}`,
-    `{"kind":"call","at":"2026-11-04T14:45:00.000Z","sessionID":"other","callID":"c","from":"build","agent":"verifier","reason":"kept","child":"three"}`,
-    `{"kind":"call","at":"2026-11-04T14:50:00.000Z","sessionID":"other","callID":"d","from":"build","agent":"implementor","reason":"kept","child":"ended"}`,
-  ].join("\n")
-  const count = working(Effect.succeed(log), (sessionID) => Effect.succeed(sessionID !== "ended"))
+describe("the heavy agents working (ledger/heavy-agents.ts)", () => {
+  // The children every root on the host started, as the host's ledger holds their sessions; one session ended.
+  const reports = [
+    Ledger.sessionReport("one", 1, "call", { parent: "root", agent: "implementor", started: "2026-11-04T14:00:00.000Z" }),
+    Ledger.sessionReport("two", 1, "call", { parent: "root", agent: "implementor", started: "2026-11-04T14:30:00.000Z" }),
+    Ledger.sessionReport("three", 1, "call", { parent: "other", agent: "verifier", started: "2026-11-04T14:45:00.000Z" }),
+    Ledger.sessionReport("ended", 1, "call", { parent: "other", agent: "implementor", started: "2026-11-04T14:50:00.000Z" }),
+    Ledger.sessionReport("explorer", 1, "call", { parent: "root", agent: "explore", started: "2026-11-04T14:55:00.000Z" }),
+  ]
+  const count = working(heavyChildren, (sessionID) => Effect.succeed(sessionID !== "ended"))
+  const counted = (except: Option.Option<string>) =>
+    Effect.gen(function* () {
+      const store = yield* LedgerStore
+      yield* store.write(reports)
+      return yield* count(except)
+    }).pipe(Effect.provide(MemoryLedgerStore.layer))
 
   scenario(
-    "counts the heavy children of the log whose session still works, never the one asking; a start past twelve hours is not read",
+    "counts the heavy children on the ledger whose session still works, never the one asking; a start past twelve hours is not read",
     Effect.gen(function* () {
       yield* TestClock.setTime(NOW)
-      expect(yield* count(Option.none())).toBe(3)
-      expect(yield* count(Option.some("two"))).toBe(2)
+      expect(yield* counted(Option.none())).toBe(3)
+      expect(yield* counted(Option.some("two"))).toBe(2)
       // Twelve hours before 02:20 is 14:20: the 14:00 start is no longer read.
       yield* TestClock.setTime(Date.UTC(2026, 10, 5, 2, 20))
-      expect(yield* count(Option.none())).toBe(2)
+      expect(yield* counted(Option.none())).toBe(2)
     }).pipe(Effect.provide(TestClock.layer())),
   )
 
   scenario(
-    "a log that does not read fails, for the footer to take the host's cores alone",
+    "a ledger that does not answer fails, for the footer to take the host's cores alone",
     Effect.gen(function* () {
-      const unread = working(Effect.fail(new HostUnread({ reason: "no log" })), () => Effect.succeed(true))
+      const unread = working(() => Effect.fail(new HostUnread({ reason: "no log" })), () => Effect.succeed(true))
       expect(yield* Effect.flip(unread(Option.none()))).toEqual(new HostUnread({ reason: "no log" }))
     }),
   )

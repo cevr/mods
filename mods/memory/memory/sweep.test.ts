@@ -49,7 +49,7 @@ describe("a retention pass", () => {
       w,
       Effect.gen(function* () {
         const said = yield* pass(SETTINGS, "copy-a")
-        expect(done(said)).toEqual(Option.some("memory retention: removed 1 trees (3 sessions), kept: protected 2, incomplete 0, project-not-indexed 0, 0 failed, 0 waiting"))
+        expect(done(said)).toEqual(Option.some("memory retention: removed 1 trees (3 sessions), kept: protected 2, incomplete 0, project-not-indexed 0, ledger-unread 0, 0 failed, 0 waiting"))
         expect(w.removes).toEqual(["ses_old"])
         expect([...w.sessions.keys()].sort()).toEqual(["ses_asked", "ses_asked_kid", "ses_live", "ses_live_kid", "ses_new", "ses_shelved"])
         const ledger = yield* RetentionLedger
@@ -63,7 +63,7 @@ describe("a retention pass", () => {
     return run(
       w,
       Effect.gen(function* () {
-        expect(done(yield* pass({ ...SETTINGS, trees: 3 }, "copy-a"))).toEqual(Option.some("memory retention: removed 3 trees (3 sessions), kept: protected 0, incomplete 0, project-not-indexed 0, 0 failed, 5 waiting"))
+        expect(done(yield* pass({ ...SETTINGS, trees: 3 }, "copy-a"))).toEqual(Option.some("memory retention: removed 3 trees (3 sessions), kept: protected 0, incomplete 0, project-not-indexed 0, ledger-unread 0, 0 failed, 5 waiting"))
         expect(w.removes).toEqual(["ses_7", "ses_6", "ses_5"])
       }),
     )
@@ -77,7 +77,7 @@ describe("a retention pass", () => {
         expect(yield* pass(SETTINGS, "copy-a")).toEqual(Option.some(Summary.Busy({ busy: 3 })))
         expect(yield* pass(SETTINGS, "copy-b")).toEqual(Option.none())
         w.sessions.delete("ses_run_a")
-        expect(done(yield* pass(SETTINGS, "copy-a"))).toEqual(Option.some("memory retention: removed 1 trees (1 sessions), kept: protected 0, incomplete 0, project-not-indexed 0, 0 failed, 0 waiting"))
+        expect(done(yield* pass(SETTINGS, "copy-a"))).toEqual(Option.some("memory retention: removed 1 trees (1 sessions), kept: protected 0, incomplete 0, project-not-indexed 0, ledger-unread 0, 0 failed, 0 waiting"))
         expect(w.removes).toEqual(["ses_old"])
       }),
     )
@@ -89,7 +89,7 @@ describe("a retention pass", () => {
     return run(
       w,
       Effect.gen(function* () {
-        expect(done(yield* pass(SETTINGS, "copy-a"))).toEqual(Option.some("memory retention: removed 1 trees (1 sessions), kept: protected 0, incomplete 0, project-not-indexed 0, 1 failed, 0 waiting"))
+        expect(done(yield* pass(SETTINGS, "copy-a"))).toEqual(Option.some("memory retention: removed 1 trees (1 sessions), kept: protected 0, incomplete 0, project-not-indexed 0, ledger-unread 0, 1 failed, 0 waiting"))
         expect([...w.sessions.keys()]).toEqual(["ses_a"])
       }),
     )
@@ -102,12 +102,12 @@ describe("a retention pass", () => {
       w,
       Effect.gen(function* () {
         const ledger = yield* RetentionLedger
-        expect(done(yield* pass(SETTINGS, "copy-a"))).toEqual(Option.some("memory retention: removed 0 trees (0 sessions), kept: protected 0, incomplete 0, project-not-indexed 0, 1 failed, 0 waiting"))
+        expect(done(yield* pass(SETTINGS, "copy-a"))).toEqual(Option.some("memory retention: removed 0 trees (0 sessions), kept: protected 0, incomplete 0, project-not-indexed 0, ledger-unread 0, 1 failed, 0 waiting"))
         expect(yield* ledger.unfinished).toEqual([{ root: "ses_a", ids: ["ses_a_grandkid", "ses_a_kid"] }])
-        expect(done(yield* pass(SETTINGS, "copy-a"))).toEqual(Option.some("memory retention: removed 1 trees (2 sessions), kept: protected 0, incomplete 0, project-not-indexed 0, 0 failed, 0 waiting"))
+        expect(done(yield* pass(SETTINGS, "copy-a"))).toEqual(Option.some("memory retention: removed 1 trees (2 sessions), kept: protected 0, incomplete 0, project-not-indexed 0, ledger-unread 0, 0 failed, 0 waiting"))
         expect(w.removes).toEqual(["ses_a", "ses_a_kid"])
         expect(w.sessions.size).toBe(0)
-        expect(done(yield* pass(SETTINGS, "copy-a"))).toEqual(Option.some("memory retention: removed 0 trees (0 sessions), kept: protected 0, incomplete 0, project-not-indexed 0, 0 failed, 0 waiting"))
+        expect(done(yield* pass(SETTINGS, "copy-a"))).toEqual(Option.some("memory retention: removed 0 trees (0 sessions), kept: protected 0, incomplete 0, project-not-indexed 0, ledger-unread 0, 0 failed, 0 waiting"))
         expect(yield* ledger.unfinished).toEqual([])
         expect(yield* ledger.removedAt("ses_a_grandkid")).toEqual(Option.some(NOW))
       }),
@@ -123,7 +123,7 @@ describe("the dry run", () => {
       w,
       Effect.gen(function* () {
         const seen = yield* preview({ ...SETTINGS, on: false })
-        expect(seen).toEqual({ days: 30, on: false, trees: 2, sessions: 3, kept: { protected: 1, incomplete: 0, projectNotIndexed: 0 }, oldest: Option.some(NOW - 70 * DAY_MS), newest: Option.some(NOW - 40 * DAY_MS) })
+        expect(seen).toEqual({ days: 30, on: false, trees: 2, sessions: 3, kept: { protected: 1, incomplete: 0, projectNotIndexed: 0, ledgerUnread: 0 }, oldest: Option.some(NOW - 70 * DAY_MS), newest: Option.some(NOW - 40 * DAY_MS) })
         expect(w.removes).toEqual([])
       }),
     )
@@ -139,12 +139,12 @@ describe("the dry run", () => {
       w,
       Effect.gen(function* () {
         const seen = yield* preview({ ...SETTINGS, on: false })
-        expect(seen.kept).toEqual({ protected: 1, incomplete: 2, projectNotIndexed: 1 })
+        expect(seen.kept).toEqual({ protected: 1, incomplete: 2, projectNotIndexed: 1, ledgerUnread: 0 })
         expect(previewText(seen)).toContain("Kept though old: 4 trees: protected 1 (")
         expect(previewText(seen)).toContain("incomplete 2 (")
         expect(previewText(seen)).toContain("project-not-indexed 1 (")
         // The pass decides the same of each tree: one decision, two callers.
-        expect(done(yield* pass(SETTINGS, "copy-a"))).toEqual(Option.some("memory retention: removed 1 trees (1 sessions), kept: protected 1, incomplete 2, project-not-indexed 1, 0 failed, 0 waiting"))
+        expect(done(yield* pass(SETTINGS, "copy-a"))).toEqual(Option.some("memory retention: removed 1 trees (1 sessions), kept: protected 1, incomplete 2, project-not-indexed 1, ledger-unread 0, 0 failed, 0 waiting"))
       }),
     )
   })

@@ -77,7 +77,7 @@ export const pass = Effect.fn("Retention.pass")(function* (settings: Settings, h
   yield* settle(now)
   const stale = staleTrees(sessions, now, settings.days)
   const byID = new Map(sessions.map((session) => [session.id, session]))
-  const counts = { removedTrees: 0, removedSessions: 0, protected: 0, incomplete: 0, projectNotIndexed: 0, failed: 0, looked: 0 }
+  const counts = { removedTrees: 0, removedSessions: 0, protected: 0, incomplete: 0, projectNotIndexed: 0, ledgerUnread: 0, failed: 0, looked: 0 }
   // The pass goes on from where the last one stopped, so kept trees never hold the younger ones up: every stale tree
   // is looked at within a few passes, and a kept one again once the walk comes round to it.
   const order = fromCursor(stale, yield* ledger.cursor)
@@ -96,6 +96,7 @@ export const pass = Effect.fn("Retention.pass")(function* (settings: Settings, h
     if (outcome === "protected") counts.protected += 1
     if (outcome === "incomplete") counts.incomplete += 1
     if (outcome === "project-not-indexed") counts.projectNotIndexed += 1
+    if (outcome === "ledger-unread") counts.ledgerUnread += 1
     if (outcome === "failed") counts.failed += 1
   }
   yield* ledger.advance(Option.flatMap(last, (tree) => Option.liftPredicate({ newest: tree.newest, root: tree.root }, () => counts.looked < order.length)))
@@ -103,7 +104,7 @@ export const pass = Effect.fn("Retention.pass")(function* (settings: Settings, h
     Summary.Done({
       removedTrees: counts.removedTrees,
       removedSessions: counts.removedSessions,
-      kept: { protected: counts.protected, incomplete: counts.incomplete, projectNotIndexed: counts.projectNotIndexed },
+      kept: { protected: counts.protected, incomplete: counts.incomplete, projectNotIndexed: counts.projectNotIndexed, ledgerUnread: counts.ledgerUnread },
       failed: counts.failed,
       waiting: stale.length - counts.looked,
     }),

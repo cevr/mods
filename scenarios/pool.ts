@@ -5,6 +5,7 @@ import { readFileSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { Llm, OpenCodeDriver } from "./test-driver.ts"
+import { inLedgerProject, ledgerOptions } from "../tests/ledger.ts"
 
 const root = process.cwd()
 const { env } = process
@@ -47,8 +48,8 @@ const fake = `export default {id: "fixture.pool", async setup(ctx) {
 export default OpenCodeDriver.use({
   opencode: { dev: env.OPENCODE_DEV! },
   config: { plugins: [
-    { package: `${root}/cmd/orchestrate`, options: { now: "2026-11-04T15:00:00Z", log: `${out}/agents.jsonl` } },
-    { package: `${root}/cmd/status`, options: { log: `${out}/agents.jsonl`, statusScript: env.SCENARIO_STATUS_SCRIPT ?? join(homedir(), ".claude/skills/orchestrate/scripts/status.ts") } },
+    { package: `${root}/cmd/orchestrate`, options: { now: "2026-11-04T15:00:00Z", ...ledgerOptions(out) } },
+    { package: `${root}/cmd/status`, options: { ...ledgerOptions(out), statusScript: env.SCENARIO_STATUS_SCRIPT ?? join(homedir(), ".claude/skills/orchestrate/scripts/status.ts") } },
   ] },
   tuiConfig: { animations: false, tabs: { mode: "off" }, theme: { name: theme, mode: env.SCENARIO_MODE === "light" ? "light" : "dark" }, plugins: [`${root}/cmd/prime`, `${root}/cmd/status`] },
   tui: { viewport: { cols: Number(env.SCENARIO_COLS ?? 144), rows: 60 } },
@@ -57,7 +58,9 @@ export default OpenCodeDriver.use({
     ".opencode/plugins/fixture/server.ts": fake,
     ".opencode/themes/prime.json": readFileSync(`${root}/themes/prime.json`, "utf8"),
   } },
-}, ({ ui, llm }) => Effect.gen(function* () {
+}, ({ ui, llm, directory }) => Effect.gen(function* () {
+  // The scenario's project: its directory given an origin, registered on the scratch ledger (no project, no rows).
+  yield* inLedgerProject(out, directory)
   const child = yield* Deferred.make<void>()
   yield* llm.serve((request) => {
     const text = JSON.stringify(request)

@@ -15,6 +15,7 @@ import { mkdirSync, writeFileSync } from "node:fs"
 import { testHostOptions } from "../../scripts/test-host.ts"
 import { join } from "node:path"
 import { Effect, Schedule, Schema } from "effect"
+import { ledgerOptions } from "../ledger.ts"
 import { externalInput, matchingInput, readScratchFileSync, scratchInput } from "../read-path.ts"
 import { HELLO, PIXEL_FILE, PIXEL_PNG, QUEUED_PROMPT, REPORT_TASK, SELF, serve, type Seen, STALL_TASK, STOP_TASK, isReport } from "./sim.ts"
 
@@ -22,6 +23,8 @@ export interface Spec {
   readonly base: string
   readonly fork: string
   readonly plugin: string
+  /** The `orchestrate` binary, named by the test: the run's HOME is a scratch home, where none is installed. */
+  readonly ledgerBinary: string
   /** The first prompt: `kernel` runs the sim's two kernel calls. */
   readonly task: string
   readonly denyExecute: boolean
@@ -102,7 +105,7 @@ if (import.meta.main) {
         package: matchingInput("cmd/kernel", spec.plugin),
         options: { denyExecute: spec.denyExecute, timeoutMs: 20_000, ...(spec.codeOnly === undefined ? {} : { codeOnly: spec.codeOnly }) },
       },
-      ...(spec.orchestrate ? [{ package: matchingInput("cmd/orchestrate", spec.orchestrate.plugin), options: { now: spec.orchestrate.now, log: join(base, "agents.jsonl") } }] : []),
+      ...(spec.orchestrate ? [{ package: matchingInput("cmd/orchestrate", spec.orchestrate.plugin), options: { now: spec.orchestrate.now, ...ledgerOptions(base, spec.ledgerBinary) } }] : []),
       ...(spec.memory ? [{ package: matchingInput("cmd/memory", spec.memory.plugin), options: { path: join(base, "memory.db") } }] : []),
     ],
   }

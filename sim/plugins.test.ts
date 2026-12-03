@@ -4,13 +4,17 @@
 // laws as the adapters OpenCode runs: the status script's runs in the world's
 // shell (`runTables`) the RunTables laws the process adapter keeps on disk
 // (mods/status/process/run-tables.test.ts), and the step log read back from
-// the call log's lines (`stepLogOf`) the StepLog laws the file's step log
-// keeps (mods/orchestrate/filestore/step-log.test.ts).
+// the call log's lines through the world's ledger (`teedCallLog`, over a memory
+// ledger) the StepLog laws the ledger's step log keeps (mods/orchestrate/ledger/step-log.test.ts).
 import { stepLogLaws } from "@dotfiles/opencode-orchestrate/laws"
 import { runTablesLaws } from "@dotfiles/opencode-status/laws"
 import type { RunTable } from "@dotfiles/opencode-status/run-table"
-import { Array as Arr, Effect, Option } from "effect"
-import { runTables, stepLogOf } from "./plugins.ts"
+import { Array as Arr, Effect, Layer, Option } from "effect"
+import type { CallLine } from "@dotfiles/opencode-orchestrate/call-line"
+import * as LedgerStepLog from "@dotfiles/opencode-orchestrate/ledger/step-log"
+import * as MemoryLedgerStore from "@dotfiles/opencode-orchestrate/memory/ledger-store"
+import { CallLog, LedgerPlace } from "@dotfiles/opencode-orchestrate/service"
+import { runTables, teedCallLog } from "./plugins.ts"
 import * as World from "./world.ts"
 
 const SCRIPT = "/skills/orchestrate/scripts/status.ts"
@@ -48,10 +52,25 @@ runTablesLaws("the world's status script's RunTables", (runs: ReadonlyArray<RunT
   }),
 )
 
+/** Each step a call line naming its child, a second apart, as the plugin's CallLog writes it. */
+const linesOf = (steps: Readonly<Record<string, ReadonlyArray<string>>>): ReadonlyArray<CallLine> =>
+  Object.entries(steps).flatMap(([sessionID, units]) =>
+    units.map((unit, index): CallLine => ({
+      kind: "call",
+      at: `2026-11-04T15:00:${String(index).padStart(2, "0")}.000Z`,
+      sessionID,
+      callID: `call-${index}`,
+      from: "orchestrator",
+      agent: "implementor",
+      reason: "described",
+      child: `${sessionID}-${index}`,
+      description: `implementor ${unit} r1`,
+    })),
+  )
+
 stepLogLaws("the world's call log's StepLog", (steps) =>
-  stepLogOf(
-    Object.entries(steps).flatMap(([sessionID, units]) =>
-      units.map((unit, index) => ({ kind: "call", at: "2026-11-04T15:00:00.000Z", sessionID, callID: `call-${index}`, agent: "implementor", description: `implementor ${unit} r1` })),
-    ),
+  Layer.effectDiscard(Effect.flatMap(CallLog, (log) => Effect.forEach(linesOf(steps), log.append, { discard: true }))).pipe(
+    Layer.provideMerge(Layer.merge(LedgerStepLog.layer, teedCallLog([]))),
+    Layer.provide(Layer.merge(MemoryLedgerStore.layer, Layer.succeed(LedgerPlace, LedgerPlace.of({ repo: "world", host: "sim" })))),
   ),
 )

@@ -23,6 +23,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { cliConfig, DEFAULT_FORK, forkLaunch, pluginPaths, runEnv, runPaths, SIM_PROVIDER, simProvider } from "../testbeds/gamut/gamut.ts"
 import { type Feature, FEATURES_DIR, INDEX, noDrive, parseFeature, swarmFrom, touched, unreachableOf } from "./verify-map.ts"
 import { chatResponse } from "../sim/verify-model.ts"
+import { ledgerOptions } from "../tests/ledger.ts"
 import { forkLagWith } from "./fork-lag.ts"
 import { NO_FREE_MODELS, releaseFlags } from "./release-flags.ts"
 import { testHostEnv } from "./test-host.ts"
@@ -87,10 +88,11 @@ const plain = (name: string) => (_home: string): Entry => ({ package: join(CMD, 
 
 /** Each plugin a scratch server may load, as its config entry under the run's home. */
 const PLUGINS = {
-  orchestrate: plain("orchestrate"),
+  // The ledger's plugins write and read a scratch store under the run's home, never the host's.
+  orchestrate: (home: string): Entry => ({ package: join(CMD, "orchestrate"), options: ledgerOptions(join(home, ".local/state/orchestrate")) }),
   status: (home: string): Entry => ({
     package: join(CMD, "status"),
-    options: { log: join(home, ".cache/orchestrate/opencode-agents.jsonl"), statusScript: join(home, ".claude/skills/orchestrate/scripts/status.ts") },
+    options: { ...ledgerOptions(join(home, ".local/state/orchestrate")), statusScript: join(home, ".claude/skills/orchestrate/scripts/status.ts") },
   }),
   queue: (home: string): Entry => ({ package: join(CMD, "queue"), options: { dir: join(home, ".local/state/opencode-queue") } }),
   wake: (_home: string): Entry => ({ package: join(CMD, "wake"), options: { backstop: "off" } }),

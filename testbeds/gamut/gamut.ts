@@ -63,6 +63,7 @@ import { gitInit } from "../../tests/git-repo.ts"
 import { anthropicAuthPlugin, poolPlugin } from "../anthropic-auth.ts"
 import { type HostConfig, type HostScreen, hostCall, isKeyName, keys } from "./pty-host.ts"
 import { stamp, watchdog } from "../../tests/hang-guard.ts"
+import { ledgerOptions } from "../../tests/ledger.ts"
 import { submit, waitForComposer } from "./startup/handshake.ts"
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -957,8 +958,9 @@ const prepareAndLaunch = async (
   }
 
   const plugins: ReadonlyArray<PluginEntry> = [
-    join(CMD, "orchestrate"),
-    { package: join(CMD, "status"), options: { log: join(paths.home, ".cache/orchestrate/opencode-agents.jsonl"), statusScript: join(homedir(), ".claude/skills/orchestrate/scripts/status.ts") } },
+    // The ledger's plugins write and read a scratch store under the run's home, never the host's.
+    { package: join(CMD, "orchestrate"), options: ledgerOptions(join(paths.home, ".local/state/orchestrate")) },
+    { package: join(CMD, "status"), options: { ...ledgerOptions(join(paths.home, ".local/state/orchestrate")), statusScript: join(homedir(), ".claude/skills/orchestrate/scripts/status.ts") } },
     { package: join(CMD, "queue"), options: { dir: join(paths.home, ".local/state/opencode-queue") } },
     ...(usesPool(preset) ? serverPlugins(preset, anthropicAuthPlugin, loginStore) : [poolPlugin]),
   ]

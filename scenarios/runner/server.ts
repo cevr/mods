@@ -12,6 +12,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { chatResponse } from "../../sim/verify-model.ts"
 import type { Built } from "./pair.ts"
 import { ScenarioFailed } from "./scenario.ts"
+import { LEDGER_BINARY, ledgerOptions, OLD_LEDGER_BINARY } from "../../tests/ledger.ts"
 
 /** How the agy of a start behaves: the fake agy, none on PATH, or a fake one older than the plugin. */
 export type Agy = "fake" | "absent" | "old"
@@ -21,6 +22,13 @@ export interface Knobs {
   readonly agy: Agy
   /** The agy logins folder: one login, `main`, signed in or signed out; or no login at all. */
   readonly login: Login
+  /**
+   * The `orchestrate` binary the ledger's plugins run: the host's (absent), a path with none (`missing`), or one too old
+   * for the plugins' schema (`old`: `ORCHESTRATE_OLD_BIN`, a schema 9 one).
+   */
+  readonly ledger?: "present" | "missing" | "old"
+  /** The journal of the ledger's kept writes (`ledgerJournal`): absent, the plugins' default beside the scratch store. */
+  readonly ledgerJournal?: string
   /**
    * Whether `agy usage --json` reads (the default), fails as a fetch that cannot reach agy's server does, or hangs (an
    * agy that never answers).
@@ -44,6 +52,8 @@ export interface Knobs {
   readonly retentionTrees?: number
 }
 
+/** A binary path with nothing at it: the ledger a `missing` start gives its plugins. */
+export const MISSING_LEDGER_BINARY = "/nonexistent/loop-probe-x/orchestrate"
 /**
  * The directory a start runs in and asks its readiness from: the project, or with `cold` the scratch home, so the
  * server's only location is one that is not the project's (a service started with no client on the project).
@@ -73,6 +83,8 @@ export const LEFT_OUT = ["update", "digest"] as const
 export interface Server {
   readonly project: string
   readonly home: string
+  /** The folder of the scratch ledger store the start's ledger plugins write (tests/ledger.ts `ledgerStoreIn`). */
+  readonly ledgerDir: string
   readonly tree: string
   readonly entries: number
   /** Every log line the server wrote so far: its output and its log folder. */
@@ -85,6 +97,13 @@ export interface Server {
   /** A GET as a client in `directory` sends it: it opens that location if none is open. */
   readonly getIn: (route: string, directory: string) => Effect.Effect<string, ScenarioFailed>
   readonly post: (route: string, body: Schema.Json) => Effect.Effect<string, ScenarioFailed>
+  /** As `post`, at another location: the folder the request names (`x-opencode-directory`). */
+  readonly postAt: (directory: string, route: string, body: Schema.Json) => Effect.Effect<string, ScenarioFailed>
+  /**
+   * Sends `signal` to the server alone and waits until it has exited: no stop of its group follows, so what it started
+   * and did not end itself is still there to be seen. The next `restart` ends the rest and starts it again.
+   */
+  readonly kill: (signal: "TERM" | "KILL") => Effect.Effect<void, ScenarioFailed>
   /** The scripted model's latest request bodies, oldest first: what the model was offered and sent. */
   readonly requests: Effect.Effect<ReadonlyArray<string>>
 }
@@ -134,6 +153,12 @@ const agyOptions = (knobs: Knobs, tree: string, bun: string): Record<string, Sch
     Match.orElse(() => ({ agy: [bun, `${tree}/opencode/scenarios/fake-agy.ts`] })),
   )
 
+/** The ledger options of a start: the scratch store under its root, and the binary the knobs name. */
+const ledgerOf = (places: Places, knobs: Knobs) => ({
+  ...ledgerOptions(places.root, Match.value(knobs.ledger).pipe(Match.when("missing", () => MISSING_LEDGER_BINARY), Match.when("old", () => OLD_LEDGER_BINARY), Match.orElse(() => LEDGER_BINARY))),
+  ...Option.match(Option.fromUndefinedOr(knobs.ledgerJournal), { onNone: () => ({}), onSome: (ledgerJournal) => ({ ledgerJournal }) }),
+})
+
 /** The options a start sets on a plugin, over the tree's own. */
 const overrides = (name: string, places: Places, knobs: Knobs, tree: string, bun: string): Record<string, Schema.Json> =>
   Match.value(name).pipe(
@@ -142,7 +167,9 @@ const overrides = (name: string, places: Places, knobs: Knobs, tree: string, bun
     Match.when("wake", () => ({ backstop: "off" })),
     // Leaf is the fake that approves with notes; the acknowledgment's command is the tree's launcher.
     Match.when("leaf", () => ({ leaf: `${tree}/opencode/scenarios/fake-leaf-notes.sh`, bun, launcher: `${tree}/opencode/cmd/leaf/open.ts`, intervalMs: 500 })),
-    Match.when("orchestrate", () => ({ log: `${places.root}/agents.jsonl` })),
+    // The ledger's plugins write and read a scratch store, never the host's: the binary's own, or none with `missing`.
+    Match.when("orchestrate", () => ledgerOf(places, knobs)),
+    Match.when("status", () => ledgerOf(places, knobs)),
     Match.when("memory", () =>
       Bool.match(knobs.retention === true, { onTrue: () => ({
           retention: true,
@@ -350,7 +377,7 @@ export const startServer = Effect.fn("scenarios.startServer")(function* (built: 
   const starts = yield* Ref.make(0)
   const entries = yield* Ref.make(0)
 
-  const request = (method: "GET" | "POST", route: string, body: Option.Option<Schema.Json>, directory = places.project) =>
+  const request = (method: "GET" | "POST", route: string, body: Option.Option<Schema.Json>, directory: string = places.project) =>
     Effect.gen(function* () {
       const base = HttpClientRequest.make(method)(`http://127.0.0.1:${port}${route}`).pipe(
         HttpClientRequest.setHeaders({ authorization: auth, "x-opencode-directory": encodeURIComponent(directory), "content-type": "application/json" }),
@@ -415,6 +442,7 @@ export const startServer = Effect.fn("scenarios.startServer")(function* (built: 
   const server: Server = {
     project: places.project,
     home: places.home,
+    ledgerDir: places.root,
     tree: built.tree,
     entries: yield* Ref.get(entries),
     logs: readLogs(places).pipe(Effect.provideService(FileSystem.FileSystem, fs)),
@@ -424,6 +452,17 @@ export const startServer = Effect.fn("scenarios.startServer")(function* (built: 
     get: (route) => request("GET", route, Option.none()),
     getIn: (route, directory) => request("GET", route, Option.none(), directory),
     post: (route, body) => request("POST", route, Option.some(body)),
+    postAt: (directory, route, body) => request("POST", route, Option.some(body), directory),
+    kill: (signal) =>
+      Effect.gen(function* () {
+        const current = yield* Ref.get(live)
+        yield* Effect.forEach(Option.toArray(current), (each) =>
+          exec("kill", "/bin/kill", [`-${signal}`, String(each.pid)], { cwd: places.root, env: {} }).pipe(
+            Effect.andThen(exec("kill", "/bin/kill", ["-0", String(each.pid)], { cwd: places.root, env: {} }).pipe(Effect.flip, Effect.retry({ schedule: Schedule.spaced("100 millis"), times: 200 }))),
+            Effect.asVoid,
+            Effect.mapError(() => new ScenarioFailed({ step: "kill", reason: `the server ${each.pid} did not exit on SIG${signal}` })),
+          ), { discard: true })
+      }).pipe(Effect.provideService(FileSystem.FileSystem, fs), Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)),
     requests: scripted.requests,
   }
   return server

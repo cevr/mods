@@ -14,6 +14,7 @@
 import { Deferred, Effect, Schedule, Stream } from "effect"
 import { cpSync, readFileSync, writeFileSync } from "node:fs"
 import { Llm, OpenCodeDriver } from "./test-driver.ts"
+import { inLedgerProject, ledgerOptions } from "../tests/ledger.ts"
 
 const root = process.cwd()
 const out = process.env.SCENARIO_OUT ?? "out"
@@ -34,7 +35,7 @@ export default OpenCodeDriver.use(
       autoupdate: false,
       username: "Demo",
       // Orchestrate runs the untyped call as its worker role. A Wednesday afternoon, so the Sabbath never stops it.
-      plugins: [{ package: `${root}/cmd/orchestrate`, options: { now: "2026-11-04T15:00:00Z", log: `${out}/agents.jsonl` } }],
+      plugins: [{ package: `${root}/cmd/orchestrate`, options: { now: "2026-11-04T15:00:00Z", ...ledgerOptions(out) } }],
     },
     tuiConfig: {
       animations: false,
@@ -50,8 +51,10 @@ export default OpenCodeDriver.use(
       files: { ".opencode/themes/prime.json": readFileSync(`${root}/themes/prime.json`, "utf8") },
     },
   },
-  ({ ui, llm, artifacts }) =>
+  ({ ui, llm, artifacts, directory }) =>
     Effect.gen(function* () {
+      // The scenario's project: its directory given an origin, registered on the scratch ledger (no project, no rows).
+      yield* inLedgerProject(out, directory)
       const end = yield* Deferred.make<void>()
       const hold = Stream.fromEffect(Deferred.await(end)).pipe(Stream.drain)
       yield* llm.serve((req) => {

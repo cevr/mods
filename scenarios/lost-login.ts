@@ -11,6 +11,7 @@ import { Effect, Schedule, Stream } from "effect"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { Llm, OpenCodeDriver } from "./test-driver.ts"
+import { inLedgerProject, ledgerOptions } from "../tests/ledger.ts"
 import { fakeAccount, startFakeAnthropic, type FakeTokenAnswer } from "../tests/fake-anthropic.ts"
 import { stamp } from "../tests/hang-guard.ts"
 
@@ -64,7 +65,7 @@ export default OpenCodeDriver.use({
   opencode: { dev: process.env.OPENCODE_DEV! },
   config: { plugins: [
     { package: `${root}/cmd/pool`, options: { sweepMinutes: 0, sources: [{ kind: "store", dir: store, tokenURL: `${fake.url}/v1/oauth/token` }] } },
-    { package: `${root}/cmd/status`, options: { log: `${out}/agents.jsonl` } },
+    { package: `${root}/cmd/status`, options: { ...ledgerOptions(out) } },
   ] },
   tuiConfig: { animations: false, tabs: { mode: "off" }, plugins: [`${root}/cmd/status`] },
   tui: { viewport: { cols: 144, rows: 60 } },
@@ -72,7 +73,9 @@ export default OpenCodeDriver.use({
     ".opencode/plugins/fixture/package.json": JSON.stringify({ name: "fixture-lost-login", type: "module", exports: { "./server": "./server.ts" } }),
     ".opencode/plugins/fixture/server.ts": fixture,
   } },
-}, ({ ui, llm }) => Effect.gen(function* () {
+}, ({ ui, llm, directory }) => Effect.gen(function* () {
+  // The scenario's project: its directory given an origin, registered on the scratch ledger (no project, no rows).
+  yield* inLedgerProject(out, directory)
   yield* llm.serve((request) =>
     JSON.stringify(request).includes("You name conversations")
       ? Stream.make(Llm.text("Lost login"), Llm.finish())

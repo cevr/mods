@@ -22,6 +22,7 @@
 import { Deferred, Effect, Schedule, Stream } from "effect"
 import { readFileSync, writeFileSync } from "node:fs"
 import { Llm, OpenCodeDriver } from "./test-driver.ts"
+import { inLedgerProject, ledgerOptions } from "../tests/ledger.ts"
 
 const root = process.cwd()
 const out = process.env.SCENARIO_OUT ?? "out"
@@ -57,8 +58,8 @@ export default OpenCodeDriver.use(
       },
       plugins: [
         // A Wednesday afternoon, so the Sabbath never holds a start.
-        { package: `${root}/cmd/orchestrate`, options: { now: "2026-11-04T15:00:00Z", log: `${out}/${label}-agents.jsonl` } },
-        { package: `${root}/cmd/status`, options: { log: `${out}/${label}-agents.jsonl` } },
+        { package: `${root}/cmd/orchestrate`, options: { now: "2026-11-04T15:00:00Z", ...ledgerOptions(`${out}/${label}`) } },
+        { package: `${root}/cmd/status`, options: { ...ledgerOptions(`${out}/${label}`) } },
         { package: `${root}/cmd/queue`, options: { dir: `${out}/${label}-queues` } },
       ],
     },
@@ -79,8 +80,10 @@ export default OpenCodeDriver.use(
       },
     },
   },
-  ({ ui, llm }) =>
+  ({ ui, llm, directory }) =>
     Effect.gen(function* () {
+      // The scenario's project: its directory given an origin, registered on the scratch ledger (no project, no rows).
+      yield* inLedgerProject(`${out}/${label}`, directory)
       const finished = yield* Deferred.make<void>()
       const requests: Array<string> = []
       yield* llm.serve((request) => {

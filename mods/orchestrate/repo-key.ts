@@ -11,6 +11,21 @@ const OUTSIDE = /[^a-z0-9._-]+/g
 const EDGES = /^-+|-+$/g
 
 /**
+ * The name of the repository at origin `url`: its last path segment, a trailing `.git` removed
+ * (`git@github.com:cevr/dotfiles.git` and `/srv/git/dotfiles` both give `dotfiles`). None for a URL that leaves nothing.
+ */
+export const nameOfOrigin = (url: string): Option.Option<string> =>
+  Option.liftPredicate(
+    url
+      .trim()
+      .replace(/\/+$/, "")
+      .replace(/\.git$/, "")
+      .split(/[/:]/)
+      .at(-1) ?? "",
+    (name) => name !== "",
+  )
+
+/**
  * The key of the repository at origin `url`: lower-cased, its scheme, user, port and a trailing `.git` removed, every
  * run of characters outside `[a-z0-9._-]` made one `-` (`https://github.com/cevr/dotfiles.git` and
  * `git@github.com:cevr/dotfiles.git` both give `github.com-cevr-dotfiles`). None for a URL that leaves nothing.

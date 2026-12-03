@@ -12,14 +12,17 @@
 // The lanes' work is committed by the scenario itself; each agent runs the scripted model, held working on a shell
 // that waits for the scenario's release file, then says its hand-back line.
 import { Clock, Effect, FileSystem, Option, Schema } from "effect"
-import { laneNote, lanePathOf } from "../../mods/orchestrate/tools.ts"
-import { recordOf } from "../../decider/dock-record.ts"
+import { batchUnitsOf, headMatches, laneNote, lanePathOf } from "../../mods/orchestrate/tools.ts"
+import { numberAt } from "../../mods/orchestrate/ledger-store.ts"
+import { decodeDockUnits, DOCK, type DockUnits, landsOf, recordOf, unavailableOf } from "../../decider/dock-record.ts"
+import { LEDGER_BINARY, ledgerProject, ledgerQuery, ledgerSessions, ledgerStoreIn, ledgerUnits } from "../../tests/ledger.ts"
 import { shownUnits, textOf, unitColumns, unitLine, unitsOf } from "../../mods/prime/units.ts"
 import { read, type Reads, type SessionInfo } from "../../mods/subagents/opencode/view.ts"
 import { subagents } from "../../mods/subagents/subagent-row.ts"
 import { cell, context, followed, keptOf, kernelCall, printed, prompt, quote, session, until } from "../runner/drive.ts"
+import { age, DAY_MS, exists, linesOf, storeOf } from "./session-retention.ts"
 import { outcomeOf, type Scenario, ScenarioFailed, Scratch } from "../runner/scenario.ts"
-import { exec, type Server, SIM_OPUS } from "../runner/server.ts"
+import { exec, MISSING_LEDGER_BINARY, type Server, SIM_OPUS } from "../runner/server.ts"
 import type { ChildProcessSpawner } from "effect/process"
 
 const COVERS = ["mods/orchestrate/", "cmd/orchestrate/", "mods/prime/units.ts", "mods/prime/tui/live.tsx", "decider/dock-record.ts", "mods/kernel/operations.ts", "mods/subagents/", "scenarios/kept/verify-machine.ts"]
@@ -89,12 +92,16 @@ const machineOf = (name: string) =>
     const server = yield* scratch.server
     const env = gitEnv(server.home)
     const git = (cwd: string, args: ReadonlyArray<string>) => Effect.map(exec("git", "git", args, { cwd, env }), (out) => out.trim())
-    const origin = `${server.home}/origin.git`
+    // The ledger's project `project` is registered on the scratch store for this origin, as the owner registers one: the
+    // binary resolves the checkout (and every work lane of it) to it from its origin; the plugin never names it.
+    const origin = `${server.home}/project.git`
     const remotes = yield* git(server.project, ["remote"])
     if (!remotes.split("\n").includes("origin")) {
       yield* fs.writeFileString(`${server.project}/.git/info/exclude`, "tmp/\n.work/\n", { flag: "a" }).pipe(Effect.mapError((cause) => new ScenarioFailed({ step: "exclude", reason: String(cause) })))
       yield* git(server.home, ["clone", "-q", "--bare", server.project, origin])
       yield* git(server.project, ["remote", "add", "origin", origin])
+      const unregistered = ledgerProject(ledgerStoreIn(server.ledgerDir), REPO, LEDGER_BINARY, origin)
+      if (Option.isSome(unregistered)) return yield* new ScenarioFailed({ step: "project", reason: unregistered.value })
       yield* git(server.project, ["fetch", "-q", "origin"])
       yield* git(server.project, ["remote", "set-head", "origin", "main"])
       yield* git(server.project, ["branch", "-q", "-u", "origin/main", "main"])
@@ -208,6 +215,8 @@ const batchOf = (said: string) =>
       name: file.split("/").at(-1)?.replace(/\.md$/, "") ?? "",
       base: /^Base: ([0-9a-f]{40})$/m.exec(text)?.[1] ?? "",
       head: /^Head: ([0-9a-f]{40})$/m.exec(text)?.[1] ?? "",
+      /** Each unit it lists, with the lane head it verifies. */
+      units: batchUnitsOf(text),
     }
   })
 
@@ -250,13 +259,51 @@ const dockOf = (m: Machine, opened: Opened = "open") =>
     }
     const read_ = read(reads, m.root)
     const rows = subagents(read_, m.root)
-    // The root's dock record, as the TUI reads it from the root session (mods/prime/tui/live.tsx).
+    // The root's dock record, as the TUI reads it from the root session, and the units the host's ledger holds, as the
+    // TUI reads them over the plugin's dock RPC (mods/prime/tui/live.tsx).
     const record = recordOf(Option.fromUndefinedOr(byId.get(m.root)))
-    const units = unitsOf(rows, record.lands, yield* Clock.currentTimeMillis, record.batches)
+    const ledger = yield* dockUnitsOf(m)
+    const units = unitsOf(rows, Option.match(ledger, { onNone: () => [], onSome: landsOf }), yield* Clock.currentTimeMillis, record.batches)
     const all = shownUnits(units, true)
     const cols = unitColumns(all, WIDTH)
     const line = (unit: (typeof all)[number]) => textOf(unitLine(unit, WIDTH, cols, Option.none())).trim()
-    return { live: shownUnits(units, false).map(line), all: all.map(line) }
+    return { live: shownUnits(units, false).map(line), all: all.map(line), ledger: Option.flatMap(ledger, unavailableOf) }
+  })
+
+const DockAnswer = Schema.fromJsonString(Schema.Struct({ output: Schema.Unknown }))
+/** The plugin's dock RPC answer for the root, as the TUI reads it (mods/prime/opencode/dock.ts); none when it does not answer. */
+const dockUnitsOf = (m: Machine): Effect.Effect<Option.Option<DockUnits>> =>
+  m.server.post(`/api/rpc/${DOCK.id}/units`, { input: { sessionID: m.root } }).pipe(
+    Effect.flatMap(Schema.decodeUnknownEffect(DockAnswer)),
+    Effect.map((answer) => decodeDockUnits(answer.output)),
+    Effect.orElseSucceed(() => Option.none<DockUnits>()),
+  )
+
+/** The project the ledger's rows carry: the one registered for the project's origin (machineOf). */
+const REPO = "project"
+
+/**
+ * The ledger after u landed (law (i)): the scratch store, read through the binary's own `query` as any reader does,
+ * holds u landed at the head its accepted batch verified, its two verify receipts (changes, then accepted), and the
+ * root's four sessions on it with their roles, rounds and verdicts.
+ */
+const ledgerLanded = (m: Machine, unitHead: string, pushed: string) =>
+  Effect.gen(function* () {
+    const dir = m.server.ledgerDir
+    const read = Effect.sync(() => ledgerUnits(dir, REPO).filter((unit) => unit.id === "u"))
+    const seen = yield* until(read, (units) => units.some((unit) => unit.status === "landed"), 30_000)
+    const landedRight = seen.value.some((unit) => unit.status === "landed" && Option.exists(unit.landed, (commit) => headMatches(commit, pushed)) && Option.exists(unit.head, (head) => headMatches(head, unitHead)))
+    const receipts = ledgerQuery(dir, "SELECT exit_code FROM receipts WHERE unit_id = 'u' ORDER BY seq_order").rows.flatMap((row) => Option.toArray(numberAt(row, 0)))
+    // A verifier's session names its batch as its unit: read as `batch`, the batch's name changing every run.
+    const sessions = ledgerSessions(dir)
+      .filter((row) => Option.contains(row.parent, m.root) && Option.isSome(row.role))
+      .map((row) => [row.role, row.unit, row.round, row.verdict].map((field) => Option.getOrElse(Option.map(field, String), () => "-")).join(" ").replace(/ batch-\S+/, " batch"))
+    const units = seen.value.map((each) => `${each.run}/${each.id} ${each.status} phase ${each.phase} r${each.round} head ${Option.getOrElse(each.head, () => "-")} landed ${Option.getOrElse(each.landed, () => "-")}`)
+    const sessionsRight = sessions.join(" / ") === ["implementor u 1 ready", "verifier batch 1 changes", "implementor u 2 ready", "verifier batch 1 accepted"].join(" / ")
+    return [
+      seen.held && landedRight && receipts.join(",") === "1,0" && sessionsRight,
+      `the ledger holds u landed at its verified head (${unitHead.slice(0, 10)}, pushed ${pushed.slice(0, 10)}): units [${units.join(" / ")}]; verify receipts' exits [${receipts.join(",")}]; the root's sessions [${sessions.join(" / ")}]`,
+    ] as const
   })
 
 /** The row of `unit` among `lines`. */
@@ -363,6 +410,7 @@ export const verifyDock: Scenario = {
     checks.push([pushed === b2.head, `land pushes exactly the batch's Head: (origin main ${pushed.slice(0, 10)}, Head: ${b2.head.slice(0, 10)}; ${landed.slice(0, 160)})`])
     yield* frame("after the cut land ends (all units)", ["u"], "landed", true)
     checks.push(yield* reopenedCheck(m, "after a cut land"))
+    checks.push(yield* ledgerLanded(m, Option.getOrElse(Option.map(Option.fromUndefinedOr(b2.units.find((each) => each.unit === "u")), (each) => each.head), () => b2.head), pushed))
     // A batch of two units: both rows read verify while its verifier works, and no row is named for the batch.
     const v = yield* lane(m, "v")
     const w = yield* lane(m, "w")
@@ -449,5 +497,255 @@ export const verifyOrigin: Scenario = {
     yield* check(landY.startsWith("ERR") && /verify/.test(landY) && afterY === later, `a land after origin's main moved past the candidate's base refuses naming verify, origin main stays ${later.slice(0, 10)} (now ${afterY.slice(0, 10)}; ${landY.slice(0, 200)})`)
     notes.push(`batch x: Base ${bx.base} Head ${bx.head}; batch y: Base ${by.base} Head ${by.head}`)
     return outcomeOf(checks, [...notes, ...m.timings.map((line) => `timing ${line}`)])
+  }),
+}
+
+/**
+ * ledger-missing (law (ii)): with the `orchestrate` binary set to a path with none, a unit's lane, its implementor's
+ * start and hand-back and its move still run as with one; the root's status says `ledger unavailable: <why>` once,
+ * its next status not again; the dock still shows the unit's row, with the one line saying why. The server then
+ * starts again with the host's binary.
+ */
+export const ledgerMissing: Scenario = {
+  name: "ledger-missing",
+  covers: ["mods/orchestrate/process/ledger-store.ts", "mods/orchestrate/ledger/", "cmd/orchestrate/server.ts", "mods/prime/tui/live.tsx", "decider/dock-record.ts", "scenarios/kept/verify-machine.ts"],
+  always: false,
+  server: true,
+  skills: [ORCHESTRATE_SKILL],
+  run: Effect.gen(function* () {
+    const m = yield* machineOf("missing")
+    const knobs = yield* m.server.knobs
+    const checks: Array<readonly [boolean, string]> = []
+    const missing = Effect.gen(function* () {
+      yield* m.server.restart({ ...knobs, ledger: "missing" })
+      const path = yield* lane(m, "z")
+      const held = yield* implementHeld(m, "z", path, 1)
+      yield* frameAt(m, ["z"], "implement")
+      yield* release(m, held.tag)
+      const moved = yield* waitLog(m, "z", /→ verify r1\b/, held.child)
+      checks.push([moved.held, "with no binary the implementor's hand-back still moves z to verify r1"])
+      const first = yield* orch(m, { action: "status" })
+      const second = yield* orch(m, { action: "status" })
+      const said = (text: string) => text.split("\n").filter((line) => line.startsWith("ledger unavailable: ")).length
+      checks.push([
+        said(first) === 1 && first.includes(MISSING_LEDGER_BINARY) && said(second) === 0,
+        `the root's status says the ledger is unavailable once (first status: ${said(first)} line(s), naming the path: ${first.includes(MISSING_LEDGER_BINARY)}; the next: ${said(second)})`,
+      ])
+      const dock = yield* dockOf(m)
+      checks.push([
+        Option.exists(dock.ledger, (line) => line.startsWith("ledger unavailable: ")) && dock.all.some((row) => row.startsWith("z ")),
+        `the dock shows z's row and the ledger's line: [${dock.all.join(" / ")}] ${Option.getOrElse(dock.ledger, () => "(no line)")}`,
+      ])
+    })
+    yield* missing.pipe(Effect.ensuring(Effect.ignore(m.server.restart(knobs))))
+    return outcomeOf(checks, m.timings.map((line) => `timing ${line}`))
+  }),
+}
+
+/**
+ * A kept session start as the plugin's journal holds it (process/ledger-journal.ts `Kept`, JSON): seeds a journal the
+ * next start reads. Written out, not encoded here: the runner's own copy of effect does not encode a number through
+ * `toCodecJson` (it asks for "Infinity" | "-Infinity" | "NaN"), where the plugin's does.
+ */
+const keptLine = (id: string, session: string, cwd: string) =>
+  `{"k":"kept","id":"${id}","cwd":"${cwd}","write":{"_tag":"SessionReport","commandId":"${id}","session":"${session}","rev":1,"fields":{"started":"2026-12-03T10:00:00.000Z"}}}`
+
+/** `n` workers started at once from one cell, each held until `release` is written: their starts' writes come together. */
+const startManyHeld = (m: Machine, n: number, release: string) =>
+  Effect.gen(function* () {
+    const hold = `verify: call kernel ${quote({ code: `while (!(await Bun.file(${quote(release)}).exists())) await Bun.sleep(200); console.log("released")` })}`
+    const specs = Array.from({ length: n }, (_, k) => ({ agent: "implementor", model: "sim/sim-model", description: `implementor many${k} r1`, prompt: `${hold}\nverify: say implementor many${k} r1: ready`, background: true }))
+    m.marks.n += 1
+    const mark = `MANY${m.marks.n}`
+    yield* cell(m.server, m.root, printed(mark, `Promise.all(${quote(specs)}.map((spec) => tools.subagent(spec))).then((handles) => handles.length)`), mark, 180_000)
+  })
+
+/** Waits (up to 60 s) until session `id` is idle: its turn ended, so no next start resumes it as running. */
+const idleOf = (m: Machine, id: string) =>
+  until(m.server.get(`/api/session/${id}`), (text) => Number(/"idle":(\d+)/.exec(text)?.slice(1).join("")) >= Number(/"busy":(\d+)/.exec(text)?.slice(1).join("")), 60_000)
+
+/** The store's files made read only (`0o444`) or writable again, as a fault of the store comes and goes. */
+const storeMode = (m: Machine, to: number) =>
+  Effect.flatMap(FileSystem.FileSystem, (fs) => {
+    const store = ledgerStoreIn(m.server.ledgerDir)
+    return Effect.forEach([store, `${store}-shm`, `${store}-wal`], (file) => Effect.ignore(fs.chmod(file, to)), { discard: true })
+  })
+/** How many of the root's status lines are the ledger's and name `part`. */
+const saidLedger = (text: string, part: string) => text.split("\n").filter((line) => line.startsWith("ledger unavailable: ") && line.includes(part)).length
+const ledgerLines = (text: string) => text.split("\n").filter((line) => line.startsWith("ledger unavailable: ")).join(" / ") || "(no ledger line)"
+
+/**
+ * A journal that cannot be written, as the status a session reads tells it, over the real binary on the scratch store,
+ * the store refusing writes (read only): in both shapes (a directory at its path; its file absent in a read-only
+ * folder) a child's start keeps its write in memory only, and the root's status names the journal and why, once,
+ * whatever the store's own cause.
+ */
+export const ledgerJournalUnwritable: Scenario = {
+  name: "ledger-journal-unwritable",
+  covers: ["mods/orchestrate/process/ledger-store.ts", "mods/orchestrate/process/ledger-journal.ts", "mods/orchestrate/ledger-notice.ts", "cmd/orchestrate/server.ts", "scenarios/kept/verify-machine.ts"],
+  always: false,
+  server: true,
+  skills: [ORCHESTRATE_SKILL],
+  run: Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const m = yield* machineOf("journal")
+    const knobs = yield* m.server.knobs
+    const checks: Array<readonly [boolean, string]> = []
+    const unwritable = [
+      { kind: "a directory at its path", journal: `${m.server.ledgerDir}/journal-dir`, make: fs.makeDirectory(`${m.server.ledgerDir}/journal-dir`, { recursive: true }) },
+      { kind: "a read-only folder, the file absent", journal: `${m.server.ledgerDir}/journal-ro/ledger-journal.jsonl`, make: fs.makeDirectory(`${m.server.ledgerDir}/journal-ro`, { recursive: true }).pipe(Effect.andThen(fs.chmod(`${m.server.ledgerDir}/journal-ro`, 0o555))) },
+    ]
+    const cases = Effect.gen(function* () {
+      for (const [n, each] of unwritable.entries()) {
+        yield* Effect.orDie(each.make)
+        yield* m.server.restart({ ...knobs, ledgerJournal: each.journal })
+        yield* storeMode(m, 0o444)
+        const tag = `journal-${n}`
+        const child = yield* startHeld(m, "implementor", "sim/sim-model", `implementor journal${n} r1`, releaseFile(m, tag), `implementor journal${n} r1: ready`)
+        const first = yield* orch(m, { action: "status" })
+        const second = yield* orch(m, { action: "status" })
+        const clause = `; its journal ${each.journal} cannot be written: `
+        checks.push([
+          saidLedger(first, clause) === 1 && saidLedger(second, clause) === 0,
+          `journal unwritable (${each.kind}): the root's status names it once (first status: ${saidLedger(first, clause)} line(s), the next: ${saidLedger(second, clause)}): ${ledgerLines(first)}`,
+        ])
+        yield* release(m, tag)
+        yield* idleOf(m, child)
+        yield* storeMode(m, 0o644)
+      }
+    })
+    yield* cases.pipe(Effect.ensuring(Effect.ignore(storeMode(m, 0o644).pipe(Effect.andThen(m.server.restart(knobs))))))
+    return outcomeOf(checks, m.timings.map((line) => `timing ${line}`))
+  }),
+}
+
+/**
+ * A start that reads back a journal past the cap (`seeds` kept writes), as the root's status and the server's log tell
+ * it, the store refusing writes until the status is read: one line at the first drop, the status's cap clause once
+ * while drops happen, and once the store takes writes again one count line naming exactly the writes dropped.
+ */
+const ledgerJournalCap = (seeds: number): Scenario => ({
+  name: `ledger-journal-cap-${seeds}`,
+  covers: ["mods/orchestrate/process/ledger-store.ts", "mods/orchestrate/process/ledger-journal.ts", "mods/orchestrate/ledger-notice.ts", "cmd/orchestrate/server.ts", "scenarios/kept/verify-machine.ts"],
+  always: false,
+  server: true,
+  skills: [ORCHESTRATE_SKILL],
+  run: Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const m = yield* machineOf("journal")
+    const knobs = yield* m.server.knobs
+    const checks: Array<readonly [boolean, string]> = []
+    const logLines = (pattern: RegExp) => Effect.map(m.server.logs, (text) => text.split("\n").filter((line) => pattern.test(line)))
+    const cap = Effect.gen(function* () {
+      const journal = `${m.server.ledgerDir}/journal-${seeds}.jsonl`
+      const lines = Array.from({ length: seeds }, (_, n) => keptLine(`session:ses_seed${seeds}_${n}:1:seed`, `ses_seed${seeds}_${n}`, m.server.project))
+      yield* Effect.orDie(fs.writeFileString(journal, `${lines.join("\n")}\n`))
+      const firstBefore = (yield* logLines(/past the journal's cap of 10000: the oldest are dropped/)).length
+      const countBefore = (yield* logLines(/kept ledger writes were dropped, the oldest past/)).length
+      yield* storeMode(m, 0o444)
+      yield* m.server.restart({ ...knobs, ledgerJournal: journal })
+      // Many writes at once past the cap: each write dropped (and counted) once, however they interleave.
+      yield* startManyHeld(m, 12, releaseFile(m, `many-${seeds}`))
+      const first = yield* orch(m, { action: "status" })
+      const second = yield* orch(m, { action: "status" })
+      const clause = "; the oldest kept writes are dropped past the journal's cap of 10000"
+      // The writes this start kept past the seeds: each one more over the cap.
+      const text = yield* fs.readFileString(journal).pipe(Effect.orElseSucceed(() => ""))
+      const extra = new Set([...text.matchAll(/"k":"kept","id":"([^"]+)"/g)].flatMap((match) => match.slice(1)).filter((id) => !id.includes(`ses_seed${seeds}_`))).size
+      yield* storeMode(m, 0o644)
+      yield* release(m, `many-${seeds}`)
+      const counted = yield* until(logLines(/kept ledger writes were dropped, the oldest past/), (found) => found.length > countBefore, 120_000)
+      const firsts = (yield* logLines(/past the journal's cap of 10000: the oldest are dropped/)).length - firstBefore
+      const total = counted.value.slice(countBefore).map((line) => Number(/(\d+) kept ledger writes were dropped/.exec(line)?.slice(1).join("")))
+      // The writes dropped: the distinct ids the journal marks dropped (it is not written again whole below 20 000 lines).
+      const marked = yield* fs.readFileString(journal).pipe(Effect.orElseSucceed(() => ""))
+      const expected = new Set([...marked.matchAll(/"k":"landed","id":"([^"]+)","dropped":true/g)].flatMap((match) => match.slice(1))).size
+      checks.push([
+        firsts === 1 && total.length === 1 && total[0] === expected && expected >= seeds + extra - 10_000,
+        `a start reading ${seeds} kept writes (${extra} kept after): one first-drop line (${firsts}) and one count of exactly the ${expected} writes the journal marks dropped (at least ${seeds + extra - 10_000}): [${total.join(", ")}]`,
+      ])
+      checks.push([
+        saidLedger(first, clause) === 1 && saidLedger(second, clause) === 0,
+        `past the cap (${seeds}): the root's status gives the cap clause once (first: ${saidLedger(first, clause)}, next: ${saidLedger(second, clause)}): ${ledgerLines(first)}`,
+      ])
+    })
+    yield* cap.pipe(Effect.ensuring(Effect.ignore(storeMode(m, 0o644).pipe(Effect.andThen(m.server.restart(knobs))))))
+    return outcomeOf(checks, m.timings.map((line) => `timing ${line}`))
+  }),
+})
+
+/** A start reading 11 005 kept writes (1 005 and more over), and one reading 12 000 (2 000 and more). */
+export const ledgerJournalCap11005 = ledgerJournalCap(11_005)
+export const ledgerJournalCap12000 = ledgerJournalCap(12_000)
+
+/**
+ * Retention while the ledger cannot be read, over the real binary on the scratch store with retention on (a pass every
+ * 2 s): a tree whose root started an orchestrate step and a plain tree, both quiet for 40 days. With the binary
+ * missing, too old (`ORCHESTRATE_OLD_BIN`) or the store unreadable, which sessions started a step is not known, so
+ * nothing is removed and each pass counts both trees as `ledger-unread` (the dry run too). Once the store reads
+ * again, the next index entry vouches as a healthy ledger's does: the plain tree goes, the step tree stays.
+ */
+export const ledgerRetention: Scenario = {
+  name: "ledger-retention",
+  covers: ["mods/orchestrate/ledger/step-log.ts", "mods/orchestrate/retention-index.ts", "cmd/orchestrate/server.ts", "mods/memory/", "scenarios/kept/verify-machine.ts"],
+  always: false,
+  server: true,
+  skills: [ORCHESTRATE_SKILL],
+  limitMinutes: 6,
+  run: Effect.gen(function* () {
+    const m = yield* machineOf("retention")
+    const knobs = yield* m.server.knobs
+    const checks: Array<readonly [boolean, string]> = []
+    const phases = Effect.gen(function* () {
+      // The step tree: a root that started an implementor's step, the child gone idle; the plain tree: a root alone.
+      const stepRoot = yield* session(m.server)
+      const child = yield* startHeld({ ...m, root: stepRoot }, "implementor", "sim/sim-model", "implementor kept r1", releaseFile(m, "kept"), "implementor kept r1: ready")
+      yield* release(m, "kept")
+      yield* idleOf(m, child)
+      yield* idleOf(m, stepRoot)
+      const plain = yield* session(m.server)
+      yield* prompt(m.server, plain, "verify: say PLAIN_SAID")
+      yield* until(context(m.server, plain), (text) => text.includes("PLAIN_SAID"), 60_000)
+      const store = yield* storeOf(m.server.home)
+      const old = (yield* Clock.currentTimeMillis) - 40 * DAY_MS
+      // Retention on, as the retention scenarios force it; the quiet after a start stands in for the shipped one, so a
+      // pass reads the entry the start writes, not the one the last run left.
+      const on = { ...knobs, retention: true, retentionStartQuietMs: 15_000 }
+      const present = () => Effect.all([exists(m.server, stepRoot), exists(m.server, child), exists(m.server, plain)])
+      const fs = yield* FileSystem.FileSystem
+      const ledgerStore = ledgerStoreIn(m.server.ledgerDir)
+      const unreadable = Effect.forEach([ledgerStore, `${ledgerStore}-shm`, `${ledgerStore}-wal`], (file) => Effect.ignore(fs.chmod(file, 0o000)), { discard: true })
+      // The trees are made 40 days quiet while the first fault's server is stopped.
+      const faults = [
+        { kind: "the binary missing", knobs: { ...on, ledger: "missing" as const }, before: Effect.asVoid(age(store, [stepRoot, child, plain], old)) },
+        { kind: "the binary too old", knobs: { ...on, ledger: "old" as const }, before: Effect.void },
+        { kind: "the store unreadable", knobs: on, before: unreadable },
+      ]
+      for (const fault of faults) {
+        const before = linesOf(yield* m.server.logs).length
+        yield* m.server.restart(fault.knobs, fault.before)
+        const counted = yield* until(m.server.logs, (logs) => linesOf(logs).slice(before).some((row) => (row[5] ?? 0) >= 2), 90_000)
+        const rows = linesOf(counted.value).slice(before)
+        const kept = yield* present()
+        checks.push([
+          counted.held && kept.every(Boolean) && rows.every((row) => (row[0] ?? 0) === 0),
+          `${fault.kind}: nothing removed and a pass counts both trees ledger-unread (step root, child, plain present: ${kept.join(", ")}; passes [removed, ledger-unread]: ${rows.map((row) => `${row[0]}/${row[5]}`).join(" ")})`,
+        ])
+      }
+      // The dry run says it too, while the store does not read.
+      const asker = yield* session(m.server)
+      const dry = Option.getOrElse(yield* cell(m.server, asker, printed("DRY", "tools.sessions_retention({}).then((r) => JSON.stringify(r))"), "DRY"), () => "none")
+      checks.push([/ledger-unread [2-9]/.test(dry), `the dry run counts the trees ledger-unread: ${(/ledger-unread [^.]*/.exec(dry) ?? ["(none)"])[0].slice(0, 160)}`])
+      // The store reads again, no restart: the plain tree goes and the step tree stays.
+      yield* storeMode(m, 0o644)
+      const gone = yield* until(exists(m.server, plain), (found) => !found, 150_000)
+      const stayed = yield* Effect.all([exists(m.server, stepRoot), exists(m.server, child)])
+      checks.push([
+        gone.held && stayed.every(Boolean),
+        `the store reads again: the plain tree goes (${gone.held}) and the step tree stays (root, child: ${stayed.join(", ")})`,
+      ])
+    })
+    yield* phases.pipe(Effect.ensuring(Effect.ignore(storeMode(m, 0o644).pipe(Effect.andThen(m.server.restart(knobs))))))
+    return outcomeOf(checks, m.timings.map((line) => `timing ${line}`))
   }),
 }

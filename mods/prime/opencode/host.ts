@@ -15,6 +15,7 @@ import type { Starting } from "../starting.ts"
 import { updateAvailable, type UpstreamReading } from "../update.ts"
 import { contextUsage, effectiveWindow } from "../usage.ts"
 import type { asks } from "./asks.ts"
+import { readDock } from "./dock.ts"
 import { killJob, readJobs } from "./jobs.ts"
 import { readPaneAgents } from "./pane-agent.ts"
 import { pendingLeader } from "../pending.ts"
@@ -110,6 +111,7 @@ export function host(
     interrupt: (sessionID) => void context.client.session.interrupt({ sessionID }).catch(() => {}),
     cancelWake: (sessionID, id) => cancelWake(context, sessionID, id),
     jobs: (sessionID) => readJobs(context, sessionID),
+    dock: (sessionID) => readDock(context, sessionID),
     killJob: (sessionID, id) => killJob(context, sessionID, id),
     showDetail: (title, message) => void context.ui.dialog.alert({ title, message }),
     notify: (message, tone) => context.ui.toast.show({ message, variant: tone }),

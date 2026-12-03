@@ -25,6 +25,7 @@ import { ownedForkFixture } from "./owned.ts"
 import { externalInput, readScratchFileSync } from "./read-path.ts"
 import { keptScratch } from "./scratch.ts"
 import { hangGuard, stamp, watchdog } from "./hang-guard.ts"
+import { ledgerOptions } from "./ledger.ts"
 
 const fork = process.env.OPENCODE_DEV
 const ready = Boolean(fork)
@@ -194,7 +195,7 @@ describe.skipIf(!ready)("the fleet across two real OpenCode servers (real report
           plugins: [
             {
               package: join(ROOT, "cmd/orchestrate"),
-              options: { log: join(root, "agents.jsonl"), now: "2026-11-04T15:00:00Z", codex: false },
+              options: { ...ledgerOptions(root), now: "2026-11-04T15:00:00Z", codex: false },
             },
             { package: poolPlugin, options: { sweepMinutes: 0, fleet: { host: "host-a" } } },
           ],

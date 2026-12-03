@@ -7,7 +7,7 @@ import { env as processEnv, spawnSync, write } from "bun"
 import { Effect } from "effect"
 import { effectTest } from "../../../sim-tui/effect-test.ts"
 import { MainLine } from "../service.ts"
-import { gitInit } from "../../../tests/git-repo.ts"
+import { gitClone, gitInit } from "../../../tests/git-repo.ts"
 import { hangGuard } from "../../../tests/hang-guard.ts"
 import { scratch } from "../../../tests/scratch.ts"
 import { mainLineLaws } from "../laws.ts"
@@ -84,7 +84,7 @@ describe("git's MainLine.mergeCandidate", () => {
       const makeLane = (name: string, branch: string, file: string, content: string) =>
         Effect.gen(function* () {
           const dir = `${held.path}/${name}`
-          spawnSync(["git", "clone", "-q", baseRepo, dir], { env: ENV, stdin: "ignore", stdout: "ignore", stderr: "ignore" })
+          gitClone(baseRepo, dir, ["-q"], ENV)
           git(dir, ["checkout", "-q", "-b", branch])
           yield* Effect.promise(() => write(`${dir}/${file}`, content, { createPath: true }))
           git(dir, ["add", file])
@@ -95,7 +95,7 @@ describe("git's MainLine.mergeCandidate", () => {
       const laneA = yield* makeLane("lane-a", "feat/a", "a.txt", "from a\n")
       const laneB = yield* makeLane("lane-b", "feat/b", "b.txt", "from b\n")
       const verifyOk = `${held.path}/verify-ok`
-      spawnSync(["git", "clone", "-q", baseRepo, verifyOk], { env: ENV, stdin: "ignore", stdout: "ignore", stderr: "ignore" })
+      gitClone(baseRepo, verifyOk, ["-q"], ENV)
       git(verifyOk, ["checkout", "-q", "--detach", baseSha])
 
       const main = yield* MainLine
@@ -112,14 +112,14 @@ describe("git's MainLine.mergeCandidate", () => {
       expect(git(laneA.path, ["rev-parse", "HEAD"])).toBe(mergedHead)
       // One lane over its base fast-forwards: the candidate is the lane head itself, the commit its land pushes.
       const verifyOne = `${held.path}/verify-one`
-      spawnSync(["git", "clone", "-q", baseRepo, verifyOne], { env: ENV, stdin: "ignore", stdout: "ignore", stderr: "ignore" })
+      gitClone(baseRepo, verifyOne, ["-q"], ENV)
       git(verifyOne, ["checkout", "-q", "--detach", baseSha])
       expect(yield* main.mergeCandidate(verifyOne, baseSha, [{ unit: "b", path: laneB.path, head: laneB.head, branch: laneB.branch }])).toBe(laneB.head)
 
       const laneC = yield* makeLane("lane-c", "feat/c", "shared.txt", "from c\n")
       const laneD = yield* makeLane("lane-d", "feat/d", "shared.txt", "from d\n")
       const verifyConflict = `${held.path}/verify-conflict`
-      spawnSync(["git", "clone", "-q", baseRepo, verifyConflict], { env: ENV, stdin: "ignore", stdout: "ignore", stderr: "ignore" })
+      gitClone(baseRepo, verifyConflict, ["-q"], ENV)
       git(verifyConflict, ["checkout", "-q", "--detach", baseSha])
 
       const conflict = yield* Effect.flip(

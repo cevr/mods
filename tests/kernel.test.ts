@@ -21,6 +21,7 @@ import { ATTACH_CELL, ATTACH_TASK, cells, DONE, HELLO, KERNEL_TASK, MEMORY_TASK,
 import { ownedCheckoutBun } from "./owned.ts"
 import { scratch as scratchDir } from "./scratch.ts"
 import { hangGuard } from "./hang-guard.ts"
+import { checkoutAt, LEDGER_BINARY, ledgerEvents, ledgerProject, ledgerSessions, ledgerStoreIn, projectRemote } from "./ledger.ts"
 
 const fork = process.env.OPENCODE_DEV
 if (!fork) console.warn("tests/kernel.test.ts: the OpenCode runs skip. Set OPENCODE_DEV to the fork.")
@@ -38,8 +39,14 @@ const run = async (
   const base = join(scratch, name)
   const home = join(base, "home")
   mkdirSync(home, { recursive: true })
+  // The run's work dir is a checkout of project "kernel-law", registered on its scratch store: the ledger keeps its sessions there.
+  if (spec.orchestrate) {
+    const unregistered = ledgerProject(ledgerStoreIn(base), "kernel-law")
+    expect(Option.getOrElse(unregistered, () => "")).toBe("")
+    checkoutAt(join(base, "work"), projectRemote("kernel-law"))
+  }
   const file = join(base, "spec.json")
-  writeFileSync(file, JSON.stringify({ ...spec, base, fork: resolve(fork!), plugin: join(ROOT, "cmd/kernel") } satisfies Spec))
+  writeFileSync(file, JSON.stringify({ ...spec, base, fork: resolve(fork!), plugin: join(ROOT, "cmd/kernel"), ledgerBinary: LEDGER_BINARY } satisfies Spec))
   const child = ownedCheckoutBun("tests/kernel/run.ts", {
     scratchArgs: [file],
     scratch: {
@@ -237,10 +244,9 @@ describe.skipIf(!fork)("in real OpenCode, on the scripted model", () => {
       const text = (cell!.state.content ?? []).map((part) => part.text ?? "").join("")
       expect(text).toMatch(/^refused: It is the Sabbath; agent work resumes at Oct 31, 2026, 6:\d{2}:\d{2} PM EDT/)
       expect(text).toContain("No agent starts now.")
-      // The guard logged the refused call under the kernel call's id.
-      const log = readFileSync(join(result.base, "agents.jsonl"), "utf8")
-      expect(log).toContain('"kind":"denied"')
-      expect(log).toContain('"tool":"subagent"')
+      // The guard wrote the refused call to the host's ledger (its scratch store), as a denied event naming the tool.
+      const denied = ledgerEvents(result.base).filter((event) => event.kind === "denied")
+      expect(denied.map((event) => event.summary).join("\n")).toContain("tool=subagent")
       // On a weekday the same cell starts the worker, which the guard logs.
       const weekday = await run("subagent-weekday", {
         task: SUBAGENT_TASK,
@@ -249,10 +255,11 @@ describe.skipIf(!fork)("in real OpenCode, on the scripted model", () => {
       })
       const [started] = toolParts(weekday.messages)
       expect((started!.state.content ?? []).map((part) => part.text ?? "").join("")).toBe("started")
-      const calls = readFileSync(join(weekday.base, "agents.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line) as { kind: string; agent?: string; status?: string })
-      expect(calls.filter((call) => call.kind === "call").map((call) => call.agent)).toEqual(["worker"])
-      // OpenCode runs every subagent in the background: the call ends as the worker starts, so it logs `running`.
-      expect(calls.filter((call) => call.kind === "done").map((call) => call.status)).toEqual(["running"])
+      const calls = ledgerSessions(weekday.base).filter((session) => Option.isSome(session.parent))
+      expect(calls.map((call) => Option.getOrUndefined(call.agent))).toEqual(["worker"])
+      // The call ends as the worker starts (OpenCode runs every subagent in the background); the worker's run answers on the
+      // scripted model before the parent's turn ends, and its end is the row's: ended, succeeded.
+      expect(calls.map((call) => [Option.isSome(call.ended), Option.getOrUndefined(call.outcome)])).toEqual([[true, "succeeded"]])
     },
     hangGuard("fork-turn"),
   )

@@ -1,8 +1,7 @@
-// The ledger's reading of the call log, its answered rule, and its lines.
+// The compaction ledger's answered rule and its lines (the root's calls are read from the host's ledger: ledger/step-log.ts).
 import { expect, test } from "bun:test"
 import { DateTime, Option } from "effect"
 import {
-  callsIn,
   childrenToRead,
   closed,
   ledgerText,
@@ -19,27 +18,6 @@ import { handBackOf } from "./unit-log.ts"
 
 const at = (second: number) => `2026-11-04T15:00:0${second}.000Z`
 const ms = (second: number) => DateTime.toEpochMillis(DateTime.makeUnsafe(at(second)))
-
-test("a new start's child comes from its done line; a follow-up names its child; another session's calls and a broken line are skipped", () => {
-  const text = [
-    `{"kind":"call","at":"${at(1)}","sessionID":"root","callID":"c1","agent":"implementor","description":"implementor alpha r1"}`,
-    `{"kind":"done","at":"${at(1)}","sessionID":"root","callID":"c1","child":"ses_a","status":"running"}`,
-    `{"kind":"call","at":"${at(2)}","sessionID":"other","callID":"c2","agent":"worker","child":"ses_x"}`,
-    "{ not json",
-    `{"kind":"call","at":"${at(5)}","sessionID":"root","callID":"c3","agent":"implementor","child":"ses_a","description":"implementor alpha r2"}`,
-    `{"kind":"latched","at":"${at(6)}","sessionID":"root","callID":"c4","agent":"verifier","child":"ses_v","description":"verifier beta r1"}`,
-  ].join("\n")
-  const calls = callsIn(text, "root")
-  expect(calls.children).toEqual([
-    { child: "ses_v", agent: "verifier", description: Option.some("verifier beta r1"), startedAt: ms(6), calledAt: ms(6) },
-    { child: "ses_a", agent: "implementor", description: Option.some("implementor alpha r1"), startedAt: ms(1), calledAt: ms(5) },
-  ])
-  expect([...calls.units]).toEqual([
-    ["alpha", ms(5)],
-    ["beta", ms(6)],
-  ])
-  expect(callsIn("", "root").children).toEqual([])
-})
 
 test("a hand-back waits on the root until a later call goes to its child or its unit; accepted, closed and plain answers never wait", () => {
   const child = { child: "ses_a", agent: "implementor", description: Option.none(), startedAt: 1_000, calledAt: 1_000 }

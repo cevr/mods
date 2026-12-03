@@ -23,7 +23,8 @@ export interface HeavyReading {
 }
 
 /** The roles whose prompts end with the footer: the agents that run heavy checks. */
-export type HeavyRole = "implementor" | "verifier"
+export const HEAVY_ROLES = ["implementor", "verifier"] as const
+export type HeavyRole = (typeof HEAVY_ROLES)[number]
 
 export const isHeavy = (agent: string): agent is HeavyRole => agent === "implementor" || agent === "verifier"
 

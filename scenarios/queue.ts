@@ -16,6 +16,7 @@
 import { Deferred, Effect, Schedule, Stream } from "effect"
 import { readFileSync, writeFileSync } from "node:fs"
 import { Llm, OpenCodeDriver } from "./test-driver.ts"
+import { inLedgerProject, ledgerOptions } from "../tests/ledger.ts"
 import { stamp } from "../tests/hang-guard.ts"
 import { DOCK_ROW } from "./queue-rows.ts"
 
@@ -62,7 +63,7 @@ type Entry = { readonly package: string; readonly options: Readonly<Record<strin
 const plugins: Array<Entry> = [
   { package: `${root}/cmd/queue`, options: { dir: `${out}/${label}-queues` } },
   // A Wednesday afternoon, so the Sabbath never stops the subagents.
-  { package: `${root}/cmd/orchestrate`, options: { now: "2026-11-04T15:00:00Z", log: `${out}/${label}-agents.jsonl` } },
+  { package: `${root}/cmd/orchestrate`, options: { now: "2026-11-04T15:00:00Z", ...ledgerOptions(`${out}/${label}`) } },
   // Prime and Queue read child state from Kernel even when the model calls the tools directly.
   { package: `${root}/cmd/kernel`, options: { codeOnly: via === "kernel" } },
 ]
@@ -80,8 +81,10 @@ export default OpenCodeDriver.use(
     tui: { viewport: { cols: 150, rows: 50 } },
     project: { git: true, files: { ".opencode/themes/prime.json": readFileSync(`${root}/themes/prime.json`, "utf8") } },
   },
-  ({ ui, llm, opencode }) =>
+  ({ ui, llm, opencode, directory }) =>
     Effect.gen(function* () {
+      // The scenario's project: its directory given an origin, registered on the scratch ledger (no project, no rows).
+      yield* inLedgerProject(`${out}/${label}`, directory)
       const release = yield* Deferred.make<void>()
       yield* llm.serve((request) => {
         const s = JSON.stringify(request)

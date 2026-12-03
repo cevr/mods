@@ -227,7 +227,7 @@ export const pathOf = (stateHome: Option.Option<string>, key: string) =>
   })
 
 /** What git prints for `args` in `checkout`, trimmed, when it exits 0 and prints something; else none. */
-const gitOut = (checkout: string, args: ReadonlyArray<string>) =>
+export const gitOut = (checkout: string, args: ReadonlyArray<string>) =>
   Effect.scoped(
     Effect.gen(function* () {
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
@@ -241,7 +241,7 @@ const gitOut = (checkout: string, args: ReadonlyArray<string>) =>
  * The checkout a workspace was made from, when `top` is laid out as `work` lays one (`<parent>/.work/<repo>/<name>`,
  * or Rift's older `<parent>/.rifts/<repo>/<name>`) and `<parent>/<repo>` is a git checkout; else `top` itself.
  */
-const baseOf = (top: string) =>
+export const baseOf = (top: string) =>
   Effect.gen(function* () {
     const path = yield* Path.Path
     const parts = top.split(path.sep)

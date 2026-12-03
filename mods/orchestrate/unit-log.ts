@@ -78,6 +78,8 @@ export interface HandBack {
   /** The step whose hand-back it is: the agent's, or for an agy worker the one its line names. */
   readonly role: Step
   readonly unit: string
+  /** The round its line names. */
+  readonly round: number
   readonly verdict: string
   readonly transition: Transition | undefined
   readonly file: string | undefined
@@ -112,7 +114,7 @@ export const handBackOf = (agent: string, text: string | undefined): HandBack | 
             : step === "implementor" && IMPLEMENTOR_DONE.has(verdict)
               ? move("verify")
               : undefined
-      return { role: step, unit, verdict, transition, file }
+      return { role: step, unit, round, verdict, transition, file }
     }),
   )
 }
