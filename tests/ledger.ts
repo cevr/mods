@@ -1,6 +1,7 @@
 // The host's ledger as a test or scenario names it: the `orchestrate` binary (`ORCHESTRATE_BIN`, else
 // ~/.local/bin/orchestrate) and a scratch store in the test's own directory. A test never opens the host's ledger: every
-// plugin it starts is given `ledgerOptions(<its scratch dir>)`, and the store is the one file there.
+// plugin it starts is given `ledgerOptions(<its scratch dir>)`, and the store is the one file there. Every call of the
+// binary here names its store (`--store`): one naming none opens, and migrates, the host's.
 import { env, spawnSync, which } from "bun"
 import { Effect, Option, Schema } from "effect"
 import { QueryAnswer, sessionRowsOf, sessionsSql, sessionsWhere, textAt, unitRowsOf, unitsSql } from "../mods/orchestrate/ledger-store.ts"
@@ -11,8 +12,12 @@ export const LEDGER_BINARY = Option.getOrElse(Option.fromUndefinedOr(env.ORCHEST
 /** Whether this host has the binary, runnable; a test that needs it skips, by name, without it. */
 export const hasLedgerBinary = (): boolean => Option.isSome(Option.fromNullishOr(which(LEDGER_BINARY)))
 
-/** Whether `binary` knows projects (schema 11): the plugin uses no older one, so a law that needs it skips without it. */
-export const ledgerKnowsProjects = (binary: string = LEDGER_BINARY): boolean => Option.isSome(Option.fromNullishOr(which(binary))) && spawnSync([binary, "project-resolve", "-h"]).exitCode === 0
+/**
+ * Whether `binary` knows projects (schema 11): the plugin uses no older one, so a law that needs it skips without it.
+ * Asked of a store in memory: the binary opens, and migrates, its default store on any call naming none, `-h` included.
+ */
+export const ledgerKnowsProjects = (binary: string = LEDGER_BINARY): boolean =>
+  Option.isSome(Option.fromNullishOr(which(binary))) && spawnSync([binary, "--store", ":memory:", "project-resolve", "-h"]).exitCode === 0
 
 /** The origin a test checkout of project `key` has: no real host, only a name the binary resolves. */
 export const projectRemote = (key: string): string => `https://example.invalid/${key}.git`

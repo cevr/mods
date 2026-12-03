@@ -5,7 +5,8 @@
 // and a read answers `LedgerUnavailable` with the reason. A binary that is missing, one too old for schema 8, or a
 // store it refuses (`incompatible sqlite user_version`) is the reason, tried again after `retryMs`.
 //
-// The store is the caller's: `--store <path>` when it names one, else the binary's default (one ledger per host).
+// The store is always named to the binary (`--store`): the caller's, else the host's one ledger where the binary keeps
+// it (`storeOf`). A call naming none would have the binary open, and migrate, its default store, `--help` included.
 // Under `bun test` (`NODE_ENV=test`) a ledger that names no store never starts a child: no test opens the host's.
 //
 // One child per server process (`shared`): every plugin and location that names the same binary and store reaches one
@@ -88,6 +89,22 @@ interface Child {
 
 const unavailable = (reason: string) => new LedgerUnavailable({ reason })
 
+/**
+ * The store a client opens, always named to the binary: the one its config names, else the host's one ledger where the
+ * binary keeps it (`$XDG_STATE_HOME/orchestrate/ledger.db`, else `~/.local/state/orchestrate/ledger.db`).
+ */
+export const storeOf = (store: Option.Option<string>) =>
+  Option.match(store, {
+    onSome: Effect.succeed,
+    onNone: () =>
+      Effect.gen(function* () {
+        const state = yield* EffectConfig.String("XDG_STATE_HOME").pipe(EffectConfig.withDefault(""), Effect.orElseSucceed(() => ""))
+        if (state !== "") return `${state}/orchestrate/ledger.db`
+        const home = yield* EffectConfig.String("HOME").pipe(EffectConfig.withDefault("."), Effect.orElseSucceed(() => "."))
+        return `${home}/.local/state/orchestrate/ledger.db`
+      }),
+  })
+
 /** The ledger at `config` as the checkout at `cwd` sees it, a client of its own. */
 export const layer = (config: Config, cwd: string) => Layer.effect(LedgerStore, Effect.map(client(config), (made) => at(made, cwd)))
 
@@ -114,7 +131,8 @@ export const client = (config: Config) =>
         const started = Effect.gen(function* () {
           // Its stdin: ended as the child's scope closes, so the child reads its end and exits before any kill.
           const outbox = yield* Queue.unbounded<string, Cause.Done>()
-          const args = ["mcp", ...Option.match(config.store, { onNone: () => [], onSome: (store) => ["--store", store] })]
+          // Always `--store`: the binary opens (and migrates) its default store on any call that names none.
+          const args = ["mcp", "--store", yield* storeOf(config.store)]
           const command = ChildProcess.make(config.binary, args, { extendEnv: true, stdin: Stream.fromQueue(outbox).pipe(Stream.encodeText), forceKillAfter: "1 second" })
           const process = yield* spawner.spawn(command).pipe(Effect.mapError((error) => unavailable(`no orchestrate binary runs at ${config.binary}: ${error.message}`)))
           yield* Effect.addFinalizer(() => Queue.end(outbox))
