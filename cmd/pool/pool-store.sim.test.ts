@@ -160,7 +160,9 @@ const otherRefresh = (
   next: (current: Option.Option<Omit<StoredOAuth, "accountId">>) => Option.Option<Tokens>,
   hold: Effect.Effect<void> = Effect.void,
 ) => {
+  // The memory double's lock is always there to take: it never fails.
   const take: Effect.Effect<Effect.Effect<void>> = bench.slots.files.tryLock(STORE).pipe(
+    Effect.orDie,
     Effect.flatMap(
       Option.match({
         onSome: (release) => Effect.succeed(release),

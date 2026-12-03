@@ -1,13 +1,13 @@
 // @reads all
 // @reads-reason subprocess reads at mods/update/filestore/stage.test.ts: expect(spawnSync(["/bin/sh", "-c", 'mkdir -p "$(dirname "$2")" && printf "%s" "$1" > "$2"', "sh
 import { describe, expect, test } from "bun:test"
-import { argv, env, spawnSync } from "bun"
+import { argv, env, listen, spawnSync } from "bun"
 import { Effect, Layer, Option, Schema } from "effect"
 import { gitInit } from "../../../tests/git-repo.ts"
 import { buildName } from "../builds.ts"
 import { EXIT_CODES, handoff } from "../model.ts"
 import * as HandoffMarkFile from "../process/mark.ts"
-import { alreadyLine, configPaths, installByHand, notInstalledLine, settingsFor, treeOptions } from "../process/install.ts"
+import { alreadyLine, configPaths, installByHand, notInstalledLine, settingsFor, stageOnlyLine, treeOptions } from "../process/install.ts"
 import { goodOf, parseRecord, promoted, proven, type Record, recordText, rolledBack } from "../record.ts"
 import { Builder, Builds, Configs, Records, Service, Source, UpdateFailed } from "../service.ts"
 import { buildsLock, files } from "../settings.ts"
@@ -372,4 +372,151 @@ describe("daily by hand on a from-scratch host", () => {
         (dir) => Effect.sync(() => void spawnSync(["/bin/sh", "-c", 'chmod -R u+w "$1" && rm -rf "$1"', "sh", dir])),
       ),
     ), hangGuard("process-fixture"))
+
+  test("first install, stage only, on a HOME with no logins: it exits 0 with the tree, the build and the launcher in place, no restart, no handoff, no health check and no request through the refusing proxy; a later run by hand installs as it does today", () => {
+    const refusing = refusingProxy()
+    return Effect.runPromise(
+      Effect.acquireUseRelease(
+        Effect.sync(() => ran(["realpath", ran(["mktemp", "-d", "-t", "update-by-hand"], "/").trim()], "/").trim()),
+        (dir) =>
+          Effect.gen(function* () {
+            const daily: Daily = yield* Effect.promise(() => import(DAILY))
+            const bun = Option.getOrElse(Option.fromNullishOr(argv.at(0)), () => "bun")
+            const path = Option.getOrElse(Option.fromNullishOr(env.PATH), () => "/usr/bin:/bin")
+            const home = `${dir}/home`
+            const repo = `${dir}/mods`
+            // The live checkout: one commit, then an edit that is not committed.
+            ran(["mkdir", "-p", `${repo}/scripts`, `${dir}/build`, home], dir)
+            put(`${repo}/package.json`, `{ "name": "scratch", "private": true }\n`)
+            put(`${repo}/scripts/daily.ts`, OVERLAY_DAILY)
+            put(`${repo}/x.txt`, "committed\n")
+            ran([bun, "install"], repo)
+            gitInit(repo, ["-q", "-b", "main"])
+            ran(["git", "add", "-A"], repo)
+            ran(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "scratch"], repo)
+            const commit = ran(["git", "rev-parse", "HEAD"], repo).trim()
+            put(`${repo}/x.txt`, "edited, not committed\n")
+            put(`${dir}/build/opencode`, "stand-in binary")
+
+            const settings = settingsFor({ host: "scratch-host", home, state: `${home}/.local/state`, checkout: repo, fork: `${dir}/fork`, bun, resident: `${home}/.local/state/opencode-prime/resident`, launcher: `${home}/.local/bin/opencode` })
+            const version = `2.3.0-prime.f0f0f0f0.${commit.slice(0, 8)}.tree`
+            // Every step the stage runs goes through a proxy that refuses and counts: a login, a provider or any other request would show.
+            const proxy = { PATH: path, HOME: home, HTTP_PROXY: refusing.url, HTTPS_PROXY: refusing.url, ALL_PROXY: refusing.url, http_proxy: refusing.url, https_proxy: refusing.url, all_proxy: refusing.url }
+            const trees = treeOptions(settings, proxy, home, 4242)
+            const share = trees.share
+            const effects: Array<string> = []
+            const lines: Array<string> = []
+            const staged: Array<string> = []
+
+            /** The handoff's systems: the real file stores and trees over the scratch host, the model's fake service and commands. */
+            const seams = Layer.mergeAll(
+              Layer.effect(
+                Records,
+                Effect.gen(function* () {
+                  const real = yield* Records
+                  return Records.of({ read: real.read, write: (next) => real.write(next).pipe(Effect.tap(() => Effect.sync(() => void effects.push(recordEffect(next))))) })
+                }),
+              ).pipe(Layer.provide(RecordFile.layer(settings, 4242))),
+              Layer.effect(
+                Builds,
+                Effect.gen(function* () {
+                  const real = yield* Builds
+                  return Builds.of({ ...real, prune: (read) => real.prune(read).pipe(Effect.tap(() => Effect.sync(() => void effects.push("prune")))) })
+                }),
+              ).pipe(Layer.provide(BuildsFile.layer(BuildsFile.optionsOf(share, buildsLock(home), process.platform)))),
+              ConfigFile.layer(configPaths(settings, home)),
+              treesLayer(trees),
+              RejectionFile.layer(files(settings).rejected),
+              NoticeFile.layer(settings.notice),
+              LogFile.layer(files(settings).log, settings.host),
+              HandoffMarkFile.layer(files(settings).mark, 4242),
+              Layer.succeed(
+                Service,
+                Service.of({
+                  restart: Effect.sync(() => void effects.push("restart")),
+                  read: Effect.succeed({ configured: [], listed: [], accounts: Option.some(1), providers: [], logins: [], placement: Option.none() }),
+                  logins: Effect.succeed([]),
+                  digest: Effect.succeed(Option.none()),
+                }),
+              ),
+              Layer.succeed(
+                Source,
+                Source.of({
+                  verified: Effect.die("a handoff reads no target"),
+                  fetch: () => Effect.die("a handoff fetches nothing"),
+                  commands: Effect.sync(() => void effects.push("commands")),
+                }),
+              ),
+              Layer.succeed(
+                Builder,
+                Builder.of({
+                  version: () => Effect.die("a handoff builds nothing"),
+                  stage: () => Effect.die("a handoff builds nothing"),
+                }),
+              ),
+            )
+
+            const byHand = (stageOnly: boolean) =>
+              installByHand({
+                stageOnly,
+                checkout: repo,
+                commit,
+                version,
+                trees,
+                record: settings.record,
+                stage: (tree) =>
+                  Effect.runPromise(
+                    Effect.sync(() => {
+                      effects.push(...["make tree"].filter(() => exists(`${tree}/config/opencode.json`)), "stage")
+                      stageBuild({ built: `${dir}/build/opencode`, share, version, record: settings.record, launcher: settings.launcher, resident: settings.resident, lock: buildsLock(home), dotfiles: commit, fork: "f0f0f0f0".repeat(5), pid: 4242 })
+                      staged.push(...Option.toArray(Option.flatMap(parseRecord(sh(`cat '${settings.record}'`).stdout.toString()), (record) => Option.fromNullishOr(record.staged))).map((each) => each.version))
+                    }),
+                  ),
+                settings: () => {
+                  daily.writeSettings(home)
+                  effects.push("settings")
+                },
+                handoff: () => {
+                  effects.push("handoff", "|")
+                  return Effect.runPromise(handoff("daily by hand").pipe(Effect.map((outcome) => EXIT_CODES[outcome]), Effect.provide(seams)))
+                },
+                log: (line) => void lines.push(line),
+              })
+
+            expect(yield* Effect.promise(() => byHand(true))).toBe(0)
+            expect(effects).toEqual(["make tree", "stage", "settings"])
+            expect(lines).toEqual([notInstalledLine(commit, 1), stageOnlyLine(version)])
+            const tree = `${share}/${treeOf(buildName(version))}`
+            expect(exists(`${tree}/config/opencode.json`)).toBe(true)
+            expect(exists(`${share}/${buildName(version)}`)).toBe(true)
+            expect(sh(`cat '${settings.launcher}'`).stdout.toString()).toContain(`${share}/${buildName(version)}`)
+            expect(sh(`readlink '${share}/current.plugins'`).stdout.toString().trim()).toBe(treeOf(buildName(version)))
+            // Staged and named installed (no other build runs), never proven: no health check ran.
+            expect(Option.map(parseRecord(sh(`cat '${settings.record}'`).stdout.toString()), (record) => ({ version: record.version, good: Option.isSome(goodOf(record)), staged: Option.map(Option.fromNullishOr(record.staged), (each) => each.version) }))).toEqual(Option.some({ version, good: false, staged: Option.some(version) }))
+            // No server: none registered under the state, and the refusing proxy saw nothing.
+            expect(exists(`${home}/.local/state/opencode/service.json`)).toBe(false)
+            expect(refusing.requests()).toBe(0)
+
+            // Later, once logins exist, daily by hand on the same HOME installs as today: through the handoff, proven.
+            effects.length = 0
+            lines.length = 0
+            expect(yield* Effect.promise(() => byHand(false))).toBe(0)
+            expect(effects).toEqual(["make tree", "stage", "settings", "handoff", "|", "record", "restart", "record (good)", "prune", "commands"])
+            expect(Option.map(parseRecord(sh(`cat '${settings.record}'`).stdout.toString()), (record) => ({ version: record.version, good: Option.map(goodOf(record), (good) => good.version), staged: Option.isSome(Option.fromNullishOr(record.staged)) }))).toEqual(Option.some({ version, good: Option.some(version), staged: false }))
+            expect(refusing.requests()).toBe(0)
+          }),
+        (dir) => Effect.sync(() => void spawnSync(["/bin/sh", "-c", 'chmod -R u+w "$1" && rm -rf "$1"', "sh", dir])),
+      ).pipe(Effect.ensuring(Effect.sync(() => refusing.stop()))),
+    )
+  }, hangGuard("process-fixture"))
 })
+
+/**
+ * A proxy that refuses every connection and counts them: steps run with it as their HTTP(S) and ALL proxy make no
+ * request, a login's or a provider's included, unless the count says so.
+ */
+const refusingProxy = () => {
+  let count = 0
+  const listener = listen({ hostname: "127.0.0.1", port: 0, socket: { open: (socket) => { count += 1; socket.end() }, data: () => {} } })
+  return { url: `http://127.0.0.1:${listener.port}`, requests: () => count, stop: () => listener.stop(true) }
+}

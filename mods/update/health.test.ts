@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Option } from "effect"
-import { describeHealth, final, Health, healthOf, recover, Recovery, type Listed, type Stage } from "./health.ts"
+import { describeHealth, final, Health, healthOf, recover, Recovery, type Listed, type Stage, usable } from "./health.ts"
 import { Placement } from "./placement.ts"
 
 const POOL = "/d/opencode/cmd/pool"
@@ -25,9 +25,18 @@ describe("the health check after a restart", () => {
     expect(healthOf({ configured: [POOL, GUARD], listed: [running(POOL)], accounts: Option.some(1), providers: [], logins: [], placement: Option.none<Placement>() }, [])).toEqual(Health.Sick({ plugin: "guard", cause: "not loaded", final: false }))
   })
 
-  test("is sick when the pool's status RPC does not answer, or answers with no accounts", () => {
+  test("is sick when the pool's status RPC does not answer, or answers with no accounts on a host with a login", () => {
     expect(healthOf({ configured: [POOL], listed: [running(POOL)], accounts: Option.none(), providers: [], logins: [], placement: Option.none<Placement>() }, [])).toEqual(Health.Sick({ plugin: "pool", cause: "the status RPC did not answer", final: false }))
-    expect(healthOf({ configured: [POOL], listed: [running(POOL)], accounts: Option.some(0), providers: [], logins: [], placement: Option.none<Placement>() }, [])).toEqual(Health.Sick({ plugin: "pool", cause: "the status RPC answered with no accounts", final: false }))
+    const noAccounts = Health.Sick({ plugin: "pool", cause: "the status RPC answered with no accounts", final: false })
+    expect(healthOf({ configured: [POOL], listed: [running(POOL)], accounts: Option.some(0), providers: [], logins: ["openai"], placement: Option.none<Placement>() }, [])).toEqual(noAccounts)
+    expect(healthOf({ configured: [POOL], listed: [running(POOL)], accounts: Option.some(0), providers: [], logins: [], placement: Option.none<Placement>() }, ["anthropic"])).toEqual(noAccounts)
+  })
+
+  test("a host with no provider login at all, before the restart and after, is signed out: usable, said as such, read again until the deadline", () => {
+    const health = healthOf({ configured: [POOL], listed: [running(POOL)], accounts: Option.some(0), providers: ["anthropic"], logins: [], placement: Option.none<Placement>() }, [])
+    expect(health).toEqual(Health.SignedOut())
+    expect(describeHealth(health)).toBe("no provider login on this host: sign in or carry the logins")
+    expect([usable(health), final(health)]).toEqual([true, false])
   })
 })
 

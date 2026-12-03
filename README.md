@@ -73,11 +73,29 @@ release's database, logins and background service; the version change
 restarts that service as ours. A failed stage removes the tree only when its own
 make made it: a tree that stood (the running build's, a good, staged or previous
 one) stays whole. A run on a commit the host already runs, proven and with its
-tree, builds and restarts nothing: it writes the settings and says so. Each
+tree, builds and restarts nothing: it writes the settings and says so. On a
+clean host with no logins yet, the first install is, in order: clone the fork
+(`OPENCODE_DEV`) and run `bun install --frozen-lockfile` in it (daily
+refuses a fork with no `node_modules`, `scripts/fork.ts`, and leaves the
+fork's install to the owner of that checkout rather than run it unasked); then
+`bun run daily -- --stage-only`; then `bun cmd/pool/signin.ts <label> --email
+<address>` once for each Claude account (a store that holds none says so and names this
+command); then `bun run daily -- --skip-build`, whose handoff proves the
+build. `--stage-only` makes the tree, the build, the launcher and the settings, then no restart,
+no health check and no provider or login request. Its only requests are
+step 0's fetch of the fork's origin and the public model catalog
+(models.opencode.ai, else the fork's snapshot); a service started later also
+fetches the verified target from GitHub (the update plugin). Starting the
+service proves nothing by itself: once the logins are signed in or carried, `bun run daily
+-- --skip-build` (the build staged already) runs the handoff, whose health
+check proves the build. The tree names the pool's login store even before it
+exists, so logins carried after it is made are read. A health check that finds no provider login at all on a host
+says `no provider login on this host: sign in or carry the logins` and keeps
+the build (`mods/update/health.ts` `SignedOut`). Each
 build's plugins are listed in its own tree's `config/` (below): the Anthropic
 auth plugin (`cmd/anthropic-auth`), the pool (on the Claude logins in
-`~/.local/share/opencode-prime/pool-auth`, the pool's login store, when it
-exists, and with Claude's cache life as `cacheLifeMs`), orchestrate, the
+`~/.local/share/opencode-prime/pool-auth`, the pool's login store, named
+whether or not it exists yet, and with Claude's cache life as `cacheLifeMs`), orchestrate, the
 guard, the kernel, status, the queue, git, idle compaction, auto-title,
 session mail, background questions, wakes, the image tool, skills, the work
 tool and tool names, the cache, and in the TUI's list Prime, status, the queue
@@ -1635,9 +1653,14 @@ The model, in the domain files at `mods/pool`'s root:
   now, spaces trades from one store three seconds apart, and gives the
   usage sweep a read that never refreshes (`peek`). A login whose refresh
   token was refused is signed in again with `bun opencode/cmd/pool/signin.ts
-  [label]` (from the dotfiles checkout, on each host; no gent): it lists the
-  accounts that need it by email and writes each new sign-in through the
-  store.
+  [label [--email <address>]]` (from the dotfiles checkout, on each host; no
+  gent): it lists the accounts that need it by email and writes each new
+  sign-in through the store. Each login is tied to its email: a label is
+  signed in as the account `--email` names, else the one it records, never
+  blind; a grant naming another account or none writes nothing, and so does
+  one for an account another label holds (one account, one label). The
+  listing marks a label whose email is not recorded, to be signed in again
+  with `--email`: the store cannot learn it from a read it already makes.
 
 The aggregate stores folded state, not events: no one reads its history.
 The ledger keeps its holds, readings and session caches under
@@ -4544,8 +4567,15 @@ server on loopback (`~/.local/state/opencode/service.json`) for the pool's
 replaces the plugin's registration. report.ts then asks once more a second
 later. Any refusal that remains names the server's RPC error, such as
 `the pool's report answered 400 (rpc.unavailable: …)`. daily configures the
-peers: the Mac reads `bite-workbox`, and the workbox reads
-`cvr@cristians-macbook-pro`.
+peers (`scripts/daily.ts` `FLEET`): the Mac reads `bite-workbox`, and the workbox reads
+`cvr@cristians-macbook-pro`. The Hetzner workbox (`bite-cristian-hel`) is a member
+(mail on its tailnet address, the digest beside the others) whose pool reads no
+peer and is read by none until a human pairs it with the Mac: an unread peer
+withholds every lease grant, so it would cost the reader its resets. With no
+peer to ask for a lease it claims no reset on its own (`resets.auto` false).
+A host name not in `FLEET` gets no peer, mail that listens nowhere and the
+bare digest; an empty or unreadable one goes by `unknown-host`, which the
+pool accepts as its fleet host.
 
 A worker launched on a provider this host does not pace is still reported as
 a start. It is typed `unpaced` and carries no price. A peer that paces that

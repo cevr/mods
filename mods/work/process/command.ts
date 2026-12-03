@@ -23,6 +23,17 @@ const killGroup = (leader: number) =>
     catch: () => "the group has ended",
   }).pipe(Effect.ignore)
 
+/** What `argv`, ended as `ran`, answers: its output, or a failure with what it said. */
+export const answer = (argv: ReadonlyArray<string>) => (ran: Ran) =>
+  ran.code === 0
+    ? Effect.succeed(ran.stdout)
+    : Effect.fail(
+        new RiftFailed({
+          operation: argv.slice(0, 2).join(" "),
+          message: (ran.stderr.trim() || ran.stdout.trim() || `exit ${ran.code}`).split("\n").slice(-20).join("\n"),
+        }),
+      )
+
 /** Runs commands with `env` added to this process's environment. */
 export const commands = (env: Readonly<Record<string, string>> = {}) => {
   const base = { ...process.env, ...env }
@@ -50,18 +61,7 @@ export const commands = (env: Readonly<Record<string, string>> = {}) => {
 
   /** Runs `argv` and answers its output, or fails with what it said. */
   const run = (argv: ReadonlyArray<string>, cwd: string, extra: Readonly<Record<string, string>> = {}) =>
-    spawn(argv, cwd, extra).pipe(
-      Effect.flatMap((ran) =>
-        ran.code === 0
-          ? Effect.succeed(ran.stdout)
-          : Effect.fail(
-              new RiftFailed({
-                operation: argv.slice(0, 2).join(" "),
-                message: (ran.stderr.trim() || ran.stdout.trim() || `exit ${ran.code}`).split("\n").slice(-20).join("\n"),
-              }),
-            ),
-      ),
-    )
+    spawn(argv, cwd, extra).pipe(Effect.flatMap(answer(argv)))
 
   return { spawn, run }
 }

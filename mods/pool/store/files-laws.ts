@@ -30,6 +30,37 @@ export const slotFilesLaws = (name: string, world: Effect.Effect<SlotFilesWorld,
       }),
     )
 
+    // The folders a store can be found in on a new host: missing, or empty. The write runs under the store's lock,
+    // as the store's own sign-in does; the lock is the only thing in the folder before it.
+    for (const [layout, at] of [
+      ["a store folder that does not exist yet", (dir: string) => `${dir}/store`],
+      ["an empty store folder", (dir: string) => dir],
+    ] as const)
+      law(
+        `under the lock, a write into a slot of ${layout} makes its folders and reads back; names lists it`,
+        Effect.gen(function* () {
+          const { files, dir } = yield* world
+          const store = at(dir)
+          const slot = `${store}/.slots/anthropic`
+          yield* withStoreLock(store, files.write(`${slot}/alpha`, "{}"), 2, files)
+          expect(yield* files.read(`${slot}/alpha`)).toBe("{}")
+          expect([...(yield* files.names(slot))]).toEqual(["alpha"])
+        }),
+      )
+
+    law(
+      "a removed file is gone and names no longer lists it; removing a missing file is no failure",
+      Effect.gen(function* () {
+        const { files, dir } = yield* world
+        yield* files.write(`${dir}/alpha`, "{}")
+        yield* files.write(`${dir}/beta`, "{}")
+        yield* files.remove(`${dir}/alpha`)
+        yield* files.remove(`${dir}/alpha`)
+        expect(yield* Effect.flip(files.read(`${dir}/alpha`))).toMatchObject({ code: "ENOENT" })
+        expect([...(yield* files.names(dir))]).toEqual(["beta"])
+      }),
+    )
+
     law(
       "names lists the files written, and nothing staged beside them",
       Effect.gen(function* () {
