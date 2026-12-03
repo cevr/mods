@@ -125,6 +125,23 @@ describe("one ledger per server process", () => {
     }),
     hangGuard("local-pair"),
   )
+
+
+  platformTest(
+    "the last holder's end closes the client: a caller after it gets a new one",
+    Effect.gen(function* () {
+      const dir = yield* scratch
+      const config = { binary: MISSING, store: Option.some(`${dir}/ledger.db`), ...ProcessLedgerStore.DEFAULTS }
+      const hold = (scope: Scope.Scope) => Effect.map(Layer.buildWithScope(ProcessLedgerStore.shared(config).pipe(Layer.provide(BunServices.layer)), scope), (built) => Context.get(built, LedgerStore))
+      const [one, two] = [yield* Scope.make(), yield* Scope.make()]
+      const first = yield* hold(one)
+      expect(yield* hold(two)).toBe(first)
+      yield* Scope.close(one, Exit.void)
+      yield* Scope.close(two, Exit.void)
+      expect(yield* hold(yield* Scope.make())).not.toBe(first)
+    }),
+    hangGuard("local-pair"),
+  )
 })
 
 describe("a caller's end keeps its writes", () => {

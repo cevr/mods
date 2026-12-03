@@ -20,6 +20,7 @@ import { beforeRunnerCap, bridgeBudget, hangGuard } from "./hang-guard.ts"
 import { loadKernelRowFixture, loadKernelSdk } from "./kernel/run.ts"
 import { ownedCheckoutBun, released } from "./owned.ts"
 import { matchingInput, scratchInput } from "./read-path.ts"
+import { ledgerOptions } from "./ledger.ts"
 import { forkRuns, parentEnv, scratch } from "./scratch.ts"
 
 interface HostEvent {
@@ -279,10 +280,10 @@ const observeUntil = Effect.fn("LifecycleFixture.observeUntil")(function* (event
   }
 })
 
-const pluginConfig = (opensAt: number): ReadonlyArray<Schema.JsonObject> => [
+const pluginConfig = (base: string, opensAt: number): ReadonlyArray<Schema.JsonObject> => [
   { package: matchingInput("cmd/kernel/fixtures/lifecycle-envelopes"), options: { direct: ["subagents", "shell", "fixture_shell_suppress"] } },
   { package: matchingInput("cmd/wake"), options: { backstop: "off" } },
-  { package: matchingInput("cmd/orchestrate"), options: { codex: false } },
+  { package: matchingInput("cmd/orchestrate"), options: { codex: false, ...ledgerOptions(base) } },
   { package: matchingInput("cmd/kernel/fixtures/settle-child-pace"), options: { opensAt } },
 ]
 
@@ -680,7 +681,7 @@ const fixture = Effect.gen(function* () {
   const model = yield* modelFor(gate)
   const now = yield* Clock.currentTimeMillis
   const opensAt = now + 3_600_000
-  const plugins = pluginConfig(opensAt)
+  const plugins = pluginConfig(base, opensAt)
   const acquire = host(model.baseURL, base, fork, plugins)
   const first = yield* Effect.scoped(Effect.flatMap(acquire, (opened) => Effect.gen(function* () {
     const observed = yield* firstPeriod(opened, base, gate, model.read)
