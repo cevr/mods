@@ -4,7 +4,7 @@
 // names none shows it is refused under test.
 import { Database } from "bun:sqlite"
 import { describe, expect, test } from "bun:test"
-import { env, file } from "bun"
+import { env, file, spawnSync } from "bun"
 import * as BunServices from "@effect/platform-bun/BunServices"
 import { Clock, Context, Duration, Effect, Exit, FileSystem, Layer, Option, Schedule, Scope } from "effect"
 import { platformTest } from "../../../sim-tui/effect-test.ts"
@@ -173,10 +173,9 @@ describe("a caller's end keeps its writes", () => {
       const built = yield* Layer.buildWithScope(ProcessLedgerStore.shared({ binary: BIN, store, ...ProcessLedgerStore.DEFAULTS }, checkoutFor(store)).pipe(Layer.provide(BunServices.layer)), scope)
       yield* Context.get(built, LedgerStore).write([Ledger.sessionReport("ses_kept", 1, "call", { parent: "ses_root", agent: "worker" })])
       yield* Scope.close(scope, Exit.void)
-      const db = new Database(`${dir}/ledger.db`, { readonly: true })
-      const rows = db.query("SELECT id FROM sessions").all()
-      db.close()
-      expect(rows).toEqual([{ id: "ses_kept" }])
+      // Read through the binary, as any reader does: a reader of the file itself races the child's last checkpoint as it ends.
+      const read = spawnSync([BIN, "--store", `${dir}/ledger.db`, "query", "-sql", "SELECT id FROM sessions"], { stdout: "pipe" })
+      expect(read.stdout.toString()).toContain('"value":"ses_kept"')
     }),
     hangGuard("local-pair"),
   )

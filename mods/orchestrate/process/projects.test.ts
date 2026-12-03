@@ -2,11 +2,10 @@
 // its checkout sees it, the binary resolves the project from the checkout's git origin, and a session sees only its
 // own project's rows. The laws need a binary that knows projects (`ORCHESTRATE_BIN`, else ~/.local/bin/orchestrate);
 // without one they skip by name. An older binary (`ORCHESTRATE_OLD_BIN`, a schema 9 one) is the "too old" case.
-import { Database } from "bun:sqlite"
 import { describe, expect, test } from "bun:test"
-import { env, file } from "bun"
+import { env, file, spawnSync } from "bun"
 import * as BunServices from "@effect/platform-bun/BunServices"
-import { Context, Effect, Exit, FileSystem, Layer, Option, Scope } from "effect"
+import { Context, Effect, Exit, FileSystem, Layer, Option, Schema, Scope } from "effect"
 import { platformTest } from "../../../sim-tui/effect-test.ts"
 import { hangGuard } from "../../../tests/hang-guard.ts"
 import { checkoutAt, LEDGER_BINARY, ledgerKnowsProjects, ledgerProject, projectRemote } from "../../../tests/ledger.ts"
@@ -17,6 +16,7 @@ import * as ProcessLedgerStore from "./ledger-store.ts"
 const real = ledgerKnowsProjects(LEDGER_BINARY)
 const OLD = Option.getOrElse(Option.fromUndefinedOr(env.ORCHESTRATE_OLD_BIN), () => "/nonexistent/loop-probe-x/orchestrate-v9")
 const MISSING = "/nonexistent/loop-probe-x/orchestrate"
+const decodeAnswer = Schema.decodeUnknownOption(Schema.fromJsonString(Ledger.QueryAnswer))
 
 /** A scratch dir with a store, projects alpha and beta registered on it, and checkouts: two of alpha (a base and a work lane of it), one of beta, and a folder that is no checkout. */
 const host = Effect.gen(function* () {
@@ -45,11 +45,10 @@ const ledgerAt = (scope: Scope.Scope, binary: string, store: string, directory: 
 const written = (ledger: LedgerStore["Service"], writes: ReadonlyArray<Ledger.LedgerWrite>) => Effect.andThen(ledger.write(writes), ledger.settled)
 /** Each session row the ledger shows: its id, its project and its outcome ("" for none). */
 const rowsOf = (ledger: LedgerStore["Service"]) => Effect.map(ledger.sessions(Ledger.sessionsWhere({})), (rows) => rows.map((row) => [row.id, Option.getOrElse(row.repo, () => ""), Option.getOrElse(row.outcome, () => "")]))
+/** What `store` holds for `sql`, read through the binary as any reader does (a reader of the file itself races the child's last checkpoint as it ends). */
 const stored = (store: string, sql: string) => {
-  const db = new Database(store, { readonly: true })
-  const rows = db.query(sql).all()
-  db.close()
-  return rows
+  const run = spawnSync([LEDGER_BINARY, "--store", store, "query", "-sql", sql], { stdout: "pipe", stderr: "pipe" })
+  return Option.match(decodeAnswer(run.stdout.toString()), { onNone: () => [[run.stderr.toString()]], onSome: (answer) => answer.rows.map((row) => row.map((_cell, n) => Option.getOrElse(Ledger.textAt(row, n), () => ""))) })
 }
 const start = (id: string) => Ledger.sessionReport(id, 1, "call", { parent: "ses_root", agent: "worker", started: "2026-12-03T10:00:00.000Z" })
 
@@ -69,7 +68,7 @@ describe.skipIf(!real)("one ledger, every project apart", () => {
       expect([yield* rowsOf(alpha), yield* rowsOf(beta)]).toEqual([[["ses_alpha", "alpha", ""]], [["ses_beta", "beta", ""]]])
       expect([(yield* alpha.units("beta")).map((unit) => unit.id), (yield* beta.units("alpha")).map((unit) => unit.id)]).toEqual([["u-alpha"], []])
       yield* Scope.close(scope, Exit.void)
-      expect(stored(at.store, "SELECT id, repo FROM sessions ORDER BY id")).toEqual([{ id: "ses_alpha", repo: "alpha" }, { id: "ses_beta", repo: "beta" }])
+      expect(stored(at.store, "SELECT id, repo FROM sessions ORDER BY id")).toEqual([["ses_alpha", "alpha"], ["ses_beta", "beta"]])
     }),
     hangGuard("local-pair"),
   )
@@ -88,7 +87,7 @@ describe.skipIf(!real)("one ledger, every project apart", () => {
         [["ses_base", "alpha", ""], ["ses_lane", "alpha", ""]],
       ])
       yield* Scope.close(scope, Exit.void)
-      expect(stored(at.store, "SELECT key FROM projects ORDER BY key")).toEqual([{ key: "alpha" }, { key: "beta" }])
+      expect(stored(at.store, "SELECT key FROM projects ORDER BY key")).toEqual([["alpha"], ["beta"]])
     }),
     hangGuard("local-pair"),
   )
