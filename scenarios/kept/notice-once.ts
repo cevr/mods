@@ -113,6 +113,10 @@ const across = (server: Server, set: Set, knobs: typeof DEFAULT_KNOBS) =>
     // Quiet: no new request for 6 s (whatever the restart left running goes on and ends).
     yield* quiet(fresh, 5000, 90_000)
     const idleBefore = (yield* fresh).filter(own.idle).length
+    // This server does not resume a turn a restart cut: the child, cut mid-cell, and its parent, waiting on it, each
+    // get a word, as their next input after the restart.
+    yield* said(server, set.child, `${set.tags.child}_AFTER`)
+    yield* said(server, set.parent, `${set.tags.parent}_AFTER`)
     yield* said(server, set.root, `${set.tags.root}_AFTER`)
     yield* said(server, set.idle, `${set.tags.idle}_AFTER`)
     yield* quiet(fresh, 4000, 30_000)
