@@ -15,7 +15,7 @@ import { Array as Arr, Boolean as Bool, Clock, Effect, FileSystem, Match, Option
 import { batchUnitsOf, headMatches, laneNote, lanePathOf } from "../../mods/orchestrate/tools.ts"
 import { numberAt } from "../../mods/orchestrate/ledger-store.ts"
 import { decodeDockUnits, DOCK, type DockUnits, landsOf, recordOf, unavailableOf } from "../../decider/dock-record.ts"
-import { LEDGER_BINARY, ledgerProject, ledgerQuery, ledgerSessions, ledgerStoreIn, ledgerUnits } from "../../tests/ledger.ts"
+import { ledgerQuery, ledgerSessions, ledgerStoreIn, ledgerUnits } from "../../tests/ledger.ts"
 import { shownUnits, textOf, unitColumns, unitLine, unitsOf } from "../../mods/prime/units.ts"
 import { read, type Reads, type SessionInfo } from "../../mods/subagents/opencode/view.ts"
 import { subagents } from "../../mods/subagents/subagent-row.ts"
@@ -80,7 +80,6 @@ interface Machine {
 const machineOf = (name: string) =>
   Effect.gen(function* () {
     const scratch = yield* Scratch
-    const fs = yield* FileSystem.FileSystem
     const server = yield* scratch.server
     const env = gitEnv(server.home)
     const git = (cwd: string, args: ReadonlyArray<string>) => Effect.map(exec("git", "git", args, { cwd, env }), (out) => out.trim())
