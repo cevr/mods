@@ -143,10 +143,13 @@ const treeInto = Effect.fn("scenarios.tree")(function* (input: BuildInput, forkH
 })
 
 /** The heads a pair is asked at: the fork's and the mods commit's (`modsCommit`, else the repository's HEAD). */
-const headsOf = (input: BuildInput, modsCommit: Option.Option<string>) =>
+const headsOf = (input: BuildInput, modsCommit: Option.Option<string>, forkCommit: Option.Option<string>) =>
   Effect.gen(function* () {
     const env = buildEnv(input)
-    const forkHead = yield* head(input.fork, env)
+    const forkHead = yield* Option.match(forkCommit, {
+      onNone: () => head(input.fork, env),
+      onSome: (commit) => Effect.map(exec("head", "git", ["-C", input.fork, "rev-parse", "--verify", `${commit}^{commit}`], { cwd: input.fork, env }), (said) => said.trim()),
+    })
     const modsHead = yield* Option.match(modsCommit, {
       onNone: () => head(input.repo, env),
       onSome: (commit) => Effect.map(exec("head", "git", ["-C", input.repo, "rev-parse", "--verify", `${commit}^{commit}`], { cwd: input.repo, env }), (said) => said.trim()),
@@ -155,12 +158,12 @@ const headsOf = (input: BuildInput, modsCommit: Option.Option<string>) =>
   })
 
 /**
- * The pair for the fork's HEAD and mods `modsCommit` (else the repository's HEAD), from the cache at `cache`: each part
+ * The pair for fork `forkCommit` (else the fork checkout's HEAD) and mods `modsCommit` (else the repository's HEAD), from the cache at `cache`: each part
  * missing there is made under the host's lock (one make at a time) and then reused by every later run.
  */
-export const cachedPair = Effect.fn("scenarios.cachedPair")(function* (input: BuildInput, cache: string, modsCommit: Option.Option<string>) {
+export const cachedPair = Effect.fn("scenarios.cachedPair")(function* (input: BuildInput, cache: string, modsCommit: Option.Option<string>, forkCommit: Option.Option<string> = Option.none()) {
   const fs = yield* FileSystem.FileSystem
-  const { forkHead, modsHead } = yield* headsOf(input, modsCommit)
+  const { forkHead, modsHead } = yield* headsOf(input, modsCommit, forkCommit)
   const inputs = { forkHead, modsHead, bunVersion: process.versions.bun, platform: process.platform, arch: process.arch }
   const keys = Option.all([buildKey(inputs), treeKey(inputs)])
   if (Option.isNone(keys)) return yield* new ScenarioFailed({ step: "cache", reason: `a key field is malformed: fork ${inputs.forkHead}, mods ${inputs.modsHead}, bun ${inputs.bunVersion}, ${inputs.platform}-${inputs.arch}` })

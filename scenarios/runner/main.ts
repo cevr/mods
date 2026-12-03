@@ -61,7 +61,12 @@ const limitOf = (scenario: Scenario) => Option.match(Option.fromNullishOr(scenar
 const outcomeOf = (scenario: Scenario) =>
   scenario.run.pipe(
     Effect.timeoutOrElse({ duration: limitOf(scenario), orElse: () => Effect.succeed<Outcome>({ pass: false, evidence: [`FAIL ran past ${Duration.format(limitOf(scenario))}`] }) }),
-    Effect.catchCause((cause) => Effect.succeed<Outcome>({ pass: false, evidence: [`FAIL could not run: ${Cause.pretty(cause).slice(0, 1500)}`] })),
+    Effect.catchCause((cause) =>
+      Effect.succeed<Outcome>({
+        pass: false,
+        evidence: [`FAIL could not run: ${Option.match(Option.filter(Cause.findErrorOption(cause), (error) => error instanceof ScenarioFailed), { onNone: () => Cause.pretty(cause).slice(0, 1500), onSome: (error) => `${error.step}: ${error.reason}`.slice(0, 1500) })}`],
+      }),
+    ),
   )
 
 interface RunInput {
@@ -77,6 +82,8 @@ interface RunInput {
   readonly cache: string
   /** The mods commit the tree is made of: absent, the repository's HEAD. */
   readonly candidate: Option.Option<string>
+  /** The fork commit the build is made of: absent, the fork checkout's HEAD. */
+  readonly forkCommit: Option.Option<string>
 }
 
 /** The pair, built or resumed; the time it took goes to `spent`. */
@@ -84,7 +91,7 @@ const pairOf = (input: RunInput, scratch: string) =>
   Effect.gen(function* () {
     const started = yield* Clock.currentTimeMillis
     const had = yield* Option.match(input.resumeFrom, {
-      onNone: () => cachedPair({ fork: input.fork, repo: input.repo, run: input.run, scratch, bun: input.bun, home: input.home }, input.cache, input.candidate),
+      onNone: () => cachedPair({ fork: input.fork, repo: input.repo, run: input.run, scratch, bun: input.bun, home: input.home }, input.cache, input.candidate, input.forkCommit),
       onSome: (dir) => Effect.map(Effect.catch(resume(dir), () => resume(`${dir}/compiled`)), (built) => ({ built, how: `reused ${dir}` })),
     })
     yield* Console.log(`build: ${had.how} (${seconds((yield* Clock.currentTimeMillis) - started)}; fork ${had.built.forkHead.slice(0, 12)}, mods ${had.built.modsHead.slice(0, 12)})`)
@@ -287,10 +294,10 @@ export const runScenarios = Effect.fn("scenarios.run")(function* (all: ReadonlyA
   yield* Console.log(`scenarios: ${chosen.length} of ${all.length} (${chosen.map((each) => each.name).join(", ")}); run ${run}`)
   const cache = cacheRoot({ HOME: home, MODS_SCENARIOS_CACHE: Option.getOrUndefined(yield* Config.option(Config.String("MODS_SCENARIOS_CACHE"))), XDG_CACHE_HOME: Option.getOrUndefined(yield* Config.option(Config.String("XDG_CACHE_HOME"))) })
   const jobs = Option.getOrElse(flags.jobs, () => defaultJobs())
-  const failed = yield* runAll(
-    { fork: path.resolve(flags.fork), repo, run, bun: process.execPath, home, resumeFrom: Option.map(flags.resumeCompiled, (dir) => path.resolve(dir)), jobs, cache, candidate: flags.candidate },
-    chosen,
-  )
+  const input: RunInput = { fork: path.resolve(flags.fork), repo, run, bun: process.execPath, home, resumeFrom: Option.map(flags.resumeCompiled, (dir) => path.resolve(dir)), jobs, cache, candidate: flags.candidate, forkCommit: flags.forkCommit }
+  // A prewarm makes (or finds) the pair in the cache and runs nothing: what a land or a timer runs when the fork or main moves.
+  if (flags.prewarm) return yield* pairOf(input, scratch).pipe(Effect.asVoid)
+  const failed = yield* runAll(input, chosen)
   if (failed > 0) return yield* new Exited({ code: 1 })
 }, Effect.scoped)
 
@@ -309,8 +316,10 @@ const Verdicts = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Boole
 /** As many scenarios at once as the host has cores: each is mostly a server waiting on its own events. */
 export const defaultJobs = (): number => Math.max(1, navigator.hardwareConcurrency)
 
-interface Flags {
+export interface Flags {
   readonly jobs: Option.Option<number>
+  readonly forkCommit: Option.Option<string>
+  readonly prewarm: boolean
   readonly rerunFailed: Option.Option<string>
   readonly candidate: Option.Option<string>
   readonly fork: string
@@ -327,6 +336,8 @@ export const scenariosCommand = (all: ReadonlyArray<Scenario>) =>
     "scenarios",
     {
       fork: Flag.String("fork").pipe(Flag.withDescription("The fork checkout to build (read only)")),
+      forkCommit: Flag.String("fork-commit").pipe(Flag.withDescription("The fork commit to build (default: the fork checkout's HEAD)"), Flag.optional),
+      prewarm: Flag.Boolean("prewarm").pipe(Flag.withDescription("Make or find the pair in the host's cache, run nothing"), Flag.withDefault(false)),
       jobs: Flag.Int("jobs").pipe(Flag.withDescription("How many scenarios run at once (default: the host's cores)"), Flag.optional),
       rerunFailed: Flag.String("rerun-failed").pipe(Flag.withDescription("An earlier run's folder: run its failed scenarios alone"), Flag.optional),
       candidate: Flag.String("candidate").pipe(Flag.withDescription("The mods commit the plugin tree is made of (default: the repository's HEAD)"), Flag.optional),
