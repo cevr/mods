@@ -34,8 +34,8 @@ export const UnreadAnswer = Schema.Struct({
 })
 export type UnreadAnswer = typeof UnreadAnswer.Type
 
-/** Whose sign-in a pool's logins are: Claude's (a placed pool), Codex's (a ChatGPT pool the pool only paces) or OpenCode Go's (its key). */
-export type SignInProvider = "Claude" | "Codex" | "OpenCode Go"
+/** Whose sign-in a pool's logins are: the name of the provider whose accounts they are (its data's `name`). */
+export type SignInProvider = string
 
 /**
  * What a dead sign-in asks of the owner, on `host`: the provider, the host and the command that renews it, never a
@@ -85,7 +85,7 @@ export type QuotaStatus = typeof QuotaStatus.Type
 export const QuotaWindow = Schema.Struct({
   /**
    * `5h`, `7d`, or a provider's own name for another window. A window of one
-   * model's own is `<window>:<model>` (`7d:Fable`): it counts that model's use
+   * model's own is `<window>:<model>` (`7d:<model>`): it counts that model's use
    * on top of the account's windows, and limits only that model (`scopeOf`).
    */
   name: Schema.String,
@@ -96,13 +96,12 @@ export const QuotaWindow = Schema.Struct({
   /**
    * For a model's own window: its whole allowance as a share of the account's
    * weekly window (0 to 1), as the usage endpoint's `weekly_scoped_shares`
-   * says (`allowance_percent_of_weekly`, 50 for Fable on 2026-11-09).
+   * says (`allowance_percent_of_weekly`).
    */
   ofWeekly: Schema.optionalKey(Schema.Number),
   /**
    * For a model's own window: the share of the account's weekly window its use
-   * took (0 to 1), as the endpoint reports it (`used_percent_of_weekly`; 0 on
-   * 2026-11-09 with Fable's week 12% used).
+   * took (0 to 1), as the endpoint reports it (`used_percent_of_weekly`).
    */
   weeklyUsed: Schema.optionalKey(Schema.Number),
   /**
@@ -178,8 +177,8 @@ export const grantKind = (grant: { readonly clears: ReadonlyArray<string>; reado
 }
 
 /**
- * One grant of rate-limit resets: a Claude `cedar_ember` grant (`count` resets
- * left on it) or a Codex reset credit (one reset). `id` is what a claim names;
+ * One grant of rate-limit resets: a provider's grant (`count` resets left on
+ * it) or a single reset credit (one reset). `id` is what a claim names;
  * it is an opaque grant id, not a credential. `usable` when it can be claimed
  * now (not paused, not spent, not expired); `expiresAt` in epoch ms.
  */
@@ -190,20 +189,19 @@ export const ResetCredit = Schema.Struct({
   status: Schema.optionalKey(Schema.String),
   expiresAt: Schema.optionalKey(Schema.Number),
   /**
-   * The windows a claim empties, as the provider names them: a Claude grant
-   * read on 2026-11-09 clears `five_hour` and `seven_day_overage_included`
-   * (the model's own week), not `seven_day`.
+   * The windows a claim empties, as the provider names them (a grant may clear
+   * the 5-hour window and a model's own week but not the weekly one).
    */
   clears: Schema.optionalKey(Schema.Array(Schema.String)),
-  /** Its kind, when the reading names one (a Codex credit is always `codex`). */
+  /** Its kind, when the reading names one. */
   kind: Schema.optionalKey(ResetKind),
   /**
    * A claim gives back to the weekly window what the model's own week used of
-   * it (Claude's `gives_back_weekly`: a Fable reset empties Fable's week and
-   * takes Fable's part of the weekly use off it; the weekly reset stays).
+   * it (the provider's `gives_back_weekly`: such a reset empties the model's
+   * week and takes the model's part of the weekly use off it; the weekly reset stays).
    */
   givesBack: Schema.optionalKey(Schema.Boolean),
-  /** It can be claimed only once the account is at a limit it clears (Claude's `use_requires_limit`, true unless said). */
+  /** It can be claimed only once the account is at a limit it clears (the provider's `use_requires_limit`, true unless said). */
   requiresLimit: Schema.optionalKey(Schema.Boolean),
   /** Paused by the provider: not claimable until it resumes. */
   paused: Schema.optionalKey(Schema.Boolean),
@@ -264,15 +262,15 @@ export const TRACKED_WINDOWS = ["5h", "7d"] as const
 export type TrackedWindow = (typeof TRACKED_WINDOWS)[number]
 
 /**
- * A calendar month's account-wide window (OpenCode Go's `monthly` limit). Not a TRACKED window: it holds a start at
+ * A calendar month's account-wide window (a provider's `monthly` limit). Not a TRACKED window: it holds a start at
  * its own even line over the month before its reset (pace.ts), and at its limit through the reading's refusal.
  */
 export const MONTH_WINDOW = "1mo"
 
 /**
  * A tracked window the provider's successful usage answer says this account
- * does not have (Anthropic's `five_hour: null`, a ChatGPT answer whose two
- * window slots hold no window of that length), and when it said so. Only a
+ * does not have (a window field answered `null`, or window slots that hold no
+ * window of that length), and when it said so. Only a
  * usage endpoint's whole answer establishes one; a response's headers never do.
  */
 export const AbsentWindow = Schema.Struct({ name: Schema.String, at: Schema.Finite })
@@ -298,7 +296,7 @@ export const QuotaReading = Schema.Struct({
 })
 export type QuotaReading = typeof QuotaReading.Type
 
-/** The model a window is scoped to (`7d:Fable` → `Fable`); none for a window of the whole account. */
+/** The model a window is scoped to (`7d:Kite` → `Kite`); none for a window of the whole account. */
 export const scopeOf = (name: string): string | undefined => {
   const at = name.indexOf(":")
   return at < 0 ? undefined : name.slice(at + 1)
@@ -352,8 +350,8 @@ const absencesIn = (reading: Pick<QuotaReading, "absent">): ReadonlyArray<Absent
 const unreadIn = (reading: Pick<QuotaReading, "unrecognised">): ReadonlyArray<string> => Option.getOrElse(Option.fromUndefinedOr(reading.unrecognised), () => [])
 
 /**
- * Whether a window scoped to `scope` (a model's display name, `Fable`) limits
- * the model `modelID` (`claude-fable-5-2`): its id names the scope's words.
+ * Whether a window scoped to `scope` (a model's display name, `Kite`) limits
+ * the model `modelID` (`vendor-kite-5-2`): its id names the scope's words.
  */
 export const limitsModel = (scope: string, modelID: string): boolean => {
   const id = modelID.toLowerCase()

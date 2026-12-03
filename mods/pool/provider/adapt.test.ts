@@ -1,6 +1,6 @@
-// A kept reading of each provider maps to a Usage and back unchanged, but for
-// the fields a Usage has no place for (OUTSIDE_USAGE): readings from each
-// provider's own reader where the pool has it, else in the shape its reader keeps.
+// A kept reading of each provider maps to a Usage and back unchanged: a Usage has
+// a place for every field (OUTSIDE_USAGE is empty). Readings from each provider's
+// own reader where the pool has it, else in the shape its reader keeps.
 import { describe, expect, test } from "bun:test"
 import { DateTime, Option, Schema } from "effect"
 import { fromUsage as chatgptUsage, fromHeaders as chatgptHeaders, fromFrame as chatgptFrame } from "../chatgpt/usage.ts"
@@ -13,11 +13,6 @@ const now = Date.parse("2026-12-03T12:00:00Z")
 const HOUR = 3_600_000
 const printed = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))
 const iso = (at: number) => DateTime.formatIso(DateTime.makeUnsafe(at))
-
-const outside = (reading: QuotaReading): QuotaReading => {
-  const { status: _status, usage: _usage, ...rest } = reading
-  return rest
-}
 
 const kept: ReadonlyArray<readonly [string, QuotaReading]> = [
   ["Claude's headers", { at: now, status: "allowed_warning", windows: [{ name: "5h", utilization: 0.4, resetAt: now + HOUR }, { name: "7d", utilization: 0.2, resetAt: now + 50 * HOUR }] }],
@@ -34,6 +29,7 @@ const kept: ReadonlyArray<readonly [string, QuotaReading]> = [
   ],
   ["Claude refused", { at: now, status: "rejected", windows: [{ name: "5h", utilization: 1, resetAt: now + HOUR }], refusal: { kind: "usage-limit", until: now + HOUR } }],
   ["a window carried from an older reading", { at: now, windows: [{ name: "7d", utilization: 0.6, resetAt: now + HOUR, at: now - HOUR }] }],
+  ["an absence older than the reading", { at: now, usage: { at: now - HOUR, samples: 2 }, absent: [{ name: "5h", at: now - HOUR }, { name: "7d", at: now }], windows: [] }],
   [
     "ChatGPT's usage endpoint",
     Option.getOrThrow(Option.fromUndefinedOr(chatgptUsage({
@@ -70,11 +66,11 @@ describe("a kept reading maps to a Usage and back", () => {
       const usage = toUsage(reading)
       expect(Schema.decodeUnknownSync(Usage)(usage)).toEqual(usage)
       expect(usage.windows.length).toBe(reading.windows.length)
-      expect(toReading(usage)).toEqual(outside(reading))
+      expect(toReading(usage)).toEqual(reading)
       expect(toUsage(toReading(usage))).toEqual(usage)
     })
 
-  test("what a Usage has no place for is exactly the provider's word on the account and the usage endpoint's evidence", () => {
+  test("a Usage has a place for every field of a reading", () => {
     const lost = new Set(kept.flatMap(([, reading]) => {
       const back = new Map(Object.entries(toReading(toUsage(reading))))
       return Object.entries(reading).filter(([field, value]) => !Bun.deepEquals(back.get(field), value)).map(([field]) => field)

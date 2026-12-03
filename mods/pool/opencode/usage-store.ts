@@ -5,10 +5,12 @@
 // part URI-encoded: a record is only ever added, never read-then-written, so
 // copies that record at once lose nothing, and two readings of one window at one
 // time are joined on read (the greater use, then the later reset), whatever
-// order they came in.
+// order they came in. A window keeps its records back USAGE_RETAIN_MS from its
+// newest one: a read answers only those, and a write removes the older ones it
+// finds, so the store stops growing and what it answers depends on the records alone.
 import { Array as Arr, Effect, Layer, Option, Order, Schema } from "effect"
 import type { AccountId, ProviderId, UsageKey } from "../provider/domain.ts"
-import { UsageRecord } from "../provider/domain.ts"
+import { USAGE_RETAIN_MS, UsageRecord } from "../provider/domain.ts"
 import { UsageStore, UsageStoreUnavailable } from "../provider/service.ts"
 import { PAGE, type Storage } from "./ledger.ts"
 
@@ -33,32 +35,51 @@ const byReading = Order.combine(
 const byTime = Order.mapInput(Order.Number, (record: UsageRecord) => record.at)
 const byWindow = Order.mapInput(Order.String, (record: UsageRecord) => record.window)
 
-/** Each time's record of one window: its readings joined. */
+/** Whether a window's record is within the retention of its newest one (`newest`, the newest record's time). */
+const retained = (newest: number) => (record: UsageRecord) => record.at >= newest - USAGE_RETAIN_MS
+
+/** One window's records within the retention of its newest one. */
+const kept = (records: ReadonlyArray<UsageRecord>): ReadonlyArray<UsageRecord> =>
+  records.filter(retained(Math.max(...records.map((record) => record.at))))
+
+/** Each time's record of one window, within its retention: its readings joined. */
 const joined = (records: ReadonlyArray<UsageRecord>): ReadonlyArray<UsageRecord> =>
   Arr.sort(
-    Object.values(Arr.groupBy(records, (record) => String(record.at))).map((same) => Arr.reduce(same.slice(1), same[0], Order.max(byReading))),
+    Object.values(Arr.groupBy(kept(records), (record) => String(record.at))).map((same) => Arr.reduce(same.slice(1), same[0], Order.max(byReading))),
     byTime,
   )
 
 export const layer = (storage: Storage) => {
-  /** Every record under `prefix` that reads, a page at a time. */
-  const scan = (prefix: string) =>
+  /** Every record under `prefix` that reads, with its key, a page at a time. */
+  const entries = (prefix: string) =>
     Effect.gen(function* () {
-      const records: Array<UsageRecord> = []
+      const found: Array<{ readonly key: string; readonly record: UsageRecord }> = []
       let after = Option.none<string>()
       do {
         const page = yield* storage.scan({ prefix, ...Option.match(after, { onNone: () => ({}), onSome: (key) => ({ after: key }) }), limit: PAGE })
-        for (const entry of page.entries) records.push(...Option.toArray(decodeRecord(entry.value)))
+        for (const entry of page.entries) found.push(...Option.toArray(Option.map(decodeRecord(entry.value), (record) => ({ key: entry.key, record }))))
         after = Option.fromUndefinedOr(page.next)
       } while (Option.isSome(after))
-      return records
-    }).pipe(Effect.mapError(unavailable("read")))
+      return found
+    })
+  const scan = (prefix: string) => Effect.map(entries(prefix), (found) => found.map((each) => each.record)).pipe(Effect.mapError(unavailable("read")))
+
+  /** Remove a window's records older than the retention of its newest one. */
+  const forget = (key: UsageKey) =>
+    Effect.gen(function* () {
+      const found = yield* entries(windowPrefix(key))
+      const keep = retained(Math.max(...found.map((each) => each.record.at)))
+      yield* Effect.forEach(found.filter((each) => !keep(each.record)), (each) => storage.remove(each.key), { discard: true })
+    })
 
   return Layer.succeed(
     UsageStore,
     UsageStore.of({
       record: (records) =>
-        Effect.forEach(records, (record) => storage.set(recordKey(record), encodeRecord(record)), { discard: true }).pipe(Effect.mapError(unavailable("written"))),
+        Effect.gen(function* () {
+          yield* Effect.forEach(records, (record) => storage.set(recordKey(record), encodeRecord(record)), { discard: true })
+          yield* Effect.forEach(Arr.dedupeWith(records, (one, other) => windowPrefix(one) === windowPrefix(other)), forget, { discard: true })
+        }).pipe(Effect.mapError(unavailable("written"))),
       latest: (provider, account) =>
         Effect.map(scan(accountPrefix(provider, account)), (records) =>
           Arr.sort(

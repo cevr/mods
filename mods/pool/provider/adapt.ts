@@ -8,6 +8,7 @@ import { PoolId } from "../account-pool.ts"
 import type { AbsentWindow, QuotaReading, QuotaRefusal, QuotaWindow } from "../quota.ts"
 import { Logins, Quota } from "../service.ts"
 import {
+  absences,
   type Account,
   AccountId,
   AccountsUnavailable,
@@ -26,12 +27,8 @@ import {
 } from "./domain.ts"
 import { PoolProvider } from "./service.ts"
 
-/**
- * A reading's fields a Usage has no place for: the provider's word on the account
- * (`status`) and the usage endpoint's evidence (`usage`). With an absence's own
- * time (a Usage keeps an absence at its own time), they are all a Usage loses.
- */
-export const OUTSIDE_USAGE = ["status", "usage"] as const
+/** A reading's fields a Usage has no place for: none, so a reading converts to a Usage and back with nothing lost. */
+export const OUTSIDE_USAGE = [] as const
 
 /** A reading's window as a usage window: none for a window whose name is no key a span has. */
 export const windowOf = (window: QuotaWindow): Option.Option<Window> =>
@@ -69,33 +66,52 @@ const refusalOfLimit = (limit: Limit): QuotaRefusal => ({
   ...Option.match(Option.fromUndefinedOr(limit.until), { onNone: () => ({}), onSome: (until) => ({ until }) }),
 })
 
+/** A reading's absences whose name is a key, each with its own time. */
+const keyedAbsences = (absent: ReadonlyArray<AbsentWindow>): ReadonlyArray<{ readonly key: WindowKey; readonly at: number }> =>
+  absent.flatMap((each) => Option.toArray(Option.map(keyOfName(each.name), (key) => ({ key, at: each.at }))))
+
 /**
- * A reading as a Usage: every window whose name is a key, the windows it says the
- * account has none of, the fields it could not read, its refusal as the account's
- * limit, and its resets. A window or absence whose name is no key is left out.
+ * A reading as a Usage: its status and usage evidence, every window whose name is
+ * a key, the windows it says the account has none of (each not read at the
+ * reading's time with its own), the fields it could not read, its refusal as the
+ * account's limit, and its resets. A window or absence whose name is no key is left out.
  */
 export const toUsage = (reading: QuotaReading): Usage => ({
   at: reading.at,
+  ...Option.match(Option.fromUndefinedOr(reading.status), { onNone: () => ({}), onSome: (status) => ({ status }) }),
+  ...Option.match(Option.fromUndefinedOr(reading.usage), { onNone: () => ({}), onSome: (evidence) => ({ evidence }) }),
   windows: reading.windows.flatMap((window) => Option.toArray(windowOf(window))),
   ...Option.match(Option.fromUndefinedOr(reading.absent), {
     onNone: () => ({}),
-    onSome: (absent) => ({ absent: absent.flatMap((each) => Option.toArray(keyOfName(each.name))) }),
+    onSome: (absent) => {
+      const keyed = keyedAbsences(absent)
+      const older = keyed.filter((each) => each.at !== reading.at)
+      return {
+        absent: keyed.map((each) => each.key),
+        ...Option.match(Option.liftPredicate(older, (carried) => carried.length > 0), {
+          onNone: () => ({}),
+          onSome: (carried) => ({ absentAt: Object.fromEntries(carried.map((each) => [each.key, each.at])) }),
+        }),
+      }
+    },
   }),
   ...Option.match(Option.fromUndefinedOr(reading.unrecognised), { onNone: () => ({}), onSome: (unrecognised) => ({ unrecognised }) }),
   ...Option.match(Option.fromUndefinedOr(reading.refusal), { onNone: () => ({}), onSome: (refusal) => ({ limit: limitOfRefusal(refusal) }) }),
   ...Option.match(Option.fromUndefinedOr(reading.resets), { onNone: () => ({}), onSome: (resets) => ({ resets }) }),
 })
 
-/** A Usage as a reading: `toUsage`'s inverse, every absence at the usage's time. */
+/** A Usage as a reading: `toUsage`'s inverse, every absence at its own time; a limit of the whole account is its refusal (a model's limit is no reading's). */
 export const toReading = (usage: Usage): QuotaReading => ({
   at: usage.at,
+  ...Option.match(Option.fromUndefinedOr(usage.status), { onNone: () => ({}), onSome: (status) => ({ status }) }),
+  ...Option.match(Option.fromUndefinedOr(usage.evidence), { onNone: () => ({}), onSome: (evidence) => ({ usage: evidence }) }),
   ...Option.match(Option.fromUndefinedOr(usage.absent), {
     onNone: () => ({}),
-    onSome: (absent) => ({ absent: absent.map((name): AbsentWindow => ({ name, at: usage.at })) }),
+    onSome: () => ({ absent: absences(usage).map(({ window, at }): AbsentWindow => ({ name: window, at })) }),
   }),
   ...Option.match(Option.fromUndefinedOr(usage.unrecognised), { onNone: () => ({}), onSome: (unrecognised) => ({ unrecognised }) }),
   windows: usage.windows.map(quotaWindowOf),
-  ...Option.match(Option.fromUndefinedOr(usage.limit), { onNone: () => ({}), onSome: (limit) => ({ refusal: refusalOfLimit(limit) }) }),
+  ...Option.match(Option.filter(Option.fromUndefinedOr(usage.limit), (limit) => limit.scope === "account"), { onNone: () => ({}), onSome: (limit) => ({ refusal: refusalOfLimit(limit) }) }),
   ...Option.match(Option.fromUndefinedOr(usage.resets), { onNone: () => ({}), onSome: (resets) => ({ resets }) }),
 })
 

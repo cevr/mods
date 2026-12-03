@@ -1,5 +1,5 @@
 import { Effect, Match, Option, type Schema } from "effect"
-import { usageStoreLaws } from "../provider/laws.ts"
+import { usageRetentionLaws, usageStoreLaws } from "../provider/laws.ts"
 import type { Storage } from "./ledger.ts"
 import * as HostUsage from "./usage-store.ts"
 
@@ -25,11 +25,14 @@ const storageOf = () => {
   return { storage, state }
 }
 
-usageStoreLaws("the host's UsageStore in the plugin's storage", () => {
+const probe = () => {
   const { storage, state } = storageOf()
   return {
     layer: HostUsage.layer(storage),
     spoil: Effect.sync(() => void (state.broken = true)),
     mend: Effect.sync(() => void (state.broken = false)),
   }
-})
+}
+
+usageStoreLaws("the host's UsageStore in the plugin's storage", probe)
+usageRetentionLaws("the host's UsageStore in the plugin's storage", probe)

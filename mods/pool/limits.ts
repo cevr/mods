@@ -15,8 +15,8 @@
 //   by splitting a rise by list price: a split by price would presuppose the
 //   answer (that limit cost follows price). The range is the 95% interval from
 //   the fit's standard errors; `n` counts the rows the family has tokens in.
-// - A model whose own window reports its part of the shared one (`7d:Fable`'s
-//   `weeklyUsed`, Fable's points of `7d`): that part is its rise on the shared
+// - A model whose own window reports its part of the shared one (`7d:<model>`'s
+//   `weeklyUsed`, that model's points of `7d`): that part is its rise on the shared
 //   window, fitted on its tokens alone, and the rest of the rise is the other
 //   families'. The fit would otherwise give a minor family 0 (its column
 //   soaks up only noise), and its weekly-points ratio would never exist.
@@ -144,7 +144,7 @@ export const weightedOf = (model: string, tokens: Tokens): number => {
 /** Tokens per family: input-equivalent (`w`) and raw. */
 export type Sums = Readonly<Record<string, { readonly w: number; readonly raw: number }>>
 
-/** A window's length from its name (`5h`, `7d`, `300m`, `7d:Fable`); none for a name that names no length. */
+/** A window's length from its name (`5h`, `7d`, `300m`, `7d:<model>`); none for a name that names no length. */
 export const windowMs = (name: string): number | undefined => {
   const match = /^(\d+)([mhd])(?::|$)/.exec(name)
   if (match === null) return undefined
@@ -166,7 +166,7 @@ export interface LimitRow {
   readonly rise: number
   /**
    * The points of `rise` the reading says a model took, by the model's name:
-   * its own window's `weeklyUsed` (`7d:Fable` reports Fable's part of `7d`).
+   * its own window's `weeklyUsed` (`7d:<model>` reports that model's part of `7d`).
    */
   readonly parts?: Readonly<Record<string, number>>
   /**
@@ -218,7 +218,7 @@ export const observe = (state: LimitsState, pool: string, credentialID: string, 
     if (held !== undefined && held.at >= reading.at) continue
     const rise = window.utilization * 100
     const broken = held?.broken === true || (held !== undefined && rise < held.rise - FALL_POINTS)
-    // A model's own window of this one (`7d:Fable` of `7d`) may say what part of this one its model took.
+    // A model's own window of this one (`7d:<model>` of `7d`) may say what part of this one its model took.
     const parts: Record<string, number> = {}
     const shares: Record<string, number> = {}
     for (const scoped of reading.windows) {
@@ -246,7 +246,7 @@ export const observe = (state: LimitsState, pool: string, credentialID: string, 
   return rows === undefined ? state : { ...state, rows }
 }
 
-/** Whether a window counts a model's tokens: a model's own window (`7d:Fable`) counts only that model's. */
+/** Whether a window counts a model's tokens: a model's own window (`7d:<model>`) counts only that model's. */
 const counts = (window: string, model: string): boolean => {
   const scope = scopeOf(window)
   return scope === undefined || limitsModel(scope, model)
@@ -417,8 +417,8 @@ const periodOf = (key: string) => {
 
 /**
  * The state with a peer's report taken in: its sums on each row this host
- * holds. A host may know one account by another login id (a ChatGPT account
- * signed in on each host has an id per host): a row the peer names that this
+ * holds. A host may know one account by another login id (an account a
+ * provider's own client signs in on each host has an id per host): a row the peer names that this
  * host does not hold is the one row here of the same pool, window and period,
  * when there is exactly one.
  */
@@ -767,7 +767,7 @@ export interface WeeklyRatio {
 
 /**
  * Weekly points per point of each model's own week in a pool, by the own
- * week's name (`7d:Fable`): the model's rate on the weekly window over its
+ * week's name (`7d:<model>`): the model's rate on the weekly window over its
  * rate on its own week, both per weighted Mtok of the same tokens. The range
  * divides the low end of one by the high end of the other, and the other way.
  * The last 7 days' fit when it has the model on both windows, else every
@@ -822,13 +822,13 @@ export const waitingText = (waiting: Waiting): string =>
 /**
  * The tally on one line, per family on the shared week (`7d`), with a model's
  * own week after it and the weekly points one own-week point costs:
- * `limit/Mtok 7d: Opus 0.90% 0.70–1.1 n 12 · Fable 0.80% 0.60–1.0 n 5 (own
+ * `limit/Mtok 7d: Lark 0.90% 0.70–1.1 n 12 · Kite 0.80% 0.60–1.0 n 5 (own
  * week 1.6% 1.2–2.0 n 5; weekly/own 0.50 provider's share) · sol 0.40% n 3
  * (last 7 days)`; a ratio fitted from the two windows says `measured` and
  * its range. The 5-hour window when no row of a week is usable yet. A model's
- * own week with no shared rate follows alone (`Fable own week 2.1% n 1`), one
+ * own week with no shared rate follows alone (`Kite own week 2.1% n 1`), one
  * fitted only in older periods with its age (`… (9 d old: …)`), and one with
- * no rate yet says why (`Fable own week: none yet (…)`). None when nothing is
+ * no rate yet says why (`Kite own week: none yet (…)`). None when nothing is
  * fitted or waiting.
  */
 export const limitsLine = (tally: Tally): string | undefined => {

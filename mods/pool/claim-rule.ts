@@ -2,8 +2,9 @@
 // Expiring credits get first choice (last day; depleted now or six-hour last
 // call). Otherwise work waiting refills an exhausted account if the reset
 // frees it: a start held, or running work when no account of the pool has
-// room (`ClaimSituation.room`); running work alone goes to an account with room. Anthropic keeps the weekly deadline; Codex restarts it and waits
-// out an unspent week or an imminent natural reset. All claims wait
+// room (`ClaimSituation.room`); running work alone goes to an account with room. A provider whose reset keeps
+// the weekly deadline keeps it; one whose reset restarts it waits out an unspent
+// week or an imminent natural reset. All claims wait
 // at least 30 minutes from the judged natural reset. Forecasts below remain
 // advisory for reporting and explicit push planning.
 import { Array as Arr, Data, Match, Option, Order } from "effect"
@@ -39,7 +40,7 @@ export interface ClaimOption {
   /** The window it is judged on, as the owner reads it, and whether it is week-long (else the 5-hour one). */
   readonly window: string
   readonly long: boolean
-  /** The name of that window as read (`7d`, `7d:Fable`, `5h`): its measured exhaustion decides. */
+  /** The name of that window as read (`7d`, `7d:<model>`, `5h`): its measured exhaustion decides. */
   readonly forecast: string
   /** That window's use now, and the share of it the claim gives back (0 to 1). */
   readonly from: number
