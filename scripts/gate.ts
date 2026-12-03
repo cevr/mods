@@ -1,13 +1,13 @@
 // `bun run gate`: the full check, by hand, before a change is pushed.
 //
 // It links the fork's modules (scripts/link-fork.ts), runs lint (oxlint over the whole workspace), the Effect debt
-// ratchet (`scripts/effect-debt.ts --check`) and the typecheck of every project at once, then every test outside
+// ratchet (`scripts/effect-debt.ts --check`), the typecheck of every project and every TLA+ spec (scripts/spec.ts) at once, then every test outside
 // tests/ (`bun test` over the test roots; the acceptance tests in tests/ are `bun run accept`), then the repo laws.
 // No leg sees ANTHROPIC_BASE_URL, so no test asks a model.
 //
 // `--merge <base>` is a land's merge check (`rift.mergeCheck`): the link, then the legs scripts/merge-check.ts names
-// over the paths changed since <base>: lint, debt and typecheck of what changed, and only the tests the change
-// affects (`--tests`). No repo law runs there. After the land, scripts/post-land.ts runs `--deep`: every test outside
+// over the paths changed since <base>: lint, debt and typecheck of what changed, the TLA+ specs it affects (5 s in all),
+// and only the tests the change affects (`--tests`). No repo law runs there. After the land, scripts/post-land.ts runs `--deep`: every test outside
 // tests/ and every law, where a red is reported, not a block.
 //
 // The repo laws are tests about the repository or about other tests: bunfig.toml's pathIgnorePatterns past the gamut
@@ -23,14 +23,16 @@
 //        bun scripts/gate.ts --deep   (every test outside tests/, then the laws)
 import { existsSync, readFileSync } from "node:fs"
 import path from "node:path"
-import { $, Glob } from "bun"
-import { Option } from "effect"
+import { $ } from "bun"
+import * as BunServices from "@effect/platform-bun/BunServices"
+import { Effect, Option } from "effect"
 import { hostLocks, landLogs, scriptReceipt } from "../mods/work/process/landing.ts"
 import bunfig from "../bunfig.toml"
-import { landRuns, mergeLegs, ROOTS, type LegSpec, type Package, type Repo } from "./merge-check.ts"
+import { landRuns, mergeLegs, ROOTS, type LegSpec, type Repo } from "./merge-check.ts"
 import * as Reach from "./reach.ts"
 import { readsOf } from "./read-declarations.ts"
 import { checkCommand, projects, root as ROOT } from "./typecheck.ts"
+import { packagesOf } from "./workspace-packages.ts"
 
 const ENV = process.env
 const ARGV = process.argv.slice(2)
@@ -39,8 +41,10 @@ const oxlint = path.join(ROOT, "node_modules/.bin/oxlint")
 const now = () => performance.now()
 const say = console.log
 const warn = (text: string) => process.stderr.write(text)
-const json = (file: string) => JSON.parse(readFileSync(path.join(ROOT, file), "utf8"))
 const elapsed = (from: number) => `${((now() - from) / 1000).toFixed(2)}s`
+
+/** The spec stage's budget, ms, for every spec it checks together (scripts/spec.ts `--budget`). */
+const SPEC_BUDGET_MS = 5_000
 
 /** The gamut fixture: the one ignored path that is not a law. */
 const FIXTURE = "testbeds/gamut/fixture/**"
@@ -117,6 +121,7 @@ const gate = () =>
       { name: "lint", argv: [oxlint, "--quiet"], note: "" },
       { name: "debt", argv: [bun, "scripts/effect-debt.ts", "--check"], note: "" },
       { name: "types", argv: [...checkCommand(), "--no-pretty"], note: `${projects().length + 1} projects` },
+      { name: "specs", argv: [bun, "scripts/spec.ts", "--all", "--budget", String(SPEC_BUDGET_MS)], note: "every TLA+ spec" },
     ],
     [
       { name: "tests", argv: [bun, "test", "--parallel=4", "--timeout", "300000", ...ROOTS], note: "every test outside tests/" },
@@ -133,41 +138,25 @@ const deep = () => Math.max(inherit([bun, "test", "--parallel=4", "--timeout", "
 /** The merge check's tests: both runs, one after the other; non-zero when either fails. */
 const tests = (base: string, files: ReadonlyArray<string>) => Math.max(0, ...landRuns(bun, base, files).map(inherit))
 
-interface Manifest {
-  readonly name: string
-  readonly dependencies?: Readonly<Record<string, string>>
-  readonly devDependencies?: Readonly<Record<string, string>>
-}
-
-/** The workspace packages, from the root manifest's `workspaces` globs. */
-const packagesOf = (): ReadonlyArray<Package> => {
-  const patterns: ReadonlyArray<string> = json("package.json").workspaces
-  const read = patterns.flatMap((pattern) => [...new Glob(`${pattern}/package.json`).scanSync({ cwd: ROOT })]).map((file) => {
-    const manifest: Manifest = json(file)
-    return { dir: path.dirname(file), name: manifest.name, deps: Object.keys({ ...manifest.dependencies, ...manifest.devDependencies }) }
-  })
-  const names = new Set(read.map((each) => each.name))
-  return read.map((each) => ({ ...each, deps: each.deps.filter((dep) => names.has(dep)) }))
-}
-
 const isTest = (file: string) => /\.test\.tsx?$/.test(file) && !file.startsWith("tests/") && !file.startsWith("testbeds/gamut/fixture/")
 
 /** The repository as the merge check reads it: its packages, its test files past tests/ and the laws, their `@reads`. */
 const repoOf = () =>
-  $`git ls-files -co --exclude-standard`.cwd(ROOT).quiet().text().then((out) => Reach.load().then((workspace): Repo => {
+  Effect.runPromise(packagesOf(ROOT).pipe(Effect.provide(BunServices.layer))).then((packages) =>
+    $`git ls-files -co --exclude-standard`.cwd(ROOT).quiet().text().then((out) => Reach.load().then((workspace): Repo => {
     const lawSet = new Set(LAWS)
     const listed = out.split("\n").filter((file) => isTest(file) && !lawSet.has(file) && existsSync(path.join(ROOT, file)))
     const reads = new Map(listed.map((file) => [file, readsOf(readFileSync(path.join(ROOT, file), "utf8"))]))
     // What each acceptance test's imports reach, as `--changed` reads the other tests' (scripts/reach.ts).
     const known = new Set(workspace.files)
     return {
-      packages: packagesOf(),
+      packages,
       tests: listed,
       reads: (file) => Option.getOrElse(Option.fromUndefinedOr(reads.get(file)), () => []),
       accepts: Reach.acceptanceTests(workspace),
       reaches: (accept) => Reach.importReach(workspace, accept, known),
     }
-  }))
+  })))
 
 /** The paths changed since `base`, both sides of a rename. */
 const changesSince = (base: string) =>
@@ -184,7 +173,9 @@ const mergeCheck = (base: string, runner: Runner) =>
         projects: [".", ...projects()],
         exists: (file) => existsSync(path.join(ROOT, file)),
       })
-      return linked("merge check", runner, legs.filter((leg) => leg.name !== "tests"), legs.filter((leg) => leg.name === "tests"))
+      // The TLA+ specs the change affects (scripts/spec.ts): exhaustive, in the same budget as a law.
+      const specs = { name: "specs", argv: [bun, "scripts/spec.ts", "--changed", `${base}..HEAD`, "--budget", String(SPEC_BUDGET_MS)], note: "the specs the change affects" }
+      return linked("merge check", runner, [...legs.filter((leg) => leg.name !== "tests"), specs], legs.filter((leg) => leg.name === "tests"))
     }),
   )
 
