@@ -209,7 +209,8 @@ describe.skipIf(!real)("the ledger's kept writes outlive the process", () => {
         // Read while the store takes no writes: the starts are only journaled, and the read says the ledger is down
         // (retention keeps every tree, as ledger-unread) rather than answer without them.
         roots: lines.filter((line) => line.startsWith("roots: ")).map((line) => line.startsWith("roots: unread the ledger failed session-report: StoreFailed")),
-        steps: landed.slice(0, 3),
+        // Never dropped: landed, or still journaled when the stop came (it comes at the count line, as landing goes on).
+        steps: [...new Set([...landed, ...left.pending.map((kept) => kept.id.split(":")[1])])].filter((id) => id.startsWith("ses_child")).sort(),
         down: lines.filter((line) => line.startsWith("down: ")).map((line) => line.endsWith("; the oldest kept writes are dropped past the journal's cap of 10000")),
         oldest: landed.at(0),
         // Landed or still journaled (one landing as the stop came may be both): the 9 997 newest of the rest, each once.
