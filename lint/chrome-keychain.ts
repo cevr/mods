@@ -4,9 +4,8 @@
 // `--use-mock-keychain` and `--password-store=basic`. Without them Chrome reads
 // its Safe Storage key from the login keychain at startup, and for a Chrome not
 // on that item's access list (Chrome for Testing, a new Chromium build) macOS
-// puts a keychain dialog on the owner's screen at each launch. The guard
-// (mods/guard/chrome.ts) refuses such a launch from a shell line or a scratch
-// script; this rule holds the repository's own code to it.
+// puts a keychain dialog on the owner's screen at each launch. This rule
+// holds the repository's own code to it.
 //
 // A list's flags are its string literals, the first part of each template
 // literal, and the literals of a top-level `const NAME = [...]` of the same

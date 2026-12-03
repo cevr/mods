@@ -1,5 +1,5 @@
 // @reads all
-// @reads-reason computed read at mods/guard/filesystem/repo-roots.ts: return yield* Effect.tryPromise({ try: () => stat(join(path, ".git")), catch: (cause) => cause
+// @reads-reason subprocess reads at mods/pool/antigravity/live.ts: spawn(["/usr/bin/security", "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"], {
 // A usage reading is a set of windows, each REPORTED, ABSENT or UNKNOWN
 // (mods/pool/quota.ts `WindowReading`), through the whole plugin stack: the
 // usage endpoint's answer in each layout, the pace, the request it admits or

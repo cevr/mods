@@ -1,5 +1,5 @@
 // @reads all
-// @reads-reason computed read at mods/guard/filesystem/repo-roots.ts: return yield* Effect.tryPromise({ try: () => stat(join(path, ".git")), catch: (cause) => cause
+// @reads-reason subprocess reads at mods/pool/antigravity/live.ts: spawn(["/usr/bin/security", "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"], {
 // The handle registry in the wakes plugin, on the simulated host (spec laws H1-H11; units.md §3 "Also add"):
 // the kernel's calls reach it over its RPC (`HANDLES`), as they will from a cut cell.
 //

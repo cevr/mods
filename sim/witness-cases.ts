@@ -1,13 +1,4 @@
 /** Required coverage domains. This file declares laws, not simulator fixtures. */
-export const GUARD_CALLS = ["reset", "rm-home", "rm-repo", "kill-server", "kill-other", "sleep", "harmless", "heavy"] as const
-export const GUARD_FORMS = ["shell", "bash", "shell-text", "bash-text"] as const
-export const GUARD_FAULTS = ["kill-other"] as const
-export const GUARD_ROLES = [false, true] as const
-export const GUARD_STATES = [true, false] as const
-export const GUARD_RESTART = "guard reloads its copy on the restarted world"
-const guardNames = (calls: ReadonlyArray<string>) =>
-  calls.flatMap((call) => GUARD_FORMS.flatMap((form) => GUARD_ROLES.map((child) => `${call}/${form}/${child}`)))
-export const GUARD_KEYS = [GUARD_RESTART, ...guardNames(GUARD_CALLS).flatMap((name) => GUARD_STATES.map((faulted) => `${name}/faults=${faulted}`)), ...guardNames(GUARD_FAULTS)]
 export const MEMORY_ANSWERS = ["saved", "updated", "corrected", "found", "none found", "forgot", "not found", "subagent", "store failed", "held digest"] as const
 export const RECORD_CASES = ["six promises", "follow-up", "deferral", "decision"] as const
 export const HELD_CASES = ["matching caller", "mismatching caller"] as const
@@ -45,7 +36,6 @@ export const UPDATE_CASES = [
 
 /** The mapping from witness test to the independent declarations its cases must satisfy. */
 export const coverage = [
-  ["cmd/guard/guard-faults.sim.test.ts", "W: every call in every form is judged in a root and subagent, with both faults on after a restart and with faults off", { GUARD_KEYS }, ["assertEffectWitnessCases", "GUARD_KEYS"]],
   ["cmd/memory/memory-faults.sim.test.ts", "W: deliberate histories meet every named answer and a failed write", { MEMORY_ANSWERS }, ["assertEffectWitnessCases", "MEMORY_ANSWERS"]],
   ["cmd/orchestrate/record-model.sim.test.ts", "W: six promised commitments and a reason for each successful follow-up, deferral and decision survive a restart", { RECORD_CASES }, ["assertEffectWitnessCases", "RECORD_CASES"]],
   ["cmd/questions/questions-held.sim.test.ts", "W: the holder answers; a different session receives NotHeld", { HELD_CASES }, ["assertEffectWitnessCases", "HELD_CASES"]],

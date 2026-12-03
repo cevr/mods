@@ -1,5 +1,5 @@
 // @reads all
-// @reads-reason computed read at mods/guard/filesystem/repo-roots.ts: return yield* Effect.tryPromise({ try: () => stat(join(path, ".git")), catch: (cause) => cause
+// @reads-reason subprocess reads at mods/pool/antigravity/live.ts: spawn(["/usr/bin/security", "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"], {
 // A generated property of the idle-root rules (mods/orchestrate/idle.ts), on
 // the simulated host at 20 seeds: the orchestrate, status and queue plugins
 // on the world, the status script printing run `p1` (alpha in implement, beta

@@ -119,7 +119,6 @@
     "tests/gamut-owner.test.ts": "Checkout children (bun): the historical trace logged the launch, not all argv and descendant inputs.",
     "tests/gamut.test.ts": "Checkout children (bun, git): the historical trace logged the launch, not all argv and descendant inputs.",
     "tests/git.test.ts": "Checkout children (sh): the historical trace logged the launch, not all argv and descendant inputs.",
-    "tests/guard.test.ts": "Checkout children (sh): the historical trace logged the launch, not all argv and descendant inputs.",
     "tests/host-laws.test.ts": "Checkout children (bun): the historical trace logged the launch, not all argv and descendant inputs.",
     "tests/idle-compact.test.ts": "Checkout children (sh): the historical trace logged the launch, not all argv and descendant inputs.",
     "tests/idle-root.test.ts": "Checkout children (sh): the historical trace logged the launch, not all argv and descendant inputs.",

@@ -1,6 +1,5 @@
 {
-  // The plugin compiles against OpenCode's own sources (linked by
-  // scripts/link-fork.ts), like mods/kernel.
+  // The stub is plain Bun TypeScript.
   "compilerOptions": {
     "lib": ["ESNext", "DOM", "DOM.Iterable"],
     "target": "ESNext",

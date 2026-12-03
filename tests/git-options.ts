@@ -4,7 +4,7 @@ import { scratch } from "./scratch.ts"
 
 /**
  * The installed git's global options (`git [<option>…] <command>`), read from git itself rather
- * than a copy, so the guard's tables of them (mods/guard/verdict.ts) can be checked against the
+ * than a copy, so the tables of them (tests/git-argv.ts) can be checked against the
  * git that runs:
  * - the names come from its manual's OPTIONS section (`git --man-path`/man1/git.1, or .gz);
  * - whether each takes the next word as its value comes from running it: `git <opt> version`

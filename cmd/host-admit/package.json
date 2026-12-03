@@ -1,0 +1,7 @@
+{
+  "name": "@dotfiles/opencode-cmd-host-admit",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "host-admit, a stub kept after the host's admission gate was removed: any form with a `--` runs the command as written; `host status --json` reads the host."
+}

@@ -1,5 +1,5 @@
 // Sessions over the host's: each agy worker is a child session the host's
-// subagent tool made (so the subagent rows, the kernel and the guard know it);
+// subagent tool made (so the subagent rows and the kernel know it);
 // the plugin reads its folder and title, and marks it as agy's.
 import type { Plugin } from "@opencode/plugin/effect"
 import { Effect, Equal, Layer, Option, Schema } from "effect"

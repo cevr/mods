@@ -8,7 +8,6 @@
     "./*": "./*.ts"
   },
   "dependencies": {
-    "@dotfiles/decider": "workspace:*",
-    "@dotfiles/opencode-guard": "workspace:*"
+    "@dotfiles/decider": "workspace:*"
   }
 }

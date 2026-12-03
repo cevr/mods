@@ -3,13 +3,10 @@
 // tools act there. The host offers no way to run a tool for a session outside
 // a model's turn with its hooks applied, so the cell is given a runtime of our
 // own (`Tool.Context.runtime`): each tool the cell calls is decoded against
-// its input schema, refused during the Sabbath, and judged by the guard (its
-// `judge` RPC, @dotfiles/opencode-guard/judge) as the guard's own hook judges
-// a model's call; then the tool runs.
+// its input schema and refused during the Sabbath; then the tool runs.
 import { Agent, type Plugin, Tool } from "@opencode/plugin/effect"
 import { Clock, Effect, Layer, Match, Option, Ref, Schema } from "effect"
 import { rest, type Place } from "@dotfiles/decider/sabbath"
-import { GUARD, type Judge, Judged } from "@dotfiles/opencode-guard/judge"
 import { Cells } from "../service.ts"
 
 /** The kernel tool's name. */
@@ -23,7 +20,6 @@ export const SABBATH_WORDS = "It is the Sabbath; no agent works until it ends. S
 
 const SessionID = Schema.String.check(Schema.isStartingWith("ses")).pipe(Schema.brand("SessionID"))
 const MessageID = Schema.String.check(Schema.isStartingWith("msg_")).pipe(Schema.brand("Session.Message.ID"))
-const decodeJudged = Schema.decodeUnknownOption(Judged)
 const encodeOutput = Schema.encodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
 
 type Listed = Effect.Success<ReturnType<Plugin.Context["tool"]["list"]>>[number]
@@ -72,19 +68,10 @@ export const layer = (ctx: Plugin.Context, place: Place) =>
           messageID: MessageID.make(`msg_acp_${sessionID}`),
           progress: () => Effect.void,
         }
-        const judge = (asked: Judge) =>
-          Effect.gen(function* () {
-            if (rest(yield* Clock.currentTimeMillis, place).on) return yield* new Tool.Error({ message: SABBATH_WORDS })
-            // A guard that is not loaded answers nothing within the bound, and the call runs as it would without the guard.
-            const said = yield* Effect.suspend(() => ctx.rpc(GUARD).judge(asked)).pipe(
-              Effect.timeoutOption("5 seconds"),
-              Effect.map(Option.getOrElse(() => ({}))),
-              Effect.catchCause(() => Effect.succeed({})),
-            )
-            const refused = Option.flatMap(decodeJudged(said), (judged) => Option.fromUndefinedOr(judged.refused))
-            if (Option.isSome(refused)) return yield* new Tool.Error({ message: refused.value })
-          })
-        const decodeFor = (tool: Listed, name: string, input: Judge["input"]) =>
+        const sabbath = Effect.gen(function* () {
+          if (rest(yield* Clock.currentTimeMillis, place).on) return yield* new Tool.Error({ message: SABBATH_WORDS })
+        })
+        const decodeFor = (tool: Listed, name: string, input: Parameters<Tool.Runtime["call"]>[1]) =>
           Option.match(Option.liftPredicate(tool.input, isCodec), {
             onNone: () => Effect.succeed(input),
             onSome: (schema) =>
@@ -95,7 +82,7 @@ export const layer = (ctx: Plugin.Context, place: Place) =>
             const tool = Option.filter(Option.fromUndefinedOr(byName.get(name)), () => !UNREACHED.has(name))
             if (Option.isNone(tool)) return yield* new Tool.Error({ message: `No tool named "${name}" is available to this cell.` })
             const decoded = yield* decodeFor(tool.value, name, input)
-            yield* judge({ sessionID, tool: name, input: decoded })
+            yield* sabbath
             return yield* tool.value.execute(decoded, { ...base, id: yield* callID, tool: { call } })
           }).pipe(
             // The tool's own words say little ("Unable to write"); the error under it says why (a permission it lacks).

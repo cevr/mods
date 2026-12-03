@@ -1,5 +1,5 @@
 // @reads all
-// @reads-reason computed read at mods/guard/filesystem/repo-roots.ts: return yield* Effect.tryPromise({ try: () => stat(join(path, ".git")), catch: (cause) => cause
+// @reads-reason subprocess reads at mods/pool/antigravity/live.ts: spawn(["/usr/bin/security", "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"], {
 import { Effect, Option } from "effect"
 import { claimEffect, type FakeClaimResult } from "../../tests/fake-anthropic.ts"
 import { boot, DAY, fable, fleet, fixture, HOUR, quota, readOf, refunds, ULTRA, type Fixture } from "./pool-reset-backed-pace.fixture.ts"

@@ -1,5 +1,5 @@
 // @reads all
-// @reads-reason computed read at mods/guard/filesystem/repo-roots.ts: return yield* Effect.tryPromise({ try: () => stat(join(path, ".git")), catch: (cause) => cause
+// @reads-reason subprocess reads at mods/pool/antigravity/live.ts: spawn(["/usr/bin/security", "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"], {
 // The agent's way in, on the simulated host at 20 seeds: the model calls the
 // `model_next` tool in a turn; the switch is queued for its own session, as
 // `/model-next` queues one, and its answer says so in words. A queue with no

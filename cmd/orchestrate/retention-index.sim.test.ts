@@ -1,5 +1,5 @@
 // @reads all
-// @reads-reason computed read at mods/guard/filesystem/repo-roots.ts: return yield* Effect.tryPromise({ try: () => stat(join(path, ".git")), catch: (cause) => cause
+// @reads-reason subprocess reads at mods/pool/antigravity/live.ts: spawn(["/usr/bin/security", "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"], {
 // The retention index on the simulated host (orch-tools-world.ts: the real orchestrate plugin on its memory layers),
 // model-based: after any sequence of record changes, from any of the location's roots, the location's entry in the
 // host's plugin storage names exactly the sessions whose `lost` answer (what the queue check and retention read

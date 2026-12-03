@@ -2,7 +2,7 @@
 // @reads-reason computed read at scripts/daily.test.ts: return files.map((path) => [read(path), statSync(path).mtimeMs])
 // `bun run daily`'s settings in the global configs (never a plugin entry), its entries, and its fork steps.
 import { describe, expect, test } from "bun:test"
-import { Array as Arr, Effect, Option, Schema } from "effect"
+import { Array as Arr, Effect, Match, Option, Schema } from "effect"
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync as readCheckoutFileSync, realpathSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { parseTTL } from "../mods/idle-compact/cache.ts"
@@ -191,7 +191,7 @@ describe("the server config", () => {
 
   test("the writer never changes plugins: over generated configs, ours and foreign entries, bare and with options, any order or none, the plugin list comes out as it went in", () => {
     const ENTRIES: ReadonlyArray<PluginEntry> = [
-      pluginDir("guard"),
+      pluginDir("queue"),
       { package: pluginDir("pool"), options: { cacheLifeMs: 1 } },
       "/elsewhere/plugin",
       { package: "/elsewhere/configured", options: { keep: true } },
@@ -355,6 +355,21 @@ describe("the pool's fleet", () => {
     expect(fleetOthersOf("bite-cristian")).toEqual(["cristians-macbook-pro", "bite-cristian-hel"])
     expect(fleetOthersOf("bite-cristian-hel")).toEqual(["cristians-macbook-pro", "bite-cristian"])
     expect(fleetOthersOf("ci-runner")).toEqual([])
+  })
+
+  test("every fleet host's server plugin list is the list before the guard's removal minus exactly the guard", () => {
+    // The list daily built before the guard plugin was removed (owner, 2026-12-03: its shell walk held the server's event loop).
+    const BEFORE = ["anthropic-auth", "pool", "digest", "orchestrate", "guard", "kernel", "acp-agent", "status", "queue", "git", "idle-compact", "model-next", "auto-title", "mail", "questions", "leaf", "wake", "image", "skills", "work", "tool-names", "cache", "prime", "memory", "stall", "rex", "pane-agent", "escape", "update"]
+    const dirs = [...FLEET.keys()].map((host) => {
+      const facts = { host, tailscale: Option.some("100.64.0.2"), fleet: CHECKOUTS, catalog: CATALOG, store: Option.none(), settings: settingsFor({ host, home: "/h", state: "/s", checkout: "/repo", fork: "/fork", bun: "/bun", resident: "/r", launcher: "/l" }) }
+      // Each entry names its plugin's directory, bare or as its package: /t/<name>; the built-ins turned off are not plugins.
+      return serverEntries(facts, (name) => `/t/${name}`)
+        .map((entry) => Match.value(entry).pipe(Match.when(Match.string, (dir) => dir), Match.orElse((configured) => configured.package)))
+        .filter((dir) => dir.startsWith("/t/"))
+        .map((dir) => dir.slice(3))
+    })
+    expect(dirs.length).toBeGreaterThan(0)
+    for (const names of dirs) expect(names).toEqual(BEFORE.filter((name) => name !== "guard"))
   })
 
   test("a tree's overlay replaces an earlier build's digest entry whole: its plugin list comes whole from the host's facts", () => {

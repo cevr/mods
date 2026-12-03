@@ -96,7 +96,7 @@ build's plugins are listed in its own tree's `config/` (below): the Anthropic
 auth plugin (`cmd/anthropic-auth`), the pool (on the Claude logins in
 `~/.local/share/opencode-prime/pool-auth`, the pool's login store, named
 whether or not it exists yet, and with Claude's cache life as `cacheLifeMs`), orchestrate, the
-guard, the kernel, status, the queue, git, idle compaction, auto-title,
+kernel, status, the queue, git, idle compaction, auto-title,
 session mail, background questions, wakes, the image tool, skills, the work
 tool and tool names, the cache, and in the TUI's list Prime, status, the queue
 and background questions.
@@ -1425,7 +1425,7 @@ What stays, none of it kept between calls:
 
 Still refused: a subagent's `lane`, `land` or `verify`; a malformed input;
 the Sabbath, a latched child and a Codex implementor (`tool-call.ts`); and
-whatever `mods/work` and `mods/guard` refuse (a red merge check never pushes;
+whatever `mods/work` refuses (a red merge check never pushes;
 one land per host at a time).
 
 ### Commitments
@@ -1532,7 +1532,7 @@ without the seam it starts none.
   worker prompt, and one MCP server, the bridge (`cmd/acp-agent/bridge.ts`),
   whose one tool is `cell`. A cell call goes through a file spool to the
   plugin, which runs it with the kernel tool in the worker's child session,
-  after the Sabbath check and the guard's judge (`mods/guard/judge.ts`).
+  after the Sabbath check.
 - **Usage.** Each turn's tokens and model are counted by us and kept in the
   plugin's storage; agy's tier comes from `session/new`, and an exhausted
   turn's reset time from its outcome. The pool report shows one
@@ -2539,128 +2539,29 @@ give a session waiting on running calls their status before its cache lapses
 (see the kernel's status of running calls), so the session's own next request
 is what keeps the cache.
 
-## Guard
+## The shell
 
-`cmd/guard` is a server plugin that refuses a shell command that loses work
-for good, as Claude Code's `claude/hooks/guard-destructive.ts` does. It runs
-in the tool registry's `execute.before` hook for `shell` (and `bash`), so it
-sees a direct call and a kernel cell's `tools.shell`, which the runtime runs
-through the same hooks. The model reads the refusal as the tool's error:
-`Refused by guard-destructive: <reason>.`
+No plugin judges a shell call: every command OpenCode spawns runs as written,
+at its caller's niceness, in its caller's cgroup, with no launcher, `nice`,
+systemd scope or host lease between a call and its process. The guard plugin
+that refused commands losing work for good (a recursive `rm` of the root, the
+home or a repository, `git reset --hard`, a wide forced `git clean`), a
+subagent's long foreground `sleep`, a kill by pattern reaching the server, a
+`git worktree add` where a workspace can copy the checkout, a `work gc` while
+workspaces are being made, and a Chrome launch without the keychain flags was
+removed on 2026-12-03: its symbolic walk of a command's paths grew with each
+function call and each variable reading, and a script of nested functions held
+the server's event loop for minutes. The host's admission gate (heavy
+patterns, a `nice` launcher, a Linux scope, and `host-admit`'s FIFO of
+leases) was removed on 2026-11-26: it queued and deadlocked checks more than it
+protected the host. What the host has free is for the orchestrator to read and
+size by.
 
-An old-revision run can instead get `Not a refusal: a command-shape rule.
-Run it this way and continue:`. The next line is the same command with the
-Chrome shim set. The guard only prints that form if it passes the guard.
-If the guard hits its path limit without a definitive finding, it instead
-says `Cannot tell:` and asks the caller to split the command into parts it can check.
-
-It refuses:
-
-- a recursive `rm` (with or without `-f`) of the root, your home or a
-  directory holding it, the directory the command runs in or one above it, a
-  `.git` directory, or a repository's root;
-- `git reset --hard`;
-- a forced `git clean` that also takes directories or ignored files (`-d`,
-  `-x`, `-X`), unless it is a dry run.
-
-A force-push passes. Paths resolve against the session's directory, the
-call's `workdir` and each `cd` before the command, with `~` and `$HOME`
-expanded. It reads every command of a line (after `;`, `&&`, `||`, `|`, a
-newline or a subshell), skips `sudo`, `env`, `VAR=1`, `nohup` and `command`
-prefixes, takes neither quoted text nor a heredoc body for a command, and reads the script of
-`sh -c`, `bash -c` and `eval`. When it cannot
-tell where a call runs, or whether a path is a repository, it refuses.
-
-It refuses `work gc` while the work base it runs on has a workspace whose
-record still says `creating` and whose folder exists, naming each: gc takes
-such a record for a reservation whose maker died and deletes its folder
-outright, not to the trash, and a `work new` cut off between its clone and
-its activation leaves exactly that over a whole workspace an agent may work
-in (2026-11-17: a lane cut off by a plugin reload, then `work gc -older 0s`,
-lost an implementor's commits). It reads the registry with `work --json list`
-only for such a call (`mods/guard/work-gc.ts`, `process/reservations.ts`), and
-refuses when it cannot. The work tool no longer cuts a `work new` or `work rm`
-off: an interrupt leaves it to finish.
-
-It refuses a kill by pattern that would reach OpenCode: `pkill`, `killall`
-and `kill $(pgrep …)` (with `-f`, `-i`, `-x` read as those tools read them)
-whose pattern matches this server's process or one whose name or program
-starts with `opencode` (a TUI, another server). It lists the processes with
-`ps -A -ww` for such a call only, and refuses when it cannot list them or
-cannot read the pattern as a regular expression. `kill -1`, which signals
-every process you own, is refused outright. The reason names the
-alternative: find the PID you mean (`pgrep -fl <pattern>`, `ps`) and
-`kill <pid>`. A kill by PID, signal 0, `pkill -P`/`-F` and a `pgrep` that
-only lists pass.
-
-It also refuses a subagent's foreground shell call that opens by sleeping 30
-seconds or more (`sleep 60`, `sleep 60 && tail log`, `sleep 1m; gh run
-view`; units and summed operands as GNU `sleep` reads them), as
-`Refused by guard-sleep: <reason>.`. The reason names the replacement: start what it
-waits on with `background: true` and wait on the handle with
-`shell({ action: "wait", id, ms })`, or run a check of outside state as a
-background `until` loop and wait on that (wake and monitor refuse a
-subagent). A root session's sleep runs, a call with `background: true` runs,
-and a sleep later in the line or inside a loop is not read. When the host
-cannot say whether the session is a subagent, the sleep runs: a sleep loses
-nothing. `sleep.ts` holds the rule; `Subagents` (`opencode/`: a session with
-a parent) is its contract.
-
-It refuses `git worktree add` in a checkout a workspace can copy, as
-`Refused by guard-worktree: <reason>.`: a worktree is a full copy of the checkout, a
-workspace a copy-on-write one. A workspace can copy a checkout whose file system clones
-(`apfs`, `btrfs`, `xfs`, as `mount` names it), or one a base shares:
-the checkout itself, or a source with the same origin, SSH and HTTPS URLs
-alike (`workrift sources` on the workbox, so Ergo's checkout on the ext4
-home is copied from `/workspaces/ergo`). The reason names the replacement: the
-work tool's `create`, or `workrift create <branch>` on the workbox. It reads
-the line as the destructive rule does, and `-C`, `--git-dir` and
-`--work-tree` move the checkout git works on. `git worktree list`, `remove`,
-`prune` and the rest run, so old worktrees can be cleaned up; a worktree in a
-checkout no workspace can copy runs. It reads the checkout (`git`, `df -P`,
-`mount`) only for such a call, and the bases only off a cloning file
-system; when it cannot read either, it refuses. `worktree.ts` holds the rule;
-`Checkouts` (`process/`) is its contract.
-
-The model (the domain files at the root of `mods/guard`): `verdict.ts`
-decides a command from where it runs and which of its targets are
-repositories, `kill.ts` decides a kill from the process table, `sleep.ts` a
-subagent's sleep, `worktree.ts` a worktree add from the checkout and the warm
-sources, and `shell-line.ts` reads a command line. `model.ts`
-asks the contracts in `service.ts`: `RepoRoots` (`filesystem/`: a path
-holding `.git`), `Checkouts` (`process/`: `git`, `df`, `mount` and
-`workrift sources`), `SessionDirectories` and `Subagents` (`opencode/`),
-and `Processes` (`process/`: `ps`), with `memory/` implementations for
-tests and the laws in `laws.ts`.
-
-### The shell
-
-Every command OpenCode spawns runs as written, at its caller's niceness, in its
-caller's cgroup: the guard registers no shell hook, so no launcher, `nice`,
-systemd scope or host lease stands between a call and its process. The host's
-admission gate (heavy patterns, a `nice` launcher, a Linux scope, and
-`host-admit`'s FIFO of leases) was removed on 2026-11-26: it queued and
-deadlocked checks more than it protected the host. What the host has free is
-for the orchestrator to read and size by.
-
-`host-admit` stays as a stub so scripts and agents that still type
-`host-admit check run … -- CMD` keep working: any form with a `--` runs what
-follows it as written and exits with its code, printing nothing of its own;
-`host-admit host status --json` answers the host's cores, load, memory and
-the disk under the working directory, read now.
-
-Options (all optional; a malformed one stops the plugin and says which):
-
-| Option | Default | Meaning |
-| --- | --- | --- |
-| `home` | the user's home | the directory `~` and `$HOME` name |
-
-An older config's `heavy`, `nice`, `memoryMax`, `cpuWeight` and
-`launchers` are ignored.
-
-The guard does not strip secrets from a command's environment: the shell
-calls on record carry no API key to strip (the only `env -u` in them drops
-Claude Code's markers).
+`host-admit` (`cmd/host-admit/host-admit.ts`) stays as a stub so scripts and
+agents that still type `host-admit check run … -- CMD` keep working: any form
+with a `--` runs what follows it as written and exits with its code, printing
+nothing of its own; `host-admit host status --json` answers the host's cores,
+load, memory and the disk under the working directory, read now.
 
 ## Work
 
@@ -2921,7 +2822,7 @@ changed, or two swapped) of exactly one real tool, or of that tool's alias on
 the Claude login (`mcp_T<base64url>`, `mods/anthropic-auth/tool-alias.ts`):
 `There is no "shll" tool; did you mean "shell"? Call "shell" with the same
 input.` It answers rather than runs the real tool, because other plugins'
-`execute.before` hooks (the guard, orchestrate) have read the wrong name by
+`execute.before` hooks (orchestrate) have read the wrong name by
 then, and a renamed call would pass them unseen. Every other unknown name gets
 OpenCode's own answer. A kernel cell's `tools.<name>` misses are the kernel's
 to answer: they never reach the registry's hooks. The rule is `nearest` in
@@ -4331,7 +4232,7 @@ nothing runs, and each request of the session restarts the clock.
 
 Without `codeOnly` a cell's call runs the tool's own `execute` and skips
 those hooks, which only the registry triggers, so the kernel then offers no
-`subagent` and no `shell` (the guard's hook); start agents and run commands
+`subagent` and no `shell` (hooked tools); start agents and run commands
 with the direct tools. `denyExecute` reaches agents
 that plugins define; an agent defined only in a config file arrives after the
 plugins' transforms and keeps code mode.
@@ -4772,7 +4673,7 @@ construction or Promise statics), `noThrowStatement`, `noNodeBuiltinImport`,
 still hold a mutable value) and `noTryCatch`. Nested folders (adapters, UI),
 `cmd/`, `scripts/` and the test files keep the boundary and test policy;
 `scripts/effect-domain-policy.test.ts` lints generated forms in generated
-domain and outside paths with the real config. Seven domain files keep one
+domain and outside paths with the real config. Six domain files keep one
 try statement each as legacy debt: the `noTryCatch` override's
 `excludeFiles` names exactly the domain files `effect-debt.json` budgets for
 it, so one more try there passes oxlint and fails the ratchet:
@@ -4782,7 +4683,6 @@ it, so one more try there passes oxlint and fails the ratchet:
 | `decider/tool-input.ts` | 1 |
 | `mods/anthropic-auth/json.ts` | 1 |
 | `mods/anthropic-auth/tool-alias.ts` | 1 |
-| `mods/guard/kill.ts` | 1 |
 | `mods/kernel/tools.ts` | 1 |
 | `mods/kernel/wire.ts` | 1 |
 | `mods/wake/wake.ts` | 1 |
@@ -4870,7 +4770,7 @@ login store suites (`tests/pool-store*.test.ts`, `tests/pool-fleet.test.ts`) wri
 in its slot-file format into their scratch directory (`tests/store/store.ts`), so they need
 no other checkout.
 
-The deterministic acceptance seams are the session API (the guard, compaction
+The deterministic acceptance seams are the session API (compaction
 at the agents' window, the Sabbath, held starts and subagent pace), the pool RPC and quota
 calculation, the generated agent config, `bun run daily`'s config merge, and
 opencode-drive frames (`scenarios/pool.ts`). The pane scenario covers

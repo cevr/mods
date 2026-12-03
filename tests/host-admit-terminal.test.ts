@@ -14,7 +14,7 @@ import { hangGuard } from "./hang-guard.ts"
 const [bun = "bun"] = argv
 const started = (args: ReadonlyArray<string>, stdin: ChildProcess.CommandInput) => Effect.gen(function* () {
   const path = yield* Path.Path
-  const entry = yield* path.fromFileUrl(new URL("../cmd/guard/host-admit.ts", import.meta.url))
+  const entry = yield* path.fromFileUrl(new URL("../cmd/host-admit/host-admit.ts", import.meta.url))
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
   return yield* spawner.spawn(ChildProcess.make(bun, [entry, ...args], { stdin, stderr: "ignore", forceKillAfter: "5 seconds" }))
 })

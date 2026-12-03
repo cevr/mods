@@ -1,5 +1,5 @@
 // @reads all
-// @reads-reason computed read at mods/guard/filesystem/repo-roots.ts: return yield* Effect.tryPromise({ try: () => stat(join(path, ".git")), catch: (cause) => cause
+// @reads-reason subprocess reads at mods/pool/antigravity/live.ts: spawn(["/usr/bin/security", "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"], {
 // OpenCode on a login store's Claude accounts through the pool, on the
 // simulated host at 20 seeds: tests/pool-store-opencode.test.ts's name and
 // claims, moved off real OpenCode. OpenCode holds no Anthropic login of its

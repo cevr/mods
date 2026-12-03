@@ -5,7 +5,7 @@
 // repositories through gitInit and gitClone, which quiet each one; a call in test code that runs
 // git's own `init` or `clone` is refused, so no repository is left loud. The guard reads each
 // file's syntax tree, so a string that only names a git command (an expected log line) is no site,
-// and it reads git's argv with the guard's own reader (mods/guard/verdict.ts), global options and all.
+// and it reads git's argv past its global options (tests/git-argv.ts).
 import { describe, expect, test } from "bun:test"
 import { Array as Arr, Option, Order, Predicate } from "effect"
 import { mkdirSync, readFileSync } from "node:fs"
@@ -24,7 +24,7 @@ import {
   type TemplateLiteral,
   Visitor,
 } from "oxc-parser"
-import { gitSubcommand } from "../mods/guard/verdict.ts"
+import { gitSubcommand } from "./git-argv.ts"
 import { type GitGlobalOptions, gitGlobalOptions } from "./git-options.ts"
 import { QUIET_GIT } from "./git-repo.ts"
 import { cloneScratchGit, initScratchGit, spawnScratchGitSync } from "./scratch-child.ts"
@@ -116,7 +116,7 @@ const argvOf = (call: CallExpression, wrappers: ReadonlyMap<string, Template>): 
 const HOLE = "\u0000"
 
 /**
- * What git runs for `argv`, read by mods/guard/verdict.ts's reader: its subcommand, none when that
+ * What git runs for `argv`, read by tests/git-argv.ts's reader: its subcommand, none when that
  * word is not written as a literal; and whether an option before it is one the reader does not
  * know, so the subcommand cannot be read at all.
  */

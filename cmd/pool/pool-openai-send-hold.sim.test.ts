@@ -1,5 +1,5 @@
 // @reads all
-// @reads-reason computed read at mods/guard/filesystem/repo-roots.ts: return yield* Effect.tryPromise({ try: () => stat(join(path, ".git")), catch: (cause) => cause
+// @reads-reason subprocess reads at mods/pool/antigravity/live.ts: spawn(["/usr/bin/security", "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"], {
 import { Effect, Match, Option, Schema } from "effect"
 import { Pace } from "@dotfiles/opencode-pool/pace"
 import { FIRST_USAGE_RETRY_MS, FIRST_USAGE_WAIT_MS } from "@dotfiles/opencode-pool/quota"

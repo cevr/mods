@@ -1,15 +1,15 @@
-// The guard's tables of git's global options (mods/guard/verdict.ts), checked against the git
+// The tables of git's global options (tests/git-argv.ts), checked against the git
 // installed here rather than a copy: every option its manual lists is in one table, and the
 // value-taking table is exactly the options that git, run, makes take the next word. A git that
-// adds an option the tables lack (as 2.56's --attr-source was) fails this test; until then both
-// readers fail closed on it.
+// adds an option the tables lack (as 2.56's --attr-source was) fails this test; until then the
+// reader fails closed on it.
 import { describe, expect, test } from "bun:test"
-import { GIT_BARE_OPTIONS, GIT_VALUE_OPTIONS } from "../mods/guard/verdict.ts"
+import { GIT_BARE_OPTIONS, GIT_VALUE_OPTIONS } from "./git-argv.ts"
 import { gitGlobalOptions, manualOptions } from "./git-options.ts"
 import { hangGuard } from "./hang-guard.ts"
 
 
-describe("the guard's git global options", () => {
+describe("the git global options tables", () => {
   test(
     "are every option the installed git's manual lists, and take the next word exactly when git does",
     () => {
