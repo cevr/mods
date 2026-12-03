@@ -391,11 +391,11 @@ describe("the pool's fleet", () => {
   })
 
   test("law: peering is symmetric: a member reads exactly the members that read it, each peer by that member's own name", () => {
-    const nameOf = new Map([...FLEET].map(([host, member]) => [member.name, host] as const))
     for (const [host, member] of FLEET) {
       for (const peer of member.peers) {
-        const other = nameOf.get(peer.name)
-        expect([host, peer.name, other === undefined ? [] : peersOf(other).map((each) => each.name)]).toEqual([host, peer.name, expect.arrayContaining([member.name])])
+        const read = [...FLEET.values()].filter((other) => other.name === peer.name)
+        expect([host, peer.name, read.length]).toEqual([host, peer.name, 1])
+        for (const other of read) expect([host, other.name, other.peers.map((each) => each.name)]).toEqual([host, other.name, expect.arrayContaining([member.name])])
       }
     }
   })
