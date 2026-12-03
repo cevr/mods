@@ -47,10 +47,13 @@ const changedFiles = (repo: string, range: string) =>
     return said.split("\n").filter((file) => file !== "")
   })
 
+/** A scenario's limit: its own, else the runner's. */
+const limitOf = (scenario: Scenario) => Option.match(Option.fromNullishOr(scenario.limitMinutes), { onNone: () => SCENARIO_LIMIT, onSome: Duration.minutes })
+
 /** One scenario's outcome: its run under its limit, a step that could not be taken or a defect as a fail. */
 const outcomeOf = (scenario: Scenario) =>
   scenario.run.pipe(
-    Effect.timeoutOrElse({ duration: SCENARIO_LIMIT, orElse: () => Effect.succeed<Outcome>({ pass: false, evidence: [`FAIL ran past ${Duration.format(SCENARIO_LIMIT)}`] }) }),
+    Effect.timeoutOrElse({ duration: limitOf(scenario), orElse: () => Effect.succeed<Outcome>({ pass: false, evidence: [`FAIL ran past ${Duration.format(limitOf(scenario))}`] }) }),
     Effect.catchCause((cause) => Effect.succeed<Outcome>({ pass: false, evidence: [`FAIL could not run: ${Cause.pretty(cause).slice(0, 1500)}`] })),
   )
 

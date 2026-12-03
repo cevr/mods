@@ -15,7 +15,7 @@ import { cell, context, holdsFor, printed, prompt, session, until } from "../run
 import { outcomeOf, type Scenario, ScenarioFailed, Scratch } from "../runner/scenario.ts"
 import { DEFAULT_KNOBS, RETENTION_EVERY_MS, type Server } from "../runner/server.ts"
 
-const DAY_MS = 86_400_000
+export const DAY_MS = 86_400_000
 /** How long the live-work phase keeps a quiet tree, seconds. */
 const SECONDS_KEPT = 15
 /** About 60 KB of text per prompted root, under the index's 64 KB a column, so each one weighs on the file. */
@@ -44,7 +44,7 @@ const prompted = (server: Server, word: string) =>
   })
 
 /** Whether the host still has the session. */
-const exists = (server: Server, id: string) => server.get(`/api/session/${id}`).pipe(Effect.as(true), Effect.orElseSucceed(() => false))
+export const exists = (server: Server, id: string) => server.get(`/api/session/${id}`).pipe(Effect.as(true), Effect.orElseSucceed(() => false))
 
 const sqlite = <A>(step: string, file: string, readonly: boolean, body: (db: Database) => A) =>
   Effect.acquireUseRelease(
@@ -54,7 +54,7 @@ const sqlite = <A>(step: string, file: string, readonly: boolean, body: (db: Dat
   )
 
 /** The scratch server's session store: the one `.db` under its home holding `session_v2`. */
-const storeOf = (home: string) =>
+export const storeOf = (home: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
@@ -67,7 +67,7 @@ const storeOf = (home: string) =>
   })
 
 /** Sets every time of each session to `at` (busy just before idle: quiet, not running). */
-const age = (file: string, ids: ReadonlyArray<string>, at: number) =>
+export const age = (file: string, ids: ReadonlyArray<string>, at: number) =>
   sqlite("age", file, false, (db) => {
     const set = db.query("UPDATE session_v2 SET time_created = ?, time_updated = ?, time_busy = ?, time_idle = ?, time_viewed = NULL WHERE id = ?")
     for (const id of ids) set.run(at, at, at - 1000, at, id)
@@ -102,7 +102,7 @@ const measure = (file: string, ids: ReadonlyArray<string>) =>
 
 const sum = (rows: ReadonlyArray<ReadonlyArray<number>>, column: number) => rows.reduce((total, row) => total + (row[column] ?? 0), 0)
 /** The most pass lines one server run logged after its shutdown started: a pass already running may finish, none starts. */
-const afterShutdown = (logs: string) => {
+export const afterShutdown = (logs: string) => {
   const events = [...logs.matchAll(/run=(\w+) message="(shutdown started|memory retention: [^"]*)"/g)].map((match) => ({ run: match[1] ?? "", what: match[2] ?? "" }))
   const stopped = new Set<string>()
   const late: Array<string> = []
@@ -112,7 +112,7 @@ const afterShutdown = (logs: string) => {
   }
   return Math.max(0, ...[...new Set(late)].map((run) => late.filter((each) => each === run).length))
 }
-const linesOf = (logs: string) => [...logs.matchAll(LINE)].map((match) => match.slice(1, 6).map(Number))
+export const linesOf = (logs: string) => [...logs.matchAll(LINE)].map((match) => match.slice(1, 6).map(Number))
 
 export const sessionRetention: Scenario = {
   name: "session-retention",

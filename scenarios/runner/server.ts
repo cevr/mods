@@ -34,6 +34,10 @@ export interface Knobs {
   readonly retention?: boolean
   /** With retention on, the days it keeps (a fraction keeps seconds); absent, the plugin's 30. */
   readonly retentionDays?: number
+  /** With retention on, ms between passes; absent, `RETENTION_EVERY_MS`. */
+  readonly retentionEveryMs?: number
+  /** With retention on, the quiet after a start before the first pass, ms; absent, none (0): readiness alone guards. */
+  readonly retentionStartQuietMs?: number
 }
 
 /** How often a scratch start with retention on runs a pass, ms; each pass removes one tree. */
@@ -128,7 +132,8 @@ const overrides = (name: string, places: Places, knobs: Knobs, tree: string, bun
     Match.when("memory", () =>
       Bool.match(knobs.retention === true, { onTrue: () => ({
           retention: true,
-          retentionEveryMs: RETENTION_EVERY_MS,
+          retentionEveryMs: knobs.retentionEveryMs ?? RETENTION_EVERY_MS,
+          retentionStartQuietMs: knobs.retentionStartQuietMs ?? 0,
           retentionTrees: 1,
           ...Option.match(Option.fromNullishOr(knobs.retentionDays), { onNone: () => ({}), onSome: (retentionDays) => ({ retentionDays }) }),
         }), onFalse: () => ({}) }),

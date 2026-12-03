@@ -49,6 +49,8 @@ export interface Scenario {
    * host's file watcher), so a scenario never links one itself.
    */
   readonly skills?: ReadonlyArray<string>
+  /** How long its run may take, minutes; absent, the runner's 4. */
+  readonly limitMinutes?: number
   readonly run: Effect.Effect<Outcome, ScenarioFailed, Needs>
 }
 
