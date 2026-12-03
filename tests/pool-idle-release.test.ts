@@ -186,10 +186,11 @@ const releasedAfter = (kept: ReturnType<typeof keptScratch>, name: string, turn:
 describe.skipIf(!forkRuns)("the pool lets a run's login go when its session goes idle (real OpenCode, fake Anthropic)", () => {
   const kept = keptScratch(forkRuns, "pool-idle-release-")
 
-  // The only login is plan-limited: the pool holds it and the turn ends on the pool's refusal.
+  // Anthropic refuses the request as invalid: no retry helps and the turn ends failed. (A plan limit no longer ends
+  // a turn: since e4f4d027 the pool's hold latches it until the login opens.)
   it.scopedLive.layer(Platform)(
     "a turn that ends failed lets its login go",
-    () => releasedAfter(kept, "failed", (now) => ({ kind: "usage-429", claim: "five_hour", resetAt: now + 3 * HOUR }), 429),
+    () => releasedAfter(kept, "failed", () => ({ kind: "invalid-request" }), 400),
     hangGuard("fork-turn"),
   )
 

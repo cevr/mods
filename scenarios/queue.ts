@@ -5,8 +5,8 @@
 // model starts a background worker, sets the queue with an item linked
 // to its session, starts a second (untyped, so orchestrate's worker) that no
 // item names, and later marks one item done. Each subagent thinks one thought
-// and waits. The sidebar draws only the items; Prime's rows beneath the
-// composer draw both subagents.
+// and waits. The sidebar draws only the items; Prime's dock beneath the
+// composer draws a unit row for each subagent.
 // Run: OPENCODE_DEV=<opencode checkout> SCENARIO_OUT=out QUEUE_VIA=kernel bunx opencode-drive run scenarios/queue.ts
 //
 // It writes, under SCENARIO_OUT, `queue-<via>-set.txt` (the frame after the
@@ -18,6 +18,7 @@ import { readFileSync, writeFileSync } from "node:fs"
 import { Llm, OpenCodeDriver } from "./test-driver.ts"
 import { inLedgerProject, ledgerOptions } from "../tests/ledger.ts"
 import { stamp } from "../tests/hang-guard.ts"
+import { DOCK_ROW } from "./queue-rows.ts"
 
 const root = process.cwd()
 const out = process.env.SCENARIO_OUT ?? "out"
@@ -132,8 +133,8 @@ export default OpenCodeDriver.use(
         (frame) =>
           frame.includes("Queue fixture ready") &&
           frame.includes("● Money parsing worker") &&
-          /^ [◇◈◆] worker +gpt +Fix money parsing /m.test(frame) &&
-          /^ [◇◈◆] worker +gpt +Forgotten worker /m.test(frame),
+          DOCK_ROW("Fix money parsing").test(frame) &&
+          DOCK_ROW("Forgotten worker").test(frame),
       )
       writeFileSync(`${out}/${label}-set.txt`, text(yield* ui.capture()))
       yield* ui.submit("queue-patch")

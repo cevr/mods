@@ -74,8 +74,17 @@ const THEME = join(CHECKOUT, "themes/prime.json")
 /** The host's entry; `isHost` also finds a run's host by it in `ps`. */
 const HOST_ENTRY = join(HERE, "pty-host.ts")
 const SIM_ENTRY = join(HERE, "sim-model.ts")
-/** The fork `up` runs when `OPENCODE_DEV` is unset: the prime-look Rift beside the dotfiles checkout. */
-export const DEFAULT_FORK = resolve(CHECKOUT, "../../.rifts/opencode/prime-look")
+/**
+ * The base checkout `checkout` stands for: a workspace (`<parent>/.work/<repo>/<name>`, or an older
+ * `<parent>/.rifts/<repo>/<name>`) is its base's, `<parent>/<repo>`; a base is its own.
+ */
+export const baseCheckout = (checkout: string): string => {
+  const store = dirname(dirname(checkout))
+  if ([".work", ".rifts"].includes(basename(store))) return join(dirname(store), basename(dirname(checkout)))
+  return checkout
+}
+/** The fork `up` runs when `OPENCODE_DEV` is unset: the prime-look Rift beside this repository's base checkout. */
+export const DEFAULT_FORK = resolve(baseCheckout(CHECKOUT), "../.rifts/opencode/prime-look")
 /** The owner's OpenCode, where the logins live; `--installed` runs it too. */
 const OWNER_OPENCODE = "opencode2"
 

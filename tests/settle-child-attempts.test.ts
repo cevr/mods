@@ -991,7 +991,9 @@ if (import.meta.main && parentEnv.LIFECYCLE_FIXTURE_HOME) {
         expect(result.order).toHaveLength(3)
         expect(result.order.every((seq) => seq >= 0)).toBe(true)
         expect(result.order).toEqual([...new Set(result.order)].sort((left, right) => left - right))
-        expect(result.notices).toEqual(["error", "completed"])
+        // The parent hears the child's task once: its error. The period its own shell's notice woke carries no new task,
+        // so the host tells the parent nothing of it (the fork's 4c41605d1e).
+        expect(result.notices).toEqual(["error"])
         expect(result.hostOutcome).toBe("succeeded")
         expect(result.snapshotUsesStart).toBe(true)
         expect(result.snapshotCoversTerminal).toBe(true)

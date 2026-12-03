@@ -17,6 +17,7 @@ import { forkLaunch } from "../testbeds/gamut/gamut.ts"
 import { anthropicAuthPlugin, poolPlugin } from "../testbeds/anthropic-auth.ts"
 import { ROOT } from "../scripts/agents.ts"
 import { fleetSpans, type PaneFleet } from "../mods/status/pane.ts"
+import { lineOf } from "../mods/pool/weekly-pace.ts"
 import { fakeAccount, startFakeAnthropic } from "./fake-anthropic.ts"
 import { openSlotStore } from "./store/store.ts"
 import { PROBE, serve } from "./orchestrate/sim.ts"
@@ -157,8 +158,12 @@ describe.skipIf(!ready)("the fleet across two real OpenCode servers (real report
     kept.test(async () => {
       const sim = serve()
       const now = stamp()
-      // Two accounts at half a week's use with half the week left: within the pace on their own.
-      const sevenDay = { utilization: 0.5, resetAt: now + 3.5 * DAY }
+      // Two accounts with half the week left, each 4 points under the spend-evenly line: within the pace on their own.
+      // The line is planned over the week's working time since e86bacbc, so where it stands now hangs on where the
+      // week's Sabbath falls; the pool's own line (weekly-pace.ts) places the use, as mods/pool/dynamic-pace.test.ts does.
+      const resetAt = now + 3.5 * DAY
+      const line = lineOf(resetAt, now)
+      const sevenDay = { utilization: Math.round((line - 0.04) * 1000) / 1000, resetAt }
       const accounts = { alpha: fakeAccount(), beta: fakeAccount() }
       const fake = startFakeAnthropic({
         accounts,
@@ -288,10 +293,13 @@ describe.skipIf(!ready)("the fleet across two real OpenCode servers (real report
           () => "B's pace with both accounts read",
         )) as { ok: boolean; reason: string; retryAt?: number }
         expect(pace.ok).toBe(false)
-        expect(pace.reason).toBe(
-          "the pool's weekly pace is over: its 2 accounts' weeks are at 50.0% used of 100% on average, plus 5.0% of the week counted for 2 agents started in the last 10 min, plus 2.5% of the week reserved for the next agent; " +
-            "the spend-evenly line averages 54.5% used of 100% now, and the start holds past it",
+        const used = `${(sevenDay.utilization * 100).toFixed(1)}%`
+        const said = /^(.*)the spend-evenly line averages (\d+\.\d)% used of 100% now, and the start holds past it$/.exec(pace.reason)
+        expect(said?.[1]).toBe(
+          `the pool's weekly pace is over: its 2 accounts' weeks are at ${used} used of 100% on average, plus 5.0% of the week counted for 2 agents started in the last 10 min, plus 2.5% of the week reserved for the next agent; `,
         )
+        // The line the pool read is its own line now, give or take the tenth it is shown to and the minute it took.
+        expect(Math.abs(Number(said?.[2]) - lineOf(resetAt, stamp()) * 100)).toBeLessThanOrEqual(0.1)
         expect(pace.retryAt).toBeGreaterThan(stamp())
         expect(pace.retryAt).toBeLessThanOrEqual(stamp() + 10 * 60_000 + 1)
 

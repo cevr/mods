@@ -32,10 +32,19 @@ if (!ready) {
 
 const HOUR = 3_600_000
 
-/** A line of `opencode run --format json` that ends the run on an error, with its message. */
+/** A line of `opencode run --format json` that ends the run on an error, or holds it for a retry, with its message. */
 const decodeEvent = Schema.decodeUnknownOption(
-  Schema.fromJsonString(Schema.Struct({ type: Schema.String, error: Schema.Struct({ message: Schema.String }) })),
+  Schema.fromJsonString(
+    Schema.Struct({
+      type: Schema.String,
+      nextRetryAt: Schema.optionalKey(Schema.Number),
+      error: Schema.Struct({ type: Schema.optionalKey(Schema.String), message: Schema.String }),
+    }),
+  ),
 )
+const eventsOf = (stdout: string) => stdout.split("\n").flatMap((line) => Option.toArray(decodeEvent(line)))
+/** The host's hold of a turn the pool refused (e4f4d027): a retry deferred to the route's own time. */
+const deferredOf = (stdout: string) => eventsOf(stdout).filter((event) => event.type === "retry" && event.error.type === "route.deferred")
 /** The pool's own refusal: every account held, and when the first opens. */
 const POOL_REFUSAL = /^dotfiles-opencode\.pool: all pool accounts are held; it may go again at ([A-Z][a-z]{2} \d{1,2}, \d{4}, \d{1,2}:\d{2}:\d{2} [AP]M (?:EST|EDT))$/
 const RUN_TIMEOUT_MS = 120_000
@@ -74,6 +83,8 @@ describe.skipIf(!ready)("the pool fails a refused run over to the next login (re
     accounts: Record<string, ReturnType<typeof fakeAccount>>,
     url: string,
     pooled: boolean,
+    /** Where the run's own output says it has gone as far as the test needs: it is stopped there. */
+    stopAt?: (stdout: string) => boolean,
   ): Promise<Run> => {
     const base = kept.dir(`${name}-`)
     for (const dir of ["work", "home", "config", "plugins"]) mkdirSync(join(base, dir))
@@ -121,7 +132,18 @@ describe.skipIf(!ready)("the pool fails a refused run over to the next login (re
       { stdout: "pipe", stderr: "pipe" },
     )
     const timer = setTimeout(() => run.kill(), RUN_TIMEOUT_MS)
-    const [stdout, stderr] = await Promise.all([new Response(run.stdout).text(), new Response(run.stderr).text(), run.exited])
+    const out = { seen: "" }
+    const decoder = new TextDecoder()
+    const piped = run.stdout.pipeTo(
+      new WritableStream<Uint8Array>({
+        write: (chunk) => {
+          out.seen += decoder.decode(chunk, { stream: true })
+          if (!run.killed && stopAt?.(out.seen)) run.kill()
+        },
+      }),
+    )
+    const [, stderr] = await Promise.all([piped, new Response(run.stderr).text(), run.exited])
+    const stdout = out.seen
     clearTimeout(timer)
     return { exitCode: run.exitCode, stdout, stderr }
   }
@@ -178,8 +200,10 @@ describe.skipIf(!ready)("the pool fails a refused run over to the next login (re
     hangGuard("fork-turn"),
   )
 
+  // Since e4f4d027 a pool hold latches the turn instead of ending it in error: the host defers it to the
+  // pool's time and routes it again then. The run is stopped once the host says so.
   test(
-    "with both logins spent, the run ends on the pool's own refusal and when the first opens, never sent on a spent login again",
+    "with both logins spent, the run is held on the pool's own refusal until the first opens, never sent on a spent login again",
     kept.test(async () => {
       const accounts = { first: fakeAccount(), second: fakeAccount() }
       const now = DateTime.toEpochMillis(DateTime.nowUnsafe())
@@ -192,25 +216,24 @@ describe.skipIf(!ready)("the pool fails a refused run over to the next login (re
           return { kind: "usage-429", claim: "five_hour", resetAt: now + 3 * HOUR }
         },
       })
-      const run = await runOpenCode("spent", accounts, spent.url, true)
+      const run = await runOpenCode("spent", accounts, spent.url, true, (stdout) => deferredOf(stdout).length > 0)
       const turns = spent.received.filter((request) => request.path === "/v1/messages" && request.tools > 0)
       // Each login was refused once, and nothing went out on it again before its reset.
       expect(turns.map((request) => [request.account, request.status])).toEqual([
         ["first", 429],
         ["second", 429],
       ])
-      // The turn ends on the pool's words and a time to try again: the second login's reset, the soonest. Never on
-      // the provider's refusal (the retries between carry it; the turn's end does not).
-      const ends = run.stdout
-        .split("\n")
-        .flatMap((line) => Option.toArray(decodeEvent(line)))
-        .filter((event) => event.type === "error")
-        .map((event) => event.error.message)
-      expect(ends, run.stdout.slice(-2_000)).toHaveLength(1)
-      const opens = Option.fromUndefinedOr(POOL_REFUSAL.exec(ends.join(""))?.[1]).pipe(Option.map((text) => Date.parse(text)), Option.filter(Number.isFinite))
-      expect(Option.isSome(opens), ends.join("")).toBe(true)
+      // The turn is held, not ended, on the pool's words and a time to try again: the second login's reset, the
+      // soonest. Never on the provider's refusal (the retries before carry it; the hold does not).
+      expect(eventsOf(run.stdout).filter((event) => event.type === "error"), run.stdout.slice(-2_000)).toEqual([])
+      const held = deferredOf(run.stdout)
+      expect(held, run.stdout.slice(-2_000)).toHaveLength(1)
+      const said = held.map((event) => event.error.message).join("")
+      const opens = Option.fromUndefinedOr(POOL_REFUSAL.exec(said)?.[1]).pipe(Option.map((text) => Date.parse(text)), Option.filter(Number.isFinite))
+      expect(Option.isSome(opens), said).toBe(true)
       const encodedReset = Math.floor((now + HOUR) / 1000) * 1000
       expect(opens).toEqual(Option.some(encodedReset))
+      expect(held[0]?.nextRetryAt).toBe(encodedReset)
     }),
     hangGuard("fork-turn"),
   )
