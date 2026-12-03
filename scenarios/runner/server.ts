@@ -401,6 +401,23 @@ export const linkSkills = Effect.fn("scenarios.linkSkills")(function* (home: str
   yield* Effect.forEach(skills.names, (name) => fs.symlink(`${skills.owner}/.claude/skills/${name}`, `${into}/${name}`), { discard: true })
 })
 
+/**
+ * The start's config as an unbound build takes it: the document the start writes beside its link (`opencode.json`) and
+ * the tree's `cli.json` text, as the delivered binding would load them.
+ */
+const configEnv = (places: Places) =>
+  Effect.flatMap(FileSystem.FileSystem, (fs) => fs.readFileString(`${places.bin}/opencode.plugins/config/cli.json`)).pipe(
+    Effect.map((cli) => ({ OPENCODE_CONFIG: `${places.bin}/opencode.plugins/config/opencode.json`, OPENCODE_CLI_CONFIG_CONTENT: cli })),
+    Effect.mapError(failed("server config")),
+  )
+
+/**
+ * Where the cached build unpacks its native libraries (Bun writes each embedded `.dylib`/`.node` to its temp folder,
+ * named by content): one folder beside the build, shared by every start of it, so a start writes no new library file
+ * for macOS to check, after the first.
+ */
+const nativeDirOf = (built: Built) => `${built.binary}.native`
+
 /** The scratch home and project, once per run: the skills the run needs are in place before the server's first start. */
 const prepare = Effect.fn("scenarios.prepare")(function* (places: Places, built: Built, modelPort: number, work: Option.Option<string>, skills: Skills) {
   const fs = yield* FileSystem.FileSystem
@@ -408,8 +425,12 @@ const prepare = Effect.fn("scenarios.prepare")(function* (places: Places, built:
   yield* fs.symlink(built.bun, `${places.bin}/bun`)
   yield* Effect.forEach(Option.toArray(work), (binary) => fs.symlink(binary, `${places.bin}/work`), { discard: true })
   yield* Effect.forEach(["ssh", "tailscale"], (name) => fs.symlink("/usr/bin/false", `${places.bin}/${name}`), { discard: true })
-  yield* fs.copyFile(built.binary, `${places.bin}/opencode`)
-  yield* fs.chmod(`${places.bin}/opencode`, 0o755)
+  // The cached build itself, by a link: a copy is a new executable, which macOS checks (Gatekeeper, a dialog on the
+  // owner's screen) on its first run. The cached build has no tree beside it, so it is unbound (the fork's
+  // packages/cli/src/adjacent-config.ts) and takes its config from OPENCODE_CONFIG and OPENCODE_CLI_CONFIG_CONTENT,
+  // loaded where an adjacent binding would be (`configEnv`).
+  yield* fs.symlink(built.binary, `${places.bin}/opencode`)
+  yield* fs.makeDirectory(nativeDirOf(built), { recursive: true })
   yield* fs.makeDirectory(`${places.bin}/opencode.plugins/config`, { recursive: true })
   yield* fs.copyFile(`${built.tree}/config/cli.json`, `${places.bin}/opencode.plugins/config/cli.json`)
   yield* fs.writeFileString(`${places.project}/opencode.json`, `${encodeJson(projectConfig(modelPort))}\n`)
@@ -525,7 +546,7 @@ export const startServer = Effect.fn("scenarios.startServer")(function* (built: 
       const scope = yield* Scope.fork(outer)
       const command = ChildProcess.make(`${places.bin}/opencode`, ["serve", "--hostname", "127.0.0.1", "--port", String(port)], {
         cwd: residentOf(places, knobs),
-        env: serverEnv(places, password, knobs, proxy.port),
+        env: { ...serverEnv(places, password, knobs, proxy.port), ...(yield* configEnv(places)), BUN_TMPDIR: nativeDirOf(built) },
         extendEnv: false,
         stdin: "ignore",
         forceKillAfter: "5 seconds",

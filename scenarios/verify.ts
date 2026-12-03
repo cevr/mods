@@ -113,7 +113,7 @@ const command = Command.make(
     forkRepo: Flag.String("fork-repo").pipe(Flag.withDescription("The fork checkout (default: OPENCODE_DEV)"), Flag.optional),
     changed: Flag.String("changed").pipe(Flag.withDescription("<base>..<head>: the scenarios and specs that diff can touch"), Flag.optional),
     only: Flag.String("only").pipe(Flag.withDescription("Comma-separated scenario names"), Flag.optional),
-    jobs: Flag.Int("jobs").pipe(Flag.withDescription("Scenarios at once (default: the host's cores)"), Flag.optional),
+    jobs: Flag.Int("jobs").pipe(Flag.withDescription("Scenarios at once (default: min(cores/4, 3) on macOS, the cores on Linux)"), Flag.optional),
     run: Flag.String("run").pipe(Flag.withDescription("The run folder (default: a new one under TMPDIR)"), Flag.optional),
     prewarm: Flag.Boolean("prewarm").pipe(Flag.withDescription("Make or find the pair in the cache and run nothing"), Flag.withDefault(false)),
   },

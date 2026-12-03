@@ -7,6 +7,7 @@ import { describe, expect, it } from "effect-bun-test"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { hangGuard } from "../tests/hang-guard.ts"
 import { buildKey, cacheRoot, treeKey, withLock } from "../scenarios/runner/cache.ts"
+import { defaultJobs, machOsUnder } from "../scenarios/runner/main.ts"
 
 /** A seeded stream of 40-hex commits (a linear congruential generator): the same every run. */
 const commits = (seed: number, count: number): ReadonlyArray<string> => {
@@ -91,5 +92,34 @@ describe("the pair cache's lock", () => {
       expect(yield* withLock(root, process.pid, Effect.succeed("made"))).toBe("made")
     }).pipe(Effect.scoped),
     hangGuard("local-fixture"),
+  )
+})
+
+describe("a run's new executables", () => {
+  it.live.layer(BunServices.layer)("a copied build is found; a link to the cached one, a script and data are not", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "scenario-exec-" })
+      yield* fs.makeDirectory(`${root}/a/bin`, { recursive: true })
+      // A copy of a system binary, never run: the file a copied opencode would be.
+      yield* fs.copyFile("/bin/echo", `${root}/a/bin/copied`)
+      yield* fs.chmod(`${root}/a/bin/copied`, 0o755)
+      yield* fs.symlink("/bin/echo", `${root}/a/bin/linked`)
+      yield* fs.writeFileString(`${root}/a/bin/script`, "#!/bin/sh\nexit 0\n")
+      yield* fs.chmod(`${root}/a/bin/script`, 0o755)
+      yield* fs.writeFileString(`${root}/a/data.json`, "{}\n")
+      expect(yield* machOsUnder(root)).toEqual([`${root}/a/bin/copied`])
+      expect(yield* machOsUnder(`${root}/missing`)).toEqual([])
+    }).pipe(Effect.scoped),
+    hangGuard("local-fixture"),
+  )
+})
+
+describe("the default --jobs", () => {
+  it.effect("a quarter of the cores, at most 3, on macOS; every core on Linux; never 0", () =>
+    Effect.sync(() => {
+      expect([12, 8, 16, 2].map((cores) => defaultJobs("darwin", cores))).toEqual([3, 2, 3, 1])
+      expect([12, 64, 1].map((cores) => defaultJobs("linux", cores))).toEqual([12, 64, 1])
+    }),
   )
 })

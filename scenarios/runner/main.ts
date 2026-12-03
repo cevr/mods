@@ -10,7 +10,7 @@
 // included, every server stops, every process the run started (every descendant sampled while it ran,
 // scripts/leaks.ts) is stopped, and the scratch `<run>/s` is removed. A failing scenario's scratch is kept first,
 // under `<run>/evidence/<name>-kept` (`keep`), its FAIL line naming it.
-import { Array as Arr, Cause, Clock, Config, Console, Data, Duration, Effect, Exit, FileSystem, Match, Option, Order, Path, PubSub, Ref, Schema, Scope, Stream, SynchronizedRef } from "effect"
+import { Array as Arr, Boolean as Bool, Cause, Clock, Config, Console, Data, Duration, Effect, Exit, FileSystem, Match, Option, Order, Path, PubSub, Ref, Schema, Scope, Stream, SynchronizedRef } from "effect"
 import { Command, Flag } from "effect/cli"
 import { stop as stopProcs, watch } from "../../scripts/leaks.ts"
 import { cacheRoot } from "./cache.ts"
@@ -210,7 +210,12 @@ const runAll = Effect.fn("scenarios.runAll")(function* (input: RunInput, chosen:
   const ordered = Arr.sort(chosen, Order.mapInput(Order.flip(Order.Number), (scenario: Scenario) => known[scenario.name] ?? 60_000))
   const started = yield* Clock.currentTimeMillis
   const verdicts = yield* Effect.forEach(ordered, one, { concurrency: input.jobs })
-  const clashes = isolationClashes(yield* Ref.get(isolation))
+  // A warm run makes no new executable: a new Mach-O file is one macOS checks (Gatekeeper), with a dialog on the
+  // owner's screen. Every start runs the cached build by a link, its native libraries unpacked beside the build.
+  const made = yield* machOsUnder(scratch)
+  yield* fs.writeFileString(path.join(input.run, "executables.json"), `${Schema.encodeSync(Executables)(made)}\n`)
+  yield* Effect.forEach(made, (file) => Console.log(`FAIL executables: a new executable under the run: ${file}`), { discard: true })
+  const clashes = [...isolationClashes(yield* Ref.get(isolation)), ...made.map((file) => `new executable ${file}`)]
   yield* fs.writeFileString(path.join(input.run, "isolation.json"), `${Schema.encodeSync(IsolationRecord)({ starts: yield* Ref.get(isolation), clashes })}\n`)
   yield* Effect.forEach(clashes, (clash) => Console.log(`FAIL isolation: ${clash}`), { discard: true })
   yield* fs.writeFileString(path.join(input.run, "verdicts.json"), `${Schema.encodeSync(Verdicts)(Object.fromEntries(verdicts.map((each) => [each.name, each.pass])))}\n`)
@@ -221,6 +226,30 @@ const runAll = Effect.fn("scenarios.runAll")(function* (input: RunInput, chosen:
   yield* Console.log(`scenarios: ${verdicts.length - verdicts.filter((each) => !each.pass).length} pass, ${verdicts.filter((each) => !each.pass).length} fail`)
   return failed
 })
+
+const Executables = Schema.fromJsonString(Schema.Array(Schema.String))
+
+/** The four bytes a Mach-O file (thin or fat, either order) or an ELF file (Linux) opens with. */
+const MACH_O = new Set([0xfeedface, 0xfeedfacf, 0xcefaedfe, 0xcffaedfe, 0xcafebabe, 0xbebafeca, 0x7f454c46])
+
+/** Every regular Mach-O or ELF file under `dir` (a link is not one: it adds no file to check), by its opening bytes. */
+export const machOsUnder = (dir: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const names = yield* fs.readDirectory(dir, { recursive: true }).pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []))
+    const isMachO = (file: string) =>
+      Effect.gen(function* () {
+        const link = yield* fs.readLink(file).pipe(Effect.as(true), Effect.orElseSucceed(() => false))
+        if (link) return false
+        const info = yield* fs.stat(file)
+        if (info.type !== "File" || (info.mode & 0o111) === 0 || Number(info.size) < 4) return false
+        const head = new Uint8Array(4)
+        yield* Effect.scoped(Effect.flatMap(fs.open(file, { flag: "r" }), (opened) => opened.read(head)))
+        return MACH_O.has(new DataView(head.buffer, head.byteOffset, 4).getUint32(0))
+      }).pipe(Effect.orElseSucceed(() => false))
+    return yield* Effect.filter(names.map((name) => path.join(dir, name)), isMachO, { concurrency: 8 })
+  })
 
 /** `effect` run on its first ask only; every later ask answers the first's exit. */
 const onceOf = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -317,7 +346,12 @@ const Verdicts = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Boole
 export const Seconds = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Number))
 
 /** As many scenarios at once as the host has cores: each is mostly a server waiting on its own events. */
-export const defaultJobs = (): number => Math.max(1, navigator.hardwareConcurrency)
+/**
+ * Scenarios at once when `--jobs` is not given: on macOS a quarter of the cores, at most 3 (every server is a full
+ * OpenCode, and the owner works on that host); on Linux every core.
+ */
+export const defaultJobs = (platform: string = process.platform, cores: number = navigator.hardwareConcurrency): number =>
+  Math.max(1, Bool.match(platform === "darwin", { onTrue: () => Math.min(Math.floor(cores / 4), 3), onFalse: () => cores }))
 
 export interface Flags {
   readonly jobs: Option.Option<number>
@@ -341,7 +375,7 @@ export const scenariosCommand = (all: ReadonlyArray<Scenario>) =>
       fork: Flag.String("fork").pipe(Flag.withDescription("The fork checkout to build (read only)")),
       forkCommit: Flag.String("fork-commit").pipe(Flag.withDescription("The fork commit to build (default: the fork checkout's HEAD)"), Flag.optional),
       prewarm: Flag.Boolean("prewarm").pipe(Flag.withDescription("Make or find the pair in the host's cache, run nothing"), Flag.withDefault(false)),
-      jobs: Flag.Int("jobs").pipe(Flag.withDescription("How many scenarios run at once (default: the host's cores)"), Flag.optional),
+      jobs: Flag.Int("jobs").pipe(Flag.withDescription("How many scenarios run at once (default: min(cores/4, 3) on macOS, the cores on Linux)"), Flag.optional),
       rerunFailed: Flag.String("rerun-failed").pipe(Flag.withDescription("An earlier run's folder: run its failed scenarios alone"), Flag.optional),
       candidate: Flag.String("candidate").pipe(Flag.withDescription("The mods commit the plugin tree is made of (default: the repository's HEAD)"), Flag.optional),
       only: Flag.String("only").pipe(Flag.withDescription("Comma-separated scenario names"), Flag.optional),
