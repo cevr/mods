@@ -336,6 +336,9 @@ export const make = (options: Options, world: Pick<Runtime, "now" | "fork">) => 
       case "unauthorized":
         record(request, path, account, 401, body)
         return json(errorBody("authentication_error", "OAuth token has expired."), 401, base)
+      case "invalid-request":
+        record(request, path, account, 400, body)
+        return json(errorBody("invalid_request_error", "The request is not valid."), 400, { ...base, ...unifiedHeaders(quota, "allowed", "five_hour") })
       case "overloaded":
         record(request, path, account, 529, body)
         return json(errorBody("overloaded_error", "Overloaded"), 529, { ...base, ...unifiedHeaders(quota, "allowed", "five_hour") })
