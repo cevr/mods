@@ -1,9 +1,10 @@
-// The agy workers. A start answers at once with the worker's child session.
-// The worker then runs in the background: it is latched while the Sabbath, the
-// cap of CAP workers, or its logins hold it, and it runs on the login it is
-// placed on (admission.ts), over ACP in its lane, with the code cell bound to
-// its child session as its one tool. Its last answer goes to the parent as a
-// background result. A stop ends its agy process group. Each turn's tokens and
+// The agy workers: each is a child session the host's subagent tool made on the
+// external agent "agy", and each of its turns runs here. A turn is held (the
+// host's routing hold) while the Sabbath, the cap of CAP workers, or its logins
+// hold it, and it runs on the login it is placed on (admission.ts), over ACP in
+// the child's folder, with the code cell bound to its child session as its one
+// tool. Its agy conversation is kept for the child's next turn; a release (the
+// child stopped, removed or archived) ends its agy process group. Each turn's tokens and
 // model go to the usage record. A turn that finds the quota used up holds the
 // worker until the reset, then it goes on. A login whose home turns out to
 // have no sign-in is held for one, and the worker is placed again.
@@ -13,10 +14,10 @@
 // mark is looked at every SIGN_IN_TICK_MS), and once more at once after a turn used up
 // its quota. A reading is kept in memory, and the
 // pool's report and panel answer from it without waiting.
-import { Array as Arr, Clock, Context, Deferred, Duration, Effect, Exit, FiberMap, FiberSet, Layer, Option, Ref, Schema, Scope, Semaphore } from "effect"
+import { Array as Arr, Clock, Context, Deferred, Duration, Effect, Exit, Fiber, FiberSet, Match, Layer, Option, Ref, Schema, Scope, Semaphore } from "effect"
 import { KNOWLTON, type Place } from "@dotfiles/decider/sabbath"
 import { admit, Admission, QUOTA_RECHECK_MS } from "./admission.ts"
-import { type Account, accountsOf, type Login, pacedGroup, READ_EVERY_MS, reportLines, type Window } from "./logins.ts"
+import { type Account, accountsOf, type Login, NOT_READ_YET, pacedGroup, READ_EVERY_MS, reportLines, type Window } from "./logins.ts"
 import { AgentExited, AgentFailed, AgyCli, type SharedReading, UsageShare, type NeedsSignIn, Agents, Cells, EvenPace, type Conversation, LoginHomes, PoolQuota, Sessions, SessionFailed, type TurnEnd, UsageLog, UsageRead } from "./service.ts"
 import * as Transcript from "./transcript.ts"
 import type { Said } from "./acp.ts"
@@ -29,46 +30,31 @@ import { reportLine } from "./usage.ts"
 /** The words a worker that ran out of quota is prompted with once it is back. */
 export const GO_ON = "Your quota is back. Go on with your task where you stopped."
 
-/** A worker's state, as `list` shows it. */
+/** A worker's state. */
 export const State = Schema.Literals(["latched", "running", "held", "completed", "error", "cancelled"])
 export type State = typeof State.Type
 
-/** One worker as `list` shows it. */
-export interface Row {
-  readonly sessionID: string
-  readonly description: string
-  readonly state: State
-  readonly model: string
-  readonly note: string
-}
-
-/** A start as it was asked. */
-export interface StartInput {
-  readonly parent: string
-  readonly description: string
-  readonly prompt: string
-  readonly cwd: Option.Option<string>
-  /** The agy model the caller chose; agy's default when none. */
-  readonly model: Option.Option<string>
-}
-
 /** agy's restarts after it ended mid-turn with no progress, one wait each; one more end with none ends the turn. */
+/**
+ * The longest a start waits on the logins' due usage reads before it is decided on what is known. A healthy read is one
+ * short agy process; the host's subagent tool answers its caller only after the admit, so this bounds how long a start
+ * can stall on an agy that hangs (its read's own limit is cli.ts USAGE_TIMEOUT, 45 s).
+ */
+export const ADMIT_READ_WAIT = Duration.seconds(4)
+
+/** The note of a worker placed on a login whose usage is not read, with why. */
+const unreadLine = (label: string, why: string) =>
+  Match.value(why).pipe(
+    Match.when(NOT_READ_YET, () => `agy: usage not read yet for login ${label}; started because no read login has room`),
+    Match.orElse(() => `agy: usage not read for login ${label} (${why}); started because no read login has room`),
+  )
+
 export const RESTART_BACKOFF: ReadonlyArray<number> = [5_000, 30_000, 120_000]
 
 /** The prompt that follows a restart of agy mid-turn. */
 export const CUT_OFF = "Your previous attempt at this turn was cut off (agy stopped and was started again); the lane may hold partial work from it. Look at what is there and carry on."
 
-/** A start's answer, the subagent tool's shape: the child, running or latched with why and until when. */
-export interface Started {
-  readonly sessionID: string
-  readonly status: "running" | "latched"
-  readonly output: string
-  readonly until: Option.Option<number>
-}
-
 interface Worker {
-  readonly parent: string
-  readonly description: string
   readonly state: State
   readonly model: string
   readonly note: string
@@ -77,8 +63,6 @@ interface Worker {
   readonly login: Option.Option<string>
   /** Its child session's folder, where agy runs. */
   readonly directory: string
-  /** Started by the host's subagent tool (the external agent "agy"): the host hands its reply to the parent. */
-  readonly external: boolean
 }
 
 /** A child's agy conversation, kept from one turn to the next, with the scope that holds its process group. */
@@ -124,7 +108,7 @@ interface Ran {
   readonly spent: Spent
 }
 
-/** How a turn meets a hold and writes its reply: the host's (an external agent's turn), or a start's own row. */
+/** How a turn meets a hold and writes its reply: the host's turn's. */
 export interface TurnHooks {
   /** Holds the turn until `until` (epoch ms), saying why; called before any text. */
   readonly hold: (reason: string, until: number) => Effect.Effect<void>
@@ -139,10 +123,9 @@ export interface TurnHooks {
   readonly usage: Option.Option<(usage: StepUsage) => Effect.Effect<void>>
 }
 
-/** One turn of the external agent: the child session, its parent, the prompt, and the host's channels. */
+/** One turn of the external agent: the child session, the prompt, and the host's channels. */
 export interface TurnInput {
   readonly sessionID: string
-  readonly parent: Option.Option<string>
   readonly prompt: string
   readonly text: (delta: string) => Effect.Effect<void>
   readonly hold: (reason: string, until: number) => Effect.Effect<void>
@@ -175,13 +158,11 @@ const UNKNOWN: Known = { signedOut: false, reading: Option.none(), notRead: Opti
 export class Workers extends Context.Service<
   Workers,
   {
-    readonly start: (input: StartInput) => Effect.Effect<Started, SessionFailed>
     /** One turn of a child session the host's subagent tool started on the external agent "agy"; what it used. */
     readonly turn: (input: TurnInput) => Effect.Effect<Spent, { readonly message: string }>
-    readonly stop: (parent: string, sessionID: string) => Effect.Effect<string>
     /**
      * The host's subagent tool asks before it answers a start (or a follow-up) of child `sessionID`: held, with why and
-     * until when, or none to run now. The same decision as an acp_agent start's answer, on what is known now (no read);
+     * until when, or none to run now: the decision on what is known now (no read);
      * the child counts as starting from then, so the next start's answer counts it. Its turn waits out the hold itself.
      */
     readonly admit: (sessionID: string) => Effect.Effect<Option.Option<{ readonly reason: string; readonly until: number }>>
@@ -192,7 +173,6 @@ export class Workers extends Context.Service<
      * process group); a later turn of the child opens a new one. Nothing for a session with none.
      */
     readonly release: (sessionID: string) => Effect.Effect<void>
-    readonly list: (parent: string) => Effect.Effect<ReadonlyArray<Row>>
     /** Whether this instance runs the worker a call came from: only that instance answers it (the server loads the plugin once per folder). */
     readonly owns: (call: Call) => Effect.Effect<boolean>
     readonly answer: (call: Call) => Effect.Effect<Reply>
@@ -209,20 +189,6 @@ export interface Config {
   readonly restartBackoff?: ReadonlyArray<number>
 }
 
-const running = (output: string, sessionID: string): Started => ({ sessionID, status: "running", output, until: Option.none() })
-
-const startWords = (sessionID: string) =>
-  [
-    `The agy worker is working in the background (sessionID: ${sessionID}). You will receive a <background-result kind="subagent"> message when it ends.`,
-    "DO NOT sleep, poll or duplicate its work. acp_agent({ action: \"stop\", sessionID }) stops it.",
-  ].join("\n")
-
-const latchWords = (sessionID: string, admission: Extract<Admission, { _tag: "Held" }>) =>
-  [
-    `The agy worker is latched (sessionID: ${sessionID}): ${admission.reason}`,
-    "It starts by itself when the hold opens, and its result wakes you as a background subagent's does. Do not start it again or poll.",
-  ].join("\n")
-
 export const layer = (config: Config = { place: KNOWLTON }) =>
   Layer.effect(
     Workers,
@@ -238,7 +204,6 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
       const even = yield* EvenPace
       const workers = yield* Ref.make(new Map<string, Worker>())
       const known = yield* Ref.make(new Map<string, Known>())
-      const fibers = yield* FiberMap.make<string>()
       const backoff = Option.getOrElse(Option.fromUndefinedOr(config.restartBackoff), () => RESTART_BACKOFF)
       const kept = yield* Ref.make(new Map<string, Kept>())
       // Each worker's cell calls so far: a turn that made one since agy last started made progress.
@@ -251,14 +216,14 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
       // The kept conversations end with the plugin.
       yield* Effect.addFinalizer(() => Effect.flatMap(Ref.get(kept), (map) => Effect.forEach(map.keys(), close, { discard: true })))
       const background = yield* FiberSet.make()
-      // One placement at a time, so two starts never both take the last room; one read round at a time.
+      // Each worker placed on a login whose usage is not read, by session: the login.
+      const unpaced = yield* Ref.make<ReadonlyMap<string, string>>(new Map())
+      // One placement at a time, so two starts never both take the last room; one look at which reads to begin at a time.
       const gate = yield* Semaphore.make(1)
       const reading = yield* Semaphore.make(1)
       const answering = yield* Semaphore.make(1)
       // Completed (and replaced) each time a worker ends or a login changes, so a held start looks again.
       const freed = yield* Ref.make(yield* Deferred.make<void>())
-      // The starts whose end was told their parent.
-      const told = yield* Ref.make<ReadonlySet<string>>(new Set())
       // Each child's turn on now: where its cells end their calls in its transcript.
       const scribes = yield* Ref.make<ReadonlyMap<string, Written>>(new Map())
 
@@ -281,58 +246,93 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
       const active = (worker: Worker) => worker.state === "running" || worker.state === "held"
       const busy = Effect.map(Ref.get(workers), (map) => Array.from(map.values()).filter(active).length)
 
-      /** Read the logins' usage that is due (or `force`d), one login after another; drops logins no longer there. */
-      const refresh = (force: Option.Option<string>) =>
+      /** One login's usage read, when it is due (or `force`d): its reading kept, its unread notes renewed, held starts woken. */
+      const readOne = (label: string, force: Option.Option<string>) =>
+        Effect.gen(function* () {
+          const now = yield* Clock.currentTimeMillis
+          const was = Option.getOrElse(Option.fromUndefinedOr((yield* Ref.get(known)).get(label)), () => UNKNOWN)
+          // At most every READ_EVERY_MS; one that needs a sign-in also at once after a sign-in made since its
+          // last read (signin.ts leaves its mark in the login's home, which is looked at, not read with agy).
+          const markedAt = yield* Effect.when(cli.signedInAt(homes.home(label)), Effect.succeed(was.signedOut)).pipe(Effect.map(Option.flatten))
+          const signedInSince = Option.exists(markedAt, (at) => Option.exists(was.attempted, (tried) => at >= tried))
+          const due = Option.contains(force, label) || signedInSince || Option.match(was.attempted, { onNone: () => true, onSome: (at) => now - at >= READ_EVERY_MS })
+          if (!due) return
+          // Another instance's reading (this server's other load, or another server) taken since: used, no agy
+          // runs. A forced read wants a new one; after a sign-in, only one taken since it.
+          const since = Math.max(now - READ_EVERY_MS, Option.getOrElse(Option.liftPredicate(Option.getOrElse(markedAt, () => 0), () => signedInSince), () => 0))
+          const shared = Option.filter(yield* share.last(label), (one) => !Option.contains(force, label) && one.at > since)
+          const taken = yield* Option.match(shared, {
+            onSome: (one) => Effect.succeed(Option.some(one)),
+            onNone: () =>
+              Effect.gen(function* () {
+                // One instance reads a login at a time; one that finds it claimed waits for its reading.
+                if (!(yield* share.claim(label, now))) return Option.none<SharedReading>()
+                // Another instance may have read and published between the look above and this claim (its
+                // publish ends its claim): its reading is used and the claim given up, so the login is read once.
+                const published = Option.filter(yield* share.last(label), (one) => !Option.contains(force, label) && one.at > since)
+                if (Option.isSome(published)) return yield* Effect.as(share.release(label), published)
+                yield* know(label, (known) => ({ ...known, attempted: Option.some(now) }))
+                const fresh = { read: yield* cli.usage(homes.home(label)), at: yield* Clock.currentTimeMillis }
+                yield* share.publish(label, fresh)
+                return Option.some(fresh)
+              }),
+          })
+          if (Option.isNone(taken)) return
+          const { read, at } = taken.value
+          yield* know(label, (known) => ({ ...known, attempted: Option.some(Math.max(at, Option.getOrElse(known.attempted, () => 0))) }))
+          yield* know(label, (known) =>
+            UsageRead.match(read, {
+              Read: ({ windows }) => ({ ...known, signedOut: false, notRead: Option.none(), unavailable: Option.none(), reading: Option.some({ at, windows: windows.filter(pacedGroup) }) }),
+              SignedOut: () => ({ ...known, signedOut: true, notRead: Option.some("the login needs a sign-in"), unavailable: Option.none() }),
+              NotRead: ({ why }) => ({ ...known, notRead: Option.some(why), unavailable: Option.none() }),
+              Unavailable: ({ why }) => ({ ...known, unavailable: Option.some(why) }),
+            }),
+          )
+          yield* renote(label)
+          yield* wake
+        })
+
+      // Each login's read in flight, so a login is read once at a time. Every read runs in the plugin's background set,
+      // never on its caller's fiber, so it ends with the plugin's scope whichever path began it: a start's admit, a
+      // turn's claim (on a fiber the host's runner owns, which the plugin's scope never interrupts) or a report.
+      const inFlight = yield* Ref.make<ReadonlyMap<string, Deferred.Deferred<void>>>(new Map())
+      // Said when the plugin's scope begins to close, before its reads are ended: whether a server's ending reached it.
+      yield* Effect.addFinalizer(() =>
+        Effect.flatMap(Ref.get(inFlight), (reads) => Effect.logInfo(`acp-agent: the plugin's scope closes; usage reads in flight: ${Array.from(reads.keys()).join(", ") || "none"}`)),
+      )
+
+      /**
+       * Begin the logins' due (or `force`d) reads, each login on its own, in the background; drops logins no longer
+       * there. The reads it began or found running, to wait on as the caller needs.
+       */
+      const begin = (force: Option.Option<string>) =>
         reading.withPermits(1)(
           Effect.gen(function* () {
             const labels = yield* homes.labels.pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []))
             yield* Ref.update(known, (map) => new Map(Array.from(map).filter(([label]) => labels.includes(label))))
-            yield* Effect.forEach(labels, (label) =>
-              Effect.gen(function* () {
-                const now = yield* Clock.currentTimeMillis
-                const was = Option.getOrElse(Option.fromUndefinedOr((yield* Ref.get(known)).get(label)), () => UNKNOWN)
-                // At most every READ_EVERY_MS; one that needs a sign-in also at once after a sign-in made since its
-                // last read (signin.ts leaves its mark in the login's home, which is looked at, not read with agy).
-                const markedAt = yield* Effect.when(cli.signedInAt(homes.home(label)), Effect.succeed(was.signedOut)).pipe(Effect.map(Option.flatten))
-                const signedInSince = Option.exists(markedAt, (at) => Option.exists(was.attempted, (tried) => at >= tried))
-                const due = Option.contains(force, label) || signedInSince || Option.match(was.attempted, { onNone: () => true, onSome: (at) => now - at >= READ_EVERY_MS })
-                if (!due) return
-                // Another instance's reading (this server's other load, or another server) taken since: used, no agy
-                // runs. A forced read wants a new one; after a sign-in, only one taken since it.
-                const since = Math.max(now - READ_EVERY_MS, Option.getOrElse(Option.liftPredicate(Option.getOrElse(markedAt, () => 0), () => signedInSince), () => 0))
-                const shared = Option.filter(yield* share.last(label), (one) => !Option.contains(force, label) && one.at > since)
-                const taken = yield* Option.match(shared, {
-                  onSome: (one) => Effect.succeed(Option.some(one)),
-                  onNone: () =>
-                    Effect.gen(function* () {
-                      // One instance reads a login at a time; one that finds it claimed waits for its reading.
-                      if (!(yield* share.claim(label, now))) return Option.none<SharedReading>()
-                      // Another instance may have read and published between the look above and this claim (its
-                      // publish ends its claim): its reading is used and the claim given up, so the login is read once.
-                      const published = Option.filter(yield* share.last(label), (one) => !Option.contains(force, label) && one.at > since)
-                      if (Option.isSome(published)) return yield* Effect.as(share.release(label), published)
-                      yield* know(label, (known) => ({ ...known, attempted: Option.some(now) }))
-                      const fresh = { read: yield* cli.usage(homes.home(label)), at: yield* Clock.currentTimeMillis }
-                      yield* share.publish(label, fresh)
-                      return Option.some(fresh)
-                    }),
-                })
-                if (Option.isNone(taken)) return
-                const { read, at } = taken.value
-                yield* know(label, (known) => ({ ...known, attempted: Option.some(Math.max(at, Option.getOrElse(known.attempted, () => 0))) }))
-                yield* know(label, (known) =>
-                  UsageRead.match(read, {
-                    Read: ({ windows }) => ({ ...known, signedOut: false, notRead: Option.none(), unavailable: Option.none(), reading: Option.some({ at, windows: windows.filter(pacedGroup) }) }),
-                    SignedOut: () => ({ ...known, signedOut: true, notRead: Option.some("the login needs a sign-in"), unavailable: Option.none() }),
-                    NotRead: ({ why }) => ({ ...known, notRead: Option.some(why), unavailable: Option.none() }),
-                    Unavailable: ({ why }) => ({ ...known, unavailable: Option.some(why) }),
+            const running = yield* Ref.get(inFlight)
+            return yield* Effect.forEach(labels, (label) =>
+              Option.match(Option.fromUndefinedOr(running.get(label)), {
+                onSome: (ends) => Effect.succeed(ends),
+                onNone: () =>
+                  Effect.gen(function* () {
+                    // Listed before it starts: a read may end before its fork returns.
+                    const ends = yield* Deferred.make<void>()
+                    yield* Ref.update(inFlight, (map) => new Map(map).set(label, ends))
+                    const done = Effect.andThen(
+                      Ref.update(inFlight, (map) => new Map(Array.from(map).filter(([one, read]) => one !== label || read !== ends))),
+                      Deferred.done(ends, Exit.void),
+                    )
+                    yield* FiberSet.run(background, Effect.ensuring(readOne(label, force), done))
+                    return ends
                   }),
-                )
               }),
-              { discard: true },
             )
           }),
         )
+
+      /** Read the logins' usage that is due (or `force`d), every login at once, and wait for every read. */
+      const refresh = (force: Option.Option<string>) => Effect.flatMap(begin(force), (reads) => Effect.forEach(reads, Deferred.await, { discard: true }))
 
       const views = Effect.gen(function* () {
         const labels = yield* homes.labels.pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []))
@@ -344,21 +344,75 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
         })
       })
 
-      /** Workers started and not yet admitted: each takes a running slot before a start made after it. */
-      const ahead = Effect.map(Ref.get(workers), (map) => Array.from(map.values()).filter((worker) => worker.state === "latched").length)
-
-      /** A start's answer, on what is known now: the workers not yet admitted count as running, as they run first. */
-      const foresee = Effect.gen(function* () {
-        return admit({ now: yield* Clock.currentTimeMillis, running: (yield* busy) + (yield* ahead), logins: yield* views, place: config.place, pace: even.pace })
-      })
-
       /** The decision on what is known now, with no read. */
       const judge = Effect.gen(function* () {
         return admit({ now: yield* Clock.currentTimeMillis, running: yield* busy, logins: yield* views, place: config.place, pace: even.pace })
       })
 
-      /** The decision after reading the logins' usage that is due. */
-      const decide = Effect.andThen(refresh(Option.none()), judge)
+      /**
+       * Whether a decision needs no more reading: a login read fresh with room is placed, or the start is held for what
+       * no read changes (the Sabbath, the cap).
+       */
+      const settled = (decided: Admission) =>
+        Admission.match(decided, {
+          Admitted: ({ unread }) => Option.isNone(Option.fromUndefinedOr(unread)),
+          Held: ({ hold }) => hold === "sabbath" || hold === "cap",
+        })
+
+      /**
+       * Begin the due reads and wait until the decision can be made: at once when a login read fresh has room (the other
+       * reads go on in the background), else until every read began or found has ended, at most ADMIT_READ_WAIT (agy may
+       * hang up to its usage limit; a login still being read then places as not read yet, and its note is renewed when
+       * its read ends).
+       */
+      const readEnough = Effect.gen(function* () {
+        const reads = yield* begin(Option.none())
+        const look: Effect.Effect<void> = Effect.gen(function* () {
+          const signal = yield* Ref.get(freed)
+          if (settled(yield* judge)) return
+          const ended = yield* Effect.raceFirst(Effect.as(Deferred.await(signal), false), Effect.as(Effect.forEach(reads, Deferred.await, { discard: true }), true))
+          if (!ended) yield* look
+        })
+        yield* look.pipe(Effect.timeoutOption(ADMIT_READ_WAIT))
+      })
+
+
+      /**
+       * The worker's session note for a decision: one placed on a login whose usage is not read says so, with the read's
+       * reason, where its start is read (its answer and observation), and the server logs it once; any other clears it.
+       */
+      const noteUnread = Effect.fn("AcpWorkers.noteUnread")(function* (sessionID: string, decided: Admission) {
+        const on = Admission.match(decided, {
+          Admitted: ({ label, unread }) => Option.map(Option.fromUndefinedOr(unread), (why) => ({ label, why })),
+          Held: () => Option.none<{ readonly label: string; readonly why: string }>(),
+        })
+        yield* Ref.update(unpaced, (map) =>
+          Option.match(on, { onNone: () => new Map(Array.from(map).filter(([id]) => id !== sessionID)), onSome: ({ label }) => new Map(map).set(sessionID, label) }),
+        )
+        yield* setNote(sessionID, Option.map(on, ({ label, why }) => unreadLine(label, why)))
+      })
+
+      /** The session's note set (or cleared), logged once at info when it changed to a line. */
+      const setNote = (sessionID: string, note: Option.Option<string>) =>
+        Effect.flatMap(sessions.note(sessionID, note), (changed) =>
+          Effect.forEach(Option.toArray(Option.filter(note, () => changed)), (line) => Effect.logInfo(`acp-agent: ${sessionID}: ${line}`), { discard: true }),
+        )
+
+      /**
+       * A read of `label` ended: each worker placed on it unpaced has its note renewed, cleared once the login is read
+       * fresh, or saying why the read failed.
+       */
+      const renote = (label: string) =>
+        Effect.gen(function* () {
+          const login = Arr.findFirst(yield* views, (one) => one.label === label)
+          // Why it is still not known: its read failed (or is stale), or it has never been read; none once read fresh.
+          const why = Option.flatMap(login, (one) =>
+            Option.orElse(one.notRead, () => Option.match(one.reading, { onNone: () => Option.some(NOT_READ_YET), onSome: () => Option.none<string>() })),
+          )
+          const on = Array.from(yield* Ref.get(unpaced)).filter(([, placed]) => placed === label)
+          if (Option.isNone(why)) yield* Ref.update(unpaced, (map) => new Map(Array.from(map).filter(([, placed]) => placed !== label)))
+          yield* Effect.forEach(on, ([sessionID]) => setNote(sessionID, Option.map(why, (reason) => unreadLine(label, reason))), { discard: true })
+        })
 
       /**
        * Wait until the worker is admitted, then take its login and a running slot in one step; the login's label. Each
@@ -367,15 +421,17 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
        */
       const claim = (sessionID: string, hooks: TurnHooks): Effect.Effect<string> =>
         Effect.gen(function* () {
+          yield* readEnough
           const waiting = yield* Ref.get(freed)
           const decision = yield* gate.withPermits(1)(
-            Effect.tap(decide, (decided) =>
+            Effect.tap(judge, (decided) =>
               Admission.match(decided, {
                 Admitted: ({ label }) => update(sessionID, { state: "running", login: Option.some(label), note: `starting agy on ${label}` }),
                 Held: (held) => update(sessionID, { state: "latched", note: held.reason }),
               }),
             ),
           )
+          yield* noteUnread(sessionID, decision)
           if (decision._tag === "Admitted") return decision.label
           const now = yield* Clock.currentTimeMillis
           const until = Math.max(Option.getOrElse(Option.fromUndefinedOr(decision.until), () => now + QUOTA_RECHECK_MS), now + 1_000)
@@ -451,8 +507,7 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
         })
 
       /**
-       * One turn of a worker's child session, the one path every worker runs on (an external agent's turn, an
-       * acp_agent start): admitted (holding through `hooks` until it is), on its kept conversation or a new one on the
+       * One turn of a worker's child session: admitted (holding through `hooks` until it is), on its kept conversation or a new one on the
        * login it is placed on, its reply streamed through `hooks.text`. A login whose home turns out to have no sign-in
        * is held for one and the turn placed again. A stop ends its conversation.
        */
@@ -462,7 +517,7 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
           const before = yield* Ref.get(chosen)
           const model = Option.orElse(asked, () => Option.fromUndefinedOr(before.get(sessionID)))
           yield* Effect.forEach(Option.toArray(model), (one) => Ref.update(chosen, (all) => new Map(all).set(sessionID, one)), { discard: true })
-          // The session is agy's from its first turn, on either start path (the subagent tool or acp_agent), held or not.
+          // The session is agy's from its first turn, held or not.
           yield* sessions.runsOn(sessionID, Option.none())
           const placed = yield* claim(sessionID, hooks)
           const label = Option.getOrElse(Option.map(Option.fromUndefinedOr((yield* Ref.get(kept)).get(sessionID)), (one) => one.label), () => placed)
@@ -547,72 +602,22 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
       }
 
       const finish = Effect.fn("AcpWorkers.finish")(function* (sessionID: string, state: "completed" | "error" | "cancelled", text: string) {
-        const worker = Option.fromUndefinedOr((yield* Ref.get(workers)).get(sessionID))
-        // A start's one turn ends once: its first end is told, and a later one (a stop landing as its end is told) is not.
-        const own = Option.filter(worker, (kept) => !kept.external)
-        if (Option.isSome(own) && !(yield* Ref.modify(told, (ended) => [!ended.has(sessionID), new Set(ended).add(sessionID)]))) return
         yield* Effect.logInfo(`acp-agent: worker ${sessionID} ended ${state}`)
         yield* update(sessionID, { state, note: Option.getOrElse(Arr.head(text.split("\n")), () => "") })
         yield* wake
-        yield* Effect.forEach(Option.toArray(own), (kept) => sessions.deliver({ parent: kept.parent, child: sessionID, description: kept.description, state, text }), { discard: true })
       })
-
-      /** An acp_agent start's hold: the worker's row says it, and the start waits it out. */
-      const rowHooks = (sessionID: string): TurnHooks => ({
-        hold: (reason, until) =>
-          Effect.gen(function* () {
-            yield* update(sessionID, { note: reason })
-            const now = yield* Clock.currentTimeMillis
-            yield* Effect.sleep(Duration.millis(Math.max(until - now, 0)))
-          }),
-        text: () => Effect.void,
-        // An acp_agent start has no host turn to write into: its transcript is the host's own (a known follow-up).
-        reasoning: Option.none(),
-        tool: Option.none(),
-        model: Option.none(),
-        usage: Option.none(),
-      })
-
-      /** An acp_agent start's one turn, on the same path; it hands its answer to the parent and ends its agy. */
-      const work = (sessionID: string, input: StartInput, cwd: string) =>
-        runTurn(sessionID, input.prompt, cwd, rowHooks(sessionID), input.model).pipe(
-          Effect.flatMap(({ outcome }) =>
-            Outcome.match(outcome, {
-              Done: ({ text }) => finish(sessionID, "completed", text),
-              Exhausted: ({ text }) => finish(sessionID, "error", text),
-              Failed: ({ reason }) => finish(sessionID, "error", reason),
-            }),
-          ),
-          Effect.catchTag("AgentFailed", (failed) => finish(sessionID, "error", `agy could not run: ${failed.message}`)),
-          Effect.catchDefect((defect) => finish(sessionID, "error", `The agy worker failed: ${String(defect)}`)),
-          Effect.onInterrupt(() => finish(sessionID, "cancelled", "Stopped.")),
-          Effect.ensuring(close(sessionID)),
-        )
 
       /**
-       * One turn of the external agent "agy" (the host's subagent tool runs it): the same path as a start, its holds
-       * the host's routing holds, its reply the child's. The conversation is kept for the child's next turn.
+       * One turn of the external agent "agy" (the host's subagent tool runs it): its holds the host's routing holds, its reply the child's. The conversation is kept for the child's next turn.
        */
       const turn = Effect.fn("AcpWorkers.turn")(function* (input: TurnInput) {
         const known = Option.fromUndefinedOr((yield* Ref.get(workers)).get(input.sessionID))
         if (Option.isNone(known)) {
           const where = yield* sessions.info(input.sessionID).pipe(Effect.mapError((failed) => ({ message: failed.message })))
           yield* Ref.update(workers, (map) =>
-            new Map(map).set(input.sessionID, {
-              parent: Option.getOrElse(input.parent, () => ""),
-              description: where.title,
-              directory: where.directory,
-              state: "latched",
-              model: "agy",
-              note: "starting agy",
-              conversation: Option.none(),
-              login: Option.none(),
-              external: true,
-            }),
+            new Map(map).set(input.sessionID, { directory: where.directory, state: "latched", model: "agy", note: "starting agy", conversation: Option.none(), login: Option.none() }),
           )
         }
-        // A child the host's admit counted first is known by then, without its parent: the turn names it.
-        if (Option.exists(known, (worker) => worker.parent === "") && Option.isSome(input.parent)) yield* update(input.sessionID, { parent: input.parent.value })
         yield* checkModel(input.model).pipe(Effect.mapError((refused) => ({ message: refused.message })))
         const cwd = Option.getOrElse(Option.map(Option.fromUndefinedOr((yield* Ref.get(workers)).get(input.sessionID)), (worker) => worker.directory), () => ".")
         const ran = yield* runTurn(input.sessionID, input.prompt, cwd, { hold: input.hold, text: input.text, reasoning: Option.fromUndefinedOr(input.reasoning), tool: Option.fromUndefinedOr(input.tool), model: Option.fromUndefinedOr(input.stepModel), usage: Option.fromUndefinedOr(input.stepUsage) }, input.model).pipe(
@@ -642,56 +647,11 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
           const labels = yield* homes.labels.pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []))
           const knownNow = yield* Ref.get(known)
           const first = Arr.head(labels.filter((label) => !Option.exists(Option.fromUndefinedOr(knownNow.get(label)), (was) => was.signedOut)))
-          yield* Effect.forEach(Option.toArray(first), (label) => Effect.flatMap(cli.models(homes.home(label)), (models) => Ref.update(offered, (map) => new Map(map).set(label, models))), { discard: true })
+          // In the plugin's background set, so the agy that lists them ends with the plugin, not with the caller's fiber.
+          yield* Effect.forEach(Option.toArray(first), (label) => Effect.flatMap(Effect.flatMap(FiberSet.run(background, cli.models(homes.home(label))), Fiber.join), (models) => Ref.update(offered, (map) => new Map(map).set(label, models))), { discard: true })
         }
         const all = yield* listed()
         if (all.length > 0 && !all.includes(asked.value)) return yield* new SessionFailed({ message: `agy offers no model "${asked.value}". It offers: ${all.join(", ")}.` })
-      })
-
-      const start = Effect.fn("AcpWorkers.start")(function* (input: StartInput) {
-        yield* checkModel(input.model)
-        const child = yield* sessions.child(input.parent, input.description, input.cwd)
-        // The answer says what the worker meets now, from what is known (no read: a start answers at once);
-        // the worker itself is placed when it runs (claim), after the reads that are due.
-        // One start answers at a time, its worker counted before the next one's answer: five starts at once answer
-        // four running and the fifth latched, as the list shows them.
-        const decision = yield* answering.withPermits(1)(
-          Effect.tap(foresee, (decided) =>
-            Ref.update(workers, (map) =>
-              new Map(map).set(child.sessionID, {
-                parent: input.parent,
-                description: input.description,
-                directory: child.directory,
-                state: "latched",
-                model: "agy",
-                note: Admission.match(decided, { Admitted: () => "starting agy", Held: (held) => held.reason }),
-                conversation: Option.none(),
-                login: Option.none(),
-                external: false,
-              }),
-            ),
-          ),
-        )
-        const started = Admission.match(decision, {
-          Admitted: (): Started => running(startWords(child.sessionID), child.sessionID),
-          Held: (held): Started => ({ sessionID: child.sessionID, status: "latched", output: latchWords(child.sessionID, held), until: Option.fromUndefinedOr(held.until) }),
-        })
-        yield* FiberMap.run(fibers, child.sessionID, work(child.sessionID, input, child.directory))
-        return started
-      })
-
-      const stop = Effect.fn("AcpWorkers.stop")(function* (parent: string, sessionID: string) {
-        const worker = Option.fromUndefinedOr((yield* Ref.get(workers)).get(sessionID))
-        if (Option.isNone(worker) || worker.value.parent !== parent) return `No agy worker ${sessionID} of this session.`
-        yield* FiberMap.remove(fibers, sessionID)
-        return `Stopped agy worker ${sessionID}; its agy process is gone.`
-      })
-
-      const list = Effect.fn("AcpWorkers.list")(function* (parent: string) {
-        const map = yield* Ref.get(workers)
-        return Array.from(map.entries())
-          .filter(([, worker]) => worker.parent === parent)
-          .map(([sessionID, worker]) => ({ sessionID, description: worker.description, state: worker.state, model: worker.model, note: worker.note }))
       })
 
       const owns = (call: Call) =>
@@ -710,7 +670,7 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
       })
 
       /** A read of what is due, in the background: a report never waits on agy. */
-      const freshen = FiberSet.run(background, refresh(Option.none())).pipe(Effect.asVoid)
+      const freshen = begin(Option.none()).pipe(Effect.asVoid)
 
       /** The counted tokens' line, once a turn was counted or a quota seen; none before. */
       const counted = Effect.gen(function* () {
@@ -733,6 +693,8 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
 
       const admitChild = Effect.fn("AcpWorkers.admit")(function* (sessionID: string) {
         const where = yield* sessions.info(sessionID).pipe(Effect.option)
+        // Enough of the logins' due reads first, so the start's answer (and its note) speaks of their usage as read now.
+        yield* readEnough
         const decision = yield* answering.withPermits(1)(
           Effect.gen(function* () {
             const map = yield* Ref.get(workers)
@@ -751,19 +713,17 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
             yield* Ref.update(workers, (all) =>
               new Map(all).set(sessionID, Option.match(had, {
                 onNone: (): Worker => ({
-                  parent: "",
-                  description: Option.match(where, { onNone: () => "", onSome: (info) => info.title }),
                   directory: Option.match(where, { onNone: () => ".", onSome: (info) => info.directory }),
                   state: "latched",
                   model: "agy",
                   note,
                   conversation: Option.none(),
                   login: Option.none(),
-                  external: true,
                 }),
                 onSome: (worker): Worker => ({ ...worker, state: "latched", note }),
               })),
             )
+            yield* noteUnread(sessionID, decided)
             return decided
           }),
         )
@@ -784,6 +744,6 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
           }),
         )
 
-      return Workers.of({ start, turn, stop, admit: admitChild, checkModel, release, list, owns, answer, lines, accounts })
+      return Workers.of({ turn, admit: admitChild, checkModel, release, owns, answer, lines, accounts })
     }),
   )

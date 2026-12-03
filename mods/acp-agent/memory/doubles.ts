@@ -2,14 +2,14 @@
 // answers each prompt with the next scripted turn end, a cell that echoes,
 // sessions and a pool that record what they were told, and a usage record
 // in a Ref.
-import { Array as Arr, Effect, Layer, Option, Ref } from "effect"
-import { AgyCli, type SharedReading, UsageShare, Agents, Cells, type Delivery, EvenPace, Groups, LoginHomes, NeedsSignIn, PoolQuota, Sessions, SignInEnd, type TurnEnd, UsageLog, UsageRead } from "../service.ts"
+import { Array as Arr, Duration, Effect, Layer, Option, Order, Ref } from "effect"
+import type { Week } from "../logins.ts"
+import { AgyCli, type SharedReading, UsageShare, Agents, Cells, EvenPace, Groups, LoginHomes, NeedsSignIn, PoolQuota, Sessions, SignInEnd, type TurnEnd, UsageLog, UsageRead } from "../service.ts"
 import type { Quota, Turn } from "../usage.ts"
 import { Said } from "../acp.ts"
 
-/** What the doubles saw: deliveries, prompts, pool calls and how many agents are open. */
+/** What the doubles saw: prompts, pool calls and how many agents are open. */
 export interface Seen {
-  readonly deliveries: Ref.Ref<ReadonlyArray<Delivery>>
   readonly prompts: Ref.Ref<ReadonlyArray<string>>
   readonly pool: Ref.Ref<ReadonlyArray<string>>
   readonly open: Ref.Ref<number>
@@ -33,11 +33,14 @@ export interface Seen {
   readonly signedInAt: Ref.Ref<ReadonlyMap<string, number>>
   /** The usage share's readings, by label. */
   readonly shared: Ref.Ref<ReadonlyMap<string, SharedReading>>
+  /** Each session's note as it stands, by session. */
+  readonly notes: Ref.Ref<ReadonlyMap<string, string>>
+  /** How long a /usage read takes (on the clock), by label: zero when not named, or long, as an agy that hangs. */
+  readonly usageTakes: Ref.Ref<ReadonlyMap<string, Duration.Duration>>
 }
 
 export const makeSeen = Effect.gen(function* () {
   const seen: Seen = {
-    deliveries: yield* Ref.make<ReadonlyArray<Delivery>>([]),
     prompts: yield* Ref.make<ReadonlyArray<string>>([]),
     pool: yield* Ref.make<ReadonlyArray<string>>([]),
     open: yield* Ref.make(0),
@@ -52,6 +55,8 @@ export const makeSeen = Effect.gen(function* () {
     lane: yield* Ref.make("/lane"),
   signedInAt: yield* Ref.make<ReadonlyMap<string, number>>(new Map()),
   shared: yield* Ref.make<ReadonlyMap<string, SharedReading>>(new Map()),
+    notes: yield* Ref.make<ReadonlyMap<string, string>>(new Map()),
+    usageTakes: yield* Ref.make<ReadonlyMap<string, Duration.Duration>>(new Map()),
   }
   return seen
 })
@@ -113,23 +118,20 @@ export const layer = (seen: Seen, script: ReadonlyArray<TurnEnd>, gate: Effect.E
   return Layer.merge(agents, around(seen))
 }
 
-/** Doubles of every contract but the agent: a cell that echoes, and sessions, a pool and a usage record that keep what they are told. */
+/** Doubles of every contract but the agent: a cell that echoes, sessions in one folder, and a pool and a usage record that keep what they are told. */
 export const around = (seen: Seen) => {
   const cells = Layer.succeed(Cells, Cells.of({ run: (sessionID, code) => Effect.succeed({ ok: true, text: `${sessionID} ran ${code}` }) }))
-  const children = Ref.makeUnsafe(0)
   const sessions = Layer.succeed(
     Sessions,
     Sessions.of({
-      // The host makes a session asynchronously: starts made at once all reach their answers after every child is made.
-      child: (_parent, _title, directory) =>
-        Ref.updateAndGet(children, (n) => n + 1).pipe(
-          Effect.tap(() => Effect.yieldNow),
-          Effect.map((n) => ({ sessionID: `ses_child${n}`, directory: Option.getOrElse(directory, () => "/lane") })),
-        ),
-      // The host admits the letter, then answers: the caller resumes a moment later, as it does on the host.
-      deliver: (delivery) => Ref.update(seen.deliveries, (all) => [...all, delivery]).pipe(Effect.andThen(Effect.yieldNow)),
       info: (sessionID) => Effect.map(Ref.get(seen.lane), (directory) => ({ directory, title: `child ${sessionID}` })),
       runsOn: () => Effect.void,
+      note: (sessionID, note) =>
+        Ref.modify(seen.notes, (all) => {
+          const next = new Map(all)
+          Option.match(note, { onNone: () => next.delete(sessionID), onSome: (line) => next.set(sessionID, line) })
+          return [all.get(sessionID) !== next.get(sessionID), next]
+        }),
     }),
   )
   const pool = Layer.succeed(
@@ -172,6 +174,8 @@ export const around = (seen: Seen) => {
           yield* Ref.update(seen.reads, (all) => [...all, label])
           // agy's /usage is a process: its answer comes later, as other fibers run.
           yield* Effect.yieldNow
+          const takes = Option.getOrElse(Option.fromUndefinedOr((yield* Ref.get(seen.usageTakes)).get(label)), () => Duration.zero)
+          if (Duration.isGreaterThan(takes, Duration.zero)) yield* Effect.sleep(takes)
           const answers = yield* Ref.get(seen.usage)
           return Option.getOrElse(Option.fromUndefinedOr(answers.get(label)), () => UsageRead.cases.NotRead.make({ why: "the double has no reading" }))
         }),
@@ -179,8 +183,11 @@ export const around = (seen: Seen) => {
       signOut: () => Effect.succeed(true),
     }),
   )
-  // Every week is on the even line (logins.test.ts holds the pace law; opencode/pool.test.ts the pool's line).
-  const even = Layer.succeed(EvenPace, EvenPace.of({ pace: (weeks) => ({ eligible: weeks.map((week) => week.credentialID), retryAt: Option.none() }) }))
+  // Every week is on the even line, the least used furthest under it (logins.test.ts holds the pace law; opencode/pool.test.ts the pool's line).
+  const even = Layer.succeed(
+    EvenPace,
+    EvenPace.of({ pace: (weeks) => ({ eligible: Arr.sort(weeks, Order.mapInput(Order.Number, (week: Week) => week.used)).map((week) => week.credentialID), retryAt: Option.none() }) }),
+  )
   return Layer.mergeAll(cells, sessions, pool, usage, groups, homes, cli, even, memoryShare(seen))
 }
 

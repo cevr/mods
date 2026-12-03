@@ -51,6 +51,36 @@ const command = (argv: ReadonlyArray<string>, home: string, args: ReadonlyArray<
     forceKillAfter: "3 seconds",
   })
 
+/**
+ * The shell line that ties a one-shot agy (a usage read, the models list, a sign-out) to the life of the process that
+ * started it, whatever way that process ends. The child's stdin is a pipe whose only write end the server holds (its
+ * spawn opens it close-on-exec, so no other child has it); the line runs agy with stdin from /dev/null and watches the
+ * pipe. When the server ends, by its own teardown or by SIGKILL with no finalizer at all, the kernel closes that write
+ * end, the watch reads end of file, and it ends the whole process group (agy's own children too): SIGTERM, then
+ * SIGKILL 3 s later. When agy ends first, the watch is ended and agy's exit code is the line's. An agy not on the PATH
+ * exits 127 and says so (MISSING_AGY); the read takes that as agy not running.
+ */
+export const LEASH = [
+  'command -v "$1" >/dev/null 2>&1 || { echo "agy is not on this host: $1" >&2; exit 127; }',
+  "exec 3<&0",
+  '"$@" </dev/null 3<&- &',
+  "agy=$!",
+  "( trap '' TERM; while read -r _ <&3; do :; done; kill -TERM -$$; sleep 3; kill -KILL -$$ ) >/dev/null 2>&1 &",
+  "watch=$!",
+  "exec 3<&-",
+  'wait "$agy"',
+  "code=$?",
+  'kill -KILL "$watch" 2>/dev/null',
+  'exit "$code"',
+].join("\n")
+
+/** What the leash says (exit 127) of an agy it cannot find. */
+const MISSING_AGY = /^agy is not on this host: /m
+
+/** `command`, tied to the server's life (LEASH): agy runs under `sh`, watching a pipe the server holds. */
+const leashed = (argv: ReadonlyArray<string>, home: string, args: ReadonlyArray<string>) =>
+  command(["/bin/sh", "-c", LEASH, "agy-leash", ...argv], home, args, "pipe")
+
 const quoted = (word: string) => `'${word.replaceAll("'", "'\\''")}'`
 
 /**
@@ -83,6 +113,7 @@ const errorLine = (errs: ReadonlyArray<string>) => {
  */
 const unread = (code: number, said: string, errs: ReadonlyArray<string>): UsageRead => {
   const err = Option.getOrElse(errorLine(errs), () => "")
+  if (code === 127 && errs.some((line) => MISSING_AGY.test(line))) return UsageRead.cases.Unavailable.make({ why: `agy did not run: ${errs.join(" ")}` })
   if (code !== 0 && REJECTED.test(`${said}\n${errs.join("\n")}`))
     return UsageRead.cases.Unavailable.make({ why: `this agy does not take the plugin's flags: it has no \`agy ${USAGE_ARGS.join(" ")}\`; update agy (1.5.22 or later has it): ${Option.getOrElse(Option.liftPredicate(err, (text) => text !== ""), () => said)}` })
   return UsageRead.cases.NotRead.make({ why: Option.getOrElse(Option.liftPredicate(said, (text) => text !== ""), () => Option.getOrElse(Option.liftPredicate(err, (text) => text !== ""), () => "agy's usage answered nothing readable")) })
@@ -103,7 +134,7 @@ export const layer = (argv: ReadonlyArray<string>) =>
       const usage = (home: string): Effect.Effect<UsageRead> =>
         Effect.scoped(
           Effect.gen(function* () {
-            const agy = yield* spawner.spawn(command(argv, home, USAGE_ARGS, "ignore"))
+            const agy = yield* spawner.spawn(leashed(argv, home, USAGE_ARGS))
             const signedOut = yield* Deferred.make<UsageRead>()
             const errs = yield* Ref.make<ReadonlyArray<string>>([])
             const errors = yield* lines(agy.stderr).pipe(
@@ -211,7 +242,7 @@ export const layer = (argv: ReadonlyArray<string>) =>
       const signOut = (home: string): Effect.Effect<boolean> =>
         Effect.scoped(
           Effect.gen(function* () {
-            const agy = yield* spawner.spawn(command(argv, home, ["-p", "/logout", "--output-format", "json"], "ignore"))
+            const agy = yield* spawner.spawn(leashed(argv, home, ["-p", "/logout", "--output-format", "json"]))
             yield* agy.stdout.pipe(Stream.runDrain, Effect.forkScoped)
             yield* agy.stderr.pipe(Stream.runDrain, Effect.forkScoped)
             return Number(yield* agy.exitCode) === 0
@@ -226,7 +257,7 @@ export const layer = (argv: ReadonlyArray<string>) =>
       const models = (home: string): Effect.Effect<ReadonlyArray<string>> =>
         Effect.scoped(
           Effect.gen(function* () {
-            const agy = yield* spawner.spawn(command(argv, home, ["models"], "ignore"))
+            const agy = yield* spawner.spawn(leashed(argv, home, ["models"]))
             yield* agy.stderr.pipe(Stream.runDrain, Effect.forkScoped)
             const said = yield* agy.stdout.pipe(Stream.decodeText(), Stream.mkString)
             return [...new Set(said.match(MODEL_ID) ?? [])]

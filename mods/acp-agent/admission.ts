@@ -22,7 +22,8 @@ export type Hold = typeof Hold.Type
 
 /** The decision: run now on a login, or held by `hold` until `until` (none: until a running worker ends or a login opens). */
 export const Admission = Schema.TaggedUnion({
-  Admitted: { label: Schema.String },
+  /** `unread`: the login's usage is not read (logins.ts `Placed`), so the worker runs unpaced. */
+  Admitted: { label: Schema.String, unread: Schema.optionalKey(Schema.String) },
   Held: { hold: Hold, until: Schema.optionalKey(Schema.Finite), reason: Schema.String },
 })
 export type Admission = typeof Admission.Type
@@ -49,7 +50,8 @@ export const admit = (situation: Situation): Admission => {
   if (rested.on) return held("sabbath", "It is the Sabbath; agent work resumes after it.", Option.some(rested.end))
   if (situation.running >= CAP) return held("cap", `${CAP} agy workers already run; this one starts when one ends.`, Option.none())
   return Placement.match(place(situation.logins, situation.now, situation.pace), {
-    Placed: ({ label }) => Admission.cases.Admitted.make({ label }),
+    Placed: ({ label, unread }) =>
+      Admission.cases.Admitted.make({ label, ...Option.match(Option.fromUndefinedOr(unread), { onNone: () => ({}), onSome: (why) => ({ unread: why }) }) }),
     Held: (on) => held(on.hold, on.reason, Option.fromUndefinedOr(on.until)),
   })
 }

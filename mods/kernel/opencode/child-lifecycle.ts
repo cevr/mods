@@ -4,6 +4,7 @@ import { Diagnostic, Fact, Hold, Phase, Terminal, Undetermined, decide, evolve, 
 import { RowFact } from "../child-row.ts"
 import { Observation } from "../child-lifecycle.ts"
 import { readMark, MarkRead } from "../../wake/latch.ts"
+import { noteOf } from "@dotfiles/decider/child-note"
 import { CHILD_ROWS } from "./child-row.ts"
 import { lifecycleEventTypes } from "../lifecycle-event-types.ts"
 
@@ -559,7 +560,8 @@ export const make = Effect.fn("ChildLifecycle.make")(function* (ctx: Plugin.Cont
     if (Option.isNone(background) && !executionActive(state)) background = yield* childWork(child)
     const mark = readMark(info.metadata)
     const snapshot = snapshotOf(info, mark)
-    const observed = present(state, { ...snapshot, stopUncertain: Option.isSome(Option.fromUndefinedOr(state.stopAfter)) }, activation, background)
+    const presented = present(state, { ...snapshot, stopUncertain: Option.isSome(Option.fromUndefinedOr(state.stopAfter)) }, activation, background)
+    const observed = Option.match(noteOf(info.metadata), { onNone: () => presented, onSome: (note) => ({ ...presented, note }) })
     const created = Option.getOrElse(Option.map(Option.fromUndefinedOr(info.time.created), DateTime.toEpochMillis), () => 0)
     const at = rowAt(observed, snapshot, mark, created)
     const requests = Object.values(Option.getOrElse(Option.fromUndefinedOr(state.attention), () => ({})))

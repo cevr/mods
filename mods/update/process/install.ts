@@ -167,8 +167,19 @@ export interface ByHand {
   readonly settings: () => void
   /** The restart through the tree's handoff; answers its exit code. */
   readonly handoff: (tree: string) => Promise<number>
+  /**
+   * A first install on a host with no logins yet (`daily --stage-only`): the build staged with its tree and launcher
+   * and the settings written, then no handoff (no restart, no health check, no provider or login request). Off by default.
+   * Starting the service later proves nothing by itself: the next daily by hand runs the handoff that does.
+   */
+  readonly stageOnly?: boolean
   readonly log: (line: string) => void
 }
+
+/** What daily by hand says when it stops after the stage (`ByHand.stageOnly`). */
+export const stageOnlyLine = (version: string): string =>
+  `daily: ${version} is staged with its tree and the launcher; stage only, so nothing restarted and no health check ran. Once the host has its logins, run daily again without --stage-only (--skip-build reuses this build): its handoff restarts the service and proves the build`
+
 
 /**
  * daily by hand: the checkout's HEAD installed the way the updater installs a target. When the record
@@ -176,8 +187,8 @@ export interface ByHand {
  * says so: a rebuild would restart the service onto the build it runs. Else the tree is made and the
  * build staged from it (`stage.ts` `makeAndStage`: a failed stage takes the tree only when its make
  * made it), then the host's settings are written, then the tree's handoff restarts onto the build.
- * Answers the handoff's exit code (0 for the no-op); rejects, restarting nothing, when the tree or the
- * stage fails.
+ * Answers the handoff's exit code (0 for the no-op, and for a stage-only run, which stops before the handoff);
+ * rejects, restarting nothing, when the tree or the stage fails.
  */
 export const installByHand = (steps: ByHand): Promise<number> =>
   Effect.runPromise(
@@ -192,6 +203,10 @@ export const installByHand = (steps: ByHand): Promise<number> =>
       }
       const tree = yield* Effect.promise(() => makeAndStage(steps.trees, steps.version, steps.commit, steps.stage))
       yield* Effect.sync(steps.settings)
+      if (steps.stageOnly === true) {
+        yield* Effect.sync(() => steps.log(stageOnlyLine(steps.version)))
+        return 0
+      }
       return yield* Effect.promise(() => steps.handoff(tree))
     }),
   )

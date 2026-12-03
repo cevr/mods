@@ -21,6 +21,13 @@ export interface Knobs {
   readonly agy: Agy
   /** The agy logins folder: one login, `main`, signed in or signed out; or no login at all. */
   readonly login: Login
+  /**
+   * Whether `agy usage --json` reads (the default), fails as a fetch that cannot reach agy's server does, or hangs (an
+   * agy that never answers).
+   */
+  readonly usage?: "reads" | "fails" | "hangs"
+  /** The one login's label (`main` when not given): a login another label names has never been read. */
+  readonly label?: string
   /** The fork's session search (`sqlite_fts`) and memory's sessions_search and sessions_read: on, as SESSION_SEARCH ships. */
   readonly sessionSearch: boolean
   /** Memory's session retention (`RETENTION_ON`): off, as it ships; on, a pass every `RETENTION_EVERY_MS` of one tree. */
@@ -199,6 +206,9 @@ const serverEnv = (places: Places, password: string, knobs: Knobs) => ({
   GIT_COMMITTER_EMAIL: "scratch@invalid",
   BUN_INSTALL_CACHE_DIR: `${places.root}/bun-cache`,
   ...Match.value(knobs.agy).pipe(Match.when("old", () => ({ FAKE_AGY_OLD: "1" })), Match.orElse(() => ({}))),
+  ...Match.value(knobs.usage).pipe(Match.when("fails", () => ({ FAKE_AGY_USAGE_FAILS: "1" })), Match.when("hangs", () => ({ FAKE_AGY_USAGE_HANGS: "1" })), Match.orElse(() => ({}))),
+  // Each fake agy start, with its pid (scenarios/fake-agy-log.ts), in the scratch home.
+  FAKE_AGY_LOG: `${places.home}/fake-agy.log`,
 })
 
 /** The scripted model's answer to one chat request. */
@@ -280,7 +290,7 @@ const writeLogins = Effect.fn("scenarios.writeLogins")(function* (places: Places
   yield* fs.remove(places.logins, { recursive: true, force: true })
   yield* fs.makeDirectory(places.logins, { recursive: true, mode: 0o700 })
   if (knobs.login === "none") return
-  const marker = `${places.logins}/main/.gemini/antigravity-cli`
+  const marker = `${places.logins}/${knobs.label ?? "main"}/.gemini/antigravity-cli`
   yield* fs.makeDirectory(marker, { recursive: true })
   if (knobs.login === "signed-in") yield* fs.writeFileString(`${marker}/fake-agy-signed-in`, "")
 }, Effect.mapError(failed("logins")))

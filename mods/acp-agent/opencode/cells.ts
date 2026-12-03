@@ -14,8 +14,8 @@ import { Cells } from "../service.ts"
 
 /** The kernel tool's name. */
 export const KERNEL = "kernel"
-/** Tools a worker's cell does not reach: the kernel itself, and starting more agy workers. */
-const UNREACHED: ReadonlySet<string> = new Set([KERNEL, "acp_agent"])
+/** The tool a worker's cell does not reach: the kernel itself. */
+const UNREACHED: ReadonlySet<string> = new Set([KERNEL])
 /** The agent a worker's tool calls run as: orchestrate's lean worker. */
 const WORKER = Agent.ID.make("worker")
 /** What a cell call answers during the Sabbath. */

@@ -1,7 +1,7 @@
 // A host where agy cannot run stays quiet: with no agy on PATH (a login folder present, and none), and with an agy
 // older than the plugin's flags, the server starts with no agy error or warning and no repeated agy line, the pool
-// report never lists a login as open (one line, `agy: not set up`, when a login is there), and a start answers
-// latched with the reason. The server is started again as the other scenarios have it after.
+// report never lists a login as open (one line, `agy: not set up`, when a login is there), and an agy subagent's
+// start answers held with the reason. The server is started again as the other scenarios have it after.
 import { Array as Arr, Effect, Option } from "effect"
 import { cell, holdsFor, printed, session, until } from "../runner/drive.ts"
 import { outcomeOf, type Scenario, Scratch } from "../runner/scenario.ts"
@@ -12,7 +12,7 @@ interface Case {
   readonly knobs: Knobs
   /** What the pool report says for agy once it has read the host. */
   readonly report: RegExp
-  /** The reason a start is latched for. */
+  /** The reason an agy subagent's start is held for. */
   readonly reason: RegExp
 }
 
@@ -34,6 +34,9 @@ export const agyNoise = (logs: string) => {
   return { loud, repeated: [...counts].flatMap(([message, count]) => Arr.filter([message], () => count > 3)) }
 }
 
+/** An agy subagent's start, as its handle first reads: its phase and the reason, else the error. */
+const START = `tools.subagent({ agent: "agy", description: "worker agy q1 — quiet (lane: /nonexistent/loop-probe-x/q1)", prompt: "say hi" }).then((h) => [h.observation?.phase?._tag ?? "none", h.observation?.phase?.reason ?? ""].join(" "), (e) => "ERR " + e.message)`
+
 const report = (server: Server, id: string, mark: string) =>
   Effect.map(cell(server, id, printed(mark, 'tools.pool_push({ action: "status" })'), mark), (said) => Option.getOrElse(said, () => ""))
 
@@ -45,7 +48,7 @@ const quiet = (server: Server, each: Case) =>
     const first = yield* report(server, id, "POOL1")
     const settled = yield* until(report(server, id, "POOL2"), (text) => each.report.test(text) && !/agy \/ main · open/.test(text), 20_000)
     const start = Option.getOrElse(
-      yield* cell(server, id, printed("AGY", 'tools.acp_agent({ action: "start", description: "worker agy q1 — quiet (lane: /nonexistent/loop-probe-x/q1)", prompt: "say hi" })'), "AGY"),
+      yield* cell(server, id, printed("AGY", START), "AGY"),
       () => "no answer",
     )
     // Any agy line repeating would show within seconds.
@@ -55,7 +58,7 @@ const quiet = (server: Server, each: Case) =>
     return [
       [!/agy \/ main · open/.test(first), `${each.name}: the first report lists no login as open ("${agyLines(first)}")`],
       [settled.held, `${each.name}: the report says ${each.report.source} ("${agyLines(settled.value)}")`],
-      [/latched/.test(start) && each.reason.test(start) && !start.startsWith("ERR"), `${each.name}: a start is latched with the reason ("${start.slice(0, 240)}")`],
+      [/^Held /.test(start) && each.reason.test(start), `${each.name}: an agy subagent's start is held with the reason ("${start.slice(0, 240)}")`],
       [noise.loud.length === 0 && noise.repeated.length === 0, `${each.name}: no agy error, warning or repeated line (${[...noise.loud, ...noise.repeated].slice(0, 3).join(" | ") || "none"})`],
     ] as const
   })
