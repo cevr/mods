@@ -233,27 +233,28 @@ export const client = (config: Config) =>
 
       // ── Projects: each checkout's, as the binary resolves it from the checkout's git origin ──
       const keys = yield* Ref.make(new Map<string, string>())
-      const homeless = yield* Ref.make(new Map<string, { readonly why: string; readonly at: number }>())
+      const homeless = yield* Ref.make(new Map<string, string>())
       /**
        * The project of the checkout at `cwd`: kept once the binary names it; none while the binary says it is in no
-       * project (asked again after `retryMs`, so a project set meanwhile is found). The first such answer for a checkout
-       * is logged, once.
+       * project, asked again on the next call (well under a millisecond), so a project set meanwhile is found at once
+       * and no write after it is lost. The first such answer for a checkout is logged, once.
        */
       const projectOf = (cwd: string): Effect.Effect<Option.Option<string>, LedgerUnavailable> =>
         Effect.gen(function* () {
           const known = Option.fromUndefinedOr((yield* Ref.get(keys)).get(cwd))
           if (Option.isSome(known)) return known
-          const now = yield* Clock.currentTimeMillis
-          const was = Option.fromUndefinedOr((yield* Ref.get(homeless)).get(cwd))
-          if (Option.exists(was, (none) => now - none.at < config.retryMs)) return Option.none<string>()
           return yield* call("project-resolve", { cwd }).pipe(
             Effect.flatMap((text) => Option.match(decodeKey(text), { onNone: () => Effect.fail(unavailable(`the ledger's project answer did not read: ${text.slice(0, 120)}`)), onSome: Effect.succeed })),
-            Effect.tap((key) => Ref.update(keys, (map) => new Map(map).set(cwd, key))),
+            Effect.tap((key) => Ref.update(keys, (map) => new Map(map).set(cwd, key)).pipe(Effect.andThen(Ref.update(homeless, (map) => {
+              const next = new Map(map)
+              next.delete(cwd)
+              return next
+            })))),
             Effect.map(Option.some),
             Effect.catchTag("Refused", (refused) => {
               if (refused.refusal._tag !== "NoProject") return Effect.fail(unavailable(`the ledger refused to resolve a project: ${refusalLine(refused.refusal)}`))
               const why = Option.getOrElse(Option.fromUndefinedOr(refused.refusal.why), () => "it is in no known project")
-              return Ref.modify(homeless, (map) => [map.has(cwd), new Map(map).set(cwd, { why, at: now })] as const).pipe(
+              return Ref.modify(homeless, (map) => [map.has(cwd), new Map(map).set(cwd, why)] as const).pipe(
                 Effect.tap((told) => Effect.when(Effect.logWarning("orchestrate: a checkout is in no ledger project; nothing is written for it").pipe(Effect.annotateLogs({ cwd, why })), Effect.succeed(!told))),
                 Effect.as(Option.none<string>()),
               )
@@ -262,7 +263,7 @@ export const client = (config: Config) =>
         })
       /** Why the checkout at `cwd` has no project, as a read answers it. */
       const noProject = (cwd: string) =>
-        Effect.flatMap(Ref.get(homeless), (map) => Effect.fail(new LedgerUnavailable({ reason: Option.getOrElse(Option.map(Option.fromUndefinedOr(map.get(cwd)), (none) => none.why), () => "it is in no known project"), noProject: true })))
+        Effect.flatMap(Ref.get(homeless), (map) => Effect.fail(new LedgerUnavailable({ reason: Option.getOrElse(Option.fromUndefinedOr(map.get(cwd)), () => "it is in no known project"), noProject: true })))
 
       // ── Writes: one fiber applies them in order ──
       const queue = yield* Queue.unbounded<{ readonly write: LedgerWrite; readonly cwd: string; readonly done: Deferred.Deferred<void> }>()
@@ -348,7 +349,7 @@ export const client = (config: Config) =>
           Effect.gen(function* () {
             const process = Option.map(yield* Ref.get(downSince), (was) => was.reason)
             if (Option.isSome(process)) return process
-            return Option.map(Option.fromUndefinedOr((yield* Ref.get(homeless)).get(cwd)), (none) => `no project: ${none.why}`)
+            return Option.map(Option.fromUndefinedOr((yield* Ref.get(homeless)).get(cwd)), (why) => `no project: ${why}`)
           }),
       } satisfies Client
     })

@@ -110,6 +110,21 @@ describe.skipIf(!real)("one ledger, every project apart", () => {
   )
 
   platformTest(
+    "a checkout given its origin after a first no-project answer is in its project at once: the next write lands",
+    Effect.gen(function* () {
+      const at = yield* host
+      const scope = yield* Scope.make()
+      const later = yield* ledgerAt(scope, LEDGER_BINARY, at.store, at.plain)
+      yield* written(later, [start("ses_before")])
+      checkoutAt(at.plain, projectRemote("beta"))
+      yield* written(later, [start("ses_after")])
+      expect(yield* rowsOf(later)).toEqual([["ses_after", "beta", ""]])
+      yield* Scope.close(scope, Exit.void)
+    }),
+    hangGuard("local-pair"),
+  )
+
+  platformTest(
     "a session ending in each way records its end under its own project",
     Effect.gen(function* () {
       const at = yield* host
