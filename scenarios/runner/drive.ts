@@ -136,7 +136,11 @@ export const lettered = (text: string, handle: string): boolean =>
 export const cell = (server: Server, id: string, code: string, mark: string, ms = 60_000) =>
   Effect.gen(function* () {
     yield* prompt(server, id, `${kernelCall(code)}\nverify: say ${mark}_SAID`)
-    return yield* answerOf(server, id, mark, ms)
+    const answer = yield* answerOf(server, id, mark, ms)
+    // A cell's mark is printed before its turn's last model request (its reply): a step counted from here on must not
+    // see that request, so the cell ends with its turn, once the session is no longer active.
+    if (Option.isSome(answer)) yield* until(server.get("/api/session/active"), (text) => !text.includes(id), ms)
+    return answer
   })
 
 /** What `mark`'s cell printed, or, when its waiting bound cut it, the value of the call it kept running; none past `ms`. */
