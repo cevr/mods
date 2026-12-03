@@ -321,7 +321,7 @@ export const contextFor = (host: Host, loaded: Loaded, instance: number, plugin:
     type: "credential" as const,
     id: login.id,
     label: login.label,
-    method: "oauth" as const,
+    method: login.method ?? ("oauth" as const),
     ...Option.match(Option.fromNullishOr(marks.get(login.id)), { onNone: () => ({}), onSome: (status) => ({ status }) }),
   })
 
@@ -370,7 +370,9 @@ export const contextFor = (host: Host, loaded: Loaded, instance: number, plugin:
         Effect.sync(() => {
           for (const held of host.integrations.values())
             for (const login of held.logins)
-              if (connection.type === "credential" && login.id === connection.id)
+              if (connection.type === "credential" && login.id === connection.id && login.method === "key")
+                return { type: "key" as const, key: login.access }
+              else if (connection.type === "credential" && login.id === connection.id)
                 return {
                   type: "oauth" as const,
                   methodID: Option.getOrElse(Option.fromNullishOr(login.methodID), () => "claude-max"),

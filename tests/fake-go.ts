@@ -35,10 +35,11 @@ export const answer = (account: FakeGoAccount) => {
   return { usage: { rolling: one(account.rolling), weekly: one(account.weekly), monthly: one(account.monthly) } }
 }
 
-/** One fake backend: its accounts by key, and every usage read it answered (when, never the key). */
+/** One fake backend: its accounts by key, every usage read it answered (when, never the key) and what each answered. */
 export const make = () => {
   const accounts = new Map<string, FakeGoAccount>()
   const reads: Array<number> = []
+  const served: Array<ReturnType<typeof answer>> = []
   const handle = (request: Request, now: number): Response => {
     const path = new URL(request.url).pathname
     if (path !== USAGE_PATH || request.method !== "GET") return new Response("not found", { status: 404 })
@@ -46,9 +47,10 @@ export const make = () => {
     const account = accounts.get(key)
     if (account === undefined) return Response.json({ error: { type: "AuthError", message: "invalid key" } }, { status: 401 })
     reads.push(now)
+    served.push(answer(account))
     return Response.json(answer(account))
   }
-  return { accounts, reads, handle }
+  return { accounts, reads, served, handle }
 }
 export type FakeGo = ReturnType<typeof make>
 

@@ -41,6 +41,7 @@ import { type Hold, holdRecheckAt, type RecoveryAttempt, UNREADABLE_HOLD_MS } fr
 import { limitsLine, weeklyRatios, type Tally, type Tokens } from "./limits.ts"
 import type { AccountStatus } from "./status.ts"
 import { signInOf } from "./usage-source.ts"
+import * as LaunchQueue from "./launch-queue.ts"
 import { asReading, ClaimAnswer, QuotaWindow, renewLine, type SignInProvider, USAGE_TIMEOUT_MS, UsageUnread, type QuotaReading, type RefusalScope, retryAfterMs, type UsageRead } from "./quota.ts"
 import * as Lease from "./lease.ts"
 import type { LeaseAnswer, LeaseMessage } from "./lease.ts"
@@ -1090,6 +1091,18 @@ export const layer = (config: Config) =>
         return views
       })
 
+      /** The pools paced here that hold no reset (OpenCode Go's), with their accounts' meters, for a push's plan. */
+      const unresetViews = Effect.gen(function* () {
+        const views: Array<PushModel.UnresetPool> = []
+        for (const id of new Set(Object.values(config.paced ?? {}))) {
+          const where = poolOf(id)
+          if (where === undefined || Object.hasOwn(config.resets ?? {}, id) || placedPools.has(id)) continue
+          const state = yield* SynchronizedRef.get(where.pool)
+          views.push({ id, accounts: state.credentials.map((credentialID) => (state.readings[credentialID]?.windows ?? []).map(({ name, utilization }) => ({ name, utilization }))) })
+        }
+        return views
+      })
+
       /** Each account's spend-evenly line moved by the resets it claimed and observed (resets.ts `pacePlans`), for a pool whose resets are worked. */
       const plansOf = Effect.fn("Pool.plansOf")(function* (id: string, accounts: ReadonlyArray<AccountStatus>, now: number) {
         const provider = resetProvider(id)
@@ -1446,6 +1459,7 @@ export const layer = (config: Config) =>
         const load = yield* hostLoad
         const plan = PushModel.planOf({
           views: yield* resetViews,
+          unreset: yield* unresetViews,
           grant: { ...push.allowance, max: Math.max(0, push.allowance.max - used) },
           now,
           ...(load === undefined ? {} : { load }),
@@ -1486,6 +1500,7 @@ export const layer = (config: Config) =>
               const load = yield* hostLoad
               const plan = PushModel.planOf({
                 views: yield* resetViews,
+          unreset: yield* unresetViews,
                 grant: { ...allowanceOf(request), max: request.resets === undefined ? ALL : allowanceOf(request).max },
                 now,
                 ...(request.units === undefined ? {} : { need: { units: request.units, cost: request.units * (config.unitCost ?? PushModel.UNIT_COST) } }),
@@ -1831,6 +1846,8 @@ export const layer = (config: Config) =>
         if (Option.isSome(binding)) yield* sendFleet(FleetModel.BindStart.make(binding.value))
       })
 
+      /** Each pool's launch queue (launch-queue.ts), decided under the provider's launch lock. */
+      const launchQueues = new Map<PoolId, LaunchQueue.LaunchQueue>()
       const reserveLaunch = Effect.fn("Pool.reserveLaunch")(function* (input: LaunchRequest) {
         const id = launchKey(input.launchID)
         const held = (reason: string, reasonCode: "fleet-busy" | "fleet-unavailable" = "fleet-busy") =>
@@ -1858,6 +1875,17 @@ export const layer = (config: Config) =>
               return yield* held("the launch identity is already used or its reservation expired; decide the launch again")
             return { ok: true as const, measured: true, reason: "this launch already has its fleet reservation", admission: "ordinary" as const }
           }
+          // Launches that reopen together go one at a time (launch-queue.ts): one asking before its turn waits for it.
+          const queue = launchQueues.get(poolID.value) ?? LaunchQueue.EMPTY
+          const turn = Option.fromUndefinedOr(LaunchQueue.turnAt(queue, now))
+          if (Option.isSome(turn)) {
+            launchQueues.set(poolID.value, LaunchQueue.take(queue, turn.value))
+            return {
+              ok: false as const, measured: true, reasonCode: "fleet-busy" as const, admission: "held" as const, eligible: [],
+              reason: `launches reopen one every ${LaunchQueue.LAUNCH_SPACING_MS / 1000} s after a hold; this one's turn is ${formatNotificationTime(turn.value)}`,
+              retryAt: nextRetryAt(now, [turn.value]),
+            } satisfies Pace
+          }
           const replies = yield* Effect.forEach(peers.names, (peer) => Effect.gen(function* () {
             const report = yield* peers.report(peer)
             if (report.launchProtocol !== 1) return yield* new PeerUnreachable({ peer, message: "has not installed negotiated launch admission" })
@@ -1867,8 +1895,10 @@ export const layer = (config: Config) =>
             return [peer, { report, seenAt: received }] as const
           }), { concurrency: Math.max(1, peers.names.length) })
           const live = { starts: yield* fleetStore.starts, peers: Object.fromEntries(replies) } satisfies FleetModel.FleetState
-          const answer = yield* pace(input.providerID, input.model, input.sessionID, true, {}, "new-work", Option.some(live))
-          if (!answer.ok) return answer
+          const paced = yield* pace(input.providerID, input.model, input.sessionID, true, {}, "new-work", Option.some(live))
+          const [answer, queued] = LaunchQueue.settle(launchQueues.get(poolID.value) ?? LaunchQueue.EMPTY, paced, yield* Clock.currentTimeMillis)
+          launchQueues.set(poolID.value, queued)
+          if (!answer.ok) return { ...answer, retryAt: nextRetryAt(yield* Clock.currentTimeMillis, [answer.retryAt]) }
           const cost = Option.getOrElse(Option.map(Option.fromUndefinedOr(answer.forecast), (forecast) => forecast.cost), () => fleetConfig.startCost)
           const events = yield* FleetModel.Fleet.decide(live, FleetModel.RecordStart.make({ id, providerID: input.providerID, model: input.model, cost }), yield* Clock.currentTimeMillis)
           for (const event of events) {
