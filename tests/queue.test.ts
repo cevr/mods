@@ -3,7 +3,7 @@
 // a scripted model that starts two background subagents, keeps the queue
 // through the `queue` tool directly or from a kernel cell, and later marks an
 // item done. The sidebar's Queue section is read off the frame: only the
-// queue's items, one line each; the subagents are Prime's rows beneath the
+// queue's items, one line each; the subagents are unit rows in Prime's dock beneath the
 // composer, shown with the sidebar open.
 import { readScratchFileSync, scratchExistsSync } from "./read-path.ts"
 import { describe, expect, test } from "bun:test"
@@ -11,6 +11,7 @@ import { join } from "node:path"
 import { owned } from "./owned.ts"
 import { keptScratch } from "./scratch.ts"
 import { hangGuard } from "./hang-guard.ts"
+import { DOCK_ROW } from "../scenarios/queue-rows.ts"
 
 /** The rows the sidebar shows after the set, in its order: grouped, the linked item running, no row for the unnamed worker. */
 const SET_ROWS = [
@@ -76,9 +77,9 @@ describe.skipIf(!fork)("the Queue section of the sidebar", () => {
       expect(under(column, "● Money parsing worker")).toBe("… manna brainstorm · wC:p6")
       expect(column.some((line) => line.includes("Forgotten worker"))).toBe(false)
       expect(column.every((line) => [...line].length <= 37)).toBe(true)
-      // Both subagents are Prime's rows beneath the composer, with the sidebar open.
-      expect(set).toMatch(/^ [◇◈◆] worker +gpt +Fix money parsing /m)
-      expect(set).toMatch(/^ [◇◈◆] worker +gpt +Forgotten worker /m)
+      // Both subagents are unit rows in Prime's dock beneath the composer, with the sidebar open.
+      expect(set).toMatch(DOCK_ROW("Fix money parsing"))
+      expect(set).toMatch(DOCK_ROW("Forgotten worker"))
 
       const patched = readScratchFileSync(join(out, `queue-${via}-patched.txt`), "utf8")
       expect(patched).toContain("✓ Close old Claude panes")
