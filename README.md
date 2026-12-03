@@ -464,25 +464,29 @@ Beneath it, one row per orchestrate unit the family's subagents work
 (`mods/prime/units.ts`): a subagent's description in the skill's form,
 `<role> <unit> r<N> — <purpose> (lane: <path>)`, names its unit and lane;
 any other description is a unit of its own, named by the description. The
-row reads the unit's name, its track from new to landed (`●` the stages
-passed, `◆` the one it is at, `○` those ahead, each mark in its stage's
-column on every row), the stage's word, `×N` while N agents work it, then
-what its newest agent does and how long; never a role or a model, which the
-opened unit shows:
+row reads the unit's name, its track, a mark per role's stage: plan,
+implement, verify (`●` the stages passed, `◆` the one it is at, `○` those
+ahead, each mark in its stage's column on every row), the stage's word,
+`×N` while N agents work it, its model, how long, then what its newest
+agent does; never a role, which the opened unit shows:
 
 ```
-dock-routes       ●──◆──○──○  build  ×2  running bun test · 1m 12s
-batch-7           ●──●──◆──○  verify     reading the batch · 40s
-Explore parser 1  ●──◆──○──○  build      reading parser 1 · 12s
+dock-routes       ●──◆──○  implement ×2  opus high     12m  running bun test
+batch-7           ●──●──◆  verify        fable medium  40s  reading the batch
+Explore parser 1  ●──◆──○  implement     opus high     12s  reading parser 1
 ```
 
-The stage comes from the dock's own data: `build` while an implementor or
-worker works or waits on it, `verify` while a verifier does, `new` while
-its only agent is latched, and `landed` once its lane landed (the root's
-completed `orchestrate`, `work` or `rift` land calls, whose metadata names
-each workspace pushed, after its last agent ended). A unit whose agents
-have all ended and whose description names no lane (a worker, a verifier
-batch, a free-form subagent) is done: its last mark filled, the word `done`.
+The stage comes from the dock's own data: `plan` while a planner works or
+waits on it, `implement` while an implementor, worker or other agent does,
+`verify` while a verifier does. No data says a unit has a planner, so a
+unit whose first agent is an implementor shows plan behind it, done.
+Landing is no stage and has no mark: a unit is `landed` once its lane
+landed (the root's completed `orchestrate`, `work` or `rift` land calls,
+whose metadata names each workspace pushed, after its last agent ended),
+every mark done and the word `landed`. A unit whose agents have all ended
+and whose description names no lane (a worker, a verifier batch, a
+free-form subagent) is done: its marks through its stage filled, the word
+`done`.
 One with a lane that has not landed keeps its last stage, dimmed. There is no
 `landing` stage: nothing the dock reads says a land is under way. Only a unit
 with a live agent (working, waiting on its own shell or child or on the owner,
@@ -550,7 +554,7 @@ keys (Escape, a typed key) (`dock.ts` `opened`;
 
 ```
  ◆ [5 subagents]  ·  2 jobs  ·  1 wake · 1 monitor   Down rows · Ctrl+O show finished · ←/→ tabs · Esc back
- corpus-hp  ●──◆──○──○  build  ×2  Porting Corpus HP · 12s
+ corpus-hp  ●──◆──○  implement ×2  opus high  12s  Porting Corpus HP
  ...
 
  ◆ 5 subagents  ·  2 jobs  ·  1 wake · 1 monitor   Enter output · Ctrl+D kill · ←/→ tabs · Esc back

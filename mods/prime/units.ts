@@ -5,35 +5,42 @@
 // named by its description. Each unit is one row, in columns every row of the
 // list shares, a column left blank on a row that has nothing for it:
 //
-//   dock-routes         ◆──○──○  implement ×2  opus high        12m  running bun test mods/prime
-//   batch-main-3a15881  ●──◆──○  verify        fable medium  1h 26m  editing
+//   dock-plan           ◆──○──○  plan          opus high         3m  reading the spec
+//   dock-routes         ●──◆──○  implement ×2  opus high        12m  running bun test mods/prime
+//   batch-main-3a15881  ●──●──◆  verify        fable medium  1h 26m  editing
 //
-// its name, its track (implement, verify, landed: the stages behind it done,
-// its own a diamond, the ones ahead open), its stage's word, how many of its
+// its name, its track (a mark per role's stage: plan, implement, verify; the
+// stages behind it done, its own a diamond, the ones ahead open), its stage's
+// word (`landed` or `done` once finished, every mark through its own done),
+// how many of its
 // agents work it now when more than one, the model its agent runs on (its
 // family's name and effort), how long since, then its status: what its newest
 // agent last said or did. A unit no agent works while one is live (waiting,
 // blocked or held) has what it waits on as its status, from the row's `wait`:
 //
-//   handle-cleanup  ◆──○──○  implement  opus high     10m  waits on you: Drop the old handles?
-//   └─ wake-scan    ◆──○──○  implement  neon       2m 00s  held: rate limit until 14:20
-//   dock-waits      ◆──○──○  implement  opus high  5m 00s  waits on scan-rows
-//   ├─ probe-tree   ◆──○──○  implement             4m 00s  waits on its shell
-//   └─ scan-rows    ◆──○──○  implement  neon       1m 00s  reading mods/prime/units.ts
+//   handle-cleanup  ●──◆──○  implement  opus high     10m  waits on you: Drop the old handles?
+//   └─ wake-scan    ●──◆──○  implement  neon       2m 00s  held: rate limit until 14:20
+//   dock-waits      ●──◆──○  implement  opus high  5m 00s  waits on scan-rows
+//   ├─ probe-tree   ●──◆──○  implement             4m 00s  waits on its shell
+//   └─ scan-rows    ●──◆──○  implement  neon       1m 00s  reading mods/prime/units.ts
 //
 // A unit started by another unit's agent sits under it, its tree lines one
 // level per parent (`planted`). Only the subagent tree is drawn: which unit
 // waits for another's land is not in the dock's data.
 //
-// The stage is read from the dock's own data, never guessed: implement while an
-// implementor, worker or other agent of the unit works or is held, verify while
+// The stage is read from the dock's own data, never guessed: plan while a
+// planner of the unit works or is held, implement while an
+// implementor, worker or other agent does, verify while
 // a verifier does (a candidate batch's verifier works each unit the root's verify
 // call named in its metadata, on that unit's own row; a batch with none, such as
-// main's, keeps a row of its own); landed once a land (the root's orchestrate or work land
-// call, whose metadata names each workspace it pushed) took the unit's lane
-// after its last agent ended. A unit with no live agent that has not landed
-// keeps its last agent's stage, dimmed (`active` false). Nothing reads a
-// `landing` stage: no data says a land is under way for one unit.
+// main's, keeps a row of its own). No data says a unit has a planner, so a unit
+// whose first agent is an implementor shows plan behind it, done. Landing is no
+// stage and has no mark: a unit is `landed` once a land (the root's orchestrate
+// or work land call, whose metadata names each workspace it pushed) took its lane
+// after its last agent ended, every mark of its track done and its word
+// `landed`. A unit with no live agent that has not landed keeps its last
+// agent's stage, dimmed (`active` false). Nothing reads a land under way: no
+// data says a land is under way for one unit.
 //
 // The list keeps the order the units first started in, the newest first: a
 // new one comes in at the top, and no activity, state or status moves a row.
@@ -50,11 +57,12 @@ import { modelID } from "@dotfiles/opencode-subagents/model"
 import { live, type Row, type State, type Wait } from "@dotfiles/opencode-subagents/subagent-row"
 import { Array as Arr, Match, Option } from "effect"
 
-export const STAGES = ["implement", "verify", "landed"] as const
+/** The work a unit goes through, one stage per role, in order: a planner's, an implementor's, a verifier's. */
+export const STAGES = ["plan", "implement", "verify"] as const
 export type Stage = (typeof STAGES)[number]
 
 /** The words a description may start with that name the agent's role, ahead of its unit. */
-const ROLE_WORDS: ReadonlyArray<string> = ["implementor", "verifier", "worker"]
+const ROLE_WORDS: ReadonlyArray<string> = ["planner", "implementor", "verifier", "worker"]
 /** `<unit> r<N>[ — <purpose>][ (lane: <path>)]`, the rest of the skill's form after the role. */
 const FORM = /^(\S+) r\d+(?:\s+[—–-]\s+.*?)?(?:\s*\(lane:\s*([^)]*)\))?\s*$/
 
@@ -82,6 +90,7 @@ export function namedOf(row: Pick<Row, "role" | "unit">): Named {
 /** The stage an agent of `role` works a unit at. */
 export const stageOfRole = (role: string): Stage =>
   Match.value(role).pipe(
+    Match.when("planner", (): Stage => "plan"),
     Match.when("verifier", (): Stage => "verify"),
     Match.orElse((): Stage => "implement"),
   )
@@ -119,11 +128,13 @@ export type Unit = {
   /** Every agent's session, in the order they started. */
   readonly ids: ReadonlyArray<string>
   readonly stage: Stage
+  /** Whether a land took its lane after its last agent ended: every mark of its track is done and its word reads `landed`. */
+  readonly landed: boolean
   /** Whether any agent of it is live (working, waiting, blocked or a held start); a unit that is not is dimmed. */
   readonly active: boolean
   /**
    * Whether it is finished: every agent ended, no lane named (a worker, a verifier batch, a free-form subagent), so
-   * nothing is left to land: its track's last mark is filled and its stage word reads `done`.
+   * nothing is left to land: its track's marks through its stage are done and its stage word reads `done`.
    */
   readonly done: boolean
   /** How many of its agents work it now. */
@@ -217,10 +228,7 @@ const unitOf = (group: Group, lands: ReadonlyArray<Land>, now: number, units: Re
     const active = working.length + held.length > 0
     const ended = Math.max(0, ...group.rows.map((row) => Option.getOrElse(Option.fromUndefinedOr(row.ended), () => 0)))
     const landed = Option.filter(landedAt(lands, group.name, group.lane), (at) => !active && at >= ended)
-    const stage = Option.match(landed, {
-      onSome: (): Stage => "landed",
-      onNone: () => stageOfRole(namedOf(lead).role),
-    })
+    const stage = stageOfRole(namedOf(lead).role)
     const age = Option.match(landed, {
       onSome: (at) => since(now, Option.some(at)),
       onNone: () =>
@@ -231,6 +239,7 @@ const unitOf = (group: Group, lands: ReadonlyArray<Land>, now: number, units: Re
       id: lead.id,
       ids: group.rows.map((row) => row.id),
       stage,
+      landed: Option.isSome(landed),
       active,
       done: !active && Option.isNone(landed) && Option.isNone(group.lane),
       working: working.length,
@@ -386,6 +395,9 @@ export function unitColumns(units: ReadonlyArray<Unit>, width: number): UnitColu
   })
 }
 
+/** The unit's stage word: `landed` once it landed, `done` once it is done, else its stage. */
+const wordOf = (unit: Place): string => either(unit.landed, "landed", either(unit.done, "done", unit.stage))
+
 /** A track mark's glyph. */
 const glyphOf = (kind: UnitKind): string => {
   if (kind === "done") return MARKS.done
@@ -393,16 +405,23 @@ const glyphOf = (kind: UnitKind): string => {
   return MARKS.ahead
 }
 
-const markKind = (at: number, stage: number, done: boolean): UnitKind => {
-  if (at < stage || (done && at === stage)) return "done"
+/** Where a unit is on its track: its stage, and whether it is done (every mark through its stage filled) or landed (every mark filled). */
+type Place = Pick<Unit, "stage" | "done" | "landed">
+
+const markKind = (at: number, place: Place): UnitKind => {
+  const stage = STAGES.indexOf(place.stage)
+  if (place.landed || at < stage || (place.done && at === stage)) return "done"
   if (at === stage) return "now"
   return "ahead"
 }
 
-/** The unit's track: a mark per stage, the rail between, the stage's own mark a diamond (filled once the unit is done). */
-export const track = (stage: Stage, done: boolean): ReadonlyArray<UnitSegment> =>
+/**
+ * The unit's track: a mark per stage, the rail between, the stage's own mark a diamond; once the unit is done its mark
+ * is filled, once it landed every mark is.
+ */
+export const track = (place: Place): ReadonlyArray<UnitSegment> =>
   STAGES.flatMap((_, at) => {
-    const kind = markKind(at, STAGES.indexOf(stage), done)
+    const kind = markKind(at, place)
     const rail: UnitSegment = { text: MARKS.rail, kind: "rail" }
     return [...Arr.filter([rail], () => at > 0), { text: glyphOf(kind), kind }]
   })
@@ -424,8 +443,8 @@ export function unitLine(unit: Unit, width: number, cols: UnitColumns, mark: Opt
     ...lead,
     ...named(unit, cols.name),
     gap,
-    ...Arr.filter([...track(unit.stage, unit.done), gap], () => cols.track),
-    { text: either(unit.done, "done", unit.stage).padEnd(STAGE_WIDTH), kind: "stage" },
+    ...Arr.filter([...track(unit), gap], () => cols.track),
+    { text: wordOf(unit).padEnd(STAGE_WIDTH), kind: "stage" },
     ...Arr.filter([{ text: ` ${countOf(unit).padEnd(cols.count)}`, kind: "count" as const }], () => cols.count > 0),
     ...Arr.filter([gap, { text: fit(modelText(unit, cols.effort), cols.model).padEnd(cols.model), kind: "model" as const }], () => cols.model > 0),
     gap,

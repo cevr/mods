@@ -283,7 +283,7 @@ const ledgerLanded = (m: Machine, unitHead: string, pushed: string) =>
 
 /** The row of `unit` among `lines`. */
 const rowOf = (lines: ReadonlyArray<string>, unit: string) => lines.find((line) => line.startsWith(`${unit} `)) ?? "(no row)"
-const TRACKS = { implement: "◆──○──○", verify: "●──◆──○", landed: "●──●──◆" } as const
+const TRACKS = { implement: "●──◆──○", verify: "●──●──◆", landed: "●──●──●" } as const
 type Stage = keyof typeof TRACKS
 const reads = (row: string, stage: Stage) => row.includes(`${TRACKS[stage]}  ${stage}`)
 const batchRows = (lines: ReadonlyArray<string>) => lines.filter((line) => line.startsWith("batch-"))

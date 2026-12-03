@@ -4,8 +4,9 @@
 // (sim-tui/): the root's orchestrate verify records the batch and its units in the root's dock record (the plugin's
 // write to the session's metadata, decider/dock-record.ts, played here as the server tells it), its land the unit
 // landed on the host's ledger (the plugin's dock RPC, stood in for by sim-tui/dock-ledger.ts), and the verifier,
-// described for the batch (`verifier batch-u-<sha> r1`), works those units' own rows. Unit u goes implement → verify
-// → implement → verify → landed on its own row, visible at each point (the landed one under ctrl+o, as every finished
+// described for the batch (`verifier batch-u-<sha> r1`), works those units' own rows. Unit u goes plan → implement →
+// verify → implement → verify → landed on its own row, three marks on its track (plan, implement, verify; landing is
+// none: a landed unit's marks are all done), visible at each point (the landed one under ctrl+o, as every finished
 // unit), and no row is named for its batch; a batch of two units marks both at verify.
 import { DockChange, metadataWith } from "../../decider/dock-record.ts"
 import { Effect, Option } from "effect"
@@ -44,6 +45,7 @@ const verifyCall = (id: string, batch: string, units: ReadonlyArray<string>) => 
 })
 const verified = (batch: string, units: ReadonlyArray<string>): DockChange => DockChange.cases.Verified.make({ batch: { batch, units } })
 const PHASES: ReadonlyArray<Phase> = [
+  { prompt: "Plan u.", call: [], agents: [{ id: "call_p1", agent: "planner", description: `planner u r1 — the plan (lane: ${LANE_U})`, brief: "Brief P1.", says: "planning u r1" }] },
   { prompt: "Implement u.", call: [], agents: [{ id: "call_i1", agent: "implementor", description: `implementor u r1 — the work (lane: ${LANE_U})`, brief: "Brief I1.", says: "writing u r1" }] },
   { prompt: "Verify u.", records: () => verified(BATCH_1, ["u"]), call: [verifyCall("call_v1", BATCH_1, ["u"])], agents: [{ id: "call_r1", agent: "verifier", description: `verifier ${BATCH_1} r1`, brief: "Brief R1.", says: "checking u r1" }] },
   { prompt: "Implement u again.", call: [], agents: [{ id: "call_i2", agent: "implementor", description: `implementor u r2 — the fix (lane: ${LANE_U})`, brief: "Brief I2.", says: "writing u r2" }] },
@@ -84,7 +86,7 @@ const model: Model = ({ text: prompt, step }) => {
 const has = (shown: string) => (frame: ReadonlyArray<string>) => frame.join("\n").includes(shown)
 /** The dock row of unit `name`, its text from the name on; none when the dock shows no such row. */
 const rowOf = (frame: ReadonlyArray<string>, name: string) => Option.map(Option.fromNullishOr(frame.find((line) => line.trimStart().startsWith(`${name} `))), (line) => line.trim())
-const NAMES = ["implement-1", "verify-1", "implement-2", "verify-2", "landed", "pair"] as const
+const NAMES = ["plan", "implement-1", "verify-1", "implement-2", "verify-2", "landed", "pair"] as const
 type Name = (typeof NAMES)[number]
 type Frames = (name: Name) => ReadonlyArray<string>
 
@@ -118,6 +120,8 @@ const play = (seed: number) => {
         for (const child of tui.server.children(tui.sessionID)) tui.server.release(child, " Done.")
         yield* tui.until("the agents ended", (frame) => !has("subagent")(frame))
       })
+      yield* step("Plan u.", ["planning u r1"], "plan")
+      yield* endAll
       yield* step("Implement u.", ["writing u r1"], "implement-1")
       yield* endAll
       yield* step("Verify u.", ["checking u r1"], "verify-1")
@@ -150,17 +154,23 @@ const scenario = (seed: number) =>
     onNone: () => play(seed).pipe(Effect.tap((run) => Effect.sync(() => played.set(seed, run)))),
   })
 
-seeded("u reads implement → verify → implement → verify → landed on its own row; no row is named for its batch", ({ seed, expect }) =>
+seeded("u reads plan → implement → verify → implement → verify → landed on its own row, three marks on its track; no row is named for its batch", ({ seed, expect }) =>
   Effect.gen(function* () {
     const shots = yield* scenario(seed)
     const stages: ReadonlyArray<readonly [Name, RegExp]> = [
-      ["implement-1", /^u +◆──○──○ {2}implement .*writing u r1/],
-      ["verify-1", /^u +●──◆──○ {2}verify .*checking u r1/],
-      ["implement-2", /^u +◆──○──○ {2}implement .*writing u r2/],
-      ["verify-2", /^u +●──◆──○ {2}verify .*checking u r2/],
-      ["landed", /^u +●──●──◆ {2}landed/],
+      ["plan", /^u +◆──○──○ {2}plan .*planning u r1/],
+      ["implement-1", /^u +●──◆──○ {2}implement .*writing u r1/],
+      ["verify-1", /^u +●──●──◆ {2}verify .*checking u r1/],
+      ["implement-2", /^u +●──◆──○ {2}implement .*writing u r2/],
+      ["verify-2", /^u +●──●──◆ {2}verify .*checking u r2/],
+      ["landed", /^u +●──●──● {2}landed/],
     ]
     for (const [name, stage] of stages) expect([name, Option.getOrElse(rowOf(shots(name), "u"), () => "")]).toEqual([name, expect.stringMatching(stage)])
+    // Every row of every frame has three marks on its track, at most one diamond, done behind it and open ahead.
+    for (const name of NAMES)
+      for (const line of shots(name).filter((each) => /[●◆○]──[●◆○]/.test(each)))
+        expect([name, line, line.replace(/[^●◆○]/g, "")]).toEqual([name, line, expect.stringMatching(/^(●*◆○*|●*○*)$/)])
+    for (const name of NAMES) for (const line of shots(name)) expect([name, line]).toEqual([name, expect.not.stringMatching(/[●◆○](──[●◆○]){3}/)])
     for (const name of NAMES) expect([name, shots(name).join("\n")]).toEqual([name, expect.not.stringMatching(/batch-u-|batch-cand-/)])
   }),
 )
@@ -168,7 +178,7 @@ seeded("u reads implement → verify → implement → verify → landed on its 
 seeded("a batch of two units marks both at verify, each on its own row, with the verifier's update", ({ seed, expect }) =>
   Effect.gen(function* () {
     const pair = (yield* scenario(seed))("pair")
-    for (const unit of ["v", "w"]) expect(Option.getOrElse(rowOf(pair, unit), () => "")).toMatch(new RegExp(`^${unit} +●──◆──○ {2}verify .*checking the pair`))
+    for (const unit of ["v", "w"]) expect(Option.getOrElse(rowOf(pair, unit), () => "")).toMatch(new RegExp(`^${unit} +●──●──◆ {2}verify .*checking the pair`))
   }),
 )
 

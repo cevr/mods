@@ -103,12 +103,12 @@ describe.skipIf(!fork)("moving between subagents in the Prime look (OPENCODE_DEV
 
   test("inside a subagent the rows sit under the composer, on the main session's rows, and mark the one shown", kept.test(() => {
     const rowsAt = (frame: ReadonlyArray<string>) =>
-      Arr.getSomes(frame.map((line, y) => Option.liftPredicate(y, (at: number) => at > railEnd(frame) && /◆──○──○/.test(line))))
+      Arr.getSomes(frame.map((line, y) => Option.liftPredicate(y, (at: number) => at > railEnd(frame) && /●──◆──○/.test(line))))
     for (const frame of [frames.clicked, frames.child, frames.sibling]) {
       const worker = shown(frame)
       expect(railEnd(frame)).toBe(railEnd(frames.started))
       expect(rowsAt(frame)).toEqual(rowsAt(frames.started))
-      const rows = frame.filter((line, y) => y > railEnd(frame) && /^ (›| ) \S.* ◆──○──○/.test(line))
+      const rows = frame.filter((line, y) => y > railEnd(frame) && /^ (›| ) \S.* ●──◆──○/.test(line))
       expect(rows).toHaveLength(WORKERS.length)
       expect(rows.filter((line) => line.startsWith(" › "))).toEqual([expect.stringContaining(` › ${worker?.title ?? "?"} `)])
     }
