@@ -16,6 +16,7 @@ import { testHostEnv } from "../scripts/test-host.ts"
 import { poolPlugin } from "../testbeds/anthropic-auth.ts"
 import { ready as composerReady } from "../testbeds/gamut/startup/tui.ts"
 import {
+  baseCheckout,
   type Catalog,
   checkKeyNames,
   cliConfig,
@@ -126,9 +127,14 @@ const CATALOG: Catalog = {
   },
 }
 
-test("the default fork is the prime-look Rift beside the dotfiles checkout", () => {
-  const dotfiles = Bun.spawnSync(["git", "rev-parse", "--show-toplevel"], { cwd: import.meta.dir }).stdout.toString().trim()
-  expect(DEFAULT_FORK).toBe(join(dirname(dotfiles), ".rifts/opencode/prime-look"))
+// The repository stands alone beside its base's siblings since 78c19c45 (no longer dotfiles/opencode), and a
+// workspace sits under `.work/<repo>/<name>`: the fork is beside the base checkout, whichever this one is.
+test("the default fork is the prime-look Rift beside the base checkout, from the base or a workspace", () => {
+  expect(baseCheckout("/home/me/dev/mods")).toBe("/home/me/dev/mods")
+  expect(baseCheckout("/home/me/dev/.work/mods/test-health")).toBe("/home/me/dev/mods")
+  expect(baseCheckout("/home/me/dev/.rifts/mods/old-lane")).toBe("/home/me/dev/mods")
+  const checkout = Bun.spawnSync(["git", "rev-parse", "--show-toplevel"], { cwd: import.meta.dir }).stdout.toString().trim()
+  expect(DEFAULT_FORK).toBe(join(dirname(baseCheckout(checkout)), ".rifts/opencode/prime-look"))
 })
 
 describe("presets", () => {
