@@ -1,0 +1,72 @@
+// Retention on a server nobody opened the project on, the verifier's run 5dabd94e (batch-mods-0f13b7b): a root in the
+// project that holds an open commitment (orchestrate's record, keyed by the project's repository) and a quiet root in
+// the scratch home, both 40 days old. Ten times the server starts cold (its one location the home, no request to the
+// project), passes run after the quiet, and it stops; between starts the store is read. The commitment root stays
+// through all ten: orchestrate in the home cannot see the project's record, so its answer does not cover that tree.
+// The home's own quiet root goes, so passes ran and removed what their answers cover.
+import { Database } from "bun:sqlite"
+import { Array as Arr, Clock, Effect, FileSystem, Option, Path, Ref, Schedule, Schema } from "effect"
+import { cell, printed, session } from "../runner/drive.ts"
+import { outcomeOf, type Scenario, ScenarioFailed, Scratch } from "../runner/scenario.ts"
+import { DEFAULT_KNOBS } from "../runner/server.ts"
+import { age, DAY_MS, linesOf, storeOf } from "./session-retention.ts"
+
+const RESTARTS = 10
+const KNOBS = { ...DEFAULT_KNOBS, retention: true, retentionEveryMs: 300, retentionStartQuietMs: 5_000, cold: true }
+const COMMIT = 'tools.commitments({ action: "add", source_kind: "bug", source_ref: "plan.md:1", parts: [{ id: "keep-probe-1", title: "retention probe commitment" }] }).then((r) => JSON.stringify(r).slice(0, 200), (e) => "ERR " + e.message)'
+const Created = Schema.fromJsonString(Schema.Struct({ data: Schema.Struct({ id: Schema.String }) }))
+
+/** Which of `ids` the stopped server's store holds. */
+const held = (file: string, ids: ReadonlyArray<string>) =>
+  Effect.acquireUseRelease(
+    Effect.try({ try: () => new Database(file, { readonly: true }), catch: (cause) => new ScenarioFailed({ step: "store", reason: String(cause) }) }),
+    (db) => Effect.sync(() => ids.map((id) => Option.isSome(Option.fromNullishOr(db.query("SELECT 1 AS one FROM session_v2 WHERE id = ?").get(id))))),
+    (db) => Effect.sync(() => db.close()),
+  )
+
+export const retentionCold: Scenario = {
+  name: "retention-cold",
+  covers: ["mods/memory/", "cmd/memory/", "cmd/orchestrate/", "mods/orchestrate/lost-now.ts", "scenarios/runner/server.ts"],
+  always: false,
+  server: true,
+  limitMinutes: 9,
+  run: Effect.gen(function* () {
+    const scratch = yield* Scratch
+    const server = yield* scratch.server
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const local = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem | Path.Path>) => effect.pipe(Effect.provideService(FileSystem.FileSystem, fs), Effect.provideService(Path.Path, path))
+    const now = yield* Clock.currentTimeMillis
+
+    const root = yield* session(server)
+    const promised = Option.getOrElse(yield* cell(server, root, printed("COMMIT", COMMIT), "COMMIT"), () => "none")
+    const quiet = yield* server.post("/api/session", { agent: "orchestrator", location: { directory: server.home } }).pipe(
+      Effect.flatMap((text) => Schema.decodeUnknownEffect(Created)(text)),
+      Effect.map((created) => created.data.id),
+      Effect.mapError((cause) => new ScenarioFailed({ step: "home session", reason: String(cause) })),
+    )
+    const file = yield* local(storeOf(server.home))
+    yield* server.restart(DEFAULT_KNOBS, local(age(file, [root, quiet], now - 40 * DAY_MS)))
+
+    // Each round: a cold start, passes after the quiet (read from the log only: no request opens the project), a stop,
+    // and the store read while stopped.
+    const seen = yield* Ref.make<ReadonlyArray<ReadonlyArray<boolean>>>([])
+    const passes = Effect.map(server.logs, (logs) => linesOf(logs).length)
+    yield* Effect.forEach(Arr.range(1, RESTARTS), (round) =>
+      Effect.gen(function* () {
+        const before = yield* passes
+        yield* server.restart(KNOBS, held(file, [root, quiet]).pipe(Effect.flatMap((found) => Ref.update(seen, (all) => [...all, found]))))
+        yield* passes.pipe(Effect.repeat({ schedule: Schedule.spaced("100 millis"), until: (count) => count >= before + 3 }), Effect.timeoutOption("60 seconds"))
+        return round
+      }), { discard: true })
+    yield* server.restart(DEFAULT_KNOBS, held(file, [root, quiet]).pipe(Effect.flatMap((found) => Ref.update(seen, (all) => [...all, found]))))
+    // The first read is before any cold start; each later one after a cold start's passes.
+    const after = (yield* Ref.get(seen)).slice(1)
+    const logs = yield* server.logs
+    return outcomeOf([
+      [promised.includes("keep-probe-1"), `the project's root holds an open commitment (${promised.slice(0, 160)})`],
+      [after.length === RESTARTS && after.every((found) => found[0] === true), `the 40-day-old commitment root stayed through ${after.filter((found) => found[0] === true).length} of ${RESTARTS} cold starts`],
+      [after.some((found) => found[1] === false), `the home's own quiet root went, so passes removed what their answers cover (${linesOf(logs).length} pass lines)`],
+    ])
+  }),
+}

@@ -38,7 +38,15 @@ export interface Knobs {
   readonly retentionEveryMs?: number
   /** With retention on, the quiet after a start before the first pass, ms; absent, none (0): readiness alone guards. */
   readonly retentionStartQuietMs?: number
+  /** Start in the scratch home and ask readiness there: no location is open on the project until a request opens it. */
+  readonly cold?: boolean
 }
+
+/**
+ * The directory a start runs in and asks its readiness from: the project, or with `cold` the scratch home, so the
+ * server's only location is one that is not the project's (a service started with no client on the project).
+ */
+const residentOf = (places: Places, knobs: Knobs) => Bool.match(knobs.cold === true, { onTrue: () => places.home, onFalse: () => places.project })
 
 /** How often a scratch start with retention on runs a pass, ms; each pass removes one tree. */
 export const RETENTION_EVERY_MS = 2000
@@ -330,10 +338,10 @@ export const startServer = Effect.fn("scenarios.startServer")(function* (built: 
   const starts = yield* Ref.make(0)
   const entries = yield* Ref.make(0)
 
-  const request = (method: "GET" | "POST", route: string, body: Option.Option<Schema.Json>) =>
+  const request = (method: "GET" | "POST", route: string, body: Option.Option<Schema.Json>, directory = places.project) =>
     Effect.gen(function* () {
       const base = HttpClientRequest.make(method)(`http://127.0.0.1:${port}${route}`).pipe(
-        HttpClientRequest.setHeaders({ authorization: auth, "x-opencode-directory": encodeURIComponent(places.project), "content-type": "application/json" }),
+        HttpClientRequest.setHeaders({ authorization: auth, "x-opencode-directory": encodeURIComponent(directory), "content-type": "application/json" }),
       )
       const ask = Option.match(body, { onNone: () => base, onSome: (json) => HttpClientRequest.bodyText(base, encodeJson(json), "application/json") })
       const response = yield* client.execute(ask).pipe(Effect.timeout("20 seconds"))
@@ -343,8 +351,8 @@ export const startServer = Effect.fn("scenarios.startServer")(function* (built: 
     }).pipe(Effect.mapError(failed(`${method} ${route.split("?")[0]}`)))
 
   /** Ready: the plugin list answers with every tree plugin settled (active or failed). */
-  const ready = (want: number) =>
-    request("GET", "/api/plugin", Option.none()).pipe(
+  const ready = (want: number, directory: string) =>
+    request("GET", "/api/plugin", Option.none(), directory).pipe(
       Effect.flatMap((text) => Schema.decodeUnknownEffect(Plugins)(text).pipe(Effect.mapError(failed("plugins")))),
       Effect.filterOrFail(
         (plugins) => plugins.data.filter((each) => each.id.startsWith("dotfiles-opencode.")).length >= want && plugins.data.every((each) => ["active", "failed"].includes(each.state.status)),
@@ -362,7 +370,7 @@ export const startServer = Effect.fn("scenarios.startServer")(function* (built: 
       const n = yield* Ref.updateAndGet(starts, (count) => count + 1)
       const scope = yield* Scope.fork(outer)
       const command = ChildProcess.make(`${places.bin}/opencode`, ["serve", "--hostname", "127.0.0.1", "--port", String(port)], {
-        cwd: places.project,
+        cwd: residentOf(places, knobs),
         env: serverEnv(places, password, knobs),
         extendEnv: false,
         stdin: "ignore",
@@ -373,7 +381,7 @@ export const startServer = Effect.fn("scenarios.startServer")(function* (built: 
       yield* Ref.set(live, Option.some({ scope, pid: handle.pid }))
       yield* Ref.set(knobsRef, knobs)
       yield* Ref.set(entries, written.entries)
-      yield* ready(written.entries - 1)
+      yield* ready(written.entries - 1, residentOf(places, knobs))
     })
 
   /** SIGTERM to the server alone, as a service stop sends; its group goes when the scope closes. */
