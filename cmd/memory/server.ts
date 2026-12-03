@@ -24,6 +24,7 @@
  * - `retention`: whether passes remove old session trees (./retention.ts); default `RETENTION_ON` (off).
  * - `retentionDays`: the days a host keeps; default 30. `retentionTrees`: trees a pass removes at most; default 5.
  * - `retentionEveryMs`: ms between passes; default a minute. `retentionBusy`: running sessions that skip a pass; default 3.
+ * - `retentionStartQuietMs`: ms after a start before the first pass; default three minutes (`START_QUIET_MS`).
  *
  * - `sessions_retention` (./retention.ts): a root's dry run of retention, on or off.
  * - `sessions_search`, `sessions_read` (./recall.ts): the fork's session search and read tools, behind its
@@ -32,7 +33,7 @@
  */
 import { Plugin, Tool } from "@opencode/plugin/effect"
 
-import { Context, Effect, Layer, Option, Ref, Schema, Stream } from "effect"
+import { Context, Effect, Layer, Option, Schema, Stream } from "effect"
 import { LIMITS } from "@dotfiles/opencode-memory/digest"
 import * as Model from "@dotfiles/opencode-memory/model"
 import {
@@ -82,6 +83,7 @@ export const Options = Schema.Struct({
   retentionTrees: Positive.pipe(withDefault(Retention.TREES_PER_MINUTE)),
   retentionEveryMs: Positive.pipe(withDefault(Retention.PASS_EVERY_MS)),
   retentionBusy: Positive.pipe(withDefault(Retention.BUSY_RUNNING)),
+  retentionStartQuietMs: Schema.Number.check(Schema.isGreaterThanOrEqualTo(0)).pipe(withDefault(Retention.START_QUIET_MS)),
 })
 export type Options = typeof Options.Type
 
@@ -170,11 +172,11 @@ export const make = (externals: (ctx: Plugin.Context, options: Options) => Layer
 
       // Retention: off, no pass runs and nothing is removed (./retention.ts).
       // Retention ends when the server begins to shut down: its markers' sources close first, and no pass starts after.
-      const closing = yield* Ref.make(false)
       if (options.retention) {
-        yield* Effect.forkScoped(RetentionWiring.stopSignal.pipe(Effect.andThen(Ref.set(closing, true))))
-        yield* Effect.forkScoped(ctx.event.subscribe({ types: ["location.shutdown"] }).pipe(Stream.take(1), Stream.runForEach(() => Ref.set(closing, true))))
-        yield* Effect.forkScoped(RetentionWiring.loop(settings, options.retentionEveryMs, retention, Ref.get(closing)))
+        yield* RetentionWiring.watchStop
+        const shut = ctx.event.subscribe({ types: ["location.shutdown"] }).pipe(Stream.take(1), Stream.runDrain)
+        const timing = { everyMs: options.retentionEveryMs, startQuietMs: options.retentionStartQuietMs }
+        yield* Effect.forkScoped(RetentionWiring.loop(settings, timing, retention, Effect.race(RetentionWiring.stopped, shut.pipe(Effect.catchCause(() => Effect.never)))))
       }
 
       // The fork's session search and read, narrowed (./recall.ts): present only while the host's sqlite_fts flag is on.

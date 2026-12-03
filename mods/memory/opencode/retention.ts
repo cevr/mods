@@ -9,12 +9,13 @@
 // - gone: `session.get` fails with `Session.NotFoundError`.
 // - remove: `session.remove` (core session.ts `remove`: the HTTP `DELETE /api/session/:id` and the TUI's delete), which
 //   interrupts the session, cancels its jobs and deletes it and then its children.
-// - markers, through the context's `rpc(definition)` client, from plugins `plugin.list` lists active:
+// - markers, through the context's `rpc(definition)` client, from plugins `plugin.list` lists active, each source an
+//   entry of `SOURCES` (the registry) whose answer must say `complete: true`:
 //   the wakes' `pending` (alarms and monitors: wake; latches: latch, on the asking session and the held child) and
 //   `jobs` (a starting or running job), the questions' `open` (the asking session and the one a question is put to),
 //   the queue's `get` (an item not done: its session and the subagent it names), and orchestrate's `lost` on the
-//   root (a lost unit, lane or open commitment). A call that fails or times out, or a neighbour not active (still
-//   loading after a start, or failed), guards every session of the tree: retention removes nothing it cannot vouch for.
+//   root (a lost unit, lane or open commitment). A call that fails or times out, an answer not complete, or a
+//   neighbour not active (still loading after a start, or failed), guards every session of the tree: retention removes nothing it cannot vouch for.
 // - not read: a running shell a session started (the registry is the TUI's, `Session.shells`, not the plugin's); an
 //   idle session with one has been active within its shell's life.
 //
@@ -22,7 +23,7 @@
 // session id itself, and keeps its own copy of each neighbour's RPC definition.
 import type { Plugin } from "@opencode/plugin/effect"
 import type { SessionID as HostSessionID } from "@opencode/schema/session-id"
-import { Array as Arr, DateTime, type Duration, Effect, Layer, Match, Option, Schema } from "effect"
+import { Array as Arr, DateTime, Record as Rec, type Duration, Effect, Layer, Match, Option, Schema } from "effect"
 import type { Guard, SessionFact, Tree } from "../retention.ts"
 import { RetentionHost, RetentionHostFailed } from "../service.ts"
 
@@ -54,12 +55,14 @@ export interface Host<C> {
   readonly remove: (sessionID: string) => Effect.Effect<unknown, unknown>
   /** The ids of the active plugins. */
   readonly plugins: Effect.Effect<ReadonlyArray<string>, unknown>
-  /** Each neighbour's answer, undecoded. */
-  readonly pending: (sessionIDs: ReadonlyArray<string>) => Effect.Effect<unknown, unknown>
-  readonly jobs: (sessionID: string) => Effect.Effect<unknown, unknown>
-  readonly open: (sessionIDs: ReadonlyArray<string>) => Effect.Effect<unknown, unknown>
-  readonly queue: (sessionID: string) => Effect.Effect<unknown, unknown>
-  readonly lost: (sessionID: string) => Effect.Effect<unknown, unknown>
+  /** A protection source's answer to one ask, undecoded. */
+  readonly ask: (source: SourceName, ask: Ask) => Effect.Effect<unknown, unknown>
+}
+
+/** One ask of a source: the sessions it is about (`sessionIDs`), and the one session a per-session method takes. */
+export interface Ask {
+  readonly sessionIDs: ReadonlyArray<string>
+  readonly sessionID: string
 }
 
 interface Field {
@@ -84,12 +87,19 @@ export const LOST = {
 /** The plugin each RPC belongs to, by its id. */
 export const PLUGINS = { wake: WAKES.id, questions: QUESTIONS.id, queue: QUEUE.id, orchestrate: "dotfiles-opencode.orchestrate" } as const
 
-const Pending = Schema.Struct({ entries: Schema.Array(Schema.Struct({ kind: Schema.String, sessionID: Schema.String, child: Schema.optional(Schema.String) })) })
-const Jobs = Schema.Struct({ jobs: Schema.Array(Schema.Struct({ sessionID: Schema.String, state: Schema.String })) })
+/**
+ * Every answer read here carries `complete: true`, which its neighbour sets only when every read behind it succeeded
+ * (mods/wake/wake.ts `Pending`, `Board`; mods/questions/question.ts `Open`; cmd/queue/server.ts; mods/orchestrate
+ * lost-now.ts `LostAnswer`). An answer without it (a neighbour starting, failing inside, or older than this rule) does
+ * not decode, so it guards every session of the tree: no source is ever read as "nothing protects" on its word alone.
+ */
+const COMPLETE = { complete: Schema.Literal(true) }
+const Pending = Schema.Struct({ entries: Schema.Array(Schema.Struct({ kind: Schema.String, sessionID: Schema.String, child: Schema.optional(Schema.String) })), ...COMPLETE })
+const Jobs = Schema.Struct({ jobs: Schema.Array(Schema.Struct({ sessionID: Schema.String, state: Schema.String })), ...COMPLETE })
 const Asked = Schema.Struct({ sessionID: Schema.String, to: Schema.optional(Schema.String) })
-const Open = Schema.Struct({ questions: Schema.Array(Asked), held: Schema.optional(Schema.Array(Asked)) })
-const Queue = Schema.Struct({ items: Schema.Array(Schema.Struct({ state: Schema.String, session: Schema.optional(Schema.String) })) })
-const Lost = Schema.Struct({ lines: Schema.Array(Schema.String), keys: Schema.Array(Schema.String) })
+const Open = Schema.Struct({ questions: Schema.Array(Asked), held: Schema.optional(Schema.Array(Asked)), ...COMPLETE })
+const Queue = Schema.Struct({ items: Schema.Array(Schema.Struct({ state: Schema.String, session: Schema.optional(Schema.String) })), ...COMPLETE })
+const Lost = Schema.Struct({ lines: Schema.Array(Schema.String), keys: Schema.Array(Schema.String), ...COMPLETE })
 const NotFound = Schema.Struct({ _tag: Schema.Literal("Session.NotFoundError") })
 
 /** How many sessions one page reads. */
@@ -97,6 +107,54 @@ export const PAGE = 500
 
 /** How long one call to the host may take before it counts as failed. */
 export const CALL_TIMEOUT: Duration.Input = "30 seconds"
+
+type Marks = ReadonlyArray<readonly [string, Guard]>
+
+/** A protection source: one method of a neighbour's RPC whose complete answer names the sessions it protects. */
+export interface Source {
+  /** The plugin that answers it, by id: while that plugin is not active the source guards every session. */
+  readonly plugin: string
+  /** Its asks for one tree. */
+  readonly asks: (tree: Pick<Tree, "root" | "ids">) => ReadonlyArray<Ask>
+  /** The guards one ask's answer (`call`) gives, decoded; fails with the call, or on an answer that does not decode (`complete` missing included). */
+  readonly marks: (call: Effect.Effect<unknown, unknown>, ask: Ask) => Effect.Effect<Marks, unknown>
+}
+
+const sourceOf = <S extends Schema.Codec<unknown, unknown>>(plugin: string, answer: S, asks: Source["asks"], marks: (answer: S["Type"], ask: Ask) => Marks): Source => ({
+  plugin,
+  asks,
+  marks: (call, ask) => call.pipe(Effect.flatMap(Schema.decodeUnknownEffect(answer)), Effect.map((decoded) => marks(decoded, ask))),
+})
+const wholeTree: Source["asks"] = (tree) => [{ sessionIDs: tree.ids, sessionID: tree.root }]
+const eachSession: Source["asks"] = (tree) => tree.ids.map((id) => ({ sessionIDs: [id], sessionID: id }))
+const rootOnly: Source["asks"] = (tree) => [{ sessionIDs: [tree.root], sessionID: tree.root }]
+const also = (id: Option.Option<string>, guard: Guard): Marks => Option.toArray(Option.map(id, (named) => [named, guard] as const))
+
+/**
+ * Every protection source retention reads, by name: the registry. A source added here is read by every pass and
+ * dry run, under the same rule (`marksOf`), and `fromContext`'s `ASKS` must name its call (the compiler holds it).
+ */
+export const SOURCES = {
+  "wake.pending": sourceOf(PLUGINS.wake, Pending, wholeTree, (answer) =>
+    answer.entries.flatMap((entry): Marks =>
+      Match.value(entry.kind).pipe(
+        Match.when("latch", (): Marks => [[entry.sessionID, "latch"], ...also(Option.fromNullishOr(entry.child), "latch")]),
+        Match.orElse((): Marks => [[entry.sessionID, "wake"]]),
+      ),
+    ),
+  ),
+  "wake.jobs": sourceOf(PLUGINS.wake, Jobs, eachSession, (answer) => answer.jobs.filter((job) => job.state === "starting" || job.state === "running").map((job) => [job.sessionID, "job"] as const)),
+  "questions.open": sourceOf(PLUGINS.questions, Open, wholeTree, (answer) =>
+    [...answer.questions, ...(answer.held ?? [])].flatMap((asked): Marks => [[asked.sessionID, "question"], ...also(Option.fromNullishOr(asked.to), "question")]),
+  ),
+  "queue.get": sourceOf(PLUGINS.queue, Queue, eachSession, (answer, ask) =>
+    answer.items.filter((item) => item.state !== "done").flatMap((item): Marks => [[ask.sessionID, "queue"], ...also(Option.fromNullishOr(item.session), "queue")]),
+  ),
+  "orchestrate.lost": sourceOf(PLUGINS.orchestrate, Lost, rootOnly, (answer, ask) => Arr.match(answer.keys, { onEmpty: (): Marks => [], onNonEmpty: (): Marks => [[ask.sessionID, "commitment"]] })),
+} satisfies Record<string, Source>
+
+export type SourceName = keyof typeof SOURCES
+export const SOURCE_NAMES: ReadonlyArray<SourceName> = Rec.keys(SOURCES)
 
 const millis = (time: Option.Option<DateTime.Utc>) => Option.map(time, DateTime.toEpochMillis)
 
@@ -112,8 +170,6 @@ export const factOf = (session: SessionRecord): SessionFact => {
     archived: Option.isSome(Option.fromNullishOr(session.time.archived)),
   }
 }
-
-type Marks = ReadonlyArray<readonly [string, Guard]>
 
 const failed = (message: string) => (cause: unknown) => new RetentionHostFailed({ message: `${message}: ${String(cause)}` })
 
@@ -140,57 +196,32 @@ export const layer = <C>(host: Host<C>, callTimeout: Duration.Input = CALL_TIMEO
       Effect.mapError(failed(`read ${sessionID}`)),
     )
 
+  const unread = (tree: Pick<Tree, "ids">): Marks => tree.ids.map((id) => [id, "unread"] as const)
+
   /**
-   * One source's marks, decoded; every session of the tree when it fails or its plugin is not active: a plugin still
-   * loading after a start, or one that failed, may hold markers it cannot answer for yet.
+   * One source's marks over a tree: every session of the tree unless its plugin is active and each ask is answered in
+   * time with an answer that decodes, `complete: true` included. A plugin still loading after a start, one that failed,
+   * a slow, failing or incomplete answer: each keeps the tree.
    */
-  const source = <S extends Schema.Top>(active: ReadonlyArray<string>, plugin: string, tree: Pick<Tree, "ids">, schema: S, call: Effect.Effect<unknown, unknown>, marks: (answer: S["Type"]) => Marks) =>
-    Option.match(Option.liftPredicate(plugin, (id) => active.includes(id)), {
-      onNone: () => Effect.succeed<Marks>(tree.ids.map((id) => [id, "unread"] as const)),
+  const marksOf = (active: ReadonlyArray<string>, name: SourceName, tree: Pick<Tree, "root" | "ids">) => {
+    const source = SOURCES[name]
+    return Option.match(Option.liftPredicate(source.plugin, (id) => active.includes(id)), {
+      onNone: () => Effect.succeed(unread(tree)),
       onSome: () =>
-        cut(call).pipe(
-          Effect.flatMap((answer) => Schema.decodeUnknownEffect(schema)(answer)),
-          Effect.map(marks),
-          Effect.catchCause(() => Effect.succeed<Marks>(tree.ids.map((id) => [id, "unread"] as const))),
+        Effect.map(
+          Effect.forEach(source.asks(tree), (ask) => source.marks(cut(host.ask(name, ask)), ask).pipe(Effect.catchCause(() => Effect.succeed(unread(tree)))), {
+            concurrency: 4,
+          }),
+          (each) => each.flat(),
         ),
     })
+  }
 
   const guardsOf = (tree: Pick<Tree, "root" | "ids">) =>
     Effect.gen(function* () {
       const active = yield* cut(host.plugins).pipe(Effect.option)
-      if (Option.isNone(active)) return tree.ids.map((id) => [id, "unread"] as const)
-      const on = active.value
-      const ids = tree.ids
-      const perSession = <S extends Schema.Top>(plugin: string, schema: S, call: (id: string) => Effect.Effect<unknown, unknown>, marks: (answer: S["Type"], id: string) => Marks) =>
-        Effect.map(
-          Effect.forEach(ids, (id) => source(on, plugin, tree, schema, call(id), (answer) => marks(answer, id)), { concurrency: 4 }),
-          (each) => each.flat(),
-        )
-      const parts = yield* Effect.all(
-        [
-          source(on, PLUGINS.wake, tree, Pending, host.pending(ids), (answer) =>
-            answer.entries.flatMap((entry): Marks =>
-              Match.value(entry.kind).pipe(
-                Match.when("latch", (): Marks => [[entry.sessionID, "latch"], ...Option.toArray(Option.map(Option.fromNullishOr(entry.child), (child) => [child, "latch"] as const))]),
-                Match.orElse((): Marks => [[entry.sessionID, "wake"]]),
-              ),
-            ),
-          ),
-          perSession(PLUGINS.wake, Jobs, host.jobs, (answer) =>
-            answer.jobs.filter((job) => job.state === "starting" || job.state === "running").map((job) => [job.sessionID, "job"] as const),
-          ),
-          source(on, PLUGINS.questions, tree, Open, host.open(ids), (answer) =>
-            [...answer.questions, ...(answer.held ?? [])].flatMap((asked): Marks => [[asked.sessionID, "question"], ...Option.toArray(Option.map(Option.fromNullishOr(asked.to), (to) => [to, "question"] as const))]),
-          ),
-          perSession(PLUGINS.queue, Queue, host.queue, (answer, id) =>
-            answer.items
-              .filter((item) => item.state !== "done")
-              .flatMap((item): Marks => [[id, "queue"], ...Option.toArray(Option.map(Option.fromNullishOr(item.session), (named) => [named, "queue"] as const))]),
-          ),
-          source(on, PLUGINS.orchestrate, tree, Lost, host.lost(tree.root), (answer) => Arr.match(answer.keys, { onEmpty: (): Marks => [], onNonEmpty: (): Marks => [[tree.root, "commitment"]] })),
-        ],
-        { concurrency: 2 },
-      )
+      if (Option.isNone(active)) return unread(tree)
+      const parts = yield* Effect.forEach(SOURCE_NAMES, (name) => marksOf(active.value, name, tree), { concurrency: 2 })
       return parts.flat()
     }).pipe(
       Effect.map((marks): ReadonlyMap<string, ReadonlyArray<Guard>> => {
@@ -254,9 +285,14 @@ export const fromContext = (ctx: Plugin.Context) =>
     plugins: Effect.suspend(() => ctx.plugin.list()).pipe(
       Effect.map((plugins) => plugins.data.filter((plugin) => plugin.state.status === "active").flatMap((plugin) => Option.toArray(Option.fromNullishOr(plugin.id)))),
     ),
-    pending: (ids) => Effect.suspend(() => ctx.rpc(WAKES).pending({ sessionIDs: [...ids] })),
-    jobs: (sessionID) => Effect.suspend(() => ctx.rpc(WAKES).jobs({ sessionID })),
-    open: (ids) => Effect.suspend(() => ctx.rpc(QUESTIONS).open({ sessionIDs: [...ids] })),
-    queue: (sessionID) => Effect.suspend(() => ctx.rpc(QUEUE).get({ sessionID })),
-    lost: (sessionID) => Effect.suspend(() => ctx.rpc(LOST).lost({ sessionID, hashes: [] })),
+    ask: (name, ask) => Effect.suspend(() => ASKS[name](ctx, ask)),
   })
+
+/** Each source's call through the plugin context's RPC client: one entry per `SOURCES` name. */
+const ASKS: Record<SourceName, (ctx: Plugin.Context, ask: Ask) => Effect.Effect<unknown, unknown>> = {
+  "wake.pending": (ctx, ask) => ctx.rpc(WAKES).pending({ sessionIDs: [...ask.sessionIDs] }),
+  "wake.jobs": (ctx, ask) => ctx.rpc(WAKES).jobs({ sessionID: ask.sessionID }),
+  "questions.open": (ctx, ask) => ctx.rpc(QUESTIONS).open({ sessionIDs: [...ask.sessionIDs] }),
+  "queue.get": (ctx, ask) => ctx.rpc(QUEUE).get({ sessionID: ask.sessionID }),
+  "orchestrate.lost": (ctx, ask) => ctx.rpc(LOST).lost({ sessionID: ask.sessionID, hashes: [] }),
+}

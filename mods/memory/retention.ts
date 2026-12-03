@@ -17,6 +17,16 @@ export const TREES_PER_MINUTE = 5
 /** How often a pass runs, ms. */
 export const PASS_EVERY_MS = 60_000
 
+/**
+ * How long after a server start no pass runs, ms: three minutes. The neighbours that hold markers start beside
+ * retention, and each may answer before its state is whole (seen: orchestrate's commitment answer empty 0.8 s after a
+ * start, the questions plugin not active 2 s after one). Their answers say when they are complete, and an incomplete
+ * one keeps every tree; this quiet is the second guard, for a neighbour that says complete too early. Three minutes is
+ * well past the slowest start seen here (a scratch server ready after 72 s under a load of 15), and for a rule that
+ * keeps a month it costs nothing.
+ */
+export const START_QUIET_MS = 180_000
+
 /** A pass is skipped while this many sessions run a turn. */
 export const BUSY_RUNNING = 3
 

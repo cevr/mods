@@ -7,7 +7,7 @@
  * location's sessions and the neighbours' markers.
  */
 import { Plugin, Tool } from "@opencode/plugin/effect"
-import { Boolean as Bool, type Context, Duration, Effect, Option, Random, Schema } from "effect"
+import { type Context, Duration, Effect, Option, Random, Schema } from "effect"
 import * as Retention from "@dotfiles/opencode-memory/retention"
 import type { RetentionHost, RetentionLedger } from "@dotfiles/opencode-memory/service"
 import * as Sweep from "@dotfiles/opencode-memory/sweep"
@@ -19,11 +19,13 @@ type Services = Context.Context<RetentionHost | RetentionLedger>
 export const LEASE_PASSES = 3
 
 /**
- * The pass loop: one pass every `everyMs`, its summary logged; a failed pass is logged and the next one runs. Once
- * `closing` says the server began to shut down (`stopSignal`, or its location's `location.shutdown`), no pass starts and the loop
- * ends; a pass already running finishes, each remove awaited.
+ * The pass loop: after `startQuietMs`, one pass every `everyMs`, its summary logged; a failed pass is logged and the
+ * next one runs. When `closing` completes (the server began to shut down: `stopped`, or its location's
+ * `location.shutdown`) the loop ends at once: no pass starts, and one running stops after the remove it is in (each
+ * remove is awaited whole) without its line. A tree it removed is in the ledger already (`intend`), and the next
+ * server's first pass marks its sessions gone.
  */
-export const loop = (settings: Sweep.Settings, everyMs: number, services: Services, closing: Effect.Effect<boolean>) =>
+export const loop = (settings: Sweep.Settings, timing: { readonly everyMs: number; readonly startQuietMs: number }, services: Services, closing: Effect.Effect<void>) =>
   Effect.gen(function* () {
     const holder = `copy-${yield* Random.nextIntBetween(0, 2 ** 31)}`
     const pass = Sweep.pass(settings, holder).pipe(
@@ -31,24 +33,38 @@ export const loop = (settings: Sweep.Settings, everyMs: number, services: Servic
       Effect.catchCause((cause) => Effect.logWarning("memory retention: the pass failed", { cause })),
       Effect.provideContext(services),
     )
-    /** One pass unless the server is closing; whether it is. */
-    const once = Effect.flatMap(closing, (closed) => Bool.match(closed, { onTrue: () => Effect.succeed(true), onFalse: () => Effect.as(pass, false) }))
-    return yield* Effect.repeat(Effect.andThen(Effect.sleep(Duration.millis(everyMs)), once), { until: (closed) => closed })
+    // No pass in the quiet after a start (`START_QUIET_MS`), then one each period, until closing.
+    const passes = Effect.andThen(Effect.sleep(Duration.millis(timing.startQuietMs)), Effect.forever(Effect.andThen(Effect.sleep(Duration.millis(timing.everyMs)), pass)))
+    return yield* Effect.race(passes, closing)
   })
 
 /**
- * Resolves when the server process is told to stop (SIGTERM or SIGINT): the moment the host logs "shutdown started"
- * (cli shutdown-deadline.ts). The host tears its plugins down seconds later, the neighbours' RPCs first, so a loop that
- * waited for its own scope to close would run passes on a host already going.
+ * Whether this process was told to stop (SIGTERM or SIGINT): the moment the host logs "shutdown started" (cli
+ * shutdown-deadline.ts). The host tears its plugins down over seconds after it, and a request arriving meanwhile can
+ * open a location again, whose plugins start anew; so the fact is the process's, kept in this module, never one
+ * plugin instance's. A listener per instance (round 2) only heard a signal sent after its own start: an instance
+ * started during the teardown ran passes on a host already going (8 after "shutdown started" in one verifier run).
  */
-export const stopSignal = Effect.callback<void>((resume) => {
-  const on = () => resume(Effect.void)
-  process.once("SIGTERM", on)
-  process.once("SIGINT", on)
-  return Effect.sync(() => {
-    process.off("SIGTERM", on)
-    process.off("SIGINT", on)
-  })
+const PROCESS = { told: false, watching: false, waiting: new Set<() => void>() }
+
+/** Starts listening for the stop signals, once per process; the listener marks the process told and wakes its waiters. */
+export const watchStop = Effect.sync(() => {
+  if (PROCESS.watching) return
+  PROCESS.watching = true
+  const told = () => {
+    PROCESS.told = true
+    for (const wake of PROCESS.waiting) wake()
+  }
+  process.once("SIGTERM", told)
+  process.once("SIGINT", told)
+})
+
+/** Completes once the process is told to stop: at once when it was told already. */
+export const stopped = Effect.callback<void>((resume) => {
+  const wake = () => resume(Effect.void)
+  PROCESS.waiting.add(wake)
+  if (PROCESS.told) wake()
+  return Effect.sync(() => void PROCESS.waiting.delete(wake))
 })
 
 const RetentionInput = Schema.Struct({})

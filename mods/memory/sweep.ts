@@ -39,7 +39,8 @@ const removeTree = Effect.fn("Retention.removeTree")(function* (tree: Tree, byID
   // Read again just before the remove: a session used or added since the list keeps its tree.
   if (!stillQuiet(tree, yield* host.tree(tree.root), cutoffOf(now, settings.days))) return "protected" satisfies Outcome
   yield* ledger.intend(tree, now)
-  yield* host.remove(tree.root)
+  // A stop ends a pass between trees, never inside a remove: the host's remove is awaited whole.
+  yield* Effect.uninterruptible(host.remove(tree.root))
   const left = yield* Effect.forEach(tree.ids, (id) => Effect.map(host.session(id), (found) => ({ id, found })))
   yield* ledger.gone(left.filter((each) => Option.isNone(each.found)).map((each) => each.id), now)
   return Bool.match(left.some((each) => Option.isSome(each.found)), { onTrue: (): Outcome => "failed", onFalse: (): Outcome => "removed" })

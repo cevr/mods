@@ -101,7 +101,7 @@ const measure = (file: string, ids: ReadonlyArray<string>) =>
   })
 
 const sum = (rows: ReadonlyArray<ReadonlyArray<number>>, column: number) => rows.reduce((total, row) => total + (row[column] ?? 0), 0)
-/** The most pass lines one server run logged after its shutdown started: a pass already running may finish, none starts. */
+/** The most pass lines one server run logged after its shutdown started: a stop ends a running pass without its line, and none starts. */
 export const afterShutdown = (logs: string) => {
   const events = [...logs.matchAll(/run=(\w+) message="(shutdown started|memory retention: [^"]*)"/g)].map((match) => ({ run: match[1] ?? "", what: match[2] ?? "" }))
   const stopped = new Set<string>()
@@ -215,7 +215,7 @@ export const sessionRetention: Scenario = {
     const late = afterShutdown(yield* server.logs)
     return outcomeOf(
       [
-        [late <= 1, `no pass starts after its server's shutdown started (at most ${late} finished after it in one run)`],
+        [late === 0, `no server run logged a pass line after its "shutdown started" (the most in one run: ${late})`],
         [question.pipe(Option.exists((text) => text.includes("q1"))), `the asked root holds an open question (${Option.getOrElse(question, () => "none").slice(0, 120)})`],
         [quiet.held, "switched off, nothing is removed and no pass logs for three pass periods"],
         [dry.includes("Would remove now: 4 trees, 6 sessions") && dry.includes("Kept though old: 1 trees") && dry.includes("off"), `the dry run counts 4 trees, 6 sessions, 1 kept, and says retention is off (${dry.slice(0, 300)})`],
