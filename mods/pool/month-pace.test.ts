@@ -2,6 +2,7 @@
 // week's rule over the month before its reset: a start past the line holds until the line passes the month's use,
 // never past its reset. Generated months of greedy demand never run ahead of the line and end near the target.
 import { describe, expect, test } from "bun:test"
+import { Option } from "effect"
 import { dispatchPace } from "./pace.ts"
 import type { AccountStatus } from "./status.ts"
 import { monthBefore, monthCatchUpAt, monthLineOf, TARGET } from "./weekly-pace.ts"
@@ -32,8 +33,9 @@ const generator = (seed: number) => {
 
 describe("a month's spend-evenly line", () => {
   test("a calendar month before its reset, the day clamped to the shorter month", () => {
-    expect(new Date(monthBefore(MONTH_END)).toISOString()).toBe("2026-11-01T00:00:00.000Z")
-    expect(new Date(monthBefore(Date.parse("2026-03-31T12:00:00Z"))).toISOString()).toBe("2026-02-28T12:00:00.000Z")
+    expect(monthBefore(MONTH_END)).toBe(Date.parse("2026-11-01T00:00:00.000Z"))
+    expect(monthBefore(Date.parse("2026-03-31T12:00:00Z"))).toBe(Date.parse("2026-02-28T12:00:00.000Z"))
+    expect(monthBefore(Date.parse("2024-03-31T00:00:00Z"))).toBe(Date.parse("2024-02-29T00:00:00.000Z"))
   })
 
   test("a start past the month's line holds until the line passes its use; under it the start goes", () => {
@@ -43,8 +45,9 @@ describe("a month's spend-evenly line", () => {
     expect(line).toBeLessThan(0.45)
     const over = dispatchPace([goAccount(now, line + 0.01)], now, {}, 0, "deepseek-v4.1-flash")
     expect(over).toMatchObject({ ok: false, reasonCode: "quota-limit" })
-    expect(over.ok ? "" : over.reason).toContain("its month past its spend-evenly line")
-    const retryAt = over.ok ? 0 : over.retryAt
+    const held = Option.getOrThrow(Option.liftPredicate(over, (pace): pace is Extract<typeof over, { readonly ok: false }> => !pace.ok))
+    expect(held.reason).toContain("its month past its spend-evenly line")
+    const retryAt: number = held.retryAt
     expect(retryAt).toBe(monthCatchUpAt(line + 0.01, MONTH_END, now))
     expect(retryAt).toBeGreaterThan(now)
     expect(retryAt).toBeLessThan(MONTH_END)

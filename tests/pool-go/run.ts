@@ -5,7 +5,9 @@
 import { testHostOptions } from "../../scripts/test-host.ts"
 import * as BunRuntime from "@effect/platform-bun/BunRuntime"
 import * as BunServices from "@effect/platform-bun/BunServices"
-import { Config, Data, Effect, FileSystem, Option, Path, Predicate, Result, Schema, Scope, Stream } from "effect"
+import * as BunHttpServer from "@effect/platform-bun/BunHttpServer"
+import { Clock, Config, Data, Effect, FileSystem, Match, Option, Path, Predicate, Result, Schema, Scope, Stream } from "effect"
+import { HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { OpenCode as sdk } from "pool-fixture-sdk"
 import { hangGuard } from "../hang-guard.ts"
 import { make as fakeGo, meter, SYNTHETIC_KEY, USAGE_PATH } from "../fake-go.ts"
@@ -37,7 +39,15 @@ interface Client {
   readonly rpc: { readonly call: (input: Schema.JsonObject) => Effect.Effect<typeof RpcOutput.Type, Error> }
   readonly experimental: { readonly session: { readonly log: (input: Schema.JsonObject) => Stream.Stream<Schema.Json, Error> } }
 }
-interface Sdk { readonly create: (options: object) => Effect.Effect<Client, Error, Scope.Scope> }
+interface Configured {
+  readonly database: { readonly path: string }
+  readonly models: { readonly fetch: boolean }
+  readonly events: { readonly persist: boolean }
+  readonly log: { readonly level: string; readonly emit: (entry: { readonly message: string }) => void }
+  readonly plugins: ReadonlyArray<never>
+  readonly config: { readonly directory: string; readonly project: boolean; readonly content: string }
+}
+interface Sdk { readonly create: (options: Configured) => Effect.Effect<Client, Error, Scope.Scope> }
 const Sdk = Schema.declare((value): value is Sdk => Predicate.hasProperty(value, "create") && Predicate.isFunction(value.create))
 
 const chunk = (delta: Schema.JsonObject, suffix: Schema.JsonObject) => ({
@@ -49,28 +59,36 @@ const run = (base: string, pool: string, host: Sdk) => Effect.gen(function* () {
   const path = yield* Path.Path
   const directory = path.join(base, "project")
   yield* (yield* FileSystem.FileSystem).makeDirectory(directory)
-  const began = Date.now()
+  const began = yield* Clock.currentTimeMillis
   const reopenAt = began + LIMITED_MS
   const go = fakeGo()
-  const meters = () => Date.now() >= reopenAt
-    ? { rolling: meter(1, Date.now() + 5 * HOUR), weekly: meter(10, began + 3 * DAY), monthly: meter(5, began + 20 * DAY) }
-    : { rolling: { status: "rate-limited" as const, percent: 100, resetsAt: reopenAt }, weekly: meter(10, began + 3 * DAY), monthly: meter(5, began + 20 * DAY) }
+  /** The key's meters at `now`: the rolling window rate-limited until it reopens, then barely used. */
+  const meters = (now: number) => ({
+    rolling: Match.value(now >= reopenAt).pipe(
+      Match.when(true, () => meter(1, now + 5 * HOUR)),
+      Match.orElse(() => ({ status: "rate-limited" as const, percent: 100, resetsAt: reopenAt })),
+    ),
+    weekly: meter(10, began + 3 * DAY),
+    monthly: meter(5, began + 20 * DAY),
+  })
   const sent: Array<number> = []
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (request) => {
-    const url = new URL(request.url)
-    if (url.pathname === USAGE_PATH) {
-      go.accounts.set(KEY, meters())
-      return go.handle(request, Date.now())
+  const answer = Effect.gen(function* () {
+    const request = yield* HttpServerRequest.HttpServerRequest
+    const now = yield* Clock.currentTimeMillis
+    if (request.url.startsWith(USAGE_PATH)) {
+      go.accounts.set(KEY, meters(now))
+      const authorization = Option.getOrElse(Option.fromUndefinedOr(request.headers["authorization"]), () => "")
+      return HttpServerResponse.fromWeb(go.respond({ path: USAGE_PATH, method: request.method, authorization }, now))
     }
-    if (!url.pathname.endsWith("/chat/completions")) return new Response("not found", { status: 404 })
-    sent.push(Date.now())
+    if (!request.url.endsWith("/chat/completions")) return HttpServerResponse.text("not found", { status: 404 })
+    sent.push(now)
     // The provider refuses past a limit, as Go does with Extra Usage off.
-    if (Date.now() < reopenAt) return Response.json({ error: { type: "rate_limit_error", message: "synthetic Go limit" } }, { status: 429 })
+    if (now < reopenAt) return yield* HttpServerResponse.json({ error: { type: "rate_limit_error", message: "synthetic Go limit" } }, { status: 429 })
     const events = [chunk({ role: "assistant", content: "go answer" }, {}), chunk({}, { finish_reason: "stop" })]
-    return new Response(`${events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("")}data: [DONE]\n\n`, { headers: { "content-type": "text/event-stream" } })
-  } })
-  yield* Effect.addFinalizer(() => Effect.promise(() => server.stop(true)))
-  const origin = `http://127.0.0.1:${server.port}`
+    return HttpServerResponse.text(`${events.map((event) => `data: ${serialize(event)}\n\n`).join("")}data: [DONE]\n\n`, { headers: { "content-type": "text/event-stream" } })
+  })
+  yield* HttpServer.serveEffect(answer)
+  const origin = HttpServer.formatAddress((yield* HttpServer.HttpServer).address)
   const warnings: Array<string> = []
   const client = yield* host.create(testHostOptions({
     database: { path: path.join(directory, "fixture.db") }, models: { fetch: false }, events: { persist: true },
@@ -98,14 +116,17 @@ const run = (base: string, pool: string, host: Sdk) => Effect.gen(function* () {
   )
   yield* client.session.prompt({ sessionID: child.id, text: "do the flash work" })
   const deferred: Array<{ readonly at: number; readonly message: string }> = []
-  let during: Schema.Json = null
+  let during = Option.none<Schema.Json>()
   const final = yield* client.experimental.session.log({ sessionID: child.id, follow: true }).pipe(
-    Stream.filterMap((value) => Result.fromOption(Option.map(frameOf(value), (frame) => ("event" in frame ? frame.event : frame)), () => "not an event")),
+    Stream.filterMap((value) => Result.fromOption(Option.map(frameOf(value), (frame) => {
+      if ("event" in frame) return frame.event
+      return frame
+    }), () => "not an event")),
     Stream.tap((event) => Effect.gen(function* () {
       const at = Option.fromUndefinedOr(event.data?.at)
       if (event.type !== "session.retry.scheduled" || event.data?.error?.type !== "route.deferred" || Option.isNone(at)) return
       deferred.push({ at: at.value, message: event.data.error.message })
-      if (deferred.length === 1) during = yield* call("heldSend", { sessionID: child.id })
+      if (deferred.length === 1) during = Option.some(yield* call("heldSend", { sessionID: child.id }))
     })),
     Stream.filter((event) => closeOf(event.type)),
     Stream.runHead,
@@ -115,7 +136,7 @@ const run = (base: string, pool: string, host: Sdk) => Effect.gen(function* () {
   const status = yield* call("status", {})
   const after = yield* call("heldSend", { sessionID: child.id })
   return {
-    began, reopenAt, sent, reads: go.reads, deferred, during, after, status, warnings,
+    began, reopenAt, sent, reads: go.reads, deferred, during: Option.getOrNull(during), after, status, warnings,
     outcome: final.value.type, message: final.value.data?.error?.message ?? "",
   }
 })
@@ -128,4 +149,4 @@ const main = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem
   yield* fs.writeFileString(yield* Config.String("POOL_FIXTURE_RESULT"), serialize(result))
 })
-BunRuntime.runMain(main.pipe(Effect.provide(BunServices.layer)))
+BunRuntime.runMain(main.pipe(Effect.provide(BunHttpServer.layer({ hostname: "127.0.0.1", port: 0 })), Effect.provide(BunServices.layer)))

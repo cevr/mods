@@ -1095,9 +1095,9 @@ export const layer = (config: Config) =>
       const unresetViews = Effect.gen(function* () {
         const views: Array<PushModel.UnresetPool> = []
         for (const id of new Set(Object.values(config.paced ?? {}))) {
-          const where = poolOf(id)
-          if (where === undefined || Object.hasOwn(config.resets ?? {}, id) || placedPools.has(id)) continue
-          const state = yield* SynchronizedRef.get(where.pool)
+          const where = Option.fromUndefinedOr(poolOf(id))
+          if (Option.isNone(where) || Object.hasOwn(config.resets ?? {}, id) || placedPools.has(id)) continue
+          const state = yield* SynchronizedRef.get(where.value.pool)
           views.push({ id, accounts: state.credentials.map((credentialID) => (state.readings[credentialID]?.windows ?? []).map(({ name, utilization }) => ({ name, utilization }))) })
         }
         return views
@@ -1877,7 +1877,7 @@ export const layer = (config: Config) =>
           }
           // Launches that reopen together go one at a time (launch-queue.ts): one asking before its turn waits for it.
           const queue = launchQueues.get(poolID.value) ?? LaunchQueue.EMPTY
-          const turn = Option.fromUndefinedOr(LaunchQueue.turnAt(queue, now))
+          const turn = LaunchQueue.turnAt(queue, now)
           if (Option.isSome(turn)) {
             launchQueues.set(poolID.value, LaunchQueue.take(queue, turn.value))
             return {

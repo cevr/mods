@@ -298,7 +298,7 @@ const accountLine = (row: Row, grid: Grid, columns: number): Line => {
         ? []
         : [{ text: Option.match(cells.left, { onNone: () => " ".repeat(grid.duration + 9), onSome: (left) => `  resets ${left.padStart(grid.duration)}` }), tone: "muted" as const }]),
       ...(grid.five ? smallColumn("5h", cells.five) : []),
-      ...(grid.month ? smallColumn("1mo", cells.month) : []),
+      ...smallColumn("1mo", cells.month).filter(() => grid.month),
       ...grid.models.flatMap((model) => smallColumn(model, Arr.findFirst(cells.models, ([each]) => each === model).pipe(Option.map(([, read]) => read)))),
     ],
   })

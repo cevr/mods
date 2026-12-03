@@ -14,14 +14,13 @@
 // the pool's 99%. A week in which its account was held at any time is not
 // counted: the hold, not the demand, decided it.
 import { describe, expect, test } from "bun:test"
-import { Array as Arr, Option, Order } from "effect"
+import { Array as Arr, DateTime, Option, Order } from "effect"
 import { empty } from "./account-pool.ts"
 import { DEFAULT_RULES, rank, type Step } from "./accounts.ts"
 import type { Hold } from "./hold.ts"
 import type { QuotaReading } from "./quota.ts"
 import { lineOf, TARGET, WEEK, weeklyPace } from "./weekly-pace.ts"
-import { fromUsage } from "./go/usage.ts"
-import { answer, meter } from "../../tests/fake-go.ts"
+import { fromUsage } from "./go-meters.ts"
 
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
@@ -108,7 +107,7 @@ const generate = (seed: number) => {
 
 /**
  * OpenCode Go's one key: its week resets Monday 00:00 UTC, any starting usage, and its reading is the Go usage
- * endpoint's answer read by the pool's Go source (go/usage.ts `fromUsage`), its month far from binding.
+ * endpoint's answer read as the pool reads it (go-meters.ts `fromUsage`), its month far from binding.
  */
 const generateGo = (seed: number) => {
   const random = generator(seed)
@@ -117,13 +116,16 @@ const generateGo = (seed: number) => {
   return { accounts, demand: ((TARGET * 1.15) / WEEK) * 1.15, random }
 }
 
-/** A Go account's reading as the pool reads it: the endpoint's answer through the Go source's decoder. */
+/** A meter as the endpoint answers it: whole percent used, its reset as an ISO time; past 100% it reads as limited. */
+const goMeter = (used: number, resetAt: number) => ({ status: "ok", percent: Math.round(used * 100), resetsAt: DateTime.formatIso(DateTime.makeUnsafe(resetAt)) })
+
+/** A Go account's reading as the pool reads it: the endpoint's answer through the Go meters' reading (go-meters.ts). */
 const goReading = (account: Account, now: number): QuotaReading =>
-  Option.getOrThrow(Option.fromUndefinedOr(fromUsage(answer({
-    rolling: meter(10, now + 2 * HOUR),
-    weekly: { status: account.used >= 1 ? "rate-limited" : "ok", percent: account.used * 100, resetsAt: account.resetAt },
-    monthly: meter(1, now + 40 * 24 * HOUR),
-  }), now)))
+  Option.getOrThrow(fromUsage({ usage: {
+    rolling: goMeter(0.1, now + 2 * HOUR),
+    weekly: goMeter(account.used, account.resetAt),
+    monthly: goMeter(0.01, now + 40 * 24 * HOUR),
+  } }, now))
 
 const plainReading = (account: Account, now: number): QuotaReading => ({ at: now, windows: [{ name: "7d", utilization: account.used, resetAt: account.resetAt }] })
 

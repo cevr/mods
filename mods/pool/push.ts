@@ -339,7 +339,8 @@ export interface UnresetPool {
 /** What a push does on a pool with no reset: it lifts the weekly even line alone; every window still ends by itself. */
 export const unresetText = (pool: UnresetPool): string => {
   const meters = pool.accounts.map((windows) => windows.map((window) => `${window.name} ${usedOf(window.utilization)}`).join(" · ")).join("; ")
-  return `Pool ${pool.id}${meters === "" ? " (unread)" : `: ${meters}`}. It has no resets to claim: a push lifts only its weekly spend-evenly line there; the month's even line, the 5-hour hold line and the provider's limits still hold, and each window ends only by itself.`
+  const read = Option.match(Option.liftPredicate(meters, (text) => text !== ""), { onNone: () => " (unread)", onSome: (text) => `: ${text}` })
+  return `Pool ${pool.id}${read}. It has no resets to claim: a push lifts only its weekly spend-evenly line there; the month's even line, the 5-hour hold line and the provider's limits still hold, and each window ends only by itself.`
 }
 
 const windowOf = (account: PoolView["accounts"][number], name: string) => account.reading?.windows.find((window) => window.name === name)
@@ -431,7 +432,7 @@ export const planOf = (input: {
       })
     }
   }
-  return { at: now, pools, resets, forecasts: input.views.map((view) => forecastOf(view, now)), ...(input.need === undefined ? {} : { need: input.need }), ...(input.load === undefined ? {} : { load: input.load }), ...(input.unreset === undefined || input.unreset.length === 0 ? {} : { unreset: input.unreset }) }
+  return { at: now, pools, resets, forecasts: input.views.map((view) => forecastOf(view, now)), ...(input.need === undefined ? {} : { need: input.need }), ...(input.load === undefined ? {} : { load: input.load }), unreset: input.unreset ?? [] }
 }
 
 // ── Use it or lose it: the forecast ──

@@ -135,7 +135,7 @@
  */
 import { hostname } from "node:os"
 import { Agent, Integration, Plugin, Tool } from "@opencode/plugin/effect"
-import { Cause, Clock, Context, DateTime, Deferred, Duration, Effect, Exit, type FileSystem, Layer, Option, type Path, Queue, Schedule, Schema, type Scope, Stream } from "effect"
+import { Array as Arr, Cause, Clock, Context, DateTime, Deferred, Duration, Effect, Exit, type FileSystem, Layer, Match, Option, type Path, Queue, Schedule, Schema, type Scope, Stream } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { type AccountsHeld, heldMessage, PoolId } from "@dotfiles/opencode-pool/account-pool"
 import * as HoldWake from "@dotfiles/opencode-pool/hold-wake"
@@ -347,11 +347,13 @@ const chatgptLogin = (ctx: Plugin.Context, pool: PoolId) => (credentialID: strin
 /** An OpenCode Go key of the pool's integration; another kind of login, or one the integration does not list, is none. */
 const goLogin = (ctx: Plugin.Context, pool: PoolId) => (credentialID: string) =>
   ctx.integration.get({ integrationID: Integration.ID.make(pool) }).pipe(
-    Effect.flatMap((integration) => {
-      const connection = integration.data.connections.find((found) => found.type === "credential" && found.id === credentialID)
-      return connection === undefined ? Effect.succeed(undefined) : ctx.integration.connection.resolve(connection)
-    }),
-    Effect.map((credential): Go.Login | undefined => (credential?.type === "key" ? { key: credential.key } : undefined)),
+    Effect.map((integration) => Arr.findFirst(integration.data.connections, (found) => found.type === "credential" && found.id === credentialID)),
+    Effect.flatMap(Option.match({
+      onNone: () => Effect.succeedNone,
+      onSome: (connection) => ctx.integration.connection.resolve(connection).pipe(Effect.map(Option.fromNullishOr)),
+    })),
+    Effect.map(Option.flatMap((credential) =>
+      Match.value(credential).pipe(Match.when({ type: "key" }, (key) => Option.some<Go.Login>({ key: key.key })), Match.orElse(() => Option.none<Go.Login>())))),
   )
 
 /** A paced login's refused token as the host's storage keeps it, for every copy: its digest, and the row's rev. */
@@ -383,14 +385,17 @@ const usageSources = (ctx: Plugin.Context, options: Options, host: StoreHost) =>
   Effect.gen(function* () {
     const sources = new Map<PoolId, UsageSource>()
     const refused = sharedRefusedTokens(ctx.storage)
-    const fetchOf = Option.match(Option.fromNullishOr(host.source.fetch), { onNone: () => ({}), onSome: (send) => ({ fetch: send }) })
+    const network = Option.fromNullishOr(host.source.fetch)
+    const fetchOf = Option.match(network, { onNone: () => ({}), onSome: (send) => ({ fetch: send }) })
+    const clientOf = Option.match(network, { onNone: () => ({}), onSome: (send) => ({ client: Go.clientOf(send) }) })
     for (const pool of pacedPools(options)) {
-      const url = Option.orElse(Option.fromUndefinedOr(Object.hasOwn(options.usageURLs, pool) ? options.usageURLs[pool] : undefined),
+      const url = Option.orElse(Option.map(Arr.findFirst(Object.entries(options.usageURLs), ([name]) => name === pool), ([, named]) => named),
         () => Option.filter(Option.fromUndefinedOr(options.usageURL), () => usageKindOf(pool) === "chatgpt"))
-      const shared = { host: options.fleet.host, refused, ...Option.match(url, { onNone: () => ({}), onSome: (url) => ({ url }) }), ...fetchOf }
-      sources.set(pool, usageKindOf(pool) === "go"
-        ? yield* Go.make({ login: goLogin(ctx, pool), ...shared })
-        : yield* ChatGPT.make({ login: chatgptLogin(ctx, pool), ...shared }))
+      const shared = { host: options.fleet.host, refused, ...Option.match(url, { onNone: () => ({}), onSome: (url) => ({ url }) }) }
+      sources.set(pool, yield* Match.value(usageKindOf(pool)).pipe(
+        Match.when("go", (): Effect.Effect<UsageSource> => Go.make({ login: goLogin(ctx, pool), ...shared, ...clientOf })),
+        Match.orElse((): Effect.Effect<UsageSource> => ChatGPT.make({ login: chatgptLogin(ctx, pool), ...shared, ...fetchOf })),
+      ))
     }
     return sources
   })

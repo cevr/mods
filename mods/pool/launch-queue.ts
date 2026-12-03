@@ -6,6 +6,7 @@
 // is admitted only a spacing after the last one admitted. A pool that holds
 // nothing hands out no slot, and its launches go as before. Pure: the model keeps
 // one queue per pool and decides under the provider's launch lock.
+import { Option } from "effect"
 import type { Pace } from "./pace.ts"
 
 /** How far apart launches go once they reopen together. */
@@ -20,9 +21,12 @@ export interface LaunchQueue {
 
 export const EMPTY: LaunchQueue = { admittedAt: Number.NEGATIVE_INFINITY, nextSlot: Number.NEGATIVE_INFINITY }
 
-/** Whether a launch at `now` waits its turn before the pace is asked: slots are out and the last admitted one is too recent. */
-export const turnAt = (queue: LaunchQueue, now: number): number | undefined =>
-  queue.nextSlot > now && now < queue.admittedAt + LAUNCH_SPACING_MS ? Math.max(queue.nextSlot, queue.admittedAt + LAUNCH_SPACING_MS) : undefined
+/** The turn a launch at `now` waits for before the pace is asked: some when slots are out and the last admitted one is too recent. */
+export const turnAt = (queue: LaunchQueue, now: number): Option.Option<number> =>
+  Option.map(
+    Option.liftPredicate(queue, (held) => held.nextSlot > now && now < held.admittedAt + LAUNCH_SPACING_MS),
+    (held) => Math.max(held.nextSlot, held.admittedAt + LAUNCH_SPACING_MS),
+  )
 
 /** The queue after the pace answered a launch at `now`, and the answer with a held launch's retry moved to its slot. */
 export const settle = <P extends Pace>(queue: LaunchQueue, answer: P, now: number): readonly [P, LaunchQueue] => {

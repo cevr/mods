@@ -2,7 +2,7 @@
 // subagent launches at 99% of the rolling window are all held, then all admitted once it reopens, one at a time, on
 // one usage read per minute; and random readings, launches, refusals and clock moves never admit a launch while a
 // window says rate-limited or stands at its hold line, never wake one before its reset, and never error.
-import { Effect, Schema } from "effect"
+import { Array as Arr, Effect, Match, Option, Schema } from "effect"
 import { Pace } from "@dotfiles/opencode-pool/pace"
 import { LAUNCH_SPACING_MS } from "@dotfiles/opencode-pool/launch-queue"
 import * as Go from "../../sim/go.ts"
@@ -13,6 +13,13 @@ import * as World from "../../sim/world.ts"
 
 const { seeded } = simulationRunner("cmd/pool/pool-go.sim.test.ts")
 const decode = Schema.decodeUnknownSync(Pace)
+/** A held send's state; none when the pool holds nothing for the session. */
+const decodeHeld = Schema.decodeUnknownSync(Schema.Struct({ state: Schema.optionalKey(Schema.String) }))
+const decodePlan = Schema.decodeUnknownSync(Schema.Struct({ text: Schema.String }))
+/** A value as JSON text, to look for the key in it. */
+const printed = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))
+/** When a held launch asks again; an admitted one never does. */
+const retryOf = (pace: typeof Pace.Type) => Match.value(pace).pipe(Match.when({ ok: false }, (held) => Option.some<number>(held.retryAt)), Match.orElse(() => Option.none<number>()))
 const DIRECTORY = "/scratch/go"
 const POOL = "dotfiles-opencode.pool"
 const MODEL = { providerID: "opencode-go", id: "deepseek-v4.1-flash" }
@@ -56,12 +63,13 @@ const goWorld = (seed: number) => Effect.gen(function* () {
 seeded("a hundred launches at 99% of the rolling window all hold, then all go once it reopens, a second apart, on one read a minute", ({ seed, expect }) =>
   Effect.gen(function* () {
     const { backend, world, launch } = yield* goWorld(seed)
-    const first = yield* Effect.all(Array.from({ length: 100 }, launch), { concurrency: "unbounded" })
+    const first = yield* Effect.forEach(Arr.range(1, 100), launch, { concurrency: 100 })
     expect(first.every((pace) => !pace.ok)).toBe(true)
     expect(backend.reads).toHaveLength(1)
     const reopen = World.START + 20 * MINUTE
     // Every held launch waits for the reopening at least, each from its own turn.
-    const due = first.map((pace) => (pace.ok ? 0 : pace.retryAt))
+    const due = first.flatMap((pace) => Option.toArray(retryOf(pace)))
+    expect(due).toHaveLength(100)
     expect(due.every((at) => at >= reopen)).toBe(true)
     expect(new Set(due).size).toBe(100)
     backend.accounts.set(KEY, { rolling: Go.meter(0, World.START + 5 * HOUR), weekly: Go.meter(10, World.START + 4 * DAY), monthly: Go.meter(5, World.START + 25 * DAY) })
@@ -101,20 +109,21 @@ seeded("random readings, launches, refusals and clock moves: no launch while a w
       if (roll < 0.35) {
         const rolling = Math.floor(random() * 101)
         const limited = random() < 0.15
+        const read = Go.meter(rolling, now + Math.floor(random() * 5 * HOUR) + MINUTE)
         backend.accounts.set(KEY, {
-          rolling: { ...Go.meter(rolling, now + Math.floor(random() * 5 * HOUR) + MINUTE), ...(limited ? { status: "rate-limited" as const } : {}) },
+          rolling: { ...read, status: Match.value(limited).pipe(Match.when(true, () => "rate-limited" as const), Match.orElse(() => read.status)) },
           weekly: Go.meter(Math.floor(random() * 40), now + 3 * DAY),
           monthly: Go.meter(Math.floor(random() * 20), now + 25 * DAY),
         })
       } else if (roll < 0.7) {
         const pace = yield* launch()
         // What the pool knew when it answered: the meter's last answer, while its rolling window had not reset.
-        const read = backend.served.at(-1)?.usage.rolling
-        if (pace.ok && read !== undefined && Date.parse(read.resetsAt) > now) {
-          expect(read.status).toBe("ok")
-          expect(read.percent).toBeLessThan(90)
+        const read = Option.filter(Option.map(Arr.last(backend.served), (served) => served.usage.rolling), (rolling) => Date.parse(rolling.resetsAt) > now)
+        if (pace.ok && Option.isSome(read)) {
+          expect(read.value.status).toBe("ok")
+          expect(read.value.percent).toBeLessThan(90)
         }
-        if (!pace.ok) expect(pace.retryAt).toBeGreaterThan(now)
+        for (const retryAt of Option.toArray(retryOf(pace))) expect(retryAt).toBeGreaterThan(now)
       } else if (roll < 0.8) {
         // A turn the provider refuses with a 429 is held by the pool, never handed back as the provider's error.
         refuse.next = true
@@ -122,9 +131,9 @@ seeded("random readings, launches, refusals and clock moves: no launch while a w
         yield* world.prompt(session, "work")
         yield* world.advance(100)
         refuse.next = false
-        const held = (yield* world.rpc(POOL, "heldSend", { sessionID: session })) as { readonly state?: string }
-        expect(["held", "ended", undefined]).toContain(held.state)
-        expect(JSON.stringify(world.logs())).not.toContain(KEY)
+        const held = decodeHeld(yield* world.rpc(POOL, "heldSend", { sessionID: session }))
+        expect(["held", "ended", "none"]).toContain(Option.getOrElse(Option.fromUndefinedOr(held.state), () => "none"))
+        expect(printed(world.logs())).not.toContain(KEY)
       } else {
         yield* world.advance(Math.floor(random() * 30 * MINUTE) + 1)
       }
@@ -139,9 +148,9 @@ seeded("the pool's status, its push plan and its log show OpenCode Go's three me
     expect(status).toMatchObject({ "opencode-go": { accounts: [{ credentialID: "cred_go", reading: { windows: [
       { name: "5h", utilization: 0.99 }, { name: "7d", utilization: 0.1 }, { name: "1mo", utilization: 0.05 },
     ] } }] } })
-    const plan = (yield* world.rpc(POOL, "push", { action: "plan" })) as { readonly text: string }
+    const plan = decodePlan(yield* world.rpc(POOL, "push", { action: "plan" }))
     expect(plan.text).toContain("Pool opencode-go: 5h 99%")
     expect(plan.text).toContain("It has no resets to claim: a push lifts only its weekly spend-evenly line there")
     const alerts = yield* world.rpc(POOL, "alerts", {})
-    expect(JSON.stringify([status, plan, alerts, world.logs()])).not.toContain(KEY)
+    expect(printed([status, plan, alerts, world.logs()])).not.toContain(KEY)
   }))

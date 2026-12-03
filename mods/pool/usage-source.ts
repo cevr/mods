@@ -4,7 +4,7 @@
 // Two exist: the ChatGPT account's Codex quota (chatgpt/usage.ts) and the
 // OpenCode Go key's limits (go/usage.ts). A source keeps no token or key: a
 // refused one is remembered by a digest only, to see it change.
-import { Effect, Hash, Option, type Stream } from "effect"
+import { Effect, Hash, Match, Option, type Stream } from "effect"
 import type { ClaimAnswer, QuotaReading, SignInProvider, UnreadAnswer } from "./quota.ts"
 
 /** The quota source of a paced pool: the quota RPC the pool reads, and where the hooks hand it what a response showed. */
@@ -55,13 +55,20 @@ export const GO_INTEGRATION = "opencode-go"
 
 /** Which meter a paced integration reads: OpenCode Go's for `opencode-go`, the ChatGPT account's for any other. */
 export type UsageKind = "chatgpt" | "go"
-export const usageKindOf = (integrationID: string): UsageKind => (integrationID === GO_INTEGRATION ? "go" : "chatgpt")
+export const usageKindOf = (integrationID: string): UsageKind =>
+  Match.value(integrationID).pipe(Match.when(GO_INTEGRATION, (): UsageKind => "go"), Match.orElse((): UsageKind => "chatgpt"))
+
+/** Each meter's logins: the connection method they are and whose sign-in the renew line names. */
+const KINDS = {
+  go: { method: "key", signIn: "OpenCode Go" },
+  chatgpt: { method: "oauth", signIn: "Codex" },
+} as const satisfies Record<UsageKind, { readonly method: "key" | "oauth"; readonly signIn: SignInProvider }>
 
 /** The connection method a paced integration's logins are: an API key for OpenCode Go, an OAuth sign-in for ChatGPT. */
-export const loginMethodOf = (integrationID: string): "key" | "oauth" => (usageKindOf(integrationID) === "go" ? "key" : "oauth")
+export const loginMethodOf = (integrationID: string): "key" | "oauth" => KINDS[usageKindOf(integrationID)].method
 
 /** Whose sign-in a paced-only pool's logins are, as its renew line names it. */
-export const signInOf = (integrationID: string): SignInProvider => (usageKindOf(integrationID) === "go" ? "OpenCode Go" : "Codex")
+export const signInOf = (integrationID: string): SignInProvider => KINDS[usageKindOf(integrationID)].signIn
 
 /** Whether a paced pool holds rate-limit resets the pool can claim: ChatGPT's Codex credits; OpenCode Go has none. */
 export const holdsResets = (integrationID: string): boolean => usageKindOf(integrationID) === "chatgpt"

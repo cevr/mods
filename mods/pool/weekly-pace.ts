@@ -1,5 +1,5 @@
 // Each account owns its weekly cycle and any refund its own claim observed.
-import { Option } from "effect"
+import { DateTime, Option } from "effect"
 import { plannedShare } from "./working-time.ts"
 
 export const WEEK = 7 * 86400000
@@ -97,15 +97,8 @@ export const lineOf = (resetAt: number, now: number, plan?: PacePlan): number =>
 }
 
 /** The start of the calendar month that ends at `resetAt` (UTC): one month before it, the day clamped to that month's last. */
-export const monthBefore = (resetAt: number): number => {
-  const end = new Date(resetAt)
-  const start = new Date(resetAt)
-  start.setUTCDate(1)
-  start.setUTCMonth(end.getUTCMonth() - 1)
-  const last = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + 1, 0)).getUTCDate()
-  start.setUTCDate(Math.min(end.getUTCDate(), last))
-  return start.getTime()
-}
+export const monthBefore = (resetAt: number): number =>
+  DateTime.toEpochMillis(DateTime.subtract(DateTime.makeUnsafe(resetAt), { months: 1 }))
 
 /**
  * A month's spend-evenly line now (OpenCode Go's `monthly` limit): the share of it an account may have used, the
