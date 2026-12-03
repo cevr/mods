@@ -90,6 +90,27 @@ const grantFor = (ctx: Plugin.Context, idOf: IdOf, caller: Recall.SessionNode, s
 
 const refuse = (grant: Recall.Grant) => Bool.match(Recall.Grant.$is("Refused")(grant), { onTrue: () => Effect.fail(failure(Recall.Grant.$is("Refused")(grant) && grant.reason || "")), onFalse: () => Effect.void })
 
+/**
+ * Each kept hit's turn as a read shows it to the caller (the fork's read of that one turn, with `full` as the scope
+ * rule grants it), keyed `<session>/<message>`: the search makes its snippets from these, so search and read
+ * withhold the same parts. A turn that cannot be read is left out, and its hit with it.
+ */
+const hitTurns = (fork: Info, host: string, caller: Recall.SessionNode, answer: Recall.ForkSearch, keep: (sessionID: string) => boolean, grants: ReadonlyMap<string, Recall.Grant>, context: Tool.Context) =>
+  Effect.map(
+    Effect.forEach(
+      Option.getOrElse(Option.fromUndefinedOr(answer.results), () => []).filter((result) => keep(result.sessionID)).flatMap((result) => result.matches.flatMap((hit) => Option.toArray(Option.map(Option.fromUndefinedOr(hit.messageID), (messageID) => ({ sessionID: result.sessionID, messageID }))))),
+      ({ sessionID, messageID }) => {
+        const full = Option.exists(Option.fromUndefinedOr(grants.get(sessionID)), (grant) => Recall.fullFor(grant, true)) || sessionID === caller.id
+        return runRead(fork, { sessionID, messageID, direction: "around", limit: 1, full }, context).pipe(
+          Effect.map((read) => Arr.findFirst(read.messages, (message) => message.messageID === messageID).pipe(Option.map((message) => [`${sessionID}/${messageID}`, Recall.hitTurn(message, Recall.refOf(host, sessionID, Option.some(messageID)))] as const))),
+          Effect.catchCause(() => Effect.succeedNone),
+        )
+      },
+      { concurrency: 8 },
+    ),
+    (found) => new Map(found.flatMap(Option.toArray)),
+  )
+
 /** The search tool over the fork's `search`. */
 const searchTool = (ctx: Plugin.Context, idOf: IdOf, host: string, fork: Info): Tool.Info => ({
   name: Recall.SESSIONS_SEARCH,
@@ -107,7 +128,15 @@ const searchTool = (ctx: Plugin.Context, idOf: IdOf, host: string, fork: Info): 
       const ids = [...(answer.results ?? []).map((row) => row.sessionID), ...(answer.sessions ?? []).map((row) => row.sessionID)]
       const grants = yield* grantsOf(ctx, idOf, caller, ids, Recall.Plan.$is("All")(plan))
       const keep = Recall.keeps(plan, (id) => Option.fromUndefinedOr(grants.get(id)))
-      const viewed = Recall.searchView(answer, { host, keep, offset: Option.getOrElse(Option.fromUndefinedOr(input.offset), () => 0), note: Option.none() })
+      const turns = yield* hitTurns(fork, host, caller, answer, keep, grants, context)
+      const viewed = Recall.searchView(answer, {
+        host,
+        keep,
+        offset: Option.getOrElse(Option.fromUndefinedOr(input.offset), () => 0),
+        note: Option.none(),
+        query: Option.getOrElse(Option.fromUndefinedOr(input.query), () => ""),
+        turnOf: (sessionID, messageID) => Option.fromUndefinedOr(turns.get(`${sessionID}/${messageID}`)),
+      })
       return { output: Recall.trim(viewed, plan, Option.fromUndefinedOr(input.limit)) }
     }),
 })
