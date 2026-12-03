@@ -504,18 +504,19 @@ describe("a first sign-in on a new host", () => {
       return dir
     }],
   ] as const)
-    test(`into ${layout} writes the slot (0600, its folders 0700) and the store lists it`, async () => {
-      const dir = make()
-      const source = new StoreSource({ dir, tokenURL: "http://token.invalid/v1/oauth/token", now: () => 1_800_000_000_000 })
-      await Effect.runPromise(source.signInEffect("alpha", {
-        access: token("access"), refresh: token("refresh"), expires: 1_800_000_000_000 + HOUR,
-        accountId: Option.none(), email: Option.some("alpha@example.test"), signedInAt: 1_800_000_000_000,
+    it.effect(`into ${layout} writes the slot (0600, its folders 0700) and the store lists it`, () =>
+      Effect.gen(function* () {
+        const dir = make()
+        const source = new StoreSource({ dir, tokenURL: "http://token.invalid/v1/oauth/token", now: () => 1_800_000_000_000 })
+        yield* source.signInEffect("alpha", {
+          access: token("access"), refresh: token("refresh"), expires: 1_800_000_000_000 + HOUR,
+          accountId: Option.none(), email: Option.some("alpha@example.test"), signedInAt: 1_800_000_000_000,
+        })
+        expect(mode(join(dir, ".slots/anthropic/alpha"))).toBe(0o600)
+        expect(mode(join(dir, ".slots/anthropic"))).toBe(0o700)
+        expect(mode(join(dir, ".slots"))).toBe(0o700)
+        expect(mode(join(dir, ".locks"))).toBe(0o700)
+        const listed = yield* new StoreSource({ dir, tokenURL: "http://token.invalid/v1/oauth/token" }).accounts
+        expect(listed.map((account) => [account.label, Option.getOrNull(account.email)])).toEqual([["alpha", "alpha@example.test"]])
       }))
-      expect(mode(join(dir, ".slots/anthropic/alpha"))).toBe(0o600)
-      expect(mode(join(dir, ".slots/anthropic"))).toBe(0o700)
-      expect(mode(join(dir, ".slots"))).toBe(0o700)
-      expect(mode(join(dir, ".locks"))).toBe(0o700)
-      const listed = await Effect.runPromise(new StoreSource({ dir, tokenURL: "http://token.invalid/v1/oauth/token" }).accounts)
-      expect(listed.map((account) => [account.label, Option.getOrNull(account.email)])).toEqual([["alpha", "alpha@example.test"]])
-    })
 })

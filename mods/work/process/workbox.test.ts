@@ -8,6 +8,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterAll, expect, test } from "bun:test"
 import { Effect } from "effect"
+import { it } from "effect-bun-test"
 import { Workbox, type WorkboxCommand } from "../service.ts"
 import * as ProcessWorkbox from "./workbox.ts"
 
@@ -21,6 +22,8 @@ const script = (name: string, body: string) => {
 }
 script("workrift", '[ "$1" = check ] && { echo "source is dirty" >&2; exit 1; }\necho "workrift $* in $PWD source=${WORKRIFT_SOURCE:-none}"')
 script("workbox-rift-storage", 'echo "storage $*"')
+
+const STORAGE: WorkboxCommand = { _tag: "storage" }
 
 const run = (workrift: boolean, command: WorkboxCommand, source?: string) =>
   Effect.runPromise(
@@ -40,24 +43,21 @@ test("runs workrift as it is, with the source in WORKRIFT_SOURCE, prune only as 
 })
 
 test("storage is the storage check and the file system's use; a failing command fails with what it said", async () => {
-  const storage = await run(true, { _tag: "storage" })
+  const storage = await run(true, STORAGE)
   expect(storage._tag === "Success" && storage.success).toStartWith("storage --check\nFilesystem")
   const failed = await run(true, { _tag: "check" }, "/code/app")
   expect(failed._tag === "Failure" && failed.failure).toMatchObject({ _tag: "RiftFailed", operation: "workrift check", message: "source is dirty" })
 })
 
-test("storage on a host without workbox-rift-storage says the check is not available there, and still shows the use", async () => {
-  const bare = join(scratch, "bare")
-  mkdirSync(bare, { recursive: true })
-  writeFileSync(join(bare, "df"), "#!/bin/sh\necho \"Filesystem $*\"\n")
-  chmodSync(join(bare, "df"), 0o755)
-  const ran = await Effect.runPromise(
-    Effect.flatMap(Workbox, (workbox) => Effect.result(workbox.run({ _tag: "storage" }, scratch))).pipe(
-      Effect.provide(ProcessWorkbox.layer({ workrift: true, env: { PATH: bare, WORKBOX_RIFT_MOUNT: scratch } })),
-    ),
-  )
-  expect(ran._tag === "Success" && ran.success).toBe(`workbox-rift-storage is not available on this host: no storage check ran\nFilesystem -h ${scratch}\n`)
-})
+it.effect("storage on a host without workbox-rift-storage says the check is not available there, and still shows the use", () =>
+  Effect.gen(function* () {
+    const bare = join(scratch, "bare")
+    mkdirSync(bare, { recursive: true })
+    writeFileSync(join(bare, "df"), "#!/bin/sh\necho \"Filesystem $*\"\n")
+    chmodSync(join(bare, "df"), 0o755)
+    const workbox = yield* Workbox
+    expect(yield* workbox.run(STORAGE, scratch)).toBe(`workbox-rift-storage is not available on this host: no storage check ran\nFilesystem -h ${scratch}\n`)
+  }).pipe(Effect.provide(ProcessWorkbox.layer({ workrift: true, env: { PATH: join(scratch, "bare"), WORKBOX_RIFT_MOUNT: scratch } }))))
 
 test("without workrift every command is NotOnWorkbox", async () => {
   const refused = await run(false, { _tag: "sources" })
