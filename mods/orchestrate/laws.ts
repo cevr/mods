@@ -80,6 +80,19 @@ export const ledgerStoreLaws = (name: string, make: Effect.Effect<Layer.Layer<Le
         }),
       ))
 
+    test("the step roots are every parent of a child that names a unit, with its newest start, once each", () =>
+      law(
+        Effect.gen(function* () {
+          const at = (minute: number) => `2026-11-04T15:0${minute}:00.000Z`
+          yield* written([
+            Ledger.sessionReport("ses_s1", 1, "call", { repo: "law-repo", parent: "ses_step", agent: "implementor", role: "implementor", unit: "alpha", round: 1, started: at(1) }),
+            Ledger.sessionReport("ses_s2", 1, "call", { repo: "law-repo", parent: "ses_step", agent: "verifier", role: "verifier", unit: "batch-1", round: 1, started: at(3) }),
+            Ledger.sessionReport("ses_w", 1, "call", { repo: "law-repo", parent: "ses_plain", agent: "worker", started: at(2) }),
+          ])
+          expect(yield* (yield* LedgerStore).stepRoots).toEqual([{ sessionID: "ses_step", at: Date.parse(at(3)) }])
+        }),
+      ))
+
     test("a read takes a host's open sessions (started, no end) and one session by id; a row says its host", () =>
       law(
         Effect.gen(function* () {

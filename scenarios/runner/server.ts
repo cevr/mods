@@ -5,11 +5,12 @@
 // outbound request goes to a proxy on a closed port. Two plugins stay out of the copy: `update`, which asks the
 // owner's service on :8240, and `digest`, which reads the host's tailnet.
 import * as BunHttpServer from "@effect/platform-bun/BunHttpServer"
-import { Array as Arr, Boolean as Bool, Context, Data, Exit, Layer, PubSub, Effect, FileSystem, Match, Option, Path, Ref, Schema, Scope, Stream } from "effect"
+import { Array as Arr, Boolean as Bool, Clock, Context, Data, Exit, Layer, PubSub, Effect, FileSystem, Match, Option, Path, Ref, Schedule, Schema, Scope, Stream } from "effect"
 import { Base64 } from "effect/encoding"
 import { HttpClient, HttpClientRequest, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { chatResponse } from "../../sim/verify-model.ts"
+import { make as fakeGo, SYNTHETIC_KEY, USAGE_PATH, type FakeGoAccount } from "../../tests/fake-go.ts"
 import type { Built } from "./pair.ts"
 import { ScenarioFailed } from "./scenario.ts"
 import { LEDGER_BINARY, ledgerOptions, OLD_LEDGER_BINARY } from "../../tests/ledger.ts"
@@ -52,6 +53,8 @@ export interface Knobs {
   readonly cold?: boolean
   /** With retention on, trees a pass removes at most; absent, one. */
   readonly retentionTrees?: number
+  /** The pool paces `opencode-go` on the OpenCode Go usage endpoint at this URL (`Server.go.url`); absent, it paces nothing. */
+  readonly goUsage?: string
 }
 
 /** A binary path with nothing at it: the ledger a `missing` start gives its plugins. */
@@ -72,6 +75,9 @@ export const DEFAULT_KNOBS: Knobs = { agy: "fake", login: "signed-in", sessionSe
 
 /** The scripted model's id as an Opus, served under the `anthropic` provider: a verifier's model here. */
 export const SIM_OPUS = "claude-opus-sim"
+
+/** The scripted model as OpenCode Go's swarm model, served under the `opencode-go` provider. */
+export const GO_FLASH = "deepseek-v4.1-flash"
 
 /** How long a kernel cell waits on a call before it is cut into a handle. */
 export const KERNEL_WAIT_MS = 4000
@@ -116,6 +122,14 @@ export interface Server {
   readonly authorization: string
   /** Every request that reached the refusing proxy (a provider's, which the scratch never lets out): none on a sound run. */
   readonly proxied: Effect.Effect<ReadonlyArray<string>>
+  /** The fake OpenCode Go usage endpoint beside the scripted model (tests/fake-go.ts), for the synthetic key alone. */
+  readonly go: {
+    readonly url: string
+    /** Sets what the endpoint answers for the synthetic key from now on. */
+    readonly set: (account: FakeGoAccount) => Effect.Effect<void>
+    /** When it answered each read, oldest first. */
+    readonly reads: Effect.Effect<ReadonlyArray<number>>
+  }
 }
 
 const Json = Schema.fromJsonString(Schema.Json)
@@ -199,7 +213,14 @@ const overrides = (name: string, places: Places, knobs: Knobs, tree: string, bun
         }), onFalse: () => ({}) }),
     ),
     // The scratch has no Claude login: `anthropic` here is the scripted model (`SIM_OPUS`), placed unpooled.
-    Match.when("pool", () => ({ providers: {} })),
+    // With `goUsage`, `opencode-go` is paced on the fake OpenCode Go endpoint (Server.go), never on opencode.ai.
+    Match.when("pool", () => ({
+      providers: {},
+      ...Option.match(Option.fromUndefinedOr(knobs.goUsage), {
+        onNone: () => ({}),
+        onSome: (url) => ({ paced: { "opencode-go": "opencode-go" }, usageURLs: { "opencode-go": url }, resets: false }),
+      }),
+    })),
     Match.orElse(() => ({})),
   )
 
@@ -229,13 +250,14 @@ const projectConfig = (modelPort: number) => {
   })
   return {
     model: "sim/sim-model",
-    enabled_providers: ["sim", "simshort", "anthropic"],
+    enabled_providers: ["sim", "simshort", "anthropic", "opencode-go"],
     experimental: { subagent_depth: 4 },
     permissions: ["execute", "read", "subagent", "edit", "question", "webfetch"].map((action) => ({ action, resource: "*", effect: "allow" })),
     providers: {
       sim: provider({}),
       simshort: provider({ cache: { ttl: SHORT_TTL } }),
       anthropic: { ...provider({}), name: "Sim as Opus", models: { [SIM_OPUS]: model } },
+      "opencode-go": { ...provider({}), name: "Sim as OpenCode Go", models: { [GO_FLASH]: model } },
     },
   }
 }
@@ -279,10 +301,14 @@ const serverEnv = (places: Places, password: string, knobs: Knobs, proxy: number
 /** How many of the model's latest request bodies a run keeps for its scenarios to read (`Server.requests`). */
 const KEPT_REQUESTS = 400
 
-/** The scripted model's answer to one chat request; its body is kept, the newest KEPT_REQUESTS of them. */
-const model = (served: Ref.Ref<number>, bodies: Ref.Ref<ReadonlyArray<string>>) =>
+/** The scripted model's answer to one chat request; its body is kept, the newest KEPT_REQUESTS of them. A usage read goes to the fake Go endpoint. */
+const model = (served: Ref.Ref<number>, bodies: Ref.Ref<ReadonlyArray<string>>, go: ReturnType<typeof fakeGo>) =>
   Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest
+    if (request.url.startsWith(USAGE_PATH)) {
+      const authorization = Option.getOrElse(Option.fromUndefinedOr(request.headers["authorization"]), () => "")
+      return HttpServerResponse.fromWeb(go.respond({ path: USAGE_PATH, method: request.method, authorization }, yield* Clock.currentTimeMillis))
+    }
     if (!request.url.endsWith("/chat/completions")) return HttpServerResponse.text("not found", { status: 404 })
     const body = yield* request.text
     yield* Ref.update(bodies, (kept) => [...kept, body].slice(-KEPT_REQUESTS))
@@ -299,9 +325,19 @@ export const portOf = (server: { readonly address: Parameters<typeof HttpServer.
 export const modelServer = Effect.gen(function* () {
   const served = yield* Ref.make(0)
   const bodies = yield* Ref.make<ReadonlyArray<string>>([])
+  const go = fakeGo()
   const services = yield* listener
-  yield* HttpServer.serveEffect(model(served, bodies)).pipe(Effect.provideContext(services))
-  return { port: portOf(Context.get(services, HttpServer.HttpServer)), requests: Ref.get(bodies) }
+  yield* HttpServer.serveEffect(model(served, bodies, go)).pipe(Effect.provideContext(services))
+  const port = portOf(Context.get(services, HttpServer.HttpServer))
+  return {
+    port,
+    requests: Ref.get(bodies),
+    go: {
+      url: `http://127.0.0.1:${port}${USAGE_PATH}`,
+      set: (account: FakeGoAccount) => Effect.sync(() => { go.accounts.set(SYNTHETIC_KEY, account) }),
+      reads: Effect.sync(() => [...go.reads]),
+    },
+  }
 })
 
 /**
@@ -551,6 +587,7 @@ export const startServer = Effect.fn("scenarios.startServer")(function* (built: 
     ports: { server: port, model: modelPort, proxy: proxy.port },
     authorization: auth,
     proxied: proxy.seen,
+    go: scripted.go,
   }
   return server
 })

@@ -117,8 +117,8 @@ describe("the retention rule over random forests", () => {
   })
 
   test("the summary line holds counts only", () => {
-    expect(summaryLine(Summary.Done({ removedTrees: 2, removedSessions: 7, kept: { protected: 1, incomplete: 2, projectNotIndexed: 3, ledgerUnread: 0 }, failed: 0, waiting: 3 }))).toBe(
-      "memory retention: removed 2 trees (7 sessions), kept: protected 1, incomplete 2, project-not-indexed 3, ledger-unread 0, 0 failed, 3 waiting",
+    expect(summaryLine(Summary.Done({ removedTrees: 2, removedSessions: 7, kept: { protected: 1, incomplete: 2, projectNotIndexed: 3, ledgerUnread: 0, noProject: 0 }, failed: 0, waiting: 3 }))).toBe(
+      "memory retention: removed 2 trees (7 sessions), kept: protected 1, incomplete 2, project-not-indexed 3, ledger-unread 0, no-project 0, 0 failed, 3 waiting",
     )
     expect(summaryLine(Summary.Busy({ busy: 4 }))).toBe("memory retention: skipped, 4 sessions running")
   })

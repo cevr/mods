@@ -27,6 +27,8 @@ export const decodePools = Schema.decodeUnknownOption(PoolSnapshot)
 export const decodeAntigravity = Schema.decodeUnknownOption(AntigravitySnapshot)
 
 const WINDOWS = ["5h", "7d"] as const
+/** A window shown only when a reading has it: a month no reset moves (OpenCode Go's). */
+const MONTH = "1mo"
 
 const windowSummary = (account: AccountRow): string =>
   Option.match(Option.fromUndefinedOr(account.reading), {
@@ -42,7 +44,7 @@ const windowSummary = (account: AccountRow): string =>
               Match.orElse(() => `${name} unknown`),
             ),
         }),
-      ).join(" · ")
+      ).concat(Option.toArray(Option.map(Arr.findFirst(reading.windows, (item) => item.name === MONTH), (window) => `${MONTH} ${Math.round(window.utilization * 100)}%/100% used`))).join(" · ")
     },
   })
 

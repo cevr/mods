@@ -2,7 +2,7 @@
 // a session too, whatever cause carries it.
 import { describe, expect, test } from "bun:test"
 import { Option } from "effect"
-import { noticeOf } from "./ledger-notice.ts"
+import { lostUnreadOf, noticeOf } from "./ledger-notice.ts"
 import { LedgerUnavailable } from "./service.ts"
 
 const down = (reason: string) => Option.some(new LedgerUnavailable({ reason }))
@@ -24,5 +24,11 @@ describe("the status's ledger line", () => {
       ["ledger unavailable: the ledger failed session-report: StoreFailed; its journal /j cannot be written: EISDIR"],
       [`ledger unavailable: the ledger's process ended; ${CAP}`],
     ])
+  })
+
+  test("that lost work could not be read is told once a session for each reason", () => {
+    const told = new Set<string>()
+    const said = (sessionID: string, reason: string) => lostUnreadOf(told, sessionID, reason).length
+    expect([said("ses_a", "gone"), said("ses_a", "gone"), said("ses_a", "gone"), said("ses_b", "gone"), said("ses_a", "too old")]).toEqual([1, 0, 0, 1, 1])
   })
 })

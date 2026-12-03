@@ -14,8 +14,8 @@ import { Array as Arr, DateTime, Match, Option, Order, Result, Schema } from "ef
 import { formatNotificationTime } from "@dotfiles/decider/notification-time"
 import type { RequestKind } from "./accounts.ts"
 import { futureRetryAt, holdRecheckAt, pendingRecoveryAt, type FutureRetryAt } from "./hold.ts"
-import { accountWindow, DEFINED_MODEL_WINDOWS, limitsModel, type QuotaReading, type QuotaWindow, Reported, SCOPE_REPORT_SAMPLES, scopeOf, tracked, TRACKED_WINDOWS, windowReading, type WindowReading } from "./quota.ts"
-import { lineOf, ordinaryPlan, usedOf, weeklyPace, TARGET, WEEK, type PacePlan } from "./weekly-pace.ts"
+import { accountWindow, DEFINED_MODEL_WINDOWS, MONTH_WINDOW, limitsModel, type QuotaReading, type QuotaWindow, Reported, SCOPE_REPORT_SAMPLES, scopeOf, tracked, TRACKED_WINDOWS, windowReading, type WindowReading } from "./quota.ts"
+import { lineOf, monthCatchUpAt, monthLineOf, ordinaryPlan, usedOf, weeklyPace, TARGET, WEEK, type PacePlan } from "./weekly-pace.ts"
 export { lineOf, usedOf, TARGET, type PacePlan } from "./weekly-pace.ts"
 import type { AccountStatus } from "./status.ts"
 import { byCount, holdsAt, signInReason, tryAgainAt, used } from "./usage-text.ts"
@@ -307,9 +307,27 @@ export const eligibleFor = (accounts: ReadonlyArray<AccountStatus>, now: number,
 const atHoldLine = (w: { readonly name: string; readonly utilization: number }) =>
   (w.name === "5h" && w.utilization >= SHORT_5H) || (w.name === "7d" && w.utilization >= TARGET)
 
-/** The account's REPORTED 5-hour and weekly windows at their hold lines; an ABSENT or UNKNOWN one holds nothing. */
-const atHoldLines = (account: AccountStatus, now: number): ReadonlyArray<Binding> =>
-  TRACKED_WINDOWS.flatMap((name) => Option.toArray(bindingOf(accountWindow(account, name), now, atHoldLine)))
+/**
+ * The account's REPORTED month at or past its even line (`monthLineOf`), held until the line passes its use: no reset
+ * can move a month, so a start never spends ahead of it. A month that has reset, or reads no reset, holds nothing.
+ */
+const monthBinding = (account: AccountStatus, now: number): Option.Option<Binding> =>
+  Match.value(accountWindow(account, MONTH_WINDOW)).pipe(
+    Match.tag("Reported", ({ window }) =>
+      Option.fromUndefinedOr(window.resetAt).pipe(
+        Option.filter((resetAt) => resetAt > now && window.utilization >= monthLineOf(resetAt, now)),
+        Option.flatMap((resetAt) => futureRetryAt(now, monthCatchUpAt(window.utilization, resetAt, now))),
+        Option.map((resetAt) => ({ name: MONTH_WINDOW, resetAt })),
+      ),
+    ),
+    Match.orElse(() => Option.none()),
+  )
+
+/** The account's REPORTED 5-hour and weekly windows at their hold lines, and its month at its even line; an ABSENT or UNKNOWN one holds nothing. */
+const atHoldLines = (account: AccountStatus, now: number): ReadonlyArray<Binding> => [
+  ...TRACKED_WINDOWS.flatMap((name) => Option.toArray(bindingOf(accountWindow(account, name), now, atHoldLine))),
+  ...Option.toArray(monthBinding(account, now)),
+]
 
 /** Until when an account's 5-hour or weekly window holds a start at its hold line; none when neither does. */
 const shortUntil = (account: AccountStatus, now: number): Option.Option<FutureRetryAt> =>
@@ -325,6 +343,7 @@ const holdLinesText = (accounts: ReadonlyArray<AccountStatus>, now: number): str
   const lines = [
     ...Arr.filter([`its 5-hour window at ${used(SHORT_5H)} or more`], () => names.has("5h")),
     ...Arr.filter([`its week at ${used(TARGET)} or more`], () => names.has("7d")),
+    ...Arr.filter(["its month past its spend-evenly line (nothing resets a month early)"], () => names.has(MONTH_WINDOW)),
   ]
   return lines.join(", or ")
 }

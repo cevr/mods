@@ -97,6 +97,8 @@ export interface Options {
   readonly anonymous?: boolean
   /** The world's ChatGPT backend, answering at its own origin (`sim/chatgpt.ts`). Default: none, so that origin does not connect. */
   readonly chatgpt?: ChatGPT.Backend
+  /** Other backends of the world, each answering at its own origin (`sim/go.ts`'s OpenCode Go usage endpoint). Default none. */
+  readonly backends?: ReadonlyArray<{ readonly origin: string; readonly handle: (request: Request) => Effect.Effect<Response> }>
 }
 
 /** The account an unsigned request is answered as, on an anonymous provider. */
@@ -448,6 +450,8 @@ export const make = (options: Options, world: Pick<Runtime, "now" | "fork">) => 
       const url = new URL(request.url)
       const chatgpt = Option.filter(Option.fromNullishOr(options.chatgpt), (backend) => url.origin === backend.origin)
       if (Option.isSome(chatgpt)) return yield* chatgpt.value.handle(request)
+      const backend = Option.fromNullishOr((options.backends ?? []).find((each) => url.origin === each.origin))
+      if (Option.isSome(backend)) return yield* backend.value.handle(request)
       if (url.origin !== ORIGIN) return yield* new SimError({ message: `no route to ${url.origin}: the world's provider answers at ${ORIGIN} only` })
       const path = url.pathname
       if (request.method === "POST" && path === "/v1/messages") return yield* messages(request, path)

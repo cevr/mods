@@ -111,7 +111,13 @@ const Jobs = Schema.Struct({ jobs: Schema.Array(Schema.Struct({ sessionID: Schem
 const Asked = Schema.Struct({ sessionID: Schema.String, to: Schema.optional(Schema.String) })
 const Open = Schema.Struct({ questions: Schema.Array(Asked), held: Schema.optional(Schema.Array(Asked)), ...COMPLETE })
 const Queue = Schema.Struct({ items: Schema.Array(Schema.Struct({ state: Schema.String, session: Schema.optional(Schema.String) })), ...COMPLETE })
-const Index = Schema.Struct({ entries: Schema.Array(Schema.Struct({ location: Schema.String, sessions: Schema.Array(Schema.String), unread: Schema.Array(Schema.String), ledgerUnread: Schema.optional(Schema.String), fresh: Schema.Boolean })), ...COMPLETE })
+const Index = Schema.Struct({
+  entries: Schema.Array(Schema.Struct({ location: Schema.String, sessions: Schema.Array(Schema.String), unread: Schema.Array(Schema.String), ledgerUnread: Schema.optional(Schema.String), noProject: Schema.optional(Schema.String), fresh: Schema.Boolean })),
+  /** The roots that started a step, read from the ledger when the pass asked; with `ledgerUnread` when it did not read. */
+  steps: Schema.optional(Schema.Array(Schema.String)),
+  ledgerUnread: Schema.optional(Schema.String),
+  ...COMPLETE,
+})
 const NotFound = Schema.Struct({ _tag: Schema.Literal("Session.NotFoundError") })
 
 /** How many sessions one page reads. */
@@ -190,9 +196,15 @@ export const SOURCES = {
     const held = new Set(fresh.flatMap((entry) => entry.sessions))
     const unread = new Set(fresh.flatMap((entry) => entry.unread))
     const blind = new Set(fresh.flatMap((entry) => Option.toArray(Option.as(Option.fromUndefinedOr(entry.ledgerUnread), entry.location))))
-    const ledgerUnread = ask.locations.some((location) => blind.has(location))
+    const homeless = new Set(fresh.flatMap((entry) => Option.toArray(Option.as(Option.fromUndefinedOr(entry.noProject), entry.location))))
+    // The steps are read when the pass asks: a ledger that did not answer then vouches for no tree, whatever entry.
+    const ledgerUnread = Option.isSome(Option.fromUndefinedOr(answer.ledgerUnread)) || ask.locations.some((location) => blind.has(location))
+    const noProject = ask.locations.some((location) => homeless.has(location))
+    const stepped = new Set(answer.steps ?? [])
     return ask.sessionIDs.flatMap((id): Marks => [
+      ...Option.toArray(Option.liftPredicate([id, "step"] as const, () => stepped.has(id))),
       ...Option.toArray(Option.liftPredicate([id, "ledger-unread"] as const, () => ledgerUnread)),
+      ...Option.toArray(Option.liftPredicate([id, "no-project"] as const, () => noProject)),
       ...Option.toArray(Option.liftPredicate([id, "commitment"] as const, () => held.has(id))),
       ...Option.toArray(Option.liftPredicate([id, "unread"] as const, () => unread.has(id))),
     ])

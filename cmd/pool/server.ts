@@ -49,7 +49,11 @@
  *   the usage endpoint Codex CLI's /status reads, and the `x-codex-*` headers
  *   and `codex.rate_limits` frames on its responses. A paced pool that is not
  *   also placed reads its quota there, not from an auth plugin's RPC.
- *   `usageURL` points it elsewhere, for tests.
+ *   `usageURL` points it elsewhere, for tests. `{ "opencode-go": "opencode-go" }` paces
+ *   OpenCode Go's agents on its key's own limits (`@dotfiles/opencode-pool/go/usage`):
+ *   its usage endpoint's `rolling`, `weekly` and `monthly` meters as the `5h`,
+ *   `7d` and `1mo` windows; its logins are the integration's API keys, and it
+ *   holds no resets. `usageURLs` points one pool's usage read elsewhere, for tests.
  * - `fleet`: this host among the owner's others. `host` names it in its
  *   reports (default the machine's host name); `peers` are the other hosts,
  *   each `{ name, ssh }` with `ssh` the destination (`bite-workbox`,
@@ -131,7 +135,7 @@
  */
 import { hostname } from "node:os"
 import { Agent, Integration, Plugin, Tool } from "@opencode/plugin/effect"
-import { Cause, Clock, Context, DateTime, Deferred, Duration, Effect, Exit, type FileSystem, Layer, Option, type Path, Queue, Schedule, Schema, type Scope, Stream } from "effect"
+import { Array as Arr, Cause, Clock, Context, DateTime, Deferred, Duration, Effect, Exit, type FileSystem, Layer, Match, Option, type Path, Queue, Schedule, Schema, type Scope, Stream } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { type AccountsHeld, heldMessage, PoolId } from "@dotfiles/opencode-pool/account-pool"
 import * as HoldWake from "@dotfiles/opencode-pool/hold-wake"
@@ -145,6 +149,8 @@ import * as AgyLive from "@dotfiles/opencode-pool/antigravity/live"
 import type * as AgySource from "@dotfiles/opencode-pool/antigravity/source"
 import * as AgyWiring from "@dotfiles/opencode-pool/antigravity/wiring"
 import * as ChatGPT from "@dotfiles/opencode-pool/chatgpt/usage"
+import * as Go from "@dotfiles/opencode-pool/go/usage"
+import { loginMethodOf, holdsResets, type RefusedTokens, type Source as UsageSource, usageKindOf } from "@dotfiles/opencode-pool/usage-source"
 import { StoreSource, type StoreSourceOptions, registerCredentialSource } from "@dotfiles/opencode-pool/store/store"
 import * as Model from "@dotfiles/opencode-pool/model"
 import * as FleetStoreLive from "@dotfiles/opencode-pool/opencode/fleet"
@@ -231,6 +237,7 @@ export const Options = Schema.Struct({
   refreshOutageMinutes: Schema.Finite.check(Schema.isGreaterThan(0)).pipe(withDefault(OUTAGE_AFTER_MS / 60_000)),
   paced: Schema.Record(Schema.String, PoolId).pipe(withDefault<Readonly<Record<string, PoolId>>>({})),
   usageURL: Schema.optional(Schema.String),
+  usageURLs: Schema.Record(Schema.String, Schema.String).pipe(withDefault<Readonly<Record<string, string>>>({})),
   fleet: FleetOption.pipe(withDefault<typeof FleetOption.Type>(Schema.decodeSync(FleetOption)({}))),
   resets: Schema.Union([Schema.Boolean, Schema.Struct({ auto: Schema.Boolean.pipe(withDefault(true)) })]).pipe(
     withDefault<boolean | { readonly auto: boolean }>(true),
@@ -305,7 +312,7 @@ export const resetsOf = (options: Options): Readonly<Record<string, ResetProvide
   if (!options.resets) return {}
   const resets: Record<string, ResetProvider> = {}
   if (options.providers.anthropic !== undefined) resets[options.providers.anthropic] = "claude"
-  for (const pool of chatgptPools(options)) resets[pool] = "codex"
+  for (const pool of pacedPools(options).filter(holdsResets)) resets[pool] = "codex"
   return resets
 }
 
@@ -313,8 +320,8 @@ export const resetsOf = (options: Options): Readonly<Record<string, ResetProvide
 export const autoClaimsOf = (options: Pick<Options, "resets">): boolean =>
   options.resets === true || (options.resets !== false && options.resets.auto)
 
-/** The pools paced only, never placed: each reads the ChatGPT account's quota. */
-const chatgptPools = (options: Options): ReadonlyArray<PoolId> => {
+/** The pools paced only, never placed: each reads its provider's own meter (`usageKindOf`). */
+const pacedPools = (options: Options): ReadonlyArray<PoolId> => {
   const placed = new Set(Object.values(options.providers))
   return [...new Set(Object.values(options.paced))].filter((pool) => !placed.has(pool))
 }
@@ -337,14 +344,25 @@ const chatgptLogin = (ctx: Plugin.Context, pool: PoolId) => (credentialID: strin
     }),
   )
 
-/** The ChatGPT quota sources of the paced pools, by pool. */
-/** A ChatGPT login's refused token as the host's storage keeps it, for every copy: its digest, and the row's rev. */
+/** An OpenCode Go key of the pool's integration; another kind of login, or one the integration does not list, is none. */
+const goLogin = (ctx: Plugin.Context, pool: PoolId) => (credentialID: string) =>
+  ctx.integration.get({ integrationID: Integration.ID.make(pool) }).pipe(
+    Effect.map((integration) => Arr.findFirst(integration.data.connections, (found) => found.type === "credential" && found.id === credentialID)),
+    Effect.flatMap(Option.match({
+      onNone: () => Effect.succeedNone,
+      onSome: (connection) => ctx.integration.connection.resolve(connection).pipe(Effect.map(Option.fromNullishOr)),
+    })),
+    Effect.map(Option.flatMap((credential) =>
+      Match.value(credential).pipe(Match.when({ type: "key" }, (key) => Option.some<Go.Login>({ key: key.key })), Match.orElse(() => Option.none<Go.Login>())))),
+  )
+
+/** A paced login's refused token as the host's storage keeps it, for every copy: its digest, and the row's rev. */
 const RefusedToken = Schema.Struct({ token: Schema.Finite, rev: Schema.Finite })
 const readRefusedToken = Schema.decodeUnknownOption(RefusedToken)
 const REFUSED_TOKEN_PREFIX = "codex-refused/"
 
 /** The refused tokens in the host's storage: one record for every copy of the plugin, written once (`setIf`). */
-const sharedRefusedTokens = (storage: Plugin.Context["storage"]): ChatGPT.RefusedTokens => {
+const sharedRefusedTokens = (storage: Plugin.Context["storage"]): RefusedTokens => {
   const keyOf = (credentialID: string) => `${REFUSED_TOKEN_PREFIX}${credentialID}`
   const read = (credentialID: string) => Effect.map(storage.get(keyOf(credentialID)), readRefusedToken)
   return {
@@ -362,21 +380,23 @@ const sharedRefusedTokens = (storage: Plugin.Context["storage"]): ChatGPT.Refuse
   }
 }
 
-const chatgptSources = (ctx: Plugin.Context, options: Options, host: StoreHost) =>
+/** The usage sources of the paced pools, by pool: each its provider's meter (`usageKindOf`). */
+const usageSources = (ctx: Plugin.Context, options: Options, host: StoreHost) =>
   Effect.gen(function* () {
-    const sources = new Map<PoolId, ChatGPT.Source>()
+    const sources = new Map<PoolId, UsageSource>()
     const refused = sharedRefusedTokens(ctx.storage)
-    for (const pool of chatgptPools(options))
-      sources.set(
-        pool,
-        yield* ChatGPT.make({
-          login: chatgptLogin(ctx, pool),
-          host: options.fleet.host,
-          refused,
-          ...(options.usageURL === undefined ? {} : { url: options.usageURL }),
-          ...Option.match(Option.fromNullishOr(host.source.fetch), { onNone: () => ({}), onSome: (send) => ({ fetch: send }) }),
-        }),
-      )
+    const network = Option.fromNullishOr(host.source.fetch)
+    const fetchOf = Option.match(network, { onNone: () => ({}), onSome: (send) => ({ fetch: send }) })
+    const clientOf = Option.match(network, { onNone: () => ({}), onSome: (send) => ({ client: Go.clientOf(send) }) })
+    for (const pool of pacedPools(options)) {
+      const url = Option.orElse(Option.map(Arr.findFirst(Object.entries(options.usageURLs), ([name]) => name === pool), ([, named]) => named),
+        () => Option.filter(Option.fromUndefinedOr(options.usageURL), () => usageKindOf(pool) === "chatgpt"))
+      const shared = { host: options.fleet.host, refused, ...Option.match(url, { onNone: () => ({}), onSome: (url) => ({ url }) }) }
+      sources.set(pool, yield* Match.value(usageKindOf(pool)).pipe(
+        Match.when("go", (): Effect.Effect<UsageSource> => Go.make({ login: goLogin(ctx, pool), ...shared, ...clientOf })),
+        Match.orElse((): Effect.Effect<UsageSource> => ChatGPT.make({ login: chatgptLogin(ctx, pool), ...shared, ...fetchOf })),
+      ))
+    }
     return sources
   })
 
@@ -448,7 +468,7 @@ export const liveWith = (
     ctx: Plugin.Context,
     options: Options,
     sources: ReadonlyArray<StoreSource>,
-    chatgpt: ReadonlyMap<PoolId, ChatGPT.Source>,
+    meters: ReadonlyMap<PoolId, UsageSource>,
   ): Layer.Layer<Externals | Limits | PushStore | Workload> => {
     const pools = new Set([...Object.values(options.providers), ...Object.values(options.paced)])
     const storage = ctx.storage
@@ -465,9 +485,10 @@ export const liveWith = (
           status: (pool, connection, status) => ctx.integration.connection.status({ integrationID: pool, connection, status }),
         },
         (pool) => (pool === storePool(options) ? sources.map(LoginsLive.storeSource) : []),
+        loginMethodOf,
       ),
       QuotaLive.layer((pool) => {
-        const paced = chatgpt.get(pool)
+        const paced = meters.get(pool)
         if (paced !== undefined) return paced.rpc
         const client = ctx.rpc(quotaProtocol(pool))
         return {
@@ -542,7 +563,7 @@ export const make = <R = never,>(
     ctx: Plugin.Context,
     options: Options,
     sources: ReadonlyArray<StoreSource>,
-    chatgpt: ReadonlyMap<PoolId, ChatGPT.Source>,
+    meters: ReadonlyMap<PoolId, UsageSource>,
   ) => Layer.Layer<Externals>,
   storeHost: StoreHost = LIVE_STORE_HOST,
   sendRecords = LedgerLive.holdAuthority().lock,
@@ -570,7 +591,7 @@ export const make = <R = never,>(
           const selected = Option.fromUndefinedOr(connection)
           if (Option.isNone(selected)) return { active: false, id: Option.fromUndefinedOr(lastLogin.get(integrationID)) }
           const value = selected.value
-          if (value.type === "credential" && value.method === "oauth") {
+          if (value.type === "credential" && value.method === loginMethodOf(integrationID)) {
             lastLogin.set(integrationID, value.id)
             return { active: true, id: Option.some<string>(value.id) }
           }
@@ -580,7 +601,7 @@ export const make = <R = never,>(
       )
       // The plugin's context carries the host's loggers.
       const sources = storeSources(options, yield* Effect.context<never>(), storeHost)
-      const chatgpt = yield* chatgptSources(ctx, options, storeHost)
+      const meters = yield* usageSources(ctx, options, storeHost)
       // The pool model starts from its ledger, a week of priced steps (~190k entries on the workbox, a scan of tens
       // of seconds at its load, in each location). The host activates a location's plugins one after another and
       // serves no provider or model until all have, so the model builds off that path: the plugin's hooks, tools and
@@ -1030,7 +1051,7 @@ export const make = <R = never,>(
               ...(options.unitCost === undefined ? {} : { unitCost: options.unitCost }),
             }).pipe(
               Layer.merge(captureFleet),
-              Layer.provideMerge(externals(ctx, options, sources, chatgpt)),
+              Layer.provideMerge(externals(ctx, options, sources, meters)),
               Layer.provideMerge(Layer.succeed(AntigravityReporter, AntigravityReporter.of({ report: agy.report }))),
             ),
           )
@@ -1218,7 +1239,7 @@ export const make = <R = never,>(
       // to the login OpenCode sends it on: the integration's active one.
       const observe = (providerID: string, read: (now: number) => QuotaReading | undefined) => {
         const paced = Object.hasOwn(options.paced, providerID) ? options.paced[providerID] : undefined
-        const source = paced === undefined ? undefined : chatgpt.get(paced)
+        const source = paced === undefined ? undefined : meters.get(paced)
         if (paced === undefined || source === undefined) return Effect.void
         return Clock.currentTimeMillis.pipe(
           Effect.map(read),
@@ -1282,7 +1303,7 @@ export const make = <R = never,>(
           ),
       )
 
-      if (chatgpt.size > 0)
+      if (meters.size > 0)
         yield* ctx.session.hook("experimental.ws.receive", (event) =>
           observe(event.model.providerID, (now) => ChatGPT.fromFrame(event.frame, now)),
         )

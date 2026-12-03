@@ -326,6 +326,21 @@ export interface Plan {
   readonly load?: HostLoad
   /** Each pool's use-or-lose forecast at the current burn. */
   readonly forecasts: ReadonlyArray<Forecast>
+  /** The pools the pool paces that hold no reset (OpenCode Go): what a push does there. */
+  readonly unreset?: ReadonlyArray<UnresetPool>
+}
+
+/** A paced pool that holds no reset: its id and each account's meters (`5h`, `7d`, `1mo`). */
+export interface UnresetPool {
+  readonly id: string
+  readonly accounts: ReadonlyArray<ReadonlyArray<{ readonly name: string; readonly utilization: number }>>
+}
+
+/** What a push does on a pool with no reset: it lifts the weekly even line alone; every window still ends by itself. */
+export const unresetText = (pool: UnresetPool): string => {
+  const meters = pool.accounts.map((windows) => windows.map((window) => `${window.name} ${usedOf(window.utilization)}`).join(" · ")).join("; ")
+  const read = Option.match(Option.liftPredicate(meters, (text) => text !== ""), { onNone: () => " (unread)", onSome: (text) => `: ${text}` })
+  return `Pool ${pool.id}${read}. It has no resets to claim: a push lifts only its weekly spend-evenly line there; the month's even line, the 5-hour hold line and the provider's limits still hold, and each window ends only by itself.`
 }
 
 const windowOf = (account: PoolView["accounts"][number], name: string) => account.reading?.windows.find((window) => window.name === name)
@@ -365,6 +380,7 @@ export const planOf = (input: {
   readonly now: number
   readonly need?: Plan["need"]
   readonly load?: HostLoad
+  readonly unreset?: ReadonlyArray<UnresetPool>
 }): Plan => {
   const { now } = input
   const pools: Array<PlannedPool> = []
@@ -416,7 +432,7 @@ export const planOf = (input: {
       })
     }
   }
-  return { at: now, pools, resets, forecasts: input.views.map((view) => forecastOf(view, now)), ...(input.need === undefined ? {} : { need: input.need }), ...(input.load === undefined ? {} : { load: input.load }) }
+  return { at: now, pools, resets, forecasts: input.views.map((view) => forecastOf(view, now)), ...(input.need === undefined ? {} : { need: input.need }), ...(input.load === undefined ? {} : { load: input.load }), unreset: input.unreset ?? [] }
 }
 
 // ── Use it or lose it: the forecast ──
@@ -566,6 +582,7 @@ export const planText = (plan: Plan): string => {
   const lines: Array<string> = []
   for (const pool of plan.pools) lines.push(poolLine(pool))
   if (plan.resets.length === 0) lines.push("No approved reset is in hand.")
+  for (const pool of plan.unreset ?? []) lines.push(unresetText(pool))
   plan.resets.forEach((reset, index) => {
     const adds = reset.weekly > 0 ? `gives back ${percent(reset.weekly)} of a week` : `gives back ${percent(reset.short)} of a 5-hour window`
     const when = reset.notNeeded

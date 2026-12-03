@@ -16,7 +16,7 @@
 // not fresh (`freshOf`), and a session of its location is kept until that location's copy writes the entry again. Units and lanes change with git,
 // not the record: an open location's copy rewrites its entry every few minutes, and a closed one has no copy to start
 // a unit or a lane.
-import { Array as Arr, Context, type Effect, Option, Schema } from "effect"
+import { Array as Arr, Boolean as Bool, Context, type Effect, Option, Result, Schema } from "effect"
 
 /** How often an open location's copy rewrites its entry, for what changes with git (units, lanes), not the record. */
 export const REWRITE_EVERY = "5 minutes"
@@ -41,10 +41,57 @@ export const Entry = Schema.Struct({
    * vouches for none of this location's trees (retention keeps them all, as "ledger-unread"). Absent when it was read.
    */
   ledgerUnread: Schema.optional(Schema.String),
+  /**
+   * Why the location is in no ledger project (it has no origin remote the ledger knows): a step started there is not
+   * recorded, so the entry vouches for none of its trees (retention keeps them all, as "no-project").
+   */
+  noProject: Schema.optional(Schema.String),
   /** When it was written, epoch ms. */
   at: Schema.Number,
 })
 export type Entry = typeof Entry.Type
+
+/** A ledger read that failed: why, and whether the ledger answered that the checkout is in no project. */
+export interface Unread {
+  readonly reason: string
+  readonly noProject?: boolean
+}
+
+/** What an entry says of the ledger read it was written after: nothing when it read, else why not (`noProject` or `ledgerUnread`). */
+export const ledgerFieldsOf = (read: Result.Result<unknown, Unread>): Pick<Entry, "ledgerUnread" | "noProject"> =>
+  Result.match(read, {
+    onSuccess: () => ({}),
+    onFailure: (unread) => Bool.match(unread.noProject === true, { onTrue: () => ({ noProject: unread.reason }), onFalse: () => ({ ledgerUnread: unread.reason }) }),
+  })
+
+/** A root that started a step, as the ledger holds it now (ledger-store.ts `StepRoot`). */
+export interface Stepped {
+  readonly sessionID: string
+  readonly at: number
+}
+
+/** One entry as the index's RPC answers it: what it vouches for, and whether its record changed since (`fresh`). */
+export interface Answered {
+  readonly location: string
+  readonly sessions: ReadonlyArray<string>
+  readonly unread: ReadonlyArray<string>
+  readonly ledgerUnread?: string
+  readonly noProject?: string
+  readonly at: number
+  readonly fresh: boolean
+}
+
+/**
+ * The index's answer: every entry, and the roots that started a step as the ledger reads now (`steps`), or why it does
+ * not (`ledgerUnread`). The steps are read when the pass asks, never kept: a step is protected from the moment the
+ * ledger holds its row (its journal line, before the start's call returns), whatever entry was written when.
+ */
+export const answerOf = (entries: ReadonlyArray<Answered>, steps: Result.Result<ReadonlyArray<Stepped>, Unread>) => ({
+  entries,
+  ...Result.match(steps, { onSuccess: (roots) => ({ steps: roots.map((root) => root.sessionID) }), onFailure: (unread) => ({ steps: [], ledgerUnread: unread.reason }) }),
+  complete: true as const,
+  covers: { locations: entries.flatMap((entry) => Option.toArray(Option.liftPredicate(entry.location, () => entry.fresh))) },
+})
 
 /** The storage key of a location's entry. */
 export const keyOf = (location: string) => `${INDEX_PREFIX}${location}`

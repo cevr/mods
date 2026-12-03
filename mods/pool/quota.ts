@@ -34,8 +34,8 @@ export const UnreadAnswer = Schema.Struct({
 })
 export type UnreadAnswer = typeof UnreadAnswer.Type
 
-/** Whose sign-in a pool's logins are: Claude's (a placed pool) or Codex's (a ChatGPT pool the pool only paces). */
-export type SignInProvider = "Claude" | "Codex"
+/** Whose sign-in a pool's logins are: Claude's (a placed pool), Codex's (a ChatGPT pool the pool only paces) or OpenCode Go's (its key). */
+export type SignInProvider = "Claude" | "Codex" | "OpenCode Go"
 
 /**
  * What a dead sign-in asks of the owner, on `host`: the provider, the host and the command that renews it, never a
@@ -262,6 +262,12 @@ const UsageEvidence = Schema.Struct({ at: Schema.Finite, samples: Schema.Literal
  */
 export const TRACKED_WINDOWS = ["5h", "7d"] as const
 export type TrackedWindow = (typeof TRACKED_WINDOWS)[number]
+
+/**
+ * A calendar month's account-wide window (OpenCode Go's `monthly` limit). Not a TRACKED window: it holds a start at
+ * its own even line over the month before its reset (pace.ts), and at its limit through the reading's refusal.
+ */
+export const MONTH_WINDOW = "1mo"
 
 /**
  * A tracked window the provider's successful usage answer says this account
