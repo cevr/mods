@@ -5,7 +5,7 @@
 // restart cut short leaves sessions the next pass finds (a lost parent makes its child a root) and marks gone; and an
 // error on one tree is counted, never stops the pass.
 import { Boolean as Bool, Clock, Effect, Option } from "effect"
-import { chosen, cutoffOf, type Guard, guarded, ownGuards, type Preview, previewOf, type SessionFact, staleTrees, Summary, type Tree } from "./retention.ts"
+import { chosen, cutoffOf, type Guard, type Keep, keepOf, ownGuards, type Preview, previewOf, type SessionFact, staleTrees, Summary, type Tree } from "./retention.ts"
 import { RetentionHost, RetentionLedger } from "./service.ts"
 
 /** The named settings a pass runs on (cmd/memory/server.ts options). */
@@ -23,7 +23,7 @@ export interface Settings {
 /** How many stale trees a pass looks at for each one it may remove: protected ones do not hold the rest up for long. */
 export const LOOKS_PER_TREE = 4
 
-type Outcome = "removed" | "protected" | "failed"
+type Outcome = "removed" | "failed" | Keep
 
 /** A tree read again as the host has it now: still the same sessions, all quiet, none protected of itself. */
 const stillQuiet = (tree: Tree, now: ReadonlyArray<SessionFact>, cutoff: number): boolean =>
@@ -34,8 +34,8 @@ const stillQuiet = (tree: Tree, now: ReadonlyArray<SessionFact>, cutoff: number)
 const removeTree = Effect.fn("Retention.removeTree")(function* (tree: Tree, byID: ReadonlyMap<string, SessionFact>, settings: Settings, now: number) {
   const host = yield* RetentionHost
   const ledger = yield* RetentionLedger
-  const guards = yield* host.guards(tree)
-  if (guarded(tree, byID, guards)) return "protected" satisfies Outcome
+  const kept = keepOf(tree, byID, yield* host.guards(tree))
+  if (Option.isSome(kept)) return kept.value
   // Read again just before the remove: a session used or added since the list keeps its tree.
   if (!stillQuiet(tree, yield* host.tree(tree.root), cutoffOf(now, settings.days))) return "protected" satisfies Outcome
   yield* ledger.intend(tree, now)
@@ -67,7 +67,7 @@ export const pass = Effect.fn("Retention.pass")(function* (settings: Settings, h
   yield* settle(now)
   const stale = staleTrees(sessions, now, settings.days)
   const byID = new Map(sessions.map((session) => [session.id, session]))
-  const counts = { removedTrees: 0, removedSessions: 0, protectedTrees: 0, failed: 0, looked: 0 }
+  const counts = { removedTrees: 0, removedSessions: 0, protected: 0, incomplete: 0, projectNotOpen: 0, failed: 0, looked: 0 }
   for (const tree of stale) {
     if (counts.removedTrees >= settings.trees || counts.looked >= settings.trees * LOOKS_PER_TREE) break
     counts.looked += 1
@@ -78,14 +78,16 @@ export const pass = Effect.fn("Retention.pass")(function* (settings: Settings, h
       counts.removedTrees += 1
       counts.removedSessions += tree.ids.length
     }
-    if (outcome === "protected") counts.protectedTrees += 1
+    if (outcome === "protected") counts.protected += 1
+    if (outcome === "incomplete") counts.incomplete += 1
+    if (outcome === "project-not-open") counts.projectNotOpen += 1
     if (outcome === "failed") counts.failed += 1
   }
   return Option.some(
     Summary.Done({
       removedTrees: counts.removedTrees,
       removedSessions: counts.removedSessions,
-      protectedTrees: counts.protectedTrees,
+      kept: { protected: counts.protected, incomplete: counts.incomplete, projectNotOpen: counts.projectNotOpen },
       failed: counts.failed,
       waiting: stale.length - counts.looked,
     }),

@@ -41,9 +41,19 @@ export interface SessionFact {
   readonly archived: boolean
 }
 
-/** Why a session is kept whatever its age. `unread`: a source of markers could not be read for it. */
-export const GUARDS = ["running", "archived", "question", "wake", "latch", "queue", "commitment", "job", "unread"] as const
+/**
+ * Why a session is kept whatever its age. `unread`: a source of markers did not answer whole for it (failed, slow,
+ * not active, or not complete). `uncovered`: a source answered for a project other than the session's (a plugin copy
+ * in another location sees only its own project's record), so the session's own project has no answer here.
+ */
+export const GUARDS = ["running", "archived", "question", "wake", "latch", "queue", "commitment", "job", "unread", "uncovered"] as const
 export type Guard = (typeof GUARDS)[number]
+
+/** Why a stale tree is kept, as the pass line counts it: a marker or a session's own state, an incomplete answer, or no answer covering its project. */
+export type Keep = "protected" | "incomplete" | "project-not-open"
+
+/** The guards that say what a source could not tell, not what protects. */
+const BLIND: ReadonlyArray<Guard> = ["unread", "uncovered"]
 
 /** A tree: its root, every session in it, and its newest and oldest activity. */
 export interface Tree {
@@ -109,6 +119,16 @@ export const ownGuards = (session: SessionFact): ReadonlyArray<Guard> => {
   return own.flatMap(([guard, on]) => Option.toArray(Option.liftPredicate(guard, () => on)))
 }
 
+/**
+ * Why `tree` is kept, if it is: protected when a session of it is (of itself, or by a marker), else incomplete when a
+ * source did not answer whole for it, else project-not-open when no answer covered its project.
+ */
+export const keepOf = (tree: Tree, byID: ReadonlyMap<string, SessionFact>, guards: ReadonlyMap<string, ReadonlyArray<Guard>>): Option.Option<Keep> => {
+  const all = tree.ids.flatMap((id) => [...(guards.get(id) ?? []), ...Option.match(Option.fromNullishOr(byID.get(id)), { onNone: (): ReadonlyArray<Guard> => ["running"], onSome: ownGuards })])
+  const when = (keep: Keep, on: boolean): Option.Option<Keep> => Option.liftPredicate(keep, () => on)
+  return Option.firstSomeOf([when("protected", all.some((guard) => !BLIND.includes(guard))), when("incomplete", all.includes("unread")), when("project-not-open", all.includes("uncovered"))])
+}
+
 /** Whether any session of `tree` is protected, by itself or by the markers in `guards`. */
 export const guarded = (tree: Tree, byID: ReadonlyMap<string, SessionFact>, guards: ReadonlyMap<string, ReadonlyArray<Guard>>): boolean =>
   tree.ids.some((id) => (guards.get(id) ?? []).length > 0 || Option.match(Option.fromNullishOr(byID.get(id)), { onNone: () => true, onSome: (session) => ownGuards(session).length > 0 }))
@@ -126,7 +146,14 @@ export const chosen = (
 
 /** What one pass did, or that it was skipped while `busy` sessions ran. */
 export type Summary = Data.TaggedEnum<{
-  Done: { readonly removedTrees: number; readonly removedSessions: number; readonly protectedTrees: number; readonly failed: number; readonly waiting: number }
+  Done: {
+    readonly removedTrees: number
+    readonly removedSessions: number
+    /** Stale trees kept, by why (`Keep`). */
+    readonly kept: { readonly protected: number; readonly incomplete: number; readonly projectNotOpen: number }
+    readonly failed: number
+    readonly waiting: number
+  }
   Busy: { readonly busy: number }
 }>
 export const Summary = Data.taggedEnum<Summary>()
@@ -135,7 +162,7 @@ export const Summary = Data.taggedEnum<Summary>()
 export const summaryLine = Summary.$match({
   Busy: (summary) => `memory retention: skipped, ${summary.busy} sessions running`,
   Done: (summary) =>
-    `memory retention: removed ${summary.removedTrees} trees (${summary.removedSessions} sessions), ${summary.protectedTrees} protected, ${summary.failed} failed, ${summary.waiting} waiting`,
+    `memory retention: removed ${summary.removedTrees} trees (${summary.removedSessions} sessions), kept: protected ${summary.kept.protected}, incomplete ${summary.kept.incomplete}, project-not-open ${summary.kept.projectNotOpen}, ${summary.failed} failed, ${summary.waiting} waiting`,
 })
 
 /** What a dry run tells a root: what would go now, counts and dates only. */

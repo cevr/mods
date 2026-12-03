@@ -20,7 +20,7 @@ export const DAY_MS = 86_400_000
 const SECONDS_KEPT = 15
 /** About 60 KB of text per prompted root, under the index's 64 KB a column, so each one weighs on the file. */
 const FILLER = Arr.makeBy(6000, (i) => `word${i % 997}`).join(" ")
-const LINE = /memory retention: removed (\d+) trees \((\d+) sessions\), (\d+) protected, (\d+) failed, (\d+) waiting/g
+const LINE = /memory retention: removed (\d+) trees \((\d+) sessions\), kept: protected (\d+), incomplete (\d+), project-not-open (\d+), (\d+) failed, (\d+) waiting/g
 
 const Created = Schema.fromJsonString(Schema.Struct({ data: Schema.Struct({ id: Schema.String }) }))
 
@@ -112,7 +112,8 @@ export const afterShutdown = (logs: string) => {
   }
   return Math.max(0, ...[...new Set(late)].map((run) => late.filter((each) => each === run).length))
 }
-export const linesOf = (logs: string) => [...logs.matchAll(LINE)].map((match) => match.slice(1, 6).map(Number))
+/** Each pass line's counts: removed trees, removed sessions, kept protected, kept incomplete, kept project-not-open, failed, waiting. */
+export const linesOf = (logs: string) => [...logs.matchAll(LINE)].map((match) => match.slice(1, 8).map(Number))
 
 export const sessionRetention: Scenario = {
   name: "session-retention",
@@ -223,7 +224,7 @@ export const sessionRetention: Scenario = {
         [gone.held, "after the restart the next server removed the rest: every old session is gone"],
         [stayed.every(Boolean), `a root active yesterday and its 31-day-old child, the root with an open question and the new root stay (${stayed.join(", ")})`],
         [
-          rows.length > 0 && sum(rows, 0) === 4 && sum(rows, 1) === 6 && sum(rows, 3) === 0 && allLines.every((line) => new RegExp(LINE.source).test(line) || line.startsWith("memory retention: skipped")),
+          rows.length > 0 && sum(rows, 0) === 4 && sum(rows, 1) === 6 && sum(rows, 5) === 0 && allLines.every((line) => new RegExp(LINE.source).test(line) || line.startsWith("memory retention: skipped")),
           `every pass logged one summary line of counts: 4 trees, 6 sessions, 0 failed over ${rows.length} passes (${allLines.slice(0, 3).join(" | ")})`,
         ],
         [recalled.startsWith("ERR") && recalled.includes("removed by retention on"), `a read of a removed session says retention removed it (${recalled.slice(0, 200)})`],

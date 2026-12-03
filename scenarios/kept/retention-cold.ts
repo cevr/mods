@@ -67,6 +67,7 @@ export const retentionCold: Scenario = {
       [promised.includes("keep-probe-1"), `the project's root holds an open commitment (${promised.slice(0, 160)})`],
       [after.length === RESTARTS && after.every((found) => found[0] === true), `the 40-day-old commitment root stayed through ${after.filter((found) => found[0] === true).length} of ${RESTARTS} cold starts`],
       [after.some((found) => found[1] === false), `the home's own quiet root went, so passes removed what their answers cover (${linesOf(logs).length} pass lines)`],
+      [linesOf(logs).some((row) => (row[4] ?? 0) > 0), `the pass lines count the commitment tree as kept project-not-open (${linesOf(logs).filter((row) => (row[4] ?? 0) > 0).length} lines)`],
     ])
   }),
 }

@@ -23,7 +23,7 @@
 // session id itself, and keeps its own copy of each neighbour's RPC definition.
 import type { Plugin } from "@opencode/plugin/effect"
 import type { SessionID as HostSessionID } from "@opencode/schema/session-id"
-import { Array as Arr, DateTime, Record as Rec, type Duration, Effect, Layer, Match, Option, Schema } from "effect"
+import { Array as Arr, Boolean as Bool, DateTime, Record as Rec, type Duration, Effect, Layer, Match, Option, Schema } from "effect"
 import type { Guard, SessionFact, Tree } from "../retention.ts"
 import { RetentionHost, RetentionHostFailed } from "../service.ts"
 
@@ -31,6 +31,8 @@ import { RetentionHost, RetentionHostFailed } from "../service.ts"
 export interface SessionRecord {
   readonly id: string
   readonly parentID?: string
+  /** The location the session was opened in: its project, as a source's `covers` names one. */
+  readonly location: { readonly directory: string }
   readonly time: {
     readonly created: DateTime.Utc
     readonly updated: DateTime.Utc
@@ -63,6 +65,8 @@ export interface Host<C> {
 export interface Ask {
   readonly sessionIDs: ReadonlyArray<string>
   readonly sessionID: string
+  /** The locations of `sessionIDs`: an answer must cover each. */
+  readonly locations: ReadonlyArray<string>
 }
 
 interface Field {
@@ -93,7 +97,15 @@ export const PLUGINS = { wake: WAKES.id, questions: QUESTIONS.id, queue: QUEUE.i
  * lost-now.ts `LostAnswer`). An answer without it (a neighbour starting, failing inside, or older than this rule) does
  * not decode, so it guards every session of the tree: no source is ever read as "nothing protects" on its word alone.
  */
-const COMPLETE = { complete: Schema.Literal(true) }
+/**
+ * What an answer covers (`covers`): "host", every session of this host (a store kept once per host: the plugin
+ * storage, a state dir), or one location, the project of the plugin copy that answered (orchestrate's record, units
+ * and lanes are its checkout's). An answer covers a session only when it is "host" or names the session's location;
+ * one that does not cover a session says nothing of it, so the session is kept as `uncovered` (its project is not
+ * open here). An answer that does not say what it covers does not decode.
+ */
+const Covers = Schema.Union([Schema.Literal("host"), Schema.Struct({ location: Schema.String })])
+const COMPLETE = { complete: Schema.Literal(true), covers: Covers }
 const Pending = Schema.Struct({ entries: Schema.Array(Schema.Struct({ kind: Schema.String, sessionID: Schema.String, child: Schema.optional(Schema.String) })), ...COMPLETE })
 const Jobs = Schema.Struct({ jobs: Schema.Array(Schema.Struct({ sessionID: Schema.String, state: Schema.String })), ...COMPLETE })
 const Asked = Schema.Struct({ sessionID: Schema.String, to: Schema.optional(Schema.String) })
@@ -114,20 +126,39 @@ type Marks = ReadonlyArray<readonly [string, Guard]>
 export interface Source {
   /** The plugin that answers it, by id: while that plugin is not active the source guards every session. */
   readonly plugin: string
-  /** Its asks for one tree. */
-  readonly asks: (tree: Pick<Tree, "root" | "ids">) => ReadonlyArray<Ask>
+  /** Its asks for one tree, each session's location known. */
+  readonly asks: (tree: Pick<Tree, "root" | "ids">, where: ReadonlyMap<string, string>) => ReadonlyArray<Ask>
   /** The guards one ask's answer (`call`) gives, decoded; fails with the call, or on an answer that does not decode (`complete` missing included). */
   readonly marks: (call: Effect.Effect<unknown, unknown>, ask: Ask) => Effect.Effect<Marks, unknown>
 }
 
-const sourceOf = <S extends Schema.Codec<unknown, unknown>>(plugin: string, answer: S, asks: Source["asks"], marks: (answer: S["Type"], ask: Ask) => Marks): Source => ({
+/** Whether `covers` covers every one of `locations`. */
+const covering = (covers: typeof Covers.Type, locations: ReadonlyArray<string>) =>
+  Match.value(covers).pipe(
+    Match.when("host", () => true),
+    Match.orElse((one) => locations.every((location) => location === one.location)),
+  )
+
+const sourceOf = <S extends Schema.Codec<{ readonly covers: typeof Covers.Type }, unknown>>(plugin: string, answer: S, asks: Source["asks"], marks: (answer: S["Type"], ask: Ask) => Marks): Source => ({
   plugin,
   asks,
-  marks: (call, ask) => call.pipe(Effect.flatMap(Schema.decodeUnknownEffect(answer)), Effect.map((decoded) => marks(decoded, ask))),
+  marks: (call, ask) =>
+    call.pipe(
+      Effect.flatMap(Schema.decodeUnknownEffect(answer)),
+      Effect.map((decoded) =>
+        Bool.match(covering(decoded.covers, ask.locations), {
+          onTrue: () => marks(decoded, ask),
+          onFalse: (): Marks => ask.sessionIDs.map((id) => [id, "uncovered"] as const),
+        }),
+      ),
+    ),
 })
-const wholeTree: Source["asks"] = (tree) => [{ sessionIDs: tree.ids, sessionID: tree.root }]
-const eachSession: Source["asks"] = (tree) => tree.ids.map((id) => ({ sessionIDs: [id], sessionID: id }))
-const rootOnly: Source["asks"] = (tree) => [{ sessionIDs: [tree.root], sessionID: tree.root }]
+/** Each session's location, by id. */
+type Where = ReadonlyMap<string, string>
+const at = (where: Where, ids: ReadonlyArray<string>) => ids.flatMap((id) => Option.toArray(Option.fromNullishOr(where.get(id))))
+const wholeTree: Source["asks"] = (tree, where) => [{ sessionIDs: tree.ids, sessionID: tree.root, locations: at(where, tree.ids) }]
+const eachSession: Source["asks"] = (tree, where) => tree.ids.map((id) => ({ sessionIDs: [id], sessionID: id, locations: at(where, [id]) }))
+const rootOnly: Source["asks"] = (tree, where) => [{ sessionIDs: [tree.root], sessionID: tree.root, locations: at(where, [tree.root]) }]
 const also = (id: Option.Option<string>, guard: Guard): Marks => Option.toArray(Option.map(id, (named) => [named, guard] as const))
 
 /**
@@ -203,13 +234,13 @@ export const layer = <C>(host: Host<C>, callTimeout: Duration.Input = CALL_TIMEO
    * time with an answer that decodes, `complete: true` included. A plugin still loading after a start, one that failed,
    * a slow, failing or incomplete answer: each keeps the tree.
    */
-  const marksOf = (active: ReadonlyArray<string>, name: SourceName, tree: Pick<Tree, "root" | "ids">) => {
+  const marksOf = (active: ReadonlyArray<string>, name: SourceName, tree: Pick<Tree, "root" | "ids">, where: Where) => {
     const source = SOURCES[name]
     return Option.match(Option.liftPredicate(source.plugin, (id) => active.includes(id)), {
       onNone: () => Effect.succeed(unread(tree)),
       onSome: () =>
         Effect.map(
-          Effect.forEach(source.asks(tree), (ask) => source.marks(cut(host.ask(name, ask)), ask).pipe(Effect.catchCause(() => Effect.succeed(unread(tree)))), {
+          Effect.forEach(source.asks(tree, where), (ask) => source.marks(cut(host.ask(name, ask)), ask).pipe(Effect.catchCause(() => Effect.succeed(unread(tree)))), {
             concurrency: 4,
           }),
           (each) => each.flat(),
@@ -221,7 +252,11 @@ export const layer = <C>(host: Host<C>, callTimeout: Duration.Input = CALL_TIMEO
     Effect.gen(function* () {
       const active = yield* cut(host.plugins).pipe(Effect.option)
       if (Option.isNone(active)) return unread(tree)
-      const parts = yield* Effect.forEach(SOURCE_NAMES, (name) => marksOf(active.value, name, tree), { concurrency: 2 })
+      // Each session's location, read now: an answer counts for a session only when it covers that location.
+      const where = yield* Effect.forEach(tree.ids, (id) => Effect.map(cut(host.get(id)), (found) => [id, found.location.directory] as const), { concurrency: 4 }).pipe(Effect.option)
+      if (Option.isNone(where)) return unread(tree)
+      const located = new Map(where.value)
+      const parts = yield* Effect.forEach(SOURCE_NAMES, (name) => marksOf(active.value, name, tree, located), { concurrency: 2 })
       return parts.flat()
     }).pipe(
       Effect.map((marks): ReadonlyMap<string, ReadonlyArray<Guard>> => {
