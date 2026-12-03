@@ -239,22 +239,34 @@ export const make = (
             )
         // Every request of a session offers its frozen description in place of the live one, and
         // the direct tools its first request offered: a direct tool that joined since is dropped.
+        // The request that finds a change carries its notice too, last, after the conversation (the
+        // prompt cache keeps the front): the message announced above reaches only the next step, so
+        // without this a session's first request after a restart or an install that changed its tools
+        // would not know of them, and a turn the model answers in one step would never be told.
         const freeze = (event: { readonly sessionID: SessionID; readonly tools: Record<string, { description: string }> }) =>
-          Effect.suspend(() => {
-            const offered = event.tools.kernel
-            if (offered === undefined) return Effect.void
-            const direct = options.direct.filter((name) => Object.hasOwn(event.tools, name))
-            return catalogs.offer(event.sessionID, offered.description, direct).pipe(
-              Effect.flatMap((offer) => {
-                offered.description = offer.description
-                for (const name of direct) if (!offer.direct?.includes(name)) delete event.tools[name]
-                return offer.change === undefined ? Effect.void : Effect.asVoid(Effect.forkIn(announce(event.sessionID, offer.change), scope))
-              }),
-            )
-          })
-        yield* ctx.session.hook("context", freeze)
-        yield* ctx.session.hook("compaction", freeze)
-        yield* ctx.session.hook("generate", freeze)
+          Effect.suspend(() =>
+            Option.match(Option.fromUndefinedOr(event.tools.kernel), {
+              onNone: () => Effect.succeedNone,
+              onSome: (offered) => {
+                const direct = options.direct.filter((name) => Object.hasOwn(event.tools, name))
+                return catalogs.offer(event.sessionID, offered.description, direct).pipe(
+                  Effect.flatMap((offer) => {
+                    offered.description = offer.description
+                    const kept = Option.getOrElse(Option.fromUndefinedOr(offer.direct), (): ReadonlyArray<string> => [])
+                    for (const name of direct) if (!kept.includes(name)) delete event.tools[name]
+                    return Option.match(Option.fromUndefinedOr(offer.change), {
+                      onNone: () => Effect.succeedNone,
+                      onSome: (change) => Effect.as(Effect.forkIn(announce(event.sessionID, change), scope), Option.some(change)),
+                    })
+                  }),
+                )
+              },
+            }),
+          )
+        const notice = (change: Frozen.Change) => ({ role: "user" as const, content: [{ type: "text" as const, text: Frozen.notice(change) }] })
+        yield* ctx.session.hook("context", (event) => Effect.map(freeze(event), Option.map((change) => event.messages.push(notice(change)))))
+        yield* ctx.session.hook("compaction", (event) => Effect.asVoid(freeze(event)))
+        yield* ctx.session.hook("generate", (event) => Effect.map(freeze(event), Option.map((change) => event.messages.push(notice(change)))))
       }
 
       // Each session's last hour in cells, for the status pane and orchestrate status. An input that is not one
