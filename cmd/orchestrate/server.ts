@@ -46,6 +46,8 @@
  * - `now`: a fixed time (ISO 8601) for the Sabbath clock, for tests.
  * - `place`: `{ name, lat, lon, timeZone }` for the Sabbath, default Knowlton, QC.
  * - `fullAgent`: true lets an untyped or general call run as asked.
+ * - `indexTrigger`: test only; registers the retention index's trigger (mods/orchestrate/retention-index.ts `TRIGGER`):
+ *   the location's entry written on request. Default off.
  * - `codex`: `{ providers, script }`, the providers whose new subagents the
  *   Codex account's pace admits (default `["openai"]`) and the script run
  *   with `--codex --admit` (default the orchestrate skill's `budget.ts`, the
@@ -292,6 +294,7 @@ export const Options = Schema.Struct({
   now: Schema.optional(Instant),
   place: Place.pipe(withDefault<Place>(KNOWLTON)),
   fullAgent: Schema.Boolean.pipe(withDefault(false)),
+  indexTrigger: Schema.optional(Schema.Boolean),
   codex: Schema.Union([Schema.Literal(false), Codex]).pipe(withDefault<false | typeof Codex.Type>(CODEX_DEFAULT)),
   unitLog: Schema.String.pipe(withDefault(UNIT_LOG)),
   skill: Schema.String.pipe(withDefault(SKILL_DIR)),
@@ -1401,6 +1404,9 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never>(
       yield* Effect.forkScoped(
         Effect.forever(Effect.flatMap(publishIndex, (read) => Effect.sleep(Bool.match(read, { onTrue: () => RetentionIndex.REWRITE_EVERY, onFalse: () => RetentionIndex.REREAD_EVERY })))),
       )
+      // Test only (`indexTrigger`): the entry written on request, answered with whether the ledger read, so a scenario
+      // fires the rewrite it needs instead of waiting out REWRITE_EVERY or REREAD_EVERY.
+      if (options.indexTrigger === true) yield* ctx.rpc.register(RetentionIndex.TRIGGER, { publish: () => Effect.map(publishIndex, (read) => ({ read })) }).pipe(Effect.orDie)
       yield* ctx.rpc
         .register(RetentionIndex.INDEX, {
           index: () =>

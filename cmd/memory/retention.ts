@@ -25,6 +25,35 @@ export interface Closing {
 export const LEASE_PASSES = 3
 
 /**
+ * One pass as the loop runs it, under a lease holder of its own: its summary line logged (and answered) unless the
+ * server is closing; a failed pass is logged and answers none.
+ */
+export const passOf = (settings: Sweep.Settings, services: Services, closing: Closing) =>
+  Effect.gen(function* () {
+    const holder = `copy-${yield* Random.nextIntBetween(0, 2 ** 31)}`
+    // The line is written only while the server is not closing, checked just before: a pass that ends in the same
+    // moment as the signal (its neighbours' calls fail at once when the teardown starts) never logs after it.
+    const report = (summary: Retention.Summary) =>
+      Effect.flatMap(closing.now, (closed) => Effect.as(Effect.when(Effect.logInfo(Retention.summaryLine(summary)), Effect.succeed(!closed)), Option.liftPredicate(Retention.summaryLine(summary), () => !closed)))
+    return Sweep.pass(settings, holder).pipe(
+      Effect.flatMap(Option.match({ onNone: () => Effect.succeedNone, onSome: report })),
+      Effect.catchCause((cause) => Effect.as(Effect.logWarning("memory retention: the pass failed", { cause }), Option.none<string>())),
+      Effect.provideContext(services),
+    )
+  })
+
+/**
+ * The pass trigger, registered only with the test-only `retentionTrigger` option: `pass` runs one pass now (`passOf`)
+ * and answers its summary line (`""` when it logged none). A scenario fires the pass it needs and awaits its answer
+ * instead of waiting out a period.
+ */
+export const TRIGGER = {
+  id: "dotfiles-opencode.memory.retention",
+  methods: { pass: { input: { type: "object", properties: {}, required: [] }, output: { type: "object" } } },
+  events: {},
+} as const
+
+/**
  * The pass loop: after `startQuietMs`, one pass every `everyMs`, its summary logged; a failed pass is logged and the
  * next one runs. When `closing` completes (the server began to shut down: `stopped`, or its location's
  * `location.shutdown`) the loop ends at once: no pass starts, and one running stops after the remove it is in (each
@@ -33,15 +62,7 @@ export const LEASE_PASSES = 3
  */
 export const loop = (settings: Sweep.Settings, timing: { readonly everyMs: number; readonly startQuietMs: number }, services: Services, closing: Closing) =>
   Effect.gen(function* () {
-    const holder = `copy-${yield* Random.nextIntBetween(0, 2 ** 31)}`
-    // The line is written only while the server is not closing, checked just before: a pass that ends in the same
-    // moment as the signal (its neighbours' calls fail at once when the teardown starts) never logs after it.
-    const report = (summary: Retention.Summary) => Effect.flatMap(closing.now, (closed) => Effect.when(Effect.logInfo(Retention.summaryLine(summary)), Effect.succeed(!closed)))
-    const pass = Sweep.pass(settings, holder).pipe(
-      Effect.flatMap(Option.match({ onNone: () => Effect.void, onSome: (summary) => Effect.asVoid(report(summary)) })),
-      Effect.catchCause((cause) => Effect.logWarning("memory retention: the pass failed", { cause })),
-      Effect.provideContext(services),
-    )
+    const pass = Effect.asVoid(yield* passOf(settings, services, closing))
     // No pass in the quiet after a start (`START_QUIET_MS`), then one each period, until closing.
     const passes = Effect.andThen(Effect.sleep(Duration.millis(timing.startQuietMs)), Effect.forever(Effect.andThen(Effect.sleep(Duration.millis(timing.everyMs)), pass)))
     return yield* Effect.race(passes, closing.wait)
