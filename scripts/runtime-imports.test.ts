@@ -41,6 +41,8 @@ const rootPin = (name: string) => pinIn(manifestAt(ROOT), name)
  */
 const LINT_TOOL = [/^scripts\/effect-debt(-merge)?\.ts$/, /^(@[^/]+\/)?oxlint/]
 const NATIVE_PARSER = [/^(@[^/]+\/)?oxc-parser([@/]|$)/]
+/** The model checker (scripts/spec.ts, tests/spec-trace.ts): a dev tool, pinned as a devDependency; no product code runs it. */
+const MODEL_CHECKER = [/^everystate([@/]|$)/]
 /**
  * The fork's packages OpenCode does not hand a server plugin: it provides `effect` and
  * `@opencode/plugin` only, and any other `@opencode/*` resolves through the checkout's fork links
@@ -91,6 +93,12 @@ describe("runtime imports", () => {
   test("no scenario, and not bun run daily, reaches the lint tool or oxc-parser", () => {
     expect(SCENARIOS.length).toBeGreaterThan(0)
     expect([...SCENARIOS, "scripts/daily.ts"].flatMap((seed) => breaches(seed, [...LINT_TOOL, ...NATIVE_PARSER]))).toEqual([])
+  })
+
+  test("no plugin source or scenario reaches the model checker", () => {
+    expect(forbiddenAt("/nonexistent/loop-probe-x", "everystate", MODEL_CHECKER)).toBe(true)
+    expect(forbiddenAt("/nonexistent/loop-probe-x", "everystate/everystate.wasm", MODEL_CHECKER)).toBe(true)
+    expect([...PLUGINS, ...SCENARIOS].flatMap((seed) => breaches(seed, MODEL_CHECKER))).toEqual([])
   })
 
   test("no plugin source reaches the lint tool", () => {
