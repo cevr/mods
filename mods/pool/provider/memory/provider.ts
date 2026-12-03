@@ -1,0 +1,119 @@
+// A provider held in memory: accounts, the usage its backend answers, a backend
+// that fails, a limit answer of its own, resets when its data says so and a cap
+// on running launches when it is gated. The model's tests and the provider laws
+// run on it; it is also the smallest whole example of a provider's folder.
+import { Clock, Effect, Layer, Option, Queue, Stream } from "effect"
+import type { UnreadCause } from "../../quota.ts"
+import { type Account, type AccountId, ADMITTED, type Answer, type ClaimAnswer, LaunchAnswer, type LaunchAsk, type Limit, NO_RESETS, type Provider, spent, type Usage, UsageUnread, type Window } from "../domain.ts"
+import { type Observed, PoolProvider } from "../service.ts"
+
+/** What the memory provider's backend holds. A test changes it between calls. */
+export interface World {
+  readonly provider: Provider
+  /** The signed-in accounts, in sign-in order. */
+  readonly accounts: Map<AccountId, Account>
+  /** The windows the backend answers for each account. */
+  readonly windows: Map<AccountId, ReadonlyArray<Window>>
+  /** The backend's failure, while it has one. */
+  failing: Option.Option<UnreadCause>
+  /** The reset credits each account holds, and the request ids that claimed one. */
+  readonly credits: Map<AccountId, Set<string>>
+  readonly redeemed: Set<string>
+  /** The launches a gated provider lets run at once. */
+  readonly cap: number
+  /** The usages its responses carried. */
+  readonly carried: Queue.Queue<Observed>
+}
+
+/** The header the memory backend names a limit's end in (epoch ms). */
+export const RESET_HEADER = "x-memory-reset-at"
+/** How long the memory gate holds a launch past its cap. */
+export const CAP_HOLD_MS = 60_000
+
+export const world = (provider: Provider, cap = 2): Effect.Effect<World> =>
+  Effect.map(Queue.unbounded<Observed>(), (carried) => ({
+    provider,
+    accounts: new Map(),
+    windows: new Map(),
+    failing: Option.none(),
+    credits: new Map(),
+    redeemed: new Set(),
+    cap,
+    carried,
+  }))
+
+/** The limit a usage's spent windows are: until the latest of their resets, on the model when every spent window is one model's. */
+const limitOf = (windows: ReadonlyArray<Window>): Option.Option<Limit> =>
+  Option.map(Option.liftPredicate(windows, (all) => all.length > 0), (all) => {
+    const ends = all.flatMap((window) => Option.toArray(Option.fromUndefinedOr(window.resetsAt)))
+    const models = all.flatMap((window) => Option.toArray(Option.fromUndefinedOr(window.model)))
+    return {
+      kind: "usage-limit" as const,
+      ...Option.match(Option.liftPredicate(models, (named) => named.length === all.length), {
+        onNone: () => ({ scope: "account" as const }),
+        onSome: (named) => ({ scope: "model" as const, model: named[0] }),
+      }),
+      ...Option.match(Option.liftPredicate(ends, (known) => known.length > 0), { onNone: () => ({}), onSome: (known) => ({ until: Math.max(...known) }) }),
+    }
+  })
+
+const usageOf = (windows: ReadonlyArray<Window>, at: number): Usage => {
+  const usage: Usage = { at, windows }
+  return { ...usage, ...Option.match(limitOf(spent(usage)), { onNone: () => ({}), onSome: (limit) => ({ limit }) }) }
+}
+
+const header = (answer: Answer, name: string): Option.Option<string> =>
+  Option.flatMap(Option.liftPredicate(answer, (each) => each._tag === "Http"), (http) => http.header(name))
+
+const until = (text: Option.Option<string>): { readonly until?: number } =>
+  Option.match(Option.filter(Option.map(text, Number), Number.isFinite), { onNone: () => ({}), onSome: (at) => ({ until: at }) })
+
+/** The memory backend's own limit answers: a 429 naming its end in RESET_HEADER, a 401, or the line `limit until <epoch ms>`. */
+const answerLimit = (answer: Answer): Option.Option<Limit> => {
+  if (answer._tag === "Line")
+    return Option.map(Option.fromNullishOr(/^limit until (\d+)$/.exec(answer.text)), (found) => ({ kind: "usage-limit", scope: "account", until: Number(found[1]) }))
+  if (answer.status === 429) return Option.some({ kind: "usage-limit", scope: "account", ...until(header(answer, RESET_HEADER)) })
+  if (answer.status === 401) return Option.some({ kind: "unauthorized", scope: "account" })
+  return Option.none()
+}
+
+export const layer = (held: World) => {
+  const unread = (account: AccountId, cause: UnreadCause) => new UsageUnread({ provider: held.provider.id, account, cause })
+  const signedIn = (account: AccountId) => Option.filter(Option.fromUndefinedOr(held.accounts.get(account)), (known) => known.signIn !== true)
+
+  const usage = (account: AccountId): Effect.Effect<Usage, UsageUnread> =>
+    Effect.gen(function* () {
+      if (Option.isNone(signedIn(account))) return yield* unread(account, "signed-out")
+      if (Option.isSome(held.failing)) return yield* unread(account, held.failing.value)
+      const windows = Option.fromUndefinedOr(held.windows.get(account))
+      if (Option.isNone(windows)) return yield* unread(account, "unknown")
+      return usageOf(windows.value, yield* Clock.currentTimeMillis)
+    })
+
+  const claim = (input: { readonly account: AccountId; readonly creditID: string; readonly requestID: string }): ClaimAnswer => {
+    if (!held.provider.resets) return NO_RESETS
+    if (Option.isNone(signedIn(input.account))) return { outcome: "signed-out" }
+    if (held.redeemed.has(input.requestID)) return { outcome: "already-redeemed" }
+    const credits = Option.getOrElse(Option.fromUndefinedOr(held.credits.get(input.account)), () => new Set<string>())
+    if (!credits.delete(input.creditID)) return { outcome: "no-credit" }
+    held.redeemed.add(input.requestID)
+    held.windows.set(input.account, Option.getOrElse(Option.fromUndefinedOr(held.windows.get(input.account)), () => []).map((window) => ({ ...window, used: 0 })))
+    return { outcome: "reset" }
+  }
+
+  const gate = (ask: LaunchAsk): LaunchAnswer => {
+    if (!held.provider.admission.gated) return ADMITTED
+    if (ask.running >= held.cap) return LaunchAnswer.cases.Held.make({ retryAt: ask.now + CAP_HOLD_MS, cause: `${held.cap} launches already run` })
+    return ADMITTED
+  }
+
+  return Layer.succeed(PoolProvider, PoolProvider.of({
+    provider: held.provider,
+    accounts: () => Effect.sync(() => [...held.accounts.values()]),
+    usage,
+    observed: Stream.fromQueue(held.carried),
+    limitOf: (answer) => answerLimit(answer),
+    claim: (input) => Effect.sync(() => claim(input)),
+    gate: (ask) => Effect.sync(() => gate(ask)),
+  }))
+}
