@@ -42,7 +42,7 @@ describe.skipIf(!fork)("an idle orchestrator's TUI (OPENCODE_DEV)", () => {
       // The measured window is the idle orchestrator: three workers run, each its unit's row in the dock at the implement
       // stage with its model and time (the dock's unit rows since 0f2a4b46, in fixed columns since 0081943a and dd03feec),
       // and the dock counts the alarm.
-      expect(shown.split("\n").filter((line) => /^ *Fix module \d +◆──○──○  implement  gpt-sim-model +\d+s  /.test(line))).toHaveLength(3)
+      expect(shown.split("\n").filter((line) => /^ *Fix module \d +●──◆──○  implement  gpt-sim-model +\d+s  /.test(line))).toHaveLength(3)
       expect(shown).toContain("1 wake")
       measured("idle orchestrator paint sample has a full window", "> 9000 ms", ({ sample }) => sample(result.orchestrator.seconds * 1000))
       // With nothing running it paints next to nothing (on a loaded host a late frame of its start may land in the window);

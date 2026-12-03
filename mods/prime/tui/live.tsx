@@ -1,5 +1,5 @@
 // The dock's subagent list beneath the composer: one row per unit the route's
-// family works (../units.ts), its name, its track from new to landed, its stage,
+// family works (../units.ts), its name, its track (plan, implement, verify), its stage,
 // how many agents work it now, what its newest agent does and how long. A row
 // opens its newest agent's session on click and brightens under the pointer;
 // inside a subagent the unit of the one shown is marked. Landed and done units
@@ -242,7 +242,7 @@ function UnitRow(props: {
       Match.exhaustive,
     )
   const stateColor = (): RGBA => {
-    if (props.unit.stage === "landed") return theme().text.feedback.success.base
+    if (props.unit.landed) return theme().text.feedback.success.base
     return toneColor(toneOf(props.unit))
   }
   const updateColor = (): RGBA => {
@@ -263,7 +263,7 @@ function UnitRow(props: {
     )
   // A unit with no live agent is dimmed: its name muted, the rest faint.
   const color = (kind: UnitKind): RGBA => {
-    if (props.unit.active || props.unit.stage === "landed") return liveColor(kind)
+    if (props.unit.active || props.unit.landed) return liveColor(kind)
     if (kind === "name" || kind === "mark") return theme().text.muted
     return theme().text.faint
   }

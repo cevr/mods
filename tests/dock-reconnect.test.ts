@@ -409,7 +409,7 @@ describe.skipIf(!fork)("the dock after a service restart ends a subagent's turn"
     const { client, service, title, parent } = yield* parentOf("mixed")
     const showsBoth = (text: string, activity: string) =>
       !/^ Streaming child one +[●◆○]──/m.test(text) && text.includes("Subagent finished · Streaming child one") &&
-      text.split("\n").some((line) => /^ Streaming child two  ◆──○──○  implement /.test(line) && new RegExp(` \\d+s  ${activity}`).test(line)) &&
+      text.split("\n").some((line) => /^ Streaming child two  ●──◆──○  implement /.test(line) && new RegExp(` \\d+s  ${activity}`).test(line)) &&
       /◆ 1 subagent\b/.test(text) && !text.includes("Checking")
     yield* withTui("mixed-first", service, parent.id, (screen) => Effect.gen(function* () {
       yield* Effect.promise(() => until(screen, (text) => text.includes(title), (last) => `first TUI did not open the parent:\n${last}`, START_MS))

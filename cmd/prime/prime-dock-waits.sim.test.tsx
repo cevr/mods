@@ -54,10 +54,10 @@ seeded("a unit waiting on its worker says so, the worker sits under it on a bran
   Effect.gen(function* () {
     const rows = rowsOf(yield* play(seed))
     // Each row's time sits in its column before the status: `2s` on the virtual clock, right-aligned.
-    const parse = rows.findIndex((row) => /^parse    ◆──○──○  implement  gpt-sim-model +\d+s  waits on scan$/.test(row))
+    const parse = rows.findIndex((row) => /^parse    ●──◆──○  implement  gpt-sim-model +\d+s  waits on scan$/.test(row))
     expect(parse, rows.join("\n")).toBeGreaterThanOrEqual(0)
-    expect(rows[parse + 1]).toMatch(/^└─ scan  ◆──○──○  implement  gpt-sim-model +\d+s  working on scan$/)
-    expect(rows.filter((row) => /^pool     ◆──○──○  implement  gpt-sim-model +\d+s  working on pool$/.test(row))).toHaveLength(1)
+    expect(rows[parse + 1]).toMatch(/^└─ scan  ●──◆──○  implement  gpt-sim-model +\d+s  working on scan$/)
+    expect(rows.filter((row) => /^pool     ●──◆──○  implement  gpt-sim-model +\d+s  working on pool$/.test(row))).toHaveLength(1)
     expect(rows).toHaveLength(3)
   }),
 )

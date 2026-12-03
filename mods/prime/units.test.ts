@@ -25,23 +25,25 @@ describe("a unit's stage", () => {
     row("d", "implementor", "old r1 (lane: /w/.work/mods/old)", "done", { ended: NOW - 7_200_000 }),
     row("e", "worker", "sweep r1", "done", { ended: NOW - 60_000 }),
     row("f", "implementor", "parked r1 (lane: /w/.work/mods/parked)", "done", { ended: NOW - 30_000 }),
+    row("g", "general", "planner spec r1 (lane: /w/.work/mods/spec)", "working", { since: NOW - 2_000 }),
   ]
   const units = unitsOf(rows, [{ path: "/w/.work/mods/old/", at: NOW - 3_600_000 }], NOW)
 
-  test("implement while implementors work it, counted; verify while a verifier does; landed once its lane landed; ended with no lane, done; ended with one, its last stage", () => {
-    expect(units.map((unit) => [unit.name, unit.stage, unit.done, unit.working, unit.active, unit.id])).toEqual([
-      ["parked", "implement", false, 0, false, "f"],
-      ["sweep", "implement", true, 0, false, "e"],
-      ["old", "landed", false, 0, false, "d"],
-      ["batch-7", "verify", false, 1, true, "c"],
-      ["dock-routes", "implement", false, 2, true, "a"],
+  test("plan while a planner works it; implement while implementors do, counted; verify while a verifier does; landed once its lane landed, at its last stage; ended with no lane, done; ended with one, its last stage", () => {
+    expect(units.map((unit) => [unit.name, unit.stage, unit.landed, unit.done, unit.working, unit.active, unit.id])).toEqual([
+      ["spec", "plan", false, false, 1, true, "g"],
+      ["parked", "implement", false, false, 0, false, "f"],
+      ["sweep", "implement", false, true, 0, false, "e"],
+      ["old", "implement", true, false, 0, false, "d"],
+      ["batch-7", "verify", false, false, 1, true, "c"],
+      ["dock-routes", "implement", false, false, 2, true, "a"],
     ])
-    expect(units.map((unit) => Option.getOrUndefined(unit.age))).toEqual([30_000, 60_000, 3_600_000, 1_000, 60_000])
+    expect(units.map((unit) => Option.getOrUndefined(unit.age))).toEqual([2_000, 30_000, 60_000, 3_600_000, 1_000, 60_000])
   })
 
   test("only units with a live agent show; the landed, done and ended unlanded ones only when asked", () => {
-    expect(shownUnits(units, false).map((unit) => unit.name)).toEqual(["batch-7", "dock-routes"])
-    expect(shownUnits(units, true)).toHaveLength(5)
+    expect(shownUnits(units, false).map((unit) => unit.name)).toEqual(["spec", "batch-7", "dock-routes"])
+    expect(shownUnits(units, true)).toHaveLength(6)
   })
 
   test("newest first by when they first started, whatever they do: no activity, state or status moves a row, and a new one comes first", () => {
@@ -77,23 +79,25 @@ describe("a unit's stage", () => {
     expect(windowed(shownUnits(dock, true), 0).rows.map((unit) => unit.name).slice(0, 4)).toEqual(["live-d", "live-c", "live-b", "live-a"])
   })
 
-  test("a done unit's row: its last mark filled, the word done", () => {
-    const sweep = units[1]!
-    expect(textOf(unitLine(sweep, 80, unitColumns([sweep], 80), Option.none()))).toBe("sweep  ●──○──○  done       1m 00s  e says")
+  test("a done unit's row: its marks through its stage filled, the word done; a landed one's: every mark filled, the word landed", () => {
+    const [sweep, old] = [units[2]!, units[3]!]
+    expect(textOf(unitLine(sweep, 80, unitColumns([sweep], 80), Option.none()))).toBe("sweep  ●──●──○  done       1m 00s  e says")
+    expect(textOf(unitLine(old, 80, unitColumns([old], 80), Option.none()))).toBe("old  ●──●──●  landed     1h 00m  d says")
   })
 })
 
 describe("a unit's row", () => {
-  const unit = (name: string, stage: Unit["stage"], working: number, update: string): Unit => ({ name, id: name, ids: [name], stage, active: true, done: false, working, update, state: "working", age: Option.some(90_000), wait: Option.none(), parent: Option.none(), branch: "", model: "", effort: "" })
-  const units = [unit("dock-routes", "implement", 2, "running bun test"), unit("batch-7", "verify", 1, "editing"), unit("old", "landed", 0, "12 steps")]
+  const unit = (name: string, stage: Unit["stage"], working: number, update: string, landed = false): Unit => ({ name, id: name, ids: [name], stage, landed, active: true, done: false, working, update, state: "working", age: Option.some(90_000), wait: Option.none(), parent: Option.none(), branch: "", model: "", effort: "" })
+  const units = [unit("dock-routes", "implement", 2, "running bun test"), unit("batch-7", "verify", 1, "editing"), unit("old", "verify", 0, "12 steps", true), unit("spec", "plan", 1, "reading the spec")]
   const cols = unitColumns(units, 80)
   const lines = units.map((each) => textOf(unitLine(each, 80, cols, Option.none())))
 
   test("its name, a track whose marks share columns row to row with its stage's a diamond, its stage, the agents at it, then what it does and how long", () => {
     expect(lines).toEqual([
-      "dock-routes  ◆──○──○  implement ×2  1m 30s  running bun test",
-      "batch-7      ●──◆──○  verify        1m 30s  editing",
-      "old          ●──●──◆  landed        1m 30s  12 steps",
+      "dock-routes  ●──◆──○  implement ×2  1m 30s  running bun test",
+      "batch-7      ●──●──◆  verify        1m 30s  editing",
+      "old          ●──●──●  landed        1m 30s  12 steps",
+      "spec         ◆──○──○  plan          1m 30s  reading the spec",
     ])
     // Each stage's mark sits in the same column on every row, on the rail, one cell wide.
     const track = 13
@@ -101,13 +105,46 @@ describe("a unit's row", () => {
       expect([0, 3, 6].map((at) => line[track + at]).join("")).toMatch(/^[●◆○]{3}$/)
       expect(line.slice(track, track + TRACK_WIDTH).replace(/[●◆○]/g, "").split("")).toEqual(Array(4).fill("─"))
     })
-    expect(lines.map((line) => line.indexOf(MARKS.now))).toEqual([track, track + 3, track + 6])
+    expect(lines.map((line) => line.indexOf(MARKS.now))).toEqual([track + 3, track + 6, -1, track])
   })
 
   test("narrower, the track drops first, then the update, then the name gives up its width; a subagent's view leads with the mark column", () => {
     expect(textOf(unitLine(units[0]!, 44, unitColumns(units, 44), Option.none()))).toBe("dock-ro…  implement ×2  1m 30s  running bun…")
     expect(textOf(unitLine(units[0]!, 30, unitColumns(units, 30), Option.none()))).toBe("dock-ro…  implement ×2  1m 30s")
-    expect(textOf(unitLine(units[1]!, 80, unitColumns(units, 78), Option.some(true)))).toMatch(/^› batch-7 {6}●──◆──○/)
+    expect(textOf(unitLine(units[1]!, 80, unitColumns(units, 78), Option.some(true)))).toMatch(/^› batch-7 {6}●──●──◆ {2}verify/)
+  })
+})
+
+describe("a unit's track", () => {
+  // Every set of rows of 1 to 8 agents (any role, state, unit, lane, land), drawn from a fixed seed, 300 times.
+  const ROLES = ["planner", "implementor", "verifier", "worker", "general"] as const
+  const STATES: ReadonlyArray<Row["state"]> = ["working", "waiting", "blocked", "latched", "done", "failed", "unknown"]
+  let seed = 11
+  const next = (below: number) => {
+    seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648
+    return seed % below
+  }
+  const sets = Array.from({ length: 300 }, () => {
+    const rows = Array.from({ length: 1 + next(8) }, (_, at) => {
+      const name = `u${next(4)}`
+      const role = ROLES[next(ROLES.length)]!
+      const lane = [` (lane: /w/${name})`, ""][next(2)]!
+      return row(`r${at}`, role, `${role} ${name} r1${lane}`, STATES[next(STATES.length)]!, { since: NOW - next(600_000), ended: NOW - next(600_000) })
+    })
+    const lands = Array.from({ length: next(3) }, () => ({ path: `/w/u${next(4)}`, at: NOW - next(300_000) }))
+    return unitsOf(rows, lands, NOW)
+  })
+
+  test("has exactly three marks, at most one diamond, every mark before it done and every one after it open; a landed one all done", () => {
+    for (const units of sets) {
+      const cols = unitColumns(units, 120)
+      for (const unit of units) {
+        const marks = textOf(unitLine(unit, 120, cols, Option.none())).replace(/[^●◆○]/g, "")
+        expect(marks).toHaveLength(3)
+        expect(marks).toMatch(/^●*(◆○*)?$|^●*○*$/)
+        if (unit.landed) expect(marks).toBe("●●●")
+      }
+    }
   })
 })
 
@@ -134,12 +171,12 @@ describe("what a row waits on, and how the rows relate", () => {
         row("f", "implementor", lane("asks"), "blocked", { since: NOW - 60_000, wait: { on: "you", what: "Which lane?" } }),
       ]),
     ).toEqual([
-      "asks     ◆──○──○  implement  1m 00s  waits on you: Which lane?",
-      "tests    ◆──○──○  implement  3m 00s  waits on its shell",
-      "signin   ◆──○──○  implement  1m 00s  held: sign-in",
-      "sabbath  ◆──○──○  implement  1m 00s  held: Sabbath",
-      "held     ◆──○──○  implement  1m 00s  held: rate limit until 14:20",
-      "parser   ◆──○──○  implement  2m 00s  editing src/parse.ts",
+      "asks     ●──◆──○  implement  1m 00s  waits on you: Which lane?",
+      "tests    ●──◆──○  implement  3m 00s  waits on its shell",
+      "signin   ●──◆──○  implement  1m 00s  held: sign-in",
+      "sabbath  ●──◆──○  implement  1m 00s  held: Sabbath",
+      "held     ●──◆──○  implement  1m 00s  held: rate limit until 14:20",
+      "parser   ●──◆──○  implement  2m 00s  editing src/parse.ts",
     ])
   })
 
@@ -151,9 +188,9 @@ describe("what a row waits on, and how the rows relate", () => {
         worker("t", "probe", "s", "waiting", { wait: { on: "shell" } }),
       ]),
     ).toEqual([
-      "parser       ◆──○──○  implement  5m 00s  waits on scan",
-      "└─ scan      ◆──○──○  implement  3m 00s  reading units.ts",
-      "   └─ probe  ◆──○──○  implement  3m 00s  waits on its shell",
+      "parser       ●──◆──○  implement  5m 00s  waits on scan",
+      "└─ scan      ●──◆──○  implement  3m 00s  reading units.ts",
+      "   └─ probe  ●──◆──○  implement  3m 00s  waits on its shell",
     ])
   })
 
@@ -181,15 +218,15 @@ describe("what a row waits on, and how the rows relate", () => {
         100,
       ),
     ).toEqual([
-      "handle-cleanup    ◆──○──○  implement     10m  waits on you: Drop the old handles?",
-      "├─ wake-scan      ◆──○──○  implement  2m 00s  held: rate limit until 14:20",
-      "└─ kernel-scan    ◆──○──○  implement  5m 00s  editing mods/kernel/handles.ts",
-      "pool-hold         ◆──○──○  implement     12m  running bun test mods/pool",
-      "└─ pool-census    ◆──○──○  implement  6m 40s  waits on pool-probe",
-      "   └─ pool-probe  ◆──○──○  implement  1m 30s  reading limits",
-      "dock-waits        ◆──○──○  implement  5m 00s  waits on scan-rows",
-      "├─ probe-tree     ◆──○──○  implement  4m 00s  waits on its shell",
-      "└─ scan-rows      ◆──○──○  implement  1m 00s  reading mods/prime/units.ts",
+      "handle-cleanup    ●──◆──○  implement     10m  waits on you: Drop the old handles?",
+      "├─ wake-scan      ●──◆──○  implement  2m 00s  held: rate limit until 14:20",
+      "└─ kernel-scan    ●──◆──○  implement  5m 00s  editing mods/kernel/handles.ts",
+      "pool-hold         ●──◆──○  implement     12m  running bun test mods/pool",
+      "└─ pool-census    ●──◆──○  implement  6m 40s  waits on pool-probe",
+      "   └─ pool-probe  ●──◆──○  implement  1m 30s  reading limits",
+      "dock-waits        ●──◆──○  implement  5m 00s  waits on scan-rows",
+      "├─ probe-tree     ●──◆──○  implement  4m 00s  waits on its shell",
+      "└─ scan-rows      ●──◆──○  implement  1m 00s  reading mods/prime/units.ts",
     ])
   })
 
@@ -202,8 +239,8 @@ describe("what a row waits on, and how the rows relate", () => {
         ],
         100,
       ),
-    ).toEqual(["ledger-one        ◆──○──○  implement  2m 00s  waits on ledger-survey", "└─ ledger-survey  ◆──○──○  implement  2m 00s  held: Sabbath until Sat 17:12"])
-    expect(drawn([working("dw", "dock-waits", "editing mods/prime/units.ts", { since: NOW - 754_000 })], 100)).toEqual(["dock-waits  ◆──○──○  implement     12m  editing mods/prime/units.ts"])
+    ).toEqual(["ledger-one        ●──◆──○  implement  2m 00s  waits on ledger-survey", "└─ ledger-survey  ●──◆──○  implement  2m 00s  held: Sabbath until Sat 17:12"])
+    expect(drawn([working("dw", "dock-waits", "editing mods/prime/units.ts", { since: NOW - 754_000 })], 100)).toEqual(["dock-waits  ●──◆──○  implement     12m  editing mods/prime/units.ts"])
   })
 
   test("its colour follows its state: working the accent, waiting dim, blocked on the owner the warning", () => {

@@ -4,13 +4,17 @@
 // through a journal line, whose torn line is skipped), starts again while the fault lasts and keeps more; once the
 // fault clears, the next start lands them all: the store's rows are what ran, in the order it ran, none doubled. A
 // journal that cannot be written loses the kept writes at a stop and says so, never "kept". Past the cap the oldest
-// are dropped: one line at the first drop, one count when the ledger takes writes again, one status cause.
+// are dropped: one line at the first drop, one count when the ledger takes writes again, one status cause. Each
+// fault-and-stop run is also a behaviour of the journal's spec (mods/orchestrate/LedgerJournal.tla, tests/spec-trace.ts).
+// @reads mods/orchestrate/LedgerJournal.tla mods/orchestrate/LedgerJournal.conform.cfg
 import { describe, expect, test } from "bun:test"
-import { Effect, Fiber, FileSystem, Option, Path, Ref, Schedule, Stream } from "effect"
+import { Effect, Fiber, FileSystem, Option, Path, Ref, Schedule, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { platformTest } from "../../../sim-tui/effect-test.ts"
 import { hangGuard } from "../../../tests/hang-guard.ts"
 import { checkoutAt, LEDGER_BINARY, ledgerKnowsProjects, ledgerProject, projectRemote } from "../../../tests/ledger.ts"
+import { conformTo, journalTrace, type JournalStart } from "../../../tests/spec-trace.ts"
+import * as Ledger from "../ledger-store.ts"
 import * as LedgerJournal from "./ledger-journal.ts"
 
 const real = ledgerKnowsProjects(LEDGER_BINARY)
@@ -91,6 +95,7 @@ const play = (fault: Fault, stop: Stop, restarts: number) =>
     const binary = { "missing binary": MISSING, "read-only store": LEDGER_BINARY }[fault]
     const ran: Array<string> = []
     const said: Array<boolean> = []
+    const starts: Array<JournalStart> = []
     for (let n = 0; n < restarts; n++) {
       const ids = [`ses_${n}_a`, `ses_${n}_b`]
       ran.push(...ids)
@@ -99,12 +104,41 @@ const play = (fault: Fault, stop: Stop, restarts: number) =>
       said.push(lines.some((line) => line.includes(`orchestrate: ${ran.length} ${KEPT_LINE}`)))
       // Killed while it wrote a line: the journal ends in half of one.
       if (stop === "torn") yield* fs.writeFileString(journal, '{"k":"kept","id":"session:ses_torn:1:call","cwd":"', { flag: "a" })
+      starts.push({ ids, stop, journal: yield* fs.readFileString(journal).pipe(Effect.orElseSucceed(() => "")) })
     }
     if (fault === "read-only store") yield* writable
     yield* start([LEDGER_BINARY, store, journal, alpha], "until landed", () => Effect.map(rows, (now) => now.length >= ran.length))
     const bad = yield* fs.exists(`${journal}.bad`)
-    return { rows: yield* rows, ran, kept: said, bad, left: yield* fs.readFileString(journal).pipe(Effect.orElseSucceed(() => "")) }
+    const landed = yield* rows
+    const left = yield* fs.readFileString(journal).pipe(Effect.orElseSucceed(() => ""))
+    // The run's events (each start's writes, its stop, the journal after it; the store's rows) as a trace of the spec.
+    const spec = yield* conformTo("mods/orchestrate/LedgerJournal.tla", "mods/orchestrate/LedgerJournal.conform.cfg", journalTrace(starts, landed, left))
+    yield* Effect.logInfo(`journal law: the run conforms to LedgerJournal: ${spec.status} in ${spec.ms} ms`)
+    return { rows: landed, ran, kept: said, bad, left, spec: [spec.status, spec.message].filter((part) => part !== "").join(": ") }
   })
+
+// The conformance has teeth: a recorded run that lands a write twice, loses a kept write at a stop, or lands them out
+// of order is no behaviour of the spec, though each would still hold "every row once" for a check that sorts or sets.
+platformTest(
+  "a run that doubles a row, loses a kept write at a stop or lands out of order does not conform to the journal's spec",
+  Effect.gen(function* () {
+    const line = Schema.encodeSync(Schema.fromJsonString(Schema.toCodecJson(LedgerJournal.Kept)))
+    const kept = (...sessions: ReadonlyArray<string>) =>
+      sessions
+        .map((session) => `${line({ k: "kept", id: `session:${session}:1:call`, cwd: "/x", write: Ledger.sessionReport(session, 1, "call", { parent: "ses_root", agent: "worker", started: "2026-12-03T10:00:00.000Z" }) })}\n`)
+        .join("")
+    const starts = [{ ids: ["ses_a", "ses_b"], stop: "SIGKILL", journal: kept("ses_a", "ses_b") }]
+    const status = (trace: Parameters<typeof conformTo>[2]) =>
+      Effect.map(conformTo("mods/orchestrate/LedgerJournal.tla", "mods/orchestrate/LedgerJournal.conform.cfg", trace), (found) => found.status)
+    expect({
+      real: yield* status(journalTrace(starts, ["ses_a", "ses_b"], "")),
+      doubled: yield* status(journalTrace(starts, ["ses_a", "ses_b", "ses_a"], "")),
+      lost: yield* status(journalTrace([{ ...starts[0]!, journal: kept("ses_b") }], ["ses_b"], "")),
+      reordered: yield* status(journalTrace(starts, ["ses_b", "ses_a"], "")),
+    }).toEqual({ real: "conforms", doubled: "mismatch", lost: "mismatch", reordered: "mismatch" })
+  }),
+  hangGuard("unit-law"),
+)
 
 if (!real) test.skip(`SKIPPED the journal law: no orchestrate binary that knows projects at ${LEDGER_BINARY}`, () => {})
 
@@ -117,10 +151,10 @@ describe.skipIf(!real)("the ledger's kept writes outlive the process", () => {
         const wanted: Array<unknown> = []
         for (const stop of STOPS)
           for (const restarts of [1, 2]) {
-            const { rows, ran, kept, bad, left } = yield* play(fault, stop, restarts)
-            found.push({ stop, restarts, rows, said: kept, bad, left })
+            const { rows, ran, kept, bad, left, spec } = yield* play(fault, stop, restarts)
+            found.push({ stop, restarts, rows, said: kept, bad, left, spec })
             // A stop the process hears says, as it begins, how many it kept; a kill cannot. A torn last line is no bad line.
-            wanted.push({ stop, restarts, rows: ran, said: kept.map(() => SAYS.includes(stop)), bad: false, left: "" })
+            wanted.push({ stop, restarts, rows: ran, said: kept.map(() => SAYS.includes(stop)), bad: false, left: "", spec: "conforms" })
           }
         expect(found).toEqual(wanted)
       }),
