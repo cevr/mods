@@ -6,7 +6,7 @@
 // on, after it is turned off, keeps its frozen tool list (the prompt cache) and is told they are gone, and a call fails
 // plainly.
 import { Effect, Option } from "effect"
-import { cell, context, plain, printed, session } from "../runner/drive.ts"
+import { cell, plain, printed, session } from "../runner/drive.ts"
 import { outcomeOf, type Scenario, Scratch } from "../runner/scenario.ts"
 import { DEFAULT_KNOBS } from "../runner/server.ts"
 
