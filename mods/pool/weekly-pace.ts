@@ -101,7 +101,7 @@ export const monthBefore = (resetAt: number): number =>
   DateTime.toEpochMillis(DateTime.subtract(DateTime.makeUnsafe(resetAt), { months: 1 }))
 
 /**
- * A month's spend-evenly line now (OpenCode Go's `monthly` limit): the share of it an account may have used, the
+ * A month's spend-evenly line now (a provider's `monthly` limit): the share of it an account may have used, the
  * week's rule over the month before `resetAt`. No reset can move a month, so no plan lends it room.
  */
 export const monthLineOf = (resetAt: number, now: number): number =>

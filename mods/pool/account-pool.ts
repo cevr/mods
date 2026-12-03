@@ -37,7 +37,7 @@ import { signInReason, tryAgainAt } from "./usage-text.ts"
 import { Hold } from "./status.ts"
 import { clampHoldEnd, holdRecheckAt, pendingRecoveryAt, RecoveryAttempt, recoveryDelay } from "./hold.ts"
 
-/** One pool: the integration whose logins it holds (`anthropic`). Several providers may share one. */
+/** One pool: the integration whose logins it holds (its id). Several providers may share one. */
 export const PoolId = Schema.String.pipe(Schema.brand("PoolId"))
 export type PoolId = typeof PoolId.Type
 
@@ -328,7 +328,7 @@ const takeReading = (
       ? { kind: refusal.kind, until: refusal.until ?? now + DEFAULT_HOLD_MS }
       : undefined
   // Only a REPORTED tracked window holds the account, until its own reset: a
-  // window of one model's own (`7d:Fable`) never does (the other models'
+  // window of one model's own (`7d:<model>`) never does (the other models'
   // requests still go out on it), nor one the pool does not know (shown, not
   // binding), nor an ABSENT or UNKNOWN one, which has no reset to wait for.
   const exhausted = TRACKED_WINDOWS.flatMap((name) => Match.value(windowReading(reading, name)).pipe(

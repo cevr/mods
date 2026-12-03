@@ -32,7 +32,7 @@ const MINUTE = 60_000
 export const WINDOW_MS = 7 * 24 * 60 * MINUTE
 /**
  * How long a session's prompt cache lives on the account it last used, unless
- * the pool is told otherwise (`Rules`): Anthropic's default lifetime.
+ * the pool is told otherwise (`Rules`): the placed provider's default lifetime.
  */
 export const CACHE_LIFE_MS = 5 * MINUTE
 /** A pin with no request for this long belongs to a run that stopped without going idle. */
@@ -50,7 +50,7 @@ export interface Rules {
   readonly cacheLifeMs: number
 }
 
-/** The rules of a pool told nothing: Anthropic's default cache lifetime. */
+/** The rules of a pool told nothing: the placed provider's default cache lifetime. */
 export const DEFAULT_RULES: Rules = { cacheLifeMs: CACHE_LIFE_MS }
 
 /** Whether a mark of a session's cache still lives at `now`: for its own lifetime, else the provider's. */
@@ -61,7 +61,7 @@ const UNIT_MS = { ms: 1, s: 1_000, m: MINUTE, h: 60 * MINUTE, d: 24 * 60 * MINUT
 /**
  * An agent's own prompt-cache lifetime in ms, from the `request.settings.cacheTTL`
  * a plugin sets on it ("5m", "1h", models.dev's duration format; the
- * anthropic-auth `http.request` hook applies it, mods/anthropic-auth/request-body.ts). Undefined for
+ * provider's auth plugin applies it in its `http.request` hook). Undefined for
  * anything else: the agent then keeps its provider's lifetime.
  */
 export const ttlMs = (ttl: unknown): number | undefined => {
@@ -135,7 +135,7 @@ export interface RequestCache {
  * the last within it.
  *
  * While the session's cache lives, a request asks for the lifetime it was
- * written for: Anthropic keeps a cache per lifetime, so a request that asks
+ * written for: the provider keeps a cache per lifetime, so a request that asks
  * for another reads none of it (the ledger, 2026-11: 13 of 13 requests that
  * raised five minutes to an hour within the five minutes wrote the whole
  * prompt again).

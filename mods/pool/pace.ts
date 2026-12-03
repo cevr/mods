@@ -1,5 +1,5 @@
 // Quota-space admission, across every harness spending these accounts. The
-// shared Claude budget scans Claude transcripts only, so its calibrated
+// shared provider budget scans its own client's transcripts only, so its calibrated
 // cost/agent estimates exclude OpenCode. Here 99% of the weekly allowance is
 // spent evenly, with 5 percentage points of leeway. No tokens or USD are
 // mistaken for provider quota. This is less predictive than the shared queue.
@@ -247,8 +247,8 @@ export const NO_INFLIGHT: Inflight = { starts: [], cost: 0, settleMs: 0 }
 
 /**
  * Until when an account cannot take a start of `model`: its hold, and, for a
- * model with a window of its own on the account (`7d:Fable` for
- * `claude-fable-5-2`), that window while it is spent. None when it can.
+ * model with a window of its own on the account (`7d:Kite` for
+ * `vendor-kite-5-2`), that window while it is spent. None when it can.
  */
 const blockedUntil = (account: AccountStatus, now: number, model: string | undefined): number | undefined => {
   const untils = [
@@ -283,7 +283,7 @@ const modelHeldReason = (accounts: ReadonlyArray<AccountStatus>, now: number, re
   return `every pool account is held or ${causes.join(" or ")}: a ${model} start ${waits} there; the first ${opens} ${formatNotificationTime(retryAt)}`
 }
 
-/** The windows of `model`'s own on an account (`7d:Fable`) that are spent now, by name, with when each resets. */
+/** The windows of `model`'s own on an account (`7d:<model>`) that are spent now, by name, with when each resets. */
 const spentOwn = (account: AccountStatus, now: number, model?: string): ReadonlyArray<Binding> =>
   Option.match(Option.fromUndefinedOr(model), {
     onNone: () => [],
@@ -412,7 +412,7 @@ const admitUnpaced = (
 /**
  * The pace of a pool whose accounts read `accounts` at `now`, with the agents
  * `inflight` charged on top, for a start of `model` when one is named. A
- * model's own weekly window (`7d:Fable`) holds only that model's starts; the
+ * model's own weekly window (`7d:<model>`) holds only that model's starts; the
  * account's 5-hour and weekly windows hold every start, since every model's
  * requests spend them. `plans` moves an account's line by its resets.
  */
@@ -578,7 +578,7 @@ const readAt = (account: AccountStatus, window: { readonly at?: number }): numbe
 
 /**
  * The model's own windows a request of `model` needs read on every account
- * (`7d:Fable` for `claude-fable-5-2`): those the provider defines, and
+ * (`7d:Kite` for `vendor-kite-5-2`): those the provider defines, and
  * those ever seen on the pool (carry-over keeps their names across readings).
  * An account whose reading lacks one is no evidence of the
  * model's room, whatever its week says. None for a model with no window of
