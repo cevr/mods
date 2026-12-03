@@ -19,7 +19,7 @@ import { LEDGER_BINARY, ledgerProject, ledgerQuery, ledgerSessions, ledgerStoreI
 import { shownUnits, textOf, unitColumns, unitLine, unitsOf } from "../../mods/prime/units.ts"
 import { read, type Reads, type SessionInfo } from "../../mods/subagents/opencode/view.ts"
 import { subagents } from "../../mods/subagents/subagent-row.ts"
-import { cell, context, followed, keptOf, kernelCall, printed, prompt, quote, session, until } from "../runner/drive.ts"
+import { cell, context, followed, keptOf, kernelCall, printed, prompt, quote, session, SIM, until } from "../runner/drive.ts"
 import { age, DAY_MS, exists, linesOf, storeOf } from "./session-retention.ts"
 import { gitEnv, projectOrigin, REPO } from "./project-origin.ts"
 import { outcomeOf, type Scenario, ScenarioFailed, Scratch } from "../runner/scenario.ts"
@@ -871,9 +871,10 @@ export const retentionNoOrigin: Scenario = {
     const knobs = yield* m.server.knobs
     const store = yield* storeOf(m.server.home)
     const loose = `${m.server.project}-loose`
-    yield* Effect.orDie(Effect.flatMap(FileSystem.FileSystem, (fs) => fs.makeDirectory(loose, { recursive: true })))
+    // Its own checkout, the project's model config beside it, with no remote: in no ledger project.
+    yield* Effect.orDie(Effect.flatMap(FileSystem.FileSystem, (fs) => Effect.andThen(fs.makeDirectory(loose, { recursive: true }), fs.copyFile(`${m.server.project}/opencode.json`, `${loose}/opencode.json`))))
     yield* m.git(loose, ["init", "-q"])
-    const rootIn = Effect.map(m.server.post("/api/session", { agent: "orchestrator", location: { directory: loose } }), (text) => Option.getOrElse(Option.map(Option.fromNullishOr(/"id":"(ses_[^"]+)"/.exec(text)), (match) => match[1] ?? ""), () => ""))
+    const rootIn = Effect.map(m.server.post("/api/session", { agent: "orchestrator", model: SIM, location: { directory: loose } }), (text) => Option.getOrElse(Option.map(Option.fromNullishOr(/"id":"(ses_[^"]+)"/.exec(text)), (match) => match[1] ?? ""), () => ""))
     const root = yield* rootIn
     const spec = { agent: "implementor", model: "sim/sim-model", description: "implementor loose r1", prompt: "verify: say implementor loose r1: ready", background: true }
     const child = Option.getOrElse(yield* cell(m.server, root, printed("LOOSE", `tools.subagent(${quote(spec)}).then((h) => h.sessionID)`), "LOOSE", 120_000), () => "")
