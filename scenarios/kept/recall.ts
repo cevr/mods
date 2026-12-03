@@ -4,10 +4,14 @@
 // subagent asking for its sibling's session is refused and told to ask its orchestrator.
 import { Database } from "bun:sqlite"
 import { Boolean as Bool, Effect, Option, Schema } from "effect"
-import { cell, context, plain, printed, prompt, session, until } from "../runner/drive.ts"
+import { cell, context, plain, printed, prompt, quote, session, until } from "../runner/drive.ts"
 import { outcomeOf, type Scenario, Scratch } from "../runner/scenario.ts"
+import type { Server } from "../runner/server.ts"
 
 const MARKER = "RECALL_MARKER_Q7"
+
+/** How many times `word` is in `text`. */
+const count = (text: string, word: string) => text.split(word).length - 1
 
 const IndexState = Schema.fromJsonString(Schema.Struct({ version: Schema.Number }))
 
@@ -23,6 +27,35 @@ const indexVersion = (home: string) =>
     Effect.map((row) => row.value.version),
     Effect.orElseSucceed(() => 0),
   )
+
+/**
+ * The verifier's store, at the scale where withheld hits fill the fork's first page: one session of 30 shell turns
+ * holding the word, the first 25 .env reads (short, so the fork ranks them first) and 5 plain ones. Searched from
+ * `from` in that session alone, three a page, cursor after cursor: "<calls> <hits> <distinct> <withheld shown>".
+ */
+const pagedStore = (server: Server, from: string) =>
+  Effect.gen(function* () {
+    const pageRoot = yield* session(server)
+    for (let turn = 0; turn < 30; turn++) {
+      const command = Bool.match(turn < 25, { onTrue: () => `printf 'APP=%s%s\\n' pagedrop q > .env.p${turn} && cat .env.p${turn}`, onFalse: () => `printf '%s%s plain note ${turn}\\n' pagedrop q` })
+      yield* server.post(`/api/session/${pageRoot}/shell`, { command })
+      yield* until(context(server, pageRoot), (text) => count(text, '"type":"shell"') > turn && !text.includes('"status":"running"'), 30_000)
+    }
+    const pagesCode = `(async () => { const hits = []; let cursor; let calls = 0; do { const r = await tools.sessions_search({ query: "pagedrop" + "q", in: ${quote(pageRoot)}, limit: 3, ...(cursor ? { cursor } : {}) }); calls++; hits.push(...(r.results ?? []).flatMap((x) => x.matches.map((m) => m.messageID + (m.snippet.includes("APP=") ? "!" : "")))); cursor = r.cursor } while (cursor && calls < 20); return calls + " " + hits.length + " " + new Set(hits).size + " " + hits.filter((h) => h.endsWith("!")).length })()`
+    return Option.getOrElse(yield* cell(server, from, printed("PAGES", pagesCode), "PAGES"), () => "none")
+  })
+
+/** A walk's "<calls> <sessions> <distinct>": two calls or more, three sessions or more, none twice. */
+const walkedOnce = (walked: string) => {
+  const [calls = 0, seen = 0, distinct = -1] = walked.split(" ").map(Number)
+  return calls >= 2 && seen >= 3 && seen === distinct
+}
+
+/** pagedStore's answer: no .env output ever; on a version-2 index, the 5 plain hits, each once, over two calls or more. */
+const pagedRight = (paged: string, version: number) => {
+  const [calls = 0, hits = 0, distinct = -1, withheld = -1] = paged.split(" ").map(Number)
+  return withheld === 0 && (version < 2 || (calls >= 2 && hits === 5 && distinct === 5))
+}
 
 export const recall: Scenario = {
   name: "recall",
@@ -71,7 +104,7 @@ export const recall: Scenario = {
     // Paging: a search two sessions a page, walked cursor after cursor, gives each matching session once.
     const walkCode = "(async () => { const seen = []; let cursor; let calls = 0; do { const r = await tools.sessions_search({ query: \"verify\", limit: 2, ...(cursor ? { cursor } : {}) }); calls++; seen.push(...(r.results ?? []).map((x) => x.sessionID)); cursor = r.cursor } while (cursor && calls < 20); return calls + \" \" + seen.length + \" \" + new Set(seen).size })()"
     const walked = Option.getOrElse(yield* cell(server, shellRoot, printed("WALK", walkCode), "WALK"), () => "none")
-    const [calls = 0, seen = 0, distinct = -1] = walked.split(" ").map(Number)
+    const paged = yield* pagedStore(server, shellRoot)
     const shellRead = Option.getOrElse(yield* cell(server, shellRoot, printed("SHELLREAD", "tools.sessions_read({ full: true, limit: 20 }).then((r) => JSON.stringify(r))"), "SHELLREAD"), () => "none")
 
     const peeked = Option.getOrElse(Option.fromNullishOr(/PEEK=((?:ERR|READ)[^"\\]*)/.exec(plain(peek.value))?.[1]), () => "none")
@@ -83,7 +116,8 @@ export const recall: Scenario = {
       [!envSearch.includes("liveenvwordq") && !envSearch.includes(".env.scn"), `a search for a word only in a .env read's output finds nothing of it (${envSearch.slice(0, 200)})`],
       [Bool.match(version >= 2, { onTrue: () => plainSearch.includes("liveplainwordq"), onFalse: () => !plainSearch.includes("liveplainwordq") }), `the plain shell output is found exactly when the index holds shell turns (index version ${version}: ${plainSearch.slice(0, 200)})`],
       [shellRead.includes("[withheld:") && !shellRead.includes("liveenvwordq") && shellRead.includes("liveplainwordq"), `a read withholds the .env output and shows the plain one (${shellRead.slice(0, 200)})`],
-      [calls >= 2 && seen >= 3 && seen === distinct, `a search walked two sessions a page through its cursors gives each matching session once (${walked}: calls, sessions, distinct)`],
+      [walkedOnce(walked), `a search walked two sessions a page through its cursors gives each matching session once (${walked}: calls, sessions, distinct)`],
+      [pagedRight(paged, version), `one session's 30 hits, the first 25 withheld, searched three a page: on a version-2 index the 5 plain hits, each once, and no .env output (${paged}: calls, hits, distinct, withheld shown)`],
       [peeked.startsWith("ERR") && peeked.includes("outside your own session") && peeked.includes("orchestrator"), `a subagent asking for its sibling's session is refused (${peeked.slice(0, 200)})`],
     ])
   }),
