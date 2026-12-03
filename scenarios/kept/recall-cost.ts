@@ -9,6 +9,7 @@ import { Database } from "bun:sqlite"
 import { Array as Arr, Boolean as Bool, Clock, Effect, Option, Schema } from "effect"
 import { cell, context, printed, quote, session, until } from "../runner/drive.ts"
 import { outcomeOf, type Scenario, Scratch } from "../runner/scenario.ts"
+import { indexVersion } from "./recall.ts"
 
 /** The word the template turns hold, replaced in each clone. */
 const TEMPLATE = "tplwordz"
@@ -111,6 +112,7 @@ export const recallCost: Scenario = {
       yield* until(context(server, root), (text) => text.split('"type":"shell"').length - 1 > index && !text.includes('"status":"running"'), 30_000)
     }
     const filled = yield* fill(server.home, root)
+    const version = yield* indexVersion(server.home)
     const code = `(async () => { const out = []; const answers = {}; for (const word of ${quote(WORDS.map((word) => [word.slice(0, -1), word.slice(-1)]))}.map((halves) => halves.join(""))) { const t0 = performance.now(); const r = await tools.sessions_search({ query: word }); answers[word] = JSON.stringify(r); out.push([word, Math.round(performance.now() - t0), (r.results ?? []).length, (r.results ?? []).map((x) => x.matches.length).join(","), answers[word].length, ""]) } return JSON.stringify(out.map((row) => [...row.slice(0, 5), answers[row[0]] === answers["absentword" + "z"] ? "same" : "differs"])) })()`
     const said = Option.getOrElse(yield* cell(server, root, printed("COST", code), "COST", 180_000), () => "[]")
     const rows = Option.getOrElse(Schema.decodeUnknownOption(Said)(said), () => [])
@@ -123,7 +125,7 @@ export const recallCost: Scenario = {
         [filled.turns >= 10_000 && filled.kinds === "env plain", `the store holds ${filled.turns} turns, cloned in ${filled.ms} ms from a .env read and a plain turn (${filled.kinds})`],
         [rows.length === WORDS.length, `each word was searched (${rows.length})`],
         [same("costonlyz") === "same" && same("costtwoz") === "same", `the two words found only in withheld output answer byte for byte as a word found nowhere (${same("costonlyz")}, ${same("costtwoz")})`],
-        [top === "5 3,3,3,3,3", `sessions whose 3 best hits are withheld are found with 3 visible hits each (${top}: sessions, matches)`],
+        [top === Bool.match(version >= 2, { onTrue: () => "5 3,3,3,3,3", onFalse: () => "0 " }), `on a version-2 index (version ${version}; 1 holds no shell output), sessions whose 3 best hits are withheld are found with 3 visible hits each (${top}: sessions, matches)`],
         [slowest < SLOWEST_MS, `the slowest search took ${slowest} ms (under ${SLOWEST_MS})`],
       ],
       rows.map((row) => `note ${row[0]}: ${row[1]} ms, ${row[2]} sessions, ${row[4]} bytes`),

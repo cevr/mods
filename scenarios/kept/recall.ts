@@ -16,7 +16,7 @@ const count = (text: string, word: string) => text.split(word).length - 1
 const IndexState = Schema.fromJsonString(Schema.Struct({ version: Schema.Number }))
 
 /** The version of the scratch store's session search index (2 holds tool calls and shell turns); 0 when none reads. */
-const indexVersion = (home: string) =>
+export const indexVersion = (home: string) =>
   Effect.sync(() => {
     const db = new Database(`${home}/.local/share/opencode/opencode.db`, { readonly: true })
     const row = db.query("SELECT value FROM kv WHERE key = 'session.search'").get()
