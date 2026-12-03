@@ -22,7 +22,7 @@
 import { Deferred, Effect, Schedule, Stream } from "effect"
 import { readFileSync, writeFileSync } from "node:fs"
 import { Llm, OpenCodeDriver } from "./test-driver.ts"
-import { ledgerOptions } from "../tests/ledger.ts"
+import { inLedgerProject, ledgerOptions } from "../tests/ledger.ts"
 
 const root = process.cwd()
 const out = process.env.SCENARIO_OUT ?? "out"
@@ -80,8 +80,10 @@ export default OpenCodeDriver.use(
       },
     },
   },
-  ({ ui, llm }) =>
+  ({ ui, llm, directory }) =>
     Effect.gen(function* () {
+      // The scenario's project: its directory given an origin, registered on the scratch ledger (no project, no rows).
+      yield* inLedgerProject(`${out}/${label}`, directory)
       const finished = yield* Deferred.make<void>()
       const requests: Array<string> = []
       yield* llm.serve((request) => {

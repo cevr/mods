@@ -21,7 +21,7 @@ import { readFileSync, writeFileSync } from "node:fs"
 import { litWords, type LitFrame } from "../cmd/prime/dock-lit.ts"
 import { dockOf, litText } from "./dock-frame.ts"
 import { Llm, OpenCodeDriver } from "./test-driver.ts"
-import { ledgerOptions } from "../tests/ledger.ts"
+import { inLedgerProject, ledgerOptions } from "../tests/ledger.ts"
 import { envelopesInJson } from "../sim/envelopes.ts"
 
 const root = process.cwd()
@@ -62,8 +62,10 @@ export default OpenCodeDriver.use(
     tui: { viewport: { cols: 120, rows: 40 } },
     project: { git: true, files: { ".opencode/themes/prime.json": readFileSync(`${root}/themes/prime.json`, "utf8") } },
   },
-  ({ ui, llm }) =>
+  ({ ui, llm, directory }) =>
     Effect.gen(function* () {
+      // The scenario's project: its directory given an origin, registered on the scratch ledger (no project, no rows).
+      yield* inLedgerProject(out, directory)
       const requests: Array<string> = []
       yield* llm.serve((request) => {
         const s = JSON.stringify(request)

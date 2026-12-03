@@ -5,7 +5,7 @@ import { readFileSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { Llm, OpenCodeDriver } from "./test-driver.ts"
-import { ledgerOptions } from "../tests/ledger.ts"
+import { inLedgerProject, ledgerOptions } from "../tests/ledger.ts"
 
 const root = process.cwd()
 const { env } = process
@@ -58,7 +58,9 @@ export default OpenCodeDriver.use({
     ".opencode/plugins/fixture/server.ts": fake,
     ".opencode/themes/prime.json": readFileSync(`${root}/themes/prime.json`, "utf8"),
   } },
-}, ({ ui, llm }) => Effect.gen(function* () {
+}, ({ ui, llm, directory }) => Effect.gen(function* () {
+  // The scenario's project: its directory given an origin, registered on the scratch ledger (no project, no rows).
+  yield* inLedgerProject(out, directory)
   const child = yield* Deferred.make<void>()
   yield* llm.serve((request) => {
     const text = JSON.stringify(request)

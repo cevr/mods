@@ -15,7 +15,7 @@
 import { Deferred, Effect, Schedule, Stream } from "effect"
 import { cpSync, readFileSync, writeFileSync } from "node:fs"
 import { Llm, OpenCodeDriver } from "./test-driver.ts"
-import { ledgerOptions } from "../tests/ledger.ts"
+import { inLedgerProject, ledgerOptions } from "../tests/ledger.ts"
 
 const root = process.cwd()
 const out = process.env.SCENARIO_OUT ?? "out"
@@ -78,8 +78,10 @@ export default OpenCodeDriver.use(
       files: { ".opencode/themes/prime.json": readFileSync(`${root}/themes/prime.json`, "utf8") },
     },
   },
-  ({ ui, llm, artifacts }) =>
+  ({ ui, llm, artifacts, directory }) =>
     Effect.gen(function* () {
+      // The scenario's project: its directory given an origin, registered on the scratch ledger (no project, no rows).
+      yield* inLedgerProject(out, directory)
       const think = yield* Deferred.make<void>()
       const end = yield* Deferred.make<void>()
       const hold = (gate: Deferred.Deferred<void>) => Stream.fromEffect(Deferred.await(gate)).pipe(Stream.drain)

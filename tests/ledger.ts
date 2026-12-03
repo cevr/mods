@@ -2,7 +2,7 @@
 // ~/.local/bin/orchestrate) and a scratch store in the test's own directory. A test never opens the host's ledger: every
 // plugin it starts is given `ledgerOptions(<its scratch dir>)`, and the store is the one file there.
 import { env, spawnSync, which } from "bun"
-import { Option, Schema } from "effect"
+import { Effect, Option, Schema } from "effect"
 import { QueryAnswer, sessionRowsOf, sessionsSql, sessionsWhere, textAt, unitRowsOf, unitsSql } from "../mods/orchestrate/ledger-store.ts"
 
 /** The `orchestrate` binary the tests run: `ORCHESTRATE_BIN`, else the one installed at ~/.local/bin/orchestrate. */
@@ -34,6 +34,16 @@ export const ledgerProject = (store: string, key: string, binary: string = LEDGE
   const run = spawnSync([binary, "--store", store, "project-set", "-actor", "test", "-command-id", `project:${key}`, "-key", key, "-remote", remote], { stdout: "pipe", stderr: "pipe" })
   return Option.liftPredicate(`project-set ${key} on ${store} failed: ${run.stderr.toString()}`, () => run.exitCode !== 0)
 }
+
+/**
+ * The project a drive scenario's sessions are in: its project `directory` given an origin (a git checkout made if it is
+ * none) and project `key` registered for that origin on the scratch store in `dir`; a failure to register is a defect.
+ */
+export const inLedgerProject = (dir: string, directory: string, key: string = "scenario"): Effect.Effect<void> =>
+  Effect.suspend(() => {
+    checkoutAt(directory, projectRemote(key))
+    return Option.match(ledgerProject(ledgerStoreIn(dir), key), { onNone: () => Effect.void, onSome: (why) => Effect.die(why) })
+  })
 
 /** The scratch store in `dir`. */
 export const ledgerStoreIn = (dir: string): string => `${dir.replace(/\/+$/, "")}/ledger.db`
