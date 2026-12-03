@@ -195,28 +195,34 @@ describe.skipIf(!real)("the ledger's kept writes outlive the process", () => {
   )
 
   platformTest(
-    "12 000 writes kept in a fault, 1 000 a call: the 2 000 oldest dropped, one line at the first drop, one count when the ledger takes writes again, one status cause",
+    "3 step starts and 12 000 writes kept in a fault: the step roots read as down, not without them; the 2 003 oldest other writes dropped, never a step start; one line at the first drop, one count when the ledger takes writes again, one status cause",
     Effect.gen(function* () {
       const { dir, store, alpha, readOnly, writable, rows } = yield* scratchStore
       yield* readOnly
       // Stopped once the ledger takes writes again and has said the episode's count: the rest stay journaled.
-      const lines = yield* start([LEDGER_BINARY, store, `${dir}/journal.jsonl`, alpha, "--count", "12000"], "until landed", (out) => Effect.succeed(out.some((line) => line.includes("kept ledger writes were dropped"))), writable)
+      const lines = yield* start([LEDGER_BINARY, store, `${dir}/journal.jsonl`, alpha, "--steps", "3", "--count", "12000"], "until landed", (out) => Effect.succeed(out.some((line) => line.includes("kept ledger writes were dropped"))), writable)
       const landed = yield* rows
       const left = yield* Effect.flatMap(LedgerJournal.at(`${dir}/journal.jsonl`), (journal) => journal.load)
       expect({
         first: lines.filter((line) => line.includes("past the journal's cap of 10000: the oldest are dropped")).length,
-        counted: lines.filter((line) => line.includes("kept ledger writes were dropped")).map((line) => line.includes("orchestrate: 2000 kept ledger writes were dropped, the oldest past the journal's cap of 10000")),
+        counted: lines.filter((line) => line.includes("kept ledger writes were dropped")).map((line) => line.includes("orchestrate: 2003 kept ledger writes were dropped, the oldest past the journal's cap of 10000")),
+        // Read while the store takes no writes: the starts are only journaled, and the read says the ledger is down
+        // (retention keeps every tree, as ledger-unread) rather than answer without them.
+        roots: lines.filter((line) => line.startsWith("roots: ")).map((line) => line.startsWith("roots: unread the ledger failed session-report: StoreFailed")),
+        steps: landed.slice(0, 3),
         down: lines.filter((line) => line.startsWith("down: ")).map((line) => line.endsWith("; the oldest kept writes are dropped past the journal's cap of 10000")),
         oldest: landed.at(0),
-        // Landed or still journaled (one landing as the stop came may be both): the 10 000 newest, each once.
-        kept: new Set([...landed, ...left.pending.map((kept) => kept.id.split(":")[1])]).size,
+        // Landed or still journaled (one landing as the stop came may be both): the 9 997 newest of the rest, each once.
+        kept: new Set([...landed, ...left.pending.map((kept) => kept.id.split(":")[1])].filter((id) => id.startsWith("ses_n"))).size,
         newest: left.pending.at(-1)?.id,
       }).toEqual({
         first: 1,
         counted: [true],
         down: [true],
-        oldest: "ses_n2000",
-        kept: LedgerJournal.JOURNAL_CAP,
+        roots: [true],
+        steps: ["ses_child0", "ses_child1", "ses_child2"],
+        oldest: "ses_child0",
+        kept: LedgerJournal.JOURNAL_CAP - 3,
         newest: "session:ses_n11999:1:call",
       })
     }),

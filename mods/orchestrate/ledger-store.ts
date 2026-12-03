@@ -310,19 +310,37 @@ export const stepRootsOf = (answer: QueryAnswer): ReadonlyArray<StepRoot> =>
     Option.toArray(Option.map(textAt(row, 0), (sessionID) => ({ sessionID, at: Option.getOrElse(Option.filter(Option.map(textAt(row, 1), Date.parse), Number.isFinite), () => Number.MAX_SAFE_INTEGER) }))),
   )
 
-/** The step roots of `rows` (the double's reading of `stepRootsSql`). */
-export const stepRootsIn = (rows: ReadonlyArray<SessionRow>): ReadonlyArray<StepRoot> => {
+/** A start as epoch ms; one that does not read as a time is the epoch's end (never older than an entry). */
+const startOf = (started: Option.Option<string>) => Option.getOrElse(Option.filter(Option.map(started, Date.parse), Number.isFinite), () => Number.MAX_SAFE_INTEGER)
+
+/** `roots` once each, with its newest start, by session id. */
+export const newestRoots = (roots: ReadonlyArray<StepRoot>): ReadonlyArray<StepRoot> => {
   const newest = new Map<string, number>()
-  for (const row of rows)
-    for (const parent of Option.toArray(Option.filter(row.parent, () => Option.isSome(row.unit)))) {
-      const at = Option.getOrElse(Option.filter(Option.map(Option.orElse(row.started, () => row.firstStart), Date.parse), Number.isFinite), () => Number.MAX_SAFE_INTEGER)
-      newest.set(parent, Math.max(at, Option.getOrElse(Option.fromUndefinedOr(newest.get(parent)), () => 0)))
-    }
+  for (const root of roots) newest.set(root.sessionID, Math.max(root.at, Option.getOrElse(Option.fromUndefinedOr(newest.get(root.sessionID)), () => 0)))
   return Arr.sort(
     [...newest].map(([sessionID, at]) => ({ sessionID, at })),
     Order.mapInput(Order.String, (root: StepRoot) => root.sessionID),
   )
 }
+
+/** The step roots of `rows` (the double's reading of `stepRootsSql`). */
+export const stepRootsIn = (rows: ReadonlyArray<SessionRow>): ReadonlyArray<StepRoot> =>
+  newestRoots(rows.flatMap((row) => Option.toArray(Option.map(Option.filter(row.parent, () => Option.isSome(row.unit)), (sessionID) => ({ sessionID, at: startOf(Option.orElse(row.started, () => row.firstStart)) })))))
+
+/**
+ * The step root a write records, if it is a step's start: a child's report naming its parent and its unit. Retention
+ * reads it as its root's protection, so a kept write of one is never dropped past the journal's cap, and a read of the
+ * step roots takes the journaled ones too.
+ */
+export const stepStartOf = (write: LedgerWrite): Option.Option<StepRoot> =>
+  Option.flatMap(
+    Option.liftPredicate(write, (each): each is Extract<LedgerWrite, { readonly _tag: "SessionReport" }> => each._tag === "SessionReport"),
+    (report) =>
+      Option.map(
+        Option.filter(Option.fromUndefinedOr(report.fields.parent), () => Option.isSome(Option.fromUndefinedOr(report.fields.unit))),
+        (sessionID) => ({ sessionID, at: startOf(Option.fromUndefinedOr(report.fields.started)) }),
+      ),
+  )
 
 /** The query that reads a repository's units, oldest first. */
 export const unitsSql = (repo: string): string =>
