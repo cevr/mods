@@ -79,9 +79,9 @@ export const retentionProjects: Scenario = {
     const bKeptEarly = yield* left(server, quietB)
 
     // 2. B opened four minutes after the start, kept open: its ten go, no restart.
-    const waited = 240_000 - ((yield* Clock.currentTimeMillis) - startedAt)
-    yield* Effect.sleep(Math.max(0, waited))
+    yield* until(Clock.currentTimeMillis, (at) => at - startedAt >= 240_000, 300_000)
     const beforeB = linesOf(yield* server.logs).length
+    const bBeforeOpen = yield* left(server, quietB)
     yield* server.getIn("/api/plugin", projectB)
     const keepB = yield* Effect.forkChild(Effect.repeat(server.getIn("/api/plugin", projectB).pipe(Effect.ignore), Schedule.spaced("2 seconds")))
     const bGone = (yield* until(left(server, quietB), (count) => count === 0, 120_000)).held
@@ -105,7 +105,7 @@ export const retentionProjects: Scenario = {
       [phase1.every((row) => (row[0] ?? 0) <= PER_PASS), `no pass removed more than ${PER_PASS} trees (most: ${Math.max(0, ...phase1.map((row) => row[0] ?? 0))})`],
       [bKeptEarly === B_TREES && phase1.some((row) => (row[4] ?? 0) === B_TREES), `B's ten older trees were kept as project-not-indexed while A's went (${bKeptEarly} left)`],
       [promisedKept && promisedStill, "A's commitment root stayed through both cold starts"],
-      [bGone && bLeft === 0, `B, opened 4 minutes after the start, had its ten go without a restart (${B_TREES - bLeft} of ${B_TREES}, ${phase2.filter((row) => (row[0] ?? 0) > 0).length} passes)`],
+      [bBeforeOpen === B_TREES && bGone && bLeft === 0, `B, opened 4 minutes after the start, had its ten go without a restart (${bBeforeOpen} there when it opened, ${B_TREES - bLeft} of ${B_TREES} gone, ${phase2.length} pass lines read after)`],
       [laterGone && !laterKept, "B closed, its later-aged root went: B's index entry outlived its copy"],
     ])
   }),
