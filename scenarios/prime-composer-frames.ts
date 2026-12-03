@@ -90,8 +90,12 @@ export function noneShows(frame: ReadonlyArray<string>) {
   return !counted && ruleOf(frame) > 0 && fitsAll([exact(""), /Server/], underRule(frame, 2))
 }
 
-/** A pending wake alone: the count line back right under the rule, counting it, then the gap row and the footer. */
-export const ALARM: ReadonlyArray<Want> = [exact("◆ 0 subagents  ·  1 wake"), exact(""), /Server/]
+/**
+ * A pending wake alone: the count line back right under the rule, counting it, then the line its tab's one row
+ * takes (the rows keep the tallest tab's lines whether the dock holds the keys or not, 0f2a4b46; the line counts the
+ * wake's tab with the dock at rest since 854cbe48), blank with no subagent to show, then the gap row and the footer.
+ */
+export const ALARM: ReadonlyArray<Want> = [exact("◆ 0 subagents  ·  1 wake"), exact(""), exact(""), /Server/]
 
 export const underRule = (frame: ReadonlyArray<string>, rows: number) => {
   const rule = ruleOf(frame)
