@@ -29,20 +29,31 @@ const indexVersion = (home: string) =>
   )
 
 /**
- * The verifier's store, at the scale where withheld hits fill the fork's first page: one session of 30 shell turns
- * holding the word, the first 25 .env reads (short, so the fork ranks them first) and 5 plain ones. Searched by that
- * session in itself alone, three a page, cursor after cursor: "<calls> <hits> <distinct> <withheld shown>".
+ * The verifier's case: one session of 30 shell turns holding the word, every third a .env read (short, so the fork
+ * ranks the 10 of them first, and each holds a second word found nowhere else) and 20 plain ones. Searched by that
+ * session (its own shell output is what it may see in full; another root sees a shell turn's summary):
+ * "<in itself, three a page: calls hits distinct withheld> | <by default: its matches, withheld> <in family: the same>
+ * | <the .env-only word answers byte for byte as a word found nowhere: by default, in itself>".
  */
 const pagedStore = (server: Server) =>
   Effect.gen(function* () {
     const pageRoot = yield* session(server)
     for (let turn = 0; turn < 30; turn++) {
-      const command = Bool.match(turn < 25, { onTrue: () => `printf 'APP=%s%s\\n' pagedrop q > .env.p${turn} && cat .env.p${turn}`, onFalse: () => `printf '%s%s plain note ${turn}\\n' pagedrop q` })
+      const command = Bool.match(turn % 3 === 0, {
+        onTrue: () => `printf 'APP=%s%s\\nKEY=%s%s\\n' pagedrop q envonly z > .env.p${turn} && cat .env.p${turn}`,
+        onFalse: () => `printf '%s%s plain note ${turn}, a longer line of ordinary words that ranks below a short one\\n' pagedrop q`,
+      })
       yield* server.post(`/api/session/${pageRoot}/shell`, { command })
       yield* until(context(server, pageRoot), (text) => count(text, '"type":"shell"') > turn && !text.includes('"status":"running"'), 30_000)
     }
-    const pagesCode = `(async () => { const hits = []; let cursor; let calls = 0; do { const r = await tools.sessions_search({ query: "pagedrop" + "q", in: ${quote(pageRoot)}, limit: 3, ...(cursor ? { cursor } : {}) }); calls++; hits.push(...(r.results ?? []).flatMap((x) => x.matches.map((m) => m.messageID + (m.snippet.includes("APP=") ? "!" : "")))); cursor = r.cursor } while (cursor && calls < 20); return calls + " " + hits.length + " " + new Set(hits).size + " " + hits.filter((h) => h.endsWith("!")).length })()`
-    // From that session itself: its own shell output is what it may see in full (another root sees a shell turn's summary).
+    const id = quote(pageRoot)
+    const pagesCode = [
+      `(async () => { const word = "pagedrop" + "q"; const hits = []; let cursor; let calls = 0;`,
+      `do { const r = await tools.sessions_search({ query: word, in: ${id}, limit: 3, ...(cursor ? { cursor } : {}) }); calls++; hits.push(...(r.results ?? []).flatMap((x) => x.matches.map((m) => m.messageID + (m.snippet.includes("APP=") ? "!" : "")))); cursor = r.cursor } while (cursor && calls < 20);`,
+      `const mine = async (scope) => { const r = await tools.sessions_search({ query: word, ...(scope ? { in: scope } : {}) }); const row = (r.results ?? []).find((x) => x.sessionID === ${id}); return row ? row.matches.length + " " + row.matches.filter((m) => m.snippet.includes("APP=")).length : "0 0" };`,
+      `const same = async (scope) => JSON.stringify(await tools.sessions_search({ query: "envonly" + "z", ...scope })) === JSON.stringify(await tools.sessions_search({ query: "absentword" + "z", ...scope }));`,
+      `return [calls, hits.length, new Set(hits).size, hits.filter((h) => h.endsWith("!")).length].join(" ") + "|" + (await mine()) + " " + (await mine("family")) + "|" + (await same({})) + " " + (await same({ in: ${id} })) })()`,
+    ].join(" ")
     return Option.getOrElse(yield* cell(server, pageRoot, printed("PAGES", pagesCode), "PAGES"), () => "none")
   })
 
@@ -52,10 +63,16 @@ const walkedOnce = (walked: string) => {
   return calls >= 2 && seen >= 3 && seen === distinct
 }
 
-/** pagedStore's answer: no .env output ever; on a version-2 index, the 5 plain hits, each once, over two calls or more. */
+/**
+ * pagedStore's answer: no .env output ever and the .env-only word answered as a word found nowhere; on a version-2
+ * index, the 20 plain hits in itself, each once, and the session found by default and in family with its 3 best
+ * visible hits (on version 1, which holds no shell output, not found).
+ */
 const pagedRight = (paged: string, version: number) => {
-  const [calls = 0, hits = 0, distinct = -1, withheld = -1] = paged.split(" ").map(Number)
-  return withheld === 0 && (version < 2 || (calls >= 2 && hits === 5 && distinct === 5))
+  const [walk = "", found = "", same = ""] = paged.split("|")
+  const [calls = 0, hits = 0, distinct = -1, withheld = -1] = walk.split(" ").map(Number)
+  const shown = Bool.match(version >= 2, { onTrue: () => "3 0 3 0", onFalse: () => "0 0 0 0" })
+  return withheld === 0 && same === "true true" && found === shown && (version < 2 || (calls >= 2 && hits === 20 && distinct === 20))
 }
 
 export const recall: Scenario = {
@@ -118,7 +135,7 @@ export const recall: Scenario = {
       [Bool.match(version >= 2, { onTrue: () => plainSearch.includes("liveplainwordq"), onFalse: () => !plainSearch.includes("liveplainwordq") }), `the plain shell output is found exactly when the index holds shell turns (index version ${version}: ${plainSearch.slice(0, 200)})`],
       [shellRead.includes("[withheld:") && !shellRead.includes("liveenvwordq") && shellRead.includes("liveplainwordq"), `a read withholds the .env output and shows the plain one (${shellRead.slice(0, 200)})`],
       [walkedOnce(walked), `a search walked two sessions a page through its cursors gives each matching session once (${walked}: calls, sessions, distinct)`],
-      [pagedRight(paged, version), `one session's 30 hits, the first 25 withheld, searched three a page: on a version-2 index the 5 plain hits, each once, and no .env output (${paged}: calls, hits, distinct, withheld shown)`],
+      [pagedRight(paged, version), `the verifier's case, one session of 30 hits with every third withheld and ranking first: no .env output, the .env-only word answers as a word found nowhere, and on a version-2 index its 20 visible hits once each in itself and its 3 best visible by default and in family (${paged}: in itself calls hits distinct withheld | by default and in family: matches withheld | same bytes by default, in itself)`],
       [peeked.startsWith("ERR") && peeked.includes("outside your own session") && peeked.includes("orchestrator"), `a subagent asking for its sibling's session is refused (${peeked.slice(0, 200)})`],
     ])
   }),

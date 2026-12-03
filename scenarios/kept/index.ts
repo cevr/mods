@@ -16,7 +16,8 @@ import { pluginsLoad } from "./plugins-load.ts"
 import { verifyDock, verifyOrigin } from "./verify-machine.ts"
 import { quietChild } from "./quiet-child.ts"
 import { recall } from "./recall.ts"
+import { recallCost } from "./recall-cost.ts"
 import { recallSwitch } from "./recall-switch.ts"
 import { noticeJoined, noticeLeft } from "./notice-once.ts"
 
-export const KEPT: ReadonlyArray<Scenario> = [pluginsLoad, handbackOnce, cutCell, agyQuiet, agySignedOut, agyHeld, agyRelease, agyTranscript, agyUnread, agyEndsStop, agyEndsSignal, quietChild, lostShell, dockFrame, verifyDock, verifyOrigin, leafReview, recall, recallSwitch, noticeLeft, noticeJoined]
+export const KEPT: ReadonlyArray<Scenario> = [pluginsLoad, handbackOnce, cutCell, agyQuiet, agySignedOut, agyHeld, agyRelease, agyTranscript, agyUnread, agyEndsStop, agyEndsSignal, quietChild, lostShell, dockFrame, verifyDock, verifyOrigin, leafReview, recall, recallSwitch, recallCost, noticeLeft, noticeJoined]
