@@ -14,7 +14,7 @@
 // crash: no finalizer need run) the kernel closes the pipe's write end, and the child reads its end and exits.
 import { Array as Arr, type Cause, Clock, Config as EffectConfig, Deferred, Duration, Effect, Exit, Fiber, Layer, Option, Queue, Ref, Schedule, Schema, Scope, Semaphore, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import { ALREADY, callOf, type LedgerWrite, NEEDED_TOOLS, numberAt, PAGE, PAGES, paged, QueryAnswer, Refusal, refusalLine, SCHEMA, type SessionFilter, type SessionRow, sessionRowsOf, sessionsSql, type UnitRow, unitRowsOf, unitsSql } from "../ledger-store.ts"
+import { ALREADY, callOf, isFault, type LedgerWrite, NEEDED_TOOLS, numberAt, PAGE, PAGES, paged, QueryAnswer, Refusal, refusalLine, SCHEMA, type SessionFilter, type SessionRow, sessionRowsOf, sessionsSql, type UnitRow, unitRowsOf, unitsSql } from "../ledger-store.ts"
 import { LedgerStore, LedgerUnavailable } from "../service.ts"
 
 /** Where the binary is, the store it opens (none: its default), and how long a call and a pause after a failure last. */
@@ -176,7 +176,16 @@ export const client = (config: Config) =>
                   onSome: (answer) => {
                     const text = answer.content.map((part) => part.text ?? "").join("")
                     if (answer.isError !== true) return Effect.succeed(text)
-                    return Effect.fail(Option.match(decodeRefusal(text), { onNone: () => unavailable(`the ledger failed ${tool}: ${text.slice(0, 200)}`), onSome: (refusal) => new Refused({ refusal }) }))
+                    // A fault of the store or the host (ledger-store.ts `REFUSALS`) is the ledger unavailable: the write waits.
+                    return Effect.fail(
+                      Option.match(decodeRefusal(text), {
+                        onNone: () => unavailable(`the ledger failed ${tool}: ${text.slice(0, 200)}`),
+                        onSome: (refusal): LedgerUnavailable | Refused => {
+                          if (isFault(refusal)) return unavailable(`the ledger failed ${tool}: ${refusalLine(refusal)}`)
+                          return new Refused({ refusal })
+                        },
+                      }),
+                    )
                   },
                 }),
               ),
@@ -266,6 +275,8 @@ export const client = (config: Config) =>
         Effect.flatMap(Ref.get(homeless), (map) => Effect.fail(new LedgerUnavailable({ reason: Option.getOrElse(Option.fromUndefinedOr(map.get(cwd)), () => "it is in no known project"), noProject: true })))
 
       // ── Writes: one fiber applies them in order ──
+      /** Why the oldest write waits, while one does: the ledger answered it unavailable. */
+      const held = yield* Ref.make(Option.none<string>())
       const queue = yield* Queue.unbounded<{ readonly write: LedgerWrite; readonly cwd: string; readonly done: Deferred.Deferred<void> }>()
       const last = yield* Ref.make(Option.none<Deferred.Deferred<void>>())
       /** A write made under its checkout's project (its `repo` the key the binary resolved, never a name of the plugin's); none written in no project. */
@@ -288,10 +299,14 @@ export const client = (config: Config) =>
               },
             }),
           ),
-          Effect.catchTag("LedgerUnavailable", () => Effect.sleep(Duration.millis(config.retryMs)).pipe(Effect.andThen(Effect.suspend(() => applied(write, cwd))))),
+          // Kept and tried again after `retryMs`, whatever put the ledger down (no binary, a store fault): the reason is the
+          // ledger's (`down`) until a write lands again.
+          Effect.catchTag("LedgerUnavailable", (error) =>
+            Ref.set(held, Option.some(error.reason)).pipe(Effect.andThen(Effect.sleep(Duration.millis(config.retryMs))), Effect.andThen(Effect.suspend(() => applied(write, cwd)))),
+          ),
         )
       yield* Queue.take(queue).pipe(
-        Effect.flatMap((next) => applied(next.write, next.cwd).pipe(Effect.andThen(Deferred.done(next.done, Exit.void)))),
+        Effect.flatMap((next) => applied(next.write, next.cwd).pipe(Effect.andThen(Ref.set(held, Option.none())), Effect.andThen(Deferred.done(next.done, Exit.void)))),
         Effect.forever,
         Effect.forkIn(home),
       )
@@ -304,7 +319,7 @@ export const client = (config: Config) =>
         }
       })
 
-      const isDown = Effect.map(Ref.get(downSince), Option.isSome)
+      const isDown = Effect.map(Effect.all([Ref.get(downSince), Ref.get(held)]), ([process, waits]) => Option.isSome(process) || Option.isSome(waits))
       /** The writes queued so far applied, or the ledger down: whichever comes first, within one call's time. */
       const settled = Effect.gen(function* () {
         const waiting = yield* Ref.get(last)
@@ -349,6 +364,8 @@ export const client = (config: Config) =>
           Effect.gen(function* () {
             const process = Option.map(yield* Ref.get(downSince), (was) => was.reason)
             if (Option.isSome(process)) return process
+            const waits = yield* Ref.get(held)
+            if (Option.isSome(waits)) return waits
             return Option.map(Option.fromUndefinedOr((yield* Ref.get(homeless)).get(cwd)), (why) => `no project: ${why}`)
           }),
       } satisfies Client

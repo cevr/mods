@@ -172,6 +172,7 @@ import * as UnitMoves from "@dotfiles/opencode-orchestrate/unit-moves"
 import * as SessionReports from "@dotfiles/opencode-orchestrate/session-reports"
 import * as SessionEnds from "@dotfiles/opencode-orchestrate/session-ends"
 import * as LedgerStoreData from "@dotfiles/opencode-orchestrate/ledger-store"
+import * as LedgerNotice from "@dotfiles/opencode-orchestrate/ledger-notice"
 import { handBackOf } from "@dotfiles/opencode-orchestrate/unit-log"
 import * as HoldsLive from "@dotfiles/opencode-orchestrate/opencode/holds"
 import * as LatchesLive from "@dotfiles/opencode-orchestrate/opencode/latches"
@@ -205,7 +206,6 @@ import {
   type CallLog,
   LedgerPlace,
   LedgerStore,
-  type LedgerUnavailable,
   CommitmentRecord,
   Evidence,
   type CodexAdmission,
@@ -1047,25 +1047,11 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never>(
         return PoolStatus.poolStatusRows(pools, agy)
       })
 
-      // A ledger that does not answer is said once a session, in its status; its writes wait and the next read tries again.
+      // A ledger that does not answer is said once a session for each cause, in its status (ledger-notice.ts); its writes
+      // wait and are tried again, and the next read tries again.
       const ledgerToldIn = new Set<string>()
-      /** Why the host's ledger does not answer now, read with a bounded probe; none while it answers or the probe is slow. */
-      const ledgerDown = Effect.suspend(() => ledgerStore.units(ledgerPlace.repo)).pipe(
-        Effect.timeoutOption(LEDGER_PROBE),
-        Effect.as(Option.none<LedgerUnavailable>()),
-        Effect.catchTag("LedgerUnavailable", (unavailable) => Effect.succeedSome(unavailable)),
-      )
-      /** The status's ledger line: "ledger unavailable: <reason>" (or "no project: <why>"), the first time a session's status finds it down. */
-      const ledgerNotice = (sessionID: string) =>
-        Effect.map(Effect.when(ledgerDown, Effect.sync(() => !ledgerToldIn.has(sessionID))), (down) =>
-          Option.match(Option.flatten(down), {
-            onNone: (): ReadonlyArray<string> => [],
-            onSome: (unavailable) => {
-              ledgerToldIn.add(sessionID)
-              return [LedgerStoreData.unavailableLine(unavailable)]
-            },
-          }),
-        )
+      /** The status's ledger line: "ledger unavailable: <reason>" (or "no project: <why>"), the first time a session's status finds it down for that reason. */
+      const ledgerNotice = (sessionID: string) => Effect.map(LedgerNotice.whyDown(ledgerStore, ledgerPlace.repo, LEDGER_PROBE), (down) => LedgerNotice.noticeOf(ledgerToldIn, sessionID, down))
       /** Status: lost work first (lost-now.ts), then the run tables, each open unit's lane, the caller's hour in cells, commitments and pool rows. */
       const status = (sessionID: string) =>
         Effect.gen(function* () {

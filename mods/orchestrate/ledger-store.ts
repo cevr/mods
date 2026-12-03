@@ -125,15 +125,52 @@ export const callOf: (write: LedgerWrite) => ToolCall = Match.type<LedgerWrite>(
 // ── What a write may be refused for ──
 
 /** A refusal the binary answers a command with (its JSON on a failed call). */
-export const Refusal = Schema.Struct({ _tag: Schema.String, why: Schema.optionalKey(Schema.String), field: Schema.optionalKey(Schema.String), kind: Schema.optionalKey(Schema.String), id: Schema.optionalKey(Schema.String) })
+export const Refusal = Schema.Struct({
+  _tag: Schema.String,
+  why: Schema.optionalKey(Schema.String),
+  reason: Schema.optionalKey(Schema.String),
+  field: Schema.optionalKey(Schema.String),
+  kind: Schema.optionalKey(Schema.String),
+  id: Schema.optionalKey(Schema.String),
+})
 export type Refusal = typeof Refusal.Type
+
+/**
+ * What the client does with each refusal the binary can answer (schema 11's `orchestrateapi.Failure`, every kind):
+ * `retry`, a fault of the store or the host, not of the command: the write is kept and tried again as one made while the
+ * binary was missing, and the ledger is unavailable for that reason meanwhile; `drop`, a refusal of the command itself,
+ * which no retry changes: logged and dropped (`AlreadyExists` and `CommandReused` silently: the write is already in).
+ */
+export const REFUSALS = {
+  StoreFailed: "retry",
+  Unavailable: "retry",
+  Malformed: "retry",
+  GitFailed: "retry",
+  LandingBusy: "retry",
+  NotFound: "drop",
+  AlreadyExists: "drop",
+  InvalidTransition: "drop",
+  CommandReused: "drop",
+  InvalidInput: "drop",
+  Unverified: "drop",
+  NotAcceptedHead: "drop",
+  LaneHeld: "drop",
+  NotOwner: "drop",
+  StaleHead: "drop",
+  NoLease: "drop",
+  NoProject: "drop",
+  QueryUnsupported: "drop",
+} as const satisfies Record<string, "retry" | "drop">
+
+/** Whether a refusal is a fault of the store or the host (`REFUSALS`): a kind the table does not name is the command's. */
+export const isFault = (refusal: Refusal): boolean => Object.entries(REFUSALS).some(([kind, does]) => kind === refusal._tag && does === "retry")
 
 /** Refusals that say the write is already in: the same command or the same row again. */
 export const ALREADY = ["AlreadyExists", "CommandReused"]
 
 /** A refusal as one line, for the log. */
 export const refusalLine = (refusal: Refusal): string =>
-  [refusal._tag, ...Option.toArray(Option.fromUndefinedOr(refusal.field)), ...Option.toArray(Option.fromUndefinedOr(refusal.kind)), ...Option.toArray(Option.fromUndefinedOr(refusal.id)), ...Option.toArray(Option.fromUndefinedOr(refusal.why))].join(" ")
+  [refusal._tag, ...[refusal.field, refusal.kind, refusal.id, refusal.why, refusal.reason].flatMap((part) => Option.toArray(Option.fromUndefinedOr(part)))].join(" ")
 
 // ── What the plugin reads ──
 
