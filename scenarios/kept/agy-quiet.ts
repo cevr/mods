@@ -2,8 +2,8 @@
 // older than the plugin's flags, the server starts with no agy error or warning and no repeated agy line, the pool
 // report never lists a login as open (one line, `agy: not set up`, when a login is there), and an agy subagent's
 // start answers held with the reason. The server is started again as the other scenarios have it after.
-import { Array as Arr, Effect, Option } from "effect"
-import { cell, onceSettled, printed, session, until } from "../runner/drive.ts"
+import { Array as Arr, Clock, Effect, FileSystem, Option, Schema } from "effect"
+import { cell, printed, session, until } from "../runner/drive.ts"
 import { outcomeOf, type Scenario, Scratch } from "../runner/scenario.ts"
 import { DEFAULT_KNOBS, type Knobs, type Server } from "../runner/server.ts"
 
@@ -26,7 +26,7 @@ const CASES: ReadonlyArray<Case> = [
 export const agyNoise = (logs: string) => {
   // A line is agy's by what it says, not by a path it names: the host's own watcher and loader lines name the plugin's
   // folder (`…/entries/server/acp-agent`), and under load the watcher's 10 s subscribe timeout is logged as an error.
-  const lines = logs.split("\n").filter((line) => /agy|acp-agent/i.test(line.replace(/\b(?:directory|path|id)=\S+/g, "")))
+  const lines = logs.split("\n").filter((line) => /agy|acp-agent/i.test(line.replace(/\b(?:directory|path|id|cwd)=\S+/g, "")))
   const loud = lines.filter((line) => /level=(ERROR|WARN)/.test(line))
   const messages = lines.map((line) => /message="([^"]*)"/.exec(line)?.[1] ?? line.replace(/^timestamp=\S+/, ""))
   const counts = new Map<string, number>()
@@ -40,20 +40,35 @@ const START = `tools.subagent({ agent: "agy", description: "worker agy q1 — qu
 const report = (server: Server, id: string, mark: string) =>
   Effect.map(cell(server, id, printed(mark, 'tools.pool_push({ action: "status" })'), mark), (said) => Option.getOrElse(said, () => ""))
 
+const UsageRecord = Schema.fromJsonString(Schema.Struct({ at: Schema.Number }))
+
+/** When login `main`'s usage was last read, by its record in the plugin's folder (beside the home); 0 when none. */
+const usageAt = (server: Server) =>
+  Effect.flatMap(FileSystem.FileSystem, (fs) => fs.readFileString(`${server.home.replace(/\/home$/, "")}/acp/usage/main.json`)).pipe(
+    Effect.flatMap(Schema.decodeUnknownEffect(UsageRecord)),
+    Effect.map((record) => record.at),
+    Effect.orElseSucceed(() => 0),
+  )
+
 const quiet = (server: Server, each: Case) =>
   Effect.gen(function* () {
     const before = (yield* server.logs).length
+    const startedAt = yield* Clock.currentTimeMillis
     yield* server.restart(each.knobs)
     const id = yield* session(server)
     const first = yield* report(server, id, "POOL1")
+    // With a login, the first report starts its usage read; the read's record, written by this start, is the event that
+    // it answered (a report asked meanwhile would show it reading).
+    if (each.knobs.login === "signed-in") yield* until(usageAt(server), (at) => at >= startedAt, 20_000)
     const settled = yield* until(report(server, id, "POOL2"), (text) => each.report.test(text) && !/agy \/ main · open/.test(text), 20_000)
     const start = Option.getOrElse(
       yield* cell(server, id, printed("AGY", START), "AGY"),
       () => "no answer",
     )
-    // Any agy line repeating would come with the turns the start began: by the time the server settled.
-    const watched = yield* onceSettled(server, Effect.map(server.logs, (logs) => agyNoise(logs.slice(before))), (noise) => noise.loud.length === 0 && noise.repeated.length === 0)
-    const noise = watched.value
+    // Any agy line the start began is logged by the time a later report has round-tripped through the same plugin (the
+    // held agy subagent stays active, so the server never settles): read the logs after that report.
+    yield* report(server, id, "POOL3")
+    const noise = agyNoise((yield* server.logs).slice(before))
     const agyLines = (text: string) => text.split(/\\n|\n/).filter((line) => /agy/.test(line)).join(" | ").slice(0, 300)
     return [
       [!/agy \/ main · open/.test(first), `${each.name}: the first report lists no login as open ("${agyLines(first)}")`],

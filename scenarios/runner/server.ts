@@ -29,6 +29,8 @@ export interface Knobs {
   readonly ledger?: "present" | "missing" | "old"
   /** The journal of the ledger's kept writes (`ledgerJournal`): absent, the plugins' default beside the scratch store. */
   readonly ledgerJournal?: string
+  /** How soon the ledger's plugins try a ledger that failed again (`ledgerRetryMs`): absent, the shipped 30 s. */
+  readonly ledgerRetryMs?: number
   /**
    * Whether `agy usage --json` reads (the default), fails as a fetch that cannot reach agy's server does, or hangs (an
    * agy that never answers).
@@ -123,7 +125,9 @@ const Plugins = Schema.fromJsonString(Schema.Struct({ data: Schema.Array(Schema.
 
 class Stopped extends Data.TaggedError("Stopped")<{ readonly reason: string }> {}
 
-const failed = (step: string) => (cause: unknown) => new ScenarioFailed({ step, reason: String(cause) })
+/** A failure of `step`: the cause's own reason when it carries one (a `Stopped`), else its text. */
+const failed = (step: string) => (cause: unknown) =>
+  new ScenarioFailed({ step, reason: Option.getOrElse(Option.map(Option.liftPredicate(cause, (each): each is Stopped => each instanceof Stopped), (stopped) => stopped.reason), () => String(cause)) })
 
 /** An entry's plugin name: the last folder of its path. */
 export const entryName = (entry: Entry): string => Option.getOrElse(Arr.last(packageOf(entry).split("/")), () => "")
@@ -166,6 +170,7 @@ const agyOptions = (knobs: Knobs, tree: string, bun: string): Record<string, Sch
 const ledgerOf = (places: Places, knobs: Knobs) => ({
   ...ledgerOptions(places.store, Match.value(knobs.ledger).pipe(Match.when("missing", () => MISSING_LEDGER_BINARY), Match.when("old", () => OLD_LEDGER_BINARY), Match.orElse(() => LEDGER_BINARY))),
   ...Option.match(Option.fromUndefinedOr(knobs.ledgerJournal), { onNone: () => ({}), onSome: (ledgerJournal) => ({ ledgerJournal }) }),
+  ...Option.match(Option.fromUndefinedOr(knobs.ledgerRetryMs), { onNone: () => ({}), onSome: (ledgerRetryMs) => ({ ledgerRetryMs }) }),
 })
 
 /** The options a start sets on a plugin, over the tree's own. */
@@ -442,12 +447,24 @@ export const startServer = Effect.fn("scenarios.startServer")(function* (built: 
   const ready = (want: number, directory: string, progress: PubSub.PubSub<true>) =>
     Effect.gen(function* () {
       const moved = yield* PubSub.subscribe(progress)
+      // Once the server answers, its event stream is a sign too: a plugin that settles sends `plugin.updated`, which no
+      // log line or file need follow. Joined once, before the next ask, so no settle falls between the two.
+      const joined = yield* Ref.make(false)
+      const join = Effect.when(
+        Effect.gen(function* () {
+          const ask = HttpClientRequest.get(`http://127.0.0.1:${port}/api/event`).pipe(HttpClientRequest.setHeaders({ authorization: auth, "x-opencode-directory": encodeURIComponent(directory), accept: "text/event-stream" }))
+          const response = yield* client.execute(ask)
+          yield* Effect.forkScoped(response.stream.pipe(Stream.runForEach(() => PubSub.publish(progress, true)), Effect.ignore))
+        }).pipe(Effect.ignore),
+        Ref.modify(joined, (was) => [!was, true] as const),
+      )
       const settled = request("GET", "/api/plugin", Option.none(), directory).pipe(
+        Effect.tap(() => join),
         Effect.flatMap((text) => Schema.decodeUnknownEffect(Plugins)(text).pipe(Effect.mapError(failed("plugins")))),
         Effect.map((plugins) => plugins.data.filter((each) => each.id.startsWith("dotfiles-opencode.")).length >= want && plugins.data.every((each) => ["active", "failed"].includes(each.state.status))),
         Effect.orElseSucceed(() => false),
       )
-      const loop: Effect.Effect<void> = Effect.flatMap(settled, (done) => Effect.suspend(() => Bool.match(done, { onTrue: () => Effect.void, onFalse: () => PubSub.take(moved).pipe(Effect.andThen(loop)) })))
+      const loop: Effect.Effect<void, never, Scope.Scope> = Effect.flatMap(settled, (done) => Effect.suspend(() => Bool.match(done, { onTrue: () => Effect.void, onFalse: () => PubSub.take(moved).pipe(Effect.andThen(loop)) })))
       yield* loop.pipe(Effect.timeoutOrElse({ duration: "120 seconds", orElse: () => Effect.fail(new ScenarioFailed({ step: "ready", reason: "the server did not answer within 120 s" })) }))
     }).pipe(Effect.scoped)
 

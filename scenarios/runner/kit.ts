@@ -24,13 +24,16 @@ import { listener, portOf, type Server } from "./server.ts"
 export { age, DAY_MS }
 
 /**
- * Retention's timers held off: no pass and no index rewrite comes by itself (a day each); a scenario fires each one it
- * needs (`firePass`, `publishIndex`) and reads its answer, the event that the pass or the write happened.
+ * Retention's timer held off: the loop's first pass is a day after the start, so no pass comes by itself; a scenario fires
+ * each one it needs (`firePass`, `publishIndex`) and reads its answer, the event that the pass or the write happened.
+ * The lease lasts three periods (cmd/memory/retention.ts `LEASE_PASSES`): a period of 1 ms lets the copy fired, in
+ * this server or the next, hold it, as the copy whose loop runs does in the shipped timing.
  */
-export const TRIGGERED = { retentionEveryMs: DAY_MS, retentionStartQuietMs: DAY_MS } as const
+export const TRIGGERED = { retentionEveryMs: 1, retentionStartQuietMs: DAY_MS } as const
 
-const PassAnswer = Schema.fromJsonString(Schema.Struct({ line: Schema.String }))
-const PublishAnswer = Schema.fromJsonString(Schema.Struct({ read: Schema.Boolean }))
+// An RPC answers `{ output }`: the method's own answer.
+const PassAnswer = Schema.fromJsonString(Schema.Struct({ output: Schema.Struct({ line: Schema.String }) }))
+const PublishAnswer = Schema.fromJsonString(Schema.Struct({ output: Schema.Struct({ read: Schema.Boolean }) }))
 
 /**
  * Runs one retention pass now in `location`'s memory copy (the project's by default) through its trigger
@@ -39,8 +42,8 @@ const PublishAnswer = Schema.fromJsonString(Schema.Struct({ read: Schema.Boolean
 export const firePass = (server: Server, location: string = server.project) =>
   server.postAt(location, `/api/rpc/${PASS_TRIGGER}/pass`, { input: {} }).pipe(
     Effect.flatMap((text) => Schema.decodeUnknownEffect(PassAnswer)(text)),
-    Effect.map((answer) => answer.line),
-    Effect.mapError((cause) => new ScenarioFailed({ step: "retention pass", reason: String(cause) })),
+    Effect.map((answer) => answer.output.line),
+    Effect.mapError((cause) => new ScenarioFailed({ step: "retention pass", reason: reasonOf(cause) })),
   )
 
 /**
@@ -50,9 +53,12 @@ export const firePass = (server: Server, location: string = server.project) =>
 export const publishIndex = (server: Server, location: string = server.project) =>
   server.postAt(location, `/api/rpc/${INDEX_TRIGGER}/publish`, { input: {} }).pipe(
     Effect.flatMap((text) => Schema.decodeUnknownEffect(PublishAnswer)(text)),
-    Effect.map((answer) => answer.read),
-    Effect.mapError((cause) => new ScenarioFailed({ step: "index publish", reason: String(cause) })),
+    Effect.map((answer) => answer.output.read),
+    Effect.mapError((cause) => new ScenarioFailed({ step: `index publish at ${location}`, reason: reasonOf(cause) })),
   )
+
+/** A failure's reason as a person reads it: a scenario failure's own step and reason, else the error's text. */
+const reasonOf = (cause: unknown) => Option.match(Option.liftPredicate(cause, (each): each is ScenarioFailed => each instanceof ScenarioFailed), { onSome: (failed) => `${failed.step}: ${failed.reason}`, onNone: () => String(cause) })
 
 const PASS_TRIGGER = "dotfiles-opencode.memory.retention"
 const INDEX_TRIGGER = "dotfiles-opencode.orchestrate.index-trigger"

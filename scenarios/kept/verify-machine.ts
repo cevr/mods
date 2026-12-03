@@ -704,13 +704,16 @@ export const ledgerRetention: Scenario = {
       yield* idleOf(m, stepRoot)
       const plain = yield* session(m.server)
       yield* prompt(m.server, plain, "verify: say PLAIN_SAID")
-      yield* until(context(m.server, plain), (text) => text.includes("PLAIN_SAID"), 60_000)
+      // The prompt holds the word once; the reply makes it twice.
+      yield* until(context(m.server, plain), (text) => text.split("PLAIN_SAID").length > 2, 60_000)
       const store = yield* storeOf(m.server.home)
       const old = (yield* Clock.currentTimeMillis) - 40 * DAY_MS
       // Retention on, as the retention scenarios force it, its timers held off: after each start the scenario writes the
       // start's own index entry (`publishIndex`), then fires the pass (`firePass`), so the pass reads the entry this start
       // wrote, never the one the last run left, with no quiet spell to wait out.
-      const on = { ...knobs, retention: true, ...TRIGGERED }
+      // A ledger that failed is tried again at the next call (`ledgerRetryMs`), not after the shipped 30 s: the store's
+      // return is then proven by the next index write, fired.
+      const on = { ...knobs, retention: true, ...TRIGGERED, ledgerRetryMs: 1 }
       const present = () => Effect.all([exists(m.server, stepRoot), exists(m.server, child), exists(m.server, plain)])
       const fs = yield* FileSystem.FileSystem
       const ledgerStore = ledgerStoreIn(m.server.ledgerDir)
@@ -741,12 +744,12 @@ export const ledgerRetention: Scenario = {
       yield* storeMode(m, 0o644)
       // The entry written again now that the store reads (orchestrate's trigger, in place of REREAD_EVERY), then a pass.
       const reread = yield* publishIndex(m.server)
-      yield* firePass(m.server)
+      const pass = yield* firePass(m.server)
       const gone = { held: reread && !(yield* exists(m.server, plain)) }
       const stayed = yield* Effect.all([exists(m.server, stepRoot), exists(m.server, child)])
       checks.push([
         gone.held && stayed.every(Boolean),
-        `the store reads again: the plain tree goes (${gone.held}) and the step tree stays (root, child: ${stayed.join(", ")})`,
+        `the store reads again: the plain tree goes (${gone.held}; the index read the ledger: ${reread}; the pass: ${pass}) and the step tree stays (root, child: ${stayed.join(", ")})`,
       ])
     })
     yield* phases.pipe(Effect.ensuring(Effect.ignore(storeMode(m, 0o644).pipe(Effect.andThen(m.server.restart(knobs))))))

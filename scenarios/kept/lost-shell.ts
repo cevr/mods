@@ -24,7 +24,7 @@ export const lostShell: Scenario = {
     const server = yield* (yield* Scratch).server
     const id = yield* session(server)
     yield* prompt(server, id, `${kernelCall(`await tools.shell({ command: ${quote(`${SLEEP}; exit 5`)}, description: "Kept sleeper" })`)}\nverify: say LOST_SAID`)
-    const cut = yield* until(context(server, id), (text) => /shell → h_/.test(plain(text)) && text.includes("LOST_SAID"), 60_000)
+    const cut = yield* until(context(server, id), (text) => /shell → h_/.test(plain(text)) && text.split("LOST_SAID").length > 2, 60_000)
     const handle = Option.getOrElse(Option.fromNullishOr(/shell → (h_[A-Za-z0-9_-]+)/.exec(plain(cut.value))?.[1]), () => "")
     const before = yield* sleepers
     yield* server.restart(DEFAULT_KNOBS)

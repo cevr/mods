@@ -45,13 +45,17 @@ export const until = <A, E, R>(read: Effect.Effect<A, E, R>, ok: (value: A) => b
     const scratch = yield* Scratch
     const changed = yield* PubSub.subscribe(scratch.changes)
     const settled = (value: A) => Effect.succeed(Option.some(value)).pipe(Effect.when(Effect.succeed(ok(value))), Effect.map(Option.flatten))
-    const loop: Effect.Effect<A, never, R> = Effect.exit(read).pipe(
+    // The changes seen so far are dropped just before each read (it sees them all), never after it: a change made while
+    // it reads, or just after, wakes the next read, so none is lost.
+    const loop: Effect.Effect<A, never, R> = PubSub.takeUpTo(changed, 1_000).pipe(
+      Effect.andThen(Effect.exit(read)),
       Effect.flatMap((exit) => Exit.match(exit, { onFailure: () => Effect.succeedNone, onSuccess: settled })),
       Effect.flatMap(Option.match({ onSome: Effect.succeed, onNone: () => PubSub.take(changed).pipe(Effect.andThen(Effect.suspend(() => loop))) })),
     )
     return yield* loop.pipe(
       Effect.map((value) => ({ held: true, value })),
-      Effect.timeoutOrElse({ duration: Duration.millis(ms), orElse: () => Effect.map(read, (value) => ({ held: false, value })) }),
+      // Past the bound, one last read decides: what it shows, held or not.
+      Effect.timeoutOrElse({ duration: Duration.millis(ms), orElse: () => Effect.map(read, (value) => ({ held: ok(value), value })) }),
     )
   }).pipe(Effect.scoped)
 

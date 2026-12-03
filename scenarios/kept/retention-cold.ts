@@ -7,13 +7,15 @@
 // The home's own quiet root goes, so passes ran and removed what the index and the other sources cover.
 import { Database } from "bun:sqlite"
 import { Array as Arr, Clock, Effect, FileSystem, Option, Path, Ref, Schema } from "effect"
-import { cell, printed, session, until } from "../runner/drive.ts"
+import { cell, printed, session } from "../runner/drive.ts"
+import { firePass, TRIGGERED } from "../runner/kit.ts"
 import { outcomeOf, type Scenario, ScenarioFailed, Scratch } from "../runner/scenario.ts"
 import { DEFAULT_KNOBS } from "../runner/server.ts"
 import { age, DAY_MS, linesOf, storeOf } from "./session-retention.ts"
 
 const RESTARTS = 10
-const KNOBS = { ...DEFAULT_KNOBS, retention: true, retentionEveryMs: 300, retentionStartQuietMs: 5_000, cold: true }
+// Retention's timer held off (kit.ts `TRIGGERED`): each round fires its passes in the home's copy, the cold server's one location.
+const KNOBS = { ...DEFAULT_KNOBS, retention: true, ...TRIGGERED, cold: true }
 const COMMIT = 'tools.commitments({ action: "add", source_kind: "bug", source_ref: "plan.md:1", parts: [{ id: "keep-cold-1", title: "retention cold-start probe commitment" }] }).then((r) => JSON.stringify(r).slice(0, 200), (e) => "ERR " + e.message)'
 const Created = Schema.fromJsonString(Schema.Struct({ data: Schema.Struct({ id: Schema.String }) }))
 
@@ -30,7 +32,6 @@ export const retentionCold: Scenario = {
   covers: ["mods/memory/", "cmd/memory/", "cmd/orchestrate/", "mods/orchestrate/retention-index.ts", "scenarios/runner/server.ts"],
   always: false,
   server: true,
-  limitMinutes: 9,
   run: Effect.gen(function* () {
     const scratch = yield* Scratch
     const server = yield* scratch.server
@@ -49,16 +50,13 @@ export const retentionCold: Scenario = {
     const file = yield* local(storeOf(server.home))
     yield* server.restart(DEFAULT_KNOBS, local(age(file, [root, quiet], now - 40 * DAY_MS)))
 
-    // Each round: a cold start, passes after the quiet (read from the log only: no request opens the project), a stop,
-    // and the store read while stopped.
+    // Each round: a cold start, three passes fired in the home (no request opens the project), each answered with its
+    // line, a stop, and the store read while stopped.
     const seen = yield* Ref.make<ReadonlyArray<ReadonlyArray<boolean>>>([])
-    const passes = Effect.map(server.logs, (logs) => linesOf(logs).length)
     yield* Effect.forEach(Arr.range(1, RESTARTS), (round) =>
       Effect.gen(function* () {
-        const before = yield* passes
         yield* server.restart(KNOBS, held(file, [root, quiet]).pipe(Effect.flatMap((found) => Ref.update(seen, (all) => [...all, found]))))
-        // Three pass lines: each line's log write is the event (drive.ts `until`).
-        yield* until(passes, (count) => count >= before + 3, 60_000)
+        yield* Effect.forEach(Arr.range(1, 3), () => firePass(server, server.home), { discard: true })
         return round
       }), { discard: true })
     yield* server.restart(DEFAULT_KNOBS, held(file, [root, quiet]).pipe(Effect.flatMap((found) => Ref.update(seen, (all) => [...all, found]))))

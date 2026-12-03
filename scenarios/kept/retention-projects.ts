@@ -7,8 +7,8 @@
 //    stays. A is opened after the start, as a client would.
 // 2. B, opened once A's passes are done, has its ten go without a restart.
 // 3. B closed (a cold start that never opens it), its newer root, aged meanwhile, goes too: B's entry outlives its copy.
-import { Array as Arr, Clock, Effect, FileSystem, Option, Path, Schema } from "effect"
-import { cell, printed, session } from "../runner/drive.ts"
+import { Array as Arr, Clock, Effect, Exit, FileSystem, Option, Path, Schema } from "effect"
+import { cell, printed, session, until } from "../runner/drive.ts"
 import { firePass, publishIndex, TRIGGERED } from "../runner/kit.ts"
 import { outcomeOf, type Scenario, ScenarioFailed, Scratch } from "../runner/scenario.ts"
 import { DEFAULT_KNOBS, type Server } from "../runner/server.ts"
@@ -92,7 +92,8 @@ export const retentionProjects: Scenario = {
     const bBeforeOpen = yield* left(server, quietB)
     yield* server.getIn("/api/plugin", projectB)
     // B's copy writes its index entry on its start; written again on request, so the next pass reads it.
-    yield* publishIndex(server, projectB)
+    // B's copy answers once its plugins have loaded: asked again on each change until then.
+    yield* until(Effect.exit(publishIndex(server, projectB)), Exit.isSuccess, 60_000)
     const linesB = yield* passesUntil(server, 2 * Math.ceil(B_TREES / PER_PASS) + 2, Effect.map(left(server, quietB), (count) => count === 0))
     const bLeft = yield* left(server, quietB)
     const bGone = bLeft === 0

@@ -102,11 +102,13 @@ const across = (server: Server, set: Set, knobs: typeof DEFAULT_KNOBS) =>
     const idleBefore = (yield* fresh).filter(own.idle).length
     // This server does not resume a turn a restart cut: the child, cut mid-cell, and its parent, waiting on it, each
     // get a word, as their next input after the restart.
-    yield* said(server, set.child, `${set.tags.child}_AFTER`)
-    yield* said(server, set.parent, `${set.tags.parent}_AFTER`)
-    yield* said(server, set.root, `${set.tags.root}_AFTER`)
-    yield* said(server, set.idle, `${set.tags.idle}_AFTER`)
-    yield* settled(server, 30_000)
+    // Each word once the last one's turns are over (settled): the child's end, which wakes its parent, is over before the
+    // parent is prompted, so both runs order the parent's turns alike.
+    yield* Effect.forEach(
+      [[set.child, `${set.tags.child}_AFTER`], [set.parent, `${set.tags.parent}_AFTER`], [set.root, `${set.tags.root}_AFTER`], [set.idle, `${set.tags.idle}_AFTER`]] as const,
+      ([id, word]) => Effect.andThen(said(server, id, word), settled(server, 30_000)),
+      { discard: true },
+    )
     const bodies = yield* fresh
     const texts = yield* Effect.forEach([set.root, set.idle, set.parent, set.child], (id) => context(server, id))
     const answered = texts.some((text) => text.includes("no directive; you said - " + NOTICE.slice(0, 20)) || /you said - (- )?tools\./.test(text))
