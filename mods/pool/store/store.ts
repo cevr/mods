@@ -72,10 +72,10 @@
 import { Database } from "bun:sqlite"
 import { createHash, randomBytes } from "node:crypto"
 import { mkdirSync, readdirSync, readFileSync, realpathSync } from "node:fs"
-import { open, rename, rm } from "node:fs/promises"
+import { mkdir, open, rename, rm } from "node:fs/promises"
 import * as TuiDirs from "@dotfiles/decider/tui-dirs"
 import { basename, dirname, join, resolve } from "node:path"
-import { Clock, Context, Effect, Logger, Option, Schema } from "effect"
+import { Clock, Context, Effect, Logger, Option, Predicate, Schema } from "effect"
 import { formatNotificationTime } from "@dotfiles/decider/notification-time"
 
 /** The token endpoint Claude Code and the Anthropic auth plugin refresh at, and Claude Code's public client id. */
@@ -196,6 +196,20 @@ export class StoreWrongAccount extends Schema.TaggedError<StoreWrongAccount>()("
   signedIn: Schema.String,
 }) {}
 
+/**
+ * A sign-in the store will not write, so an account is never put under a label blind or under two labels:
+ * `unnamed`, the label records no email and the owner named none; `named-other`, the owner named another email
+ * than the one the label records; `no-email`, the grant named no account though one was expected; `taken`, the
+ * grant's account is held by another label (`holder`).
+ */
+export class StoreEmailRefused extends Schema.TaggedError<StoreEmailRefused>()("StoreEmailRefused", {
+  kind: Schema.Literals(["unnamed", "named-other", "no-email", "taken"]),
+  label: Schema.String,
+  email: Schema.optional(Schema.String),
+  recorded: Schema.optional(Schema.String),
+  holder: Schema.optional(Schema.String),
+}) {}
+
 /** A store account as a sign-in shows it: its label, the email its sign-in named, its stamps and refusal; never a token. */
 export interface StoreAccount {
   readonly label: string
@@ -215,6 +229,8 @@ export interface StoreSignIn {
   readonly email: Option.Option<string>
   /** When it signed in (epoch ms): the slot's `signedInAt`. */
   readonly signedInAt: number
+  /** The account the owner named for the label (`--email`); none leans on the email the label recorded. */
+  readonly named: Option.Option<string>
 }
 
 /** The metadata of an account the store holds the tokens of, as gent writes it. */
@@ -356,12 +372,14 @@ const attempt = <A>(run: () => Promise<A>) => Effect.tryPromise({ try: run, catc
 /**
  * An atomic write of a slot file: a sibling staging file created
  * exclusively with mode 0600, synced, then renamed over the file a link at
- * `path` points to. A failed write removes its staging file.
+ * `path` points to, in a folder made when missing (mode 0700). A failed write removes its staging file.
  */
 type OpenStaging = (path: string) => ReturnType<typeof open>
 const writeSlotAtomicFrom = (path: string, content: string, canonical: (path: string) => string, openStaging: OpenStaging): Effect.Effect<void, unknown> =>
   Effect.gen(function* () {
     const target = yield* Effect.try({ try: () => canonical(path), catch: () => path }).pipe(Effect.orElseSucceed(() => path))
+    // The store owns its layout: a first sign-in into an empty or missing store makes the slot's folders, mode 0700.
+    yield* attempt(() => mkdir(dirname(target), { recursive: true, mode: 0o700 }))
     const staging = join(dirname(target), `.${basename(target)}${STAGING_TAG}${randomBytes(4).toString("hex")}`)
     const handle = yield* attempt(() => openStaging(staging))
     yield* Effect.gen(function* () {
@@ -390,18 +408,30 @@ export interface SlotFiles {
   readonly names: (path: string) => Effect.Effect<ReadonlyArray<string>, unknown>
   /** The file at `path`, as text; a missing file fails with `{ code: "ENOENT" }`. */
   readonly read: (path: string) => Effect.Effect<string, unknown>
-  /** The file at `path` replaced whole by `content`, mode 0600, or left as it was. */
+  /** The file at `path` replaced whole by `content`, mode 0600, its missing folders made (0700), or left as it was. */
   readonly write: (path: string, content: string) => Effect.Effect<void, unknown>
-  /** One try at the store's lock: its release when taken, none while another holder has it. */
-  readonly tryLock: (dir: string) => Effect.Effect<Option.Option<Effect.Effect<void>>>
+  /** The file at `path` gone; a missing file is gone already. */
+  readonly remove: (path: string) => Effect.Effect<void, unknown>
+  /**
+   * One try at the store's lock: its release when taken, none while another holder has it; a failure when the lock
+   * cannot be made or opened at all (a folder that cannot be written).
+   */
+  readonly tryLock: (dir: string) => Effect.Effect<Option.Option<Effect.Effect<void>>, unknown>
 }
+
+/** Why a store's file system refused: the error's own words (they name the path), never a file's content. */
+export const reasonOf = (cause: unknown): string =>
+  Option.getOrElse(
+    Option.filter(Option.liftPredicate(cause, isRecord).pipe(Option.flatMap((error) => Option.fromNullishOr(error["message"]))), Predicate.isString),
+    () => String(cause),
+  )
 
 const isBusy = (error: unknown) => isRecord(error) && error.code === "SQLITE_BUSY"
 
 const BUSY = Symbol("busy")
 
-/** One try at the store's lock: the open connection holding it, or BUSY while another holds it. */
-const begin = (file: string): Effect.Effect<Database | typeof BUSY> =>
+/** One try at the store's lock: the open connection holding it, or BUSY while another holds it; a failure when it cannot be opened. */
+const begin = (file: string): Effect.Effect<Database | typeof BUSY, unknown> =>
   Effect.try({ try: () => new Database(file, { create: true }), catch: (cause) => cause }).pipe(
     Effect.flatMap((db) =>
       Effect.try({
@@ -416,7 +446,7 @@ const begin = (file: string): Effect.Effect<Database | typeof BUSY> =>
         },
       }),
     ),
-    Effect.catch((cause) => (isBusy(cause) ? Effect.succeed(BUSY) : Effect.die(cause))),
+    Effect.catch((cause) => (isBusy(cause) ? Effect.succeed(BUSY) : Effect.fail(cause))),
   )
 
 /**
@@ -441,6 +471,7 @@ export const withStoreLock = <A, E, R>(
 const takeStoreLock = (dir: string, polls: number, files: SlotFiles): Effect.Effect<Effect.Effect<void>, StoreCredentialError> => {
   const take = (poll: number): Effect.Effect<Effect.Effect<void>, StoreCredentialError> =>
     files.tryLock(dir).pipe(
+      Effect.mapError((cause) => failure("persist", `the login store's lock under ${dir} cannot be taken: ${reasonOf(cause)}`)),
       Effect.flatMap(
         Option.match({
           onSome: (release) => Effect.succeed(release),
@@ -470,11 +501,11 @@ export const slotFiles = (disk: SlotDisk): SlotFiles => ({
   names: (path) => Effect.try({ try: () => disk.names(path), catch: (cause) => cause }),
   read: (path) => Effect.try({ try: () => disk.read(path), catch: (cause) => cause }),
   write: (path, content) => writeSlotAtomicFrom(path, content, disk.canonical, disk.openStaging),
+  remove: (path) => attempt(() => rm(path, { force: true })),
   tryLock: (dir) => {
     const locks = join(dir, ".locks")
     const file = disk.lockPath(join(locks, `${encodeURIComponent(PROVIDER)}.lock.db`))
-    return Effect.try({ try: () => mkdirSync(locks, { recursive: true }), catch: (cause) => cause }).pipe(
-      Effect.orDie,
+    return Effect.try({ try: () => mkdirSync(locks, { recursive: true, mode: 0o700 }), catch: (cause) => cause }).pipe(
       Effect.andThen(begin(file)),
       Effect.map((db) => Option.map(Option.liftPredicate(db, (taken): taken is Database => taken !== BUSY), (taken) => Effect.sync(() => taken.close()))),
     )
@@ -489,6 +520,7 @@ export const NODE_FILES: SlotFiles = {
   names: (file) => nativeSlotFiles().names(file),
   read: (file) => nativeSlotFiles().read(file),
   write: (file, content) => nativeSlotFiles().write(file, content),
+  remove: (file) => nativeSlotFiles().remove(file),
   tryLock: (dir) => nativeSlotFiles().tryLock(dir),
 }
 
@@ -883,10 +915,12 @@ export class SlotStoreSource {
    * Write a new sign-in to `label` under the store's lock, in the store's format: its tokens, the account the grant
    * named, the label's metadata (an owner, and the grant's email) and `signedInAt`. A running server reads it at its
    * next request, and the label's refusal no longer stands (the file holds another refresh token). When the label
-   * already names an email and the grant names another, nothing is written: `StoreWrongAccount`. A label that holds
+   * expects an email (the one the owner named, else the one it records) and the grant names another, nothing is
+   * written: `StoreWrongAccount`; a label signed in blind, a grant naming no account, or an account another label
+   * holds writes nothing either: `StoreEmailRefused`. A label that holds
    * a login the store does not own (Claude Code's) is left alone.
    */
-  signInEffect(label: string, login: StoreSignIn): Effect.Effect<void, StoreCredentialError | StoreUnreadable | StoreWrongAccount> {
+  signInEffect(label: string, login: StoreSignIn): Effect.Effect<void, StoreCredentialError | StoreUnreadable | StoreWrongAccount | StoreEmailRefused> {
     return serialized(
       this.state,
       this.locked(
@@ -900,11 +934,14 @@ export class SlotStoreSource {
             ),
           )
           const known = Option.flatMap(prior, emailOf)
-          const wrong = Option.filter(
-            Option.zipWith(known, login.email, (expected, signedIn) => ({ expected, signedIn })),
-            ({ expected, signedIn }) => !sameEmail(expected, signedIn),
-          )
-          if (Option.isSome(wrong)) return yield* new StoreWrongAccount({ label, ...wrong.value })
+          const clash = Option.filter(Option.zipWith(known, login.named, (recorded, email) => ({ recorded, email })), ({ recorded, email }) => !sameEmail(recorded, email))
+          if (Option.isSome(clash)) return yield* new StoreEmailRefused({ kind: "named-other", label, ...clash.value })
+          const expected = Option.orElse(login.named, () => known)
+          if (Option.isNone(expected)) return yield* new StoreEmailRefused({ kind: "unnamed", label })
+          if (Option.isNone(login.email)) return yield* new StoreEmailRefused({ kind: "no-email", label, email: expected.value })
+          if (!sameEmail(expected.value, login.email.value)) return yield* new StoreWrongAccount({ label, expected: expected.value, signedIn: login.email.value })
+          const holder = yield* this.holderOf(login.email.value, label)
+          if (Option.isSome(holder)) return yield* new StoreEmailRefused({ kind: "taken", label, email: login.email.value, holder: holder.value })
           const kept = Option.getOrElse(Option.flatMap(prior, (stored) => Option.fromNullishOr(stored.metadata)), () => STORE_OWNED)
           const metadata = Option.match(login.email, { onNone: () => kept, onSome: (email) => ({ ...kept, email }) })
           const content = encodeSignIn(SignInSlot.make({
@@ -917,7 +954,7 @@ export class SlotStoreSource {
             signedInAt: login.signedInAt,
           }))
           yield* this.files.write(this.file(label), content).pipe(
-            Effect.mapError(() => failure("persist", `The store account "${label}" signed in but its file could not be written; sign in again`)),
+            Effect.mapError((cause) => failure("persist", `The store account "${label}" signed in but its file could not be written (${reasonOf(cause)}); sign in again`)),
           )
           this.state.pending.delete(label)
           this.state.rejected.delete(label)
@@ -926,6 +963,26 @@ export class SlotStoreSource {
       ),
     )
   }
+
+  /**
+   * Whether the store can take a sign-in now, proven before a code is asked for (a code traded into a store that
+   * cannot keep it is a grant spent and lost): under the store's lock, a probe file written into the slot folder,
+   * which it makes when missing, and removed. A `persist` failure names the path and the reason.
+   */
+  readonly ready: Effect.Effect<void, StoreCredentialError> = Effect.suspend(() =>
+    serialized(
+      this.state,
+      this.locked(
+        Effect.suspend(() => {
+          const probe = join(this.slots, `.signin-probe-${randomBytes(4).toString("hex")}`)
+          return this.files.write(probe, "").pipe(
+            Effect.andThen(this.files.remove(probe)),
+            Effect.mapError((cause) => failure("persist", `the login store cannot keep a sign-in in ${this.slots}: ${reasonOf(cause)}`)),
+          )
+        }),
+      ),
+    ),
+  )
 
   /** How this store's trades have gone since the endpoint last answered one. */
   readonly refreshes: Effect.Effect<StoreRefreshRecord> = Effect.sync(() => ({
@@ -955,6 +1012,20 @@ export class SlotStoreSource {
   }
 
   /** The label's sign-in, `null` when the label holds none, `undefined` when its file does not decode. */
+  /** The other label, if one, whose sign-in records `email`: the store holds one account under one label. */
+  private holderOf(email: string, label: string): Effect.Effect<Option.Option<string>, StoreUnreadable> {
+    return Effect.gen({ self: this }, function* (this: SlotStoreSource) {
+      const names = yield* this.files.names(this.slots).pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []))
+      for (const name of [...names].sort()) {
+        const other = Option.filter(Option.fromNullishOr(this.decodeName(name)), (each) => !name.startsWith(".") && each !== label && SLOT.test(each))
+        if (Option.isNone(other)) continue
+        const recorded = Option.flatMap(Option.filter(Option.fromNullishOr(yield* this.read(other.value)), isStoreOwned), emailOf)
+        if (Option.exists(recorded, (held) => sameEmail(held, email))) return other
+      }
+      return Option.none<string>()
+    })
+  }
+
   private read(label: string): Effect.Effect<Stored, StoreUnreadable> {
     const path = this.file(label)
     return this.files.read(path).pipe(

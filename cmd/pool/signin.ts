@@ -1,11 +1,18 @@
 /**
- * `bun cmd/pool/signin.ts [label] [--dir <store>]`: sign the pool's Claude accounts in to its login store again, with
+ * `bun cmd/pool/signin.ts [label [--email <address>]] [--dir <store>]`: sign the pool's Claude accounts in to its login store again, with
  * no other tool. The same command on the Mac and the workbox; each host signs in to its own store.
  *
  * With no label it lists the accounts the store holds for a new sign-in (the store's `lost` read: each whose refresh
  * token the token endpoint refused), each by the email its sign-in named, else by its label, and signs them in one
  * after another. With a label it signs that one in, needed or not. When none is needed it says so and lists every
- * account with its state.
+ * account with its state; a store that holds no account (a new host) says to name one.
+ *
+ * Each login is tied to its email: a label is signed in as the account `--email` names, else the one it records,
+ * and never blind (a label with neither is refused before any URL). A grant naming another account, or none, writes
+ * nothing, and so does a grant for an account another label holds: one account lives under one label. The listing
+ * marks a label whose email is not recorded; the store cannot learn it without a sign-in (its only reads are the
+ * slot files and the token refresh, whose answer is not read for an account), so it says to sign in again with
+ * `--email`.
  *
  * Each sign-in is Claude's OAuth paste-code flow (PKCE, `mods/anthropic-auth/oauth.ts`): it prints the authorize URL
  * and the account to sign in as, reads the code pasted back, trades it at the token endpoint and writes the slot
@@ -18,7 +25,7 @@
  */
 import * as BunServices from "@effect/platform-bun/BunServices"
 import * as BunTerminal from "@effect/platform-bun/BunTerminal"
-import { type Cause, Clock, Console, Context, DateTime, Effect, Layer, Match, Option, Queue, Ref, Schema, Terminal } from "effect"
+import { Cause, Clock, Console, Context, DateTime, Effect, Layer, Match, Option, Queue, Ref, Schema, Terminal } from "effect"
 import * as FilesystemLogins from "@dotfiles/opencode-acp-agent/filesystem/logins"
 import * as ProcessCli from "@dotfiles/opencode-acp-agent/process/cli"
 import { AgyCli, LoginHomes, SignInEnd } from "@dotfiles/opencode-acp-agent/service"
@@ -36,9 +43,9 @@ import {
   TOKEN_URL,
 } from "@dotfiles/opencode-anthropic-auth/oauth"
 import { pkceFrom } from "@dotfiles/opencode-anthropic-auth/pkce"
-import { limitDetail, type StoreAccount, StoreSource } from "@dotfiles/opencode-pool/store/store"
+import { limitDetail, type StoreAccount, type StoreEmailRefused, StoreSource } from "@dotfiles/opencode-pool/store/store"
 
-export const USAGE = "usage: bun cmd/pool/signin.ts [label] [--dir <store>] [--token-url <url>]"
+export const USAGE = "usage: bun cmd/pool/signin.ts [label [--email <address>]] [--dir <store>] [--token-url <url>]"
 
 /** Where the owner answers: a line read for a prompt (none when skipped: Ctrl+C or the end of input), and a line said. */
 export interface Prompter {
@@ -111,13 +118,23 @@ const nameOf = (label: string, account: Option.Option<StoreAccount>) =>
 const stateLine = (account: StoreAccount) =>
   [
     Option.getOrElse(account.email, () => account.label),
-    Option.match(account.email, { onNone: () => "", onSome: () => `(${account.label})` }),
+    Option.match(account.email, { onNone: () => `EMAIL NOT RECORDED: sign in again with bun cmd/pool/signin.ts ${account.label} --email <address>`, onSome: () => `(${account.label})` }),
     Option.match(account.signedInAt, { onNone: () => "signed in at an unknown time", onSome: (at) => `signed in ${dateOf(at)}` }),
     `expires ${dateOf(account.expires)}`,
     Option.match(account.refused, { onNone: () => "", onSome: (since) => `REFUSED since ${dateOf(since)}: needs a sign-in` }),
   ]
     .filter((part) => part !== "")
     .join("  ")
+
+/** Why the store wrote nothing for an account's email. */
+const refusedLine = (error: StoreEmailRefused) =>
+  Match.value(error.kind).pipe(
+    Match.when("taken", () => `Not written: ${error.email} is already held by the label ${error.holder}; one account lives under one label. Sign in to ${error.holder} instead.`),
+    Match.when("no-email", () => `Not written: the grant named no account, so it cannot be told to be ${error.email}.`),
+    Match.when("named-other", () => `Not written: ${error.label} is ${error.recorded}, not ${error.email}.`),
+    Match.when("unnamed", () => `Not written: ${error.label} records no email. Name its account: bun cmd/pool/signin.ts ${error.label} --email <address>`),
+    Match.exhaustive,
+  )
 
 /** How one account's sign-in ended. */
 type Outcome = "signed-in" | "skipped" | "failed"
@@ -126,9 +143,27 @@ type Outcome = "signed-in" | "skipped" | "failed"
 const outcome = (said: Outcome): Outcome => said
 
 /** Sign `label` in: offered again after a wrong account, a code that does not read or a failed trade, until it is written or skipped. */
-const signInOne = Effect.fn("signin.one")(function* (source: StoreSource, label: string, account: Option.Option<StoreAccount>, io: Prompter, endpoint: Endpoint) {
+const signInOne = Effect.fn("signin.one")(function* (source: StoreSource, label: string, account: Option.Option<StoreAccount>, io: Prompter, endpoint: Endpoint, named: Option.Option<string>) {
   const random = yield* SecureRandom.SecureRandom
-  const name = nameOf(label, account)
+  // A label is never signed in blind: its account is the one named, else the one it records.
+  const recorded = Option.flatMap(account, (held) => held.email)
+  const clash = Option.filter(Option.zipWith(recorded, named, (held, email) => ({ held, email })), ({ held, email }) => held.trim().toLowerCase() !== email.trim().toLowerCase())
+  if (Option.isSome(clash)) {
+    yield* io.say(`Not signed in: ${label} is ${clash.value.held}, not ${clash.value.email}. Sign ${clash.value.email} in under another label.`)
+    return "failed" satisfies Outcome
+  }
+  const expected = Option.orElse(named, () => recorded)
+  if (Option.isNone(expected)) {
+    yield* io.say(`Not signed in: ${label} records no email. Name its account: bun cmd/pool/signin.ts ${label} --email <address>`)
+    return "failed" satisfies Outcome
+  }
+  const name = expected.value
+  // A code traded into a store that cannot keep it is a grant spent and lost: the store proves it can first.
+  const ready = yield* source.ready.pipe(Effect.result)
+  if (ready._tag === "Failure") {
+    yield* io.say(`Not signed in: ${ready.failure.message}. No code was asked for; make the folder writable and run again.`)
+    return "failed" satisfies Outcome
+  }
   for (;;) {
     const pkce = pkceFrom(yield* random.randomBytes(64))
     const state = stateFrom(yield* random.randomBytes(16))
@@ -151,20 +186,21 @@ const signInOne = Effect.fn("signin.one")(function* (source: StoreSource, label:
       continue
     }
     const signedInAt = yield* Clock.currentTimeMillis
-    const written = yield* source.signInEffect(label, { ...traded.success, signedInAt }).pipe(Effect.result)
+    const written = yield* source.signInEffect(label, { ...traded.success, signedInAt, named }).pipe(Effect.result)
     if (written._tag === "Failure") {
       const error = written.failure
       if (error._tag === "StoreWrongAccount") {
         yield* io.say(`Wrong account: ${label} is ${error.expected}, but ${error.signedIn} signed in. Nothing was written; sign in as ${error.expected}.`)
         continue
       }
+      if (error._tag === "StoreEmailRefused") {
+        yield* io.say(refusedLine(error))
+        return "failed" satisfies Outcome
+      }
       yield* io.say(`Not written: ${error.message}`)
       return "failed" satisfies Outcome
     }
-    yield* Option.match(traded.success.email, {
-      onNone: () => io.say(`Signed in ${label}; the grant named no email, so none is recorded.`),
-      onSome: (email) => io.say(`Signed in ${email} (${label}).`),
-    })
+    yield* io.say(`Signed in ${name} (${label}).`)
     return "signed-in" satisfies Outcome
   }
 })
@@ -173,7 +209,7 @@ const signInOne = Effect.fn("signin.one")(function* (source: StoreSource, label:
  * The command on a store: sign `label` in, else every account the store holds for a sign-in, else list them all.
  * Its exit code: 1 when the store cannot be read or a sign-in could not be written, else 0.
  */
-export const run = Effect.fn("signin.run")(function* (source: StoreSource, label: Option.Option<string>, io: Prompter, endpoint: Endpoint) {
+export const run = Effect.fn("signin.run")(function* (source: StoreSource, label: Option.Option<string>, io: Prompter, endpoint: Endpoint, named: Option.Option<string> = Option.none()) {
   const listed = yield* source.accounts.pipe(Effect.result)
   if (listed._tag === "Failure") {
     yield* io.say(`The login store cannot be read: ${listed.failure.message}`)
@@ -183,6 +219,10 @@ export const run = Effect.fn("signin.run")(function* (source: StoreSource, label
   const find = (wanted: string) => Option.fromNullishOr(accounts.find((account) => account.label === wanted))
   const lost = yield* source.lost
   const targets = Option.match(label, { onNone: () => lost.map((login) => login.label), onSome: (one) => [one] })
+  if (accounts.length === 0 && Option.isNone(label)) {
+    yield* io.say("This store holds no account: name one, bun cmd/pool/signin.ts <label> --email <address>")
+    return 0
+  }
   if (targets.length === 0) {
     yield* io.say("No store account needs a sign-in.")
     for (const account of accounts) yield* io.say(`  ${stateLine(account)}`)
@@ -193,7 +233,7 @@ export const run = Effect.fn("signin.run")(function* (source: StoreSource, label
     for (const target of targets) yield* io.say(`  ${nameOf(target, find(target))}`)
   }
   const outcomes: Array<Outcome> = []
-  for (const target of targets) outcomes.push(yield* signInOne(source, target, find(target), io, endpoint))
+  for (const target of targets) outcomes.push(yield* signInOne(source, target, find(target), io, endpoint, named))
   return Number(outcomes.includes("failed"))
 })
 
@@ -254,7 +294,7 @@ const agyNeeding = (agy: Agy) =>
  * account's (`run`). With none, it signs in every Claude account and then every agy login that needs it, each kind
  * listed first. Its exit code: 1 when something could not be read, written or signed out, else 0.
  */
-export const runAll = Effect.fn("signin.runAll")(function* (source: StoreSource, args: Pick<Args, "label" | "signOut">, io: Prompter, endpoint: Endpoint, agy: Agy) {
+export const runAll = Effect.fn("signin.runAll")(function* (source: StoreSource, args: Pick<Args, "label" | "signOut" | "email">, io: Prompter, endpoint: Endpoint, agy: Agy) {
   const agyLabel = Option.map(Option.filter(args.label, (label) => label.startsWith(AGY_PREFIX)), (label) => label.slice(AGY_PREFIX.length))
   if (args.signOut) {
     if (Option.isNone(agyLabel)) {
@@ -271,7 +311,7 @@ export const runAll = Effect.fn("signin.runAll")(function* (source: StoreSource,
     return Number(!out)
   }
   if (Option.isSome(agyLabel)) return Number((yield* signInAgy(agy, agyLabel.value, io)) === "failed")
-  const claude = yield* run(source, args.label, io, endpoint)
+  const claude = yield* run(source, args.label, io, endpoint, args.email)
   if (Option.isSome(args.label)) return claude
   const needing = yield* agyNeeding(agy)
   if (needing.length === 0) {
@@ -291,6 +331,8 @@ export const STORE_DIR = "~/.local/share/opencode-prime/pool-auth"
 /** What the command runs on: the label to sign in, if one, the store, the token endpoint, and agy's logins and command. */
 export interface Args {
   readonly label: Option.Option<string>
+  /** The account the label is for (`--email`): the grant must name it. */
+  readonly email: Option.Option<string>
   readonly dir: string
   readonly tokenURL: string
   readonly signOut: boolean
@@ -309,14 +351,18 @@ export const argsOf = (args: ReadonlyArray<string>): Option.Option<Args> => {
   const at = (flag: string) => Option.liftPredicate(args.indexOf(flag), (index) => index >= 0)
   const valueOf = (flag: string, fallback: string) =>
     Option.match(at(flag), { onNone: () => Option.some(fallback), onSome: (index) => Option.fromNullishOr(args[index + 1]) })
-  const valued = ["--dir", "--token-url", "--agy-dir", "--agy"]
+  const valued = ["--dir", "--token-url", "--agy-dir", "--agy", "--email"]
   const taken = [...valued.flatMap((flag) => Option.toArray(at(flag))).flatMap((index) => [index, index + 1]), ...Option.toArray(at("--sign-out"))]
   const rest = args.filter((_, index) => !taken.includes(index))
   if (rest.length > 1 || rest.some((arg) => arg.startsWith("-"))) return Option.none()
+  // --email names a Claude label's account: it needs one, and a value.
+  const email = Option.map(at("--email"), (index) => Option.filter(Option.fromNullishOr(args[index + 1]), (value) => value.includes("@")))
+  if (Option.isSome(email) && (Option.isNone(email.value) || rest.length === 0 || rest[0]!.startsWith(AGY_PREFIX))) return Option.none()
   const agyDir = Option.match(at("--agy-dir"), { onNone: () => Option.some(Option.none<string>()), onSome: (index) => Option.map(Option.fromNullishOr(args[index + 1]), Option.some) })
   return Option.all({ dir: valueOf("--dir", STORE_DIR), tokenURL: valueOf("--token-url", TOKEN_URL), agy: valueOf("--agy", "agy"), agyDir }).pipe(
     Option.map((read) => ({
       label: Option.fromNullishOr(rest[0]),
+      email: Option.flatten(email),
       dir: read.dir,
       tokenURL: read.tokenURL,
       signOut: Option.isSome(at("--sign-out")),
@@ -383,5 +429,10 @@ if (import.meta.main)
       const agy: Agy = { homes: Context.get(agyServices, LoginHomes), cli: Context.get(agyServices, AgyCli) }
       const code = yield* runAll(new StoreSource({ dir: parsed.value.dir }), parsed.value, io, { tokenURL: parsed.value.tokenURL }, agy)
       yield* Effect.sync(() => void (process.exitCode = code))
-    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(TerminalLive, SecureRandom.layerWebCrypto, FetchHttpClient.layer, BunServices.layer))),
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(Layer.mergeAll(TerminalLive, SecureRandom.layerWebCrypto, FetchHttpClient.layer, BunServices.layer)),
+      // Nothing ends silently: whatever stopped the command is said, and it exits 1.
+      Effect.catchCause((cause) => Console.error(`signin stopped: ${Cause.pretty(cause)}`).pipe(Effect.andThen(Effect.sync(() => void (process.exitCode = 1))))),
+    ),
   )

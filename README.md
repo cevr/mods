@@ -74,13 +74,19 @@ restarts that service as ours. A failed stage removes the tree only when its own
 make made it: a tree that stood (the running build's, a good, staged or previous
 one) stays whole. A run on a commit the host already runs, proven and with its
 tree, builds and restarts nothing: it writes the settings and says so. On a
-clean host with no logins yet, `bun run daily -- --stage-only` is the first
-install: the tree, the build, the launcher and the settings, then no restart,
+clean host with no logins yet, the first install is, in order: clone the fork
+(`OPENCODE_DEV`) and run `bun install --frozen-lockfile` in it (daily
+refuses a fork with no `node_modules`, `scripts/fork.ts`, and leaves the
+fork's install to the owner of that checkout rather than run it unasked); then
+`bun run daily -- --stage-only`; then `bun cmd/pool/signin.ts <label> --email
+<address>` once for each Claude account (a store that holds none says so and names this
+command); then `bun run daily -- --skip-build`, whose handoff proves the
+build. `--stage-only` makes the tree, the build, the launcher and the settings, then no restart,
 no health check and no provider or login request. Its only requests are
 step 0's fetch of the fork's origin and the public model catalog
 (models.opencode.ai, else the fork's snapshot); a service started later also
 fetches the verified target from GitHub (the update plugin). Starting the
-service proves nothing by itself: once the logins are carried, `bun run daily
+service proves nothing by itself: once the logins are signed in or carried, `bun run daily
 -- --skip-build` (the build staged already) runs the handoff, whose health
 check proves the build. The tree names the pool's login store even before it
 exists, so logins carried after it is made are read. A health check that finds no provider login at all on a host
@@ -1647,9 +1653,14 @@ The model, in the domain files at `mods/pool`'s root:
   now, spaces trades from one store three seconds apart, and gives the
   usage sweep a read that never refreshes (`peek`). A login whose refresh
   token was refused is signed in again with `bun opencode/cmd/pool/signin.ts
-  [label]` (from the dotfiles checkout, on each host; no gent): it lists the
-  accounts that need it by email and writes each new sign-in through the
-  store.
+  [label [--email <address>]]` (from the dotfiles checkout, on each host; no
+  gent): it lists the accounts that need it by email and writes each new
+  sign-in through the store. Each login is tied to its email: a label is
+  signed in as the account `--email` names, else the one it records, never
+  blind; a grant naming another account or none writes nothing, and so does
+  one for an account another label holds (one account, one label). The
+  listing marks a label whose email is not recorded, to be signed in again
+  with `--email`: the store cannot learn it from a read it already makes.
 
 The aggregate stores folded state, not events: no one reads its history.
 The ledger keeps its holds, readings and session caches under
