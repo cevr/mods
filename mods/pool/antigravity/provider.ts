@@ -1,0 +1,191 @@
+// Antigravity as a pool provider: its data, its limit reader and its own start
+// gate, over the read authority each of the host's signed-in accounts has
+// (source.ts) as it is. Its usage is the authority's report (a read first, which
+// keeps its own floor); its gate is the authority's start gate; a pane's limit
+// line is its limit answer. Nothing reads this Layer yet.
+import { Context, Effect, Layer, Match, Option, Stream } from "effect"
+import type { HostReading, WireWhy } from "../antigravity-report.ts"
+import type { UnreadCause } from "../quota.ts"
+import { spentLimit } from "../provider/adapt.ts"
+import {
+  type Account,
+  type AccountId,
+  ADMITTED,
+  type Answer,
+  keyOf,
+  LaunchAnswer,
+  type Limit,
+  NO_RESETS,
+  type Provider,
+  ProviderId,
+  rolling,
+  type Span,
+  UNSTATED,
+  type Usage,
+  UsageUnread,
+  type Window,
+} from "../provider/domain.ts"
+import { PoolProvider } from "../provider/service.ts"
+import { resolveGroup } from "./fleet.ts"
+import { parseLimit } from "./limit.ts"
+import { GEMINI, SHARED, type Window as GroupWindow } from "./quota.ts"
+import type { Source } from "./source.ts"
+
+const FIVE_HOURS = rolling(300)
+const WEEK = rolling(10_080)
+
+export const provider: Provider = {
+  id: ProviderId.make("antigravity"),
+  name: "Antigravity",
+  integrations: ["antigravity"],
+  login: "app",
+  windows: [GEMINI, SHARED].flatMap((group) => [keyOf(FIVE_HOURS, Option.some(group)), keyOf(WEEK, Option.some(group))]),
+  resets: false,
+  admission: { placement: "client", gated: true },
+}
+
+/** One signed-in account of the host and the read authority over its sign-in. */
+export interface Signed {
+  readonly account: AccountId
+  readonly label?: string
+  readonly source: Pick<Source, "read" | "report" | "gate">
+}
+
+/** The host's signed-in Antigravity accounts, and the readings other hosts' reports carried of them. */
+export class Sources extends Context.Service<
+  Sources,
+  {
+    readonly signedIn: Effect.Effect<ReadonlyArray<Signed>>
+    readonly carried: Stream.Stream<{ readonly account: AccountId; readonly reading: HostReading }>
+  }
+>()("dotfiles-opencode/pool/antigravity/Sources") {}
+
+/** The host's one sign-in as `account`, listed while its report says it reads; what other hosts carried of it, `carried`. */
+export const hostSources = (
+  account: AccountId,
+  source: Signed["source"],
+  carried: Sources["Service"]["carried"] = Stream.empty,
+): Sources["Service"] => ({
+  signedIn: Effect.map(source.report, (report) => [{ account, source }].filter(() => report.readableSignIn)),
+  carried,
+})
+
+const spanOf = (span: GroupWindow["span"]): Span =>
+  Match.value(span).pipe(
+    Match.when("5h", () => FIVE_HOURS),
+    Match.when("7d", () => WEEK),
+    Match.orElse(() => UNSTATED),
+  )
+
+/** A group's window as a usage window: the group is the model it limits. */
+const windowOf = (window: GroupWindow): Window => ({
+  span: spanOf(window.span),
+  model: window.group,
+  used: window.used,
+  ...Option.match(Option.fromUndefinedOr(window.resetAt), { onNone: () => ({}), onSome: (resetsAt) => ({ resetsAt }) }),
+})
+
+/** Why a report has no reading, as the pool's unread causes. */
+const causeOf = (why: WireWhy): UnreadCause =>
+  Match.valueTags(why, {
+    NoSignIn: (): UnreadCause => "signed-out",
+    NotReadableHere: (): UnreadCause => "signed-out",
+    SignInExpired: (): UnreadCause => "signed-out",
+    KeychainRefused: (): UnreadCause => "signed-out",
+    NotHeld: (): UnreadCause => "signed-out",
+    NotSignedIn: (): UnreadCause => "signed-out",
+    HostRefused: (): UnreadCause => "refused",
+    NoQuota: (): UnreadCause => "decode",
+    RequestFailed: (failed): UnreadCause =>
+      Match.value(failed.why).pipe(
+        Match.when("refused", (): UnreadCause => "refused"),
+        Match.when("rate-limited", (): UnreadCause => "rate-limited"),
+        Match.when("malformed", (): UnreadCause => "decode"),
+        Match.when("failed", (): UnreadCause => "server-error"),
+        Match.orElse((): UnreadCause => "network"),
+      ),
+    NotRead: (): UnreadCause => "unknown",
+    StateUnreadable: (): UnreadCause => "unknown",
+    Contained: (): UnreadCause => "unknown",
+    WindowUnknown: (): UnreadCause => "unknown",
+    FullWithoutReset: (): UnreadCause => "unknown",
+    PeerStale: (): UnreadCause => "unknown",
+    FromNewerHost: (): UnreadCause => "unknown",
+  })
+
+/** A reading as a usage: every group's window, limited by its spent windows. */
+const usageOf = (reading: HostReading): Usage => {
+  const usage: Usage = { at: reading.at, windows: reading.windows.map(windowOf) }
+  return Option.match(spentLimit(usage), { onNone: () => usage, onSome: (limit) => ({ ...usage, limit }) })
+}
+
+/** The limit a pane's line (or an answer's body) is: the group of the request's model when it names one, until the reset it gives. */
+const lineLimit = (text: string, model: Option.Option<string>, now: number): Option.Option<Limit> =>
+  Option.map(parseLimit(text, now), (limited) => ({
+    kind: "usage-limit" as const,
+    ...Option.match(Option.flatMap(model, resolveGroup), {
+      onNone: () => ({ scope: "account" as const }),
+      onSome: (group) => ({ scope: "model" as const, model: group }),
+    }),
+    ...Option.match(limited.resetAt, { onNone: () => ({}), onSome: (until) => ({ until }) }),
+  }))
+
+/** What an Antigravity answer says of a limit: a quota refusal in a pane's line, or in an answer's body. */
+export const limitOf = (answer: Answer, now: number): Option.Option<Limit> =>
+  Match.valueTags(answer, {
+    Line: (line) => lineLimit(line.text, line.model, now),
+    Http: (http) => Option.flatMap(http.body, (body) => lineLimit(body, http.model, now)),
+  })
+
+export const layer = Layer.effect(
+  PoolProvider,
+  Effect.gen(function* () {
+    const sources = yield* Sources
+    const signed = (account: AccountId) => Effect.map(sources.signedIn, (all) => Option.fromUndefinedOr(all.find((each) => each.account === account)))
+    const unread = (account: AccountId, cause: UnreadCause) => new UsageUnread({ provider: provider.id, account, cause })
+    const usage = (account: AccountId) =>
+      Effect.gen(function* () {
+        const found = yield* signed(account)
+        if (Option.isNone(found)) return yield* Effect.fail(unread(account, "signed-out"))
+        yield* found.value.source.read(false)
+        const report = yield* found.value.source.report
+        const reading = Option.fromUndefinedOr(report.reading)
+        const failure = Option.filter(Option.fromUndefinedOr(report.failure), (failed) => !Option.exists(reading, (read) => read.at > failed.at))
+        if (Option.isSome(failure)) return yield* Effect.fail(unread(account, causeOf(failure.value.why)))
+        return yield* Option.match(reading, {
+          onNone: () => Effect.fail(unread(account, "unknown")),
+          onSome: (read) => Effect.succeed(usageOf(read)),
+        })
+      })
+    return PoolProvider.of({
+      provider,
+      accounts: () =>
+        Effect.map(sources.signedIn, (all) =>
+          all.map((each): Account => ({
+            provider: provider.id,
+            id: each.account,
+            ...Option.match(Option.fromUndefinedOr(each.label), { onNone: () => ({}), onSome: (label) => ({ label }) }),
+          })),
+        ),
+      usage,
+      observed: Stream.map(sources.carried, (carried) => ({ account: carried.account, usage: usageOf(carried.reading) })),
+      limitOf,
+      claim: () => Effect.succeed(NO_RESETS),
+      gate: (ask) =>
+        Effect.gen(function* () {
+          const all = yield* sources.signedIn
+          const chosen = Option.orElse(
+            Option.fromUndefinedOr(all.find((each) => Option.contains(Option.fromUndefinedOr(ask.account), each.account))),
+            () => Option.fromUndefinedOr(all[0]),
+          )
+          if (Option.isNone(chosen)) return ADMITTED
+          const decision = yield* chosen.value.source.gate({ model: ask.model })
+          // A hold is until a time after the ask, as the pool's launch answer promises.
+          return Match.valueTags(decision, {
+            Admitted: () => ADMITTED,
+            Held: (held) => LaunchAnswer.cases.Held.make({ retryAt: Math.max(held.retryAt, ask.now + 1), cause: Option.getOrElse(Option.liftPredicate(held.reason, (reason) => reason !== ""), () => held.why) }),
+          })
+        }),
+    })
+  }),
+)
