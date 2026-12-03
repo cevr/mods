@@ -208,6 +208,18 @@ it.scoped.layer(Platform)("with nothing to sign in, it says so and lists every a
     quiet(lines, endpoint.secrets)
   }))
 
+it.scoped.layer(Platform)("on a store that holds no account, a bare run says to name one and exits 0", () =>
+  Effect.gen(function* () {
+    const endpoint = yield* fake()
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const dir = path.join(yield* fs.makeTempDirectoryScoped({ prefix: "pool-signin-empty-" }), "pool-auth")
+    const { prompter, said } = yield* owner([])
+    expect(yield* run(new StoreSource({ dir, tokenURL: endpoint.endpoint.tokenURL, process: storeProcess() }), Option.none(), prompter, endpoint.endpoint)).toBe(0)
+    expect(yield* said).toEqual(["This store holds no account: name one, bun cmd/pool/signin.ts <label>"])
+    expect(endpoint.calls()).toBe(0)
+  }))
+
 // The command itself, as the owner runs it: its standard input an open pipe that never ends, or a pseudo-terminal
 // (`script`) on such a pipe. Each run must exit 0 on its own: a run that sits 5 s after its last line counts as hung.
 
@@ -300,13 +312,13 @@ const agyIn = Effect.fn("agyIn")(function* () {
 const agyCode = (code: string) => (line: string) => Option.map(Option.liftPredicate(line, (text) => text.startsWith("https://accounts.example.invalid/")), () => `${code}\n`)
 
 for (const wire of ["pipe", "pty"] satisfies ReadonlyArray<Wire>) {
-  it.scopedLive.layer(Platform)(`on an open ${wire}, with nothing to sign in, it lists and exits 0 at once`, () =>
+  it.scopedLive.layer(Platform)(`on an open ${wire}, on a store with no account, it says to name one and exits 0 at once`, () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
       const dir = yield* fs.makeTempDirectoryScoped({ prefix: "pool-signin-" })
       const agy = yield* agyIn()
       const ran = yield* runCommand(wire, ["--dir", dir, ...agy.args], () => Option.none())
-      expect(ran.lines).toContain("No store account needs a sign-in.")
+      expect(ran.lines).toContain("This store holds no account: name one, bun cmd/pool/signin.ts <label>")
       expect(ran.lines).toContain("No agy login needs a sign-in.")
       expect(ran.code).toBe(0)
     }), hangGuard("process-fixture"))
@@ -330,7 +342,7 @@ for (const wire of ["pipe", "pty"] satisfies ReadonlyArray<Wire>) {
       const agy = yield* agyIn()
       yield* fs.makeDirectory(agy.home("work"), { mode: 0o700 })
       const ran = yield* runCommand(wire, ["--dir", dir, ...agy.args], agyCode("good-code"))
-      expect(ran.lines).toContain("No store account needs a sign-in.")
+      expect(ran.lines).toContain("This store holds no account: name one, bun cmd/pool/signin.ts <label>")
       expect(ran.lines).toContain("agy logins that need a sign-in (1):")
       expect(ran.lines).toContain("  agy:work")
       expect(ran.lines).toContain("Signed in agy login work.")

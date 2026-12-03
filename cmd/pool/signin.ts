@@ -5,7 +5,7 @@
  * With no label it lists the accounts the store holds for a new sign-in (the store's `lost` read: each whose refresh
  * token the token endpoint refused), each by the email its sign-in named, else by its label, and signs them in one
  * after another. With a label it signs that one in, needed or not. When none is needed it says so and lists every
- * account with its state.
+ * account with its state; a store that holds no account (a new host) says to name one.
  *
  * Each sign-in is Claude's OAuth paste-code flow (PKCE, `mods/anthropic-auth/oauth.ts`): it prints the authorize URL
  * and the account to sign in as, reads the code pasted back, trades it at the token endpoint and writes the slot
@@ -183,6 +183,10 @@ export const run = Effect.fn("signin.run")(function* (source: StoreSource, label
   const find = (wanted: string) => Option.fromNullishOr(accounts.find((account) => account.label === wanted))
   const lost = yield* source.lost
   const targets = Option.match(label, { onNone: () => lost.map((login) => login.label), onSome: (one) => [one] })
+  if (accounts.length === 0 && Option.isNone(label)) {
+    yield* io.say("This store holds no account: name one, bun cmd/pool/signin.ts <label>")
+    return 0
+  }
   if (targets.length === 0) {
     yield* io.say("No store account needs a sign-in.")
     for (const account of accounts) yield* io.say(`  ${stateLine(account)}`)
