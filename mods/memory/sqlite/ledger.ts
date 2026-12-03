@@ -15,6 +15,8 @@ export const LEDGER_SCHEMA = [
     removed INTEGER
   )`,
   "CREATE INDEX IF NOT EXISTS retention_removed_root ON retention_removed (root)",
+  // Where the last pass stopped among the stale trees; no row starts from the oldest.
+  "CREATE TABLE IF NOT EXISTS retention_cursor (id INTEGER PRIMARY KEY CHECK (id = 1), newest INTEGER NOT NULL, root TEXT NOT NULL)",
 ]
 
 const messageOf = (cause: unknown) => String(cause)
@@ -53,6 +55,14 @@ export const make = (db: Database): RetentionLedger["Service"] => {
           const mark = db.query("UPDATE retention_removed SET removed = ? WHERE session = ? AND removed IS NULL")
           for (const id of sessionIDs) mark.run(now, id)
         })(),
+      ),
+    cursor: run("cursor", () => Option.fromNullishOr(db.query<{ newest: number; root: string }, []>("SELECT newest, root FROM retention_cursor WHERE id = 1").get())),
+    advance: (cursor) =>
+      run("advance", () =>
+        Option.match(cursor, {
+          onNone: () => void db.query("DELETE FROM retention_cursor").run(),
+          onSome: (at) => void db.query("INSERT INTO retention_cursor (id, newest, root) VALUES (1, ?, ?) ON CONFLICT (id) DO UPDATE SET newest = excluded.newest, root = excluded.root").run(at.newest, at.root),
+        }),
       ),
     removedAt: (sessionID) =>
       run("removedAt", () =>

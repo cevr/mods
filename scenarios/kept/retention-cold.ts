@@ -2,8 +2,9 @@
 // project that holds an open commitment (orchestrate's record, keyed by the project's repository) and a quiet root in
 // the scratch home, both 40 days old. Ten times the server starts cold (its one location the home, no request to the
 // project), passes run after the quiet, and it stops; between starts the store is read. The commitment root stays
-// through all ten: orchestrate in the home cannot see the project's record, so its answer does not cover that tree.
-// The home's own quiet root goes, so passes ran and removed what their answers cover.
+// through all ten, kept as protected: the project's orchestrate copy indexed it in the host's storage when the
+// commitment was added (mods/orchestrate/retention-index.ts), and a pass reads that index whichever copy holds it.
+// The home's own quiet root goes, so passes ran and removed what the index and the other sources cover.
 import { Database } from "bun:sqlite"
 import { Array as Arr, Clock, Effect, FileSystem, Option, Path, Ref, Schedule, Schema } from "effect"
 import { cell, printed, session } from "../runner/drive.ts"
@@ -26,7 +27,7 @@ const held = (file: string, ids: ReadonlyArray<string>) =>
 
 export const retentionCold: Scenario = {
   name: "retention-cold",
-  covers: ["mods/memory/", "cmd/memory/", "cmd/orchestrate/", "mods/orchestrate/lost-now.ts", "scenarios/runner/server.ts"],
+  covers: ["mods/memory/", "cmd/memory/", "cmd/orchestrate/", "mods/orchestrate/retention-index.ts", "scenarios/runner/server.ts"],
   always: false,
   server: true,
   limitMinutes: 9,
@@ -67,7 +68,7 @@ export const retentionCold: Scenario = {
       [promised.includes("added keep-cold-1"), `the project's root holds an open commitment (${promised.slice(0, 160)})`],
       [after.length === RESTARTS && after.every((found) => found[0] === true), `the 40-day-old commitment root stayed through ${after.filter((found) => found[0] === true).length} of ${RESTARTS} cold starts`],
       [after.some((found) => found[1] === false), `the home's own quiet root went, so passes removed what their answers cover (${linesOf(logs).length} pass lines)`],
-      [linesOf(logs).some((row) => (row[4] ?? 0) > 0), `the pass lines count the commitment tree as kept project-not-open (${linesOf(logs).filter((row) => (row[4] ?? 0) > 0).length} lines)`],
+      [linesOf(logs).some((row) => (row[2] ?? 0) > 0), `the pass lines count the commitment tree as kept protected, by the project's index entry (${linesOf(logs).filter((row) => (row[2] ?? 0) > 0).length} lines)`],
     ])
   }),
 }

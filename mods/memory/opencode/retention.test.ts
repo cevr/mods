@@ -25,47 +25,38 @@ const NOT_FOUND = Schema.TaggedStruct("Session.NotFoundError", {}).make({})
 
 const ALL = [PLUGINS.wake, PLUGINS.questions, PLUGINS.queue, PLUGINS.orchestrate]
 
-/**
- * What each source's answer can see, as its neighbour keeps it: "host" (a store once per host: the plugin storage, a
- * state dir), or "location" (only the project of the plugin copy that answers: orchestrate's record, units, lanes).
- */
-const SEES: Record<SourceName, "host" | "location"> = {
-  "wake.pending": "host",
-  "wake.jobs": "host",
-  "questions.open": "host",
-  "queue.get": "host",
-  "orchestrate.lost": "location",
-}
-/** What a source answering from a copy at `copyAt` says it covers. */
-const coversOf = (name: SourceName, copyAt: string): Schema.Json => Bool.match(SEES[name] === "host", { onTrue: () => "host", onFalse: () => ({ location: copyAt }) })
+/** What a project's index entry is, as orchestrate's index answers it whichever copy answers (it reads the host's storage). */
+type Indexed = "indexed" | "never-indexed" | "stale"
 
-/** Each source's complete answer that protects nothing, from a copy in the tree's project. */
-const EMPTY_BODY: Record<SourceName, { readonly [field: string]: Schema.Json }> = {
-  "wake.pending": { entries: [] },
-  "wake.jobs": { jobs: [] },
-  "questions.open": { questions: [] },
-  "queue.get": { items: [] },
-  "orchestrate.lost": { lines: [], keys: [] },
+/**
+ * Orchestrate's index answer (retention-index.ts): HOME always has a fresh entry; PROJECT has a fresh one ("indexed",
+ * open or closed alike: the entry outlives its copy), none ("never-indexed"), or one whose record changed since
+ * ("stale"). Its entry names the asked tree's root when `protects`.
+ */
+const indexAnswer = (state: Indexed, protects: boolean) => (ask: Ask) => {
+  const home = { location: HOME, sessions: [], unread: [], fresh: true }
+  const project = { location: PROJECT, sessions: Option.toArray(Option.liftPredicate(ask.sessionID, () => protects)), unread: [], fresh: state === "indexed" }
+  const entries = Bool.match(state === "never-indexed", { onTrue: () => [home], onFalse: () => [home, project] })
+  return { entries, complete: true, covers: { locations: entries.flatMap((entry) => Option.toArray(Option.liftPredicate(entry.location, () => entry.fresh))) } }
 }
-const emptyFrom = (name: SourceName, copyAt: string) => ({ ...EMPTY_BODY[name], complete: true, covers: coversOf(name, copyAt) })
-const EMPTY: Record<SourceName, (ask: Ask) => { readonly [field: string]: Schema.Json }> = Rec.map(EMPTY_BODY, (_, name) => () => emptyFrom(name, PROJECT))
+
+/** Each source's complete answer that protects nothing (the tree's project indexed). */
+const EMPTY: Record<SourceName, (ask: Ask) => { readonly [field: string]: Schema.Json }> = {
+  "wake.pending": () => ({ entries: [], complete: true, covers: "host" }),
+  "wake.jobs": () => ({ jobs: [], complete: true, covers: "host" }),
+  "questions.open": () => ({ questions: [], complete: true, covers: "host" }),
+  "queue.get": () => ({ items: [], complete: true, covers: "host" }),
+  "orchestrate.index": indexAnswer("indexed", false),
+}
 
 /** Each source's complete answer that protects the session it is asked about (the tree's root for a whole-tree ask). */
-const FULL_BODY: Record<SourceName, (ask: Ask) => { readonly [field: string]: Schema.Json }> = {
-  "wake.pending": (ask) => ({ entries: [{ id: "w1", kind: "monitor", sessionID: ask.sessionID }] }),
-  "wake.jobs": (ask) => ({ jobs: [{ sessionID: ask.sessionID, state: "running" }] }),
-  "questions.open": (ask) => ({ questions: [{ sessionID: ask.sessionID }] }),
-  "queue.get": () => ({ items: [{ state: "open" }] }),
-  "orchestrate.lost": () => ({ lines: ["Commitments: keep-1"], keys: ["commitment:keep-1"] }),
+const FULL: Record<SourceName, (ask: Ask) => { readonly [field: string]: Schema.Json }> = {
+  "wake.pending": (ask) => ({ entries: [{ id: "w1", kind: "monitor", sessionID: ask.sessionID }], complete: true, covers: "host" }),
+  "wake.jobs": (ask) => ({ jobs: [{ sessionID: ask.sessionID, state: "running" }], complete: true, covers: "host" }),
+  "questions.open": (ask) => ({ questions: [{ sessionID: ask.sessionID }], complete: true, covers: "host" }),
+  "queue.get": () => ({ items: [{ state: "open" }], complete: true, covers: "host" }),
+  "orchestrate.index": indexAnswer("indexed", true),
 }
-const FULL: Record<SourceName, (ask: Ask) => { readonly [field: string]: Schema.Json }> = Rec.map(FULL_BODY, (body, name) => (ask: Ask) => ({ ...body(ask), complete: true, covers: coversOf(name, PROJECT) }))
-
-/** What a copy at `copyAt` answers about a tree in PROJECT that this source protects: the protection when it can see it, else nothing. */
-const seenFrom = (name: SourceName, copyAt: string) => (ask: Ask) =>
-  Bool.match(SEES[name] === "host" || copyAt === PROJECT, {
-    onTrue: () => ({ ...FULL_BODY[name](ask), complete: true, covers: coversOf(name, copyAt) }),
-    onFalse: () => emptyFrom(name, copyAt),
-  })
 
 const hostOf = (sessions: ReadonlyArray<SessionRecord>, fields: Partial<Host<number>> = {}): Host<number> => ({
   page: (parent, cursor) =>
@@ -130,7 +121,15 @@ describe("the OpenCode retention host", () => {
       "wake.jobs": (ask) => Effect.succeed({ jobs: [{ sessionID: ask.sessionID, state: STATES.get(ask.sessionID) ?? "exited" }], complete: true, covers: "host" }),
       "questions.open": () => Effect.succeed({ questions: [{ sessionID: "ses_d" }], held: [{ sessionID: "ses_x", to: "ses_e" }], complete: true, covers: "host" }),
       "queue.get": (ask) => Effect.succeed({ items: Option.toArray(Option.liftPredicate({ state: "done", session: "ses_a" }, () => ask.sessionID === "ses_r")), complete: true, covers: "host" }),
-      "orchestrate.lost": () => Effect.succeed({ lines: ["a lane"], keys: ["lane:x"], complete: true, covers: { location: PROJECT } }),
+      "orchestrate.index": () =>
+        Effect.succeed({
+          entries: [
+            { location: PROJECT, sessions: ["ses_r", "ses_elsewhere"], unread: [], fresh: true },
+            { location: "/work/old", sessions: ["ses_b"], unread: [], fresh: false },
+          ],
+          complete: true,
+          covers: { locations: [PROJECT] },
+        }),
     })
     return Effect.map(read(host, (retention) => retention.guards(tree)), (guards) =>
       expect(Object.fromEntries(guards)).toEqual({
@@ -197,23 +196,35 @@ describe("the OpenCode retention host", () => {
     ),
   )
 
-  // The law of coverage, for every source in the registry: the tree's project open (the answering copy is in it), not
-  // open (the copy is elsewhere and sees only what it can: a location-scoped source sees nothing of the tree), and
-  // opened after the pass began (first the copy elsewhere, then the one in the project). A tree the source protects is
-  // guarded on every read, and kept: by the marker where the answer covers it, as project-not-open where it does not.
-  it.effect("keeps a protected tree for every source whether its project is open, not open, or opened after the pass began", () =>
+  // The law of coverage, over the tree's project (indexed: open or closed, the entry outlives its copy; never
+  // indexed; indexed but its record changed since; indexed while the pass runs) and each protection source of the
+  // registry (or none): a protected tree is guarded on every read, kept as protected wherever a source names it, and as
+  // project-not-indexed where the index cannot vouch; an unprotected tree goes only once its project is indexed. The
+  // index answer is the host's storage, so which copy answers (which location holds the pass) does not enter.
+  it.effect("keeps a protected tree for every source and project state, and lets an unprotected one go only from an indexed project", () =>
     Effect.forEach(
-      SOURCE_NAMES,
+      [...SOURCE_NAMES, "none" as const],
       (name) =>
         Effect.gen(function* () {
-          const kept = (host: Host<number>) => Effect.map(read(host, (retention) => retention.guards(tree)), (guards) => keepOf(TREE, BY_ID, guards))
-          const open = yield* kept(answering({ [name]: (ask: Ask) => Effect.succeed(seenFrom(name, PROJECT)(ask)) }))
-          const closed = yield* kept(answering({ [name]: (ask: Ask) => Effect.succeed(seenFrom(name, HOME)(ask)) }))
-          const reads = yield* Ref.make(0)
-          const later = answering({ [name]: (ask: Ask) => Effect.map(Ref.getAndUpdate(reads, (n) => n + 1), (n) => Bool.match(n === 0, { onTrue: () => seenFrom(name, HOME)(ask), onFalse: () => seenFrom(name, PROJECT)(ask) })) })
-          const opened = [yield* kept(later), yield* kept(later)]
-          const reason = Bool.match(SEES[name] === "host", { onTrue: (): Keep => "protected", onFalse: (): Keep => "project-not-open" })
-          expect({ name, open, closed, opened }).toEqual({ name, open: Option.some("protected"), closed: Option.some(reason), opened: [Option.some(reason), Option.some("protected")] })
+          const kept = (state: (n: number) => Indexed) =>
+            Effect.gen(function* () {
+              const reads = yield* Ref.make(0)
+              const index = (ask: Ask) => Effect.map(Ref.getAndUpdate(reads, (n) => n + 1), (n) => indexAnswer(state(n), name === "orchestrate.index")(ask))
+              const host = answering({ "orchestrate.index": index, ...Option.match(Option.liftPredicate(name, (each) => each !== "none" && each !== "orchestrate.index"), { onNone: () => ({}), onSome: (source) => ({ [source]: (ask: Ask) => Effect.succeed(FULL[source](ask)) }) }) })
+              return [yield* Effect.map(read(host, (retention) => retention.guards(tree)), (guards) => keepOf(TREE, BY_ID, guards)), yield* Effect.map(read(host, (retention) => retention.guards(tree)), (guards) => keepOf(TREE, BY_ID, guards))]
+            })
+          const states = {
+            indexed: yield* kept(() => "indexed"),
+            never: yield* kept(() => "never-indexed"),
+            stale: yield* kept(() => "stale"),
+            during: yield* kept((n) => Bool.match(n === 0, { onTrue: (): Indexed => "never-indexed", onFalse: (): Indexed => "indexed" })),
+          }
+          const unindexed = (): Option.Option<Keep> => Option.some(Bool.match(name === "orchestrate.index" || name === "none", { onTrue: (): Keep => "project-not-indexed", onFalse: (): Keep => "protected" }))
+          const indexed = (): Option.Option<Keep> => Bool.match(name === "none", { onTrue: () => Option.none<Keep>(), onFalse: () => Option.some<Keep>("protected") })
+          expect({ name, states }).toEqual({
+            name,
+            states: { indexed: [indexed(), indexed()], never: [unindexed(), unindexed()], stale: [unindexed(), unindexed()], during: [unindexed(), indexed()] },
+          })
         }),
       { discard: true },
     ),

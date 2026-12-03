@@ -5,8 +5,8 @@
 // restart cut short leaves sessions the next pass finds (a lost parent makes its child a root) and marks gone; and an
 // error on one tree is counted, never stops the pass.
 import { Boolean as Bool, Clock, Effect, Option } from "effect"
-import { chosen, cutoffOf, type Guard, type Keep, keepOf, ownGuards, type Preview, previewOf, type SessionFact, staleTrees, Summary, type Tree } from "./retention.ts"
-import { RetentionHost, RetentionLedger } from "./service.ts"
+import { cutoffOf, decided, type Guard, type Keep, keepOf, ownGuards, type Preview, previewOf, type SessionFact, staleTrees, Summary, type Tree } from "./retention.ts"
+import { type Cursor, RetentionHost, RetentionLedger } from "./service.ts"
 
 /** The named settings a pass runs on (cmd/memory/server.ts options). */
 export interface Settings {
@@ -55,6 +55,16 @@ const settle = Effect.fn("Retention.settle")(function* (now: number) {
   yield* ledger.gone(found.filter((each) => Option.isNone(each.session)).map((each) => each.id), now)
 })
 
+/** The stale trees in their order, from the first after `cursor` round to the oldest again. */
+export const fromCursor = (stale: ReadonlyArray<Tree>, cursor: Option.Option<Cursor>): ReadonlyArray<Tree> =>
+  Option.match(cursor, {
+    onNone: () => stale,
+    onSome: (at) => {
+      const next = stale.findIndex((tree) => tree.newest > at.newest || (tree.newest === at.newest && tree.root > at.root))
+      return Bool.match(next <= 0, { onTrue: () => stale, onFalse: () => [...stale.slice(next), ...stale.slice(0, next)] })
+    },
+  })
+
 /** One pass as the copy `holder`: none when another copy holds the lease, else what it did. */
 export const pass = Effect.fn("Retention.pass")(function* (settings: Settings, holder: string) {
   const ledger = yield* RetentionLedger
@@ -67,10 +77,15 @@ export const pass = Effect.fn("Retention.pass")(function* (settings: Settings, h
   yield* settle(now)
   const stale = staleTrees(sessions, now, settings.days)
   const byID = new Map(sessions.map((session) => [session.id, session]))
-  const counts = { removedTrees: 0, removedSessions: 0, protected: 0, incomplete: 0, projectNotOpen: 0, failed: 0, looked: 0 }
-  for (const tree of stale) {
+  const counts = { removedTrees: 0, removedSessions: 0, protected: 0, incomplete: 0, projectNotIndexed: 0, failed: 0, looked: 0 }
+  // The pass goes on from where the last one stopped, so kept trees never hold the younger ones up: every stale tree
+  // is looked at within a few passes, and a kept one again once the walk comes round to it.
+  const order = fromCursor(stale, yield* ledger.cursor)
+  let last = Option.none<Tree>()
+  for (const tree of order) {
     if (counts.removedTrees >= settings.trees || counts.looked >= settings.trees * LOOKS_PER_TREE) break
     counts.looked += 1
+    last = Option.some(tree)
     const outcome = yield* removeTree(tree, byID, settings, now).pipe(
       Effect.catchCause((cause) => Effect.as(Effect.logWarning("memory retention: a tree could not be removed", { cause }), "failed" satisfies Outcome)),
     )
@@ -80,14 +95,15 @@ export const pass = Effect.fn("Retention.pass")(function* (settings: Settings, h
     }
     if (outcome === "protected") counts.protected += 1
     if (outcome === "incomplete") counts.incomplete += 1
-    if (outcome === "project-not-open") counts.projectNotOpen += 1
+    if (outcome === "project-not-indexed") counts.projectNotIndexed += 1
     if (outcome === "failed") counts.failed += 1
   }
+  yield* ledger.advance(Option.flatMap(last, (tree) => Option.liftPredicate({ newest: tree.newest, root: tree.root }, () => counts.looked < order.length)))
   return Option.some(
     Summary.Done({
       removedTrees: counts.removedTrees,
       removedSessions: counts.removedSessions,
-      kept: { protected: counts.protected, incomplete: counts.incomplete, projectNotOpen: counts.projectNotOpen },
+      kept: { protected: counts.protected, incomplete: counts.incomplete, projectNotIndexed: counts.projectNotIndexed },
       failed: counts.failed,
       waiting: stale.length - counts.looked,
     }),
@@ -102,5 +118,6 @@ export const preview = Effect.fn("Retention.preview")(function* (settings: Setti
   const stale = staleTrees(sessions, now, settings.days)
   const marked = yield* Effect.forEach(stale, (tree) => host.guards(tree), { concurrency: 4 })
   const guards = new Map<string, ReadonlyArray<Guard>>(marked.flatMap((each) => [...each.entries()]))
-  return previewOf(chosen(sessions, guards, now, settings.days), stale.length, settings.days, settings.on) satisfies Preview
+  // The same decision a pass makes of each tree (`keepOf`), so the dry run names each kept tree's real reason.
+  return previewOf(decided(sessions, guards, now, settings.days), settings.days, settings.on) satisfies Preview
 })

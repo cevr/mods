@@ -78,13 +78,13 @@ const text = { type: "string" } as const
 const BY_SESSIONS = object({ sessionIDs: { type: "array", items: text } }, ["sessionIDs"])
 const BY_SESSION = object({ sessionID: text }, ["sessionID"])
 
-/** The methods of each neighbour's RPC read here, as it defines them (mods/wake/wake.ts `WAKES`, mods/questions/question.ts `QUESTIONS`, mods/queue/queue.ts `QUEUE`, mods/orchestrate/lost-now.ts `LOST`). */
+/** The methods of each neighbour's RPC read here, as it defines them (mods/wake/wake.ts `WAKES`, mods/questions/question.ts `QUESTIONS`, mods/queue/queue.ts `QUEUE`, mods/orchestrate/retention-index.ts `INDEX`). */
 export const WAKES = { id: "dotfiles-opencode.wake", methods: { pending: { input: BY_SESSIONS, output: { type: "object" } }, jobs: { input: BY_SESSION, output: { type: "object" } } }, events: {} } as const
 export const QUESTIONS = { id: "dotfiles-opencode.questions", methods: { open: { input: BY_SESSIONS, output: { type: "object" } } }, events: {} } as const
 export const QUEUE = { id: "dotfiles-opencode.queue", methods: { get: { input: BY_SESSION, output: { type: "object" } } }, events: {} } as const
-export const LOST = {
-  id: "dotfiles-opencode.orchestrate.lost",
-  methods: { lost: { input: object({ sessionID: text, hashes: { type: "array", items: text } }, ["sessionID", "hashes"]), output: { type: "object" } } },
+export const INDEX = {
+  id: "dotfiles-opencode.orchestrate.index",
+  methods: { index: { input: object({}, []), output: { type: "object" } } },
   events: {},
 } as const
 
@@ -99,19 +99,19 @@ export const PLUGINS = { wake: WAKES.id, questions: QUESTIONS.id, queue: QUEUE.i
  */
 /**
  * What an answer covers (`covers`): "host", every session of this host (a store kept once per host: the plugin
- * storage, a state dir), or one location, the project of the plugin copy that answered (orchestrate's record, units
- * and lanes are its checkout's). An answer covers a session only when it is "host" or names the session's location;
- * one that does not cover a session says nothing of it, so the session is kept as `uncovered` (its project is not
- * open here). An answer that does not say what it covers does not decode.
+ * storage, a state dir), one location (an answer read from one checkout's own record), or some locations (orchestrate's
+ * index: the locations whose entry is fresh). An answer covers a session only when it is "host" or names the
+ * session's location; one that does not cover a session says nothing of it, so the session is kept as `uncovered`
+ * (its project is not indexed). An answer that does not say what it covers does not decode.
  */
-const Covers = Schema.Union([Schema.Literal("host"), Schema.Struct({ location: Schema.String })])
+const Covers = Schema.Union([Schema.Literal("host"), Schema.Struct({ location: Schema.String }), Schema.Struct({ locations: Schema.Array(Schema.String) })])
 const COMPLETE = { complete: Schema.Literal(true), covers: Covers }
 const Pending = Schema.Struct({ entries: Schema.Array(Schema.Struct({ kind: Schema.String, sessionID: Schema.String, child: Schema.optional(Schema.String) })), ...COMPLETE })
 const Jobs = Schema.Struct({ jobs: Schema.Array(Schema.Struct({ sessionID: Schema.String, state: Schema.String })), ...COMPLETE })
 const Asked = Schema.Struct({ sessionID: Schema.String, to: Schema.optional(Schema.String) })
 const Open = Schema.Struct({ questions: Schema.Array(Asked), held: Schema.optional(Schema.Array(Asked)), ...COMPLETE })
 const Queue = Schema.Struct({ items: Schema.Array(Schema.Struct({ state: Schema.String, session: Schema.optional(Schema.String) })), ...COMPLETE })
-const Lost = Schema.Struct({ lines: Schema.Array(Schema.String), keys: Schema.Array(Schema.String), ...COMPLETE })
+const Index = Schema.Struct({ entries: Schema.Array(Schema.Struct({ location: Schema.String, sessions: Schema.Array(Schema.String), unread: Schema.Array(Schema.String), fresh: Schema.Boolean })), ...COMPLETE })
 const NotFound = Schema.Struct({ _tag: Schema.Literal("Session.NotFoundError") })
 
 /** How many sessions one page reads. */
@@ -136,7 +136,8 @@ export interface Source {
 const covering = (covers: typeof Covers.Type, locations: ReadonlyArray<string>) =>
   Match.value(covers).pipe(
     Match.when("host", () => true),
-    Match.orElse((one) => locations.every((location) => location === one.location)),
+    Match.when({ location: Match.string }, (one) => locations.every((location) => location === one.location)),
+    Match.orElse((some) => locations.every((location) => some.locations.includes(location))),
   )
 
 const sourceOf = <S extends Schema.Codec<{ readonly covers: typeof Covers.Type }, unknown>>(plugin: string, answer: S, asks: Source["asks"], marks: (answer: S["Type"], ask: Ask) => Marks): Source => ({
@@ -158,7 +159,6 @@ type Where = ReadonlyMap<string, string>
 const at = (where: Where, ids: ReadonlyArray<string>) => ids.flatMap((id) => Option.toArray(Option.fromNullishOr(where.get(id))))
 const wholeTree: Source["asks"] = (tree, where) => [{ sessionIDs: tree.ids, sessionID: tree.root, locations: at(where, tree.ids) }]
 const eachSession: Source["asks"] = (tree, where) => tree.ids.map((id) => ({ sessionIDs: [id], sessionID: id, locations: at(where, [id]) }))
-const rootOnly: Source["asks"] = (tree, where) => [{ sessionIDs: [tree.root], sessionID: tree.root, locations: at(where, [tree.root]) }]
 const also = (id: Option.Option<string>, guard: Guard): Marks => Option.toArray(Option.map(id, (named) => [named, guard] as const))
 
 /**
@@ -181,7 +181,18 @@ export const SOURCES = {
   "queue.get": sourceOf(PLUGINS.queue, Queue, eachSession, (answer, ask) =>
     answer.items.filter((item) => item.state !== "done").flatMap((item): Marks => [[ask.sessionID, "queue"], ...also(Option.fromNullishOr(item.session), "queue")]),
   ),
-  "orchestrate.lost": sourceOf(PLUGINS.orchestrate, Lost, rootOnly, (answer, ask) => Arr.match(answer.keys, { onEmpty: (): Marks => [], onNonEmpty: (): Marks => [[ask.sessionID, "commitment"]] })),
+  // Orchestrate's index (mods/orchestrate/retention-index.ts): every location's entry on the host, whichever copy
+  // answers; it covers the locations whose entry is fresh. A session its entry names is kept as a commitment, one
+  // whose lost work did not read whole as unread.
+  "orchestrate.index": sourceOf(PLUGINS.orchestrate, Index, wholeTree, (answer, ask) => {
+    const fresh = answer.entries.filter((entry) => entry.fresh)
+    const held = new Set(fresh.flatMap((entry) => entry.sessions))
+    const unread = new Set(fresh.flatMap((entry) => entry.unread))
+    return ask.sessionIDs.flatMap((id): Marks => [
+      ...Option.toArray(Option.liftPredicate([id, "commitment"] as const, () => held.has(id))),
+      ...Option.toArray(Option.liftPredicate([id, "unread"] as const, () => unread.has(id))),
+    ])
+  }),
 } satisfies Record<string, Source>
 
 export type SourceName = keyof typeof SOURCES
@@ -329,5 +340,5 @@ const ASKS: Record<SourceName, (ctx: Plugin.Context, ask: Ask) => Effect.Effect<
   "wake.jobs": (ctx, ask) => ctx.rpc(WAKES).jobs({ sessionID: ask.sessionID }),
   "questions.open": (ctx, ask) => ctx.rpc(QUESTIONS).open({ sessionIDs: [...ask.sessionIDs] }),
   "queue.get": (ctx, ask) => ctx.rpc(QUEUE).get({ sessionID: ask.sessionID }),
-  "orchestrate.lost": (ctx, ask) => ctx.rpc(LOST).lost({ sessionID: ask.sessionID, hashes: [] }),
+  "orchestrate.index": (ctx) => ctx.rpc(INDEX).index({}),
 }

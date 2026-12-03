@@ -43,14 +43,14 @@ export interface SessionFact {
 
 /**
  * Why a session is kept whatever its age. `unread`: a source of markers did not answer whole for it (failed, slow,
- * not active, or not complete). `uncovered`: a source answered for a project other than the session's (a plugin copy
- * in another location sees only its own project's record), so the session's own project has no answer here.
+ * not active, or not complete). `uncovered`: no answer covers the session's location (orchestrate's index has no fresh
+ * entry for it), so nothing here can vouch for it.
  */
 export const GUARDS = ["running", "archived", "question", "wake", "latch", "queue", "commitment", "job", "unread", "uncovered"] as const
 export type Guard = (typeof GUARDS)[number]
 
 /** Why a stale tree is kept, as the pass line counts it: a marker or a session's own state, an incomplete answer, or no answer covering its project. */
-export type Keep = "protected" | "incomplete" | "project-not-open"
+export type Keep = "protected" | "incomplete" | "project-not-indexed"
 
 /** The guards that say what a source could not tell, not what protects. */
 const BLIND: ReadonlyArray<Guard> = ["unread", "uncovered"]
@@ -121,28 +121,44 @@ export const ownGuards = (session: SessionFact): ReadonlyArray<Guard> => {
 
 /**
  * Why `tree` is kept, if it is: protected when a session of it is (of itself, or by a marker), else incomplete when a
- * source did not answer whole for it, else project-not-open when no answer covered its project.
+ * source did not answer whole for it, else project-not-indexed when no answer covered its project (its location has no
+ * fresh orchestrate index entry).
  */
 export const keepOf = (tree: Tree, byID: ReadonlyMap<string, SessionFact>, guards: ReadonlyMap<string, ReadonlyArray<Guard>>): Option.Option<Keep> => {
   const all = tree.ids.flatMap((id) => [...(guards.get(id) ?? []), ...Option.match(Option.fromNullishOr(byID.get(id)), { onNone: (): ReadonlyArray<Guard> => ["running"], onSome: ownGuards })])
   const when = (keep: Keep, on: boolean): Option.Option<Keep> => Option.liftPredicate(keep, () => on)
-  return Option.firstSomeOf([when("protected", all.some((guard) => !BLIND.includes(guard))), when("incomplete", all.includes("unread")), when("project-not-open", all.includes("uncovered"))])
+  return Option.firstSomeOf([when("protected", all.some((guard) => !BLIND.includes(guard))), when("incomplete", all.includes("unread")), when("project-not-indexed", all.includes("uncovered"))])
 }
 
-/** Whether any session of `tree` is protected, by itself or by the markers in `guards`. */
-export const guarded = (tree: Tree, byID: ReadonlyMap<string, SessionFact>, guards: ReadonlyMap<string, ReadonlyArray<Guard>>): boolean =>
-  tree.ids.some((id) => (guards.get(id) ?? []).length > 0 || Option.match(Option.fromNullishOr(byID.get(id)), { onNone: () => true, onSome: (session) => ownGuards(session).length > 0 }))
+/** A stale tree and why it is kept, none when it goes. */
+export interface Decided {
+  readonly tree: Tree
+  readonly keep: Option.Option<Keep>
+}
 
-/** The trees that go: stale and holding no protected session, the longest quiet first. */
-export const chosen = (
-  sessions: ReadonlyArray<SessionFact>,
-  guards: ReadonlyMap<string, ReadonlyArray<Guard>>,
-  now: number,
-  days: number,
-): ReadonlyArray<Tree> => {
+/** Every stale tree with `keepOf`'s decision, the longest quiet first: what the dry run tells, as a pass decides it. */
+export const decided = (sessions: ReadonlyArray<SessionFact>, guards: ReadonlyMap<string, ReadonlyArray<Guard>>, now: number, days: number): ReadonlyArray<Decided> => {
   const byID = new Map(sessions.map((session) => [session.id, session]))
-  return staleTrees(sessions, now, days).filter((tree) => !guarded(tree, byID, guards))
+  return staleTrees(sessions, now, days).map((tree) => ({ tree, keep: keepOf(tree, byID, guards) }))
 }
+
+/** The trees that go: stale and kept for no reason, the longest quiet first. */
+export const chosen = (sessions: ReadonlyArray<SessionFact>, guards: ReadonlyMap<string, ReadonlyArray<Guard>>, now: number, days: number): ReadonlyArray<Tree> =>
+  decided(sessions, guards, now, days).flatMap((each) => Option.toArray(Option.liftPredicate(each.tree, () => Option.isNone(each.keep))))
+
+/** Kept trees by why, as the pass line and the dry run count them. */
+export interface KeptCounts {
+  readonly protected: number
+  readonly incomplete: number
+  readonly projectNotIndexed: number
+}
+
+/** How many of `keeps` are kept for each reason. */
+export const keptCounts = (keeps: ReadonlyArray<Keep>): KeptCounts => ({
+  protected: keeps.filter((keep) => keep === "protected").length,
+  incomplete: keeps.filter((keep) => keep === "incomplete").length,
+  projectNotIndexed: keeps.filter((keep) => keep === "project-not-indexed").length,
+})
 
 /** What one pass did, or that it was skipped while `busy` sessions ran. */
 export type Summary = Data.TaggedEnum<{
@@ -150,7 +166,7 @@ export type Summary = Data.TaggedEnum<{
     readonly removedTrees: number
     readonly removedSessions: number
     /** Stale trees kept, by why (`Keep`). */
-    readonly kept: { readonly protected: number; readonly incomplete: number; readonly projectNotOpen: number }
+    readonly kept: KeptCounts
     readonly failed: number
     readonly waiting: number
   }
@@ -162,7 +178,7 @@ export const Summary = Data.taggedEnum<Summary>()
 export const summaryLine = Summary.$match({
   Busy: (summary) => `memory retention: skipped, ${summary.busy} sessions running`,
   Done: (summary) =>
-    `memory retention: removed ${summary.removedTrees} trees (${summary.removedSessions} sessions), kept: protected ${summary.kept.protected}, incomplete ${summary.kept.incomplete}, project-not-open ${summary.kept.projectNotOpen}, ${summary.failed} failed, ${summary.waiting} waiting`,
+    `memory retention: removed ${summary.removedTrees} trees (${summary.removedSessions} sessions), kept: protected ${summary.kept.protected}, incomplete ${summary.kept.incomplete}, project-not-indexed ${summary.kept.projectNotIndexed}, ${summary.failed} failed, ${summary.waiting} waiting`,
 })
 
 /** What a dry run tells a root: what would go now, counts and dates only. */
@@ -171,20 +187,24 @@ export interface Preview {
   readonly on: boolean
   readonly trees: number
   readonly sessions: number
-  readonly protectedTrees: number
+  /** Old trees kept, by why. */
+  readonly kept: KeptCounts
   readonly oldest: Option.Option<number>
   readonly newest: Option.Option<number>
 }
 
-export const previewOf = (picked: ReadonlyArray<Tree>, stale: number, days: number, on: boolean): Preview => ({
+export const previewOf = (trees: ReadonlyArray<Decided>, days: number, on: boolean): Preview => {
+  const picked = trees.flatMap((each) => Option.toArray(Option.liftPredicate(each.tree, () => Option.isNone(each.keep))))
+  return {
   days,
   on,
   trees: picked.length,
   sessions: picked.reduce((sum, tree) => sum + tree.ids.length, 0),
-  protectedTrees: stale - picked.length,
+  kept: keptCounts(trees.flatMap((each) => Option.toArray(each.keep))),
   oldest: Arr.head(Arr.sort(picked.map((tree) => tree.oldest), Order.Number)),
   newest: Arr.last(Arr.sort(picked.map((tree) => tree.newest), Order.Number)),
-})
+  }
+}
 
 const day = (at: number) => DateTime.formatIsoDateUtc(DateTime.makeUnsafe(at))
 
@@ -196,7 +216,7 @@ export const previewText = (preview: Preview): string =>
       onNone: () => "",
       onSome: ([oldest, newest]) => `, last active between ${day(oldest)} and ${day(newest)}`,
     })}.`,
-    `Kept though old: ${preview.protectedTrees} trees (running, archived, or named by a question, wake, latch, queue item, commitment or job).`,
+    `Kept though old: ${preview.kept.protected + preview.kept.incomplete + preview.kept.projectNotIndexed} trees: protected ${preview.kept.protected} (running, archived, or named by a question, wake, latch, queue item, commitment or job), incomplete ${preview.kept.incomplete} (a source of those marks did not answer whole), project-not-indexed ${preview.kept.projectNotIndexed} (their project has no fresh orchestrate index entry: opening the project writes one).`,
     "Bytes: not known (the host does not report a session's size).",
   ].join("\n")
 

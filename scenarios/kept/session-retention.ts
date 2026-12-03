@@ -20,7 +20,7 @@ export const DAY_MS = 86_400_000
 const SECONDS_KEPT = 15
 /** About 60 KB of text per prompted root, under the index's 64 KB a column, so each one weighs on the file. */
 const FILLER = Arr.makeBy(6000, (i) => `word${i % 997}`).join(" ")
-const LINE = /memory retention: removed (\d+) trees \((\d+) sessions\), kept: protected (\d+), incomplete (\d+), project-not-open (\d+), (\d+) failed, (\d+) waiting/g
+const LINE = /memory retention: removed (\d+) trees \((\d+) sessions\), kept: protected (\d+), incomplete (\d+), project-not-indexed (\d+), (\d+) failed, (\d+) waiting/g
 
 const Created = Schema.fromJsonString(Schema.Struct({ data: Schema.Struct({ id: Schema.String }) }))
 
@@ -112,7 +112,7 @@ export const afterShutdown = (logs: string) => {
   }
   return Math.max(0, ...[...new Set(late)].map((run) => late.filter((each) => each === run).length))
 }
-/** Each pass line's counts: removed trees, removed sessions, kept protected, kept incomplete, kept project-not-open, failed, waiting. */
+/** Each pass line's counts: removed trees, removed sessions, kept protected, kept incomplete, kept project-not-indexed, failed, waiting. */
 export const linesOf = (logs: string) => [...logs.matchAll(LINE)].map((match) => match.slice(1, 8).map(Number))
 
 export const sessionRetention: Scenario = {

@@ -88,8 +88,17 @@ export class RetentionLedger extends Context.Service<
     readonly unfinished: Effect.Effect<ReadonlyArray<Pick<Tree, "root" | "ids">>, MemoryStoreFailed>
     readonly gone: (sessionIDs: ReadonlyArray<string>, now: number) => Effect.Effect<void, MemoryStoreFailed>
     readonly removedAt: (sessionID: string) => Effect.Effect<Option.Option<number>, MemoryStoreFailed>
+    /** Where the last pass stopped among the stale trees (the last tree it looked at), none to start from the oldest. */
+    readonly cursor: Effect.Effect<Option.Option<Cursor>, MemoryStoreFailed>
+    readonly advance: (cursor: Option.Option<Cursor>) => Effect.Effect<void, MemoryStoreFailed>
   }
 >()("dotfiles-opencode/memory/RetentionLedger") {}
+
+/** A place among the stale trees, in their order (the newest activity, then the root). */
+export interface Cursor {
+  readonly newest: number
+  readonly root: string
+}
 
 /** The host could not list its sessions, or refused a removal. */
 export class RetentionHostFailed extends Schema.TaggedError<RetentionHostFailed>()("RetentionHostFailed", { message: Schema.String }) {}
