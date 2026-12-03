@@ -111,7 +111,7 @@ export interface Reading {
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
 const DAY = 24 * HOUR
-const SPANS: Readonly<Record<string, number>> = { "5h": 5 * HOUR, "7d": 7 * DAY }
+const SPANS: Readonly<Record<string, number>> = { "5h": 5 * HOUR, "7d": 7 * DAY, "1mo": 30 * DAY }
 
 /** A failed claim older than this is history, not news: the pane leaves it out. */
 const CLAIM_NEWS_MS = DAY
@@ -205,7 +205,7 @@ export const fit = (line: Line, width: number): Line =>
     { left: width, spans: [] },
   ).spans
 
-const POOL_NAMES: Readonly<Record<string, string>> = { anthropic: "Claude", openai: "Codex" }
+const POOL_NAMES: Readonly<Record<string, string>> = { anthropic: "Claude", openai: "Codex", "opencode-go": "Go" }
 const RESET_NAMES: Readonly<Record<string, string>> = { session: "5h", weekly: "weekly", fable: "Fable", full: "full", codex: "Codex" }
 const HOLDS: Readonly<Record<string, string>> = { signin: "needs sign-in", unauthorized: "signed out", "record-unreadable": "unreadable" }
 
@@ -233,6 +233,8 @@ interface Cells {
   readonly week: Window
   readonly left: Option.Option<string>
   readonly five: Option.Option<Window>
+  /** A month no reset moves (OpenCode Go's), whenever the account reads one. */
+  readonly month: Option.Option<Window>
   readonly models: ReadonlyArray<readonly [string, Window]>
 }
 
@@ -246,7 +248,7 @@ const rowOf = (account: PaneAccount, name: string, now: number): Row => {
   if (Option.isNone(week)) return { name, cells: Option.none(), words: [{ text: "not read", tone: "muted" }] }
   const shown = week.value
   const five = Option.filter(windowOf(account, "5h", now), (read) => read.used >= 0.7 || (read.used >= 0.5 && read.used > shown.used))
-  return { name, words: [], cells: Option.some({ week: shown, left: Option.map(shown.left, duration), five, models: modelWeeks(account, now) }) }
+  return { name, words: [], cells: Option.some({ week: shown, left: Option.map(shown.left, duration), five, month: windowOf(account, "1mo", now), models: modelWeeks(account, now) }) }
 }
 
 /**
@@ -257,6 +259,7 @@ const rowOf = (account: PaneAccount, name: string, now: number): Row => {
 interface Grid {
   readonly duration: number
   readonly five: boolean
+  readonly month: boolean
   readonly models: ReadonlyArray<string>
 }
 
@@ -265,6 +268,7 @@ const gridOf = (rows: ReadonlyArray<Row>): Grid => {
   return {
     duration: Math.max(0, ...cells.flatMap((each) => Option.toArray(each.left)).map((text) => text.length)),
     five: cells.some((each) => Option.isSome(each.five)),
+    month: cells.some((each) => Option.isSome(each.month)),
     models: [...new Set(cells.flatMap((each) => each.models.map(([model]) => model)))],
   }
 }
@@ -294,6 +298,7 @@ const accountLine = (row: Row, grid: Grid, columns: number): Line => {
         ? []
         : [{ text: Option.match(cells.left, { onNone: () => " ".repeat(grid.duration + 9), onSome: (left) => `  resets ${left.padStart(grid.duration)}` }), tone: "muted" as const }]),
       ...(grid.five ? smallColumn("5h", cells.five) : []),
+      ...smallColumn("1mo", cells.month).filter(() => grid.month),
       ...grid.models.flatMap((model) => smallColumn(model, Arr.findFirst(cells.models, ([each]) => each === model).pipe(Option.map(([, read]) => read)))),
     ],
   })

@@ -14,12 +14,13 @@
 // the pool's 99%. A week in which its account was held at any time is not
 // counted: the hold, not the demand, decided it.
 import { describe, expect, test } from "bun:test"
-import { Array as Arr, Option, Order } from "effect"
+import { Array as Arr, DateTime, Option, Order } from "effect"
 import { empty } from "./account-pool.ts"
 import { DEFAULT_RULES, rank, type Step } from "./accounts.ts"
 import type { Hold } from "./hold.ts"
 import type { QuotaReading } from "./quota.ts"
 import { lineOf, TARGET, WEEK, weeklyPace } from "./weekly-pace.ts"
+import { fromUsage } from "./go-meters.ts"
 
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
@@ -104,9 +105,33 @@ const generate = (seed: number) => {
   return { accounts, demand: feasible.rate * 1.15, random }
 }
 
+/**
+ * OpenCode Go's one key: its week resets Monday 00:00 UTC, any starting usage, and its reading is the Go usage
+ * endpoint's answer read as the pool reads it (go-meters.ts `fromUsage`), its month far from binding.
+ */
+const generateGo = (seed: number) => {
+  const random = generator(seed)
+  const monday = Date.parse("2026-11-23T00:00:00Z")
+  const accounts: Array<Account> = [{ name: "cred_go", used: random() * 0.6, resetAt: monday, heldUntil: 0, heldThisWeek: false }]
+  return { accounts, demand: ((TARGET * 1.15) / WEEK) * 1.15, random }
+}
+
+/** A meter as the endpoint answers it: whole percent used, its reset as an ISO time; past 100% it reads as limited. */
+const goMeter = (used: number, resetAt: number) => ({ status: "ok", percent: Math.round(used * 100), resetsAt: DateTime.formatIso(DateTime.makeUnsafe(resetAt)) })
+
+/** A Go account's reading as the pool reads it: the endpoint's answer through the Go meters' reading (go-meters.ts). */
+const goReading = (account: Account, now: number): QuotaReading =>
+  Option.getOrThrow(fromUsage({ usage: {
+    rolling: goMeter(0.1, now + 2 * HOUR),
+    weekly: goMeter(account.used, account.resetAt),
+    monthly: goMeter(0.01, now + 40 * 24 * HOUR),
+  } }, now))
+
+const plainReading = (account: Account, now: number): QuotaReading => ({ at: now, windows: [{ name: "7d", utilization: account.used, resetAt: account.resetAt }] })
+
 /** Runs the pool of `seed` for three weeks and answers every reset inside it and every breach of the pool's rules. */
-const simulate = (seed: number): Outcome => {
-  const { accounts, demand, random } = generate(seed)
+const simulate = (seed: number, pool = generate, read = plainReading): Outcome => {
+  const { accounts, demand, random } = pool(seed)
   const resets: Array<Reset> = []
   const breaches: Array<string> = []
   const steps = new Map<string, Step>()
@@ -135,7 +160,7 @@ const simulate = (seed: number): Outcome => {
       const pace = weeklyPace(open.map((account) => ({ credentialID: account.name, used: account.used, resetAt: account.resetAt })), now, COST)
       if (!pace.ordinary) return false
       const readings: Record<string, QuotaReading> = Object.fromEntries(
-        accounts.map((account) => [account.name, { at: now, windows: [{ name: "7d", utilization: account.used, resetAt: account.resetAt }] }]),
+        accounts.map((account) => [account.name, read(account, now)]),
       )
       const holds: Record<string, Hold> = Object.fromEntries(
         accounts.filter((account) => account.heldUntil > now).map((account) => [account.name, { kind: "rate-limit", until: account.heldUntil, at: now }]),
@@ -188,5 +213,15 @@ describe("spending every account's week at an even pace", () => {
   test(`the ${SEEDS} generated pools count more than ${SEEDS * 4} resets`, () => {
     expect(counted.length).toBe(Math.ceil(SEEDS / GROUP))
     expect(counted.reduce((sum, resets) => sum + resets, 0)).toBeGreaterThan(SEEDS * 4)
+  })
+})
+
+describe("spending OpenCode Go's week at the same even pace", () => {
+  test("its one key, read through the Go source, ends every week that resets in the run within 2 points of 99%, never past its line or held", () => {
+    const outcomes = Arr.map(Arr.range(1, 6), (seed) => ({ seed, outcome: simulate(seed, generateGo, goReading) }))
+    expect(outcomes.flatMap(({ seed, outcome }) => outcome.breaches.map((breach) => `seed ${seed}: ${breach}`))).toEqual([])
+    const counted = outcomes.flatMap(({ outcome }) => outcome.resets.filter((reset) => !reset.held))
+    expect(counted.length).toBeGreaterThan(6)
+    expect(counted.filter((reset) => reset.used < TARGET - MARGIN)).toEqual([])
   })
 })

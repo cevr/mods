@@ -550,7 +550,7 @@ export interface Options {
 /** The fork's project for a directory outside any repository (packages/schema/src/project-id.ts `global`). */
 export const GLOBAL_PROJECT = "global"
 
-/** A login OpenCode holds for an integration: its connection and its OAuth credential. */
+/** A login OpenCode holds for an integration: its connection and its OAuth credential, or an API key. */
 export interface Login {
   readonly id: string
   readonly label: string
@@ -562,6 +562,8 @@ export interface Login {
   readonly methodID?: string
   /** What the method kept beside the tokens (a ChatGPT login's `accountID`). Default none. */
   readonly metadata?: JsonObject
+  /** `key`: an API key (OpenCode Go's), `access` its key; default an OAuth sign-in. */
+  readonly method?: "key"
 }
 
 /** 2001-09-09T01:46:40Z: every world's clock starts here unless told otherwise, years from any wall-clock reading. */

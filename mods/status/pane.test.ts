@@ -7,6 +7,22 @@ import { NOW, READINGS } from "./pane-readings.ts"
 const drawn = (name: keyof typeof READINGS) => panelLines(READINGS[name], NOW, 60).map(textOf)
 
 describe("panelLines", () => {
+  test("OpenCode Go: its key's week, its 5-hour window when it binds and its month, under its short name; no credential id", () => {
+    const go = { readAt: NOW, pools: { "opencode-go": { accounts: [{ credentialID: "cred_go", live: 3, load: 3, noRoom: false, reading: { at: NOW, windows: [
+      { name: "5h", utilization: 0.92, resetAt: NOW + 2 * 3_600_000 },
+      { name: "7d", utilization: 0.3, resetAt: NOW + 4 * 86_400_000 },
+      { name: "1mo", utilization: 0.2, resetAt: NOW + 20 * 86_400_000 },
+    ] } }] } } }
+    const lines = panelLines(go, NOW, 80).map(textOf)
+    expect(lines.join("\n")).not.toContain("cred_")
+    expect(lines[1]).toStartWith("Go")
+    expect(lines[2]).toContain("30%")
+    expect(lines[2]).toContain("5h")
+    expect(lines[2]).toContain("92%")
+    expect(lines[2]).toContain("1mo")
+    expect(lines[2]).toContain("20%")
+  })
+
   test("an even pace: a bar per account with the pace's tick, the time to its reset, the fleet", () => {
     expect(drawn("even")).toEqual([
       "Account pool                                          0s ago",
