@@ -4,7 +4,7 @@
 // restart that changes nothing. In those, the notice first comes in one request, just before its newest user message;
 // every later request carries it byte for byte at that place; none answers it; an idle session makes no request
 // until it is prompted. Both ways: tools that join (on) and tools that leave (off).
-import { Clock, Effect, Option } from "effect"
+import { Array as Arr, Clock, Effect, Option } from "effect"
 import { cell, context, kernelCall, printed, prompt, quote, session, until } from "../runner/drive.ts"
 import { outcomeOf, type Scenario, Scratch } from "../runner/scenario.ts"
 import { DEFAULT_KNOBS, type Server } from "../runner/server.ts"
@@ -30,6 +30,8 @@ interface Seen {
   readonly carrying: number
   /** The first request carrying the notice has it before its newest user message; every later one starts with the same bytes up to its end. */
   readonly placed: boolean
+  /** Where a later request first differs from the first one before the notice's end, when it does. */
+  readonly differs: string
 }
 
 const said = (server: Server, id: string, word: string) =>
@@ -56,10 +58,12 @@ const open = (server: Server, name: string) =>
     const parent = yield* session(server)
     yield* said(server, root, tags.root)
     yield* said(server, idle, tags.idle)
-    const task = `${kernelCall("await new Promise((done) => setTimeout(done, 20000)); console.log('SLEPT=" + tags.child + "')")}\nverify: say ${tags.child}_DONE`
+    // The child's cell keeps a shell running as a handle: across the restart the shell is lost, the child is told and
+    // ends, and its parent hears of it.
+    const task = `${kernelCall(`await tools.shell({ command: "sleep 917; exit 5", description: "Kept sleeper ${tags.child}" })`)}\nverify: say ${tags.child}_DONE`
     const child = Option.getOrElse(yield* cell(server, parent, printed("CHILD", `tools.subagent({ agent: "worker", model: "sim/sim-model", description: "Busy child", prompt: ${quote(task)} }).then((h) => h.sessionID)`), "CHILD"), () => "")
-    // The child is mid-run: its first request was made.
-    yield* until(server.requests, (bodies) => bodies.some((body) => body.includes(tags.child) && !body.includes(tags.parent)), 30_000)
+    // The child is mid-run: its cell kept the shell as a handle and ended its turn.
+    yield* until(context(server, child), (text) => text.includes(`${tags.child}_DONE`) && text.includes("shell → h_"), 60_000)
     return { root, idle, parent, child, tags } satisfies Set
   })
 
@@ -82,7 +86,17 @@ const seen = (bodies: ReadonlyArray<string>): Seen => {
       return lastUser > end && carrying.every((later) => later.slice(0, end) === body.slice(0, end) && count(later, NOTICE) === 1)
     },
   })
-  return { requests: bodies.length, carrying: carrying.length, placed }
+  const differs = Option.match(first, {
+    onNone: () => "",
+    onSome: (body) => {
+      const end = body.indexOf(NOTICE) + NOTICE.length
+      return carrying.slice(1).map((later) => {
+        const at = Arr.findFirstIndex(Arr.makeBy(end, (index) => index), (index) => later.charAt(index) !== body.charAt(index))
+        return Option.match(at, { onNone: () => "", onSome: (index) => `at ${index}: first ${body.slice(Math.max(0, index - 80), index + 120)} | later ${later.slice(Math.max(0, index - 80), index + 120)}` })
+      }).join(" ; ")
+    },
+  })
+  return { requests: bodies.length, carrying: carrying.length, placed, differs }
 }
 
 /** Runs a set across a restart to `knobs`: what each session did from the restart until all is quiet, the idle one prompted last. */
@@ -95,9 +109,6 @@ const across = (server: Server, set: Set, knobs: typeof DEFAULT_KNOBS) =>
     // Quiet: no new request for 6 s (whatever the restart left running goes on and ends).
     yield* quiet(fresh, 6000, 90_000)
     const idleBefore = (yield* fresh).filter(own.idle).length
-    // The child, which ran across the restart, is given a word: it answers, ends, and its parent hears of it.
-    yield* said(server, set.child, `${set.tags.child}_AFTER`)
-    yield* quiet(fresh, 5000, 60_000)
     yield* said(server, set.root, `${set.tags.root}_AFTER`)
     yield* said(server, set.idle, `${set.tags.idle}_AFTER`)
     yield* quiet(fresh, 4000, 30_000)
@@ -137,7 +148,7 @@ const noticeOnce = (name: string, from: boolean): Scenario => ({
       [KINDS.every((kind) => changed[kind].requests === 0 || changed[kind].carrying >= 1), `every session that made a request after the change was told (${KINDS.map((kind) => `${kind} ${changed[kind].carrying}/${changed[kind].requests}`).join(", ")})`],
       [KINDS.every((kind) => changed[kind].placed), "the notice first comes just before the newest user message, and every later request carries it byte for byte at that place, once"],
       [!changed.answered && !control.answered, "no reply answers the notice"],
-    ])
+    ], KINDS.flatMap((kind) => Arr.filter([`note: ${kind}'s later request differs ${changed[kind].differs.slice(0, 900)}`], () => changed[kind].differs !== "")))
   }),
 })
 
