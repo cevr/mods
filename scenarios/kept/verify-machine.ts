@@ -790,7 +790,7 @@ export const retentionStepKill: Scenario = {
 }
 
 /**
- * F7: a start with the ledger broken (`fault`) after a healthy run's entry: an old step tree and an old plain tree stay
+ * F7: a cold start with the ledger broken (`fault`) after a healthy run's entry: an old step tree and an old plain tree stay
  * through its passes, ten times, for no entry of an earlier run vouches for them while this run's ledger does not read.
  */
 const retentionFault = (kind: "missing" | "old" | "unreadable"): Scenario => ({
@@ -807,10 +807,13 @@ const retentionFault = (kind: "missing" | "old" | "unreadable"): Scenario => ({
     const store = yield* storeOf(m.server.home)
     const ledgerStore = ledgerStoreIn(m.server.ledgerDir)
     const storeTo = (mode: number) => Effect.forEach([ledgerStore, `${ledgerStore}-shm`, `${ledgerStore}-wal`], (file) => Effect.ignore(fs.chmod(file, mode)), { discard: true })
+    // A cold start: the project never opened, so no copy of this run rewrites its entry; the healthy run's is all a
+    // pass finds of it, and only this run's own ledger read can say whether the ledger reads.
+    const cold = { ...retentionOn(knobs), cold: true }
     const faulty: Knobs = Match.value(kind).pipe(
-      Match.when("missing", () => ({ ...retentionOn(knobs), ledger: "missing" as const })),
-      Match.when("old", () => ({ ...retentionOn(knobs), ledger: "old" as const })),
-      Match.orElse(() => retentionOn(knobs)),
+      Match.when("missing", () => ({ ...cold, ledger: "missing" as const })),
+      Match.when("old", () => ({ ...cold, ledger: "old" as const })),
+      Match.orElse(() => cold),
     )
     const broken = Bool.match(kind === "unreadable", { onTrue: () => storeTo(0o000), onFalse: () => Effect.void })
     const rounds: Array<string> = []
