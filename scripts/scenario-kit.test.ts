@@ -3,17 +3,17 @@
 // OS's event, `until` reading again only on a change, the release gate, and the refusing proxy.
 import * as BunHttpServer from "@effect/platform-bun/BunHttpServer"
 import * as BunServices from "@effect/platform-bun/BunServices"
-import { Effect, Fiber, Layer, Option, PubSub, Queue, Ref } from "effect"
+import { Context, Deferred, Effect, Fiber, Layer, Option, PubSub, Queue, Ref } from "effect"
 import { describe, expect, it } from "effect-bun-test"
-import { FetchHttpClient, HttpClient } from "effect/http"
+import { FetchHttpClient, HttpClient, HttpServer, HttpServerResponse } from "effect/http"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { hangGuard } from "../tests/hang-guard.ts"
 import { until } from "../scenarios/runner/drive.ts"
 import { fileOf, namesIn } from "../scenarios/runner/impact.ts"
 import { isolationClashes } from "../scenarios/runner/isolation.ts"
-import { exitOf, firstSignal, gate, linesSince } from "../scenarios/runner/kit.ts"
+import { exitOf, firstSignal, gate, linesSince, worstWait } from "../scenarios/runner/kit.ts"
 import { ScenarioFailed, Scratch } from "../scenarios/runner/scenario.ts"
-import { refusingProxy } from "../scenarios/runner/server.ts"
+import { listener, portOf, refusingProxy } from "../scenarios/runner/server.ts"
 import { countWaits, tightened, verdictOf } from "./no-wait.ts"
 
 const live = Layer.mergeAll(BunServices.layer, FetchHttpClient.layer, BunHttpServer.layer({ hostname: "127.0.0.1", port: 0 }))
@@ -122,6 +122,32 @@ describe("until", () => {
       expect(seen.held).toBe(false)
       expect(yield* Ref.get(reads)).toBe(2)
     }),
+    hangGuard("local-fixture"),
+  )
+})
+
+describe("the worst-wait probe", () => {
+  it.live.layer(live)("asks back to back from a process of its own while the step runs, and says the slowest answer", () =>
+    Effect.gen(function* () {
+      // A server whose fifth answer is the step's end: the step waits on that event, not on time.
+      const asked = yield* Ref.make(0)
+      const fifth = yield* Deferred.make<true>()
+      const services = yield* listener
+      yield* HttpServer.serveEffect(
+        Effect.gen(function* () {
+          const n = yield* Ref.updateAndGet(asked, (count) => count + 1)
+          if (n === 5) yield* Deferred.succeed(fifth, true)
+          return HttpServerResponse.text("ok")
+        }),
+      ).pipe(Effect.provideContext(services))
+      const port = portOf(Context.get(services, HttpServer.HttpServer))
+      const server = { ports: { server: port, model: 0, proxy: 0 }, authorization: "Basic none", project: "/nonexistent/loop-probe-x" }
+      const seen = yield* worstWait(server, Deferred.await(fifth))
+      expect(seen.value).toBe(true)
+      // The fifth ends the step; its answer may be cut by the stop: four answered at least.
+      expect(seen.count).toBeGreaterThanOrEqual(4)
+      expect(seen.slowestMs).toBeLessThan(5_000)
+    }).pipe(Effect.scoped),
     hangGuard("local-fixture"),
   )
 })

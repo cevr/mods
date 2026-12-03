@@ -12,7 +12,7 @@
 // - `linesSince` / `countLines`: the server's log lines matching a pattern, past an offset;
 // - `pageStore`: a ledger store query read page by page;
 // - `exitOf`: processes the scenario did not start, awaited to their exit by the OS's own exit event.
-import { Clock, Context, Deferred, Duration, Effect, FileSystem, Match, Option, Ref, Schema, SynchronizedRef } from "effect"
+import { Clock, Context, Deferred, Duration, Effect, FileSystem, Match, Option, Path, Ref, Schema, Stream, SynchronizedRef } from "effect"
 import { HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import type { QueryAnswer } from "../../mods/orchestrate/ledger-store.ts"
@@ -155,24 +155,39 @@ export const secondServer = Effect.gen(function* () {
   return yield* scratch.another(first.ledgerDir)
 })
 
+const ProbeAnswer = Schema.fromJsonString(Schema.Struct({ slowestMs: Schema.Number, count: Schema.Number }))
+
 /**
- * The event loop's worst wait while `during` runs: a cheap request (`route`) sent again the moment the last one
- * answers, never on a timer; answers `during`'s value, the slowest answer in ms and how many came.
+ * The server's worst wait while `during` runs: a cheap request (`route`) sent again the moment the last one answers,
+ * never on a timer, from a probe process of its own (./probe.ts), so the runner's event loop, shared by every scenario
+ * running at once, is not in what it times; answers `during`'s value, the slowest answer in ms and how many came.
  */
-export const worstWait = <A, E, R>(server: Server, during: Effect.Effect<A, E, R>, route = "/api/plugin") =>
+export const worstWait = <A, E, R>(server: Pick<Server, "ports" | "authorization" | "project">, during: Effect.Effect<A, E, R>, route = "/api/plugin") =>
   Effect.gen(function* () {
-    const slowest = yield* Ref.make(0)
-    const answers = yield* Ref.make(0)
-    const once = Effect.gen(function* () {
-      const from = yield* Clock.currentTimeMillis
-      yield* server.get(route).pipe(Effect.ignore)
-      const took = (yield* Clock.currentTimeMillis) - from
-      yield* Ref.update(slowest, (most) => Math.max(most, took))
-      yield* Ref.update(answers, (count) => count + 1)
+    const probeFailed = (cause: unknown) => new ScenarioFailed({ step: "probe", reason: String(cause) })
+    const started = Effect.gen(function* () {
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+      const path = yield* Path.Path
+      const probe = yield* path.fromFileUrl(new URL("./probe.ts", import.meta.url))
+      return yield* spawner.spawn(
+        ChildProcess.make(process.execPath, [probe], {
+          env: { PROBE_URL: `http://127.0.0.1:${server.ports.server}${route}`, PROBE_AUTH: server.authorization, PROBE_DIRECTORY: server.project },
+          extendEnv: true,
+          stdin: "pipe",
+          forceKillAfter: "2 seconds",
+        }),
+      )
     })
-    const value = yield* Effect.raceFirst(during, Effect.forever(once).pipe(Effect.andThen(Effect.never)))
-    return { value, slowestMs: yield* Ref.get(slowest), count: yield* Ref.get(answers) }
-  })
+    const handle = yield* started.pipe(Effect.mapError(probeFailed))
+    const value = yield* during
+    // Its stdin closed: the probe stops asking and prints what it saw.
+    const said = yield* Effect.scoped(Stream.run(Stream.empty, handle.stdin)).pipe(
+      Effect.andThen(handle.stdout.pipe(Stream.decodeText(), Stream.mkString)),
+      Effect.mapError(probeFailed),
+    )
+    const answer = yield* Schema.decodeUnknownEffect(ProbeAnswer)(said.trim()).pipe(Effect.mapError((cause) => new ScenarioFailed({ step: "probe", reason: `${String(cause)}: ${said.slice(0, 200)}` })))
+    return { value, slowestMs: answer.slowestMs, count: answer.count }
+  }).pipe(Effect.scoped)
 
 /** The log lines past `offset` (a length of `server.logs` read earlier) matching `pattern`. */
 export const linesSince = (logs: string, offset: number, pattern: RegExp): ReadonlyArray<string> => logs.slice(offset).split("\n").filter((line) => pattern.test(line))

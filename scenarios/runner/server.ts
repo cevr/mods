@@ -112,6 +112,8 @@ export interface Server {
   readonly requests: Effect.Effect<ReadonlyArray<string>>
   /** The server's port, its scripted model's and its refusing proxy's: each start's own (the run checks them distinct). */
   readonly ports: { readonly server: number; readonly model: number; readonly proxy: number }
+  /** The `authorization` header value the server takes (a probe process of a scenario's own sends it). */
+  readonly authorization: string
   /** Every request that reached the refusing proxy (a provider's, which the scratch never lets out): none on a sound run. */
   readonly proxied: Effect.Effect<ReadonlyArray<string>>
 }
@@ -547,6 +549,7 @@ export const startServer = Effect.fn("scenarios.startServer")(function* (built: 
     exited: Effect.flatMap(Ref.get(live), (current) => Option.match(current, { onNone: () => Effect.void, onSome: (each) => each.exited })),
     requests: scripted.requests,
     ports: { server: port, model: modelPort, proxy: proxy.port },
+    authorization: auth,
     proxied: proxy.seen,
   }
   return server
