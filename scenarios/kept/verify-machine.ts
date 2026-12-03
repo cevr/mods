@@ -843,6 +843,8 @@ const retentionFault = (kind: "missing" | "old" | "unreadable"): Scenario => ({
         rounds.push(`${n}: healthy entry ${healthy.held}, present ${there.join("/")}, removed ${rows.map((row) => row[0]).join(",")}`)
         yield* storeTo(0o644)
         yield* m.server.restart(knobs)
+        // A tree gone ends the rounds: no later healthy entry can vouch for a tree that is not there.
+        if (!there.every(Boolean)) return
       }
     })
     yield* run.pipe(Effect.ensuring(Effect.ignore(storeTo(0o644).pipe(Effect.andThen(m.server.restart(knobs))))))
