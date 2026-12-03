@@ -4,25 +4,25 @@ import { describeHealth, final, Health, healthOf, recover, Recovery, type Listed
 import { Placement } from "./placement.ts"
 
 const POOL = "/d/opencode/cmd/pool"
-const GUARD = "/d/opencode/cmd/guard"
+const QUEUE = "/d/opencode/cmd/queue"
 
 const running = (path: string): Listed => ({ path: Option.some(path), failed: Option.none() })
 const builtin: Listed = { path: Option.none(), failed: Option.none() }
 
 describe("the health check after a restart", () => {
   test("is healthy when every configured plugin runs and the pool answers with accounts", () => {
-    expect(healthOf({ configured: [POOL, GUARD], listed: [builtin, running(POOL), running(GUARD)], accounts: Option.some(3), providers: [], logins: [], placement: Option.none<Placement>() }, [])).toEqual(Health.Healthy())
+    expect(healthOf({ configured: [POOL, QUEUE], listed: [builtin, running(POOL), running(QUEUE)], accounts: Option.some(3), providers: [], logins: [], placement: Option.none<Placement>() }, [])).toEqual(Health.Healthy())
   })
 
   test("names a configured plugin that failed to load, with its error", () => {
     const failed: Listed = { path: Option.some(POOL), failed: Option.some("Cannot find package '@dotfiles/opencode-status'") }
-    expect(healthOf({ configured: [POOL, GUARD], listed: [failed, running(GUARD)], accounts: Option.none(), providers: [], logins: [], placement: Option.none<Placement>() }, [])).toEqual(
+    expect(healthOf({ configured: [POOL, QUEUE], listed: [failed, running(QUEUE)], accounts: Option.none(), providers: [], logins: [], placement: Option.none<Placement>() }, [])).toEqual(
       Health.Sick({ plugin: "pool", cause: "Cannot find package '@dotfiles/opencode-status'", final: true }),
     )
   })
 
   test("names a configured plugin the service does not list", () => {
-    expect(healthOf({ configured: [POOL, GUARD], listed: [running(POOL)], accounts: Option.some(1), providers: [], logins: [], placement: Option.none<Placement>() }, [])).toEqual(Health.Sick({ plugin: "guard", cause: "not loaded", final: false }))
+    expect(healthOf({ configured: [POOL, QUEUE], listed: [running(POOL)], accounts: Option.some(1), providers: [], logins: [], placement: Option.none<Placement>() }, [])).toEqual(Health.Sick({ plugin: "queue", cause: "not loaded", final: false }))
   })
 
   test("is sick when the pool's status RPC does not answer, or answers with no accounts on a host with a login", () => {

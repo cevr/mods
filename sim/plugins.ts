@@ -8,15 +8,8 @@
 // reports to a server plugin is a client of the world (`draftClient`).
 import * as SourcesLive from "@dotfiles/opencode-anthropic-auth/registry/credential-sources"
 import { make as makeAuth, makeShared } from "@dotfiles/opencode-cmd-anthropic-auth/server"
-import { make as makeGuard, sessionsOf } from "@dotfiles/opencode-cmd-guard/server"
 import IdleCompact from "@dotfiles/opencode-cmd-idle-compact/server"
 import ModelNext from "@dotfiles/opencode-cmd-model-next/server"
-import type { ProcessInfo } from "@dotfiles/opencode-guard/kill"
-import * as MemoryCheckouts from "@dotfiles/opencode-guard/memory/checkouts"
-import * as MemoryRepoRoots from "@dotfiles/opencode-guard/memory/repo-roots"
-import * as MemoryReservations from "@dotfiles/opencode-guard/memory/reservations"
-import * as MemoryScriptFiles from "@dotfiles/opencode-guard/memory/script-files"
-import { Processes, ProcessesUnreadable } from "@dotfiles/opencode-guard/service"
 import { externalsOn as mailOn, make as makeMail } from "@dotfiles/opencode-cmd-mail/server"
 import type * as MemoryNet from "@dotfiles/opencode-mail/memory/net"
 import type * as MemoryPairs from "@dotfiles/opencode-mail/memory/pairs"
@@ -97,60 +90,6 @@ export const wake = (world: World, runner: MemoryRunner.MemoryRunner = MemoryRun
     ),
   )
 }
-
-/**
- * The machine the guard reads beside OpenCode: its process table and the repositories on disk, with the fault a
- * test may turn on at any instant: `ps` that fails.
- */
-export interface GuardMachine {
-  processes: ReadonlyArray<ProcessInfo>
-  psFails: boolean
-  readonly repos: ReadonlyArray<string>
-  /** The Git checkouts on disk, with their file systems and origins, and Rift's warm sources. */
-  readonly checkouts: MemoryCheckouts.World
-  /** The work bases, with the workspaces of each still being made. */
-  readonly reservations: MemoryReservations.World
-}
-
-export const guardMachine = (input: {
-  readonly processes: ReadonlyArray<ProcessInfo>
-  readonly repos?: ReadonlyArray<string>
-  readonly checkouts?: MemoryCheckouts.World
-  readonly reservations?: MemoryReservations.World
-}): GuardMachine => ({
-  processes: input.processes,
-  psFails: false,
-  repos: input.repos ?? [],
-  checkouts: input.checkouts ?? { checkouts: [] },
-  reservations: input.reservations ?? { bases: {} },
-})
-
-/**
- * The guard (`cmd/guard/server.ts`'s `make`) on the world: where a session runs and whether it is a subagent through
- * its own OpenCode adapters on the world's context (`sessionsOf`); the process table and the repositories
- * are the `machine`'s, under the guard's memory doubles' rules (`mods/guard/memory`, held by `mods/guard/laws.ts`).
- */
-export const guard = (machine: GuardMachine) =>
-  makeGuard((ctx) =>
-    Layer.mergeAll(
-      sessionsOf(ctx),
-      MemoryRepoRoots.layer({ repos: machine.repos }),
-      MemoryCheckouts.layer(machine.checkouts),
-      MemoryReservations.layer(machine.reservations),
-      // No script on the world's disk: the keychain rule's script reads are the seam test's (cmd/guard/server.test.ts).
-      MemoryScriptFiles.layer(),
-      Layer.succeed(
-        Processes,
-        Processes.of({
-          list: () =>
-            Effect.suspend(() => {
-              if (machine.psFails) return Effect.fail(new ProcessesUnreadable({ message: "ps exited 1" }))
-              return Effect.succeed(machine.processes)
-            }),
-        }),
-      ),
-    ),
-  )
 
 /** What the orchestrate plugin keeps outside OpenCode, held in memory for a test to set and read. */
 export interface OrchestrateDoubles {

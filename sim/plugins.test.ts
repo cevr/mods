@@ -1,5 +1,5 @@
 // @reads all
-// @reads-reason computed read at mods/guard/filesystem/repo-roots.ts: return yield* Effect.tryPromise({ try: () => stat(join(path, ".git")), catch: (cause) => cause
+// @reads-reason subprocess reads at mods/pool/antigravity/live.ts: spawn(["/usr/bin/security", "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"], {
 // The world's doubles of what a plugin keeps outside OpenCode keep the same
 // laws as the adapters OpenCode runs: the status script's runs in the world's
 // shell (`runTables`) the RunTables laws the process adapter keeps on disk

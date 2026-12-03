@@ -1,5 +1,5 @@
 // @reads all
-// @reads-reason computed read at mods/guard/filesystem/repo-roots.ts: return yield* Effect.tryPromise({ try: () => stat(join(path, ".git")), catch: (cause) => cause
+// @reads-reason subprocess reads at mods/pool/antigravity/live.ts: spawn(["/usr/bin/security", "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"], {
 // A login the pool has already measured is never held merely because its usage
 // reads keep failing (endpoint unavailable, or a 200 whose tracked fields do
 // not read): after one bounded failed read it sends as unmeasured, its last

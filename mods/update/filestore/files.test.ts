@@ -18,6 +18,6 @@ describe("the update's files", () => {
     const reading = { commits: 4, blocked: false, upstream: "u", build: "b", at: "t" }
     expect(withFailure(Option.some(reading), Option.some("pool: not loaded"), "now")).toEqual({ ...reading, failed: "pool: not loaded" })
     expect(withFailure(Option.some({ ...reading, failed: "old" }), Option.none(), "now")).toEqual(reading)
-    expect(withFailure(Option.none(), Option.some("guard: not loaded"), "now")).toEqual({ commits: 0, blocked: false, upstream: "", build: "", at: "now", failed: "guard: not loaded" })
+    expect(withFailure(Option.none(), Option.some("queue: not loaded"), "now")).toEqual({ commits: 0, blocked: false, upstream: "", build: "", at: "now", failed: "queue: not loaded" })
   })
 })

@@ -1,5 +1,5 @@
 // @reads all
-// @reads-reason computed read at mods/guard/filesystem/repo-roots.ts: return yield* Effect.tryPromise({ try: () => stat(join(path, ".git")), catch: (cause) => cause
+// @reads-reason subprocess reads at mods/pool/antigravity/live.ts: spawn(["/usr/bin/security", "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"], {
 // A dead Codex sign-in (workbox, 2026-11-29: every Sol start died "Your authentication token has expired", and the
 // usage read of OpenAI came back "unread: cause unknown" for two days on both hosts). OpenCode's core refreshes the
 // OpenAI token only by its stored expiry; a token the backend refuses before then stays in use. The pool cannot

@@ -1,5 +1,5 @@
 // @reads all
-// @reads-reason computed read at mods/guard/filesystem/repo-roots.ts: return yield* Effect.tryPromise({ try: () => stat(join(path, ".git")), catch: (cause) => cause
+// @reads-reason subprocess reads at mods/pool/antigravity/live.ts: spawn(["/usr/bin/security", "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"], {
 // An idle root with units to move, on the simulated host (sim/world.ts) at 20
 // seeds: tests/idle-root.test.ts's server claims under its name, moved off
 // real OpenCode (scenarios/idle-root.ts waited out an implementor and the owner's

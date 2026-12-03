@@ -480,31 +480,6 @@
     },
     {
       "files": [
-        "mods/guard/*.ts"
-      ],
-      "rules": {
-        "no-restricted-imports": [
-          "error",
-          {
-            "patterns": [
-              {
-                "group": [
-                  "*",
-                  "!effect",
-                  "!effect/*",
-                  "*/**/effect",
-                  "!./*.ts",
-                  "!bun:test"
-                ],
-                "message": "The guard domain fence: the guard's domain files import effect, the guard's own root files and bun:test only; never @opencode/*, node:*, bun, a vendor package or one of the guard's folders."
-              }
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "files": [
         "mods/work/*.ts"
       ],
       "excludeFiles": ["mods/work/laws.ts"],
@@ -1322,7 +1297,6 @@
         "decider/tool-input.ts",
         "mods/anthropic-auth/json.ts",
         "mods/anthropic-auth/tool-alias.ts",
-        "mods/guard/kill.ts",
         "mods/kernel/tools.ts",
         "mods/kernel/wire.ts",
         "mods/wake/wake.ts"

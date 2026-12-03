@@ -1,5 +1,5 @@
 // @reads all
-// @reads-reason computed read at mods/guard/filesystem/repo-roots.ts: return yield* Effect.tryPromise({ try: () => stat(join(path, ".git")), catch: (cause) => cause
+// @reads-reason subprocess reads at mods/pool/antigravity/live.ts: spawn(["/usr/bin/security", "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"], {
 // The orchestrate plugin on the simulated host (sim/world.ts), each test at 20
 // seeds: the old real-OpenCode suite's runs under the same names, moved
 // off real OpenCode (each booted the fork and waited on its events). The

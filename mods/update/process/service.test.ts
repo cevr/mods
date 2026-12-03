@@ -6,12 +6,12 @@ import { accountsOf, configuredBy, configuredOf, connectedOf, listedOf, pooledOf
 
 describe("what the restarted service says, as the handoff reads it", () => {
   test("its plugin list: each local plugin's directory, and the error of one that failed", () => {
-    const text = `{"location":{"directory":"/r"},"data":[{"id":"opencode.agent","source":{"type":"builtin"},"features":{"server":true},"state":{"status":"active"}},{"id":"dotfiles-opencode.pool","source":{"type":"local","path":"/d/opencode/cmd/pool"},"features":{"server":true},"state":{"status":"failed","error":"Cannot find package"}},{"source":{"type":"local","path":"/d/opencode/cmd/guard"},"features":{},"state":{"status":"active"}}]}`
+    const text = `{"location":{"directory":"/r"},"data":[{"id":"opencode.agent","source":{"type":"builtin"},"features":{"server":true},"state":{"status":"active"}},{"id":"dotfiles-opencode.pool","source":{"type":"local","path":"/d/opencode/cmd/pool"},"features":{"server":true},"state":{"status":"failed","error":"Cannot find package"}},{"source":{"type":"local","path":"/d/opencode/cmd/queue"},"features":{},"state":{"status":"active"}}]}`
     expect(listedOf(text)).toEqual(
       Option.some([
         { path: Option.none(), failed: Option.none() },
         { path: Option.some("/d/opencode/cmd/pool"), failed: Option.some("Cannot find package") },
-        { path: Option.some("/d/opencode/cmd/guard"), failed: Option.none() },
+        { path: Option.some("/d/opencode/cmd/queue"), failed: Option.none() },
       ]),
     )
     expect(listedOf("not json")).toEqual(Option.none())
@@ -24,12 +24,12 @@ describe("what the restarted service says, as the handoff reads it", () => {
   })
 
   test("the server config's local plugins: the entries that are directories, bare or with options", () => {
-    expect(configuredOf(`{"plugins":["/d/cmd/guard",{"package":"/d/cmd/pool","options":{}},"-opencode.tool.schedule","some-npm-plugin"]}`)).toEqual(["/d/cmd/guard", "/d/cmd/pool"])
+    expect(configuredOf(`{"plugins":["/d/cmd/queue",{"package":"/d/cmd/pool","options":{}},"-opencode.tool.schedule","some-npm-plugin"]}`)).toEqual(["/d/cmd/queue", "/d/cmd/pool"])
     expect(configuredOf("")).toEqual([])
   })
 
   test("the providers the config's models use: the default model, each agent's, the planner's", () => {
-    const config = `{"model":"anthropic/claude-opus-5-5#medium","plugins":["/d/cmd/guard",{"package":"/d/cmd/orchestrate","options":{"codex":{"pool":true},"planner":{"model":"fable/claude-fable-5-2"}}},{"package":"/d/cmd/pool","options":{"planner":3}}],"agents":{"planner":{"model":"anthropic/claude-opus-5-5"},"worker":{"model":"openai/sol-6"},"plain":{"steps":3}}}`
+    const config = `{"model":"anthropic/claude-opus-5-5#medium","plugins":["/d/cmd/queue",{"package":"/d/cmd/orchestrate","options":{"codex":{"pool":true},"planner":{"model":"fable/claude-fable-5-2"}}},{"package":"/d/cmd/pool","options":{"planner":3}}],"agents":{"planner":{"model":"anthropic/claude-opus-5-5"},"worker":{"model":"openai/sol-6"},"plain":{"steps":3}}}`
     expect(providersOf([config])).toEqual(["anthropic", "openai", "fable"])
     expect(providersOf([`{"model":"no-provider"}`])).toEqual([])
     // Each place a model sits names its provider on its own.

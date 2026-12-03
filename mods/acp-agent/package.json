@@ -9,7 +9,6 @@
   },
   "dependencies": {
     "@dotfiles/decider": "workspace:*",
-    "@dotfiles/opencode-guard": "workspace:*",
     "@dotfiles/opencode-pool": "workspace:*",
     "@dotfiles/opencode-wake": "workspace:*"
   }

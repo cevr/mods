@@ -1,5 +1,5 @@
 // @reads all
-// @reads-reason computed read at mods/guard/filesystem/repo-roots.ts: return yield* Effect.tryPromise({ try: () => stat(join(path, ".git")), catch: (cause) => cause
+// @reads-reason subprocess reads at mods/pool/antigravity/live.ts: spawn(["/usr/bin/security", "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"], {
 // Candidate verify batch files on the simulated host (orch-tools-world.ts): verify builds a candidate checkout from
 // main + awaiting-verify units' lane heads, writes the batch file recording Base, Head, Heads and each unit's lane
 // head, survives restarts, and land leaves no post-land verify prompt or cadence warning.

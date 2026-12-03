@@ -130,7 +130,7 @@ export const COMMANDS: ReadonlyArray<Command> = [
     ],
   },
   {
-    path: "cmd/guard/host-admit.ts",
+    path: "cmd/host-admit/host-admit.ts",
     packages: ["effect"],
     probes: [
       { args: ["--version"], exit: 0, says: "host-admit 2" },
@@ -230,7 +230,6 @@ export const SERVER_PLUGINS: ReadonlyArray<string> = [
   // The digest's log owner goes before its writers (orchestrate, queue, questions), so their first lines find its RPC.
   "digest",
   "orchestrate",
-  "guard",
   "kernel",
   // agy workers over ACP (cmd/acp-agent): their cell is the kernel's tool, looked up when a worker calls it.
   "acp-agent",

@@ -1,5 +1,5 @@
 // @reads all
-// @reads-reason computed read at mods/guard/filesystem/repo-roots.ts: return yield* Effect.tryPromise({ try: () => stat(join(path, ".git")), catch: (cause) => cause
+// @reads-reason subprocess reads at mods/pool/antigravity/live.ts: spawn(["/usr/bin/security", "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"], {
 // What may hold a login for messages (workbox, 2026-11-29: eight logins held "for every model (rate-limit)" for
 // exactly five minutes each, one per login within five seconds, from one plain-Opus request answered 429 with no
 // account status and no end, failing over across them all). Three logins, the auth plugin and the pool, against the

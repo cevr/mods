@@ -1,6 +1,6 @@
 ---
 name: verify-opencode
-description: Verify our OpenCode mods (opencode/mods, cmd: the server plugins orchestrate, work and its land, pool, mail, wake and latches, guard, queue, questions, and the TUI plugins prime, status, escape) as an agent and a user meet them. Drive a feature on the simulated world (sim/, seeded and deterministic, the default) or on a real scratch OpenCode with its TUI in pilotty, keep the evidence, and turn the drive into the merge receipt (scripts/receipt.ts). Use to check a change to a mod, verify a batch, or show that a mod works.
+description: Verify our OpenCode mods (opencode/mods, cmd: the server plugins orchestrate, work and its land, pool, mail, wake and latches, queue, questions, and the TUI plugins prime, status, escape) as an agent and a user meet them. Drive a feature on the simulated world (sim/, seeded and deterministic, the default) or on a real scratch OpenCode with its TUI in pilotty, keep the evidence, and turn the drive into the merge receipt (scripts/receipt.ts). Use to check a change to a mod, verify a batch, or show that a mod works.
 ---
 
 # Verify the OpenCode mods

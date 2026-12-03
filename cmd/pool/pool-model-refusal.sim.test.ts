@@ -1,5 +1,5 @@
 // @reads all
-// @reads-reason computed read at mods/guard/filesystem/repo-roots.ts: return yield* Effect.tryPromise({ try: () => stat(join(path, ".git")), catch: (cause) => cause
+// @reads-reason subprocess reads at mods/pool/antigravity/live.ts: spawn(["/usr/bin/security", "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"], {
 // A refusal of one model holds that model, never the account (workbox, 2026-11-28: a `-fast` start refused on every
 // login held every login for every model, and every session on the host ended on "all pool accounts are held").
 // Three Anthropic logins, the auth plugin and the pool, against the world's Anthropic, which refuses every request of

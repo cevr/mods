@@ -1,4 +1,4 @@
-// @reads decider/*.ts decider/tool-input.ts mods/*/*.ts mods/anthropic-auth/json.ts mods/anthropic-auth/tool-alias.ts mods/guard/kill.ts mods/kernel/tools.ts mods/kernel/wire.ts mods/wake/wake.ts
+// @reads decider/*.ts decider/tool-input.ts mods/*/*.ts mods/anthropic-auth/json.ts mods/anthropic-auth/tool-alias.ts mods/kernel/tools.ts mods/kernel/wire.ts mods/wake/wake.ts
 /**
  * The production domain's syntax policy at the real lint CLI. The production domain is every
  * `decider/*.ts` and `mods/<mod>/<file>.ts`, except `*.test.*`, `*.spec.*`, `*.bench.*` and
@@ -33,13 +33,12 @@ const TEST_TIMEOUT = 240_000
 /**
  * The files whose try statements the domain kept when the rule became an error, each with its
  * count. The inventory only shrinks: a file leaves it once its tries are gone, and no file joins
- * it, even one whose budget would keep the total under seven.
+ * it, even one whose budget would keep the total under six.
  */
 const LEGACY_TRIES: ReadonlyArray<{ readonly file: string; readonly count: number }> = [
   { file: "decider/tool-input.ts", count: 1 },
   { file: "mods/anthropic-auth/json.ts", count: 1 },
   { file: "mods/anthropic-auth/tool-alias.ts", count: 1 },
-  { file: "mods/guard/kill.ts", count: 1 },
   { file: "mods/kernel/tools.ts", count: 1 },
   { file: "mods/kernel/wire.ts", count: 1 },
   { file: "mods/wake/wake.ts", count: 1 },
@@ -395,7 +394,6 @@ const FENCES = [
   "mods/escape/*.ts",
   "mods/recover/*.ts",
   "mods/rex/*.ts",
-  "mods/guard/*.ts",
   "mods/work/*.ts",
   "mods/tool-names/*.ts",
   "mods/stall/*.ts",
@@ -528,17 +526,17 @@ describe(`${HARD_CONFIG}: the production domain's syntax rules over generated pa
     expect(Arr.filter(legacy, (file) => !inDomain(file))).toEqual([])
   })
 
-  test("a new file cannot take a fixed legacy file's place in the try inventory, though the total stays at seven", () => {
+  test("a new file cannot take a fixed legacy file's place in the try inventory, though the total stays at six", () => {
     const added = { file: "mods/skills/catalog.ts", count: 1 }
     const swapped = [...Arr.drop(LEGACY_TRIES, 1), added]
-    const raised = Arr.map(LEGACY_TRIES, (entry) => ({ ...entry, count: entry.count + Number(entry.file === "mods/guard/kill.ts") }))
+    const raised = Arr.map(LEGACY_TRIES, (entry) => ({ ...entry, count: entry.count + Number(entry.file === "mods/kernel/tools.ts") }))
     expect({
       swappedTotal: Arr.reduce(swapped, 0, (sum, entry) => sum + entry.count),
       swapped: unpinned(swapped),
       raised: unpinned(raised),
       pinned: unpinned(LEGACY_TRIES),
       shrunk: unpinned(Arr.drop(LEGACY_TRIES, 3)),
-    }).toEqual({ swappedTotal: 7, swapped: [added], raised: [{ file: "mods/guard/kill.ts", count: 2 }], pinned: [], shrunk: [] })
+    }).toEqual({ swappedTotal: 6, swapped: [added], raised: [{ file: "mods/kernel/tools.ts", count: 2 }], pinned: [], shrunk: [] })
   })
 
   test.concurrent(
@@ -588,7 +586,7 @@ describe(`${POLICY}: the legacy try statements of the domain`, () => {
             put(root, HARD_CONFIG, rooted(hardText()))
             for (const file of files) {
               const tail = Arr.filter([`${random.pick(TRY_FORMS).replaceAll("$", String(random.int(1000)))}\n`], () => added)
-              const input = matchingInput("{decider/tool-input.ts,mods/anthropic-auth/json.ts,mods/anthropic-auth/tool-alias.ts,mods/guard/kill.ts,mods/kernel/tools.ts,mods/kernel/wire.ts,mods/wake/wake.ts}", file)
+              const input = matchingInput("{decider/tool-input.ts,mods/anthropic-auth/json.ts,mods/anthropic-auth/tool-alias.ts,mods/kernel/tools.ts,mods/kernel/wire.ts,mods/wake/wake.ts}", file)
               put(root, file, `${readFileSync(input, "utf8")}\n${tail.join("")}`)
             }
             const report = yield* scanWith({ root, files, rules: policy().rules.length }, () => lintFixture(root, DEBT_CONFIG, files, CLI_TIMEOUT))

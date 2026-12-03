@@ -1,5 +1,5 @@
 // @reads all
-// @reads-reason computed read at mods/guard/filesystem/repo-roots.ts: return yield* Effect.tryPromise({ try: () => stat(join(path, ".git")), catch: (cause) => cause
+// @reads-reason subprocess reads at mods/pool/antigravity/live.ts: spawn(["/usr/bin/security", "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"], {
 // A session the pool moves to another login inside a turn compacts first when
 // that is worth it, on the simulated host with the fork's runner Steps
 // (`sendRefusal`): idle compaction's `experimental.model.resolve` hook sets

@@ -18,7 +18,7 @@ const text = (stream: Stream.Stream<Uint8Array, unknown>) => stream.pipe(Stream.
 /** host-admit run on `args`: what it printed on each stream, and its exit code. */
 const cli = (args: ReadonlyArray<string>) => Effect.gen(function* () {
   const path = yield* Path.Path
-  const entry = yield* path.fromFileUrl(new URL("../cmd/guard/host-admit.ts", import.meta.url))
+  const entry = yield* path.fromFileUrl(new URL("../cmd/host-admit/host-admit.ts", import.meta.url))
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
   const child = yield* spawner.spawn(ChildProcess.make(bun, [entry, ...args], { stdin: "ignore", forceKillAfter: "5 seconds" }))
   const [out, err, code] = yield* Effect.all([text(child.stdout), text(child.stderr), child.exitCode], { concurrency: 3 })
@@ -43,7 +43,7 @@ describe("host-admit, the stub", () => {
 
   it.effect("a nested prefix runs the innermost command once", () => Effect.gen(function* () {
     const path = yield* Path.Path
-    const entry = yield* path.fromFileUrl(new URL("../cmd/guard/host-admit.ts", import.meta.url))
+    const entry = yield* path.fromFileUrl(new URL("../cmd/host-admit/host-admit.ts", import.meta.url))
     expect(yield* cli(["check", "run", "--", bun, entry, "check", "run", "--width", "2", "--", "printf", "once"])).toEqual({ out: "once", err: "", code: 0 })
   }).pipe(Effect.provide(BunServices.layer)), hangGuard("local-fixture"))
 

@@ -1,5 +1,5 @@
 // @reads all
-// @reads-reason computed read at mods/guard/filesystem/repo-roots.ts: return yield* Effect.tryPromise({ try: () => stat(join(path, ".git")), catch: (cause) => cause
+// @reads-reason subprocess reads at mods/pool/antigravity/live.ts: spawn(["/usr/bin/security", "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"], {
 // A fresh sign-in is used at once, on the simulated host with the host's Step hold: both store logins' refresh
 // tokens are refused, so the turn's request is held on its Step for a new sign-in. The pool's own sign-in command
 // (cmd/pool/signin.ts `run`) then signs alpha in again, through a token endpoint that trades the pasted code for

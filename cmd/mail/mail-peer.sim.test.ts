@@ -1,5 +1,5 @@
 // @reads all
-// @reads-reason computed read at mods/guard/filesystem/repo-roots.ts: return yield* Effect.tryPromise({ try: () => stat(join(path, ".git")), catch: (cause) => cause
+// @reads-reason subprocess reads at mods/pool/antigravity/live.ts: spawn(["/usr/bin/security", "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"], {
 // Session mail between two paired OpenCode servers on the simulated host, at
 // 20 seeds: tests/mail-peer.test.ts's name and the claims it reads off the
 // model's requests and the pairing, moved off two real servers. Each host is a

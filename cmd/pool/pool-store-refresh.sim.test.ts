@@ -1,5 +1,5 @@
 // @reads all
-// @reads-reason computed read at mods/guard/filesystem/repo-roots.ts: return yield* Effect.tryPromise({ try: () => stat(join(path, ".git")), catch: (cause) => cause
+// @reads-reason subprocess reads at mods/pool/antigravity/live.ts: spawn(["/usr/bin/security", "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"], {
 // A store account whose refresh is rate-limited, on the simulated host, at 20
 // seeds: tests/pool-store-refresh.test.ts's name and claims, moved off real
 // OpenCode. Two accounts in a login store the pool reads in place (memory

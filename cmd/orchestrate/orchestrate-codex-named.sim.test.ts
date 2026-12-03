@@ -1,5 +1,5 @@
 // @reads all
-// @reads-reason computed read at mods/guard/filesystem/repo-roots.ts: return yield* Effect.tryPromise({ try: () => stat(join(path, ".git")), catch: (cause) => cause
+// @reads-reason subprocess reads at mods/pool/antigravity/live.ts: spawn(["/usr/bin/security", "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"], {
 // A start that names a Codex model runs on it, on the simulated host (sim/world.ts), each test at 20 seeds. The
 // owner's call (2026-11-28): "i'd like to use codec sol fast 6.2 for our sub-agents in ergo … I want codec SOL in
 // fast mode. I don't want Opus in fast mode." An implementor, a worker or a general naming Codex Sol fast (by its
