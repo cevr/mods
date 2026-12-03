@@ -7,6 +7,15 @@ import { decodeAntigravity, decodePools, poolStatusRows } from "./pool-status.ts
 const NOW = Date.parse("2026-11-25T02:00:00Z")
 
 describe("orchestrate pool status rows", () => {
+  test("OpenCode Go reads its three meters, the month after the week", () => {
+    const pools = decodePools({ "opencode-go": { accounts: [{ credentialID: "cred_go", reading: { windows: [
+      { name: "5h", utilization: 0.92, resetAt: NOW + 3_600_000 },
+      { name: "7d", utilization: 0.3, resetAt: NOW + 72 * 3_600_000 },
+      { name: "1mo", utilization: 0.2, resetAt: NOW + 400 * 3_600_000 },
+    ] } }] } })
+    expect(poolStatusRows(pools, Option.none())).toEqual(["opencode-go / cred_go · available · 5h 92%/100% used · 7d 30%/100% used · 1mo 20%/100% used"])
+  })
+
   test("shows Antigravity per group beside Claude and OpenAI, rows only", () => {
     const pools = decodePools({
       anthropic: {
