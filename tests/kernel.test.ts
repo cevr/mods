@@ -21,7 +21,7 @@ import { ATTACH_CELL, ATTACH_TASK, cells, DONE, HELLO, KERNEL_TASK, MEMORY_TASK,
 import { ownedCheckoutBun } from "./owned.ts"
 import { scratch as scratchDir } from "./scratch.ts"
 import { hangGuard } from "./hang-guard.ts"
-import { ledgerEvents, ledgerSessions } from "./ledger.ts"
+import { LEDGER_BINARY, ledgerEvents, ledgerSessions } from "./ledger.ts"
 
 const fork = process.env.OPENCODE_DEV
 if (!fork) console.warn("tests/kernel.test.ts: the OpenCode runs skip. Set OPENCODE_DEV to the fork.")
@@ -40,7 +40,7 @@ const run = async (
   const home = join(base, "home")
   mkdirSync(home, { recursive: true })
   const file = join(base, "spec.json")
-  writeFileSync(file, JSON.stringify({ ...spec, base, fork: resolve(fork!), plugin: join(ROOT, "cmd/kernel") } satisfies Spec))
+  writeFileSync(file, JSON.stringify({ ...spec, base, fork: resolve(fork!), plugin: join(ROOT, "cmd/kernel"), ledgerBinary: LEDGER_BINARY } satisfies Spec))
   const child = ownedCheckoutBun("tests/kernel/run.ts", {
     scratchArgs: [file],
     scratch: {
@@ -251,8 +251,9 @@ describe.skipIf(!fork)("in real OpenCode, on the scripted model", () => {
       expect((started!.state.content ?? []).map((part) => part.text ?? "").join("")).toBe("started")
       const calls = ledgerSessions(weekday.base).filter((session) => Option.isSome(session.parent))
       expect(calls.map((call) => Option.getOrUndefined(call.agent))).toEqual(["worker"])
-      // OpenCode runs every subagent in the background: the call ends as the worker starts, so its session has not ended.
-      expect(calls.map((call) => Option.isSome(call.ended))).toEqual([false])
+      // The call ends as the worker starts (OpenCode runs every subagent in the background); the worker's run answers on the
+      // scripted model before the parent's turn ends, and its end is the row's: ended, succeeded.
+      expect(calls.map((call) => [Option.isSome(call.ended), Option.getOrUndefined(call.outcome)])).toEqual([[true, "succeeded"]])
     },
     hangGuard("fork-turn"),
   )
