@@ -74,13 +74,19 @@ restarts that service as ours. A failed stage removes the tree only when its own
 make made it: a tree that stood (the running build's, a good, staged or previous
 one) stays whole. A run on a commit the host already runs, proven and with its
 tree, builds and restarts nothing: it writes the settings and says so. On a
-clean host with no logins yet, `bun run daily -- --stage-only` is the first
-install: the tree, the build, the launcher and the settings, then no restart,
+clean host with no logins yet, the first install is, in order: clone the fork
+(`OPENCODE_DEV`) and run `bun install --frozen-lockfile` in it (daily
+refuses a fork with no `node_modules`, `scripts/fork.ts`, and leaves the
+fork's install to the owner of that checkout rather than run it unasked); then
+`bun run daily -- --stage-only`; then `bun cmd/pool/signin.ts <label>` once
+for each Claude account (a store that holds none says so and names this
+command); then `bun run daily -- --skip-build`, whose handoff proves the
+build. `--stage-only` makes the tree, the build, the launcher and the settings, then no restart,
 no health check and no provider or login request. Its only requests are
 step 0's fetch of the fork's origin and the public model catalog
 (models.opencode.ai, else the fork's snapshot); a service started later also
 fetches the verified target from GitHub (the update plugin). Starting the
-service proves nothing by itself: once the logins are carried, `bun run daily
+service proves nothing by itself: once the logins are signed in or carried, `bun run daily
 -- --skip-build` (the build staged already) runs the handoff, whose health
 check proves the build. The tree names the pool's login store even before it
 exists, so logins carried after it is made are read. A health check that finds no provider login at all on a host
