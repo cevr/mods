@@ -13,7 +13,7 @@ import { age, DAY_MS, linesOf, storeOf } from "./session-retention.ts"
 
 const RESTARTS = 10
 const KNOBS = { ...DEFAULT_KNOBS, retention: true, retentionEveryMs: 300, retentionStartQuietMs: 5_000, cold: true }
-const COMMIT = 'tools.commitments({ action: "add", source_kind: "bug", source_ref: "plan.md:1", parts: [{ id: "keep-probe-1", title: "retention probe commitment" }] }).then((r) => JSON.stringify(r).slice(0, 200), (e) => "ERR " + e.message)'
+const COMMIT = 'tools.commitments({ action: "add", source_kind: "bug", source_ref: "plan.md:1", parts: [{ id: "keep-cold-1", title: "retention cold-start probe commitment" }] }).then((r) => JSON.stringify(r).slice(0, 200), (e) => "ERR " + e.message)'
 const Created = Schema.fromJsonString(Schema.Struct({ data: Schema.Struct({ id: Schema.String }) }))
 
 /** Which of `ids` the stopped server's store holds. */
@@ -64,7 +64,7 @@ export const retentionCold: Scenario = {
     const after = (yield* Ref.get(seen)).slice(1)
     const logs = yield* server.logs
     return outcomeOf([
-      [promised.includes("keep-probe-1"), `the project's root holds an open commitment (${promised.slice(0, 160)})`],
+      [promised.includes("added keep-cold-1"), `the project's root holds an open commitment (${promised.slice(0, 160)})`],
       [after.length === RESTARTS && after.every((found) => found[0] === true), `the 40-day-old commitment root stayed through ${after.filter((found) => found[0] === true).length} of ${RESTARTS} cold starts`],
       [after.some((found) => found[1] === false), `the home's own quiet root went, so passes removed what their answers cover (${linesOf(logs).length} pass lines)`],
       [linesOf(logs).some((row) => (row[4] ?? 0) > 0), `the pass lines count the commitment tree as kept project-not-open (${linesOf(logs).filter((row) => (row[4] ?? 0) > 0).length} lines)`],
