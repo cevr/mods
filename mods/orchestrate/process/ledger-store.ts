@@ -18,6 +18,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { ALREADY, callOf, isById, isFault, type LedgerWrite, NEEDED_TOOLS, numberAt, PAGE, PAGES, paged, QueryAnswer, Refusal, refusalLine, SCHEMA, type SessionFilter, type SessionRow, sessionRowsOf, sessionsSql, type UnitRow, unitRowsOf, unitsSql } from "../ledger-store.ts"
 import { LedgerStore, LedgerUnavailable } from "../service.ts"
 import * as LedgerJournal from "./ledger-journal.ts"
+import * as StopSignal from "./stop-signal.ts"
 
 /** Where the binary is, the store it opens (none: its default), and how long a call and a pause after a failure last. */
 export interface Config {
@@ -335,20 +336,37 @@ export const client = (config: Config) =>
       /** The journal's file and `pending` change together, one change at a time. */
       const journalLock = yield* Semaphore.make(1)
       const last = yield* Ref.make(Option.none<Deferred.Deferred<void>>())
-      /** How many kept writes were dropped past the journal's cap and not yet said: `down` says them once. */
+      const journalFile = Option.getOrElse(config.journal, () => "")
+      /** How many kept writes were dropped past the cap while the ledger has not taken one: the episode's count. */
       const dropped = yield* Ref.make(0)
+      /** The kept writes the journal could not take (the newest, in order), held in memory only, and why. */
+      const offDisk = yield* Ref.make<ReadonlyArray<Pending>>([])
+      const unwritable = yield* Ref.make(Option.none<string>())
       const pendingOf = (kept: LedgerJournal.Kept) => Effect.map(Deferred.make<void>(), (done): Pending => ({ kept, done }))
       // What the last process kept and never landed goes first, in its order.
-      const replayed = yield* Effect.forEach(yield* journal.load, pendingOf)
+      const loaded = yield* journal.load
+      yield* Effect.when(
+        Effect.logWarning(`orchestrate: ${loaded.bad} ledger journal lines did not read; kept aside in ${journalFile}.bad`),
+        Effect.succeed(loaded.bad > 0),
+      )
+      const replayed = yield* Effect.forEach(loaded.pending, pendingOf)
       yield* Ref.set(pending, replayed)
       yield* Effect.when(Effect.logInfo("orchestrate: ledger writes kept by the last start are written again").pipe(Effect.annotateLogs({ writes: replayed.length })), Effect.succeed(replayed.length > 0))
-      yield* Effect.addFinalizer(() =>
-        Effect.flatMap(Ref.get(pending), (left) =>
-          Effect.when(Effect.logWarning(`orchestrate: ${left.length} ledger writes kept for the next start`), Effect.succeed(left.length > 0)),
-        ),
-      )
+      /** What a stop leaves: the kept writes on disk for the next start, and those the journal could not take, lost. */
+      const stopLines = Effect.gen(function* () {
+        const left = (yield* Ref.get(pending)).length
+        const lost = (yield* Ref.get(offDisk)).length
+        yield* Effect.when(Effect.logWarning(`orchestrate: ${left - lost} ledger writes kept for the next start`), Effect.succeed(left - lost > 0))
+        yield* Effect.when(Effect.logWarning(`orchestrate: ${lost} ledger writes lost: journal unwritable`), Effect.succeed(lost > 0))
+      })
+      // Said as the stop begins (the process's stop signal), so a teardown past its deadline costs nothing: every kept
+      // write is on disk already, appended before it was held. A stop with no signal (a plugin's scope) says it at its end.
+      const stopSaid = yield* Ref.make(false)
+      const sayStop = Effect.flatMap(Ref.getAndSet(stopSaid, true), (said) => Effect.when(stopLines, Effect.succeed(!said)))
+      yield* StopSignal.onStop(sayStop)
+      yield* Effect.addFinalizer(() => sayStop)
       /** A write made under its checkout's project (its `repo` the key the binary resolved, never a name of the plugin's); none written in no project. */
-      const applied = (write: LedgerWrite, cwd: string): Effect.Effect<void> =>
+      const applied = (write: LedgerWrite, cwd: string, kept: Effect.Effect<boolean> = Effect.succeed(true)): Effect.Effect<void> =>
         projectOf(cwd).pipe(
           Effect.flatMap(
             Option.match({
@@ -372,7 +390,12 @@ export const client = (config: Config) =>
           // Kept and tried again after `retryMs`, whatever put the ledger down (no binary, a store fault): the reason is the
           // ledger's (`down`) until a write lands again.
           Effect.catchTag("LedgerUnavailable", (error) =>
-            Ref.set(held, Option.some(error.reason)).pipe(Effect.andThen(Effect.sleep(Duration.millis(config.retryMs))), Effect.andThen(Effect.suspend(() => applied(write, cwd)))),
+            Ref.set(held, Option.some(error.reason)).pipe(
+              Effect.andThen(Effect.sleep(Duration.millis(config.retryMs))),
+              // Tried again while it is still kept: one dropped past the cap meanwhile is given up.
+              Effect.andThen(Effect.flatMap(kept, (still) => Effect.when(Effect.suspend(() => applied(write, cwd, kept)), Effect.succeed(still)))),
+              Effect.asVoid,
+            ),
           ),
         )
       /** The oldest write not landed, waited for while there is none. */
@@ -382,6 +405,7 @@ export const client = (config: Config) =>
       /** A write gone from what is kept: landed (or dropped), off the journal and done. */
       const gone = (each: ReadonlyArray<Pending>, wasDropped: boolean) =>
         Effect.gen(function* () {
+          yield* Ref.update(offDisk, (now) => now.filter((kept) => !each.includes(kept)))
           const left = yield* Ref.updateAndGet(pending, (now) => now.filter((kept) => !each.includes(kept)))
           // The last one landed empties the file; else a landed line marks each.
           yield* Effect.when(journal.clear, Effect.succeed(left.length === 0))
@@ -389,23 +413,60 @@ export const client = (config: Config) =>
           yield* Effect.forEach(each, (kept) => Deferred.done(kept.done, Exit.void), { discard: true })
         }).pipe(journalLock.withPermit)
       yield* next.pipe(
-        Effect.flatMap((oldest) => applied(oldest.kept.write, oldest.kept.cwd).pipe(Effect.andThen(Ref.set(held, Option.none())), Effect.andThen(gone([oldest], false)))),
+        Effect.flatMap((oldest) => {
+          const stillKept = Effect.map(Ref.get(pending), (now) => now.includes(oldest))
+          const landed = Ref.set(held, Option.none()).pipe(
+            Effect.andThen(gone([oldest], false)),
+            // The ledger takes writes again: the episode's drops, if any, counted in one line.
+            Effect.andThen(Effect.flatMap(Ref.getAndSet(dropped, 0), (count) => Effect.when(Effect.logWarning(`orchestrate: ${count} kept ledger writes were dropped, the oldest past the journal's cap of ${LedgerJournal.JOURNAL_CAP}`), Effect.succeed(count > 0)))),
+          )
+          // One given up as it was dropped past the cap landed nothing: the ledger still waits.
+          return applied(oldest.kept.write, oldest.kept.cwd, stillKept).pipe(Effect.andThen(Effect.flatMap(stillKept, (still) => Effect.when(landed, Effect.succeed(still)))))
+        }),
         Effect.forever,
         Effect.forkIn(home),
       )
 
+      /**
+       * Kept: on disk first (with any the journal could not take before, which come after every write on it), then held,
+       * as one step, so a write that lands meanwhile never empties the file under it. A journal that cannot be written
+       * leaves them in memory only (still tried while the process lives), said once by a log line and by `down`.
+       */
+      const keepAll = (made: ReadonlyArray<Pending>) =>
+        Effect.gen(function* () {
+          const behind = yield* Ref.get(offDisk)
+          const failed = yield* journal.keep([...behind, ...made].map((each) => each.kept)).pipe(
+            Effect.as(Option.none<string>()),
+            Effect.catchTag("JournalUnwritable", (error) => Effect.succeed(Option.some(error.reason))),
+          )
+          const was = yield* Ref.getAndSet(unwritable, failed)
+          yield* Effect.when(
+            Effect.logWarning(`orchestrate: the ledger's journal ${journalFile} cannot be written: ${Option.getOrElse(failed, () => "")}; kept writes are held in memory only`),
+            Effect.succeed(Option.isSome(failed) && Option.isNone(was)),
+          )
+          yield* Ref.set(offDisk, Option.match(failed, { onNone: () => [], onSome: () => [...behind, ...made] }))
+          return yield* Ref.updateAndGet(pending, (now) => [...now, ...made])
+        }).pipe(journalLock.withPermit, Effect.flatMap(capped))
+      /** Past the cap the oldest are dropped: one line at the episode's first drop, and its count when the ledger takes writes again. */
+      const capped = (all: ReadonlyArray<Pending>) =>
+        Effect.gen(function* () {
+          const over = all.slice(0, Math.max(0, all.length - LedgerJournal.JOURNAL_CAP))
+          if (over.length === 0) return
+          yield* gone(over, true)
+          const before = yield* Ref.getAndUpdate(dropped, (n) => n + over.length)
+          yield* Effect.when(
+            Effect.logWarning(`orchestrate: kept ledger writes are past the journal's cap of ${LedgerJournal.JOURNAL_CAP}: the oldest are dropped until the ledger takes writes again`),
+            Effect.succeed(before === 0),
+          )
+        })
+
+      // A journal a start read back past the cap: the oldest dropped, as one kept past it.
+      yield* capped(replayed)
+
       const write = Effect.fn("LedgerStore.write")(function* (cwd: string, writes: ReadonlyArray<LedgerWrite>) {
         const made = yield* Effect.forEach(writes, (each) => pendingOf({ k: "kept", id: each.commandId, cwd, write: each }))
         yield* Option.match(Arr.last(made), { onNone: () => Effect.void, onSome: (newest) => Ref.set(last, Option.some(newest.done)) })
-        // Kept on disk and in order as one step, so a write that lands meanwhile never empties the file under it.
-        const all = yield* journal.keep(made.map((each) => each.kept)).pipe(Effect.andThen(Ref.updateAndGet(pending, (now) => [...now, ...made])), journalLock.withPermit)
-        // Past the cap, the oldest are dropped: counted in one line, and said once a session by `down`.
-        const over = all.slice(0, Math.max(0, all.length - LedgerJournal.JOURNAL_CAP))
-        if (over.length > 0) {
-          yield* gone(over, true)
-          yield* Ref.update(dropped, (n) => n + over.length)
-          yield* Effect.logWarning(`orchestrate: ${over.length} kept ledger writes dropped, the oldest past the journal's cap of ${LedgerJournal.JOURNAL_CAP}`)
-        }
+        yield* keepAll(made)
         yield* Queue.offer(wake, true)
       })
 
@@ -455,13 +516,15 @@ export const client = (config: Config) =>
         lead: Effect.acquireRelease(leader.take(1), () => leader.release(1)).pipe(Effect.asVoid),
         down: (cwd) =>
           Effect.gen(function* () {
-            // Writes dropped past the journal's cap are said once, ahead of why the ledger waits; then the cause again.
-            const lost = yield* Ref.getAndSet(dropped, 0)
-            if (lost > 0) return Option.some(`${lost} kept ledger writes were dropped, the oldest past the journal's cap of ${LedgerJournal.JOURNAL_CAP}`)
-            const process = Option.map(yield* Ref.get(downSince), (was) => was.reason)
-            if (Option.isSome(process)) return process
+            // Why the ledger waits, with what that costs the kept writes: a journal that cannot take them, the oldest
+            // dropped past its cap. Each a cause of its own, said once.
             const waits = yield* Ref.get(held)
-            if (Option.isSome(waits)) return waits
+            const cause = Option.orElse(Option.map(yield* Ref.get(downSince), (was) => was.reason), () => waits)
+            if (Option.isSome(cause)) {
+              const journalWhy = Option.map(yield* Ref.get(unwritable), (reason) => `; its journal ${journalFile} cannot be written: ${reason}`)
+              const dropping = Option.map(Option.liftPredicate(yield* Ref.get(dropped), (n) => n > 0), () => `; the oldest kept writes are dropped past the journal's cap of ${LedgerJournal.JOURNAL_CAP}`)
+              return Option.some(`${cause.value}${Option.getOrElse(journalWhy, () => "")}${Option.getOrElse(dropping, () => "")}`)
+            }
             return Option.map(Option.fromUndefinedOr((yield* Ref.get(homeless)).get(cwd)), (why) => `no project: ${why}`)
           }),
       } satisfies Client

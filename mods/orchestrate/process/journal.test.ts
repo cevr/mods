@@ -1,27 +1,29 @@
 // The ledger's kept writes outlive the process that kept them (ledger-journal.ts): over the real binary on a scratch
 // store, a server (tests/ledger-journal.driver.ts, a process of its own) keeps its writes through a store fault, stops
-// (cleanly, by SIGTERM, by SIGKILL, or killed mid-way through a journal line, whose torn line is skipped), starts again
-// while the fault lasts and keeps more; once the fault clears, the next start lands them all: the store's rows are
-// what ran, in the order it ran, none doubled. Past the journal's cap the oldest are dropped, counted once.
+// (cleanly, by SIGTERM, by a SIGTERM whose teardown runs past its deadline and is killed, by SIGKILL, or killed mid-way
+// through a journal line, whose torn line is skipped), starts again while the fault lasts and keeps more; once the
+// fault clears, the next start lands them all: the store's rows are what ran, in the order it ran, none doubled. A
+// journal that cannot be written loses the kept writes at a stop and says so, never "kept". Past the cap the oldest
+// are dropped: one line at the first drop, one count when the ledger takes writes again, one status cause.
 import { describe, expect, test } from "bun:test"
-import * as BunServices from "@effect/platform-bun/BunServices"
-import { Context, Effect, Exit, Fiber, FileSystem, Layer, Option, Path, Ref, Schedule, Scope, Stream } from "effect"
+import { Effect, Fiber, FileSystem, Option, Path, Ref, Schedule, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { platformTest } from "../../../sim-tui/effect-test.ts"
 import { hangGuard } from "../../../tests/hang-guard.ts"
 import { checkoutAt, LEDGER_BINARY, ledgerKnowsProjects, ledgerProject, projectRemote } from "../../../tests/ledger.ts"
-import * as Ledger from "../ledger-store.ts"
-import { LedgerStore } from "../service.ts"
 import * as LedgerJournal from "./ledger-journal.ts"
-import * as ProcessLedgerStore from "./ledger-store.ts"
 
 const real = ledgerKnowsProjects(LEDGER_BINARY)
 const MISSING = "/nonexistent/loop-probe-x/orchestrate"
-const STOPS = ["clean", "SIGTERM", "SIGKILL", "torn"] as const
+const STOPS = ["clean", "SIGTERM", "past deadline", "SIGKILL", "torn"] as const
 type Stop = (typeof STOPS)[number]
-/** How each stop ends the process: a clean stop is the host's interrupt; a torn journal line is a kill mid-way. */
-const SIGNALS = { clean: "SIGINT", SIGTERM: "SIGTERM", SIGKILL: "SIGKILL", torn: "SIGKILL", "until landed": "SIGINT" } as const
 type Fault = "missing binary" | "read-only store"
+/** How each stop ends the process: a clean stop is the host's interrupt; a torn journal line is a kill mid-way. */
+const SIGNALS = { clean: "SIGINT", SIGTERM: "SIGTERM", "past deadline": "SIGTERM", SIGKILL: "SIGKILL", torn: "SIGKILL", "until landed": "SIGINT" } as const
+/** The stops whose process hears its signal: each says, as it begins, what it leaves. */
+const SAYS: ReadonlyArray<Stop> = ["clean", "SIGTERM", "past deadline"]
+const KEPT_LINE = "ledger writes kept for the next start"
+const LOST_LINE = "ledger writes lost: journal unwritable"
 
 const driverPath = Effect.gen(function* () {
   const path = yield* Path.Path
@@ -29,58 +31,79 @@ const driverPath = Effect.gen(function* () {
   return path.join(path.dirname(path.dirname(path.dirname(path.dirname(here)))), "tests/ledger-journal.driver.ts")
 })
 
-/** One start of the server: it keeps `ids` (a session start each), says "written", and is stopped as `stop` says. */
-const start = (args: ReadonlyArray<string>, stop: Stop | "until landed", landed: Effect.Effect<boolean>) =>
+/**
+ * One start of the server: it keeps what `args` names, says "written", runs `meanwhile`, and is stopped as `stop`
+ * says (`until landed`: once `landed` holds). A stop past its deadline hangs in its teardown (`--hang`) and is
+ * killed once it has said its stop line, or 3 s on, as a host's shutdown deadline kills it. Its output lines.
+ */
+const start = (args: ReadonlyArray<string>, stop: Stop | "until landed", landed: (out: ReadonlyArray<string>) => Effect.Effect<boolean>, meanwhile: Effect.Effect<void> = Effect.void) =>
   Effect.scoped(
     Effect.gen(function* () {
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
       const out = yield* Ref.make<ReadonlyArray<string>>([])
-      const handle = yield* spawner.spawn(ChildProcess.make("bun", [yield* driverPath, ...args], { forceKillAfter: "5 seconds" }))
+      const hang = Option.toArray(Option.liftPredicate("--hang", () => stop === "past deadline"))
+      const handle = yield* spawner.spawn(ChildProcess.make("bun", [yield* driverPath, ...args, ...hang], { forceKillAfter: "5 seconds" }))
       const lines = (stream: typeof handle.stdout) =>
         stream.pipe(Stream.decodeText(), Stream.splitLines, Stream.runForEach((line) => Ref.update(out, (now) => [...now, line])), Effect.ignore, Effect.forkScoped)
       const readers = [yield* lines(handle.stdout), yield* lines(handle.stderr)]
-      yield* Ref.get(out).pipe(Effect.repeat({ until: (now) => now.includes("written"), schedule: Schedule.spaced("50 millis"), times: 300 }))
-      if (stop === "until landed") yield* landed.pipe(Effect.repeat({ until: (yes) => yes, schedule: Schedule.spaced("100 millis"), times: 50 }))
-      yield* handle.kill({ killSignal: SIGNALS[stop] }).pipe(Effect.ignore)
+      yield* Ref.get(out).pipe(Effect.repeat({ until: (now) => now.includes("written"), schedule: Schedule.spaced("50 millis"), times: 600 }))
+      yield* meanwhile
+      if (stop === "until landed") yield* Effect.flatMap(Ref.get(out), landed).pipe(Effect.repeat({ until: (yes) => yes, schedule: Schedule.spaced("100 millis"), times: 900 }))
+      // A kill waits for the process to end: one whose teardown hangs ends only at the deadline's SIGKILL below.
+      yield* handle.kill({ killSignal: SIGNALS[stop] }).pipe(Effect.ignore, Effect.forkScoped)
+      if (stop === "past deadline") {
+        yield* Ref.get(out).pipe(Effect.repeat({ until: (now) => now.some((line) => line.includes(KEPT_LINE) || line.includes(LOST_LINE)), schedule: Schedule.spaced("100 millis"), times: 30 }))
+        yield* handle.kill({ killSignal: "SIGKILL" }).pipe(Effect.ignore)
+      }
       yield* handle.exitCode.pipe(Effect.ignore)
       yield* Effect.forEach(readers, (reader) => Fiber.await(reader), { discard: true })
       return yield* Ref.get(out)
     }),
   )
 
+/** A scratch store with project alpha, its checkout, and the store's files made read only and writable again. */
+const scratchStore = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+  const dir = yield* fs.makeTempDirectoryScoped({ prefix: "ledger-journal-" })
+  const store = `${dir}/ledger.db`
+  const failed = ledgerProject(store, "alpha")
+  if (Option.isSome(failed)) return yield* Effect.die(failed.value)
+  const alpha = checkoutAt(`${dir}/alpha`, projectRemote("alpha"))
+  const files = [store, `${store}-shm`, `${store}-wal`]
+  const mode = (to: number) => Effect.forEach(files, (file) => Effect.ignore(fs.chmod(file, to)), { discard: true })
+  const query = (sql: string) =>
+    spawner.string(ChildProcess.make(LEDGER_BINARY, ["--store", store, "query", "-sql", sql], { forceKillAfter: "5 seconds" })).pipe(Effect.orElseSucceed(() => ""))
+  /** The session ids of the store's session commands, in the order they were applied. */
+  const rows = Effect.map(query("SELECT command_id FROM commands WHERE command_id LIKE 'session:%' ORDER BY rowid"), (text) =>
+    [...text.matchAll(/session:([^:"]+):/g)].flatMap((match) => match.slice(1)),
+  )
+  return { dir, store, alpha, readOnly: mode(0o444), writable: mode(0o644), rows }
+})
+
 /** One fault kept through `restarts` starts, each stopped as `stop`; then cleared: the session ids the store holds, in order. */
 const play = (fault: Fault, stop: Stop, restarts: number) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
-    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-    const dir = yield* fs.makeTempDirectoryScoped({ prefix: "ledger-journal-" })
-    const store = `${dir}/ledger.db`
+    const { dir, store, alpha, readOnly, writable, rows } = yield* scratchStore
     const journal = `${dir}/state/ledger-journal.jsonl`
-    const failed = ledgerProject(store, "alpha")
-    if (Option.isSome(failed)) return yield* Effect.die(failed.value)
-    const alpha = checkoutAt(`${dir}/alpha`, projectRemote("alpha"))
-    const storeFiles = [store, `${store}-shm`, `${store}-wal`]
-    if (fault === "read-only store") yield* Effect.forEach(storeFiles, (file) => Effect.ignore(fs.chmod(file, 0o444)), { discard: true })
+    if (fault === "read-only store") yield* readOnly
     const binary = { "missing binary": MISSING, "read-only store": LEDGER_BINARY }[fault]
     const ran: Array<string> = []
-    const said: Array<ReadonlyArray<string>> = []
+    const said: Array<boolean> = []
     for (let n = 0; n < restarts; n++) {
       const ids = [`ses_${n}_a`, `ses_${n}_b`]
       ran.push(...ids)
-      said.push(yield* start([binary, store, journal, alpha, ...ids], stop, Effect.succeed(true)))
+      const lines = yield* start([binary, store, journal, alpha, ...ids], stop, () => Effect.succeed(true))
+      // Every write kept so far (this start's and the ones it replayed) is counted at its stop.
+      said.push(lines.some((line) => line.includes(`orchestrate: ${ran.length} ${KEPT_LINE}`)))
       // Killed while it wrote a line: the journal ends in half of one.
       if (stop === "torn") yield* fs.writeFileString(journal, '{"k":"kept","id":"session:ses_torn:1:call","cwd":"', { flag: "a" })
     }
-    if (fault === "read-only store") yield* Effect.forEach(storeFiles, (file) => Effect.ignore(fs.chmod(file, 0o644)), { discard: true })
-    const rows = spawner
-      .string(ChildProcess.make(LEDGER_BINARY, ["--store", store, "query", "-sql", "SELECT command_id FROM commands WHERE command_id LIKE 'session:%' ORDER BY rowid"], { forceKillAfter: "5 seconds" }))
-      .pipe(
-        Effect.map((text) => [...text.matchAll(/session:([^:"]+):/g)].flatMap((match) => match.slice(1))),
-        Effect.orElseSucceed((): ReadonlyArray<string> => []),
-      )
-    yield* start([LEDGER_BINARY, store, journal, alpha], "until landed", Effect.map(rows, (now) => now.length >= ran.length))
-    const kept = said.map((lines) => lines.some((line) => line.includes("ledger writes kept for the next start")))
-    return { rows: yield* rows, ran, kept, left: yield* fs.readFileString(journal).pipe(Effect.orElseSucceed(() => "")) }
+    if (fault === "read-only store") yield* writable
+    yield* start([LEDGER_BINARY, store, journal, alpha], "until landed", () => Effect.map(rows, (now) => now.length >= ran.length))
+    const bad = yield* fs.exists(`${journal}.bad`)
+    return { rows: yield* rows, ran, kept: said, bad, left: yield* fs.readFileString(journal).pipe(Effect.orElseSucceed(() => "")) }
   })
 
 if (!real) test.skip(`SKIPPED the journal law: no orchestrate binary that knows projects at ${LEDGER_BINARY}`, () => {})
@@ -88,17 +111,16 @@ if (!real) test.skip(`SKIPPED the journal law: no orchestrate binary that knows 
 describe.skipIf(!real)("the ledger's kept writes outlive the process", () => {
   for (const fault of ["missing binary", "read-only store"] as const)
     platformTest(
-      `${fault}: every stop kind x one or two starts while it lasts: once it clears, the rows are what ran, in order, none doubled`,
+      `${fault}: every stop kind (one past its deadline) x one or two starts while it lasts: once it clears, the rows are what ran, in order, none doubled`,
       Effect.gen(function* () {
         const found: Array<unknown> = []
         const wanted: Array<unknown> = []
         for (const stop of STOPS)
           for (const restarts of [1, 2]) {
-            const { rows, ran, kept, left } = yield* play(fault, stop, restarts)
-            found.push({ stop, restarts, rows, said: kept, left })
-            // A stop that runs its finalizers says how many it kept; a kill cannot.
-            const says = stop === "clean" || stop === "SIGTERM"
-            wanted.push({ stop, restarts, rows: ran, said: kept.map(() => says), left: "" })
+            const { rows, ran, kept, bad, left } = yield* play(fault, stop, restarts)
+            found.push({ stop, restarts, rows, said: kept, bad, left })
+            // A stop the process hears says, as it begins, how many it kept; a kill cannot. A torn last line is no bad line.
+            wanted.push({ stop, restarts, rows: ran, said: kept.map(() => SAYS.includes(stop)), bad: false, left: "" })
           }
         expect(found).toEqual(wanted)
       }),
@@ -106,32 +128,64 @@ describe.skipIf(!real)("the ledger's kept writes outlive the process", () => {
     )
 
   platformTest(
-    "past the journal's cap the oldest kept writes are dropped, counted in the status once",
+    "a journal that cannot be written: the status says so with the cause, a stop counts the kept writes lost (never kept), and a live server still lands them",
     Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem
-      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "ledger-journal-cap-" })
-      const journal = `${dir}/ledger-journal.jsonl`
-      const config = { binary: MISSING, store: Option.some(`${dir}/ledger.db`), retryMs: 60_000, callMs: 5_000, journal: Option.some(journal) }
-      const scope = yield* Scope.make()
-      const ledger = Context.get(yield* Layer.buildWithScope(ProcessLedgerStore.layer(config, dir).pipe(Layer.provide(BunServices.layer)), scope), LedgerStore)
-      const total = LedgerJournal.JOURNAL_CAP + 3
-      yield* ledger.write(Array.from({ length: total }, (_, n) => Ledger.sessionReport(`ses_${n}`, 1, "call", { started: "2026-12-03T10:00:00.000Z" })))
-      const first = yield* ledger.down
-      const second = yield* ledger.down
-      yield* Scope.close(scope, Exit.void)
-      const left = yield* Effect.flatMap(LedgerJournal.at(journal), (kept) => kept.load)
+      const found: Array<unknown> = []
+      const wanted: Array<unknown> = []
+      for (const stop of ["clean", "SIGTERM", "past deadline", "SIGKILL"] as const) {
+        const { dir, store, alpha, readOnly } = yield* scratchStore
+        // The journal's path is a directory: no line can be appended to it.
+        const journal = `${dir}/state`
+        yield* Effect.flatMap(FileSystem.FileSystem, (fs) => fs.makeDirectory(journal))
+        yield* readOnly
+        const lines = yield* start([LEDGER_BINARY, store, journal, alpha, "ses_a", "ses_b"], stop, () => Effect.succeed(true))
+        const down = lines.filter((line) => line.startsWith("down: "))
+        found.push({
+          stop,
+          down: down.map((line) => line.includes(`; its journal ${journal} cannot be written: `)),
+          lost: lines.some((line) => line.includes(`2 ${LOST_LINE}`)),
+          kept: lines.some((line) => line.includes(KEPT_LINE)),
+        })
+        wanted.push({ stop, down: [true], lost: SAYS.includes(stop), kept: false })
+      }
+      // Alive while the store clears: the writes held in memory land.
+      const { dir, store, alpha, readOnly, writable, rows } = yield* scratchStore
+      yield* Effect.flatMap(FileSystem.FileSystem, (fs) => fs.makeDirectory(`${dir}/state`))
+      yield* readOnly
+      yield* start([LEDGER_BINARY, store, `${dir}/state`, alpha, "ses_a", "ses_b"], "until landed", () => Effect.map(rows, (now) => now.length >= 2), writable)
+      found.push({ live: yield* rows })
+      wanted.push({ live: ["ses_a", "ses_b"] })
+      expect(found).toEqual(wanted)
+    }),
+    hangGuard("process-tree"),
+  )
+
+  platformTest(
+    "12 000 writes kept in a fault, 1 000 a call: the 2 000 oldest dropped, one line at the first drop, one count when the ledger takes writes again, one status cause",
+    Effect.gen(function* () {
+      const { dir, store, alpha, readOnly, writable, rows } = yield* scratchStore
+      yield* readOnly
+      // Stopped once the ledger takes writes again and has said the episode's count: the rest stay journaled.
+      const lines = yield* start([LEDGER_BINARY, store, `${dir}/journal.jsonl`, alpha, "--count", "12000"], "until landed", (out) => Effect.succeed(out.some((line) => line.includes("kept ledger writes were dropped"))), writable)
+      const landed = yield* rows
+      const left = yield* Effect.flatMap(LedgerJournal.at(`${dir}/journal.jsonl`), (journal) => journal.load)
       expect({
-        first: Option.getOrElse(first, () => ""),
-        second: Option.exists(second, (why) => why.includes("dropped")),
-        left: left.length,
-        oldest: left.slice(0, 1).map((kept) => kept.id),
+        first: lines.filter((line) => line.includes("past the journal's cap of 10000: the oldest are dropped")).length,
+        counted: lines.filter((line) => line.includes("kept ledger writes were dropped")).map((line) => line.includes("orchestrate: 2000 kept ledger writes were dropped, the oldest past the journal's cap of 10000")),
+        down: lines.filter((line) => line.startsWith("down: ")).map((line) => line.endsWith("; the oldest kept writes are dropped past the journal's cap of 10000")),
+        oldest: landed.at(0),
+        // Landed or still journaled (one landing as the stop came may be both): the 10 000 newest, each once.
+        kept: new Set([...landed, ...left.pending.map((kept) => kept.id.split(":")[1])]).size,
+        newest: left.pending.at(-1)?.id,
       }).toEqual({
-        first: `3 kept ledger writes were dropped, the oldest past the journal's cap of ${LedgerJournal.JOURNAL_CAP}`,
-        second: false,
-        left: LedgerJournal.JOURNAL_CAP,
-        oldest: ["session:ses_3:1:call"],
+        first: 1,
+        counted: [true],
+        down: [true],
+        oldest: "ses_n2000",
+        kept: LedgerJournal.JOURNAL_CAP,
+        newest: "session:ses_n11999:1:call",
       })
     }),
-    hangGuard("local-pair"),
+    hangGuard("process-tree"),
   )
 })

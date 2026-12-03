@@ -1,9 +1,11 @@
-// The ledger's kept writes on disk: an append-only file of JSON lines, one `kept` line as a write is made and one
-// `landed` line as it lands (or is dropped past the cap), so a write the ledger has not taken yet outlives the process
-// that made it: a clean stop, a SIGKILL or a shutdown past its deadline. The next start reads the file back: every kept
-// write with no landed line after it, in the order it was made, and writes the file again with only those. A line that
-// does not read (the torn last line of a process killed while it wrote) is skipped, never fatal. Command ids make a
-// replay idempotent: the binary answers the same command again as it answered it first.
+// The ledger's kept writes on disk: an append-only file of JSON lines, one `kept` line as a write is kept and one
+// `landed` line as it lands (or is dropped past the cap), emptied when none waits, so a write the ledger has not taken
+// yet outlives the process that made it: a clean stop, a SIGKILL or a shutdown past its deadline. A write is on disk the
+// moment it is kept (`keep` appends before the client holds it), so a stop has nothing left to save. The next start
+// reads the file back: every kept write with no landed line after it, in the order it was made, and writes the file
+// again with only those. The torn last line of a process killed while it wrote is skipped; any other line that does not
+// read is kept aside in `<journal>.bad` and counted, never dropped in silence. Command ids make a replay idempotent:
+// the binary answers the same command again as it answered it first.
 import { Effect, FileSystem, Option, Path, Schema } from "effect"
 import { LedgerWrite } from "../ledger-store.ts"
 
@@ -14,23 +16,36 @@ export type Kept = typeof Kept.Type
 const Landed = Schema.Struct({ k: Schema.Literal("landed"), id: Schema.String, dropped: Schema.optionalKey(Schema.Boolean) })
 const Line = Schema.Union([Kept, Landed])
 type Line = typeof Line.Type
-const decodeLine = Schema.decodeUnknownOption(Schema.fromJsonString(Line))
-const encodeLine = Schema.encodeSync(Schema.fromJsonString(Line))
+/** One line of the journal: ONE codec, the JSON form of every write kind the client sends (`LedgerWrite`), both ways. */
+const LineJson = Schema.fromJsonString(Schema.toCodecJson(Line))
+const decodeLine = Schema.decodeUnknownOption(LineJson)
+const encodeLine = Schema.encodeSync(LineJson)
+const textOf = (lines: ReadonlyArray<Line>) => lines.map((line) => `${encodeLine(line)}\n`).join("")
 
 /** How many kept writes the journal holds at most: past it the oldest are dropped (`ledger-store.ts` says how many). */
 export const JOURNAL_CAP = 10_000
 
+/** What a start reads back: the kept writes in order, and how many lines did not read (kept aside in `.bad`). */
+export interface Loaded {
+  readonly pending: ReadonlyArray<Kept>
+  readonly bad: number
+}
+
+/** Why a journal could not be written. */
+export class JournalUnwritable extends Schema.TaggedError<JournalUnwritable>()("JournalUnwritable", { file: Schema.String, reason: Schema.String }) {}
+
 /** The kept writes on disk; a journal that names no file keeps nothing (a test that names no store). */
 export interface Journal {
   /** The kept writes the file holds, in order, the file written again with only them. */
-  readonly load: Effect.Effect<ReadonlyArray<Kept>>
-  readonly keep: (kept: ReadonlyArray<Kept>) => Effect.Effect<void>
+  readonly load: Effect.Effect<Loaded>
+  /** Appends kept writes: they are kept only once this succeeds. */
+  readonly keep: (kept: ReadonlyArray<Kept>) => Effect.Effect<void, JournalUnwritable>
   readonly landed: (ids: ReadonlyArray<string>, dropped: boolean) => Effect.Effect<void>
   /** Nothing waits: the file emptied, so a journal holds lines only while writes do. */
   readonly clear: Effect.Effect<void>
 }
 
-export const none: Journal = { load: Effect.succeed([]), keep: () => Effect.void, landed: () => Effect.void, clear: Effect.void }
+export const none: Journal = { load: Effect.succeed({ pending: [], bad: 0 }), keep: () => Effect.void, landed: () => Effect.void, clear: Effect.void }
 
 /** Every kept write in `lines` with no landed line for it after it, in order. */
 export const pendingOf = (lines: ReadonlyArray<Line>): ReadonlyArray<Kept> => {
@@ -45,32 +60,51 @@ export const pendingOf = (lines: ReadonlyArray<Line>): ReadonlyArray<Kept> => {
   return pending
 }
 
-/** The journal at `file`: appended to, read back whole at a start. A failure to write it costs the file, never the write. */
+/** The lines of a journal's text, read; the ones that do not, but a torn last one (no newline after it). */
+export interface Read {
+  readonly lines: ReadonlyArray<Line>
+  readonly bad: ReadonlyArray<string>
+}
+
+export const readText = (text: string): Read => {
+  const raw = text.split("\n")
+  // The text after the last newline is a line a write never finished: torn, skipped.
+  const whole = raw.slice(0, -1).filter((line) => line.trim() !== "")
+  const lines: Array<Line> = []
+  const bad: Array<string> = []
+  for (const line of whole) Option.match(decodeLine(line), { onNone: () => bad.push(line), onSome: (read) => lines.push(read) })
+  return { lines, bad }
+}
+
+/** The journal at `file`: appended to, read back whole at a start. */
 export const at = (file: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
-    const append = (lines: ReadonlyArray<Line>) =>
-      Effect.when(
-        fs.makeDirectory(path.dirname(file), { recursive: true }).pipe(Effect.andThen(fs.writeFileString(file, lines.map((line) => `${encodeLine(line)}\n`).join(""), { flag: "a" })), Effect.ignore),
-        Effect.succeed(lines.length > 0),
-      ).pipe(Effect.asVoid)
+    const append = (target: string, text: string) =>
+      fs.makeDirectory(path.dirname(target), { recursive: true }).pipe(Effect.andThen(fs.writeFileString(target, text, { flag: "a" })))
     const journal: Journal = {
       load: Effect.gen(function* () {
-        const text = yield* fs.readFileString(file).pipe(Effect.orElseSucceed(() => ""))
-        const pending = pendingOf(text.split("\n").flatMap((line) => Option.toArray(decodeLine(line))))
+        const { lines, bad } = readText(yield* fs.readFileString(file).pipe(Effect.orElseSucceed(() => "")))
+        const pending = pendingOf(lines)
+        yield* Effect.when(append(`${file}.bad`, bad.map((line) => `${line}\n`).join("")).pipe(Effect.ignore), Effect.succeed(bad.length > 0))
         // Written again with only what waits, through a file beside it, so a kill mid-way leaves one whole file.
         const next = `${file}.next`
         yield* fs.makeDirectory(path.dirname(file), { recursive: true }).pipe(
-          Effect.andThen(fs.writeFileString(next, pending.map((line) => `${encodeLine(line)}\n`).join(""))),
+          Effect.andThen(fs.writeFileString(next, textOf(pending))),
           Effect.andThen(fs.rename(next, file)),
           Effect.ignore,
         )
-        return pending
+        return { pending, bad: bad.length }
       }),
-      keep: append,
+      keep: (kept) =>
+        Effect.when(append(file, textOf(kept)), Effect.succeed(kept.length > 0)).pipe(
+          Effect.asVoid,
+          Effect.mapError((error) => new JournalUnwritable({ file, reason: error.message })),
+        ),
+      landed: (ids, dropped) =>
+        Effect.when(append(file, textOf(ids.map((id): Line => ({ k: "landed", id, ...Option.match(Option.liftPredicate(dropped, Boolean), { onNone: () => ({}), onSome: () => ({ dropped: true }) }) })))), Effect.succeed(ids.length > 0)).pipe(Effect.ignore),
       clear: fs.writeFileString(file, "").pipe(Effect.ignore),
-      landed: (ids, dropped) => append(ids.map((id): Line => ({ k: "landed", id, ...Option.match(Option.liftPredicate(dropped, Boolean), { onNone: () => ({}), onSome: () => ({ dropped: true }) }) }))),
     }
     return journal
   })
