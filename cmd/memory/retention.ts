@@ -64,8 +64,10 @@ export const watchStop = Effect.sync(() => {
     PROCESS.told = true
     for (const wake of PROCESS.waiting) wake()
   }
-  process.once("SIGTERM", told)
-  process.once("SIGINT", told)
+  // First of the listeners: the runtime's own listener interrupts the server at once, and the neighbours' calls fail
+  // inside it, so a pass can end and log before a listener added after it runs (the scenario saw it, 3 ms after).
+  process.prependOnceListener("SIGTERM", told)
+  process.prependOnceListener("SIGINT", told)
 })
 
 /** Whether the process was told to stop. */
