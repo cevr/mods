@@ -46,6 +46,19 @@ test("storage is the storage check and the file system's use; a failing command 
   expect(failed._tag === "Failure" && failed.failure).toMatchObject({ _tag: "RiftFailed", operation: "workrift check", message: "source is dirty" })
 })
 
+test("storage on a host without workbox-rift-storage says the check is not available there, and still shows the use", async () => {
+  const bare = join(scratch, "bare")
+  mkdirSync(bare, { recursive: true })
+  writeFileSync(join(bare, "df"), "#!/bin/sh\necho \"Filesystem $*\"\n")
+  chmodSync(join(bare, "df"), 0o755)
+  const ran = await Effect.runPromise(
+    Effect.flatMap(Workbox, (workbox) => Effect.result(workbox.run({ _tag: "storage" }, scratch))).pipe(
+      Effect.provide(ProcessWorkbox.layer({ workrift: true, env: { PATH: bare, WORKBOX_RIFT_MOUNT: scratch } })),
+    ),
+  )
+  expect(ran._tag === "Success" && ran.success).toBe(`workbox-rift-storage is not available on this host: no storage check ran\nFilesystem -h ${scratch}\n`)
+})
+
 test("without workrift every command is NotOnWorkbox", async () => {
   const refused = await run(false, { _tag: "sources" })
   expect(refused._tag === "Failure" && refused.failure).toMatchObject({ _tag: "NotOnWorkbox", command: "sources" })
