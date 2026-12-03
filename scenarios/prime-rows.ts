@@ -140,13 +140,13 @@ export default OpenCodeDriver.use(
         frame.split("\n").filter((line) => (typeof needle === "string" ? line.includes(needle) : needle.test(line))).length
 
       yield* ui.submit(ASK)
-      yield* until("rows-thinking", (frame) => frame.includes(STARTED) && rows(frame, /Fix .+ +◆──○──○  implement  gpt-sim-model +\d+s  Check the .+ first\.$/) === 2)
+      yield* until("rows-thinking", (frame) => frame.includes(STARTED) && rows(frame, /Fix .+ +●──◆──○  implement  gpt-sim-model +\d+s  Check the .+ first\.$/) === 2)
       yield* save("rows-thinking")
 
       yield* Deferred.succeed(think, undefined)
       yield* until(
         "rows-shell",
-        (frame) => rows(frame, /Fix money parsing  ◆──○──○  implement  gpt-sim-model +\d+s  Run the money tests$/) === 1 && rows(frame, /Fix CSV quoting +◆──○──○  implement  gpt-sim-model +[\dhms ]+  waits on its shell$/) === 1,
+        (frame) => rows(frame, /Fix money parsing  ●──◆──○  implement  gpt-sim-model +\d+s  Run the money tests$/) === 1 && rows(frame, /Fix CSV quoting +●──◆──○  implement  gpt-sim-model +[\dhms ]+  waits on its shell$/) === 1,
       )
       yield* save("rows-shell")
 
@@ -156,7 +156,7 @@ export default OpenCodeDriver.use(
         (frame) =>
           rows(frame, /Fix money parsing +[●◆○]──/) === 0 &&
           frame.includes("Worker finished · Fix money parsing") &&
-          rows(frame, /Fix CSV quoting +◆──○──○  implement  gpt-sim-model +\d+s  .+$/) === 1,
+          rows(frame, /Fix CSV quoting +●──◆──○  implement  gpt-sim-model +\d+s  .+$/) === 1,
       )
       yield* save("rows-done")
 

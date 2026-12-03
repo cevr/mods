@@ -35,6 +35,6 @@
  ┃
  ↑ back to parent                                                                           gpt-sim-model
  ────────────────────────────────────────────────────────────────────────────────────────────────────────
- › Fix money parsing  ●──○──○  done       gpt-sim-model      3s  3 steps
+ › Fix money parsing  ●──●──○  done       gpt-sim-model      3s  3 steps
 
  ✓ Server  ○ UI  Theme  Tools  Experiments
