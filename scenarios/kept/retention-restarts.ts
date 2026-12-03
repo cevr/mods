@@ -4,8 +4,8 @@
 // guards. Ten times: a pass runs, then the server is stopped (SIGTERM, as a service stop) just after a pass line while
 // requests keep arriving, and started again. The commitment root stays through all ten, the quiet roots go, and no
 // server run logs a pass line after its "shutdown started".
-import { Array as Arr, Clock, Effect, Fiber, FileSystem, Option, Path, Schedule } from "effect"
-import { cell, printed, session } from "../runner/drive.ts"
+import { Array as Arr, Clock, Effect, Fiber, FileSystem, Option, Path } from "effect"
+import { cell, printed, session, until } from "../runner/drive.ts"
 import { outcomeOf, type Scenario, Scratch } from "../runner/scenario.ts"
 import { DEFAULT_KNOBS } from "../runner/server.ts"
 import { afterShutdown, age, DAY_MS, exists, linesOf, storeOf } from "./session-retention.ts"
@@ -40,8 +40,10 @@ export const retentionRestarts: Scenario = {
     const kept = yield* Effect.forEach(Arr.range(1, RESTARTS), (round) =>
       Effect.gen(function* () {
         const seen = yield* passes
-        yield* passes.pipe(Effect.repeat({ schedule: Schedule.spaced("25 millis"), until: (count) => count > seen }), Effect.timeoutOption("60 seconds"))
-        const asking = yield* Effect.forkChild(Effect.repeat(exists(server, held), Schedule.spaced("50 millis")))
+        // The next pass line: its log write is the event (drive.ts `until`).
+        yield* until(passes, (count) => count > seen, 60_000)
+        // Requests keep arriving through the stop: each sent the moment the last answered.
+        const asking = yield* Effect.forkChild(Effect.forever(exists(server, held)))
         // The last stop starts the server with retention off, so nothing goes after the count.
         yield* server.restart({ ...KNOBS, retention: round < RESTARTS }, Fiber.interrupt(asking))
         return yield* exists(server, held)

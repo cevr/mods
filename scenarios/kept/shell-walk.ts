@@ -2,10 +2,11 @@
 // of functions (each calls the next twice, each with a branch) returns within 2 s of the command's own run, and the
 // server answers other requests all the while. The guard plugin's symbolic walk of such a command held the server's
 // event loop for minutes (removed 2026-12-03); nothing that judges a shell call may walk it at that cost again.
-import { Clock, Effect, Fiber, Option, Ref, Schedule } from "effect"
+import { Clock, Effect, Option } from "effect"
 import { cell, printed, quote, session } from "../runner/drive.ts"
 import { outcomeOf, type Scenario, Scratch } from "../runner/scenario.ts"
-import { exec, type Server } from "../runner/server.ts"
+import { worstWait } from "../runner/kit.ts"
+import { exec } from "../runner/server.ts"
 
 /** Depth of the call chain: 2^DEPTH leaf calls, each a short git read. */
 const DEPTH = 8
@@ -23,16 +24,6 @@ const ANSWER_MS = 1000
 /** How much longer than the command's own run the call may take. */
 const SLACK_MS = 2000
 
-/** One request to the server, timed: the slowest answer and the count are kept. */
-const askOnce = (server: Server, slowest: Ref.Ref<number>, answers: Ref.Ref<number>) =>
-  Effect.gen(function* () {
-    const start = yield* Clock.currentTimeMillis
-    yield* Effect.ignore(server.get("/api/plugin"))
-    const took = (yield* Clock.currentTimeMillis) - start
-    yield* Ref.update(slowest, (most) => Math.max(most, took))
-    yield* Ref.update(answers, (count) => count + 1)
-  })
-
 export const shellWalk: Scenario = {
   name: "shell-walk",
   covers: ["cmd/", "mods/"],
@@ -44,19 +35,17 @@ export const shellWalk: Scenario = {
     const ran = yield* exec("own run", "/bin/sh", ["-c", SCRIPT], { cwd: server.project, env: { PATH: "/usr/bin:/bin", HOME: server.home } })
     const own = (yield* Clock.currentTimeMillis) - ownStart
     const id = yield* session(server)
-    const slowest = yield* Ref.make(0)
-    const answers = yield* Ref.make(0)
-    const poller = yield* Effect.forkChild(Effect.repeat(askOnce(server, slowest, answers), Schedule.spaced("100 millis")))
     const start = yield* Clock.currentTimeMillis
-    // The cell times its own call, from the call to the shell's end.
+    // The cell times its own call, from the call to the shell's end; meanwhile a cheap request goes the moment the last
+    // one answered (kit.ts `worstWait`), so the event loop's worst wait is seen, not sampled on a timer.
     const timed = `(async () => { const t = Date.now(); const h = await tools.shell({ command: ${quote(SCRIPT)}, description: "Deep chain" }); const r = await h.wait(); return (Date.now() - t) + " " + r.output })()`
-    const answer = Option.getOrElse(yield* cell(server, id, printed("WALK", timed), "WALK", 150_000), () => "")
+    const watched = yield* worstWait(server, cell(server, id, printed("WALK", timed), "WALK", 150_000))
+    const answer = Option.getOrElse(watched.value, () => "")
     const whole = (yield* Clock.currentTimeMillis) - start
     const took = Option.getOrElse(Option.map(Option.fromNullishOr(/^(\d+) /.exec(answer)?.[1]), Number), () => whole)
     const seen = answer.includes(DONE)
-    yield* Fiber.interrupt(poller)
-    const most = yield* Ref.get(slowest)
-    const count = yield* Ref.get(answers)
+    const most = watched.slowestMs
+    const count = watched.count
     return outcomeOf([
       [ran.includes(DONE), `the command runs on its own in ${own} ms`],
       [seen && took <= own + SLACK_MS, `the shell call returns its output in ${took} ms (own run ${own} ms, bound ${own + SLACK_MS} ms; the whole turn ${whole} ms)`],

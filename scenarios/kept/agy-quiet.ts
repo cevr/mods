@@ -3,7 +3,7 @@
 // report never lists a login as open (one line, `agy: not set up`, when a login is there), and an agy subagent's
 // start answers held with the reason. The server is started again as the other scenarios have it after.
 import { Array as Arr, Effect, Option } from "effect"
-import { cell, holdsFor, printed, session, until } from "../runner/drive.ts"
+import { cell, onceSettled, printed, session, until } from "../runner/drive.ts"
 import { outcomeOf, type Scenario, Scratch } from "../runner/scenario.ts"
 import { DEFAULT_KNOBS, type Knobs, type Server } from "../runner/server.ts"
 
@@ -51,8 +51,8 @@ const quiet = (server: Server, each: Case) =>
       yield* cell(server, id, printed("AGY", START), "AGY"),
       () => "no answer",
     )
-    // Any agy line repeating would show within seconds.
-    const watched = yield* holdsFor(Effect.map(server.logs, (logs) => agyNoise(logs.slice(before))), (noise) => noise.loud.length === 0 && noise.repeated.length === 0, 4000)
+    // Any agy line repeating would come with the turns the start began: by the time the server settled.
+    const watched = yield* onceSettled(server, Effect.map(server.logs, (logs) => agyNoise(logs.slice(before))), (noise) => noise.loud.length === 0 && noise.repeated.length === 0)
     const noise = watched.value
     const agyLines = (text: string) => text.split(/\\n|\n/).filter((line) => /agy/.test(line)).join(" | ").slice(0, 300)
     return [

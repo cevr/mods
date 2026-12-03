@@ -6,8 +6,8 @@
 // commitment was added (mods/orchestrate/retention-index.ts), and a pass reads that index whichever copy holds it.
 // The home's own quiet root goes, so passes ran and removed what the index and the other sources cover.
 import { Database } from "bun:sqlite"
-import { Array as Arr, Clock, Effect, FileSystem, Option, Path, Ref, Schedule, Schema } from "effect"
-import { cell, printed, session } from "../runner/drive.ts"
+import { Array as Arr, Clock, Effect, FileSystem, Option, Path, Ref, Schema } from "effect"
+import { cell, printed, session, until } from "../runner/drive.ts"
 import { outcomeOf, type Scenario, ScenarioFailed, Scratch } from "../runner/scenario.ts"
 import { DEFAULT_KNOBS } from "../runner/server.ts"
 import { age, DAY_MS, linesOf, storeOf } from "./session-retention.ts"
@@ -57,7 +57,8 @@ export const retentionCold: Scenario = {
       Effect.gen(function* () {
         const before = yield* passes
         yield* server.restart(KNOBS, held(file, [root, quiet]).pipe(Effect.flatMap((found) => Ref.update(seen, (all) => [...all, found]))))
-        yield* passes.pipe(Effect.repeat({ schedule: Schedule.spaced("100 millis"), until: (count) => count >= before + 3 }), Effect.timeoutOption("60 seconds"))
+        // Three pass lines: each line's log write is the event (drive.ts `until`).
+        yield* until(passes, (count) => count >= before + 3, 60_000)
         return round
       }), { discard: true })
     yield* server.restart(DEFAULT_KNOBS, held(file, [root, quiet]).pipe(Effect.flatMap((found) => Ref.update(seen, (all) => [...all, found]))))

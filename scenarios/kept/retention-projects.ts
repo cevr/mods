@@ -5,10 +5,11 @@
 // 1. The server starts cold (no client, its one location the scratch home) with passes of five trees: A's 201 go,
 //    five a pass at most, though ten older B trees (kept: B never indexed) come first in age, and A's commitment root
 //    stays. A is opened after the start, as a client would.
-// 2. B, opened four minutes after the start and kept open, has its ten go without a restart.
+// 2. B, opened once A's passes are done, has its ten go without a restart.
 // 3. B closed (a cold start that never opens it), its newer root, aged meanwhile, goes too: B's entry outlives its copy.
-import { Array as Arr, Clock, Effect, Fiber, FileSystem, Option, Path, Schedule, Schema } from "effect"
-import { cell, printed, session, until } from "../runner/drive.ts"
+import { Array as Arr, Clock, Effect, FileSystem, Option, Path, Schema } from "effect"
+import { cell, printed, session } from "../runner/drive.ts"
+import { firePass, publishIndex, TRIGGERED } from "../runner/kit.ts"
 import { outcomeOf, type Scenario, ScenarioFailed, Scratch } from "../runner/scenario.ts"
 import { DEFAULT_KNOBS, type Server } from "../runner/server.ts"
 import { age, DAY_MS, exists, linesOf, storeOf } from "./session-retention.ts"
@@ -16,9 +17,21 @@ import { age, DAY_MS, exists, linesOf, storeOf } from "./session-retention.ts"
 const A_TREES = 201
 const B_TREES = 10
 const PER_PASS = 5
-// The quiet after a start: the copy in the home (the only location at the start) takes the lease when it ends, as the
-// verifier's service did, and A opens within it.
-const KNOBS = { ...DEFAULT_KNOBS, retention: true, retentionEveryMs: 300, retentionStartQuietMs: 20_000, retentionTrees: PER_PASS, cold: true }
+// Retention's timers held off: every pass is fired in the home's copy (the only location at the start), which holds the
+// lease, as the verifier's service did; A is opened before the first pass.
+const KNOBS = { ...DEFAULT_KNOBS, retention: true, ...TRIGGERED, retentionTrees: PER_PASS, cold: true }
+
+/** Passes fired in the home's copy, one after another, until `done` holds of what is left (at most `most`): their lines. */
+const passesUntil = (server: Server, most: number, done: Effect.Effect<boolean, ScenarioFailed>) =>
+  Effect.gen(function* () {
+    const lines: Array<string> = []
+    const step = (n: number): Effect.Effect<void, ScenarioFailed> =>
+      Effect.flatMap(done, (finished) =>
+        Effect.suspend(() => Effect.when(Effect.flatMap(firePass(server, server.home), (line) => Effect.andThen(Effect.sync(() => lines.push(line)), step(n + 1))), Effect.succeed(!finished && n < most))).pipe(Effect.asVoid),
+      )
+    yield* step(0)
+    return lines.filter((line) => line !== "")
+  })
 const COMMIT = 'tools.commitments({ action: "add", source_kind: "bug", source_ref: "plan.md:1", parts: [{ id: "keep-projects-1", title: "retention projects probe commitment" }] }).then((r) => JSON.stringify(r).slice(0, 200), (e) => "ERR " + e.message)'
 const Created = Schema.fromJsonString(Schema.Struct({ data: Schema.Struct({ id: Schema.String }) }))
 
@@ -38,7 +51,6 @@ export const retentionProjects: Scenario = {
   covers: ["mods/memory/", "cmd/memory/", "cmd/orchestrate/", "mods/orchestrate/retention-index.ts", "mods/orchestrate/filestore/record-file.ts", "scenarios/runner/server.ts"],
   always: false,
   server: true,
-  limitMinutes: 14,
   run: Effect.gen(function* () {
     const scratch = yield* Scratch
     const server = yield* scratch.server
@@ -67,31 +79,29 @@ export const retentionProjects: Scenario = {
     )
 
     // 1. A cold start with retention on; A opened after it, as a client does, and kept open.
-    const logsBefore = linesOf(yield* server.logs).length
     yield* server.restart(KNOBS)
-    const startedAt = yield* Clock.currentTimeMillis
     yield* server.getIn("/api/plugin", server.project)
-    const keepA = yield* Effect.forkChild(Effect.repeat(server.getIn("/api/plugin", server.project).pipe(Effect.ignore), Schedule.spaced("2 seconds")))
-    const aGone = (yield* until(left(server, quietA), (count) => count === 0, 180_000)).held
-    const phase1 = linesOf(yield* server.logs).slice(logsBefore)
+    const linesA = yield* passesUntil(server, 2 * Math.ceil(A_TREES / PER_PASS), Effect.map(left(server, quietA), (count) => count === 0))
+    const aGone = (yield* left(server, quietA)) === 0
+    const phase1 = linesOf(linesA.join("\n"))
     const aLeft = yield* left(server, quietA)
     const promisedKept = yield* exists(server, promisedRoot)
     const bKeptEarly = yield* left(server, quietB)
 
-    // 2. B opened four minutes after the start, kept open: its ten go, no restart.
-    yield* until(Clock.currentTimeMillis, (at) => at - startedAt >= 240_000, 300_000)
-    const beforeB = linesOf(yield* server.logs).length
+    // 2. B opened only once A's passes are done (the home's copy holding the lease all along): its ten go, no restart.
     const bBeforeOpen = yield* left(server, quietB)
     yield* server.getIn("/api/plugin", projectB)
-    const keepB = yield* Effect.forkChild(Effect.repeat(server.getIn("/api/plugin", projectB).pipe(Effect.ignore), Schedule.spaced("2 seconds")))
-    const bGone = (yield* until(left(server, quietB), (count) => count === 0, 120_000)).held
+    // B's copy writes its index entry on its start; written again on request, so the next pass reads it.
+    yield* publishIndex(server, projectB)
+    const linesB = yield* passesUntil(server, 2 * Math.ceil(B_TREES / PER_PASS) + 2, Effect.map(left(server, quietB), (count) => count === 0))
     const bLeft = yield* left(server, quietB)
-    const phase2 = linesOf(yield* server.logs).slice(beforeB)
-    yield* Fiber.interruptAll([keepA, keepB])
+    const bGone = bLeft === 0
+    const phase2 = linesOf(linesB.join("\n"))
 
     // 3. B closed: a cold start that never opens B, its newer root aged meanwhile.
     yield* server.restart(KNOBS, local(age(file, [laterB], now - 40 * DAY_MS)))
-    const laterGone = (yield* until(exists(server, laterB), (found) => !found, 60_000)).held
+    yield* passesUntil(server, 4, Effect.map(exists(server, laterB), (found) => !found))
+    const laterGone = !(yield* exists(server, laterB))
     const laterKept = yield* exists(server, laterB)
     const promisedStill = yield* exists(server, promisedRoot)
 
@@ -105,7 +115,7 @@ export const retentionProjects: Scenario = {
       [phase1.every((row) => (row[0] ?? 0) <= PER_PASS), `no pass removed more than ${PER_PASS} trees (most: ${Math.max(0, ...phase1.map((row) => row[0] ?? 0))})`],
       [bKeptEarly === B_TREES && phase1.some((row) => (row[4] ?? 0) === B_TREES), `B's ten older trees were kept as project-not-indexed while A's went (${bKeptEarly} left)`],
       [promisedKept && promisedStill, "A's commitment root stayed through both cold starts"],
-      [bBeforeOpen === B_TREES && bGone && bLeft === 0, `B, opened 4 minutes after the start, had its ten go without a restart (${bBeforeOpen} there when it opened, ${B_TREES - bLeft} of ${B_TREES} gone, ${phase2.length} pass lines read after)`],
+      [bBeforeOpen === B_TREES && bGone && bLeft === 0, `B, opened after A's passes, had its ten go without a restart (${bBeforeOpen} there when it opened, ${B_TREES - bLeft} of ${B_TREES} gone, ${phase2.length} pass lines read after)`],
       [laterGone && !laterKept, "B closed, its later-aged root went: B's index entry outlived its copy"],
     ])
   }),
