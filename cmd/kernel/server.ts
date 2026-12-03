@@ -239,8 +239,9 @@ export const make = (
             )
         // Every request of a session offers its frozen description in place of the live one, and
         // the direct tools its first request offered: a direct tool that joined since is dropped.
-        // The request that finds a change carries its notice too, last, after the conversation (the
-        // prompt cache keeps the front): the message announced above reaches only the next step, so
+        // The request that finds a change carries its notice too, just before the newest user message,
+        // which stays last so the model still answers it (the prompt cache keeps the front): the message
+        // announced above reaches only the next step, so
         // without this a session's first request after a restart or an install that changed its tools
         // would not know of them, and a turn the model answers in one step would never be told.
         const freeze = (event: { readonly sessionID: SessionID; readonly tools: Record<string, { description: string }> }) =>
@@ -264,9 +265,11 @@ export const make = (
             }),
           )
         const notice = (change: Frozen.Change) => ({ role: "user" as const, content: [{ type: "text" as const, text: Frozen.notice(change) }] })
-        yield* ctx.session.hook("context", (event) => Effect.map(freeze(event), Option.map((change) => event.messages.push(notice(change)))))
+        const tell = (messages: Array<{ readonly role: string }>, change: Frozen.Change) =>
+          messages.splice(Math.max(0, messages.findLastIndex((message) => message.role === "user")), 0, notice(change))
+        yield* ctx.session.hook("context", (event) => Effect.map(freeze(event), Option.map((change) => tell(event.messages, change))))
         yield* ctx.session.hook("compaction", (event) => Effect.asVoid(freeze(event)))
-        yield* ctx.session.hook("generate", (event) => Effect.map(freeze(event), Option.map((change) => event.messages.push(notice(change)))))
+        yield* ctx.session.hook("generate", (event) => Effect.map(freeze(event), Option.map((change) => tell(event.messages, change))))
       }
 
       // Each session's last hour in cells, for the status pane and orchestrate status. An input that is not one

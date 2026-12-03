@@ -246,7 +246,7 @@ const start = (options: Record<string, unknown> = {}, world: World = {}, stored:
      */
     const request = (sessionID: string, tools: ReadonlyArray<Reached>, hook: "context" | "compaction" = "context") =>
       offer(sessionID, tools, hook).pipe(Effect.map((offered) => offered.kernel))
-    /** The messages a request carries after the conversation: the tools-changed notice of the request that finds a change. */
+    /** The messages a request carries, its conversation being one user prompt ("PROMPT"): the tools-changed notice of the request that finds a change goes before it. */
     const carried = (sessionID: string, tools: ReadonlyArray<Reached>) => offer(sessionID, tools).pipe(Effect.map((offered) => offered.carried))
     /**
      * The same request, with the definitions the fork offers beside the kernel: each of `tools`
@@ -262,7 +262,7 @@ const start = (options: Record<string, unknown> = {}, world: World = {}, stored:
           sessionID,
           agent: "build",
           tools: { kernel: { description: live, input: {} }, ...Object.fromEntries(direct.map((item) => [item.name, { description: item.description, input: item.input }])) },
-          messages: [],
+          messages: [{ role: "user", content: [{ type: "text", text: "PROMPT" }] }],
         }
         for (const callback of hooks.get(hook) ?? []) yield* callback(event)
         return { kernel: event.tools.kernel!.description, tools: Object.keys(event.tools), carried: event.messages.map((message) => message.content.map((part) => part.text).join("")) }
@@ -840,7 +840,7 @@ describe("a session's frozen description", () => {
       }),
     ))
 
-  test("the request that finds a change carries the notice itself, last; the next carries none (the persisted one reaches it)", () =>
+  test("the request that finds a change carries the notice itself, before the user's prompt, which stays last; the next carries none (the persisted one reaches it)", () =>
     scenario(
       Effect.gen(function* () {
         const { request, carried, announced } = yield* start()
@@ -848,9 +848,10 @@ describe("a session's frozen description", () => {
         // A restart or an install adds a tool: the very first request after it already tells the model.
         const first = yield* carried("ses_1", [kernel, read, browse])
         yield* Queue.take(announced)
-        expect(first).toHaveLength(1)
+        expect(first).toHaveLength(2)
         expect(first[0]).toContain("- tools.browse_snapshot: Snapshot the page.")
-        expect(yield* carried("ses_1", [kernel, read, browse])).toEqual([])
+        expect(first[1]).toBe("PROMPT")
+        expect(yield* carried("ses_1", [kernel, read, browse])).toEqual(["PROMPT"])
       }),
     ))
 
