@@ -72,6 +72,8 @@ export type FakeAnswer =
   | { readonly kind: "unauthorized" }
   /** Anthropic is overloaded (529). */
   | { readonly kind: "overloaded" }
+  /** A request Anthropic will not take as it stands (400 `invalid_request_error`): no retry helps, the turn ends failed. */
+  | { readonly kind: "invalid-request" }
 
 /** What the token endpoint answers a refresh with. */
 export type FakeTokenAnswer =
@@ -435,6 +437,12 @@ export const startFakeAnthropic = (options: FakeAnthropicOptions): FakeAnthropic
         return new Response(errorBody("authentication_error", "OAuth token has expired."), {
           status: 401,
           headers: { ...base, "content-type": "application/json" },
+        })
+      case "invalid-request":
+        record(request, path, account, 400, model, body)
+        return new Response(errorBody("invalid_request_error", "The request is not valid."), {
+          status: 400,
+          headers: { ...base, "content-type": "application/json", ...unifiedHeaders(quota, "allowed", "five_hour") },
         })
       case "overloaded":
         record(request, path, account, 529, model, body)
