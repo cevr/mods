@@ -1,10 +1,10 @@
 // Runs scenarios/prime-wake.ts with the Prime look and the orchestrate plugin
 // against an OpenCode checkout: a worker moves a shell command (one that runs
 // until the scenario releases it) to the background and ends its turn. While it waits its live row reads
-// waiting (its still symbol) with what it said last, and OpenCode reports that
-// line to the parent with the shell still running; once the shell's notice
-// wakes it, the answer it writes then reaches the parent as a second report
-// (OpenCode reports a subagent each time it goes idle). It needs OPENCODE_DEV.
+// waiting on its shell, and OpenCode tells the parent nothing while the shell
+// runs; once the shell's notice wakes it, the answer it writes then reaches the
+// parent as its one report (the fork's 3e159b023c: OpenCode reports a subagent
+// once, when its own background work has ended). It needs OPENCODE_DEV.
 import { readScratchFileSync } from "./read-path.ts"
 import { beforeAll, describe, expect, test } from "bun:test"
 import { join } from "node:path"
@@ -54,13 +54,14 @@ describe.skipIf(!fork)("a worker waiting on its own background shell (OPENCODE_D
     expect(rows(frames["bg-waiting"])).toEqual([expect.stringMatching(/^Run the slow check  ◆──○──○  implement  gpt-sim-model +[\dhms ]+  waits on its shell$/)])
   }))
 
-  test("the parent hears the waiting line with the shell still running, then the answer the worker wrote after its shell finished", kept.test(() => {
+  test("the parent hears nothing while the shell runs, then once, the answer the worker wrote after its shell finished", kept.test(() => {
     const waiting = frames["bg-waiting"].join("\n")
-    expect(waiting).toContain("Background work still running:")
-    expect(waiting).toContain("Root heard it waits.")
+    expect(waiting).not.toContain("Background work still running:")
+    expect(waiting).not.toContain("Root heard it waits.")
     expect(waiting).not.toContain("Root heard: the background check passed.")
     const done = frames["bg-done"].join("\n")
     expect(done).toContain("Background check passed after its shell.")
     expect(done).toContain("Root heard: the background check passed.")
+    expect(done).not.toContain("Root heard it waits.")
   }))
 })

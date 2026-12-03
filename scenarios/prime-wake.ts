@@ -1,9 +1,10 @@
 // A worker that waits on its own background shell command, in the Prime look
 // with the orchestrate plugin: it moves a shell command to the background
-// and ends its turn, so OpenCode reports its waiting line to the parent with
-// the work still running; the shell's stop notice wakes it, and the answer it
-// writes then reaches the parent as a second report. Replayed against
-// OpenCode with a scripted model.
+// and ends its turn, and OpenCode tells the parent nothing while its own
+// background work runs (the fork's 3e159b023c: a subagent reports once, when
+// its own background work has ended); the shell's stop notice wakes it, and
+// the answer it writes then reaches the parent as its one report. Replayed
+// against OpenCode with a scripted model.
 //
 // The shell command waits for a release file the scenario writes once it has
 // the waiting frame, so the waiting state lasts as long as the frame takes to
@@ -13,7 +14,7 @@
 //
 // The parent's model says which report it got: `Root heard: …` for the
 // answer written after the shell, `Root heard it waits.` for the line the
-// worker wrote before it, while it still waited.
+// worker wrote before it, were that reported while it still waited.
 //
 // It writes, under SCENARIO_OUT:
 // - `wake-bg-waiting`: the worker has ended its turn and waits on its shell;
@@ -157,9 +158,9 @@ export default OpenCodeDriver.use(
       yield* until("wake-started", (frame) => frame.includes(STARTED))
       // At All (Ctrl+O) the worker's notices hang their reports under their headers, which the frames read.
       yield* toAll
-      // The worker has said it waits and ended its turn, and the parent has its waiting report, drawn
-      // under the notice; its shell still runs, until the release.
-      yield* until("wake-bg-waiting", (frame) => frame.includes(HEARD_WAITING) && waiting(frame) && frame.includes("Background work still running:"))
+      // The worker has said it waits and ended its turn, and its row says it waits on its shell; the parent
+      // has no report yet. Its shell still runs, until the release.
+      yield* until("wake-bg-waiting", (frame) => frame.includes(STARTED) && waiting(frame))
       yield* save("wake-bg-waiting")
       yield* Effect.sync(() => writeFileSync(WORKER.release, ""))
       yield* until("wake-bg-done", (frame) => frame.includes(WORKER.heard) && frame.includes(WORKER.answer))
