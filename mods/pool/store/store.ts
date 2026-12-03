@@ -72,7 +72,7 @@
 import { Database } from "bun:sqlite"
 import { createHash, randomBytes } from "node:crypto"
 import { mkdirSync, readdirSync, readFileSync, realpathSync } from "node:fs"
-import { open, rename, rm } from "node:fs/promises"
+import { mkdir, open, rename, rm } from "node:fs/promises"
 import * as TuiDirs from "@dotfiles/decider/tui-dirs"
 import { basename, dirname, join, resolve } from "node:path"
 import { Clock, Context, Effect, Logger, Option, Schema } from "effect"
@@ -356,12 +356,14 @@ const attempt = <A>(run: () => Promise<A>) => Effect.tryPromise({ try: run, catc
 /**
  * An atomic write of a slot file: a sibling staging file created
  * exclusively with mode 0600, synced, then renamed over the file a link at
- * `path` points to. A failed write removes its staging file.
+ * `path` points to, in a folder made when missing (mode 0700). A failed write removes its staging file.
  */
 type OpenStaging = (path: string) => ReturnType<typeof open>
 const writeSlotAtomicFrom = (path: string, content: string, canonical: (path: string) => string, openStaging: OpenStaging): Effect.Effect<void, unknown> =>
   Effect.gen(function* () {
     const target = yield* Effect.try({ try: () => canonical(path), catch: () => path }).pipe(Effect.orElseSucceed(() => path))
+    // The store owns its layout: a first sign-in into an empty or missing store makes the slot's folders, mode 0700.
+    yield* attempt(() => mkdir(dirname(target), { recursive: true, mode: 0o700 }))
     const staging = join(dirname(target), `.${basename(target)}${STAGING_TAG}${randomBytes(4).toString("hex")}`)
     const handle = yield* attempt(() => openStaging(staging))
     yield* Effect.gen(function* () {
@@ -390,7 +392,7 @@ export interface SlotFiles {
   readonly names: (path: string) => Effect.Effect<ReadonlyArray<string>, unknown>
   /** The file at `path`, as text; a missing file fails with `{ code: "ENOENT" }`. */
   readonly read: (path: string) => Effect.Effect<string, unknown>
-  /** The file at `path` replaced whole by `content`, mode 0600, or left as it was. */
+  /** The file at `path` replaced whole by `content`, mode 0600, its missing folders made (0700), or left as it was. */
   readonly write: (path: string, content: string) => Effect.Effect<void, unknown>
   /** One try at the store's lock: its release when taken, none while another holder has it. */
   readonly tryLock: (dir: string) => Effect.Effect<Option.Option<Effect.Effect<void>>>
@@ -473,7 +475,7 @@ export const slotFiles = (disk: SlotDisk): SlotFiles => ({
   tryLock: (dir) => {
     const locks = join(dir, ".locks")
     const file = disk.lockPath(join(locks, `${encodeURIComponent(PROVIDER)}.lock.db`))
-    return Effect.try({ try: () => mkdirSync(locks, { recursive: true }), catch: (cause) => cause }).pipe(
+    return Effect.try({ try: () => mkdirSync(locks, { recursive: true, mode: 0o700 }), catch: (cause) => cause }).pipe(
       Effect.orDie,
       Effect.andThen(begin(file)),
       Effect.map((db) => Option.map(Option.liftPredicate(db, (taken): taken is Database => taken !== BUSY), (taken) => Effect.sync(() => taken.close()))),

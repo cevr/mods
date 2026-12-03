@@ -7,7 +7,7 @@
 // directory; its lock is the real SQLite lock. Every token is a fake.
 import { afterAll, describe, expect, test } from "bun:test"
 import { randomBytes } from "node:crypto"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import { Context, Effect, Logger, Option } from "effect"
@@ -492,4 +492,30 @@ describe("which sign-ins the store owns", () => {
     expect(isStoreOwned(unmarked)).toBe(false)
     expect(isStoreOwned(signIn({ owner: "" }))).toBe(false)
   })
+})
+
+describe("a first sign-in on a new host", () => {
+  const mode = (path: string) => statSync(path).mode & 0o777
+  for (const [layout, make] of [
+    ["a store folder that does not exist yet", () => join(mkdtempSync(join(root, "new-")), "pool-auth")],
+    ["a store folder holding only its lock folder", () => {
+      const dir = mkdtempSync(join(root, "locks-only-"))
+      mkdirSync(join(dir, ".locks"), { mode: 0o700 })
+      return dir
+    }],
+  ] as const)
+    test(`into ${layout} writes the slot (0600, its folders 0700) and the store lists it`, async () => {
+      const dir = make()
+      const source = new StoreSource({ dir, tokenURL: "http://token.invalid/v1/oauth/token", now: () => 1_800_000_000_000 })
+      await Effect.runPromise(source.signInEffect("alpha", {
+        access: token("access"), refresh: token("refresh"), expires: 1_800_000_000_000 + HOUR,
+        accountId: Option.none(), email: Option.some("alpha@example.test"), signedInAt: 1_800_000_000_000,
+      }))
+      expect(mode(join(dir, ".slots/anthropic/alpha"))).toBe(0o600)
+      expect(mode(join(dir, ".slots/anthropic"))).toBe(0o700)
+      expect(mode(join(dir, ".slots"))).toBe(0o700)
+      expect(mode(join(dir, ".locks"))).toBe(0o700)
+      const listed = await Effect.runPromise(new StoreSource({ dir, tokenURL: "http://token.invalid/v1/oauth/token" }).accounts)
+      expect(listed.map((account) => [account.label, Option.getOrNull(account.email)])).toEqual([["alpha", "alpha@example.test"]])
+    })
 })

@@ -30,6 +30,24 @@ export const slotFilesLaws = (name: string, world: Effect.Effect<SlotFilesWorld,
       }),
     )
 
+    // The folders a store can be found in on a new host: missing, or empty. The write runs under the store's lock,
+    // as the store's own sign-in does; the lock is the only thing in the folder before it.
+    for (const [layout, at] of [
+      ["a store folder that does not exist yet", (dir: string) => `${dir}/store`],
+      ["an empty store folder", (dir: string) => dir],
+    ] as const)
+      law(
+        `under the lock, a write into a slot of ${layout} makes its folders and reads back; names lists it`,
+        Effect.gen(function* () {
+          const { files, dir } = yield* world
+          const store = at(dir)
+          const slot = `${store}/.slots/anthropic`
+          yield* withStoreLock(store, files.write(`${slot}/alpha`, "{}"), 2, files)
+          expect(yield* files.read(`${slot}/alpha`)).toBe("{}")
+          expect([...(yield* files.names(slot))]).toEqual(["alpha"])
+        }),
+      )
+
     law(
       "names lists the files written, and nothing staged beside them",
       Effect.gen(function* () {
