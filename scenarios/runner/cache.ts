@@ -10,7 +10,7 @@ import { ScenarioFailed } from "./scenario.ts"
 import { exec } from "./server.ts"
 
 /** The recipe a build follows (pair.ts): raised whenever how a build or a tree is made changes, so no older entry answers. */
-export const RECIPE = 1
+export const RECIPE = 2
 
 /** What a compiled build depends on. */
 export interface BuildInputs {

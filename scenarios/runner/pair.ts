@@ -4,14 +4,14 @@
 // checkout is only read), installed and compiled there, one compile on the host at a time; the tree is made the way
 // the update makes one (mods/update/filestore/trees.ts) from the mods commit, and every step runs with OPENCODE_DEV
 // naming the fork and OPENCODE_FORK_ANCHORS inside the entry, never the owner's.
-import { Effect, FileSystem, Option, Schema } from "effect"
+import { Effect, FileSystem, Option, Path, Schema } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { make } from "../../mods/update/filestore/trees.ts"
 import { settingsFor, treeOptions } from "../../mods/update/process/install.ts"
 import { shareDir } from "../../mods/update/settings.ts"
 import { buildKey, treeKey, withLock } from "./cache.ts"
 import { ScenarioFailed } from "./scenario.ts"
-import { exec } from "./server.ts"
+import { exec, ptyOf } from "./server.ts"
 
 /** A compiled pair: the build, its tree, and the heads they were made at. */
 export const Built = Schema.Struct({
@@ -120,6 +120,12 @@ const compileInto = Effect.fn("scenarios.compile")(function* (input: BuildInput,
   })
   const binary = `${dir}/opencode`
   yield* fs.copyFile(`${clone}/packages/cli/dist/cli-${platformOf()}/bin/opencode`, binary).pipe(Effect.andThen(fs.chmod(binary, 0o755)), Effect.mapError((cause) => new ScenarioFailed({ step: "compiled", reason: String(cause) })))
+  // The pty helper the build embeds, kept beside it (`ptyOf`): every start runs this file, none writes its own.
+  const script = yield* Effect.flatMap(Path.Path, (path) => path.fromFileUrl(new URL("./pty-source.ts", import.meta.url))).pipe(Effect.mapError((cause) => new ScenarioFailed({ step: "pty", reason: String(cause) })))
+  const ptySource = (yield* exec("pty", input.bun, [script, clone], { cwd: clone, env })).trim()
+  yield* Effect.forEach(Option.toArray(Option.liftPredicate(ptySource, (source) => source !== "")), (source) =>
+    fs.copyFile(source, ptyOf(binary)).pipe(Effect.andThen(fs.chmod(ptyOf(binary), 0o755)), Effect.mapError((cause) => new ScenarioFailed({ step: "compiled", reason: String(cause) }))),
+  )
   yield* exec("cleanup", "/bin/chmod", ["-R", "u+w", scratch], { cwd: "/", env: {} }).pipe(Effect.ignore)
   yield* fs.remove(scratch, { recursive: true, force: true }).pipe(Effect.ignore)
   yield* fs.writeFileString(`${dir}/build.json`, `${Schema.encodeSync(BuildRecord)({ forkHead, binary })}\n`).pipe(Effect.mapError((cause) => new ScenarioFailed({ step: "compiled", reason: String(cause) })))

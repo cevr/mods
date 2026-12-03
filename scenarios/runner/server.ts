@@ -418,6 +418,19 @@ const configEnv = (places: Places) =>
  */
 const nativeDirOf = (built: Built) => `${built.binary}.native`
 
+/** The pty helper the pair cache keeps beside a build (scenarios/runner/pair.ts; a build of recipe 2 on). */
+export const ptyOf = (binary: string) => `${binary}-pty`
+
+/**
+ * The kept pty helper, when there, as the start's OPENCODE_PTY_BIN: else the build writes its embedded copy into the
+ * start's home, a new executable each start.
+ */
+const ptyEnv = (built: Built) =>
+  Effect.flatMap(FileSystem.FileSystem, (fs) => fs.exists(ptyOf(built.binary))).pipe(
+    Effect.orElseSucceed(() => false),
+    Effect.map((there): Record<string, string> => Bool.match(there, { onTrue: () => ({ OPENCODE_PTY_BIN: ptyOf(built.binary) }), onFalse: () => ({}) })),
+  )
+
 /** The scratch home and project, once per run: the skills the run needs are in place before the server's first start. */
 const prepare = Effect.fn("scenarios.prepare")(function* (places: Places, built: Built, modelPort: number, work: Option.Option<string>, skills: Skills) {
   const fs = yield* FileSystem.FileSystem
@@ -546,7 +559,7 @@ export const startServer = Effect.fn("scenarios.startServer")(function* (built: 
       const scope = yield* Scope.fork(outer)
       const command = ChildProcess.make(`${places.bin}/opencode`, ["serve", "--hostname", "127.0.0.1", "--port", String(port)], {
         cwd: residentOf(places, knobs),
-        env: { ...serverEnv(places, password, knobs, proxy.port), ...(yield* configEnv(places)), BUN_TMPDIR: nativeDirOf(built) },
+        env: { ...serverEnv(places, password, knobs, proxy.port), ...(yield* configEnv(places)), BUN_TMPDIR: nativeDirOf(built), ...(yield* ptyEnv(built)) },
         extendEnv: false,
         stdin: "ignore",
         forceKillAfter: "5 seconds",
