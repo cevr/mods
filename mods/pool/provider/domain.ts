@@ -4,8 +4,8 @@
 // (service.ts) that answers in these shapes; pacing, holds, status, alerts, push
 // and the usage record read these and never a provider's own answer. Nothing
 // here names a provider (core-law.ts holds that for the whole pool).
-import { Data, Match, Option, Schema } from "effect"
-import { ClaimAnswer, QuotaResets, RefusalKind, RefusalScope, UnreadCause } from "../quota.ts"
+import { Array as Arr, Data, Match, Option, Result, Schema } from "effect"
+import { ClaimAnswer, QuotaResets, QuotaStatus, RefusalKind, RefusalScope, SCOPE_REPORT_SAMPLES, UnreadCause } from "../quota.ts"
 
 /** A provider's own id: its folder's name and the first key of every usage record. */
 export const ProviderId = Schema.NonEmptyString.pipe(Schema.brand("ProviderId"))
@@ -93,7 +93,10 @@ export const Window = Schema.Struct({
   model: Schema.optionalKey(Schema.NonEmptyString),
   /** The share used, 0 for none and 1 for all of it. */
   used: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
-  /** When the window empties (epoch ms), when the provider says. */
+  /**
+   * When the window empties (epoch ms), when the provider says. Never before the
+   * provider's own reset: a reader may round it later, by less than RESET_SLACK_MS.
+   */
   resetsAt: Schema.optionalKey(Schema.Finite),
   /** For a model's window: its whole allowance as a share of the account's weekly window (0 to 1). */
   ofWeekly: Schema.optionalKey(Schema.Finite),
@@ -104,6 +107,16 @@ export const Window = Schema.Struct({
 })
 export type Window = typeof Window.Type
 
+/**
+ * How much later than the provider's own time a reader may put a reset or a
+ * limit's end (a reader that rounds up to the next second and a little): the
+ * pool then asks a moment late, never early.
+ */
+export const RESET_SLACK_MS = 2_000
+
+/** Whether `read` is a reset a reader may give for the provider's `own`: not before it, and later by less than the slack. */
+export const resetHolds = (read: number, own: number): boolean => read >= own && read - own < RESET_SLACK_MS
+
 /** The key a window is kept under. */
 export const windowKey = (window: Window): WindowKey => keyOf(window.span, Option.fromUndefinedOr(window.model))
 
@@ -113,16 +126,32 @@ export const Limit = Schema.Struct({
   scope: RefusalScope,
   /** The model the limit is on, for a limit of scope `model`. */
   model: Schema.optionalKey(Schema.NonEmptyString),
+  /** When it ends (epoch ms): as a window's reset, never before the provider's own time and later by less than RESET_SLACK_MS. */
   until: Schema.optionalKey(Schema.Finite),
 })
 export type Limit = typeof Limit.Type
 
-/** One account's usage as its provider answered it at `at`: every window it reported, as a list. */
+/** The provider's usage endpoint as the pool has seen it answer for an account: its latest answer's time, and how many distinct answers confirmed it (capped). */
+export const Evidence = Schema.Struct({ at: Schema.Finite, samples: Schema.Literals([1, SCOPE_REPORT_SAMPLES]) })
+export type Evidence = typeof Evidence.Type
+
+/**
+ * One account's usage as its provider answered it at `at`: every window it
+ * reported, as a list. With `status`, `evidence` and `absentAt` it holds
+ * everything a reading of the pool holds, so one converts to the other and back
+ * with nothing lost.
+ */
 export const Usage = Schema.Struct({
   at: Schema.Finite,
+  /** The provider's own word on the account in this answer, when it gave one. */
+  status: Schema.optionalKey(QuotaStatus),
+  /** What its usage endpoint has answered so far, for a usage that came from it or was carried on from one. */
+  evidence: Schema.optionalKey(Evidence),
   windows: Schema.Array(Window),
   /** The provider's declared windows it said the account has none of. */
   absent: Schema.optionalKey(Schema.Array(WindowKey)),
+  /** When an absence was read, by its key, for each one not read at `at` (an absence carried from an older usage, as a window's `at`). */
+  absentAt: Schema.optionalKey(Schema.Record(Schema.String, Schema.Finite)),
   /** The answer's fields that hold a window in a shape the provider's reader does not know, by the provider's names. */
   unrecognised: Schema.optionalKey(Schema.Array(Schema.String)),
   /** The limit the account is under now, when the answer shows one. */
@@ -131,6 +160,13 @@ export const Usage = Schema.Struct({
   resets: Schema.optionalKey(QuotaResets),
 })
 export type Usage = typeof Usage.Type
+
+/** A usage's absences, each with the time it was read: its own when carried, else the usage's. */
+export const absences = (usage: Usage): ReadonlyArray<{ readonly window: WindowKey; readonly at: number }> =>
+  Option.getOrElse(Option.fromUndefinedOr(usage.absent), (): ReadonlyArray<WindowKey> => []).map((window) => ({
+    window,
+    at: Option.getOrElse(Option.flatMap(Option.fromUndefinedOr(usage.absentAt), (times) => Option.fromUndefinedOr(times[window])), () => usage.at),
+  }))
 
 /** A usage the provider could not be read for: the cause, and when to ask again when it said. Never a usage of nothing. */
 export class UsageUnread extends Schema.TaggedError<UsageUnread>()("UsageUnread", {
@@ -168,16 +204,25 @@ export type Answer = Data.TaggedEnum<{
 }>
 export const Answer = Data.taggedEnum<Answer>()
 
-/** A launch asking the provider's own gate: the model, the account when one is chosen, and how many of the provider's launches the fleet reports running. */
+/**
+ * A launch asking the provider's own gate: the model, the account when one is
+ * chosen, and how many of the provider's launches the caller counts running,
+ * when it counts. A provider that counts its own (the fleet's busy set, as its
+ * hosts report it) reads its own and may ignore `running`.
+ */
 export const LaunchAsk = Schema.Struct({
   model: Schema.NonEmptyString,
   account: Schema.optionalKey(AccountId),
-  running: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  running: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   now: Schema.Finite,
 })
 export type LaunchAsk = typeof LaunchAsk.Type
 
-/** The gate's answer: start, or hold until a finite time after the ask and say why. */
+/**
+ * The gate's answer: start, or hold until a finite time after the ask and say
+ * why. The time is the provider's promise: a Layer over a gate that can name a
+ * time at or before the ask moves it just past the ask, never drops the hold.
+ */
 export const LaunchAnswer = Schema.TaggedUnion({
   Admitted: {},
   Held: { retryAt: Schema.Finite, cause: Schema.NonEmptyString },
@@ -198,7 +243,11 @@ export const Provider = Schema.Struct({
   id: ProviderId,
   /** As its renew line and the status name it to a person. */
   name: Schema.NonEmptyString,
-  /** The host integrations whose logins are this provider's accounts. */
+  /**
+   * Its default integrations: the host integrations whose logins are its accounts
+   * when the host's configuration binds none to it. The configuration may bind
+   * any integration id to any provider (`Bindings`); `bind` says whose each is.
+   */
   integrations: Schema.NonEmptyArray(Schema.NonEmptyString),
   login: LoginMethod,
   /** The windows the pool tracks on every account of it: one missing from a usage reads unknown, never unlimited. */
@@ -208,6 +257,37 @@ export const Provider = Schema.Struct({
   admission: Admission,
 })
 export type Provider = typeof Provider.Type
+
+/** The integrations the host's configuration gives a provider, by integration id: each wins over every provider's default. */
+export type Bindings = Readonly<Record<string, ProviderId>>
+
+/** Why the providers of a host cannot be told apart: an id two of them have, an integration two of them default to with no binding to settle it, or a binding to a provider that is not there. */
+export class ProvidersClash extends Schema.TaggedError<ProvidersClash>()("ProvidersClash", {
+  ids: Schema.Array(Schema.String),
+  integrations: Schema.Array(Schema.String),
+  unknown: Schema.Array(Schema.String),
+}) {}
+
+/**
+ * Whose each integration is: the provider the configuration binds it to, else
+ * the one provider that defaults to it. In the order of the bindings, then of
+ * the providers and their defaults.
+ */
+export const bind = (providers: ReadonlyArray<Provider>, bindings: Bindings): Result.Result<ReadonlyArray<readonly [integration: string, provider: ProviderId]>, ProvidersClash> => {
+  const ids = providers.map((provider) => provider.id)
+  const bound = Object.entries(bindings)
+  const defaults = providers.flatMap((provider) => provider.integrations.filter((integration) => !Object.hasOwn(bindings, integration)).map((integration) => [integration, provider.id] as const))
+  const names = defaults.map(([integration]) => integration)
+  const clash = {
+    ids: Arr.dedupe(ids.filter((id, index) => ids.indexOf(id) !== index)),
+    integrations: Arr.dedupe(names.filter((name, index) => names.indexOf(name) !== index)),
+    unknown: bound.filter(([, id]) => !ids.includes(id)).map(([integration]) => integration),
+  }
+  return Option.match(Option.liftPredicate(clash, (found) => found.ids.length + found.integrations.length + found.unknown.length > 0), {
+    onNone: () => Result.succeed([...bound, ...defaults]),
+    onSome: (found) => Result.fail(new ProvidersClash(found)),
+  })
+}
 
 /** The answer of a reset claim, in the pool's one vocabulary. */
 export { ClaimAnswer }
@@ -224,6 +304,13 @@ export const UsageRecord = Schema.Struct({
   at: Schema.Finite,
 })
 export type UsageRecord = typeof UsageRecord.Type
+
+/**
+ * How far back a window's kept usage reaches from its newest record: the longest
+ * span a tracked window has (a month) and a few days, so a whole window's
+ * history is always there and the store stops growing.
+ */
+export const USAGE_RETAIN_MS = 35 * 24 * 3_600_000
 
 /** What a usage record is kept under: a second record of the same key and time replaces nothing. */
 export const UsageKey = Schema.Struct({ provider: ProviderId, account: AccountId, window: WindowKey })

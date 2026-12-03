@@ -2,8 +2,8 @@
 // names its span and model back: the seam maps a reading to the domain and
 // back without loss.
 import { describe, expect, test } from "bun:test"
-import { Option } from "effect"
-import { AccountId, keyOf, MONTH, ProviderId, recordsOf, rolling, spent, UNSTATED, windowOfKey } from "./domain.ts"
+import { Option, Result, Schema } from "effect"
+import { absences, AccountId, bind, keyOf, MONTH, type Provider, ProviderId, recordsOf, resetHolds, RESET_SLACK_MS, rolling, spent, UNSTATED, Usage, WindowKey, windowOfKey } from "./domain.ts"
 
 describe("a window's key", () => {
   test("is the pool's name for the span, then the model it alone limits", () => {
@@ -39,5 +39,59 @@ describe("a usage as kept records", () => {
 
   test("its spent windows are those at their whole allowance", () => {
     expect(spent(usage).map((window) => window.used)).toEqual([1])
+  })
+})
+
+describe("a usage holds all a reading of the pool holds", () => {
+  const full = {
+    at: 2_000,
+    status: "allowed_warning",
+    evidence: { at: 1_500, samples: 2 },
+    windows: [{ span: rolling(300), used: 0.9, resetsAt: 9_000 }],
+    absent: ["7d", "1mo"],
+    absentAt: { "7d": 700 },
+    unrecognised: ["five_hour"],
+    limit: { kind: "usage-limit", scope: "account", until: 9_000 },
+  }
+
+  test("the provider's word on the account, its usage endpoint's evidence and each absence's own time are fields of it", () => {
+    const decoded: unknown = Schema.decodeUnknownSync(Usage)(full)
+    expect(decoded).toEqual(full)
+  })
+
+  test("an absence is read at its own time when carried, else at the usage's", () => {
+    expect(absences(Schema.decodeUnknownSync(Usage)(full))).toEqual([{ window: WindowKey.make("7d"), at: 700 }, { window: WindowKey.make("1mo"), at: 2_000 }])
+    expect(absences({ at: 1, windows: [] })).toEqual([])
+  })
+})
+
+describe("a reset a reader gives", () => {
+  test("holds when it is the provider's own or later by less than the slack, never when earlier", () => {
+    expect([resetHolds(5_000, 5_000), resetHolds(6_001, 5_000), resetHolds(5_000 + RESET_SLACK_MS - 1, 5_000)]).toEqual([true, true, true])
+    expect([resetHolds(4_999, 5_000), resetHolds(5_000 + RESET_SLACK_MS, 5_000)]).toEqual([false, false])
+  })
+})
+
+describe("whose an integration is", () => {
+  const data = (id: string, integrations: readonly [string, ...Array<string>]): Provider => ({
+    id: ProviderId.make(id), name: id, integrations, login: "key", windows: [], resets: false, admission: { placement: "client", gated: false },
+  })
+  const [one, two] = [data("one", ["one", "one-b"]), data("two", ["two"])]
+  const bound = (providers: ReadonlyArray<Provider>, bindings: Record<string, string>) =>
+    Result.match(bind(providers, Object.fromEntries(Object.entries(bindings).map(([integration, id]) => [integration, ProviderId.make(id)]))), {
+      onSuccess: (pairs) => pairs.map(([integration, id]) => `${integration}=${id}`).join(" "),
+      onFailure: (clash) => `clash ids:${clash.ids.join(",")} integrations:${clash.integrations.join(",")} unknown:${clash.unknown.join(",")}`,
+    })
+
+  test("is the configuration's to say, and a provider's default when it is silent", () => {
+    expect(bound([one, two], {})).toBe("one=one one-b=one two=two")
+    expect(bound([one, two], { elsewhere: "two", "one-b": "two" })).toBe("elsewhere=two one-b=two one=one two=two")
+  })
+
+  test("is nobody's to guess: a shared default with no binding, a binding to no provider and a doubled id are clashes", () => {
+    expect(bound([one, two, data("rival", ["two"])], {})).toBe("clash ids: integrations:two unknown:")
+    expect(bound([one, two, data("rival", ["two"])], { two: "rival" })).toBe("two=rival one=one one-b=one")
+    expect(bound([one, two], { elsewhere: "none" })).toBe("clash ids: integrations: unknown:elsewhere")
+    expect(bound([one, data("one", ["other"])], {})).toBe("clash ids:one integrations: unknown:")
   })
 })

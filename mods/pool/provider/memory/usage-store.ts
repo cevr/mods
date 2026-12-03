@@ -1,7 +1,7 @@
 // The kept usage in memory: every record under its provider, account and
 // window, one per time. The laws and the model's tests run on it.
 import { Array as Arr, Effect, Layer, Option, Order } from "effect"
-import type { UsageKey, UsageRecord } from "../domain.ts"
+import { USAGE_RETAIN_MS, type UsageKey, type UsageRecord } from "../domain.ts"
 import { UsageStore, UsageStoreUnavailable } from "../service.ts"
 
 export interface Memory {
@@ -38,6 +38,9 @@ export const layer = (memory: Memory) => {
           const key = keyOf(record)
           const kept = Option.getOrElse(Option.fromUndefinedOr(memory.records.get(key)), () => new Map<number, UsageRecord>())
           memory.records.set(key, kept)
+          const newest = Math.max(record.at, ...kept.keys())
+          for (const at of [...kept.keys()].filter((each) => each < newest - USAGE_RETAIN_MS)) kept.delete(at)
+          if (record.at < newest - USAGE_RETAIN_MS) continue
           kept.set(record.at, Option.match(Option.fromUndefinedOr(kept.get(record.at)), { onNone: () => record, onSome: (before) => Order.max(byReading)(before, record) }))
         }
       }),

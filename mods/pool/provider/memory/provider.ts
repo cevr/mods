@@ -21,6 +21,8 @@ export interface World {
   readonly redeemed: Set<string>
   /** The launches a gated provider lets run at once. */
   readonly cap: number
+  /** The gate is full by the provider's own count, whatever the caller counts. */
+  full: boolean
   /** The usages its responses carried. */
   readonly carried: Queue.Queue<Observed>
 }
@@ -39,6 +41,7 @@ export const world = (provider: Provider, cap = 2): Effect.Effect<World> =>
     credits: new Map(),
     redeemed: new Set(),
     cap,
+    full: false,
     carried,
   }))
 
@@ -103,7 +106,7 @@ export const layer = (held: World) => {
 
   const gate = (ask: LaunchAsk): LaunchAnswer => {
     if (!held.provider.admission.gated) return ADMITTED
-    if (ask.running >= held.cap) return LaunchAnswer.cases.Held.make({ retryAt: ask.now + CAP_HOLD_MS, cause: `${held.cap} launches already run` })
+    if (held.full || Option.getOrElse(Option.fromUndefinedOr(ask.running), () => 0) >= held.cap) return LaunchAnswer.cases.Held.make({ retryAt: ask.now + CAP_HOLD_MS, cause: `${held.cap} launches already run` })
     return ADMITTED
   }
 

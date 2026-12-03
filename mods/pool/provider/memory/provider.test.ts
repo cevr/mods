@@ -3,7 +3,7 @@
 // pool with resets, and gated.
 import { Effect, Layer, Option, Queue } from "effect"
 import { type AccountId, Answer, keyOf, MONTH, type Provider, ProviderId, rolling, type Window, windowOfKey } from "../domain.ts"
-import { type ProbeWindow, type ProviderProbe, providerLaws } from "../laws.ts"
+import { gateLaws, type GateProbe, type ProbeWindow, providerLaws } from "../laws.ts"
 import * as MemoryProvider from "./provider.ts"
 
 const SECRET = "memory-secret-0001"
@@ -23,7 +23,7 @@ interface Slot {
   held: Option.Option<MemoryProvider.World>
 }
 
-const probeOf = (provider: Provider) => (): ProviderProbe => {
+const probeOf = (provider: Provider) => (): GateProbe => {
   const slot: Slot = { held: Option.none() }
   const held = Effect.sync(() => Option.getOrThrow(slot.held))
   return {
@@ -40,6 +40,8 @@ const probeOf = (provider: Provider) => (): ProviderProbe => {
     signOut: (account) => Effect.map(held, (world) => void world.accounts.set(account, { provider: provider.id, id: account, signIn: true })),
     fail: Effect.map(held, (world) => void (world.failing = Option.some("network"))),
     mend: Effect.map(held, (world) => void (world.failing = Option.none())),
+    saturate: Effect.map(held, (world) => void (world.full = true)),
+    drain: Effect.map(held, (world) => void (world.full = false)),
     carry: (account, windows) =>
       Effect.flatMap(held, (world) => Queue.offer(world.carried, { account, usage: { at: 0, windows: windows.flatMap(windowOf) } })),
     limited: (until) => Answer.Http({
@@ -75,7 +77,7 @@ providerLaws("a memory provider placed by the pool, with resets and a model's wi
   admission: { placement: "pool", gated: false },
 }))
 
-providerLaws("a memory provider its own app signs in, gated", probeOf({
+const gated = probeOf({
   id: ProviderId.make("memory-gated"),
   name: "Memory Gated",
   integrations: ["memory-gated"],
@@ -83,4 +85,7 @@ providerLaws("a memory provider its own app signs in, gated", probeOf({
   windows: [FIVE, WEEK],
   resets: false,
   admission: { placement: "client", gated: true },
-}))
+})
+
+providerLaws("a memory provider its own app signs in, gated", gated)
+gateLaws("a memory provider its own app signs in, gated", gated)
