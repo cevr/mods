@@ -53,6 +53,8 @@ const start = (
     const host = {
       options,
       location: { directory },
+      // Every session the host is asked about runs now, in this process.
+      session: { get: () => Effect.map(DateTime.now, (now) => ({ time: { busy: now } })) },
       rpc: {
         register: (definition: { readonly id: string }, handlers: Record<string, Handler>) =>
           Effect.sync(() => {
