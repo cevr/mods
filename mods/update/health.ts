@@ -37,6 +37,12 @@ export type Health = Data.TaggedEnum<{
    */
   Unsigned: { readonly providers: ReadonlyArray<string> }
   /**
+   * Healthy, but the host has no provider login at all (the pool answers with no account, and no credential is
+   * stored) and had none before the restart either: a host not signed in yet, which no rollback fixes. Read again
+   * until the deadline, as a pool that loads its logins late answers with none at first.
+   */
+  SignedOut: {}
+  /**
    * The first thing found wrong: the plugin, and why. `final` when reading again cannot change it (the
    * plugin failed to load); a plugin not listed yet, or a pool that has not answered yet, may still come.
    */
@@ -52,7 +58,8 @@ const nameOf = (path: string): string => path.split("/").filter((part) => part !
  * provider the configured models use. A plugin not listed yet is reported as not loaded; the caller
  * reads again until its deadline before it believes that. A provider with no login that had one
  * before the restart (`before`, the providers the old service had a login for) is sick, as a
- * failed plugin is; one that had none before is `Unsigned`. Where a user systemd manages the
+ * failed plugin is; one that had none before is `Unsigned`. A host with no login at all, before the restart and
+ * after (the pool answers with no account), is `SignedOut`, not sick. Where a user systemd manages the
  * service and it answers that it runs outside its own scope (`placement.ts`), it is sick for good:
  * it shares its CPU weight with every TUI and job again.
  */
@@ -65,6 +72,7 @@ export const healthOf = (reading: Reading, before: ReadonlyArray<string>): Healt
   }
   const unplaced = Option.filter(reading.placement, Placement.guards.Unplaced)
   if (Option.isSome(unplaced)) return Health.Sick({ plugin: "placement", cause: `the service runs ${describePlacement(unplaced.value)}`, final: true })
+  if (Option.contains(reading.accounts, 0) && reading.logins.length === 0 && before.length === 0) return Health.SignedOut()
   if (!Option.exists(reading.accounts, (count) => count > 0))
     return Health.Sick({ plugin: "pool", final: false, cause: Option.match(reading.accounts, { onNone: () => "the status RPC did not answer", onSome: () => "the status RPC answered with no accounts" }) })
   const missing = [...new Set(reading.providers)].filter((provider) => !reading.logins.includes(provider))
@@ -83,7 +91,7 @@ export const usable = (health: Health): boolean => !Health.$is("Sick")(health)
  * missing login that was there before reads again (the pool may load it late); one that was not is
  * final.
  */
-export const final = (health: Health): boolean => Health.$match(health, { Healthy: () => true, Unsigned: () => true, Sick: (sick) => sick.final })
+export const final = (health: Health): boolean => Health.$match(health, { Healthy: () => true, Unsigned: () => true, SignedOut: () => false, Sick: (sick) => sick.final })
 
 /** Where the recovery after a restart stands. */
 export type Stage = "first" | "rolled-back"
@@ -136,8 +144,9 @@ export const describeHealth = (health: Health): string =>
   Health.$match(health, {
     Healthy: () => "healthy: every plugin loaded, the pool answers with accounts, every configured model's provider has a login",
     Unsigned: ({ providers }) => `healthy, but ${unsigned(providers)}`,
+    SignedOut: () => "no provider login on this host: sign in or carry the logins",
     Sick: ({ plugin, cause }) => `${plugin}: ${cause}`,
   })
 
 /** What the owner's corner says once a build is proven: the logins it lacks, or nothing (cleared). */
-export const provenNotice = (health: Health): Option.Option<string> => Option.map(Option.liftPredicate(health, Health.$is("Unsigned")), describeHealth)
+export const provenNotice = (health: Health): Option.Option<string> => Option.map(Option.liftPredicate(health, (each) => Health.$is("Unsigned")(each) || Health.$is("SignedOut")(each)), describeHealth)
