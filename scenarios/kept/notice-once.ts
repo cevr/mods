@@ -30,7 +30,7 @@ interface Seen {
   readonly carrying: number
   /** The first request carrying the notice has it before its newest user message; every later one starts with the same bytes up to its end. */
   readonly placed: boolean
-  /** Where a later request first differs from the first one before the notice's end, when it does. */
+  /** Each carrying request's text around its notice, shown when the placement check fails. */
   readonly differs: string
 }
 
@@ -93,10 +93,7 @@ const seen = (bodies: ReadonlyArray<string>): Seen => {
   })
   const differs = Option.match(first, {
     onNone: () => "",
-    onSome: (body) => {
-      const end = body.indexOf(NOTICE) + NOTICE.length
-      return carrying.map((each) => { const at = each.indexOf(NOTICE); return `[${each.length}] before: ${each.slice(Math.max(0, at - 200), at)} || after: ${each.slice(at + NOTICE.length + 600, at + NOTICE.length + 1300)}` }).join(" ;; ")
-    },
+    onSome: () => carrying.map((each) => { const at = each.indexOf(NOTICE); return `[${each.length}] before: ${each.slice(Math.max(0, at - 200), at)} || after: ${each.slice(at + NOTICE.length + 600, at + NOTICE.length + 1300)}` }).join(" ;; "),
   })
   return { requests: bodies.length, carrying: carrying.length, placed, differs }
 }
