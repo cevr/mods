@@ -2,11 +2,27 @@
 // before a forced compaction comes back verbatim from tools.sessions_read() with no arguments after it, naming its
 // turn (<host>:ses_…/msg_…), and the root is told after the compaction that its earlier turns are one call away; a
 // subagent asking for its sibling's session is refused and told to ask its orchestrator.
-import { Boolean as Bool, Effect, Option } from "effect"
+import { Database } from "bun:sqlite"
+import { Boolean as Bool, Effect, Option, Schema } from "effect"
 import { cell, context, plain, printed, prompt, session, until } from "../runner/drive.ts"
 import { outcomeOf, type Scenario, Scratch } from "../runner/scenario.ts"
 
 const MARKER = "RECALL_MARKER_Q7"
+
+const IndexState = Schema.fromJsonString(Schema.Struct({ version: Schema.Number }))
+
+/** The version of the scratch store's session search index (2 holds tool calls and shell turns); 0 when none reads. */
+const indexVersion = (home: string) =>
+  Effect.sync(() => {
+    const db = new Database(`${home}/.local/share/opencode/opencode.db`, { readonly: true })
+    const row = db.query("SELECT value FROM kv WHERE key = 'session.search'").get()
+    db.close()
+    return row
+  }).pipe(
+    Effect.flatMap(Schema.decodeUnknownEffect(Schema.Struct({ value: IndexState }))),
+    Effect.map((row) => row.value.version),
+    Effect.orElseSucceed(() => 0),
+  )
 
 export const recall: Scenario = {
   name: "recall",
@@ -51,6 +67,7 @@ export const recall: Scenario = {
     const searchOf = (mark: string, first: string) => Effect.map(cell(server, shellRoot, printed(mark, `tools.sessions_search({ query: "${first}" + "wordq" }).then((r) => JSON.stringify(r))`), mark), (said) => Option.getOrElse(said, () => "none"))
     const envSearch = yield* searchOf("ENVSEARCH", "liveenv")
     const plainSearch = yield* searchOf("PLAINSEARCH", "liveplain")
+    const version = yield* indexVersion(server.home)
     const shellRead = Option.getOrElse(yield* cell(server, shellRoot, printed("SHELLREAD", "tools.sessions_read({ full: true, limit: 20 }).then((r) => JSON.stringify(r))"), "SHELLREAD"), () => "none")
 
     const peeked = Option.getOrElse(Option.fromNullishOr(/PEEK=((?:ERR|READ)[^"\\]*)/.exec(plain(peek.value))?.[1]), () => "none")
@@ -59,7 +76,8 @@ export const recall: Scenario = {
       [compacted.held && told, "a forced compaction ran and the root was told its earlier turns are one call away"],
       [ref.test(answer), `sessions_read() after it returned the marker's turn verbatim with its reference (${answer.slice(0, 300)})`],
       [siblingID.startsWith("ses_") && askerID.startsWith("ses_"), `two subagents started (${siblingID}, ${askerID})`],
-      [!envSearch.includes("liveenvwordq") && !envSearch.includes(".env.scn"), `a search for a word only in a .env read's output finds nothing of it (${envSearch.slice(0, 200)}); the plain shell output is ${Bool.match(plainSearch.includes("liveplainwordq"), { onTrue: () => "found (a version-2 index)", onFalse: () => "not indexed (a version-1 index)" })}`],
+      [!envSearch.includes("liveenvwordq") && !envSearch.includes(".env.scn"), `a search for a word only in a .env read's output finds nothing of it (${envSearch.slice(0, 200)})`],
+      [Bool.match(version >= 2, { onTrue: () => plainSearch.includes("liveplainwordq"), onFalse: () => !plainSearch.includes("liveplainwordq") }), `the plain shell output is found exactly when the index holds shell turns (index version ${version}: ${plainSearch.slice(0, 200)})`],
       [shellRead.includes("[withheld:") && !shellRead.includes("liveenvwordq") && shellRead.includes("liveplainwordq"), `a read withholds the .env output and shows the plain one (${shellRead.slice(0, 200)})`],
       [peeked.startsWith("ERR") && peeked.includes("outside your own session") && peeked.includes("orchestrator"), `a subagent asking for its sibling's session is refused (${peeked.slice(0, 200)})`],
     ])
