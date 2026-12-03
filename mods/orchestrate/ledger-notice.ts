@@ -36,3 +36,14 @@ export const noticeOf = (told: Set<string>, sessionID: string, down: Option.Opti
       return [[cause, ...fresh].join("; ")]
     },
   })
+
+/**
+ * The status line that lost work could not be read for `reason`: once a session for each reason, as the ledger's own
+ * line is told (`noticeOf`); none when told already.
+ */
+export const lostUnreadOf = (told: Set<string>, sessionID: string, reason: string): ReadonlyArray<string> => {
+  const key = `${sessionID} lost ${reason}`
+  if (told.has(key)) return []
+  told.add(key)
+  return [`Lost work: not read, the ledger could not be read: ${reason}`]
+}

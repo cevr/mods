@@ -1012,13 +1012,15 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never>(
       const unitDirOf = (unit: string, tables: ReadonlyArray<RunTable>) =>
         unitLogs.find({ unit, named: runDirsOf(tables).map((dir) => `${dir}/${unit}`), directory: checkout }).pipe(Effect.map(Option.fromUndefinedOr))
       /** Lost work (lost-now.ts): the lines status puts first, and how long their read took, logged. */
+      // Who was told lost work could not be read, and why: once a session for each reason.
+      const lostToldIn = new Set<string>()
       const lostOf = (sessionID: string, tables: ReadonlyArray<RunTable>, listed: Listing, now: number) =>
         Effect.gen(function* () {
           const started = yield* Clock.currentTimeMillis
           // Lost work the ledger cannot read is said to be unread, never left out as if nothing were lost.
           const lines = yield* lostNow(sessionID, checkout, tables, listed, now).pipe(
             Effect.provideContext(services),
-            Effect.catchTag("LedgerUnavailable", (unavailable) => Effect.succeed([`Lost work: not read, the ledger could not be read: ${unavailable.reason}`])),
+            Effect.catchTag("LedgerUnavailable", (unavailable) => Effect.succeed(LedgerNotice.lostUnreadOf(lostToldIn, sessionID, unavailable.reason))),
           )
           const ms = (yield* Clock.currentTimeMillis) - started
           yield* Effect.logInfo("orchestrate: read lost work for status").pipe(Effect.annotateLogs({ sessionID, lanes: listed.rifts.length, lines: lines.length, ms }))
@@ -1376,9 +1378,12 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never>(
         Effect.gen(function* () {
           const events = yield* commitments.events
           const here = yield* locationSessions
-          // The sessions that started a step: a ledger that cannot be read gives none of them, so the entry says so
-          // (`ledgerUnread`) and retention keeps every tree of this location until a publish reads the ledger again.
-          const stepped = yield* Effect.result(stepLog.sessions)
+          // The sessions that started a step, as this location's project holds them: a ledger that cannot be read gives
+          // none, so the entry says so (`ledgerUnread`); one that answers the checkout is in no project records no step
+          // here (`noProject`). Either way retention keeps every tree of this location while the entry says it.
+          const stepped = yield* Effect.result(
+            Effect.map(ledgerStore.sessions(LedgerStoreData.sessionsWhere({})), (rows) => Arr.dedupe(rows.flatMap((row) => Option.toArray(Option.filter(row.parent, () => Option.isSome(row.unit)))))),
+          )
           const candidates = Arr.dedupe([...events.map((event) => event.actor.id), ...Result.getOrElse(stepped, (): ReadonlyArray<string> => [])]).filter((id) => here.has(id))
           const answers = new Map(
             yield* Effect.forEach(candidates, (sessionID) => Effect.map(lostRead({ sessionID, hashes: [] }), (read) => [sessionID, read.answer] as const), { concurrency: 2 }),
@@ -1389,11 +1394,12 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never>(
             ...RetentionIndex.indexOf(candidates, (sessionID) =>
               Option.match(Option.fromUndefinedOr(answers.get(sessionID)), { onNone: () => ({ keys: [], complete: false }), onSome: (answer) => ({ keys: answer.keys, complete: answer.complete === true }) }),
             ),
-            ...Result.match(stepped, { onSuccess: () => ({}), onFailure: (unavailable) => ({ ledgerUnread: unavailable.reason }) }),
+            ...RetentionIndex.ledgerFieldsOf(stepped),
             at: yield* Clock.currentTimeMillis,
           }
           yield* ctx.storage.set(RetentionIndex.keyOf(checkout), written)
-          return Result.isSuccess(stepped)
+          // Read again soon while the ledger does not answer; a checkout in no project is an answer.
+          return Result.isSuccess(stepped) || Result.isFailure(stepped) && stepped.failure.noProject === true
         }).pipe(Effect.catchCause((cause) => Effect.as(Effect.logWarning("orchestrate: the retention index was not written", { cause }), true))),
       )
       yield* Ref.set(indexChanged, Effect.asVoid(publishIndex))
@@ -1411,17 +1417,20 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never>(
                 (entry) =>
                   Effect.map(
                     Option.match(Option.fromUndefinedOr(entry.file), { onNone: () => Effect.succeedNone, onSome: recordFileOf.changedAt }),
-                    (changedAt) => ({
+                    (changedAt): RetentionIndex.Answered => ({
                       location: entry.location,
                       sessions: entry.sessions,
                       unread: entry.unread,
                       ...Option.match(Option.fromUndefinedOr(entry.ledgerUnread), { onNone: () => ({}), onSome: (ledgerUnread) => ({ ledgerUnread }) }),
+                      ...Option.match(Option.fromUndefinedOr(entry.noProject), { onNone: () => ({}), onSome: (noProject) => ({ noProject }) }),
+                      at: entry.at,
                       fresh: RetentionIndex.freshOf(entry, changedAt),
                     }),
                   ),
                 { concurrency: 8 },
               )
-              return { entries: read, complete: true, covers: { locations: read.flatMap((entry) => Option.toArray(Option.liftPredicate(entry.location, () => entry.fresh))) } }
+              // The roots that started a step, read from the ledger as this pass asks: every project's, whatever entry.
+              return RetentionIndex.answerOf(read, yield* Effect.result(ledgerStore.stepRoots))
             }).pipe(Effect.orDie),
         })
         .pipe(Effect.orDie)

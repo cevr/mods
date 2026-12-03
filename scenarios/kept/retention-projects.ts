@@ -11,6 +11,7 @@ import { Array as Arr, Clock, Effect, Fiber, FileSystem, Option, Path, Schedule,
 import { cell, printed, session, until } from "../runner/drive.ts"
 import { outcomeOf, type Scenario, ScenarioFailed, Scratch } from "../runner/scenario.ts"
 import { DEFAULT_KNOBS, type Server } from "../runner/server.ts"
+import { otherProject, projectOrigin } from "./project-origin.ts"
 import { age, DAY_MS, exists, linesOf, storeOf } from "./session-retention.ts"
 
 const A_TREES = 201
@@ -47,6 +48,9 @@ export const retentionProjects: Scenario = {
     const local = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem | Path.Path>) => effect.pipe(Effect.provideService(FileSystem.FileSystem, fs), Effect.provideService(Path.Path, path))
     const projectB = path.join(path.dirname(server.project), "project-b")
     yield* fs.makeDirectory(projectB, { recursive: true }).pipe(Effect.mapError((cause) => new ScenarioFailed({ step: "project b", reason: String(cause) })))
+    // Both are in ledger projects, as the owner's checkouts are: one in none keeps every tree (no-project).
+    yield* projectOrigin(server)
+    yield* otherProject(server, projectB, "project-b")
     const now = yield* Clock.currentTimeMillis
 
     // A open (the runner's start): its commitment root, its quiet roots; B's roots made from A, B never opened.

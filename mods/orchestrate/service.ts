@@ -16,7 +16,7 @@ import type { AcceptedVerdict, Merge, UnitFiles, Verified } from "./tools.ts"
 import type { Command, Context as RecordContext, RecordEvent, RecordRefused, Snapshot, StoredEvent, SubjectKind } from "./record.ts"
 import type { DocumentSeen, ReceiptSeen } from "./reasons.ts"
 import type { Transition } from "./unit-log.ts"
-import type { LedgerWrite, SessionFilter, SessionRow, UnitRow } from "./ledger-store.ts"
+import type { LedgerWrite, SessionFilter, SessionRow, StepRoot, UnitRow } from "./ledger-store.ts"
 import type { Where } from "./session-reports.ts"
 
 /**
@@ -46,6 +46,11 @@ export class LedgerStore extends Context.Service<
     readonly costs: Effect.Effect<string>
     /** Every project's sessions on the store (the host-wide reconcile's read), made as this checkout. */
     readonly hostSessions: (filter: SessionFilter) => Effect.Effect<ReadonlyArray<SessionRow>, LedgerUnavailable>
+    /**
+     * Every root on the store that started a step, any project's, with its newest step start: read whatever project
+     * (or none) this checkout is in. Fails when the ledger does not answer or holds more roots than one read takes.
+     */
+    readonly stepRoots: Effect.Effect<ReadonlyArray<StepRoot>, LedgerUnavailable>
     /** This caller leads the host-wide reconcile for the store, for its scope: waits while another caller leads. */
     readonly lead: Effect.Effect<void, never, Scope.Scope>
   }

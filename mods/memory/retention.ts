@@ -45,16 +45,18 @@ export interface SessionFact {
  * Why a session is kept whatever its age. `unread`: a source of markers did not answer whole for it (failed, slow,
  * not active, or not complete). `uncovered`: no answer covers the session's location (orchestrate's index has no fresh
  * entry for it), so nothing here can vouch for it. `ledger-unread`: the session's location's index entry was written while
- * the ledger could not be read, so which of its sessions started a step is not known.
+ * the ledger could not be read, so which of its sessions started a step is not known. `step`: the session started an
+ * orchestrate step, as the ledger reads when the pass asks (protected). `no-project`: the session's location is in no
+ * ledger project, so a step started there is not recorded and none of its trees can be proven unprotected.
  */
-export const GUARDS = ["running", "archived", "question", "wake", "latch", "queue", "commitment", "job", "unread", "uncovered", "ledger-unread"] as const
+export const GUARDS = ["running", "archived", "question", "wake", "latch", "queue", "commitment", "job", "step", "unread", "uncovered", "ledger-unread", "no-project"] as const
 export type Guard = (typeof GUARDS)[number]
 
 /** Why a stale tree is kept, as the pass line counts it: a marker or a session's own state, an incomplete answer, or no answer covering its project. */
-export type Keep = "protected" | "ledger-unread" | "incomplete" | "project-not-indexed"
+export type Keep = "protected" | "ledger-unread" | "no-project" | "incomplete" | "project-not-indexed"
 
 /** The guards that say what a source could not tell, not what protects. */
-const BLIND: ReadonlyArray<Guard> = ["unread", "uncovered", "ledger-unread"]
+const BLIND: ReadonlyArray<Guard> = ["unread", "uncovered", "ledger-unread", "no-project"]
 
 /** A tree: its root, every session in it, and its newest and oldest activity. */
 export interface Tree {
@@ -129,7 +131,7 @@ export const ownGuards = (session: SessionFact): ReadonlyArray<Guard> => {
 export const keepOf = (tree: Tree, byID: ReadonlyMap<string, SessionFact>, guards: ReadonlyMap<string, ReadonlyArray<Guard>>): Option.Option<Keep> => {
   const all = tree.ids.flatMap((id) => [...(guards.get(id) ?? []), ...Option.match(Option.fromNullishOr(byID.get(id)), { onNone: (): ReadonlyArray<Guard> => ["running"], onSome: ownGuards })])
   const when = (keep: Keep, on: boolean): Option.Option<Keep> => Option.liftPredicate(keep, () => on)
-  return Option.firstSomeOf([when("protected", all.some((guard) => !BLIND.includes(guard))), when("ledger-unread", all.includes("ledger-unread")), when("incomplete", all.includes("unread")), when("project-not-indexed", all.includes("uncovered"))])
+  return Option.firstSomeOf([when("protected", all.some((guard) => !BLIND.includes(guard))), when("ledger-unread", all.includes("ledger-unread")), when("no-project", all.includes("no-project")), when("incomplete", all.includes("unread")), when("project-not-indexed", all.includes("uncovered"))])
 }
 
 /** A stale tree and why it is kept, none when it goes. */
@@ -154,6 +156,7 @@ export interface KeptCounts {
   readonly incomplete: number
   readonly projectNotIndexed: number
   readonly ledgerUnread: number
+  readonly noProject: number
 }
 
 /** How many of `keeps` are kept for each reason. */
@@ -162,6 +165,7 @@ export const keptCounts = (keeps: ReadonlyArray<Keep>): KeptCounts => ({
   incomplete: keeps.filter((keep) => keep === "incomplete").length,
   projectNotIndexed: keeps.filter((keep) => keep === "project-not-indexed").length,
   ledgerUnread: keeps.filter((keep) => keep === "ledger-unread").length,
+  noProject: keeps.filter((keep) => keep === "no-project").length,
 })
 
 /** What one pass did, or that it was skipped while `busy` sessions ran. */
@@ -182,7 +186,7 @@ export const Summary = Data.taggedEnum<Summary>()
 export const summaryLine = Summary.$match({
   Busy: (summary) => `memory retention: skipped, ${summary.busy} sessions running`,
   Done: (summary) =>
-    `memory retention: removed ${summary.removedTrees} trees (${summary.removedSessions} sessions), kept: protected ${summary.kept.protected}, incomplete ${summary.kept.incomplete}, project-not-indexed ${summary.kept.projectNotIndexed}, ledger-unread ${summary.kept.ledgerUnread}, ${summary.failed} failed, ${summary.waiting} waiting`,
+    `memory retention: removed ${summary.removedTrees} trees (${summary.removedSessions} sessions), kept: protected ${summary.kept.protected}, incomplete ${summary.kept.incomplete}, project-not-indexed ${summary.kept.projectNotIndexed}, ledger-unread ${summary.kept.ledgerUnread}, no-project ${summary.kept.noProject}, ${summary.failed} failed, ${summary.waiting} waiting`,
 })
 
 /** What a dry run tells a root: what would go now, counts and dates only. */
@@ -220,7 +224,7 @@ export const previewText = (preview: Preview): string =>
       onNone: () => "",
       onSome: ([oldest, newest]) => `, last active between ${day(oldest)} and ${day(newest)}`,
     })}.`,
-    `Kept though old: ${preview.kept.protected + preview.kept.incomplete + preview.kept.projectNotIndexed + preview.kept.ledgerUnread} trees: protected ${preview.kept.protected} (running, archived, or named by a question, wake, latch, queue item, commitment or job), incomplete ${preview.kept.incomplete} (a source of those marks did not answer whole), project-not-indexed ${preview.kept.projectNotIndexed} (their project has no fresh orchestrate index entry: opening the project writes one), ledger-unread ${preview.kept.ledgerUnread} (the orchestrate ledger could not be read for their project, so which of its sessions started a step is not known: kept until it reads again).`,
+    `Kept though old: ${preview.kept.protected + preview.kept.incomplete + preview.kept.projectNotIndexed + preview.kept.ledgerUnread + preview.kept.noProject} trees: protected ${preview.kept.protected} (running, archived, a root that started an orchestrate step, or named by a question, wake, latch, queue item, commitment or job), incomplete ${preview.kept.incomplete} (a source of those marks did not answer whole), project-not-indexed ${preview.kept.projectNotIndexed} (their project has no fresh orchestrate index entry: opening the project writes one), ledger-unread ${preview.kept.ledgerUnread} (the orchestrate ledger could not be read for their project, so which of its sessions started a step is not known: kept until it reads again), no-project ${preview.kept.noProject} (their checkout is in no orchestrate ledger project, so a step started there is not recorded: kept until it is in one).`,
     "Bytes: not known (the host does not report a session's size).",
   ].join("\n")
 

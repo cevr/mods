@@ -7,7 +7,7 @@
 // The plugin's sessions are `opencode-subagent` sessions (the harness values schema 8 takes: opencode-subagent,
 // agy-pane, agy-subagent, acp, shell). A report's rev is the time it observed (epoch ms), so a later report wins each
 // field it carries, as the binary merges them.
-import { Array as Arr, Match, Option, Schema } from "effect"
+import { Array as Arr, Match, Option, Order, Schema } from "effect"
 
 /** The harness the plugin's subagent sessions run on, as schema 8 names it. */
 export const HARNESS = "opencode-subagent"
@@ -289,6 +289,39 @@ export const sessionsSql = (filter: SessionFilter): string => {
     ...Option.toArray(Option.map(filter.since, (since) => `COALESCE(first_start, started) >= ${quoted(since)}`)),
   ]
   return `SELECT ${SESSION_COLUMNS} FROM sessions WHERE ${where.join(" AND ")} ORDER BY COALESCE(first_start, started), id`
+}
+
+/**
+ * The query that reads every root that started a step, host-wide (every project): the parent of each child row that
+ * names a unit, with the newest start of its children (`COALESCE(started, first_start)`, ISO 8601), once each.
+ */
+export const stepRootsSql = (): string =>
+  `SELECT parent, MAX(COALESCE(started, first_start)) FROM sessions WHERE harness = ${quoted(HARNESS)} AND unit_id IS NOT NULL AND parent IS NOT NULL GROUP BY parent ORDER BY parent`
+
+/** A root that started a step, and when it last did, epoch ms. */
+export interface StepRoot {
+  readonly sessionID: string
+  readonly at: number
+}
+
+/** The step roots of a `stepRootsSql` answer; a start that does not read as a time is the epoch's end (never older than an entry). */
+export const stepRootsOf = (answer: QueryAnswer): ReadonlyArray<StepRoot> =>
+  answer.rows.flatMap((row) =>
+    Option.toArray(Option.map(textAt(row, 0), (sessionID) => ({ sessionID, at: Option.getOrElse(Option.filter(Option.map(textAt(row, 1), Date.parse), Number.isFinite), () => Number.MAX_SAFE_INTEGER) }))),
+  )
+
+/** The step roots of `rows` (the double's reading of `stepRootsSql`). */
+export const stepRootsIn = (rows: ReadonlyArray<SessionRow>): ReadonlyArray<StepRoot> => {
+  const newest = new Map<string, number>()
+  for (const row of rows)
+    for (const parent of Option.toArray(Option.filter(row.parent, () => Option.isSome(row.unit)))) {
+      const at = Option.getOrElse(Option.filter(Option.map(Option.orElse(row.started, () => row.firstStart), Date.parse), Number.isFinite), () => Number.MAX_SAFE_INTEGER)
+      newest.set(parent, Math.max(at, Option.getOrElse(Option.fromUndefinedOr(newest.get(parent)), () => 0)))
+    }
+  return Arr.sort(
+    [...newest].map(([sessionID, at]) => ({ sessionID, at })),
+    Order.mapInput(Order.String, (root: StepRoot) => root.sessionID),
+  )
 }
 
 /** The query that reads a repository's units, oldest first. */

@@ -11,7 +11,7 @@
 //   host's client loads on open (`REOPENED_PAGE`), the open one every message since the root began.
 // The lanes' work is committed by the scenario itself; each agent runs the scripted model, held working on a shell
 // that waits for the scenario's release file, then says its hand-back line.
-import { Clock, Effect, FileSystem, Option, Schema } from "effect"
+import { Array as Arr, Boolean as Bool, Clock, Effect, FileSystem, Match, Option, Schema } from "effect"
 import { batchUnitsOf, headMatches, laneNote, lanePathOf } from "../../mods/orchestrate/tools.ts"
 import { numberAt } from "../../mods/orchestrate/ledger-store.ts"
 import { decodeDockUnits, DOCK, type DockUnits, landsOf, recordOf, unavailableOf } from "../../decider/dock-record.ts"
@@ -21,8 +21,9 @@ import { read, type Reads, type SessionInfo } from "../../mods/subagents/opencod
 import { subagents } from "../../mods/subagents/subagent-row.ts"
 import { cell, context, followed, keptOf, kernelCall, printed, prompt, quote, session, until } from "../runner/drive.ts"
 import { age, DAY_MS, exists, linesOf, storeOf } from "./session-retention.ts"
+import { gitEnv, projectOrigin, REPO } from "./project-origin.ts"
 import { outcomeOf, type Scenario, ScenarioFailed, Scratch } from "../runner/scenario.ts"
-import { exec, MISSING_LEDGER_BINARY, type Server, SIM_OPUS } from "../runner/server.ts"
+import { exec, type Knobs, MISSING_LEDGER_BINARY, type Server, SIM_OPUS } from "../runner/server.ts"
 import type { ChildProcessSpawner } from "effect/process"
 
 const COVERS = ["mods/orchestrate/", "cmd/orchestrate/", "mods/prime/units.ts", "mods/prime/tui/live.tsx", "decider/dock-record.ts", "mods/kernel/operations.ts", "mods/subagents/", "scenarios/kept/verify-machine.ts"]
@@ -60,15 +61,6 @@ const either = <A>(chosen: boolean, yes: A, no: A): A => {
   return no
 }
 
-const gitEnv = (home: string) => ({
-  PATH: "/usr/bin:/bin",
-  HOME: home,
-  GIT_CONFIG_NOSYSTEM: "1",
-  GIT_AUTHOR_NAME: "scenario",
-  GIT_AUTHOR_EMAIL: "scenario@local",
-  GIT_COMMITTER_NAME: "scenario",
-  GIT_COMMITTER_EMAIL: "scenario@local",
-})
 
 /** One run of the machine: the server, its root session, the run's dir and the origin. */
 interface Machine {
@@ -94,22 +86,7 @@ const machineOf = (name: string) =>
     const git = (cwd: string, args: ReadonlyArray<string>) => Effect.map(exec("git", "git", args, { cwd, env }), (out) => out.trim())
     // The ledger's project `project` is registered on the scratch store for this origin, as the owner registers one: the
     // binary resolves the checkout (and every work lane of it) to it from its origin; the plugin never names it.
-    const origin = `${server.home}/project.git`
-    const remotes = yield* git(server.project, ["remote"])
-    if (!remotes.split("\n").includes("origin")) {
-      yield* fs.writeFileString(`${server.project}/.git/info/exclude`, "tmp/\n.work/\n", { flag: "a" }).pipe(Effect.mapError((cause) => new ScenarioFailed({ step: "exclude", reason: String(cause) })))
-      yield* git(server.home, ["clone", "-q", "--bare", server.project, origin])
-      yield* git(server.project, ["remote", "add", "origin", origin])
-      const unregistered = ledgerProject(ledgerStoreIn(server.ledgerDir), REPO, LEDGER_BINARY, origin)
-      if (Option.isSome(unregistered)) return yield* new ScenarioFailed({ step: "project", reason: unregistered.value })
-      yield* git(server.project, ["fetch", "-q", "origin"])
-      yield* git(server.project, ["remote", "set-head", "origin", "main"])
-      yield* git(server.project, ["branch", "-q", "-u", "origin/main", "main"])
-      // A land's checks are the scratch's `true`; the project is a work base, as the owner makes one.
-      for (const [key, value] of [["rift.mergeCheck", "true"], ["rift.gate", "true"], ["rift.focus", "true"]] as const) yield* git(server.project, ["config", key, value])
-      const bin = `${server.home}/../bin`
-      yield* exec("work init", `${bin}/work`, ["init"], { cwd: server.project, env: { ...env, PATH: `${bin}:/usr/bin:/bin` } })
-    }
+    const origin = yield* projectOrigin(server)
     // The orchestrate skill's scripts (log.ts writes a unit's moves, status.ts reads them) are in the scratch home from
     // before the server's start (`skills`), which scans them: it lists the skill from its start, so no agent's step is
     // told of it only by a "New skills are available" notice, which the scripted model would take for its prompt.
@@ -280,7 +257,6 @@ const dockUnitsOf = (m: Machine): Effect.Effect<Option.Option<DockUnits>> =>
   )
 
 /** The project the ledger's rows carry: the one registered for the project's origin (machineOf). */
-const REPO = "project"
 
 /**
  * The ledger after u landed (law (i)): the scratch store, read through the binary's own `query` as any reader does,
@@ -747,5 +723,197 @@ export const ledgerRetention: Scenario = {
     })
     yield* phases.pipe(Effect.ensuring(Effect.ignore(storeMode(m, 0o644).pipe(Effect.andThen(m.server.restart(knobs))))))
     return outcomeOf(checks, m.timings.map((line) => `timing ${line}`))
+  }),
+}
+
+/** A root that started an implementor's step of unit `tag`, the child told to say it is ready and end: root and child, both idle. */
+const stepTree = (m: Machine, tag: string) =>
+  Effect.gen(function* () {
+    const root = yield* session(m.server)
+    const spec = { agent: "implementor", model: "sim/sim-model", description: `implementor ${tag} r1`, prompt: `verify: say implementor ${tag} r1: ready`, background: true }
+    m.marks.n += 1
+    const mark = `STEP${m.marks.n}`
+    const child = Option.getOrElse(yield* cell(m.server, root, printed(mark, `tools.subagent(${quote(spec)}).then((h) => h.sessionID)`), mark, 120_000), () => "")
+    const started = yield* Clock.currentTimeMillis
+    yield* idleOf(m, child)
+    yield* idleOf(m, root)
+    return { root, child, started }
+  })
+
+/** How many pass lines the server has logged. */
+const passCount = (m: Machine) => Effect.map(m.server.logs, (logs) => linesOf(logs).length)
+/** Waits (up to 60 s) until `n` more pass lines than `before` are logged: the passes after a start. */
+const passesAfter = (m: Machine, before: number, n: number) => until(passCount(m), (count) => count >= before + n, 60_000)
+/** A start with retention on: a pass every 300 ms, no quiet after the start, so readiness alone guards. */
+const retentionOn = (knobs: Knobs): Knobs => ({ ...knobs, retention: true, retentionEveryMs: 300, retentionStartQuietMs: 0 })
+
+/**
+ * F6: a step started, the server killed (SIGKILL) right after the start returned, so no index entry was written after
+ * it; the tree aged 40 days; a cold start that never opens the project (its entry the one before the step) runs ten
+ * passes. Twenty times: the step tree stays every time, as the ledger names its root when the pass asks.
+ */
+export const retentionStepKill: Scenario = {
+  name: "retention-step-kill",
+  covers: ["mods/orchestrate/retention-index.ts", "mods/orchestrate/process/ledger-store.ts", "cmd/orchestrate/server.ts", "mods/memory/", "scenarios/kept/verify-machine.ts"],
+  always: false,
+  server: true,
+  skills: [ORCHESTRATE_SKILL],
+  limitMinutes: 16,
+  run: Effect.gen(function* () {
+    const m = yield* machineOf("stepkill")
+    const knobs = yield* m.server.knobs
+    const store = yield* storeOf(m.server.home)
+    const kept: Array<boolean> = []
+    const timings: Array<number> = []
+    const rounds = Effect.gen(function* () {
+      for (const n of Arr.range(1, 20)) {
+        const tree = yield* stepTree(m, `kill${n}`)
+        yield* m.server.kill("KILL")
+        timings.push((yield* Clock.currentTimeMillis) - tree.started)
+        const before = yield* passCount(m)
+        const old = (yield* Clock.currentTimeMillis) - 40 * DAY_MS
+        yield* m.server.restart({ ...retentionOn(knobs), cold: true }, Effect.asVoid(age(store, [tree.root, tree.child], old)))
+        yield* passesAfter(m, before, 10)
+        const there = yield* Effect.all([exists(m.server, tree.root), exists(m.server, tree.child)])
+        kept.push(there.every(Boolean))
+        // The project open again, retention off, for the next step.
+        yield* m.server.restart(knobs)
+      }
+    })
+    yield* rounds.pipe(Effect.ensuring(Effect.ignore(m.server.restart(knobs))))
+    return outcomeOf([
+      [
+        kept.length === 20 && kept.every(Boolean),
+        `a step tree killed right after its start, aged and passed over ten times by a cold start, stayed in ${kept.filter(Boolean).length} of ${kept.length} rounds (from the step's start to the kill: ${Math.min(...timings)}–${Math.max(...timings)} ms)`,
+      ],
+    ])
+  }),
+}
+
+/**
+ * F7: a start with the ledger broken (`fault`) after a healthy run's entry: an old step tree and an old plain tree stay
+ * through its passes, ten times, for no entry of an earlier run vouches for them while this run's ledger does not read.
+ */
+const retentionFault = (kind: "missing" | "old" | "unreadable"): Scenario => ({
+  name: `retention-fault-${kind}`,
+  covers: ["mods/orchestrate/retention-index.ts", "mods/orchestrate/process/ledger-store.ts", "cmd/orchestrate/server.ts", "mods/memory/", "scenarios/kept/verify-machine.ts"],
+  always: false,
+  server: true,
+  skills: [ORCHESTRATE_SKILL],
+  limitMinutes: 12,
+  run: Effect.gen(function* () {
+    const m = yield* machineOf(`fault-${kind}`)
+    const knobs = yield* m.server.knobs
+    const fs = yield* FileSystem.FileSystem
+    const store = yield* storeOf(m.server.home)
+    const ledgerStore = ledgerStoreIn(m.server.ledgerDir)
+    const storeTo = (mode: number) => Effect.forEach([ledgerStore, `${ledgerStore}-shm`, `${ledgerStore}-wal`], (file) => Effect.ignore(fs.chmod(file, mode)), { discard: true })
+    const faulty: Knobs = Match.value(kind).pipe(
+      Match.when("missing", () => ({ ...retentionOn(knobs), ledger: "missing" as const })),
+      Match.when("old", () => ({ ...retentionOn(knobs), ledger: "old" as const })),
+      Match.orElse(() => retentionOn(knobs)),
+    )
+    const broken = Bool.match(kind === "unreadable", { onTrue: () => storeTo(0o000), onFalse: () => Effect.void })
+    const rounds: Array<string> = []
+    const run = Effect.gen(function* () {
+      const tree = yield* stepTree(m, `fault${kind}`)
+      const plain = yield* session(m.server)
+      yield* prompt(m.server, plain, "verify: say PLAIN_SAID")
+      yield* until(context(m.server, plain), (text) => text.includes("PLAIN_SAID"), 60_000)
+      const old = (yield* Clock.currentTimeMillis) - 40 * DAY_MS
+      yield* m.server.restart(knobs, Effect.asVoid(age(store, [tree.root, tree.child, plain], old)))
+      for (const n of Arr.range(1, 10)) {
+        // A healthy run first, retention off: its entry vouches for the plain tree (the dry run would remove it).
+        const asker = yield* session(m.server)
+        m.marks.n += 1
+        const mark = `DRY${m.marks.n}`
+        const healthy = yield* until(
+          Effect.map(cell(m.server, asker, printed(mark, "tools.sessions_retention({}).then((r) => JSON.stringify(r))"), mark), (said) => Option.getOrElse(said, () => "")),
+          (said) => said.includes("Would remove now: 1 trees"),
+          60_000,
+        )
+        const before = yield* passCount(m)
+        yield* m.server.restart(faulty, broken)
+        yield* passesAfter(m, before, 5)
+        const there = yield* Effect.all([exists(m.server, tree.root), exists(m.server, tree.child), exists(m.server, plain)])
+        const rows = linesOf(yield* m.server.logs).slice(before)
+        rounds.push(`${n}: healthy entry ${healthy.held}, present ${there.join("/")}, removed ${rows.map((row) => row[0]).join(",")}`)
+        yield* storeTo(0o644)
+        yield* m.server.restart(knobs)
+      }
+    })
+    yield* run.pipe(Effect.ensuring(Effect.ignore(storeTo(0o644).pipe(Effect.andThen(m.server.restart(knobs))))))
+    return outcomeOf([
+      [
+        rounds.length === 10 && rounds.every((round) => round.includes("present true/true/true") && round.includes("healthy entry true")),
+        `ten starts with the ledger ${kind} after a healthy run's entry: nothing removed before the ledger reads (${rounds.join("; ")})`,
+      ],
+    ])
+  }),
+})
+export const retentionFaultMissing = retentionFault("missing")
+export const retentionFaultOld = retentionFault("old")
+export const retentionFaultUnreadable = retentionFault("unreadable")
+
+/**
+ * A checkout with no origin remote is in no ledger project: a step started there is not recorded, so retention keeps
+ * every tree of it, counted no-project: the step tree and a plain one, both 40 days old, stay through ten passes.
+ */
+export const retentionNoOrigin: Scenario = {
+  name: "retention-no-origin",
+  covers: ["mods/orchestrate/retention-index.ts", "cmd/orchestrate/server.ts", "mods/memory/", "scenarios/kept/verify-machine.ts"],
+  always: false,
+  server: true,
+  skills: [ORCHESTRATE_SKILL],
+  limitMinutes: 6,
+  run: Effect.gen(function* () {
+    const m = yield* machineOf("noorigin")
+    const knobs = yield* m.server.knobs
+    const store = yield* storeOf(m.server.home)
+    const loose = `${m.server.project}-loose`
+    yield* Effect.orDie(Effect.flatMap(FileSystem.FileSystem, (fs) => fs.makeDirectory(loose, { recursive: true })))
+    yield* m.git(loose, ["init", "-q"])
+    const rootIn = Effect.map(m.server.post("/api/session", { agent: "orchestrator", location: { directory: loose } }), (text) => Option.getOrElse(Option.map(Option.fromNullishOr(/"id":"(ses_[^"]+)"/.exec(text)), (match) => match[1] ?? ""), () => ""))
+    const root = yield* rootIn
+    const spec = { agent: "implementor", model: "sim/sim-model", description: "implementor loose r1", prompt: "verify: say implementor loose r1: ready", background: true }
+    const child = Option.getOrElse(yield* cell(m.server, root, printed("LOOSE", `tools.subagent(${quote(spec)}).then((h) => h.sessionID)`), "LOOSE", 120_000), () => "")
+    yield* idleOf(m, child)
+    yield* idleOf(m, root)
+    const plain = yield* rootIn
+    const old = (yield* Clock.currentTimeMillis) - 40 * DAY_MS
+    const before = yield* passCount(m)
+    const checks = Effect.gen(function* () {
+      yield* m.server.restart(retentionOn(knobs), Effect.asVoid(age(store, [root, child, plain], old)))
+      yield* passesAfter(m, before, 10)
+      const there = yield* Effect.all([exists(m.server, root), exists(m.server, child), exists(m.server, plain)])
+      const rows = linesOf(yield* m.server.logs).slice(before)
+      return [
+        [child.startsWith("ses_") && there.every(Boolean), `in a checkout with no origin, the step tree and a plain tree stayed through ten passes (root, child, plain: ${there.join(", ")})`] as const,
+        [rows.some((row) => (row[6] ?? 0) >= 2), `the pass lines count them no-project (${rows.map((row) => row[6]).join(",")})`] as const,
+      ]
+    })
+    const found = yield* checks.pipe(Effect.ensuring(Effect.ignore(m.server.restart(knobs))))
+    return outcomeOf(found)
+  }),
+}
+
+/** F8: with the ledger missing, five status calls of one root say lost work could not be read once. */
+export const ledgerLostOnce: Scenario = {
+  name: "ledger-lost-once",
+  covers: ["mods/orchestrate/ledger-notice.ts", "cmd/orchestrate/server.ts", "scenarios/kept/verify-machine.ts"],
+  always: false,
+  server: true,
+  skills: [ORCHESTRATE_SKILL],
+  run: Effect.gen(function* () {
+    const m = yield* machineOf("lostonce")
+    const knobs = yield* m.server.knobs
+    const said = Effect.gen(function* () {
+      yield* m.server.restart({ ...knobs, ledger: "missing" })
+      const lines: Array<number> = []
+      for (const _ of Arr.range(1, 5)) lines.push((yield* orch(m, { action: "status" })).split("\n").filter((line) => line.startsWith("Lost work: not read")).length)
+      return lines
+    })
+    const lines = yield* said.pipe(Effect.ensuring(Effect.ignore(m.server.restart(knobs))))
+    return outcomeOf([[lines.join(",") === "1,0,0,0,0", `five status calls of one root with the ledger missing say "Lost work: not read" once ([${lines.join(",")}])`]])
   }),
 }

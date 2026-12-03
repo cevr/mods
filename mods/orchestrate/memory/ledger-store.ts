@@ -3,7 +3,7 @@
 // session's fields merged by rev, a unit opened once, planned, receipted, accepted only on a passing receipt of each
 // kind it requires at the head, and seen landed. A refused write is logged and dropped, as the process's is.
 import { Array as Arr, Clock, DateTime, Effect, Layer, Match, Option, Order, Ref, Schema } from "effect"
-import { ALREADY, callOf, type LedgerWrite, passes, Refusal, refusalLine, type SessionFields, type SessionRow, type UnitRow } from "../ledger-store.ts"
+import { ALREADY, callOf, type LedgerWrite, passes, Refusal, refusalLine, type SessionFields, type SessionRow, stepRootsIn, type UnitRow } from "../ledger-store.ts"
 import { LedgerStore } from "../service.ts"
 
 type Field = Exclude<keyof SessionFields, "harness">
@@ -177,6 +177,7 @@ const storeOn = (state: Memory) => {
     down: Effect.succeedNone,
     costs: Effect.succeed(""),
     hostSessions: (filter) => Effect.map(Ref.get(state), (now) => [...now.sessions].flatMap(([id, kept]) => Option.toArray(Option.liftPredicate(rowOf(id, kept), (row) => passes(filter, row)))).toSorted(byStart)),
+    stepRoots: Effect.map(Ref.get(state), (now) => stepRootsIn([...now.sessions].map(([id, kept]) => rowOf(id, kept)))),
     lead: Effect.void,
   })
 }
