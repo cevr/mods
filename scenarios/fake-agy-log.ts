@@ -8,6 +8,8 @@ export const FakeAgyLine = Schema.Struct({
   tokens: Schema.optionalKey(Schema.Literals(["file", "keychain"])),
   setModel: Schema.optionalKey(Schema.String),
   load: Schema.optionalKey(Schema.String),
+  /** The process's id, so a test can look for the process itself. */
+  pid: Schema.optionalKey(Schema.Number),
 })
 export type FakeAgyLine = typeof FakeAgyLine.Type
 

@@ -277,6 +277,9 @@ const healthy: Reading = { configured: [POOL], listed: [{ path: Option.some(POOL
 const failedPool: Reading = { ...healthy, listed: [{ path: Option.some(POOL), failed: Option.some("Cannot find package '@dotfiles/opencode-status'") }], accounts: Option.none() }
 /** The workbox after its 12:10Z restart on 2026-11-12: every plugin runs, the pool lists OpenAI only, the models are Anthropic's. */
 const noAnthropic: Reading = { ...healthy, accounts: Option.some(1), logins: ["openai", "opencode-go"] }
+/** No provider login at all on the host: the pool answers with no account, and no credential is stored. */
+const signedOut: Reading = { ...healthy, accounts: Option.some(0), logins: [] }
+const NO_LOGIN = "no provider login on this host: sign in or carry the logins"
 const LOST = "login: no anthropic login after the restart, which had one before it: the pool lists no anthropic account and no credential is stored"
 /** Readings enough to outlast the health deadline. */
 const throughDeadline = (reading: Reading) => Array.from({ length: Duration.toMillis(HEALTH_DEADLINE) / Duration.toMillis(HEALTH_POLL) + 1 }, () => reading)
@@ -683,6 +686,39 @@ describe("the handoff on its seams", () => {
       Effect.gen(function* () {
         expect(yield* handOff).toBe("proven")
         expect(host.lines).toContain("handoff: the logins before the restart do not read (list the integrations exited 1); a missing login is reported, not rolled back")
+      }),
+    )
+  })
+
+  test("a host with no provider login at all says exactly that, and the build is proven, never rolled back for it", () => {
+    const host = world({ record: stagedTarget(), before: Option.some([]), readings: throughDeadline(signedOut) })
+    return run(
+      host,
+      Effect.gen(function* () {
+        expect(yield* handOff).toBe("proven")
+        expect(host.calls).toEqual([INSTALL, "restart", `record ${NEW.version} good ${NEW.version}`, `notice ${NO_LOGIN}`, `prune ${NEW.version} under the mark`, "commands"])
+        expect(host.lines).toContain(`handoff (first): ${NO_LOGIN}`)
+      }),
+    )
+  })
+
+  test("with logins present nothing changes: a pool that answers with none at first is read again until its accounts come", () => {
+    const host = world({ record: stagedTarget(), before: Option.some([]), readings: [signedOut, signedOut, healthy] })
+    return run(
+      host,
+      Effect.gen(function* () {
+        expect(yield* handOff).toBe("proven")
+        expect(host.calls).toEqual([INSTALL, "restart", `record ${NEW.version} good ${NEW.version}`, "notice cleared", `prune ${NEW.version} under the mark`, "commands"])
+      }),
+    )
+  })
+
+  test("a restart that loses every login the host had before rolls back, as a pool with no accounts did", () => {
+    const host = world({ record: stagedTarget(), before: Option.some(["anthropic"]), readings: [...throughDeadline(signedOut), healthy] })
+    return run(
+      host,
+      Effect.gen(function* () {
+        expect(yield* handOff).toBe("rolled-back")
       }),
     )
   })

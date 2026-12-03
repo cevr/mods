@@ -1,7 +1,7 @@
 // The acp-agent plugin: agy (Antigravity) as a subagent over ACP
 // (@dotfiles/opencode-acp-agent/model): the external agent "agy" the host's
-// subagent tool starts, where the host offers that seam, and the `acp_agent`
-// tool, whose start runs the same worker. At load it
+// subagent tool starts, a child session like any other's; the plugin offers no
+// tool of its own. On a host without that seam it registers nothing. At load it
 // writes the worker's agy home (its agent, prompt and one tool server, the
 // bridge beside this file) and serves the spool the bridge hands cell calls
 // through. Every worker runs in the plugin's scope: the server's stop ends
@@ -26,7 +26,6 @@ import { type AgyCli, type Agents, type Cells, type EvenPace, Groups, type Login
 import * as FilesystemLogins from "@dotfiles/opencode-acp-agent/filesystem/logins"
 import * as ProcessCli from "@dotfiles/opencode-acp-agent/process/cli"
 import * as FilesystemUsageShare from "@dotfiles/opencode-acp-agent/filesystem/usage-share"
-import { ACP_AGENT_TOOL, AcpAgentInput, DESCRIPTION, laneOf } from "@dotfiles/opencode-acp-agent/tool"
 import { definitions } from "@dotfiles/opencode-orchestrate/role"
 import { Plugin, Tool } from "@opencode/plugin/effect"
 import { Context, Effect, FileSystem, Layer, Option, Path, Ref, Schema, type Scope, Stream } from "effect"
@@ -92,8 +91,6 @@ type RegisterExternal = (agent: {
   readonly release: (sessionID: string) => Effect.Effect<void>
 }) => Effect.Effect<unknown, never, Scope.Scope>
 
-const text = (value: string) => ({ content: [{ type: "text" as const, text: value }] })
-
 /** The live services: agy over stdio, the kernel, the host's sessions, the pool's RPC and the plugin's storage. */
 export const live = (ctx: Plugin.Context, options: Options, paths: Paths): Layer.Layer<Externals, never, ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Path.Path> => {
   // The worker's agent and tool, written into a login's agy dir each time a worker starts there (a login may be new).
@@ -138,35 +135,6 @@ const decodeAgyStart = Schema.decodeUnknownOption(
   }),
 )
 
-const startOf = (input: AcpAgentInput, parent: string): Effect.Effect<Model.StartInput, Tool.Error> => {
-  const description = Option.fromUndefinedOr(input.description)
-  const prompt = Option.fromUndefinedOr(input.prompt)
-  if (Option.isNone(description) || Option.isNone(prompt))
-    return Effect.fail(new Tool.Error({ message: 'acp_agent({ action: "start" }) needs description and prompt.' }))
-  const cwd = Option.orElse(Option.fromUndefinedOr(input.cwd), () => laneOf(description.value))
-  return Effect.succeed({ parent, description: description.value, prompt: prompt.value, cwd, model: Option.map(Option.fromUndefinedOr(input.model), agyModelOf) })
-}
-
-/** What the tool does with one call. */
-export const act = Effect.fn("AcpAgent.act")(function* (workers: typeof Model.Workers.Service, input: AcpAgentInput, parent: string) {
-  if (input.action === "list") {
-    const rows = yield* workers.list(parent)
-    const usage = yield* workers.lines
-    if (rows.length === 0) return text(["No agy workers in this session.", ...usage].join("\n"))
-    return text([...rows.map((row) => `${row.sessionID}  ${row.state}  ${row.model}  ${row.description}  ${row.note}`), ...usage].join("\n"))
-  }
-  if (input.action === "stop") {
-    const sessionID = Option.fromUndefinedOr(input.sessionID)
-    if (Option.isNone(sessionID)) return yield* new Tool.Error({ message: 'acp_agent({ action: "stop" }) needs sessionID.' })
-    return text(yield* workers.stop(parent, sessionID.value))
-  }
-  const started = yield* workers.start(yield* startOf(input, parent)).pipe(Effect.mapError((failed) => new Tool.Error({ message: failed.message })))
-  return {
-    ...text(started.output),
-    metadata: { sessionID: started.sessionID, status: started.status },
-  }
-})
-
 export const make = <R>(externals: (ctx: Plugin.Context, options: Options, paths: Paths) => Layer.Layer<Externals, never, R>) =>
   Plugin.define({
     id: ACP_AGENT.id,
@@ -185,18 +153,8 @@ export const make = <R>(externals: (ctx: Plugin.Context, options: Options, paths
       // Groups a server that died left running end now, in the background: a load never waits on them.
       yield* Effect.forkScoped(Context.get(services, Groups).reap)
 
-      yield* ctx.tool.transform((editor) => {
-        editor.add({
-          name: ACP_AGENT_TOOL,
-          description: DESCRIPTION,
-          input: AcpAgentInput,
-          options: { codemode: false },
-          execute: (input, context) => act(workers, input, context.sessionID),
-        })
-      })
-
       // The external agent "agy" on a host that offers the seam (ctx.agent.external): the subagent tool starts it, each
-      // turn of its child running here on the same path as an acp_agent start. A host without the seam keeps the tool only.
+      // turn of its child running here. A host without the seam starts no agy worker.
       const seam: { readonly external?: RegisterExternal } = ctx.agent
       // A subagent start of "agy" that names a model: the host's tool knows only its providers' models and would
       // refuse it, so the model is checked here (an unknown one refused with agy's list), taken off the call, and given
@@ -256,7 +214,6 @@ export const make = <R>(externals: (ctx: Plugin.Context, options: Options, paths
             Effect.flatMap(modelOf(turn), (model) =>
               workers.turn({
                 sessionID: turn.sessionID,
-                parent: Option.fromUndefinedOr(turn.parentID),
                 prompt: turn.prompt,
                 text: turn.text,
                 hold: (reason, until) => turn.hold({ reason, until }),

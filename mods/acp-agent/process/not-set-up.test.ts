@@ -1,6 +1,6 @@
 // A host where agy is not set up (the workbox: no agy, or an older one): the workers read agy's
 // /usage through the real command line, find it missing or refusing the plugin's flags, and stay
-// quiet: the report says one line, the panel lists no login, a start is held saying why, and
+// quiet: the report says one line, the panel lists no login, a child's start is held saying why, and
 // nothing is logged however often they are asked. The other contracts are the memory doubles.
 import { describe, expect } from "bun:test"
 import { Context, Duration, Effect, Layer, Logger, Option, Path, Ref, Schedule } from "effect"
@@ -18,7 +18,7 @@ const quiet = (argv: (fake: string) => ReadonlyArray<string>) => {
   const logger = Logger.make(({ message }) => {
     logged.push(String(message))
   })
-  // What was logged while it was asked, before the test ends the held start (whose end is logged once, as every worker's).
+  // What was logged while it was asked.
   return Effect.gen(function* () {
     const path = yield* Path.Path
     const fake = yield* path.fromFileUrl(new URL("../../../scenarios/fake-agy.ts", import.meta.url))
@@ -36,9 +36,8 @@ const quiet = (argv: (fake: string) => ReadonlyArray<string>) => {
     )
     expect(lines).toEqual([NOT_SET_UP])
     expect(yield* workers.accounts).toEqual([])
-    const started = yield* workers.start({ parent: "ses_parent", description: "worker t r1", prompt: "1 + 1", cwd: Option.none(), model: Option.none() })
-    expect(started.status).toBe("latched")
-    expect(started.output).toContain("agy is not set up on this host")
+    // The host's subagent tool asks before it starts a child: held, saying why.
+    expect(Option.map(yield* workers.admit("ses_kid"), (hold) => hold.reason)).toEqual(Option.some(expect.stringContaining("agy is not set up on this host")))
     expect(yield* workers.lines).toEqual([NOT_SET_UP])
       return [...logged]
   }).pipe(Effect.scoped, Effect.provide(Logger.layer([logger])))
@@ -46,7 +45,7 @@ const quiet = (argv: (fake: string) => ReadonlyArray<string>) => {
 
 describe("agy not set up on a host", () => {
   platformTest(
-    "with no agy binary, the report says one line, the panel none, a start is held, and nothing is logged",
+    "with no agy binary, the report says one line, the panel none, a child's start is held, and nothing is logged",
     Effect.map(quiet(() => ["/nonexistent/loop-probe-agy"]), (logged) => expect(logged).toEqual([])),
     hangGuard("process-fixture"),
   )

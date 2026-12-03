@@ -636,9 +636,11 @@ const launchResult = (sessionID: string, answer: Option.Option<OwnerAnswer>, mod
   const observation = Option.map(answer, ({ observation }) => observation)
   const status = Option.getOrElse(Option.map(observation, launchStatus), () => "unknown" as const)
   const phase = Option.getOrElse(Option.map(observation, observedPhase), () => "unknown (no current observation)")
-  const output = `Subagent ${sessionID}: ${phase}. Do not poll or duplicate its work.`
+  // The note the plugin running it left (an agy worker on a login whose usage is not read), first, as a held reason is.
+  const note = Option.flatMap(observation, (observed) => Option.fromUndefinedOr(observed.note))
+  const output = [...Option.toArray(note), `Subagent ${sessionID}: ${phase}. Do not poll or duplicate its work.`].join("\n")
   return {
-    output: { sessionID, status, output, ...tellingOf({ model }),
+    output: { sessionID, status, output, ...tellingOf({ model, ...Option.match(note, { onNone: () => ({}), onSome: (line) => ({ note: line }) }) }),
       ...Option.match(observation, { onNone: () => ({}), onSome: (observation) => ({ observation }) }),
     },
     content: output,
@@ -1445,7 +1447,11 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never>(
                 // The pinned tool says `running` only after it has admitted and started the job.
                 // An owner read that has not seen that start yet does not revoke its receipt.
                 if (witnessed.output.status === "unknown" && output.status === "running") {
-                  return { ...result, metadata: { ...result.metadata, sessionID: child, status: "running" } }
+                  const noted = Option.match(Option.fromUndefinedOr(witnessed.output.note), {
+                    onNone: () => ({}),
+                    onSome: (note) => ({ output: { ...output, note }, content: [note, result.content].filter(Predicate.isString).join("\n") }),
+                  })
+                  return { ...result, ...noted, metadata: { ...result.metadata, sessionID: child, status: "running" } }
                 }
                 return { ...result, ...witnessed }
               }))
@@ -1465,7 +1471,9 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never>(
               return executeOwned(input, context).pipe(
                 Effect.map((result) => ({
                   ...result,
-                  output: isObject(result.output) && typeof result.output.output === "string" ? { ...result.output, output: said(result.output.output), ...tells } : result.output,
+                  output: isObject(result.output) && typeof result.output.output === "string"
+                    ? { ...result.output, output: said(result.output.output), ...tells, ...tellingOf({ note: [tells.note, result.output.note].filter(Predicate.isString).join("\n") }) }
+                    : result.output,
                   content: typeof result.content === "string" ? said(result.content) : result.content,
                 })),
               )

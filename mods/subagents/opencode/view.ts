@@ -229,7 +229,7 @@ const AGY_PROVIDER = "antigravity"
 
 /**
  * The model a session runs on: its latest step's, else the session's. An agy worker (its agent is `agy`, or metadata
- * `agy` for an acp_agent start) on an older host, whose session holds the host's stand-in, shows the model agy reported
+ * `agy`, which the acp-agent mod sets on its first turn) on an older host, whose session holds the host's stand-in, shows the model agy reported
  * (`agyModel`, which the acp-agent mod writes once agy answers), else none (empty).
  */
 const modelOf = (stepped: Transcript["model"], info: ReturnType<Reads["session"]["get"]>): string => {
