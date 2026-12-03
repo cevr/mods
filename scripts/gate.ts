@@ -1,12 +1,12 @@
 // `bun run gate`: the full check, by hand, before a change is pushed.
 //
 // It links the fork's modules (scripts/link-fork.ts), runs lint (oxlint over the whole workspace), the Effect debt
-// ratchet (`scripts/effect-debt.ts --check`), the typecheck of every project and every TLA+ spec (scripts/spec.ts) at once, then every test outside
+// ratchet (`scripts/effect-debt.ts --check`), the timed-wait ratchet (`scripts/no-wait.ts --check`), the typecheck of every project and every TLA+ spec (scripts/spec.ts) at once, then every test outside
 // tests/ (`bun test` over the test roots; the acceptance tests in tests/ are `bun run accept`), then the repo laws.
 // No leg sees ANTHROPIC_BASE_URL, so no test asks a model.
 //
 // `--merge <base>` is a land's merge check (`rift.mergeCheck`): the link, then the legs scripts/merge-check.ts names
-// over the paths changed since <base>: lint, debt and typecheck of what changed, the TLA+ specs it affects (5 s in all),
+// over the paths changed since <base>: lint, debt and typecheck of what changed, the TLA+ specs it affects (5 s in all), the timed-wait ratchet,
 // and only the tests the change affects (`--tests`). No repo law runs there. After the land, scripts/post-land.ts runs `--deep`: every test outside
 // tests/ and every law, where a red is reported, not a block.
 //
@@ -120,6 +120,7 @@ const gate = () =>
     [
       { name: "lint", argv: [oxlint, "--quiet"], note: "" },
       { name: "debt", argv: [bun, "scripts/effect-debt.ts", "--check"], note: "" },
+      { name: "waits", argv: [bun, "scripts/no-wait.ts", "--check"], note: "timed waits in scenarios/ and tests/" },
       { name: "types", argv: [...checkCommand(), "--no-pretty"], note: `${projects().length + 1} projects` },
       { name: "specs", argv: [bun, "scripts/spec.ts", "--all", "--budget", String(SPEC_BUDGET_MS)], note: "every TLA+ spec" },
     ],
@@ -175,7 +176,9 @@ const mergeCheck = (base: string, runner: Runner) =>
       })
       // The TLA+ specs the change affects (scripts/spec.ts): exhaustive, in the same budget as a law.
       const specs = { name: "specs", argv: [bun, "scripts/spec.ts", "--changed", `${base}..HEAD`, "--budget", String(SPEC_BUDGET_MS)], note: "the specs the change affects" }
-      return linked("merge check", runner, [...legs.filter((leg) => leg.name !== "tests"), specs], legs.filter((leg) => leg.name === "tests"))
+      // The timed-wait ratchet (scripts/no-wait.ts): whole-repo, a count per file against its budget, under a second.
+      const waits = { name: "waits", argv: [bun, "scripts/no-wait.ts", "--check"], note: "timed waits in scenarios/ and tests/" }
+      return linked("merge check", runner, [...legs.filter((leg) => leg.name !== "tests"), specs, waits], legs.filter((leg) => leg.name === "tests"))
     }),
   )
 
