@@ -16,7 +16,9 @@ import { age, DAY_MS, exists, linesOf, storeOf } from "./session-retention.ts"
 const A_TREES = 201
 const B_TREES = 10
 const PER_PASS = 5
-const KNOBS = { ...DEFAULT_KNOBS, retention: true, retentionEveryMs: 300, retentionStartQuietMs: 0, retentionTrees: PER_PASS, cold: true }
+// The quiet after a start: the copy in the home (the only location at the start) takes the lease when it ends, as the
+// verifier's service did, and A opens within it.
+const KNOBS = { ...DEFAULT_KNOBS, retention: true, retentionEveryMs: 300, retentionStartQuietMs: 20_000, retentionTrees: PER_PASS, cold: true }
 const COMMIT = 'tools.commitments({ action: "add", source_kind: "bug", source_ref: "plan.md:1", parts: [{ id: "keep-projects-1", title: "retention projects probe commitment" }] }).then((r) => JSON.stringify(r).slice(0, 200), (e) => "ERR " + e.message)'
 const Created = Schema.fromJsonString(Schema.Struct({ data: Schema.Struct({ id: Schema.String }) }))
 
