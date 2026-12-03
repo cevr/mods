@@ -33,7 +33,7 @@
  */
 import { Plugin, Tool } from "@opencode/plugin/effect"
 
-import { Context, Effect, Layer, Option, Schema, Stream } from "effect"
+import { Context, Deferred, Effect, Layer, Option, Schema, Stream } from "effect"
 import { LIMITS } from "@dotfiles/opencode-memory/digest"
 import * as Model from "@dotfiles/opencode-memory/model"
 import {
@@ -174,9 +174,14 @@ export const make = (externals: (ctx: Plugin.Context, options: Options) => Layer
       // Retention ends when the server begins to shut down: its markers' sources close first, and no pass starts after.
       if (options.retention) {
         yield* RetentionWiring.watchStop
-        const shut = ctx.event.subscribe({ types: ["location.shutdown"] }).pipe(Stream.take(1), Stream.runDrain)
+        const shut = yield* Deferred.make<void>()
+        yield* Effect.forkScoped(ctx.event.subscribe({ types: ["location.shutdown"] }).pipe(Stream.take(1), Stream.runDrain, Effect.andThen(Deferred.complete(shut, Effect.void)), Effect.ignoreCause))
         const timing = { everyMs: options.retentionEveryMs, startQuietMs: options.retentionStartQuietMs }
-        yield* Effect.forkScoped(RetentionWiring.loop(settings, timing, retention, Effect.race(RetentionWiring.stopped, shut.pipe(Effect.catchCause(() => Effect.never)))))
+        const closing = {
+          wait: Effect.race(RetentionWiring.stopped, Deferred.await(shut)),
+          now: Effect.zipWith(RetentionWiring.stopTold, Deferred.isDone(shut), (told, done) => told || done),
+        }
+        yield* Effect.forkScoped(RetentionWiring.loop(settings, timing, retention, closing))
       }
 
       // The fork's session search and read, narrowed (./recall.ts): present only while the host's sqlite_fts flag is on.

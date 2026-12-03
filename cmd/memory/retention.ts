@@ -15,6 +15,12 @@ import * as Sweep from "@dotfiles/opencode-memory/sweep"
 type SessionID = Parameters<Plugin.Context["session"]["get"]>[0]["sessionID"]
 type Services = Context.Context<RetentionHost | RetentionLedger>
 
+/** The server closing: `wait` completes when it begins, `now` says whether it has. */
+export interface Closing {
+  readonly wait: Effect.Effect<void>
+  readonly now: Effect.Effect<boolean>
+}
+
 /** A lease outlives this many missed passes before another copy takes over. */
 export const LEASE_PASSES = 3
 
@@ -25,17 +31,20 @@ export const LEASE_PASSES = 3
  * remove is awaited whole) without its line. A tree it removed is in the ledger already (`intend`), and the next
  * server's first pass marks its sessions gone.
  */
-export const loop = (settings: Sweep.Settings, timing: { readonly everyMs: number; readonly startQuietMs: number }, services: Services, closing: Effect.Effect<void>) =>
+export const loop = (settings: Sweep.Settings, timing: { readonly everyMs: number; readonly startQuietMs: number }, services: Services, closing: Closing) =>
   Effect.gen(function* () {
     const holder = `copy-${yield* Random.nextIntBetween(0, 2 ** 31)}`
+    // The line is written only while the server is not closing, checked just before: a pass that ends in the same
+    // moment as the signal (its neighbours' calls fail at once when the teardown starts) never logs after it.
+    const report = (summary: Retention.Summary) => Effect.flatMap(closing.now, (closed) => Effect.when(Effect.logInfo(Retention.summaryLine(summary)), Effect.succeed(!closed)))
     const pass = Sweep.pass(settings, holder).pipe(
-      Effect.flatMap(Option.match({ onNone: () => Effect.void, onSome: (summary) => Effect.logInfo(Retention.summaryLine(summary)) })),
+      Effect.flatMap(Option.match({ onNone: () => Effect.void, onSome: (summary) => Effect.asVoid(report(summary)) })),
       Effect.catchCause((cause) => Effect.logWarning("memory retention: the pass failed", { cause })),
       Effect.provideContext(services),
     )
     // No pass in the quiet after a start (`START_QUIET_MS`), then one each period, until closing.
     const passes = Effect.andThen(Effect.sleep(Duration.millis(timing.startQuietMs)), Effect.forever(Effect.andThen(Effect.sleep(Duration.millis(timing.everyMs)), pass)))
-    return yield* Effect.race(passes, closing)
+    return yield* Effect.race(passes, closing.wait)
   })
 
 /**
@@ -58,6 +67,9 @@ export const watchStop = Effect.sync(() => {
   process.once("SIGTERM", told)
   process.once("SIGINT", told)
 })
+
+/** Whether the process was told to stop. */
+export const stopTold = Effect.sync(() => PROCESS.told)
 
 /** Completes once the process is told to stop: at once when it was told already. */
 export const stopped = Effect.callback<void>((resume) => {
