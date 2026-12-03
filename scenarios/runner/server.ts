@@ -24,6 +24,8 @@ export interface Knobs {
   readonly login: Login
   /** The `orchestrate` binary the ledger's plugins run: the host's (absent), or a path with none (`missing`). */
   readonly ledger?: "present" | "missing"
+  /** The journal of the ledger's kept writes (`ledgerJournal`): absent, the plugins' default beside the scratch store. */
+  readonly ledgerJournal?: string
   /**
    * Whether `agy usage --json` reads (the default), fails as a fetch that cannot reach agy's server does, or hangs (an
    * agy that never answers).
@@ -149,8 +151,10 @@ const agyOptions = (knobs: Knobs, tree: string, bun: string): Record<string, Sch
   )
 
 /** The ledger options of a start: the scratch store under its root, and the binary the knobs name. */
-const ledgerOf = (places: Places, knobs: Knobs): Record<string, Schema.Json> =>
-  ledgerOptions(places.root, Match.value(knobs.ledger).pipe(Match.when("missing", () => MISSING_LEDGER_BINARY), Match.orElse(() => LEDGER_BINARY)))
+const ledgerOf = (places: Places, knobs: Knobs) => ({
+  ...ledgerOptions(places.root, Match.value(knobs.ledger).pipe(Match.when("missing", () => MISSING_LEDGER_BINARY), Match.orElse(() => LEDGER_BINARY))),
+  ...Option.match(Option.fromUndefinedOr(knobs.ledgerJournal), { onNone: () => ({}), onSome: (ledgerJournal) => ({ ledgerJournal }) }),
+})
 
 /** The options a start sets on a plugin, over the tree's own. */
 const overrides = (name: string, places: Places, knobs: Knobs, tree: string, bun: string): Record<string, Schema.Json> =>

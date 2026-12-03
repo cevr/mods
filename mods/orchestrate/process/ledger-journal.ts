@@ -24,6 +24,11 @@ const textOf = (lines: ReadonlyArray<Line>) => lines.map((line) => `${encodeLine
 
 /** How many kept writes the journal holds at most: past it the oldest are dropped (`ledger-store.ts` says how many). */
 export const JOURNAL_CAP = 10_000
+/**
+ * How many lines the file takes before it is written again with only the writes that wait: with at most `JOURNAL_CAP`
+ * kept lines waiting, a long fault keeps the file under `JOURNAL_CAP + COMPACT_AT` lines, whatever it writes.
+ */
+export const COMPACT_AT = 2 * JOURNAL_CAP
 
 /** What a start reads back: the kept writes in order, and how many lines did not read (kept aside in `.bad`). */
 export interface Loaded {
@@ -43,9 +48,11 @@ export interface Journal {
   readonly landed: (ids: ReadonlyArray<string>, dropped: boolean) => Effect.Effect<void>
   /** Nothing waits: the file emptied, so a journal holds lines only while writes do. */
   readonly clear: Effect.Effect<void>
+  /** The file written again whole with only `kept`, through a file beside it, so a kill mid-way leaves one whole file. */
+  readonly rewrite: (kept: ReadonlyArray<Kept>) => Effect.Effect<void>
 }
 
-export const none: Journal = { load: Effect.succeed({ pending: [], bad: 0 }), keep: () => Effect.void, landed: () => Effect.void, clear: Effect.void }
+export const none: Journal = { load: Effect.succeed({ pending: [], bad: 0 }), keep: () => Effect.void, landed: () => Effect.void, clear: Effect.void, rewrite: () => Effect.void }
 
 /** Every kept write in `lines` with no landed line for it after it, in order. */
 export const pendingOf = (lines: ReadonlyArray<Line>): ReadonlyArray<Kept> => {
@@ -83,18 +90,21 @@ export const at = (file: string) =>
     const path = yield* Path.Path
     const append = (target: string, text: string) =>
       fs.makeDirectory(path.dirname(target), { recursive: true }).pipe(Effect.andThen(fs.writeFileString(target, text, { flag: "a" })))
+    const rewrite = (kept: ReadonlyArray<Kept>) => {
+      const next = `${file}.next`
+      return fs.makeDirectory(path.dirname(file), { recursive: true }).pipe(
+        Effect.andThen(fs.writeFileString(next, textOf(kept))),
+        Effect.andThen(fs.rename(next, file)),
+        Effect.ignore,
+      )
+    }
     const journal: Journal = {
+      rewrite,
       load: Effect.gen(function* () {
         const { lines, bad } = readText(yield* fs.readFileString(file).pipe(Effect.orElseSucceed(() => "")))
         const pending = pendingOf(lines)
         yield* Effect.when(append(`${file}.bad`, bad.map((line) => `${line}\n`).join("")).pipe(Effect.ignore), Effect.succeed(bad.length > 0))
-        // Written again with only what waits, through a file beside it, so a kill mid-way leaves one whole file.
-        const next = `${file}.next`
-        yield* fs.makeDirectory(path.dirname(file), { recursive: true }).pipe(
-          Effect.andThen(fs.writeFileString(next, textOf(pending))),
-          Effect.andThen(fs.rename(next, file)),
-          Effect.ignore,
-        )
+        yield* rewrite(pending)
         return { pending, bad: bad.length }
       }),
       keep: (kept) =>

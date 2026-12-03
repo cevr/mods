@@ -540,3 +540,139 @@ export const ledgerMissing: Scenario = {
     return outcomeOf(checks, m.timings.map((line) => `timing ${line}`))
   }),
 }
+
+/**
+ * A kept session start as the plugin's journal holds it (process/ledger-journal.ts `Kept`, JSON): seeds a journal the
+ * next start reads. Written out, not encoded here: the runner's own copy of effect does not encode a number through
+ * `toCodecJson` (it asks for "Infinity" | "-Infinity" | "NaN"), where the plugin's does.
+ */
+const keptLine = (id: string, session: string, cwd: string) =>
+  `{"k":"kept","id":"${id}","cwd":"${cwd}","write":{"_tag":"SessionReport","commandId":"${id}","session":"${session}","rev":1,"fields":{"started":"2026-12-03T10:00:00.000Z"}}}`
+
+/** `n` workers started at once from one cell, each held until `release` is written: their starts' writes come together. */
+const startManyHeld = (m: Machine, n: number, release: string) =>
+  Effect.gen(function* () {
+    const hold = `verify: call kernel ${quote({ code: `while (!(await Bun.file(${quote(release)}).exists())) await Bun.sleep(200); console.log("released")` })}`
+    const specs = Array.from({ length: n }, (_, k) => ({ agent: "implementor", model: "sim/sim-model", description: `implementor many${k} r1`, prompt: `${hold}\nverify: say implementor many${k} r1: ready`, background: true }))
+    m.marks.n += 1
+    const mark = `MANY${m.marks.n}`
+    yield* cell(m.server, m.root, printed(mark, `Promise.all(${quote(specs)}.map((spec) => tools.subagent(spec))).then((handles) => handles.length)`), mark, 180_000)
+  })
+
+/** Waits (up to 60 s) until session `id` is idle: its turn ended, so no next start resumes it as running. */
+const idleOf = (m: Machine, id: string) =>
+  until(m.server.get(`/api/session/${id}`), (text) => Number(/"idle":(\d+)/.exec(text)?.slice(1).join("")) >= Number(/"busy":(\d+)/.exec(text)?.slice(1).join("")), 60_000)
+
+/** The store's files made read only (`0o444`) or writable again, as a fault of the store comes and goes. */
+const storeMode = (m: Machine, to: number) =>
+  Effect.flatMap(FileSystem.FileSystem, (fs) => {
+    const store = ledgerStoreIn(m.server.ledgerDir)
+    return Effect.forEach([store, `${store}-shm`, `${store}-wal`], (file) => Effect.ignore(fs.chmod(file, to)), { discard: true })
+  })
+/** How many of the root's status lines are the ledger's and name `part`. */
+const saidLedger = (text: string, part: string) => text.split("\n").filter((line) => line.startsWith("ledger unavailable: ") && line.includes(part)).length
+const ledgerLines = (text: string) => text.split("\n").filter((line) => line.startsWith("ledger unavailable: ")).join(" / ") || "(no ledger line)"
+
+/**
+ * A journal that cannot be written, as the status a session reads tells it, over the real binary on the scratch store,
+ * the store refusing writes (read only): in both shapes (a directory at its path; its file absent in a read-only
+ * folder) a child's start keeps its write in memory only, and the root's status names the journal and why, once,
+ * whatever the store's own cause.
+ */
+export const ledgerJournalUnwritable: Scenario = {
+  name: "ledger-journal-unwritable",
+  covers: ["mods/orchestrate/process/ledger-store.ts", "mods/orchestrate/process/ledger-journal.ts", "mods/orchestrate/ledger-notice.ts", "cmd/orchestrate/server.ts", "scenarios/kept/verify-machine.ts"],
+  always: false,
+  server: true,
+  skills: [ORCHESTRATE_SKILL],
+  run: Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const m = yield* machineOf("journal")
+    const knobs = yield* m.server.knobs
+    const checks: Array<readonly [boolean, string]> = []
+    const unwritable = [
+      { kind: "a directory at its path", journal: `${m.server.ledgerDir}/journal-dir`, make: fs.makeDirectory(`${m.server.ledgerDir}/journal-dir`, { recursive: true }) },
+      { kind: "a read-only folder, the file absent", journal: `${m.server.ledgerDir}/journal-ro/ledger-journal.jsonl`, make: fs.makeDirectory(`${m.server.ledgerDir}/journal-ro`, { recursive: true }).pipe(Effect.andThen(fs.chmod(`${m.server.ledgerDir}/journal-ro`, 0o555))) },
+    ]
+    const cases = Effect.gen(function* () {
+      for (const [n, each] of unwritable.entries()) {
+        yield* Effect.orDie(each.make)
+        yield* m.server.restart({ ...knobs, ledgerJournal: each.journal })
+        yield* storeMode(m, 0o444)
+        const tag = `journal-${n}`
+        const child = yield* startHeld(m, "implementor", "sim/sim-model", `implementor journal${n} r1`, releaseFile(m, tag), `implementor journal${n} r1: ready`)
+        const first = yield* orch(m, { action: "status" })
+        const second = yield* orch(m, { action: "status" })
+        const clause = `; its journal ${each.journal} cannot be written: `
+        checks.push([
+          saidLedger(first, clause) === 1 && saidLedger(second, clause) === 0,
+          `journal unwritable (${each.kind}): the root's status names it once (first status: ${saidLedger(first, clause)} line(s), the next: ${saidLedger(second, clause)}): ${ledgerLines(first)}`,
+        ])
+        yield* release(m, tag)
+        yield* idleOf(m, child)
+        yield* storeMode(m, 0o644)
+      }
+    })
+    yield* cases.pipe(Effect.ensuring(Effect.ignore(storeMode(m, 0o644).pipe(Effect.andThen(m.server.restart(knobs))))))
+    return outcomeOf(checks, m.timings.map((line) => `timing ${line}`))
+  }),
+}
+
+/**
+ * A start that reads back a journal past the cap (`seeds` kept writes), as the root's status and the server's log tell
+ * it, the store refusing writes until the status is read: one line at the first drop, the status's cap clause once
+ * while drops happen, and once the store takes writes again one count line naming exactly the writes dropped.
+ */
+const ledgerJournalCap = (seeds: number): Scenario => ({
+  name: `ledger-journal-cap-${seeds}`,
+  covers: ["mods/orchestrate/process/ledger-store.ts", "mods/orchestrate/process/ledger-journal.ts", "mods/orchestrate/ledger-notice.ts", "cmd/orchestrate/server.ts", "scenarios/kept/verify-machine.ts"],
+  always: false,
+  server: true,
+  skills: [ORCHESTRATE_SKILL],
+  run: Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const m = yield* machineOf("journal")
+    const knobs = yield* m.server.knobs
+    const checks: Array<readonly [boolean, string]> = []
+    const logLines = (pattern: RegExp) => Effect.map(m.server.logs, (text) => text.split("\n").filter((line) => pattern.test(line)))
+    const cap = Effect.gen(function* () {
+      const journal = `${m.server.ledgerDir}/journal-${seeds}.jsonl`
+      const lines = Array.from({ length: seeds }, (_, n) => keptLine(`session:ses_seed${seeds}_${n}:1:seed`, `ses_seed${seeds}_${n}`, m.server.project))
+      yield* Effect.orDie(fs.writeFileString(journal, `${lines.join("\n")}\n`))
+      const firstBefore = (yield* logLines(/past the journal's cap of 10000: the oldest are dropped/)).length
+      const countBefore = (yield* logLines(/kept ledger writes were dropped, the oldest past/)).length
+      yield* storeMode(m, 0o444)
+      yield* m.server.restart({ ...knobs, ledgerJournal: journal })
+      // Many writes at once past the cap: each write dropped (and counted) once, however they interleave.
+      yield* startManyHeld(m, 12, releaseFile(m, `many-${seeds}`))
+      const first = yield* orch(m, { action: "status" })
+      const second = yield* orch(m, { action: "status" })
+      const clause = "; the oldest kept writes are dropped past the journal's cap of 10000"
+      // The writes this start kept past the seeds: each one more over the cap.
+      const text = yield* fs.readFileString(journal).pipe(Effect.orElseSucceed(() => ""))
+      const extra = new Set([...text.matchAll(/"k":"kept","id":"([^"]+)"/g)].flatMap((match) => match.slice(1)).filter((id) => !id.includes(`ses_seed${seeds}_`))).size
+      yield* storeMode(m, 0o644)
+      yield* release(m, `many-${seeds}`)
+      const counted = yield* until(logLines(/kept ledger writes were dropped, the oldest past/), (found) => found.length > countBefore, 120_000)
+      const firsts = (yield* logLines(/past the journal's cap of 10000: the oldest are dropped/)).length - firstBefore
+      const total = counted.value.slice(countBefore).map((line) => Number(/(\d+) kept ledger writes were dropped/.exec(line)?.slice(1).join("")))
+      // The writes dropped: the distinct ids the journal marks dropped (it is not written again whole below 20 000 lines).
+      const marked = yield* fs.readFileString(journal).pipe(Effect.orElseSucceed(() => ""))
+      const expected = new Set([...marked.matchAll(/"k":"landed","id":"([^"]+)","dropped":true/g)].flatMap((match) => match.slice(1))).size
+      checks.push([
+        firsts === 1 && total.length === 1 && total[0] === expected && expected >= seeds + extra - 10_000,
+        `a start reading ${seeds} kept writes (${extra} kept after): one first-drop line (${firsts}) and one count of exactly the ${expected} writes the journal marks dropped (at least ${seeds + extra - 10_000}): [${total.join(", ")}]`,
+      ])
+      checks.push([
+        saidLedger(first, clause) === 1 && saidLedger(second, clause) === 0,
+        `past the cap (${seeds}): the root's status gives the cap clause once (first: ${saidLedger(first, clause)}, next: ${saidLedger(second, clause)}): ${ledgerLines(first)}`,
+      ])
+    })
+    yield* cap.pipe(Effect.ensuring(Effect.ignore(storeMode(m, 0o644).pipe(Effect.andThen(m.server.restart(knobs))))))
+    return outcomeOf(checks, m.timings.map((line) => `timing ${line}`))
+  }),
+})
+
+/** A start reading 11 005 kept writes (1 005 and more over), and one reading 12 000 (2 000 and more). */
+export const ledgerJournalCap11005 = ledgerJournalCap(11_005)
+export const ledgerJournalCap12000 = ledgerJournalCap(12_000)

@@ -42,6 +42,8 @@ export class LedgerStore extends Context.Service<
     readonly sessions: (filter: SessionFilter) => Effect.Effect<ReadonlyArray<SessionRow>, LedgerUnavailable>
     readonly units: (repo: string) => Effect.Effect<ReadonlyArray<UnitRow>, LedgerUnavailable>
     readonly down: Effect.Effect<Option.Option<string>>
+    /** What the ledger being down costs the kept writes, a clause for any reason it is down (`; …`), else "". */
+    readonly costs: Effect.Effect<string>
     /** Every project's sessions on the store (the host-wide reconcile's read), made as this checkout. */
     readonly hostSessions: (filter: SessionFilter) => Effect.Effect<ReadonlyArray<SessionRow>, LedgerUnavailable>
     /** This caller leads the host-wide reconcile for the store, for its scope: waits while another caller leads. */
