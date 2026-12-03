@@ -78,8 +78,8 @@ clean host with no logins yet, the first install is, in order: clone the fork
 (`OPENCODE_DEV`) and run `bun install --frozen-lockfile` in it (daily
 refuses a fork with no `node_modules`, `scripts/fork.ts`, and leaves the
 fork's install to the owner of that checkout rather than run it unasked); then
-`bun run daily -- --stage-only`; then `bun cmd/pool/signin.ts <label>` once
-for each Claude account (a store that holds none says so and names this
+`bun run daily -- --stage-only`; then `bun cmd/pool/signin.ts <label> --email
+<address>` once for each Claude account (a store that holds none says so and names this
 command); then `bun run daily -- --skip-build`, whose handoff proves the
 build. `--stage-only` makes the tree, the build, the launcher and the settings, then no restart,
 no health check and no provider or login request. Its only requests are
@@ -1653,9 +1653,14 @@ The model, in the domain files at `mods/pool`'s root:
   now, spaces trades from one store three seconds apart, and gives the
   usage sweep a read that never refreshes (`peek`). A login whose refresh
   token was refused is signed in again with `bun opencode/cmd/pool/signin.ts
-  [label]` (from the dotfiles checkout, on each host; no gent): it lists the
-  accounts that need it by email and writes each new sign-in through the
-  store.
+  [label [--email <address>]]` (from the dotfiles checkout, on each host; no
+  gent): it lists the accounts that need it by email and writes each new
+  sign-in through the store. Each login is tied to its email: a label is
+  signed in as the account `--email` names, else the one it records, never
+  blind; a grant naming another account or none writes nothing, and so does
+  one for an account another label holds (one account, one label). The
+  listing marks a label whose email is not recorded, to be signed in again
+  with `--email`: the store cannot learn it from a read it already makes.
 
 The aggregate stores folded state, not events: no one reads its history.
 The ledger keeps its holds, readings and session caches under

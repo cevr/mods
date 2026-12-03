@@ -510,7 +510,7 @@ describe("a first sign-in on a new host", () => {
         const source = new StoreSource({ dir, tokenURL: "http://token.invalid/v1/oauth/token", now: () => 1_800_000_000_000 })
         yield* source.signInEffect("alpha", {
           access: token("access"), refresh: token("refresh"), expires: 1_800_000_000_000 + HOUR,
-          accountId: Option.none(), email: Option.some("alpha@example.test"), signedInAt: 1_800_000_000_000,
+          accountId: Option.none(), email: Option.some("alpha@example.test"), signedInAt: 1_800_000_000_000, named: Option.some("alpha@example.test"),
         })
         expect(mode(join(dir, ".slots/anthropic/alpha"))).toBe(0o600)
         expect(mode(join(dir, ".slots/anthropic"))).toBe(0o700)

@@ -196,6 +196,20 @@ export class StoreWrongAccount extends Schema.TaggedError<StoreWrongAccount>()("
   signedIn: Schema.String,
 }) {}
 
+/**
+ * A sign-in the store will not write, so an account is never put under a label blind or under two labels:
+ * `unnamed`, the label records no email and the owner named none; `named-other`, the owner named another email
+ * than the one the label records; `no-email`, the grant named no account though one was expected; `taken`, the
+ * grant's account is held by another label (`holder`).
+ */
+export class StoreEmailRefused extends Schema.TaggedError<StoreEmailRefused>()("StoreEmailRefused", {
+  kind: Schema.Literals(["unnamed", "named-other", "no-email", "taken"]),
+  label: Schema.String,
+  email: Schema.optional(Schema.String),
+  recorded: Schema.optional(Schema.String),
+  holder: Schema.optional(Schema.String),
+}) {}
+
 /** A store account as a sign-in shows it: its label, the email its sign-in named, its stamps and refusal; never a token. */
 export interface StoreAccount {
   readonly label: string
@@ -215,6 +229,8 @@ export interface StoreSignIn {
   readonly email: Option.Option<string>
   /** When it signed in (epoch ms): the slot's `signedInAt`. */
   readonly signedInAt: number
+  /** The account the owner named for the label (`--email`); none leans on the email the label recorded. */
+  readonly named: Option.Option<string>
 }
 
 /** The metadata of an account the store holds the tokens of, as gent writes it. */
@@ -885,10 +901,12 @@ export class SlotStoreSource {
    * Write a new sign-in to `label` under the store's lock, in the store's format: its tokens, the account the grant
    * named, the label's metadata (an owner, and the grant's email) and `signedInAt`. A running server reads it at its
    * next request, and the label's refusal no longer stands (the file holds another refresh token). When the label
-   * already names an email and the grant names another, nothing is written: `StoreWrongAccount`. A label that holds
+   * expects an email (the one the owner named, else the one it records) and the grant names another, nothing is
+   * written: `StoreWrongAccount`; a label signed in blind, a grant naming no account, or an account another label
+   * holds writes nothing either: `StoreEmailRefused`. A label that holds
    * a login the store does not own (Claude Code's) is left alone.
    */
-  signInEffect(label: string, login: StoreSignIn): Effect.Effect<void, StoreCredentialError | StoreUnreadable | StoreWrongAccount> {
+  signInEffect(label: string, login: StoreSignIn): Effect.Effect<void, StoreCredentialError | StoreUnreadable | StoreWrongAccount | StoreEmailRefused> {
     return serialized(
       this.state,
       this.locked(
@@ -902,11 +920,14 @@ export class SlotStoreSource {
             ),
           )
           const known = Option.flatMap(prior, emailOf)
-          const wrong = Option.filter(
-            Option.zipWith(known, login.email, (expected, signedIn) => ({ expected, signedIn })),
-            ({ expected, signedIn }) => !sameEmail(expected, signedIn),
-          )
-          if (Option.isSome(wrong)) return yield* new StoreWrongAccount({ label, ...wrong.value })
+          const clash = Option.filter(Option.zipWith(known, login.named, (recorded, email) => ({ recorded, email })), ({ recorded, email }) => !sameEmail(recorded, email))
+          if (Option.isSome(clash)) return yield* new StoreEmailRefused({ kind: "named-other", label, ...clash.value })
+          const expected = Option.orElse(login.named, () => known)
+          if (Option.isNone(expected)) return yield* new StoreEmailRefused({ kind: "unnamed", label })
+          if (Option.isNone(login.email)) return yield* new StoreEmailRefused({ kind: "no-email", label, email: expected.value })
+          if (!sameEmail(expected.value, login.email.value)) return yield* new StoreWrongAccount({ label, expected: expected.value, signedIn: login.email.value })
+          const holder = yield* this.holderOf(login.email.value, label)
+          if (Option.isSome(holder)) return yield* new StoreEmailRefused({ kind: "taken", label, email: login.email.value, holder: holder.value })
           const kept = Option.getOrElse(Option.flatMap(prior, (stored) => Option.fromNullishOr(stored.metadata)), () => STORE_OWNED)
           const metadata = Option.match(login.email, { onNone: () => kept, onSome: (email) => ({ ...kept, email }) })
           const content = encodeSignIn(SignInSlot.make({
@@ -957,6 +978,20 @@ export class SlotStoreSource {
   }
 
   /** The label's sign-in, `null` when the label holds none, `undefined` when its file does not decode. */
+  /** The other label, if one, whose sign-in records `email`: the store holds one account under one label. */
+  private holderOf(email: string, label: string): Effect.Effect<Option.Option<string>, StoreUnreadable> {
+    return Effect.gen({ self: this }, function* (this: SlotStoreSource) {
+      const names = yield* this.files.names(this.slots).pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []))
+      for (const name of [...names].sort()) {
+        const other = Option.filter(Option.fromNullishOr(this.decodeName(name)), (each) => !name.startsWith(".") && each !== label && SLOT.test(each))
+        if (Option.isNone(other)) continue
+        const recorded = Option.flatMap(Option.filter(Option.fromNullishOr(yield* this.read(other.value)), isStoreOwned), emailOf)
+        if (Option.exists(recorded, (held) => sameEmail(held, email))) return other
+      }
+      return Option.none<string>()
+    })
+  }
+
   private read(label: string): Effect.Effect<Stored, StoreUnreadable> {
     const path = this.file(label)
     return this.files.read(path).pipe(

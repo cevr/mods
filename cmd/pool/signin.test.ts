@@ -14,7 +14,7 @@ import { TestClock } from "effect/testing"
 import { it } from "effect-bun-test"
 import { decodeStoredOAuth, StoreCredentialError, StoreSource, storeProcess } from "@dotfiles/opencode-pool/store/store"
 import { hangGuard } from "../../tests/hang-guard.ts"
-import { type Endpoint, type Prompter, run } from "./signin.ts"
+import { argsOf, type Endpoint, type Prompter, run } from "./signin.ts"
 
 const NOW = 1_800_000_000_000
 const HOUR = 3_600_000
@@ -62,7 +62,8 @@ const fake = Effect.fn("fake")(function* () {
     const sent = decodeExchange(body)
     secrets.push(sent.code_verifier)
     if (sent.code !== "good-code") return refused("Invalid authorization code")
-    return grant(Option.some(grantEmail.current))
+    // An empty grantEmail grants a login that names no account.
+    return grant(Option.filter(Option.some(grantEmail.current), (email) => email !== ""))
   }
   const server = yield* BunHttpServer.make({ hostname: "127.0.0.1", port: 0 })
   yield* server.serve(
@@ -216,8 +217,116 @@ it.scoped.layer(Platform)("on a store that holds no account, a bare run says to 
     const dir = path.join(yield* fs.makeTempDirectoryScoped({ prefix: "pool-signin-empty-" }), "pool-auth")
     const { prompter, said } = yield* owner([])
     expect(yield* run(new StoreSource({ dir, tokenURL: endpoint.endpoint.tokenURL, process: storeProcess() }), Option.none(), prompter, endpoint.endpoint)).toBe(0)
-    expect(yield* said).toEqual(["This store holds no account: name one, bun cmd/pool/signin.ts <label>"])
+    expect(yield* said).toEqual(["This store holds no account: name one, bun cmd/pool/signin.ts <label> --email <address>"])
     expect(endpoint.calls()).toBe(0)
+  }))
+
+// Logins are tied to emails: a label is never signed in blind, a grant must name the account the label is for, and
+// one account lives under one label.
+
+/** A clean store (no account yet), and its slot files. */
+const cleanStore = Effect.fn("cleanStore")(function* (endpoint: Fake) {
+  const fs = yield* FileSystem.FileSystem
+  const path = yield* Path.Path
+  const dir = path.join(yield* fs.makeTempDirectoryScoped({ prefix: "pool-signin-clean-" }), "pool-auth")
+  const open = () => new StoreSource({ dir, tokenURL: endpoint.endpoint.tokenURL, now: () => NOW, process: storeProcess() })
+  const exists = (label: string) => fs.exists(path.join(dir, ".slots", "anthropic", label))
+  return { dir, open, exists }
+})
+
+it.scoped.layer(Platform)("on a clean store, a label with no --email is refused before any sign-in, and nothing is written", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(NOW)
+    const endpoint = yield* fake()
+    const { open, exists } = yield* cleanStore(endpoint)
+    const { prompter, said } = yield* owner(["good-code"])
+    expect(yield* run(open(), Option.some("alpha"), prompter, endpoint.endpoint)).toBe(1)
+    expect(yield* said).toEqual(["Not signed in: alpha records no email. Name its account: bun cmd/pool/signin.ts alpha --email <address>"])
+    expect(endpoint.calls()).toBe(0)
+    expect(yield* exists("alpha")).toBe(false)
+  }))
+
+it.scoped.layer(Platform)("on a clean store, --email signs in only that account: another one is refused and offered again; the named one is written", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(NOW)
+    const endpoint = yield* fake()
+    endpoint.grantEmail.current = "someone-else@example.test"
+    const { open, exists } = yield* cleanStore(endpoint)
+    const { prompter, said } = yield* owner(["good-code"])
+    expect(yield* run(open(), Option.some("alpha"), prompter, endpoint.endpoint, Option.some("alpha@example.test"))).toBe(0)
+    expect(yield* said).toContain("Wrong account: alpha is alpha@example.test, but someone-else@example.test signed in. Nothing was written; sign in as alpha@example.test.")
+    expect(yield* exists("alpha")).toBe(false)
+    endpoint.grantEmail.current = "alpha@example.test"
+    const { prompter: again, said: saidAgain } = yield* owner(["good-code"])
+    expect(yield* run(open(), Option.some("alpha"), again, endpoint.endpoint, Option.some("alpha@example.test"))).toBe(0)
+    expect(yield* saidAgain).toContain("Signed in alpha@example.test (alpha).")
+    expect((yield* open().accounts).map((account) => Option.getOrNull(account.email))).toEqual(["alpha@example.test"])
+  }))
+
+it.scoped.layer(Platform)("a grant that names no account is refused when an email was expected", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(NOW)
+    const endpoint = yield* fake()
+    endpoint.grantEmail.current = ""
+    const { open, exists } = yield* cleanStore(endpoint)
+    const { prompter, said } = yield* owner(["good-code"])
+    expect(yield* run(open(), Option.some("alpha"), prompter, endpoint.endpoint, Option.some("alpha@example.test"))).toBe(1)
+    expect(yield* said).toContain("Not written: the grant named no account, so it cannot be told to be alpha@example.test.")
+    expect(yield* exists("alpha")).toBe(false)
+  }))
+
+it.scoped.layer(Platform)("an account another label holds is refused under a new label, naming the label that holds it", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(NOW)
+    const endpoint = yield* fake()
+    endpoint.grantEmail.current = "beta@example.test"
+    const { open, file } = yield* store(endpoint)
+    const before = yield* file("beta")
+    const { prompter, said } = yield* owner(["good-code"])
+    expect(yield* run(open(), Option.some("gamma"), prompter, endpoint.endpoint, Option.some("Beta@example.test"))).toBe(1)
+    expect(yield* said).toContain("Not written: beta@example.test is already held by the label beta; one account lives under one label. Sign in to beta instead.")
+    expect((yield* open().accounts).map((account) => account.label)).toEqual(["alpha", "beta"])
+    expect(yield* file("beta")).toBe(before)
+  }))
+
+it.scoped.layer(Platform)("--email naming another account than the label records is refused before any sign-in", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(NOW)
+    const endpoint = yield* fake()
+    const { open } = yield* store(endpoint)
+    const calls = endpoint.calls()
+    const { prompter, said } = yield* owner(["good-code"])
+    expect(yield* run(open(), Option.some("beta"), prompter, endpoint.endpoint, Option.some("alpha@example.test"))).toBe(1)
+    expect(yield* said).toEqual(["Not signed in: beta is beta@example.test, not alpha@example.test. Sign alpha@example.test in under another label."])
+    expect(endpoint.calls()).toBe(calls)
+  }))
+
+it.scoped.layer(Platform)("the listing marks a label whose email is not recorded with what to do", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(NOW)
+    const endpoint = yield* fake()
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const { dir, open } = yield* store(endpoint)
+    yield* fs.writeFileString(
+      path.join(dir, ".slots", "anthropic", "gamma"),
+      `{"_tag":"Oauth","type":"oauth","access":"fake-access-gamma","refresh":"fake-refresh-gamma","expires":${NOW + 8 * HOUR},"metadata":{"owner":"gent"},"signedInAt":1}`,
+    )
+    const { prompter: first } = yield* owner(["good-code"])
+    expect(yield* run(open(), Option.none(), first, endpoint.endpoint)).toBe(0)
+    const { prompter, said } = yield* owner([])
+    expect(yield* run(open(), Option.none(), prompter, endpoint.endpoint)).toBe(0)
+    expect(yield* said).toContain(
+      "  gamma  EMAIL NOT RECORDED: sign in again with bun cmd/pool/signin.ts gamma --email <address>  signed in 1970-01-01T00:00:00Z  expires 2027-01-15T16:00:00Z",
+    )
+  }))
+
+it.effect("--email takes an address and a Claude label", () =>
+  Effect.sync(() => {
+    expect(Option.map(argsOf(["alpha", "--email", "alpha@example.test"]), (args) => Option.getOrNull(args.email))).toEqual(Option.some("alpha@example.test"))
+    expect(Option.isNone(argsOf(["--email", "alpha@example.test"]))).toBe(true)
+    expect(Option.isNone(argsOf(["alpha", "--email"]))).toBe(true)
+    expect(Option.isNone(argsOf(["agy:main", "--email", "alpha@example.test"]))).toBe(true)
   }))
 
 // The command itself, as the owner runs it: its standard input an open pipe that never ends, or a pseudo-terminal
@@ -318,7 +427,7 @@ for (const wire of ["pipe", "pty"] satisfies ReadonlyArray<Wire>) {
       const dir = yield* fs.makeTempDirectoryScoped({ prefix: "pool-signin-" })
       const agy = yield* agyIn()
       const ran = yield* runCommand(wire, ["--dir", dir, ...agy.args], () => Option.none())
-      expect(ran.lines).toContain("This store holds no account: name one, bun cmd/pool/signin.ts <label>")
+      expect(ran.lines).toContain("This store holds no account: name one, bun cmd/pool/signin.ts <label> --email <address>")
       expect(ran.lines).toContain("No agy login needs a sign-in.")
       expect(ran.code).toBe(0)
     }), hangGuard("process-fixture"))
@@ -342,7 +451,7 @@ for (const wire of ["pipe", "pty"] satisfies ReadonlyArray<Wire>) {
       const agy = yield* agyIn()
       yield* fs.makeDirectory(agy.home("work"), { mode: 0o700 })
       const ran = yield* runCommand(wire, ["--dir", dir, ...agy.args], agyCode("good-code"))
-      expect(ran.lines).toContain("This store holds no account: name one, bun cmd/pool/signin.ts <label>")
+      expect(ran.lines).toContain("This store holds no account: name one, bun cmd/pool/signin.ts <label> --email <address>")
       expect(ran.lines).toContain("agy logins that need a sign-in (1):")
       expect(ran.lines).toContain("  agy:work")
       expect(ran.lines).toContain("Signed in agy login work.")
