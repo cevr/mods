@@ -73,7 +73,14 @@ release's database, logins and background service; the version change
 restarts that service as ours. A failed stage removes the tree only when its own
 make made it: a tree that stood (the running build's, a good, staged or previous
 one) stays whole. A run on a commit the host already runs, proven and with its
-tree, builds and restarts nothing: it writes the settings and says so. Each
+tree, builds and restarts nothing: it writes the settings and says so. On a
+clean host with no logins yet, `bun run daily -- --stage-only` is the first
+install: the tree, the build, the launcher and the settings, then no restart,
+no health check and no provider request. The first `opencode` starts the
+service; once the host has logins the update (or `bun run daily`) proves the
+build as usual. A health check that finds no provider login at all on a host
+says `no provider login on this host: sign in or carry the logins` and keeps
+the build (`mods/update/health.ts` `SignedOut`). Each
 build's plugins are listed in its own tree's `config/` (below): the Anthropic
 auth plugin (`cmd/anthropic-auth`), the pool (on the Claude logins in
 `~/.local/share/opencode-prime/pool-auth`, the pool's login store, when it
@@ -4544,8 +4551,14 @@ server on loopback (`~/.local/state/opencode/service.json`) for the pool's
 replaces the plugin's registration. report.ts then asks once more a second
 later. Any refusal that remains names the server's RPC error, such as
 `the pool's report answered 400 (rpc.unavailable: …)`. daily configures the
-peers: the Mac reads `bite-workbox`, and the workbox reads
-`cvr@cristians-macbook-pro`.
+peers (`scripts/daily.ts` `FLEET`): the Mac reads `bite-workbox`, and the workbox reads
+`cvr@cristians-macbook-pro`. The Hetzner workbox (`bite-cristian-hel`) is a member
+(mail on its tailnet address, the digest beside the others) whose pool reads no
+peer and is read by none until a human pairs it with the Mac: an unread peer
+withholds every lease grant, so it would cost the reader its resets. With no
+peer to ask for a lease it claims no reset on its own (`resets.auto` false).
+A host name not in `FLEET` gets no peer, mail that listens nowhere and the
+bare digest.
 
 A worker launched on a provider this host does not pace is still reported as
 a start. It is typed `unpaced` and carries no price. A peer that paces that

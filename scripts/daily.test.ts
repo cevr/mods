@@ -13,7 +13,7 @@ import { keptScratch, scratch as scratchDir } from "../tests/scratch.ts"
 import { hostLocks } from "../mods/work/process/landing.ts"
 import { SERVER_PLUGINS } from "../mods/update/trees.ts"
 import { settingsFor } from "../mods/update/process/install.ts"
-import { BUILTIN_BTW_OFF, BUILTIN_AUTOMATION_OFF, digestEntry, DOTFILES, fleetOthersOf, forkOf, forkSteps, hostCli, hostServer, installDotfiles, installedFile, lacksCliDefault, mailEntry, moveFork, orchestrateEntry, peersOf, pluginDir, poolEntry, residentConfig, residentDir, roleLines, roleModels, serverEntries, treeSettings, writeSettings } from "./daily.ts"
+import { BUILTIN_BTW_OFF, BUILTIN_AUTOMATION_OFF, digestEntry, DOTFILES, fleetOthersOf, FLEET, forkOf, forkSteps, hostCli, hostServer, installDotfiles, installedFile, lacksCliDefault, mailEntry, moveFork, orchestrateEntry, peersOf, pluginDir, poolEntry, residentConfig, residentDir, roleLines, roleModels, serverEntries, treeSettings, writeSettings } from "./daily.ts"
 import type { PluginEntry } from "./daily.ts"
 import { NO_FORK } from "./fork.ts"
 import { ATTEMPTS, type CheckResult, exposedTests, HELD_BRANCH, mergeUpstream, syncFork, type Options as UpstreamOptions, unlocked } from "./upstream.ts"
@@ -338,18 +338,20 @@ describe("the pool's fleet", () => {
   })
 
   test("on his hosts the digest's morning is his zone (the workbox is UTC), his own devices read, mark and answer unpaired but for the agent machines, each host naming the other as agent host and as peer; elsewhere the host's zone and the plugin's paired defaults", () => {
-    const his = (agents: ReadonlyArray<string>, name: string, peer: string) => ({ package: `${MODS}/digest`, options: { timezone: "America/Montreal", tailnetRead: "member", tailnetWrite: "member-except-hosts", agentHosts: [...agents, "cristians-macbook-pro-rex"], excludedDevices: ["lenovo-rescue"], name, peers: agents.map((host) => ({ name: peer, host })) } })
+    const his = (others: ReadonlyArray<readonly [string, string]>, name: string) => ({ package: `${MODS}/digest`, options: { timezone: "America/Montreal", tailnetRead: "member", tailnetWrite: "member-except-hosts", agentHosts: [...others.map(([host]) => host), "cristians-macbook-pro-rex"], excludedDevices: ["lenovo-rescue"], name, peers: others.map(([host, peer]) => ({ name: peer, host })) } })
     // Names only, never an address or an ID: each host's device store keys them (cmd/digest/devices.ts), and the
     // installer looks nothing up, so a configure with Tailscale up, down or lying ships the same entry. Every peer is
     // an agent host: its store entry is what finds it (peers.ts).
-    expect(digestEntry(`${MODS}/digest`, { host: "bite-cristian" })).toEqual(his(["cristians-macbook-pro"], "workbox", "macbook"))
-    expect(digestEntry(`${MODS}/digest`, { host: "Cristians-MacBook-Pro.local" })).toEqual(his(["bite-cristian"], "macbook", "workbox"))
+    expect(digestEntry(`${MODS}/digest`, { host: "bite-cristian" })).toEqual(his([["cristians-macbook-pro", "macbook"], ["bite-cristian-hel", "hel"]], "workbox"))
+    expect(digestEntry(`${MODS}/digest`, { host: "Cristians-MacBook-Pro.local" })).toEqual(his([["bite-cristian", "workbox"], ["bite-cristian-hel", "hel"]], "macbook"))
+    expect(digestEntry(`${MODS}/digest`, { host: "bite-cristian-hel" })).toEqual(his([["cristians-macbook-pro", "macbook"], ["bite-cristian", "workbox"]], "hel"))
     expect(digestEntry(`${MODS}/digest`, { host: "ci-runner" })).toBe(`${MODS}/digest`)
   })
 
   test("each host's agent hosts are the other fleet host, by its MagicDNS first label (resolved by the plugin: mods/digest/agenthost.test.ts)", () => {
-    expect(fleetOthersOf("Cristians-MacBook-Pro.local")).toEqual(["bite-cristian"])
-    expect(fleetOthersOf("bite-cristian")).toEqual(["cristians-macbook-pro"])
+    expect(fleetOthersOf("Cristians-MacBook-Pro.local")).toEqual(["bite-cristian", "bite-cristian-hel"])
+    expect(fleetOthersOf("bite-cristian")).toEqual(["cristians-macbook-pro", "bite-cristian-hel"])
+    expect(fleetOthersOf("bite-cristian-hel")).toEqual(["cristians-macbook-pro", "bite-cristian"])
     expect(fleetOthersOf("ci-runner")).toEqual([])
   })
 
@@ -358,7 +360,7 @@ describe("the pool's fleet", () => {
     // The overlay's plugins are serverEntries' list, written whole (writeTree's writeJson); an earlier build's entry does not survive.
     const earlier = { package: "/t/digest", options: { timezone: "America/Montreal", tailnetRead: "paired" } }
     const plugins = serverEntries(facts, (name) => `/t/${name}`)
-    expect(plugins).toContainEqual({ package: "/t/digest", options: { timezone: "America/Montreal", tailnetRead: "member", tailnetWrite: "member-except-hosts", agentHosts: ["cristians-macbook-pro", "cristians-macbook-pro-rex"], excludedDevices: ["lenovo-rescue"], name: "workbox", peers: [{ name: "macbook", host: "cristians-macbook-pro" }] } })
+    expect(plugins).toContainEqual({ package: "/t/digest", options: { timezone: "America/Montreal", tailnetRead: "member", tailnetWrite: "member-except-hosts", agentHosts: ["cristians-macbook-pro", "bite-cristian-hel", "cristians-macbook-pro-rex"], excludedDevices: ["lenovo-rescue"], name: "workbox", peers: [{ name: "macbook", host: "cristians-macbook-pro" }, { name: "hel", host: "bite-cristian-hel" }] } })
     expect(plugins).not.toContainEqual(earlier)
   })
 
@@ -370,6 +372,40 @@ describe("the pool's fleet", () => {
         fleet: { host: "ci-runner", peers: [] },
       },
     })
+  })
+
+  test("the Hetzner workbox joins under its own name: mail on its tailnet address, the digest naming it hel beside the others; its pool reads no peer and none reads it until a human pairs them, so it claims no reset on its own (it could ask no peer for the lease)", () => {
+    expect(mailEntry(`${MODS}/mail`, { host: "bite-cristian-hel", tailscale: "100.64.0.3" })).toEqual({ package: `${MODS}/mail`, options: { listen: { hostname: "100.64.0.3" } } })
+    expect(poolEntry(`${MODS}/pool`, "/g", { host: "bite-cristian-hel" })).toEqual({
+      package: `${MODS}/pool`,
+      options: { cacheLifeMs: 3_600_000, sources: [{ kind: "store", dir: "/g" }], paced: { openai: "openai" }, fleet: { host: "bite-cristian-hel", peers: [] }, resets: { auto: false } },
+    })
+    // No member reads it yet either: an unread peer withholds every lease grant and makes Antigravity unknown on the reader.
+    for (const host of [...FLEET.keys()]) expect(peersOf(host).map((peer) => peer.name)).not.toContain("hel")
+    // The members that read a peer keep claiming resets as before.
+    for (const host of ["bite-cristian", "Cristians-MacBook-Pro.local"]) expect(jsonOf(poolEntry(`${MODS}/pool`, "/g", { host }))).not.toContain('"resets"')
+  })
+
+  test("no workbox is the only one: each member's digest names every other member, so a third (or a fourth) is seen by all, and a member's pool reads only members", () => {
+    const members = [...FLEET.keys()]
+    for (const host of members) expect(fleetOthersOf(host)).toEqual(members.filter((other) => other !== host))
+    const names = new Set(members.map((host) => FLEET.get(host)?.name))
+    for (const host of members) for (const peer of peersOf(host)) expect(names).toContain(peer.name)
+  })
+
+  test("law: an unknown host name never gets a peer, a listener beyond loopback, or another member's record", () => {
+    const next = random(0x5eedf1e)
+    const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789-._"
+    const awkward = ["__proto__", "constructor", "toString", "hasOwnProperty", "ci-runner", "bite-cristian-hel2", "bite-cristian.", "BITE-CRISTIAN-HEL.local.local", "", ".local", "valueOf.local"]
+    const generated = Array.from({ length: 300 }, () => Array.from({ length: 1 + Math.floor(next() * 20) }, () => alphabet[Math.floor(next() * alphabet.length)]).join(""))
+    const members = new Set([...FLEET.keys()])
+    for (const host of [...awkward, ...generated].filter((name) => !members.has(name.toLowerCase().replace(/\.local$/, "")))) {
+      expect([host, peersOf(host)]).toEqual([host, []])
+      expect([host, fleetOthersOf(host)]).toEqual([host, []])
+      expect([host, mailEntry(`${MODS}/mail`, { host, tailscale: "100.64.0.9" })]).toEqual([host, `${MODS}/mail`])
+      expect([host, digestEntry(`${MODS}/digest`, { host })]).toEqual([host, `${MODS}/digest`])
+      expect([host, poolEntry(`${MODS}/pool`, "/g", { host })]).toEqual([host, { package: `${MODS}/pool`, options: { cacheLifeMs: 3_600_000, sources: [{ kind: "store", dir: "/g" }], paced: { openai: "openai" }, fleet: { host, peers: [] } } }])
+    }
   })
 
   test("orchestrate asks the pool first for a Codex provider's agents, and names the checkouts an accepted verdict records the verified target from", () => {

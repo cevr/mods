@@ -41,6 +41,9 @@
 // 4. By hand, restarts the service through the build's own handoff (mods/update: the record, the restart,
 //    the health check, the rollback), at once; the update plugin's handoff does it after the Sabbath rest.
 //    The staged stage writes upstream/dev's lead for the TUI's corner first (`upstreamReading`).
+//    `--stage-only` (a first install on a host with no logins yet) stops after step 3: the tree, the build, the
+//    launcher and the settings in place, and no restart, no health check and no provider request. The first
+//    client the launcher runs starts the service, and the update's handoff proves the build from then on.
 import { $ } from "bun"
 import { Effect, Option, Schema } from "effect"
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
@@ -137,35 +140,55 @@ export const CLAUDE_CACHE_TTL: keyof typeof ANTHROPIC_CACHE_TTLS = "1h"
  */
 export const CLAUDE_CACHE_LIFE_MS: number = ANTHROPIC_CACHE_TTLS[CLAUDE_CACHE_TTL]
 
-/**
- * The owner's hosts by host name (lower case, without `.local`), each with the others its pool
- * reads over SSH, by the destination that reaches them on the tailnet: the MacBook and the
- * workbox read each other.
- */
-export const FLEET: Readonly<Record<string, ReadonlyArray<{ readonly name: string; readonly ssh: string }>>> = {
-  "cristians-macbook-pro": [{ name: "workbox", ssh: "bite-workbox" }],
-  "bite-cristian": [{ name: "macbook", ssh: "cvr@cristians-macbook-pro" }],
+/** A peer a host's pool reads over SSH: its name there, and the destination that reaches it on the tailnet. */
+export interface Peer {
+  readonly name: string
+  readonly ssh: string
 }
+
+/** One of the owner's hosts: its name on the digest's page and among its peers, and the peers its pool reads. */
+export interface Member {
+  readonly name: string
+  readonly peers: ReadonlyArray<Peer>
+}
+
+/**
+ * The owner's hosts by host name (lower case, without `.local`; also each host's MagicDNS first label). Membership
+ * alone gives a host mail on its tailnet address and the digest beside the others (`mailEntry`, `digestEntry`); a
+ * host's pool reads only the peers its entry lists. A Map, so a host name such as `constructor` finds no member.
+ *
+ * - The MacBook and the old workbox (`bite-cristian`) read each other.
+ * - The Hetzner workbox (`bite-cristian-hel`, owner 2026-12-02: it runs beside the old one for the month and takes
+ *   its runs one at a time) reads no peer, and no member reads it, until a human pairs them: it has no SSH key the
+ *   Mac accepts, and the Mac has no `bite-hel` destination yet. A peer that does not answer withholds every lease
+ *   grant and makes the reader's Antigravity measure unknown, so listing it before then would cost the Mac its
+ *   resets. With no peer to ask for a lease it claims no reset on its own (`poolEntry`). Once paired, the Mac
+ *   lists `{ name: "hel", ssh: "bite-hel" }` and hel lists `{ name: "macbook", ssh: "cvr@cristians-macbook-pro" }`.
+ */
+export const FLEET: ReadonlyMap<string, Member> = new Map([
+  ["cristians-macbook-pro", { name: "macbook", peers: [{ name: "workbox", ssh: "bite-workbox" }] }],
+  ["bite-cristian", { name: "workbox", peers: [{ name: "macbook", ssh: "cvr@cristians-macbook-pro" }] }],
+  ["bite-cristian-hel", { name: "hel", peers: [] }],
+])
 
 /** A host name as `FLEET` keys it: lower case, without `.local`. It is also the host's Tailscale host name. */
 export const fleetKey = (host: string): string => host.toLowerCase().replace(/\.local$/, "")
 
+/** The host's entry in `FLEET`; none for a host not listed. */
+export const memberOf = (host: string): Option.Option<Member> => Option.fromUndefinedOr(FLEET.get(fleetKey(host)))
+
 /** A host's peers in `FLEET`; a host not listed has none. */
-export const peersOf = (host: string) => FLEET[fleetKey(host)] ?? []
+export const peersOf = (host: string): ReadonlyArray<Peer> => Option.match(memberOf(host), { onNone: () => [], onSome: (member) => member.peers })
 
-/** How the digest's page names each of the owner's hosts (`digest.name`, and its peers' `name`). */
-export const DIGEST_NAMES: ReadonlyMap<string, string> = new Map([
-  ["cristians-macbook-pro", "macbook"],
-  ["bite-cristian", "workbox"],
-])
-
-/** A `FLEET` host's name on the digest's page; its host name when `DIGEST_NAMES` has none. */
-export const digestName = (host: string): string => Option.getOrElse(Option.fromUndefinedOr(DIGEST_NAMES.get(host)), () => host)
+/** A `FLEET` host's name on the digest's page; its host name when it is not listed. */
+export const digestName = (host: string): string => Option.match(memberOf(host), { onNone: () => host, onSome: (member) => member.name })
 
 /**
  * The pool's plugin entry: Claude's cache lifetime, and the login store as a source of logins when
  * `store` (its directory) exists. On one of the owner's hosts (`fleet`) it also paces OpenAI's
- * agents on the ChatGPT account's own measure and reads the host's peers.
+ * agents on the ChatGPT account's own measure and reads the host's peers. A member that reads no peer claims no
+ * reset on its own (`resets.auto` false; a push's approved resets still go): it could ask no other host for the
+ * provider's lease, and a carried login may be the same account another member claims on.
  */
 export const poolEntry = (pool: string, store: string | undefined, fleet?: { readonly host: string }): PluginEntry => ({
   package: pool,
@@ -173,6 +196,10 @@ export const poolEntry = (pool: string, store: string | undefined, fleet?: { rea
     cacheLifeMs: CLAUDE_CACHE_LIFE_MS,
     ...(store === undefined ? {} : { sources: [{ kind: "store", dir: store }] }),
     ...(fleet === undefined ? {} : { paced: { openai: "openai" }, fleet: { host: fleet.host, peers: peersOf(fleet.host) } }),
+    ...Option.match(Option.filter(Option.fromUndefinedOr(fleet), (each) => Option.isSome(memberOf(each.host)) && peersOf(each.host).length === 0), {
+      onNone: () => ({}),
+      onSome: () => ({ resets: { auto: false } }),
+    }),
   },
 })
 
@@ -189,11 +216,12 @@ export const orchestrateEntry = (orchestrate: string, fleet: { readonly dotfiles
 
 /**
  * Mail's plugin entry: on one of the owner's hosts (`FLEET`) whose Tailscale address is known,
- * its listener on that address only, so the hosts paired with `bun cmd/mail/pair.ts` reach it;
- * elsewhere the bare plugin, which listens nowhere.
+ * its listener on that address only, so the hosts paired with `bun cmd/mail/pair.ts` reach it (a
+ * pairing needs both listeners up; every route asks for a pairing's secret or a ten-minute invite
+ * code); elsewhere the bare plugin, which listens nowhere.
  */
 export const mailEntry = (mail: string, fleet: { readonly host: string; readonly tailscale: string | undefined }): PluginEntry =>
-  peersOf(fleet.host).length === 0 || fleet.tailscale === undefined ? mail : { package: mail, options: { listen: { hostname: fleet.tailscale } } }
+  Option.isNone(memberOf(fleet.host)) || fleet.tailscale === undefined ? mail : { package: mail, options: { listen: { hostname: fleet.tailscale } } }
 
 /** The owner's zone: the morning a digest message set aside for Later returns in, on each of his hosts (the workbox runs on UTC). */
 export const OWNER_TIMEZONE = "America/Montreal"
@@ -211,7 +239,7 @@ export const OWNER_TIMEZONE = "America/Montreal"
  *   reads included (`OWNER_EXCLUDED_DEVICES`). Names only: the installer never looks a device up. Each host's device
  *   store keys them by stable node ID, once, by hand (`bun cmd/digest/devices.ts agent|exclude <name>`); until it
  *   does, an unkeyed exclusion closes the tailnet to "paired" and an unkeyed agent host closes its writes.
- * - `digest.name` is the host's `DIGEST_NAMES` name, and `digest.peers` the other fleet hosts (`fleetOthersOf`, so
+ * - `digest.name` is the host's `FLEET` name, and `digest.peers` the other fleet hosts (`fleetOthersOf`, so
  *   every peer is also an agent host, keyed by the same store entry), each by its page name and its MagicDNS first
  *   label: the page shows their projects beside its own and writes to each directly (owner, 2026-11-22: "the digest
  *   is available over all environments").
@@ -221,7 +249,7 @@ export const OWNER_TIMEZONE = "America/Montreal"
  * Elsewhere the bare plugin: the host's zone, and the plugin's defaults, `"paired"` for both.
  */
 export const digestEntry = (digest: string, fleet: { readonly host: string }): PluginEntry => {
-  if (peersOf(fleet.host).length === 0) return digest
+  if (Option.isNone(memberOf(fleet.host))) return digest
   return {
     package: digest,
     options: {
@@ -230,7 +258,7 @@ export const digestEntry = (digest: string, fleet: { readonly host: string }): P
       tailnetWrite: "member-except-hosts" satisfies TailnetWrite,
       agentHosts: [...fleetOthersOf(fleet.host), ...OWNER_AGENT_DEVICES],
       excludedDevices: OWNER_EXCLUDED_DEVICES,
-      name: digestName(fleetKey(fleet.host)),
+      name: digestName(fleet.host),
       peers: fleetOthersOf(fleet.host).map((host) => ({ name: digestName(host), host })),
     },
   }
@@ -242,8 +270,9 @@ export const OWNER_AGENT_DEVICES: ReadonlyArray<string> = ["cristians-macbook-pr
 /** His devices that get nothing unpaired on the tailnet, as if another user's (owner, 2026-11-22: "remove the lenovo-rescue"). */
 export const OWNER_EXCLUDED_DEVICES: ReadonlyArray<string> = ["lenovo-rescue"]
 
-/** The fleet's other hosts by their Tailscale names (each host's `FLEET` name is its MagicDNS first label); none off the fleet. */
-export const fleetOthersOf = (host: string): ReadonlyArray<string> => Object.keys(FLEET).filter((name) => peersOf(host).length > 0 && name !== host.toLowerCase().replace(/\.local$/, ""))
+/** The fleet's other hosts by their Tailscale names (each host's `FLEET` key is its MagicDNS first label); none off the fleet. */
+export const fleetOthersOf = (host: string): ReadonlyArray<string> =>
+  Option.match(memberOf(host), { onNone: () => [], onSome: () => [...FLEET.keys()].filter((name) => name !== fleetKey(host)) })
 
 /** This machine's Tailscale IPv4 address, from the `tailscale` CLI (on PATH, or the Mac app's), or undefined. */
 export const tailscaleAddress = async (): Promise<string | undefined> => {
@@ -661,6 +690,8 @@ if (import.meta.main) {
                   .env(environment(variables))
                   .then(() => undefined),
               settings: () => settingsByHand(home),
+              // A first install on a host with no logins yet: staged, then no restart and no health check.
+              stageOnly: args.has("--stage-only"),
               // The restart's line is said where it runs: the no-op (the build installed and proven) restarts nothing.
               handoff: (tree) =>
                 Effect.runPromise(
