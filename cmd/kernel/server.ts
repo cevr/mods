@@ -51,7 +51,7 @@
  * - `direct`: with `codeOnly`, the tool ids offered beside the kernel; default the memory tools (`DIRECT`).
  */
 import { Plugin, Tool } from "@opencode/plugin/effect"
-import { Context, Effect, Layer, Option, Predicate, Schema, Scope, Stream } from "effect"
+import { Context, Effect, Layer, Option, Predicate, Schema, Stream } from "effect"
 import { description, KernelInput } from "@dotfiles/opencode-kernel/description"
 import * as Frozen from "@dotfiles/opencode-kernel/frozen"
 import type { Reply } from "@dotfiles/opencode-kernel/attachment"
@@ -220,56 +220,35 @@ export const make = (
         })
 
       if (options.codeOnly) {
-        const scope = yield* Scope.Scope
-        // A change in the tools is told once, in a message the session reads at its next step; the
-        // description stays. The message waits for the session's next wake rather than waking it.
-        const announce = (sessionID: SessionID, change: Frozen.Change) =>
-          ctx.session
-            .synthetic({
-              sessionID,
-              text: Frozen.notice(change),
-              description: "Kernel tools changed",
-              metadata: { kernelTools: { added: change.added.map((tool) => tool.name), removed: [...change.removed] } },
-              delivery: "steer",
-              resume: false,
-            })
-            .pipe(
-              Effect.asVoid,
-              Effect.catchCause((cause) => Effect.logWarning("kernel: could not announce a tool change", { sessionID, cause })),
-            )
         // Every request of a session offers its frozen description in place of the live one, and
         // the direct tools its first request offered: a direct tool that joined since is dropped.
-        // The request that finds a change carries its notice too, just before the newest user message,
-        // which stays last so the model still answers it (the prompt cache keeps the front): the message
-        // announced above reaches only the next step, so
-        // without this a session's first request after a restart or an install that changed its tools
-        // would not know of them, and a turn the model answers in one step would never be told.
-        const freeze = (event: { readonly sessionID: SessionID; readonly tools: Record<string, { description: string }> }) =>
+        // A change in its tools is told by a notice the kernel places itself, never by a message
+        // stored in the session (that would make a request of its own, which the model answers): the
+        // first request after the change carries it just before its newest user message, which stays
+        // last, and every later one carries it at that same place, byte for byte, kept in the
+        // session's entry over restarts and installs (Frozen.Told). A compaction's request carries it
+        // too; after one, the next request places it before its newest user message again.
+        const freeze = <M extends Frozen.Sent>(event: { readonly sessionID: SessionID; readonly tools: Record<string, { description: string }>; messages: Array<M> }, notice: (text: string) => M) =>
           Effect.suspend(() =>
             Option.match(Option.fromUndefinedOr(event.tools.kernel), {
-              onNone: () => Effect.succeedNone,
+              onNone: () => Effect.void,
               onSome: (offered) => {
                 const direct = options.direct.filter((name) => Object.hasOwn(event.tools, name))
-                return catalogs.offer(event.sessionID, offered.description, direct).pipe(
-                  Effect.flatMap((offer) => {
+                return catalogs.offer(event.sessionID, offered.description, direct, event.messages).pipe(
+                  Effect.map((offer) => {
                     offered.description = offer.description
                     const kept = Option.getOrElse(Option.fromUndefinedOr(offer.direct), (): ReadonlyArray<string> => [])
                     for (const name of direct) if (!kept.includes(name)) delete event.tools[name]
-                    return Option.match(Option.fromUndefinedOr(offer.change), {
-                      onNone: () => Effect.succeedNone,
-                      onSome: (change) => Effect.as(Effect.forkIn(announce(event.sessionID, change), scope), Option.some(change)),
-                    })
+                    if (offer.notices.length > 0) event.messages.splice(0, event.messages.length, ...Frozen.withNotices(event.messages, offer.notices, notice))
                   }),
                 )
               },
             }),
           )
-        const notice = (change: Frozen.Change) => ({ role: "user" as const, content: [{ type: "text" as const, text: Frozen.notice(change) }] })
-        const tell = (messages: Array<{ readonly role: string }>, change: Frozen.Change) =>
-          messages.splice(Math.max(0, messages.findLastIndex((message) => message.role === "user")), 0, notice(change))
-        yield* ctx.session.hook("context", (event) => Effect.map(freeze(event), Option.map((change) => tell(event.messages, change))))
-        yield* ctx.session.hook("compaction", (event) => Effect.asVoid(freeze(event)))
-        yield* ctx.session.hook("generate", (event) => Effect.map(freeze(event), Option.map((change) => tell(event.messages, change))))
+        const notice = (text: string) => ({ role: "user" as const, content: [{ type: "text" as const, text }] })
+        yield* ctx.session.hook("context", (event) => freeze(event, notice))
+        yield* ctx.session.hook("compaction", (event) => freeze(event, notice))
+        yield* ctx.session.hook("generate", (event) => freeze(event, notice))
       }
 
       // Each session's last hour in cells, for the status pane and orchestrate status. An input that is not one

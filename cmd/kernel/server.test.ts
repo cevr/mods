@@ -820,18 +820,17 @@ describe("a session's frozen description", () => {
   test("keeps its bytes when an MCP tool joins mid-session; the tool is callable, its docs readable, and told once", () =>
     scenario(
       Effect.gen(function* () {
-        const { call, request, synthetics, announced } = yield* start()
+        const { call, request, carried, synthetics } = yield* start()
         const first = yield* request("ses_1", [kernel, read])
         expect(first).toContain("- tools.read(input: { path?: string }): Read a file.")
         // The browse MCP server connects: the live description changes, the session's does not.
         const joined = [kernel, read, browse]
         expect(yield* request("ses_1", joined)).toBe(first)
-        yield* Queue.take(announced)
         expect(yield* request("ses_1", joined)).toBe(first)
         expect(yield* request("ses_1", joined, "compaction")).toBe(first)
-        expect(synthetics).toHaveLength(1)
-        expect(synthetics[0]).toMatchObject({ sessionID: "ses_1", resume: false })
-        expect(synthetics[0]?.text).toContain("- tools.browse_snapshot: Snapshot the page.")
+        // Told in the requests themselves, never by a message stored in the session (which would make a request of its own).
+        expect((yield* carried("ses_1", joined))[0]).toContain("- tools.browse_snapshot: Snapshot the page.")
+        expect(synthetics).toHaveLength(0)
         // The runtime reaches the live tools, so the new one runs, and its docs are there.
         const runtime: Runtime = { tools: joined, call: (name) => Effect.succeed({ output: `ran ${name}` }) }
         expect(yield* call("await tools.browse_snapshot({})", { runtime })).toBe("ran browse_snapshot")
@@ -840,25 +839,28 @@ describe("a session's frozen description", () => {
       }),
     ))
 
-  test("the request that finds a change carries the notice itself, before the user's prompt, which stays last; the next carries none (the persisted one reaches it)", () =>
+  test("the request that finds a change carries the notice before the user's prompt, which stays last; every later one carries it there, byte for byte, also after a restart; nothing is stored in the session", () =>
     scenario(
       Effect.gen(function* () {
-        const { request, carried, announced } = yield* start()
+        const stored = new Map<string, Json>()
+        const { request, carried, synthetics } = yield* start({}, {}, stored)
         yield* request("ses_1", [kernel, read])
         // A restart or an install adds a tool: the very first request after it already tells the model.
         const first = yield* carried("ses_1", [kernel, read, browse])
-        yield* Queue.take(announced)
         expect(first).toHaveLength(2)
         expect(first[0]).toContain("- tools.browse_snapshot: Snapshot the page.")
         expect(first[1]).toBe("PROMPT")
-        expect(yield* carried("ses_1", [kernel, read, browse])).toEqual(["PROMPT"])
+        expect(yield* carried("ses_1", [kernel, read, browse])).toEqual(first)
+        const restarted = yield* start({}, {}, stored)
+        expect(yield* restarted.carried("ses_1", [kernel, read, browse])).toEqual(first)
+        expect(synthetics).toHaveLength(0)
       }),
     ))
 
   test("a subagent freezes its own at its first request; a gone tool is told and its call throws", () =>
     scenario(
       Effect.gen(function* () {
-        const { fail, request, synthetics, announced } = yield* start()
+        const { fail, request, carried } = yield* start()
         const parent = yield* request("ses_1", [kernel, read, browse])
         const child = yield* request("ses_child", [kernel, read])
         expect(child).not.toBe(parent)
@@ -866,9 +868,8 @@ describe("a session's frozen description", () => {
         expect(yield* request("ses_child", [kernel, read])).toBe(child)
         // browse disconnects: the parent keeps its text and is told; the child never had it.
         expect(yield* request("ses_1", [kernel, read])).toBe(parent)
-        yield* Queue.take(announced)
-        expect(synthetics.map((item) => item.sessionID)).toEqual(["ses_1"])
-        expect(synthetics[0]?.text).toContain("Gone (a call now throws):\n- tools.browse_snapshot")
+        expect((yield* carried("ses_1", [kernel, read]))[0]).toContain("Gone (a call now throws):\n- tools.browse_snapshot")
+        expect(yield* carried("ses_child", [kernel, read])).toEqual(["PROMPT"])
         const runtime: Runtime = { tools: [read], call: () => Effect.die("not called") }
         expect(yield* fail("await tools.browse_snapshot({})", { runtime })).toContain("tools.browse_snapshot is not a tool here")
       }),
@@ -881,7 +882,7 @@ describe("a session's frozen description", () => {
         const search: Reached = { name: "memory_search", description: "Search the notes. It ranks them.", input: {} }
         const forget: Reached = { name: "memory_forget", description: "Forget a note. It drops it.", input: {} }
         const stored = new Map<string, Json>()
-        const { offer, synthetics, announced } = yield* start({}, {}, stored)
+        const { offer } = yield* start({}, {}, stored)
         // What a request offers, the notice it may carry aside.
         const offered = (request: { readonly kernel: string; readonly tools: ReadonlyArray<string> }) => ({ kernel: request.kernel, tools: request.tools })
         const first = offered(yield* offer("ses_1", [kernel, read, save, search]))
@@ -890,8 +891,7 @@ describe("a session's frozen description", () => {
         // memory_forget joins mid-session: the definitions stay as they were, byte for byte.
         const joined = [kernel, read, save, search, forget]
         expect(offered(yield* offer("ses_1", joined))).toEqual(first)
-        yield* Queue.take(announced)
-        expect(synthetics[0]?.text).toContain("- tools.memory_forget: Forget a note.")
+        expect((yield* offer("ses_1", joined)).carried[0]).toContain("- tools.memory_forget: Forget a note.")
         expect(offered(yield* offer("ses_1", joined, "compaction"))).toEqual(first)
         // A session that starts now is offered all three.
         expect((yield* offer("ses_2", joined)).tools).toEqual(["kernel", "memory_save", "memory_search", "memory_forget"])
