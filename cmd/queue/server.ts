@@ -105,7 +105,8 @@ export const make = (externals: (options: Options) => Layer.Layer<QueueStore>) =
           }),
         )
       // `complete`: the snapshot read whole (a failed read dies, so the caller sees an error, never an empty queue).
-      yield* ctx.rpc.register(QUEUE, { get: (input) => queue.get(sessionOf(input)).pipe(Effect.map((snapshot) => ({ ...snapshot, complete: true as const })), Effect.orDie), answer }).pipe(Effect.orDie)
+      // `covers`: "host": the queues are files under one state dir per host, every session's.
+      yield* ctx.rpc.register(QUEUE, { get: (input) => queue.get(sessionOf(input)).pipe(Effect.map((snapshot) => ({ ...snapshot, complete: true as const, covers: "host" as const })), Effect.orDie), answer }).pipe(Effect.orDie)
 
       yield* ctx.tool.transform((editor) => {
         editor.add({

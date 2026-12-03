@@ -689,6 +689,8 @@ export const Open = Schema.Struct({
   held: Schema.optional(Schema.Array(Question)),
   /** Set only when the store's reads succeeded: retention (mods/memory/opencode/retention.ts) reads an answer without it as "cannot vouch", never as "none open". */
   complete: Schema.optional(Schema.Literal(true)),
+  /** What the answer covers: "host", every session of this host (the questions are the plugin's storage, one per host). */
+  covers: Schema.optional(Schema.Literal("host")),
 })
 export type Open = typeof Open.Type
 

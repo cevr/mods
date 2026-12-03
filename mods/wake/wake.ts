@@ -547,6 +547,8 @@ export const Pending = Schema.Struct({
   notices: Schema.Array(Notice),
   /** Set only when the store's read succeeded: retention (mods/memory/opencode/retention.ts) reads an answer without it as "cannot vouch", never as "none pending". */
   complete: Schema.optional(Schema.Literal(true)),
+  /** What the answer covers: "host", every session of this host (the entries are the plugin's storage, one per host). */
+  covers: Schema.optional(Schema.Literal("host")),
 })
 export type Pending = typeof Pending.Type
 
@@ -586,6 +588,8 @@ export const Board = Schema.Struct({
   jobs: Schema.Array(JobShown),
   /** Set only when the board's reads succeeded (see `Pending`'s). */
   complete: Schema.optional(Schema.Literal(true)),
+  /** What the answer covers: "host" (the entries are the plugin's storage and the runner's records, one per host). */
+  covers: Schema.optional(Schema.Literal("host")),
 })
 export type Board = typeof Board.Type
 

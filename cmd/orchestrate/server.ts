@@ -978,7 +978,13 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
             onTrue: () => Option.isSome(listed.source) && lost.complete === true,
             onFalse: () => ask.hashes.length === 0 || lost.complete === true,
           })
-          const answer: LostAnswer = { lines: whole.lines, keys: whole.keys, hashes: whole.hashes, ...Bool.match(read, { onTrue: () => ({ complete: true as const }), onFalse: () => ({}) }) }
+          const answer: LostAnswer = {
+            lines: whole.lines,
+            keys: whole.keys,
+            hashes: whole.hashes,
+            ...Bool.match(read, { onTrue: () => ({ complete: true as const }), onFalse: () => ({}) }),
+            covers: { location: checkout },
+          }
           const ms = (yield* Clock.currentTimeMillis) - started
           yield* Effect.logInfo("orchestrate: read lost work for the queue check").pipe(
             Effect.annotateLogs({ sessionID: ask.sessionID, lanes: listed.rifts.length, hashes: ask.hashes.length, lines: answer.lines.length, ms }),

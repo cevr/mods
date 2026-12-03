@@ -206,6 +206,11 @@ export interface LostAnswer {
    * (mods/memory/opencode/retention.ts) reads an answer without it as "cannot vouch", never as "nothing lost".
    */
   readonly complete?: true
+  /**
+   * The location whose project the answer covers: the checkout this plugin copy runs in. Its record, units and lanes
+   * are that project's; a session of another project is not seen, so the answer says nothing of it.
+   */
+  readonly covers?: { readonly location: string }
 }
 
 export const NOTHING: LostAnswer = { lines: [], keys: [], hashes: [] }
