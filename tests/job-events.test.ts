@@ -235,7 +235,10 @@ describe("durable job events on the real host", () => {
         const placed = yield* watched.wakes.job(SESSION, { command: `printf watched > '${at.marker}'; exit 3`, note: "WATCHED" })
         const id = placed.job.id
         expect(yield* watched.runner.watching).toEqual([id])
-        const letter = yield* until(Effect.sync(() => Option.fromNullishOr(lettersOf(id)[0])))
+        // The watch is the host's (macOS FSEvents under Bun's fs.watch): its event came 0.5 to 14 s after the exit on this
+        // Mac (2026-12-03, eight runs), so the wait is bounded by what tells the watch from the sweep, not by 20 s: a sweep
+        // comes RECOVER_MS (60 s) on, and the law below holds the letter under it.
+        const letter = yield* until(Effect.sync(() => Option.fromNullishOr(lettersOf(id)[0])), 45_000)
         const seenAt = yield* Clock.currentTimeMillis
         const exit = yield* until(readExit(at, id))
         expect(letter.letter.metadata["event"]).toMatchObject({ job: id, generation: 1, disposition: "failed", exitCode: 3, log: `job-log:${id}/1` })
