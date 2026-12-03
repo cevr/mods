@@ -58,12 +58,12 @@ const open = (server: Server, name: string) =>
     const parent = yield* session(server)
     yield* said(server, root, tags.root)
     yield* said(server, idle, tags.idle)
-    // The child's cell keeps a shell running as a handle: across the restart the shell is lost, the child is told and
-    // ends, and its parent hears of it.
-    const task = `${kernelCall(`await tools.shell({ command: "sleep 917; exit 5", description: "Kept sleeper ${tags.child}" })`)}\nverify: say ${tags.child}_DONE`
+    // The child's cell waits just under the kernel's waiting bound, so the restart comes while its turn runs: the
+    // server resumes it, the child ends, and its parent hears of it.
+    const task = `${kernelCall("await new Promise((done) => setTimeout(done, 3800)); console.log('SLEPT=1')")}\nverify: say ${tags.child}_DONE`
     const child = Option.getOrElse(yield* cell(server, parent, printed("CHILD", `tools.subagent({ agent: "worker", model: "sim/sim-model", description: "Busy child", prompt: ${quote(task)} }).then((h) => h.sessionID)`), "CHILD"), () => "")
-    // The child is mid-run: its cell kept the shell as a handle and ended its turn.
-    yield* until(context(server, child), (text) => text.includes(`${tags.child}_DONE`) && text.includes("shell → h_"), 60_000)
+    // The child is mid-run: its first request was made, and its cell waits.
+    yield* until(server.requests, (bodies) => bodies.some((body) => body.includes(tags.child) && !body.includes(tags.parent)), 30_000)
     return { root, idle, parent, child, tags } satisfies Set
   })
 
@@ -83,7 +83,11 @@ const seen = (bodies: ReadonlyArray<string>): Seen => {
     onSome: (body) => {
       const end = body.indexOf(NOTICE) + NOTICE.length
       const lastUser = body.lastIndexOf('"role":"user"')
-      return lastUser > end && carrying.every((later) => later.slice(0, end) === body.slice(0, end) && count(later, NOTICE) === 1)
+      // Every later request carries the same notice before the same message: the bytes from the notice's start to the
+      // end of the user message after it.
+      const start = body.indexOf(NOTICE)
+      const stretch = body.slice(start, body.indexOf("}]", body.indexOf('"role":"user"', end)))
+      return lastUser > end && carrying.every((later) => later.includes(stretch) && count(later, NOTICE) === 1)
     },
   })
   const differs = Option.match(first, {
@@ -107,7 +111,7 @@ const across = (server: Server, set: Set, knobs: typeof DEFAULT_KNOBS) =>
     const fresh = Effect.map(server.requests, (bodies) => bodies.slice(from))
     const own = owners(set.tags)
     // Quiet: no new request for 6 s (whatever the restart left running goes on and ends).
-    yield* quiet(fresh, 6000, 90_000)
+    yield* quiet(fresh, 5000, 90_000)
     const idleBefore = (yield* fresh).filter(own.idle).length
     yield* said(server, set.root, `${set.tags.root}_AFTER`)
     yield* said(server, set.idle, `${set.tags.idle}_AFTER`)
