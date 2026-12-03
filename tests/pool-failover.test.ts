@@ -132,16 +132,18 @@ describe.skipIf(!ready)("the pool fails a refused run over to the next login (re
       { stdout: "pipe", stderr: "pipe" },
     )
     const timer = setTimeout(() => run.kill(), RUN_TIMEOUT_MS)
-    const read = async () => {
-      let seen = ""
-      const decoder = new TextDecoder()
-      for await (const chunk of run.stdout) {
-        seen += decoder.decode(chunk, { stream: true })
-        if (!run.killed && stopAt?.(seen)) run.kill()
-      }
-      return seen
-    }
-    const [stdout, stderr] = await Promise.all([read(), new Response(run.stderr).text(), run.exited])
+    const out = { seen: "" }
+    const decoder = new TextDecoder()
+    const piped = run.stdout.pipeTo(
+      new WritableStream<Uint8Array>({
+        write: (chunk) => {
+          out.seen += decoder.decode(chunk, { stream: true })
+          if (!run.killed && stopAt?.(out.seen)) run.kill()
+        },
+      }),
+    )
+    const [, stderr] = await Promise.all([piped, new Response(run.stderr).text(), run.exited])
+    const stdout = out.seen
     clearTimeout(timer)
     return { exitCode: run.exitCode, stdout, stderr }
   }

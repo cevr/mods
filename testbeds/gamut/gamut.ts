@@ -79,7 +79,8 @@ const SIM_ENTRY = join(HERE, "sim-model.ts")
  */
 export const baseCheckout = (checkout: string): string => {
   const store = dirname(dirname(checkout))
-  return [".work", ".rifts"].includes(basename(store)) ? join(dirname(store), basename(dirname(checkout))) : checkout
+  if ([".work", ".rifts"].includes(basename(store))) return join(dirname(store), basename(dirname(checkout)))
+  return checkout
 }
 /** The fork `up` runs when `OPENCODE_DEV` is unset: the prime-look Rift beside this repository's base checkout. */
 export const DEFAULT_FORK = resolve(baseCheckout(CHECKOUT), "../.rifts/opencode/prime-look")
