@@ -71,7 +71,7 @@ export const layer = (ctx: Plugin.Context, place: Place) =>
         const sabbath = Effect.gen(function* () {
           if (rest(yield* Clock.currentTimeMillis, place).on) return yield* new Tool.Error({ message: SABBATH_WORDS })
         })
-        const decodeFor = (tool: Listed, name: string, input: unknown) =>
+        const decodeFor = (tool: Listed, name: string, input: Parameters<Tool.Runtime["call"]>[1]) =>
           Option.match(Option.liftPredicate(tool.input, isCodec), {
             onNone: () => Effect.succeed(input),
             onSome: (schema) =>
