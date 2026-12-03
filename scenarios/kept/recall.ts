@@ -30,10 +30,10 @@ const indexVersion = (home: string) =>
 
 /**
  * The verifier's store, at the scale where withheld hits fill the fork's first page: one session of 30 shell turns
- * holding the word, the first 25 .env reads (short, so the fork ranks them first) and 5 plain ones. Searched from
- * `from` in that session alone, three a page, cursor after cursor: "<calls> <hits> <distinct> <withheld shown>".
+ * holding the word, the first 25 .env reads (short, so the fork ranks them first) and 5 plain ones. Searched by that
+ * session in itself alone, three a page, cursor after cursor: "<calls> <hits> <distinct> <withheld shown>".
  */
-const pagedStore = (server: Server, from: string) =>
+const pagedStore = (server: Server) =>
   Effect.gen(function* () {
     const pageRoot = yield* session(server)
     for (let turn = 0; turn < 30; turn++) {
@@ -42,7 +42,8 @@ const pagedStore = (server: Server, from: string) =>
       yield* until(context(server, pageRoot), (text) => count(text, '"type":"shell"') > turn && !text.includes('"status":"running"'), 30_000)
     }
     const pagesCode = `(async () => { const hits = []; let cursor; let calls = 0; do { const r = await tools.sessions_search({ query: "pagedrop" + "q", in: ${quote(pageRoot)}, limit: 3, ...(cursor ? { cursor } : {}) }); calls++; hits.push(...(r.results ?? []).flatMap((x) => x.matches.map((m) => m.messageID + (m.snippet.includes("APP=") ? "!" : "")))); cursor = r.cursor } while (cursor && calls < 20); return calls + " " + hits.length + " " + new Set(hits).size + " " + hits.filter((h) => h.endsWith("!")).length })()`
-    return Option.getOrElse(yield* cell(server, from, printed("PAGES", pagesCode), "PAGES"), () => "none")
+    // From that session itself: its own shell output is what it may see in full (another root sees a shell turn's summary).
+    return Option.getOrElse(yield* cell(server, pageRoot, printed("PAGES", pagesCode), "PAGES"), () => "none")
   })
 
 /** A walk's "<calls> <sessions> <distinct>": two calls or more, three sessions or more, none twice. */
@@ -104,7 +105,7 @@ export const recall: Scenario = {
     // Paging: a search two sessions a page, walked cursor after cursor, gives each matching session once.
     const walkCode = "(async () => { const seen = []; let cursor; let calls = 0; do { const r = await tools.sessions_search({ query: \"verify\", limit: 2, ...(cursor ? { cursor } : {}) }); calls++; seen.push(...(r.results ?? []).map((x) => x.sessionID)); cursor = r.cursor } while (cursor && calls < 20); return calls + \" \" + seen.length + \" \" + new Set(seen).size })()"
     const walked = Option.getOrElse(yield* cell(server, shellRoot, printed("WALK", walkCode), "WALK"), () => "none")
-    const paged = yield* pagedStore(server, shellRoot)
+    const paged = yield* pagedStore(server)
     const shellRead = Option.getOrElse(yield* cell(server, shellRoot, printed("SHELLREAD", "tools.sessions_read({ full: true, limit: 20 }).then((r) => JSON.stringify(r))"), "SHELLREAD"), () => "none")
 
     const peeked = Option.getOrElse(Option.fromNullishOr(/PEEK=((?:ERR|READ)[^"\\]*)/.exec(plain(peek.value))?.[1]), () => "none")
