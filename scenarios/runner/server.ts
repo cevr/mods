@@ -12,7 +12,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { chatResponse } from "../../sim/verify-model.ts"
 import type { Built } from "./pair.ts"
 import { ScenarioFailed } from "./scenario.ts"
-import { LEDGER_BINARY, ledgerOptions } from "../../tests/ledger.ts"
+import { LEDGER_BINARY, ledgerOptions, OLD_LEDGER_BINARY } from "../../tests/ledger.ts"
 
 /** How the agy of a start behaves: the fake agy, none on PATH, or a fake one older than the plugin. */
 export type Agy = "fake" | "absent" | "old"
@@ -22,8 +22,11 @@ export interface Knobs {
   readonly agy: Agy
   /** The agy logins folder: one login, `main`, signed in or signed out; or no login at all. */
   readonly login: Login
-  /** The `orchestrate` binary the ledger's plugins run: the host's (absent), or a path with none (`missing`). */
-  readonly ledger?: "present" | "missing"
+  /**
+   * The `orchestrate` binary the ledger's plugins run: the host's (absent), a path with none (`missing`), or one too old
+   * for the plugins' schema (`old`: `ORCHESTRATE_OLD_BIN`, a schema 9 one).
+   */
+  readonly ledger?: "present" | "missing" | "old"
   /** The journal of the ledger's kept writes (`ledgerJournal`): absent, the plugins' default beside the scratch store. */
   readonly ledgerJournal?: string
   /**
@@ -152,7 +155,7 @@ const agyOptions = (knobs: Knobs, tree: string, bun: string): Record<string, Sch
 
 /** The ledger options of a start: the scratch store under its root, and the binary the knobs name. */
 const ledgerOf = (places: Places, knobs: Knobs) => ({
-  ...ledgerOptions(places.root, Match.value(knobs.ledger).pipe(Match.when("missing", () => MISSING_LEDGER_BINARY), Match.orElse(() => LEDGER_BINARY))),
+  ...ledgerOptions(places.root, Match.value(knobs.ledger).pipe(Match.when("missing", () => MISSING_LEDGER_BINARY), Match.when("old", () => OLD_LEDGER_BINARY), Match.orElse(() => LEDGER_BINARY))),
   ...Option.match(Option.fromUndefinedOr(knobs.ledgerJournal), { onNone: () => ({}), onSome: (ledgerJournal) => ({ ledgerJournal }) }),
 })
 

@@ -20,6 +20,7 @@ import { shownUnits, textOf, unitColumns, unitLine, unitsOf } from "../../mods/p
 import { read, type Reads, type SessionInfo } from "../../mods/subagents/opencode/view.ts"
 import { subagents } from "../../mods/subagents/subagent-row.ts"
 import { cell, context, followed, keptOf, kernelCall, printed, prompt, quote, session, until } from "../runner/drive.ts"
+import { age, DAY_MS, exists, linesOf, storeOf } from "./session-retention.ts"
 import { outcomeOf, type Scenario, ScenarioFailed, Scratch } from "../runner/scenario.ts"
 import { exec, MISSING_LEDGER_BINARY, type Server, SIM_OPUS } from "../runner/server.ts"
 import type { ChildProcessSpawner } from "effect/process"
@@ -676,3 +677,75 @@ const ledgerJournalCap = (seeds: number): Scenario => ({
 /** A start reading 11 005 kept writes (1 005 and more over), and one reading 12 000 (2 000 and more). */
 export const ledgerJournalCap11005 = ledgerJournalCap(11_005)
 export const ledgerJournalCap12000 = ledgerJournalCap(12_000)
+
+/**
+ * Retention while the ledger cannot be read, over the real binary on the scratch store with retention on (a pass every
+ * 2 s): a tree whose root started an orchestrate step and a plain tree, both quiet for 40 days. With the binary
+ * missing, too old (`ORCHESTRATE_OLD_BIN`) or the store unreadable, which sessions started a step is not known, so
+ * nothing is removed and each pass counts both trees as `ledger-unread` (the dry run too). Once the store reads
+ * again, the next index entry vouches as a healthy ledger's does: the plain tree goes, the step tree stays.
+ */
+export const ledgerRetention: Scenario = {
+  name: "ledger-retention",
+  covers: ["mods/orchestrate/ledger/step-log.ts", "mods/orchestrate/retention-index.ts", "cmd/orchestrate/server.ts", "mods/memory/", "scenarios/kept/verify-machine.ts"],
+  always: false,
+  server: true,
+  skills: [ORCHESTRATE_SKILL],
+  limitMinutes: 6,
+  run: Effect.gen(function* () {
+    const m = yield* machineOf("retention")
+    const knobs = yield* m.server.knobs
+    const checks: Array<readonly [boolean, string]> = []
+    const phases = Effect.gen(function* () {
+      // The step tree: a root that started an implementor's step, the child gone idle; the plain tree: a root alone.
+      const stepRoot = yield* session(m.server)
+      const child = yield* startHeld({ ...m, root: stepRoot }, "implementor", "sim/sim-model", "implementor kept r1", releaseFile(m, "kept"), "implementor kept r1: ready")
+      yield* release(m, "kept")
+      yield* idleOf(m, child)
+      yield* idleOf(m, stepRoot)
+      const plain = yield* session(m.server)
+      yield* prompt(m.server, plain, "verify: say PLAIN_SAID")
+      yield* until(context(m.server, plain), (text) => text.includes("PLAIN_SAID"), 60_000)
+      const store = yield* storeOf(m.server.home)
+      const old = (yield* Clock.currentTimeMillis) - 40 * DAY_MS
+      // Retention on, as the retention scenarios force it; the quiet after a start stands in for the shipped one, so a
+      // pass reads the entry the start writes, not the one the last run left.
+      const on = { ...knobs, retention: true, retentionStartQuietMs: 15_000 }
+      const present = () => Effect.all([exists(m.server, stepRoot), exists(m.server, child), exists(m.server, plain)])
+      const fs = yield* FileSystem.FileSystem
+      const ledgerStore = ledgerStoreIn(m.server.ledgerDir)
+      const unreadable = Effect.forEach([ledgerStore, `${ledgerStore}-shm`, `${ledgerStore}-wal`], (file) => Effect.ignore(fs.chmod(file, 0o000)), { discard: true })
+      // The trees are made 40 days quiet while the first fault's server is stopped.
+      const faults = [
+        { kind: "the binary missing", knobs: { ...on, ledger: "missing" as const }, before: Effect.asVoid(age(store, [stepRoot, child, plain], old)) },
+        { kind: "the binary too old", knobs: { ...on, ledger: "old" as const }, before: Effect.void },
+        { kind: "the store unreadable", knobs: on, before: unreadable },
+      ]
+      for (const fault of faults) {
+        const before = linesOf(yield* m.server.logs).length
+        yield* m.server.restart(fault.knobs, fault.before)
+        const counted = yield* until(m.server.logs, (logs) => linesOf(logs).slice(before).some((row) => (row[5] ?? 0) >= 2), 90_000)
+        const rows = linesOf(counted.value).slice(before)
+        const kept = yield* present()
+        checks.push([
+          counted.held && kept.every(Boolean) && rows.every((row) => (row[0] ?? 0) === 0),
+          `${fault.kind}: nothing removed and a pass counts both trees ledger-unread (step root, child, plain present: ${kept.join(", ")}; passes [removed, ledger-unread]: ${rows.map((row) => `${row[0]}/${row[5]}`).join(" ")})`,
+        ])
+      }
+      // The dry run says it too, while the store does not read.
+      const asker = yield* session(m.server)
+      const dry = Option.getOrElse(yield* cell(m.server, asker, printed("DRY", "tools.sessions_retention({}).then((r) => JSON.stringify(r))"), "DRY"), () => "none")
+      checks.push([/ledger-unread [2-9]/.test(dry), `the dry run counts the trees ledger-unread: ${(/ledger-unread [^.]*/.exec(dry) ?? ["(none)"])[0].slice(0, 160)}`])
+      // The store reads again, no restart: the plain tree goes and the step tree stays.
+      yield* storeMode(m, 0o644)
+      const gone = yield* until(exists(m.server, plain), (found) => !found, 150_000)
+      const stayed = yield* Effect.all([exists(m.server, stepRoot), exists(m.server, child)])
+      checks.push([
+        gone.held && stayed.every(Boolean),
+        `the store reads again: the plain tree goes (${gone.held}) and the step tree stays (root, child: ${stayed.join(", ")})`,
+      ])
+    })
+    yield* phases.pipe(Effect.ensuring(Effect.ignore(storeMode(m, 0o644).pipe(Effect.andThen(m.server.restart(knobs))))))
+    return outcomeOf(checks, m.timings.map((line) => `timing ${line}`))
+  }),
+}

@@ -143,6 +143,25 @@ describe("the OpenCode retention host", () => {
     )
   })
 
+  it.effect("keeps every tree of a location whose index entry was written while the ledger could not be read, as ledger-unread", () => {
+    const tree = { root: "ses_r", ids: ["ses_r", "ses_a"], newest: 2_000, oldest: 1_000 }
+    const entry = (ledgerUnread: Option.Option<string>) =>
+      answering({
+        "orchestrate.index": () =>
+          Effect.succeed({
+            entries: [{ location: PROJECT, sessions: [], unread: [], ...Option.match(ledgerUnread, { onNone: () => ({}), onSome: (why) => ({ ledgerUnread: why }) }), fresh: true }],
+            complete: true,
+            covers: { locations: [PROJECT] },
+          }),
+      })
+    const facts = new Map(NAMED.map((session) => [session.id, factOf(session)]))
+    return Effect.gen(function* () {
+      const blind = yield* read(entry(Option.some("the ledger's process ended")), (retention) => retention.guards(tree))
+      const answered = yield* read(entry(Option.none()), (retention) => retention.guards(tree))
+      expect([keepOf(tree, facts, blind), keepOf(tree, facts, answered)]).toEqual([Option.some<Keep>("ledger-unread"), Option.none()])
+    })
+  })
+
   it.effect("guards every session for a neighbour not active yet, and for one that fails", () => {
     const tree = { root: "ses_r", ids: ["ses_r", "ses_a"] }
     const failing = answering({ "queue.get": () => Effect.fail("down") }, { plugins: Effect.succeed([PLUGINS.queue]) })

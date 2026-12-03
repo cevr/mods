@@ -14,7 +14,7 @@ import { leafReview } from "./leaf-review.ts"
 import { ledgerChildren } from "./ledger-children.ts"
 import { lostShell } from "./lost-shell.ts"
 import { pluginsLoad } from "./plugins-load.ts"
-import { ledgerJournalCap11005, ledgerJournalCap12000, ledgerJournalUnwritable, ledgerMissing, verifyDock, verifyOrigin } from "./verify-machine.ts"
+import { ledgerJournalCap11005, ledgerJournalCap12000, ledgerJournalUnwritable, ledgerMissing, ledgerRetention, verifyDock, verifyOrigin } from "./verify-machine.ts"
 import { quietChild } from "./quiet-child.ts"
 import { recall } from "./recall.ts"
 import { recallCost } from "./recall-cost.ts"
@@ -25,4 +25,4 @@ import { retentionRestarts } from "./retention-restarts.ts"
 import { sessionRetention } from "./session-retention.ts"
 import { noticeJoined, noticeLeft } from "./notice-once.ts"
 
-export const KEPT: ReadonlyArray<Scenario> = [pluginsLoad, handbackOnce, cutCell, agyQuiet, agySignedOut, agyHeld, agyRelease, agyTranscript, agyUnread, agyEndsStop, agyEndsSignal, quietChild, lostShell, dockFrame, verifyDock, verifyOrigin, ledgerMissing, ledgerJournalUnwritable, ledgerJournalCap11005, ledgerJournalCap12000, ledgerChildren, leafReview, recall, recallSwitch, recallCost, noticeLeft, noticeJoined, sessionRetention, retentionRestarts, retentionCold, retentionProjects]
+export const KEPT: ReadonlyArray<Scenario> = [pluginsLoad, handbackOnce, cutCell, agyQuiet, agySignedOut, agyHeld, agyRelease, agyTranscript, agyUnread, agyEndsStop, agyEndsSignal, quietChild, lostShell, dockFrame, verifyDock, verifyOrigin, ledgerMissing, ledgerJournalUnwritable, ledgerJournalCap11005, ledgerJournalCap12000, ledgerRetention, ledgerChildren, leafReview, recall, recallSwitch, recallCost, noticeLeft, noticeJoined, sessionRetention, retentionRestarts, retentionCold, retentionProjects]

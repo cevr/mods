@@ -1,11 +1,11 @@
 import { describe, expect } from "bun:test"
-import { Effect, Layer, Option } from "effect"
+import { Effect, Layer, Option, Result } from "effect"
 import { effectTest } from "../../../sim-tui/effect-test.ts"
 import { hangGuard } from "../../../tests/hang-guard.ts"
 import { stepLogLaws } from "../laws.ts"
 import { sessionReport, sessionsWhere } from "../ledger-store.ts"
 import * as MemoryLedgerStore from "../memory/ledger-store.ts"
-import { LedgerStore } from "../service.ts"
+import { LedgerStore, LedgerUnavailable, StepLog } from "../service.ts"
 import { callsOf } from "./step-log.ts"
 import * as LedgerStepLog from "./step-log.ts"
 
@@ -42,6 +42,27 @@ describe("a root's calls, as the ledger's rows of its children give them", () =>
         ])
         expect([...calls.units]).toEqual([["auth", Date.parse(at(3))]])
       }).pipe(Effect.provide(MemoryLedgerStore.layer), Effect.orDie),
+    hangGuard("in-memory"),
+  )
+})
+
+/** The in-memory ledger whose every session read fails with `unavailable`. */
+const refusing = (unavailable: LedgerUnavailable) =>
+  Layer.effect(LedgerStore, Effect.map(Effect.service(LedgerStore), (store) => LedgerStore.of({ ...store, sessions: () => Effect.fail(unavailable) }))).pipe(Layer.provide(MemoryLedgerStore.layer))
+
+describe("a ledger that does not answer", () => {
+  effectTest(
+    "fails every step read (never \"no steps\"); one that answers the checkout is in no project reads as none",
+    Effect.gen(function* () {
+      const reads = (unavailable: LedgerUnavailable) =>
+        Effect.gen(function* () {
+          const log = yield* StepLog
+          return yield* Effect.all([log.units("root"), log.sessions, Effect.map(log.calls("root"), (calls) => calls.children)]).pipe(Effect.result)
+        }).pipe(Effect.provide(LedgerStepLog.layer.pipe(Layer.provide(refusing(unavailable)))))
+      const down = new LedgerUnavailable({ reason: "the ledger's process ended" })
+      expect(yield* reads(down)).toEqual(Result.fail(down))
+      expect(yield* reads(new LedgerUnavailable({ reason: "it has no origin remote", noProject: true }))).toEqual(Result.succeed([[], [], []]))
+    }),
     hangGuard("in-memory"),
   )
 })

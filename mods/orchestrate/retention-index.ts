@@ -21,6 +21,9 @@ import { Array as Arr, Context, type Effect, Option, Schema } from "effect"
 /** How often an open location's copy rewrites its entry, for what changes with git (units, lanes), not the record. */
 export const REWRITE_EVERY = "5 minutes"
 
+/** How soon an entry written while the ledger could not be read is written again, so it recovers once the ledger answers. */
+export const REREAD_EVERY = "30 seconds"
+
 /** The storage key prefix of the entries, one per location. */
 export const INDEX_PREFIX = "retention-index:"
 
@@ -33,6 +36,11 @@ export const Entry = Schema.Struct({
   sessions: Schema.Array(Schema.String),
   /** The sessions whose `lost` answer did not read whole: they are kept as not read. */
   unread: Schema.Array(Schema.String),
+  /**
+   * Why the ledger could not be read when it was written: the sessions that started a step are not known, so the entry
+   * vouches for none of this location's trees (retention keeps them all, as "ledger-unread"). Absent when it was read.
+   */
+  ledgerUnread: Schema.optional(Schema.String),
   /** When it was written, epoch ms. */
   at: Schema.Number,
 })

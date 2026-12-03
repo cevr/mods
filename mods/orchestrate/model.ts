@@ -24,7 +24,7 @@
 // read or write (the Sabbath's, a pace's) is on that fixed clock, so the
 // times a latch hands the wakes are moved onto the system's by how far the
 // fixed clock is behind it at that moment. Without one, they move by nothing.
-import { Array as Arr, Clock, Context, Deferred, Duration, Effect, Layer, Match, Option, Predicate, Schema, Semaphore } from "effect"
+import { Array as Arr, Clock, Context, Deferred, Duration, Effect, Layer, Match, Option, Predicate, Result, Schema, Semaphore } from "effect"
 import { fold } from "@dotfiles/decider/decider"
 import * as CallLine from "./call-line.ts"
 import {
@@ -931,7 +931,11 @@ export const idleLayer = (config: Pick<Config, "place" | "now">) =>
           const held = heldBack(state, yield* Clock.currentTimeMillis)
           if (held !== undefined) return notNudged(held)
           const resting = resumesAt(yield* sabbathNow, config.place) !== undefined
-          const units = resting ? { moving: [], accepted: [] } : unitsOf(yield* runs.list, yield* steps.units(sessionID))
+          // A step log the ledger cannot read nudges no one: a nudge is an act on what the root started, and an unread
+          // ledger says nothing of that; the outcome names it.
+          const started = yield* Effect.result(steps.units(sessionID))
+          if (Result.isFailure(started)) return notNudged({ why: "ledger unread", detail: started.failure.reason })
+          const units = resting ? { moving: [], accepted: [] } : unitsOf(yield* runs.list, started.success)
           const gathered = units.moving.length === 0 && units.accepted.length === 0 ? NO_HOLDS : yield* holds.of(sessionID)
           const decided = yield* apply(sessionID, Nudge.make({ ...units, holds: gathered, resting })).pipe(Effect.result)
           if (decided._tag === "Failure") return notNudged(decided.failure)
@@ -1095,8 +1099,10 @@ export const driftLayer = (config: Pick<Config, "place" | "now">) =>
           if ((yield* sessions.parentOf(sessionID)) !== undefined) return { _tag: "Quiet", why: "a subagent" } as const
           // No agent works over the Sabbath, so no reconcile is asked for then.
           if (resumesAt(yield* sabbathNow, config.place) !== undefined) return { _tag: "Quiet", why: "the Sabbath" } as const
-          const started = yield* steps.units(sessionID)
-          if (started.length === 0) return { _tag: "Quiet", why: "owns no run" } as const
+          // An unread step log asks for no reconcile: which runs the root owns is not known, so it is quiet, saying why.
+          const read = yield* Effect.result(steps.units(sessionID))
+          const started = Result.getOrElse(read, (): ReadonlyArray<string> => [])
+          if (started.length === 0) return { _tag: "Quiet", why: Result.match(read, { onSuccess: () => "owns no run", onFailure: (unread) => `the ledger could not be read: ${unread.reason}` }) } as const
           const owned = (yield* runs.list).flatMap((run) =>
             run.dir !== undefined && run.units.some((unit) => started.includes(unit.unit)) ? [{ name: run.name, dir: run.dir }] : [],
           )

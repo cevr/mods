@@ -9,6 +9,9 @@ import { QueryAnswer, sessionRowsOf, sessionsSql, sessionsWhere, textAt, unitRow
 /** The `orchestrate` binary the tests run: `ORCHESTRATE_BIN`, else the one installed at ~/.local/bin/orchestrate. */
 export const LEDGER_BINARY = Option.getOrElse(Option.fromUndefinedOr(env.ORCHESTRATE_BIN), () => `${Option.getOrElse(Option.fromUndefinedOr(env.HOME), () => "/nonexistent/loop-probe-x")}/.local/bin/orchestrate`)
 
+/** A binary older than the plugins' schema (`ORCHESTRATE_OLD_BIN`, a schema 9 one): the "too old" ledger; nothing there when unset. */
+export const OLD_LEDGER_BINARY = Option.getOrElse(Option.fromUndefinedOr(env.ORCHESTRATE_OLD_BIN), () => "/nonexistent/loop-probe-x/orchestrate-v9")
+
 /** Whether this host has the binary, runnable; a test that needs it skips, by name, without it. */
 export const hasLedgerBinary = (): boolean => Option.isSome(Option.fromNullishOr(which(LEDGER_BINARY)))
 

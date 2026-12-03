@@ -260,15 +260,16 @@ export class Latches extends Context.Service<
  * in the order first started. No log, a line that does not read, or a
  * description that names no step gives nothing. `calls`: the session's
  * subagents and when it last started a step of each unit (ledger.ts
- * `callsIn`); none likewise.
+ * `callsIn`); none likewise. A ledger that does not answer fails each read
+ * with `LedgerUnavailable`: unread is never "no steps".
  */
 export class StepLog extends Context.Service<
   StepLog,
   {
-    readonly units: (sessionID: string) => Effect.Effect<ReadonlyArray<string>>
+    readonly units: (sessionID: string) => Effect.Effect<ReadonlyArray<string>, LedgerUnavailable>
     /** Every session that started a step of some unit, once each. */
-    readonly sessions: Effect.Effect<ReadonlyArray<string>>
-    readonly calls: (sessionID: string) => Effect.Effect<Calls>
+    readonly sessions: Effect.Effect<ReadonlyArray<string>, LedgerUnavailable>
+    readonly calls: (sessionID: string) => Effect.Effect<Calls, LedgerUnavailable>
   }
 >()("dotfiles-opencode/orchestrate/StepLog") {}
 

@@ -111,7 +111,7 @@ const Jobs = Schema.Struct({ jobs: Schema.Array(Schema.Struct({ sessionID: Schem
 const Asked = Schema.Struct({ sessionID: Schema.String, to: Schema.optional(Schema.String) })
 const Open = Schema.Struct({ questions: Schema.Array(Asked), held: Schema.optional(Schema.Array(Asked)), ...COMPLETE })
 const Queue = Schema.Struct({ items: Schema.Array(Schema.Struct({ state: Schema.String, session: Schema.optional(Schema.String) })), ...COMPLETE })
-const Index = Schema.Struct({ entries: Schema.Array(Schema.Struct({ location: Schema.String, sessions: Schema.Array(Schema.String), unread: Schema.Array(Schema.String), fresh: Schema.Boolean })), ...COMPLETE })
+const Index = Schema.Struct({ entries: Schema.Array(Schema.Struct({ location: Schema.String, sessions: Schema.Array(Schema.String), unread: Schema.Array(Schema.String), ledgerUnread: Schema.optional(Schema.String), fresh: Schema.Boolean })), ...COMPLETE })
 const NotFound = Schema.Struct({ _tag: Schema.Literal("Session.NotFoundError") })
 
 /** How many sessions one page reads. */
@@ -183,12 +183,16 @@ export const SOURCES = {
   ),
   // Orchestrate's index (mods/orchestrate/retention-index.ts): every location's entry on the host, whichever copy
   // answers; it covers the locations whose entry is fresh. A session its entry names is kept as a commitment, one
-  // whose lost work did not read whole as unread.
+  // whose lost work did not read whole as unread, and every session of a location whose entry was written while the
+  // ledger could not be read as ledger-unread (which of them started a step is not known).
   "orchestrate.index": sourceOf(PLUGINS.orchestrate, Index, wholeTree, (answer, ask) => {
     const fresh = answer.entries.filter((entry) => entry.fresh)
     const held = new Set(fresh.flatMap((entry) => entry.sessions))
     const unread = new Set(fresh.flatMap((entry) => entry.unread))
+    const blind = new Set(fresh.flatMap((entry) => Option.toArray(Option.as(Option.fromUndefinedOr(entry.ledgerUnread), entry.location))))
+    const ledgerUnread = ask.locations.some((location) => blind.has(location))
     return ask.sessionIDs.flatMap((id): Marks => [
+      ...Option.toArray(Option.liftPredicate([id, "ledger-unread"] as const, () => ledgerUnread)),
       ...Option.toArray(Option.liftPredicate([id, "commitment"] as const, () => held.has(id))),
       ...Option.toArray(Option.liftPredicate([id, "unread"] as const, () => unread.has(id))),
     ])

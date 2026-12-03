@@ -44,16 +44,17 @@ export interface SessionFact {
 /**
  * Why a session is kept whatever its age. `unread`: a source of markers did not answer whole for it (failed, slow,
  * not active, or not complete). `uncovered`: no answer covers the session's location (orchestrate's index has no fresh
- * entry for it), so nothing here can vouch for it.
+ * entry for it), so nothing here can vouch for it. `ledger-unread`: the session's location's index entry was written while
+ * the ledger could not be read, so which of its sessions started a step is not known.
  */
-export const GUARDS = ["running", "archived", "question", "wake", "latch", "queue", "commitment", "job", "unread", "uncovered"] as const
+export const GUARDS = ["running", "archived", "question", "wake", "latch", "queue", "commitment", "job", "unread", "uncovered", "ledger-unread"] as const
 export type Guard = (typeof GUARDS)[number]
 
 /** Why a stale tree is kept, as the pass line counts it: a marker or a session's own state, an incomplete answer, or no answer covering its project. */
-export type Keep = "protected" | "incomplete" | "project-not-indexed"
+export type Keep = "protected" | "ledger-unread" | "incomplete" | "project-not-indexed"
 
 /** The guards that say what a source could not tell, not what protects. */
-const BLIND: ReadonlyArray<Guard> = ["unread", "uncovered"]
+const BLIND: ReadonlyArray<Guard> = ["unread", "uncovered", "ledger-unread"]
 
 /** A tree: its root, every session in it, and its newest and oldest activity. */
 export interface Tree {
@@ -120,14 +121,15 @@ export const ownGuards = (session: SessionFact): ReadonlyArray<Guard> => {
 }
 
 /**
- * Why `tree` is kept, if it is: protected when a session of it is (of itself, or by a marker), else incomplete when a
+ * Why `tree` is kept, if it is: protected when a session of it is (of itself, or by a marker), else ledger-unread when
+ * its location's index entry was written while the ledger could not be read, else incomplete when a
  * source did not answer whole for it, else project-not-indexed when no answer covered its project (its location has no
  * fresh orchestrate index entry).
  */
 export const keepOf = (tree: Tree, byID: ReadonlyMap<string, SessionFact>, guards: ReadonlyMap<string, ReadonlyArray<Guard>>): Option.Option<Keep> => {
   const all = tree.ids.flatMap((id) => [...(guards.get(id) ?? []), ...Option.match(Option.fromNullishOr(byID.get(id)), { onNone: (): ReadonlyArray<Guard> => ["running"], onSome: ownGuards })])
   const when = (keep: Keep, on: boolean): Option.Option<Keep> => Option.liftPredicate(keep, () => on)
-  return Option.firstSomeOf([when("protected", all.some((guard) => !BLIND.includes(guard))), when("incomplete", all.includes("unread")), when("project-not-indexed", all.includes("uncovered"))])
+  return Option.firstSomeOf([when("protected", all.some((guard) => !BLIND.includes(guard))), when("ledger-unread", all.includes("ledger-unread")), when("incomplete", all.includes("unread")), when("project-not-indexed", all.includes("uncovered"))])
 }
 
 /** A stale tree and why it is kept, none when it goes. */
@@ -151,6 +153,7 @@ export interface KeptCounts {
   readonly protected: number
   readonly incomplete: number
   readonly projectNotIndexed: number
+  readonly ledgerUnread: number
 }
 
 /** How many of `keeps` are kept for each reason. */
@@ -158,6 +161,7 @@ export const keptCounts = (keeps: ReadonlyArray<Keep>): KeptCounts => ({
   protected: keeps.filter((keep) => keep === "protected").length,
   incomplete: keeps.filter((keep) => keep === "incomplete").length,
   projectNotIndexed: keeps.filter((keep) => keep === "project-not-indexed").length,
+  ledgerUnread: keeps.filter((keep) => keep === "ledger-unread").length,
 })
 
 /** What one pass did, or that it was skipped while `busy` sessions ran. */
@@ -178,7 +182,7 @@ export const Summary = Data.taggedEnum<Summary>()
 export const summaryLine = Summary.$match({
   Busy: (summary) => `memory retention: skipped, ${summary.busy} sessions running`,
   Done: (summary) =>
-    `memory retention: removed ${summary.removedTrees} trees (${summary.removedSessions} sessions), kept: protected ${summary.kept.protected}, incomplete ${summary.kept.incomplete}, project-not-indexed ${summary.kept.projectNotIndexed}, ${summary.failed} failed, ${summary.waiting} waiting`,
+    `memory retention: removed ${summary.removedTrees} trees (${summary.removedSessions} sessions), kept: protected ${summary.kept.protected}, incomplete ${summary.kept.incomplete}, project-not-indexed ${summary.kept.projectNotIndexed}, ledger-unread ${summary.kept.ledgerUnread}, ${summary.failed} failed, ${summary.waiting} waiting`,
 })
 
 /** What a dry run tells a root: what would go now, counts and dates only. */
@@ -216,7 +220,7 @@ export const previewText = (preview: Preview): string =>
       onNone: () => "",
       onSome: ([oldest, newest]) => `, last active between ${day(oldest)} and ${day(newest)}`,
     })}.`,
-    `Kept though old: ${preview.kept.protected + preview.kept.incomplete + preview.kept.projectNotIndexed} trees: protected ${preview.kept.protected} (running, archived, or named by a question, wake, latch, queue item, commitment or job), incomplete ${preview.kept.incomplete} (a source of those marks did not answer whole), project-not-indexed ${preview.kept.projectNotIndexed} (their project has no fresh orchestrate index entry: opening the project writes one).`,
+    `Kept though old: ${preview.kept.protected + preview.kept.incomplete + preview.kept.projectNotIndexed + preview.kept.ledgerUnread} trees: protected ${preview.kept.protected} (running, archived, or named by a question, wake, latch, queue item, commitment or job), incomplete ${preview.kept.incomplete} (a source of those marks did not answer whole), project-not-indexed ${preview.kept.projectNotIndexed} (their project has no fresh orchestrate index entry: opening the project writes one), ledger-unread ${preview.kept.ledgerUnread} (the orchestrate ledger could not be read for their project, so which of its sessions started a step is not known: kept until it reads again).`,
     "Bytes: not known (the host does not report a session's size).",
   ].join("\n")
 
