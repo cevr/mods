@@ -256,6 +256,15 @@ describe("masking and the cap", () => {
     expect(Recall.searchView({ index: { status: "done", processed: 40, total: 40 }, results: [] }, { host: HOST, keep: () => true, offset: 0, note: Option.none(), query: "", turnOf: () => Option.none() }).note).toBeUndefined()
   })
 
+  test("a root's search reaches subagent sessions, its own among them, by default; a list leaves them out unless asked", () => {
+    const root: Recall.SessionNode = { id: "ses_root", parentID: Option.none(), projectID: "p" }
+    const plan = Recall.searchPlan(root, Option.none())
+    expect(Recall.forkSearchInput(plan, { query: "word" }).subagents).toBe(true)
+    expect(Recall.forkSearchInput(plan, { query: "word", subagents: false }).subagents).toBe(false)
+    expect(Recall.forkSearchInput(plan, {}).subagents).toBe(false)
+    expect(Recall.forkSearchInput(plan, { subagents: true }).subagents).toBe(true)
+  })
+
   test("a reference names its host, session and turn, and parses back", () => {
     const ref = Recall.refOf("mac", "ses_abc", Option.some("msg_def"))
     expect(ref).toBe("mac:ses_abc/msg_def")

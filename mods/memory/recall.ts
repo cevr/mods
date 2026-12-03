@@ -93,7 +93,7 @@ export const SearchInput = toolInput(
     }),
     in: Schema.optional(Within),
     directory: Schema.optional(Schema.String).annotate({ description: "Only sessions in this directory or below it." }),
-    subagents: Schema.optional(Schema.Boolean).annotate({ description: "When listing, include subagent sessions (default false)." }),
+    subagents: Schema.optional(Schema.Boolean).annotate({ description: "Include subagent sessions: default true when searching, false when listing." }),
     limit: Schema.optional(Schema.Int).annotate({ description: "Most sessions: default 5 when searching (at most 20), 20 when listing (at most 100)." }),
     offset: Schema.optional(Schema.Int).annotate({ description: "When listing, skip this many sessions (the answer's next)." }),
   }),
@@ -190,7 +190,9 @@ export const forkSearchInput = (plan: Plan, input: SearchInput): ForkSearchInput
     query: input.query,
     directory: input.directory,
     offset: input.offset,
-    subagents: family || input.subagents === true,
+    // A search reaches subagent sessions unless asked not to (a root's own subagents are its family); a list leaves
+    // them out unless asked.
+    subagents: family || Bool.match(searching, { onTrue: () => input.subagents !== false, onFalse: () => input.subagents === true }),
     limit: Bool.match(family, { onFalse: () => input.limit, onTrue: () => Bool.match(searching, { onTrue: () => 20, onFalse: () => 100 }) }),
   }
   return Plan.$match(plan, {
