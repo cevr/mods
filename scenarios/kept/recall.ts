@@ -2,7 +2,7 @@
 // before a forced compaction comes back verbatim from tools.sessions_read() with no arguments after it, naming its
 // turn (<host>:ses_…/msg_…), and the root is told after the compaction that its earlier turns are one call away; a
 // subagent asking for its sibling's session is refused and told to ask its orchestrator.
-import { Effect, Option } from "effect"
+import { Boolean as Bool, Effect, Option } from "effect"
 import { cell, context, plain, printed, prompt, session, until } from "../runner/drive.ts"
 import { outcomeOf, type Scenario, Scratch } from "../runner/scenario.ts"
 
@@ -37,12 +37,30 @@ export const recall: Scenario = {
     const started = yield* cell(server, root, printed("KIDS", `(async () => { ${both} })()`), "KIDS")
     const [siblingID = "", askerID = ""] = Option.getOrElse(started, () => "").split(" ")
     const peek = yield* until(context(server, askerID), (text) => text.includes("PEEK="), 60_000)
+    // A .env read in a shell turn: read withholds its output, and search never shows it nor finds the turn by it. The
+    // words are joined only in the output, so no command or cell holds them whole. A plain shell turn is the control:
+    // a version-2 index (tool calls and shell turns) finds its output; a version-1 index holds no shell output.
+    const shellRoot = yield* session(server)
+    const shells = ["printf 'APP_NAME=%s%s\\n' liveenv wordq > .env.scn && printf '%s%s\\n' liveplain wordq > plain.txt && echo WROTE_FILES", "cat .env.scn", "cat plain.txt"]
+    yield* server.post(`/api/session/${shellRoot}/shell`, { command: shells[0] ?? "" })
+    yield* until(context(server, shellRoot), (text) => text.includes("WROTE_FILES"), 30_000)
+    yield* server.post(`/api/session/${shellRoot}/shell`, { command: shells[1] ?? "" })
+    yield* until(context(server, shellRoot), (text) => text.includes("cat .env.scn"), 30_000)
+    yield* server.post(`/api/session/${shellRoot}/shell`, { command: shells[2] ?? "" })
+    yield* until(context(server, shellRoot), (text) => text.includes("liveplainwordq"), 30_000)
+    const searchOf = (mark: string, first: string) => Effect.map(cell(server, shellRoot, printed(mark, `tools.sessions_search({ query: "${first}" + "wordq" }).then((r) => JSON.stringify(r))`), mark), (said) => Option.getOrElse(said, () => "none"))
+    const envSearch = yield* searchOf("ENVSEARCH", "liveenv")
+    const plainSearch = yield* searchOf("PLAINSEARCH", "liveplain")
+    const shellRead = Option.getOrElse(yield* cell(server, shellRoot, printed("SHELLREAD", "tools.sessions_read({ full: true, limit: 20 }).then((r) => JSON.stringify(r))"), "SHELLREAD"), () => "none")
+
     const peeked = Option.getOrElse(Option.fromNullishOr(/PEEK=((?:ERR|READ)[^"\\]*)/.exec(plain(peek.value))?.[1]), () => "none")
     return outcomeOf([
       [noted.held, "the root said the marker and the model answered"],
       [compacted.held && told, "a forced compaction ran and the root was told its earlier turns are one call away"],
       [ref.test(answer), `sessions_read() after it returned the marker's turn verbatim with its reference (${answer.slice(0, 300)})`],
       [siblingID.startsWith("ses_") && askerID.startsWith("ses_"), `two subagents started (${siblingID}, ${askerID})`],
+      [!envSearch.includes("liveenvwordq") && !envSearch.includes(".env.scn"), `a search for a word only in a .env read's output finds nothing of it (${envSearch.slice(0, 200)}); the plain shell output is ${Bool.match(plainSearch.includes("liveplainwordq"), { onTrue: () => "found (a version-2 index)", onFalse: () => "not indexed (a version-1 index)" })}`],
+      [shellRead.includes("[withheld:") && !shellRead.includes("liveenvwordq") && shellRead.includes("liveplainwordq"), `a read withholds the .env output and shows the plain one (${shellRead.slice(0, 200)})`],
       [peeked.startsWith("ERR") && peeked.includes("outside your own session") && peeked.includes("orchestrator"), `a subagent asking for its sibling's session is refused (${peeked.slice(0, 200)})`],
     ])
   }),
