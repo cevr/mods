@@ -1187,15 +1187,14 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never>(
           ),
           Effect.ignore,
         )
+      // The server process's start: a run begun before it, with no end, is no run of this process (session-ends.ts).
+      const since = SessionEnds.processStart()
       /** The host's record of an open row's session: none when neither it nor its parent is this server's to answer for. */
       const hostRunOfRow = (row: LedgerStoreData.SessionRow) =>
         hostSession(row.id).pipe(
           Effect.map((session) =>
             Option.some(
-              SessionEnds.hostRunOf(
-                { busy: Option.map(Option.fromUndefinedOr(session.time.busy), DateTime.toEpochMillis), idle: Option.map(Option.fromUndefinedOr(session.time.idle), DateTime.toEpochMillis) },
-                Option.fromUndefinedOr(session.outcome),
-              ),
+              SessionEnds.hostRunOfSession(session, since),
             ),
           ),
           Effect.catch(() =>

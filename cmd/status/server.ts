@@ -19,6 +19,7 @@ import * as TuiDirs from "@dotfiles/decider/tui-dirs"
 import { join } from "node:path"
 import { Context, Effect, Layer, Option, Schema } from "effect"
 import * as ProcessLedgerStore from "@dotfiles/opencode-orchestrate/process/ledger-store"
+import * as SessionEnds from "@dotfiles/opencode-orchestrate/session-ends"
 import * as LedgerCallLog from "@dotfiles/opencode-status/ledger/call-log"
 import * as Model from "@dotfiles/opencode-status/model"
 import * as RunScript from "@dotfiles/opencode-status/process/run-tables"
@@ -42,15 +43,22 @@ export const Options = Schema.Struct({
 })
 export type Options = typeof Options.Type
 
+/** A ledger row's session id as the host's API takes it. */
+const sessionID = Schema.decodeUnknownOption(Schema.String.check(Schema.isStartingWith("ses")).pipe(Schema.brand("SessionID")))
+
 /** The outside systems the model runs on. */
 export type Externals = CallLog | RunTables
 
-/** The live systems: the host's ledger, as the checkout at `directory` sees it (its project's sessions only), and the status script. */
-export const live = (options: Options, directory: string) =>
-  Layer.merge(LedgerCallLog.layer.pipe(Layer.provide(ProcessLedgerStore.fromOptions(Option.fromUndefinedOr(options.ledgerStore), options.ledgerBinary, directory))), RunScript.layer(options.statusScript))
+/**
+ * The live systems: the host's ledger, as the checkout at `directory` sees it (its project's sessions only), each open
+ * row held to the host's record of its session (`runs`: a child the host does not run is never listed running), and
+ * the status script.
+ */
+export const live = (options: Options, directory: string, runs: LedgerCallLog.HostRuns) =>
+  Layer.merge(LedgerCallLog.layerWith(runs).pipe(Layer.provide(ProcessLedgerStore.fromOptions(Option.fromUndefinedOr(options.ledgerStore), options.ledgerBinary, directory))), RunScript.layer(options.statusScript))
 
 /** The plugin on `externals`: the live systems in OpenCode, test layers in the seam tests. */
-export const make = <R = never>(externals: (options: Options, directory: string) => Layer.Layer<Externals, never, R>) =>
+export const make = <R = never>(externals: (options: Options, directory: string, runs: LedgerCallLog.HostRuns) => Layer.Layer<Externals, never, R>) =>
   Plugin.define({
     id: "dotfiles-opencode.status",
     effect: Effect.fn("Status.plugin")(function* (ctx) {
@@ -59,7 +67,14 @@ export const make = <R = never>(externals: (options: Options, directory: string)
         Effect.mapError((error) => new Error(`dotfiles-opencode.status: invalid options: ${error.message}`)),
         Effect.orDie,
       )
-      const services = yield* Layer.build(Model.layer.pipe(Layer.provide(externals(options, ctx.location.directory))))
+      // A session's run as this server process holds it (session-ends.ts): none for one the host does not have.
+      const since = SessionEnds.processStart()
+      const runs: LedgerCallLog.HostRuns = (id) =>
+        Option.match(sessionID(id), {
+          onNone: () => Effect.succeedNone,
+          onSome: (each) => ctx.session.get({ sessionID: each }).pipe(Effect.map((session) => Option.some(SessionEnds.hostRunOfSession(session, since))), Effect.orElseSucceed(() => Option.none<SessionEnds.HostRun>())),
+        })
+      const services = yield* Layer.build(Model.layer.pipe(Layer.provide(externals(options, ctx.location.directory, runs))))
       const status = Context.get(services, Model.Status)
       // Each call reads afresh: the answer says what could not be read rather
       // than failing. An RPC that cannot be registered stops the plugin.

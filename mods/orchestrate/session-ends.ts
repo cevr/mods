@@ -58,12 +58,31 @@ export const executionWrites = (where: Where, child: string, parent: string, at:
 export const removedWrites = (rows: ReadonlyArray<SessionRow>, at: number): ReadonlyArray<LedgerWrite> =>
   rows.flatMap((row) => Option.toArray(Option.map(Option.filter(Option.some(row), (open) => Option.isNone(open.ended)), (open) => sessionReport(open.id, at, "removed", { ended: iso(at), outcome: "removed" }))))
 
-/** A host session's record as a run: running while its newest run began after the last one ended. */
-export const hostRunOf = (time: { readonly busy: Option.Option<number>; readonly idle: Option.Option<number> }, outcome: Option.Option<string>): HostRun => {
-  const running = Option.exists(time.busy, (busy) => Option.match(time.idle, { onNone: () => true, onSome: (idle) => busy > idle }))
+/**
+ * A host session's record as a run: running while its newest run began after the last one ended, in this server
+ * process (`since`, its start). A run begun before the process, with no end, runs in no process: the server that ran
+ * it died with no teardown (a SIGKILL, a crash) and published no end, and the host's own record keeps its `busy` with
+ * no `idle` for good. A run the restart recovers starts again (a new `session.execution.started`, a new `busy`).
+ */
+export const hostRunOf = (time: { readonly busy: Option.Option<number>; readonly idle: Option.Option<number> }, outcome: Option.Option<string>, since: number): HostRun => {
+  const running = Option.exists(time.busy, (busy) => busy >= since && Option.match(time.idle, { onNone: () => true, onSome: (idle) => busy > idle }))
   if (running) return HostRun.cases.Running.make({})
   return HostRun.cases.Idle.make({ outcome, at: time.idle })
 }
+
+/** A host session (`ctx.session.get`) as a run in the server process begun at `since` (`hostRunOf`). */
+export const hostRunOfSession = (
+  session: { readonly time: { readonly busy?: DateTime.DateTime; readonly idle?: DateTime.DateTime }; readonly outcome?: string },
+  since: number,
+): HostRun =>
+  hostRunOf(
+    { busy: Option.map(Option.fromUndefinedOr(session.time.busy), DateTime.toEpochMillis), idle: Option.map(Option.fromUndefinedOr(session.time.idle), DateTime.toEpochMillis) },
+    Option.fromUndefinedOr(session.outcome),
+    since,
+  )
+
+/** When this server process began, to the millisecond: the `since` of its runs (`hostRunOf`). */
+export const processStart = (): number => Math.floor(performance.timeOrigin)
 
 /**
  * The ends of open rows (started, no end) the server no longer runs: `runOf` gives the host's record of each, none for
