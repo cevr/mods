@@ -28,6 +28,8 @@ interface Fake {
   readonly secrets: Array<string>
   readonly calls: () => number
   readonly grantEmail: { current: string }
+  /** Runs as a code is traded, before the grant answers: what changes on the host meanwhile. */
+  readonly beforeGrant: { current: Effect.Effect<void> }
 }
 
 /** The fake token endpoint on loopback: a form trades a refresh token (the store's refresh), JSON a pasted code. */
@@ -35,6 +37,7 @@ const fake = Effect.fn("fake")(function* () {
   const live = new Set<string>()
   const secrets: Array<string> = []
   const grantEmail = { current: "alpha@example.test" }
+  const beforeGrant = { current: Effect.void }
   const counter = { calls: 0 }
   const issue = (kind: string) => {
     const made = `fake-${kind}-${counter.calls}-${secrets.length}`
@@ -69,11 +72,13 @@ const fake = Effect.fn("fake")(function* () {
   yield* server.serve(
     Effect.gen(function* () {
       const request = yield* HttpServerRequest.HttpServerRequest
-      return answer(yield* Effect.orElseSucceed(request.text, () => ""))
+      const body = yield* Effect.orElseSucceed(request.text, () => "")
+      if (body.includes('"authorization_code"')) yield* beforeGrant.current
+      return answer(body)
     }),
   )
   const endpoint: Endpoint = { tokenURL: `${HttpServer.formatAddress(server.address)}/v1/oauth/token` }
-  return { endpoint, live, secrets, calls: () => counter.calls, grantEmail } satisfies Fake
+  return { endpoint, live, secrets, calls: () => counter.calls, grantEmail, beforeGrant } satisfies Fake
 })
 
 /** The code exchange's JSON body, as the command sends it. */
@@ -327,6 +332,78 @@ it.effect("--email takes an address and a Claude label", () =>
     expect(Option.isNone(argsOf(["--email", "alpha@example.test"]))).toBe(true)
     expect(Option.isNone(argsOf(["alpha", "--email"]))).toBe(true)
     expect(Option.isNone(argsOf(["agy:main", "--email", "alpha@example.test"]))).toBe(true)
+  }))
+
+// Never an exchange without a written slot: over every state a store's folder can be found in, a sign-in either
+// writes the slot with exactly one exchange, or is refused before any URL with no exchange and exit 1. A write that
+// fails after the exchange (the folder changed meanwhile) exits 1 with its reason.
+
+/** A store state: what is on disk under a scratch `root`, and the store folder the sign-in is given. */
+type StoreState = readonly [name: string, outcome: Outcome, make: (root: string) => Effect.Effect<string, unknown, FileSystem.FileSystem>]
+
+/** What a sign-in into a state ends as, and its words. */
+interface Outcome {
+  readonly says: string
+  readonly ends: { readonly code: number; readonly exchanges: number; readonly written: boolean }
+}
+const writes: Outcome = { says: "writes the slot with one exchange", ends: { code: 0, exchanges: 1, written: true } }
+const refused: Outcome = { says: "is refused before any URL, with no exchange", ends: { code: 1, exchanges: 0, written: false } }
+
+const STORE_STATES: ReadonlyArray<StoreState> = [
+  ["a missing store folder", writes, (root) => Effect.succeed(`${root}/pool-auth`)],
+  ["an empty store folder", writes, (root) => Effect.flatMap(FileSystem.FileSystem, (fs) => Effect.as(fs.makeDirectory(`${root}/pool-auth`), `${root}/pool-auth`))],
+  ["a store folder holding only .locks", writes, (root) => Effect.flatMap(FileSystem.FileSystem, (fs) => Effect.as(fs.makeDirectory(`${root}/pool-auth/.locks`, { recursive: true }), `${root}/pool-auth`))],
+  ["a store folder of mode 0500", refused, (root) => Effect.flatMap(FileSystem.FileSystem, (fs) => Effect.as(fs.makeDirectory(`${root}/pool-auth`).pipe(Effect.andThen(fs.chmod(`${root}/pool-auth`, 0o500))), `${root}/pool-auth`))],
+  ["a store folder of mode 0500 holding .locks", refused, (root) => Effect.flatMap(FileSystem.FileSystem, (fs) => Effect.as(fs.makeDirectory(`${root}/pool-auth/.locks`, { recursive: true }).pipe(Effect.andThen(fs.chmod(`${root}/pool-auth`, 0o500))), `${root}/pool-auth`))],
+  ["a slot folder of mode 0500", refused, (root) => Effect.flatMap(FileSystem.FileSystem, (fs) => Effect.as(fs.makeDirectory(`${root}/pool-auth/.slots/anthropic`, { recursive: true }).pipe(Effect.andThen(fs.chmod(`${root}/pool-auth/.slots/anthropic`, 0o500))), `${root}/pool-auth`))],
+  ["a file where the store folder should be", refused, (root) => Effect.flatMap(FileSystem.FileSystem, (fs) => Effect.as(fs.writeFileString(`${root}/pool-auth`, ""), `${root}/pool-auth`))],
+  ["a file where the slots folder should be", refused, (root) => Effect.flatMap(FileSystem.FileSystem, (fs) => Effect.as(fs.makeDirectory(`${root}/pool-auth`).pipe(Effect.andThen(fs.writeFileString(`${root}/pool-auth/.slots`, ""))), `${root}/pool-auth`))],
+  ["a missing parent that cannot be made", refused, (root) => Effect.flatMap(FileSystem.FileSystem, (fs) => Effect.as(fs.makeDirectory(`${root}/locked`).pipe(Effect.andThen(fs.chmod(`${root}/locked`, 0o500))), `${root}/locked/sub/pool-auth`))],
+]
+
+/** Every folder under `root` made writable again, so the scratch folder can be removed. */
+const unlock = (root: string): Effect.Effect<void, never, FileSystem.FileSystem> =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    yield* Effect.ignore(fs.chmod(root, 0o700))
+    const entries = yield* fs.readDirectory(root, { recursive: true }).pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []))
+    for (const entry of entries) yield* Effect.ignore(fs.chmod(`${root}/${entry}`, 0o700))
+  })
+
+for (const [name, outcome, make] of STORE_STATES)
+  it.scoped.layer(Platform)(`into ${name}, a sign-in ${outcome.says}`, () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW)
+      const endpoint = yield* fake()
+      const fs = yield* FileSystem.FileSystem
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "pool-signin-state-" })
+      yield* Effect.addFinalizer(() => unlock(root))
+      const dir = yield* make(root)
+      const { prompter, said } = yield* owner(["good-code"])
+      const code = yield* run(new StoreSource({ dir, tokenURL: endpoint.endpoint.tokenURL, now: () => NOW, process: storeProcess() }), Option.some("alpha"), prompter, endpoint.endpoint, Option.some("alpha@example.test"))
+      const lines = yield* said
+      const written = yield* fs.exists(`${dir}/.slots/anthropic/alpha`).pipe(Effect.orElseSucceed(() => false))
+      // The property: never an exchange without a written slot.
+      expect({ code, exchanges: endpoint.calls(), written }).toEqual(outcome.ends)
+      if (outcome === refused) {
+        expect(lines.some((line) => line.startsWith("https://"))).toBe(false)
+        expect(lines.some((line) => line.startsWith("Not signed in: the login store") && line.includes(root))).toBe(true)
+      }
+    }))
+
+it.scoped.layer(Platform)("a slot write that fails after the exchange exits 1 with its reason", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(NOW)
+    const endpoint = yield* fake()
+    const fs = yield* FileSystem.FileSystem
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "pool-signin-late-" })
+    yield* Effect.addFinalizer(() => unlock(root))
+    const dir = `${root}/pool-auth`
+    endpoint.beforeGrant.current = Effect.orDie(fs.chmod(`${dir}/.slots/anthropic`, 0o500))
+    const { prompter, said } = yield* owner(["good-code"])
+    expect(yield* run(new StoreSource({ dir, tokenURL: endpoint.endpoint.tokenURL, now: () => NOW, process: storeProcess() }), Option.some("alpha"), prompter, endpoint.endpoint, Option.some("alpha@example.test"))).toBe(1)
+    expect(endpoint.calls()).toBe(1)
+    expect((yield* said).some((line) => line.startsWith('Not written: The store account "alpha" signed in but its file could not be written (EACCES'))).toBe(true)
   }))
 
 // The command itself, as the owner runs it: its standard input an open pipe that never ends, or a pseudo-terminal

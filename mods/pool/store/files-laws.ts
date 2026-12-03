@@ -49,6 +49,19 @@ export const slotFilesLaws = (name: string, world: Effect.Effect<SlotFilesWorld,
       )
 
     law(
+      "a removed file is gone and names no longer lists it; removing a missing file is no failure",
+      Effect.gen(function* () {
+        const { files, dir } = yield* world
+        yield* files.write(`${dir}/alpha`, "{}")
+        yield* files.write(`${dir}/beta`, "{}")
+        yield* files.remove(`${dir}/alpha`)
+        yield* files.remove(`${dir}/alpha`)
+        expect(yield* Effect.flip(files.read(`${dir}/alpha`))).toMatchObject({ code: "ENOENT" })
+        expect([...(yield* files.names(dir))]).toEqual(["beta"])
+      }),
+    )
+
+    law(
       "names lists the files written, and nothing staged beside them",
       Effect.gen(function* () {
         const { files, dir } = yield* world

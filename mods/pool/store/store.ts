@@ -75,7 +75,7 @@ import { mkdirSync, readdirSync, readFileSync, realpathSync } from "node:fs"
 import { mkdir, open, rename, rm } from "node:fs/promises"
 import * as TuiDirs from "@dotfiles/decider/tui-dirs"
 import { basename, dirname, join, resolve } from "node:path"
-import { Clock, Context, Effect, Logger, Option, Schema } from "effect"
+import { Clock, Context, Effect, Logger, Option, Predicate, Schema } from "effect"
 import { formatNotificationTime } from "@dotfiles/decider/notification-time"
 
 /** The token endpoint Claude Code and the Anthropic auth plugin refresh at, and Claude Code's public client id. */
@@ -410,16 +410,28 @@ export interface SlotFiles {
   readonly read: (path: string) => Effect.Effect<string, unknown>
   /** The file at `path` replaced whole by `content`, mode 0600, its missing folders made (0700), or left as it was. */
   readonly write: (path: string, content: string) => Effect.Effect<void, unknown>
-  /** One try at the store's lock: its release when taken, none while another holder has it. */
-  readonly tryLock: (dir: string) => Effect.Effect<Option.Option<Effect.Effect<void>>>
+  /** The file at `path` gone; a missing file is gone already. */
+  readonly remove: (path: string) => Effect.Effect<void, unknown>
+  /**
+   * One try at the store's lock: its release when taken, none while another holder has it; a failure when the lock
+   * cannot be made or opened at all (a folder that cannot be written).
+   */
+  readonly tryLock: (dir: string) => Effect.Effect<Option.Option<Effect.Effect<void>>, unknown>
 }
+
+/** Why a store's file system refused: the error's own words (they name the path), never a file's content. */
+export const reasonOf = (cause: unknown): string =>
+  Option.getOrElse(
+    Option.filter(Option.liftPredicate(cause, isRecord).pipe(Option.flatMap((error) => Option.fromNullishOr(error["message"]))), Predicate.isString),
+    () => String(cause),
+  )
 
 const isBusy = (error: unknown) => isRecord(error) && error.code === "SQLITE_BUSY"
 
 const BUSY = Symbol("busy")
 
-/** One try at the store's lock: the open connection holding it, or BUSY while another holds it. */
-const begin = (file: string): Effect.Effect<Database | typeof BUSY> =>
+/** One try at the store's lock: the open connection holding it, or BUSY while another holds it; a failure when it cannot be opened. */
+const begin = (file: string): Effect.Effect<Database | typeof BUSY, unknown> =>
   Effect.try({ try: () => new Database(file, { create: true }), catch: (cause) => cause }).pipe(
     Effect.flatMap((db) =>
       Effect.try({
@@ -434,7 +446,7 @@ const begin = (file: string): Effect.Effect<Database | typeof BUSY> =>
         },
       }),
     ),
-    Effect.catch((cause) => (isBusy(cause) ? Effect.succeed(BUSY) : Effect.die(cause))),
+    Effect.catch((cause) => (isBusy(cause) ? Effect.succeed(BUSY) : Effect.fail(cause))),
   )
 
 /**
@@ -459,6 +471,7 @@ export const withStoreLock = <A, E, R>(
 const takeStoreLock = (dir: string, polls: number, files: SlotFiles): Effect.Effect<Effect.Effect<void>, StoreCredentialError> => {
   const take = (poll: number): Effect.Effect<Effect.Effect<void>, StoreCredentialError> =>
     files.tryLock(dir).pipe(
+      Effect.mapError((cause) => failure("persist", `the login store's lock under ${dir} cannot be taken: ${reasonOf(cause)}`)),
       Effect.flatMap(
         Option.match({
           onSome: (release) => Effect.succeed(release),
@@ -488,11 +501,11 @@ export const slotFiles = (disk: SlotDisk): SlotFiles => ({
   names: (path) => Effect.try({ try: () => disk.names(path), catch: (cause) => cause }),
   read: (path) => Effect.try({ try: () => disk.read(path), catch: (cause) => cause }),
   write: (path, content) => writeSlotAtomicFrom(path, content, disk.canonical, disk.openStaging),
+  remove: (path) => attempt(() => rm(path, { force: true })),
   tryLock: (dir) => {
     const locks = join(dir, ".locks")
     const file = disk.lockPath(join(locks, `${encodeURIComponent(PROVIDER)}.lock.db`))
     return Effect.try({ try: () => mkdirSync(locks, { recursive: true, mode: 0o700 }), catch: (cause) => cause }).pipe(
-      Effect.orDie,
       Effect.andThen(begin(file)),
       Effect.map((db) => Option.map(Option.liftPredicate(db, (taken): taken is Database => taken !== BUSY), (taken) => Effect.sync(() => taken.close()))),
     )
@@ -507,6 +520,7 @@ export const NODE_FILES: SlotFiles = {
   names: (file) => nativeSlotFiles().names(file),
   read: (file) => nativeSlotFiles().read(file),
   write: (file, content) => nativeSlotFiles().write(file, content),
+  remove: (file) => nativeSlotFiles().remove(file),
   tryLock: (dir) => nativeSlotFiles().tryLock(dir),
 }
 
@@ -940,7 +954,7 @@ export class SlotStoreSource {
             signedInAt: login.signedInAt,
           }))
           yield* this.files.write(this.file(label), content).pipe(
-            Effect.mapError(() => failure("persist", `The store account "${label}" signed in but its file could not be written; sign in again`)),
+            Effect.mapError((cause) => failure("persist", `The store account "${label}" signed in but its file could not be written (${reasonOf(cause)}); sign in again`)),
           )
           this.state.pending.delete(label)
           this.state.rejected.delete(label)
@@ -949,6 +963,26 @@ export class SlotStoreSource {
       ),
     )
   }
+
+  /**
+   * Whether the store can take a sign-in now, proven before a code is asked for (a code traded into a store that
+   * cannot keep it is a grant spent and lost): under the store's lock, a probe file written into the slot folder,
+   * which it makes when missing, and removed. A `persist` failure names the path and the reason.
+   */
+  readonly ready: Effect.Effect<void, StoreCredentialError> = Effect.suspend(() =>
+    serialized(
+      this.state,
+      this.locked(
+        Effect.suspend(() => {
+          const probe = join(this.slots, `.signin-probe-${randomBytes(4).toString("hex")}`)
+          return this.files.write(probe, "").pipe(
+            Effect.andThen(this.files.remove(probe)),
+            Effect.mapError((cause) => failure("persist", `the login store cannot keep a sign-in in ${this.slots}: ${reasonOf(cause)}`)),
+          )
+        }),
+      ),
+    ),
+  )
 
   /** How this store's trades have gone since the endpoint last answered one. */
   readonly refreshes: Effect.Effect<StoreRefreshRecord> = Effect.sync(() => ({

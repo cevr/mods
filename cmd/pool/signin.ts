@@ -25,7 +25,7 @@
  */
 import * as BunServices from "@effect/platform-bun/BunServices"
 import * as BunTerminal from "@effect/platform-bun/BunTerminal"
-import { type Cause, Clock, Console, Context, DateTime, Effect, Layer, Match, Option, Queue, Ref, Schema, Terminal } from "effect"
+import { Cause, Clock, Console, Context, DateTime, Effect, Layer, Match, Option, Queue, Ref, Schema, Terminal } from "effect"
 import * as FilesystemLogins from "@dotfiles/opencode-acp-agent/filesystem/logins"
 import * as ProcessCli from "@dotfiles/opencode-acp-agent/process/cli"
 import { AgyCli, LoginHomes, SignInEnd } from "@dotfiles/opencode-acp-agent/service"
@@ -158,6 +158,12 @@ const signInOne = Effect.fn("signin.one")(function* (source: StoreSource, label:
     return "failed" satisfies Outcome
   }
   const name = expected.value
+  // A code traded into a store that cannot keep it is a grant spent and lost: the store proves it can first.
+  const ready = yield* source.ready.pipe(Effect.result)
+  if (ready._tag === "Failure") {
+    yield* io.say(`Not signed in: ${ready.failure.message}. No code was asked for; make the folder writable and run again.`)
+    return "failed" satisfies Outcome
+  }
   for (;;) {
     const pkce = pkceFrom(yield* random.randomBytes(64))
     const state = stateFrom(yield* random.randomBytes(16))
@@ -423,5 +429,10 @@ if (import.meta.main)
       const agy: Agy = { homes: Context.get(agyServices, LoginHomes), cli: Context.get(agyServices, AgyCli) }
       const code = yield* runAll(new StoreSource({ dir: parsed.value.dir }), parsed.value, io, { tokenURL: parsed.value.tokenURL }, agy)
       yield* Effect.sync(() => void (process.exitCode = code))
-    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(TerminalLive, SecureRandom.layerWebCrypto, FetchHttpClient.layer, BunServices.layer))),
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(Layer.mergeAll(TerminalLive, SecureRandom.layerWebCrypto, FetchHttpClient.layer, BunServices.layer)),
+      // Nothing ends silently: whatever stopped the command is said, and it exits 1.
+      Effect.catchCause((cause) => Console.error(`signin stopped: ${Cause.pretty(cause)}`).pipe(Effect.andThen(Effect.sync(() => void (process.exitCode = 1))))),
+    ),
   )
