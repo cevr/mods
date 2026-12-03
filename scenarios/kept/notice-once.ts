@@ -58,6 +58,7 @@ const open = (server: Server, name: string) =>
     const parent = yield* session(server)
     yield* said(server, root, tags.root)
     yield* said(server, idle, tags.idle)
+    yield* said(server, parent, tags.parent)
     // The child's cell waits just under the kernel's waiting bound, so the restart comes while its turn runs: the
     // server resumes it, the child ends, and its parent hears of it.
     const task = `${kernelCall("await new Promise((done) => setTimeout(done, 3800)); console.log('SLEPT=1')")}\nverify: say ${tags.child}_DONE`
@@ -94,10 +95,7 @@ const seen = (bodies: ReadonlyArray<string>): Seen => {
     onNone: () => "",
     onSome: (body) => {
       const end = body.indexOf(NOTICE) + NOTICE.length
-      return carrying.slice(1).map((later) => {
-        const at = Arr.findFirstIndex(Arr.makeBy(end, (index) => index), (index) => later.charAt(index) !== body.charAt(index))
-        return Option.match(at, { onNone: () => "", onSome: (index) => `at ${index}: first ${body.slice(Math.max(0, index - 80), index + 120)} | later ${later.slice(Math.max(0, index - 80), index + 120)}` })
-      }).join(" ; ")
+      return carrying.map((each) => { const at = each.indexOf(NOTICE); return `[${each.length}] before: ${each.slice(Math.max(0, at - 200), at)} || after: ${each.slice(at + NOTICE.length + 600, at + NOTICE.length + 1300)}` }).join(" ;; ")
     },
   })
   return { requests: bodies.length, carrying: carrying.length, placed, differs }
@@ -156,7 +154,7 @@ const noticeOnce = (name: string, from: boolean): Scenario => ({
       [KINDS.every((kind) => changed[kind].requests === 0 || changed[kind].carrying >= 1), `every session that made a request after the change was told (${KINDS.map((kind) => `${kind} ${changed[kind].carrying}/${changed[kind].requests}`).join(", ")})`],
       [KINDS.every((kind) => changed[kind].placed), "the notice first comes just before the newest user message, and every later request carries it byte for byte at that place, once"],
       [!changed.answered && !control.answered, "no reply answers the notice"],
-    ], KINDS.flatMap((kind) => Arr.filter([`note: ${kind}'s later request differs ${changed[kind].differs.slice(0, 900)}`], () => changed[kind].differs !== "")))
+    ], KINDS.flatMap((kind) => Arr.filter([`note: ${kind}'s later request differs ${changed[kind].differs.slice(0, 4000)}`], () => !changed[kind].placed)))
   }),
 })
 
