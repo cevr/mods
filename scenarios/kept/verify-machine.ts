@@ -824,10 +824,14 @@ const retentionFault = (kind: "missing" | "old" | "unreadable"): Scenario => ({
       for (const n of Arr.range(1, 10)) {
         // A healthy run first, retention off: its entry vouches for the plain tree (the dry run would remove it).
         const asker = yield* session(m.server)
-        m.marks.n += 1
-        const mark = `DRY${m.marks.n}`
+        // Each ask its own mark: a mark asked again would read its first answer back.
+        const dry = Effect.suspend(() => {
+          m.marks.n += 1
+          const mark = `DRY${m.marks.n}`
+          return cell(m.server, asker, printed(mark, "tools.sessions_retention({}).then((r) => JSON.stringify(r))"), mark)
+        })
         const healthy = yield* until(
-          Effect.map(cell(m.server, asker, printed(mark, "tools.sessions_retention({}).then((r) => JSON.stringify(r))"), mark), (said) => Option.getOrElse(said, () => "")),
+          Effect.map(dry, (said) => Option.getOrElse(said, () => "")),
           (said) => said.includes("Would remove now: 1 trees"),
           60_000,
         )
