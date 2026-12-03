@@ -23,17 +23,19 @@ export const recallSwitch: Scenario = {
     // Two restarts, ending as the run began (on): a root made while on, then off, then on again.
     const onRoot = yield* session(server)
     const onRootRead = yield* said(onRoot, "FRESH")
+    const beforeOff = (yield* server.requests).length
     yield* server.restart({ ...DEFAULT_KNOBS, sessionSearch: false })
     const afterRead = yield* said(onRoot, "AFTER")
-    const gone = plain(yield* context(server, onRoot))
+    // The notice lives in the requests the kernel sends, never in the session's stored messages: what the model was sent.
+    const gone = plain((yield* server.requests).slice(beforeOff).filter((body) => body.includes("FRESH=")).join("\n"))
     const old = yield* session(server)
     const offRead = yield* said(old, "OFF")
     const before = (yield* server.requests).length
     yield* server.restart(DEFAULT_KNOBS)
     const onRead = yield* said(old, "ON")
-    const told = plain(yield* context(server, old))
     // What the model itself was sent for that root after the switch: the old root's requests hold its OFF cell.
     const oldBodies = (yield* server.requests).slice(before).filter((body) => body.includes("OFF="))
+    const told = plain(oldBodies.join("\n"))
     const notified = oldBodies.map((body) => body.includes("The kernel's tools changed") && body.includes("tools.sessions_read"))
     return outcomeOf([
       [offRead.startsWith("ERR") && offRead.includes("not a tool here"), `switched off, a root has no sessions_read (${offRead.slice(0, 120)})`],
