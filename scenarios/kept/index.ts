@@ -15,7 +15,7 @@ import { ledgerChildren } from "./ledger-children.ts"
 import { lostShell } from "./lost-shell.ts"
 import { pluginsLoad } from "./plugins-load.ts"
 import { poolGoHeld } from "./pool-go-held.ts"
-import { ledgerJournalCap11005, ledgerJournalCap12000, ledgerJournalUnwritable, ledgerMissing, ledgerRetention, verifyDock, verifyOrigin } from "./verify-machine.ts"
+import { ledgerJournalCap11005, ledgerJournalCap12000, ledgerJournalUnwritable, ledgerLostOnce, ledgerMissing, ledgerRetention, retentionFaultMissing, retentionFaultOld, retentionFaultUnreadable, retentionNoOrigin, retentionStepKill, verifyDock, verifyOrigin } from "./verify-machine.ts"
 import { quietChild } from "./quiet-child.ts"
 import { recall } from "./recall.ts"
 import { recallCost } from "./recall-cost.ts"
@@ -27,4 +27,4 @@ import { sessionRetention } from "./session-retention.ts"
 import { shellWalk } from "./shell-walk.ts"
 import { noticeJoined, noticeLeft } from "./notice-once.ts"
 
-export const KEPT: ReadonlyArray<Scenario> = [pluginsLoad, handbackOnce, cutCell, agyQuiet, agySignedOut, agyHeld, agyRelease, agyTranscript, agyUnread, agyEndsStop, agyEndsSignal, poolGoHeld, quietChild, lostShell, shellWalk, dockFrame, verifyDock, verifyOrigin, ledgerMissing, ledgerJournalUnwritable, ledgerJournalCap11005, ledgerJournalCap12000, ledgerRetention, ledgerChildren, leafReview, recall, recallSwitch, recallCost, noticeLeft, noticeJoined, sessionRetention, retentionRestarts, retentionCold, retentionProjects]
+export const KEPT: ReadonlyArray<Scenario> = [pluginsLoad, handbackOnce, cutCell, agyQuiet, agySignedOut, agyHeld, agyRelease, agyTranscript, agyUnread, agyEndsStop, agyEndsSignal, poolGoHeld, quietChild, lostShell, shellWalk, dockFrame, verifyDock, verifyOrigin, ledgerMissing, ledgerJournalUnwritable, ledgerJournalCap11005, ledgerJournalCap12000, ledgerRetention, ledgerLostOnce, ledgerChildren, leafReview, recall, recallSwitch, recallCost, noticeLeft, noticeJoined, sessionRetention, retentionRestarts, retentionCold, retentionProjects, retentionStepKill, retentionFaultMissing, retentionFaultOld, retentionFaultUnreadable, retentionNoOrigin]

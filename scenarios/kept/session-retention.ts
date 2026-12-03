@@ -14,13 +14,14 @@ import { Array as Arr, Clock, Effect, FileSystem, Option, Path, Ref, Schema } fr
 import { cell, context, holdsFor, printed, prompt, session, until } from "../runner/drive.ts"
 import { outcomeOf, type Scenario, ScenarioFailed, Scratch } from "../runner/scenario.ts"
 import { DEFAULT_KNOBS, RETENTION_EVERY_MS, type Server } from "../runner/server.ts"
+import { projectOrigin } from "./project-origin.ts"
 
 export const DAY_MS = 86_400_000
 /** How long the live-work phase keeps a quiet tree, seconds. */
 const SECONDS_KEPT = 15
 /** About 60 KB of text per prompted root, under the index's 64 KB a column, so each one weighs on the file. */
 const FILLER = Arr.makeBy(6000, (i) => `word${i % 997}`).join(" ")
-const LINE = /memory retention: removed (\d+) trees \((\d+) sessions\), kept: protected (\d+), incomplete (\d+), project-not-indexed (\d+), ledger-unread (\d+), (\d+) failed, (\d+) waiting/g
+const LINE = /memory retention: removed (\d+) trees \((\d+) sessions\), kept: protected (\d+), incomplete (\d+), project-not-indexed (\d+), ledger-unread (\d+), no-project (\d+), (\d+) failed, (\d+) waiting/g
 
 const Created = Schema.fromJsonString(Schema.Struct({ data: Schema.Struct({ id: Schema.String }) }))
 
@@ -112,8 +113,8 @@ export const afterShutdown = (logs: string) => {
   }
   return Math.max(0, ...[...new Set(late)].map((run) => late.filter((each) => each === run).length))
 }
-/** Each pass line's counts: removed trees, removed sessions, kept protected, kept incomplete, kept project-not-indexed, kept ledger-unread, failed, waiting. */
-export const linesOf = (logs: string) => [...logs.matchAll(LINE)].map((match) => match.slice(1, 9).map(Number))
+/** Each pass line's counts: removed trees, removed sessions, kept protected, kept incomplete, kept project-not-indexed, kept ledger-unread, kept no-project, failed, waiting. */
+export const linesOf = (logs: string) => [...logs.matchAll(LINE)].map((match) => match.slice(1, 10).map(Number))
 
 export const sessionRetention: Scenario = {
   name: "session-retention",
@@ -128,6 +129,8 @@ export const sessionRetention: Scenario = {
     const local = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem | Path.Path>) => effect.pipe(Effect.provideService(FileSystem.FileSystem, fs), Effect.provideService(Path.Path, path))
     const now = yield* Clock.currentTimeMillis
 
+    // The project is in a ledger project, as the owner's checkouts are: one in none keeps every tree (no-project).
+    yield* projectOrigin(server)
     const old = yield* prompted(server, "OLD_SAID")
     const oldKid = yield* child(server, old)
     const oldGrandkid = yield* child(server, oldKid)
@@ -224,7 +227,7 @@ export const sessionRetention: Scenario = {
         [gone.held, "after the restart the next server removed the rest: every old session is gone"],
         [stayed.every(Boolean), `a root active yesterday and its 31-day-old child, the root with an open question and the new root stay (${stayed.join(", ")})`],
         [
-          rows.length > 0 && sum(rows, 0) === 4 && sum(rows, 1) === 6 && sum(rows, 6) === 0 && allLines.every((line) => new RegExp(LINE.source).test(line) || line.startsWith("memory retention: skipped")),
+          rows.length > 0 && sum(rows, 0) === 4 && sum(rows, 1) === 6 && sum(rows, 7) === 0 && allLines.every((line) => new RegExp(LINE.source).test(line) || line.startsWith("memory retention: skipped")),
           `every pass logged one summary line of counts: 4 trees, 6 sessions, 0 failed over ${rows.length} passes (${allLines.slice(0, 3).join(" | ")})`,
         ],
         [recalled.startsWith("ERR") && recalled.includes("removed by retention on"), `a read of a removed session says retention removed it (${recalled.slice(0, 200)})`],

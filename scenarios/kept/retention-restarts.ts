@@ -8,6 +8,7 @@ import { Array as Arr, Clock, Effect, Fiber, FileSystem, Option, Path, Schedule 
 import { cell, printed, session } from "../runner/drive.ts"
 import { outcomeOf, type Scenario, Scratch } from "../runner/scenario.ts"
 import { DEFAULT_KNOBS } from "../runner/server.ts"
+import { projectOrigin } from "./project-origin.ts"
 import { afterShutdown, age, DAY_MS, exists, linesOf, storeOf } from "./session-retention.ts"
 
 const RESTARTS = 10
@@ -28,6 +29,8 @@ export const retentionRestarts: Scenario = {
     const local = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem | Path.Path>) => effect.pipe(Effect.provideService(FileSystem.FileSystem, fs), Effect.provideService(Path.Path, path))
     const now = yield* Clock.currentTimeMillis
 
+    // The project is in a ledger project, as the owner's checkouts are: one in none keeps every tree (no-project).
+    yield* projectOrigin(server)
     const held = yield* session(server)
     const promised = Option.getOrElse(yield* cell(server, held, printed("COMMIT", COMMIT), "COMMIT"), () => "none")
     const quiet = yield* Effect.forEach([1, 2], () => session(server))

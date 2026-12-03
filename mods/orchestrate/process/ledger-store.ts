@@ -15,7 +15,7 @@
 // crash: no finalizer need run) the kernel closes the pipe's write end, and the child reads its end and exits.
 import { Array as Arr, type Cause, Clock, Config as EffectConfig, Deferred, Duration, Effect, Exit, Fiber, Layer, Option, Queue, Ref, Schedule, Schema, Scope, Semaphore, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import { ALREADY, callOf, isById, isFault, type LedgerWrite, NEEDED_TOOLS, numberAt, PAGE, PAGES, paged, QueryAnswer, Refusal, refusalLine, SCHEMA, type SessionFilter, type SessionRow, sessionRowsOf, sessionsSql, type UnitRow, unitRowsOf, unitsSql } from "../ledger-store.ts"
+import { ALREADY, callOf, isById, isFault, type LedgerWrite, NEEDED_TOOLS, numberAt, PAGE, PAGES, paged, QueryAnswer, Refusal, refusalLine, SCHEMA, type SessionFilter, type SessionRow, sessionRowsOf, sessionsSql, newestRoots, stepRootsOf, stepRootsSql, stepStartOf, type StepRoot, type UnitRow, unitRowsOf, unitsSql } from "../ledger-store.ts"
 import { LedgerStore, LedgerUnavailable } from "../service.ts"
 import * as LedgerJournal from "./ledger-journal.ts"
 import * as StopSignal from "./stop-signal.ts"
@@ -89,6 +89,7 @@ export interface Client {
   readonly down: (cwd: string) => Effect.Effect<Option.Option<string>>
   readonly costs: Effect.Effect<string>
   readonly hostSessions: (cwd: string, filter: SessionFilter) => Effect.Effect<ReadonlyArray<SessionRow>, LedgerUnavailable>
+  readonly stepRoots: (cwd: string) => Effect.Effect<ReadonlyArray<StepRoot>, LedgerUnavailable>
   readonly lead: Effect.Effect<void, never, Scope.Scope>
 }
 
@@ -102,6 +103,7 @@ export const at = (client: Client, cwd: string): LedgerStore["Service"] =>
     down: client.down(cwd),
     costs: client.costs,
     hostSessions: (filter) => client.hostSessions(cwd, filter),
+    stepRoots: client.stepRoots(cwd),
     lead: client.lead,
   })
 
@@ -472,7 +474,10 @@ export const client = (config: Config) =>
        */
       const capped = Effect.gen(function* () {
         const all = yield* Ref.get(pending)
-        const count = yield* goneNow(all.slice(0, Math.max(0, all.length - LedgerJournal.JOURNAL_CAP)), true)
+        // A step's start is never dropped (retention reads it as its root's protection): the oldest of the rest go, so
+        // the journal outgrows its cap only by step starts, which come at the pace of steps.
+        const droppable = all.filter((each) => Option.isNone(stepStartOf(each.kept.write)))
+        const count = yield* goneNow(droppable.slice(0, Math.max(0, all.length - LedgerJournal.JOURNAL_CAP)), true)
         if (count === 0) return
         const before = yield* Ref.getAndUpdate(dropped, (n) => n + count)
         yield* Effect.when(
@@ -506,6 +511,17 @@ export const client = (config: Config) =>
           Effect.catchTag("Refused", (refused) => Effect.fail(unavailable(`the ledger refused a read: ${refusalLine(refused.refusal)}`))),
           Effect.flatMap((text) => Option.match(decodeQuery(text), { onNone: () => Effect.fail(unavailable("the ledger's query answer did not read")), onSome: Effect.succeed })),
         )
+      /** Every row of `sql`, a page at a time, at most `PAGES` of them (`truncated` past them). */
+      const readPages = (cwd: string, sql: string): Effect.Effect<QueryAnswer, LedgerUnavailable> =>
+        Effect.gen(function* () {
+          const rows: Array<QueryAnswer["rows"][number]> = []
+          for (let n = 0; n < PAGES; n++) {
+            const answer = yield* page(cwd, sql, n)
+            rows.push(...answer.rows)
+            if (answer.rows.length < PAGE) return { ...answer, rows }
+          }
+          return { columns: [], rows, truncated: true }
+        })
       /** Every row of the checkout's project's `sql`, a page at a time, at most `PAGES` of them. */
       const read = (cwd: string, sql: (project: string) => string): Effect.Effect<QueryAnswer, LedgerUnavailable> =>
         Effect.andThen(
@@ -514,16 +530,7 @@ export const client = (config: Config) =>
             projectOf(cwd),
             Option.match({
               onNone: () => noProject(cwd),
-              onSome: (project) =>
-                Effect.gen(function* () {
-                  const rows: Array<QueryAnswer["rows"][number]> = []
-                  for (let n = 0; n < PAGES; n++) {
-                    const answer = yield* page(cwd, sql(project), n)
-                    rows.push(...answer.rows)
-                    if (answer.rows.length < PAGE) return { ...answer, rows }
-                  }
-                  return { columns: [], rows, truncated: true }
-                }),
+              onSome: (project) => readPages(cwd, sql(project)),
             }),
           ),
         )
@@ -547,6 +554,13 @@ export const client = (config: Config) =>
         units: (cwd) => Effect.map(read(cwd, unitsSql), unitRowsOf),
         // Every project's rows: the binary's `query` reads the whole store; the checkout only names who asks.
         hostSessions: (cwd, filter) => Effect.map(read(cwd, () => sessionsSql(filter)), sessionRowsOf),
+        // Every project's step roots, whatever project the checkout is in (none included): the query names no project.
+        // With them the step starts still journaled (kept, not landed yet): a start is protected from its journal line.
+        stepRoots: (cwd) =>
+          Effect.andThen(settled, readPages(cwd, stepRootsSql())).pipe(
+            Effect.filterOrFail((answer) => !answer.truncated, () => unavailable(`the ledger holds more step roots than one read takes (${PAGE * PAGES})`)),
+            Effect.flatMap((answer) => Effect.map(Ref.get(pending), (now) => newestRoots([...stepRootsOf(answer), ...now.flatMap((each) => Option.toArray(stepStartOf(each.kept.write)))]))),
+          ),
         lead: Effect.acquireRelease(leader.take(1), () => leader.release(1)).pipe(Effect.asVoid),
         down: (cwd) =>
           Effect.gen(function* () {
