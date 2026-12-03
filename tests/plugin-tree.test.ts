@@ -65,11 +65,12 @@ describe.skipIf(!forkRuns)("a build's plugin tree, loaded by real OpenCode", () 
         const ok = (argv: ReadonlyArray<string>, cwd: string, env: { readonly [name: string]: string } = base) =>
           run(argv, cwd, env).pipe(Effect.tap((ran) => Effect.sync(() => expect({ argv, code: ran.code, err: ran.err.slice(-1500) }).toMatchObject({ code: 0 }))))
 
-        // The tree, as a make makes it: HEAD's opencode/, its own install, its own daily's entries and overlay.
+        // The tree, as a make makes it (mods/update/filestore/trees.ts): HEAD under opencode/ (the repository stands
+        // alone since 78c19c45, its root what dotfiles kept in opencode/), its own install, its own daily's entries and overlay.
         const checkout = (yield* ok(["git", "rev-parse", "--show-toplevel"], ".")).out.trim()
         const tree = `${root}/share/${treeOf(buildName(VERSION))}`
         yield* fs.makeDirectory(tree)
-        const archived = yield* run(["git", "-C", checkout, "archive", "--format=tar", `--output=${root}/opencode.tar`, "HEAD", "opencode"], root, base)
+        const archived = yield* run(["git", "-C", checkout, "archive", "--format=tar", "--prefix=opencode/", `--output=${root}/opencode.tar`, "HEAD"], root, base)
         expect({ code: archived.code, err: archived.err.slice(-1500) }).toMatchObject({ code: 0 })
         yield* ok(["tar", "-xf", `${root}/opencode.tar`, "-C", tree], root)
         yield* ok([process.execPath, "install", "--frozen-lockfile"], `${tree}/opencode`)
