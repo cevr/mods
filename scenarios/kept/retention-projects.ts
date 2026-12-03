@@ -96,9 +96,12 @@ export const retentionProjects: Scenario = {
     const promisedStill = yield* exists(server, promisedRoot)
 
     const removedRows = phase1.filter((row) => (row[0] ?? 0) > 0)
+    // A pass that removed nothing while removable trees still waited behind it: kept trees used up its looks.
+    const stalled = phase1.slice(0, phase1.findLastIndex((row) => (row[0] ?? 0) > 0)).filter((row) => (row[0] ?? 0) === 0).length
     return outcomeOf([
       [promised.includes("added keep-projects-1"), `A's root holds an open commitment (${promised.slice(0, 160)})`],
       [aGone && aLeft === 0, `a cold start removed A's old trees: ${A_TREES - aLeft} of ${A_TREES} in ${removedRows.length} passes`],
+      [removedRows.length > 0 && stalled === 0, `no pass stalled behind kept trees while A's waited (${stalled} passes removed nothing before the last removal)`],
       [phase1.every((row) => (row[0] ?? 0) <= PER_PASS), `no pass removed more than ${PER_PASS} trees (most: ${Math.max(0, ...phase1.map((row) => row[0] ?? 0))})`],
       [bKeptEarly === B_TREES && phase1.some((row) => (row[4] ?? 0) === B_TREES), `B's ten older trees were kept as project-not-indexed while A's went (${bKeptEarly} left)`],
       [promisedKept && promisedStill, "A's commitment root stayed through both cold starts"],
