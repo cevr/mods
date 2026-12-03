@@ -20,6 +20,7 @@ interface Set {
   readonly root: string
   readonly idle: string
   readonly parent: string
+  readonly child: string
   readonly tags: { readonly root: string; readonly idle: string; readonly parent: string; readonly child: string }
 }
 
@@ -56,10 +57,10 @@ const open = (server: Server, name: string) =>
     yield* said(server, root, tags.root)
     yield* said(server, idle, tags.idle)
     const task = `${kernelCall("await new Promise((done) => setTimeout(done, 20000)); console.log('SLEPT=" + tags.child + "')")}\nverify: say ${tags.child}_DONE`
-    yield* cell(server, parent, printed("CHILD", `tools.subagent({ agent: "worker", model: "sim/sim-model", description: "Busy child", prompt: ${quote(task)} }).then((h) => h.sessionID)`), "CHILD")
+    const child = Option.getOrElse(yield* cell(server, parent, printed("CHILD", `tools.subagent({ agent: "worker", model: "sim/sim-model", description: "Busy child", prompt: ${quote(task)} }).then((h) => h.sessionID)`), "CHILD"), () => "")
     // The child is mid-run: its first request was made.
     yield* until(server.requests, (bodies) => bodies.some((body) => body.includes(tags.child) && !body.includes(tags.parent)), 30_000)
-    return { root, idle, parent, tags } satisfies Set
+    return { root, idle, parent, child, tags } satisfies Set
   })
 
 /** Whose a request is: a body holds its session's tag; the parent's also holds its child's task, so a child's is one without the parent's. */
@@ -91,14 +92,17 @@ const across = (server: Server, set: Set, knobs: typeof DEFAULT_KNOBS) =>
     yield* server.restart(knobs)
     const fresh = Effect.map(server.requests, (bodies) => bodies.slice(from))
     const own = owners(set.tags)
-    // Quiet: no new request for 10 s (the child's run goes on and ends, its report reaches the parent, which answers).
-    yield* quiet(fresh, 10_000, 120_000)
+    // Quiet: no new request for 6 s (whatever the restart left running goes on and ends).
+    yield* quiet(fresh, 6000, 90_000)
     const idleBefore = (yield* fresh).filter(own.idle).length
+    // The child, which ran across the restart, is given a word: it answers, ends, and its parent hears of it.
+    yield* said(server, set.child, `${set.tags.child}_AFTER`)
+    yield* quiet(fresh, 5000, 60_000)
     yield* said(server, set.root, `${set.tags.root}_AFTER`)
     yield* said(server, set.idle, `${set.tags.idle}_AFTER`)
     yield* quiet(fresh, 4000, 30_000)
     const bodies = yield* fresh
-    const texts = yield* Effect.forEach([set.root, set.idle, set.parent], (id) => context(server, id))
+    const texts = yield* Effect.forEach([set.root, set.idle, set.parent, set.child], (id) => context(server, id))
     const answered = texts.some((text) => text.includes("no directive; you said - " + NOTICE.slice(0, 20)) || /you said - (- )?tools\./.test(text))
     return {
       idleBefore,
@@ -129,6 +133,7 @@ const noticeOnce = (name: string, from: boolean): Scenario => ({
       [KINDS.every((kind) => control[kind].carrying === 0), `across a restart that changes no tool, no request carries a notice (${counts(control)})`],
       [KINDS.every((kind) => changed[kind].requests === control[kind].requests), `across the change each session makes as many requests as across no change (changed: ${counts(changed)}; control: ${counts(control)})`],
       [changed.idleBefore === 0 && control.idleBefore === 0, `an idle session makes no request until it is prompted (${changed.idleBefore})`],
+      [KINDS.every((kind) => changed[kind].requests > 0 && control[kind].requests > 0), `each session made a request after the restart, so each was put to the test (changed: ${counts(changed)})`],
       [KINDS.every((kind) => changed[kind].requests === 0 || changed[kind].carrying >= 1), `every session that made a request after the change was told (${KINDS.map((kind) => `${kind} ${changed[kind].carrying}/${changed[kind].requests}`).join(", ")})`],
       [KINDS.every((kind) => changed[kind].placed), "the notice first comes just before the newest user message, and every later request carries it byte for byte at that place, once"],
       [!changed.answered && !control.answered, "no reply answers the notice"],
