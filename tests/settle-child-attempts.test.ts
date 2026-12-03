@@ -279,10 +279,10 @@ const observeUntil = Effect.fn("LifecycleFixture.observeUntil")(function* (event
   }
 })
 
-const pluginConfig = (base: string, join: Path.Path["join"], opensAt: number): ReadonlyArray<Schema.JsonObject> => [
+const pluginConfig = (opensAt: number): ReadonlyArray<Schema.JsonObject> => [
   { package: matchingInput("cmd/kernel/fixtures/lifecycle-envelopes"), options: { direct: ["subagents", "shell", "fixture_shell_suppress"] } },
   { package: matchingInput("cmd/wake"), options: { backstop: "off" } },
-  { package: matchingInput("cmd/orchestrate"), options: { codex: false, log: join(base, "calls.jsonl") } },
+  { package: matchingInput("cmd/orchestrate"), options: { codex: false } },
   { package: matchingInput("cmd/kernel/fixtures/settle-child-pace"), options: { opensAt } },
 ]
 
@@ -680,7 +680,7 @@ const fixture = Effect.gen(function* () {
   const model = yield* modelFor(gate)
   const now = yield* Clock.currentTimeMillis
   const opensAt = now + 3_600_000
-  const plugins = pluginConfig(base, path.join, opensAt)
+  const plugins = pluginConfig(opensAt)
   const acquire = host(model.baseURL, base, fork, plugins)
   const first = yield* Effect.scoped(Effect.flatMap(acquire, (opened) => Effect.gen(function* () {
     const observed = yield* firstPeriod(opened, base, gate, model.read)

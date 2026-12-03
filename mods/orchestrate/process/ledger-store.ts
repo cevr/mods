@@ -27,6 +27,11 @@ export interface Config {
 
 export const DEFAULTS = { retryMs: 30_000, callMs: 10_000 } as const
 
+/** A store another process holds while it opens it: SQLite's busy answer, tried again every `BUSY_PAUSE_MS`, `BUSY_TRIES` times. */
+const BUSY = /SQLITE_BUSY|database is locked/
+const BUSY_PAUSE_MS = 200
+const BUSY_TRIES = 25
+
 /** The ledger a plugin's options name, its `ledgerStore` (none: the binary's default) and its `ledgerBinary`: the server process's one. */
 export const fromOptions = (store: Option.Option<string>, binary: string) => shared({ binary, store, ...DEFAULTS })
 
@@ -113,7 +118,9 @@ export const layer = (config: Config) =>
             const reason = Option.match(Option.liftPredicate(said, (line) => line !== ""), { onNone: () => "the ledger's process ended", onSome: (line) => line.replace(/^orchestrate: /, "") })
             const waiting = yield* Ref.getAndSet(pending, new Map())
             yield* Effect.forEach(waiting.values(), (deferred) => Deferred.fail(deferred, unavailable(reason)), { discard: true })
-            yield* wentDown(reason)
+            // Only the running child's end puts the ledger down: a child that ended while it started fails its start instead.
+            const current = Option.exists(yield* Ref.get(child), (running) => running.scope === scope)
+            if (current) yield* wentDown(reason)
           })
           // stderr is read first, so the words of a child that refuses its store are kept before its stdout closes.
           const errors = yield* process.stderr.pipe(
@@ -161,20 +168,35 @@ export const layer = (config: Config) =>
         return yield* started.pipe(Effect.tapError(() => Scope.close(scope, Exit.void)), Effect.provideService(Scope.Scope, scope))
       })
 
-      /** The child now: the one running, else a new one unless the last failure is newer than `retryMs`. */
+      const attempt = yield* Ref.make(Option.none<Fiber.Fiber<Child, LedgerUnavailable>>())
+      /**
+       * One start at a time, in a fiber of the client's own scope: a caller that is interrupted while it waits (a read's
+       * timeout, a request's end) leaves the start running, and the next caller waits on that same start, so no second
+       * child opens the store while the first still opens it. A store another process is opening at the same moment
+       * answers busy: tried again, briefly, before the ledger is down.
+       */
+      const attempted = start().pipe(
+        Effect.retry({ while: (error) => BUSY.test(error.reason), schedule: Schedule.spaced(Duration.millis(BUSY_PAUSE_MS)), times: BUSY_TRIES }),
+        Effect.tap((made) => Ref.set(child, Option.some(made)).pipe(Effect.andThen(Ref.set(downSince, Option.none())))),
+        Effect.tapError((error) => wentDown(error.reason)),
+        Effect.ensuring(Ref.set(attempt, Option.none())),
+      )
+
+      /** The child now: the one running, else the start under way, else a new one unless the last failure is newer than `retryMs`. */
       const connected = one.withPermits(1)(
         Effect.gen(function* () {
           const running = yield* Ref.get(child)
-          if (Option.isSome(running)) return running.value
+          if (Option.isSome(running)) return Effect.succeed(running.value)
+          const under = yield* Ref.get(attempt)
+          if (Option.isSome(under)) return Fiber.join(under.value)
           const now = yield* Clock.currentTimeMillis
           const down = Option.filter(yield* Ref.get(downSince), (was) => now - was.at < config.retryMs)
-          if (Option.isSome(down)) return yield* unavailable(down.value.reason)
-          const made = yield* start().pipe(Effect.tapError((error) => wentDown(error.reason)))
-          yield* Ref.set(child, Option.some(made))
-          yield* Ref.set(downSince, Option.none())
-          return made
+          if (Option.isSome(down)) return Effect.fail(unavailable(down.value.reason))
+          const fiber = yield* Effect.forkIn(attempted, home)
+          yield* Ref.set(attempt, Option.some(fiber))
+          return Fiber.join(fiber)
         }),
-      )
+      ).pipe(Effect.flatten)
 
       const call = (tool: string, args: Readonly<Record<string, Schema.Json>>) =>
         Effect.flatMap(connected, (each) => each.call(tool, args).pipe(Effect.tapErrorTag("LedgerUnavailable", (error) => wentDown(error.reason))))

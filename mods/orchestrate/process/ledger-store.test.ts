@@ -6,7 +6,7 @@ import { Database } from "bun:sqlite"
 import { describe, expect, test } from "bun:test"
 import { env, file } from "bun"
 import * as BunServices from "@effect/platform-bun/BunServices"
-import { Clock, Context, Effect, Exit, FileSystem, Layer, Option, Schedule, Scope } from "effect"
+import { Clock, Context, Duration, Effect, Exit, FileSystem, Layer, Option, Schedule, Scope } from "effect"
 import { platformTest } from "../../../sim-tui/effect-test.ts"
 import { hangGuard } from "../../../tests/hang-guard.ts"
 import { ledgerStoreLaws } from "../laws.ts"
@@ -55,6 +55,62 @@ const lateBinary = (binary: string, store: string) =>
       Effect.retry({ schedule: Schedule.spaced("50 millis"), times: 100 }),
     )
   }).pipe(Effect.provide(ledgerAt(binary, Option.some(store), 100)))
+
+/** The first read of a ledger whose binary is `dir`'s, on `dir`'s store, and whether it is down after. */
+const firstRead = (dir: string) =>
+  Effect.flatMap(LedgerStore, (store) => Effect.all([store.sessions(Ledger.sessionsWhere({ parent: "ses_root" })), store.down])).pipe(
+    Effect.provide(ledgerAt(`${dir}/orchestrate`, Option.some(`${dir}/ledger.db`))),
+  )
+
+describe("a store another process is opening", () => {
+  platformTest(
+    "a busy answer at the start is tried again at once: the first read answers, and the ledger is not down",
+    Effect.gen(function* () {
+      if (!real) return
+      const fs = yield* FileSystem.FileSystem
+      const dir = yield* scratch
+      const binary = `${dir}/orchestrate`
+      // Busy on its first two starts, as a store another process opens at that moment answers; then the binary itself.
+      yield* fs.writeFileString(
+        binary,
+        `#!/bin/sh\nn=$(cat "${dir}/starts" 2>/dev/null || echo 0)\necho $((n + 1)) > "${dir}/starts"\nif [ "$n" -lt 2 ]; then echo "orchestrate: open ${dir}/ledger.db failed: open busy: database is locked (5) (SQLITE_BUSY)" >&2; exit 1; fi\nexec "${BIN}" "$@"\n`,
+      )
+      yield* fs.chmod(binary, 0o755)
+      const rows = yield* firstRead(dir)
+      expect([...rows, (yield* fs.readFileString(`${dir}/starts`)).trim()]).toEqual([[], Option.none(), "3"])
+    }),
+    hangGuard("local-pair"),
+  )
+})
+
+/** A read interrupted while the child starts, then a read that waits: the second's rows and whether the ledger is down. */
+const interruptedThenRead = (dir: string) =>
+  Effect.gen(function* () {
+    const store = yield* LedgerStore
+    const read = store.sessions(Ledger.sessionsWhere({ parent: "ses_root" }))
+    yield* Effect.timeoutOption(read, Duration.millis(50))
+    return [yield* read, yield* store.down]
+  }).pipe(Effect.provide(ledgerAt(`${dir}/orchestrate`, Option.some(`${dir}/ledger.db`))))
+
+describe("a caller interrupted while the child starts", () => {
+  platformTest(
+    "leaves the start running: the next caller waits on it, and one child opens the store",
+    Effect.gen(function* () {
+      if (!real) return
+      const fs = yield* FileSystem.FileSystem
+      const dir = yield* scratch
+      // Slow to start, as a loaded host is: a caller's timeout ends before the child answers.
+      yield* fs.writeFileString(
+        `${dir}/orchestrate`,
+        `#!/bin/sh\nn=$(cat "${dir}/starts" 2>/dev/null || echo 0)\necho $((n + 1)) > "${dir}/starts"\nsleep 0.4\nexec "${BIN}" "$@"\n`,
+      )
+      yield* fs.chmod(`${dir}/orchestrate`, 0o755)
+      const answer = yield* interruptedThenRead(dir)
+      expect([...answer, (yield* fs.readFileString(`${dir}/starts`)).trim()]).toEqual([[], Option.none(), "1"])
+    }),
+    hangGuard("local-pair"),
+  )
+})
 
 describe("one ledger per server process", () => {
   platformTest(
