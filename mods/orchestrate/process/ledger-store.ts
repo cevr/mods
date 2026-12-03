@@ -285,12 +285,17 @@ export const shared = (config: Config) =>
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
       const key = `${config.binary}\u0000${Option.getOrElse(config.store, () => "")}`
       const found = Option.fromUndefinedOr(SHARED.get(key))
-      if (Option.isSome(found)) return yield* Deferred.await(found.value)
-      const made = Deferred.makeUnsafe<LedgerStore["Service"]>()
-      SHARED.set(key, made)
-      // The client's scope is the process's: no caller closes it, so no plugin's or location's end ends the child.
-      const built = yield* Layer.buildWithScope(layer(config), Scope.makeUnsafe()).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner), Effect.uninterruptible)
-      yield* Deferred.succeed(made, Context.get(built, LedgerStore))
-      return yield* Deferred.await(made)
+      const made = Option.getOrElse(found, () => Deferred.makeUnsafe<LedgerStore["Service"]>())
+      if (Option.isNone(found)) {
+        SHARED.set(key, made)
+        // The client's scope is the process's: no caller closes it, so no plugin's or location's end ends the child.
+        const built = yield* Layer.buildWithScope(layer(config), Scope.makeUnsafe()).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner), Effect.uninterruptible)
+        yield* Deferred.succeed(made, Context.get(built, LedgerStore))
+      }
+      const store = yield* Deferred.await(made)
+      // A caller's end (a plugin's or location's, a server's clean stop) waits for the writes queued so far, within one
+      // call's time, so a stop right after a write keeps it; the child goes on for the other callers.
+      yield* Effect.addFinalizer(() => store.settled)
+      return store
     }),
   )

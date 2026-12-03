@@ -127,6 +127,25 @@ describe("one ledger per server process", () => {
   )
 })
 
+describe("a caller's end keeps its writes", () => {
+  platformTest(
+    "a write and then the caller's scope closed at once: the row is in the store when the close returns",
+    Effect.gen(function* () {
+      if (!real) return
+      const dir = yield* scratch
+      const scope = yield* Scope.make()
+      const built = yield* Layer.buildWithScope(ProcessLedgerStore.shared({ binary: BIN, store: Option.some(`${dir}/ledger.db`), ...ProcessLedgerStore.DEFAULTS }).pipe(Layer.provide(BunServices.layer)), scope)
+      yield* Context.get(built, LedgerStore).write([Ledger.sessionReport("ses_kept", 1, "call", { parent: "ses_root", agent: "worker" })])
+      yield* Scope.close(scope, Exit.void)
+      const db = new Database(`${dir}/ledger.db`, { readonly: true })
+      const rows = db.query("SELECT id FROM sessions").all()
+      db.close()
+      expect(rows).toEqual([{ id: "ses_kept" }])
+    }),
+    hangGuard("local-pair"),
+  )
+})
+
 describe("a ledger's child ends with it", () => {
   platformTest(
     "closing the store's scope ends its child at once: it reads its stdin's end, and no shutdown waits on it",
