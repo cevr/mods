@@ -169,14 +169,14 @@ const ALPHA_WHY = "not on main: 1 commit not there, committed 2 d ago; land it, 
 describe("the queue check's answer: status's lists, to an orchestrator only, and the commits its queue names", () => {
   effectTest(
     "a root that started no unit's step hears of no lane, only of the commits its own queue names; main's own commit and an unknown one are not named",
-    Effect.map(answerFor({}, ["a1a1a1a1a1", "e0e0e0e0e0", "0ddba11"]), (answer) => expect(answer).toEqual({ lines: [], keys: [], hashes: [{ hash: "a1a1a1a1a1", why: ALPHA_WHY }] })),
+    Effect.map(answerFor({}, ["a1a1a1a1a1", "e0e0e0e0e0", "0ddba11"]), (answer) => expect(answer).toEqual({ lines: [], keys: [], hashes: [{ hash: "a1a1a1a1a1", why: ALPHA_WHY }], complete: true })),
     hangGuard("in-memory"),
   )
   effectTest(
     "an orchestrator hears the same lines status prints, keyed by the lane",
     Effect.gen(function* () {
       const answer = yield* answerFor({ steps: ["alpha"] }, [])
-      expect(answer).toEqual({ lines: yield* lostFor({}), keys: [ORPHAN], hashes: [] })
+      expect(answer).toEqual({ lines: yield* lostFor({}), keys: [ORPHAN], hashes: [], complete: true })
       expect(answer.lines[1]).toBe(ORPHAN_LINE)
     }),
     hangGuard("in-memory"),

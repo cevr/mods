@@ -104,7 +104,8 @@ export const make = (externals: (options: Options) => Layer.Layer<QueueStore>) =
               }).pipe(Effect.catch((failure) => Effect.succeed<AnswerReply>({ ok: false, message: messageOf(failure) }))),
           }),
         )
-      yield* ctx.rpc.register(QUEUE, { get: (input) => queue.get(sessionOf(input)).pipe(Effect.orDie), answer }).pipe(Effect.orDie)
+      // `complete`: the snapshot read whole (a failed read dies, so the caller sees an error, never an empty queue).
+      yield* ctx.rpc.register(QUEUE, { get: (input) => queue.get(sessionOf(input)).pipe(Effect.map((snapshot) => ({ ...snapshot, complete: true as const })), Effect.orDie), answer }).pipe(Effect.orDie)
 
       yield* ctx.tool.transform((editor) => {
         editor.add({

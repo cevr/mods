@@ -125,7 +125,7 @@ import { formatNotificationTime } from "@dotfiles/decider/notification-time"
 import * as TuiDirs from "@dotfiles/decider/tui-dirs"
 import { dirname, join } from "node:path"
 import { Agent, Plugin, Tool } from "@opencode/plugin/effect"
-import { Array as Arr, Cause, Clock, Context, DateTime, Effect, type Fiber, FileSystem, Layer, Match, Option, Path, Predicate, Schema, SchemaGetter, type Scope, Semaphore, Stream } from "effect"
+import { Array as Arr, Boolean as Bool, Cause, Clock, Context, DateTime, Effect, type Fiber, FileSystem, Layer, Match, Option, Path, Predicate, Schema, SchemaGetter, type Scope, Semaphore, Stream } from "effect"
 import type { ChildProcessSpawner } from "effect/process"
 import { DIGEST, DigestLog } from "@dotfiles/opencode-digest/event"
 import * as Relay from "@dotfiles/opencode-digest/relay"
@@ -152,7 +152,7 @@ import * as RunRecordsLive from "@dotfiles/opencode-orchestrate/filestore/run-re
 import * as GitFleet from "@dotfiles/opencode-orchestrate/git/fleet"
 import * as GitMainLine from "@dotfiles/opencode-orchestrate/git/main-line"
 import * as GitWorkGit from "@dotfiles/opencode-orchestrate/git/work-git"
-import { type Listed as Listing, LOST, LostAsk, lostAnswer, lostNow, NOTHING, withRecordSection } from "@dotfiles/opencode-orchestrate/lost-now"
+import { type Listed as Listing, LOST, LostAsk, type LostAnswer, lostAnswer, lostNow, NOTHING, withRecordSection } from "@dotfiles/opencode-orchestrate/lost-now"
 import * as RunFilesLive from "@dotfiles/opencode-orchestrate/filestore/run-files"
 import * as PrincipleFiles from "@dotfiles/opencode-orchestrate/filestore/principles"
 import * as Principles from "@dotfiles/opencode-orchestrate/principles"
@@ -965,11 +965,20 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
           )
           const lost = yield* lostAnswer(ask.sessionID, checkout, tables, listed, started, ask.hashes).pipe(Effect.provideContext(services))
           // The record's section, to a root that runs units or has written to the record.
-          const writes = yield* Effect.map(Effect.orElseSucceed(commitments.events, () => []), (events) => events.some((event) => event.actor.id === ask.sessionID))
-          const answer = yield* Match.value(orchestrates || writes).pipe(
+          const events = yield* Effect.option(commitments.events)
+          const writes = Option.exists(events, (all) => all.some((event) => event.actor.id === ask.sessionID))
+          const whole = yield* Match.value(orchestrates || writes).pipe(
             Match.when(true, () => Effect.map(recordSection(ask.sessionID, false), (section) => withRecordSection(lost, section))),
             Match.orElse(() => Effect.succeed(lost)),
           )
+          // Complete (`LostAnswer.complete`) only when every read behind it succeeded: the record's events, and for a
+          // root that runs units its lanes and lost lists. A root that runs none reads no lane, and its commit reasons
+          // name only the `hashes` it asked for.
+          const read = Option.isSome(events) && Bool.match(orchestrates, {
+            onTrue: () => Option.isSome(listed.source) && lost.complete === true,
+            onFalse: () => ask.hashes.length === 0 || lost.complete === true,
+          })
+          const answer: LostAnswer = { lines: whole.lines, keys: whole.keys, hashes: whole.hashes, ...Bool.match(read, { onTrue: () => ({ complete: true as const }), onFalse: () => ({}) }) }
           const ms = (yield* Clock.currentTimeMillis) - started
           yield* Effect.logInfo("orchestrate: read lost work for the queue check").pipe(
             Effect.annotateLogs({ sessionID: ask.sessionID, lanes: listed.rifts.length, hashes: ask.hashes.length, lines: answer.lines.length, ms }),

@@ -159,7 +159,7 @@ export const make = (externals: (ctx: Plugin.Context) => Layer.Layer<QuestionSto
         .register(QUESTIONS, {
           open: (input) =>
             Schema.decodeUnknownEffect(OpenInput)(input).pipe(
-              Effect.flatMap(({ sessionIDs }) => Effect.zipWith(questions.open(sessionIDs), questions.held(sessionIDs), (open, held): Open => ({ questions: [...open], held: [...held] }))),
+              Effect.flatMap(({ sessionIDs }) => Effect.zipWith(questions.open(sessionIDs), questions.held(sessionIDs), (open, held): Open => ({ questions: [...open], held: [...held], complete: true }))),
               Effect.orElseSucceed((): Open => ({ questions: [], held: [] })),
             ),
           put: (input) =>
