@@ -70,7 +70,7 @@ const start = (
     return { status: method({}).pipe(Effect.flatMap(Schema.decodeUnknownEffect(Snapshot)), Effect.orDie) }
   })
 
-const scenario = <A, E>(body: Effect.Effect<A, E, import("effect").Scope.Scope | ChildProcessSpawner.ChildProcessSpawner>) => Effect.runPromise(Effect.scoped(body).pipe(Effect.provide(BunServices.layer)))
+const scenario = <A, E>(body: Effect.Effect<A, E, import("effect").Scope.Scope | ChildProcessSpawner.ChildProcessSpawner | import("effect").FileSystem.FileSystem | import("effect").Path.Path>) => Effect.runPromise(Effect.scoped(body).pipe(Effect.provide(BunServices.layer)))
 
 describe("the options", () => {
   test("take their defaults when absent or undefined", () => {
@@ -224,7 +224,7 @@ const inProject = (dir: string) => {
 /** Writes `writes` to the scratch store in `dir` from the checkout `dir`, as orchestrate's plugin does. */
 const reported = (dir: string, writes: ReadonlyArray<Ledger.LedgerWrite>) =>
   Effect.flatMap(LedgerStore, (store) => Effect.andThen(store.write(writes), store.settled)).pipe(
-    Effect.provide(ProcessLedgerStore.layer({ binary: BIN, store: Option.some(join(dir, "ledger.db")), ...ProcessLedgerStore.DEFAULTS }, dir)),
+    Effect.provide(ProcessLedgerStore.layer({ binary: BIN, store: Option.some(join(dir, "ledger.db")), ...ProcessLedgerStore.DEFAULTS, journal: Option.none<string>() }, dir)),
   )
 
 if (!real) test.skip(`SKIPPED the live adapters: no orchestrate binary at ${BIN}`, () => {})

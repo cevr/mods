@@ -39,6 +39,8 @@
  * - `ledgerStore`: the host's ledger store (mods/orchestrate/ledger-store.ts), where every subagent's session and every
  *   unit's moves, verdicts and lands are written; absent, the `orchestrate` binary's default (one ledger per host). A
  *   test names a scratch store.
+ * - `ledgerJournal`: the file the ledger's kept writes are journaled in until they land (process/ledger-journal.ts);
+ *   absent, beside a store the options name, else `~/.local/state/opencode-orchestrate/ledger-journal.jsonl`.
  * - `ledgerBinary`: the `orchestrate` binary, default `~/.local/bin/orchestrate`. One missing, too old or refused
  *   fails no call: the writes wait, and the status says `ledger unavailable: <why>` once a session.
  * - `now`: a fixed time (ISO 8601) for the Sabbath clock, for tests.
@@ -173,6 +175,7 @@ import * as SessionReports from "@dotfiles/opencode-orchestrate/session-reports"
 import * as SessionEnds from "@dotfiles/opencode-orchestrate/session-ends"
 import * as LedgerStoreData from "@dotfiles/opencode-orchestrate/ledger-store"
 import * as LedgerNotice from "@dotfiles/opencode-orchestrate/ledger-notice"
+import * as LedgerSettle from "@dotfiles/opencode-orchestrate/ledger-settle"
 import { handBackOf } from "@dotfiles/opencode-orchestrate/unit-log"
 import * as HoldsLive from "@dotfiles/opencode-orchestrate/opencode/holds"
 import * as LatchesLive from "@dotfiles/opencode-orchestrate/opencode/latches"
@@ -280,6 +283,8 @@ export const SUBAGENTS: Subagents = "orchestrator"
 export const Options = Schema.Struct({
   /** The ledger store: absent, the `orchestrate` binary's default, the host's one ledger; a test names a scratch one. */
   ledgerStore: Schema.optional(Schema.String),
+  /** The journal of the ledger's kept writes (process/ledger-journal.ts): absent, beside a named store, else the plugin's state. */
+  ledgerJournal: Schema.optional(Schema.String),
   /** The `orchestrate` binary: one missing, too old or refused leaves the plugin running, and its status says why. */
   ledgerBinary: Schema.String.pipe(withDefault(DEFAULT_LEDGER_BINARY)),
   now: Schema.optional(Instant),
@@ -421,8 +426,8 @@ export type LedgerServices = LedgerStore | LedgerPlace
 export type LedgerLayer<R = never> = (ctx: Plugin.Context, options: Options) => Layer.Layer<LedgerServices, never, R>
 
 /** The host's ledger through the `orchestrate` binary the options name, written as this checkout's repository on this host. */
-export const liveLedger: LedgerLayer<ChildProcessSpawner.ChildProcessSpawner | Path.Path> = (ctx, options) =>
-  Layer.merge(ProcessLedgerStore.fromOptions(Option.fromUndefinedOr(options.ledgerStore), options.ledgerBinary, ctx.location.directory), GitLedgerPlace.layer(ctx.location.directory, HeavyHostLive.hostName()))
+export const liveLedger: LedgerLayer<ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Path.Path> = (ctx, options) =>
+  Layer.merge(ProcessLedgerStore.fromOptions(Option.fromUndefinedOr(options.ledgerStore), options.ledgerBinary, ctx.location.directory, Option.fromUndefinedOr(options.ledgerJournal)), GitLedgerPlace.layer(ctx.location.directory, HeavyHostLive.hostName()))
 
 /** A ledger in memory, one per plugin start, as this location's folder: what a host with no binary (a test's) keeps. */
 export const memoryLedger: LedgerLayer = (ctx) =>
@@ -1189,14 +1194,24 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never>(
             ),
           ),
         )
-      // Every open row of this host the server no longer runs ends (session-ends.ts `settledWrites`): a minute after
-      // the start, so a run the server resumes is running again first, and every minute after.
+      // Every open row of this host the server no longer runs ends (session-ends.ts `settledWrites`), in every project
+      // on the store: a minute after the start, so a run the server resumes is running again first, and every minute
+      // after. The store is one per host, so the pass is one per server process: the location that leads the shared
+      // client (`lead`, the first in a project to ask; the next takes over when it ends) reads every project's open
+      // rows and ends each by its id. A row is this server's when its session is in this server's own session store
+      // (`hostRunOfRow`): the ledger's row names only the host, which two servers on one machine share, so a row of
+      // another server on the same store, whose session this server does not hold, is left as it is.
+      const settlePass = LedgerSettle.settlePass(ledgerPlace.host, hostRunOfRow).pipe(Effect.provideService(LedgerStore, ledgerStore))
       yield* Effect.gen(function* () {
-        const rows = yield* ledgerStore.sessions(LedgerStoreData.sessionsWhere({ host: ledgerPlace.host, open: true }))
-        const runs = new Map(yield* Effect.forEach(rows, (row) => Effect.map(hostRunOfRow(row), (run) => [row.id, run] as const), { concurrency: 4 }))
-        const now = yield* Clock.currentTimeMillis
-        yield* ledgerStore.write(SessionEnds.settledWrites(rows, (row) => Option.flatten(Option.fromUndefinedOr(runs.get(row.id))), now))
-      }).pipe(Effect.ignore, Effect.delay(SETTLE_EVERY), Effect.forever, Effect.forkScoped)
+        // A checkout in a project first: the pass's writes are made as it. One in none asks again each pass.
+        const inProject = ledgerStore.hostSessions(LedgerStoreData.sessionsWhere({ id: "" })).pipe(
+          Effect.as(true),
+          Effect.catchTag("LedgerUnavailable", (unavailable) => Effect.succeed(unavailable.noProject !== true)),
+        )
+        yield* inProject.pipe(Effect.repeat({ until: (yes) => yes, schedule: Schedule.spaced(SETTLE_EVERY) }))
+        yield* ledgerStore.lead
+        yield* settlePass.pipe(Effect.ignore, Effect.delay(SETTLE_EVERY), Effect.forever)
+      }).pipe(Effect.scoped, Effect.forkScoped)
       yield* Effect.forkScoped(
         ctx.event
           .subscribe({

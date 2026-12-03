@@ -38,7 +38,7 @@ const checkoutFor = (store: Option.Option<string>): string =>
   })
 
 const ledgerAt = (binary: string, store: Option.Option<string>, retryMs: number = ProcessLedgerStore.DEFAULTS.retryMs) =>
-  Layer.unwrap(Effect.sync(() => ProcessLedgerStore.layer({ binary, store, retryMs, callMs: 5_000 }, checkoutFor(store)))).pipe(Layer.provide(BunServices.layer))
+  Layer.unwrap(Effect.sync(() => ProcessLedgerStore.layer({ binary, store, retryMs, callMs: 5_000, journal: Option.none<string>() }, checkoutFor(store)))).pipe(Layer.provide(BunServices.layer))
 
 const scratch = Effect.flatMap(FileSystem.FileSystem, (fs) => fs.makeTempDirectoryScoped({ prefix: "ledger-law-" }))
 
@@ -135,7 +135,7 @@ describe("one ledger per server process", () => {
     "every plugin and location naming one binary and store gets the one client, made once, whichever builds it first",
     Effect.gen(function* () {
       const dir = yield* scratch
-      const config = { binary: MISSING, store: Option.some(`${dir}/ledger.db`), ...ProcessLedgerStore.DEFAULTS }
+      const config = { binary: MISSING, store: Option.some(`${dir}/ledger.db`), ...ProcessLedgerStore.DEFAULTS, journal: Option.none<string>() }
       const build = ProcessLedgerStore.sharedClient(config)
       const [first, second, third] = yield* Effect.all([build, build, build], { concurrency: 3 })
       const other = yield* ProcessLedgerStore.sharedClient({ ...config, store: Option.some(`${dir}/other.db`) })
@@ -149,7 +149,7 @@ describe("one ledger per server process", () => {
     "the last holder's end closes the client: a caller after it gets a new one",
     Effect.gen(function* () {
       const dir = yield* scratch
-      const config = { binary: MISSING, store: Option.some(`${dir}/ledger.db`), ...ProcessLedgerStore.DEFAULTS }
+      const config = { binary: MISSING, store: Option.some(`${dir}/ledger.db`), ...ProcessLedgerStore.DEFAULTS, journal: Option.none<string>() }
       const hold = (scope: Scope.Scope) => ProcessLedgerStore.sharedClient(config).pipe(Effect.provideService(Scope.Scope, scope))
       const [one, two] = [yield* Scope.make(), yield* Scope.make()]
       const first = yield* hold(one)
@@ -170,7 +170,7 @@ describe("a caller's end keeps its writes", () => {
       const dir = yield* scratch
       const scope = yield* Scope.make()
       const store = Option.some(`${dir}/ledger.db`)
-      const built = yield* Layer.buildWithScope(ProcessLedgerStore.shared({ binary: BIN, store, ...ProcessLedgerStore.DEFAULTS }, checkoutFor(store)).pipe(Layer.provide(BunServices.layer)), scope)
+      const built = yield* Layer.buildWithScope(ProcessLedgerStore.shared({ binary: BIN, store, ...ProcessLedgerStore.DEFAULTS, journal: Option.none<string>() }, checkoutFor(store)).pipe(Layer.provide(BunServices.layer)), scope)
       yield* Context.get(built, LedgerStore).write([Ledger.sessionReport("ses_kept", 1, "call", { parent: "ses_root", agent: "worker" })])
       yield* Scope.close(scope, Exit.void)
       // Read through the binary, as any reader does: a reader of the file itself races the child's last checkpoint as it ends.

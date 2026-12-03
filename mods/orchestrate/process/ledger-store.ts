@@ -15,8 +15,9 @@
 // crash: no finalizer need run) the kernel closes the pipe's write end, and the child reads its end and exits.
 import { Array as Arr, type Cause, Clock, Config as EffectConfig, Deferred, Duration, Effect, Exit, Fiber, Layer, Option, Queue, Ref, Schedule, Schema, Scope, Semaphore, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import { ALREADY, callOf, isFault, type LedgerWrite, NEEDED_TOOLS, numberAt, PAGE, PAGES, paged, QueryAnswer, Refusal, refusalLine, SCHEMA, type SessionFilter, type SessionRow, sessionRowsOf, sessionsSql, type UnitRow, unitRowsOf, unitsSql } from "../ledger-store.ts"
+import { ALREADY, callOf, isById, isFault, type LedgerWrite, NEEDED_TOOLS, numberAt, PAGE, PAGES, paged, QueryAnswer, Refusal, refusalLine, SCHEMA, type SessionFilter, type SessionRow, sessionRowsOf, sessionsSql, type UnitRow, unitRowsOf, unitsSql } from "../ledger-store.ts"
 import { LedgerStore, LedgerUnavailable } from "../service.ts"
+import * as LedgerJournal from "./ledger-journal.ts"
 
 /** Where the binary is, the store it opens (none: its default), and how long a call and a pause after a failure last. */
 export interface Config {
@@ -24,6 +25,8 @@ export interface Config {
   readonly store: Option.Option<string>
   readonly retryMs: number
   readonly callMs: number
+  /** The journal of kept writes (ledger-journal.ts); none keeps them in memory only. */
+  readonly journal: Option.Option<string>
 }
 
 export const DEFAULTS = { retryMs: 30_000, callMs: 10_000 } as const
@@ -37,7 +40,24 @@ const BUSY_TRIES = 25
  * The ledger a plugin's options name, its `ledgerStore` (none: the binary's default) and its `ledgerBinary`, as the
  * checkout at `directory` sees it: the server process's one client, its project the one the binary resolves there.
  */
-export const fromOptions = (store: Option.Option<string>, binary: string, directory: string) => shared({ binary, store, ...DEFAULTS }, directory)
+export const fromOptions = (store: Option.Option<string>, binary: string, directory: string, journal: Option.Option<string> = Option.none()) =>
+  Layer.unwrap(Effect.map(journalOf(store, journal), (kept) => shared({ binary, store, journal: kept, ...DEFAULTS }, directory)))
+
+/**
+ * Where the kept writes are journaled: the file a plugin names (`ledgerJournal`); else, for a store it names (a test's
+ * scratch one), a file beside that store; else the plugin's own state, `$XDG_STATE_HOME` (or `~/.local/state`)
+ * `/opencode-orchestrate/ledger-journal.jsonl`. A test that names no store keeps no journal, as it opens no ledger.
+ */
+export const journalOf = (store: Option.Option<string>, journal: Option.Option<string>): Effect.Effect<Option.Option<string>> =>
+  Effect.gen(function* () {
+    if (Option.isSome(journal)) return journal
+    if (Option.isSome(store)) return Option.some(`${store.value.replace(/[^/]*$/, "")}opencode-orchestrate-journal.jsonl`)
+    const underTest = (yield* EffectConfig.String("NODE_ENV").pipe(EffectConfig.withDefault(""), Effect.orElseSucceed(() => ""))) === "test"
+    if (underTest) return Option.none()
+    const state = yield* EffectConfig.String("XDG_STATE_HOME").pipe(EffectConfig.withDefault(""), Effect.orElseSucceed(() => ""))
+    const home = yield* EffectConfig.String("HOME").pipe(EffectConfig.withDefault("."), Effect.orElseSucceed(() => "."))
+    return Option.some(`${Option.getOrElse(Option.liftPredicate(state, (dir) => dir !== ""), () => `${home}/.local/state`)}/opencode-orchestrate/ledger-journal.jsonl`)
+  })
 
 const Message = Schema.Struct({
   id: Schema.optionalKey(Schema.Union([Schema.Finite, Schema.String])),
@@ -66,6 +86,8 @@ export interface Client {
   readonly sessions: (cwd: string, filter: SessionFilter) => Effect.Effect<ReadonlyArray<SessionRow>, LedgerUnavailable>
   readonly units: (cwd: string) => Effect.Effect<ReadonlyArray<UnitRow>, LedgerUnavailable>
   readonly down: (cwd: string) => Effect.Effect<Option.Option<string>>
+  readonly hostSessions: (cwd: string, filter: SessionFilter) => Effect.Effect<ReadonlyArray<SessionRow>, LedgerUnavailable>
+  readonly lead: Effect.Effect<void, never, Scope.Scope>
 }
 
 /** The ledger as the checkout at `cwd` sees it: `units` reads its project's, whatever name a caller passes. */
@@ -76,7 +98,15 @@ export const at = (client: Client, cwd: string): LedgerStore["Service"] =>
     sessions: (filter) => client.sessions(cwd, filter),
     units: () => client.units(cwd),
     down: client.down(cwd),
+    hostSessions: (filter) => client.hostSessions(cwd, filter),
+    lead: client.lead,
   })
+
+/** A write kept until it lands, and the signal its writer waits on. */
+interface Pending {
+  readonly kept: LedgerJournal.Kept
+  readonly done: Deferred.Deferred<void>
+}
 
 /** A command the binary refused: the write is dropped, a read gives way to it. */
 class Refused extends Schema.TaggedError<Refused>()("Refused", { refusal: Refusal }) {}
@@ -292,11 +322,31 @@ export const client = (config: Config) =>
       const noProject = (cwd: string) =>
         Effect.flatMap(Ref.get(homeless), (map) => Effect.fail(new LedgerUnavailable({ reason: Option.getOrElse(Option.fromUndefinedOr(map.get(cwd)), () => "it is in no known project"), noProject: true })))
 
-      // ── Writes: one fiber applies them in order ──
+      /** The host-wide reconcile's one leader among this client's callers. */
+      const leader = yield* Semaphore.make(1)
+
+      // ── Writes: kept in order (in memory, and in the journal on disk), one fiber applies them ──
       /** Why the oldest write waits, while one does: the ledger answered it unavailable. */
       const held = yield* Ref.make(Option.none<string>())
-      const queue = yield* Queue.unbounded<{ readonly write: LedgerWrite; readonly cwd: string; readonly done: Deferred.Deferred<void> }>()
+      const journal = yield* Option.match(config.journal, { onNone: () => Effect.succeed(LedgerJournal.none), onSome: LedgerJournal.at })
+      /** The writes not yet landed, oldest first: the journal's on disk, as this process holds them. */
+      const pending = yield* Ref.make<ReadonlyArray<Pending>>([])
+      const wake = yield* Queue.dropping<boolean>(1)
+      /** The journal's file and `pending` change together, one change at a time. */
+      const journalLock = yield* Semaphore.make(1)
       const last = yield* Ref.make(Option.none<Deferred.Deferred<void>>())
+      /** How many kept writes were dropped past the journal's cap and not yet said: `down` says them once. */
+      const dropped = yield* Ref.make(0)
+      const pendingOf = (kept: LedgerJournal.Kept) => Effect.map(Deferred.make<void>(), (done): Pending => ({ kept, done }))
+      // What the last process kept and never landed goes first, in its order.
+      const replayed = yield* Effect.forEach(yield* journal.load, pendingOf)
+      yield* Ref.set(pending, replayed)
+      yield* Effect.when(Effect.logInfo("orchestrate: ledger writes kept by the last start are written again").pipe(Effect.annotateLogs({ writes: replayed.length })), Effect.succeed(replayed.length > 0))
+      yield* Effect.addFinalizer(() =>
+        Effect.flatMap(Ref.get(pending), (left) =>
+          Effect.when(Effect.logWarning(`orchestrate: ${left.length} ledger writes kept for the next start`), Effect.succeed(left.length > 0)),
+        ),
+      )
       /** A write made under its checkout's project (its `repo` the key the binary resolved, never a name of the plugin's); none written in no project. */
       const applied = (write: LedgerWrite, cwd: string): Effect.Effect<void> =>
         projectOf(cwd).pipe(
@@ -305,7 +355,9 @@ export const client = (config: Config) =>
               onNone: () => Effect.void,
               onSome: (key) => {
                 const { tool, args } = callOf(write)
-                return call(tool, { ...args, repo: key, cwd }).pipe(
+                // Made under the project the binary resolved; a row's end by its id (`byId`, the host-wide reconcile's) leaves
+                // the row's project as it is, whichever checkout makes it.
+                return call(tool, { ...args, ...Option.match(Option.liftPredicate(key, () => !isById(write)), { onNone: () => ({}), onSome: (repo) => ({ repo }) }), cwd }).pipe(
                   Effect.asVoid,
                   Effect.catchTag("Refused", (refused) =>
                     Effect.when(
@@ -323,18 +375,38 @@ export const client = (config: Config) =>
             Ref.set(held, Option.some(error.reason)).pipe(Effect.andThen(Effect.sleep(Duration.millis(config.retryMs))), Effect.andThen(Effect.suspend(() => applied(write, cwd)))),
           ),
         )
-      yield* Queue.take(queue).pipe(
-        Effect.flatMap((next) => applied(next.write, next.cwd).pipe(Effect.andThen(Ref.set(held, Option.none())), Effect.andThen(Deferred.done(next.done, Exit.void)))),
+      /** The oldest write not landed, waited for while there is none. */
+      const next: Effect.Effect<Pending> = Effect.flatMap(Ref.get(pending), (now) =>
+        Option.match(Arr.head(now), { onSome: Effect.succeed, onNone: () => Queue.take(wake).pipe(Effect.andThen(Effect.suspend(() => next))) }),
+      )
+      /** A write gone from what is kept: landed (or dropped), off the journal and done. */
+      const gone = (each: ReadonlyArray<Pending>, wasDropped: boolean) =>
+        Effect.gen(function* () {
+          const left = yield* Ref.updateAndGet(pending, (now) => now.filter((kept) => !each.includes(kept)))
+          // The last one landed empties the file; else a landed line marks each.
+          yield* Effect.when(journal.clear, Effect.succeed(left.length === 0))
+          yield* Effect.when(journal.landed(each.map((kept) => kept.kept.id), wasDropped), Effect.succeed(left.length > 0))
+          yield* Effect.forEach(each, (kept) => Deferred.done(kept.done, Exit.void), { discard: true })
+        }).pipe(journalLock.withPermit)
+      yield* next.pipe(
+        Effect.flatMap((oldest) => applied(oldest.kept.write, oldest.kept.cwd).pipe(Effect.andThen(Ref.set(held, Option.none())), Effect.andThen(gone([oldest], false)))),
         Effect.forever,
         Effect.forkIn(home),
       )
 
       const write = Effect.fn("LedgerStore.write")(function* (cwd: string, writes: ReadonlyArray<LedgerWrite>) {
-        for (const each of writes) {
-          const done = yield* Deferred.make<void>()
-          yield* Ref.set(last, Option.some(done))
-          yield* Queue.offer(queue, { write: each, cwd, done })
+        const made = yield* Effect.forEach(writes, (each) => pendingOf({ k: "kept", id: each.commandId, cwd, write: each }))
+        yield* Option.match(Arr.last(made), { onNone: () => Effect.void, onSome: (newest) => Ref.set(last, Option.some(newest.done)) })
+        // Kept on disk and in order as one step, so a write that lands meanwhile never empties the file under it.
+        const all = yield* journal.keep(made.map((each) => each.kept)).pipe(Effect.andThen(Ref.updateAndGet(pending, (now) => [...now, ...made])), journalLock.withPermit)
+        // Past the cap, the oldest are dropped: counted in one line, and said once a session by `down`.
+        const over = all.slice(0, Math.max(0, all.length - LedgerJournal.JOURNAL_CAP))
+        if (over.length > 0) {
+          yield* gone(over, true)
+          yield* Ref.update(dropped, (n) => n + over.length)
+          yield* Effect.logWarning(`orchestrate: ${over.length} kept ledger writes dropped, the oldest past the journal's cap of ${LedgerJournal.JOURNAL_CAP}`)
         }
+        yield* Queue.offer(wake, true)
       })
 
       const isDown = Effect.map(Effect.all([Ref.get(downSince), Ref.get(held)]), ([process, waits]) => Option.isSome(process) || Option.isSome(waits))
@@ -378,8 +450,14 @@ export const client = (config: Config) =>
         settled,
         sessions: (cwd, filter) => Effect.map(read(cwd, (project) => sessionsSql({ ...filter, repo: Option.some(project) })), sessionRowsOf),
         units: (cwd) => Effect.map(read(cwd, unitsSql), unitRowsOf),
+        // Every project's rows: the binary's `query` reads the whole store; the checkout only names who asks.
+        hostSessions: (cwd, filter) => Effect.map(read(cwd, () => sessionsSql(filter)), sessionRowsOf),
+        lead: Effect.acquireRelease(leader.take(1), () => leader.release(1)).pipe(Effect.asVoid),
         down: (cwd) =>
           Effect.gen(function* () {
+            // Writes dropped past the journal's cap are said once, ahead of why the ledger waits; then the cause again.
+            const lost = yield* Ref.getAndSet(dropped, 0)
+            if (lost > 0) return Option.some(`${lost} kept ledger writes were dropped, the oldest past the journal's cap of ${LedgerJournal.JOURNAL_CAP}`)
             const process = Option.map(yield* Ref.get(downSince), (was) => was.reason)
             if (Option.isSome(process)) return process
             const waits = yield* Ref.get(held)

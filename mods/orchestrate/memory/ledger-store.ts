@@ -175,6 +175,8 @@ const storeOn = (state: Memory) => {
     sessions: (filter) => Effect.map(Ref.get(state), (now) => [...now.sessions].flatMap(([id, kept]) => Option.toArray(Option.liftPredicate(rowOf(id, kept), (row) => passes(filter, row)))).toSorted(byStart)),
     units: (repo) => Effect.map(Ref.get(state), (now) => [...now.units.values()].flatMap(({ requires: _, ...row }) => Option.toArray(Option.liftPredicate(row, (unit) => unit.repo === repo)))),
     down: Effect.succeedNone,
+    hostSessions: (filter) => Effect.map(Ref.get(state), (now) => [...now.sessions].flatMap(([id, kept]) => Option.toArray(Option.liftPredicate(rowOf(id, kept), (row) => passes(filter, row)))).toSorted(byStart)),
+    lead: Effect.void,
   })
 }
 

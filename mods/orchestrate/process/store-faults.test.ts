@@ -42,7 +42,7 @@ describe.skipIf(!real)("a store that refuses writes", () => {
       const alpha = checkoutAt(`${dir}/alpha`, projectRemote("alpha"))
       yield* fs.chmod(store, 0o444)
       const scope = yield* Scope.make()
-      const config = { binary: LEDGER_BINARY, store: Option.some(store), retryMs: 300, callMs: 10_000 }
+      const config = { binary: LEDGER_BINARY, store: Option.some(store), retryMs: 300, callMs: 10_000, journal: Option.none<string>() }
       const ledger = Context.get(yield* Layer.buildWithScope(ProcessLedgerStore.shared(config, alpha).pipe(Layer.provide(BunServices.layer)), scope), LedgerStore)
       yield* ledger.write([Ledger.sessionReport("ses_kept", 1, "call", { parent: "ses_root", agent: "worker", started: "2026-12-03T10:00:00.000Z" })])
       yield* ledger.settled

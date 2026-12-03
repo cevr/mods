@@ -13,7 +13,7 @@
 //   `settledWrites`, from the host's own record of the session, a minute after the plugin starts and every minute
 //   after: its last run's outcome (interrupted when it says none), or removed when the host no longer has it.
 import { DateTime, Match, Option, Schema } from "effect"
-import { type LedgerWrite, type SessionRow, sessionReport } from "./ledger-store.ts"
+import { type LedgerWrite, type SessionRow, sessionEnd, sessionReport } from "./ledger-store.ts"
 import type { Where } from "./session-reports.ts"
 
 /** How a run of a session began or ended, as the host says it (`session.execution.*`). */
@@ -96,10 +96,10 @@ export const settledWrites = (rows: ReadonlyArray<SessionRow>, runOf: (row: Sess
         (open) =>
           Option.flatMap(runOf(open), (run): Option.Option<LedgerWrite> => {
             if (run._tag === "Running") return Option.none()
-            if (run._tag === "Gone") return Option.some(sessionReport(open.id, now, "removed", { ended: iso(now), outcome: "removed" }))
+            if (run._tag === "Gone") return Option.some(sessionEnd(open.id, now, "removed", { ended: iso(now), outcome: "removed" }))
             const at = Option.getOrElse(run.at, () => now)
             const outcome = Option.getOrElse(run.outcome, () => "interrupted")
-            return Option.some(sessionReport(open.id, Math.max(at, now), `settled-${outcome}`, { ended: iso(at), outcome }))
+            return Option.some(sessionEnd(open.id, Math.max(at, now), `settled-${outcome}`, { ended: iso(at), outcome }))
           }),
       ),
     ),

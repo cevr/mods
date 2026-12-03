@@ -10,6 +10,7 @@
  * Options (all optional; an absent one takes its default, a malformed one stops the plugin):
  * - `ledgerStore`: the host's ledger store orchestrate's subagents are read from; absent, the `orchestrate` binary's default
  *   (one ledger per host). A test names a scratch store.
+ * - `ledgerJournal`: the journal of the ledger's kept writes (orchestrate's `ledgerJournal`).
  * - `ledgerBinary`: the `orchestrate` binary, default `~/.local/bin/orchestrate`.
  * - `statusScript`: the orchestrate skill's status script, default
  *   `~/.claude/skills/orchestrate/scripts/status.ts`.
@@ -38,6 +39,7 @@ const withDefault =
 
 export const Options = Schema.Struct({
   ledgerStore: Schema.optionalKey(Schema.String),
+  ledgerJournal: Schema.optionalKey(Schema.String),
   ledgerBinary: Schema.String.pipe(withDefault(join(TuiDirs.dirs().home, ".local/bin/orchestrate"))),
   statusScript: Schema.String.pipe(withDefault(join(TuiDirs.dirs().home, ".claude/skills/orchestrate/scripts/status.ts"))),
 })
@@ -55,7 +57,7 @@ export type Externals = CallLog | RunTables
  * the status script.
  */
 export const live = (options: Options, directory: string, runs: LedgerCallLog.HostRuns) =>
-  Layer.merge(LedgerCallLog.layerWith(runs).pipe(Layer.provide(ProcessLedgerStore.fromOptions(Option.fromUndefinedOr(options.ledgerStore), options.ledgerBinary, directory))), RunScript.layer(options.statusScript))
+  Layer.merge(LedgerCallLog.layerWith(runs).pipe(Layer.provide(ProcessLedgerStore.fromOptions(Option.fromUndefinedOr(options.ledgerStore), options.ledgerBinary, directory, Option.fromUndefinedOr(options.ledgerJournal)))), RunScript.layer(options.statusScript))
 
 /** The plugin on `externals`: the live systems in OpenCode, test layers in the seam tests. */
 export const make = <R = never>(externals: (options: Options, directory: string, runs: LedgerCallLog.HostRuns) => Layer.Layer<Externals, never, R>) =>

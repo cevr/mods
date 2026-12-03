@@ -1,7 +1,7 @@
 // The contracts the orchestrate model needs from outside, each with what its
 // implementations owe (laws.ts). Implementations live in the folders named
 // after their dependency: filestore/, opencode/, codex/ and memory/.
-import { Context, type Effect, type Option, Schema } from "effect"
+import { Context, type Effect, type Option, Schema, type Scope } from "effect"
 import type { CallLine } from "./call-line.ts"
 import type { EvidenceRefused, RecordFailed } from "./printable.ts"
 import type { FleetOutcome } from "./fleet.ts"
@@ -42,6 +42,10 @@ export class LedgerStore extends Context.Service<
     readonly sessions: (filter: SessionFilter) => Effect.Effect<ReadonlyArray<SessionRow>, LedgerUnavailable>
     readonly units: (repo: string) => Effect.Effect<ReadonlyArray<UnitRow>, LedgerUnavailable>
     readonly down: Effect.Effect<Option.Option<string>>
+    /** Every project's sessions on the store (the host-wide reconcile's read), made as this checkout. */
+    readonly hostSessions: (filter: SessionFilter) => Effect.Effect<ReadonlyArray<SessionRow>, LedgerUnavailable>
+    /** This caller leads the host-wide reconcile for the store, for its scope: waits while another caller leads. */
+    readonly lead: Effect.Effect<void, never, Scope.Scope>
   }
 >()("dotfiles-opencode/orchestrate/LedgerStore") {}
 

@@ -48,7 +48,7 @@ const UnitKey = { repo: Schema.String, run: Schema.String, unit: Schema.String }
 
 /** One write, one command of the binary's. */
 export const LedgerWrite = Schema.TaggedUnion({
-  SessionReport: { commandId: Schema.String, session: Schema.String, rev: Schema.Number, fields: SessionFields },
+  SessionReport: { commandId: Schema.String, session: Schema.String, rev: Schema.Number, fields: SessionFields, byId: Schema.optionalKey(Schema.Boolean) },
   EventRecord: { commandId: Schema.String, repo: Schema.String, run: Schema.String, kind: Schema.String, unit: Schema.Option(Schema.String), summary: Schema.String, sourceKey: Schema.String },
   UnitOpen: { commandId: Schema.String, ...UnitKey, title: Schema.String, lane: Schema.Option(Schema.String), branch: Schema.Option(Schema.String), requires: Schema.Array(Schema.String) },
   UnitPlan: { commandId: Schema.String, ...UnitKey, phase: Schema.Option(Schema.Literals(PHASES)), round: Schema.Option(Schema.Number), law: Schema.Option(Schema.String) },
@@ -63,6 +63,13 @@ export type LedgerWrite = typeof LedgerWrite.Type
 /** A session report: its command id names the session, the rev and what observed it, so the same report again is one. */
 export const sessionReport = (session: string, rev: number, what: string, fields: SessionFields): LedgerWrite =>
   LedgerWrite.cases.SessionReport.make({ commandId: `session:${session}:${rev}:${what}`, session, rev, fields: { harness: HARNESS, ...fields } })
+
+/** A session's end by its id alone, whatever its project: the host-wide reconcile's, made from any checkout. */
+export const sessionEnd = (session: string, rev: number, what: string, fields: SessionFields): LedgerWrite =>
+  LedgerWrite.cases.SessionReport.make({ commandId: `session:${session}:${rev}:${what}`, session, rev, fields: { harness: HARNESS, ...fields }, byId: true })
+
+/** Whether a write is a session's end by its id: made with no project, so the row keeps its own. */
+export const isById = (write: LedgerWrite): boolean => write._tag === "SessionReport" && write.byId === true
 
 /** An event row, once per source key. */
 export const eventRecord = (input: { readonly repo: string; readonly run: string; readonly kind: string; readonly unit: Option.Option<string>; readonly summary: string; readonly sourceKey: string }): LedgerWrite =>
