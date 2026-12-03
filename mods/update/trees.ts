@@ -178,13 +178,13 @@ export const COMMANDS: ReadonlyArray<Command> = [
       },
     ],
   },
-  // A sign-in reads a pasted code: on an empty store it signs nothing in and says so.
+  // A sign-in reads a pasted code: on an empty store it signs nothing in and says to name an account.
   {
     path: "cmd/pool/signin.ts",
     packages: ["effect", "@effect/platform-bun"],
     probes: [
       { args: ["--nope"], exit: 2, says: "usage: bun cmd/pool/signin.ts" },
-      { args: ["--dir", "$SCRATCH/pool-auth"], exit: 0, says: "No store account needs a sign-in." },
+      { args: ["--dir", "$SCRATCH/pool-auth"], exit: 0, says: "This store holds no account: name one, bun cmd/pool/signin.ts <label> --email <address>" },
     ],
   },
   // Its commands drive Rex, a separate prerequisite: outside a Rex pane it refuses.
