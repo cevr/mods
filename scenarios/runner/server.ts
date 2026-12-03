@@ -40,6 +40,8 @@ export interface Knobs {
   readonly retentionStartQuietMs?: number
   /** Start in the scratch home and ask readiness there: no location is open on the project until a request opens it. */
   readonly cold?: boolean
+  /** With retention on, trees a pass removes at most; absent, one. */
+  readonly retentionTrees?: number
 }
 
 /**
@@ -80,6 +82,8 @@ export interface Server {
   /** Stops the server (SIGTERM, as a service stop), runs `whileStopped` (its store closed), and starts it again with `knobs`. */
   readonly restart: (knobs: Knobs, whileStopped?: Effect.Effect<void, ScenarioFailed>) => Effect.Effect<void, ScenarioFailed>
   readonly get: (route: string) => Effect.Effect<string, ScenarioFailed>
+  /** A GET as a client in `directory` sends it: it opens that location if none is open. */
+  readonly getIn: (route: string, directory: string) => Effect.Effect<string, ScenarioFailed>
   readonly post: (route: string, body: Schema.Json) => Effect.Effect<string, ScenarioFailed>
 }
 
@@ -142,7 +146,7 @@ const overrides = (name: string, places: Places, knobs: Knobs, tree: string, bun
           retention: true,
           retentionEveryMs: knobs.retentionEveryMs ?? RETENTION_EVERY_MS,
           retentionStartQuietMs: knobs.retentionStartQuietMs ?? 0,
-          retentionTrees: 1,
+          retentionTrees: knobs.retentionTrees ?? 1,
           ...Option.match(Option.fromNullishOr(knobs.retentionDays), { onNone: () => ({}), onSome: (retentionDays) => ({ retentionDays }) }),
         }), onFalse: () => ({}) }),
     ),
@@ -410,6 +414,7 @@ export const startServer = Effect.fn("scenarios.startServer")(function* (built: 
     pid: Effect.map(Ref.get(live), (current) => Option.getOrElse(Option.map(current, (each) => each.pid), () => 0)),
     restart: (knobs, whileStopped = Effect.void) => stop.pipe(Effect.andThen(whileStopped), Effect.andThen(start(knobs)), Effect.provideService(FileSystem.FileSystem, fs), Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)),
     get: (route) => request("GET", route, Option.none()),
+    getIn: (route, directory) => request("GET", route, Option.none(), directory),
     post: (route, body) => request("POST", route, Option.some(body)),
   }
   return server

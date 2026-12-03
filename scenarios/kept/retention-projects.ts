@@ -1,0 +1,107 @@
+// Retention across projects, the verifier's failures 1 to 3 (batch-mods-1a935b9): who can vouch for a tree no longer
+// depends on which plugin copy holds the pass, because orchestrate's protections are an index in the host's storage.
+// Set up with the project (A) open: 201 quiet roots in A and one holding an open commitment, 40 days old; ten roots in
+// a second project (B), 90 days old, never opened; one more root in B, new. Then:
+// 1. The server starts cold (no client, its one location the scratch home) with passes of five trees: A's 201 go,
+//    five a pass at most, though ten older B trees (kept: B never indexed) come first in age, and A's commitment root
+//    stays. A is opened after the start, as a client would.
+// 2. B, opened four minutes after the start and kept open, has its ten go without a restart.
+// 3. B closed (a cold start that never opens it), its newer root, aged meanwhile, goes too: B's entry outlives its copy.
+import { Array as Arr, Clock, Effect, Fiber, FileSystem, Option, Path, Schedule, Schema } from "effect"
+import { cell, printed, session, until } from "../runner/drive.ts"
+import { outcomeOf, type Scenario, ScenarioFailed, Scratch } from "../runner/scenario.ts"
+import { DEFAULT_KNOBS, type Server } from "../runner/server.ts"
+import { age, DAY_MS, exists, linesOf, storeOf } from "./session-retention.ts"
+
+const A_TREES = 201
+const B_TREES = 10
+const PER_PASS = 5
+const KNOBS = { ...DEFAULT_KNOBS, retention: true, retentionEveryMs: 300, retentionStartQuietMs: 0, retentionTrees: PER_PASS, cold: true }
+const COMMIT = 'tools.commitments({ action: "add", source_kind: "bug", source_ref: "plan.md:1", parts: [{ id: "keep-projects-1", title: "retention projects probe commitment" }] }).then((r) => JSON.stringify(r).slice(0, 200), (e) => "ERR " + e.message)'
+const Created = Schema.fromJsonString(Schema.Struct({ data: Schema.Struct({ id: Schema.String }) }))
+
+/** A root in `directory`, made as a client makes one (no location opened for it). */
+const rootIn = (server: Server, directory: string) =>
+  server.post("/api/session", { agent: "orchestrator", location: { directory } }).pipe(
+    Effect.flatMap((text) => Schema.decodeUnknownEffect(Created)(text)),
+    Effect.map((created) => created.data.id),
+    Effect.mapError((cause) => new ScenarioFailed({ step: "root", reason: String(cause) })),
+  )
+
+/** How many of `ids` the host still has. */
+const left = (server: Server, ids: ReadonlyArray<string>) => Effect.map(Effect.forEach(ids, (id) => exists(server, id), { concurrency: 8 }), (found) => found.filter(Boolean).length)
+
+export const retentionProjects: Scenario = {
+  name: "retention-projects",
+  covers: ["mods/memory/", "cmd/memory/", "cmd/orchestrate/", "mods/orchestrate/retention-index.ts", "mods/orchestrate/filestore/record-file.ts", "scenarios/runner/server.ts"],
+  always: false,
+  server: true,
+  limitMinutes: 14,
+  run: Effect.gen(function* () {
+    const scratch = yield* Scratch
+    const server = yield* scratch.server
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const local = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem | Path.Path>) => effect.pipe(Effect.provideService(FileSystem.FileSystem, fs), Effect.provideService(Path.Path, path))
+    const projectB = path.join(path.dirname(server.project), "project-b")
+    yield* fs.makeDirectory(projectB, { recursive: true }).pipe(Effect.mapError((cause) => new ScenarioFailed({ step: "project b", reason: String(cause) })))
+    const now = yield* Clock.currentTimeMillis
+
+    // A open (the runner's start): its commitment root, its quiet roots; B's roots made from A, B never opened.
+    const promisedRoot = yield* session(server)
+    const promised = Option.getOrElse(yield* cell(server, promisedRoot, printed("COMMIT", COMMIT), "COMMIT"), () => "none")
+    const quietA = yield* Effect.forEach(Arr.range(1, A_TREES), () => rootIn(server, server.project), { concurrency: 8 })
+    const quietB = yield* Effect.forEach(Arr.range(1, B_TREES), () => rootIn(server, projectB), { concurrency: 4 })
+    const laterB = yield* rootIn(server, projectB)
+    const file = yield* local(storeOf(server.home))
+    yield* server.restart(
+      DEFAULT_KNOBS,
+      local(
+        Effect.gen(function* () {
+          yield* age(file, [promisedRoot, ...quietA], now - 40 * DAY_MS)
+          yield* age(file, quietB, now - 90 * DAY_MS)
+        }),
+      ),
+    )
+
+    // 1. A cold start with retention on; A opened after it, as a client does, and kept open.
+    const logsBefore = linesOf(yield* server.logs).length
+    yield* server.restart(KNOBS)
+    const startedAt = yield* Clock.currentTimeMillis
+    yield* server.getIn("/api/plugin", server.project)
+    const keepA = yield* Effect.forkChild(Effect.repeat(server.getIn("/api/plugin", server.project).pipe(Effect.ignore), Schedule.spaced("2 seconds")))
+    const aGone = (yield* until(left(server, quietA), (count) => count === 0, 180_000)).held
+    const phase1 = linesOf(yield* server.logs).slice(logsBefore)
+    const aLeft = yield* left(server, quietA)
+    const promisedKept = yield* exists(server, promisedRoot)
+    const bKeptEarly = yield* left(server, quietB)
+
+    // 2. B opened four minutes after the start, kept open: its ten go, no restart.
+    const waited = 240_000 - ((yield* Clock.currentTimeMillis) - startedAt)
+    yield* Effect.sleep(Math.max(0, waited))
+    const beforeB = linesOf(yield* server.logs).length
+    yield* server.getIn("/api/plugin", projectB)
+    const keepB = yield* Effect.forkChild(Effect.repeat(server.getIn("/api/plugin", projectB).pipe(Effect.ignore), Schedule.spaced("2 seconds")))
+    const bGone = (yield* until(left(server, quietB), (count) => count === 0, 120_000)).held
+    const bLeft = yield* left(server, quietB)
+    const phase2 = linesOf(yield* server.logs).slice(beforeB)
+    yield* Fiber.interruptAll([keepA, keepB])
+
+    // 3. B closed: a cold start that never opens B, its newer root aged meanwhile.
+    yield* server.restart(KNOBS, local(age(file, [laterB], now - 40 * DAY_MS)))
+    const laterGone = (yield* until(exists(server, laterB), (found) => !found, 60_000)).held
+    const laterKept = yield* exists(server, laterB)
+    const promisedStill = yield* exists(server, promisedRoot)
+
+    const removedRows = phase1.filter((row) => (row[0] ?? 0) > 0)
+    return outcomeOf([
+      [promised.includes("added keep-projects-1"), `A's root holds an open commitment (${promised.slice(0, 160)})`],
+      [aGone && aLeft === 0, `a cold start removed A's old trees: ${A_TREES - aLeft} of ${A_TREES} in ${removedRows.length} passes`],
+      [phase1.every((row) => (row[0] ?? 0) <= PER_PASS), `no pass removed more than ${PER_PASS} trees (most: ${Math.max(0, ...phase1.map((row) => row[0] ?? 0))})`],
+      [bKeptEarly === B_TREES && phase1.some((row) => (row[4] ?? 0) === B_TREES), `B's ten older trees were kept as project-not-indexed while A's went (${bKeptEarly} left)`],
+      [promisedKept && promisedStill, "A's commitment root stayed through both cold starts"],
+      [bGone && bLeft === 0, `B, opened 4 minutes after the start, had its ten go without a restart (${B_TREES - bLeft} of ${B_TREES}, ${phase2.filter((row) => (row[0] ?? 0) > 0).length} passes)`],
+      [laterGone && !laterKept, "B closed, its later-aged root went: B's index entry outlived its copy"],
+    ])
+  }),
+}
