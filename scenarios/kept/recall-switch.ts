@@ -6,7 +6,7 @@
 // on, after it is turned off, keeps its frozen tool list (the prompt cache) and is told they are gone, and a call fails
 // plainly.
 import { Effect, Option } from "effect"
-import { cell, plain, printed, session } from "../runner/drive.ts"
+import { cell, plain, printed, session, settled } from "../runner/drive.ts"
 import { outcomeOf, type Scenario, Scratch } from "../runner/scenario.ts"
 import { DEFAULT_KNOBS } from "../runner/server.ts"
 
@@ -23,6 +23,8 @@ export const recallSwitch: Scenario = {
     // Two restarts, ending as the run began (on): a root made while on, then off, then on again.
     const onRoot = yield* session(server)
     const onRootRead = yield* said(onRoot, "FRESH")
+    // The cell's mark comes before its turn's last request: the count is taken once every turn has ended.
+    yield* settled(server)
     const beforeOff = (yield* server.requests).length
     yield* server.restart({ ...DEFAULT_KNOBS, sessionSearch: false })
     const afterRead = yield* said(onRoot, "AFTER")
@@ -30,6 +32,7 @@ export const recallSwitch: Scenario = {
     const gone = plain((yield* server.requests).slice(beforeOff).filter((body) => body.includes("FRESH=")).join("\n"))
     const old = yield* session(server)
     const offRead = yield* said(old, "OFF")
+    yield* settled(server)
     const before = (yield* server.requests).length
     yield* server.restart(DEFAULT_KNOBS)
     const onRead = yield* said(old, "ON")
