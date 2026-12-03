@@ -3,17 +3,18 @@
 // `bun run daily`'s settings in the global configs (never a plugin entry), its entries, and its fork steps.
 import { describe, expect, test } from "bun:test"
 import { Array as Arr, Effect, Option, Schema } from "effect"
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync as readCheckoutFileSync, realpathSync, statSync, utimesSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync as readCheckoutFileSync, realpathSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { parseTTL } from "../mods/idle-compact/cache.ts"
 import { type Catalog, loginStoreDir } from "../testbeds/gamut/gamut.ts"
 import { gitClone, gitInit } from "../tests/git-repo.ts"
 import { externalInput, matchingInput, readScratchFileSync as readFileSync, scratchInput } from "../tests/read-path.ts"
-import { keptScratch, scratch as scratchDir } from "../tests/scratch.ts"
+import { keptScratch, localTestProcess, parentEnv, scratch as scratchDir } from "../tests/scratch.ts"
+import { StoreSource } from "../mods/pool/store/store.ts"
 import { hostLocks } from "../mods/work/process/landing.ts"
 import { SERVER_PLUGINS } from "../mods/update/trees.ts"
 import { settingsFor } from "../mods/update/process/install.ts"
-import { BUILTIN_BTW_OFF, BUILTIN_AUTOMATION_OFF, digestEntry, DOTFILES, fleetOthersOf, FLEET, forkOf, forkSteps, hostCli, hostServer, installDotfiles, installedFile, lacksCliDefault, mailEntry, moveFork, orchestrateEntry, peersOf, pluginDir, poolEntry, residentConfig, residentDir, roleLines, roleModels, serverEntries, treeSettings, writeSettings } from "./daily.ts"
+import { BUILTIN_BTW_OFF, BUILTIN_AUTOMATION_OFF, digestEntry, DOTFILES, fleetOthersOf, FLEET, forkOf, forkSteps, hostLabel, memberOf, UNKNOWN_HOST, hostCli, hostServer, installDotfiles, installedFile, lacksCliDefault, mailEntry, moveFork, orchestrateEntry, peersOf, pluginDir, poolEntry, residentConfig, residentDir, roleLines, roleModels, serverEntries, treeSettings, writeSettings } from "./daily.ts"
 import type { PluginEntry } from "./daily.ts"
 import { NO_FORK } from "./fork.ts"
 import { ATTEMPTS, type CheckResult, exposedTests, HELD_BRANCH, mergeUpstream, syncFork, type Options as UpstreamOptions, unlocked } from "./upstream.ts"
@@ -393,19 +394,27 @@ describe("the pool's fleet", () => {
     for (const host of members) for (const peer of peersOf(host)) expect(names).toContain(peer.name)
   })
 
-  test("law: an unknown host name never gets a peer, a listener beyond loopback, or another member's record", () => {
+  test("law: an unknown host name (empty, whitespace, very long, unreadable or any other) never gets a peer, a listener beyond loopback, or another member's record, and the pool always gets a host it accepts", () => {
     const next = random(0x5eedf1e)
-    const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789-._"
-    const awkward = ["__proto__", "constructor", "toString", "hasOwnProperty", "ci-runner", "bite-cristian-hel2", "bite-cristian.", "BITE-CRISTIAN-HEL.local.local", "", ".local", "valueOf.local"]
-    const generated = Array.from({ length: 300 }, () => Array.from({ length: 1 + Math.floor(next() * 20) }, () => alphabet[Math.floor(next() * alphabet.length)]).join(""))
+    const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789-._ \t"
+    const awkward = ["__proto__", "constructor", "toString", "hasOwnProperty", "ci-runner", "bite-cristian-hel2", "bite-cristian.", " bite-cristian", "bite-cristian-hel ", "BITE-CRISTIAN-HEL.local.local", "", " ", "\t\n", ".local", "valueOf.local", "x".repeat(4096)]
+    const nameOf = (length: number) => Array.from({ length }, () => alphabet[Math.floor(next() * alphabet.length)]).join("")
+    const generated = [...Array.from({ length: 300 }, () => nameOf(Math.floor(next() * 21))), ...Array.from({ length: 30 }, () => nameOf(256 + Math.floor(next() * 4096)))]
     const members = new Set([...FLEET.keys()])
     for (const host of [...awkward, ...generated].filter((name) => !members.has(name.toLowerCase().replace(/\.local$/, "")))) {
       expect([host, peersOf(host)]).toEqual([host, []])
       expect([host, fleetOthersOf(host)]).toEqual([host, []])
       expect([host, mailEntry(`${MODS}/mail`, { host, tailscale: "100.64.0.9" })]).toEqual([host, `${MODS}/mail`])
       expect([host, digestEntry(`${MODS}/digest`, { host })]).toEqual([host, `${MODS}/digest`])
-      expect([host, poolEntry(`${MODS}/pool`, "/g", { host })]).toEqual([host, { package: `${MODS}/pool`, options: { cacheLifeMs: 3_600_000, sources: [{ kind: "store", dir: "/g" }], paced: { openai: "openai" }, fleet: { host, peers: [] } } }])
+      const named = Option.getOrElse(Option.liftPredicate(host, (name) => name.trim() !== ""), () => UNKNOWN_HOST)
+      const pool = { cacheLifeMs: 3_600_000, sources: [{ kind: "store", dir: "/g" }], paced: { openai: "openai" }, fleet: { host: named, peers: [] } }
+      expect([host, poolEntry(`${MODS}/pool`, "/g", { host })]).toEqual([host, { package: `${MODS}/pool`, options: pool }])
+      // The pool plugin's option schema wants a non-empty `fleet.host` (cmd/pool/server.ts FleetOption): an empty one failed to load the pool, and the delivery rolled back.
+      expect([host, named.length > 0]).toEqual([host, true])
     }
+    expect([hostLabel(""), hostLabel(" \t"), hostLabel("bite-cristian-hel")]).toEqual([UNKNOWN_HOST, UNKNOWN_HOST, "bite-cristian-hel"])
+    expect(UNKNOWN_HOST).toBe("unknown-host")
+    expect(memberOf(UNKNOWN_HOST)).toEqual(Option.none())
   })
 
   test("orchestrate asks the pool first for a Codex provider's agents, and names the checkouts an accepted verdict records the verified target from", () => {
@@ -923,4 +932,34 @@ describe("the resident location", () => {
     expect(residentDir("/home/x")).toBe("/home/x/.local/state/opencode-prime/resident")
     expect(residentConfig).toEqual({ experimental: { location_idle_timeout: false } })
   })
+})
+
+describe("a tree made before the logins are carried (daily --stage-only on a clean host, then the logins, then a run on the same commit, which keeps the tree)", () => {
+  const fork = parentEnv.OPENCODE_DEV
+  test.skipIf(!fork)("its pool names the login store though it did not exist, and the store lists the logins carried in after", () => {
+    using scratch = scratchDir("daily-carried-")
+    const dir = realpathSync(scratch.path)
+    const home = join(dir, "home")
+    const tree = join(dir, "tree")
+    mkdirSync(home, { recursive: true })
+    mkdirSync(tree, { recursive: true })
+    // The tree in the making reads each plugin's package from its `opencode/`: this checkout, as a make archives it.
+    symlinkSync(DOTFILES, join(tree, "opencode"))
+    // A clean host: no login store. The model catalog's fetch meets a closed port and falls back to the fork's snapshot.
+    const closed = "http://127.0.0.1:9"
+    const env = { PATH: Option.getOrElse(Option.fromNullishOr(parentEnv.PATH), () => "/usr/bin:/bin"), HOME: home, OPENCODE_DEV: Option.getOrElse(Option.fromNullishOr(fork), () => ""), HTTPS_PROXY: closed, HTTP_PROXY: closed, ALL_PROXY: closed }
+    const made = localTestProcess.spawnSync(localTestProcess.execPath, [join(DOTFILES, "scripts/daily.ts"), "--tree", tree, "--at", tree, "--host", "bite-cristian-hel"], { cwd: dir, env, encoding: "utf8" })
+    expect({ code: made.status, err: String(made.stderr).slice(-1500) }).toMatchObject({ code: 0 })
+    const store = loginStoreDir(home)
+    expect(existsSync(store)).toBe(false)
+    const overlay = Schema.decodeUnknownSync(Schema.Struct({ plugins: Schema.Array(Schema.Unknown) }))(parseJson(readFileSync(join(tree, "config/opencode.json"), "utf8")))
+    const entries = overlay.plugins.filter(Schema.is(Schema.Struct({ package: Schema.String, options: Schema.Struct({ sources: Schema.optionalKey(Schema.Unknown) }) })))
+    const sources = Option.map(Arr.findFirst(entries, (entry) => entry.package === join(tree, "entries/server/pool")), (entry) => entry.options.sources)
+    expect(sources).toEqual(Option.some([{ kind: "store", dir: store }]))
+    // The logins carried in afterwards, as a sign-in to the store writes them.
+    mkdirSync(join(store, ".slots/anthropic"), { recursive: true })
+    writeFileSync(join(store, ".slots/anthropic/l1"), '{"_tag":"Oauth","type":"oauth","access":"fake-access","refresh":"fake-refresh","expires":4102444800000,"accountId":null,"metadata":{"owner":"store"}}', { mode: 0o600 })
+    // The pool's own store over the directory the tree named lists them: the pool's accounts, which the health check's login part reads.
+    expect(new StoreSource({ dir: store, tokenURL: "http://127.0.0.1:9/v1/oauth/token" }).list().accounts).toEqual(["store:l1"])
+  }, hangGuard("process-fixture"))
 })

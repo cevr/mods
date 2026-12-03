@@ -76,15 +76,20 @@ one) stays whole. A run on a commit the host already runs, proven and with its
 tree, builds and restarts nothing: it writes the settings and says so. On a
 clean host with no logins yet, `bun run daily -- --stage-only` is the first
 install: the tree, the build, the launcher and the settings, then no restart,
-no health check and no provider request. The first `opencode` starts the
-service; once the host has logins the update (or `bun run daily`) proves the
-build as usual. A health check that finds no provider login at all on a host
+no health check and no provider or login request. Its only requests are
+step 0's fetch of the fork's origin and the public model catalog
+(models.opencode.ai, else the fork's snapshot); a service started later also
+fetches the verified target from GitHub (the update plugin). Starting the
+service proves nothing by itself: once the logins are carried, `bun run daily
+-- --skip-build` (the build staged already) runs the handoff, whose health
+check proves the build. The tree names the pool's login store even before it
+exists, so logins carried after it is made are read. A health check that finds no provider login at all on a host
 says `no provider login on this host: sign in or carry the logins` and keeps
 the build (`mods/update/health.ts` `SignedOut`). Each
 build's plugins are listed in its own tree's `config/` (below): the Anthropic
 auth plugin (`cmd/anthropic-auth`), the pool (on the Claude logins in
-`~/.local/share/opencode-prime/pool-auth`, the pool's login store, when it
-exists, and with Claude's cache life as `cacheLifeMs`), orchestrate, the
+`~/.local/share/opencode-prime/pool-auth`, the pool's login store, named
+whether or not it exists yet, and with Claude's cache life as `cacheLifeMs`), orchestrate, the
 guard, the kernel, status, the queue, git, idle compaction, auto-title,
 session mail, background questions, wakes, the image tool, skills, the work
 tool and tool names, the cache, and in the TUI's list Prime, status, the queue
@@ -4558,7 +4563,8 @@ peer and is read by none until a human pairs it with the Mac: an unread peer
 withholds every lease grant, so it would cost the reader its resets. With no
 peer to ask for a lease it claims no reset on its own (`resets.auto` false).
 A host name not in `FLEET` gets no peer, mail that listens nowhere and the
-bare digest.
+bare digest; an empty or unreadable one goes by `unknown-host`, which the
+pool accepts as its fleet host.
 
 A worker launched on a provider this host does not pace is still reported as
 a start. It is typed `unpaced` and carries no price. A peer that paces that

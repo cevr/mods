@@ -42,8 +42,11 @@
 //    the health check, the rollback), at once; the update plugin's handoff does it after the Sabbath rest.
 //    The staged stage writes upstream/dev's lead for the TUI's corner first (`upstreamReading`).
 //    `--stage-only` (a first install on a host with no logins yet) stops after step 3: the tree, the build, the
-//    launcher and the settings in place, and no restart, no health check and no provider request. The first
-//    client the launcher runs starts the service, and the update's handoff proves the build from then on.
+//    launcher and the settings in place, and no restart, no health check and no provider or login request. Its
+//    only requests are step 0's fetch of the fork's origin and the public model catalog (models.opencode.ai, else
+//    the fork's snapshot). A service started then proves nothing by itself: once the logins are carried, daily
+//    again without the flag (`--skip-build` reuses the build) runs the handoff, whose health check proves it.
+//    The tree names the pool's login store even before it exists, so the logins carried later are read.
 import { $ } from "bun"
 import { Effect, Option, Schema } from "effect"
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
@@ -171,6 +174,15 @@ export const FLEET: ReadonlyMap<string, Member> = new Map([
   ["bite-cristian-hel", { name: "hel", peers: [] }],
 ])
 
+/** The name a host with an empty or unreadable host name goes by: never a member, and never empty (the pool refuses an empty `fleet.host`). */
+export const UNKNOWN_HOST = "unknown-host"
+
+/** A host name as daily uses it: the name itself, or `UNKNOWN_HOST` for one that is empty or only whitespace. */
+export const hostLabel = (name: string): string => Option.getOrElse(Option.liftPredicate(name, (each) => each.trim() !== ""), () => UNKNOWN_HOST)
+
+/** This machine's host name (`hostLabel`): `UNKNOWN_HOST` when the system cannot say. */
+export const thisHost = (): string => hostLabel(Option.getOrElse(Option.liftThrowable(hostname)(), () => ""))
+
 /** A host name as `FLEET` keys it: lower case, without `.local`. It is also the host's Tailscale host name. */
 export const fleetKey = (host: string): string => host.toLowerCase().replace(/\.local$/, "")
 
@@ -195,7 +207,7 @@ export const poolEntry = (pool: string, store: string | undefined, fleet?: { rea
   options: {
     cacheLifeMs: CLAUDE_CACHE_LIFE_MS,
     ...(store === undefined ? {} : { sources: [{ kind: "store", dir: store }] }),
-    ...(fleet === undefined ? {} : { paced: { openai: "openai" }, fleet: { host: fleet.host, peers: peersOf(fleet.host) } }),
+    ...(fleet === undefined ? {} : { paced: { openai: "openai" }, fleet: { host: hostLabel(fleet.host), peers: peersOf(fleet.host) } }),
     ...Option.match(Option.filter(Option.fromUndefinedOr(fleet), (each) => Option.isSome(memberOf(each.host)) && peersOf(each.host).length === 0), {
       onNone: () => ({}),
       onSome: () => ({ resets: { auto: false } }),
@@ -458,7 +470,7 @@ interface Where {
 }
 
 /** This checkout on this host. */
-const HERE: Where = { checkout: DOTFILES, host: hostname() }
+const HERE: Where = { checkout: DOTFILES, host: thisHost() }
 
 /** The update's settings for the dotfiles checkout and host `where`, as the plugin's entry and the handoff get them. */
 const hostSettings = (home: string, fork: string, where: Where = HERE) =>
@@ -472,7 +484,7 @@ export interface HostFacts {
   /** The fork checkout, and the dotfiles checkout an accepted verdict records the verified target from. */
   readonly fleet: { readonly dotfiles: string; readonly fork: string }
   readonly catalog: Catalog
-  /** The pool's login store, when it exists. */
+  /** The pool's login store: always named, so logins carried after the tree is made are read (the store lists a missing directory as empty). */
   readonly store: Option.Option<string>
   /** The update plugin's options. */
   readonly settings: Settings
@@ -486,7 +498,9 @@ const hostFacts = (home: string, fork: string, where: Where = HERE) =>
       tailscale: Option.fromNullishOr(yield* Effect.promise(tailscaleAddress)),
       fleet: { dotfiles: where.checkout, fork },
       catalog: yield* Effect.promise(() => loadCatalog(fork)),
-      store: Option.liftPredicate(loginStoreDir(home), existsSync),
+      // Named whether or not it exists yet: a tree outlives this run (a run on the same commit reuses it), so it must
+      // not bake in the absence of logins a person carries in later (a first install's --stage-only, then the logins).
+      store: Option.some(loginStoreDir(home)),
       settings: hostSettings(home, fork, where),
     } satisfies HostFacts
   })
@@ -586,7 +600,7 @@ const treeRun = (argv: ReadonlyArray<string>, home: string, fork: string) =>
     writeTree(home, fork, {
       dir,
       at: Option.getOrElse(Option.fromIterable(flagValue(argv, "--at")), () => dir),
-      where: { checkout: Option.getOrElse(Option.fromIterable(flagValue(argv, "--checkout")), () => HERE.checkout), host: Option.getOrElse(Option.fromIterable(flagValue(argv, "--host")), () => HERE.host) },
+      where: { checkout: Option.getOrElse(Option.fromIterable(flagValue(argv, "--checkout")), () => HERE.checkout), host: hostLabel(Option.getOrElse(Option.fromIterable(flagValue(argv, "--host")), () => HERE.host)) },
     }),
   )
 
@@ -622,7 +636,7 @@ if (import.meta.main) {
     const upstream = (dryRun: boolean) =>
       mergeUpstream({
         fork,
-        host: hostname(),
+        host: thisHost(),
         skip: args.has("--no-upstream"),
         dryRun,
         landing: locks.moveSync,
@@ -648,7 +662,7 @@ if (import.meta.main) {
       // The links go before the install, so it never writes through an older whole-directory link into the
       // fork, and again after it, because an install that changes a package's node_modules drops links it did
       // not make. Under the lock a land's post-land step (scripts/post-land.ts) merges under too.
-      const merging = !args.has("--no-upstream") && ownsFork(hostname())
+      const merging = !args.has("--no-upstream") && ownsFork(thisHost())
       const linkForkForMerge = Effect.promise(() => $`bun ${join(import.meta.dir, "link-fork.ts")}`.env({ ...env, OPENCODE_DEV: fork }).quiet())
       const forkHead = Effect.promise(() => $`git -C ${fork} rev-parse HEAD`.text()).pipe(Effect.map((text) => text.trim()))
       const say = (line: string) => Effect.sync(() => log(line))

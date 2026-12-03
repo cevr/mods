@@ -169,7 +169,8 @@ export interface ByHand {
   readonly handoff: (tree: string) => Promise<number>
   /**
    * A first install on a host with no logins yet (`daily --stage-only`): the build staged with its tree and launcher
-   * and the settings written, then no handoff (no restart, no health check). Off by default.
+   * and the settings written, then no handoff (no restart, no health check, no provider or login request). Off by default.
+   * Starting the service later proves nothing by itself: the next daily by hand runs the handoff that does.
    */
   readonly stageOnly?: boolean
   readonly log: (line: string) => void
@@ -177,7 +178,7 @@ export interface ByHand {
 
 /** What daily by hand says when it stops after the stage (`ByHand.stageOnly`). */
 export const stageOnlyLine = (version: string): string =>
-  `daily: ${version} is staged with its tree and the launcher; stage only, so nothing restarted and no health check ran (the first client starts the service; the update proves the build once the host has logins)`
+  `daily: ${version} is staged with its tree and the launcher; stage only, so nothing restarted and no health check ran. Once the host has its logins, run daily again without --stage-only (--skip-build reuses this build): its handoff restarts the service and proves the build`
 
 
 /**
