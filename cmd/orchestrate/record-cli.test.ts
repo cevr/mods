@@ -7,7 +7,7 @@
 // under 40 lines.
 import { Database } from "bun:sqlite"
 import { expect } from "bun:test"
-import { spawnSync, write } from "bun"
+import { file, spawnSync, write } from "bun"
 import { Array as Arr, Effect, Layer, Option, Schema } from "effect"
 import { listedOf, sectionOf } from "@dotfiles/opencode-orchestrate/commitments-tool"
 import { printable } from "@dotfiles/opencode-orchestrate/printable"
@@ -237,8 +237,11 @@ simulationTest(
     (held) =>
       Effect.gen(function* () {
         register(`${held.path}/register.db`, ROWS, EVENTS, [["c-queued", "manual", "go"]])
+        const unmarked = yield* Effect.promise(() => file(`${held.path}/record.db.written`).exists())
         const first = yield* imported(held.path)
         expect(first).toEqual({ out: "commitments: imported 7 rows into default; the rest were held already. Counts out from in: open 4, landed 1, decided 2 from open 1, started 1, ready 1, queued 1, landed 1, closed 1, dropped-by-decision 1.", err: "", code: 0 })
+        // The change marks the record changed (filestore/record-file.ts): a retention index entry read before it is stale.
+        expect([unmarked, yield* Effect.promise(() => file(`${held.path}/record.db.written`).exists())]).toEqual([false, true])
         const listed = yield* cli(held.path, "list", "--json", fieldsJson({ all: true }), "--checkout", "/nonexistent/loop-probe-x")
         expect(listed.out.split("\n").map((line) => line.split(" ").slice(0, 3).join(" "))).toEqual([
           "commitments: 7",

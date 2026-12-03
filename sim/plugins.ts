@@ -42,7 +42,7 @@ import * as MainLineTest from "@dotfiles/opencode-orchestrate/memory/main-line"
 import * as RunFilesTest from "@dotfiles/opencode-orchestrate/memory/run-files"
 import * as WorkGitTest from "@dotfiles/opencode-orchestrate/memory/work-git"
 import * as SkillTest from "@dotfiles/opencode-orchestrate/memory/skill"
-import { unitsIn } from "@dotfiles/opencode-orchestrate/filestore/step-log"
+import { steppedIn, unitsIn } from "@dotfiles/opencode-orchestrate/filestore/step-log"
 import { callsIn } from "@dotfiles/opencode-orchestrate/ledger"
 import { HEARTBEAT_MS, IDLE, type Reported, reportsOf, type Seen } from "@dotfiles/opencode-orchestrate/idle"
 import type { Pace } from "@dotfiles/opencode-orchestrate/pace"
@@ -185,7 +185,7 @@ export const stepLogOf = (lines: ReadonlyArray<unknown>) => {
   const text = () => lines.map((line) => Schema.encodeSync(LineJson)(line)).join("\n")
   return Layer.succeed(
     StepLog,
-    StepLog.of({ units: (sessionID) => Effect.sync(() => unitsIn(text(), sessionID)), calls: (sessionID) => Effect.sync(() => callsIn(text(), sessionID)) }),
+    StepLog.of({ units: (sessionID) => Effect.sync(() => unitsIn(text(), sessionID)), sessions: Effect.sync(() => steppedIn(text())), calls: (sessionID) => Effect.sync(() => callsIn(text(), sessionID)) }),
   )
 }
 

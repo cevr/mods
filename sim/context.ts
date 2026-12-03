@@ -452,7 +452,8 @@ export const contextFor = (host: Host, loaded: Loaded, instance: number, plugin:
     )
     const orders = { asc: ascending, desc: Order.flip(ascending) }
     const ordered = matching.toSorted(orders[input.order ?? "desc"])
-    return { data: ordered.slice(0, input.limit ?? ordered.length).map(host.infoOf) }
+    // One page, as the fork's store gives a list that fits its limit: no cursor to a next page.
+    return { data: ordered.slice(0, input.limit ?? ordered.length).map(host.infoOf), cursor: {} }
   }
 
   /** A hook of the copy's location, by its domain-qualified name (a session hook's is its own), for the copy's life. */

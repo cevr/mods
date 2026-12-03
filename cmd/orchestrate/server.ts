@@ -125,7 +125,7 @@ import { formatNotificationTime } from "@dotfiles/decider/notification-time"
 import * as TuiDirs from "@dotfiles/decider/tui-dirs"
 import { dirname, join } from "node:path"
 import { Agent, Plugin, Tool } from "@opencode/plugin/effect"
-import { Array as Arr, Boolean as Bool, Cause, Clock, Context, DateTime, Effect, type Fiber, FileSystem, Layer, Match, Option, Path, Predicate, Schema, SchemaGetter, type Scope, Semaphore, Stream } from "effect"
+import { Array as Arr, Boolean as Bool, Cause, Clock, Context, DateTime, Effect, type Fiber, FileSystem, Layer, Match, Option, Path, Predicate, Ref, Schedule, Schema, SchemaGetter, type Scope, Semaphore, Stream } from "effect"
 import type { ChildProcessSpawner } from "effect/process"
 import { DIGEST, DigestLog } from "@dotfiles/opencode-digest/event"
 import * as Relay from "@dotfiles/opencode-digest/relay"
@@ -177,6 +177,8 @@ import * as MemoryRecord from "@dotfiles/opencode-orchestrate/memory/record"
 import { type Actor, Command as RecordCommand, openOf, type Snapshot } from "@dotfiles/opencode-orchestrate/record"
 import * as ErgoRegister from "@dotfiles/opencode-orchestrate/sqlite/ergo-register"
 import { platform } from "@dotfiles/opencode-orchestrate/node/platform"
+import * as RecordFileLive from "@dotfiles/opencode-orchestrate/filestore/record-file"
+import * as RetentionIndex from "@dotfiles/opencode-orchestrate/retention-index"
 import * as SqliteRecord from "@dotfiles/opencode-orchestrate/sqlite/record"
 import { failureText, printed, type Printable, printable } from "@dotfiles/opencode-orchestrate/printable"
 import * as Reasons from "@dotfiles/opencode-orchestrate/reasons"
@@ -283,7 +285,7 @@ export type Options = typeof Options.Type
  * (reasons.ts), on what it needs of the host: `R`, the host's files, paths and processes for the live record (the
  * fork's plugin host gives them), nothing for a stand-in.
  */
-export type RecordLayer<R = never> = (ctx: Plugin.Context, options: Options) => Layer.Layer<CommitmentRecord | Evidence, never, R>
+export type RecordLayer<R = never> = (ctx: Plugin.Context, options: Options) => Layer.Layer<CommitmentRecord | Evidence | RetentionIndex.RecordFile, never, R>
 
 /** What the live record needs of the host: its files, paths and processes, as the fork's plugin host provides them. */
 export type HostServices = FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
@@ -293,22 +295,29 @@ export type HostServices = FileSystem.FileSystem | Path.Path | ChildProcessSpawn
  * state dir). A file that does not open gives a record that refuses every call with why: the plugin still starts.
  */
 export const liveRecord: RecordLayer<HostServices> = (ctx, options) =>
-  Layer.merge(
-    SqliteRecord.layerOrFailed(
-    Option.match(Option.fromUndefinedOr(options.record), {
-      onSome: Effect.succeed,
-      onNone: () => Effect.flatMap(SqliteRecord.keyOfCheckout(ctx.location.directory), (key) => SqliteRecord.pathOf(Option.some(TuiDirs.dirs().state), key)),
-    }),
+  Layer.unwrap(
+    Effect.map(
+      Effect.cached(
+        Option.match(Option.fromUndefinedOr(options.record), {
+          onSome: Effect.succeed,
+          onNone: () => Effect.flatMap(SqliteRecord.keyOfCheckout(ctx.location.directory), (key) => SqliteRecord.pathOf(Option.some(TuiDirs.dirs().state), key)),
+        }),
+      ),
+      (path) =>
+        Layer.mergeAll(
+          SqliteRecord.layerOrFailed(path),
+          Reasons.evidenceLayer,
+          Layer.unwrap(Effect.map(Effect.option(path), RecordFileLive.layer)),
+        ),
     ),
-    Reasons.evidenceLayer,
   ).pipe(Layer.provide(platform))
 
 /** A record in memory, one per plugin start: what a host with no record file (a test's) keeps. */
-export const memoryRecord: RecordLayer = () => Layer.merge(MemoryRecord.layer, Reasons.noEvidence)
+export const memoryRecord: RecordLayer = () => Layer.mergeAll(MemoryRecord.layer, Reasons.noEvidence, RecordFileLive.layer(Option.none()))
 
 /** The file `options.record` names when it names one (a test's scratch file, kept across a restart), else memory. */
 export const namedRecord: RecordLayer = (ctx, options) =>
-  Option.match(Option.fromUndefinedOr(options.record), { onNone: () => memoryRecord(ctx, options), onSome: (record) => Layer.merge(SqliteRecord.layerScratch(record), Reasons.noEvidence) })
+  Option.match(Option.fromUndefinedOr(options.record), { onNone: () => memoryRecord(ctx, options), onSome: (record) => Layer.mergeAll(SqliteRecord.layerScratch(record), Reasons.noEvidence, RecordFileLive.layer(Option.some(record))) })
 
 /** The outside systems the model runs on. */
 export type Externals =
@@ -883,7 +892,11 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
       // The commitment record (mods/orchestrate/record.ts): this repository's file on this host, opened for the
       // plugin's life; every read and write is a call's own, and nothing of it is kept here.
       const recordServices = yield* Layer.build(record(ctx, options))
-      const commitments = Context.get(recordServices, CommitmentRecord)
+      // Each change of the record rewrites this location's retention index (below), started beside the change.
+      const indexChanged = yield* Ref.make<Effect.Effect<void>>(Effect.void)
+      const recorded = Context.get(recordServices, CommitmentRecord)
+      const recordFileOf = Context.get(recordServices, RetentionIndex.RecordFile)
+      const commitments = CommitmentRecord.of({ ...recorded, run: (command, context) => Effect.tap(recorded.run(command, context), () => Effect.andThen(recordFileOf.touch, Effect.flatten(Ref.get(indexChanged)))) })
       // What the host's files say of a reason's referent: a receipt, a declared invariant's document (reasons.ts).
       const evidence = Context.get(recordServices, Evidence)
       const warnRecord = (title: Printable, detail: Printable) => Effect.logWarning(title, detail)
@@ -954,7 +967,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
        * The queue check's ask (`LOST`): the same lists status starts with, for a root that started a unit's step (its
        * lanes listed only then), and the commits its queue names that are due. Nothing when it cannot be read.
        */
-      const lostAsked = (ask: LostAsk) =>
+      const lostRead = (ask: LostAsk) =>
         Effect.gen(function* () {
           const started = yield* Clock.currentTimeMillis
           const orchestrates = (yield* stepLog.units(ask.sessionID)).length > 0
@@ -985,12 +998,14 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
             ...Bool.match(read, { onTrue: () => ({ complete: true as const }), onFalse: () => ({}) }),
             covers: { location: checkout },
           }
-          const ms = (yield* Clock.currentTimeMillis) - started
-          yield* Effect.logInfo("orchestrate: read lost work for the queue check").pipe(
-            Effect.annotateLogs({ sessionID: ask.sessionID, lanes: listed.rifts.length, hashes: ask.hashes.length, lines: answer.lines.length, ms }),
-          )
-          return answer
+          return { answer, lanes: listed.rifts.length, ms: (yield* Clock.currentTimeMillis) - started }
         })
+      const lostAsked = (ask: LostAsk) =>
+        Effect.tap(lostRead(ask), (read) =>
+          Effect.logInfo("orchestrate: read lost work for the queue check").pipe(
+            Effect.annotateLogs({ sessionID: ask.sessionID, lanes: read.lanes, hashes: ask.hashes.length, lines: read.answer.lines.length, ms: read.ms }),
+          ),
+        ).pipe(Effect.map((read) => read.answer))
       /** Pool quota rows (Claude, OpenAI and Antigravity per group) for status and land; bounded to 500 ms so a pool restart never stalls status, empty when absent or unreadable. */
       const poolQuotaRows = Effect.gen(function* () {
         const client = ctx.rpc(POOL_STATUS)
@@ -1159,6 +1174,73 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never>(
               Effect.flatMap(lostAsked),
               Effect.catchCause((cause) => Effect.logWarning("orchestrate: lost work could not be read for the queue check", { cause }).pipe(Effect.as(NOTHING))),
             ),
+        })
+        .pipe(Effect.orDie)
+
+      // The retention index (mods/orchestrate/retention-index.ts): this location's entry, `lost` asked of every
+      // session of this location that wrote to the record or started a unit's step (no other session's answer holds a
+      // key), written at start, after each record change, and every few minutes (units and lanes change with git); and
+      // every location's entries, each with whether its record changed since, to a reader.
+      /** Every session id of this location, page by page. */
+      const locationSessions = Effect.gen(function* () {
+        const first = yield* ctx.session.list({ directory: ctx.location.directory, limit: 500 })
+        const found: Array<string> = first.data.map((session) => session.id)
+        let next = Option.liftPredicate(Option.fromNullishOr(first.cursor.next), () => first.data.length === 500).pipe(Option.flatten)
+        while (Option.isSome(next)) {
+          const page = yield* ctx.session.list({ cursor: next.value, limit: 500 })
+          found.push(...page.data.map((session) => session.id))
+          next = Option.liftPredicate(Option.fromNullishOr(page.cursor.next), () => page.data.length === 500).pipe(Option.flatten)
+        }
+        return new Set(found)
+      })
+      const entries = Effect.gen(function* () {
+        const found: Array<RetentionIndex.Entry> = []
+        let after = Option.none<string>()
+        for (;;) {
+          const page = yield* ctx.storage.scan({ prefix: RetentionIndex.INDEX_PREFIX, ...Option.match(after, { onNone: () => ({}), onSome: (key) => ({ after: key }) }), limit: 200 })
+          found.push(...page.entries.flatMap((entry) => Option.toArray(Schema.decodeUnknownOption(RetentionIndex.Entry)(entry.value))))
+          if (page.entries.length < 200) return found
+          after = Option.map(Arr.last(page.entries), (entry) => entry.key)
+        }
+      })
+      const publishing = yield* Semaphore.make(1)
+      const publishIndex = publishing.withPermits(1)(
+        Effect.gen(function* () {
+          const events = yield* commitments.events
+          const here = yield* locationSessions
+          const candidates = Arr.dedupe([...events.map((event) => event.actor.id), ...(yield* stepLog.sessions)]).filter((id) => here.has(id))
+          const answers = new Map(
+            yield* Effect.forEach(candidates, (sessionID) => Effect.map(lostRead({ sessionID, hashes: [] }), (read) => [sessionID, read.answer] as const), { concurrency: 2 }),
+          )
+          const written: RetentionIndex.Entry = {
+            location: checkout,
+            ...Option.match(recordFileOf.path, { onNone: () => ({}), onSome: (file) => ({ file }) }),
+            ...RetentionIndex.indexOf(candidates, (sessionID) =>
+              Option.match(Option.fromUndefinedOr(answers.get(sessionID)), { onNone: () => ({ keys: [], complete: false }), onSome: (answer) => ({ keys: answer.keys, complete: answer.complete === true }) }),
+            ),
+            at: yield* Clock.currentTimeMillis,
+          }
+          yield* ctx.storage.set(RetentionIndex.keyOf(checkout), written)
+        }).pipe(Effect.catchCause((cause) => Effect.logWarning("orchestrate: the retention index was not written", { cause }))),
+      )
+      yield* Ref.set(indexChanged, Effect.asVoid(Effect.forkIn(publishIndex, scope)))
+      yield* Effect.forkScoped(Effect.repeat(publishIndex, Schedule.spaced(RetentionIndex.REWRITE_EVERY)))
+      yield* ctx.rpc
+        .register(RetentionIndex.INDEX, {
+          index: () =>
+            Effect.gen(function* () {
+              const all = yield* entries
+              const read = yield* Effect.forEach(
+                all,
+                (entry) =>
+                  Effect.map(
+                    Option.match(Option.fromUndefinedOr(entry.file), { onNone: () => Effect.succeedNone, onSome: recordFileOf.changedAt }),
+                    (changedAt) => ({ location: entry.location, sessions: entry.sessions, unread: entry.unread, fresh: RetentionIndex.freshOf(entry, changedAt) }),
+                  ),
+                { concurrency: 8 },
+              )
+              return { entries: read, complete: true, covers: { locations: read.flatMap((entry) => Option.toArray(Option.liftPredicate(entry.location, () => entry.fresh))) } }
+            }).pipe(Effect.orDie),
         })
         .pipe(Effect.orDie)
 

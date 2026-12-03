@@ -6,7 +6,7 @@
 // subagent. No file is no steps; a line that does not read (a partial last
 // line, another program's) is skipped.
 import { readFile } from "node:fs/promises"
-import { Effect, Layer } from "effect"
+import { Array as Arr, Effect, Layer, Option, Schema } from "effect"
 import { described } from "../described.ts"
 import { unitOf } from "../idle.ts"
 import { callsIn } from "../ledger.ts"
@@ -33,12 +33,24 @@ export const unitsIn = (text: string, sessionID: string): ReadonlyArray<string> 
   return [...units]
 }
 
+/** Every session that started a step of some unit in `text`, once each, in order. */
+export const steppedIn = (text: string): ReadonlyArray<string> =>
+  Arr.dedupe(
+    text.split("\n").flatMap((raw) =>
+      Option.toArray(Option.filter(Option.map(Schema.decodeUnknownOption(Said)(raw), (line) => line.sessionID), (sessionID) => unitsIn(raw, sessionID).length > 0)),
+    ),
+  )
+
+/** A line's session, as JSON. */
+const Said = Schema.fromJsonString(Schema.Struct({ sessionID: Schema.String }))
+
 export const layer = (file: string) => {
   const text = Effect.tryPromise(() => readFile(file, "utf8")).pipe(Effect.orElseSucceed(() => ""))
   return Layer.succeed(StepLog, {
     units: Effect.fn("StepLog.units")(function* (sessionID: string) {
       return unitsIn(yield* text, sessionID)
     }),
+    sessions: Effect.map(text, steppedIn),
     calls: Effect.fn("StepLog.calls")(function* (sessionID: string) {
       return callsIn(yield* text, sessionID)
     }),
