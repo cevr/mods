@@ -150,14 +150,26 @@ const searchPages = Effect.fn("Recall.searchPages")(function* (ctx: Plugin.Conte
       Effect.tap((answer) => Ref.update(first, Option.orElse(() => Option.some(answer)))),
       Effect.map((answer) => ({ units: Recall.unitsOf(plan, answer), next: Option.fromNullishOr(answer.next) })),
     )
-  const visible = (units: ReadonlyArray<Recall.ForkResult>) =>
+  const view = (units: ReadonlyArray<Recall.ForkResult>) =>
     Effect.gen(function* () {
       const grants = yield* grantsOf(ctx, idOf, caller, units.map((unit) => unit.sessionID), Recall.Plan.$is("All")(plan))
       const keep = Recall.keeps(plan, (id) => Option.fromUndefinedOr(grants.get(id)))
       const turns = yield* hitTurns(read, host, caller, { results: units }, keep, grants, context)
-      return units.map((unit) => Recall.unitView(unit, { host, keep, query, turnOf: (sessionID, messageID) => Option.fromUndefinedOr(turns.get(`${sessionID}/${messageID}`)) }))
+      return {
+        rows: units.map((unit) => Recall.unitView(unit, { host, keep, query, turnOf: (sessionID, messageID) => Option.fromUndefinedOr(turns.get(`${sessionID}/${messageID}`)) })),
+        kept: units.map((unit) => keep(unit.sessionID)),
+      }
     })
-  const walked = yield* Pages.walk(from, Recall.pageSize(plan, Option.fromUndefinedOr(input.limit)), page, visible)
+  // A session's own matches, read on when the ranked page's few of it are withheld (the in: form, which pages one
+  // session's matches by its own ranking; a ranked page's cursor moves over sessions, never inside one).
+  const sessionPage = (unit: Recall.ForkResult, offset: number) => {
+    const alone = Recall.Plan.Session({ sessionID: unit.sessionID })
+    return Effect.map(runSearch(fork, { ...Recall.forkSearchInput(alone, input), offset, limit: Pages.FORK_PAGE }, context), (answer) => ({ units: Recall.unitsOf(alone, answer), next: Option.fromNullishOr(answer.next) }))
+  }
+  const budget = yield* Ref.make(Pages.MAX_SESSION_PAGES)
+  const judge = (units: ReadonlyArray<Recall.ForkResult>) =>
+    Pages.shares(units, { view, sessionPage, hits: (unit) => unit.matches.length, shown: (row) => row.matches.length, merge: Recall.mergeRows, budget })
+  const walked = yield* Pages.walk(from, Recall.pageSize(plan, Option.fromUndefinedOr(input.limit)), page, judge)
   const answered = yield* Ref.get(first)
   const units = Option.match(answered, { onNone: () => 0, onSome: (answer) => Recall.unitsOf(plan, answer).length })
   const unpaged = yield* Bool.match(Pages.mayBeUnpaged(walked, units), {
@@ -166,7 +178,8 @@ const searchPages = Effect.fn("Recall.searchPages")(function* (ctx: Plugin.Conte
   })
   const notes = [
     ...Option.toArray(Option.flatMap(Option.flatMap(answered, (answer) => Option.fromUndefinedOr(answer.index)), Recall.buildingNote)),
-    ...Arr.filter([Recall.NO_PAGING], () => unpaged),
+    // Beside a visible hit only: on an empty answer it would tell that the word occurs in what was dropped.
+    ...Arr.filter([Recall.NO_PAGING], () => unpaged && walked.taken.length > 0),
   ]
   return { output: Recall.pagedSearch(plan, walked, notes) }
 })

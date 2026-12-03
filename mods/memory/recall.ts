@@ -788,6 +788,9 @@ export const unitsOf = (plan: Plan, search: ForkSearch): ReadonlyArray<ForkResul
 export const unitView = (unit: ForkResult, view: { readonly host: string; readonly keep: (sessionID: string) => boolean; readonly query: string; readonly turnOf: TurnOf }): Option.Option<ResultRow> =>
   Arr.head(listOf(Option.fromUndefinedOr(searchView({ results: [unit] }, { ...view, offset: 0, note: Option.none() }).results)))
 
+/** One session's row from rows of its own visible matches, best first. */
+export const mergeRows = (rows: Arr.NonEmptyReadonlyArray<ResultRow>): ResultRow => ({ ...Arr.headNonEmpty(rows), matches: rows.flatMap((row) => row.matches) })
+
 /** What an answer says when the bound ended its walk with more ranked. */
 export const MORE = "More may match: pass cursor to search on."
 
@@ -806,9 +809,10 @@ export const pagedSearch = (plan: Plan, walked: Pages.Walked<ResultRow>, notes: 
       onTrue: () => Option.toArray(Option.map(Arr.head(rows), (first) => ({ ...first, matches: rows.flatMap((row) => row.matches) }))),
       onFalse: () => rows,
     })
-    const rest = Option.orElse(
-      Option.map(Option.filter(Arr.get(walked.taken, count - 1), () => count < walked.taken.length), (taken) => taken.at),
-      () => walked.rest,
+    // A cursor only beside a visible unit: an answer that found none is the answer for a word found nowhere.
+    const rest = Option.filter(
+      Option.orElse(Option.map(Option.filter(Arr.get(walked.taken, count - 1), () => count < walked.taken.length), (taken) => taken.at), () => walked.rest),
+      () => count > 0,
     )
     const note = [...notes, ...Arr.filter([MORE], () => walked.bounded && Option.isSome(rest))].join(" ")
     return {
