@@ -1,5 +1,7 @@
-// Turning session search on and off under live sessions (SESSION_SEARCH in mods/update/filestore/launcher.ts; a host
-// restarts its server with the launcher's flag): a root made while it was off is told by the kernel's "tools changed"
+// Turning session search on and off under live sessions (SESSION_SEARCH in mods/update/filestore/launcher.ts). An
+// install's hand-off restarts the service through the new launcher (mods/update/model.ts restartAndRead), which is
+// this restart with the flag the launcher exports; the kernel's frozen lists live in the session store, keyed by
+// plugin, so they outlive either alike: a root made while it was off is told by the kernel's "tools changed"
 // notice that sessions_search and sessions_read joined, and calls them, with no new session; a root made while it was
 // on, after it is turned off, keeps its frozen tool list (the prompt cache) and is told they are gone, and a call fails
 // plainly.
@@ -38,7 +40,7 @@ export const recallSwitch: Scenario = {
       [offRead.startsWith("ERR") && offRead.includes("not a tool here"), `switched off, a root has no sessions_read (${offRead.slice(0, 120)})`],
       [onRead === `READ ${old}`, `switched on, that same root calls sessions_read with no new session (${onRead.slice(0, 120)})`],
       [told.includes("New tools") && told.includes("tools.sessions_read"), "and the kernel's tools-changed notice told it the tool joined"],
-      [notified.some((each) => each), `the model was sent that notice for the old root: ${notified.filter((each) => each).length} of its ${notified.length} requests after the switch, first request ${notified.at(0) === true}`],
+      [notified.at(0) === true, `the old root's very first request after the switch already carries the notice: ${notified.filter((each) => each).length} of its ${notified.length} requests after the switch, first request ${notified.at(0) === true}`],
       [onRootRead === `READ ${onRoot}`, `a root made while on reads (${onRootRead.slice(0, 120)})`],
       [afterRead.startsWith("ERR") && afterRead.includes("not a tool here"), `switched off again, its call fails plainly (${afterRead.slice(0, 120)})`],
       [gone.includes("Gone (a call now throws)") && /Gone[^]*tools\.sessions_read/.test(gone), "and the notice told it the tool is gone, though its frozen list still names it"],
