@@ -21,9 +21,13 @@ export const recallSwitch: Scenario = {
     yield* server.restart({ ...DEFAULT_KNOBS, sessionSearch: false })
     const old = yield* session(server)
     const offRead = yield* said(old, "OFF")
+    const before = (yield* server.requests).length
     yield* server.restart(DEFAULT_KNOBS)
     const onRead = yield* said(old, "ON")
     const told = plain(yield* context(server, old))
+    // What the model itself was sent for that root after the switch: the old root's requests hold its OFF cell.
+    const oldBodies = (yield* server.requests).slice(before).filter((body) => body.includes("OFF="))
+    const notified = oldBodies.map((body) => body.includes("The kernel's tools changed") && body.includes("tools.sessions_read"))
     const onRoot = yield* session(server)
     const onRootRead = yield* said(onRoot, "FRESH")
     yield* server.restart({ ...DEFAULT_KNOBS, sessionSearch: false })
@@ -34,6 +38,7 @@ export const recallSwitch: Scenario = {
       [offRead.startsWith("ERR") && offRead.includes("not a tool here"), `switched off, a root has no sessions_read (${offRead.slice(0, 120)})`],
       [onRead === `READ ${old}`, `switched on, that same root calls sessions_read with no new session (${onRead.slice(0, 120)})`],
       [told.includes("New tools") && told.includes("tools.sessions_read"), "and the kernel's tools-changed notice told it the tool joined"],
+      [notified.some((each) => each), `the model was sent that notice for the old root: ${notified.filter((each) => each).length} of its ${notified.length} requests after the switch, first request ${notified.at(0) === true}`],
       [onRootRead === `READ ${onRoot}`, `a root made while on reads (${onRootRead.slice(0, 120)})`],
       [afterRead.startsWith("ERR") && afterRead.includes("not a tool here"), `switched off again, its call fails plainly (${afterRead.slice(0, 120)})`],
       [gone.includes("Gone (a call now throws)") && /Gone[^]*tools\.sessions_read/.test(gone), "and the notice told it the tool is gone, though its frozen list still names it"],
