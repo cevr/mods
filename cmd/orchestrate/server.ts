@@ -48,6 +48,7 @@
  * - `fullAgent`: true lets an untyped or general call run as asked.
  * - `indexTrigger`: test only; registers the retention index's trigger (mods/orchestrate/retention-index.ts `TRIGGER`):
  *   the location's entry written on request. Default off.
+ * - `ledgerRetryMs`: test only; how soon a ledger that failed is tried again (process/ledger-store.ts); default 30 s.
  * - `codex`: `{ providers, script }`, the providers whose new subagents the
  *   Codex account's pace admits (default `["openai"]`) and the script run
  *   with `--codex --admit` (default the orchestrate skill's `budget.ts`, the
@@ -295,6 +296,8 @@ export const Options = Schema.Struct({
   place: Place.pipe(withDefault<Place>(KNOWLTON)),
   fullAgent: Schema.Boolean.pipe(withDefault(false)),
   indexTrigger: Schema.optional(Schema.Boolean),
+  /** Test only: how soon a ledger that failed is tried again (process/ledger-store.ts `retryMs`); default 30 s. */
+  ledgerRetryMs: Schema.optional(Schema.Number),
   codex: Schema.Union([Schema.Literal(false), Codex]).pipe(withDefault<false | typeof Codex.Type>(CODEX_DEFAULT)),
   unitLog: Schema.String.pipe(withDefault(UNIT_LOG)),
   skill: Schema.String.pipe(withDefault(SKILL_DIR)),
@@ -439,7 +442,7 @@ export type LedgerLayer<R = never> = (ctx: Plugin.Context, options: Options) => 
 
 /** The host's ledger through the `orchestrate` binary the options name, written as this checkout's repository on this host. */
 export const liveLedger: LedgerLayer<ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Path.Path> = (ctx, options) =>
-  Layer.merge(ProcessLedgerStore.fromOptions(Option.fromUndefinedOr(options.ledgerStore), options.ledgerBinary, ctx.location.directory, Option.fromUndefinedOr(options.ledgerJournal)), GitLedgerPlace.layer(ctx.location.directory, HeavyHostLive.hostName()))
+  Layer.merge(ProcessLedgerStore.fromOptions(Option.fromUndefinedOr(options.ledgerStore), options.ledgerBinary, ctx.location.directory, Option.fromUndefinedOr(options.ledgerJournal), Option.fromUndefinedOr(options.ledgerRetryMs)), GitLedgerPlace.layer(ctx.location.directory, HeavyHostLive.hostName()))
 
 /** A ledger in memory, one per plugin start, as this location's folder: what a host with no binary (a test's) keeps. */
 export const memoryLedger: LedgerLayer = (ctx) =>
