@@ -18,7 +18,7 @@ import { Command, Flag } from "effect/cli"
 import { FetchHttpClient } from "effect/http"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { KEPT } from "./kept/index.ts"
-import { exitCodeOf, Exited, runScenarios } from "./runner/main.ts"
+import { exitCodeOf, Exited, runScenarios, Seconds } from "./runner/main.ts"
 
 const Verdicts = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Boolean))
 
@@ -94,11 +94,12 @@ const verify = Effect.fn("verify")(function* (flags: VerifyFlags) {
   )
   const took = secondsOf((yield* Clock.currentTimeMillis) - started)
   const verdicts = yield* fs.readFileString(`${run}/scenarios/verdicts.json`).pipe(Effect.flatMap(Schema.decodeUnknownEffect(Verdicts)), Effect.orElseSucceed((): Record<string, boolean> => ({})))
+  const seconds = yield* fs.readFileString(`${run}/scenarios/seconds.json`).pipe(Effect.flatMap(Schema.decodeUnknownEffect(Seconds)), Effect.orElseSucceed((): Record<string, number> => ({})))
   const code = exitCodeOf(scenarios)
   const rows: ReadonlyArray<Row> = [
     ...Option.toArray(specRow),
     { stage: Bool.match(flags.prewarm, { onTrue: () => "pair (prewarm)", onFalse: () => "scenarios" }), pass: code === 0, seconds: took, note: `exit ${code}; ${Object.keys(verdicts).length} scenarios; evidence ${run}/scenarios/evidence` },
-    ...Object.entries(verdicts).map(([name, pass]): Row => ({ stage: `  ${name}`, pass, seconds: 0, note: "" })),
+    ...Object.entries(verdicts).map(([name, pass]): Row => ({ stage: `  ${name}`, pass, seconds: Option.getOrElse(Option.fromUndefinedOr(seconds[name]), () => 0), note: "" })),
   ]
   yield* Console.log(`\nverify: ${took}s wall; run ${run}\n${table(rows)}`)
   if (rows.some((row) => !row.pass)) return yield* new Exited({ code: 1 })

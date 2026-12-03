@@ -214,6 +214,7 @@ const runAll = Effect.fn("scenarios.runAll")(function* (input: RunInput, chosen:
   yield* fs.writeFileString(path.join(input.run, "isolation.json"), `${Schema.encodeSync(IsolationRecord)({ starts: yield* Ref.get(isolation), clashes })}\n`)
   yield* Effect.forEach(clashes, (clash) => Console.log(`FAIL isolation: ${clash}`), { discard: true })
   yield* fs.writeFileString(path.join(input.run, "verdicts.json"), `${Schema.encodeSync(Verdicts)(Object.fromEntries(verdicts.map((each) => [each.name, each.pass])))}\n`)
+  yield* fs.writeFileString(path.join(input.run, "seconds.json"), `${Schema.encodeSync(Seconds)(Object.fromEntries(verdicts.map((each) => [each.name, Math.round(each.ms / 100) / 10])))}\n`)
   yield* writeDurations(input.cache, { ...known, ...Object.fromEntries(verdicts.map((each) => [each.name, each.ms])) })
   const failed = verdicts.filter((each) => !each.pass).length + clashes.length
   yield* Console.log(`scenarios: wall ${seconds((yield* Clock.currentTimeMillis) - started)} at --jobs ${input.jobs}; evidence ${evidence}`)
@@ -312,6 +313,8 @@ const failedIn = (run: string) =>
     ),
   )
 const Verdicts = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Boolean))
+/** Each scenario's own time, seconds: `<run>/seconds.json`, the verify command's table. */
+export const Seconds = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Number))
 
 /** As many scenarios at once as the host has cores: each is mostly a server waiting on its own events. */
 export const defaultJobs = (): number => Math.max(1, navigator.hardwareConcurrency)
