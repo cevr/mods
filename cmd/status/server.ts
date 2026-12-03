@@ -45,12 +45,12 @@ export type Options = typeof Options.Type
 /** The outside systems the model runs on. */
 export type Externals = CallLog | RunTables
 
-/** The live systems: the host's ledger and the status script. */
-export const live = (options: Options) =>
-  Layer.merge(LedgerCallLog.layer.pipe(Layer.provide(ProcessLedgerStore.fromOptions(Option.fromUndefinedOr(options.ledgerStore), options.ledgerBinary))), RunScript.layer(options.statusScript))
+/** The live systems: the host's ledger, as the checkout at `directory` sees it (its project's sessions only), and the status script. */
+export const live = (options: Options, directory: string) =>
+  Layer.merge(LedgerCallLog.layer.pipe(Layer.provide(ProcessLedgerStore.fromOptions(Option.fromUndefinedOr(options.ledgerStore), options.ledgerBinary, directory))), RunScript.layer(options.statusScript))
 
 /** The plugin on `externals`: the live systems in OpenCode, test layers in the seam tests. */
-export const make = <R = never>(externals: (options: Options) => Layer.Layer<Externals, never, R>) =>
+export const make = <R = never>(externals: (options: Options, directory: string) => Layer.Layer<Externals, never, R>) =>
   Plugin.define({
     id: "dotfiles-opencode.status",
     effect: Effect.fn("Status.plugin")(function* (ctx) {
@@ -59,7 +59,7 @@ export const make = <R = never>(externals: (options: Options) => Layer.Layer<Ext
         Effect.mapError((error) => new Error(`dotfiles-opencode.status: invalid options: ${error.message}`)),
         Effect.orDie,
       )
-      const services = yield* Layer.build(Model.layer.pipe(Layer.provide(externals(options))))
+      const services = yield* Layer.build(Model.layer.pipe(Layer.provide(externals(options, ctx.location.directory))))
       const status = Context.get(services, Model.Status)
       // Each call reads afresh: the answer says what could not be read rather
       // than failing. An RPC that cannot be registered stops the plugin.

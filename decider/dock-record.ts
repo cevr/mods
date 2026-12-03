@@ -71,14 +71,17 @@ export const DockUnit = Schema.Struct({
 })
 export type DockUnit = typeof DockUnit.Type
 
-/** The dock RPC's answer: the units, or why the ledger does not answer. */
-export const DockUnits = Schema.Union([Schema.Struct({ units: Schema.Array(DockUnit) }), Schema.Struct({ unavailable: Schema.String })])
+/** The dock RPC's answer: the units, or why the ledger does not answer (`noProject`: the checkout is in no project it knows). */
+export const DockUnits = Schema.Union([Schema.Struct({ units: Schema.Array(DockUnit) }), Schema.Struct({ unavailable: Schema.String, noProject: Schema.optionalKey(Schema.Boolean) })])
 export type DockUnits = typeof DockUnits.Type
 export const decodeDockUnits = Schema.decodeUnknownOption(DockUnits)
 
-/** The dock's line for an answer that says the ledger does not answer: `ledger unavailable: <why>`. */
+/** The dock's line for an answer that says the ledger does not answer: `ledger unavailable: <why>`, or `no project: <why>`. */
 export const unavailableOf = (answer: DockUnits): Option.Option<string> =>
-  Option.map(Option.liftPredicate(answer, (each): each is { readonly unavailable: string } => "unavailable" in each), (each) => `ledger unavailable: ${each.unavailable}`)
+  Option.map(Option.liftPredicate(answer, (each): each is { readonly unavailable: string; readonly noProject?: boolean } => "unavailable" in each), (each) => {
+    if (each.noProject === true) return `no project: ${each.unavailable}`
+    return `ledger unavailable: ${each.unavailable}`
+  })
 
 /** The workspaces the ledger's landed units name, and when: a unit's lane, else its name as a workspace's folder. */
 export const landsOf = (answer: DockUnits): ReadonlyArray<RecordedLand> => {

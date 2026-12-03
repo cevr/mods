@@ -205,6 +205,7 @@ import {
   type CallLog,
   LedgerPlace,
   LedgerStore,
+  type LedgerUnavailable,
   CommitmentRecord,
   Evidence,
   type CodexAdmission,
@@ -421,7 +422,7 @@ export type LedgerLayer<R = never> = (ctx: Plugin.Context, options: Options) => 
 
 /** The host's ledger through the `orchestrate` binary the options name, written as this checkout's repository on this host. */
 export const liveLedger: LedgerLayer<ChildProcessSpawner.ChildProcessSpawner | Path.Path> = (ctx, options) =>
-  Layer.merge(ProcessLedgerStore.fromOptions(Option.fromUndefinedOr(options.ledgerStore), options.ledgerBinary), GitLedgerPlace.layer(ctx.location.directory, HeavyHostLive.hostName()))
+  Layer.merge(ProcessLedgerStore.fromOptions(Option.fromUndefinedOr(options.ledgerStore), options.ledgerBinary, ctx.location.directory), GitLedgerPlace.layer(ctx.location.directory, HeavyHostLive.hostName()))
 
 /** A ledger in memory, one per plugin start, as this location's folder: what a host with no binary (a test's) keeps. */
 export const memoryLedger: LedgerLayer = (ctx) =>
@@ -1051,17 +1052,17 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never>(
       /** Why the host's ledger does not answer now, read with a bounded probe; none while it answers or the probe is slow. */
       const ledgerDown = Effect.suspend(() => ledgerStore.units(ledgerPlace.repo)).pipe(
         Effect.timeoutOption(LEDGER_PROBE),
-        Effect.as(Option.none<string>()),
-        Effect.catchTag("LedgerUnavailable", (unavailable) => Effect.succeedSome(unavailable.reason)),
+        Effect.as(Option.none<LedgerUnavailable>()),
+        Effect.catchTag("LedgerUnavailable", (unavailable) => Effect.succeedSome(unavailable)),
       )
-      /** The status's ledger line: "ledger unavailable: <reason>", the first time a session's status finds it down. */
+      /** The status's ledger line: "ledger unavailable: <reason>" (or "no project: <why>"), the first time a session's status finds it down. */
       const ledgerNotice = (sessionID: string) =>
         Effect.map(Effect.when(ledgerDown, Effect.sync(() => !ledgerToldIn.has(sessionID))), (down) =>
           Option.match(Option.flatten(down), {
             onNone: (): ReadonlyArray<string> => [],
-            onSome: (reason) => {
+            onSome: (unavailable) => {
               ledgerToldIn.add(sessionID)
-              return [LedgerStoreData.unavailableLine(reason)]
+              return [LedgerStoreData.unavailableLine(unavailable)]
             },
           }),
         )
@@ -1275,7 +1276,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never>(
               Effect.map((units): DockRecord.DockUnits => ({ units: units.map(UnitMoves.dockUnitOf) })),
               Effect.timeoutOption(LEDGER_PROBE),
               Effect.map(Option.getOrElse((): DockRecord.DockUnits => ({ unavailable: "the ledger did not answer in time" }))),
-              Effect.catchTag("LedgerUnavailable", (unavailable) => Effect.succeed<DockRecord.DockUnits>({ unavailable: unavailable.reason })),
+              Effect.catchTag("LedgerUnavailable", (unavailable) => Effect.succeed<DockRecord.DockUnits>({ unavailable: unavailable.reason, noProject: unavailable.noProject === true })),
             ),
         })
         .pipe(Effect.orDie)

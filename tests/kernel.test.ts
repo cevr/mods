@@ -21,7 +21,7 @@ import { ATTACH_CELL, ATTACH_TASK, cells, DONE, HELLO, KERNEL_TASK, MEMORY_TASK,
 import { ownedCheckoutBun } from "./owned.ts"
 import { scratch as scratchDir } from "./scratch.ts"
 import { hangGuard } from "./hang-guard.ts"
-import { LEDGER_BINARY, ledgerEvents, ledgerSessions } from "./ledger.ts"
+import { checkoutAt, LEDGER_BINARY, ledgerEvents, ledgerProject, ledgerSessions, ledgerStoreIn, projectRemote } from "./ledger.ts"
 
 const fork = process.env.OPENCODE_DEV
 if (!fork) console.warn("tests/kernel.test.ts: the OpenCode runs skip. Set OPENCODE_DEV to the fork.")
@@ -39,6 +39,12 @@ const run = async (
   const base = join(scratch, name)
   const home = join(base, "home")
   mkdirSync(home, { recursive: true })
+  // The run's work dir is a checkout of project "kernel-law", registered on its scratch store: the ledger keeps its sessions there.
+  if (spec.orchestrate) {
+    const unregistered = ledgerProject(ledgerStoreIn(base), "kernel-law")
+    expect(Option.getOrElse(unregistered, () => "")).toBe("")
+    checkoutAt(join(base, "work"), projectRemote("kernel-law"))
+  }
   const file = join(base, "spec.json")
   writeFileSync(file, JSON.stringify({ ...spec, base, fork: resolve(fork!), plugin: join(ROOT, "cmd/kernel"), ledgerBinary: LEDGER_BINARY } satisfies Spec))
   const child = ownedCheckoutBun("tests/kernel/run.ts", {

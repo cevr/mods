@@ -12,9 +12,9 @@
 // client, held by each of them, so one location's disposal never ends it while another holds it; the last holder's end
 // closes it. The child's life is the server's, by its stdin pipe: when the server ends (a stop, SIGTERM, SIGKILL, a
 // crash: no finalizer need run) the kernel closes the pipe's write end, and the child reads its end and exits.
-import { Array as Arr, type Cause, Clock, Config as EffectConfig, Context, Deferred, Duration, Effect, Exit, Fiber, Layer, Option, Queue, Ref, Schedule, Schema, Scope, Semaphore, Stream } from "effect"
+import { Array as Arr, type Cause, Clock, Config as EffectConfig, Deferred, Duration, Effect, Exit, Fiber, Layer, Option, Queue, Ref, Schedule, Schema, Scope, Semaphore, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import { ALREADY, callOf, type LedgerWrite, NEEDED_TOOLS, numberAt, PAGE, PAGES, paged, QueryAnswer, Refusal, refusalLine, SCHEMA, sessionRowsOf, sessionsSql, unitRowsOf, unitsSql } from "../ledger-store.ts"
+import { ALREADY, callOf, type LedgerWrite, NEEDED_TOOLS, numberAt, PAGE, PAGES, paged, QueryAnswer, Refusal, refusalLine, SCHEMA, type SessionFilter, type SessionRow, sessionRowsOf, sessionsSql, type UnitRow, unitRowsOf, unitsSql } from "../ledger-store.ts"
 import { LedgerStore, LedgerUnavailable } from "../service.ts"
 
 /** Where the binary is, the store it opens (none: its default), and how long a call and a pause after a failure last. */
@@ -32,8 +32,11 @@ const BUSY = /SQLITE_BUSY|database is locked/
 const BUSY_PAUSE_MS = 200
 const BUSY_TRIES = 25
 
-/** The ledger a plugin's options name, its `ledgerStore` (none: the binary's default) and its `ledgerBinary`: the server process's one. */
-export const fromOptions = (store: Option.Option<string>, binary: string) => shared({ binary, store, ...DEFAULTS })
+/**
+ * The ledger a plugin's options name, its `ledgerStore` (none: the binary's default) and its `ledgerBinary`, as the
+ * checkout at `directory` sees it: the server process's one client, its project the one the binary resolves there.
+ */
+export const fromOptions = (store: Option.Option<string>, binary: string, directory: string) => shared({ binary, store, ...DEFAULTS }, directory)
 
 const Message = Schema.Struct({
   id: Schema.optionalKey(Schema.Union([Schema.Finite, Schema.String])),
@@ -49,6 +52,30 @@ const decodeRefusal = Schema.decodeUnknownOption(Schema.fromJsonString(Refusal))
 const decodeQuery = Schema.decodeUnknownOption(Schema.fromJsonString(QueryAnswer))
 const ToolList = Schema.Struct({ tools: Schema.Array(Schema.Struct({ name: Schema.String })) })
 const decodeToolList = Schema.decodeUnknownOption(ToolList)
+const decodeKey = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.String))
+
+/**
+ * The host's one client, each call made as a checkout sees it (`cwd`): the binary resolves the project from that
+ * checkout's git origin, every write is made under it and every read shows only its rows. A checkout in no known
+ * project (`NoProject`) has nothing written and reads answer `LedgerUnavailable` with `noProject`.
+ */
+export interface Client {
+  readonly write: (cwd: string, writes: ReadonlyArray<LedgerWrite>) => Effect.Effect<void>
+  readonly settled: Effect.Effect<void>
+  readonly sessions: (cwd: string, filter: SessionFilter) => Effect.Effect<ReadonlyArray<SessionRow>, LedgerUnavailable>
+  readonly units: (cwd: string) => Effect.Effect<ReadonlyArray<UnitRow>, LedgerUnavailable>
+  readonly down: (cwd: string) => Effect.Effect<Option.Option<string>>
+}
+
+/** The ledger as the checkout at `cwd` sees it: `units` reads its project's, whatever name a caller passes. */
+export const at = (client: Client, cwd: string): LedgerStore["Service"] =>
+  LedgerStore.of({
+    write: (writes) => client.write(cwd, writes),
+    settled: client.settled,
+    sessions: (filter) => client.sessions(cwd, filter),
+    units: () => client.units(cwd),
+    down: client.down(cwd),
+  })
 
 /** A command the binary refused: the write is dropped, a read gives way to it. */
 class Refused extends Schema.TaggedError<Refused>()("Refused", { refusal: Refusal }) {}
@@ -61,9 +88,11 @@ interface Child {
 
 const unavailable = (reason: string) => new LedgerUnavailable({ reason })
 
-export const layer = (config: Config) =>
-  Layer.effect(
-    LedgerStore,
+/** The ledger at `config` as the checkout at `cwd` sees it, a client of its own. */
+export const layer = (config: Config, cwd: string) => Layer.effect(LedgerStore, Effect.map(client(config), (made) => at(made, cwd)))
+
+/** A client of the binary at `config`, its child ended with the scope. */
+export const client = (config: Config) =>
     Effect.gen(function* () {
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
       const home = yield* Effect.scope
@@ -163,6 +192,7 @@ export const layer = (config: Config) =>
           )
           const version = Option.getOrElse(schema, () => 0)
           if (version < SCHEMA) return yield* unavailable(`the ledger's store is at schema ${version}, older than ${SCHEMA}`)
+          if (version > SCHEMA) return yield* unavailable(`the ledger's store is at schema ${version}, newer than this client understands (${SCHEMA})`)
           return { call, scope } satisfies Child
         })
         return yield* started.pipe(Effect.tapError(() => Scope.close(scope, Exit.void)), Effect.provideService(Scope.Scope, scope))
@@ -201,33 +231,75 @@ export const layer = (config: Config) =>
       const call = (tool: string, args: Readonly<Record<string, Schema.Json>>) =>
         Effect.flatMap(connected, (each) => each.call(tool, args).pipe(Effect.tapErrorTag("LedgerUnavailable", (error) => wentDown(error.reason))))
 
+      // ── Projects: each checkout's, as the binary resolves it from the checkout's git origin ──
+      const keys = yield* Ref.make(new Map<string, string>())
+      const homeless = yield* Ref.make(new Map<string, { readonly why: string; readonly at: number }>())
+      /**
+       * The project of the checkout at `cwd`: kept once the binary names it; none while the binary says it is in no
+       * project (asked again after `retryMs`, so a project set meanwhile is found). The first such answer for a checkout
+       * is logged, once.
+       */
+      const projectOf = (cwd: string): Effect.Effect<Option.Option<string>, LedgerUnavailable> =>
+        Effect.gen(function* () {
+          const known = Option.fromUndefinedOr((yield* Ref.get(keys)).get(cwd))
+          if (Option.isSome(known)) return known
+          const now = yield* Clock.currentTimeMillis
+          const was = Option.fromUndefinedOr((yield* Ref.get(homeless)).get(cwd))
+          if (Option.exists(was, (none) => now - none.at < config.retryMs)) return Option.none<string>()
+          return yield* call("project-resolve", { cwd }).pipe(
+            Effect.flatMap((text) => Option.match(decodeKey(text), { onNone: () => Effect.fail(unavailable(`the ledger's project answer did not read: ${text.slice(0, 120)}`)), onSome: Effect.succeed })),
+            Effect.tap((key) => Ref.update(keys, (map) => new Map(map).set(cwd, key))),
+            Effect.map(Option.some),
+            Effect.catchTag("Refused", (refused) => {
+              if (refused.refusal._tag !== "NoProject") return Effect.fail(unavailable(`the ledger refused to resolve a project: ${refusalLine(refused.refusal)}`))
+              const why = Option.getOrElse(Option.fromUndefinedOr(refused.refusal.why), () => "it is in no known project")
+              return Ref.modify(homeless, (map) => [map.has(cwd), new Map(map).set(cwd, { why, at: now })] as const).pipe(
+                Effect.tap((told) => Effect.when(Effect.logWarning("orchestrate: a checkout is in no ledger project; nothing is written for it").pipe(Effect.annotateLogs({ cwd, why })), Effect.succeed(!told))),
+                Effect.as(Option.none<string>()),
+              )
+            }),
+          )
+        })
+      /** Why the checkout at `cwd` has no project, as a read answers it. */
+      const noProject = (cwd: string) =>
+        Effect.flatMap(Ref.get(homeless), (map) => Effect.fail(new LedgerUnavailable({ reason: Option.getOrElse(Option.map(Option.fromUndefinedOr(map.get(cwd)), (none) => none.why), () => "it is in no known project"), noProject: true })))
+
       // ── Writes: one fiber applies them in order ──
-      const queue = yield* Queue.unbounded<{ readonly write: LedgerWrite; readonly done: Deferred.Deferred<void> }>()
+      const queue = yield* Queue.unbounded<{ readonly write: LedgerWrite; readonly cwd: string; readonly done: Deferred.Deferred<void> }>()
       const last = yield* Ref.make(Option.none<Deferred.Deferred<void>>())
-      const applied = (write: LedgerWrite): Effect.Effect<void> => {
-        const { tool, args } = callOf(write)
-        return call(tool, args).pipe(
-          Effect.asVoid,
-          Effect.catchTag("Refused", (refused) =>
-            Effect.when(
-              Effect.logWarning("orchestrate: the ledger refused a write").pipe(Effect.annotateLogs({ command: write.commandId, refusal: refusalLine(refused.refusal) })),
-              Effect.succeed(!ALREADY.includes(refused.refusal._tag)),
-            ),
+      /** A write made under its checkout's project (its `repo` the key the binary resolved, never a name of the plugin's); none written in no project. */
+      const applied = (write: LedgerWrite, cwd: string): Effect.Effect<void> =>
+        projectOf(cwd).pipe(
+          Effect.flatMap(
+            Option.match({
+              onNone: () => Effect.void,
+              onSome: (key) => {
+                const { tool, args } = callOf(write)
+                return call(tool, { ...args, repo: key, cwd }).pipe(
+                  Effect.asVoid,
+                  Effect.catchTag("Refused", (refused) =>
+                    Effect.when(
+                      Effect.logWarning("orchestrate: the ledger refused a write").pipe(Effect.annotateLogs({ command: write.commandId, refusal: refusalLine(refused.refusal) })),
+                      Effect.succeed(!ALREADY.includes(refused.refusal._tag)),
+                    ),
+                  ),
+                )
+              },
+            }),
           ),
-          Effect.catchTag("LedgerUnavailable", () => Effect.sleep(Duration.millis(config.retryMs)).pipe(Effect.andThen(Effect.suspend(() => applied(write))))),
+          Effect.catchTag("LedgerUnavailable", () => Effect.sleep(Duration.millis(config.retryMs)).pipe(Effect.andThen(Effect.suspend(() => applied(write, cwd))))),
         )
-      }
       yield* Queue.take(queue).pipe(
-        Effect.flatMap((next) => applied(next.write).pipe(Effect.andThen(Deferred.done(next.done, Exit.void)))),
+        Effect.flatMap((next) => applied(next.write, next.cwd).pipe(Effect.andThen(Deferred.done(next.done, Exit.void)))),
         Effect.forever,
         Effect.forkIn(home),
       )
 
-      const write = Effect.fn("LedgerStore.write")(function* (writes: ReadonlyArray<LedgerWrite>) {
+      const write = Effect.fn("LedgerStore.write")(function* (cwd: string, writes: ReadonlyArray<LedgerWrite>) {
         for (const each of writes) {
           const done = yield* Deferred.make<void>()
           yield* Ref.set(last, Option.some(done))
-          yield* Queue.offer(queue, { write: each, done })
+          yield* Queue.offer(queue, { write: each, cwd, done })
         }
       })
 
@@ -240,35 +312,46 @@ export const layer = (config: Config) =>
         yield* Effect.raceFirst(Deferred.await(waiting.value), downs).pipe(Effect.timeoutOption(Duration.millis(config.callMs)), Effect.asVoid)
       })
 
-      const page = (sql: string, n: number) =>
-        call("query", { sql: paged(sql, n), limit: PAGE }).pipe(
+      const page = (cwd: string, sql: string, n: number) =>
+        call("query", { sql: paged(sql, n), limit: PAGE, cwd }).pipe(
           Effect.catchTag("Refused", (refused) => Effect.fail(unavailable(`the ledger refused a read: ${refusalLine(refused.refusal)}`))),
           Effect.flatMap((text) => Option.match(decodeQuery(text), { onNone: () => Effect.fail(unavailable("the ledger's query answer did not read")), onSome: Effect.succeed })),
         )
-      /** Every row of `sql`, a page at a time, at most `PAGES` of them. */
-      const read = (sql: string): Effect.Effect<QueryAnswer, LedgerUnavailable> =>
+      /** Every row of the checkout's project's `sql`, a page at a time, at most `PAGES` of them. */
+      const read = (cwd: string, sql: (project: string) => string): Effect.Effect<QueryAnswer, LedgerUnavailable> =>
         Effect.andThen(
           settled,
-          Effect.gen(function* () {
-            const rows: Array<QueryAnswer["rows"][number]> = []
-            for (let n = 0; n < PAGES; n++) {
-              const answer = yield* page(sql, n)
-              rows.push(...answer.rows)
-              if (answer.rows.length < PAGE) return { ...answer, rows }
-            }
-            return { columns: [], rows, truncated: true }
-          }),
+          Effect.flatMap(
+            projectOf(cwd),
+            Option.match({
+              onNone: () => noProject(cwd),
+              onSome: (project) =>
+                Effect.gen(function* () {
+                  const rows: Array<QueryAnswer["rows"][number]> = []
+                  for (let n = 0; n < PAGES; n++) {
+                    const answer = yield* page(cwd, sql(project), n)
+                    rows.push(...answer.rows)
+                    if (answer.rows.length < PAGE) return { ...answer, rows }
+                  }
+                  return { columns: [], rows, truncated: true }
+                }),
+            }),
+          ),
         )
 
-      return LedgerStore.of({
+      return {
         write,
         settled,
-        sessions: (filter) => Effect.map(read(sessionsSql(filter)), sessionRowsOf),
-        units: (repo) => Effect.map(read(unitsSql(repo)), unitRowsOf),
-        down: Effect.map(Ref.get(downSince), Option.map((was) => was.reason)),
-      })
-    }),
-  )
+        sessions: (cwd, filter) => Effect.map(read(cwd, (project) => sessionsSql({ ...filter, repo: Option.some(project) })), sessionRowsOf),
+        units: (cwd) => Effect.map(read(cwd, unitsSql), unitRowsOf),
+        down: (cwd) =>
+          Effect.gen(function* () {
+            const process = Option.map(yield* Ref.get(downSince), (was) => was.reason)
+            if (Option.isSome(process)) return process
+            return Option.map(Option.fromUndefinedOr((yield* Ref.get(homeless)).get(cwd)), (none) => `no project: ${none.why}`)
+          }),
+      } satisfies Client
+    })
 
 /**
  * The server process's ledgers, one per binary and store, each with the callers holding it. Every plugin's entry
@@ -277,45 +360,45 @@ export const layer = (config: Config) =>
  * locations) all await the one client.
  */
 interface Shared {
-  readonly made: Deferred.Deferred<LedgerStore["Service"]>
+  readonly made: Deferred.Deferred<Client>
   readonly scope: Scope.Closeable
   readonly holders: Ref.Ref<number>
 }
 const SHARED = new Map<string, Shared>()
 
 /**
- * The ledger as `layer`, one per server process for its binary and store, held by every caller that builds it. A
+ * The client at `config`, one per server process for its binary and store, held by every caller that takes it. A
  * caller's end (a plugin's or location's disposal, a server's clean stop) waits for the writes queued so far, within one
  * call's time, so a stop right after a write keeps it; the child goes on while any other caller holds it, and the last
  * caller's end closes it, so a process whose work is done is not kept alive by its ledger.
  */
-export const shared = (config: Config) =>
-  Layer.effect(
-    LedgerStore,
-    Effect.gen(function* () {
-      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-      const key = `${config.binary}\u0000${Option.getOrElse(config.store, () => "")}`
-      const found = Option.fromUndefinedOr(SHARED.get(key))
-      const entry = Option.getOrElse(found, () => ({ made: Deferred.makeUnsafe<LedgerStore["Service"]>(), scope: Scope.makeUnsafe(), holders: Ref.makeUnsafe(0) }))
-      yield* Ref.update(entry.holders, (n) => n + 1)
-      if (Option.isNone(found)) {
-        SHARED.set(key, entry)
-        // The client's scope is the holders', not any one caller's: no single plugin's or location's end ends the child.
-        const built = yield* Layer.buildWithScope(layer(config), entry.scope).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner), Effect.uninterruptible)
-        yield* Deferred.succeed(entry.made, Context.get(built, LedgerStore))
-      }
-      const store = yield* Deferred.await(entry.made)
-      yield* Effect.addFinalizer(() =>
-        store.settled.pipe(
-          Effect.andThen(Ref.updateAndGet(entry.holders, (n) => n - 1)),
-          Effect.flatMap((left) => {
-            if (left > 0) return Effect.void
-            // The last holder: a caller after this one starts a new client.
-            if (SHARED.get(key) === entry) SHARED.delete(key)
-            return Scope.close(entry.scope, Exit.void)
-          }),
-        ),
-      )
-      return store
-    }),
-  )
+export const sharedClient = (config: Config) =>
+  Effect.gen(function* () {
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+    const key = `${config.binary}\u0000${Option.getOrElse(config.store, () => "")}`
+    const found = Option.fromUndefinedOr(SHARED.get(key))
+    const entry = Option.getOrElse(found, () => ({ made: Deferred.makeUnsafe<Client>(), scope: Scope.makeUnsafe(), holders: Ref.makeUnsafe(0) }))
+    yield* Ref.update(entry.holders, (n) => n + 1)
+    if (Option.isNone(found)) {
+      SHARED.set(key, entry)
+      // The client's scope is the holders', not any one caller's: no single plugin's or location's end ends the child.
+      const made = yield* client(config).pipe(Effect.provideService(Scope.Scope, entry.scope), Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner), Effect.uninterruptible)
+      yield* Deferred.succeed(entry.made, made)
+    }
+    const held = yield* Deferred.await(entry.made)
+    yield* Effect.addFinalizer(() =>
+      held.settled.pipe(
+        Effect.andThen(Ref.updateAndGet(entry.holders, (n) => n - 1)),
+        Effect.flatMap((left) => {
+          if (left > 0) return Effect.void
+          // The last holder: a caller after this one starts a new client.
+          if (SHARED.get(key) === entry) SHARED.delete(key)
+          return Scope.close(entry.scope, Exit.void)
+        }),
+      ),
+    )
+    return held
+  })
+
+/** The server process's one ledger at `config`, as the checkout at `cwd` sees it. */
+export const shared = (config: Config, cwd: string) => Layer.effect(LedgerStore, Effect.map(sharedClient(config), (held) => at(held, cwd)))

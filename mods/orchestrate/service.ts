@@ -19,8 +19,11 @@ import type { Transition } from "./unit-log.ts"
 import type { LedgerWrite, SessionFilter, SessionRow, UnitRow } from "./ledger-store.ts"
 import type { Where } from "./session-reports.ts"
 
-/** The host's ledger does not answer now: no binary, one too old, a store it refuses, or a child that went away. */
-export class LedgerUnavailable extends Schema.TaggedError<LedgerUnavailable>()("LedgerUnavailable", { reason: Schema.String }) {}
+/**
+ * The host's ledger does not answer now: no binary, one too old or too new, a store it refuses, or a child that went
+ * away; or (`noProject`) it answers, but the caller's checkout is in no project it knows, so nothing is kept for it.
+ */
+export class LedgerUnavailable extends Schema.TaggedError<LedgerUnavailable>()("LedgerUnavailable", { reason: Schema.String, noProject: Schema.optionalKey(Schema.Boolean) }) {}
 
 /**
  * The host's ledger (ledger-store.ts): Ergo's `orchestrate` binary, one store per host.

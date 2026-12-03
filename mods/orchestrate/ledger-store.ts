@@ -18,10 +18,10 @@ export const VERIFY = "verify"
 /** The phases a unit's plan takes (schema 8). */
 export const PHASES = ["new", "implement", "verify", "waiting", "stuck"] as const
 export type Phase = (typeof PHASES)[number]
-/** The tools a binary must offer for the plugin to use it: schema 8's. */
-export const NEEDED_TOOLS = ["session-report", "event-record", "unit-open", "unit-plan", "receipt-record", "unit-accept", "unit-landed-observed", "query"] as const
-/** The oldest schema the plugin reads. */
-export const SCHEMA = 8
+/** The tools a binary must offer for the plugin to use it: schema 11's (`project-resolve` is new there). */
+export const NEEDED_TOOLS = ["session-report", "event-record", "unit-open", "unit-plan", "receipt-record", "unit-accept", "unit-landed-observed", "query", "project-resolve"] as const
+/** The schema the plugin reads and writes: an older store (a host not yet upgraded) or a newer one is unavailable, never guessed at. */
+export const SCHEMA = 11
 
 /** What a session report says; an absent field says nothing of it. */
 export const SessionFields = Schema.Struct({
@@ -322,5 +322,8 @@ export const unitRowsOf = (answer: QueryAnswer): ReadonlyArray<UnitRow> =>
 
 // ── Down ──
 
-/** Why the ledger is not used now, as the orchestrate status says it once. */
-export const unavailableLine = (reason: string): string => `ledger unavailable: ${reason}`
+/** Why the ledger is not used now, as the orchestrate status says it once: `no project: <why>` for a checkout in none. */
+export const unavailableLine = (unavailable: { readonly reason: string; readonly noProject?: boolean }): string => {
+  if (unavailable.noProject === true) return `no project: ${unavailable.reason}`
+  return `ledger unavailable: ${unavailable.reason}`
+}

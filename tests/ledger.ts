@@ -11,6 +11,30 @@ export const LEDGER_BINARY = Option.getOrElse(Option.fromUndefinedOr(env.ORCHEST
 /** Whether this host has the binary, runnable; a test that needs it skips, by name, without it. */
 export const hasLedgerBinary = (): boolean => Option.isSome(Option.fromNullishOr(which(LEDGER_BINARY)))
 
+/** Whether `binary` knows projects (schema 11): the plugin uses no older one, so a law that needs it skips without it. */
+export const ledgerKnowsProjects = (binary: string = LEDGER_BINARY): boolean => Option.isSome(Option.fromNullishOr(which(binary))) && spawnSync([binary, "project-resolve", "-h"]).exitCode === 0
+
+/** The origin a test checkout of project `key` has: no real host, only a name the binary resolves. */
+export const projectRemote = (key: string): string => `https://example.invalid/${key}.git`
+
+/** A git checkout at `checkout` whose origin is `remote`: what the binary resolves a project from. */
+export const checkoutAt = (checkout: string, remote: string): string => {
+  spawnSync(["mkdir", "-p", checkout])
+  spawnSync(["git", "init", "-q"], { cwd: checkout })
+  spawnSync(["git", "remote", "add", "origin", remote], { cwd: checkout })
+  return checkout
+}
+
+/**
+ * Project `key` on the scratch store `store` (`project-set`, as the owner registers one): a checkout whose origin is
+ * `remote` (by default `projectRemote(key)`) resolves to it. Why it failed, when it did (a store the binary refuses).
+ * The plugin never names a project; a test registers the ones its checkouts are in.
+ */
+export const ledgerProject = (store: string, key: string, binary: string = LEDGER_BINARY, remote: string = projectRemote(key)): Option.Option<string> => {
+  const run = spawnSync([binary, "--store", store, "project-set", "-actor", "test", "-command-id", `project:${key}`, "-key", key, "-remote", remote], { stdout: "pipe", stderr: "pipe" })
+  return Option.liftPredicate(`project-set ${key} on ${store} failed: ${run.stderr.toString()}`, () => run.exitCode !== 0)
+}
+
 /** The scratch store in `dir`. */
 export const ledgerStoreIn = (dir: string): string => `${dir.replace(/\/+$/, "")}/ledger.db`
 

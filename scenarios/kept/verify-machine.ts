@@ -15,7 +15,7 @@ import { Clock, Effect, FileSystem, Option, Schema } from "effect"
 import { batchUnitsOf, headMatches, laneNote, lanePathOf } from "../../mods/orchestrate/tools.ts"
 import { numberAt } from "../../mods/orchestrate/ledger-store.ts"
 import { decodeDockUnits, DOCK, type DockUnits, landsOf, recordOf, unavailableOf } from "../../decider/dock-record.ts"
-import { ledgerQuery, ledgerSessions, ledgerUnits } from "../../tests/ledger.ts"
+import { LEDGER_BINARY, ledgerProject, ledgerQuery, ledgerSessions, ledgerStoreIn, ledgerUnits } from "../../tests/ledger.ts"
 import { shownUnits, textOf, unitColumns, unitLine, unitsOf } from "../../mods/prime/units.ts"
 import { read, type Reads, type SessionInfo } from "../../mods/subagents/opencode/view.ts"
 import { subagents } from "../../mods/subagents/subagent-row.ts"
@@ -91,14 +91,16 @@ const machineOf = (name: string) =>
     const server = yield* scratch.server
     const env = gitEnv(server.home)
     const git = (cwd: string, args: ReadonlyArray<string>) => Effect.map(exec("git", "git", args, { cwd, env }), (out) => out.trim())
-    // Named as the repository is (`project`): the ledger's rows name the repository by its origin's last segment, else
-    // its checkout's folder, so the plugin started before the origin was added writes under the same name.
+    // The ledger's project `project` is registered on the scratch store for this origin, as the owner registers one: the
+    // binary resolves the checkout (and every work lane of it) to it from its origin; the plugin never names it.
     const origin = `${server.home}/project.git`
     const remotes = yield* git(server.project, ["remote"])
     if (!remotes.split("\n").includes("origin")) {
       yield* fs.writeFileString(`${server.project}/.git/info/exclude`, "tmp/\n.work/\n", { flag: "a" }).pipe(Effect.mapError((cause) => new ScenarioFailed({ step: "exclude", reason: String(cause) })))
       yield* git(server.home, ["clone", "-q", "--bare", server.project, origin])
       yield* git(server.project, ["remote", "add", "origin", origin])
+      const unregistered = ledgerProject(ledgerStoreIn(server.ledgerDir), REPO, LEDGER_BINARY, origin)
+      if (Option.isSome(unregistered)) return yield* new ScenarioFailed({ step: "project", reason: unregistered.value })
       yield* git(server.project, ["fetch", "-q", "origin"])
       yield* git(server.project, ["remote", "set-head", "origin", "main"])
       yield* git(server.project, ["branch", "-q", "-u", "origin/main", "main"])
@@ -276,7 +278,7 @@ const dockUnitsOf = (m: Machine): Effect.Effect<Option.Option<DockUnits>> =>
     Effect.orElseSucceed(() => Option.none<DockUnits>()),
   )
 
-/** The repository's name the ledger's rows carry: its origin's last segment, `project` (machineOf). */
+/** The project the ledger's rows carry: the one registered for the project's origin (machineOf). */
 const REPO = "project"
 
 /**

@@ -68,14 +68,14 @@ export const ledgerStoreLaws = (name: string, make: Effect.Effect<Layer.Layer<Le
           yield* written([
             Ledger.sessionReport("ses_b", 1, "call", { repo: "law-repo", parent: "ses_root", agent: "implementor", started: at(2) }),
             Ledger.sessionReport("ses_a", 1, "call", { repo: "law-repo", parent: "ses_root", agent: "worker", started: at(1) }),
-            Ledger.sessionReport("ses_c", 1, "call", { repo: "other", parent: "ses_other", agent: "implementor", started: at(3) }),
+            Ledger.sessionReport("ses_c", 1, "call", { repo: "law-repo", parent: "ses_other", agent: "implementor", started: at(3) }),
           ])
           const store = yield* LedgerStore
           const ids = (rows: ReadonlyArray<SessionRow>) => rows.map((row) => row.id)
           expect(ids(yield* store.sessions(Ledger.sessionsWhere({ parent: "ses_root" })))).toEqual(["ses_a", "ses_b"])
           expect(ids(yield* store.sessions(Ledger.sessionsWhere({ agents: ["implementor"] })))).toEqual(["ses_b", "ses_c"])
           expect(ids(yield* store.sessions(Ledger.sessionsWhere({ since: at(2) })))).toEqual(["ses_b", "ses_c"])
-          expect(ids(yield* store.sessions(Ledger.sessionsWhere({ repo: "law-repo", agents: ["implementor", "verifier"] })))).toEqual(["ses_b"])
+          expect(ids(yield* store.sessions(Ledger.sessionsWhere({ repo: "law-repo", agents: ["implementor", "verifier"] })))).toEqual(["ses_b", "ses_c"])
           expect(ids(yield* store.sessions(Ledger.sessionsWhere({ agents: [] })))).toEqual([])
         }),
       ))
@@ -116,7 +116,6 @@ export const ledgerStoreLaws = (name: string, make: Effect.Effect<Layer.Layer<Le
           expect(units.map((unit) => [unit.run, unit.id, unit.status, unit.phase, unit.round, unit.head, unit.landed, unit.lane])).toEqual([
             ["law-run", "law-unit", "landed", "verify", 2, Option.some("h2"), Option.some("c9"), Option.some("/w/law-unit")],
           ])
-          expect(yield* (yield* LedgerStore).units("other")).toEqual([])
         }),
       ))
 

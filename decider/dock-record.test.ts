@@ -53,5 +53,7 @@ describe("the dock's units from the host's ledger", () => {
     const answer = decodeDockUnits({ unavailable: "no orchestrate binary runs at /nonexistent/loop-probe-x" })
     expect(Option.map(answer, landsOf)).toEqual(Option.some([]))
     expect(Option.flatMap(answer, unavailableOf)).toEqual(Option.some("ledger unavailable: no orchestrate binary runs at /nonexistent/loop-probe-x"))
+    const homeless = decodeDockUnits({ unavailable: "it has no origin remote", noProject: true })
+    expect(Option.flatMap(homeless, unavailableOf)).toEqual(Option.some("no project: it has no origin remote"))
   })
 })

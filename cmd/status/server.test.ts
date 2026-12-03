@@ -19,7 +19,7 @@ import * as CallLog from "@dotfiles/opencode-status/memory/call-log"
 import * as RunTables from "@dotfiles/opencode-status/memory/run-tables"
 import { Snapshot, STATUS } from "@dotfiles/opencode-status/status"
 import { gitInit } from "../../tests/git-repo.ts"
-import { hasLedgerBinary, LEDGER_BINARY, ledgerOptions } from "../../tests/ledger.ts"
+import { checkoutAt, LEDGER_BINARY, ledgerKnowsProjects, ledgerOptions, ledgerProject, projectRemote } from "../../tests/ledger.ts"
 import Status, { live, make, Options } from "./server.ts"
 
 type Host = Parameters<(typeof Status)["effect"]>[0]
@@ -209,14 +209,20 @@ for (const unit of readdirSync(dir, { withFileTypes: true }).filter((entry) => e
 
 /** The real binary, when this host has it; the live adapters' tests skip by name without it. */
 const BIN = LEDGER_BINARY
-const real = hasLedgerBinary()
+const real = ledgerKnowsProjects()
 /** The ledger options of a live test: a scratch store in `dir`, never the host's. */
 const ledgerIn = (dir: string, binary = BIN) => ledgerOptions(dir, binary)
 
-/** Writes `writes` to the scratch store in `dir`, as orchestrate's plugin does. */
+/** `dir` made a checkout of project "status-law", registered on its scratch store: where the plugin's sessions run. */
+const inProject = (dir: string) => {
+  ledgerProject(join(dir, "ledger.db"), "status-law", BIN)
+  return checkoutAt(dir, projectRemote("status-law"))
+}
+
+/** Writes `writes` to the scratch store in `dir` from the checkout `dir`, as orchestrate's plugin does. */
 const reported = (dir: string, writes: ReadonlyArray<Ledger.LedgerWrite>) =>
   Effect.flatMap(LedgerStore, (store) => Effect.andThen(store.write(writes), store.settled)).pipe(
-    Effect.provide(ProcessLedgerStore.layer({ binary: BIN, store: Option.some(join(dir, "ledger.db")), ...ProcessLedgerStore.DEFAULTS })),
+    Effect.provide(ProcessLedgerStore.layer({ binary: BIN, store: Option.some(join(dir, "ledger.db")), ...ProcessLedgerStore.DEFAULTS }, dir)),
   )
 
 if (!real) test.skip(`SKIPPED the live adapters: no orchestrate binary at ${BIN}`, () => {})
@@ -225,7 +231,7 @@ describe.skipIf(!real)("the live adapters", () => {
   test("read the subagents from the ledger: a running one shows, one that handed back does not", () =>
     scenario(
       Effect.gen(function* () {
-        const dir = yield* scratch
+        const dir = inProject(yield* scratch)
         const plugin = yield* start({ ...ledgerIn(dir), statusScript: join(dir, "status.ts") }, world(), live, dir)
         expect(yield* plugin.status).toEqual({ agents: [], runs: [], errors: [] })
         const now = yield* Clock.currentTimeMillis

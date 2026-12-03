@@ -9,6 +9,7 @@ import * as BunServices from "@effect/platform-bun/BunServices"
 import { Clock, Context, Duration, Effect, Exit, FileSystem, Layer, Option, Schedule, Scope } from "effect"
 import { platformTest } from "../../../sim-tui/effect-test.ts"
 import { hangGuard } from "../../../tests/hang-guard.ts"
+import { checkoutAt, ledgerKnowsProjects, ledgerProject, projectRemote } from "../../../tests/ledger.ts"
 import { ledgerStoreLaws } from "../laws.ts"
 import * as Ledger from "../ledger-store.ts"
 import { LedgerStore } from "../service.ts"
@@ -16,11 +17,28 @@ import * as ProcessLedgerStore from "./ledger-store.ts"
 
 const BIN = Option.getOrElse(Option.fromUndefinedOr(env.ORCHESTRATE_BIN), () => `${Option.getOrElse(Option.fromUndefinedOr(env.HOME), () => "/nonexistent/loop-probe-x")}/.local/bin/orchestrate`)
 /** Whether the binary is there: a missing file reads as size 0. */
-const real = file(BIN).size > 0
+const real = file(BIN).size > 0 && ledgerKnowsProjects(BIN)
 const MISSING = "/nonexistent/loop-probe-x/orchestrate"
 
+/** The project every store here is read and written as: a checkout beside the store, its origin registered there. */
+const LAW_PROJECT = "law-repo"
+
+/**
+ * The checkout a ledger on `store` is used from: one in `LAW_PROJECT`, registered on the store when the real binary is
+ * here (a store no binary opens needs none, and a missing one is the point of its test).
+ */
+const checkoutFor = (store: Option.Option<string>): string =>
+  Option.match(store, {
+    onNone: () => "/nonexistent/loop-probe-x",
+    onSome: (path) => {
+      const dir = path.slice(0, path.lastIndexOf("/"))
+      if (real) ledgerProject(path, LAW_PROJECT, BIN)
+      return checkoutAt(`${dir}/${LAW_PROJECT}`, projectRemote(LAW_PROJECT))
+    },
+  })
+
 const ledgerAt = (binary: string, store: Option.Option<string>, retryMs: number = ProcessLedgerStore.DEFAULTS.retryMs) =>
-  ProcessLedgerStore.layer({ binary, store, retryMs, callMs: 5_000 }).pipe(Layer.provide(BunServices.layer))
+  Layer.unwrap(Effect.sync(() => ProcessLedgerStore.layer({ binary, store, retryMs, callMs: 5_000 }, checkoutFor(store)))).pipe(Layer.provide(BunServices.layer))
 
 const scratch = Effect.flatMap(FileSystem.FileSystem, (fs) => fs.makeTempDirectoryScoped({ prefix: "ledger-law-" }))
 
@@ -118,9 +136,9 @@ describe("one ledger per server process", () => {
     Effect.gen(function* () {
       const dir = yield* scratch
       const config = { binary: MISSING, store: Option.some(`${dir}/ledger.db`), ...ProcessLedgerStore.DEFAULTS }
-      const build = Effect.flatMap(Layer.build(ProcessLedgerStore.shared(config).pipe(Layer.provide(BunServices.layer))), (built) => Effect.succeed(Context.get(built, LedgerStore)))
+      const build = ProcessLedgerStore.sharedClient(config)
       const [first, second, third] = yield* Effect.all([build, build, build], { concurrency: 3 })
-      const other = yield* Effect.flatMap(Layer.build(ProcessLedgerStore.shared({ ...config, store: Option.some(`${dir}/other.db`) }).pipe(Layer.provide(BunServices.layer))), (built) => Effect.succeed(Context.get(built, LedgerStore)))
+      const other = yield* ProcessLedgerStore.sharedClient({ ...config, store: Option.some(`${dir}/other.db`) })
       expect([first === second, second === third, other === first]).toEqual([true, true, false])
     }),
     hangGuard("local-pair"),
@@ -132,7 +150,7 @@ describe("one ledger per server process", () => {
     Effect.gen(function* () {
       const dir = yield* scratch
       const config = { binary: MISSING, store: Option.some(`${dir}/ledger.db`), ...ProcessLedgerStore.DEFAULTS }
-      const hold = (scope: Scope.Scope) => Effect.map(Layer.buildWithScope(ProcessLedgerStore.shared(config).pipe(Layer.provide(BunServices.layer)), scope), (built) => Context.get(built, LedgerStore))
+      const hold = (scope: Scope.Scope) => ProcessLedgerStore.sharedClient(config).pipe(Effect.provideService(Scope.Scope, scope))
       const [one, two] = [yield* Scope.make(), yield* Scope.make()]
       const first = yield* hold(one)
       expect(yield* hold(two)).toBe(first)
@@ -151,7 +169,8 @@ describe("a caller's end keeps its writes", () => {
       if (!real) return
       const dir = yield* scratch
       const scope = yield* Scope.make()
-      const built = yield* Layer.buildWithScope(ProcessLedgerStore.shared({ binary: BIN, store: Option.some(`${dir}/ledger.db`), ...ProcessLedgerStore.DEFAULTS }).pipe(Layer.provide(BunServices.layer)), scope)
+      const store = Option.some(`${dir}/ledger.db`)
+      const built = yield* Layer.buildWithScope(ProcessLedgerStore.shared({ binary: BIN, store, ...ProcessLedgerStore.DEFAULTS }, checkoutFor(store)).pipe(Layer.provide(BunServices.layer)), scope)
       yield* Context.get(built, LedgerStore).write([Ledger.sessionReport("ses_kept", 1, "call", { parent: "ses_root", agent: "worker" })])
       yield* Scope.close(scope, Exit.void)
       const db = new Database(`${dir}/ledger.db`, { readonly: true })

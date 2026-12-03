@@ -1,7 +1,8 @@
 // Orchestrate's subagent calls as the host's ledger holds them (@dotfiles/opencode-orchestrate session-reports.ts):
 // each subagent session a root started, as the call and the return the status model folds (agent-calls.ts). A
 // session is its own call: started, and returned `running` until its newest start has an end after it, then
-// `completed` (or `error` when it failed). A ledger that does not answer is `CallLogUnreadable`, with its reason.
+// `completed` (or `error` when it failed). A ledger that does not answer is `CallLogUnreadable`, with its reason. The
+// rows are the checkout's project's only (the ledger shows each session its own project); a checkout in none has none.
 import { DateTime, Effect, Layer, Option } from "effect"
 import { type SessionRow, sessionsWhere } from "@dotfiles/opencode-orchestrate/ledger-store"
 import { LedgerStore } from "@dotfiles/opencode-orchestrate/service"
@@ -46,7 +47,11 @@ export const layer = Layer.effect(
     return CallLog.of({
       events: Effect.gen(function* () {
         const since = DateTime.formatIso(DateTime.subtract(yield* DateTime.now, { hours: READ_WITHIN_HOURS }))
-        const rows = yield* store.sessions(sessionsWhere({ since })).pipe(Effect.mapError((unavailable) => new CallLogUnreadable({ message: `the ledger does not answer: ${unavailable.reason}` })))
+        // A checkout in no project has no calls on the ledger: none, not an error (orchestrate's status says "no project" once).
+        const rows = yield* store.sessions(sessionsWhere({ since })).pipe(
+          Effect.catchIf((unavailable) => unavailable.noProject === true, () => Effect.succeed<ReadonlyArray<SessionRow>>([])),
+          Effect.mapError((unavailable) => new CallLogUnreadable({ message: `the ledger does not answer: ${unavailable.reason}` })),
+        )
         return rows.flatMap(eventsOf)
       }).pipe(Effect.withSpan("LedgerCallLog.events")),
     })
