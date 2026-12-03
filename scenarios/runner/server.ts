@@ -5,7 +5,7 @@
 // outbound request goes to a proxy on a closed port. Two plugins stay out of the copy: `update`, which asks the
 // owner's service on :8240, and `digest`, which reads the host's tailnet.
 import * as BunHttpServer from "@effect/platform-bun/BunHttpServer"
-import { Array as Arr, Boolean as Bool, Data, Exit, Effect, FileSystem, Match, Option, Path, Ref, Schedule, Schema, Scope, Stream } from "effect"
+import { Array as Arr, Boolean as Bool, Context, Data, Exit, Layer, PubSub, Effect, FileSystem, Match, Option, Path, Ref, Schema, Scope, Stream } from "effect"
 import { Base64 } from "effect/encoding"
 import { HttpClient, HttpClientRequest, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
@@ -103,9 +103,15 @@ export interface Server {
    * Sends `signal` to the server alone and waits until it has exited: no stop of its group follows, so what it started
    * and did not end itself is still there to be seen. The next `restart` ends the rest and starts it again.
    */
-  readonly kill: (signal: "TERM" | "KILL") => Effect.Effect<void, ScenarioFailed>
+  readonly kill: (signal: "TERM" | "INT" | "KILL") => Effect.Effect<void, ScenarioFailed>
+  /** Waits for the running start's process to exit (its own exit event, not a look at the process table); none running answers at once. */
+  readonly exited: Effect.Effect<void>
   /** The scripted model's latest request bodies, oldest first: what the model was offered and sent. */
   readonly requests: Effect.Effect<ReadonlyArray<string>>
+  /** The server's port, its scripted model's and its refusing proxy's: each start's own (the run checks them distinct). */
+  readonly ports: { readonly server: number; readonly model: number; readonly proxy: number }
+  /** Every request that reached the refusing proxy (a provider's, which the scratch never lets out): none on a sound run. */
+  readonly proxied: Effect.Effect<ReadonlyArray<string>>
 }
 
 const Json = Schema.fromJsonString(Schema.Json)
@@ -134,10 +140,13 @@ export interface Places {
   readonly logins: string
   readonly acp: string
   readonly logs: string
+  /** The folder of the ledger store the start's plugins write: the root's own, or another start's to share its store. */
+  readonly store: string
 }
 
-export const placesOf = (path: Path.Path, root: string, evidence: string): Places => ({
+export const placesOf = (path: Path.Path, root: string, evidence: string, store: string = root): Places => ({
   root,
+  store,
   home: path.join(root, "home"),
   project: path.join(root, "project"),
   bin: path.join(root, "bin"),
@@ -155,7 +164,7 @@ const agyOptions = (knobs: Knobs, tree: string, bun: string): Record<string, Sch
 
 /** The ledger options of a start: the scratch store under its root, and the binary the knobs name. */
 const ledgerOf = (places: Places, knobs: Knobs) => ({
-  ...ledgerOptions(places.root, Match.value(knobs.ledger).pipe(Match.when("missing", () => MISSING_LEDGER_BINARY), Match.when("old", () => OLD_LEDGER_BINARY), Match.orElse(() => LEDGER_BINARY))),
+  ...ledgerOptions(places.store, Match.value(knobs.ledger).pipe(Match.when("missing", () => MISSING_LEDGER_BINARY), Match.when("old", () => OLD_LEDGER_BINARY), Match.orElse(() => LEDGER_BINARY))),
   ...Option.match(Option.fromUndefinedOr(knobs.ledgerJournal), { onNone: () => ({}), onSome: (ledgerJournal) => ({ ledgerJournal }) }),
 })
 
@@ -168,7 +177,8 @@ const overrides = (name: string, places: Places, knobs: Knobs, tree: string, bun
     // Leaf is the fake that approves with notes; the acknowledgment's command is the tree's launcher.
     Match.when("leaf", () => ({ leaf: `${tree}/opencode/scenarios/fake-leaf-notes.sh`, bun, launcher: `${tree}/opencode/cmd/leaf/open.ts`, intervalMs: 500 })),
     // The ledger's plugins write and read a scratch store, never the host's: the binary's own, or none with `missing`.
-    Match.when("orchestrate", () => ledgerOf(places, knobs)),
+    // The index trigger (mods/orchestrate/retention-index.ts `TRIGGER`): a scenario writes the entry it needs (kit.ts `publishIndex`).
+    Match.when("orchestrate", () => ({ ...ledgerOf(places, knobs), indexTrigger: true })),
     Match.when("status", () => ledgerOf(places, knobs)),
     Match.when("memory", () =>
       Bool.match(knobs.retention === true, { onTrue: () => ({
@@ -176,6 +186,8 @@ const overrides = (name: string, places: Places, knobs: Knobs, tree: string, bun
           retentionEveryMs: knobs.retentionEveryMs ?? RETENTION_EVERY_MS,
           retentionStartQuietMs: knobs.retentionStartQuietMs ?? 0,
           retentionTrees: knobs.retentionTrees ?? 1,
+          // The pass trigger (cmd/memory/retention.ts `TRIGGER`): a scenario fires the pass it needs (kit.ts `firePass`).
+          retentionTrigger: true,
           ...Option.match(Option.fromNullishOr(knobs.retentionDays), { onNone: () => ({}), onSome: (retentionDays) => ({ retentionDays }) }),
         }), onFalse: () => ({}) }),
     ),
@@ -222,7 +234,7 @@ const projectConfig = (modelPort: number) => {
 }
 
 /** The server's whole environment: no variable of the caller's reaches it. */
-const serverEnv = (places: Places, password: string, knobs: Knobs) => ({
+const serverEnv = (places: Places, password: string, knobs: Knobs, proxy: number) => ({
   HOME: places.home,
   XDG_CONFIG_HOME: `${places.home}/.config`,
   XDG_DATA_HOME: `${places.home}/.local/share`,
@@ -240,8 +252,8 @@ const serverEnv = (places: Places, password: string, knobs: Knobs) => ({
   // (mods/update/filestore/launcher.ts): the index builds in the scratch store and memory offers sessions_search and
   // sessions_read (scenarios/kept/recall.ts, recall-switch.ts).
   OPENCODE_FLAGS: Bool.match(knobs.sessionSearch, { onTrue: () => "sqlite_fts", onFalse: () => "" }),
-  HTTPS_PROXY: "http://127.0.0.1:9",
-  HTTP_PROXY: "http://127.0.0.1:9",
+  HTTPS_PROXY: `http://127.0.0.1:${proxy}`,
+  HTTP_PROXY: `http://127.0.0.1:${proxy}`,
   NO_PROXY: "127.0.0.1,localhost",
   GIT_CONFIG_GLOBAL: "/dev/null",
   GIT_CONFIG_NOSYSTEM: "1",
@@ -271,25 +283,56 @@ const model = (served: Ref.Ref<number>, bodies: Ref.Ref<ReadonlyArray<string>>) 
     return HttpServerResponse.text(chatResponse(body, `scn${count}`).join(""), { contentType: "text/event-stream" })
   }).pipe(Effect.orDie)
 
-/** Starts the scripted model in the run's scope; answers its port and the request bodies it was sent. */
+/** A loopback listener of its own on a free port, for the caller's scope. */
+export const listener = Layer.build(BunHttpServer.layer({ hostname: "127.0.0.1", port: 0 }))
+
+export const portOf = (server: { readonly address: Parameters<typeof HttpServer.formatAddress>[0] }) => Number(HttpServer.formatAddress(server.address).split(":").at(-1))
+
+/** Starts the scripted model on a listener of its own in the caller's scope; answers its port and the request bodies it was sent. */
 export const modelServer = Effect.gen(function* () {
   const served = yield* Ref.make(0)
   const bodies = yield* Ref.make<ReadonlyArray<string>>([])
-  yield* HttpServer.serveEffect(model(served, bodies))
-  const server = yield* HttpServer.HttpServer
-  return { port: Number(HttpServer.formatAddress(server.address).split(":").at(-1)), requests: Ref.get(bodies) }
+  const services = yield* listener
+  yield* HttpServer.serveEffect(model(served, bodies)).pipe(Effect.provideContext(services))
+  return { port: portOf(Context.get(services, HttpServer.HttpServer)), requests: Ref.get(bodies) }
 })
 
-/** A free loopback port (never 8240): a listener on port 0 tells it, and lets it go. */
-const freePort = (taken: number) =>
+/**
+ * The refusing proxy a start's HTTP_PROXY and HTTPS_PROXY name: it answers every request 403 (a CONNECT for HTTPS
+ * included) and keeps its first line, so a request that would have left for a provider is seen, never sent.
+ */
+export const refusingProxy = Effect.gen(function* () {
+  const seen = yield* Ref.make<ReadonlyArray<string>>([])
+  const services = yield* listener
+  const refuse = Effect.gen(function* () {
+    const request = yield* HttpServerRequest.HttpServerRequest
+    yield* Ref.update(seen, (kept) => [...kept, `${request.method} ${request.url}`])
+    return HttpServerResponse.text("refused by the scenario proxy", { status: 403 })
+  })
+  yield* HttpServer.serveEffect(refuse).pipe(Effect.provideContext(services))
+  return { port: portOf(Context.get(services, HttpServer.HttpServer)), seen: Ref.get(seen) }
+})
+
+/**
+ * A free loopback port (never 8240) no other start of this run holds: a listener on port 0 tells it, and lets it go;
+ * `ports` is the run's register of the ports its starts took, so two scenarios at once never share one.
+ */
+const freePort = (ports: Ref.Ref<ReadonlySet<number>>) =>
   Effect.scoped(
     Effect.gen(function* () {
-      const server = yield* HttpServer.HttpServer
-      const port = Number(HttpServer.formatAddress(server.address).split(":").at(-1))
-      if (port === 8240 || port === taken) return yield* new Stopped({ reason: `port ${port}` })
+      const server = Context.get(yield* listener, HttpServer.HttpServer)
+      const port = portOf(server)
+      const taken = yield* Ref.modify(ports, (held) => [held.has(port), new Set([...held, port])] as const)
+      if (port === 8240 || taken) return yield* new Stopped({ reason: `port ${port}` })
       return port
-    }).pipe(Effect.provide(BunHttpServer.layer({ hostname: "127.0.0.1", port: 0 }))),
-  ).pipe(Effect.retry({ times: 3 }))
+    }),
+  ).pipe(Effect.retry({ times: 10 }))
+
+/** Adds `port` to the run's register, failing when another start already holds it. */
+const register = (ports: Ref.Ref<ReadonlySet<number>>, port: number) =>
+  Effect.flatMap(Ref.modify(ports, (held) => [held.has(port), new Set([...held, port])] as const), (taken) =>
+    Effect.when(Effect.fail(new ScenarioFailed({ step: "port", reason: `port ${port} is held by another start of this run` })), Effect.succeed(taken)),
+  )
 
 /** Runs a command to its end; fails naming the step on a non-zero exit. */
 export const exec = (step: string, command: string, args: ReadonlyArray<string>, options: { readonly cwd: string; readonly env: Record<string, string> }) =>
@@ -328,7 +371,7 @@ const prepare = Effect.fn("scenarios.prepare")(function* (places: Places, built:
   yield* fs.copyFile(`${built.tree}/config/cli.json`, `${places.bin}/opencode.plugins/config/cli.json`)
   yield* fs.writeFileString(`${places.project}/opencode.json`, `${encodeJson(projectConfig(modelPort))}\n`)
   yield* fs.writeFileString(`${places.project}/README.md`, "# scratch project\n")
-  const env = serverEnv(places, "", DEFAULT_KNOBS)
+  const env = serverEnv(places, "", DEFAULT_KNOBS, 9)
   yield* exec("project", "git", ["init", "-q", "-b", "main"], { cwd: places.project, env })
   yield* exec("project", "git", ["add", "-A"], { cwd: places.project, env })
   yield* exec("project", "git", ["commit", "-qm", "init"], { cwd: places.project, env })
@@ -360,20 +403,23 @@ const readLogs = (places: Places) =>
   })
 
 /** Starts the build once and serves the scenarios; the run's scope stops it. */
-export const startServer = Effect.fn("scenarios.startServer")(function* (built: Built, places: Places, work: Option.Option<string>, skills: Skills) {
+export const startServer = Effect.fn("scenarios.startServer")(function* (built: Built, places: Places, work: Option.Option<string>, skills: Skills, ports: Ref.Ref<ReadonlySet<number>>, signal: Effect.Effect<void>) {
   const fs = yield* FileSystem.FileSystem
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
   const client = yield* HttpClient.HttpClient
   const outer = yield* Effect.scope
-  const scripted = yield* modelServer
+  const scripted = yield* modelServer.pipe(Effect.mapError(failed("model")))
   const modelPort = scripted.port
+  const proxy = yield* refusingProxy.pipe(Effect.mapError(failed("proxy")))
+  yield* register(ports, modelPort)
+  yield* register(ports, proxy.port)
   yield* prepare(places, built, modelPort, work, skills)
-  const port = yield* freePort(modelPort).pipe(Effect.mapError(failed("port")))
+  const port = yield* freePort(ports).pipe(Effect.mapError(failed("port")))
   const password = Base64.encode(`scratch-${port}-${modelPort}`)
   const auth = `Basic ${Base64.encode(`opencode:${password}`)}`
   const treeText = yield* fs.readFileString(`${built.tree}/config/opencode.json`).pipe(Effect.mapError(failed("tree config")))
   const knobsRef = yield* Ref.make(DEFAULT_KNOBS)
-  const live = yield* Ref.make<Option.Option<{ readonly scope: Scope.Closeable; readonly pid: number }>>(Option.none())
+  const live = yield* Ref.make<Option.Option<{ readonly scope: Scope.Closeable; readonly pid: number; readonly exited: Effect.Effect<void> }>>(Option.none())
   const starts = yield* Ref.make(0)
   const entries = yield* Ref.make(0)
 
@@ -389,17 +435,31 @@ export const startServer = Effect.fn("scenarios.startServer")(function* (built: 
       return text
     }).pipe(Effect.mapError(failed(`${method} ${route.split("?")[0]}`)))
 
-  /** Ready: the plugin list answers with every tree plugin settled (active or failed). */
-  const ready = (want: number, directory: string) =>
-    request("GET", "/api/plugin", Option.none(), directory).pipe(
-      Effect.flatMap((text) => Schema.decodeUnknownEffect(Plugins)(text).pipe(Effect.mapError(failed("plugins")))),
-      Effect.filterOrFail(
-        (plugins) => plugins.data.filter((each) => each.id.startsWith("dotfiles-opencode.")).length >= want && plugins.data.every((each) => ["active", "failed"].includes(each.state.status)),
-        () => new ScenarioFailed({ step: "ready", reason: "plugins still loading" }),
-      ),
-      Effect.retry({ schedule: Schedule.spaced("300 millis"), times: 400 }),
-      Effect.timeoutOrElse({ duration: "120 seconds", orElse: () => Effect.fail(new ScenarioFailed({ step: "ready", reason: "the server did not answer within 120 s" })) }),
-    )
+  /**
+   * Ready: the plugin list answers with every tree plugin settled (active or failed). It is asked on each sign of the
+   * start's progress, a line of its output or a file written in its home (its log among them), never on a timer.
+   */
+  const ready = (want: number, directory: string, progress: PubSub.PubSub<true>) =>
+    Effect.gen(function* () {
+      const moved = yield* PubSub.subscribe(progress)
+      const settled = request("GET", "/api/plugin", Option.none(), directory).pipe(
+        Effect.flatMap((text) => Schema.decodeUnknownEffect(Plugins)(text).pipe(Effect.mapError(failed("plugins")))),
+        Effect.map((plugins) => plugins.data.filter((each) => each.id.startsWith("dotfiles-opencode.")).length >= want && plugins.data.every((each) => ["active", "failed"].includes(each.state.status))),
+        Effect.orElseSucceed(() => false),
+      )
+      const loop: Effect.Effect<void> = Effect.flatMap(settled, (done) => Effect.suspend(() => Bool.match(done, { onTrue: () => Effect.void, onFalse: () => PubSub.take(moved).pipe(Effect.andThen(loop)) })))
+      yield* loop.pipe(Effect.timeoutOrElse({ duration: "120 seconds", orElse: () => Effect.fail(new ScenarioFailed({ step: "ready", reason: "the server did not answer within 120 s" })) }))
+    }).pipe(Effect.scoped)
+
+  /**
+   * The server's event stream (`/api/event`), each chunk a signal: what a scenario's `until` wakes on to read again,
+   * in place of a timer. It ends with the start's scope.
+   */
+  const events = Effect.gen(function* () {
+    const ask = HttpClientRequest.get(`http://127.0.0.1:${port}/api/event`).pipe(HttpClientRequest.setHeaders({ authorization: auth, "x-opencode-directory": encodeURIComponent(places.project), accept: "text/event-stream" }))
+    const response = yield* client.execute(ask)
+    yield* response.stream.pipe(Stream.runForEach(() => signal))
+  }).pipe(Effect.ignore)
 
   const start = (knobs: Knobs) =>
     Effect.gen(function* () {
@@ -410,17 +470,25 @@ export const startServer = Effect.fn("scenarios.startServer")(function* (built: 
       const scope = yield* Scope.fork(outer)
       const command = ChildProcess.make(`${places.bin}/opencode`, ["serve", "--hostname", "127.0.0.1", "--port", String(port)], {
         cwd: residentOf(places, knobs),
-        env: serverEnv(places, password, knobs),
+        env: serverEnv(places, password, knobs, proxy.port),
         extendEnv: false,
         stdin: "ignore",
         forceKillAfter: "5 seconds",
       })
+      const progress = yield* PubSub.sliding<true>(1)
+      const moved = PubSub.publish(progress, true).pipe(Effect.andThen(signal))
+      yield* fs.makeDirectory(places.home, { recursive: true }).pipe(Effect.ignore)
+      yield* fs.watch(places.home, { recursive: true }).pipe(Stream.runForEach(() => moved), Effect.ignore, Effect.forkIn(scope))
       const handle = yield* spawner.spawn(command).pipe(Scope.provide(scope), Effect.mapError(failed("serve")))
-      yield* handle.all.pipe(Stream.run(fs.sink(`${places.logs}/server-${n}.log`)), Effect.ignore, Effect.forkIn(scope))
-      yield* Ref.set(live, Option.some({ scope, pid: handle.pid }))
+      yield* handle.all.pipe(Stream.tap(() => moved), Stream.run(fs.sink(`${places.logs}/server-${n}.log`)), Effect.ignore, Effect.forkIn(scope))
+      // The process's exit, awaited once and shared: a stop or a kill waits on it instead of looking again and again.
+      const exited = yield* Effect.cached(Effect.ignore(handle.exitCode))
+      yield* Effect.forkIn(exited, scope)
+      yield* Ref.set(live, Option.some({ scope, pid: handle.pid, exited }))
       yield* Ref.set(knobsRef, knobs)
       yield* Ref.set(entries, written.entries)
-      yield* ready(written.entries - 1, residentOf(places, knobs))
+      yield* ready(written.entries - 1, residentOf(places, knobs), progress)
+      yield* events.pipe(Effect.forkIn(scope))
     })
 
   /** SIGTERM to the server alone, as a service stop sends; its group goes when the scope closes. */
@@ -429,11 +497,7 @@ export const startServer = Effect.fn("scenarios.startServer")(function* (built: 
     yield* Effect.forEach(Option.toArray(current), (each) =>
       Effect.gen(function* () {
         yield* exec("stop", "/bin/kill", ["-TERM", String(each.pid)], { cwd: places.root, env: {} }).pipe(Effect.ignore)
-        yield* exec("stop", "/bin/kill", ["-0", String(each.pid)], { cwd: places.root, env: {} }).pipe(
-          Effect.flip,
-          Effect.retry({ schedule: Schedule.spaced("200 millis"), times: 50 }),
-          Effect.ignore,
-        )
+        yield* each.exited.pipe(Effect.timeoutOption("10 seconds"))
         yield* Scope.close(each.scope, Exit.void)
       }), { discard: true })
   })
@@ -442,7 +506,7 @@ export const startServer = Effect.fn("scenarios.startServer")(function* (built: 
   const server: Server = {
     project: places.project,
     home: places.home,
-    ledgerDir: places.root,
+    ledgerDir: places.store,
     tree: built.tree,
     entries: yield* Ref.get(entries),
     logs: readLogs(places).pipe(Effect.provideService(FileSystem.FileSystem, fs)),
@@ -458,12 +522,15 @@ export const startServer = Effect.fn("scenarios.startServer")(function* (built: 
         const current = yield* Ref.get(live)
         yield* Effect.forEach(Option.toArray(current), (each) =>
           exec("kill", "/bin/kill", [`-${signal}`, String(each.pid)], { cwd: places.root, env: {} }).pipe(
-            Effect.andThen(exec("kill", "/bin/kill", ["-0", String(each.pid)], { cwd: places.root, env: {} }).pipe(Effect.flip, Effect.retry({ schedule: Schedule.spaced("100 millis"), times: 200 }))),
+            Effect.andThen(each.exited.pipe(Effect.timeoutOrElse({ duration: "20 seconds", orElse: () => Effect.fail("still running") }))),
             Effect.asVoid,
             Effect.mapError(() => new ScenarioFailed({ step: "kill", reason: `the server ${each.pid} did not exit on SIG${signal}` })),
           ), { discard: true })
       }).pipe(Effect.provideService(FileSystem.FileSystem, fs), Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)),
+    exited: Effect.flatMap(Ref.get(live), (current) => Option.match(current, { onNone: () => Effect.void, onSome: (each) => each.exited })),
     requests: scripted.requests,
+    ports: { server: port, model: modelPort, proxy: proxy.port },
+    proxied: proxy.seen,
   }
   return server
 })
