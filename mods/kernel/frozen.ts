@@ -22,7 +22,7 @@
 // (`describe`); the request hook knows the session and sees that text. So
 // `describe` keeps the tools each text it wrote names, by the text, and
 // `offer` reads them back from the text the request carries.
-import { Effect, Option, Schema, Semaphore } from "effect"
+import { Array as Arr, Effect, Hash, Option, Order, Schema, Semaphore } from "effect"
 import type { Json } from "./frame.ts"
 import { firstSentence } from "./summary.ts"
 import { pathOf, reachable, type Reached } from "./tools.ts"
@@ -45,6 +45,7 @@ export const Frozen = Schema.Struct({
   description: Schema.String,
   names: Schema.Array(Schema.String),
   direct: Schema.optional(Schema.Array(Schema.String)),
+  told: Schema.optional(Schema.Array(Schema.Struct({ text: Schema.String, at: Schema.Number, anchor: Schema.String }))),
 })
 export interface Frozen extends Schema.Schema.Type<typeof Frozen> {}
 
@@ -53,6 +54,69 @@ export interface Store {
   readonly get: (key: string) => Effect.Effect<unknown>
   readonly set: (key: string, value: Json) => Effect.Effect<void>
   readonly remove: (key: string) => Effect.Effect<void>
+}
+
+/**
+ * A notice a session was told, and where it sits in its requests: just before the message whose fingerprint is
+ * `anchor`, found nearest to index `at` (-1 while no request has placed it yet). Kept in the session's entry, so a
+ * restart or an install finds it: every request after the first that carried it carries the same text at the same
+ * place, as any delivered message, and none is ever made for it.
+ */
+export interface Told {
+  readonly text: string
+  readonly at: number
+  readonly anchor: string
+}
+
+/** The most notices a session keeps: older ones drop out of its requests. */
+export const TOLD = 16
+
+/** A request's message, as far as placing a notice reads it. */
+export interface Sent {
+  readonly role: string
+  readonly content: unknown
+}
+
+const encodeContent = Schema.encodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
+
+/** A message's fingerprint (its role and content, hashed), so a later request finds the same message. */
+export const fingerprint = (message: Sent): string => {
+  const text = `${message.role}\u0000${Option.getOrElse(encodeContent(message.content), () => "")}`
+  return `${(Hash.string(text) >>> 0).toString(16)}.${text.length.toString(36)}`
+}
+
+/**
+ * Where `told` sits in a request of `messages`: the index of its anchor nearest to where it sat; else (a new notice,
+ * or a compaction rewrote the history) just before the newest user message, which the request was made for, so the
+ * notice is never the newest message and never makes a request of its own. None while the request has no user message.
+ */
+export const placeIn = (messages: ReadonlyArray<Sent>, told: Told): Option.Option<Told> =>
+  Option.orElse(
+    Option.map(
+      Arr.head(
+        Arr.sort(
+          messages.flatMap((message, index) => Arr.filter([index], () => fingerprint(message) === told.anchor)),
+          Order.mapInput(Order.Number, (index: number) => Math.abs(index - told.at)),
+        ),
+      ),
+      (at): Told => ({ ...told, at }),
+    ),
+    () =>
+      Option.flatMap(Arr.findLastIndex(messages, (message) => message.role === "user"), (at) =>
+        Option.map(Arr.get(messages, at), (newest): Told => ({ ...told, at, anchor: fingerprint(newest) })),
+      ),
+  )
+
+/** `messages` with each placed notice inserted as a user message before its anchor, in the order they were told. */
+export const withNotices = <M extends Sent>(messages: ReadonlyArray<M>, notices: ReadonlyArray<Told>, make: (text: string) => M): Array<M> => {
+  const out = [...messages]
+  // From the back, so an insertion never moves an anchor still to place; ties keep the order they were told.
+  const placed = Arr.sort(
+    notices.flatMap((told, order) => Arr.filter([{ told, order }], () => told.at >= 0 && told.at < messages.length)),
+    Order.mapInput(Order.flip(Order.Tuple([Order.Number, Order.Number])), (item: { readonly told: Told; readonly order: number }) => [item.told.at, item.order] as const),
+  )
+  for (const { told } of placed) out.splice(told.at, 0, make(told.text))
+  return out
 }
 
 /** A tool as a change names it: its name and first sentence. */
@@ -76,6 +140,8 @@ export interface Offer {
   readonly description: string
   readonly change?: Change
   readonly direct?: ReadonlyArray<string>
+  /** The notices this request carries, each placed (`at`) in its messages; empty when it passed none. */
+  readonly notices: ReadonlyArray<Told>
 }
 
 /** The words that tell a session its tools changed while its list stayed as it was. */
@@ -89,6 +155,7 @@ export const notice = (change: Change): string =>
   ].join("\n")
 
 const decodeFrozen = Schema.decodeUnknownOption(Frozen)
+const encodeFrozen = Schema.encodeSync(Frozen)
 const byName = (left: string, right: string) => (left < right ? -1 : left > right ? 1 : 0)
 
 /**
@@ -104,25 +171,13 @@ export const make = (write: (tools: ReadonlyArray<Reached>) => string, stamp: st
     /** The entries read or written, so a request reads storage once per session. */
     const sessions = new Map<string, Frozen>()
 
-    const load = (session: string): Effect.Effect<Frozen | undefined> => {
-      const known = sessions.get(session)
-      if (known !== undefined) return Effect.succeed(known)
-      return store.get(FROZEN_PREFIX + session).pipe(
-        Effect.map((value) => Option.getOrUndefined(decodeFrozen(value))),
-        Effect.catchCause(() => Effect.succeed(undefined)),
-      )
-    }
+    const load = (session: string): Effect.Effect<Option.Option<Frozen>> =>
+      Option.match(Option.fromUndefinedOr(sessions.get(session)), {
+        onSome: (known) => Effect.succeedSome(known),
+        onNone: () => store.get(FROZEN_PREFIX + session).pipe(Effect.map(decodeFrozen), Effect.catchCause(() => Effect.succeedNone)),
+      })
     const save = (session: string, frozen: Frozen) =>
-      Effect.sync(() => void sessions.set(session, frozen)).pipe(
-        Effect.andThen(
-          store.set(FROZEN_PREFIX + session, {
-            stamp: frozen.stamp,
-            description: frozen.description,
-            names: [...frozen.names],
-            ...(frozen.direct === undefined ? {} : { direct: [...frozen.direct] }),
-          }),
-        ),
-      )
+      Effect.sync(() => void sessions.set(session, frozen)).pipe(Effect.andThen(store.set(FROZEN_PREFIX + session, encodeFrozen(frozen))))
 
     /** The runtime's `describe`: the live description, remembered with the tools it names. */
     const describe = (tools: ReadonlyArray<Reached>): string => {
@@ -148,29 +203,45 @@ export const make = (write: (tools: ReadonlyArray<Reached>) => string, stamp: st
      * those of them, so a tool that joins mid-session stays off the
      * definitions (a cell still reaches it, and the change tells of it).
      */
-    const offer = (session: string, live: string, offered?: ReadonlyArray<string>): Effect.Effect<Offer> =>
+    const offer = (session: string, live: string, offered?: ReadonlyArray<string>, messages?: ReadonlyArray<Sent>): Effect.Effect<Offer> =>
       lock.withPermits(1)(
         Effect.gen(function* () {
-          const tools = described.get(live)
-          const frozen = yield* load(session)
-          const current = frozen?.stamp === stamp ? frozen : undefined
+          const tools = Option.fromUndefinedOr(described.get(live))
+          const current = Option.filter(yield* load(session), (frozen) => frozen.stamp === stamp)
+          const carried = Option.fromUndefinedOr(offered)
           /** The direct tools this request keeps: those it carries that the session froze, or all of them when it freezes now. */
-          const keep = (kept: ReadonlyArray<string> | undefined) =>
-            offered === undefined ? {} : { direct: kept === undefined ? [...offered] : offered.filter((name) => kept.includes(name)) }
-          if (tools === undefined) return { description: current?.description ?? live, ...keep(current === undefined ? undefined : (current.direct ?? [])) }
-          const names = tools.map((tool) => tool.name)
-          if (current === undefined) {
-            yield* save(session, { stamp, description: live, names, ...(offered === undefined ? {} : { direct: [...offered] }) })
-            return { description: live, ...keep(undefined) }
+          const keep = (kept: Option.Option<ReadonlyArray<string>>) =>
+            Option.match(carried, {
+              onNone: () => ({}),
+              onSome: (list) => ({ direct: Option.match(kept, { onNone: () => [...list], onSome: (frozen) => list.filter((name) => frozen.includes(name)) }) }),
+            })
+          if (Option.isNone(current)) {
+            yield* Option.match(tools, {
+              onNone: () => Effect.void,
+              onSome: (list) => save(session, { stamp, description: live, names: list.map((tool) => tool.name), ...keep(Option.none()) }),
+            })
+            return { description: live, notices: [], ...keep(Option.none()) }
           }
-          const direct = keep(current.direct ?? [])
-          const told = new Set(current.names)
+          const entry = current.value
+          const names = Option.match(tools, { onNone: () => entry.names, onSome: (list) => list.map((tool) => tool.name) })
+          const told = new Set(entry.names)
           const now = new Set(names)
-          const added = tools.filter((tool) => !told.has(tool.name))
-          const removed = current.names.filter((name) => !now.has(name))
-          if (added.length === 0 && removed.length === 0) return { description: current.description, ...direct }
-          yield* save(session, { ...current, names })
-          return { description: current.description, change: { added, removed }, ...direct }
+          const added = Option.getOrElse(tools, (): ReadonlyArray<Named> => []).filter((tool) => !told.has(tool.name))
+          const removed = entry.names.filter((name) => !now.has(name))
+          const change = Option.liftPredicate({ added, removed }, (each: Change) => each.added.length > 0 || each.removed.length > 0)
+          const was = Option.getOrElse(Option.fromUndefinedOr(entry.told), (): ReadonlyArray<Told> => [])
+          const before = [...was, ...Option.toArray(Option.map(change, (each): Told => ({ text: notice(each), at: -1, anchor: "" })))].slice(-TOLD)
+          const sent = Option.fromUndefinedOr(messages)
+          const placed = Option.match(sent, { onNone: () => before, onSome: (list) => before.map((item) => Option.getOrElse(placeIn(list, item), () => item)) })
+          // Stored when a notice is new or moved to another message; a request that finds every one where it was writes nothing.
+          const moved = placed.some((item, index) => !Option.exists(Arr.get(was, index), (earlier) => earlier.anchor === item.anchor))
+          if (Option.isSome(change) || moved) yield* save(session, { ...entry, names, told: placed })
+          return {
+            description: entry.description,
+            ...Option.match(change, { onNone: () => ({}), onSome: (each) => ({ change: each }) }),
+            notices: Option.match(sent, { onNone: () => [], onSome: () => placed.filter((item) => item.at >= 0) }),
+            ...keep(Option.some(Option.getOrElse(Option.fromUndefinedOr(entry.direct), (): ReadonlyArray<string> => []))),
+          }
         }),
       )
 
