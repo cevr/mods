@@ -190,7 +190,7 @@ export const spoolOf = (m: Machine) =>
         Effect.sync(() =>
           Match.value(each.kind).pipe(
             Match.when("review", () => m.reviews.delete(each.id)),
-            Match.orElse(() => [m.plans.delete(each.id), m.series.delete(each.id)]),
+            Match.orElse(() => [m.plans.delete(each.id), m.series.delete(each.id)].some((removed) => removed)),
           ),
         ),
       changes: Stream.fromPubSub(m.changed),

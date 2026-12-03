@@ -5,7 +5,7 @@
 // outbound request goes to a proxy on a closed port. Two plugins stay out of the copy: `update`, which asks the
 // owner's service on :8240, and `digest`, which reads the host's tailnet.
 import * as BunHttpServer from "@effect/platform-bun/BunHttpServer"
-import { Array as Arr, Data, Exit, Effect, FileSystem, Match, Option, Path, Ref, Schedule, Schema, Scope, Stream } from "effect"
+import { Array as Arr, Boolean as Bool, Data, Exit, Effect, FileSystem, Match, Option, Path, Ref, Schedule, Schema, Scope, Stream } from "effect"
 import { Base64 } from "effect/encoding"
 import { HttpClient, HttpClientRequest, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
@@ -28,12 +28,14 @@ export interface Knobs {
   readonly usage?: "reads" | "fails" | "hangs"
   /** The one login's label (`main` when not given): a login another label names has never been read. */
   readonly label?: string
+  /** The fork's session search (`sqlite_fts`) and memory's sessions_search and sessions_read: on, as SESSION_SEARCH ships. */
+  readonly sessionSearch: boolean
 }
 
 /** The state of the one agy login a start writes. */
 export type Login = "signed-in" | "signed-out" | "none"
 
-export const DEFAULT_KNOBS: Knobs = { agy: "fake", login: "signed-in" }
+export const DEFAULT_KNOBS: Knobs = { agy: "fake", login: "signed-in", sessionSearch: true }
 
 /** The scripted model's id as an Opus, served under the `anthropic` provider: a verifier's model here. */
 export const SIM_OPUS = "claude-opus-sim"
@@ -173,6 +175,10 @@ const serverEnv = (places: Places, password: string, knobs: Knobs) => ({
   OPENCODE_DISABLE_AUTOUPDATE: "1",
   OPENCODE_DISABLE_LSP_DOWNLOAD: "1",
   OPENCODE_DISABLE_FREE_MODELS: "1",
+  // Session search on unless a knob turns it off, as the owner's hosts run it with SESSION_SEARCH
+  // (mods/update/filestore/launcher.ts): the index builds in the scratch store and memory offers sessions_search and
+  // sessions_read (scenarios/kept/recall.ts, recall-switch.ts).
+  OPENCODE_FLAGS: Bool.match(knobs.sessionSearch, { onTrue: () => "sqlite_fts", onFalse: () => "" }),
   HTTPS_PROXY: "http://127.0.0.1:9",
   HTTP_PROXY: "http://127.0.0.1:9",
   NO_PROXY: "127.0.0.1,localhost",

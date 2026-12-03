@@ -1,6 +1,9 @@
 // What a land's merge check selects (scripts/merge-check.ts), on a small repository written out here.
 import { expect, test } from "bun:test"
-import { affected, mergeLegs, type Repo } from "./merge-check.ts"
+import { Effect } from "effect"
+import { it } from "effect-bun-test"
+import { affected, mergeLegs, owedAccepts, type Repo } from "./merge-check.ts"
+import * as Reach from "./reach.ts"
 
 const repo: Repo = {
   packages: [
@@ -27,6 +30,8 @@ const repo: Repo = {
       "scripts/daily.test.ts": ["all"],
       "scripts/verify-docs-reader.test.ts": [".claude/skills/**"],
     })[test] ?? [],
+  accepts: [],
+  reaches: () => new Set(),
 }
 
 const tools = { bun: "bun", oxlint: "oxlint", typecheck: (projects: ReadonlyArray<string>) => ["check", ...projects], projects: [".", "decider", "mods/orchestrate", "cmd/orchestrate", "mods/prime", "sim"], exists: () => true }
@@ -88,6 +93,8 @@ test("the pool panel land (4690871f..dd97f197) selects mods/status, its direct d
       "scripts/daily.test.ts",
     ],
     reads: (test) => ({ "mods/status/rows.test.ts": ["all"], "scripts/daily.test.ts": ["all"], "mods/pool/fleet.test.ts": ["all"] })[test] ?? [],
+    accepts: [],
+    reaches: () => new Set(),
   }
   const changed = [
     "AGENTS.md",
@@ -119,6 +126,36 @@ test("the pool panel land (4690871f..dd97f197) selects mods/status, its direct d
   expect(legs.find((leg) => leg.name === "types")?.argv).toEqual(["check", ".", "mods/status", "cmd/status", "cmd/pool", "cmd/orchestrate", "sim", "--no-pretty"])
   expect(legs.find((leg) => leg.name === "tests")?.note).toEndWith("; accept owes tests/pool-fleet.test.ts")
 })
+
+test("a new plain-Bun command (the leaf land, cmd/leaf/open.ts in mods/update/trees.ts COMMANDS) owes the acceptance test whose imports reach it", () => {
+  // tests/cli-tree.test.ts runs every COMMANDS entry from this checkout; the land that added cmd/leaf/open.ts never named it.
+  const commands: Repo = {
+    ...repo,
+    packages: [...repo.packages, { dir: "mods/update", name: "@dotfiles/opencode-update", deps: [] }, { dir: "cmd/leaf", name: "@dotfiles/opencode-cmd-leaf", deps: [] }],
+    accepts: ["tests/cli-tree.test.ts", "tests/leaf-review.test.ts", "tests/primaries.test.ts"],
+    reaches: (test) =>
+      new Set(
+        ({
+          "tests/cli-tree.test.ts": ["tests/cli-tree.test.ts", "tests/cli-tree/run.ts", "mods/update/trees.ts"],
+          "tests/leaf-review.test.ts": ["tests/leaf-review.test.ts", "scenarios/leaf-review.ts"],
+          "tests/primaries.test.ts": ["tests/primaries.test.ts", "mods/orchestrate/primary.ts"],
+        })[test] ?? [],
+      ),
+  }
+  const legs = mergeLegs("base", ["cmd/leaf/open.ts", "cmd/leaf/server.ts", "mods/update/trees.ts", "tests/leaf-review.test.ts"], commands, tools)
+  expect(legs.find((leg) => leg.name === "tests")?.note).toEndWith("; accept owes tests/cli-tree.test.ts tests/leaf-review.test.ts")
+  // An acceptance test whose imports reach no changed file is not owed.
+  expect(legs.find((leg) => leg.name === "tests")?.note).not.toContain("tests/primaries.test.ts")
+})
+
+it.effect("on this repository, a new COMMANDS entry owes tests/cli-tree.test.ts, and a change it does not import does not", () =>
+  Effect.gen(function* () {
+    const workspace = yield* Effect.promise(() => Reach.load())
+    const known = new Set(workspace.files)
+    const here: Repo = { ...repo, accepts: Reach.acceptanceTests(workspace), reaches: (accept) => Reach.importReach(workspace, accept, known) }
+    expect(owedAccepts(here, ["cmd/leaf/open.ts", "mods/update/trees.ts"])).toContain("tests/cli-tree.test.ts")
+    expect(owedAccepts(here, ["mods/leaf/model.ts"])).not.toContain("tests/cli-tree.test.ts")
+  }))
 
 test("effect-debt.json alone runs the debt ratchet and nothing else", () => {
   expect(mergeLegs("base", ["effect-debt.json"], repo, tools).map((leg) => [leg.name, leg.argv[0]])).toEqual([["lint", "true"], ["debt", "bun"], ["types", "true"], ["tests", "true"]])

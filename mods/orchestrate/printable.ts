@@ -1,5 +1,5 @@
 import { Array as Arr, Brand, Cause, Option, Predicate, Result, Schema } from "effect"
-import { isRandom, KNOWN, REDACTED, RUN_MIN, TOKEN_RUN } from "@dotfiles/opencode-digest/redact"
+import { isRandom, KNOWN, REDACTED, RUN_MIN, TOKEN_RUN } from "@dotfiles/decider/redact"
 
 /** A text safe to print: every secret shape in it replaced, whole, before any cut. Only `printable` makes one. */
 export type Printable = string & Brand.Brand<"Printable">

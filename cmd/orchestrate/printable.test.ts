@@ -177,7 +177,7 @@ describe("the record's modules", () => {
   onTexts("redact only through printable: no second layer, no text redacted and then cut", (textOf) => {
     const others = MODULES.filter((file) => file !== "mods/orchestrate/printable.ts")
     expect(Arr.filter(others, (file) => textOf(file).includes("redact("))).toEqual([])
-    expect(Arr.filter(others, (file) => textOf(file).includes("opencode-digest/redact"))).toEqual([])
+    expect(Arr.filter(others, (file) => textOf(file).includes("decider/redact"))).toEqual([])
   })
 
   onTexts("log and print nothing but a printable text: the CLI's two prints are its run's printable output", (textOf) => {

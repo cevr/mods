@@ -1,0 +1,624 @@
+// Recall: an agent reads its own and its family's past turns verbatim, through the fork's session search and read
+// tools (the `sqlite_fts` flag), renamed sessions_search and sessions_read and narrowed here. Three rules, all pure:
+//
+// - Who may read what (`access`): a root reads itself, its descendants and any session of its project, and every
+//   project's only when it asks (`in: "all"`); a subagent (any session with a parent) reads itself and its
+//   descendants only. Anything else is refused with words that send it to its orchestrator, who may read it.
+// - What a read shows (`shapeRead`, `shapeSearch`): every turn and snippet names its reference,
+//   `<host>:ses_…/msg_…`; a tool's full input and output only inside the caller's own family (`fullFor`); another
+//   session's system messages never; an auth or pool tool's call, and a call or shell turn that reads a .env file or
+//   an auth store, shows its name and never its output; every string passes the known secret shapes
+//   (@dotfiles/decider/redact), and a run of a cut secret beside an ellipsis goes too.
+// - How much: an answer is at most CAP_BYTES of JSON; a read over it drops the turns farthest from its anchor and
+//   says where to read on (`older`, `newer`), a search drops its last results, and a string still too long is cut.
+//
+// The fork owns the index and what it holds (titles, user and assistant text and compaction summaries today; tool
+// calls may join): nothing here assumes which parts are indexed. No SQL reaches the session store from here.
+import { Array as Arr, Boolean as Bool, Data, Match, Option, Predicate, Schema } from "effect"
+import { REDACTED, redact } from "@dotfiles/decider/redact"
+import { toolInput } from "@dotfiles/decider/tool-input"
+
+export const SESSIONS_SEARCH = "sessions_search"
+export const SESSIONS_READ = "sessions_read"
+
+/** The most bytes of JSON one answer carries. */
+export const CAP_BYTES = 32 * 1024
+
+/** The shortest a string is cut to while an answer is over the cap. */
+const MIN_CUT = 64
+
+// ---------------------------------------------------------------------------------------------------------------
+// Who may read what
+
+/** A session as the scope rule reads it. */
+export interface SessionNode {
+  readonly id: string
+  readonly parentID: Option.Option<string>
+  readonly projectID: string
+}
+
+/** The scope rule's answer for one target: read, as family or not, or refused with the words the caller reads. */
+export type Grant = Data.TaggedEnum<{
+  Granted: { readonly family: boolean }
+  Refused: { readonly reason: string }
+}>
+export const Grant = Data.taggedEnum<Grant>()
+
+/** Whether a session has a parent: a subagent. */
+export const isChild = (node: SessionNode): boolean => Option.isSome(node.parentID)
+
+/** The words a subagent reads when it asks for a session outside its own subtree. */
+export const outsideSubtree = (target: string): string =>
+  `${target} is outside your own session and its subagents, the only sessions a subagent may read. Give its id or reference to your orchestrator (ask_orchestrator, or your hand-back) and ask it for the excerpt you need.`
+
+/** The words a root reads when it asks for a session of another project without asking for all. */
+export const otherProject = (target: string): string =>
+  `${target} is in another project. Pass in: "all" (sessions_search) or all: true (sessions_read) to read sessions of every project.`
+
+/**
+ * Whether `caller` may read the first session of `chain` (the target, then its ancestors up to its root, as far
+ * as they read). Family: the caller is the target or one of its ancestors.
+ */
+export const access = (caller: SessionNode, chain: ReadonlyArray<SessionNode>, all: boolean): Grant =>
+  Option.match(Arr.head(chain), {
+    onNone: () => Grant.Refused({ reason: "That session could not be read." }),
+    onSome: (target) => {
+      if (chain.some((node) => node.id === caller.id)) return Grant.Granted({ family: true })
+      if (isChild(caller)) return Grant.Refused({ reason: outsideSubtree(target.id) })
+      if (all || target.projectID === caller.projectID) return Grant.Granted({ family: false })
+      return Grant.Refused({ reason: otherProject(target.id) })
+    },
+  })
+
+/** Whether a grant lets the caller read. */
+export const granted = (grant: Grant): boolean => Grant.$is("Granted")(grant)
+
+/** Whether a read shows full tool input and output: asked for, and the target in the caller's own family. */
+export const fullFor = (grant: Grant, asked: boolean): boolean => asked && Grant.$is("Granted")(grant) && grant.family
+
+// ---------------------------------------------------------------------------------------------------------------
+// The tools' inputs
+
+const Within = Schema.String.annotate({
+  description:
+    'Which sessions: "self" (your own), "family" (yours and your subagents\'), "project" (this project\'s, a root only), "all" (every project\'s, a root only), or one session id. Default "self" for a subagent, "project" for a root.',
+})
+
+export const SearchInput = toolInput(
+  Schema.Struct({
+    query: Schema.optional(Schema.String).annotate({
+      description: 'Distinctive words, names, numbers or a "quoted phrase". Omit to list sessions, newest first.',
+    }),
+    in: Schema.optional(Within),
+    directory: Schema.optional(Schema.String).annotate({ description: "Only sessions in this directory or below it." }),
+    subagents: Schema.optional(Schema.Boolean).annotate({ description: "When listing, include subagent sessions (default false)." }),
+    limit: Schema.optional(Schema.Int).annotate({ description: "Most sessions: default 5 when searching (at most 20), 20 when listing (at most 100)." }),
+    offset: Schema.optional(Schema.Int).annotate({ description: "When listing, skip this many sessions (the answer's next)." }),
+  }),
+)
+export type SearchInput = typeof SearchInput.Type
+
+export const ReadInput = toolInput(
+  Schema.Struct({
+    ref: Schema.optional(Schema.String).annotate({ description: "A reference from sessions_search or a read, <host>:ses_…/msg_…: reads around that turn." }),
+    sessionID: Schema.optional(Schema.String).annotate({ description: "The session to read; default your own." }),
+    messageID: Schema.optional(Schema.String).annotate({ description: "Anchor turn, from a search or a cursor (older, newer)." }),
+    direction: Schema.optional(Schema.Literals(["around", "before", "after"])).annotate({
+      description: 'Relative to the anchor (default "around"). To read on, pass older with "before" or newer with "after".',
+    }),
+    limit: Schema.optional(Schema.Int).annotate({ description: "Turns: default 7, at most 50." }),
+    full: Schema.optional(Schema.Boolean).annotate({ description: "Each tool call's full input and output: your own session and your subagents' only." }),
+    all: Schema.optional(Schema.Boolean).annotate({ description: "A root only: read a session of another project." }),
+  }),
+)
+export type ReadInput = typeof ReadInput.Type
+
+/** The sentence in sessions_read's description that tells a session its earlier turns are one call away. */
+export const SCENT =
+  "Your own earlier turns, those before a compaction included, are one call away: sessions_read() with no arguments reads the turns just before your last checkpoint, verbatim."
+
+export const SEARCH_DESCRIPTION = [
+  "Search past sessions' turns, verbatim: titles, what the user and the assistant said, compaction summaries (and whatever else the host indexes). With query: the best-matching sessions, each with up to 3 snippets, each naming its turn as <host>:ses_…/msg_…; without: a list of sessions, newest first.",
+  'A subagent searches its own session and its subagents\'; a root also its project\'s, and every project\'s with in: "all". Read a hit with sessions_read({ ref }).',
+].join("\n\n")
+
+export const READ_DESCRIPTION = [
+  SCENT,
+  "Reads turns of a session verbatim: around a ref or messageID, before or after it, or the newest. Tool calls are one-line summaries unless full. Each turn names its reference; older and newer are the cursors to read on. A subagent reads its own session and its subagents'; a root also its project's.",
+].join("\n\n")
+
+/** The one line a session reads after a compaction (memory's status note). */
+export const CHECKPOINT_NOTE = `[memory] ${SCENT}`
+export const CHECKPOINT_DESCRIPTION = "memory: your turns before the checkpoint"
+
+// ---------------------------------------------------------------------------------------------------------------
+// The search plan
+
+/** Which sessions a search covers, as the fork's search takes it, and whether hits outside the family are dropped. */
+export type Plan = Data.TaggedEnum<{
+  Session: { readonly sessionID: string }
+  Project: { readonly familyOnly: boolean }
+  All: {}
+  Refused: { readonly reason: string }
+}>
+export const Plan = Data.taggedEnum<Plan>()
+
+const SESSION_ID = /^ses_[A-Za-z0-9]+$/
+
+/** Whether text is a session id (`ses_…`). */
+export const isSessionID = (text: string): boolean => SESSION_ID.test(text)
+
+/** What a search with `within` covers for `caller`; a session id is checked against the scope rule by its caller. */
+export const searchPlan = (caller: SessionNode, within: Option.Option<string>): Plan =>
+  Match.value(Option.getOrElse(within, () => Option.match(caller.parentID, { onNone: () => "project", onSome: () => "self" }))).pipe(
+    Match.when("self", () => Plan.Session({ sessionID: caller.id })),
+    Match.when("family", () => Plan.Project({ familyOnly: true })),
+    Match.when("project", () => Option.match(caller.parentID, { onNone: () => Plan.Project({ familyOnly: false }), onSome: () => Plan.Refused({ reason: outsideSubtree("This project's sessions") }) })),
+    Match.when("all", () => Option.match(caller.parentID, { onNone: () => Plan.All(), onSome: () => Plan.Refused({ reason: outsideSubtree("Every project's sessions") }) })),
+    Match.orElse((id) =>
+      Option.match(Option.liftPredicate(id, (text) => SESSION_ID.test(text)), {
+        onNone: () => Plan.Refused({ reason: `in: "${id}" is none of self, family, project, all or a session id (ses_…).` }),
+        onSome: (sessionID) => Plan.Session({ sessionID }),
+      }),
+    ),
+  )
+
+/** The fork's search input (core tool/plugin/session-search.ts SearchInput). */
+export interface ForkSearchInput {
+  readonly query?: string
+  readonly scope?: "project" | "all"
+  readonly sessionID?: string
+  readonly directory?: string
+  readonly subagents?: boolean
+  readonly limit?: number
+  readonly offset?: number
+}
+
+/** Whether a plan keeps only the caller's own family of what the fork answers. */
+export const familyOnly = (plan: Plan): boolean => Plan.$is("Project")(plan) && plan.familyOnly
+
+/**
+ * The fork's search input for `plan`. A family search asks the fork for the most it gives (20 hits, 100 sessions
+ * listed), since what lies outside the family is dropped after; `trim` then keeps the caller's limit.
+ */
+export const forkSearchInput = (plan: Plan, input: SearchInput): ForkSearchInput => {
+  const searching = Option.isSome(Option.fromUndefinedOr(input.query))
+  const family = familyOnly(plan)
+  const common = {
+    query: input.query,
+    directory: input.directory,
+    offset: input.offset,
+    subagents: family || input.subagents === true,
+    limit: Bool.match(family, { onFalse: () => input.limit, onTrue: () => Bool.match(searching, { onTrue: () => 20, onFalse: () => 100 }) }),
+  }
+  return Plan.$match(plan, {
+    Session: ({ sessionID }): ForkSearchInput => ({ ...common, sessionID }),
+    Project: (): ForkSearchInput => ({ ...common, scope: "project" }),
+    All: (): ForkSearchInput => ({ ...common, scope: "all" }),
+    Refused: (): ForkSearchInput => common,
+  })
+}
+
+/** Which sessions a search answer keeps: those the caller may read, and of a family search only its family. */
+export const keeps = (plan: Plan, grantOf: (sessionID: string) => Option.Option<Grant>) => (sessionID: string): boolean =>
+  Option.exists(grantOf(sessionID), (grant) => Bool.match(familyOnly(plan), { onTrue: () => fullFor(grant, true), onFalse: () => granted(grant) }))
+
+/** A family search's answer cut back to the caller's own limit. */
+export const trim = (output: SearchOutput, plan: Plan, limit: Option.Option<number>): SearchOutput =>
+  Option.match(Option.filter(limit, () => familyOnly(plan)), {
+    onNone: () => output,
+    onSome: (most) => ({ ...output, results: mapField(output.results, (rows) => rows.slice(0, most)), sessions: mapField(output.sessions, (rows) => rows.slice(0, most)) }),
+  })
+
+/** The fork's read input (core tool/plugin/session-search.ts ReadInput). */
+export interface ForkReadInput {
+  readonly sessionID: string
+  readonly messageID?: string
+  readonly direction?: Direction
+  readonly limit?: number
+  readonly full?: boolean
+}
+
+/** The session and turn a read asks for, or why it cannot be read. */
+export type Target = Data.TaggedEnum<{
+  Target: { readonly sessionID: string; readonly messageID: Option.Option<string>; readonly bare: boolean }
+  Refused: { readonly reason: string }
+}>
+export const Target = Data.taggedEnum<Target>()
+
+/** What a read with `input` asks for, by `callerID` on `host`: a ref first, then a session id, then the caller's own. */
+export const readTarget = (callerID: string, host: string, input: ReadInput): Target =>
+  Option.match(Option.fromUndefinedOr(input.ref), {
+    onNone: () =>
+      Target.Target({
+        sessionID: Option.getOrElse(Option.fromUndefinedOr(input.sessionID), () => callerID),
+        messageID: Option.fromUndefinedOr(input.messageID),
+        bare: Option.isNone(Option.fromUndefinedOr(input.sessionID)) && Option.isNone(Option.fromUndefinedOr(input.messageID)),
+      }),
+    onSome: (text) =>
+      Option.match(parseRef(text), {
+        onNone: () => Target.Refused({ reason: `ref "${text}" is not a reference (<host>:ses_…/msg_…).` }),
+        onSome: (ref) =>
+          Bool.match(ref.host === host, {
+            onFalse: () => Target.Refused({ reason: `${text} is on ${ref.host}; this host is ${host}, and reads across hosts are not offered.` }),
+            onTrue: () => Target.Target({ sessionID: ref.sessionID, messageID: ref.messageID, bare: false }),
+          }),
+      }),
+  })
+
+/** The fork's read input: at `anchor`, before it when it is the caller's checkpoint and no direction was asked. */
+export const forkReadInput = (sessionID: string, anchor: Option.Option<string>, checkpoint: boolean, input: ReadInput, full: boolean): ForkReadInput => ({
+  sessionID,
+  messageID: Option.getOrUndefined(anchor),
+  direction: Option.getOrElse(Option.fromUndefinedOr(input.direction), () => Bool.match(checkpoint, { onTrue: (): Direction => "before", onFalse: (): Direction => "around" })),
+  limit: input.limit,
+  full,
+})
+
+/** The note a read answers with: the checkpoint it read before, and full refused outside the family. */
+export const readNote = (host: string, sessionID: string, checkpoint: Option.Option<string>, askedFull: boolean, full: boolean): Option.Option<string> =>
+  Option.liftPredicate(
+    [
+      Option.map(checkpoint, (id) => `The turns before your last checkpoint (${refOf(host, sessionID, Option.some(id))}); read on with older and direction "before".`),
+      Option.liftPredicate("full shows a tool's input and output only for your own session and its subagents: these calls are summaries.", () => askedFull && !full),
+    ]
+      .flatMap(Option.toArray)
+      .join(" "),
+    (text) => text !== "",
+  )
+
+// ---------------------------------------------------------------------------------------------------------------
+// References
+
+/** A turn's reference: `<host>:ses_…/msg_…`, or a session's, `<host>:ses_…`. */
+export const refOf = (host: string, sessionID: string, messageID: Option.Option<string>): string =>
+  Option.match(messageID, { onNone: () => `${host}:${sessionID}`, onSome: (message) => `${host}:${sessionID}/${message}` })
+
+const REF = /^([^:/\s]+):(ses_[A-Za-z0-9]+)(?:\/(msg_[A-Za-z0-9]+))?$/
+
+/** A parsed reference. */
+export interface Ref {
+  readonly host: string
+  readonly sessionID: string
+  readonly messageID: Option.Option<string>
+}
+
+/** A reference's parts; none when the text is not one. */
+export const parseRef = (text: string): Option.Option<Ref> =>
+  Option.map(Option.fromNullishOr(REF.exec(text.trim())), (match) => ({
+    host: Arr.get(match, 1).pipe(Option.getOrElse(() => "")),
+    sessionID: Arr.get(match, 2).pipe(Option.getOrElse(() => "")),
+    messageID: Option.filter(Arr.get(match, 3), Predicate.isString),
+  }))
+
+// ---------------------------------------------------------------------------------------------------------------
+// The fork's answers, as the wrapper reads them (any field it does not name is left out of what it returns)
+
+const optionalString = Schema.optional(Schema.String)
+
+export const ForkMatch = Schema.Struct({ messageID: optionalString, type: Schema.String, time: Schema.String, snippet: Schema.String })
+export const ForkSummary = Schema.Struct({ sessionID: Schema.String, title: Schema.String, directory: Schema.String, created: Schema.String, updated: Schema.String, parentID: optionalString })
+export const ForkResult = Schema.Struct({ ...ForkSummary.fields, matches: Schema.Array(ForkMatch) })
+/** The index's state, when the fork's search reports it (a fork ask: it does not yet). */
+export const ForkIndex = Schema.Struct({ status: Schema.String, processed: Schema.Number, total: Schema.Number })
+export const ForkSearch = Schema.Struct({
+  index: Schema.optional(ForkIndex),
+  next: Schema.optional(Schema.NullOr(Schema.Number)),
+  results: Schema.optional(Schema.Array(ForkResult)),
+  sessions: Schema.optional(Schema.Array(ForkSummary)),
+})
+export type ForkSearch = typeof ForkSearch.Type
+export const ForkCall = Schema.Struct({ name: Schema.String, status: Schema.String, error: optionalString, input: optionalString, output: optionalString })
+export type ForkCall = typeof ForkCall.Type
+export const ForkMessage = Schema.Struct({
+  messageID: Schema.String,
+  type: Schema.String,
+  time: Schema.String,
+  text: optionalString,
+  calls: Schema.optional(Schema.Array(Schema.Union([Schema.String, ForkCall]))),
+})
+export type ForkMessage = typeof ForkMessage.Type
+export const ForkRead = Schema.Struct({ session: ForkSummary, older: optionalString, newer: optionalString, messages: Schema.Array(ForkMessage) })
+export type ForkRead = typeof ForkRead.Type
+
+// ---------------------------------------------------------------------------------------------------------------
+// What the tools answer
+
+const Summary = Schema.Struct({ ref: Schema.String, ...ForkSummary.fields })
+const Hit = Schema.Struct({ ref: Schema.String, ...ForkMatch.fields })
+export const SearchOutput = Schema.Struct({
+  note: optionalString,
+  next: Schema.optional(Schema.NullOr(Schema.Number)),
+  results: Schema.optional(Schema.Array(Schema.Struct({ ...Summary.fields, matches: Schema.Array(Hit) }))),
+  sessions: Schema.optional(Schema.Array(Summary)),
+})
+export type SearchOutput = typeof SearchOutput.Type
+const Turn = Schema.Struct({ ref: Schema.String, ...ForkMessage.fields })
+export const ReadOutput = Schema.Struct({ note: optionalString, session: Summary, older: optionalString, newer: optionalString, messages: Schema.Array(Turn) })
+export type ReadOutput = typeof ReadOutput.Type
+type Turn = typeof Turn.Type
+
+// ---------------------------------------------------------------------------------------------------------------
+// Masking
+
+/** A tool whose call never shows its input or output: an auth, login or pool tool. */
+const SECRET_TOOL = /(?:^|[._-])(?:pool|auth|oauth|login|logout|credentials?|keychain)(?:[._-]|$)/i
+
+/** Text that reads or prints a secrets file or an auth store: its call or shell turn shows no output. */
+export const SECRET_SOURCE =
+  /(?:^|[^\w.])\.env(?:rc)?(?:\.[\w-]+)*(?![\w])|auth\.json|pool-auth|\.netrc|\.npmrc|\.pypirc|\.aws\/credentials|\.docker\/config\.json|\.ssh\/id_|\bopencode2?\s+auth\b|\bgh\s+auth\s+token\b|find-generic-password|\bprintenv\b|^\s*env\s*$/im
+
+/** Whether a call's output is withheld, and why. */
+export const withheldBy = (name: string, input: string): Option.Option<string> =>
+  Option.orElse(
+    Option.as(Option.liftPredicate(name, (each) => SECRET_TOOL.test(each)), "an auth or pool tool's call"),
+    () => Option.as(Option.liftPredicate(input, (each) => SECRET_SOURCE.test(each)), "it reads a secrets file or an auth store"),
+  )
+
+const withheld = (why: string) => `[withheld: ${why}]`
+
+/** A run of token characters beside an ellipsis, where the fork cut a text: the head or tail of a secret it split. */
+const CUT_RUN = /[A-Za-z0-9_+=-]{6,}(?=…)|(?<=…)[A-Za-z0-9_+=-]{6,}/g
+
+/** A run beside a cut that is not a plain word: kept out, since what remains of a cut secret is not recognisable. */
+const cutFragment = (run: string): boolean => !/^(?:[a-z]+|[A-Z]+|[A-Z][a-z]+)$/.test(run)
+
+/** `text` with every known secret shape, and every cut fragment of one, replaced. */
+export const mask = (text: string): string =>
+  redact(text).replace(CUT_RUN, (run) => Option.getOrElse(Option.as(Option.liftPredicate(run, cutFragment), REDACTED), () => run))
+
+/** `f` of an optional field's value, the field left absent when it is. */
+const mapField = <A, B>(value: A, f: (present: NonNullable<A>) => B) => Option.getOrUndefined(Option.map(Option.fromNullishOr(value), f))
+
+/** An optional list, empty when absent. */
+const listOf = <A>(items: Option.Option<ReadonlyArray<A>>): ReadonlyArray<A> => Option.getOrElse(items, () => [])
+
+/** A call summary as the fork writes it, `name(input…)` with ` → error` after a failure: its name and input. */
+const summaryParts = (summary: string): { readonly name: string; readonly input: string } =>
+  Option.match(Option.liftPredicate(summary.indexOf("("), (at) => at > 0), {
+    onNone: () => ({ name: summary, input: "" }),
+    onSome: (at) => ({ name: summary.slice(0, at), input: summary.slice(at) }),
+  })
+
+const maskSummary = (summary: string): string => {
+  const parts = summaryParts(summary)
+  return Option.match(withheldBy(parts.name, parts.input), {
+    onNone: () => mask(summary),
+    onSome: (why) => `${parts.name}(${withheld(why)})`,
+  })
+}
+
+const maskDetail = (call: ForkCall): ForkCall =>
+  Option.match(withheldBy(call.name, Option.getOrElse(Option.fromUndefinedOr(call.input), () => "")), {
+    onNone: () => ({ name: call.name, status: call.status, error: mapField(call.error, mask), input: mapField(call.input, mask), output: mapField(call.output, mask) }),
+    onSome: (why) => ({
+      name: call.name,
+      status: call.status,
+      // A secrets file's path may show; an auth or pool tool's input never does.
+      input: Option.getOrElse(Option.map(Option.filter(Option.fromUndefinedOr(call.input), () => !SECRET_TOOL.test(call.name)), mask), () => withheld(why)),
+      output: withheld(why),
+    }),
+  })
+
+const maskCall = (call: string | ForkCall): string | ForkCall => Match.value(call).pipe(Match.when(Predicate.isString, maskSummary), Match.orElse(maskDetail))
+
+/** A shell turn's text, `$ command` then its output: the output goes when the command reads a secret. */
+const maskShell = (text: string): string => {
+  const lines = text.split("\n")
+  const command = Option.getOrElse(Arr.head(lines), () => "")
+  return Option.match(withheldBy("shell", command), {
+    onNone: () => mask(text),
+    onSome: (why) => Bool.match(lines.length > 1, { onFalse: () => mask(command), onTrue: () => `${mask(command)}\n${withheld(why)}` }),
+  })
+}
+
+const maskTurn = (message: ForkMessage, ref: string): Turn => ({
+  ref,
+  messageID: message.messageID,
+  type: message.type,
+  time: message.time,
+  text: mapField(message.text, (text) => Bool.match(message.type === "shell", { onFalse: () => mask(text), onTrue: () => maskShell(text) })),
+  calls: mapField(message.calls, Arr.map(maskCall)),
+})
+
+const maskSummaryRow = (host: string, row: typeof ForkSummary.Type) => ({
+  ref: refOf(host, row.sessionID, Option.none()),
+  sessionID: row.sessionID,
+  title: mask(row.title),
+  directory: row.directory,
+  created: row.created,
+  updated: row.updated,
+  parentID: row.parentID,
+})
+
+// ---------------------------------------------------------------------------------------------------------------
+// The cap
+
+const encodeSearch = Schema.encodeSync(Schema.fromJsonString(SearchOutput))
+const encodeRead = Schema.encodeSync(Schema.fromJsonString(ReadOutput))
+const encoder = new TextEncoder()
+
+/** A search answer as JSON text. */
+export const searchJson = (value: SearchOutput): string => encodeSearch(value)
+/** A read answer as JSON text. */
+export const readJson = (value: ReadOutput): string => encodeRead(value)
+
+const searchBytes = (value: SearchOutput): number => encoder.encode(encodeSearch(value)).length
+const readBytes = (value: ReadOutput): number => encoder.encode(encodeRead(value)).length
+const encodeTurn = Schema.encodeSync(Schema.fromJsonString(Turn))
+
+/** Bytes of a read answer as JSON. */
+export const bytesOfRead = readBytes
+/** Bytes of a search answer as JSON. */
+export const bytesOfSearch = searchBytes
+
+const CUT_SUFFIX = " … [cut at the answer cap]"
+
+/** `text` cut to half its length, never under MIN_CUT; the same text when it is that short. */
+const halve = (text: string): string =>
+  Option.match(Option.liftPredicate(text, (each) => each.length > MIN_CUT + CUT_SUFFIX.length), {
+    onNone: () => text,
+    onSome: (long) => `${long.slice(0, Math.max(MIN_CUT, Math.floor(long.length / 2)))}${CUT_SUFFIX}`,
+  })
+
+/** A turn's strings: its text and each call's summary, input, output and error. */
+const stringsOf = (turn: Turn): ReadonlyArray<string> => [
+  ...Option.toArray(Option.fromUndefinedOr(turn.text)),
+  ...listOf(Option.fromUndefinedOr(turn.calls)).flatMap((call) =>
+    Match.value(call).pipe(
+      Match.when(Predicate.isString, (summary) => [summary]),
+      Match.orElse((detail) => [detail.input, detail.output, detail.error].flatMap((each) => Option.toArray(Option.fromUndefinedOr(each)))),
+    ),
+  ),
+]
+
+/** A turn with its longest string (of `longest` characters) cut in half. */
+const cutTurn = (turn: Turn): Turn => {
+  const longest = stringsOf(turn).reduce((most, text) => Math.max(most, text.length), 0)
+  const cutIf = (text: string) => Bool.match(text.length === longest, { onFalse: () => text, onTrue: () => halve(text) })
+  return {
+    ...turn,
+    text: mapField(turn.text, cutIf),
+    calls: mapField(
+      turn.calls,
+      Arr.map((call) =>
+        Match.value(call).pipe(
+          Match.when(Predicate.isString, cutIf),
+          Match.orElse((detail): ForkCall => ({ ...detail, input: mapField(detail.input, cutIf), output: mapField(detail.output, cutIf), error: mapField(detail.error, cutIf) })),
+        ),
+      ),
+    ),
+  }
+}
+
+/** The words of last resort: what is left when nothing else fits. */
+const OVER_CAP = "The answer was over the cap; read fewer turns (limit) or without full."
+
+const firstID = (turns: ReadonlyArray<Turn>) => Option.getOrUndefined(Option.map(Arr.head(turns), (turn) => turn.messageID))
+const lastID = (turns: ReadonlyArray<Turn>) => Option.getOrUndefined(Option.map(Arr.last(turns), (turn) => turn.messageID))
+
+/** One turn fewer, from the side away from the anchor (the newest for "after", else the oldest), its cursor moved. */
+const dropFarthest = (read: ReadOutput, direction: Direction): ReadOutput =>
+  Bool.match(direction === "after", {
+    onTrue: () => {
+      const kept = read.messages.slice(0, -1)
+      return { ...read, messages: kept, newer: lastID(kept) }
+    },
+    onFalse: () => {
+      const kept = read.messages.slice(1)
+      return { ...read, messages: kept, older: firstID(kept) }
+    },
+  })
+
+export type Direction = "around" | "before" | "after"
+
+/**
+ * A read cut to CAP_BYTES: turns dropped from the side away from the anchor, its cursor moved to the last turn kept,
+ * then the longest strings cut in half until it fits.
+ */
+export const capRead = (output: ReadOutput, direction: Direction): ReadOutput => {
+  // Each turn's bytes once, and room for the cursors and the note the drop writes: the drop is then one pass.
+  const envelope = readBytes({ ...output, messages: [] }) + 400
+  const sizes = output.messages.map((turn) => encoder.encode(encodeTurn(turn)).length + 1)
+  const nearFirst = Bool.match(direction === "after", { onTrue: () => sizes, onFalse: () => sizes.toReversed() })
+  let total = envelope
+  const fit = nearFirst.findIndex((size) => {
+    total += size
+    return total > CAP_BYTES
+  })
+  const keep = Math.max(1, Bool.match(fit === -1, { onTrue: () => sizes.length, onFalse: () => fit }))
+  let current = output
+  let dropped = 0
+  while (current.messages.length > keep) {
+    current = dropFarthest(current, direction)
+    dropped++
+  }
+  for (let round = 0; readBytes(current) > CAP_BYTES && round < 64; round++) current = { ...current, messages: current.messages.map(cutTurn) }
+  const cursor = Bool.match(direction === "after", { onFalse: () => "older", onTrue: () => "newer" })
+  const noted = Bool.match(dropped === 0, {
+    onTrue: () => current,
+    onFalse: () => ({ ...current, note: [current.note, `${dropped} turn(s) left out to keep the answer under ${CAP_BYTES / 1024} KiB; read on from ${cursor}.`].filter(Predicate.isString).join(" ") }),
+  })
+  return Bool.match(readBytes(noted) > CAP_BYTES, {
+    onFalse: () => noted,
+    onTrue: () => ({ session: noted.session, messages: [], note: OVER_CAP, older: noted.older, newer: noted.newer }),
+  })
+}
+
+type Result = NonNullable<SearchOutput["results"]>[number]
+type Row = NonNullable<SearchOutput["sessions"]>[number]
+
+const halveResult = (result: Result): Result => ({ ...result, title: halve(result.title), matches: result.matches.map((hit) => ({ ...hit, snippet: halve(hit.snippet) })) })
+const halveRow = (row: Row): Row => ({ ...row, title: halve(row.title) })
+
+/** A search cut to CAP_BYTES: its last results or sessions dropped, then its titles and snippets cut. */
+export const capSearch = (output: SearchOutput, offset: number): SearchOutput => {
+  let current = output
+  const results = () => listOf(Option.fromUndefinedOr(current.results))
+  const sessions = () => listOf(Option.fromUndefinedOr(current.sessions))
+  while (searchBytes(current) > CAP_BYTES && results().length > 1) current = { ...current, results: results().slice(0, -1), note: "Fewer results than asked: the answer cap." }
+  while (searchBytes(current) > CAP_BYTES && sessions().length > 1) {
+    const kept = sessions().slice(0, -1)
+    current = { ...current, sessions: kept, next: offset + kept.length }
+  }
+  for (let round = 0; searchBytes(current) > CAP_BYTES && round < 64; round++)
+    current = { ...current, results: mapField(current.results, Arr.map(halveResult)), sessions: mapField(current.sessions, Arr.map(halveRow)) }
+  return Bool.match(searchBytes(current) > CAP_BYTES, { onFalse: () => current, onTrue: () => ({ note: OVER_CAP }) })
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The answers
+
+/** What a read shows: references on every turn, masked, another session's system messages left out, capped. */
+export const readView = (
+  read: ForkRead,
+  view: { readonly host: string; readonly own: boolean; readonly direction: Direction; readonly note: Option.Option<string> },
+): ReadOutput =>
+  capRead(
+    {
+      note: Option.getOrUndefined(view.note),
+      session: maskSummaryRow(view.host, read.session),
+      older: read.older,
+      newer: read.newer,
+      messages: read.messages
+        .filter((message) => view.own || message.type !== "system")
+        .map((message) => maskTurn(message, refOf(view.host, read.session.sessionID, Option.some(message.messageID)))),
+    },
+    view.direction,
+  )
+
+const hitOf = (host: string, sessionID: string) => (hit: typeof ForkMatch.Type) => ({
+  ref: refOf(host, sessionID, Option.fromUndefinedOr(hit.messageID)),
+  messageID: hit.messageID,
+  type: hit.type,
+  time: hit.time,
+  snippet: mask(hit.snippet),
+})
+
+/** The note a search answers with while the index is still being built. */
+export const buildingNote = (index: typeof ForkIndex.Type): Option.Option<string> =>
+  Option.as(
+    Option.liftPredicate(index, (each) => each.status !== "done"),
+    `The search index is still being built (${index.processed} of ${index.total} indexed, newest first): these are the hits so far.`,
+  )
+
+/** What a search shows: only the sessions `keep` names, each hit with its reference, masked, capped. */
+export const searchView = (
+  search: ForkSearch,
+  view: { readonly host: string; readonly keep: (sessionID: string) => boolean; readonly offset: number; readonly note: Option.Option<string> },
+): SearchOutput =>
+  capSearch(
+    {
+      note: Option.getOrUndefined(Option.orElse(view.note, () => Option.flatMap(Option.fromUndefinedOr(search.index), buildingNote))),
+      next: search.next,
+      results: mapField(search.results, (results) =>
+        results.flatMap((result) => Arr.filter([result], (each) => view.keep(each.sessionID)).map((each) => ({ ...maskSummaryRow(view.host, each), matches: each.matches.map(hitOf(view.host, each.sessionID)) }))),
+      ),
+      sessions: mapField(search.sessions, (rows) => rows.flatMap((row) => Arr.filter([row], (each) => view.keep(each.sessionID)).map((each) => maskSummaryRow(view.host, each)))),
+    },
+    view.offset,
+  )
+
+/** The newest compaction turn of a page of the caller's own turns: the checkpoint a bare sessions_read reads before. */
+export const checkpointOf = (read: ForkRead): Option.Option<string> =>
+  Option.map(Arr.findLast(read.messages, (message) => message.type === "compaction"), (message) => message.messageID)
