@@ -23,6 +23,9 @@ export interface FakeGoAccount {
   monthly: FakeGoMeter
 }
 
+/** A key the scratch scenarios sign in with: the test's own, naming nothing real. */
+export const SYNTHETIC_KEY = "synthetic-go-key-7f3a"
+
 /** The path the pool's Go source reads. */
 export const USAGE_PATH = "/inference/go/v1/usage"
 
