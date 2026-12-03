@@ -888,7 +888,7 @@ export const retentionNoOrigin: Scenario = {
       const there = yield* Effect.all([exists(m.server, root), exists(m.server, child), exists(m.server, plain)])
       const rows = linesOf(yield* m.server.logs).slice(before)
       return [
-        [child.startsWith("ses_") && there.every(Boolean), `in a checkout with no origin, the step tree and a plain tree stayed through ten passes (root, child, plain: ${there.join(", ")})`] as const,
+        [child.startsWith("ses_") && there.every(Boolean), `in a checkout with no origin, the step tree and a plain tree stayed through ten passes (root ${root}, child ${child}, plain ${plain}: ${there.join(", ")})`] as const,
         [rows.some((row) => (row[6] ?? 0) >= 2), `the pass lines count them no-project (${rows.map((row) => row[6]).join(",")})`] as const,
       ]
     })
