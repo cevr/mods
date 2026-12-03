@@ -8,8 +8,9 @@
  * call away.
  */
 import { Plugin, Tool } from "@opencode/plugin/effect"
-import { Array as Arr, Boolean as Bool, Effect, Option, Schema, Stream } from "effect"
+import { Array as Arr, Boolean as Bool, Effect, Option, Ref, Schema, Stream } from "effect"
 import * as Recall from "@dotfiles/opencode-memory/recall"
+import * as Pages from "@dotfiles/opencode-memory/recall-pages"
 
 type Info = Tool.Info & { readonly id: string }
 type Editor = Parameters<Parameters<Plugin.Context["tool"]["transform"]>[0]>[0]
@@ -111,6 +112,65 @@ const hitTurns = (read: Info, host: string, caller: Recall.SessionNode, answer: 
     (found) => new Map(found.flatMap(Option.toArray)),
   )
 
+/** A list of sessions (no query): one fork page, narrowed to what the caller may read. */
+const listSessions = Effect.fn("Recall.listSessions")(function* (ctx: Plugin.Context, idOf: IdOf, host: string, fork: Info, read: Info, caller: Recall.SessionNode, plan: Recall.Plan, input: Recall.SearchInput, context: Tool.Context) {
+  const answer = yield* runSearch(fork, Recall.forkSearchInput(plan, input), context)
+  const ids = Option.getOrElse(Option.fromUndefinedOr(answer.sessions), (): ReadonlyArray<{ readonly sessionID: string }> => []).map((row) => row.sessionID)
+  const grants = yield* grantsOf(ctx, idOf, caller, ids, Recall.Plan.$is("All")(plan))
+  const keep = Recall.keeps(plan, (id) => Option.fromUndefinedOr(grants.get(id)))
+  const turns = yield* hitTurns(read, host, caller, answer, keep, grants, context)
+  const viewed = Recall.searchView(answer, {
+    host,
+    keep,
+    offset: Option.getOrElse(Option.fromUndefinedOr(input.offset), () => 0),
+    note: Option.none(),
+    query: "",
+    turnOf: (sessionID, messageID) => Option.fromUndefinedOr(turns.get(`${sessionID}/${messageID}`)),
+  })
+  return { output: Recall.trim(viewed, plan, Option.fromUndefinedOr(input.limit)) }
+})
+
+/** An offset no ranking reaches: a fork that pages answers it with nothing, one that ignores offset with its first page. */
+const PAST_THE_END = 1_000_000
+
+/**
+ * A search: the fork's ranked pages walked (recall-pages.ts) until the caller's page holds `limit` units it may see,
+ * the ranking ends, or the walk's bound; each page's hits read as a read shows them, so what a read withholds is
+ * never shown nor found by. On a fork that does not page its searches, the one page it gives, and the answer says so.
+ */
+const searchPages = Effect.fn("Recall.searchPages")(function* (ctx: Plugin.Context, idOf: IdOf, host: string, fork: Info, read: Info, caller: Recall.SessionNode, plan: Recall.Plan, input: Recall.SearchInput, query: string, context: Tool.Context) {
+  const from = yield* Option.match(Option.fromUndefinedOr(input.cursor), {
+    onNone: () => Effect.succeed(Pages.START),
+    onSome: (text) => Option.match(Pages.parseCursor(text), { onNone: () => failure(`"${text}" is not a cursor sessions_search gave; pass back an answer's cursor as it is.`), onSome: Effect.succeed }),
+  })
+  const base = Recall.forkSearchInput(plan, input)
+  const first = yield* Ref.make(Option.none<Recall.ForkSearch>())
+  const page = (offset: number, limit: number) =>
+    runSearch(fork, { ...base, offset, limit }, context).pipe(
+      Effect.tap((answer) => Ref.update(first, Option.orElse(() => Option.some(answer)))),
+      Effect.map((answer) => ({ units: Recall.unitsOf(plan, answer), next: Option.fromNullishOr(answer.next) })),
+    )
+  const visible = (units: ReadonlyArray<Recall.ForkResult>) =>
+    Effect.gen(function* () {
+      const grants = yield* grantsOf(ctx, idOf, caller, units.map((unit) => unit.sessionID), Recall.Plan.$is("All")(plan))
+      const keep = Recall.keeps(plan, (id) => Option.fromUndefinedOr(grants.get(id)))
+      const turns = yield* hitTurns(read, host, caller, { results: units }, keep, grants, context)
+      return units.map((unit) => Recall.unitView(unit, { host, keep, query, turnOf: (sessionID, messageID) => Option.fromUndefinedOr(turns.get(`${sessionID}/${messageID}`)) }))
+    })
+  const walked = yield* Pages.walk(from, Recall.pageSize(plan, Option.fromUndefinedOr(input.limit)), page, visible)
+  const answered = yield* Ref.get(first)
+  const units = Option.match(answered, { onNone: () => 0, onSome: (answer) => Recall.unitsOf(plan, answer).length })
+  const unpaged = yield* Bool.match(Pages.mayBeUnpaged(walked, units), {
+    onFalse: () => Effect.succeed(false),
+    onTrue: () => Effect.map(runSearch(fork, { ...base, offset: PAST_THE_END, limit: 1 }, context), (answer) => Recall.unitsOf(plan, answer).length > 0),
+  })
+  const notes = [
+    ...Option.toArray(Option.flatMap(Option.flatMap(answered, (answer) => Option.fromUndefinedOr(answer.index)), Recall.buildingNote)),
+    ...Arr.filter([Recall.NO_PAGING], () => unpaged),
+  ]
+  return { output: Recall.pagedSearch(plan, walked, notes) }
+})
+
 /** The search tool over the fork's `search`. */
 const searchTool = (ctx: Plugin.Context, idOf: IdOf, host: string, fork: Info, read: Info): Tool.Info => ({
   name: Recall.SESSIONS_SEARCH,
@@ -124,20 +184,10 @@ const searchTool = (ctx: Plugin.Context, idOf: IdOf, host: string, fork: Info, r
       const plan = Recall.searchPlan(caller, Option.fromUndefinedOr(input.in))
       if (Recall.Plan.$is("Refused")(plan)) return yield* failure(plan.reason)
       if (Recall.Plan.$is("Session")(plan)) yield* refuse(yield* grantFor(ctx, idOf, caller, plan.sessionID, false))
-      const answer = yield* runSearch(fork, Recall.forkSearchInput(plan, input), context)
-      const ids = [...(answer.results ?? []).map((row) => row.sessionID), ...(answer.sessions ?? []).map((row) => row.sessionID)]
-      const grants = yield* grantsOf(ctx, idOf, caller, ids, Recall.Plan.$is("All")(plan))
-      const keep = Recall.keeps(plan, (id) => Option.fromUndefinedOr(grants.get(id)))
-      const turns = yield* hitTurns(read, host, caller, answer, keep, grants, context)
-      const viewed = Recall.searchView(answer, {
-        host,
-        keep,
-        offset: Option.getOrElse(Option.fromUndefinedOr(input.offset), () => 0),
-        note: Option.none(),
-        query: Option.getOrElse(Option.fromUndefinedOr(input.query), () => ""),
-        turnOf: (sessionID, messageID) => Option.fromUndefinedOr(turns.get(`${sessionID}/${messageID}`)),
+      return yield* Option.match(Option.fromUndefinedOr(input.query), {
+        onNone: () => listSessions(ctx, idOf, host, fork, read, caller, plan, input, context),
+        onSome: (query) => searchPages(ctx, idOf, host, fork, read, caller, plan, input, query, context),
       })
-      return { output: Recall.trim(viewed, plan, Option.fromUndefinedOr(input.limit)) }
     }),
 })
 

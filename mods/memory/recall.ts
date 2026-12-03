@@ -19,6 +19,7 @@
 import { Array as Arr, Boolean as Bool, Data, Match, Option, Predicate, Schema } from "effect"
 import { REDACTED, redact } from "@dotfiles/decider/redact"
 import { toolInput } from "@dotfiles/decider/tool-input"
+import * as Pages from "./recall-pages.ts"
 
 export const SESSIONS_SEARCH = "sessions_search"
 export const SESSIONS_READ = "sessions_read"
@@ -94,8 +95,9 @@ export const SearchInput = toolInput(
     in: Schema.optional(Within),
     directory: Schema.optional(Schema.String).annotate({ description: "Only sessions in this directory or below it." }),
     subagents: Schema.optional(Schema.Boolean).annotate({ description: "Include subagent sessions: default true when searching, false when listing." }),
-    limit: Schema.optional(Schema.Int).annotate({ description: "Most sessions: default 5 when searching (at most 20), 20 when listing (at most 100)." }),
+    limit: Schema.optional(Schema.Int).annotate({ description: "Page size: sessions, default 5 when searching (at most 20) and 20 when listing (at most 100); searching one session (in: its id), its matches, default 3 (at most 20)." }),
     offset: Schema.optional(Schema.Int).annotate({ description: "When listing, skip this many sessions (the answer's next)." }),
+    cursor: Schema.optional(Schema.String).annotate({ description: "When searching, go on from the answer's cursor (same query and scope): the next page of matches." }),
   }),
 )
 export type SearchInput = typeof SearchInput.Type
@@ -303,6 +305,7 @@ const optionalString = Schema.optional(Schema.String)
 export const ForkMatch = Schema.Struct({ messageID: optionalString, type: Schema.String, time: Schema.String, snippet: Schema.String })
 export const ForkSummary = Schema.Struct({ sessionID: Schema.String, title: Schema.String, directory: Schema.String, created: Schema.String, updated: Schema.String, parentID: optionalString })
 export const ForkResult = Schema.Struct({ ...ForkSummary.fields, matches: Schema.Array(ForkMatch) })
+export type ForkResult = typeof ForkResult.Type
 /** The index's state, when the fork's search reports it (a fork ask: it does not yet). */
 export const ForkIndex = Schema.Struct({ status: Schema.String, processed: Schema.Number, total: Schema.Number })
 export const ForkSearch = Schema.Struct({
@@ -330,10 +333,14 @@ export type ForkRead = typeof ForkRead.Type
 
 const Summary = Schema.Struct({ ref: Schema.String, ...ForkSummary.fields })
 const Hit = Schema.Struct({ ref: Schema.String, ...ForkMatch.fields })
+const ResultRow = Schema.Struct({ ...Summary.fields, matches: Schema.Array(Hit) })
+export type ResultRow = typeof ResultRow.Type
 export const SearchOutput = Schema.Struct({
   note: optionalString,
   next: Schema.optional(Schema.NullOr(Schema.Number)),
-  results: Schema.optional(Schema.Array(Schema.Struct({ ...Summary.fields, matches: Schema.Array(Hit) }))),
+  /** A search's place to go on from, while more may match: pass it back as `cursor`. */
+  cursor: optionalString,
+  results: Schema.optional(Schema.Array(ResultRow)),
   sessions: Schema.optional(Schema.Array(Summary)),
 })
 export type SearchOutput = typeof SearchOutput.Type
@@ -763,6 +770,56 @@ export const searchView = (
     },
     view.offset,
   )
+
+// ---------------------------------------------------------------------------------------------------------------
+// A search's pages (recall-pages.ts walks the fork's)
+
+/** How many units a search page holds: sessions, or one session's matches when it is searched alone. */
+export const pageSize = (plan: Plan, limit: Option.Option<number>): number =>
+  Math.min(20, Math.max(1, Option.getOrElse(limit, () => Bool.match(Plan.$is("Session")(plan), { onTrue: () => 3, onFalse: () => 5 }))))
+
+/** A fork page's units in rank order: its sessions, or, searching one session alone, its matches, each a one-match result. */
+export const unitsOf = (plan: Plan, search: ForkSearch): ReadonlyArray<ForkResult> => {
+  const results = listOf(Option.fromUndefinedOr(search.results))
+  return Bool.match(Plan.$is("Session")(plan), { onTrue: () => results.flatMap((result) => result.matches.map((match) => ({ ...result, matches: [match] }))), onFalse: () => results })
+}
+
+/** A unit as the caller sees it (searchView's rule): none when it is outside the scope or every hit in it is withheld. */
+export const unitView = (unit: ForkResult, view: { readonly host: string; readonly keep: (sessionID: string) => boolean; readonly query: string; readonly turnOf: TurnOf }): Option.Option<ResultRow> =>
+  Arr.head(listOf(Option.fromUndefinedOr(searchView({ results: [unit] }, { ...view, offset: 0, note: Option.none() }).results)))
+
+/** What an answer says when the bound ended its walk with more ranked. */
+export const MORE = "More may match: pass cursor to search on."
+
+/** What an answer says on a fork whose search does not page: only its best-ranked hits were searched. */
+export const NO_PAGING = "This host's session search does not page: only its best-ranked matches were searched, so some may be missing; try more distinctive words."
+
+/**
+ * A search's answer for a walked page: its units in rank order (searching one session alone, its matches as one
+ * result) and the cursor to go on from. Over the cap, units drop from the end and the cursor goes back to just after
+ * the last one kept, so none is lost to the walk.
+ */
+export const pagedSearch = (plan: Plan, walked: Pages.Walked<ResultRow>, notes: ReadonlyArray<string>): SearchOutput => {
+  const build = (count: number): SearchOutput => {
+    const rows = walked.taken.slice(0, count).map((taken) => taken.view)
+    const results = Bool.match(Plan.$is("Session")(plan), {
+      onTrue: () => Option.toArray(Option.map(Arr.head(rows), (first) => ({ ...first, matches: rows.flatMap((row) => row.matches) }))),
+      onFalse: () => rows,
+    })
+    const rest = Option.orElse(
+      Option.map(Option.filter(Arr.get(walked.taken, count - 1), () => count < walked.taken.length), (taken) => taken.at),
+      () => walked.rest,
+    )
+    const note = [...notes, ...Arr.filter([MORE], () => walked.bounded && Option.isSome(rest))].join(" ")
+    return {
+      results,
+      ...Option.match(Option.liftPredicate(note, (text) => text.length > 0), { onNone: () => ({}), onSome: (text) => ({ note: text }) }),
+      ...Option.match(rest, { onNone: () => ({}), onSome: (cursor) => ({ cursor: Pages.cursorText(cursor) }) }),
+    }
+  }
+  const fits = Arr.findFirst(Arr.makeBy(walked.taken.length, (index) => walked.taken.length - index), (count) => count === 1 || searchBytes(build(count)) <= CAP_BYTES)
+  return capSearch(build(Option.getOrElse(fits, () => 0)), 0)
+}
 
 /** The newest compaction turn of a page of the caller's own turns: the checkpoint a bare sessions_read reads before. */
 export const checkpointOf = (read: ForkRead): Option.Option<string> =>
