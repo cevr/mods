@@ -17,8 +17,9 @@
 // holds. A refused one (401, 403: the sign-in is dead, OpenCode's own refresh
 // did not renew it) holds the login for a sign-in until its token changes. No
 // token is kept or logged: only a digest of the refused one, to see it change.
-import { Array as Arr, Cause, Clock, Effect, Hash, Option, PubSub, Result, Schema, Stream } from "effect"
+import { Array as Arr, Cause, Clock, Effect, Option, PubSub, Result, Schema, Stream } from "effect"
 import type { QuotaRpc } from "../opencode/quota.ts"
+import { digest, ownRefusedTokens, type RefusedTokens, type Source } from "../usage-source.ts"
 import { accountWide, renewLine, tracked, TRACKED_WINDOWS, unreadAnswer, unreadOfStatus, USAGE_TIMEOUT_MS, type ClaimAnswer, type QuotaReading, type QuotaWindow, type ResetCredit, type UnreadAnswer } from "../quota.ts"
 
 export const USAGE_URL = "https://chatgpt.com/backend-api/wham/usage"
@@ -83,8 +84,6 @@ export const errorTypeOf = (text: string): Option.Option<string> =>
       Option.fromUndefinedOr(body.detail?.code),
     ]))
 
-/** A 32-bit hash of an access token: enough to see it change, nothing to use. */
-const digest = (access: string) => Hash.string(access)
 
 /** What a read of the usage endpoint needs of one login: its access token and its ChatGPT account. */
 export interface Login {
@@ -272,46 +271,6 @@ export const fromFrame = (frame: string, now: number): QuotaReading | undefined 
     return read === undefined ? [] : [read]
   })
   return windows.length ? readingOf(windows, now, windows.some((w) => w.utilization >= 1)) : undefined
-}
-
-/** The ChatGPT quota source: the quota RPC the pool reads, and where the hooks hand it what a response showed. */
-export interface Source {
-  /** A QuotaRpc, typed as it answers. */
-  readonly rpc: {
-    readonly reading: (input: { readonly credentialID: string }) => Effect.Effect<{ readonly reading?: QuotaReading }>
-    readonly usage: (input: { readonly credentialID: string }) => Effect.Effect<{ readonly reading?: QuotaReading; readonly unread?: UnreadAnswer }>
-    readonly claim: (input: { readonly credentialID: string; readonly creditID: string; readonly requestID: string }) => Effect.Effect<ClaimAnswer>
-    readonly published: Stream.Stream<{ readonly credentialID: string; readonly reading: QuotaReading }>
-  }
-  /** A reading a response or frame of the login `credentialID` carried. */
-  readonly observe: (credentialID: string, reading: QuotaReading) => Effect.Effect<void>
-}
-
-/**
- * The refused token of each login, by its digest: one record for every copy of the plugin on the host (the host's
- * storage), so a dead token is sent and its renew line logged once in all, not once per copy.
- */
-export interface RefusedTokens {
-  /** The digest of the login's refused token, if one is recorded. */
-  readonly get: (credentialID: string) => Effect.Effect<Option.Option<number>>
-  /** Records `token` (a digest) as the login's refused one: whether this call recorded it, first of every copy. */
-  readonly refuse: (credentialID: string, token: number) => Effect.Effect<boolean>
-  /** The login reads again: its refused token is forgotten. */
-  readonly clear: (credentialID: string) => Effect.Effect<void>
-}
-
-/** A record of refused tokens one copy keeps alone: a test's, or a host with no storage. */
-export const ownRefusedTokens = (): RefusedTokens => {
-  const refused = new Map<string, number>()
-  return {
-    get: (credentialID) => Effect.sync(() => Option.fromUndefinedOr(refused.get(credentialID))),
-    refuse: (credentialID, token) => Effect.sync(() => {
-      if (refused.get(credentialID) === token) return false
-      refused.set(credentialID, token)
-      return true
-    }),
-    clear: (credentialID) => Effect.sync(() => void refused.delete(credentialID)),
-  }
 }
 
 export interface Options {

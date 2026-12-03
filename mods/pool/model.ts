@@ -40,6 +40,7 @@ import { dispatchPace, type HoldReason, LACKS_LOGIN, needsSignIn, needsUsageRefr
 import { type Hold, holdRecheckAt, type RecoveryAttempt, UNREADABLE_HOLD_MS } from "./hold.ts"
 import { limitsLine, weeklyRatios, type Tally, type Tokens } from "./limits.ts"
 import type { AccountStatus } from "./status.ts"
+import { signInOf } from "./usage-source.ts"
 import { asReading, ClaimAnswer, QuotaWindow, renewLine, type SignInProvider, USAGE_TIMEOUT_MS, UsageUnread, type QuotaReading, type RefusalScope, retryAfterMs, type UsageRead } from "./quota.ts"
 import * as Lease from "./lease.ts"
 import type { LeaseAnswer, LeaseMessage } from "./lease.ts"
@@ -642,9 +643,9 @@ export const layer = (config: Config) =>
         })
       })
 
-      /** The renew line of a pool on this host: Claude's for a placed pool, Codex's for one it only paces. */
+      /** The renew line of a pool on this host: Claude's for a placed pool, its meter's (Codex's, OpenCode Go's) for one it only paces. */
       const renewOf = (pool: PoolId) => renewLine(
-        Option.match(Option.liftPredicate(pool, (id) => placedPools.has(id)), { onSome: (): SignInProvider => "Claude", onNone: (): SignInProvider => "Codex" }),
+        Option.match(Option.liftPredicate(pool, (id) => placedPools.has(id)), { onSome: (): SignInProvider => "Claude", onNone: (): SignInProvider => signInOf(pool) }),
         fleetConfig.host,
       )
 

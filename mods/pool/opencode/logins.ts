@@ -45,10 +45,15 @@ export interface Store {
   readonly refreshes: Effect.Effect<RefreshRecord>
 }
 
-const isLogin = <C extends Connection>(connection: C): connection is C & { readonly id: string } =>
-  connection.type === "credential" && connection.method === "oauth" && typeof connection.id === "string"
+/** A login of a pool whose logins are connections of `method`: an OAuth sign-in, or an API key (OpenCode Go's). */
+const isLogin = (method: "key" | "oauth") => <C extends Connection>(connection: C): connection is C & { readonly id: string } =>
+  connection.type === "credential" && connection.method === method && typeof connection.id === "string"
 
-export const layer = <C extends Connection>(integration: Integration<C>, stores: (pool: PoolId) => ReadonlyArray<Store>) =>
+export const layer = <C extends Connection>(
+  integration: Integration<C>,
+  stores: (pool: PoolId) => ReadonlyArray<Store>,
+  methodOf: (pool: PoolId) => "key" | "oauth" = () => "oauth",
+) =>
   Layer.effect(
     Logins,
     Effect.sync(() => {
@@ -79,7 +84,7 @@ export const layer = <C extends Connection>(integration: Integration<C>, stores:
           if (!force && (yield* Clock.currentTimeMillis) - state.readAt < CREDENTIALS_LIFE_MS) return state.list
           // A store's logins join even when the integration cannot be read.
           const connections = yield* integration.connections(pool).pipe(
-            Effect.map((all) => all.filter(isLogin)),
+            Effect.map((all) => all.filter(isLogin(methodOf(pool)))),
             Effect.catchCause(() =>
               stores(pool).length === 0
                 ? Effect.fail(new LoginsUnavailable({ pool, message: "the integration's logins could not be read" }))

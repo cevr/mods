@@ -96,6 +96,37 @@ export const lineOf = (resetAt: number, now: number, plan?: PacePlan): number =>
   })
 }
 
+/** The start of the calendar month that ends at `resetAt` (UTC): one month before it, the day clamped to that month's last. */
+export const monthBefore = (resetAt: number): number => {
+  const end = new Date(resetAt)
+  const start = new Date(resetAt)
+  start.setUTCDate(1)
+  start.setUTCMonth(end.getUTCMonth() - 1)
+  const last = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + 1, 0)).getUTCDate()
+  start.setUTCDate(Math.min(end.getUTCDate(), last))
+  return start.getTime()
+}
+
+/**
+ * A month's spend-evenly line now (OpenCode Go's `monthly` limit): the share of it an account may have used, the
+ * week's rule over the month before `resetAt`. No reset can move a month, so no plan lends it room.
+ */
+export const monthLineOf = (resetAt: number, now: number): number =>
+  lineFrom({ at: monthBefore(resetAt), from: 0 }, resetAt, now)
+
+/** The first millisecond the month's line is above `used`; its reset when none before it. */
+export const monthCatchUpAt = (used: number, resetAt: number, now: number): number => {
+  if (monthLineOf(resetAt, resetAt) <= used) return resetAt
+  let before = now
+  let after = resetAt
+  while (after - before > 1) {
+    const middle = Math.floor((before + after) / 2)
+    if (monthLineOf(resetAt, middle) > used) after = middle
+    else before = middle
+  }
+  return after
+}
+
 /** A usable account's observed cycle; `used` includes any unobserved refund reservations. */
 export interface Cycle {
   readonly credentialID: string
