@@ -109,8 +109,8 @@ describe.skipIf(!fork)("the live subagent rows in the Prime look (OPENCODE_DEV)"
 
   test("the mark is in its state's colour: a working unit's apart from a waiting one's, whose mark and wait are one dim colour, never the warning", kept.test(() => {
     expect(mark(styled.shell, "Fix money parsing")).not.toBe(mark(styled.shell, "Fix CSV quoting"))
-    expect(colour(styled.shell, " Fix CSV quoting    ◆", "waits on its shell")).toBe(mark(styled.shell, "Fix CSV quoting"))
-    expect(colour(styled.shell, " Fix CSV quoting    ◆", "waits on its shell")).not.toBe(WARNING)
+    expect(colour(styled.shell, " Fix CSV quoting    ●──◆", "waits on its shell")).toBe(mark(styled.shell, "Fix CSV quoting"))
+    expect(colour(styled.shell, " Fix CSV quoting    ●──◆", "waits on its shell")).not.toBe(WARNING)
   }))
 
   // A unit whose agents all ended and that names no lane is done: it hides until ctrl+o.
