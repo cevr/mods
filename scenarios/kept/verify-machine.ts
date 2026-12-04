@@ -750,8 +750,11 @@ const stepTree = (m: Machine, tag: string) =>
 const passCount = (m: Machine) => Effect.map(m.server.logs, (logs) => linesOf(logs).length)
 /** Waits (up to 60 s) until `n` more pass lines than `before` are logged: the passes after a start. */
 const passesAfter = (m: Machine, before: number, n: number) => until(passCount(m), (count) => count >= before + n, 60_000)
-/** A start with retention on: a pass every 300 ms, no quiet after the start, so readiness alone guards. */
-const retentionOn = (knobs: Knobs): Knobs => ({ ...knobs, retention: true, retentionEveryMs: 300, retentionStartQuietMs: 0 })
+/**
+ * A start with retention on: a pass every 50 ms, no quiet after the start, so readiness alone guards. The passes run on
+ * the shipped timer from the start, as at 300 ms, six times as often: the rounds wait on their pass lines, not a period.
+ */
+const retentionOn = (knobs: Knobs): Knobs => ({ ...knobs, retention: true, retentionEveryMs: 50, retentionStartQuietMs: 0 })
 
 /**
  * F6: a step started, the server killed (SIGKILL) right after the start returned, so no index entry was written after
