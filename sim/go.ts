@@ -23,7 +23,8 @@ export const make = () => {
     accounts: backend.accounts,
     reads: backend.reads,
     served: backend.served,
-    handle: (request: Request): Effect.Effect<Response> => Effect.map(Clock.currentTimeMillis, (now) => backend.handle(request, now)),
+    meter: backend.meter,
+    handle: (request: Request): Effect.Effect<Response> => Effect.flatMap(Clock.currentTimeMillis, (now) => backend.handle(request, now)),
   }
 }
 export type Backend = ReturnType<typeof make>

@@ -330,15 +330,33 @@ export interface Plan {
   readonly unreset?: ReadonlyArray<UnresetPool>
 }
 
-/** A paced pool that holds no reset: its id and each account's meters (`5h`, `7d`, `1mo`). */
+/** A paced pool that holds no reset: its id, its accounts' ids and each account's meters (`5h`, `7d`, `1mo`). */
 export interface UnresetPool {
   readonly id: string
-  readonly accounts: ReadonlyArray<ReadonlyArray<{ readonly name: string; readonly utilization: number }>>
+  readonly credentials?: ReadonlyArray<string>
+  readonly accounts: ReadonlyArray<ReadonlyArray<{ readonly name: string; readonly utilization: number; readonly resetAt?: number }>>
+}
+
+/** A meter's use, and its reset when it names one. */
+const meterText = (window: UnresetPool["accounts"][number][number]) =>
+  Option.match(Option.fromUndefinedOr(window.resetAt), {
+    onNone: () => `${window.name} ${usedOf(window.utilization)}`,
+    onSome: (at) => `${window.name} ${usedOf(window.utilization)}, reset ${formatNotificationTime(at)}`,
+  })
+
+/**
+ * The pools with no reset a push's `accounts` name, when they name nothing else (each a pool's id or one of its
+ * accounts): resets asked there alone have nothing to claim. None when `accounts` names nothing or names another.
+ */
+export const unresetOnly = (accounts: ReadonlyArray<string>, pools: ReadonlyArray<UnresetPool>): Option.Option<ReadonlyArray<UnresetPool>> => {
+  const named = (pool: UnresetPool, account: string) => pool.id === account || (pool.credentials ?? []).includes(account)
+  return Option.liftPredicate(pools.filter((pool) => accounts.some((account) => named(pool, account))), (hit) =>
+    accounts.length > 0 && accounts.every((account) => hit.some((pool) => named(pool, account))))
 }
 
 /** What a push does on a pool with no reset: it lifts the weekly even line alone; every window still ends by itself. */
 export const unresetText = (pool: UnresetPool): string => {
-  const meters = pool.accounts.map((windows) => windows.map((window) => `${window.name} ${usedOf(window.utilization)}`).join(" · ")).join("; ")
+  const meters = pool.accounts.map((windows) => windows.map(meterText).join(" · ")).join("; ")
   const read = Option.match(Option.liftPredicate(meters, (text) => text !== ""), { onNone: () => " (unread)", onSome: (text) => `: ${text}` })
   return `Pool ${pool.id}${read}. It has no resets to claim: a push lifts only its weekly spend-evenly line there; the month's even line, the 5-hour hold line and the provider's limits still hold, and each window ends only by itself.`
 }

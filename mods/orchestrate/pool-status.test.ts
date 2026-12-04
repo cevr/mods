@@ -2,18 +2,27 @@
 // OpenAI, and Antigravity per group (rows only, no prose).
 import { describe, expect, test } from "bun:test"
 import { Option } from "effect"
+import { formatNotificationTime } from "@dotfiles/decider/notification-time"
 import { decodeAntigravity, decodePools, poolStatusRows } from "./pool-status.ts"
 
 const NOW = Date.parse("2026-11-25T02:00:00Z")
 
 describe("orchestrate pool status rows", () => {
-  test("OpenCode Go reads its three meters, the month after the week", () => {
-    const pools = decodePools({ "opencode-go": { accounts: [{ credentialID: "cred_go", reading: { windows: [
+  test("OpenCode Go reads its three meters, each with its reset, the month after the week", () => {
+    const windows = [
       { name: "5h", utilization: 0.92, resetAt: NOW + 3_600_000 },
       { name: "7d", utilization: 0.3, resetAt: NOW + 72 * 3_600_000 },
       { name: "1mo", utilization: 0.2, resetAt: NOW + 400 * 3_600_000 },
-    ] } }] } })
-    expect(poolStatusRows(pools, Option.none())).toEqual(["opencode-go / cred_go · available · 5h 92%/100% used · 7d 30%/100% used · 1mo 20%/100% used"])
+    ]
+    const pools = decodePools({ "opencode-go": { accounts: [{ credentialID: "cred_go", reading: { windows } }] } })
+    const said = windows.map((window) => `${window.name} ${Math.round(window.utilization * 100)}%/100% used, reset ${formatNotificationTime(window.resetAt)}`)
+    expect(poolStatusRows(pools, Option.none())).toEqual([`opencode-go / cred_go · available · ${said.join(" · ")}`])
+  })
+
+  test("a meter that cannot be read says so in the pool's words", () => {
+    const meter = "meter cannot be read (the usage endpoint answered 500): no good reading yet, so starts are held; rechecks soon"
+    const pools = decodePools({ "opencode-go": { accounts: [{ credentialID: "cred_go", hold: { kind: "rate-limit", until: NOW }, meter }] } })
+    expect(poolStatusRows(pools, Option.none())[0]).toContain(`· ${meter} ·`)
   })
 
   test("shows Antigravity per group beside Claude and OpenAI, rows only", () => {

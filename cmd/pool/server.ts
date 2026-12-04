@@ -393,7 +393,8 @@ const usageSources = (ctx: Plugin.Context, options: Options, host: StoreHost) =>
         () => Option.filter(Option.fromUndefinedOr(options.usageURL), () => usageKindOf(pool) === "chatgpt"))
       const shared = { host: options.fleet.host, refused, ...Option.match(url, { onNone: () => ({}), onSome: (url) => ({ url }) }) }
       sources.set(pool, yield* Match.value(usageKindOf(pool)).pipe(
-        Match.when("go", (): Effect.Effect<UsageSource> => Go.make({ login: goLogin(ctx, pool), ...shared, ...clientOf })),
+        // Every copy of the plugin in the process reads the Go meter through one record; a simulated world's network is its own.
+        Match.when("go", (): Effect.Effect<UsageSource> => Go.make({ login: goLogin(ctx, pool), ...shared, ...clientOf, meters: Option.match(network, { onNone: Go.processMeters, onSome: () => Go.ownMeters() }) })),
         Match.orElse((): Effect.Effect<UsageSource> => ChatGPT.make({ login: chatgptLogin(ctx, pool), ...shared, ...fetchOf })),
       ))
     }
@@ -602,6 +603,19 @@ export const make = <R = never,>(
       // The plugin's context carries the host's loggers.
       const sources = storeSources(options, yield* Effect.context<never>(), storeHost)
       const meters = yield* usageSources(ctx, options, storeHost)
+      /** Each paced account whose meter cannot be read, by pool, in the status's words (go/usage.ts `unreadableText`). */
+      const unreadableMeters = Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis
+        const found: Array<{ readonly pool: string; readonly credentialID: string; readonly text: string }> = []
+        for (const [pool, source] of meters)
+          for (const meter of yield* Option.getOrElse(Option.fromUndefinedOr(source.unreadable), () => Effect.succeed([])))
+            found.push({ pool, credentialID: meter.credentialID, text: Go.unreadableText(meter, now) })
+        return found
+      })
+      /** A push's text with each meter that cannot be read under the pool it names. */
+      const withMeters = (text: string) =>
+        Effect.map(unreadableMeters, (found) =>
+          [text, ...found.filter(({ pool }) => text.includes(`Pool ${pool}`)).map(({ pool, credentialID, text: said }) => `Pool ${pool} / ${credentialID}: ${said}.`)].join("\n"))
       // The pool model starts from its ledger, a week of priced steps (~190k entries on the workbox, a scan of tens
       // of seconds at its load, in each location). The host activates a location's plugins one after another and
       // serves no provider or model until all have, so the model builds off that path: the plugin's hooks, tools and
@@ -1378,6 +1392,7 @@ export const make = <R = never,>(
             withPool((pool) => pool.push({ ...input, sessionID: context.sessionID })).pipe(
               // A status names Antigravity's quota too, as last read.
               Effect.flatMap((answer) => Effect.map(agy.pushText(input.action, answer.text), (text) => ({ ...answer, text }))),
+              Effect.flatMap((answer) => Effect.map(withMeters(answer.text), (text) => ({ ...answer, text }))),
               Effect.flatMap((answer) =>
                 answer.ok
                   ? Effect.succeed({ content: [{ type: "text" as const, text: answer.text }] })
@@ -1465,6 +1480,13 @@ export const make = <R = never,>(
               if (Option.exists(tracking, (answer) => answer.tracking === noLogin.tracking))
                 status[id.value] = { ...entry.value, untrackedRoutes: { ...entry.value.untrackedRoutes, [providerID]: noLogin.tracking } }
             }
+            // A paced account whose meter cannot be read says so in its row.
+            for (const meter of yield* unreadableMeters) {
+              const entry = Option.fromUndefinedOr(status[meter.pool])
+              if (Option.isSome(entry))
+                status[meter.pool] = { ...entry.value, accounts: entry.value.accounts.map((account) => Match.value(account.credentialID === meter.credentialID).pipe(
+                  Match.when(true, () => ({ ...account, meter: meter.text })), Match.orElse(() => account))) }
+            }
             // The agy logins, in the same rows as the pools' accounts.
             for (const accounts of Option.toArray(yield* agyAccounts)) if (accounts.length > 0) status[AGY_POOL] = { accounts }
             return status
@@ -1508,7 +1530,7 @@ export const make = <R = never,>(
           push: (input) =>
             Option.match(decodePush(input), {
               onNone: () => Effect.succeed({ ok: false, text: "not a push request", pushes: [] }),
-              onSome: (request) => withPool((pool) => pool.push(request)),
+              onSome: (request) => withPool((pool) => pool.push(request)).pipe(Effect.flatMap((answer) => Effect.map(withMeters(answer.text), (text) => ({ ...answer, text })))),
             }),
           antigravity: (input) => agy.rpc(Option.getOrUndefined(decodeAgyRpc(input))),
           // Asked as the session wakes (idle compaction's `experimental.wake`), before its turn builds a request: the
