@@ -90,6 +90,17 @@ const underlined = (frame: App.Frame, needle: string) => {
   return at.y >= 0 && cells.slice(at.x, at.x + needle.length).every(Boolean) && cells.slice(at.x, at.x + needle.length).length === needle.length
 }
 
+/** <leader>o (ctrl+x, then o) from the prompt: the open-link list as drawn, closed again with Escape. */
+const listed = Effect.fn("listed")(function* (tui: App.Tui) {
+  yield* tui.press({ name: "x", ctrl: true })
+  yield* tui.press({ name: "o" })
+  yield* tui.until("the list", (shown) => shown.join("\n").includes("Open in Leaf"), 3000)
+  const shown = tui.text().join("\n")
+  yield* tui.press({ name: "escape" })
+  yield* tui.until("the list closed", (frame) => !frame.join("\n").includes("Open in Leaf"), 3000)
+  return shown
+})
+
 /**
  * Plays the reply, then clicks each of `clicks` in turn, reading what Rex and Leaf were asked each time; with
  * `goneAtPress`, docs/plan.md is gone once the reply has drawn (the press asks again).
@@ -123,17 +134,7 @@ const play = (seed: number, pane: boolean, clicks: ReadonlyArray<string>, goneAt
           const links = { plan: tui.linkAt(plan.x, plan.y), missing: tui.linkAt(missing.x, missing.y) }
           state.gone = Arr.filter(["docs/plan.md"], () => goneAtPress)
           // With `leader`, <leader>o (ctrl+x, then o) from the prompt: the open-link list.
-          const picker = leader
-            ? yield* Effect.gen(function* () {
-                yield* tui.press({ name: "x", ctrl: true })
-                yield* tui.press({ name: "o" })
-                yield* tui.until("the list", (shown) => shown.join("\n").includes("Open in Leaf"), 3000)
-                const shown = tui.text().join("\n")
-                yield* tui.press({ name: "escape" })
-                yield* tui.until("the list closed", (frame) => !frame.join("\n").includes("Open in Leaf"), 3000)
-                return Option.some(shown)
-              })
-            : Option.none<string>()
+          const picker = yield* Effect.when(listed(tui), Effect.succeed(leader))
           const pressed: Array<{ readonly rex: string; readonly leaf: string; readonly shown: string }> = []
           yield* Effect.forEach(clicks, (needle) =>
             Effect.gen(function* () {
