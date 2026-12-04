@@ -55,7 +55,7 @@ export const AGY_AGENT = "agy"
 
 const AGY_DESCRIPTION = [
   "An agy (Antigravity) worker over ACP, on the owner's own agy sign-in and quota: give it a whole task with all the context it needs.",
-  "Its one tool is the code cell in its own session. A start the Sabbath, agy's quota or four running agy workers hold waits, and runs when the hold opens.",
+  "Its one tool is the code cell in its own session. A start the Sabbath, agy's quota or sixteen running agy workers hold waits, and runs when the hold opens.",
 ].join(" ")
 
 /** One turn of an external agent, as the host's seam hands it (the fork's contract, `ctx.agent.external`). */
