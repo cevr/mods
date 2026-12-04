@@ -2,10 +2,11 @@
 // that fails, a limit answer of its own, resets when its data says so and a cap
 // on running launches when it is gated. The model's tests and the provider laws
 // run on it; it is also the smallest whole example of a provider's folder.
-import { Clock, Effect, Layer, Option, Queue, Stream } from "effect"
+import { Clock, Effect, Layer, Option, Queue, Schema, Stream } from "effect"
 import type { UnreadCause } from "../../quota.ts"
-import { type Account, type AccountId, ADMITTED, type Answer, type ClaimAnswer, LaunchAnswer, type LaunchAsk, type Limit, NO_RESETS, type Provider, spent, type Usage, UsageUnread, type Window } from "../domain.ts"
-import { type Observed, PoolProvider } from "../service.ts"
+import type { SourceStatus } from "../../status.ts"
+import { type Account, type AccountId, ADMITTED, type Answer, type ClaimAnswer, LaunchAnswer, type LaunchAsk, type Limit, NO_RESETS, type Provider, spent, type Usage, UsageUnread, Window } from "../domain.ts"
+import { type Observed, type PeerReport, PoolProvider } from "../service.ts"
 
 /** What the memory provider's backend holds. A test changes it between calls. */
 export interface World {
@@ -25,7 +26,15 @@ export interface World {
   full: boolean
   /** The usages its responses carried. */
   readonly carried: Queue.Queue<Observed>
+  /** Its word to its other hosts, for a world whose provider's data says it reports. */
+  report: Option.Option<PeerReport>
+  /** The outside stores its accounts come from: each one's accounts are listed after the signed-in ones. */
+  readonly stores: Array<SourceStatus>
 }
+
+/** The header a memory answer carries a usage's windows in, as JSON. */
+export const USAGE_HEADER = "x-memory-usage"
+export const carriedWindows = Schema.fromJsonString(Schema.Array(Window))
 
 /** The header the memory backend names a limit's end in (epoch ms). */
 export const RESET_HEADER = "x-memory-reset-at"
@@ -43,6 +52,8 @@ export const world = (provider: Provider, cap = 2): Effect.Effect<World> =>
     cap,
     full: false,
     carried,
+    report: Option.none(),
+    stores: [],
   }))
 
 /** The limit a usage's spent windows are: until the latest of their resets, on the model when every spent window is one model's. */
@@ -110,9 +121,18 @@ export const layer = (held: World) => {
     return ADMITTED
   }
 
+  const observe = (seen: { readonly answer: Answer; readonly account: Option.Option<AccountId>; readonly now: number }) =>
+    Option.match(Option.all({ account: seen.account, windows: Option.flatMap(header(seen.answer, USAGE_HEADER), Schema.decodeUnknownOption(carriedWindows)) }), {
+      onNone: () => Effect.void,
+      onSome: ({ account, windows }) => Effect.asVoid(Queue.offer(held.carried, { account, usage: usageOf(windows, seen.now) })),
+    })
+
   return Layer.succeed(PoolProvider, PoolProvider.of({
     provider: held.provider,
     accounts: () => Effect.sync(() => [...held.accounts.values()]),
+    observe,
+    stores: { sources: Effect.sync(() => [...held.stores]), refreshes: Effect.succeed([]) },
+    ...Option.match(held.report, { onNone: () => ({}), onSome: (report) => ({ report }) }),
     usage,
     observed: Stream.fromQueue(held.carried),
     limitOf: (answer) => answerLimit(answer),

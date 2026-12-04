@@ -3,7 +3,9 @@
 // states what each owes. `Providers` is every provider of this host by id, built
 // from those Layers in one place (registry.ts), and the only thing the core reads
 // a provider through.
-import { Context, type Effect, type Layer, type Option, Schema, type Stream } from "effect"
+import { Context, type Effect, type Layer, Option, Schema, type Stream } from "effect"
+import type { StoreRefreshes } from "../alerts.ts"
+import type { SourceStatus } from "../status.ts"
 import type { Account, AccountId, AccountsUnavailable, Answer, ClaimAnswer, LaunchAnswer, LaunchAsk, Limit, Provider, ProviderId, Usage, UsageKey, UsageRecord, UsageUnread } from "./domain.ts"
 
 /** A usage that reached the provider's Layer without being asked: carried by one of its responses or frames, or by another host's report of the account. */
@@ -12,13 +14,52 @@ export interface Observed {
   readonly usage: Usage
 }
 
+/**
+ * What a provider tells its other hosts, for one whose data says `reports`. The
+ * record is the provider's own and opaque to the pool: it travels in the fleet
+ * report under the field of the provider's id, as JSON.
+ */
+export interface PeerReport {
+  /** This host's record of its accounts for its other hosts: none when this host reads none. Never a token, a key or a path on this host. Never fails: a record that cannot be made is none. */
+  readonly report: Effect.Effect<Option.Option<Schema.Json>>
+  /**
+   * Another host's record as it arrived at `receivedAt` on this host's clock:
+   * read tolerantly (a field it does not know is no failure) with every time in
+   * it moved onto this host's clock, once, at arrival. None for a record it
+   * cannot read, so one record never drops the report that carries it. The
+   * same record at the same arrival normalizes to the same, however often.
+   */
+  readonly normalize: (raw: Schema.Json, receivedAt: number) => Option.Option<Schema.Json>
+  /**
+   * The status method of its id: the provider's own question and answer, which
+   * the pool passes through unread. It answers every input (one it does not
+   * know as its plain status), from what it last read: it never waits on the
+   * provider and never fails.
+   */
+  readonly status: (input: Schema.Json) => Effect.Effect<Schema.Json>
+}
+
+/** The outside stores a provider's accounts come from, beside its integration's logins. */
+export interface Stores {
+  /** Each store as it lists its accounts now: the accounts it gives the provider, and the labels it skipped with why. Never a secret. */
+  readonly sources: Effect.Effect<ReadonlyArray<SourceStatus>, AccountsUnavailable>
+  /** What each store reports of its refreshes: the accounts whose refresh was refused and that it still holds, and its run of failed trades. Never a token. */
+  readonly refreshes: Effect.Effect<ReadonlyArray<StoreRefreshes>>
+}
+
 /** One provider: its data, and what the pool asks of it. No answer holds a token or a key. */
 export class PoolProvider extends Context.Service<
   PoolProvider,
   {
     /** Who the provider is: constant for the Layer's life. */
     readonly provider: Provider
-    /** Its signed-in accounts on this host, in its own order, each once. Read again at most every so often unless `force`. */
+    /**
+     * Its signed-in accounts on this host, in its own order, each once. Read
+     * again at most every so often unless `force`. The Layer keeps the sign-in
+     * mark itself: an account whose usage (asked or observed) says it must sign
+     * in is listed with `signIn` from then on, on the host too where the host
+     * shows one, until a usage of it says otherwise. The pool marks nothing.
+     */
     readonly accounts: (force: boolean) => Effect.Effect<ReadonlyArray<Account>, AccountsUnavailable>
     /** One account's usage, asked of the provider now (or a held answer young enough): every window as a list. */
     readonly usage: (account: AccountId) => Effect.Effect<Usage, UsageUnread>
@@ -35,6 +76,18 @@ export class PoolProvider extends Context.Service<
     readonly claim: (input: { readonly account: AccountId; readonly creditID: string; readonly requestID: string }) => Effect.Effect<ClaimAnswer>
     /** The provider's own word on a launch beyond its windows. A provider that is not gated admits. */
     readonly gate: (ask: LaunchAsk) => Effect.Effect<LaunchAnswer>
+    /**
+     * The pool shows it an answer of the provider that passed through the host
+     * (a response's status and headers, a line of its stream), with the account
+     * it went out on when the pool chose it. What usage the answer carries comes
+     * out of `observed`; an answer that carries none is nothing. For a provider
+     * whose answers carry usage; never fails.
+     */
+    readonly observe?: (seen: { readonly answer: Answer; readonly account: Option.Option<AccountId>; readonly now: number }) => Effect.Effect<void>
+    /** Its word to its other hosts: there exactly when its data says `reports`. */
+    readonly report?: PeerReport
+    /** The outside stores its accounts come from, for a provider that has any. */
+    readonly stores?: Stores
   }
 >()("dotfiles-opencode/pool/provider/PoolProvider") {}
 
@@ -43,6 +96,53 @@ export interface Folder<E = never, R = never> {
   readonly provider: Provider
   readonly layerOf: (integrationID: string) => Layer.Layer<PoolProvider, E, R>
 }
+
+/**
+ * A provider's sign-in as the owner's one sign-in command runs it (its path and
+ * its spelling never change; `signInFor` says whose a label is). `Line` is the
+ * command's own flags and `Io` its terminal: the command's types, which the
+ * pool does not know.
+ */
+export interface SignIn<Line, Io, E = never, R = never> {
+  /**
+   * With a label, sign that account in, needed or not. With none, list the
+   * accounts that need a sign-in and sign each in. The answer is the command's
+   * exit code: 0, or 1 when something could not be read, written or signed in.
+   * Nothing it prints holds a secret.
+   */
+  readonly run: (label: Option.Option<string>, line: Line, io: Io) => Effect.Effect<number, E, R>
+  /** Sign a label out, for a provider whose accounts can be: its exit code, and what the command says when asked to sign out and given no label of such a provider. */
+  readonly signOut?: { readonly usage: string; readonly run: (label: string, line: Line, io: Io) => Effect.Effect<number, E, R> }
+}
+
+/**
+ * A provider's host side: what the composition root (the server and the
+ * owner's commands) takes of a provider beside its data. The root reads one
+ * list of these (core-law.ts HOSTS) and names no provider. `Ctx` is what the
+ * host gives every provider (its plugin context, the owner's options: a
+ * provider's own are under the key of its id, as the catalog's option table
+ * spells it) and `Tool` a tool the host offers a model: the host's types.
+ */
+export interface Host<Ctx, Tool, Line, Io, E = never, R = never> {
+  readonly provider: Provider
+  /** Its Layer over one integration: its usage source, its logins and its observer, made from the host's context. */
+  readonly layerOf: (integrationID: string, ctx: Ctx) => Layer.Layer<PoolProvider, E, R>
+  /** The tools it adds to the host, by the names a model calls them by. */
+  readonly tools?: (ctx: Ctx) => Readonly<Record<string, Tool>>
+  /** Its sign-in, there exactly when its data says `signIn`. */
+  readonly signIn?: SignIn<Line, Io, E, R>
+}
+
+/**
+ * What is wrong with a host's list, in words: it is the catalog's providers,
+ * each once and in its order, and a sign-in exactly where the data says one.
+ */
+export const hostFlaws = <Ctx, Tool, Line, Io, E, R>(hosts: ReadonlyArray<Host<Ctx, Tool, Line, Io, E, R>>, providers: ReadonlyArray<Provider>): ReadonlyArray<string> => [
+  ...Option.toArray(Option.liftPredicate("the hosts are not the catalog's providers, each once and in its order", () => hosts.map((host) => host.provider.id).join(" ") !== providers.map((provider) => provider.id).join(" "))),
+  ...hosts.flatMap((host) =>
+    Option.toArray(Option.liftPredicate(`${host.provider.id}: its data and its host disagree on a sign-in`, () => Option.isSome(Option.fromUndefinedOr(host.provider.signIn)) !== Option.isSome(Option.fromUndefinedOr(host.signIn)))),
+  ),
+]
 
 /**
  * Every provider of this host, one service for each integration it answers:

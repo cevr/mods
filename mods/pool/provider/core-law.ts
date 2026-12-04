@@ -15,10 +15,29 @@
  * (PROVIDER_FOLDERS, under either root), the one registry that lists the
  * providers' Layers (REGISTRY), and this file, which must spell the names.
  * A new provider adds its folder to PROVIDER_FOLDERS and its names to NAMES.
+ *
+ * The one import of provider data the core may make is the catalog (CATALOG):
+ * `import { PROVIDERS } from "./provider/catalog.ts"`. It names no provider:
+ * the path spells none, and what it gives is every provider's data in the
+ * domain's shapes (domain.ts `Provider`, `Defaults`, the wire's tables), a list
+ * the core reads by field and never by a provider's name, and never a Layer or
+ * a function of a provider. It exists for the core's pure functions whose
+ * callers hold no service (a model's family, a kind's label, the wire's
+ * contract); code that runs in the pool's Layer reads `Providers`. So that the
+ * import can carry nothing else, the law also holds (IMPORTS, counted with the
+ * names): the catalog imports only the domain and each provider folder's
+ * `data.ts`; a `data.ts` imports only the domain; and no module the domain
+ * itself imports may import the catalog (a cycle: the catalog's data is built
+ * with the domain).
+ *
+ * The composition root has one list of its own, of each provider's host side
+ * (HOSTS, service.ts `Host`): out of the names' scope as the registry is, and
+ * importing only each provider folder's `host.ts` beside the pool's packages,
+ * so the server and the owner's commands read providers from it and name none.
  */
 import * as BunRuntime from "@effect/platform-bun/BunRuntime"
 import * as BunServices from "@effect/platform-bun/BunServices"
-import { Array as Arr, Console, Data, Effect, Exit, FileSystem, Option, Order, Path, type PlatformError as Platform } from "effect"
+import { Array as Arr, Console, Data, Effect, Exit, FileSystem, Match, Option, Order, Path, type PlatformError as Platform } from "effect"
 
 type PlatformError = Platform.PlatformError
 
@@ -27,6 +46,16 @@ export const ROOTS = ["mods/pool", "cmd/pool"] as const
 export const PROVIDER_FOLDERS = ["anthropic", "chatgpt", "antigravity", "go"] as const
 export const REGISTRY = "mods/pool/provider/registry.ts"
 export const SELF = "mods/pool/provider/core-law.ts"
+/** The one module that joins every provider's data: the only provider data a core file may import. */
+export const CATALOG = "mods/pool/provider/catalog.ts"
+export const DOMAIN = "mods/pool/provider/domain.ts"
+/** A provider's data in its own folder: all the catalog may read of it. */
+export const DATA = "data.ts"
+const FOLDERS_ROOT = "mods/pool"
+/** The composition root's one list of the providers' host sides. */
+export const HOSTS = "cmd/pool/hosts.ts"
+/** A provider's host side in its own folder under the root: all the list may read of it. */
+export const HOST = "host.ts"
 
 /**
  * The names, each a run of words as an identifier or prose spells it, whatever
@@ -86,6 +115,34 @@ export const namesIn = (line: string): ReadonlyArray<string> => {
   return Arr.sort([...long, ...short], Order.mapInput(Order.Number, (each: { readonly at: number }) => each.at)).map((each) => each.name)
 }
 
+/** The modules a file's text imports, as it spells them, by line. */
+export const importsOf = (text: string): ReadonlyArray<{ readonly line: number; readonly module: string }> =>
+  text.split("\n").flatMap((line, index) =>
+    [...line.matchAll(/\bfrom\s+["']([^"']+)["']|\bimport\s*\(?\s*["']([^"']+)["']/g)].flatMap((found) =>
+      Option.toArray(Option.orElse(Option.fromUndefinedOr(found[1]), () => Option.fromUndefinedOr(found[2]))).map((module) => ({ line: index + 1, module })),
+    ),
+  )
+
+const dataOf = (folder: string) => `${FOLDERS_ROOT}/${folder}/${DATA}`
+
+/** Whether the import rule holds the file: the catalog, a provider's data, or the root's list of host sides. */
+export const ruled = (file: string): boolean => file === CATALOG || file === HOSTS || PROVIDER_FOLDERS.some((folder) => file === dataOf(folder))
+
+/** What the catalog and a provider's data may import: a list, so the catalog can carry data and nothing else. */
+const allowed = (file: string): ReadonlyArray<string> =>
+  Match.value(file).pipe(
+    Match.when(CATALOG, () => ["effect", "./domain.ts", ...PROVIDER_FOLDERS.map((folder) => `../${folder}/${DATA}`)]),
+    Match.when(HOSTS, () => ["effect", "@dotfiles/opencode-pool/provider/domain", "@dotfiles/opencode-pool/provider/service", "@dotfiles/opencode-pool/provider/catalog", "./host.ts", ...PROVIDER_FOLDERS.map((folder) => `./${folder}/${HOST}`)]),
+    Match.orElse(() => ["effect", "../provider/domain.ts"]),
+  )
+
+/** The imports of the catalog or of a provider's data that are not the ones it may make. Nothing for any other file. */
+export const importFlaws = (file: string, text: string): ReadonlyArray<Violation> =>
+  Option.match(Option.liftPredicate(file, ruled), {
+    onNone: () => [],
+    onSome: (held) => importsOf(text).filter((each) => !allowed(held).includes(each.module)).map((each) => ({ line: each.line, name: `import ${each.module}` })),
+  })
+
 /** Every provider name a file's text holds, by line. */
 export const violationsOf = (text: string): ReadonlyArray<Violation> =>
   text.split("\n").flatMap((line, index) => namesIn(line).map((name) => ({ line: index + 1, name })))
@@ -98,6 +155,8 @@ export const inScope = (file: string): boolean =>
   !file.includes("node_modules/") &&
   !TEST.test(file) &&
   file !== REGISTRY &&
+  file !== CATALOG &&
+  file !== HOSTS &&
   file !== SELF &&
   ROOTS.some((root) => file.startsWith(`${root}/`)) &&
   !ROOTS.some((root) => PROVIDER_FOLDERS.some((folder) => file.startsWith(`${root}/${folder}/`)))
@@ -115,6 +174,26 @@ const filesUnder = (root: string, target: string): Effect.Effect<ReadonlyArray<s
     return (yield* Effect.forEach(entries, (entry) => filesUnder(root, path.join(target, entry)), { concurrency: 8 })).flat()
   })
 
+const relative = (module: string) => module.startsWith(".")
+
+/** The files `from` reaches by its relative imports, itself included: none when it is not there. */
+const reach = (root: string, from: string): Effect.Effect<ReadonlyArray<string>, PlatformError, FileSystem.FileSystem | Path.Path> =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const walk = (seen: ReadonlyArray<string>, file: string): Effect.Effect<ReadonlyArray<string>, PlatformError> =>
+      Effect.gen(function* () {
+        if (seen.includes(file) || !(yield* fs.exists(path.join(root, file)))) return seen
+        const next = importsOf(yield* fs.readFileString(path.join(root, file))).filter((each) => relative(each.module)).map((each) => path.join(path.dirname(file), each.module))
+        return yield* Effect.reduce(next, (): ReadonlyArray<string> => [...seen, file], walk)
+      })
+    return yield* walk([], from)
+  })
+
+/** A file the domain reaches that imports the catalog: the cycle the catalog may not close. */
+const cycleFlaws = (path: Path.Path, file: string, text: string): ReadonlyArray<Violation> =>
+  importsOf(text).filter((each) => relative(each.module) && path.join(path.dirname(file), each.module) === CATALOG).map((each) => ({ line: each.line, name: `import ${each.module} (the domain imports this file)` }))
+
 export const program = (root: string, args: ReadonlyArray<string>) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
@@ -122,8 +201,15 @@ export const program = (root: string, args: ReadonlyArray<string>) =>
     const list = args.includes("--list")
     const asked = args.filter((arg) => !arg.startsWith("--"))
     const targets = Option.getOrElse(Option.liftPredicate(asked, (paths) => paths.length > 0), (): ReadonlyArray<string> => ROOTS)
-    const files = Arr.sort(Arr.dedupe((yield* Effect.forEach(targets, (target) => filesUnder(root, target))).flat().filter(inScope)), Order.String)
-    const found = yield* Effect.forEach(files, (file) => Effect.map(fs.readFileString(path.join(root, file)), (text) => ({ file, violations: [...namesIn(file).map((name) => ({ line: 0, name })), ...violationsOf(text)] })))
+    const files = Arr.sort(Arr.dedupe((yield* Effect.forEach(targets, (target) => filesUnder(root, target))).flat().filter((file) => inScope(file) || ruled(file))), Order.String)
+    const reached = yield* reach(root, DOMAIN)
+    const found = yield* Effect.forEach(files, (file) => Effect.map(fs.readFileString(path.join(root, file)), (text) => ({
+      file,
+      violations: Option.match(Option.liftPredicate(file, ruled), {
+        onSome: (held) => importFlaws(held, text),
+        onNone: () => [...namesIn(file).map((name) => ({ line: 0, name })), ...violationsOf(text), ...Option.match(Option.liftPredicate(file, (each) => reached.includes(each)), { onNone: () => [], onSome: (each) => cycleFlaws(path, each, text) })],
+      }),
+    })))
     const red = Arr.sort(found.filter((each) => each.violations.length > 0), Order.flip(Order.mapInput(Order.Number, (each: { readonly violations: ReadonlyArray<Violation> }) => each.violations.length)))
     const count = red.reduce((sum, each) => sum + each.violations.length, 0)
     for (const each of red) {

@@ -2,7 +2,10 @@
 // identifier or prose spells it, leaves English alone, and holds exactly the
 // core's source files. The count it must reach is zero; core-law.ts prints it.
 import { describe, expect, test } from "bun:test"
-import { inScope, namesIn, violationsOf } from "./core-law.ts"
+import * as BunServices from "@effect/platform-bun/BunServices"
+import { Effect, Exit, FileSystem, Path } from "effect"
+import { it } from "effect-bun-test"
+import { CATALOG, HOSTS, importFlaws, importsOf, inScope, namesIn, program, ruled, violationsOf } from "./core-law.ts"
 
 describe("the core law's reader", () => {
   test("finds a provider, a product or a model family in any case or joint", () => {
@@ -33,4 +36,51 @@ describe("the core law's reader", () => {
       "mods/pool/provider/registry.ts", "mods/pool/provider/core-law.ts", "mods/pool/node_modules/effect/index.ts", "mods/queue/model.ts", "mods/pool/launch-admission.md",
     ].filter(inScope)).toEqual([])
   })
+})
+
+describe("the one import of provider data", () => {
+  test("is the catalog: out of the names' scope, and held by the import rule with every provider's data", () => {
+    expect([CATALOG, "mods/pool/anthropic/data.ts", "mods/pool/go/data.ts"].map((file) => [inScope(file), ruled(file)])).toEqual([[false, true], [false, true], [false, true]])
+    expect(["mods/pool/provider/registry.ts", "mods/pool/limits.ts", "mods/pool/anthropic/provider.ts", "cmd/pool/anthropic/data.ts"].map(ruled)).toEqual([false, false, false, false])
+  })
+
+  test("reads a file's imports however they are written", () => {
+    expect(importsOf('import { a } from "./a.ts"\nimport type { B } from "effect"\nexport { c } from "../c/data.ts"\nconst d = await import("./d.ts")\nimport "./e.ts"').map((each) => each.module)).toEqual(["./a.ts", "effect", "../c/data.ts", "./d.ts", "./e.ts"])
+  })
+
+  test("the catalog imports only the domain and each provider's data, and a provider's data only the domain", () => {
+    const catalog = 'import * as A from "../anthropic/data.ts"\nimport * as G from "../go/data.ts"\nimport type { Provider } from "./domain.ts"\nimport { Option } from "effect"'
+    expect(importFlaws(CATALOG, catalog)).toEqual([])
+    expect(importFlaws(CATALOG, `${catalog}\nimport * as Layer from "../anthropic/provider.ts"\nimport { TRACKED } from "../quota.ts"`)).toEqual([{ line: 5, name: "import ../anthropic/provider.ts" }, { line: 6, name: "import ../quota.ts" }])
+    expect(importFlaws("mods/pool/chatgpt/data.ts", 'import { keyOf } from "../provider/domain.ts"\nimport { Option } from "effect"')).toEqual([])
+    expect(importFlaws("mods/pool/chatgpt/data.ts", 'import { usage } from "./usage.ts"\nimport { PRICE } from "../limits.ts"')).toEqual([{ line: 1, name: "import ./usage.ts" }, { line: 2, name: "import ../limits.ts" }])
+    expect(importFlaws("mods/pool/limits.ts", 'import { usage } from "./anything.ts"')).toEqual([])
+  })
+
+  test("the root's list of host sides is out of the names' scope and imports only each provider's host side beside the pool's contracts", () => {
+    expect([inScope(HOSTS), ruled(HOSTS), inScope("cmd/pool/host.ts"), ruled("cmd/pool/host.ts")]).toEqual([false, true, true, false])
+    expect(importFlaws(HOSTS, 'import * as A from "./anthropic/host.ts"\nimport * as G from "./go/host.ts"\nimport type { Host } from "@dotfiles/opencode-pool/provider/service"\nimport type { Ctx } from "./host.ts"')).toEqual([])
+    expect(importFlaws(HOSTS, 'import { signIn } from "./anthropic/signin.ts"\nimport { model } from "@dotfiles/opencode-pool/model"')).toEqual([{ line: 1, name: "import ./anthropic/signin.ts" }, { line: 2, name: "import @dotfiles/opencode-pool/model" }])
+  })
+
+  it.scoped("a module the domain imports may not import the catalog, and any other core file may", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const root = yield* fs.makeTempDirectoryScoped()
+      const write = (file: string, text: string) => Effect.andThen(fs.makeDirectory(path.dirname(path.join(root, file)), { recursive: true }), fs.writeFileString(path.join(root, file), text))
+      yield* write("cmd/pool/server.ts", "export const served = 1\n")
+      yield* write("mods/pool/provider/domain.ts", 'import { A } from "../readings.ts"\n')
+      yield* write("mods/pool/readings.ts", 'import { B } from "./deeper.ts"\n')
+      yield* write("mods/pool/deeper.ts", "export const B = 1\n")
+      yield* write("mods/pool/weights.ts", 'import { PROVIDERS } from "./provider/catalog.ts"\n')
+      yield* write(CATALOG, 'import type { Provider } from "./domain.ts"\n')
+      const clean = yield* Effect.exit(program(root, []))
+      yield* write("mods/pool/deeper.ts", 'import { PROVIDERS } from "./provider/catalog.ts"\n')
+      const cycle = yield* Effect.exit(program(root, []))
+      yield* write("mods/pool/deeper.ts", "export const B = 1\n")
+      yield* write(CATALOG, 'import { layer } from "../weights.ts"\n')
+      const leak = yield* Effect.exit(program(root, []))
+      expect([clean, cycle, leak].map(Exit.isSuccess)).toEqual([true, false, false])
+    }).pipe(Effect.provide(BunServices.layer)))
 })

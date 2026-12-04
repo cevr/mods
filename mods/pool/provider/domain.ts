@@ -195,8 +195,8 @@ export type Account = typeof Account.Type
 
 /**
  * What a provider answered a request with, as its limit reader takes it: an
- * HTTP response (status, headers by name, the body's text) or a line its own
- * client printed. `model` is the model the request asked for.
+ * HTTP response (status, headers by name, the body's text) or a line: one its
+ * own client printed, or one frame of a response's stream. `model` is the model the request asked for.
  */
 export type Answer = Data.TaggedEnum<{
   Http: { readonly status: number; readonly header: (name: string) => Option.Option<string>; readonly body: Option.Option<string>; readonly model: Option.Option<string> }
@@ -238,6 +238,88 @@ export const Admission = Schema.Struct({
 })
 export type Admission = typeof Admission.Type
 
+// ── What a provider's resets are ──
+
+/**
+ * A reset's kind as it is stored: in a reading's credits, a push's approved
+ * kinds and every reset and claim record. The core knows it as a name alone;
+ * which names there are and what a person reads for each is the provider's
+ * data (`ResetPolicy.kinds`). A name once stored is never renamed.
+ */
+export const ResetKind = Schema.NonEmptyString
+export type ResetKind = typeof ResetKind.Type
+
+/** The name a provider's resets are stored under, in every reset and claim record and the claim lease. A name once stored is never renamed. */
+export const ResetKey = Schema.NonEmptyString
+export type ResetKey = typeof ResetKey.Type
+
+/** One kind of reset a provider gives. */
+export const ResetKindData = Schema.Struct({
+  kind: ResetKind,
+  /** As the owner reads it. */
+  label: Schema.NonEmptyString,
+  /** As a claim's notice names it, when that is not the label. */
+  notice: Schema.optionalKey(Schema.NonEmptyString),
+  /** The one window whose end a claim of this kind serves, for a kind that is one window's. A kind with none serves the time the account is spent until when a claim empties all, else the weekly window's end. */
+  period: Schema.optionalKey(WindowKey),
+})
+export type ResetKindData = typeof ResetKindData.Type
+
+/** How a credit's kind is told. */
+export const KindRule = Schema.TaggedUnion({
+  /** Every credit is of the one kind, whatever it names. */
+  One: { kind: ResetKind },
+  /**
+   * A credit is of the kind it names. One that names none is told by what a
+   * claim does: `givesBack` when it gives back to the weekly window, else
+   * `alone.kind` when it clears the window the provider names `alone.name` and
+   * no other, `others` when it clears other windows and not that one, else `both`.
+   */
+  Named: { givesBack: ResetKind, alone: Schema.Struct({ name: Schema.NonEmptyString, kind: ResetKind }), others: ResetKind, both: ResetKind },
+})
+export type KindRule = typeof KindRule.Type
+
+/**
+ * What a provider's resets are and what a claim of one does: all of it data,
+ * so the pool's reset work reads this and never a provider's name.
+ */
+export const ResetPolicy = Schema.Struct({
+  key: ResetKey,
+  kinds: Schema.NonEmptyArray(ResetKindData),
+  kind: KindRule,
+  /**
+   * What a claim empties: `all`, every window of the whole account (it then
+   * serves the time the account is spent until); or `named`, the windows the
+   * credit names (one that names none is judged by the hold it was claimed for).
+   */
+  clears: Schema.Literals(["all", "named"]),
+  /** The provider's own names of its windows, as a credit's `clears` spells them, by the key the pool keeps each under. A name not here is its own key. */
+  names: Schema.Record(Schema.String, WindowKey),
+  /** Whether a claim keeps the weekly window's deadline or restarts the week. Only resets that keep it can be planned ahead as capacity. */
+  deadline: Schema.Literals(["kept", "restarted"]),
+})
+export type ResetPolicy = typeof ResetPolicy.Type
+
+// ── What a provider's models are ──
+
+/** A model's rates, $ per million tokens: input, cache write (shortest lifetime), cache read, output. */
+const Rate = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))
+export const Price = Schema.Tuple([Rate, Rate, Rate, Rate])
+export type Price = typeof Price.Type
+
+/** How a provider's model ids name their family, and what its models cost. */
+export const Models = Schema.Struct({
+  /**
+   * A pattern over a model id (lower case, its integration prefix cut) whose
+   * first group is the family, written with a capital when `capital`. An id it
+   * does not match is not this provider's to name.
+   */
+  family: Schema.Struct({ pattern: Schema.NonEmptyString, capital: Schema.Boolean }),
+  /** A price row by model id. A model with no row weighs as a row of its family, else of the family that one extends. */
+  prices: Schema.Record(Schema.String, Price),
+})
+export type Models = typeof Models.Type
+
 /** A provider, as data. */
 export const Provider = Schema.Struct({
   id: ProviderId,
@@ -254,9 +336,196 @@ export const Provider = Schema.Struct({
   windows: Schema.Array(WindowKey),
   /** Whether it gives rate-limit resets an account can claim. */
   resets: Schema.Boolean,
+  /** What those resets are: there exactly when `resets` is true (`flaws`). */
+  reset: Schema.optionalKey(ResetPolicy),
+  /** Its models' families and prices, for a provider whose use the pool weighs. */
+  models: Schema.optionalKey(Models),
+  /**
+   * Its hosts tell each other its accounts' usage (`PeerReports`): its record
+   * travels in the fleet report under a field of its id, and the status
+   * answers its lines under a method of its id. So its id is on the wire.
+   */
+  reports: Schema.optionalKey(Schema.Literal(true)),
+  /**
+   * The owner's sign-in command signs its accounts in: under a label that
+   * carries its `prefix` (`<prefix>:<label>`), or a bare label for the one
+   * provider with none. The owner types it, so it never changes.
+   */
+  signIn: Schema.optionalKey(Schema.Struct({ prefix: Schema.optionalKey(Schema.NonEmptyString) })),
   admission: Admission,
 })
 export type Provider = typeof Provider.Type
+
+/** The reset policy stored under `key`, among `providers`. */
+export const policyOf = (providers: ReadonlyArray<Provider>, key: string): Option.Option<ResetPolicy> =>
+  Arr.findFirst(providers, (provider) => Option.filter(Option.fromUndefinedOr(provider.reset), (policy) => policy.key === key))
+
+/** A credit's kind by its provider's rule. */
+export const kindOf = (policy: ResetPolicy, credit: { readonly kind?: string; readonly clears?: ReadonlyArray<string>; readonly givesBack?: boolean }): ResetKind =>
+  Match.valueTags(policy.kind, {
+    One: ({ kind }) => kind,
+    Named: (rule) =>
+      Option.getOrElse(Option.fromUndefinedOr(credit.kind), () => {
+        const clears = Option.getOrElse(Option.fromUndefinedOr(credit.clears), (): ReadonlyArray<string> => [])
+        const alone = clears.includes(rule.alone.name)
+        const others = clears.some((name) => name !== rule.alone.name)
+        return Match.value({ gives: credit.givesBack === true, alone, others }).pipe(
+          Match.when({ gives: true }, () => rule.givesBack),
+          Match.when({ alone: true, others: false }, () => rule.alone.kind),
+          Match.when({ alone: false, others: true }, () => rule.others),
+          Match.orElse(() => rule.both),
+        )
+      }),
+  })
+
+/** The data of a kind of reset, among `providers`: kinds are told apart by name alone, whoever gives them. */
+export const kindData = (providers: ReadonlyArray<Provider>, kind: string): Option.Option<ResetKindData> =>
+  Arr.findFirst(resetKinds(providers), (each) => each.kind === kind)
+
+/** Every kind of reset the providers give, in their order and each one's own: the order a person is told them in. */
+export const resetKinds = (providers: ReadonlyArray<Provider>): ReadonlyArray<ResetKindData> =>
+  providers.flatMap((provider) => Option.match(Option.fromUndefinedOr(provider.reset), { onNone: (): ReadonlyArray<ResetKindData> => [], onSome: (policy) => policy.kinds }))
+
+/** A kind as the owner reads it, or as a claim's notice names it: the kind's own name for one no provider declares. */
+export const kindLabel = (providers: ReadonlyArray<Provider>, kind: string, where: "label" | "notice" = "label"): string =>
+  Option.match(kindData(providers, kind), {
+    onNone: () => kind,
+    onSome: (data) => Match.value(where).pipe(Match.when("notice", () => Option.getOrElse(Option.fromUndefinedOr(data.notice), () => data.label)), Match.orElse(() => data.label)),
+  })
+
+/** The window keys a credit's `clears` names, by its provider's names. */
+export const clearedBy = (policy: ResetPolicy, clears: ReadonlyArray<string>): ReadonlyArray<string> =>
+  clears.map((name) => Option.getOrElse(Option.fromUndefinedOr(policy.names[name]), () => name))
+
+/** A model id as the tables hold it: its integration prefix cut. */
+export const modelId = (model: string): string => model.replace(/^[\w-]+\//, "")
+
+const patternOf = Option.liftThrowable((pattern: string) => new RegExp(pattern))
+
+const familyIn = (models: Models, id: string): Option.Option<string> =>
+  Option.map(
+    Option.flatMap(patternOf(models.family.pattern), (pattern) => Option.flatMap(Option.fromNullishOr(pattern.exec(id)), (found) => Option.fromUndefinedOr(found[1]))),
+    (name) => Option.match(Option.liftPredicate(name, () => models.family.capital), { onNone: () => name, onSome: (lower) => lower.charAt(0).toUpperCase() + lower.slice(1) }),
+  )
+
+const modelsOf = (providers: ReadonlyArray<Provider>): ReadonlyArray<Models> => providers.flatMap((provider) => Option.toArray(Option.fromUndefinedOr(provider.models)))
+
+/** A model's family as the tally names it: by the first provider whose pattern its id matches, else its id. */
+export const familyOf = (providers: ReadonlyArray<Provider>, model: string): string => {
+  const id = modelId(model).toLowerCase()
+  return Option.getOrElse(Arr.findFirst(modelsOf(providers), (models) => familyIn(models, id)), () => id)
+}
+
+/** Every price row, in the providers' order and each one's own. */
+export const pricesOf = (providers: ReadonlyArray<Provider>): ReadonlyArray<readonly [model: string, price: Price]> =>
+  modelsOf(providers).flatMap((models) => Object.entries(models.prices))
+
+/** A model's price row: its own, else the first row of its family, else of the family that one extends (cut at its last `-`). */
+export const priceOf = (providers: ReadonlyArray<Provider>, model: string): Option.Option<Price> => {
+  const rows = pricesOf(providers)
+  const ofFamily = (family: string): Option.Option<Price> =>
+    Option.orElse(Option.map(Arr.findFirst(rows, ([id]) => familyOf(providers, id) === family), ([, row]) => row), () =>
+      Option.flatMap(Option.liftPredicate(family.lastIndexOf("-"), (cut) => cut > 0), (cut) => ofFamily(family.slice(0, cut))),
+    )
+  return Option.orElse(Option.map(Arr.findFirst(rows, ([id]) => id === modelId(model)), ([, row]) => row), () => ofFamily(familyOf(providers, model)))
+}
+
+/** A provider's declared windows that limit one model alone. */
+export const modelWindows = (provider: Provider): ReadonlyArray<WindowKey> =>
+  provider.windows.filter((key) => Option.exists(windowOfKey(key), (found) => Option.isSome(found.model)))
+
+/**
+ * The model windows the pool asks of every account it places a request on,
+ * before any is read: those of the providers whose requests the pool places. A
+ * provider whose own client places them is not read per model by the pool.
+ */
+export const declaredModelWindows = (providers: ReadonlyArray<Provider>): ReadonlyArray<WindowKey> =>
+  Arr.dedupe(providers.filter((provider) => provider.admission.placement === "pool").flatMap(modelWindows))
+
+/**
+ * What a reporting provider puts on the wire under its id: the status method
+ * that passes its own question and answer through (service.ts `PeerReport`),
+ * and the fleet report's field that holds its record. Its data module spells both keys as its id, once, and the catalog
+ * joins them into the status contract and the report.
+ */
+export const REPORT_METHOD = { input: { type: "object" }, output: { type: "object" } } as const
+export const ReportField = Schema.optionalKey(Schema.Json)
+
+/**
+ * Whose a label of the owner's sign-in command is, and the label as that
+ * provider knows it: the provider whose prefix it carries, else the one whose
+ * labels are bare (a label with a prefix nobody has is a bare label, whole).
+ */
+export const signInFor = (providers: ReadonlyArray<Provider>, label: string): Option.Option<{ readonly provider: ProviderId; readonly label: string }> => {
+  const signing = providers.flatMap((provider) => Option.toArray(Option.map(Option.fromUndefinedOr(provider.signIn), (signIn) => ({ id: provider.id, prefix: Option.fromUndefinedOr(signIn.prefix) }))))
+  const carried = Arr.findFirst(signing, (each) => Option.flatMap(each.prefix, (prefix) => Option.map(Option.liftPredicate(label, (whole) => whole.startsWith(`${prefix}:`)), (whole) => ({ provider: each.id, label: whole.slice(prefix.length + 1) }))))
+  return Option.orElse(carried, () => Option.map(Arr.findFirst(signing, (each) => Option.isNone(each.prefix)), (bare) => ({ provider: bare.id, label })))
+}
+
+/** The ids of the providers whose hosts report to each other: each a field of the fleet report and a method of the status. */
+export const reportKeys = (providers: ReadonlyArray<Provider>): ReadonlyArray<ProviderId> =>
+  providers.flatMap((provider) => Option.toArray(Option.liftPredicate(provider.id, () => provider.reports === true)))
+
+const doubled = (names: ReadonlyArray<string>): ReadonlyArray<string> => Arr.dedupe(names.filter((name, index) => names.indexOf(name) !== index))
+
+/**
+ * What is wrong with providers' data, in words; nothing when it is sound.
+ * Sign-ins: one provider at most takes bare labels, and no two a prefix.
+ * Resets: a policy exactly where `resets` is true; no two providers store
+ * resets under one key or give a kind of one name (a kind is read by its name
+ * alone); a rule gives only declared kinds; a kind's period and every named
+ * window is a window key. Models: a family pattern is a pattern with a group.
+ */
+export const flaws = (providers: ReadonlyArray<Provider>): ReadonlyArray<string> => {
+  const policies = providers.flatMap((provider) => Option.toArray(Option.fromUndefinedOr(provider.reset)))
+  const isKey = (key: string) => Option.isSome(windowOfKey(key))
+  const ruled = (policy: ResetPolicy): ReadonlyArray<string> =>
+    Match.valueTags(policy.kind, { One: ({ kind }) => [kind], Named: (rule) => [rule.givesBack, rule.alone.kind, rule.others, rule.both] })
+  const prefixes = providers.flatMap((provider) => Option.toArray(Option.map(Option.fromUndefinedOr(provider.signIn), (signIn) => Option.getOrElse(Option.fromUndefinedOr(signIn.prefix), () => ""))))
+  return [
+    ...doubled(prefixes).map((prefix) => Option.match(Option.liftPredicate(prefix, (each) => each !== ""), { onNone: () => "two providers sign in bare labels", onSome: (each) => `two providers sign in under ${each}:` })),
+    ...providers.flatMap((provider) => Option.toArray(Option.liftPredicate(`${provider.id}: resets and its reset policy disagree`, () => provider.resets !== Option.isSome(Option.fromUndefinedOr(provider.reset))))),
+    ...doubled(policies.map((policy) => policy.key)).map((key) => `two providers store resets under ${key}`),
+    ...doubled(policies.flatMap((policy) => policy.kinds.map((each) => each.kind))).map((kind) => `the reset kind ${kind} is declared twice`),
+    ...policies.flatMap((policy) => ruled(policy).flatMap((kind) => Option.toArray(Option.liftPredicate(`${policy.key}: its rule gives the undeclared kind ${kind}`, () => !policy.kinds.some((each) => each.kind === kind))))),
+    ...policies.flatMap((policy) =>
+      [...policy.kinds.flatMap((each) => Option.toArray(Option.fromUndefinedOr(each.period))), ...Object.values(policy.names)].flatMap((key) => Option.toArray(Option.liftPredicate(`${policy.key}: ${key} is no window key`, () => !isKey(key)))),
+    ),
+    ...providers.flatMap((provider) =>
+      Option.toArray(Option.fromUndefinedOr(provider.models)).flatMap((models) =>
+        Option.toArray(Option.liftPredicate(`${provider.id}: its family pattern is no pattern with a group`, () => !Option.exists(patternOf(`${models.family.pattern}|`), (pattern) => Option.exists(Option.fromNullishOr(pattern.exec("")), (found) => found.length > 1)))),
+      ),
+    ),
+  ]
+}
+
+/**
+ * What the host's configuration holds beyond the bindings: nothing of it is a
+ * provider's to say, and none of it is written in the core.
+ */
+export const Defaults = Schema.Struct({
+  /** The integration a stored hold that names none was made on (holds once named none). */
+  integration: Schema.NonEmptyString,
+  /** The pools of `to` take the held work of the pools of `from` while every account of `from` is spent. */
+  spill: Schema.Array(Schema.Struct({ from: ProviderId, to: ProviderId })),
+})
+export type Defaults = typeof Defaults.Type
+
+/** The reset keys whose pools' held work the pools of `key` take while every account of theirs is spent. */
+export const spillsFrom = (providers: ReadonlyArray<Provider>, defaults: Defaults, key: string): ReadonlyArray<ResetKey> => {
+  const keyOfId = (id: ProviderId) => Option.flatMap(Arr.findFirst(providers, (provider) => provider.id === id), (provider) => Option.map(Option.fromUndefinedOr(provider.reset), (policy) => policy.key))
+  return defaults.spill.filter(({ to }) => Option.contains(keyOfId(to), key)).flatMap(({ from }) => Option.toArray(keyOfId(from)))
+}
+
+/** What is wrong with a host's defaults, in words: an integration nobody answers, or work spilled from or to a provider that is not there, gives no resets, or is itself. */
+export const defaultsFlaws = (providers: ReadonlyArray<Provider>, bound: ReadonlyArray<readonly [integration: string, provider: ProviderId]>, defaults: Defaults): ReadonlyArray<string> => {
+  const resets = (id: ProviderId) => providers.some((provider) => provider.id === id && provider.resets)
+  return [
+    ...Option.toArray(Option.liftPredicate(`the default integration ${defaults.integration} is nobody's`, () => !bound.some(([integration]) => integration === defaults.integration))),
+    ...defaults.spill.flatMap(({ from, to }) => [from, to].flatMap((id) => Option.toArray(Option.liftPredicate(`work spills by ${id}, which gives no resets here`, () => !resets(id))))),
+    ...defaults.spill.flatMap(({ from, to }) => Option.toArray(Option.liftPredicate(`${from} spills to itself`, () => from === to))),
+  ]
+}
 
 /** The integrations the host's configuration gives a provider, by integration id: each wins over every provider's default. */
 export type Bindings = Readonly<Record<string, ProviderId>>
