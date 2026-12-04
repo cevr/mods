@@ -8,13 +8,14 @@
 // `fleet`, the peers it reads. The definition is the wire contract; the
 // schemas below describe the answers of the older methods. No answer carries
 // a secret.
-import { Schema } from "effect"
+import { Array as Arr, type Effect, Match, Option, Schema } from "effect"
 import { Hold } from "./hold.ts"
 import { QuotaReading, UsageReadFailure } from "./quota.ts"
 import { HeldSendAnswer } from "./refuse.ts"
 import { Claim, Reset, Spend } from "./resets.ts"
 import { NoPoolLogin } from "./pace.ts"
 import { REPORT_FIELDS, REPORT_METHODS } from "./provider/catalog.ts"
+import type { Worth } from "./provider/service.ts"
 export const LaunchRequest = Schema.Struct({
   providerID: Schema.String, model: Schema.String, sessionID: Schema.String, launchID: Schema.String,
 })
@@ -90,7 +91,7 @@ export const POOL_STATUS = {
     resets: { input: { type: "object" }, output: { type: "object" } },
     /** A peer asks for, or releases, an account's claim lease (lease.ts `LeaseMessage`); the answer is a `LeaseAnswer`. */
     lease: { input: { type: "object" }, output: { type: "object" } },
-    /** The limit tally (limits.ts `Tally`) and its one line, `{ tally?, line? }`. */
+    /** The limit tally (limits.ts `Tally`) and its one line, `{ tally?, line? }`, and beside it where each window stands by the kept tokens (`worth`, `worthLine`). */
     limits: { input: { type: "object" }, output: { type: "object" } },
     /** Start, end, read or plan a push (push.ts `PushRequest`); the answer is a `PushAnswer`. A peer's `pool_push` forwards here over SSH. */
     push: { input: { type: "object" }, output: { type: "object" } },
@@ -348,3 +349,31 @@ export const ResetsStatus = Schema.Struct({
   pushes: Schema.optionalKey(Schema.Array(Schema.String)),
 })
 export type ResetsStatus = typeof ResetsStatus.Type
+
+/** Where one account's window stands, as `Worth` answers it. */
+export type Standing = Effect.Success<ReturnType<Worth["Service"]["standing"]>>
+
+/** One account with kept tokens, and where it stands in each window of its provider's meter. */
+export interface AccountStanding {
+  readonly provider: string
+  readonly account: string
+  readonly windows: ReadonlyArray<{ readonly window: string; readonly standing: Standing }>
+}
+
+/** One window's standing: the estimate with its range in points, or the hold and why (its way out is `Held.way`). */
+const standingText = (window: string, standing: Standing) =>
+  Match.valueTags(standing, {
+    Paced: ({ used, low, high }) => `${window} ${used.toFixed(1)}% (${low.toFixed(1)}–${high.toFixed(1)})`,
+    Held: ({ why }) => `${window} held ${why}`,
+  })
+
+/**
+ * The status's line of where each window stands by the kept tokens, beside
+ * the tally's line: each account with kept tokens, by provider, each window
+ * of its meter. Nothing decides by it yet.
+ */
+export const worthLine = (accounts: ReadonlyArray<AccountStanding>): string =>
+  Option.match(Option.liftPredicate(accounts, Arr.isReadonlyArrayNonEmpty), {
+    onNone: () => "worth: no spend kept yet",
+    onSome: (some) => `worth: ${some.map((account) => `${account.provider} ${account.account} ${account.windows.map((each) => standingText(each.window, each.standing)).join(", ")}`).join("; ")}`,
+  })

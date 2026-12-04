@@ -38,15 +38,15 @@ import * as LaunchCost from "./launch-cost.ts"
 import { dispatchPace, type HoldReason, LACKS_LOGIN, needsSignIn, needsUsageRefresh, nextRetryAt, poolPace, RequestHeld, requiredScopes, staleTracked, storeHeld, UNPOOLED, UNREAD_RETRY_MS, type DispatchPolicy, type Pace } from "./pace.ts"
 import { type Hold, holdRecheckAt, type RecoveryAttempt, UNREADABLE_HOLD_MS } from "./hold.ts"
 import { limitsLine, weeklyRatios, type Tally, type Tokens } from "./limits.ts"
-import type { AccountStatus } from "./status.ts"
+import { type AccountStanding, type AccountStatus, worthLine } from "./status.ts"
 import * as LaunchQueue from "./launch-queue.ts"
 import { asReading, ClaimAnswer, QuotaWindow, renewLine, type SignInProvider, USAGE_TIMEOUT_MS, UsageUnread, type QuotaReading, type RefusalScope, retryAfterMs, type UsageRead } from "./quota.ts"
 import * as Lease from "./lease.ts"
 import type { LeaseAnswer, LeaseMessage } from "./lease.ts"
 import * as ResetsModel from "./resets.ts"
 import { DEFAULTS, PROVIDERS } from "./provider/catalog.ts"
-import { AccountId, type ResetKey, type Said, saidOf, saidOfUnread } from "./provider/domain.ts"
-import { Providers, SignInStatus, signInTeller } from "./provider/service.ts"
+import { AccountId, familyOf, type ProviderId, reported, type ResetKey, type Said, saidOf, saidOfUnread, USAGE_RETAIN_MS, type WindowKey } from "./provider/domain.ts"
+import { Providers, SignInStatus, signInTeller, SpendStore, Worth } from "./provider/service.ts"
 import { FleetStore, Ledger, Limits, Logins, Owner, Peers, PeerUnreachable, PushStore, Quota, ResetsStore, Workload, LoginsUnavailable } from "./service.ts"
 import * as PushModel from "./push.ts"
 import { used as usedOf } from "./usage-text.ts"
@@ -174,6 +174,8 @@ export interface StepUsage {
 export interface LimitsAnswer {
   readonly tally?: Tally
   readonly line?: string
+  /** Where each account with kept tokens stands in each window, beside `line` (status.ts `worthLine`); nothing decides by it yet. */
+  readonly worth?: string
 }
 
 /** The pools a config names: each integration once, in the order the providers name them, then the paced ones. */
@@ -380,6 +382,9 @@ export const layer = (config: Config) =>
       const providerServices = Option.match(Option.fromUndefinedOr(providers), { onNone: () => [], onSome: (built) => built.all })
       // The limit tally is optional: a pool built without it tallies nothing.
       const limits = Option.getOrUndefined(yield* Effect.serviceOption(Limits))
+      // The kept tokens and what they are worth, beside the tally: kept and shown, and nothing decides by them yet.
+      const spends = yield* Effect.serviceOption(SpendStore)
+      const worth = yield* Effect.serviceOption(Worth)
       // Where the host shows a login that needs a sign-in, told by the pool's own reads; a pool built without it tells nobody.
       const teller = yield* Option.match(yield* Effect.serviceOption(SignInStatus), {
         onNone: () => Effect.succeed(Option.none<Effect.Success<typeof signInTeller>>()),
@@ -993,15 +998,35 @@ export const layer = (config: Config) =>
        * in a pool only paced. Nothing without a message to key it by.
        */
       const tallyStep = Effect.fn("Pool.tallyStep")(function* (sessionID: string, messageID: string, usage: StepUsage) {
-        if (limits === undefined) return
         const at = yield* Clock.currentTimeMillis
         const placed = pooled(usage.providerID)
         const id = placed?.id ?? measuredBy(config, usage.providerID)
         const credentialID =
           placed === undefined ? usage.credentialID : placedOn(yield* SynchronizedRef.get(placed.pool), sessionID, "primary")
         if (id === undefined || credentialID === undefined) return
-        yield* limits.use(messageID, { at, pool: id, credentialID, model: usage.model, tokens: usage.tokens })
+        yield* Effect.forEach(Option.toArray(Option.fromUndefinedOr(limits)), (tally) => tally.use(messageID, { at, pool: id, credentialID, model: usage.model, tokens: usage.tokens }), { discard: true })
+        yield* keepSpend(messageID, id, credentialID, at, usage)
       })
+
+      /**
+       * The same step as a spend in the kept tokens, under the same message, on
+       * the same login, with the tokens its provider reports (a kind it does not
+       * report is 0): the same request kept again, by a retry, a replay or
+       * another copy, is one. A pool whose integration no provider answers keeps
+       * none, and the store failing loses the spend, never the step.
+       */
+      const keepSpend = (messageID: string, pool: PoolId, credentialID: string, at: number, usage: StepUsage) =>
+        Effect.forEach(
+          Option.toArray(Option.all({
+            store: spends,
+            provider: Arr.findFirst(PROVIDERS, (provider) => provider.integrations.includes(pool)),
+            id: Option.liftPredicate(messageID, (each) => each !== ""),
+            account: Option.liftPredicate(credentialID, (each) => each !== ""),
+          })),
+          ({ store, provider, id, account }) =>
+            Effect.ignore(store.record([{ id, provider: provider.id, account: AccountId.make(account), family: familyOf(PROVIDERS, usage.model), at, tokens: reported(provider, usage.tokens) }])),
+          { discard: true },
+        )
 
       const stepEnded = Effect.fn("Pool.stepEnded")(function* (sessionID: string, cost: number, messageID?: string, usage?: StepUsage) {
         if (messageID !== undefined && usage !== undefined) yield* tallyStep(sessionID, messageID, usage)
@@ -1023,11 +1048,36 @@ export const layer = (config: Config) =>
         yield* apply(where.pool, where.id, RecordStep.make({ sessionID, cost, ...(messageID === undefined ? {} : { messageID }) }))
       })
 
+      /**
+       * Where each account with kept tokens stands in each of its provider's
+       * metered windows, as Worth answers it now: none without the stores, or
+       * when they cannot be read.
+       */
+      const standings = Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis
+        const ofProvider = (kept: SpendStore["Service"], rated: Worth["Service"], provider: ProviderId, windows: ReadonlyArray<WindowKey>) =>
+          Effect.flatMap(kept.since(provider, now - USAGE_RETAIN_MS), (found) =>
+            Effect.forEach(Arr.sort(Arr.dedupe(found.map((spend) => spend.account)), Order.String), (account) =>
+              Effect.map(
+                Effect.forEach(windows, (window) => Effect.map(rated.standing({ provider, account, window }, now), (standing) => ({ window, standing }))),
+                (each): AccountStanding => ({ provider, account, windows: each }),
+              ),
+            ),
+          )
+        return yield* Effect.forEach(Option.toArray(Option.all({ kept: spends, rated: worth })), ({ kept, rated }) =>
+          Effect.map(Effect.forEach(PROVIDERS, (provider) => ofProvider(kept, rated, provider.id, provider.windows)), (each) => each.flat()),
+        )
+      }).pipe(
+        Effect.map(Arr.head),
+        Effect.orElseSucceed(() => Option.none<ReadonlyArray<AccountStanding>>()),
+      )
+
       const limitsAnswer = Effect.gen(function* () {
-        if (limits === undefined) return {}
+        const shown = Option.match(yield* standings, { onNone: () => ({}), onSome: (each) => ({ worth: worthLine(each) }) })
+        if (limits === undefined) return shown
         const tally = yield* limits.tally
         const line = limitsLine(tally)
-        return { tally, ...(line === undefined ? {} : { line }) } satisfies LimitsAnswer
+        return { tally, ...(line === undefined ? {} : { line }), ...shown } satisfies LimitsAnswer
       }).pipe(Effect.withSpan("Pool.limits"))
 
       const sessionLogins = Effect.fn("Pool.logins")(function* (query: LoginsQuery) {

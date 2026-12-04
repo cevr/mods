@@ -146,8 +146,10 @@ import { DEFAULTS, REPORT_METHODS } from "@dotfiles/opencode-pool/provider/catal
 import { layerOf as providersOf, loginMethodOf, pacedProviderOf, signInOf, PROVIDERS, providerOf as registryProviderOf } from "@dotfiles/opencode-pool/provider/registry"
 import { toUsage } from "@dotfiles/opencode-pool/provider/adapt"
 import { AccountId, type Provider, type ProviderId, recordsOf, type ResetKey } from "@dotfiles/opencode-pool/provider/domain"
-import { type SignInStatus, UsageStore } from "@dotfiles/opencode-pool/provider/service"
+import { type SignInStatus, type SpendStore, UsageStore, type Worth } from "@dotfiles/opencode-pool/provider/service"
 import * as UsageStoreLive from "@dotfiles/opencode-pool/opencode/usage-store"
+import * as SpendStoreLive from "@dotfiles/opencode-pool/opencode/spend-store"
+import * as WorthLive from "@dotfiles/opencode-pool/provider/worth-layer"
 import type { RefusedTokens, Source as UsageSource } from "@dotfiles/opencode-pool/provider/source"
 import * as Model from "@dotfiles/opencode-pool/model"
 import * as FleetStoreLive from "@dotfiles/opencode-pool/opencode/fleet"
@@ -516,7 +518,7 @@ export const liveWith = (
     options: Options,
     sources: ReadonlyArray<StoreSource>,
     meters: ReadonlyMap<PoolId, UsageSource>,
-  ): Layer.Layer<Externals | Limits | PushStore | Workload | SignInStatus> => {
+  ): Layer.Layer<Externals | Limits | PushStore | Workload | SignInStatus | SpendStore | Worth> => {
     const pools = new Set([...Object.values(options.providers), ...Object.values(options.paced)])
     // The integration's logins and their connection status, as the plugin reaches them.
     const integration = {
@@ -527,6 +529,9 @@ export const liveWith = (
     }
     const storage = ctx.storage
     const stores = records(storage)
+    // The kept usage, one for the Quota that records into it and for Worth; the kept tokens in the host's file beside the tally's.
+    const usage = UsageStoreLive.layer(storage)
+    const spends = SpendStoreLive.beside(options.limitsFile ?? LimitsLive.defaultPath())
     // State an older pool wrote names store logins by their legacy id: renamed before anything reads it.
     return Layer.unwrap(Effect.as(migrate(storage), Layer.mergeAll(
       // An older pool's one key per step or request is folded into chunks in the background, a page at a time.
@@ -549,7 +554,9 @@ export const liveWith = (
           claim: (input) => client.claim(input),
           published: client.events.subscribe("reading"),
         }
-      }), UsageStoreLive.layer(storage)))),
+      }), usage))),
+      // What a token is worth, over both stores: shown in the limits' answer, decided by nothing yet.
+      WorthLive.layer(PROVIDERS).pipe(Layer.provideMerge(Layer.merge(usage, spends))),
       LedgerLive.layer(storage, stores.steps, holds),
       peers(options.fleet.peers),
       // The plugin's storage is the host's: every instance of the plugin reads the same fleet.
