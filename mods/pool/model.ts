@@ -560,17 +560,10 @@ export const layer = (config: Config) =>
       const resetKeyOf = (integration: string): Option.Option<ResetKey> =>
         Option.flatMap(Option.fromUndefinedOr(PROVIDERS.find((provider) => provider.integrations.includes(integration))), (provider) => Option.map(Option.fromUndefinedOr(provider.reset), (policy) => policy.key))
 
-      /** The outside stores of the provider a pool is bound to, when the host has built its Layer. */
-      const storesOf = (pool: PoolId) =>
-        Option.flatMap(Option.fromUndefinedOr(providers), (built) => Option.flatMap(built.ofIntegration(pool), (service) => Option.fromUndefinedOr(service.stores)))
-      /** A pool's outside stores as they list themselves now: the provider's, else the host's logins. */
-      const sourcesOf = (pool: PoolId) =>
-        Option.match(storesOf(pool), {
-          onNone: () => logins.sources(pool),
-          onSome: (stores) => Effect.mapError(stores.sources, (unavailable) => new LoginsUnavailable({ pool, message: unavailable.message })),
-        })
-      /** What each outside store of a pool reports of its refreshes: the provider's, else the host's logins. */
-      const refreshesOf = (pool: PoolId) => Option.match(storesOf(pool), { onNone: () => logins.refreshes(pool), onSome: (stores) => stores.refreshes })
+      /** A pool's outside stores as they list themselves now. */
+      const sourcesOf = (pool: PoolId) => logins.sources(pool)
+      /** What each outside store of a pool reports of its refreshes. */
+      const refreshesOf = (pool: PoolId) => logins.refreshes(pool)
       const observeClaim = (pool: PoolId, credentialID: string, reading: QuotaReading) =>
         Option.match(resetProvider(pool), {
           onNone: () => Effect.void,

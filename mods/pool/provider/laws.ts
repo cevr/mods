@@ -7,7 +7,7 @@ import { Array as Arr, Effect, Exit, Fiber, Layer, Option, Order, Predicate, Res
 import { TestClock } from "effect/testing"
 import { describe, it } from "effect-bun-test"
 import { type TokenKind, type Tokens, MONTH, TOKEN_KINDS, AccountId, ADMITTED, type Answer, type Bindings, bind, clearedBy, declaredModelWindows, type Defaults, defaultsFlaws, familyOf, flaws, keyOf, kindLabel, kindOf, type Limit, NO_RESETS, policyOf, priceOf, pricesOf, Provider, ProviderId, type ProvidersClash, recordsOf, reportKeys, ResetKey, ResetKind, resetHolds, resetKinds, rolling, signInFor, spillsFrom, USAGE_RETAIN_MS, UsageRecord, type UsageRecord as Record, UsageUnread, WindowKey, windowKey, windowOfKey } from "./domain.ts"
-import { type Folder, type PeerReport, PoolProvider, Providers, SpendStore, type Stores, UsageStore, type UsageStoreUnavailable, Worth } from "./service.ts"
+import { type Folder, type PeerReport, PoolProvider, Providers, SpendStore, UsageStore, type UsageStoreUnavailable, Worth } from "./service.ts"
 import { type FamilyRate, type Learned, type Spend, type Standing, type StoredMessage, spendOf } from "./worth.ts"
 
 /** When the laws' clock starts. */
@@ -441,45 +441,6 @@ export const signInCarryLaws = (name: string, make: () => Effect.Effect<CarryPro
         yield* probe.takes("signin", T0 + 1)
         yield* probe.takes("signin", T0 + 2)
         expect([yield* probe.writes, once]).toEqual([once, 1])
-      }))
-  })
-}
-
-/** A provider with an outside store of accounts, under test. */
-export interface StoresProbe extends ProviderProbe {
-  /** An outside store at `dir` gives the provider these accounts and skips these labels, from now on. */
-  readonly store: (dir: string, accounts: ReadonlyArray<AccountId>, skipped: ReadonlyArray<{ readonly label: string; readonly reason: string }>) => Effect.Effect<void>
-}
-
-/** What a provider with outside stores owes beside `providerLaws`. */
-export const storesLaws = (name: string, make: () => StoresProbe) => {
-  const law = <E>(title: string, body: (probe: StoresProbe, provider: PoolProvider["Service"], stores: Stores) => Effect.Effect<void, E, TestClock.TestClock>) => {
-    const probe = make()
-    it.effect.layer(probe.layer)(title, () => PoolProvider.use((provider) => body(probe, provider, Option.getOrThrow(Option.fromUndefinedOr(provider.stores)))))
-  }
-
-  describe(`${name} keeps the outside stores laws`, () => {
-    law("with no outside store it has no source and no refresh", (_, __, stores) =>
-      Effect.gen(function* () {
-        expect([yield* stores.sources, yield* stores.refreshes]).toEqual([[], []])
-      }))
-
-    law("a store's accounts are the provider's accounts, after its signed-in ones, and a label it skipped is nobody", (probe, provider, stores) =>
-      Effect.gen(function* () {
-        yield* probe.signIn(A, scripted(provider.provider))
-        yield* probe.store("law-store", [B], [{ label: "law-skipped", reason: "law-reason" }])
-        const sources = yield* stores.sources
-        expect(sources.map((source) => ({ dir: source.dir, accounts: [...source.accounts], skipped: source.skipped.map((each) => each.label) }))).toEqual([{ dir: "law-store", accounts: [B], skipped: ["law-skipped"] }])
-        expect((yield* provider.accounts(true)).map((account) => account.id)).toEqual([A, B])
-      }))
-
-    law("no source and no refresh holds an account's secret, and a refresh is of a store that is a source", (probe, provider, stores) =>
-      Effect.gen(function* () {
-        yield* probe.store("law-store", [A], [])
-        yield* provider.accounts(true)
-        const [sources, refreshes] = [yield* stores.sources, yield* stores.refreshes]
-        expect(printed([sources, refreshes]).includes(probe.secret)).toBe(false)
-        expect(refreshes.filter((each) => !sources.some((source) => source.dir === each.dir))).toEqual([])
       }))
   })
 }
