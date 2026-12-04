@@ -4,7 +4,6 @@
 // run on it; it is also the smallest whole example of a provider's folder.
 import { Clock, Effect, Layer, Option, Queue, Stream } from "effect"
 import type { UnreadCause } from "../../quota.ts"
-import type { SourceStatus } from "../../status.ts"
 import { type Account, type AccountId, ADMITTED, type Answer, type ClaimAnswer, LaunchAnswer, type LaunchAsk, type Limit, NO_RESETS, type Provider, spent, type Usage, UsageUnread, Window } from "../domain.ts"
 import { type Observed, type PeerReport, PoolProvider } from "../service.ts"
 
@@ -30,8 +29,6 @@ export interface World {
   readonly refusing: Set<AccountId>
   /** Its word to its other hosts, for a world whose provider's data says it reports. */
   report: Option.Option<PeerReport>
-  /** The outside stores its accounts come from: each one's accounts are listed after the signed-in ones. */
-  readonly stores: Array<SourceStatus>
 }
 
 /** The header the memory backend names a limit's end in (epoch ms). */
@@ -52,7 +49,6 @@ export const world = (provider: Provider, cap = 2): Effect.Effect<World> =>
     carried,
     refusing: new Set(),
     report: Option.none(),
-    stores: [],
   }))
 
 /** The limit a usage's spent windows are: until the latest of their resets, on the model when every spent window is one model's. */
@@ -124,7 +120,6 @@ export const layer = (held: World) => {
   return Layer.succeed(PoolProvider, PoolProvider.of({
     provider: held.provider,
     accounts: () => Effect.sync(() => [...held.accounts.values()]),
-    stores: { sources: Effect.sync(() => [...held.stores]), refreshes: Effect.succeed([]) },
     ...Option.match(held.report, { onNone: () => ({}), onSome: (report) => ({ report }) }),
     usage,
     observed: Stream.fromQueue(held.carried),

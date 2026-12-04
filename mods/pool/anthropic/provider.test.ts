@@ -1,26 +1,19 @@
 // Claude's Layer keeps the laws every pool provider owes, over a fake backend
-// of its own: the pool's logins and quota RPC held in memory, their outside
-// store, and the usages its answers carry. No test reaches a real login.
+// of its own: the pool's logins and quota RPC held in memory, and the usages
+// its answers carry. No test reaches a real login.
 import { describe, expect, test } from "bun:test"
 import { Clock, Effect, Layer, Option, Queue, Result } from "effect"
 import { PoolId } from "../account-pool.ts"
 import * as MemoryLogins from "../memory/logins.ts"
 import * as MemoryQuota from "../memory/quota.ts"
-import type { Connection, Store } from "../opencode/logins.ts"
+import type { Connection } from "../opencode/logins.ts"
 import { Answer, NO_RESETS } from "../provider/domain.ts"
-import { providerLaws, type ProbeWindow, type RefusingProbe, signInLaws, signInLimitLaws, storesLaws, type StoresProbe, T0 } from "../provider/laws.ts"
+import { providerLaws, type ProbeWindow, type RefusingProbe, signInLaws, signInLimitLaws, T0 } from "../provider/laws.ts"
 import type { PublishedReading } from "../service.ts"
 import { type QuotaReading, unread, type UsageRead } from "../quota.ts"
 import { layer, limitOf, provider } from "./provider.ts"
 
 const SECRET = "claude-secret-0001"
-
-/** One outside store as the pool lists it, and what it reports of its refreshes. */
-interface StoreState {
-  readonly dir: string
-  readonly accounts: ReadonlyArray<string>
-  readonly skipped: ReadonlyArray<{ readonly label: string; readonly reason: string }>
-}
 
 /** What the fake backend holds. Each probe makes one; its Layer reads it as it changes. */
 interface World {
@@ -36,22 +29,12 @@ interface World {
   failing: boolean
   /** The queue its answers publish readings on. */
   queue: Option.Option<Queue.Queue<PublishedReading>>
-  /** Its outside store, once a law gave it one. */
-  store: Option.Option<StoreState>
 }
 
 const readingOf = (windows: ReadonlyArray<ProbeWindow>, at: number, refusing = false): QuotaReading => ({
   at,
   windows: windows.map((window) => ({ name: window.key, utilization: window.used, resetAt: window.resetsAt })),
   ...Option.match(Option.liftPredicate(refusing, Boolean), { onNone: () => ({}), onSome: () => ({ refusal: { kind: "signin" as const } }) }),
-})
-
-const storeOf = (state: StoreState): Store => ({
-  dir: state.dir,
-  listing: Effect.sync(() => ({ accounts: [...state.accounts], skipped: [...state.skipped] })),
-  label: (credentialID) => state.accounts.find((each) => each === credentialID),
-  lost: Effect.sync(() => []),
-  refreshes: Effect.sync(() => ({ failures: 0, pausedUntil: 0 })),
 })
 
 const http = (status: number, headers: Readonly<Record<string, string>>, model = "law-model") =>
@@ -62,11 +45,10 @@ const http = (status: number, headers: Readonly<Record<string, string>>, model =
     model: Option.some(model),
   })
 
-const probeOf = (): StoresProbe & RefusingProbe => {
+const probeOf = (): RefusingProbe => {
   const pool = PoolId.make(provider.integrations[0])
-  const world: World = { connections: [], windows: new Map(), out: new Set(), refusing: new Set(), failing: false, queue: Option.none(), store: Option.none() }
+  const world: World = { connections: [], windows: new Map(), out: new Set(), refusing: new Set(), failing: false, queue: Option.none() }
   const integration: MemoryLogins.Integration = { connections: new Map([[pool, world.connections]]), marks: [] }
-  const stores = () => Option.match(world.store, { onNone: (): ReadonlyArray<Store> => [], onSome: (state) => [storeOf(state)] })
   const usage = (_: PoolId, credentialID: string): Effect.Effect<UsageRead> =>
     Effect.map(Clock.currentTimeMillis, (now): UsageRead => {
       if (world.failing) return unread("network")
@@ -81,7 +63,7 @@ const probeOf = (): StoresProbe & RefusingProbe => {
       Effect.map(Queue.unbounded<PublishedReading>(), (made) => {
         world.queue = Option.some(made)
         return layer.pipe(
-          Layer.provide(Layer.mergeAll(MemoryLogins.layer(integration, stores), MemoryQuota.layer(new Map(), new Map([[pool, made]]), () => NO_RESETS, usage))),
+          Layer.provide(Layer.mergeAll(MemoryLogins.layer(integration), MemoryQuota.layer(new Map(), new Map([[pool, made]]), () => NO_RESETS, usage))),
         )
       }),
     ),
@@ -124,10 +106,6 @@ const probeOf = (): StoresProbe & RefusingProbe => {
         "anthropic-ratelimit-unified-5h-reset": String(until / 1000),
       }),
     ordinary: http(200, {}),
-    store: (dir, accounts, skipped) =>
-      Effect.sync(() => {
-        world.store = Option.some({ dir, accounts: accounts.map((id) => `${id}`), skipped: [...skipped] })
-      }),
   }
 }
 
@@ -136,7 +114,6 @@ const NAME = "Claude, placed by its pool"
 providerLaws(NAME, probeOf)
 signInLaws(NAME, probeOf)
 signInLimitLaws(NAME, probeOf)
-storesLaws(NAME, probeOf)
 
 /** The reader the laws above run through the Layer, pinned on its own answers: a 401 is the sign-in, a 429 its window. */
 describe("limitOf", () => {

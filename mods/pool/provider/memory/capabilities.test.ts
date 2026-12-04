@@ -1,8 +1,8 @@
 // The memory provider keeps what a Layer may also owe: a word to its other
-// hosts, outside stores and the sign-in mark.
+// hosts and the sign-in mark.
 import { Effect, Layer, Option } from "effect"
 import { type AccountId, Answer, keyOf, type Provider, ProviderId, rolling, type Window, windowOfKey } from "../domain.ts"
-import { type ProbeWindow, type ReportProbe, reportLaws, signInLaws, storesLaws, type StoresProbe, T0 } from "../laws.ts"
+import { type ProbeWindow, type ProviderProbe, type ReportProbe, reportLaws, signInLaws, T0 } from "../laws.ts"
 import * as MemoryProvider from "./provider.ts"
 import * as MemoryReports from "./reports.ts"
 
@@ -32,7 +32,7 @@ const reporting = (): ReportProbe => {
   }
 }
 
-const probe = (): StoresProbe => {
+const probe = (): ProviderProbe => {
   const slot: Slot = { held: Option.none() }
   const held = Effect.sync(() => Option.getOrThrow(slot.held))
   return {
@@ -52,14 +52,8 @@ const probe = (): StoresProbe => {
     carry: () => Effect.void,
     limited: (until) => Answer.Http({ status: 429, header: (name) => Option.liftPredicate(String(until), () => name === MemoryProvider.RESET_HEADER), body: Option.none(), model: Option.none() }),
     ordinary: Answer.Http({ status: 200, header: () => Option.none(), body: Option.some("ok"), model: Option.none() }),
-    store: (dir, accounts, skipped) =>
-      Effect.map(held, (world) => {
-        for (const account of accounts) world.accounts.set(account, { provider: world.provider.id, id: account })
-        world.stores.push({ kind: "store", dir, accounts: [...accounts], skipped: [...skipped] })
-      }),
   }
 }
 
 reportLaws("memory provider that reports", reporting)
 signInLaws("memory provider", probe)
-storesLaws("memory provider", probe)

@@ -4,8 +4,6 @@
 // from those Layers in one place (registry.ts), and the only thing the core reads
 // a provider through.
 import { Context, Effect, HashMap, type Layer, Option, Ref, Schema, Semaphore, type Stream } from "effect"
-import type { StoreRefreshes } from "../alerts.ts"
-import type { SourceStatus } from "../status.ts"
 import type { Learned, Standing, StoredMessage } from "./worth.ts"
 import { type Said, type SignInMark, signInStep, UNMARKED } from "./domain.ts"
 import type { Account, AccountId, AccountsUnavailable, Answer, ClaimAnswer, LaunchAnswer, LaunchAsk, Limit, Provider, ProviderId, Usage, UsageKey, Spend, Tokens, UsageRecord, UsageUnread, WindowKey } from "./domain.ts"
@@ -39,14 +37,6 @@ export interface PeerReport {
    * provider and never fails.
    */
   readonly status: (input: Schema.Json) => Effect.Effect<Schema.Json>
-}
-
-/** The outside stores a provider's accounts come from, beside its integration's logins. */
-export interface Stores {
-  /** Each store as it lists its accounts now: the accounts it gives the provider, and the labels it skipped with why. Never a secret. */
-  readonly sources: Effect.Effect<ReadonlyArray<SourceStatus>, AccountsUnavailable>
-  /** What each store reports of its refreshes: the accounts whose refresh was refused and that it still holds, and its run of failed trades. Never a token. */
-  readonly refreshes: Effect.Effect<ReadonlyArray<StoreRefreshes>>
 }
 
 /** One provider: its data, and what the pool asks of it. No answer holds a token or a key. */
@@ -89,8 +79,6 @@ export class PoolProvider extends Context.Service<
     readonly gate: (ask: LaunchAsk) => Effect.Effect<LaunchAnswer>
     /** Its word to its other hosts: there exactly when its data says `reports`. */
     readonly report?: PeerReport
-    /** The outside stores its accounts come from, for a provider that has any. */
-    readonly stores?: Stores
     /**
      * Which of its accounts a stored session message went out on, for a
      * backfill of the tokens the pool sent before it kept them: none when the

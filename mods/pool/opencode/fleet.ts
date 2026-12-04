@@ -3,8 +3,12 @@
 // server serves, reads the same fleet. One key per start, so two instances
 // recording at once both keep theirs, and one per peer:
 // `fleet/start/<at, 15 digits>/<random>` and `fleet/peer/<name, URI-encoded>`.
-import { Effect, Layer, Option, Random, Schema, Semaphore } from "effect"
-import { Completion, type Event, type FleetState, Peer } from "../fleet.ts"
+// A peer's report that tells no tokens by kind leaves its blind spans, one key
+// per peer and login: `fleet/blind/<peer>/<pool|login>`, each URI-encoded.
+import { Clock, Effect, Layer, Option, Random, Schema, Semaphore } from "effect"
+import { type BlindSpan, blindOf, BUCKETS_KEEP_MS, bucketsFrom, bucketsOf, Completion, type Event, type FleetState, Peer } from "../fleet.ts"
+import { AccountId, type ProviderId, type Spend, USAGE_RETAIN_MS } from "../provider/domain.ts"
+import { SpendStore } from "../provider/service.ts"
 import { FleetStore, LaunchStoreUnavailable } from "../service.ts"
 import { Start } from "../status.ts"
 import { PAGE, type Storage } from "./ledger.ts"
@@ -25,6 +29,26 @@ const startId = Effect.all(Array.from({ length: 4 }, () => Random.nextIntBetween
 )
 const PEERS = "fleet/peer/"
 const COMPLETIONS = "fleet/completed/"
+const BLIND = "fleet/blind/"
+const blindKey = (peer: string, pool: string, account: string) => `${BLIND}${encodeURIComponent(peer)}/${encodeURIComponent(`${pool}|${account}`)}`
+
+/** One peer's blind spans on one login, merged where they meet, the newest last. */
+const BlindSpans = Schema.Struct({
+  pool: Schema.String,
+  account: AccountId,
+  spans: Schema.Array(Schema.Struct({ from: Schema.Finite, to: Schema.Finite })),
+})
+const decodeBlind = Schema.decodeUnknownOption(BlindSpans)
+const encodeBlind = Schema.encodeSync(BlindSpans)
+
+/** How long this host's own buckets read from its SpendStore serve the fleet state: a report a few seconds behind tells the same buckets a little smaller, which the peer's store replaces. */
+export const OWN_FRESH_MS = 30_000
+
+/** What a store that tells this host's tokens to its peers needs: the host's name the buckets are kept under, and the providers whose spends it tells. */
+export interface Telling {
+  readonly host: string
+  readonly providers: ReadonlyArray<ProviderId>
+}
 const reservationKey = (id: string) => `${STARTS}id/${encodeURIComponent(id)}`
 
 const atKey = (at: number) => String(Math.max(0, Math.floor(at))).padStart(15, "0")
@@ -50,7 +74,80 @@ const scanAll = (storage: Storage, prefix: string) =>
 
 export const authority = () => Semaphore.makeUnsafe(1)
 
-export const layer = (storage: Storage, lock = authority()) => {
+/** Every blind span a peer's report left on this host, of every peer and login; none while the storage cannot be read. */
+export const blind = (storage: Storage): Effect.Effect<ReadonlyArray<BlindSpan>> =>
+  scanAll(storage, BLIND).pipe(
+    Effect.map((entries) =>
+      entries.flatMap(({ value }) =>
+        Option.match(decodeBlind(value), {
+          onNone: () => [],
+          onSome: (held) => held.spans.map((span) => ({ pool: held.pool, account: held.account, from: span.from, to: span.to })),
+        }),
+      ),
+    ),
+    Effect.catchCause(() => Effect.succeed([])),
+  )
+
+/** `spans` with `span` folded in: one span where two meet, none older than USAGE_RETAIN_MS before the newest. */
+const joined = (spans: ReadonlyArray<{ readonly from: number; readonly to: number }>, span: { readonly from: number; readonly to: number }) => {
+  const all = [...spans, span].sort((left, right) => left.from - right.from)
+  const merged: Array<{ from: number; to: number }> = []
+  for (const each of all) {
+    Option.match(Option.filter(Option.fromUndefinedOr(merged.at(-1)), (last) => each.from <= last.to), {
+      onNone: () => void merged.push({ from: each.from, to: each.to }),
+      onSome: (last) => void (last.to = Math.max(last.to, each.to)),
+    })
+  }
+  const newest = Math.max(...merged.map((each) => each.to))
+  return merged.filter((each) => each.to >= newest - USAGE_RETAIN_MS)
+}
+
+/**
+ * The fleet over the plugin's storage. With the host's SpendStore in context,
+ * a peer's buckets are kept in it and a peer that tells none leaves its blind
+ * spans; with `telling` too, the state read carries this host's own buckets
+ * (fleet.ts `bucketsOf`), which the report tells its peers.
+ */
+export const layer = (storage: Storage, lock = authority(), telling?: Telling) =>
+  Layer.effect(FleetStore, Effect.map(Effect.serviceOption(SpendStore), (spendStore) => make(storage, lock, spendStore, Option.fromUndefinedOr(telling))))
+
+const make = (storage: Storage, lock: Semaphore.Semaphore, spendStore: Option.Option<SpendStore["Service"]>, telling: Option.Option<Telling>) => {
+  let own: Option.Option<{ readonly at: number; readonly buckets: ReadonlyArray<Spend> }> = Option.none()
+  /** This host's own buckets now, read again past OWN_FRESH_MS; none while it tells none or its spends cannot be read. */
+  const ownBuckets = Effect.gen(function* () {
+    const now = yield* Clock.currentTimeMillis
+    const fresh = Option.filter(own, (held) => held.at <= now && held.at > now - OWN_FRESH_MS)
+    if (Option.isSome(fresh)) return Option.some(fresh.value.buckets)
+    return yield* Option.match(Option.all({ store: spendStore, telling }), {
+      onNone: () => Effect.succeed(Option.none<ReadonlyArray<Spend>>()),
+      onSome: ({ store, telling }) =>
+        Effect.forEach(telling.providers, (provider) => store.since(provider, now - BUCKETS_KEEP_MS)).pipe(
+          Effect.map((spends) => bucketsOf(telling.host, spends.flat(), now)),
+          Effect.tap((buckets) => Effect.sync(() => (own = Option.some({ at: now, buckets })))),
+          Effect.map(Option.some),
+          Effect.catchCause(() => Effect.succeed(Option.none<ReadonlyArray<Spend>>())),
+        ),
+    })
+  })
+  /** What a peer's report leaves here: its buckets in the SpendStore, and its blind spans from its previous report kept before this one. */
+  const takeReport = (peer: string, report: NonNullable<Peer["report"]>) =>
+    Option.match(spendStore, {
+      onNone: () => Effect.void,
+      onSome: (store) => Effect.gen(function* () {
+      const previous = (yield* scanAll(storage, peerKey(peer)))
+        .filter(({ key }) => key === peerKey(peer))
+        .flatMap(({ value }) => Option.toArray(Option.flatMap(decodePeer(value), (held) => Option.fromUndefinedOr(held.report?.at))))
+      const since = Option.filter(Option.fromUndefinedOr(previous[0]), (at) => at < report.at)
+      yield* store.record(bucketsFrom(report)).pipe(Effect.ignoreCause)
+      for (const span of blindOf(report, since)) {
+        const key = blindKey(peer, span.pool, span.account)
+        const held = (yield* scanAll(storage, key)).filter((entry) => entry.key === key).flatMap(({ value }) => Option.toArray(decodeBlind(value)))
+        const spans = joined(held[0]?.spans ?? [], { from: span.from, to: span.to })
+        yield* storage.set(key, encodeBlind({ pool: span.pool, account: span.account, spans }))
+      }
+    }),
+    })
+
   const starts = Effect.gen(function* () {
     const result: Array<Start> = []
     for (const { value } of yield* scanAll(storage, STARTS)) {
@@ -60,7 +157,7 @@ export const layer = (storage: Storage, lock = authority()) => {
     }
     return result
   }).pipe(Effect.mapError(() => new LaunchStoreUnavailable({ message: "launch reservations could not be read" })))
-  return Layer.succeed(FleetStore, {
+  return FleetStore.of({
     withState: (operation) => lock.withPermits(1)(operation),
     starts,
     reserve: Effect.fn("FleetStore.reserve")(function* (start: Start) {
@@ -89,8 +186,9 @@ export const layer = (storage: Storage, lock = authority()) => {
         const peer = Option.getOrUndefined(decodePeer(value))
         if (peer !== undefined) peers[decodeURIComponent(key.slice(PEERS.length))] = peer
       }
-      if (Object.keys(completions).length > 0) return { starts: kept, peers, completions } satisfies FleetState
-      return { starts: kept, peers } satisfies FleetState
+      const spends = Option.match(yield* ownBuckets, { onNone: () => ({}), onSome: (buckets) => ({ spends: buckets }) })
+      if (Object.keys(completions).length > 0) return { starts: kept, peers, completions, ...spends } satisfies FleetState
+      return { starts: kept, peers, ...spends } satisfies FleetState
     }).pipe(
       Effect.catchCause(() => Effect.succeed<FleetState>({ starts: [], peers: {} })),
       Effect.withSpan("FleetStore.read"),
@@ -120,7 +218,15 @@ export const layer = (storage: Storage, lock = authority()) => {
                   ),
                 ),
               )
-            case "PeerReported":
+            case "PeerReported": {
+              // A peer's buckets are kept in the SpendStore, not again under its key: the stored peer is its report without them.
+              const peer = state.peers[event.peer]
+              const { spends: _spends, ...report } = event.report
+              return takeReport(event.peer, event.report).pipe(
+                Effect.ignoreCause,
+                Effect.andThen(Option.match(Option.fromUndefinedOr(peer), { onNone: () => Effect.void, onSome: (held) => storage.set(peerKey(event.peer), encodePeer({ ...held, report })) })),
+              )
+            }
             case "PeerMissed":
             case "PollClaimed": {
               const peer = state.peers[event.peer]

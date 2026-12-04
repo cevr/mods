@@ -11,9 +11,10 @@
 // it (the FleetStore, in the plugin's storage): a start admitted in one
 // project counts on the pace in all of them, and the report a peer reads is
 // the host's whole.
-import { Effect, Option, Schema } from "effect"
+import { Array as Arr, Effect, Option, Order, Schema } from "effect"
 import type { Decider } from "@dotfiles/decider/decider"
 import { REPORT_FIELDS } from "./provider/catalog.ts"
+import { AccountId, Spend, type Tokens } from "./provider/domain.ts"
 import { type PeerStatus, Report, type SharedReading, Start } from "./status.ts"
 
 /** How long a start is kept at all; it counts on the pace only for the settle time. */
@@ -41,6 +42,8 @@ export const FleetState = Schema.Struct({
   peers: Schema.Record(Schema.String, Peer),
   /** First terminal settlement, independently kept so a fast child can finish before it is bound. */
   completions: Schema.optionalKey(Schema.Record(Schema.String, Completion)),
+  /** This host's own tokens by kind, as `bucketsOf` tells them to its peers; none while it keeps none or cannot read them. */
+  spends: Schema.optionalKey(Schema.Array(Spend)),
 })
 export type FleetState = typeof FleetState.Type
 
@@ -224,7 +227,7 @@ export const report = (
   busy: ReadonlyArray<string>,
   records: ReportRecords = {},
 ): Report => {
-  const base: Report = { host, at: now, starts: ownStarts(state, now, settleMs), busy, readings }
+  const base: Report = { host, at: now, starts: ownStarts(state, now, settleMs), busy, readings, ...Option.match(Option.fromUndefinedOr(state.spends), { onNone: () => ({}), onSome: (spends) => ({ spends }) }) }
   for (const [id, held] of Object.entries(records)) {
     const record = Option.fromNullishOr(held)
     if (id in REPORT_FIELDS && Option.isSome(record)) Object.assign(base, { [id]: record.value })
@@ -264,3 +267,91 @@ export const peers = (state: FleetState, names: ReadonlyArray<string>, now: numb
       ...(peer?.missed === undefined ? {} : { missed: peer.missed }),
     }
   })
+
+// ── The tokens a host tells its peers ──
+// A host's spends reach its other hosts, so an interval on a shared login has
+// every host's tokens by kind. Not a list of messages but buckets: per login
+// and family, the tokens by kind of each 5-minute bucket of the last day. A
+// bucket is a spend under `<host>:<login>:<family>:<bucket start>` at the
+// bucket's end; it grows while the host spends in it, and the SpendStore keeps
+// the fuller copy, so a report taken twice or out of order adds nothing.
+
+/** One bucket's length. */
+export const BUCKET_MS = 5 * 60_000
+/** How far back a report's buckets reach: at most this over BUCKET_MS (288) per login and family. */
+export const BUCKETS_KEEP_MS = 24 * 60 * 60_000
+
+const bucketSuffix = (account: string, family: string, start: number) => `:${account}:${family}:${start}`
+
+/** Whether a kept spend is a bucket some host told: its id is a host's and names its own login, family and start, and its time is that bucket's end. */
+export const isBucket = (spend: Spend): boolean => {
+  const suffix = bucketSuffix(spend.account, spend.family, spend.at - BUCKET_MS)
+  return spend.at % BUCKET_MS === 0 && spend.id.endsWith(suffix) && spend.id.length > suffix.length
+}
+
+const NONE: Tokens = { input: 0, cacheWrite: 0, cacheRead: 0, output: 0 }
+const plus = (left: Tokens, right: Tokens): Tokens => ({
+  input: left.input + right.input,
+  cacheWrite: left.cacheWrite + right.cacheWrite,
+  cacheRead: left.cacheRead + right.cacheRead,
+  output: left.output + right.output,
+})
+
+/**
+ * The buckets `host` tells its peers at `now`: its own spends (never a
+ * bucket another host told) summed by kind per provider, login, family and
+ * 5-minute bucket, of the buckets that start in the last BUCKETS_KEEP_MS and
+ * no spend later than `now`. Oldest first, then by id.
+ */
+export const bucketsOf = (host: string, spends: ReadonlyArray<Spend>, now: number): ReadonlyArray<Spend> => {
+  const buckets = new Map<string, Spend>()
+  for (const spend of spends) {
+    const start = Math.floor(spend.at / BUCKET_MS) * BUCKET_MS
+    if (isBucket(spend) || spend.at > now || start <= now - BUCKETS_KEEP_MS) continue
+    const id = `${host}${bucketSuffix(spend.account, spend.family, start)}`
+    const held = Option.fromUndefinedOr(buckets.get(`${spend.provider}|${id}`))
+    buckets.set(`${spend.provider}|${id}`, {
+      id,
+      provider: spend.provider,
+      account: spend.account,
+      family: spend.family,
+      at: start + BUCKET_MS,
+      tokens: Option.match(held, { onNone: () => plus(NONE, spend.tokens), onSome: (bucket) => plus(bucket.tokens, spend.tokens) }),
+    })
+  }
+  return Arr.sort(buckets.values(), Order.combine(Order.mapInput(Order.Number, (bucket: Spend) => bucket.at), Order.mapInput(Order.String, (bucket: Spend) => bucket.id)))
+}
+
+/** The buckets a peer's report tells, each one the reporting host's own and within the report's bound; none from a host older than the field. */
+export const bucketsFrom = (report: Report): ReadonlyArray<Spend> =>
+  (report.spends ?? []).filter((spend) => isBucket(spend) && spend.id.startsWith(`${report.host}:`) && spend.at - BUCKET_MS > report.at - BUCKETS_KEEP_MS)
+
+/** A span of a login of the pool `pool` in which a peer sent without telling its tokens by kind. */
+export interface BlindSpan {
+  readonly pool: string
+  readonly account: AccountId
+  readonly from: number
+  readonly to: number
+}
+
+/**
+ * The blind spans a peer's report gives: a report with sums on a login (its
+ * `limits` rows) but no `spends` field comes from a host older than the
+ * field, so what it spent on that login from its previous report (`since`,
+ * else the report's own tally start) to this one cannot be counted. A report
+ * with the field, or with no sums, gives none.
+ */
+export const blindOf = (report: Report, since: Option.Option<number>): ReadonlyArray<BlindSpan> => {
+  return Option.match(Option.filter(Option.fromUndefinedOr(report.limits), () => Option.isNone(Option.fromUndefinedOr(report.spends))), {
+    onNone: () => [],
+    onSome: (limits) => {
+      const from = Option.getOrElse(since, () => limits.since)
+      const logins = new Map<string, BlindSpan>()
+      for (const { key } of limits.rows) {
+        const [pool = "", credentialID = ""] = key.split("|")
+        if (pool !== "" && credentialID !== "" && from < report.at) logins.set(`${pool}|${credentialID}`, { pool, account: AccountId.make(credentialID), from, to: report.at })
+      }
+      return [...logins.values()]
+    },
+  })
+}

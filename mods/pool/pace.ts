@@ -19,7 +19,7 @@ import { PROVIDERS } from "./provider/catalog.ts"
 import { accountWindow, MONTH_WINDOW, limitsModel, type QuotaReading, type QuotaWindow, Reported, SCOPE_REPORT_SAMPLES, scopeOf, tracked, TRACKED_WINDOWS, windowReading, type WindowReading } from "./quota.ts"
 import { lineOf, monthCatchUpAt, monthLineOf, ordinaryPlan, usedOf, weeklyPace, TARGET, WEEK, type PacePlan } from "./weekly-pace.ts"
 export { lineOf, usedOf, TARGET, type PacePlan } from "./weekly-pace.ts"
-import type { AccountStatus } from "./status.ts"
+import type { AccountStatus, Standing } from "./status.ts"
 import { byCount, holdsAt, signInReason, tryAgainAt, used } from "./usage-text.ts"
 
 /** A share to a tenth of a percent: `0.567` → `56.7%`. */
@@ -551,7 +551,7 @@ export function poolPace(
   policy: DispatchPolicy = {},
 ): Pace {
   return Option.match(Option.fromUndefinedOr(model), {
-    onNone: () => Option.getOrElse(fromAccountHolds(accounts, now, [], Option.fromUndefinedOr(policy.renew)), (): Pace => budgetPace(accounts.filter((a) => !needsSignIn(a)), now, inflight, model, plans)),
+    onNone: () => Option.getOrElse(Option.orElse(fromAccountHolds(accounts, now, [], Option.fromUndefinedOr(policy.renew)), () => worthHold(accounts, now, [], Option.fromUndefinedOr(policy.standings))), (): Pace => budgetPace(accounts.filter((a) => !needsSignIn(a)), now, inflight, model, plans)),
     onSome: (id) => dispatchPace(accounts, now, plans, inflight.cost, id, { ...policy, inflight }),
   })
 }
@@ -719,6 +719,59 @@ export interface DispatchPolicy {
   readonly inflight?: Inflight
   /** What a hold for a sign-in says, when every login needs one: the pool's renew line (quota.ts `renewLine`). */
   readonly renew?: string
+  /** Where each account's windows stand by the kept usage and tokens (the pool's `Worth`), by credential: none where the pool has no Worth. */
+  readonly standings?: Standings
+}
+
+/** Each account's windows as `Worth.standing` answers them now, by credential; an account or window it did not answer is absent. */
+export type Standings = Readonly<Record<string, ReadonlyArray<{ readonly window: string; readonly standing: Standing }>>>
+
+/**
+ * The hold a pool's standings make when no account it may send on has fresh
+ * evidence (`evidenceGap`, or a failed read over a stale tracked window): every
+ * such account has a window `Worth` holds (never read, its reading too old to
+ * estimate by, no rate, or too wide a range), and the hold's words are each
+ * one's way out (`Held.way`). An unread or stale window is never paced as
+ * empty or let go unpaced. None while one account has fresh evidence (the
+ * pace is the reading's, as it was), or one with none still stands by an
+ * estimate or had its last usage read fail (it sends on its last reported
+ * limits, as it did), or without standings.
+ */
+const worthHold = (accounts: ReadonlyArray<AccountStatus>, now: number, required: ReadonlyArray<string>, standings: Option.Option<Standings>): Option.Option<HeldPace> =>
+  Option.flatMap(Option.filter(standings, () => noFreshEvidence(accounts, now, required)), (stands) => {
+    // A login whose last usage read failed sends on its last reported limits, as it did, however old its reading
+    // (owner, q339): it has no way, so the pool is not held while one is open.
+    const ways = openAccounts(accounts, now).map((a) =>
+      Option.match(failingSince(a), {
+        onSome: () => [],
+        onNone: () => Option.getOrElse(Option.fromUndefinedOr(stands[a.credentialID]), () => []).flatMap(({ window, standing }) =>
+          Match.valueTags(standing, { Held: ({ way }) => [`${a.credentialID} ${window}: ${way}`], Paced: () => [] })),
+      }))
+    return Option.liftPredicate({
+      ok: false, measured: false, admission: "held", eligible: [], reasonCode: "usage-unread",
+      reason: `no account of the pool has usage it may be paced on: ${ways.flat().join("; ")}`,
+      retryAt: nextRetryAt(now, [now + UNREAD_RETRY_MS]),
+    } satisfies HeldPace, () => ways.every((each) => each.length > 0))
+  })
+
+/** When the login's last usage read failed, unless a read succeeded after it. */
+const failingSince = (account: AccountStatus): Option.Option<number> =>
+  Option.filter(Option.map(Option.fromUndefinedOr(account.usageReadFailure), (failure) => failure.failedAt), (failedAt) =>
+    !Option.exists(Option.flatMap(Option.fromUndefinedOr(account.reading), (reading) => Option.fromUndefinedOr(reading.usage)), (usage) => usage.at >= failedAt))
+
+/** The accounts a start could go out on but for their readings: signed in, no damaged record, no live hold. */
+const openAccounts = (accounts: ReadonlyArray<AccountStatus>, now: number) =>
+  accounts.filter((a) => !needsSignIn(a) && a.hold?.kind !== "record-unreadable" && Option.isNone(liveHold(a, now)))
+
+/**
+ * Whether no account a start could go out on has fresh evidence of its room
+ * (`evidenceGap`, or a failed read over a stale tracked window), and there is
+ * one: the only case the pool's standings decide (`worthHold`), so the pool
+ * asks `Worth` then alone.
+ */
+export const noFreshEvidence = (accounts: ReadonlyArray<AccountStatus>, now: number, required: ReadonlyArray<string>): boolean => {
+  const open = openAccounts(accounts, now)
+  return open.length > 0 && open.every((a) => Option.isSome(evidenceGap(a, now, required)) || staleTracked(a, now))
 }
 
 const splitEvidence = (accounts: ReadonlyArray<AccountStatus>, now: number, required: ReadonlyArray<string>) => {
@@ -812,7 +865,7 @@ export function dispatchPace(
   policy: DispatchPolicy = {},
 ): Pace {
   const required = requiredScopes(accounts, model)
-  const refusal = fromAccountHolds(accounts, now, required, Option.fromUndefinedOr(policy.renew))
+  const refusal = Option.orElse(fromAccountHolds(accounts, now, required, Option.fromUndefinedOr(policy.renew)), () => worthHold(accounts, now, required, Option.fromUndefinedOr(policy.standings)))
   if (Option.isSome(refusal)) return refusal.value
   const { fresh, gaps, heldUnread } = splitEvidence(accounts, now, required)
   const scoped = Arr.match(required, { onEmpty: () => "", onNonEmpty: (names) => `, and ${names.join(", ")} read as freshly` })
