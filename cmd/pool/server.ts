@@ -135,7 +135,7 @@
  */
 import { hostname } from "node:os"
 import { Agent, Integration, Plugin, Tool } from "@opencode/plugin/effect"
-import { Array as Arr, Cause, Clock, Context, DateTime, Deferred, Duration, Effect, Exit, type FileSystem, Layer, Match, Option, type Path, Queue, Schedule, Schema, type Scope, Stream } from "effect"
+import { Array as Arr, Cause, Clock, Context, DateTime, Deferred, Duration, Effect, Exit, type FileSystem, Layer, Match, Option, type Path, Queue, Result, Schedule, Schema, type Scope, Stream } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { type AccountsHeld, heldMessage, PoolId } from "@dotfiles/opencode-pool/account-pool"
 import * as HoldWake from "@dotfiles/opencode-pool/hold-wake"
@@ -150,7 +150,11 @@ import type * as AgySource from "@dotfiles/opencode-pool/antigravity/source"
 import * as AgyWiring from "@dotfiles/opencode-pool/antigravity/wiring"
 import * as ChatGPT from "@dotfiles/opencode-pool/chatgpt/usage"
 import * as Go from "@dotfiles/opencode-pool/go/usage"
-import { holdsResets, loginMethodOf, pacedProviderOf } from "@dotfiles/opencode-pool/provider/registry"
+import { holdsResets, loginMethodOf, pacedProviderOf, PROVIDERS, providerOf as registryProviderOf } from "@dotfiles/opencode-pool/provider/registry"
+import { toUsage } from "@dotfiles/opencode-pool/provider/adapt"
+import { AccountId, type ProviderId, recordsOf } from "@dotfiles/opencode-pool/provider/domain"
+import { UsageStore } from "@dotfiles/opencode-pool/provider/service"
+import * as UsageStoreLive from "@dotfiles/opencode-pool/opencode/usage-store"
 import type { RefusedTokens, Source as UsageSource } from "@dotfiles/opencode-pool/provider/source"
 import { StoreSource, type StoreSourceOptions, registerCredentialSource } from "@dotfiles/opencode-pool/anthropic/store/store"
 import * as Model from "@dotfiles/opencode-pool/model"
@@ -170,7 +174,7 @@ import type { ResetProvider } from "@dotfiles/opencode-pool/resets"
 import { LeaseMessage } from "@dotfiles/opencode-pool/lease"
 import type { Tokens } from "@dotfiles/opencode-pool/limits"
 import * as LimitsLive from "@dotfiles/opencode-pool/opencode/limits"
-import { AntigravityReporter, FleetStore, type Ledger, type Limits, type Logins, type Owner, type Peers, type PushStore, type Quota, type ResetsStore, type Workload } from "@dotfiles/opencode-pool/service"
+import { AntigravityReporter, FleetStore, type Ledger, type Limits, type Logins, type Owner, type Peers, type PushStore, Quota, type ResetsStore, type Workload } from "@dotfiles/opencode-pool/service"
 import * as PeersLive from "@dotfiles/opencode-pool/ssh/peers"
 import { LaunchRequest, LoginsQuery, type MoveAnswer, POOL_STATUS, SessionQuery, StartedQuery } from "@dotfiles/opencode-pool/status"
 import { QUESTIONS } from "@dotfiles/opencode-questions/question"
@@ -322,6 +326,38 @@ export const autoClaimsOf = (options: Pick<Options, "resets">): boolean =>
   options.resets === true || (options.resets !== false && options.resets.auto)
 
 /** The pools paced only, never placed: each reads its provider's own meter (`usageKindOf`). */
+/** The provider whose usage a pool's readings are: a paced pool's meter's, else the provider the pool's integration is. */
+const providerOfPool = (options: Options) => (pool: PoolId): Option.Option<ProviderId> =>
+  Option.orElse(
+    Option.map(Option.liftPredicate(pool, (id) => pacedPools(options).includes(id)), (id) => pacedProviderOf(id).id),
+    () => Option.map(registryProviderOf(PROVIDERS, pool), (provider) => provider.id),
+  )
+
+/**
+ * The pool's Quota, every usage it takes kept in the usage store under the pool's
+ * provider, the login and each window: a fresh read and each reading published.
+ * The store failing loses the record, never the reading.
+ */
+const recordingUsage = (providerOfPool: (pool: PoolId) => Option.Option<ProviderId>) =>
+  Layer.effect(
+    Quota,
+    Effect.gen(function* () {
+      const quota = yield* Quota
+      const store = yield* UsageStore
+      const record = (pool: PoolId, credentialID: string, reading: QuotaReading) =>
+        Option.match(Option.all({ provider: providerOfPool(pool), account: Option.map(Option.liftPredicate(credentialID, (id) => id !== ""), AccountId.make) }), {
+          onNone: () => Effect.void,
+          onSome: ({ provider, account }) => Effect.ignore(store.record(recordsOf(provider, account, toUsage(reading)))),
+        })
+      return Quota.of({
+        ...quota,
+        usage: (pool, credentialID) =>
+          Effect.tap(quota.usage(pool, credentialID), (read) => Result.match(read, { onSuccess: (reading) => record(pool, credentialID, reading), onFailure: () => Effect.void })),
+        readings: (pool) => Stream.tap(quota.readings(pool), (published) => record(pool, published.credentialID, published.reading)),
+      })
+    }),
+  )
+
 const pacedPools = (options: Options): ReadonlyArray<PoolId> => {
   const placed = new Set(Object.values(options.providers))
   return [...new Set(Object.values(options.paced))].filter((pool) => !placed.has(pool))
@@ -491,7 +527,7 @@ export const liveWith = (
         (pool) => (pool === storePool(options) ? sources.map(LoginsLive.storeSource) : []),
         loginMethodOf,
       ),
-      QuotaLive.layer((pool) => {
+      recordingUsage(providerOfPool(options)).pipe(Layer.provide(Layer.merge(QuotaLive.layer((pool) => {
         const paced = meters.get(pool)
         if (paced !== undefined) return paced.rpc
         const client = ctx.rpc(quotaProtocol(pool))
@@ -501,7 +537,7 @@ export const liveWith = (
           claim: (input) => client.claim(input),
           published: client.events.subscribe("reading"),
         }
-      }),
+      }), UsageStoreLive.layer(storage)))),
       LedgerLive.layer(storage, stores.steps, holds),
       peers(options.fleet.peers),
       // The plugin's storage is the host's: every instance of the plugin reads the same fleet.

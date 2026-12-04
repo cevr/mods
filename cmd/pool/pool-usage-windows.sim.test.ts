@@ -58,6 +58,24 @@ const sends = (layout: UsageLayout, week = 0.2) =>
     return { answer, sent: primary().map((request) => request.account), status }
   })
 
+seeded("every window a usage read reports is kept in the usage store, a record each under the provider, the login and the window", ({ expect }) =>
+  Effect.gen(function* () {
+    const made = fixture({ a: quota(0.2, 0.1) }, refunds)
+    made.layouts.a = FULL
+    const { world, session, pace, primary } = yield* fleet(made)
+    const id = yield* session("usage kept")
+    yield* pace(id)
+    yield* world.prompt(id, "go out once the account was read")
+    yield* world.until(() => primary().length > 0, HOUR)
+    const status = statusOf(yield* world.rpc(POOL, "status", {}))
+    const read = (status.anthropic.accounts[0]?.reading?.windows ?? []).map((window) => window.name)
+    const kept = [...Option.getOrElse(Option.fromUndefinedOr(world.storage.get("dotfiles-opencode.pool")), () => new Map<string, unknown>()).keys()]
+      .flatMap((key) => Option.toArray(Option.fromNullishOr(/^usage\/anthropic\/a\/([^/]+)\//.exec(key))).map((found) => decodeURIComponent(found[1] ?? "")))
+    expect(read.length).toBeGreaterThan(0)
+    expect([...new Set(kept)].sort()).toEqual([...new Set(read)].sort())
+  }),
+)
+
 seeded("an account whose five-hour limit is removed (Ultra) is admitted on its week, and its status says the window is absent", ({ expect }) =>
   Effect.gen(function* () {
     const { answer, sent, status } = yield* sends(WEEK_ONLY)
