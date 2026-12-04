@@ -618,7 +618,9 @@ const ledgerJournalCap = (seeds: number): Scenario => ({
       const firstBefore = (yield* logLines(/past the journal's cap of 10000: the oldest are dropped/)).length
       const countBefore = (yield* logLines(/kept ledger writes were dropped, the oldest past/)).length
       yield* storeMode(m, 0o444)
-      yield* m.server.restart({ ...knobs, ledgerJournal: journal })
+      // A ledger that failed is tried again at the next call (`ledgerRetryMs`), not after the shipped 30 s: the count line
+      // comes once the store takes writes again, at the next write, not a retry period later.
+      yield* m.server.restart({ ...knobs, ledgerJournal: journal, ledgerRetryMs: 1 })
       // Many writes at once past the cap: each write dropped (and counted) once, however they interleave.
       yield* startManyHeld(m, 12, releaseFile(m, `many-${seeds}`))
       const first = yield* orch(m, { action: "status" })
