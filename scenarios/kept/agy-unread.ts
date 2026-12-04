@@ -1,7 +1,8 @@
-// An agy subagent that starts on a login whose usage is not read (its read fails, so no read login has room) says so
-// where its start is read: the start's answer and its handle's observation carry one note line naming the read's
-// reason, and the server logs it once at info. A start on a login read fresh carries no such note. The pool report
-// gives the login's row before any start and, after it, why its usage is not read.
+// An agy subagent the pool does not pace (here the pool tracks no agy login: none in its own logins folder) says so
+// where its start is read: the start's answer and its handle's observation carry one note line, that it started
+// unpaced and on which login, and the server logs it once at info. A start reads no usage of its own: one on a login
+// whose usage read fails starts the same. The pool report gives the login's row before any start and, after it, why
+// its usage is not read (the report's own read).
 import { Effect, Option, Schema } from "effect"
 import { cell, printed, session, until } from "../runner/drive.ts"
 import { outcomeOf, type Scenario, Scratch } from "../runner/scenario.ts"
@@ -26,7 +27,8 @@ const started = (said: Option.Option<string>) => {
   return { id: parsed.id ?? "", note: parsed.note ?? "", observed: parsed.observed ?? "", error: parsed.error ?? "", text }
 }
 
-const UNREAD = /agy: usage not read for login dark \(.*ECONNREFUSED.*\); started because no read login has room/
+const UNTRACKED = (login: string) => new RegExp(`agy: the pool tracks no agy login here, so it started unpaced on login ${login}`)
+const UNREAD = UNTRACKED("dark")
 
 /** The pool report, as its status gives it; each read under a mark of its own. */
 let reads = 0
@@ -37,8 +39,8 @@ const report = (server: Server, id: string) =>
     return Effect.map(cell(server, id, printed(mark, 'tools.pool_push({ action: "status" })'), mark), (said) => Option.getOrElse(said, () => ""))
   })
 
-/** Server log lines that tell of a start on a not-read login, for `child`. */
-const told = (logs: string, child: string) => logs.split("\n").filter((line) => line.includes(child) && /usage not read/.test(line))
+/** Server log lines that tell of an unpaced start, for `child`. */
+const told = (logs: string, child: string) => logs.split("\n").filter((line) => line.includes(child) && /started unpaced/.test(line))
 
 export const agyUnread: Scenario = {
   name: "agy-unread",
@@ -48,12 +50,11 @@ export const agyUnread: Scenario = {
   run: Effect.gen(function* () {
     const scratch = yield* Scratch
     const server = yield* scratch.server
-    // A login read fresh with room: the start is paced and carries no note.
+    // A login read fresh: the pool does not pace it here, so the start says it runs unpaced.
     yield* server.restart(DEFAULT_KNOBS)
     const id = yield* session(server)
     const read = started(yield* cell(server, id, printed("R1", START("r1")), "R1", 60_000))
-    // A login never read whose read fails (a new label, so no reading of it is shared): the start goes on it unpaced
-    // and says why.
+    // A login whose usage read fails (a new label, so no reading of it is shared): the start goes on it all the same.
     yield* server.restart({ ...DEFAULT_KNOBS, usage: "fails", label: "dark" })
     const again = yield* session(server)
     // Before any start, the report gives the login's row too.
@@ -65,11 +66,11 @@ export const agyUnread: Scenario = {
     const logs = yield* server.logs
     return outcomeOf([
       [unread.id.startsWith("ses_") && unread.error === "", `the start on the not-read login runs (${unread.text.slice(0, 200)})`],
-      [UNREAD.test(unread.note), `its start answer notes the login is not read, and why ("${unread.note}")`],
+      [UNREAD.test(unread.note), `its start answer notes it runs unpaced, and on which login ("${unread.note}")`],
       [UNREAD.test(unread.observed), `its handle's observation notes the same ("${unread.observed}")`],
       [logged.held && logged.value.length === 1 && /level=INFO/.test(logged.value[0] ?? ""), `the server logs it once at info (${logged.value.join(" | ").slice(0, 300)})`],
-      [read.id.startsWith("ses_") && !/usage not read/.test(read.note + read.observed), `a start on a read login carries no such note (${read.text.slice(0, 200)})`],
-      [told(logs, read.id).length === 0, "and no such log line"],
+      [read.id.startsWith("ses_") && UNTRACKED("main").test(read.note), `a start on a read login notes the same, on its login (${read.text.slice(0, 200)})`],
+      [told(logs, read.id).length === 1, `and logs it once (${told(logs, read.id).length})`],
       [row.held, `the pool report gives the login's row and why its usage is not read (${row.value.slice(-300)})`],
       [early.held, `before any start the pool report gives the login's row (${early.value.slice(-300)})`],
     ])

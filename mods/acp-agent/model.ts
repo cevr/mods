@@ -1,31 +1,34 @@
 // The agy workers: each is a child session the host's subagent tool made on the
 // external agent "agy", and each of its turns runs here. A turn is held (the
-// host's routing hold) while the Sabbath, the cap of CAP workers, or its logins
-// hold it, and it runs on the login it is placed on (admission.ts), over ACP in
+// host's routing hold) while the Sabbath, its logins or the pool's width for
+// them hold it, and it runs on the login it is placed on (admission.ts), over ACP in
 // the child's folder, with the code cell bound to its child session as its one
 // tool. Its agy conversation is kept for the child's next turn; a release (the
 // child stopped, removed or archived) ends its agy process group. Each turn's tokens and
-// model go to the usage record. A turn that finds the quota used up holds the
+// model go to the usage record, with the login it ran on (the pool keeps them
+// as that login's spends and learns from them what a start is worth). A turn that finds the quota used up holds the
 // worker until the reset, then it goes on. A login whose home turns out to
 // have no sign-in is held for one, and the worker is placed again.
 //
-// Each login's `/usage` is read at most every READ_EVERY_MS (one that needs a
+// How many start is the pool's answer alone (PoolQuota `widths`): a start reads
+// no usage of its own. For the report's rows and the panel's accounts only,
+// each login's `/usage` is read at most every READ_EVERY_MS (one that needs a
 // sign-in also at once after a sign-in made with bun cmd/pool/signin.ts, whose
 // mark is looked at every SIGN_IN_TICK_MS), and once more at once after a turn used up
 // its quota. A reading is kept in memory, and the
 // pool's report and panel answer from it without waiting.
-import { Array as Arr, Clock, Context, Deferred, Duration, Effect, Exit, Fiber, FiberSet, Match, Layer, Option, Ref, Schema, Scope, Semaphore } from "effect"
+import { Array as Arr, Clock, Context, Deferred, Duration, Effect, Exit, Fiber, FiberSet, Layer, Option, Ref, Schema, Scope, Semaphore } from "effect"
 import { KNOWLTON, type Place } from "@dotfiles/decider/sabbath"
-import { admit, Admission, QUOTA_RECHECK_MS } from "./admission.ts"
-import { type Account, accountsOf, type Login, NOT_READ_YET, pacedGroup, READ_EVERY_MS, reportLines, type Window } from "./logins.ts"
-import { AgentExited, AgentFailed, AgyCli, type SharedReading, UsageShare, type NeedsSignIn, Agents, Cells, EvenPace, type Conversation, LoginHomes, PoolQuota, Sessions, SessionFailed, type TurnEnd, UsageLog, UsageRead } from "./service.ts"
+import { admit, Admission, QUOTA_RECHECK_MS, type Seat } from "./admission.ts"
+import { type Account, accountsOf, type Login, pacedGroup, READ_EVERY_MS, reportLines, type Window } from "./logins.ts"
+import { AgentExited, AgentFailed, AgyCli, type SharedReading, UsageShare, type NeedsSignIn, Agents, Cells, type Conversation, LoginHomes, PoolQuota, Sessions, SessionFailed, type TurnEnd, UsageLog, UsageRead } from "./service.ts"
 import * as Transcript from "./transcript.ts"
 import type { Said } from "./acp.ts"
 import type { ToolCall, ToolHandle, Transcript as Written } from "./transcript.ts"
 import { type StepModel, stepModelOf, type StepUsage, stepUsageOf } from "./step.ts"
 import type { Call, Reply } from "./spool.ts"
 import { Outcome, outcomeOf, type Tokens, tokensOf } from "./turn.ts"
-import { reportLine } from "./usage.ts"
+import { reportLine, type Turn } from "./usage.ts"
 
 /** The words a worker that ran out of quota is prompted with once it is back. */
 export const GO_ON = "Your quota is back. Go on with your task where you stopped."
@@ -35,20 +38,6 @@ export const State = Schema.Literals(["latched", "running", "held", "completed",
 export type State = typeof State.Type
 
 /** agy's restarts after it ended mid-turn with no progress, one wait each; one more end with none ends the turn. */
-/**
- * The longest a start waits on the logins' due usage reads before it is decided on what is known. A healthy read is one
- * short agy process; the host's subagent tool answers its caller only after the admit, so this bounds how long a start
- * can stall on an agy that hangs (its read's own limit is cli.ts USAGE_TIMEOUT, 45 s).
- */
-export const ADMIT_READ_WAIT = Duration.seconds(4)
-
-/** The note of a worker placed on a login whose usage is not read, with why. */
-const unreadLine = (label: string, why: string) =>
-  Match.value(why).pipe(
-    Match.when(NOT_READ_YET, () => `agy: usage not read yet for login ${label}; started because no read login has room`),
-    Match.orElse(() => `agy: usage not read for login ${label} (${why}); started because no read login has room`),
-  )
-
 export const RESTART_BACKOFF: ReadonlyArray<number> = [5_000, 30_000, 120_000]
 
 /** The prompt that follows a restart of agy mid-turn. */
@@ -150,9 +139,11 @@ interface Known {
   readonly attempted: Option.Option<number>
   /** Why agy is not set up here, as the last read found. */
   readonly unavailable: Option.Option<string>
+  /** When a turn found its home with no sign-in: passed over by a start until a sign-in is made since (its mark). */
+  readonly foundSignedOut: Option.Option<number>
 }
 
-const UNKNOWN: Known = { signedOut: false, reading: Option.none(), notRead: Option.none(), exhaustedUntil: Option.none(), attempted: Option.none(), unavailable: Option.none() }
+const UNKNOWN: Known = { signedOut: false, reading: Option.none(), notRead: Option.none(), exhaustedUntil: Option.none(), attempted: Option.none(), unavailable: Option.none(), foundSignedOut: Option.none() }
 
 /** The agy workers. */
 export class Workers extends Context.Service<
@@ -180,6 +171,8 @@ export class Workers extends Context.Service<
     readonly lines: Effect.Effect<ReadonlyArray<string>>
     /** The logins as the pool's status accounts, for the /pool panel. Never waits on a read. */
     readonly accounts: Effect.Effect<ReadonlyArray<Account>>
+    /** Every turn counted (kept KEEP_MS), each with the login it ran on when known: what the pool keeps as agy spends. */
+    readonly turns: Effect.Effect<ReadonlyArray<Turn>>
   }
 >()("@dotfiles/opencode-acp-agent/Workers") {}
 
@@ -201,7 +194,6 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
       const homes = yield* LoginHomes
       const cli = yield* AgyCli
       const share = yield* UsageShare
-      const even = yield* EvenPace
       const workers = yield* Ref.make(new Map<string, Worker>())
       const known = yield* Ref.make(new Map<string, Known>())
       const backoff = Option.getOrElse(Option.fromUndefinedOr(config.restartBackoff), () => RESTART_BACKOFF)
@@ -216,8 +208,6 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
       // The kept conversations end with the plugin.
       yield* Effect.addFinalizer(() => Effect.flatMap(Ref.get(kept), (map) => Effect.forEach(map.keys(), close, { discard: true })))
       const background = yield* FiberSet.make()
-      // Each worker placed on a login whose usage is not read, by session: the login.
-      const unpaced = yield* Ref.make<ReadonlyMap<string, string>>(new Map())
       // One placement at a time, so two starts never both take the last room; one look at which reads to begin at a time.
       const gate = yield* Semaphore.make(1)
       const reading = yield* Semaphore.make(1)
@@ -244,7 +234,6 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
       })
 
       const active = (worker: Worker) => worker.state === "running" || worker.state === "held"
-      const busy = Effect.map(Ref.get(workers), (map) => Array.from(map.values()).filter(active).length)
 
       /** One login's usage read, when it is due (or `force`d): its reading kept, its unread notes renewed, held starts woken. */
       const readOne = (label: string, force: Option.Option<string>) =>
@@ -288,7 +277,6 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
               Unavailable: ({ why }) => ({ ...known, unavailable: Option.some(why) }),
             }),
           )
-          yield* renote(label)
           yield* wake
         })
 
@@ -344,52 +332,42 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
         })
       })
 
-      /** The decision on what is known now, with no read. */
-      const judge = Effect.gen(function* () {
-        return admit({ now: yield* Clock.currentTimeMillis, running: yield* busy, logins: yield* views, place: config.place, pace: even.pace })
-      })
-
       /**
-       * Whether a decision needs no more reading: a login read fresh with room is placed, or the start is held for what
-       * no read changes (the Sabbath, the cap).
+       * The logins as a start sees them: each one's workers (running, held, or admitted and not yet running, `except`
+       * left out) and what a turn found of it. No read.
        */
-      const settled = (decided: Admission) =>
-        Admission.match(decided, {
-          Admitted: ({ unread }) => Option.isNone(Option.fromUndefinedOr(unread)),
-          Held: ({ hold }) => hold === "sabbath" || hold === "cap",
+      const seats = (except: string) =>
+        Effect.gen(function* () {
+          const labels = yield* homes.labels.pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []))
+          const map = yield* Ref.get(known)
+          const others = Array.from((yield* Ref.get(workers)).entries()).filter(([id, worker]) => id !== except && (active(worker) || worker.state === "latched")).map(([, worker]) => worker)
+          return yield* Effect.forEach(labels, (label) =>
+            Effect.gen(function* () {
+              const kept = Option.getOrElse(Option.fromUndefinedOr(map.get(label)), () => UNKNOWN)
+              // Found signed out by a turn, and no sign-in made since (bun cmd/pool/signin.ts leaves its mark in the home: a look, no agy run).
+              const mark = yield* Effect.when(cli.signedInAt(homes.home(label)), Effect.succeed(Option.isSome(kept.foundSignedOut))).pipe(Effect.map(Option.flatten))
+              const signedOut = Option.exists(kept.foundSignedOut, (found) => !Option.exists(mark, (at) => at >= found))
+              return { label, running: others.filter((worker) => Option.contains(worker.login, label)).length, signedOut, outUntil: kept.exhaustedUntil, unavailable: kept.unavailable } satisfies Seat
+            }),
+          )
+        })
+
+      /** The decision for `sessionID` on what is known now and the pool's widths: no usage read. */
+      const judge = (sessionID: string) =>
+        Effect.gen(function* () {
+          return admit({ now: yield* Clock.currentTimeMillis, logins: yield* seats(sessionID), place: config.place, pool: yield* pool.widths })
         })
 
       /**
-       * Begin the due reads and wait until the decision can be made: at once when a login read fresh has room (the other
-       * reads go on in the background), else until every read began or found has ended, at most ADMIT_READ_WAIT (agy may
-       * hang up to its usage limit; a login still being read then places as not read yet, and its note is renewed when
-       * its read ends).
+       * The worker's session note for a decision: one placed while the pool tracks no agy login here says it runs unpaced,
+       * where its start is read (its answer and observation), and the server logs it once; any other clears it.
        */
-      const readEnough = Effect.gen(function* () {
-        const reads = yield* begin(Option.none())
-        const look: Effect.Effect<void> = Effect.gen(function* () {
-          const signal = yield* Ref.get(freed)
-          if (settled(yield* judge)) return
-          const ended = yield* Effect.raceFirst(Effect.as(Deferred.await(signal), false), Effect.as(Effect.forEach(reads, Deferred.await, { discard: true }), true))
-          if (!ended) yield* look
+      const noteUntracked = Effect.fn("AcpWorkers.noteUntracked")(function* (sessionID: string, decided: Admission) {
+        const line = Admission.match(decided, {
+          Admitted: ({ label, untracked }) => Option.map(Option.fromUndefinedOr(untracked), (why) => `agy: ${why}, so it started unpaced on login ${label}`),
+          Held: () => Option.none<string>(),
         })
-        yield* look.pipe(Effect.timeoutOption(ADMIT_READ_WAIT))
-      })
-
-
-      /**
-       * The worker's session note for a decision: one placed on a login whose usage is not read says so, with the read's
-       * reason, where its start is read (its answer and observation), and the server logs it once; any other clears it.
-       */
-      const noteUnread = Effect.fn("AcpWorkers.noteUnread")(function* (sessionID: string, decided: Admission) {
-        const on = Admission.match(decided, {
-          Admitted: ({ label, unread }) => Option.map(Option.fromUndefinedOr(unread), (why) => ({ label, why })),
-          Held: () => Option.none<{ readonly label: string; readonly why: string }>(),
-        })
-        yield* Ref.update(unpaced, (map) =>
-          Option.match(on, { onNone: () => new Map(Array.from(map).filter(([id]) => id !== sessionID)), onSome: ({ label }) => new Map(map).set(sessionID, label) }),
-        )
-        yield* setNote(sessionID, Option.map(on, ({ label, why }) => unreadLine(label, why)))
+        yield* setNote(sessionID, line)
       })
 
       /** The session's note set (or cleared), logged once at info when it changed to a line. */
@@ -399,39 +377,22 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
         )
 
       /**
-       * A read of `label` ended: each worker placed on it unpaced has its note renewed, cleared once the login is read
-       * fresh, or saying why the read failed.
-       */
-      const renote = (label: string) =>
-        Effect.gen(function* () {
-          const login = Arr.findFirst(yield* views, (one) => one.label === label)
-          // Why it is still not known: its read failed (or is stale), or it has never been read; none once read fresh.
-          const why = Option.flatMap(login, (one) =>
-            Option.orElse(one.notRead, () => Option.match(one.reading, { onNone: () => Option.some(NOT_READ_YET), onSome: () => Option.none<string>() })),
-          )
-          const on = Array.from(yield* Ref.get(unpaced)).filter(([, placed]) => placed === label)
-          if (Option.isNone(why)) yield* Ref.update(unpaced, (map) => new Map(Array.from(map).filter(([, placed]) => placed !== label)))
-          yield* Effect.forEach(on, ([sessionID]) => setNote(sessionID, Option.map(why, (reason) => unreadLine(label, reason))), { discard: true })
-        })
-
-      /**
        * Wait until the worker is admitted, then take its login and a running slot in one step; the login's label. Each
        * hold goes through `hooks.hold` (an external agent's turn shows it as the step's routing hold), and ends early
        * when a worker ends or a login changes.
        */
       const claim = (sessionID: string, hooks: TurnHooks): Effect.Effect<string> =>
         Effect.gen(function* () {
-          yield* readEnough
           const waiting = yield* Ref.get(freed)
           const decision = yield* gate.withPermits(1)(
-            Effect.tap(judge, (decided) =>
+            Effect.tap(judge(sessionID), (decided) =>
               Admission.match(decided, {
                 Admitted: ({ label }) => update(sessionID, { state: "running", login: Option.some(label), note: `starting agy on ${label}` }),
-                Held: (held) => update(sessionID, { state: "latched", note: held.reason }),
+                Held: (held) => update(sessionID, { state: "latched", login: Option.none(), note: held.reason }),
               }),
             ),
           )
-          yield* noteUnread(sessionID, decision)
+          yield* noteUntracked(sessionID, decision)
           if (decision._tag === "Admitted") return decision.label
           const now = yield* Clock.currentTimeMillis
           const until = Math.max(Option.getOrElse(Option.fromUndefinedOr(decision.until), () => now + QUOTA_RECHECK_MS), now + 1_000)
@@ -439,9 +400,9 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
           return yield* claim(sessionID, hooks)
         })
 
-      const count = Effect.fn("AcpWorkers.count")(function* (sessionID: string, conversation: Conversation, end: TurnEnd) {
+      const count = Effect.fn("AcpWorkers.count")(function* (sessionID: string, label: string, conversation: Conversation, end: TurnEnd) {
         const at = yield* Clock.currentTimeMillis
-        yield* Effect.forEach(Option.toArray(end.usage), (said) => usage.add({ at, sessionID, model: conversation.model, tokens: tokensOf(said) }), { discard: true })
+        yield* Effect.forEach(Option.toArray(end.usage), (said) => usage.add({ at, sessionID, model: conversation.model, tokens: tokensOf(said), login: label }), { discard: true })
       })
 
       const exhausted = Effect.fn("AcpWorkers.exhausted")(function* (sessionID: string, label: string, outcome: Extract<Outcome, { _tag: "Exhausted" }>, hooks: TurnHooks) {
@@ -463,7 +424,7 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
       const turns = (sessionID: string, label: string, conversation: Conversation, text: string, hooks: TurnHooks, spent: Ref.Ref<Spent>, written: Written): Effect.Effect<Outcome, AgentFailed | AgentExited> =>
         Effect.gen(function* () {
           const end = yield* conversation.prompt(text, written.said)
-          yield* count(sessionID, conversation, end)
+          yield* count(sessionID, label, conversation, end)
           const sofar = yield* Ref.updateAndGet(spent, (was) => spentWith(was, end))
           // The step's usage so far, so the host's live figures move with it.
           yield* Effect.forEach(Option.toArray(hooks.usage), (report) => report(stepUsageOf(sofar.tokens, sofar.cost)), { discard: true })
@@ -590,7 +551,8 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
             Effect.ensuring(Ref.update(scribes, (all) => Option.match(Option.liftPredicate(all.get(sessionID), (kept) => kept === written), { onNone: () => all, onSome: () => new Map(Array.from(all).filter(([id]) => id !== sessionID)) }))),
             Effect.catchTag("NeedsSignIn", () =>
               Effect.gen(function* () {
-                yield* know(label, (was) => ({ ...was, signedOut: true, notRead: Option.some("the login needs a sign-in") }))
+                const found = yield* Clock.currentTimeMillis
+                yield* know(label, (was) => ({ ...was, signedOut: true, notRead: Option.some("the login needs a sign-in"), foundSignedOut: Option.some(found) }))
                 yield* update(sessionID, { state: "latched", login: Option.none(), note: `agy login ${label} needs a sign-in; placing it again` })
                 yield* wake
                 return yield* runTurn(sessionID, prompt, cwd, hooks, model)
@@ -693,22 +655,15 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
 
       const admitChild = Effect.fn("AcpWorkers.admit")(function* (sessionID: string) {
         const where = yield* sessions.info(sessionID).pipe(Effect.option)
-        // Enough of the logins' due reads first, so the start's answer (and its note) speaks of their usage as read now.
-        yield* readEnough
         const decision = yield* answering.withPermits(1)(
           Effect.gen(function* () {
             const map = yield* Ref.get(workers)
             const had = Option.fromUndefinedOr(map.get(sessionID))
             // A child already running (its turn claimed a slot first) is admitted; one its turn holds says that hold.
             if (Option.exists(had, active)) return Admission.cases.Admitted.make({ label: Option.getOrElse(Option.flatMap(had, (worker) => worker.login), () => "") })
-            const others = Array.from(map.entries()).filter(([id]) => id !== sessionID).map(([, worker]) => worker)
-            const decided = admit({
-              now: yield* Clock.currentTimeMillis,
-              running: others.filter(active).length + others.filter((worker) => worker.state === "latched").length,
-              logins: yield* views,
-              place: config.place,
-              pace: even.pace,
-            })
+            // An admitted start holds its login's room until its turn claims it (or a release withdraws it).
+            const decided = yield* judge(sessionID)
+            const login = Admission.match(decided, { Admitted: ({ label }) => Option.some(label), Held: () => Option.none<string>() })
             const note = Admission.match(decided, { Admitted: () => "starting agy", Held: (held) => held.reason })
             yield* Ref.update(workers, (all) =>
               new Map(all).set(sessionID, Option.match(had, {
@@ -718,12 +673,12 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
                   model: "agy",
                   note,
                   conversation: Option.none(),
-                  login: Option.none(),
+                  login,
                 }),
-                onSome: (worker): Worker => ({ ...worker, state: "latched", note }),
+                onSome: (worker): Worker => ({ ...worker, state: "latched", login, note }),
               })),
             )
-            yield* noteUnread(sessionID, decided)
+            yield* noteUntracked(sessionID, decided)
             return decided
           }),
         )
@@ -744,6 +699,6 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
           }),
         )
 
-      return Workers.of({ turn, admit: admitChild, checkModel, release, owns, answer, lines, accounts })
+      return Workers.of({ turn, admit: admitChild, checkModel, release, owns, answer, lines, accounts, turns: usage.turns })
     }),
   )

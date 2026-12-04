@@ -1,7 +1,8 @@
 // A stand-in for the server, for mods/acp-agent/process/agents.test.ts: one process that loads the plugin's workers
-// (model.ts) on the real agy command line (cli.ts) over a fake agy whose usage read hangs, begins one usage read by a
-// start's admit (login `main`) and one by a child's turn (login `out`, signed in once main's read runs), each on a
-// fiber the plugin does not own and that cannot be interrupted, as the host's are; then waits to be ended. On SIGTERM
+// (model.ts) on the real agy command line (cli.ts) over a fake agy whose usage read hangs, begins one usage read by the
+// report's rows (login `main`) and one by the panel's accounts (login `out`, signed in once main's read runs; a start
+// reads none), each on a fiber the plugin does not own and that cannot be interrupted, as the host's are; then waits
+// to be ended. On SIGTERM
 // its teardown runs as the server's may (AGY_HOST_MODE): `teardown` reaches the plugin's scope and closes it;
 // `stuck` is held ahead of it (its own finalizer, added last, so run first) and, when AGY_HOST_DEADLINE_MS is above
 // 0, after that long ends the process with no further finalizer, as the server's shutdown deadline (process.exit)
@@ -9,7 +10,7 @@
 // Its inputs: AGY_HOST_LOGINS (the logins folder), AGY_HOST_USAGE (the plugin's state folder), AGY_HOST_LOG (the fake
 // agy's log).
 import { BunRuntime, BunServices } from "@effect/platform-bun"
-import { Config, Context, Duration, Effect, FileSystem, Layer, Match, Option, Path, Schedule } from "effect"
+import { Config, Context, Duration, Effect, FileSystem, Layer, Match, Path, Schedule } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { KNOWLTON } from "../decider/sabbath.ts"
 import { readFakeAgyLog } from "./fake-agy-log.ts"
@@ -71,10 +72,10 @@ const main = Effect.gen(function* () {
       Match.orElse(() => Effect.andThen(Effect.sleep(Duration.millis(deadline)), Effect.when(endNow, Effect.succeed(deadline > 0))).pipe(Effect.andThen(Effect.never))),
     ),
   )
-  yield* Effect.forkDetach(Effect.uninterruptible(workers.admit("ses_admit")))
+  yield* Effect.forkDetach(Effect.uninterruptible(workers.lines))
   yield* readsBegun(log, 1)
   yield* signedIn(logins, "out")
-  yield* Effect.forkDetach(Effect.uninterruptible(workers.turn({ model: Option.none(), sessionID: "ses_turn", prompt: "hi", text: () => Effect.void, hold: () => Effect.never })))
+  yield* Effect.forkDetach(Effect.uninterruptible(workers.accounts))
   yield* readsBegun(log, 2)
   yield* Effect.never
 })

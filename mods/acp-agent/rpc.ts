@@ -3,18 +3,23 @@
 //   (logins.ts `reportLines`, usage.ts `reportLine`) as `{ lines }`;
 // - `accounts` answers the logins as the pool's status accounts
 //   (logins.ts `accountsOf`) as `{ accounts }`;
+// - `turns` answers every turn counted, each with the login it ran on when
+//   known (usage.ts `Turn`), as `{ turns }`: the pool keeps them as agy
+//   spends (mods/pool/antigravity/spends.ts);
 // - `release` (`{ sessionID }`) ends the agy a child session keeps between
 //   turns, when that child is stopped: the host gives a plugin no signal for a
 //   stop of an idle session, so the kernel's stop (mods/kernel
 //   opencode/subagents.ts) calls it.
 // Neither waits on a read of agy.
 import { Schema } from "effect"
+import { Turn } from "./usage.ts"
 
 export const ACP_AGENT = {
   id: "dotfiles-opencode.acp-agent",
   methods: {
     lines: { input: { type: "object" }, output: { type: "object" } },
     accounts: { input: { type: "object" }, output: { type: "object" } },
+    turns: { input: { type: "object" }, output: { type: "object" } },
     release: { input: { type: "object", properties: { sessionID: { type: "string" } }, required: ["sessionID"] }, output: { type: "object" } },
   },
   events: {},
@@ -46,3 +51,7 @@ export type AgyAccount = typeof AgyAccount.Type
 /** The `accounts` answer. */
 export const Accounts = Schema.Struct({ accounts: Schema.Array(AgyAccount) })
 export type Accounts = typeof Accounts.Type
+
+/** The `turns` answer. */
+export const Turns = Schema.Struct({ turns: Schema.Array(Turn) })
+export type Turns = typeof Turns.Type

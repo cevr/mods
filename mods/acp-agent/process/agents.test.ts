@@ -97,7 +97,7 @@ const goneWithinASecond = (pid: number) =>
 
 /**
  * The workers in a scope of their own, as the plugin's: the real agy command line (cli.ts) on a fake agy whose usage
- * read hangs and logs its pid to `log`; the rest the doubles. The start's usage reads, and its pid.
+ * read hangs and logs its pid to `log`; the rest the doubles. The first usage read's pid, once one began.
  */
 const hungRead = (paths: { readonly spool: string; readonly bridge: string; readonly logins: string; readonly usage: string }, log: string) =>
   Effect.gen(function* () {
@@ -171,7 +171,7 @@ const noneWithin5s = (marker: string) =>
 describe("agy workers over ACP processes", () => {
   for (const ending of ENDINGS)
     platformTest(
-      `the server's hung usage reads, one begun by a start's admit and one by a child's turn, are gone within 5 s of ${ending.name}`,
+      `the server's hung usage reads, one begun by the report and one by the panel's accounts, are gone within 5 s of ${ending.name}`,
       Effect.gen(function* () {
         const { server, reads, log } = yield* hostWithHungReads(ending.mode, ending.deadline)
         expect(reads.length).toBe(2)
@@ -190,14 +190,14 @@ describe("agy workers over ACP processes", () => {
     )
 
   platformTest(
-    "a usage read a start began on an agy that hangs ends with the plugin's scope, while the start still waits on it, whatever fiber the start came on",
+    "a usage read the report began on an agy that hangs ends with the plugin's scope, whatever fiber the report came on",
     Effect.gen(function* () {
       const { dir, paths } = yield* scratch
       const path = yield* Path.Path
       const { workers, scope, pid } = yield* hungRead(paths, path.join(dir, "agy.log"))
-      // The host (or another plugin's cell) asks on a fiber of its own, which the plugin does not own: here one that cannot
+      // The pool (or another plugin's cell) asks on a fiber of its own, which the plugin does not own: here one that cannot
       // be interrupted.
-      yield* Effect.forkDetach(Effect.uninterruptible(workers.admit("ses_start")))
+      yield* Effect.forkDetach(Effect.uninterruptible(workers.lines))
       const read = yield* pid
       expect(yield* alive(read)).toBe(true)
       yield* Effect.forkDetach(Scope.close(scope, Exit.void))
@@ -208,13 +208,12 @@ describe("agy workers over ACP processes", () => {
   )
 
   platformTest(
-    "a usage read a child's turn began (the host runs the turn before it asks the admit) ends with the plugin's scope, whatever fiber the host runs the turn on",
+    "a usage read the panel's accounts began ends with the plugin's scope, whatever fiber the panel asks on",
     Effect.gen(function* () {
       const { dir, paths } = yield* scratch
       const path = yield* Path.Path
       const { workers, scope, pid } = yield* hungRead(paths, path.join(dir, "agy.log"))
-      // The host's runner owns the turn's fiber, not the plugin: here one that cannot be interrupted.
-      yield* Effect.forkDetach(Effect.uninterruptible(workers.turn({ model: Option.none(), sessionID: "ses_start", prompt: "hi", text: () => Effect.void, hold: () => Effect.never })))
+      yield* Effect.forkDetach(Effect.uninterruptible(workers.accounts))
       const read = yield* pid
       expect(yield* alive(read)).toBe(true)
       yield* Effect.forkDetach(Scope.close(scope, Exit.void))
@@ -224,12 +223,13 @@ describe("agy workers over ACP processes", () => {
   )
 
   platformTest(
-    "a usage read left running past the start's bound ends with the plugin's scope",
+    "a start reads no usage: it is answered at once while the report's read hangs, and that read ends with the plugin's scope",
     Effect.gen(function* () {
       const { dir, paths } = yield* scratch
       const path = yield* Path.Path
       const { workers, scope, pid } = yield* hungRead(paths, path.join(dir, "agy.log"))
       expect(yield* Effect.uninterruptible(workers.admit("ses_start"))).toEqual(Option.none())
+      yield* Effect.uninterruptible(workers.lines)
       const read = yield* pid
       expect(yield* alive(read)).toBe(true)
       yield* Effect.forkDetach(Scope.close(scope, Exit.void))

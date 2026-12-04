@@ -6,12 +6,17 @@ import { Array as Arr, Option, Schema } from "effect"
 import { formatNotificationTime } from "@dotfiles/decider/notification-time"
 import { Tokens } from "./turn.ts"
 
-/** One agy turn as counted. */
+/**
+ * One agy turn as counted: when it ended, its session, model and tokens, and the login it ran on (none on a row
+ * kept before the login was recorded: such a turn is no login's spend). The pool keeps it as the Spend
+ * `agy-turn:<sessionID>:<at>` (mods/pool/antigravity/spends.ts), so a turn told twice is kept once.
+ */
 export const Turn = Schema.Struct({
   at: Schema.Finite,
   sessionID: Schema.String,
   model: Schema.String,
   tokens: Tokens,
+  login: Schema.optionalKey(Schema.String),
 })
 export type Turn = typeof Turn.Type
 

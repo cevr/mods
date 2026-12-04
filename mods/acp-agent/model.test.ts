@@ -1,17 +1,17 @@
-import { describe, expect } from "bun:test"
-import { Array as Arr, Clock, Context, Deferred, Duration, Effect, Fiber, Layer, Option, Ref } from "effect"
+import { describe, expect, test } from "bun:test"
+import { Array as Arr, Clock, Context, Deferred, Duration, Effect, Fiber, Layer, Option, Ref, Schema } from "effect"
 import { TestClock } from "effect/testing"
 import { effectTest } from "../../sim-tui/effect-test.ts"
 import { hangGuard } from "../../tests/hang-guard.ts"
 import { done, exhausted, homeOf, layer as doubles, makeSeen, type Seen } from "./memory/doubles.ts"
-import { CAP } from "./admission.ts"
+import { type PoolWidth, WIDTH_RECHECK_MS } from "./admission.ts"
 import * as Model from "./model.ts"
 import { AgyCli, type TurnEnd, UsageRead } from "./service.ts"
+import { Turn } from "./usage.ts"
 
 /** Wednesday 2 December 2026, noon in Knowlton; and the Saturday after it. */
 const WEDNESDAY_NOON = Date.parse("2026-12-02T17:00:00Z")
 const SATURDAY_NOON = Date.parse("2026-12-05T17:00:00Z")
-const DAY = 86_400_000
 
 /** Let the workers' fibers run until `ready` holds (the clock stands still: only fibers move). */
 const settle = (ready: Effect.Effect<boolean>) =>
@@ -53,14 +53,21 @@ const child = (workers: typeof Model.Workers.Service, sessionID: string, prompt 
     return { fiber, written, held }
   })
 
-/** A login's week read with room, and one used up (its refresh three days on). */
-const roomy = UsageRead.cases.Read.make({ windows: [{ group: "Gemini Models", span: "weekly", used: 0.1, resetAt: WEDNESDAY_NOON + 3 * DAY }] })
-const usedUp = UsageRead.cases.Read.make({ windows: [{ group: "Gemini Models", span: "weekly", used: 1, resetAt: WEDNESDAY_NOON + 3 * DAY }] })
+
+/** The pool's answer for a start: its fleet takes one more, and each login's width. */
+const widths = (each: Readonly<Record<string, number>>): Option.Option<PoolWidth> =>
+  Option.some({ allowed: true, text: "gemini: admitted", logins: Object.entries(each).map(([label, width]) => ({ label, width, text: `${label} ${width}` })) })
 
 /** Whether a hold the turn met says `words`. */
 const heldFor = (held: Ref.Ref<ReadonlyArray<string>>, words: string) => Effect.map(Ref.get(held), (all) => all.some((reason) => reason.includes(words)))
 
 describe("agy workers", () => {
+  test("a turn kept before the login was recorded still reads, as no login's; a new one carries its login", () => {
+    const old = { at: 1, sessionID: "ses_old", model: "gemini-fake", tokens: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, thought: 0 } }
+    expect(Schema.decodeUnknownSync(Turn)(old)).toEqual(old)
+    expect(Schema.decodeUnknownSync(Turn)({ ...old, login: "main" }).login).toBe("main")
+  })
+
   effectTest(
     "a child's turn streams its reply, is counted with the pool while it runs, and keeps its agy for the next turn",
     run([done("Wrote it.", 1200, 300)], (workers, seen, gate) =>
@@ -144,51 +151,42 @@ describe("agy workers", () => {
   )
 
   effectTest(
-    "the host's admit: CAP children are admitted, the next is held on the cap with an opening time, and a release withdraws a held start that never ran",
-    run([done("Done.", 1, 1)], (workers) =>
+    "the host's admit: a login runs as many children as the pool's width for it, the next is held on the width with a time to look again, and a release withdraws a held start that never ran",
+    run([done("Done.", 1, 1)], (workers, seen) =>
       Effect.gen(function* () {
+        yield* Ref.set(seen.widths, widths({ main: 20 }))
         const answers: Array<Option.Option<{ readonly reason: string; readonly until: number }>> = []
-        const over = `ses_kid${CAP + 1}`
-        for (let n = 1; n <= CAP + 1; n += 1) answers.push(yield* workers.admit(`ses_kid${n}`))
-        expect(answers.slice(0, CAP).every(Option.isNone)).toBe(true)
-        const next = Option.getOrThrow(answers[CAP]!)
-        expect(next.reason).toBe(`${CAP} agy workers already run; this one starts when one ends.`)
-        expect(next.until).toBeGreaterThan(WEDNESDAY_NOON)
+        // More than the sixteen the agent once capped them at: the pool's width is the only bound.
+        for (let n = 1; n <= 21; n += 1) answers.push(yield* workers.admit(`ses_kid${n}`))
+        expect(answers.slice(0, 20).every(Option.isNone)).toBe(true)
+        const next = Option.getOrThrow(answers[20]!)
+        expect(next.reason).toBe("agy: 20 running here, as many as the logins admit now (main 20); this one starts when one ends or a login widens.")
+        expect(next.until).toBe(WEDNESDAY_NOON + WIDTH_RECHECK_MS)
         // Asked again (a follow-up, or the host asking twice), the held one does not count itself.
-        expect(Option.isSome(yield* workers.admit(over))).toBe(true)
-        // A stop of one admitted child that never ran frees its slot: the held one is admitted now.
+        expect(Option.isSome(yield* workers.admit("ses_kid21"))).toBe(true)
+        // A stop of one admitted child that never ran frees its room: the held one is admitted now.
         yield* workers.release("ses_kid1")
-        expect(yield* workers.admit(over)).toEqual(Option.none())
+        expect(yield* workers.admit("ses_kid21")).toEqual(Option.none())
+        // The start asked the pool, and read no usage of its own.
+        expect(yield* Ref.get(seen.reads)).toEqual([])
       }),
     ),
     hangGuard("in-memory"),
   )
 
   effectTest(
-    "an external turn the cap of CAP holds goes through the host's hold before any text, then runs when a worker ends, never an error",
+    "an external turn the width holds goes through the host's hold before any text, then runs when a worker ends, never an error",
     run([done("Done.", 1, 1)], (workers, seen, gate) =>
       Effect.gen(function* () {
-        for (let n = 1; n <= CAP; n += 1) yield* child(workers, `ses_w${n}`)
-        yield* settle(Effect.map(Ref.get(seen.prompts), (all) => all.length === CAP))
-        const written = yield* Ref.make<ReadonlyArray<string>>([])
-        const held = yield* Ref.make<ReadonlyArray<string>>([])
-        const fifth = yield* Effect.forkChild(
-          workers.turn({ model: Option.none(),
-            sessionID: "ses_kid",
-            prompt: "fifth",
-            text: (delta) => Ref.update(written, (all) => [...all, delta]),
-            hold: (reason, until) =>
-              Effect.andThen(
-                Ref.update(held, (all) => [...all, reason]),
-                Effect.flatMap(Clock.currentTimeMillis, (now) => Effect.sleep(Duration.millis(until - now))),
-              ),
-          }),
-        )
-        yield* settle(Effect.map(Ref.get(held), (all) => all.length === 1))
-        expect([(yield* Ref.get(held))[0], (yield* Ref.get(written)).length]).toEqual([`${CAP} agy workers already run; this one starts when one ends.`, 0])
+        yield* Ref.set(seen.widths, widths({ main: 2 }))
+        for (let n = 1; n <= 2; n += 1) yield* child(workers, `ses_w${n}`)
+        yield* settle(Effect.map(Ref.get(seen.prompts), (all) => all.length === 2))
+        const third = yield* child(workers, "ses_kid", "third")
+        yield* settle(Effect.map(Ref.get(third.held), (all) => all.length === 1))
+        expect([(yield* Ref.get(third.held))[0], (yield* Ref.get(third.written)).length]).toEqual(["agy: 2 running here, as many as the logins admit now (main 2); this one starts when one ends or a login widens.", 0])
         yield* Deferred.succeed(gate, true)
-        expect(yield* Fiber.join(fifth)).toMatchObject({ tokens: { input: 1, output: 1 } })
-        expect(yield* Ref.get(written)).toEqual(["Done."])
+        expect(yield* Fiber.join(third.fiber)).toMatchObject({ tokens: { input: 1, output: 1 } })
+        expect(yield* Ref.get(third.written)).toEqual(["Done."])
       }),
     ),
     hangGuard("in-memory"),
@@ -239,40 +237,32 @@ describe("agy workers", () => {
   )
 
   effectTest(
-    "a worker goes out on the login with the most weekly room, in that login's home",
+    "a worker goes out on the login with the most room under the pool's width, in that login's home, and the turn is kept with that login",
     run([done("ok", 1, 1)], (workers, seen, gate) =>
       Effect.gen(function* () {
         yield* Deferred.succeed(gate, true)
-        const week = (used: number) => UsageRead.cases.Read.make({ windows: [{ group: "Gemini Models", span: "weekly", used, resetAt: WEDNESDAY_NOON + 3 * DAY }] })
-        yield* Ref.set(seen.logins, ["full", "roomy"])
-        yield* Ref.set(seen.usage, new Map([["full", week(0.6)], ["roomy", week(0.1)]]))
-        // Both read (a start goes on the first login read with room, without waiting for the others).
-        yield* settle(Effect.map(workers.lines, (lines) => lines.join("\n").includes("60%") && lines.join("\n").includes("10%")))
+        yield* Ref.set(seen.logins, ["narrow", "wide"])
+        yield* Ref.set(seen.widths, widths({ narrow: 1, wide: 3 }))
         yield* Fiber.join((yield* child(workers, "ses_kid")).fiber)
-        expect(yield* Ref.get(seen.homes)).toEqual([homeOf("roomy")])
+        expect(yield* Ref.get(seen.homes)).toEqual([homeOf("wide")])
+        expect((yield* Ref.get(seen.turns)).map((turn) => [turn.sessionID, turn.login])).toEqual([["ses_kid", "wide"]])
+        expect((yield* workers.turns).map((turn) => turn.login)).toEqual(["wide"])
       }),
     ),
     hangGuard("in-memory"),
   )
 
   effectTest(
-    "a worker placed on a login whose usage is not read (no read login has room) notes it on its session, with the read's reason; one on a read login has no note",
+    "where the pool tracks no agy login a worker runs unpaced and its session notes so; one the pool paces has no note",
     run([done("ok", 1, 1), done("ok", 1, 1)], (workers, seen, gate) =>
       Effect.gen(function* () {
         yield* Deferred.succeed(gate, true)
-        const week = (used: number) => UsageRead.cases.Read.make({ windows: [{ group: "Gemini Models", span: "weekly", used, resetAt: WEDNESDAY_NOON + 3 * DAY }] })
-        yield* Ref.set(seen.logins, ["dark"])
-        yield* Ref.set(seen.usage, new Map([["dark", UsageRead.cases.NotRead.make({ why: "fetch failed: ECONNREFUSED" })]]))
-        yield* settle(Effect.map(workers.lines, (lines) => lines.join("\n").includes("ECONNREFUSED")))
         expect(yield* workers.admit("ses_dark")).toEqual(Option.none())
-        const unpaced = "agy: usage not read for login dark (fetch failed: ECONNREFUSED); started because no read login has room"
+        const unpaced = "agy: the pool tracks no agy login here, so it started unpaced on login main"
         expect(yield* Ref.get(seen.notes)).toEqual(new Map([["ses_dark", unpaced]]))
         yield* Fiber.join((yield* child(workers, "ses_dark")).fiber)
-        expect([yield* Ref.get(seen.homes), yield* Ref.get(seen.notes)]).toEqual([[homeOf("dark")], new Map([["ses_dark", unpaced]])])
-        // A read login with room: placed on it, paced, with no note.
-        yield* Ref.set(seen.logins, ["dark", "roomy"])
-        yield* Ref.set(seen.usage, new Map<string, UsageRead>([["dark", UsageRead.cases.NotRead.make({ why: "fetch failed: ECONNREFUSED" })], ["roomy", week(0.1)]]))
-        yield* settle(Effect.map(workers.lines, (lines) => lines.join("\n").includes("10%")))
+        expect(yield* Ref.get(seen.homes)).toEqual([homeOf("main")])
+        yield* Ref.set(seen.widths, widths({ main: 4 }))
         expect(yield* workers.admit("ses_paced")).toEqual(Option.none())
         expect((yield* Ref.get(seen.notes)).has("ses_paced")).toBe(false)
       }),
@@ -281,116 +271,38 @@ describe("agy workers", () => {
   )
 
   effectTest(
-    "a start waits at most ADMIT_READ_WAIT on a usage read that hangs: it is decided on what is known, its note says the login is not read yet, and once the read ends the turn's claim clears it",
+    "a start reads no usage: while agy's usage read would hang, the admit answers at once on the pool's widths",
     run([done("ok", 1, 1)], (workers, seen, gate) =>
       Effect.gen(function* () {
         yield* Deferred.succeed(gate, true)
-        yield* Ref.set(seen.usage, new Map([["main", UsageRead.cases.Read.make({ windows: [{ group: "Gemini Models", span: "weekly", used: 0.1, resetAt: WEDNESDAY_NOON + 3 * DAY }] })]]))
-        // agy hangs on /usage up to its own limit (cli.ts USAGE_TIMEOUT).
         yield* Ref.set(seen.usageTakes, new Map([["main", Duration.seconds(45)]]))
-        const asked = yield* Clock.currentTimeMillis
-        const admitting = yield* Effect.forkChild(workers.admit("ses_hang"))
-        yield* settle(Effect.map(Ref.get(seen.reads), (reads) => reads.length === 1))
-        yield* TestClock.adjust(Model.ADMIT_READ_WAIT)
-        // The start answers once the bound is up (a join that waited longer would never return here), admitted.
-        expect(yield* Fiber.join(admitting)).toEqual(Option.none())
-        expect((yield* Clock.currentTimeMillis) - asked).toBe(Duration.toMillis(Model.ADMIT_READ_WAIT))
-        expect(yield* Ref.get(seen.notes)).toEqual(new Map([["ses_hang", "agy: usage not read yet for login main; started because no read login has room"]]))
-        // The read goes on in the background; the turn's claim waits for it, finds the login read with room, and clears the note.
-        const one = yield* child(workers, "ses_hang")
-        yield* TestClock.adjust(Duration.seconds(45))
-        yield* Fiber.join(one.fiber)
-        expect([yield* Ref.get(seen.reads), yield* Ref.get(seen.homes), yield* Ref.get(seen.notes)]).toEqual([["main"], [homeOf("main")], new Map()])
-      }),
-    ),
-    hangGuard("in-memory"),
-  )
-
-  for (const [first, second] of [["a", "b"], ["b", "a"]] as const) {
-    effectTest(
-      `one login's read hangs (${first}) and the other's (${second}) answers in 200 ms with room: the start is decided then, on ${second}, with no note`,
-      run([done("ok", 1, 1)], (workers, seen, gate) =>
-        Effect.gen(function* () {
-          yield* Deferred.succeed(gate, true)
-          yield* Ref.set(seen.logins, ["a", "b"])
-          yield* Ref.set(seen.usage, new Map([[first, roomy], [second, roomy]]))
-          yield* Ref.set(seen.usageTakes, new Map([[first, Duration.seconds(45)], [second, Duration.millis(200)]]))
-          const asked = yield* Clock.currentTimeMillis
-          const admitting = yield* Effect.forkChild(workers.admit("ses_start"))
-          yield* settle(Effect.map(Ref.get(seen.reads), (reads) => reads.length === 2))
-          yield* TestClock.adjust(Duration.millis(200))
-          expect(yield* Fiber.join(admitting)).toEqual(Option.none())
-          expect((yield* Clock.currentTimeMillis) - asked).toBe(200)
-          expect(yield* Ref.get(seen.notes)).toEqual(new Map())
-          // Its turn goes on that login at once, the other's read still running.
-          yield* Fiber.join((yield* child(workers, "ses_start")).fiber)
-          expect(yield* Ref.get(seen.homes)).toEqual([homeOf(second)])
-        }),
-      ),
-      hangGuard("in-memory"),
-    )
-
-    effectTest(
-      `one login's read hangs (${first}) and the other's (${second}) answers used up: the start waits to the bound, then goes on ${first} as not read yet, with the note`,
-      run([done("ok", 1, 1)], (workers, seen, gate) =>
-        Effect.gen(function* () {
-          yield* Deferred.succeed(gate, true)
-          yield* Ref.set(seen.logins, ["a", "b"])
-          yield* Ref.set(seen.usage, new Map([[first, roomy], [second, usedUp]]))
-          yield* Ref.set(seen.usageTakes, new Map([[first, Duration.seconds(45)], [second, Duration.millis(200)]]))
-          const answered = yield* Ref.make(false)
-          const admitting = yield* Effect.forkChild(Effect.tap(workers.admit("ses_start"), () => Ref.set(answered, true)))
-          yield* settle(Effect.map(Ref.get(seen.reads), (reads) => reads.length === 2))
-          yield* TestClock.adjust(Duration.millis(200))
-          yield* settle(Effect.map(workers.lines, (lines) => lines.join("\n").includes("100%")))
-          expect(yield* Ref.get(answered)).toBe(false)
-          yield* TestClock.adjust(Duration.millis(Duration.toMillis(Model.ADMIT_READ_WAIT) - 200))
-          expect(yield* Fiber.join(admitting)).toEqual(Option.none())
-          expect(yield* Ref.get(seen.notes)).toEqual(new Map([["ses_start", `agy: usage not read yet for login ${first}; started because no read login has room`]]))
-        }),
-      ),
-      hangGuard("in-memory"),
-    )
-  }
-
-  effectTest(
-    "a login that needs a sign-in holds the turn (never an error) until it is signed in",
-    run([done("ok", 1, 1)], (workers, seen, gate) =>
-      Effect.gen(function* () {
-        yield* Deferred.succeed(gate, true)
-        yield* Ref.set(seen.usage, new Map([["main", UsageRead.cases.SignedOut.make({})]]))
-        const one = yield* child(workers, "ses_kid")
-        yield* settle(heldFor(one.held, "needs a sign-in"))
-        expect(yield* Ref.get(seen.homes)).toEqual([])
-        expect((yield* workers.accounts).map((account) => account.hold?.kind)).toEqual(["signin"])
-        // Signed in (bun cmd/pool/signin.ts): the next read, five minutes on, finds its windows.
-        yield* Ref.set(seen.usage, new Map([["main", UsageRead.cases.Read.make({ windows: [{ group: "Gemini Models", span: "5h", used: 0.1 }] })]]))
-        yield* TestClock.adjust(Duration.minutes(5))
-        expect(yield* Fiber.join(one.fiber)).toMatchObject({ tokens: { input: 1, output: 1 } })
+        yield* Ref.set(seen.widths, widths({ main: 1 }))
+        expect(yield* workers.admit("ses_start")).toEqual(Option.none())
+        yield* Fiber.join((yield* child(workers, "ses_start")).fiber)
+        expect(yield* Ref.get(seen.reads)).toEqual([])
       }),
     ),
     hangGuard("in-memory"),
   )
 
   effectTest(
-    "a login signed in again in another process takes the held turn within one minute, with no word to the server",
+    "a login whose home agy finds signed out holds the turn (never an error); a sign-in made in another process takes it within one minute, with no word to the server and no usage read",
     run([done("ok", 1, 1)], (workers, seen, gate) =>
       Effect.gen(function* () {
         yield* Deferred.succeed(gate, true)
-        yield* Ref.set(seen.usage, new Map([["main", UsageRead.cases.SignedOut.make({})]]))
+        yield* Ref.set(seen.signedOut, ["main"])
         const one = yield* child(workers, "ses_kid")
         yield* settle(heldFor(one.held, "needs a sign-in"))
-        // Two minutes on, still signed out: the turn stays held.
+        // Two minutes on, still signed out: the turn stays held, agy tried once.
         yield* TestClock.adjust(Duration.minutes(2))
-        expect(yield* Ref.get(seen.homes)).toEqual([])
-        // Signed out all along, it was read once (at the turn's start): never more often than every five minutes.
-        expect(yield* Ref.get(seen.reads)).toEqual(["main"])
+        expect(yield* Ref.get(seen.homes)).toEqual([homeOf("main")])
         // bun cmd/pool/signin.ts agy:main signs it in and leaves its mark; the server is told nothing.
-        yield* Ref.set(seen.usage, new Map([["main", UsageRead.cases.Read.make({ windows: [{ group: "Gemini Models", span: "5h", used: 0.1 }] })]]))
+        yield* Ref.set(seen.signedOut, [])
         yield* Ref.set(seen.signedInAt, new Map([["main", yield* Clock.currentTimeMillis]]))
         yield* TestClock.adjust(Duration.minutes(1))
-        yield* settle(Effect.map(Ref.get(seen.homes), (homes) => homes.length === 1))
-        expect(yield* Ref.get(seen.homes)).toEqual([homeOf("main")])
+        expect(yield* Fiber.join(one.fiber)).toMatchObject({ tokens: { input: 1, output: 1 } })
+        expect(yield* Ref.get(seen.homes)).toEqual([homeOf("main"), homeOf("main")])
+        expect(yield* Ref.get(seen.reads)).toEqual([])
       }),
     ),
     hangGuard("in-memory"),
@@ -411,16 +323,16 @@ describe("agy workers", () => {
   )
 
   effectTest(
-    "usage is read at most every five minutes, and at once after a turn used up the quota",
+    "the report's usage is read at most every five minutes, and at once after a turn used up the quota; a start reads none",
     run([exhausted("2026-12-02T18:00:00Z"), done("ok", 1, 1)], (workers, seen, gate) =>
       Effect.gen(function* () {
         yield* Deferred.succeed(gate, true)
         const one = yield* child(workers, "ses_kid")
         yield* settle(heldFor(one.held, "quota"))
-        expect(yield* Ref.get(seen.reads)).toEqual(["main", "main"])
+        expect(yield* Ref.get(seen.reads)).toEqual(["main"])
         yield* workers.lines
         yield* settle(Effect.succeed(true))
-        expect(yield* Ref.get(seen.reads)).toEqual(["main", "main"])
+        expect(yield* Ref.get(seen.reads)).toEqual(["main"])
       }),
     ),
     hangGuard("in-memory"),

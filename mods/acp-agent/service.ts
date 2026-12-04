@@ -6,6 +6,7 @@
 // memory/ (the tests').
 import { Context, type Effect, type Option, Schema, type Scope } from "effect"
 import type { Said } from "./acp.ts"
+import type { PoolWidth } from "./admission.ts"
 import { type Pace, Window } from "./logins.ts"
 import type { Reply, Call } from "./spool.ts"
 import type { PromptUsage } from "./turn.ts"
@@ -172,10 +173,14 @@ export class Sessions extends Context.Service<
 /** The pool's even weekly line, which the logins' weeks are paced on (logins.ts `Pace`). */
 export class EvenPace extends Context.Service<EvenPace, { readonly pace: Pace }>()("@dotfiles/opencode-acp-agent/EvenPace") {}
 
-/** The pool's view of agy's quota: a limit seen, and the worker's busy slot. Every method answers, never fails. */
+/**
+ * The pool's view of agy's quota: a limit seen, the worker's busy slot, and how many agy starts the pool admits now
+ * (`widths`: none when the pool tracks no agy login here, is off, or does not answer). Every method answers, never fails.
+ */
 export class PoolQuota extends Context.Service<
   PoolQuota,
   {
+    readonly widths: Effect.Effect<Option.Option<PoolWidth>>
     readonly record: (text: string) => Effect.Effect<void>
     readonly started: (sessionID: string) => Effect.Effect<void>
     readonly ended: (sessionID: string) => Effect.Effect<void>

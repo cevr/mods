@@ -9,12 +9,14 @@
 // missed and the calls left waiting. Each call runs in its own fiber, at most
 // SPOOL_CALLS at once.
 import { Clock, Duration, Effect, FileSystem, Layer, Option, Path, Random, Ref, Schedule, Semaphore, Stream } from "effect"
-import { CAP } from "../admission.ts"
 import { Spool } from "../service.ts"
 import { type Call, CALL_SUFFIX, callIdOf, decodeCall, encodeReply, type Reply, replyFile } from "../spool.ts"
 
-/** At most this many cell calls run at once (one per worker, the cap's CAP, and as much room again). */
-export const SPOOL_CALLS = CAP * 2
+/**
+ * At most this many cell calls run at once on the host; one more waits for a running call to end, never fails. It
+ * bounds the code cells running, not the workers: how many agy workers run is the pool's width (admission.ts).
+ */
+export const SPOOL_CALLS = 32
 
 /** How long a call no instance owns waits before one instance answers it: longer than any instance takes to see its own. */
 export const UNOWNED_WAIT = Duration.seconds(30)

@@ -3,6 +3,7 @@
 // sessions and a pool that record what they were told, and a usage record
 // in a Ref.
 import { Array as Arr, Duration, Effect, Layer, Option, Order, Ref } from "effect"
+import type { PoolWidth } from "../admission.ts"
 import type { Week } from "../logins.ts"
 import { AgyCli, type SharedReading, UsageShare, Agents, Cells, EvenPace, Groups, LoginHomes, NeedsSignIn, PoolQuota, Sessions, SignInEnd, type TurnEnd, UsageLog, UsageRead } from "../service.ts"
 import type { Quota, Turn } from "../usage.ts"
@@ -37,6 +38,8 @@ export interface Seen {
   readonly notes: Ref.Ref<ReadonlyMap<string, string>>
   /** How long a /usage read takes (on the clock), by label: zero when not named, or long, as an agy that hangs. */
   readonly usageTakes: Ref.Ref<ReadonlyMap<string, Duration.Duration>>
+  /** The pool's answer for an agy start: none (the pool tracks no agy login here) until a test sets one. */
+  readonly widths: Ref.Ref<Option.Option<PoolWidth>>
 }
 
 export const makeSeen = Effect.gen(function* () {
@@ -57,6 +60,7 @@ export const makeSeen = Effect.gen(function* () {
   shared: yield* Ref.make<ReadonlyMap<string, SharedReading>>(new Map()),
     notes: yield* Ref.make<ReadonlyMap<string, string>>(new Map()),
     usageTakes: yield* Ref.make<ReadonlyMap<string, Duration.Duration>>(new Map()),
+    widths: yield* Ref.make(Option.none<PoolWidth>()),
   }
   return seen
 })
@@ -137,6 +141,7 @@ export const around = (seen: Seen) => {
   const pool = Layer.succeed(
     PoolQuota,
     PoolQuota.of({
+      widths: Ref.get(seen.widths),
       record: (text) => Ref.update(seen.pool, (all) => [...all, `record ${text}`]),
       started: (sessionID) => Ref.update(seen.pool, (all) => [...all, `started ${sessionID}`]),
       ended: (sessionID) => Ref.update(seen.pool, (all) => [...all, `ended ${sessionID}`]),

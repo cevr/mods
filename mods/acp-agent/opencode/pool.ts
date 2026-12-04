@@ -1,15 +1,17 @@
 // The pool's view of agy's quota, over its `antigravity` RPC
 // (@dotfiles/opencode-pool/status): a quota limit a turn ended on is recorded
-// there (the pool parses agy's reset from the text), and a running worker
-// holds a busy slot (`gate` with `recordStart`) until `release`, so the
-// pool's Gemini cap counts it across hosts. The pool's answers are best
+// there (the pool parses agy's reset from the text), a running worker holds a
+// busy slot (`gate` with `recordStart`) until `release`, so the pool counts
+// it across hosts, and a start asks the gate (no slot taken) for the logins'
+// widths: how many agy starts the pool admits now. The pool's answers are best
 // effort: a pool that is off or failing changes nothing here. The logins' weeks
 // are paced on the pool's own even weekly line (`paceLayer`).
 import type { Plugin } from "@opencode/plugin/effect"
-import { Array as Arr, Effect, Layer, Option, Order } from "effect"
+import { Array as Arr, Effect, Layer, Option, Order, Schema } from "effect"
 import type { RpcRequest } from "@dotfiles/opencode-pool/antigravity/wiring"
 import { POOL_STATUS } from "@dotfiles/opencode-pool/status"
 import { lineOf, weeklyPace } from "@dotfiles/opencode-pool/weekly-pace"
+import type { PoolWidth } from "../admission.ts"
 import type { Pace } from "../logins.ts"
 import { EvenPace, PoolQuota } from "../service.ts"
 
@@ -26,12 +28,31 @@ export const evenPace: Pace = (weeks, now) => {
 }
 export const paceLayer = Layer.succeed(EvenPace, EvenPace.of({ pace: evenPace }))
 
+/** The part of the gate's answer a start reads (the pool's `RpcGateAnswer`): whether the fleet takes one more, its words, and each login's width. */
+export const GateWidths = Schema.Struct({
+  gate: Schema.Struct({
+    allowed: Schema.Boolean,
+    text: Schema.String,
+    logins: Schema.optionalKey(Schema.Array(Schema.Struct({ label: Schema.String, width: Schema.Finite, text: Schema.String }))),
+  }),
+})
+const decodeGate = Schema.decodeUnknownOption(GateWidths)
+
+/** The pool's widths in its gate's answer: none when it names no login (Antigravity not tracked here, or off). */
+export const widthsOf = ({ gate }: typeof GateWidths.Type): Option.Option<PoolWidth> =>
+  Option.map(Option.filter(Option.fromUndefinedOr(gate.logins), (logins) => logins.length > 0), (logins) => ({ allowed: gate.allowed, text: gate.text, logins }))
+
 export const layer = (ctx: Plugin.Context) => {
   // Bounded: a pool that is not loaded or not answering never holds a worker.
   const ask = (input: RpcRequest) => Effect.suspend(() => ctx.rpc(POOL_STATUS).antigravity(input)).pipe(Effect.timeoutOption("2 seconds"), Effect.ignoreCause)
   return Layer.succeed(
     PoolQuota,
     PoolQuota.of({
+      widths: Effect.suspend(() => ctx.rpc(POOL_STATUS).antigravity({ action: "gate", agent: POOL_AGENT })).pipe(
+        Effect.timeoutOption("2 seconds"),
+        Effect.map((answer) => Option.flatMap(Option.flatMap(answer, decodeGate), widthsOf)),
+        Effect.catchCause(() => Effect.succeed(Option.none<PoolWidth>())),
+      ),
       record: (text: string) => ask({ action: "record", text }),
       started: (sessionID: string) => ask({ action: "gate", agent: POOL_AGENT, paneId: sessionID, recordStart: true }),
       ended: (sessionID: string) => ask({ action: "release", paneId: sessionID }),

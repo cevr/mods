@@ -1,16 +1,10 @@
 // agy's logins as the pool knows them: each one is a home of its own, in which
 // agy holds its sign-in, and it is known by its label and nothing else. This file
 // covers what agy's `/usage` says of a login (its share used and reset time per
-// window), whether a login is held, and which login a worker goes out on.
-// Placement is done the way the pool places an Anthropic request:
-// - a login that needs a sign-in is held (reason sign-in);
-// - a window at 100% holds its login until that window's refresh;
-// - the weekly window is paced on the pool's even line (working time, with the
-//   Sabbath reserve);
-// - among the open logins, the one with the most room wins.
-// A login whose usage was not read is never held for it: the pool's rule is
-// that an unknown window never blocks a start. Pure: no clock, no I/O.
-import { Array as Arr, DateTime, Match, Option, Order, Schema } from "effect"
+// window) as the pool's report rows and panel accounts show it. Which login a
+// worker goes out on is the pool's width (admission.ts), not these readings.
+// Pure: no clock, no I/O.
+import { Array as Arr, DateTime, Match, Option, Schema } from "effect"
 import { formatNotificationTime } from "@dotfiles/decider/notification-time"
 import type { AgyAccount } from "./rpc.ts"
 
@@ -117,14 +111,6 @@ export type Pace = (weeks: ReadonlyArray<Week>, now: number) => {
 /** A share used, in the pool's words: `23% used of 100%`. */
 const used = (share: number) => `${Math.round(share * 100)}% used of 100%`
 
-/** Where a worker goes: a login, or held with why and until when (none: until a login is signed in or freed). */
-export const Placement = Schema.TaggedUnion({
-  /** `unread`: the login's usage is not read (the reason), so it runs unpaced: no login read fresh has room. */
-  Placed: { label: Schema.String, unread: Schema.optionalKey(Schema.String) },
-  Held: { hold: Schema.Literals(["no-login", "sign-in", "quota", "pace"]), until: Schema.optionalKey(Schema.Finite), reason: Schema.String },
-})
-export type Placement = typeof Placement.Type
-
 /** The paced windows of a login's reading that are full, by when each refreshes (now + recheck when it names no time). */
 const fullUntil = (login: Login, now: number): Option.Option<number> => {
   const full = Option.match(login.reading, {
@@ -133,71 +119,6 @@ const fullUntil = (login: Login, now: number): Option.Option<number> => {
   })
   const until = [...full, ...Option.toArray(login.exhaustedUntil)].filter((at) => at > now)
   return Arr.match(until, { onEmpty: () => Option.none(), onNonEmpty: (all) => Option.some(Math.max(...all)) })
-}
-
-/** Whether the login's usage is known now: read, and its last read did not fail since. */
-const fresh = (login: Login) => Option.isSome(login.reading) && Option.isNone(login.notRead)
-
-/** The login's weekly window, when one was read with a reset. */
-const weekOf = (login: Login): Option.Option<Week> =>
-  Option.flatMap(login.reading, (reading) =>
-    Arr.findFirst(reading.windows, (window) => window.span === "weekly").pipe(
-      Option.flatMap((window) => Option.map(Option.fromUndefinedOr(window.resetAt), (resetAt) => ({ credentialID: login.label, used: window.used, resetAt }))),
-    ),
-  )
-
-const held = (hold: Extract<Placement, { _tag: "Held" }>["hold"], reason: string, until: Option.Option<number>): Placement =>
-  Option.match(until, {
-    onNone: () => Placement.cases.Held.make({ hold, reason }),
-    onSome: (at) => Placement.cases.Held.make({ hold, until: at, reason }),
-  })
-
-/** The login a worker goes out on now, else why every one is held and until when. */
-/** The reason a login never read (or whose first read still runs) gives for its usage not being known. */
-export const NOT_READ_YET = "not read yet"
-
-/** Why a login's usage is not known now, for one placed on it: none for a login read fresh. */
-const unreadOf = (login: Login): { readonly unread?: string } =>
-  Option.match(Option.liftPredicate(login, (one) => !fresh(one)), {
-    onNone: () => ({}),
-    onSome: (one) => ({ unread: Option.getOrElse(one.notRead, () => NOT_READ_YET) }),
-  })
-
-export const place = (all: ReadonlyArray<Login>, now: number, pace: Pace): Placement => {
-  const logins = all.filter((login) => Option.isNone(login.unavailable))
-  const notSetUp = Arr.head(all.flatMap((login) => Option.toArray(login.unavailable)))
-  if (logins.length === 0 && Option.isSome(notSetUp)) return held("no-login", `agy is not set up on this host: ${notSetUp.value}`, Option.none())
-  if (logins.length === 0) return held("no-login", "no agy login yet: add one with `bun cmd/pool/signin.ts agy:<label>`.", Option.none())
-  const signedIn = logins.filter((login) => !login.signedOut)
-  if (signedIn.length === 0)
-    return held("sign-in", `every agy login needs a sign-in (${logins.map((login) => login.label).join(", ")}): \`bun cmd/pool/signin.ts\`.`, Option.some(now + SIGN_IN_TICK_MS))
-  const open = signedIn.filter((login) => Option.isNone(fullUntil(login, now)))
-  if (open.length === 0) {
-    const until = Math.min(...signedIn.flatMap((login) => Option.toArray(fullUntil(login, now))))
-    return held("quota", `every signed-in agy login has used its quota; the first refreshes ${formatNotificationTime(until)}.`, Option.some(until))
-  }
-  // A login read fresh goes when its week is on or under the even line (or it has no weekly window). One whose usage
-  // is not known now (never read, or its last read failed) is never held for it, but goes only when no login read
-  // fresh has room: the pace's own logins first, as the pool's even line spends an Anthropic week.
-  const read = open.filter(fresh)
-  const paced = pace(read.flatMap((login) => Option.toArray(weekOf(login))), now)
-  const roomy = read.filter((login) => Option.isNone(weekOf(login)) || paced.eligible.includes(login.label))
-  const unknown = open.filter((login) => !fresh(login))
-  const eligible = Arr.match(roomy, { onEmpty: () => unknown, onNonEmpty: (some) => some })
-  if (eligible.length === 0) {
-    const until = Option.getOrElse(paced.retryAt, () => now + SIGN_IN_RECHECK_MS)
-    return held("pace", `every open agy login is ahead of its even weekly pace; one is back on it ${formatNotificationTime(until)}.`, Option.some(until))
-  }
-  // The pace's order (furthest under the line first), a login with no weekly window after those; then the fewest running.
-  const rank = (login: Login) => Option.getOrElse(Arr.findFirstIndex(paced.eligible, (label) => label === login.label), () => paced.eligible.length)
-  const best = Arr.sort(
-    eligible,
-    Order.combineAll([Order.mapInput(Order.Number, rank), Order.mapInput(Order.Number, (login: Login) => login.running), Order.mapInput(Order.String, (login: Login) => login.label)]),
-  )
-  return Option.match(Arr.head(best), {
-    onNone: () => held("no-login", "no agy login is open.", Option.none()),
-    onSome: (login) => Placement.cases.Placed.make({ label: login.label, ...unreadOf(login) }),
-  })
 }
 
 const SPAN_NAME: Record<Span, string> = { weekly: "7d", "5h": "5h" }
