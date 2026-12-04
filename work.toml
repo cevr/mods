@@ -1,0 +1,13 @@
+# work.toml: the workspaces of this repository (work, ergo work).
+# Every key has a default; see modules/work/README.md.
+[work]
+# storage = "../.work/<base>"
+# leave_out = []          # ["rift-filtered"] is Rift's default list
+# env = []
+
+# [deps]
+# lock = "bun.lock"
+# install = "bun install --frozen-lockfile"
+
+[hooks]                  # run only after work trust
+postcreate = ["sh scripts/postcreate.sh"]
