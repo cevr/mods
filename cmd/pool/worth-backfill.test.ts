@@ -457,3 +457,52 @@ describe("worth-backfill with provider accountOf (W4-W7 contract)", () => {
     }).pipe(Effect.provide(BunServices.layer)),
   )
 })
+
+describe("worth-backfill on a provider that declares quota groups", () => {
+  it.scoped("a group's window counts the families its provider's pattern names, as the live Worth Layer does (domain.ts countedBy)", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const paths = yield* Path.Path
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "worth-backfill-groups-" })
+      const dbPath = paths.join(dir, "opencode.db")
+      const spendsPath = paths.join(dir, "spends.db")
+      const A = AccountId.make("cred-g")
+      const reading = (at: number, gemini: number, other: number): Usage => ({
+        at,
+        windows: [
+          { span: FIVE_HOURS, model: "gemini", used: gemini, resetsAt: T0 + 5 * HOUR },
+          { span: FIVE_HOURS, model: "claude-gpt", used: other, resetsAt: T0 + 5 * HOUR },
+        ],
+      })
+      const usageRecords = [reading(T0, 0.1, 0.1), reading(T0 + HOUR, 0.2, 0.3), reading(T0 + 2 * HOUR, 0.3, 0.3)].flatMap((u) => recordsOf(ANTIGRAVITY, A, u))
+      const tokens = { input: 100, output: 20, reasoning: 0, cache: { read: 50, write: 0 } }
+
+      createSessionDb(
+        dbPath,
+        [
+          // Family "Gemini" (capital): the group "gemini" counts it by its pattern, though the names differ in case.
+          { id: "msg-g1", sessionID: "ses-1", seq: 1, created: T0 + 10 * MINUTE, integration: "antigravity", model: "gemini-4-neon", tokens },
+          { id: "msg-g2", sessionID: "ses-1", seq: 2, created: T0 + 70 * MINUTE, integration: "antigravity", model: "gemini-4-carbon", tokens },
+          // Family "claude-sonnet-4-6": the group "claude-gpt" counts it, a family named like no window.
+          { id: "msg-cl", sessionID: "ses-2", seq: 1, created: T0 + 20 * MINUTE, integration: "antigravity", model: "claude-sonnet-4-6", tokens },
+        ],
+        { usageRecords },
+      )
+
+      const { db, messages } = yield* loadMessages(dbPath)
+      const providers = testProvidersLayer([makeTestProvider(providerById(ANTIGRAVITY), () => Option.some(A))])
+
+      // 5h:gemini gains (T0, T0+1h] and (T0+1h, T0+2h]; 5h:claude-gpt gains (T0, T0+1h]: 3.
+      // Comparing a family with the window's name counted none of them (0).
+      const dryRunRows = yield* runWithLayers(messages, true, db, spendsPath, providers)
+      expect(dryRunRows).toEqual([{ provider: ANTIGRAVITY, read: 3, attributed: 3, nobodys: 0, intervalsGained: 3 }])
+      expect(yield* runWithLayers(messages, false, db, spendsPath, providers)).toEqual(dryRunRows)
+      expect((yield* readSpends(spendsPath, ANTIGRAVITY)).map((each) => [each.id, each.family])).toEqual([
+        ["msg-g1", "Gemini"],
+        ["msg-cl", "claude-sonnet-4-6"],
+        ["msg-g2", "Gemini"],
+      ])
+      expect(yield* runWithLayers(messages, false, db, spendsPath, providers)).toEqual([{ provider: ANTIGRAVITY, read: 3, attributed: 3, nobodys: 0, intervalsGained: 0 }])
+    }).pipe(Effect.provide(BunServices.layer)),
+  )
+})

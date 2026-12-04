@@ -18,7 +18,7 @@ import * as HostSpends from "@dotfiles/opencode-pool/opencode/spend-store"
 import type { Storage } from "@dotfiles/opencode-pool/opencode/ledger"
 import * as UsageStoreLive from "@dotfiles/opencode-pool/opencode/usage-store"
 import { PROVIDERS } from "@dotfiles/opencode-pool/provider/catalog"
-import { type AccountId, NO_RESETS, ProviderId, Spend, TOKEN_KINDS, type Tokens, USAGE_RETAIN_MS, type WindowKey, windowOfKey } from "@dotfiles/opencode-pool/provider/domain"
+import { type AccountId, countedBy, NO_RESETS, type Provider, ProviderId, Spend, TOKEN_KINDS, type Tokens, USAGE_RETAIN_MS, type WindowKey } from "@dotfiles/opencode-pool/provider/domain"
 import { layerOf } from "@dotfiles/opencode-pool/provider/registry"
 import { type PoolProvider, Providers, SpendStore, UsageStore } from "@dotfiles/opencode-pool/provider/service"
 import { type Interval, intervalsOf, spendOf, type StoredMessage } from "@dotfiles/opencode-pool/provider/worth"
@@ -416,12 +416,11 @@ const dryRunSpendStore = (spendsPath: string) =>
     }),
   )
 
-/** A window that limits one model counts that family's spends alone. */
-const counted = (window: WindowKey, spends: ReadonlyArray<Spend>): ReadonlyArray<Spend> =>
-  Option.match(Option.flatMap(windowOfKey(window), (found) => found.model), {
-    onNone: () => spends,
-    onSome: (model) => spends.filter((spend) => spend.family === model),
-  })
+/** The spends a provider's window counts: domain.ts `countedBy`, the rule the live Worth Layer counts by. */
+const counted = (provider: Provider, window: WindowKey, spends: ReadonlyArray<Spend>): ReadonlyArray<Spend> => {
+  const counts = countedBy(Option.some(provider), window)
+  return spends.filter((spend) => counts(spend.family))
+}
 
 const activeIntervalKeys = (rows: ReadonlyArray<Interval>): ReadonlySet<string> =>
   new Set(rows.flatMap((row) => Option.toArray(Option.map(Option.liftPredicate(row, (each) => Object.keys(each.tokens).length > 0), (each) => `${each.from}:${each.to}`))))
@@ -451,8 +450,8 @@ const intervalsGained = Effect.fn("worthBackfill.intervalsGained")(function* (
 ) {
   let gained = 0
   for (const window of service.provider.windows) {
-    const beforeWindow = counted(window, beforeSpends)
-    const afterWindow = counted(window, afterSpends)
+    const beforeWindow = counted(service.provider, window, beforeSpends)
+    const afterWindow = counted(service.provider, window, afterSpends)
     const newest = Math.max(0, ...afterWindow.map((spend) => spend.at))
     const since = newest - USAGE_RETAIN_MS
     const accounts = Arr.dedupe([...beforeWindow, ...afterWindow].map((spend) => spend.account))
