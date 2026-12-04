@@ -8,7 +8,7 @@ import { test } from "bun:test"
 import { describe, expect, it } from "effect-bun-test"
 import { answer, make as fakeGo, meter, USAGE_PATH } from "../../../tests/fake-go.ts"
 import { decodeAnswer, fromUsage, type Answer } from "../go-meters.ts"
-import { make, RECHECK_MS, STANDS_MS } from "./usage.ts"
+import { make, ownMeters, RECHECK_MS, STANDS_MS } from "./usage.ts"
 
 const now = Date.parse("2026-11-20T10:00:00Z")
 const HOUR = 3_600_000
@@ -169,6 +169,18 @@ describe("the OpenCode Go quota source", () => {
       expect(yield* go.unreadable).toEqual([])
     }).pipe(Effect.scoped))
   }
+
+  it.effect("two copies of the source and two credentials of one key make one read a minute", () => Effect.gen(function* () {
+    const { fake } = world()
+    const client = HttpClient.make((request) => Effect.map(fake.serve({
+      path: new URL(request.url).pathname, method: request.method, authorization: Option.getOrElse(Option.fromUndefinedOr(request.headers["authorization"]), () => ""),
+    }, now), (answer) => HttpClientResponse.fromWeb(request, answer)))
+    const meters = ownMeters()
+    const copy = () => make({ login: () => Effect.succeed(Option.some({ key: KEY })), url: `http://go.fake${USAGE_PATH}`, client, meters })
+    const [one, two] = [yield* copy(), yield* copy()]
+    yield* Effect.forEach(["cred_a", "cred_b"], (credentialID) => Effect.all([one.rpc.usage({ credentialID }), two.rpc.reading({ credentialID })]), { concurrency: 2 })
+    expect(fake.reads).toHaveLength(1)
+  }).pipe(Effect.scoped))
 
   it.effect("a key whose meter never read holds until its first good read", () => Effect.gen(function* () {
     const { fake, source } = world()

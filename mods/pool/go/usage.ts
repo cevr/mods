@@ -150,19 +150,23 @@ export const make = (options: Options) =>
     const held = new Map<string, QuotaReading>()
     const url = Option.getOrElse(Option.fromUndefinedOr(options.url), () => USAGE_URL)
     const meters = Option.getOrElse(Option.fromUndefinedOr(options.meters), ownMeters)
-    /** A credential's entry in the shared record: the endpoint and the credential, as every copy names them. */
-    const keyed = <A>(map: Map<string, A>) => ({
-      get: (credentialID: string) => map.get(`${url} ${credentialID}`),
-      set: (credentialID: string, value: A) => void map.set(`${url} ${credentialID}`, value),
-      delete: (credentialID: string) => map.delete(`${url} ${credentialID}`),
-      /** Each credential's entry on this endpoint. */
-      all: () => Array.from(map).filter(([key]) => key.startsWith(`${url} `)).map(([key, value]) => ({ credentialID: key.slice(url.length + 1), value })),
-    })
-    /** Each key's last good read of the endpoint. */
-    const good = keyed(meters.good)
+    /** Each key's last good read of the endpoint, by its meter (`meterOf`). */
+    const good = meters.good
     /** Each key's failed read, which answers until its recheck. */
-    const failed = keyed(meters.failed)
-    const inflight = keyed(meters.inflight)
+    const failed = meters.failed
+    const inflight = meters.inflight
+    /** The meter each credential this copy was asked of reads: credentials of one key share it. */
+    const named = new Map<string, string>()
+    /**
+     * A credential's meter in the shared record: the endpoint and a digest of its key, so every copy and every
+     * credential of one key read it once (a key signed in twice is two credentials); none known, the credential's own.
+     */
+    const meterOf = (credentialID: string) =>
+      options.login(credentialID).pipe(
+        Effect.map(Option.match({ onNone: () => `${url} credential ${credentialID}`, onSome: (login) => `${url} key ${digest(login.key)}` })),
+        Effect.catchCause(() => Effect.succeed(`${url} credential ${credentialID}`)),
+        Effect.tap((meter) => Effect.sync(() => void named.set(credentialID, meter))),
+      )
     const published = yield* PubSub.unbounded<{ readonly credentialID: string; readonly reading: QuotaReading }>()
     const refused = options.refused ?? ownRefusedTokens()
 
@@ -230,29 +234,32 @@ export const make = (options: Options) =>
           yield* Effect.logWarning("dotfiles-opencode.pool: the OpenCode Go usage answer did not read; the read counts as failed")
           return Result.fail(unreadAnswer("decode"))
         }
-        good.set(credentialID, reading.value)
-        failed.delete(credentialID)
         yield* keep(credentialID, reading.value)
         return Result.succeed(reading.value)
       }).pipe(Effect.catchCause(() => Effect.succeed(Result.fail(unreadAnswer("unknown")))))
 
     /** The read in flight for the key, joined; else a new one, which every caller until it ends shares. */
-    const shared = (credentialID: string): Effect.Effect<Result.Result<QuotaReading, UnreadAnswer>> =>
+    const shared = (credentialID: string, meter: string): Effect.Effect<Result.Result<QuotaReading, UnreadAnswer>> =>
       Effect.suspend(() => {
-        const running = Option.fromUndefinedOr(inflight.get(credentialID))
+        const running = Option.fromUndefinedOr(inflight.get(meter))
         if (Option.isSome(running)) return Deferred.await(running.value)
         return Effect.gen(function* () {
           const done = yield* Deferred.make<Result.Result<QuotaReading, UnreadAnswer>>()
-          inflight.set(credentialID, done)
+          inflight.set(meter, done)
           // The read runs on its own: a caller that stops waiting leaves it to answer the others.
           // It leaves the in-flight map before it answers, so a caller after the answer reads afresh.
           const settle = (result: Result.Result<QuotaReading, UnreadAnswer>) =>
-            Effect.sync(() => { if (inflight.get(credentialID) === done) inflight.delete(credentialID) }).pipe(Effect.andThen(Deferred.succeed(done, result)))
-          // A failed read is kept for every path until its recheck, though no caller waited for its end.
+            Effect.sync(() => { if (inflight.get(meter) === done) inflight.delete(meter) }).pipe(Effect.andThen(Deferred.succeed(done, result)))
+          // A read is kept for every path (a failed one until its recheck), though no caller waited for its end.
           const kept = (read: Result.Result<QuotaReading, UnreadAnswer>) =>
             Effect.flatMap(Clock.currentTimeMillis, (at) => Effect.sync(() => {
-              if (Result.isFailure(read))
-                failed.set(credentialID, { unread: read.failure, recheckAt: at + Math.max(RECHECK_MS, Option.getOrElse(Option.fromUndefinedOr(read.failure.retryAfterMs), () => 0)) })
+              Result.match(read, {
+                onSuccess: (reading) => {
+                  good.set(meter, reading)
+                  failed.delete(meter)
+                },
+                onFailure: (unread) => void failed.set(meter, { unread, recheckAt: at + Math.max(RECHECK_MS, Option.getOrElse(Option.fromUndefinedOr(unread.retryAfterMs), () => 0)) }),
+              })
               return read
             }))
           yield* Effect.forkDetach(fetchUsage(credentialID).pipe(
@@ -267,12 +274,13 @@ export const make = (options: Options) =>
     /** The key's read: a good one under FRESH_MS old, a failed one before its recheck, else the endpoint's (shared). */
     const current = (credentialID: string): Effect.Effect<Result.Result<QuotaReading, UnreadAnswer>> =>
       Effect.gen(function* () {
+        const meter = yield* meterOf(credentialID)
         const now = yield* Clock.currentTimeMillis
-        const fresh = Option.filter(Option.fromUndefinedOr(good.get(credentialID)), (reading) => now - reading.at < FRESH_MS)
+        const fresh = Option.filter(Option.fromUndefinedOr(good.get(meter)), (reading) => now - reading.at < FRESH_MS)
         if (Option.isSome(fresh)) return Result.succeed(fresh.value)
-        const cached = Option.filter(Option.fromUndefinedOr(failed.get(credentialID)), (failure) => now < failure.recheckAt)
+        const cached = Option.filter(Option.fromUndefinedOr(failed.get(meter)), (failure) => now < failure.recheckAt)
         if (Option.isSome(cached)) return Result.fail(cached.value.unread)
-        const waited = yield* shared(credentialID).pipe(Effect.timeoutOption(ANSWER_WAIT_MS))
+        const waited = yield* shared(credentialID, meter).pipe(Effect.timeoutOption(ANSWER_WAIT_MS))
         if (Option.isNone(waited)) return Result.fail(unreadAnswer("network"))
         return waited.value
       })
@@ -287,11 +295,12 @@ export const make = (options: Options) =>
         if (Result.isSuccess(read)) return { reading: read.success }
         if (read.failure.cause === "signed-out") return { unread: read.failure }
         const now = yield* Clock.currentTimeMillis
-        const standing = Option.filter(Option.fromUndefinedOr(good.get(credentialID)), (reading) => now - reading.at < STANDS_MS)
+        const meter = Option.getOrElse(Option.fromUndefinedOr(named.get(credentialID)), () => "")
+        const standing = Option.filter(Option.fromUndefinedOr(good.get(meter)), (reading) => now - reading.at < STANDS_MS)
         if (Option.isSome(standing)) return { reading: standing.value }
         // The failed read's recheck; while a read goes on past it, that read's end.
         const recheckAt = Option.getOrElse(
-          Option.filter(Option.map(Option.fromUndefinedOr(failed.get(credentialID)), (failure) => failure.recheckAt), (at) => at > now),
+          Option.filter(Option.map(Option.fromUndefinedOr(failed.get(meter)), (failure) => failure.recheckAt), (at) => at > now),
           () => now + USAGE_TIMEOUT_MS,
         )
         const holding: QuotaReading = { at: now, windows: [], status: "rejected", refusal: { kind: "rate-limit", until: recheckAt } }
@@ -300,10 +309,10 @@ export const make = (options: Options) =>
 
     /** Each key whose last read failed (a refused one aside: its sign-in says it): why, its last good reading's time and the recheck. */
     const unreadable: Effect.Effect<ReadonlyArray<Unreadable>> = Effect.sync(() =>
-      failed.all().map(({ credentialID, value }) => ({ credentialID, failure: value })).filter(({ failure }) => failure.unread.cause !== "signed-out").map(({ credentialID, failure }) => ({
+      Array.from(named).flatMap(([credentialID, meter]) => Option.toArray(Option.map(Option.fromUndefinedOr(failed.get(meter)), (failure) => ({ credentialID, meter, failure })))).filter(({ failure }) => failure.unread.cause !== "signed-out").map(({ credentialID, meter, failure }) => ({
         credentialID,
         cause: causeText(failure.unread),
-        lastGoodAt: Option.map(Option.fromUndefinedOr(good.get(credentialID)), (reading) => reading.at),
+        lastGoodAt: Option.map(Option.fromUndefinedOr(good.get(meter)), (reading) => reading.at),
         recheckAt: failure.recheckAt,
       })))
 
