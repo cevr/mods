@@ -20,10 +20,10 @@ export const DEFAULTS: Defaults = {
 }
 
 /** The status method of each reporting provider, under its id. */
-export const REPORT_METHODS = { [antigravity.PROVIDER.id]: antigravity.REPORT }
+export const REPORT_METHODS = { [antigravity.ID]: antigravity.REPORT }
 
 /** The fleet report's field of each reporting provider, under its id. */
-export const REPORT_FIELDS = { [antigravity.PROVIDER.id]: antigravity.FIELD }
+export const REPORT_FIELDS = { [antigravity.ID]: antigravity.FIELD }
 
 /** The owner's own options of each provider that has them, under its id. */
-export const OPTION_FIELDS = { [antigravity.PROVIDER.id]: antigravity.OPTION }
+export const OPTION_FIELDS = { [antigravity.ID]: antigravity.OPTION }
