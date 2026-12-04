@@ -28,7 +28,7 @@ An agent asks the owner to review a plan or a diff in Leaf with `leaf_review_pla
 
 - **Preconditions:** one or two root sessions in one location; the machine in memory (`cmd/leaf/drive.ts`) holds the plan files, the diffs and whether Leaf is there.
 - **States:** default (acknowledged, then a verdict), refused (subagent, no Leaf, empty diff, failed write, conflict), error (Leaf ended with no result, an invalid result). Open, loading and empty are `n/a`.
-- **World suites:** `cmd/leaf/review.sim.test.ts`, `cmd/leaf/replay.sim.test.ts`, `cmd/leaf/retention.sim.test.ts`, `cmd/leaf/lifecycle.sim.test.ts`, `cmd/leaf/retry-orders.sim.test.ts`, `cmd/leaf/drive.sim.test.ts`, `cmd/leaf/deadlines.sim.test.ts`
+- **World suites:** `cmd/leaf/review.sim.test.ts`, `cmd/leaf/replay.sim.test.ts`, `cmd/leaf/retention.sim.test.ts`, `cmd/leaf/lifecycle.sim.test.ts`, `cmd/leaf/retry-orders.sim.test.ts`, `cmd/leaf/drive.sim.test.ts`, `cmd/leaf/deadlines.sim.test.ts`, `cmd/leaf/stale-verdict.sim.test.ts`, `cmd/leaf/locations.sim.test.ts`, `cmd/leaf/orphans.sim.test.ts`, `cmd/leaf/lifecycle-restarts.sim.test.ts`
 - **Code:** `mods/leaf/`, `cmd/leaf/`, `sim/`, `scenarios/leaf-review.ts`, `scenarios/leaf-review-restart.ts`, `tests/leaf-review/`
 - **Regression:** `mods/leaf/*.test.ts`, `mods/leaf/filestore/spool.test.ts`, `mods/leaf/process/*.test.ts`, `cmd/leaf/server.test.ts`, `cmd/leaf/races.test.ts`, `cmd/leaf/open.test.ts`, `cmd/leaf/spool-links.test.ts`, `cmd/leaf/delivery.accept.test.ts`.
 
