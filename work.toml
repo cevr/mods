@@ -10,4 +10,4 @@
 # install = "bun install --frozen-lockfile"
 
 [hooks]                  # run only after work trust
-postcreate = ["sh scripts/postcreate.sh"]
+postcreate = ["bun scripts/postcreate.ts"]
