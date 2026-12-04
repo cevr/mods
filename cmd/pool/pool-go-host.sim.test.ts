@@ -6,6 +6,7 @@
 import { Effect, Match, Option, Schema } from "effect"
 import { poolEntry } from "../../scripts/daily.ts"
 import * as Go from "../../sim/go.ts"
+import type { Login } from "../../sim/host.ts"
 import * as Plugins from "../../sim/plugins.ts"
 import * as Provider from "../../sim/provider.ts"
 import { simulationRunner } from "../../sim/seed.ts"
@@ -49,8 +50,8 @@ const hostWorld = (seed: number, options: ReturnType<typeof hostOptions>, key: "
     seed, model: MODEL, latency: [1, 10], script: () => World.say("done"),
     provider: { id: "opencode-go", baseURL: "http://127.0.0.1:11", handle: () => Effect.succeed(new Response("data: {\"type\":\"message_stop\"}\n\n")) },
     integrations: { "opencode-go": Match.value(key).pipe(
-      Match.when("none", () => []),
-      Match.orElse(() => [{ id: "cred_go", label: "Go", access: KEY, refresh: "", expires: World.START + 30 * DAY, method: "key" }]),
+      Match.when("none", (): ReadonlyArray<Login> => []),
+      Match.orElse((): ReadonlyArray<Login> => [{ id: "cred_go", label: "Go", access: KEY, refresh: "", expires: World.START + 30 * DAY, method: "key" }]),
     ) },
   })
   const network = Provider.make({ seed, accounts: {}, backends: [backend] }, world.runtime)
