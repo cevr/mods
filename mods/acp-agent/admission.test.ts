@@ -22,6 +22,13 @@ describe("agy admission", () => {
     )
   })
 
+  test("q341: a cold login's width of four runs four at once; the fifth start is held to look again, never failed", () => {
+    expect(start([seat("main", 3)], pool({ main: 4 }))).toEqual(Admission.cases.Admitted.make({ label: "main" }))
+    expect(start([seat("main", 4)], pool({ main: 4 }))).toEqual(
+      Admission.cases.Held.make({ hold: "width", until: WEDNESDAY_NOON + WIDTH_RECHECK_MS, reason: "agy: 4 running here, as many as the logins admit now (main 4); this one starts when one ends or a login widens." }),
+    )
+  })
+
   test("a start goes to the login with the most room under its width; a login the pool gives no width has none", () => {
     expect(start([seat("a", 2), seat("b", 1), seat("c", 0)], pool({ a: 3, b: 4 }))).toEqual(Admission.cases.Admitted.make({ label: "b" }))
     expect(start([seat("a", 0)], pool({ b: 4 }))._tag).toBe("Held")

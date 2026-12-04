@@ -1,6 +1,7 @@
 // What an agy login admits now, from its `agy usage --json` readings and the
-// tokens it spent: one start at a time under its pace line while a start's
-// worth is unknown, as many as fit once the rows tell it, none when held.
+// tokens it spent: up to four starts at once under its pace line while a
+// start's worth is unknown (the owner's q341), between reads too, as many as
+// fit once the rows tell it, none on any other hold.
 import { describe, expect, test } from "bun:test"
 import { it } from "effect-bun-test"
 import { Effect, Layer, Option, Ref } from "effect"
@@ -89,8 +90,8 @@ describe("what an agy login admits", () => {
     expect(width).toEqual({ label: "main", width: 0, text: "main needs a sign-in: bun cmd/pool/signin.ts agy:main" })
   })
 
-  test("read, under its line, a start's worth unknown: one at a time", () => {
-    expect(loginWidth({ seen: readAt(fresh(), T0, 30, 10), spends: [], start: {}, now: T0 }).width).toBe(1)
+  test("read, under its line, a start's worth unknown: up to four at once", () => {
+    expect(loginWidth({ seen: readAt(fresh(), T0, 30, 10), spends: [], start: {}, now: T0 }).width).toBe(4)
   })
 
   test("over its weekly line: none", () => {
@@ -105,7 +106,7 @@ describe("what an agy login admits", () => {
     const failed = afterRead(readAt(fresh(), T0, 30, 10), T0 + MINUTE, LoginRead.cases.NotRead.make({ why: "fetch failed" }))
     for (const age of [40 * MINUTE, 2 * HOUR, 3 * DAY - 4 * HOUR]) {
       const width = loginWidth({ seen: failed, spends: [], start: {}, now: T0 + age })
-      expect(width.width).toBe(1)
+      expect(width.width).toBe(4)
       expect(width.text).toContain("its last read failed: on its last reading")
     }
   })
@@ -116,14 +117,47 @@ describe("what an agy login admits", () => {
       const after = afterTurns(turns, 0.05, 0.4)
       return loginWidth({ ...after, start: SESSION }).width
     })
-    expect(widths).toEqual([1, 1, 22, 21])
+    expect(widths).toEqual([4, 4, 22, 21])
     // A turn ten times dearer: the five hours bind, at four starts.
     const dear = afterTurns(3, 0.2, 2)
     expect(loginWidth({ ...dear, start: SESSION }).width).toBe(4)
   })
 
-  test("with no start's tokens known, the turns move where it stands but it stays one at a time", () => {
-    expect(loginWidth({ ...afterTurns(10, 0.05, 0.4), start: {} }).width).toBe(1)
+  test("with no start's tokens known, the turns move where it stands but it stays at four", () => {
+    expect(loginWidth({ ...afterTurns(10, 0.05, 0.4), start: {} }).width).toBe(4)
+  })
+
+  test("q341: before a start's worth is known a login under its line admits four starts, between reads too, and none on any other hold", () => {
+    const turn = (n: number, at: number): Spend => ({ id: `turn-${n}`, provider: PROVIDER.id, account: AccountId.make("main"), family: FAMILY, at, tokens: TURN })
+    const read0 = readAt(fresh(), T0, 30, 10)
+    const read1 = readAt(read0, T0 + READ_EVERY_MS, 30.05, 10.4)
+    const one = [turn(1, T0 + MINUTE)]
+    const two = [...one, turn(2, T0 + READ_EVERY_MS + MINUTE)]
+    // Read under its line, no turn kept: four.
+    expect(loginWidth({ seen: read0, spends: [], start: {}, now: T0 }).width).toBe(4)
+    // A turn kept since that read: held for want of a rate, and still four; its words say so.
+    const gap1 = loginWidth({ seen: read0, spends: one, start: SESSION, now: T0 + 2 * MINUTE })
+    expect(gap1.width).toBe(4)
+    expect(gap1.text).toContain("5h:gemini admits up to 4 until a usage read gives a rate (no rate is known for Gemini yet")
+    // A second turn kept after the next read: held for a range too wide to pace by, and still four.
+    const gap2 = loginWidth({ seen: read1, spends: two, start: SESSION, now: T0 + READ_EVERY_MS + 2 * MINUTE })
+    expect(gap2.width).toBe(4)
+    expect(gap2.text).toContain("admits up to 4 until a usage read gives a rate (its usage is only known to lie above")
+    // Every other hold admits none, with or without a turn kept.
+    for (const spends of [[], one]) {
+      const at = (seen: LoginSeen, now: number) => loginWidth({ seen, spends, start: SESSION, now }).width
+      expect(at(fresh(), T0 + 2 * MINUTE)).toBe(0)
+      expect(at(afterRead(fresh(), T0, LoginRead.cases.SignedOut.make({})), T0 + 2 * MINUTE)).toBe(0)
+      expect(at(read0, T0 + 2 * HOUR)).toBe(0)
+      expect(at(readAt(fresh(), T0, 70, 10), T0 + 2 * MINUTE)).toBe(0)
+      expect(at(readAt(fresh(), T0, 30, 100), T0 + 2 * MINUTE)).toBe(0)
+    }
+    // A known worth: what fits, at a read and between reads.
+    const known = afterTurns(2, 0.05, 0.4)
+    expect(loginWidth({ ...known, start: SESSION }).width).toBe(22)
+    const between = loginWidth({ ...known, spends: [...known.spends, turn(3, known.now + MINUTE)], start: SESSION, now: known.now + 2 * MINUTE })
+    expect(between.width).toBe(22)
+    expect(between.text).not.toContain("admits up to")
   })
 
   it.effect("the readings read each login at most once each READ_EVERY_MS and drop a login that is gone", () =>

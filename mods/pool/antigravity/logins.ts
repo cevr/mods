@@ -4,8 +4,9 @@
 // read. What a login admits now is its width (provider/worth.ts `widthOf`):
 // where its Gemini windows stand (the last reading plus what the tokens since
 // are worth) under the pace line, over what one start is worth. No count is
-// written anywhere: while a start's worth is unknown a login admits one start
-// at a time under its line, which is what the first rows are learned from.
+// written here: while a start's worth is unknown a login under its line admits
+// the count its provider's data declares (agy: four, the owner's q341), between
+// reads too, and those first starts are what the first rows are learned from.
 //
 // The readings are kept here, in memory, per login: at most one read of a
 // login each READ_EVERY_MS. A reading holds the windows agy showed and no
@@ -125,7 +126,7 @@ const pct = (points: number) => `${Math.round(points)}%`
  * What one login admits now (`widthOf` over each Gemini window, the least of
  * them), from its readings, the tokens it spent (`spends`: any login's, any
  * family; those of other logins and families are left out), and what one start
- * spends by family (`start`; none known: one at a time under the line).
+ * spends by family (`start`; none known: the provider's declared count under the line).
  */
 export const loginWidth = (input: {
   readonly seen: LoginSeen
@@ -160,9 +161,10 @@ export const loginWidth = (input: {
       () => stood,
     )
     const line = lineAt(window, last, now)
-    const width = widthOf(kept, line, startOf(rates, start))
+    const width = widthOf(kept, line, startOf(rates, start), Option.some(PROVIDER))
     const said = Standing.match(kept, {
-      Held: ({ way }) => `${window} held: ${way}`,
+      // A hold that still admits is the provider's count while a start's worth is unknown (q341): say that, not "held".
+      Held: ({ way }) => width > 0 ? `${window} admits up to ${width} until a usage read gives a rate (${way})` : `${window} held: ${way}`,
       Paced: ({ high }) => `${window} ${pct(high)} (line ${pct(line)})`,
     })
     return { width, said }

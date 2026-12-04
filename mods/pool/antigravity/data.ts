@@ -22,7 +22,7 @@ export const PROVIDER: Provider = {
   resets: false,
   reports: true,
   signIn: { prefix: "agy" },
-  admission: { placement: "client", gated: true },
+  admission: { placement: "client", gated: true, unrated: 4 },
   // Its Gemini group's quota is "consumed proportionally to the cost of the tokens" (agy usage --json): the group is one
   // family, `Gemini` (agy's Gemini 4 models; written with a capital so an older id such as `gemini-3-pro`, cut to
   // `gemini`, weighs as no row, as the price table pins), priced by its models' rows. The rows are
