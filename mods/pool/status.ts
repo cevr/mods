@@ -304,7 +304,7 @@ export const Report = Schema.Struct({
       ),
     }),
   ),
-  /** This host's Antigravity quota record, decoded tolerantly on its own (antigravity-report.ts) so future fields never drop the peer's pool data. Never a token or profile path. */
+  /** This host's Antigravity quota record, decoded tolerantly on its own (antigravity/report.ts) so future fields never drop the peer's pool data. Never a token or profile path. */
   antigravity: Schema.optionalKey(Schema.Json),
 })
 export type Report = typeof Report.Type

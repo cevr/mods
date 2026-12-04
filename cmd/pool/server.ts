@@ -147,6 +147,7 @@ import { OUTAGE_AFTER_MS } from "@dotfiles/opencode-pool/alerts"
 import { ACP_AGENT, Accounts as AcpAgentAccounts, Lines as AcpAgentLines } from "@dotfiles/opencode-acp-agent/rpc"
 import * as AgyLive from "@dotfiles/opencode-pool/antigravity/live"
 import type * as AgySource from "@dotfiles/opencode-pool/antigravity/source"
+import * as AgyReport from "@dotfiles/opencode-pool/antigravity/report"
 import * as AgyWiring from "@dotfiles/opencode-pool/antigravity/wiring"
 import * as ChatGPT from "@dotfiles/opencode-pool/chatgpt/usage"
 import * as Go from "@dotfiles/opencode-pool/go/usage"
@@ -706,6 +707,11 @@ export const make = <R = never,>(
         Effect.catchCause(() => Effect.succeed(Option.none())),
       )
       const agy = AgyWiring.wire(yield* AgyWiring.availability(antigravity(options.antigravity, agyFleet)), agyWorkers)
+      // The provider's peer report over this host's read authority (antigravity/report.ts): the record it sends its peers, the reader for theirs, and the status method of its id, passed through unread.
+      const agyReport = AgyReport.peerReport({
+        report: agy.report,
+        status: (input) => Effect.map(agy.rpc(Option.getOrUndefined(decodeAgyRpc(input))), (answer): Schema.Json => answer as unknown as Schema.Json),
+      })
       const routeTracking = (integration: string, input: Model.PlaceInput) => Effect.gen(function* () {
         const login = yield* loginOf(integration)
         if (login.active) return Option.none<Pace>()
@@ -1551,7 +1557,7 @@ export const make = <R = never,>(
               onNone: () => Effect.succeed({ ok: false, text: "not a push request", pushes: [] }),
               onSome: (request) => withPool((pool) => pool.push(request)),
             }),
-          antigravity: (input) => agy.rpc(Option.getOrUndefined(decodeAgyRpc(input))),
+          antigravity: (input) => Effect.map(agyReport.status(input as Schema.Json), (answer) => answer as object),
           // Asked as the session wakes (idle compaction's `experimental.wake`), before its turn builds a request: the
           // placement its next primary request would get now, with its agent's lifetime, its fork's source and its
           // priority, recorded nowhere. A pool that cannot answer says it stays.

@@ -32,7 +32,7 @@ import {
   normalizeAntigravityReport,
   toWireWhy,
   wireWhySortKey,
-} from "../antigravity-report.ts"
+} from "./report.ts"
 import { GEMINI, keyOf, SHARED, type Span, type Window } from "./quota.ts"
 import { Answer, isLocalLimitLiveAt, MAX_SEEN_KEYS, READ_EVERY_MS, Shown, type State, Why } from "./state.ts"
 export {
@@ -50,7 +50,7 @@ export {
   toWireWhy,
   TRANSIT_BOUND_MS,
   WireWhy,
-} from "../antigravity-report.ts"
+} from "./report.ts"
 
 /** Newest fresh sighting of a host: joined by strict total-order max (at, readableSignIn). */
 export const FreshFact = Schema.Struct({

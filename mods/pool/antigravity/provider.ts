@@ -4,7 +4,7 @@
 // keeps its own floor); its gate is the authority's start gate; a pane's limit
 // line is its limit answer. Nothing reads this Layer yet.
 import { Context, Effect, Layer, Match, Option, Stream } from "effect"
-import type { HostReading, WireWhy } from "../antigravity-report.ts"
+import type { HostReading, WireWhy } from "./report.ts"
 import type { UnreadCause } from "../quota.ts"
 import { spentLimit } from "../provider/adapt.ts"
 import {
@@ -25,7 +25,7 @@ import {
   UsageUnread,
   type Window,
 } from "../provider/domain.ts"
-import { PoolProvider } from "../provider/service.ts"
+import { type PeerReport, PoolProvider } from "../provider/service.ts"
 import { resolveGroup } from "./fleet.ts"
 import { parseLimit } from "./limit.ts"
 import { GEMINI, SHARED, type Window as GroupWindow } from "./quota.ts"
@@ -57,6 +57,8 @@ export class Sources extends Context.Service<
   {
     readonly signedIn: Effect.Effect<ReadonlyArray<Signed>>
     readonly carried: Stream.Stream<{ readonly account: AccountId; readonly reading: HostReading }>
+    /** Its peer report, there exactly when its data says `reports`: the record it sends and the status method of its id (report.ts `peerReport`). */
+    readonly report?: PeerReport
   }
 >()("dotfiles-opencode/pool/antigravity/Sources") {}
 
@@ -159,6 +161,7 @@ export const layer = Layer.effect(
       })
     return PoolProvider.of({
       provider,
+      ...Option.match(Option.fromUndefinedOr(sources.report), { onNone: () => ({}), onSome: (report) => ({ report }) }),
       accounts: () =>
         Effect.map(sources.signedIn, (all) =>
           all.map((each): Account => ({

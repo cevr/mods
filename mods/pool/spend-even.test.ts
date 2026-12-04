@@ -20,7 +20,7 @@ import { DEFAULT_RULES, rank, type Step } from "./accounts.ts"
 import type { Hold } from "./hold.ts"
 import type { QuotaReading } from "./quota.ts"
 import { lineOf, TARGET, WEEK, weeklyPace } from "./weekly-pace.ts"
-import { fromUsage } from "./go-meters.ts"
+import { fromUsage } from "./go/meters.ts"
 
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
