@@ -2,15 +2,23 @@
 // (the `5h`, `7d` and `1mo` windows), a key, no resets. Its backend here is a
 // pool of in-memory logins and quota readings, the shapes the host serves it;
 // no test reaches the usage endpoint.
-import { Clock, Effect, Layer, Option, Queue, Result, Stream } from "effect"
+import { expect } from "bun:test"
+import { describe, it } from "effect-bun-test"
+import { Clock, Effect, Layer, Match, Option, Queue, Result, Stream } from "effect"
 import { PoolId } from "../account-pool.ts"
 import * as MemoryLogins from "../memory/logins.ts"
 import type { Connection } from "../opencode/logins.ts"
 import { type UnreadCause, type UsageRead, UsageUnread as Unread } from "../quota.ts"
 import { Quota, type PublishedReading } from "../service.ts"
 import { quotaWindowOf } from "../provider/adapt.ts"
-import { type AccountId, AccountId as Id, Answer, type Window, windowOfKey } from "../provider/domain.ts"
+import { PROVIDERS } from "../provider/catalog.ts"
+import { type AccountId, AccountId as Id, Answer, familyOf, keyOf, MONTH, priceOf, recordsOf, reported, rolling, type Window, windowOfKey } from "../provider/domain.ts"
 import { T0, type ProbeWindow, type RefusingProbe, providerLaws, signInLaws, signInLimitLaws } from "../provider/laws.ts"
+import * as MemorySpends from "../provider/memory/spend-store.ts"
+import * as MemoryUsage from "../provider/memory/usage-store.ts"
+import { PoolProvider, SpendStore, UsageStore, Worth } from "../provider/service.ts"
+import { spendOf, type StoredMessage } from "../provider/worth.ts"
+import * as WorthLayer from "../provider/worth-layer.ts"
 import * as Go from "./provider.ts"
 
 /** The key a backend holds for every account it signs in: no answer may hold it. */
@@ -152,3 +160,135 @@ const go = (): RefusingProbe => probe()
 providerLaws("OpenCode Go, placed by its client, a key, no resets", go)
 signInLaws("OpenCode Go, placed by its client, a key, no resets", go)
 signInLimitLaws("OpenCode Go, placed by its client, a key, no resets", go)
+
+const HOUR = 3_600_000
+const MINUTE = 60_000
+const DAY = 24 * HOUR
+const worthLayer = Layer.provideMerge(WorthLayer.layer(PROVIDERS), Layer.merge(MemoryUsage.layer(MemoryUsage.empty()), MemorySpends.layer(MemorySpends.empty())))
+
+describe("OpenCode Go models, accountOf, and worth standing", () => {
+  it.effect.layer(worthLayer)("tokens since the last meter read move its standing across all three windows, with cacheWrite zeroed", () =>
+    Effect.gen(function* () {
+      const account = Id.make("cred_go")
+      const five = keyOf(rolling(300))
+      const week = keyOf(rolling(10_080))
+      const month = keyOf(MONTH)
+      const step = { input: 100, cacheWrite: 500, cacheRead: 400, output: 10 }
+
+      expect(familyOf(PROVIDERS, "deepseek-v4.1-flash")).toBe("deepseek")
+      expect(familyOf(PROVIDERS, "glm-5.3")).toBe("glm")
+      expect(Option.isSome(priceOf(PROVIDERS, "deepseek-v4.1-flash"))).toBe(true)
+      expect(reported(Go.provider, step)).toEqual({ input: 100, cacheWrite: 0, cacheRead: 400, output: 10 })
+
+      const usage = yield* UsageStore
+      const spends = yield* SpendStore
+      const worth = yield* Worth
+
+      // Seed 12 intervals with varying mixes so Worth learns rates for 5h, 7d and 1mo.
+      let u5 = 0
+      let u7 = 0
+      let um = 0
+      for (let i = 0; i < 12; i += 1) {
+        const at = T0 + i * HOUR
+        yield* usage.record(recordsOf(Go.provider.id, account, {
+          at,
+          windows: [
+            { span: rolling(300), used: u5 / 100, resetsAt: T0 + 100 * HOUR },
+            { span: rolling(10_080), used: u7 / 100, resetsAt: T0 + 7 * DAY },
+            { span: MONTH, used: um / 100, resetsAt: T0 + 30 * DAY },
+          ],
+        }))
+        const inp = (1 + (i % 4)) * 1_000_000
+        const cr = (2 + ((i * 3) % 5)) * 1_000_000
+        const out = (1 + ((i * 2) % 3)) * 500_000
+        const pts5 = 2 * (inp / 1e6) + 0.04 * (cr / 1e6) + 8 * (out / 1e6)
+        u5 += pts5
+        u7 += 0.25 * pts5
+        um += 0.1 * pts5
+        if (i < 11) {
+          yield* spends.record([{
+            id: `go-seed-${i}`,
+            provider: Go.provider.id,
+            account,
+            family: familyOf(PROVIDERS, "deepseek-v4.1-flash"),
+            at: at + 30 * MINUTE,
+            tokens: reported(Go.provider, { input: inp, cacheWrite: 500_000, cacheRead: cr, output: out }),
+          }])
+        }
+      }
+
+      const lastAt = T0 + 12 * HOUR
+      yield* usage.record(recordsOf(Go.provider.id, account, {
+        at: lastAt,
+        windows: [
+          { span: rolling(300), used: 0.1, resetsAt: T0 + 100 * HOUR },
+          { span: rolling(10_080), used: 0.2, resetsAt: T0 + 7 * DAY },
+          { span: MONTH, used: 0.3, resetsAt: T0 + 30 * DAY },
+        ],
+      }))
+      yield* spends.record([{
+        id: "go-after-read",
+        provider: Go.provider.id,
+        account,
+        family: familyOf(PROVIDERS, "deepseek-v4.1-flash"),
+        at: lastAt + MINUTE,
+        tokens: reported(Go.provider, { input: 5_000_000, cacheWrite: 1_000_000, cacheRead: 0, output: 1_000_000 }),
+      }])
+
+      const now = lastAt + 2 * MINUTE
+      const stands = yield* Effect.forEach([five, week, month], (window) => worth.standing({ provider: Go.provider.id, account, window }, now))
+      expect(stands.map((each) => each._tag)).toEqual(["Paced", "Paced", "Paced"])
+      const paced = stands.flatMap((each) => Match.valueTags(each, { Paced: (state) => [state], Held: () => [] }))
+      expect(paced[0].used).toBeGreaterThan(10)
+      expect(paced[1].used).toBeGreaterThan(20)
+      expect(paced[2].used).toBeGreaterThan(30)
+      expect(paced.every((each) => each.low <= each.used && each.used <= each.high && each.tokens === 6_000_000)).toBe(true)
+
+      // A newer meter reading replaces the estimate: only spends after it count.
+      const nextAt = lastAt + 3 * MINUTE
+      yield* usage.record(recordsOf(Go.provider.id, account, {
+        at: nextAt,
+        windows: [
+          { span: rolling(300), used: 0.28, resetsAt: T0 + 100 * HOUR },
+          { span: rolling(10_080), used: 0.25, resetsAt: T0 + 7 * DAY },
+          { span: MONTH, used: 0.32, resetsAt: T0 + 30 * DAY },
+        ],
+      }))
+      const replaced = yield* Effect.forEach([five, week, month], (window) => worth.standing({ provider: Go.provider.id, account, window }, nextAt + 10_000))
+      expect(replaced.map((each) => Match.valueTags(each, { Paced: (state) => [Math.round(state.used), state.tokens], Held: () => [] }))).toEqual([
+        [28, 0],
+        [25, 0],
+        [32, 0],
+      ])
+    }),
+  )
+
+  it.effect.layer(probe().layer)("accountOf attributes stored messages with a recorded login and leaves unattributed messages as nobody's", () =>
+    Effect.gen(function* () {
+      const provider = yield* PoolProvider
+      const accountOf = Option.getOrThrow(Option.fromUndefinedOr(provider.accountOf))
+      const base: StoredMessage = {
+        id: "msg-go-1",
+        at: T0,
+        integration: "opencode-go",
+        model: "deepseek-v4.1-flash",
+        tokens: { input: 100, cacheWrite: 500, cacheRead: 400, output: 10 },
+        login: Option.some("cred_go"),
+      }
+      expect(accountOf(base)).toEqual(Option.some(Id.make("cred_go")))
+      expect(accountOf({ ...base, login: Option.none() })).toEqual(Option.none())
+      expect(accountOf({ ...base, login: Option.some("") })).toEqual(Option.none())
+      expect(spendOf(PROVIDERS, provider.provider, accountOf, base)).toEqual(
+        Option.some({
+          id: "msg-go-1",
+          provider: Go.provider.id,
+          account: Id.make("cred_go"),
+          family: "deepseek",
+          at: T0,
+          tokens: { input: 100, cacheWrite: 0, cacheRead: 400, output: 10 },
+        }),
+      )
+      expect(spendOf(PROVIDERS, provider.provider, accountOf, { ...base, login: Option.none() })).toEqual(Option.none())
+    }),
+  )
+})
