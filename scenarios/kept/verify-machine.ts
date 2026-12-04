@@ -11,7 +11,7 @@
 //   host's client loads on open (`REOPENED_PAGE`), the open one every message since the root began.
 // The lanes' work is committed by the scenario itself; each agent runs the scripted model, held working on a shell
 // that waits for the scenario's release file, then says its hand-back line.
-import { Array as Arr, Boolean as Bool, Clock, Effect, FileSystem, Match, Option, Schema } from "effect"
+import { Array as Arr, Boolean as Bool, Clock, Effect, FileSystem, Match, Option, Random, Schema } from "effect"
 import { batchUnitsOf, headMatches, laneNote, lanePathOf } from "../../mods/orchestrate/tools.ts"
 import { numberAt } from "../../mods/orchestrate/ledger-store.ts"
 import { decodeDockUnits, DOCK, type DockUnits, landsOf, recordOf, unavailableOf } from "../../decider/dock-record.ts"
@@ -963,8 +963,8 @@ export const retentionKillMissing: Scenario = {
         const mark = `KM${m.marks.n}`
         const child = Option.getOrElse(yield* cell(m.server, root, printed(mark, `tools.subagent(${quote(spec)}).then((h) => h.sessionID)`), mark, 120_000), () => "")
         const seen = yield* Clock.currentTimeMillis
-        const wait = 50 + Math.floor(Math.random() * 250)
-        yield* Effect.sleep(wait)
+        const wait = yield* Random.nextIntBetween(50, 300)
+        yield* until(Clock.currentTimeMillis, (now) => now >= seen + wait, wait + 1_000)
         yield* m.server.kill("KILL")
         delays.push((yield* Clock.currentTimeMillis) - seen)
         const before = yield* passCount(m)
@@ -972,7 +972,9 @@ export const retentionKillMissing: Scenario = {
         yield* m.server.restart({ ...retentionOn(knobs), cold: true, ledger: "missing" }, Effect.asVoid(age(store, [root, child], old)))
         const passed = yield* passesAfter(m, before, 10)
         const there = yield* Effect.all([exists(m.server, root), exists(m.server, child)])
-        kept.push(`${child.startsWith("ses_") && there.every(Boolean) ? "kept" : "LOST"}(${passed.held ? "10 passes" : "passes " + (passed.value - before)})`)
+        const whole = Match.value(child.startsWith("ses_") && there.every(Boolean)).pipe(Match.when(true, () => "kept"), Match.orElse(() => "LOST"))
+        const passes = Match.value(passed.held).pipe(Match.when(true, () => "10 passes"), Match.orElse(() => `passes ${passed.value - before}`))
+        kept.push(`${whole}(${passes})`)
         yield* m.server.restart(knobs)
       }
     })
@@ -1061,8 +1063,10 @@ export const retentionOffNothing: Scenario = {
     yield* until(context(m.server, plainTree), (text) => text.includes("PLAIN_OFF_SAID"), 60_000)
     const before = yield* passCount(m)
     const old = (yield* Clock.currentTimeMillis) - 40 * DAY_MS
-    yield* m.server.restart({ ...knobs, retention: undefined, cold: true }, Effect.asVoid(age(store, [tree.root, tree.child, plainTree], old)))
-    yield* Effect.sleep(60_000)
+    const { retention: _on, ...off } = knobs
+    yield* m.server.restart({ ...off, cold: true }, Effect.asVoid(age(store, [tree.root, tree.child, plainTree], old)))
+    const restarted = yield* Clock.currentTimeMillis
+    yield* until(Clock.currentTimeMillis, (now) => now >= restarted + 60_000, 61_000)
     const there = yield* Effect.all([exists(m.server, tree.root), exists(m.server, tree.child), exists(m.server, plainTree)])
     const passes = (yield* passCount(m)) - before
     yield* m.server.restart(knobs)
