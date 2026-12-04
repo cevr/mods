@@ -361,6 +361,16 @@ export const unresetText = (pool: UnresetPool): string => {
   return `Pool ${pool.id}${read}. It has no resets to claim: a push lifts only its weekly spend-evenly line there; the month's even line, the 5-hour hold line and the provider's limits still hold, and each window ends only by itself.`
 }
 
+/** A provider sessions ran on in the last hour that no pool on the host paces: its id and how many sessions. */
+export interface UnpacedProvider {
+  readonly providerID: string
+  readonly sessions: number
+}
+
+/** What a push's status says of a provider in use that no pool paces: nothing on the host holds it at its limits. */
+export const unpacedText = (provider: UnpacedProvider, host: string): string =>
+  `Provider ${provider.providerID}: ${Match.value(provider.sessions).pipe(Match.when(1, () => "1 session"), Match.orElse((count) => `${count} sessions`))} ran on it on ${host} in the last hour, but no pool here paces it (the pool's config names it in neither providers nor paced), so no limit of its holds a start or shows here.`
+
 const windowOf = (account: PoolView["accounts"][number], name: string) => account.reading?.windows.find((window) => window.name === name)
 
 /** A window's room, burn and soonest reset across a pool's accounts. */

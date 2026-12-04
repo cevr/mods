@@ -321,7 +321,7 @@ describe("the pool's fleet", () => {
       package: `${MODS}/pool`,
       options: {
         cacheLifeMs: 3_600_000,
-        paced: { openai: "openai" },
+        paced: { openai: "openai", "opencode-go": "opencode-go" },
         fleet: { host: "Cristians-MacBook-Pro.local", peers: [{ name: "workbox", ssh: "bite-workbox" }, { name: "hel", ssh: "bite-hel" }] },
       },
     })
@@ -385,7 +385,7 @@ describe("the pool's fleet", () => {
     expect(poolEntry(`${MODS}/pool`, "/g", { host: "ci-runner" })).toMatchObject({
       options: {
         sources: [{ kind: "store", dir: "/g" }],
-        paced: { openai: "openai" },
+        paced: { openai: "openai", "opencode-go": "opencode-go" },
         fleet: { host: "ci-runner", peers: [] },
       },
     })
@@ -396,7 +396,7 @@ describe("the pool's fleet", () => {
     // No `resets` key: the pool's default (mods/pool/model.ts `autoClaims`) claims resets automatically.
     expect(poolEntry(`${MODS}/pool`, "/g", { host: "bite-cristian-hel" })).toEqual({
       package: `${MODS}/pool`,
-      options: { cacheLifeMs: 3_600_000, sources: [{ kind: "store", dir: "/g" }], paced: { openai: "openai" }, fleet: { host: "bite-cristian-hel", peers: [{ name: "macbook", ssh: "cvr@cristians-macbook-pro" }] } },
+      options: { cacheLifeMs: 3_600_000, sources: [{ kind: "store", dir: "/g" }], paced: { openai: "openai", "opencode-go": "opencode-go" }, fleet: { host: "bite-cristian-hel", peers: [{ name: "macbook", ssh: "cvr@cristians-macbook-pro" }] } },
     })
     // The old workbox and hel are not peers.
     expect(peersOf("bite-cristian").map((peer) => peer.name)).not.toContain("hel")
@@ -435,7 +435,7 @@ describe("the pool's fleet", () => {
       expect([host, mailEntry(`${MODS}/mail`, { host, tailscale: "100.64.0.9" })]).toEqual([host, `${MODS}/mail`])
       expect([host, digestEntry(`${MODS}/digest`, { host })]).toEqual([host, `${MODS}/digest`])
       const named = Option.getOrElse(Option.liftPredicate(host, (name) => name.trim() !== ""), () => UNKNOWN_HOST)
-      const pool = { cacheLifeMs: 3_600_000, sources: [{ kind: "store", dir: "/g" }], paced: { openai: "openai" }, fleet: { host: named, peers: [] } }
+      const pool = { cacheLifeMs: 3_600_000, sources: [{ kind: "store", dir: "/g" }], paced: { openai: "openai", "opencode-go": "opencode-go" }, fleet: { host: named, peers: [] } }
       expect([host, poolEntry(`${MODS}/pool`, "/g", { host })]).toEqual([host, { package: `${MODS}/pool`, options: pool }])
       // The pool plugin's option schema wants a non-empty `fleet.host` (cmd/pool/server.ts FleetOption): an empty one failed to load the pool, and the delivery rolled back.
       expect([host, named.length > 0]).toEqual([host, true])

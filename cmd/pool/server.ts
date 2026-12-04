@@ -1368,7 +1368,7 @@ export const make = <R = never,>(
               stepModels.set(event.data.assistantMessageID, event.data.model)
               // The session is busy, an agent running for the reset forecast, until it goes idle.
               const providerID = event.data.model.providerID
-              return withPool((pool) => pool.stepStarted(event.data.sessionID, providerID))
+              return withPool((pool) => pool.stepStarted(event.data.sessionID, providerID, "session"))
             }
             return usageOf(event.data).pipe(
               Effect.flatMap((usage) =>
