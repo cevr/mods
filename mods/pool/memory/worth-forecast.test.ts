@@ -1,12 +1,15 @@
-// Row W9, step 1: the launch forecast asked two ways over the live pace. Each
+// Row W9: the launch forecast prices a start by Worth, and the moves that made
+// are pinned. Each
 // provider's history is made through the pool's own model (completed jobs whose
 // steps the model keeps both in the limit tally and as spends, and readings fed
 // to both learners as the host feeds them), on stores in a scratch directory.
-// The model is then booted twice over that one history: once with today's limit
-// tally, once with a tally whose work costs are what Worth says the same jobs
-// were worth (their message ids joined to the kept spends, by family, at the
-// week window's rates' upper bound). Each fixture's fresh decision is made with
-// each quote; the ones that differ are the judged list.
+// The model is then booted over that one history with the host's Limits two
+// ways: with no kept spends to price by (the tally alone, as before W9 and as a
+// host with no spends still quotes), and as the host now runs it, Worth pricing
+// each completed job (opencode/limits.ts `worthCosts`). Each fixture's fresh
+// decision is made with each quote; the ones that differ are the judged list,
+// pinned: a new move is red. With Worth readable the tally's rates are never
+// read; with its spends unreadable the quote is the tally's, exactly.
 import * as BunServices from "@effect/platform-bun/BunServices"
 import { describe, expect } from "bun:test"
 import { Array as Arr, Context, Effect, Layer, Option, Path, Schema } from "effect"
@@ -25,6 +28,7 @@ import { PROVIDERS } from "../provider/catalog.ts"
 import { AccountId, countedBy, familyOf, type Provider, recordsOf, type Tokens, WindowKey } from "../provider/domain.ts"
 import { type ForecastCase, forecastLaws } from "../provider/laws.ts"
 import { SpendStore, UsageStore, Worth } from "../provider/service.ts"
+import * as MemorySpends from "../provider/memory/spend-store.ts"
 import * as WorthLive from "../provider/worth-layer.ts"
 import { ratesOf, startOf } from "../provider/worth.ts"
 import type { QuotaReading } from "../quota.ts"
@@ -119,6 +123,10 @@ interface Quoted {
   readonly truth: Truth
   readonly today: Pace
   readonly worth: Pace
+  /** Worth's quote over a tally that learned nothing. */
+  readonly blank: Pace
+  /** The quote when Worth's kept spends cannot be read. */
+  readonly broken: Pace
   readonly joined: number
   readonly ids: number
   readonly start: Option.Option<number>
@@ -149,22 +157,28 @@ const quoted = (side: Side, truth: Truth) =>
     const family = familyOf(PROVIDERS, side.model)
     const counts = countedBy(Option.some(side.provider), side.week)
     const join = { ids: 0, joined: 0 }
-    /** What Worth says each completed job was worth, in the tally's unit (a share of one account's week): every message joined to a kept spend, else none (whole agents only, as the tally's). */
-    const worthCosts = (groups: ReadonlyArray<{ readonly sessionID: string; readonly messageIDs: ReadonlyArray<string> }>) =>
-      Effect.gen(function* () {
-        const all = yield* Effect.orDie(spends.since(side.provider.id, 0))
-        const learned = yield* Effect.orDie(worth.learned(side.provider.id, week))
-        return Object.fromEntries(groups.flatMap((group) => {
-          const ids = Arr.dedupe(group.messageIDs)
-          const found = all.filter((spend) => ids.includes(spend.id) && counts(spend.family))
-          join.ids += ids.length
-          join.joined += found.length
-          const tokens = tokensByFamily(found)
-          const points = Option.flatMap(Option.liftPredicate(found, (each) => each.length === ids.length && ids.length > 0), () => startOf(ratesOf(PROVIDERS, side.provider, week, learned, Object.keys(tokens)), tokens))
-          return Option.toArray(Option.map(points, (each) => [group.sessionID, each / 100] as const))
-        }))
-      })
-    const byWorth = Limits.of({ ...limits, workCosts: (_pool, groups) => worthCosts(groups) })
+    /** The host's Limits over this history's requests and tally file, pricing by Worth over `priced`'s stores when given (as the host's), else by the tally alone. */
+    const hostLimits = (entries: Map<string, Schema.Json>, file: string, priced: Option.Option<Context.Context<Worth | SpendStore>>) =>
+      Effect.map(Layer.build(Option.match(priced, { onNone: () => LimitsLive.layer(Ledger.storage(entries), file), onSome: (context) => LimitsLive.layer(Ledger.storage(entries), file).pipe(Layer.provide(Layer.succeedContext(context))) })), (built) => Context.get(built, Limits))
+    const byWorth = yield* hostLimits(uses, `${dir.path}/limits.json`, Option.some(kept))
+    /** The same Limits, counting how many of each completed job's message ids are kept spends' ids. */
+    const traced = Limits.of({
+      ...byWorth,
+      workCosts: (pool, groups) =>
+        Effect.flatMap(Effect.orDie(spends.since(side.provider.id, 0)), (all) => {
+          const ids = new Set(all.filter((spend) => counts(spend.family)).map((spend) => spend.id))
+          for (const group of groups) {
+            const asked = Arr.dedupe(group.messageIDs)
+            join.ids += asked.length
+            join.joined += asked.filter((id) => ids.has(id)).length
+          }
+          return byWorth.workCosts(pool, groups)
+        }),
+    })
+    /** Worth with a tally that learned nothing (no request, no reading): a quote that reads the tally's rates would differ. */
+    const blank = yield* hostLimits(new Map(), `${dir.path}/blank/limits.json`, Option.some(kept))
+    /** Worth whose kept spends cannot be read: the tally prices, as before. */
+    const spoiled = yield* Layer.build(Layer.provideMerge(WorthLive.layer(PROVIDERS), Layer.merge(UsageStoreLive.layer(Ledger.storage(usageEntries)), MemorySpends.layer({ spends: new Map(), broken: Option.some("spoiled for the law") }))))
     const boot = (measuring: Limits["Service"]) =>
       Effect.gen(function* () {
         const externals = Layer.mergeAll(
@@ -213,13 +227,16 @@ const quoted = (side: Side, truth: Truth) =>
     yield* read(NOW, Math.round(exact.points) / 100)
     yield* limits.flush
     const today = yield* pool.pace(side.pool, side.model)
-    const worthPool = yield* boot(byWorth)
-    const worthPace = yield* worthPool.pace(side.pool, side.model)
+    // Built now, as a restarted host's: it reads every request kept so far and the tally's file.
+    const broken = yield* hostLimits(uses, `${dir.path}/limits.json`, Option.some(spoiled))
+    const worthPace = yield* (yield* boot(traced)).pace(side.pool, side.model)
+    const blankPace = yield* (yield* boot(blank)).pace(side.pool, side.model)
+    const brokenPace = yield* (yield* boot(broken)).pace(side.pool, side.model)
     const tokens = tokensByFamily((yield* Effect.orDie(spends.since(side.provider.id, 0))).filter((spend) => spend.id.startsWith("msg-0-")))
     const learned = yield* Effect.orDie(worth.learned(side.provider.id, week))
     const line = lineOf(WEEK_RESET, NOW) * 100
     return {
-      side, truth, today, worth: worthPace, joined: join.joined, ids: join.ids, family,
+      side, truth, today, worth: worthPace, blank: blankPace, broken: brokenPace, joined: join.joined, ids: join.ids, family,
       start: startOf(ratesOf(PROVIDERS, side.provider, week, learned, Object.keys(tokens)), tokens),
       width: yield* Effect.orDie(worth.width({ provider: side.provider.id, account: AccountId.make(ACCOUNT), window: week }, NOW, line, tokens)),
       accounts: Math.round(exact.points),
@@ -297,7 +314,7 @@ const casesOf = (all: ReadonlyArray<Run>): ReadonlyArray<Compared> =>
     return [compared(`${label}: the live model's start`, run.today, run.worth), ...FIXTURES.map((fixture) => compared(`${label}: ${fixture.name}`, fixture.decide(run.side.model, todayCost), fixture.decide(run.side.model, worthCost)))]
   })
 
-/** The fresh decisions that move, as the first run reported them (judged by the orchestrator before step 2). */
+/** The fresh decisions that move from the tally's quote to Worth's: the 29 the step 1 run reported, judged meant (W9 r2). */
 const JUDGED: ReadonlyArray<string> = [
   "anthropic (as priced, recorded since mid-week): pace.test cover: no start in flight",
   "anthropic (as priced, recorded since mid-week): one login 2.0% under the line",
@@ -335,6 +352,18 @@ describe("the launch forecast over the live pace", () => {
     Effect.gen(function* () {
       const all = yield* runs
       expect(all.map((run) => [run.ids, run.joined])).toEqual(all.map(() => [STEPS * JOBS_PER_READ * READS, STEPS * JOBS_PER_READ * READS]))
+    }))
+
+  it.effect("with Worth readable the tally's rates are never read for a quote: a tally that learned nothing quotes the same start", () =>
+    Effect.gen(function* () {
+      const all = yield* runs
+      expect(all.map((run) => [run.blank.ok, run.blank.forecast])).toEqual(all.map((run) => [run.worth.ok, run.worth.forecast]))
+    }))
+
+  it.effect("where Worth's kept spends cannot be read, the start is quoted and decided exactly as the tally alone quotes it", () =>
+    Effect.gen(function* () {
+      const all = yield* runs
+      expect(all.map((run) => [run.broken.ok, run.broken.forecast, run.broken.reason])).toEqual(all.map((run) => [run.today.ok, run.today.forecast, run.today.reason]))
     }))
 })
 

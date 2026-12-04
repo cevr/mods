@@ -1068,11 +1068,30 @@ export const layer = (config: Config) =>
         Effect.orElseSucceed(() => Option.none<ReadonlyArray<AccountStanding>>()),
       )
 
+      /**
+       * Why the launch forecast prices starts by the limit tally, said once in the limits' answer: Worth prices them
+       * over the kept spends (opencode/limits.ts), and the tally only where this host keeps none or they cannot be read.
+       */
+      const tallyPrices = Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis
+        return yield* Option.match(Option.all({ kept: spends, rated: worth }), {
+          onNone: () => Effect.succeed(Option.some("this host keeps no spends for Worth to price them by")),
+          onSome: ({ kept }) =>
+            Effect.forEach(PROVIDERS, (provider) => kept.since(provider.id, now), { discard: true }).pipe(
+              Effect.as(Option.none<string>()),
+              Effect.catchTag("UsageStoreUnavailable", (error) => Effect.succeed(Option.some(`the kept spends cannot be read (${error.message})`))),
+            ),
+        })
+      })
+
       const limitsAnswer = Effect.gen(function* () {
         const shown = Option.match(yield* standings, { onNone: () => ({}), onSome: (each) => ({ worth: worthLine(each) }) })
         if (limits === undefined) return shown
         const tally = yield* limits.tally
-        const line = limitsLine(tally)
+        const line = Option.match(yield* tallyPrices, {
+          onNone: () => limitsLine(tally),
+          onSome: (why) => [limitsLine(tally), `the launch forecast prices starts by this tally: ${why}`].filter(Predicate.isNotUndefined).join("; "),
+        })
         return { tally, ...(line === undefined ? {} : { line }), ...shown } satisfies LimitsAnswer
       }).pipe(Effect.withSpan("Pool.limits"))
 
