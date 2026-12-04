@@ -1,0 +1,5 @@
+interface:
+  display_name: "Handoff"
+  short_description: "Hand work to another agent, or pick it up"
+policy:
+  allow_implicit_invocation: false
