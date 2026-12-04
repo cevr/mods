@@ -9,7 +9,7 @@
 import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs"
 import * as TuiDirs from "@dotfiles/decider/tui-dirs"
 import { dirname, join } from "node:path"
-import { Clock, Effect, Layer, Option, Ref, Schema } from "effect"
+import { Array as Arr, Clock, Effect, Layer, Option, Ref, Schema } from "effect"
 import type { PoolId } from "../account-pool.ts"
 import {
   counter,
@@ -29,6 +29,10 @@ import {
 } from "../limits.ts"
 import type { QuotaReading } from "../quota.ts"
 import { renameValue } from "../legacy-ids.ts"
+import { PROVIDERS } from "../provider/catalog.ts"
+import { countedBy, type Provider, type Tokens, WindowKey, windowOfKey } from "../provider/domain.ts"
+import { SpendStore, Worth } from "../provider/service.ts"
+import { ratesOf, type Spend, startOf } from "../provider/worth.ts"
 import { Limits } from "../service.ts"
 import * as Chunks from "./chunks.ts"
 import type { Storage } from "./ledger.ts"
@@ -38,6 +42,49 @@ export const PREFIX = "limits/use/"
 
 /** Where the tally is kept unless the options say otherwise: `$XDG_STATE_HOME/opencode-pool/limits.json`. */
 export const defaultPath = () => join(TuiDirs.dirs().state, "opencode-pool", "limits.json")
+
+const WEEK_MINUTES = 7 * 24 * 60
+const NO_TOKENS: Tokens = { input: 0, cacheWrite: 0, cacheRead: 0, output: 0 }
+
+/** Spends' tokens summed by family. */
+const byFamily = (spends: ReadonlyArray<Spend>): Readonly<Record<string, Tokens>> =>
+  Object.fromEntries(Arr.dedupe(spends.map((spend) => spend.family)).map((family) => [family, spends.filter((spend) => spend.family === family).reduce((sum, spend): Tokens => ({
+    input: sum.input + spend.tokens.input, cacheWrite: sum.cacheWrite + spend.tokens.cacheWrite, cacheRead: sum.cacheRead + spend.tokens.cacheRead, output: sum.output + spend.tokens.output,
+  }), NO_TOKENS)]))
+
+/** The provider's week window that counts every one of `families` (a quota group's own week where the provider declares groups): the window a start is priced in. */
+const weekOf = (provider: Provider, families: ReadonlyArray<string>): Option.Option<WindowKey> =>
+  Option.map(
+    Arr.findFirst(provider.windows, (window) =>
+      Option.exists(windowOfKey(window), (found) => found.span._tag === "Rolling" && found.span.minutes === WEEK_MINUTES) && families.every(countedBy(Option.some(provider), window))),
+    WindowKey.make,
+  )
+
+/**
+ * What Worth says each completed agent was worth, as a share of one account's
+ * week: its messages are the kept spends' ids, their tokens summed by family
+ * and priced at the week window's rates' upper bound (worth.ts `startOf`).
+ * Whole agents only, as the tally's: a message with no kept spend, or a family
+ * with no rate yet, gives that agent no cost. Fails when the stores cannot be
+ * read, and gives none for a pool no provider answers.
+ */
+export const worthCosts = (kept: SpendStore["Service"], rated: Worth["Service"], pool: PoolId, groups: ReadonlyArray<WorkGroup>, now: number) =>
+  Effect.forEach(Option.toArray(Arr.findFirst(PROVIDERS, (provider) => provider.integrations.includes(pool))), (provider) =>
+    Effect.gen(function* () {
+      const spends = new Map((yield* kept.since(provider.id, now - USE_KEPT_MS)).map((spend) => [spend.id, spend] as const))
+      const costs = yield* Effect.forEach(groups, (group) => {
+        const ids = Arr.dedupe(group.messageIDs)
+        const found = ids.flatMap((id) => Option.toArray(Option.fromUndefinedOr(spends.get(id))))
+        const tokens = byFamily(found)
+        const priced = Option.flatMap(Option.liftPredicate(found, (each) => each.length === ids.length && ids.length > 0), () => weekOf(provider, Object.keys(tokens)))
+        return Option.match(priced, {
+          onNone: () => Effect.succeed(Option.none<readonly [string, number]>()),
+          onSome: (week) => Effect.map(rated.learned(provider.id, week), (learned) =>
+            Option.map(startOf(ratesOf(PROVIDERS, provider, week, learned, Object.keys(tokens)), tokens), (points) => [group.sessionID, points / 100] as const)),
+        })
+      })
+      return Object.fromEntries(costs.flatMap(Option.toArray))
+    })).pipe(Effect.map((each) => Option.getOrElse(Arr.head(each), () => ({}))))
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null
 const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value)
@@ -185,8 +232,11 @@ export const layer = (storage: Storage, path: string = defaultPath(), recorded: 
           Effect.ignoreCause,
         )
 
-      return {
-        workCosts: (pool: PoolId, groups: ReadonlyArray<WorkGroup>) => Effect.gen(function* () {
+      // What prices a completed agent: Worth over the kept spends, where this host keeps them. The tally prices it only
+      // when Worth cannot be asked (a host with no spends, the sim's) or its stores cannot be read: then, as before.
+      const pricing = Option.all({ kept: yield* Effect.serviceOption(SpendStore), rated: yield* Effect.serviceOption(Worth) })
+      const failing = yield* Ref.make(false)
+      const byTally = (pool: PoolId, groups: ReadonlyArray<WorkGroup>) => Effect.gen(function* () {
           const at = yield* Clock.currentTimeMillis
           // Another copy of the plugin in this process may have recorded requests since.
           const revision = yield* recorded.revision
@@ -198,6 +248,25 @@ export const layer = (storage: Storage, path: string = defaultPath(), recorded: 
           const current = yield* Ref.get(state)
           const shared = Option.match(file, { onNone: () => current, onSome: (kept) => merge(kept, current) })
           return workCosts(tally(uses.recount(shared, at), at), uses.uses, pool, groups)
+        })
+
+      return {
+        workCosts: (pool: PoolId, groups: ReadonlyArray<WorkGroup>) => Effect.gen(function* () {
+          const at = yield* Clock.currentTimeMillis
+          const byWorth = yield* Option.match(pricing, {
+            onNone: () => Effect.succeed(Option.none<Readonly<Record<string, number>>>()),
+            onSome: ({ kept, rated }) =>
+              worthCosts(kept, rated, pool, groups, at).pipe(
+                Effect.tap(() => Ref.set(failing, false)),
+                Effect.map(Option.some),
+                Effect.catchTag("UsageStoreUnavailable", (error) =>
+                  Effect.as(
+                    Effect.flatMap(Ref.getAndSet(failing, true), (already) => Effect.when(Effect.logWarning(`the launch forecast prices starts by the limit tally: the kept spends cannot be read (${error.message})`), Effect.succeed(!already))),
+                    Option.none<Readonly<Record<string, number>>>(),
+                  )),
+              ),
+          })
+          return yield* Option.match(byWorth, { onNone: () => byTally(pool, groups), onSome: Effect.succeed })
         }),
         use: (messageID: string, use: Use) =>
           Effect.suspend(() => {

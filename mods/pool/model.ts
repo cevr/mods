@@ -176,6 +176,8 @@ export interface LimitsAnswer {
   readonly line?: string
   /** Where each account with kept tokens stands in each window, beside `line` (status.ts `worthLine`); nothing decides by it yet. */
   readonly worth?: string
+  /** Why the launch forecast prices starts by the tally, when it does: Worth prices them wherever this host's kept spends can be read. */
+  readonly forecast?: string
 }
 
 /** The pools a config names: each integration once, in the order the providers name them, then the paced ones. */
@@ -1068,12 +1070,29 @@ export const layer = (config: Config) =>
         Effect.orElseSucceed(() => Option.none<ReadonlyArray<AccountStanding>>()),
       )
 
+      /**
+       * Why the launch forecast prices starts by the limit tally, said once in the limits' answer: Worth prices them
+       * over the kept spends (opencode/limits.ts), and the tally only where this host keeps none or they cannot be read.
+       */
+      const tallyPrices = Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis
+        return yield* Option.match(Option.all({ kept: spends, rated: worth }), {
+          onNone: () => Effect.succeed(Option.some("this host keeps no spends for Worth to price them by")),
+          onSome: ({ kept }) =>
+            Effect.forEach(PROVIDERS, (provider) => kept.since(provider.id, now), { discard: true }).pipe(
+              Effect.as(Option.none<string>()),
+              Effect.catchTag("UsageStoreUnavailable", (error) => Effect.succeed(Option.some(`the kept spends cannot be read (${error.message})`))),
+            ),
+        })
+      })
+
       const limitsAnswer = Effect.gen(function* () {
         const shown = Option.match(yield* standings, { onNone: () => ({}), onSome: (each) => ({ worth: worthLine(each) }) })
         if (limits === undefined) return shown
         const tally = yield* limits.tally
         const line = limitsLine(tally)
-        return { tally, ...(line === undefined ? {} : { line }), ...shown } satisfies LimitsAnswer
+        const forecast = Option.match(yield* tallyPrices, { onNone: () => ({}), onSome: (why) => ({ forecast: `the launch forecast prices starts by this tally: ${why}` }) })
+        return { tally, ...(line === undefined ? {} : { line }), ...shown, ...forecast } satisfies LimitsAnswer
       }).pipe(Effect.withSpan("Pool.limits"))
 
       const sessionLogins = Effect.fn("Pool.logins")(function* (query: LoginsQuery) {

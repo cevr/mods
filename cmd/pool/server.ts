@@ -536,7 +536,16 @@ export const liveWith = (
     return Layer.unwrap(Effect.as(migrate(storage), Layer.mergeAll(
       // An older pool's one key per step or request is folded into chunks in the background, a page at a time.
       Layer.effectDiscard(Effect.forkScoped(stores.fold([...pools]))),
-      LimitsLive.layer(storage, options.limitsFile ?? LimitsLive.defaultPath(), stores.uses),
+      // The tally, pricing a completed agent by what Worth says it was worth (opencode/limits.ts `worthCosts`); by its own fit only
+      // where the kept spends cannot be read. What a token is worth, over both stores, is shown in the limits' answer too.
+      // A span in which a peer sent on an account without telling its tokens by kind is blind: its intervals are marked, never fitted.
+      LimitsLive.layer(storage, options.limitsFile ?? LimitsLive.defaultPath(), stores.uses).pipe(Layer.provideMerge(
+        WorthLive.layer(PROVIDERS, (provider) =>
+          Effect.map(FleetStoreLive.blind(ctx.storage), (spans) =>
+            spans.filter(({ pool }) => Option.contains(providerOfPool(options)(PoolId.make(pool)), provider)).map(({ account, from, to }) => ({ account, from, to })),
+          ),
+        ).pipe(Layer.provideMerge(Layer.merge(usage, spends))),
+      )),
       LoginsLive.layer(
         integration,
         (pool) => (pool === storePool(options) ? sources.map(LoginsLive.storeSource) : []),
@@ -555,13 +564,6 @@ export const liveWith = (
           published: client.events.subscribe("reading"),
         }
       }), usage))),
-      // What a token is worth, over both stores: shown in the limits' answer, decided by nothing yet.
-      // A span in which a peer sent on an account without telling its tokens by kind is blind: its intervals are marked, never fitted.
-      WorthLive.layer(PROVIDERS, (provider) =>
-        Effect.map(FleetStoreLive.blind(ctx.storage), (spans) =>
-          spans.filter(({ pool }) => Option.contains(providerOfPool(options)(PoolId.make(pool)), provider)).map(({ account, from, to }) => ({ account, from, to })),
-        ),
-      ).pipe(Layer.provideMerge(Layer.merge(usage, spends))),
       LedgerLive.layer(storage, stores.steps, holds),
       peers(options.fleet.peers),
       // The plugin's storage is the host's: every instance of the plugin reads the same fleet.

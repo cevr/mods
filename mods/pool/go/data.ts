@@ -11,7 +11,11 @@ export const PROVIDER: Provider = {
   windows: [keyOf(rolling(300)), keyOf(rolling(10_080)), keyOf(MONTH)],
   resets: false,
   models: {
-    family: { pattern: "^(deepseek|glm|kimi|minimax|qwen|mimo|step|longcat|hy)(?=[-\\d]|$)", capital: false },
+    // A family is a price class, not a maker: Worth learns one rate per family,
+    // so no family spans more than 2 times in input price (data.test.ts). A
+    // cheap tier (`-flash`, `-plus`, `-code`) is its own class across makers;
+    // Hy's versions differ by 6 times, so each is its own.
+    family: { pattern: "^(?:(?=(?:deepseek|glm|kimi|minimax|qwen|mimo|step|longcat|hy)[-\\d])[\\w.-]*-(?=(?:flash|plus|code)$)|(?=(?:deepseek|glm|kimi|minimax|qwen|mimo|step|longcat|hy)(?:[-\\d]|$)))(flash|plus|code|hy\\d+|deepseek|glm|kimi|minimax|qwen|mimo|step|longcat|hy)(?=[-\\d]|$)", capital: false },
     prices: {
       "deepseek-v4.1-flash": [0.15, 0, 0.003, 0.6],
       "deepseek-v4-pro": [0.66, 0, 0.022, 1.98],
