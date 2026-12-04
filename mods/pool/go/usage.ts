@@ -9,12 +9,22 @@
 //
 // It serves the pool what an auth plugin's quota RPC would (usage-source.ts).
 // One key serves every host, so the meter is the fleet's: each host reads it,
-// and while its agents run it reads it at most once per FRESH_MS (every
-// dispatch asks; one read in flight answers all of them). The key is never
+// and while its agents run it reads it at most once per FRESH_MS on every path
+// (a start's pace, the pool's own read, a status: one read in flight answers
+// all of them, a good one stands FRESH_MS and a failed one RECHECK_MS).
+//
+// A meter that cannot be read (the endpoint answers 500, a body that is no
+// usage, or nothing in USAGE_TIMEOUT_MS) is one case, whatever the cause: the
+// last good reading stands, and starts are decided on it, while it is under
+// STANDS_MS old; past that (or with none) the key is held until the recheck,
+// so starts latch and never error, and the first good read releases them.
+// `unreadable` says so for the status: the cause in a few words, when the last
+// good reading was taken and when the meter is read again. The key is never
 // kept, logged or put in a reading, an error or a log line: only a digest of a
 // refused one, to see it change.
 import { Clock, Deferred, Effect, Match, Option, PubSub, Result, Stream } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
+import { formatNotificationTime } from "@dotfiles/decider/notification-time"
 import type { QuotaRpc } from "../opencode/quota.ts"
 import { decodeAnswer, fromUsage } from "../go-meters.ts"
 import { renewLine, unreadAnswer, unreadOfStatus, USAGE_TIMEOUT_MS, type ClaimAnswer, type QuotaReading, type UnreadAnswer, type UnreadCause } from "../quota.ts"
@@ -24,6 +34,47 @@ export const USAGE_URL = "https://opencode.ai/inference/go/v1/usage"
 
 /** A held reading younger than this answers `reading` without asking the endpoint again: the read interval while agents run. */
 export const FRESH_MS = 60_000
+
+/** A failed read answers every path for this long before the endpoint is asked again. */
+export const RECHECK_MS = 60_000
+
+/** While the meter cannot be read, the last good reading decides starts until it is this old; then they are held. */
+export const STANDS_MS = 10 * 60_000
+
+/** A meter that cannot be read: why, in a few words, when the last good reading was taken and when it is read again. */
+export interface Unreadable {
+  readonly credentialID: string
+  readonly cause: string
+  readonly lastGoodAt: Option.Option<number>
+  readonly recheckAt: number
+}
+
+/** A failed read's cause in a few words: the status the endpoint answered, an answer that is no usage, or none in time. */
+export const causeText = (unread: UnreadAnswer): string =>
+  Option.match(Option.fromUndefinedOr(unread.httpStatus), {
+    onSome: (status) => `the usage endpoint answered ${status}`,
+    onNone: () => Match.value(unread.cause).pipe(
+      Match.when("decode", () => "the usage answer did not read"),
+      Match.when("network", () => `no answer from the usage endpoint in ${USAGE_TIMEOUT_MS / 1000} s`),
+      Match.orElse((cause) => `the usage read failed (${cause})`),
+    ),
+  })
+
+/** How long ago `at` was, in minutes (under one: seconds). */
+const ageText = (ms: number) =>
+  Match.value(ms).pipe(Match.when((age) => age < 60_000, (age) => `${Math.round(age / 1000)} s`), Match.orElse((age) => `${Math.round(age / 60_000)} min`))
+
+/** A meter that cannot be read as the status says it: the cause, the last good reading's age and what it decides, the recheck. */
+export const unreadableText = (meter: Unreadable, now: number): string => {
+  const last = Option.match(meter.lastGoodAt, {
+    onNone: () => "no good reading yet, so starts are held",
+    onSome: (at) => Match.value(now - at < STANDS_MS).pipe(
+      Match.when(true, () => `the last good reading, ${ageText(now - at)} old, decides starts until it is ${STANDS_MS / 60_000} min old`),
+      Match.orElse(() => `the last good reading is ${ageText(now - at)} old, so starts are held`),
+    ),
+  })
+  return `meter cannot be read (${meter.cause}): ${last}; rechecks ${formatNotificationTime(meter.recheckAt)}`
+}
 
 /** A refused key's appointment: when the pool looks at the integration's key again. */
 export const SIGNIN_HOLD_MS = 60_000
@@ -61,6 +112,10 @@ export const make = (options: Options) =>
       onSome: Effect.succeed,
     })
     const held = new Map<string, QuotaReading>()
+    /** Each key's last good read of the endpoint. */
+    const good = new Map<string, QuotaReading>()
+    /** Each key's failed read, which answers until its recheck. */
+    const failed = new Map<string, { readonly unread: UnreadAnswer; readonly recheckAt: number }>()
     const inflight = new Map<string, Deferred.Deferred<Result.Result<QuotaReading, UnreadAnswer>>>()
     const published = yield* PubSub.unbounded<{ readonly credentialID: string; readonly reading: QuotaReading }>()
     const refused = options.refused ?? ownRefusedTokens()
@@ -129,6 +184,8 @@ export const make = (options: Options) =>
           yield* Effect.logWarning("dotfiles-opencode.pool: the OpenCode Go usage answer did not read; the read counts as failed")
           return Result.fail(unreadAnswer("decode"))
         }
+        good.set(credentialID, reading.value)
+        failed.delete(credentialID)
         yield* keep(credentialID, reading.value)
         return Result.succeed(reading.value)
       }).pipe(Effect.catchCause(() => Effect.succeed(Result.fail(unreadAnswer("unknown")))))
@@ -153,21 +210,61 @@ export const make = (options: Options) =>
         })
       })
 
+    /** The key's read: a good one under FRESH_MS old, a failed one before its recheck, else the endpoint's (shared). */
+    const current = (credentialID: string): Effect.Effect<Result.Result<QuotaReading, UnreadAnswer>> =>
+      Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis
+        const fresh = Option.filter(Option.fromUndefinedOr(good.get(credentialID)), (reading) => now - reading.at < FRESH_MS)
+        if (Option.isSome(fresh)) return Result.succeed(fresh.value)
+        const cached = Option.filter(Option.fromUndefinedOr(failed.get(credentialID)), (failure) => now < failure.recheckAt)
+        if (Option.isSome(cached)) return Result.fail(cached.value.unread)
+        const read = yield* shared(credentialID)
+        if (Result.isFailure(read)) {
+          const at = yield* Clock.currentTimeMillis
+          const wait = Math.max(RECHECK_MS, Option.getOrElse(Option.fromUndefinedOr(read.failure.retryAfterMs), () => 0))
+          failed.set(credentialID, { unread: read.failure, recheckAt: at + wait })
+        }
+        return read
+      })
+
+    /**
+     * What the pool is told of a read. A good one is the reading. A refused key is unread (its sign-in hold). A meter
+     * that cannot be read answers the last good reading while it is under STANDS_MS old; past that, or with none, a
+     * reading that holds the key until the recheck (its windows carried from the last one): starts latch, never error.
+     */
+    const told = (credentialID: string, read: Result.Result<QuotaReading, UnreadAnswer>) =>
+      Effect.gen(function* () {
+        if (Result.isSuccess(read)) return { reading: read.success }
+        if (read.failure.cause === "signed-out") return { unread: read.failure }
+        const now = yield* Clock.currentTimeMillis
+        const standing = Option.filter(Option.fromUndefinedOr(good.get(credentialID)), (reading) => now - reading.at < STANDS_MS)
+        if (Option.isSome(standing)) return { reading: standing.value }
+        const recheckAt = Option.getOrElse(Option.map(Option.fromUndefinedOr(failed.get(credentialID)), (failure) => failure.recheckAt), () => now + RECHECK_MS)
+        const holding: QuotaReading = { at: now, windows: [], status: "rejected", refusal: { kind: "rate-limit", until: recheckAt } }
+        return { reading: holding }
+      })
+
+    /** Each key whose last read failed (a refused one aside: its sign-in says it): why, its last good reading's time and the recheck. */
+    const unreadable: Effect.Effect<ReadonlyArray<Unreadable>> = Effect.sync(() =>
+      Array.from(failed, ([credentialID, failure]) => ({ credentialID, failure })).filter(({ failure }) => failure.unread.cause !== "signed-out").map(({ credentialID, failure }) => ({
+        credentialID,
+        cause: causeText(failure.unread),
+        lastGoodAt: Option.map(Option.fromUndefinedOr(good.get(credentialID)), (reading) => reading.at),
+        recheckAt: failure.recheckAt,
+      })))
+
     const rpc: Source["rpc"] = {
       claim: () => Effect.succeed<ClaimAnswer>({ outcome: "failed", message: "OpenCode Go has no resets to claim: its windows end by themselves" }),
       reading: ({ credentialID }) =>
-        Effect.gen(function* () {
-          const before = Option.fromUndefinedOr(held.get(credentialID))
-          const now = yield* Clock.currentTimeMillis
-          const kept = Option.filter(before, (reading) => now - reading.at < FRESH_MS)
-          if (Option.isSome(kept)) return { reading: kept.value }
-          const reading = Option.orElse(Result.getSuccess(yield* shared(credentialID)), () => Option.fromUndefinedOr(held.get(credentialID)))
-          return Option.match(reading, { onNone: () => ({}), onSome: (found) => ({ reading: found }) })
-        }),
-      usage: ({ credentialID }) =>
-        shared(credentialID).pipe(Effect.map(Result.match({ onSuccess: (reading) => ({ reading }), onFailure: (unread) => ({ unread }) }))),
+        // A refused key's reading is its sign-in hold, kept when it was refused.
+        Effect.flatMap(current(credentialID), (read) => told(credentialID, read)).pipe(
+          Effect.map((answer) => Option.match(Option.orElse(Option.fromUndefinedOr(answer.reading), () => Option.fromUndefinedOr(held.get(credentialID))), {
+            onNone: () => ({}), onSome: (reading) => ({ reading }),
+          })),
+        ),
+      usage: ({ credentialID }) => Effect.flatMap(current(credentialID), (read) => told(credentialID, read)),
       published: Stream.fromPubSub(published),
     }
 
-    return { rpc: rpc satisfies QuotaRpc, observe: keep } satisfies Source
+    return { rpc: rpc satisfies QuotaRpc, observe: keep, unreadable } satisfies Source
   })

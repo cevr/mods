@@ -8,7 +8,7 @@
  *
  * @module
  */
-import { DateTime, Match, Option } from "effect"
+import { DateTime, Effect, Match, Option } from "effect"
 
 export interface FakeGoMeter {
   status: "ok" | "rate-limited"
@@ -43,26 +43,50 @@ export const answer = (account: FakeGoAccount) => {
   return { usage: { rolling: one(account.rolling), weekly: one(account.weekly), monthly: one(account.monthly) } }
 }
 
-/** One fake backend: its accounts by key, every usage read it answered (when, never the key) and what each answered. */
+/** How the usage endpoint answers a known key: as the docs show, a 500, a body that is no JSON, or never. */
+export type FakeGoMode = "ok" | "500" | "junk" | "hang"
+const modeOf = (mode: FakeGoMode): FakeGoMode => mode
+
+/**
+ * One fake backend: its accounts by key, how it answers (`meter.mode`), every usage read it was sent with a known key
+ * (when, never the key) and every answer it read out.
+ */
 export const make = () => {
   const accounts = new Map<string, FakeGoAccount>()
   const reads: Array<number> = []
   const served: Array<ReturnType<typeof answer>> = []
-  /** The answer to one call: its path, its method and its `authorization` header. */
-  const respond = (call: { readonly path: string; readonly method: string; readonly authorization: string }, now: number): Response => {
-    if (call.path !== USAGE_PATH || call.method !== "GET") return new Response("not found", { status: 404 })
+  /** When it refused a read whose key it does not know. */
+  const unknown: Array<number> = []
+  const meter = { mode: modeOf("ok") }
+  /** The answer to one call (its path, its method and its `authorization` header); none when it hangs. */
+  const respond = (call: { readonly path: string; readonly method: string; readonly authorization: string }, now: number): Option.Option<Response> => {
+    if (call.path !== USAGE_PATH || call.method !== "GET") return Option.some(new Response("not found", { status: 404 }))
     return Option.match(Option.fromUndefinedOr(accounts.get(call.authorization.replace(/^Bearer /u, ""))), {
-      onNone: () => Response.json({ error: { type: "AuthError", message: "invalid key" } }, { status: 401 }),
+      onNone: () => {
+        unknown.push(now)
+        return Option.some(Response.json({ error: { type: "AuthError", message: "invalid key" } }, { status: 401 }))
+      },
       onSome: (account) => {
         reads.push(now)
-        served.push(answer(account))
-        return Response.json(answer(account))
+        return Match.value(meter.mode).pipe(
+          Match.when("500", () => Option.some(new Response("internal error", { status: 500 }))),
+          Match.when("junk", () => Option.some(new Response("{\"usage\": [not json", { status: 200, headers: { "content-type": "application/json" } }))),
+          Match.when("hang", () => Option.none<Response>()),
+          Match.orElse(() => {
+            served.push(answer(account))
+            return Option.some(Response.json(answer(account)))
+          }),
+        )
       },
     })
   }
-  const handle = (request: Request, now: number): Response =>
-    respond({ path: new URL(request.url).pathname, method: request.method, authorization: request.headers.get("authorization") ?? "" }, now)
-  return { accounts, reads, served, respond, handle }
+  /** One call's answer; one that hangs never answers. */
+  const serve = (call: { readonly path: string; readonly method: string; readonly authorization: string }, now: number): Effect.Effect<Response> =>
+    Option.match(respond(call, now), { onNone: () => Effect.never, onSome: Effect.succeed })
+  const callOf = (request: Request) => ({ path: new URL(request.url).pathname, method: request.method, authorization: request.headers.get("authorization") ?? "" })
+  /** A request's answer; one that hangs never answers. */
+  const handle = (request: Request, now: number): Effect.Effect<Response> => serve(callOf(request), now)
+  return { accounts, reads, served, unknown, meter, respond, serve, handle }
 }
 export type FakeGo = ReturnType<typeof make>
 
