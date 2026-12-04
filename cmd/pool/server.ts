@@ -146,7 +146,7 @@ import { DEFAULTS, REPORT_METHODS } from "@dotfiles/opencode-pool/provider/catal
 import { layerOf as providersOf, loginMethodOf, pacedProviderOf, signInOf, PROVIDERS, providerOf as registryProviderOf } from "@dotfiles/opencode-pool/provider/registry"
 import { toUsage } from "@dotfiles/opencode-pool/provider/adapt"
 import { AccountId, type Provider, type ProviderId, recordsOf, type ResetKey } from "@dotfiles/opencode-pool/provider/domain"
-import { type SignInStatus, type SpendStore, UsageStore, type Worth } from "@dotfiles/opencode-pool/provider/service"
+import { type SignInStatus, SpendStore, UsageStore, UsageStoreUnavailable, type Worth } from "@dotfiles/opencode-pool/provider/service"
 import * as UsageStoreLive from "@dotfiles/opencode-pool/opencode/usage-store"
 import * as SpendStoreLive from "@dotfiles/opencode-pool/opencode/spend-store"
 import * as WorthLive from "@dotfiles/opencode-pool/provider/worth-layer"
@@ -694,6 +694,17 @@ export const make = <R = never,>(
       // One FleetStore shared between the pool model and the host sides' fleet view: resolves as soon as
       // `externals` builds, before the ledger scan finishes, so their reads do not wait on the ledger.
       const fleetReady = yield* Deferred.make<FleetStore["Service"]>()
+      // The host's SpendStore, once the pool's Layer is built (none where its externals keep no spends): a host side
+      // keeps the spends of its own agents through it.
+      const spendsReady = yield* Deferred.make<Option.Option<SpendStore["Service"]>>()
+      const spendStore = Effect.flatMap(Deferred.await(spendsReady), Option.match({
+        onNone: () => Effect.fail(new UsageStoreUnavailable({ message: "this pool keeps no spends" })),
+        onSome: (store) => Effect.succeed(store),
+      }))
+      const keptSpends = SpendStore.of({
+        record: (spends) => Effect.flatMap(spendStore, (store) => store.record(spends)),
+        since: (provider, since) => Effect.flatMap(spendStore, (store) => store.since(provider, since)),
+      })
       let active = true
       yield* Effect.addFinalizer(() => Effect.sync(() => { active = false }))
       const withPool = <A, E, R>(use: (pool: Model.Pool["Service"]) => Effect.Effect<A, E, R>) =>
@@ -738,7 +749,7 @@ export const make = <R = never,>(
       const started = new Map<string, Started>()
       const ownOptions = new Map<string, unknown>(Object.entries(own))
       for (const side of HOSTS)
-        if ("start" in side) started.set(side.provider.id, yield* side.start({ plugin: ctx, option: ownOptions.get(side.provider.id), fleet, root }))
+        if ("start" in side) started.set(side.provider.id, yield* side.start({ plugin: ctx, option: ownOptions.get(side.provider.id), fleet, root }).pipe(Effect.provideService(SpendStore, keptSpends)))
       const startedOf = (id: string): Started => Option.getOrElse(Option.fromUndefinedOr(started.get(id)), () => ({}))
       const routeTracking = (integration: string, input: Model.PlaceInput) => Effect.gen(function* () {
         const login = yield* loginOf(integration)
@@ -1127,6 +1138,7 @@ export const make = <R = never,>(
       yield* Effect.forkScoped(
         Effect.gen(function* () {
           const captureFleet = Layer.effectDiscard(Effect.flatMap(FleetStore, (store) => Deferred.succeed(fleetReady, store)))
+          const captureSpends = Layer.effectDiscard(Effect.flatMap(Effect.serviceOption(SpendStore), (store) => Deferred.succeed(spendsReady, store)))
           const services = yield* Layer.build(
             Model.layer({
               providers: options.providers,
@@ -1144,7 +1156,7 @@ export const make = <R = never,>(
               autoClaims: autoClaimsOf(options),
               ...(options.unitCost === undefined ? {} : { unitCost: options.unitCost }),
             }).pipe(
-              Layer.merge(captureFleet),
+              Layer.merge(Layer.merge(captureFleet, captureSpends)),
               // The providers the model reads its peer reports by: each host side's Layer over its integrations, from what it started.
               Layer.provideMerge(providersOf(HOSTS.map((side) => ({ provider: side.provider, layerOf: (integration: string) => side.layerOf(integration, { plugin: ctx, own: startedOf(side.provider.id) }) })))),
               Layer.provideMerge(externals(ctx, options, sources, meters)),
@@ -1182,6 +1194,7 @@ export const make = <R = never,>(
               onFailure: (cause) =>
                 Effect.when(Effect.logError(`dotfiles-opencode.pool: the pool did not start: ${Cause.pretty(cause)}`), Effect.sync(() => !Cause.hasInterruptsOnly(cause))).pipe(
                   Effect.andThen(Deferred.die(fleetReady, Cause.squash(cause))),
+                  Effect.andThen(Deferred.die(spendsReady, Cause.squash(cause))),
                   Effect.andThen(Deferred.die(ready, Cause.squash(cause))),
                 ),
             }),

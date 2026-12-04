@@ -7,11 +7,12 @@
 // The option `antigravity`: Antigravity's quota (`@dotfiles/opencode-pool/antigravity/live`),
 // `false` turns it off; default on, with the managed profile and the state
 // file beside the pool's other state.
-import { Context, Effect, Layer, Match, Option, Schema, Stream, type FileSystem, type Path, type Scope } from "effect"
+import { Clock, Context, Effect, Layer, Match, Option, Schema, Stream, type FileSystem, type Path, type Scope } from "effect"
 import { ChildProcessSpawner } from "effect/process"
 import { FetchHttpClient } from "effect/http"
 import { OPTION_FIELDS } from "@dotfiles/opencode-pool/provider/catalog"
-import { ACP_AGENT, Accounts as AcpAgentAccounts, Lines as AcpAgentLines } from "@dotfiles/opencode-acp-agent/rpc"
+import { USAGE_RETAIN_MS } from "@dotfiles/opencode-pool/provider/domain"
+import { ACP_AGENT, Accounts as AcpAgentAccounts, Lines as AcpAgentLines, Turns as AcpAgentTurns } from "@dotfiles/opencode-acp-agent/rpc"
 import * as FilesystemLogins from "@dotfiles/opencode-acp-agent/filesystem/logins"
 import * as ProcessCli from "@dotfiles/opencode-acp-agent/process/cli"
 import { AgyCli, LoginHomes, type UsageRead } from "@dotfiles/opencode-acp-agent/service"
@@ -20,6 +21,10 @@ import type { NoPoolLogin } from "@dotfiles/opencode-pool/pace"
 import * as AgyLogins from "@dotfiles/opencode-pool/antigravity/logins"
 import * as AgyProvider from "@dotfiles/opencode-pool/antigravity/provider"
 import * as AgyReport from "@dotfiles/opencode-pool/antigravity/report"
+import * as AgySpends from "@dotfiles/opencode-pool/antigravity/spends"
+import { PROVIDER as AGY } from "@dotfiles/opencode-pool/antigravity/data"
+import type { Spend } from "@dotfiles/opencode-pool/provider/domain"
+import { SpendStore } from "@dotfiles/opencode-pool/provider/service"
 import type * as AgySource from "@dotfiles/opencode-pool/antigravity/source"
 import * as AgyWiring from "@dotfiles/opencode-pool/antigravity/wiring"
 import type { Ctx, Side, Start, Started } from "../host.ts"
@@ -69,17 +74,52 @@ export const agyLogins = (parent: string, command: ReadonlyArray<string>, spawne
     } satisfies AgyLogins.AgyLogins
   })
 
+/** The agy workers' counted turns (the acp-agent plugin's `turns`), as the host side reaches them; none where that plugin is off. */
+export class AgentTurns extends Context.Service<AgentTurns, { readonly turns: Effect.Effect<ReadonlyArray<AgySpends.AgyTurn>> }>()("dotfiles-opencode/pool/antigravity/AgentTurns") {}
+
+/** Where the agy spends come from: the agent's turns, and the host's SpendStore that keeps them (none in a test's pool). */
+export interface SpendSource {
+  readonly turns: Option.Option<AgentTurns["Service"]>
+  readonly store: Option.Option<SpendStore["Service"]>
+}
+
+/** The longest a width waits on the host's SpendStore (not built yet as the plugin starts): then it counts the agent's turns alone. */
+const STORE_WAIT = "1 second"
+
 /**
- * The logins' readings as the gate's width is of: what is known now (asking starts a read of each login due one),
- * no spends kept for agy yet (the agent's turns are recorded by row W5), and no start's tokens known: so each
- * login admits one start at a time under its pace line.
+ * The agy spends since a time: the agent's turns, each kept in the host's SpendStore as its login's spend (one per
+ * stored row, `agy-turn:<sessionID>:<at>`, so a turn pulled again is kept once), then every agy spend the store holds
+ * (peers' and backfilled ones too). Without a store, or while it does not answer, the turns alone. Never fails.
  */
-export const loginsView = (kept: AgyLogins.Readings): AgyLogins.LoginsView => ({
-  labels: kept.labels,
-  seen: Effect.andThen(kept.kick, kept.seen),
-  spends: () => Effect.succeed([]),
-  start: Effect.succeed({}),
-})
+export const agySpends = (source: SpendSource) => (since: number): Effect.Effect<ReadonlyArray<Spend>> =>
+  Effect.gen(function* () {
+    const turns = yield* Option.match(source.turns, { onNone: () => Effect.succeed<ReadonlyArray<AgySpends.AgyTurn>>([]), onSome: (agent) => agent.turns })
+    const own = AgySpends.turnSpends(turns)
+    const kept = yield* Option.match(source.store, {
+      onNone: () => Effect.succeed(Option.none<ReadonlyArray<Spend>>()),
+      onSome: (store) =>
+        Effect.andThen(store.record(own), store.since(AGY.id, since)).pipe(
+          Effect.timeoutOption(STORE_WAIT),
+          Effect.catchCause(() => Effect.succeed(Option.none<ReadonlyArray<Spend>>())),
+        ),
+    })
+    return Option.getOrElse(kept, () => own.filter((spend) => spend.at >= since))
+  })
+
+/**
+ * The logins' readings as the gate's width is of: what is known now (asking starts a read of each login due one), the
+ * agy spends kept (`agySpends`), and what one start spends by family (the sessions' turns: `startTokens`; none known
+ * before a session's first turn is kept, when each login admits one start at a time under its pace line).
+ */
+export const loginsView = (kept: AgyLogins.Readings, source: SpendSource = { turns: Option.none(), store: Option.none() }): AgyLogins.LoginsView => {
+  const spends = agySpends(source)
+  return {
+    labels: kept.labels,
+    seen: Effect.andThen(kept.kick, kept.seen),
+    spends,
+    start: Effect.flatMap(Clock.currentTimeMillis, (now) => Effect.map(spends(now - USAGE_RETAIN_MS), AgySpends.startTokens)),
+  }
+}
 
 const LOGINS = Symbol.for("dotfiles.opencode-pool.antigravity.logins.v1")
 const readingsByParent: { [key: symbol]: Map<string, AgyLogins.Readings> } = globalThis
@@ -107,7 +147,8 @@ const viewOf = (option: AgyLive.PoolOption) =>
         ),
     })
     readingsByParent[LOGINS] = known
-    return Option.map(kept, loginsView)
+    const source: SpendSource = { turns: yield* Effect.serviceOption(AgentTurns), store: yield* Effect.serviceOption(SpendStore) }
+    return Option.map(kept, (readings) => loginsView(readings, source))
   })
 
 /** The live root: one authority per state file in the process (`AgyLive.poolSource`), Google over fetch, and the agy logins' readings, one per logins folder in the process. */
@@ -117,6 +158,7 @@ export const liveAntigravity: AntigravityRoot<AntigravityHost> = (option, fleet)
 const decodeAgyRpc = Schema.decodeUnknownOption(AgyWiring.RpcInput)
 const decodeAgyLines = Schema.decodeUnknownOption(AcpAgentLines)
 const decodeAgyAccounts = Schema.decodeUnknownOption(AcpAgentAccounts)
+const decodeAgyTurns = Schema.decodeUnknownOption(AcpAgentTurns)
 const decodeOption = Schema.decodeUnknownSync(OPTION_FIELDS.antigravity)
 /** A route no login on this host tracks, as the status's `untrackedRoutes` says it. */
 const NOT_TRACKED: typeof NoPoolLogin.Type = "not-tracked-no-pool-login"
@@ -142,8 +184,16 @@ const start = <R,>({ plugin: ctx, option, fleet, root }: Start<AntigravityRoot<R
       Effect.map((answer) => Option.map(Option.flatMap(answer, decodeAgyAccounts), (said) => said.accounts)),
       Effect.catchCause(() => Effect.succeed(Option.none())),
     )
+    // The agy workers' counted turns (the acp-agent plugin's), read at most for 500 ms; none when that plugin is off or older.
+    const agyTurns = Effect.suspend(() => ctx.rpc(ACP_AGENT).turns({})).pipe(
+      Effect.timeoutOption("500 millis"),
+      Effect.map((answer) => Option.match(Option.flatMap(answer, decodeAgyTurns), { onNone: (): ReadonlyArray<AgySpends.AgyTurn> => [], onSome: (said) => said.turns })),
+      Effect.catchCause(() => Effect.succeed<ReadonlyArray<AgySpends.AgyTurn>>([])),
+    )
     const agyFleet: AgySource.FleetContext = fleet
-    const available = yield* AgyWiring.availability(root(Option.getOrElse(Option.fromUndefinedOr(decodeOption(option)), (): AgyLive.PoolOption => ({})), agyFleet))
+    const available = yield* AgyWiring.availability(
+      root(Option.getOrElse(Option.fromUndefinedOr(decodeOption(option)), (): AgyLive.PoolOption => ({})), agyFleet).pipe(Effect.provideService(AgentTurns, AgentTurns.of({ turns: agyTurns }))),
+    )
     const agy = AgyWiring.wire(available, agyWorkers)
     // No agy login on this host while logins are read here: Antigravity is not tracked, told as every paced pool with no login is.
     const untracked = Match.valueTags(available, {
