@@ -15,6 +15,7 @@ import { HeldSendAnswer } from "./refuse.ts"
 import { Claim, Reset, Spend } from "./resets.ts"
 import { NoPoolLogin } from "./pace.ts"
 import { REPORT_FIELDS, REPORT_METHODS } from "./provider/catalog.ts"
+import { Spend as TokenSpend } from "./provider/domain.ts"
 import type { Worth } from "./provider/service.ts"
 export const LaunchRequest = Schema.Struct({
   providerID: Schema.String, model: Schema.String, sessionID: Schema.String, launchID: Schema.String,
@@ -306,6 +307,8 @@ export const Report = Schema.Struct({
       ),
     }),
   ),
+  /** The host's own tokens by kind (fleet.ts `bucketsOf`): per login and family, one spend per 5-minute bucket of the last day. None from a host older than the field: its span is blind (fleet.ts `blindOf`). */
+  spends: Schema.optionalKey(Schema.Array(TokenSpend)),
   /** Each reporting provider's own record, under its id (provider/catalog.ts `REPORT_FIELDS`), carried opaquely: future fields never drop the peer's pool data, and none is a token or path. */
   ...REPORT_FIELDS,
 })
