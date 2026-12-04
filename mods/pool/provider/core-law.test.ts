@@ -230,3 +230,11 @@ describe("what stays the host's seam", () => {
     expect(retiredIn("mods/pool/anthropic/provider.ts", "          stores: {\n// its logins' outside stores").map((each) => [each.line, each.row])).toEqual([[1, "9b"]])
   })
 })
+
+describe("a rule no row may undo", () => {
+  test("the failed-read rule (q339) is owed for good: a tree whose pace test no longer holds it owes it", () => {
+    const rule = OWED.filter((each) => each.row === "rule")
+    expect(rule.map((each) => [each.file, each.needle])).toEqual([["mods/pool/worth-pace.test.ts", "a login whose last usage read failed sends on its last reported limits as it did, however old its reading"]])
+    expect(owedIn((file) => Option.some(OWED.filter((each) => each.file === file && each.row !== "rule").map((each) => each.needle).join("\n"))).map((each) => each.row)).toEqual(["rule"])
+  })
+})

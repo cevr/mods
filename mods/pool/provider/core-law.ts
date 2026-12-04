@@ -245,7 +245,9 @@ export const retiredIn = (file: string, text: string): ReadonlyArray<Violation &
 
 /**
  * The laws a row owes: a suite of laws.ts that must run over the live code,
- * in the test file named, before its row is done. `needle` is how the file
+ * in the test file named, before its row is done. A row done keeps its line:
+ * the law must go on running. `row: "rule"` is an owner's rule no row may
+ * undo, held by the test it names. `needle` is how the file
  * shows it runs the suite (the call, or the probe member only a live probe has).
  */
 export const OWED: ReadonlyArray<{ readonly law: string; readonly row: string; readonly file: string; readonly needle: string }> = [
@@ -258,6 +260,8 @@ export const OWED: ReadonlyArray<{ readonly law: string; readonly row: string; r
   { law: "the shared mark is the Claude Layer's (sign-in.ts marking)", row: "7a", file: "mods/pool/anthropic/provider.ts", needle: "provider/sign-in.ts" },
   { law: "the shared mark is the ChatGPT Layer's (sign-in.ts marking)", row: "7a", file: "mods/pool/chatgpt/provider.ts", needle: "provider/sign-in.ts" },
   { law: "the shared mark is the OpenCode Go Layer's (sign-in.ts marking)", row: "7a", file: "mods/pool/go/provider.ts", needle: "provider/sign-in.ts" },
+  { law: "owner's rule (q339), which no row may undo: a login whose last usage read failed keeps sending on its last reported limits, at any age; Worth never holds it", row: "rule", file: "mods/pool/worth-pace.test.ts", needle: "a login whose last usage read failed sends on its last reported limits as it did, however old its reading" },
+  { law: "forecastLaws over the live pace: every fresh decision that moves between today's launch forecast and Worth's is on a judged list, before the limit tally's learner goes", row: "W9", file: "mods/pool/worth-forecast.test.ts", needle: "forecastLaws(" },
   { law: "optionLaws over the catalog's option table", row: "8a", file: "mods/pool/provider/catalog.test.ts", needle: "optionLaws(" },
   { law: "one reader of when a Claude limit ends (limit.ts untilOf), read by the auth plugin too", row: "8d", file: "mods/anthropic-auth/quota.ts", needle: "untilOf" },
 ]

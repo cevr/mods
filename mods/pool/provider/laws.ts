@@ -7,6 +7,7 @@ import { Array as Arr, Effect, Exit, Fiber, Layer, Option, Order, Predicate, Res
 import { TestClock } from "effect/testing"
 import { describe, it } from "effect-bun-test"
 import { type TokenKind, type Tokens, MONTH, TOKEN_KINDS, AccountId, ADMITTED, type Answer, type Bindings, bind, clearedBy, declaredModelWindows, type Defaults, defaultsFlaws, familyOf, flaws, keyOf, kindLabel, kindOf, type Limit, NO_RESETS, policyOf, priceOf, pricesOf, Provider, ProviderId, type ProvidersClash, recordsOf, reportKeys, ResetKey, ResetKind, resetHolds, resetKinds, rolling, signInFor, spillsFrom, USAGE_RETAIN_MS, UsageRecord, type UsageRecord as Record, UsageUnread, WindowKey, windowKey, windowOfKey } from "./domain.ts"
+import { Report } from "../status.ts"
 import { type Folder, type PeerReport, PoolProvider, Providers, SpendStore, UsageStore, type UsageStoreUnavailable, Worth } from "./service.ts"
 import { type FamilyRate, type Learned, type Spend, type Standing, type StoredMessage, spendOf } from "./worth.ts"
 
@@ -453,6 +454,8 @@ export const signInCarryLaws = (name: string, make: () => Effect.Effect<CarryPro
  * none: a host's providers must still read every one, byte for byte.
  */
 export const STORED = {
+  /** The fleet report's fields, in their order: what a host tells its other hosts and keeps of each. A new one is optional and added here by the planner; none is renamed or dropped. */
+  reportKeys: ["host", "at", "starts", "launchProtocol", "busy", "readings", "plans", "limits", "spends", "antigravity"],
   /** `ResetCredit.kind` in stored readings, `Reset.kind` and `Claim.kind` in the resets state, a push's `kinds`; with what a person reads for each, and the order a person is told them in. */
   kinds: [
     { kind: "session", label: "5-hour reset", notice: "5h reset" },
@@ -597,6 +600,11 @@ export const storedLaws = (name: string, make: () => Catalog) => {
       Effect.sync(() => {
         expect(STORED.records.map((record) => printed(Schema.encodeSync(Stored)(Schema.decodeUnknownSync(Stored)(record))))).toEqual(STORED.records.map((record) => printed(Object.fromEntries(Object.entries(record).filter(([field]) => field === "provider" || field === "kind" || field === "kinds")))))
         expect(STORED.records.flatMap((record) => Object.entries(record)).filter(([field]) => field === "kind").map(([, kind]) => Arr.some(resetKinds(make().providers), (each) => each.kind === kind))).toEqual([true, true])
+      }))
+
+    it.effect("the fleet report holds the fields it did, in their order", () =>
+      Effect.sync(() => {
+        expect(Object.keys(Report.fields)).toEqual([...STORED.reportKeys])
       }))
 
     it.effect("the price table is the table it was, a model is of the family it was and weighs as the row it did", () =>
@@ -1196,5 +1204,49 @@ export const optionLaws = (name: string, make: () => Readonly<{ [key: string]: O
           expect(values.refused.map((value) => Option.isSome(reads({ [key]: value })))).toEqual(values.refused.map(() => false))
         }))
     }
+  })
+}
+
+// ── One learner: the launch forecast asked two ways (row W9) ──
+
+/** One fresh pace decision over one fixture, made twice: with today's launch forecast and with Worth's start. */
+export interface ForecastCase {
+  readonly name: string
+  /** Whether the start is sent, by today's forecast (the limit tally's cost of completed jobs). */
+  readonly today: boolean
+  /** The same decision with the start worth what Worth says (the completed jobs' kept spends at the learned rates). */
+  readonly worth: boolean
+}
+
+/** The live pace over fixtures, under test. */
+export interface ForecastProbe {
+  /** Every fixture's decision, both ways, each from the same history. */
+  readonly cases: Effect.Effect<ReadonlyArray<ForecastCase>>
+  /** The fixtures whose decision is known to move, by name: the list a person judged before the limit tally's learner goes. */
+  readonly judged: ReadonlyArray<string>
+}
+
+/** The fixtures whose decision differs between the two forecasts, by name, in the order given. */
+export const movedOf = (cases: ReadonlyArray<ForecastCase>): ReadonlyArray<string> => cases.flatMap((each) => Option.toArray(Option.map(Option.liftPredicate(each, (found) => found.today !== found.worth), (found) => found.name)))
+
+/**
+ * Before one learner replaces the other, every fresh decision that moves is
+ * known and judged: the two forecasts run over the same fixtures, and the ones
+ * that differ are exactly the judged list. A move nobody judged fails; so does
+ * a judged move that no longer happens.
+ */
+export const forecastLaws = (name: string, make: () => ForecastProbe) => {
+  describe(`${name} keeps the forecast laws`, () => {
+    it.effect("there are fixtures, each named once", () =>
+      Effect.gen(function* () {
+        const names = (yield* make().cases).map((each) => each.name)
+        expect([names.length > 0, new Set(names).size]).toEqual([true, names.length])
+      }))
+
+    it.effect("the fresh decisions that differ between today's forecast and Worth's are exactly the judged ones", () =>
+      Effect.gen(function* () {
+        const probe = make()
+        expect(movedOf(yield* probe.cases)).toEqual([...probe.judged])
+      }))
   })
 }
