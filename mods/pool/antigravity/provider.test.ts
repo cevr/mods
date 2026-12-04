@@ -3,8 +3,9 @@
 // sign-in mark and its peer report. No law reaches Google, a token or the
 // state file on the host.
 import { describe, expect, test } from "bun:test"
+import { it } from "effect-bun-test"
 import { Clock, Effect, Layer, Option, Queue, Schema, Stream } from "effect"
-import { type AccountId, Answer, windowOfKey } from "../provider/domain.ts"
+import { AccountId, Answer, windowOfKey } from "../provider/domain.ts"
 import { gateLaws, type GateProbe, providerLaws, type ProbeWindow, reportLaws, type ReportProbe, signInLaws, T0 } from "../provider/laws.ts"
 import { type PeerReport, PoolProvider } from "../provider/service.ts"
 import { GateDecision } from "./gate.ts"
@@ -41,18 +42,23 @@ interface World {
   carried: Option.Option<Queue.Queue<{ readonly account: AccountId; readonly reading: HostReading }>>
 }
 
-/** A probe of the Antigravity Layer: the provider laws, the gate, the sign-in mark and the peer report, over one fake authority. */
-/** A probe with the authority's own hand on its world: a sign-in it still holds but reads as expired. */
+/** A probe of the Antigravity Layer, with the authority's own hand on its world: a sign-in it still holds but reads as expired. */
 interface Probe extends GateProbe, ReportProbe {
   readonly expire: (account: AccountId, expired: boolean) => Effect.Effect<void>
 }
 
+/** A probe of the Antigravity Layer: the provider laws, the gate, the sign-in mark and the peer report, over one fake authority. */
 const probeOf = (): Probe => {
   const world: World = { signed: [], windows: new Map(), failing: false, expired: new Set(), full: false, carried: Option.none() }
   /** This host's own record, once it has read its accounts. */
   let record: Option.Option<AntigravityReport> = Option.none()
   const carried = Effect.sync(() => Option.getOrThrow(world.carried))
   const report: PeerReport = peerReport({ report: Effect.sync(() => record), status: () => Effect.succeed({ lines: [] }) })
+  /** Why the authority's read of an account fails: its sign-in expired, else the backend unreachable. */
+  const whyOf = (account: AccountId): WireWhy => {
+    if (world.expired.has(account)) return WireWhy.cases.SignInExpired.make({})
+    return WireWhy.cases.RequestFailed.make({ why: "unreachable" })
+  }
   const sourceOf = (account: AccountId): Antigravity.Signed["source"] => ({
     read: () => Effect.succeed({ note: "read", lines: [] }),
     report: Effect.map(
@@ -64,7 +70,7 @@ const probeOf = (): Probe => {
         limits: [],
         ...Option.match(Option.liftPredicate(now, () => !world.failing && !world.expired.has(account)), {
           onNone: () => ({
-            failure: { at: now, why: world.expired.has(account) ? WireWhy.cases.SignInExpired.make({}) : WireWhy.cases.RequestFailed.make({ why: "unreachable" }) },
+            failure: { at: now, why: whyOf(account) },
           }),
           onSome: (at) => ({ reading: { at, host: "law-host", windows: groupWindows(Option.getOrElse(Option.fromUndefinedOr(world.windows.get(account)), () => [])) } }),
         }),
@@ -124,27 +130,20 @@ gateLaws(NAME, probeOf)
 reportLaws(NAME, probeOf)
 
 describe("the Antigravity provider's sign-in mark", () => {
-  const A = "law-account-a" as AccountId
-  const run = <A>(body: (probe: Probe, provider: PoolProvider["Service"]) => Effect.Effect<A>) => {
-    const probe = probeOf()
-    return Effect.runPromise(Effect.provide(Effect.gen(function* () {
-      return yield* body(probe, yield* PoolProvider)
-    }), probe.layer))
-  }
-
-  test("an account the authority still lists but reads as expired is marked, until it reads again", () =>
-    run((probe, provider) =>
+  const A = AccountId.make("law-account-a")
+  const probe = probeOf()
+  it.effect.layer(probe.layer)("an account the authority still lists but reads as expired is marked, until it reads again", () =>
+    PoolProvider.use((provider) =>
       Effect.gen(function* () {
+        const marks = Effect.map(provider.accounts(true), (accounts) => accounts.map((account) => [account.id, account.signIn === true]))
         yield* probe.signIn(A, [])
         yield* probe.expire(A, true)
-        const refused = yield* Effect.flip(provider.usage(A))
-        expect(refused.cause).toBe("signed-out")
-        expect((yield* provider.accounts(true)).map((each) => [each.id, each.signIn === true])).toEqual([[A, true]])
+        expect((yield* Effect.flip(provider.usage(A))).cause).toBe("signed-out")
+        expect(yield* marks).toEqual([[A, true]])
         yield* probe.expire(A, false)
         yield* provider.usage(A)
-        expect((yield* provider.accounts(true)).map((each) => [each.id, each.signIn === true])).toEqual([[A, false]])
-      }),
-    ))
+        expect(yield* marks).toEqual([[A, false]])
+      })))
 })
 
 describe("the Antigravity provider's pane limit line", () => {
