@@ -404,18 +404,26 @@ export const startOf = (rates: ReadonlyArray<FamilyRate>, tokens: Readonly<Recor
 /**
  * How many starts an account's window admits now: a function of where it
  * stands, the pace line (the points it may have used by now) and what one
- * start is worth (`startOf`), and of nothing else. No count is written
- * anywhere: a held window admits none; a paced one as many as fit under the
- * line above the estimate's upper bound; and while a start's worth is not
- * known, one at a time under the line, which is what the first rows are
- * learned from (none would never learn, more has nothing to bound it).
+ * start is worth (`startOf`). A held window admits none; a paced one as many
+ * as fit under the line above the estimate's upper bound. While a start's
+ * worth is not known there is nothing to divide by: under the line it admits
+ * what its provider's data says for that case (`Admission.unrated`, the
+ * owner's ruling q341), and one at a time where the data says nothing or no
+ * provider is given; at or over the line, none. The first rows are learned
+ * from those starts. That number is read here and nowhere else, and it never
+ * reaches the other two cases: a hold stays a hold, and a known worth gives
+ * what fits.
  */
-export const widthOf = (stands: Standing, line: number, start: Option.Option<number>): number =>
+export const widthOf = (stands: Standing, line: number, start: Option.Option<number>, provider: Option.Option<Provider> = Option.none()): number =>
   Match.valueTags(stands, {
     Held: () => 0,
     Paced: ({ high }) =>
       Option.match(start, {
-        onNone: () => Math.min(Math.max(Math.ceil(line - high), 0), 1),
+        onNone: () =>
+          Option.match(Option.liftPredicate(high, (used) => used < line), {
+            onNone: () => 0,
+            onSome: () => Option.getOrElse(Option.flatMap(provider, (data) => Option.fromUndefinedOr(data.admission.unrated)), () => 1),
+          }),
         onSome: (cost) => Math.max(Math.floor((line - high) / cost), 0),
       }),
   })

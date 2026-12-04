@@ -229,7 +229,10 @@ export class Worth extends Context.Service<
      * How many starts the account's window admits at `now`: `widthOf` of where
      * it stands, under the pace line `line` (the points it may have used by
      * now), each start worth `start` (its tokens by family, at the window's
-     * rates' upper bound). A held window admits none. A file at the pool's root
+     * rates' upper bound). A held window admits none. While a start's worth is
+     * not known (`start` is empty, or a family of it has no rate yet), an
+     * account under its line admits what its provider's data says for that
+     * case (`Admission.unrated`), else one at a time. A file at the pool's root
      * asks here: it reads no rate and no count of its own.
      */
     readonly width: (key: UsageKey, now: number, line: number, start: Readonly<Record<string, Tokens>>) => Effect.Effect<number, UsageStoreUnavailable>

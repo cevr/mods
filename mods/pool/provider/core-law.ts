@@ -58,8 +58,13 @@
  * (worth.ts `widthOf`), for every provider, so no source file under CAP_ROOTS
  * (the pool, its root, and the agent that asks the pool to start workers; a
  * provider's own folder included) declares a count of workers, agents or
- * starts as a constant (`capsIn`). A time (`…_MS`) is no count. Exit 0 when
- * none does, 1 with each by file and line.
+ * starts as a constant (`capsIn`). A time (`…_MS`) is no count. One number is
+ * no cap and is told from one by who reads it: `Admission.unrated`, how many
+ * starts an account admits while a start's worth is not known, is a field of a
+ * provider's data that worth.ts `widthOf` alone reads, in the one case that
+ * has nothing to divide by; any other file that reads it would be bounding
+ * starts by a number, so that read is counted as a cap (`unratedReadsIn`).
+ * Exit 0 when none does, 1 with each by file and line.
  */
 import * as BunRuntime from "@effect/platform-bun/BunRuntime"
 import * as BunServices from "@effect/platform-bun/BunServices"
@@ -228,6 +233,7 @@ export const RETIRED: ReadonlyArray<{ readonly what: string; readonly row: strin
   { what: "the pool marks a sign-in (markSignIn): the pool tells the host by one rule (signInTeller)", row: "7b", file: Option.none(), pattern: /\bmarkSignIn\b/ },
   { what: "which spends a window counts is domain.ts countedBy, once: nothing else compares a spend's family with a window's model", row: "WB", file: Option.none(), pattern: /\.family === model\b/ },
   { what: "a provider maps none of its windows to a family itself: its data declares its quota groups (Models.groups) and Worth counts by them", row: "W4", file: Option.none(), pattern: /\bGEMINI_FAMILY\b/ },
+  { what: "a provider that asks widthOf gives it its own data, so its account admits what its data says while a start's worth is not known (q341)", row: "WC", file: Option.some("mods/pool/antigravity/logins.ts"), pattern: /\bwidthOf\([^()]*, startOf\([^()]*\)\)/ },
   { what: "ResetProvider: a reset policy's stored key is ResetKey, and no provider's id", row: "8a", file: Option.none(), pattern: /\bResetProvider\b/ },
   { what: "Side.flags: a sign-in's flags are its `SignIn.flags`", row: "8a", file: Option.some("cmd/pool/host.ts"), pattern: /^\s*readonly flags\?:/ },
   { what: "Side.options: a provider's option schema is the catalog's, under its id", row: "8a", file: Option.some("cmd/pool/host.ts"), pattern: /^\s*readonly options\?:/ },
@@ -264,6 +270,7 @@ export const OWED: ReadonlyArray<{ readonly law: string; readonly row: string; r
   { law: "the shared mark is the OpenCode Go Layer's (sign-in.ts marking)", row: "7a", file: "mods/pool/go/provider.ts", needle: "provider/sign-in.ts" },
   { law: "owner's rule (q339), which no row may undo: a login whose last usage read failed keeps sending on its last reported limits, at any age; Worth never holds it", row: "rule", file: "mods/pool/worth-pace.test.ts", needle: "a login whose last usage read failed sends on its last reported limits as it did, however old its reading" },
   { law: "forecastLaws over the live pace: every fresh decision that moves between today's launch forecast and Worth's is on a judged list, before the limit tally's learner goes", row: "W9", file: "mods/pool/memory/worth-forecast.test.ts", needle: "forecastLaws(" },
+  { law: "owner's ruling (q341): before a start's worth is known an agy login under its line admits four starts, and none on any hold", row: "WC", file: "mods/pool/antigravity/logins.test.ts", needle: "q341: before a start's worth is known a login under its line admits four starts, and none on any hold" },
   { law: "optionLaws over the catalog's option table", row: "8a", file: "mods/pool/provider/catalog.test.ts", needle: "optionLaws(" },
   { law: "one reader of when a Claude limit ends (limit.ts untilOf), read by the auth plugin too", row: "8d", file: "mods/anthropic-auth/quota.ts", needle: "untilOf" },
 ]
@@ -284,6 +291,16 @@ const CAP_NAME = /^\s*(?:export\s+)?const\s+((?:[A-Z0-9]+_)*(?:CAPS?|(?:MAX|LIMI
 /** The count constants a file's text declares, by line: a constant named a cap, or a most of workers, agents, starts or running. */
 export const capsIn = (text: string): ReadonlyArray<Violation> =>
   text.split("\n").flatMap((line, index) => Option.toArray(Option.flatMap(Option.fromNullishOr(CAP_NAME.exec(line)), (found) => Option.fromUndefinedOr(found[1]))).map((name) => ({ line: index + 1, name })))
+
+/** The one file that may read a provider's `admission.unrated`: `widthOf` is there. */
+export const UNRATED_READER = "mods/pool/provider/worth.ts"
+
+const UNRATED_READ = /\.unrated\b/
+const COMMENT = /^\s*(?:\/\/|\/?\*)/
+
+/** The lines of a file, other than `widthOf`'s, that read a provider's `unrated` themselves: each would use the number as a cap. A comment reads nothing. */
+export const unratedReadsIn = (file: string, text: string): ReadonlyArray<Violation> =>
+  text.split("\n").flatMap((line, index) => Option.toArray(Option.liftPredicate({ line: index + 1, name: "reads admission.unrated (widthOf alone may: read elsewhere it is a cap)" }, () => file !== UNRATED_READER && UNRATED_READ.test(line) && !COMMENT.test(line))))
 
 /** Whether the caps rule holds the file: every source file under CAP_ROOTS, a provider's folder included; no test, no fixture, not this file. */
 export const capScope = (file: string): boolean =>
@@ -391,7 +408,7 @@ export const capsProgram = (root: string, args: ReadonlyArray<string>) =>
     const targets = Option.getOrElse(Option.liftPredicate(asked, (paths) => paths.length > 0), (): ReadonlyArray<string> => CAP_ROOTS)
     const present = yield* Effect.filter(targets, (target) => fs.exists(path.join(root, target)))
     const files = Arr.sort(Arr.dedupe((yield* Effect.forEach(present, (target) => filesUnder(root, target))).flat().filter(capScope)), Order.String)
-    const found = (yield* Effect.forEach(files, (file) => Effect.map(fs.readFileString(path.join(root, file)), (text) => capsIn(text).map((violation) => ({ file, ...violation }))))).flat()
+    const found = (yield* Effect.forEach(files, (file) => Effect.map(fs.readFileString(path.join(root, file)), (text) => [...capsIn(text), ...unratedReadsIn(file, text)].map((violation) => ({ file, ...violation }))))).flat()
     for (const each of found) yield* Console.log(`  ${each.file}:${each.line}  ${each.name}`)
     yield* Console.log(`core-law: ${found.length} count constants in ${files.length} files`)
     if (found.length > 0) return yield* new CoreHoldsCap({ count: found.length })

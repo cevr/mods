@@ -48,7 +48,7 @@ export const layer = (providers: ReadonlyArray<Provider>, blind: (provider: Prov
       return Worth.of({
         learned,
         standing: (key, now) => Effect.map(stands(key, now, []), (found) => found.standing),
-        width: (key, now, line, start) => Effect.map(stands(key, now, Object.keys(start)), (found) => widthOf(found.standing, line, startOf(found.rates, start))),
+        width: (key, now, line, start) => Effect.map(stands(key, now, Object.keys(start)), (found) => widthOf(found.standing, line, startOf(found.rates, start), dataOf(key.provider))),
       })
     }),
   )

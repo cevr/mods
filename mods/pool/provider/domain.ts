@@ -235,6 +235,15 @@ export const Admission = Schema.Struct({
   placement: Placement,
   /** The provider has a word of its own on a launch beyond its windows (a cap on running agents, a model's quota group): the pool asks `gate`. */
   gated: Schema.Boolean,
+  /**
+   * How many starts one of its accounts admits at once while what one start is
+   * worth is not known (no rate learned yet) and the account stands under its
+   * pace line; none said: one at a time. The owner's ruling for a provider
+   * (q341: "allows up to 4 before we have the rate"). It is no cap: it bounds
+   * nothing once a start's worth is known, and it opens no hold. worth.ts
+   * `widthOf` is its one reader (core-law.ts `--caps`).
+   */
+  unrated: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
 })
 export type Admission = typeof Admission.Type
 

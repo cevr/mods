@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test"
 import * as BunServices from "@effect/platform-bun/BunServices"
 import { Effect, Exit, FileSystem, Option, Path } from "effect"
 import { it } from "effect-bun-test"
-import { CATALOG, capScope, capsIn, capsProgram, fenced, fenceFlaws, HOSTS, importFlaws, importsOf, inScope, namesIn, OUTSIDE, OWED, owedIn, owedProgram, program, RETIRED, retiredIn, retiredProgram, ROOT_IMPORTS, ruled, violationsOf } from "./core-law.ts"
+import { CATALOG, capScope, capsIn, capsProgram, UNRATED_READER, unratedReadsIn, fenced, fenceFlaws, HOSTS, importFlaws, importsOf, inScope, namesIn, OUTSIDE, OWED, owedIn, owedProgram, program, RETIRED, retiredIn, retiredProgram, ROOT_IMPORTS, ruled, violationsOf } from "./core-law.ts"
 
 describe("the core law's reader", () => {
   test("finds a provider, a product or a model family in any case or joint", () => {
@@ -93,6 +93,30 @@ describe("nothing writes how many may run", () => {
     expect(capsIn("export const CAP_RECHECK_MS = 120_000\nexport const BACKOFF_CAP_MS = 60\nexport const ModelCap = Schema.Struct({})\nconst cap = options.cap\nconst CAPACITY = 1\nconst ESCAPE = 2\n// const CAP = 4 was here")).toEqual([])
   })
 
+  test("the number an account admits before a start's worth is known is told from a cap by who reads it: widthOf's file alone; data that declares it and a comment that names it read nothing", () => {
+    const read = "const room = PROVIDER.admission.unrated - running"
+    expect(unratedReadsIn("mods/acp-agent/admission.ts", read).map((each) => each.line)).toEqual([1])
+    expect(unratedReadsIn("mods/pool/antigravity/gate.ts", `// its data says admission.unrated\n * \`Admission.unrated\`\n${read}`).map((each) => each.line)).toEqual([3])
+    expect(unratedReadsIn("mods/pool/antigravity/data.ts", 'admission: { placement: "client", gated: true, unrated: 4 },\nconst unrated = families.filter(none)')).toEqual([])
+    expect([UNRATED_READER, unratedReadsIn(UNRATED_READER, read)]).toEqual(["mods/pool/provider/worth.ts", []])
+    expect(retiredIn("mods/pool/antigravity/logins.ts", "const width = widthOf(kept, line, startOf(rates, start))\nconst width = widthOf(kept, line, startOf(rates, start), Option.some(PROVIDER))").map((each) => [each.line, each.row])).toEqual([[1, "WC"]])
+    expect(OWED.filter((each) => each.row === "WC").map((each) => each.file)).toEqual(["mods/pool/antigravity/logins.test.ts"])
+  })
+
+  it.effect("--caps fails on a tree where a file other than widthOf's reads that number, and passes when it asks widthOf", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const root = yield* fs.makeTempDirectoryScoped()
+      const write = (file: string, text: string) => Effect.andThen(fs.makeDirectory(path.dirname(path.join(root, file)), { recursive: true }), fs.writeFileString(path.join(root, file), text))
+      yield* write(UNRATED_READER, "export const widthOf = (data: Data) => data.admission.unrated\n")
+      yield* write("mods/acp-agent/admission.ts", "export const admitted = (data: Data, running: number) => running < data.admission.unrated\n")
+      const red = yield* Effect.exit(capsProgram(root, ["--caps"]))
+      yield* write("mods/acp-agent/admission.ts", "export const admitted = (width: number, running: number) => running < width\n")
+      const green = yield* Effect.exit(capsProgram(root, ["--caps"]))
+      expect([red, green].map(Exit.isSuccess)).toEqual([false, true])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer)))
+
   test("holds the pool, its root and the agent that starts workers, a provider's folder too: no test, no fixture", () => {
     expect(["mods/pool/pace.ts", "mods/pool/antigravity/gate.ts", "cmd/pool/server.ts", "mods/acp-agent/admission.ts", "mods/acp-agent/process/cli.ts"].map(capScope)).toEqual([true, true, true, true, true])
     expect(["mods/acp-agent/admission.test.ts", "mods/pool/provider/core-law.ts", "mods/queue/model.ts", "cmd/pool/fixtures/usage.ts", "mods/pool/provider/laws.ts"].filter(capScope)).toEqual([])
@@ -159,7 +183,7 @@ describe("the import fence", () => {
 
 describe("what the core still holds of the time before the seam", () => {
   test("each is found where it stands, with the row that removes it; the same word elsewhere is none", () => {
-    expect(RETIRED.map((each) => each.row)).toEqual(["7b", "WB", "W4", "8a", "8a", "8a", "9a", "9a", "9a", "9a", "9b", "9b"])
+    expect(RETIRED.map((each) => each.row)).toEqual(["7b", "WB", "W4", "WC", "8a", "8a", "8a", "9a", "9a", "9a", "9a", "9b", "9b"])
     expect(retiredIn("mods/pool/service.ts", "    readonly sources: (pool: PoolId) => Effect\n    readonly refreshes: (pool: PoolId) => Effect\n    readonly markSignIn: (id: string) => Effect").map((each) => [each.line, each.row])).toEqual([[3, "7b"]])
     expect(retiredIn("mods/pool/provider/service.ts", "  readonly sources: Effect.Effect<ReadonlyArray<SourceStatus>>\n  readonly refreshes: Effect.Effect<ReadonlyArray<StoreRefreshes>>")).toEqual([])
     expect(retiredIn("mods/pool/lease.ts", "  provider: ResetProvider,\n  key: ResetKey,").map((each) => each.line)).toEqual([1])

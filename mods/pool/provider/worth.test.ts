@@ -222,6 +222,37 @@ describe("how many starts a window admits", () => {
   })
 })
 
+describe("how many starts a window admits before a start's worth is known (the owner's ruling q341)", () => {
+  const line = 60
+  const cost = Option.some(4)
+  const four: Option.Option<Provider> = Option.some({ ...WORTH_PROVIDER, admission: { ...WORTH_PROVIDER.admission, unrated: 4 } })
+  const here = paced({})
+
+  test("under its line, what its provider's data says for that case: four where it says four, one where it says nothing or no provider is given; at or over the line, none", () => {
+    expect([10, 59.5, 60, 99, 100].map((high) => widthOf({ ...here, high }, line, Option.none(), four))).toEqual([4, 4, 0, 0, 0])
+    expect([10, 59.5, 60, 99, 100].map((high) => widthOf({ ...here, high }, line, Option.none(), Option.some(WORTH_PROVIDER)))).toEqual([1, 1, 0, 0, 0])
+    expect([10, 59.5, 60, 99, 100].map((high) => widthOf({ ...here, high }, line, Option.none()))).toEqual([1, 1, 0, 0, 0])
+    expect(widthOf({ ...here, high: 100 }, 100, Option.none(), four)).toBe(0)
+  })
+
+  test("the room it leaves is that less what runs: with three running one more, with four none, never fewer than none", () => {
+    const width = widthOf({ ...here, high: 10 }, line, Option.none(), four)
+    expect([0, 3, 4, 7].map((running) => Math.max(width - running, 0))).toEqual([4, 1, 0, 0])
+  })
+
+  test("it opens no hold: a window never read, stale, or sent on with no rate admits none, whatever the data says and whether a start's worth is known or not", () => {
+    const holds = [stands({ last: Option.none() }), stands({ now: exact.now + PERIOD }), stands({ rates: [] })]
+    expect(holds.map((each) => Option.getOrElse(Option.map(Option.liftPredicate(each, (found) => found._tag === "Held"), (found) => found.why), () => "paced"))).toEqual(["unread", "stale", "no-rate"])
+    expect(holds.flatMap((each) => [widthOf(each, 100, Option.none(), four), widthOf(each, 100, cost, four)])).toEqual([0, 0, 0, 0, 0, 0])
+  })
+
+  test("it bounds nothing once a start's worth is known: what fits, the same with and without it", () => {
+    const fits = [0, 10, 44, 59, 60, 99].map((high) => widthOf({ ...here, high }, line, cost))
+    expect([0, 10, 44, 59, 60, 99].map((high) => widthOf({ ...here, high }, line, cost, four))).toEqual(fits)
+    expect(fits).toEqual([15, 12, 4, 0, 0, 0])
+  })
+})
+
 describe("a stored message as a spend", () => {
   const three: Provider = { ...WORTH_PROVIDER, models: { family: { pattern: "^law-([a-z]+)", capital: false }, prices: {}, kinds: ["input", "cacheRead", "output"] } }
   const message = at(exact.messages, 0)

@@ -456,6 +456,8 @@ export const signInCarryLaws = (name: string, make: () => Effect.Effect<CarryPro
 export const STORED = {
   /** The fleet report's fields, in their order: what a host tells its other hosts and keeps of each. A new one is optional and added here by the planner; none is renamed or dropped. */
   reportKeys: ["host", "at", "starts", "launchProtocol", "busy", "readings", "plans", "limits", "spends", "antigravity"],
+  /** The providers whose accounts admit more than one start at once while a start's worth is not known, each with its number (`Admission.unrated`): the owner's rulings alone (q341). Every other provider admits one, as it did. */
+  unrated: [["antigravity", 4]],
   /** `ResetCredit.kind` in stored readings, `Reset.kind` and `Claim.kind` in the resets state, a push's `kinds`; with what a person reads for each, and the order a person is told them in. */
   kinds: [
     { kind: "session", label: "5-hour reset", notice: "5h reset" },
@@ -625,6 +627,12 @@ export const storedLaws = (name: string, make: () => Catalog) => {
       Effect.sync(() => {
         expect(STORED.records.map((record) => printed(Schema.encodeSync(Stored)(Schema.decodeUnknownSync(Stored)(record))))).toEqual(STORED.records.map((record) => printed(Object.fromEntries(Object.entries(record).filter(([field]) => field === "provider" || field === "kind" || field === "kinds")))))
         expect(STORED.records.flatMap((record) => Object.entries(record)).filter(([field]) => field === "kind").map(([, kind]) => Arr.some(resetKinds(make().providers), (each) => each.kind === kind))).toEqual([true, true])
+      }))
+
+    it.effect("no provider admits more than one start before a rate is known but those the owner ruled for, each by his number", () =>
+      Effect.sync(() => {
+        const said = make().providers.flatMap((provider) => Option.toArray(Option.map(Option.fromUndefinedOr(provider.admission.unrated), (count) => `${provider.id}: ${count}`)))
+        expect(said.filter((each) => !STORED.unrated.map(([id, count]) => `${id}: ${count}`).includes(each))).toEqual([])
       }))
 
     it.effect("the fleet report holds the fields it did, in their order", () =>
@@ -1141,6 +1149,31 @@ export const worthLaws = (name: string, make: WorthProbe) => {
         expect(yield* countedOf(grouped, ["Big", "big-old", "Small"])).toEqual(["Big", "big-old"])
         expect(yield* countedOf(grouped, ["Small"])).toEqual([])
         expect(yield* countedOf(named, ["Big", "BIG", "big-old", "Small"])).toEqual(["Big"])
+      })
+    })
+
+    it.effect("while what a start is worth is not known, an account under its line admits as many starts as its provider's data says for that case and one where it says nothing; none at its line or on a hold; and a known worth gives what fits, whatever the data says", () => {
+      const widths = (provider: Provider) =>
+        Effect.provide(
+          Effect.gen(function* () {
+            yield* UsageStore.use((usage) => usage.record(exact.readings))
+            yield* SpendStore.use((spends) => spends.record([...exact.spends, exact.tail]))
+            const worth = yield* Worth
+            const key = { provider: P1, account: A, window: WORTH_WINDOW }
+            const lines = [exact.meter + 10.5, exact.meter + 1.5, exact.meter - 5]
+            return {
+              unknown: yield* Effect.forEach(lines, (line) => worth.width(key, exact.now, line, {})),
+              unrated: yield* Effect.forEach(lines, (line) => worth.width(key, exact.now, line, { "law-family-with-no-rate": tokens(1) })),
+              held: [yield* worth.width({ ...key, account: B }, exact.now, 100, {}), yield* worth.width(key, exact.now + 3 * HOUR, 100, {})],
+              known: yield* Effect.forEach(lines, (line) => worth.width(key, exact.now, line, { [WORTH_FAMILY]: tokens(40_000_000) })),
+            }
+          }),
+          make([provider]),
+        )
+      return Effect.gen(function* () {
+        const four = yield* widths({ ...WORTH_PROVIDER, admission: { ...WORTH_PROVIDER.admission, unrated: 4 } })
+        expect(four).toEqual({ unknown: [4, 4, 0], unrated: [4, 4, 0], held: [0, 0], known: [5, 0, 0] })
+        expect(yield* widths(WORTH_PROVIDER)).toEqual({ ...four, unknown: [1, 1, 0], unrated: [1, 1, 0] })
       })
     })
 
