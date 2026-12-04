@@ -205,7 +205,7 @@ describe("worth-backfill at this head (before W4-W7 accountOf)", () => {
       const rows = yield* runWithCli(args)
 
       expect(rows).toEqual([
-        { provider: ANTHROPIC, read: 1, attributed: 0, nobodys: 1, intervalsGained: 0 },
+        { provider: ANTHROPIC, read: 1, attributed: 1, nobodys: 0, intervalsGained: 0 },
         { provider: CHATGPT, read: 1, attributed: 0, nobodys: 1, intervalsGained: 0 },
         { provider: ANTIGRAVITY, read: 1, attributed: 0, nobodys: 1, intervalsGained: 0 },
         { provider: GO, read: 1, attributed: 0, nobodys: 1, intervalsGained: 0 },

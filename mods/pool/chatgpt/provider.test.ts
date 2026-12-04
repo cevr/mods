@@ -11,6 +11,7 @@ import { unreadAnswer, UsageUnread } from "../quota.ts"
 import { AccountId, Answer, type Provider } from "../provider/domain.ts"
 import { type ProbeWindow, providerLaws, type RefusingProbe, signInLaws, signInLimitLaws, T0 } from "../provider/laws.ts"
 import { PoolProvider } from "../provider/service.ts"
+import { spendOf, type StoredMessage } from "../provider/worth.ts"
 import { type PublishedReading, Quota } from "../service.ts"
 import * as ChatGPT from "./provider.ts"
 
@@ -199,5 +200,37 @@ describe("ChatGPT's sign-in mark and reset credits", () => {
         const claim = yield* provider.claim({ account: A, creditID: "credit-1", requestID: "law-request-reset" })
         expect(claim.outcome).toBe("reset")
         expect((yield* provider.usage(A)).resets).toBeUndefined()
+      })))
+})
+
+describe("ChatGPT's backfill accountOf", () => {
+  const backfill = probe()
+  it.effect.layer(backfill.layer)("accountOf attributes a stored ChatGPT message by its recorded login and leaves an untold or empty one as nobody's", () =>
+    PoolProvider.use((provider) =>
+      Effect.sync(() => {
+        const accountOf = (message: StoredMessage) => Option.flatMap(Option.fromUndefinedOr(provider.accountOf), (fn) => fn(message))
+        const base: StoredMessage = {
+          id: "msg-chatgpt-1",
+          at: T0,
+          integration: "openai",
+          model: "gpt-6.1-sol",
+          tokens: { input: 400, cacheWrite: 999, cacheRead: 800, output: 100 },
+          login: Option.some(A),
+        }
+        expect(Option.isSome(Option.fromUndefinedOr(provider.accountOf))).toBe(true)
+        expect(accountOf(base)).toEqual(Option.some(A))
+        expect(accountOf({ ...base, login: Option.none() })).toEqual(Option.none())
+        expect(accountOf({ ...base, login: Option.some("") })).toEqual(Option.none())
+        expect(spendOf([provider.provider], provider.provider, accountOf, base)).toEqual(
+          Option.some({
+            id: "msg-chatgpt-1",
+            provider: provider.provider.id,
+            account: A,
+            family: "sol",
+            at: T0,
+            tokens: { input: 400, cacheWrite: 0, cacheRead: 800, output: 100 },
+          }),
+        )
+        expect(spendOf([provider.provider], provider.provider, accountOf, { ...base, login: Option.none() })).toEqual(Option.none())
       })))
 })

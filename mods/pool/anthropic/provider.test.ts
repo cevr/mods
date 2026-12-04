@@ -2,13 +2,16 @@
 // of its own: the pool's logins and quota RPC held in memory, and the usages
 // its answers carry. No test reaches a real login.
 import { describe, expect, test } from "bun:test"
+import { it } from "effect-bun-test"
 import { Clock, Effect, Layer, Option, Queue, Result } from "effect"
 import { PoolId } from "../account-pool.ts"
 import * as MemoryLogins from "../memory/logins.ts"
 import * as MemoryQuota from "../memory/quota.ts"
 import type { Connection } from "../opencode/logins.ts"
-import { Answer, NO_RESETS } from "../provider/domain.ts"
+import { AccountId, Answer, NO_RESETS } from "../provider/domain.ts"
 import { providerLaws, type ProbeWindow, type RefusingProbe, signInLaws, signInLimitLaws, T0 } from "../provider/laws.ts"
+import { PoolProvider } from "../provider/service.ts"
+import { spendOf, type StoredMessage } from "../provider/worth.ts"
 import type { PublishedReading } from "../service.ts"
 import { type QuotaReading, unread, type UsageRead } from "../quota.ts"
 import { layer, limitOf, provider } from "./provider.ts"
@@ -129,4 +132,36 @@ describe("limitOf", () => {
     const model = limitOf(Answer.Http({ ...refused, header: header({ "retry-after": "20" }) }), 1_000)
     expect(Option.map(model, (limit) => [limit.kind, limit.scope, limit.model, limit.until])).toEqual(Option.some(["rate-limit", "model", "claude-opus-5-5", 21_000]))
   })
+})
+
+describe("accountOf", () => {
+  const message: StoredMessage = {
+    id: "msg-anth-1",
+    at: T0,
+    integration: "anthropic",
+    model: "claude-opus-5-5",
+    tokens: { input: 100, cacheWrite: 20, cacheRead: 200, output: 60 },
+    login: Option.some("cred-a"),
+  }
+
+  it.effect.layer(probeOf().layer)("names the message's login when recorded, and nobody when absent or blank", () =>
+    Effect.gen(function* () {
+      const service = yield* PoolProvider
+      const accountOf = Option.getOrThrow(Option.fromUndefinedOr(service.accountOf))
+      expect(accountOf(message)).toEqual(Option.some(AccountId.make("cred-a")))
+      expect(accountOf({ ...message, login: Option.none() })).toEqual(Option.none())
+      expect(accountOf({ ...message, login: Option.some("") })).toEqual(Option.none())
+      expect(spendOf([service.provider], service.provider, accountOf, message)).toEqual(
+        Option.some({
+          id: "msg-anth-1",
+          provider: service.provider.id,
+          account: AccountId.make("cred-a"),
+          family: "Opus",
+          at: T0,
+          tokens: { input: 100, cacheWrite: 20, cacheRead: 200, output: 60 },
+        }),
+      )
+      expect(spendOf([service.provider], service.provider, accountOf, { ...message, login: Option.none() })).toEqual(Option.none())
+    }),
+  )
 })

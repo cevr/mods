@@ -55,6 +55,11 @@ export interface Knobs {
   readonly retentionTrees?: number
   /** The pool paces `opencode-go` on the OpenCode Go usage endpoint at this URL (`Server.go.url`); absent, it paces nothing. */
   readonly goUsage?: string
+  /**
+   * The pool paces `openai` on the ChatGPT usage endpoint at this URL (a scenario's own `tests/fake-chatgpt.ts`), its
+   * logins pooled; absent, it paces no OpenAI login.
+   */
+  readonly chatgptUsage?: string
 }
 
 /** A binary path with nothing at it: the ledger a `missing` start gives its plugins. */
@@ -229,13 +234,20 @@ const overrides = (name: string, places: Places, knobs: Knobs, tree: string, bun
     ),
     // The scratch has no Claude login: `anthropic` here is the scripted model (`SIM_OPUS`), placed unpooled.
     // With `goUsage`, `opencode-go` is paced on the fake OpenCode Go endpoint (Server.go), never on opencode.ai.
-    Match.when("pool", () => ({
-      providers: {},
-      ...Option.match(Option.fromUndefinedOr(knobs.goUsage), {
-        onNone: () => ({}),
-        onSome: (url) => ({ paced: { "opencode-go": "opencode-go" }, usageURLs: { "opencode-go": url }, resets: false }),
-      }),
-    })),
+    // With `chatgptUsage`, `openai` is paced on a scenario's fake ChatGPT endpoint, never on chatgpt.com.
+    Match.when("pool", () => {
+      const paced = [
+        ...Option.toArray(Option.map(Option.fromUndefinedOr(knobs.goUsage), (url) => ["opencode-go", url] as const)),
+        ...Option.toArray(Option.map(Option.fromUndefinedOr(knobs.chatgptUsage), (url) => ["openai", url] as const)),
+      ]
+      return {
+        providers: {},
+        ...Bool.match(paced.length === 0, {
+          onTrue: () => ({}),
+          onFalse: () => ({ paced: Object.fromEntries(paced.map(([pool]) => [pool, pool])), usageURLs: Object.fromEntries(paced), resets: false }),
+        }),
+      }
+    }),
     Match.orElse(() => ({})),
   )
 
