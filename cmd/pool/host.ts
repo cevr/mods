@@ -4,7 +4,7 @@
 // line and terminal. The root reads one list of host sides (hosts.ts) and names
 // no provider; each provider's folder under cmd/pool holds its own.
 import type { Plugin } from "@opencode/plugin/effect"
-import type { Context, Effect, Option, Schema, Scope } from "effect"
+import type { Context, Effect, Option, Scope } from "effect"
 import type { PoolId } from "@dotfiles/opencode-pool/account-pool"
 import type { FleetState } from "@dotfiles/opencode-pool/fleet"
 import type { Host, PeerReport } from "@dotfiles/opencode-pool/provider/service"
@@ -136,8 +136,4 @@ export interface Side<Root, Store, Reach, R = never> extends Host<Ctx, ToolSpec,
   readonly stores?: Stores<Store, Reach>
   /** How far its refusal of a request reaches, from the response's status and headers. */
   readonly refusalScope?: (status: number, header: (name: string) => Option.Option<string>) => RefusalScope
-  /** Its sign-in's flags. */
-  readonly flags?: Flags
-  /** The plugin's options of its own, decoded on their own: a malformed one stops the plugin. */
-  readonly options?: Schema.Codec<unknown, unknown>
 }

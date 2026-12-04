@@ -32,7 +32,7 @@ export interface Args {
 
 /** Every provider's sign-in flags, in the list's order. */
 const FLAGS = HOSTS.flatMap((side): ReadonlyArray<Flags> => {
-  if ("flags" in side) return [side.flags]
+  if ("signIn" in side && "flags" in side.signIn) return Option.toArray(Option.fromUndefinedOr(side.signIn.flags))
   return []
 })
 

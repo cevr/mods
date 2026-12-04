@@ -140,10 +140,6 @@ export const SETTLE_MS = 5 * MINUTE
  */
 export const OBSERVE_MS = 30 * MINUTE
 
-/** The name a provider's resets are stored under: its policy's `key` (domain `ResetKey`), never a pool's. */
-export const ResetProvider = ResetKey
-export type ResetProvider = typeof ResetProvider.Type
-
 /**
  * A start the pace held: when, and the session that made the call, if the
  * pace was told. `hard`: held for lack of quota, not by the spend-evenly
@@ -541,11 +537,11 @@ export const buysOf = (gives: ReadonlyArray<Giveback>): string =>
  * again (a retry, a restart) has the same request id. The period is named
  * by `periodOf`, so a second's jitter of its end keeps the key.
  */
-export const expiringKey = (provider: ResetProvider, credentialID: string, window: string, resetAt: number) =>
+export const expiringKey = (provider: ResetKey, credentialID: string, window: string, resetAt: number) =>
   `${provider}-expiring:${credentialID}:${window}:${periodOf(resetAt)}`
 
 /** Every key a record of that claim may be under (`periodsNear`), `expiringKey`'s first. */
-const expiringKeys = (provider: ResetProvider, credentialID: string, window: string, resetAt: number): Arr.NonEmptyReadonlyArray<string> =>
+const expiringKeys = (provider: ResetKey, credentialID: string, window: string, resetAt: number): Arr.NonEmptyReadonlyArray<string> =>
   Arr.map(periodsNear(resetAt), (period) => `${provider}-expiring:${credentialID}:${window}:${period}`)
 
 /** FNV-1a, 32 bits, as 8 hex digits. */
@@ -588,7 +584,7 @@ export const grantsOf = (account: Pick<AccountStatus, "reading">): ReadonlyArray
  * decided with (`Reset.requestID`). The period is named by `periodOf`, so a
  * second's jitter of its end keeps the id on every host.
  */
-export const claimRequestID = (provider: ResetProvider, account: AccountStatus, credit: ResetCredit, now: number): string => {
+export const claimRequestID = (provider: ResetKey, account: AccountStatus, credit: ResetCredit, now: number): string => {
   const claim = requestOf(provider, account, credit, now)
   return claim.id(periodOf(claim.end))
 }
@@ -597,13 +593,13 @@ export const claimRequestID = (provider: ResetProvider, account: AccountStatus, 
  * Every request id that claim may have been decided with (`periodsNear`),
  * `claimRequestID`'s first: a record or a claim made under any of them is this claim.
  */
-const claimRequestIDs = (provider: ResetProvider, account: AccountStatus, credit: ResetCredit, now: number): Arr.NonEmptyReadonlyArray<string> => {
+const claimRequestIDs = (provider: ResetKey, account: AccountStatus, credit: ResetCredit, now: number): Arr.NonEmptyReadonlyArray<string> => {
   const claim = requestOf(provider, account, credit, now)
   return Arr.map(periodsNear(claim.end), claim.id)
 }
 
 /** What a claim's request id is made of (`claimRequestID`): the end of the period it serves, and its id for a name of that period. */
-const requestOf = (provider: ResetProvider, account: AccountStatus, credit: ResetCredit, now: number) => {
+const requestOf = (provider: ResetKey, account: AccountStatus, credit: ResetCredit, now: number) => {
   const kind = kindOf(provider, credit)
   const windowOf = (name: string) => account.reading?.windows.find((window) => window.name === name && accountWide(window))?.resetAt
   const period = Option.fromUndefinedOr((kind === "session" ? windowOf("5h") : clearsAll(provider) ? spentUntil(account, now) : undefined) ?? windowOf("7d"))
@@ -624,7 +620,7 @@ export const spanOf = (ms: number) => (ms >= DAY ? `${(ms / DAY).toFixed(1)} day
 /** One pool as the review reads it: whose resets it holds, its accounts now, and each account's label. */
 export interface PoolView {
   readonly id: string
-  readonly provider: ResetProvider
+  readonly provider: ResetKey
   readonly accounts: ReadonlyArray<AccountStatus>
   readonly labels: Readonly<Record<string, string>>
   /** Points of the weekly window per point of a model's own week, by that window's name (`7d:<model>`); `weeklyRatios`. */
@@ -850,7 +846,7 @@ export type Event = WaitNoted | ClaimDue | ClaimWeighed | ClaimSettled | ClaimUn
  * login names no account here, every claim of the provider. Never another
  * host's time: clocks differ. None when there is none.
  */
-export const claimOut = (state: ResetsState, provider: ResetProvider, now: number, credentialID?: string): string | undefined => {
+export const claimOut = (state: ResetsState, provider: ResetKey, now: number, credentialID?: string): string | undefined => {
   const out = Object.values(state.resets).find(
     (reset) =>
       reset.provider === provider &&
@@ -1534,7 +1530,7 @@ const plannedCapacity = (
  * once another claim on the account was made, a lower week can no longer be
  * told apart from that one's.
  */
-export const awaitingObservation = (claims: ReadonlyArray<Claim>, provider: ResetProvider, credentialID: string, now: number): Option.Option<Claim> =>
+export const awaitingObservation = (claims: ReadonlyArray<Claim>, provider: ResetKey, credentialID: string, now: number): Option.Option<Claim> =>
   Arr.findLast(claims, (claim) => claim.provider === provider && claim.credentialID === credentialID).pipe(Option.filter((claim) => pending(claim, now)))
 
 /** Whether a claim still waits for its recovery to show (`awaitingObservation`), as the newest on its account. */
@@ -1578,7 +1574,7 @@ const awaitingOn = (state: ResetsState, credentialID: string, now: number): bool
  * earlier one, so the two never both hold past the room; when both read both,
  * both are withdrawn and their requests held.
  */
-export const reservationHolds = (state: ResetsState, provider: ResetProvider, account: AccountStatus, now: number, id: string): boolean =>
+export const reservationHolds = (state: ResetsState, provider: ResetKey, account: AccountStatus, now: number, id: string): boolean =>
   (state.spends ?? []).some((spend) => spend.id === id) &&
   Option.exists(roomLeft(account, now, pacePlans(provider, [account], state.claims, now, state.spends, false, state.resets)[account.credentialID]), (room) => room >= -1e-9)
 

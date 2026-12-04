@@ -162,7 +162,7 @@ import * as QuotaLive from "@dotfiles/opencode-pool/opencode/quota"
 import * as ResetsStoreLive from "@dotfiles/opencode-pool/opencode/resets"
 import * as Records from "@dotfiles/opencode-pool/opencode/records"
 import { quotaProtocol, type QuotaReading, rateLimitHeaderNames, type RefusalScope } from "@dotfiles/opencode-pool/quota"
-import { ResetProvider } from "@dotfiles/opencode-pool/resets"
+import { OPTION_FIELDS } from "@dotfiles/opencode-pool/provider/catalog"
 import { LeaseMessage } from "@dotfiles/opencode-pool/lease"
 import type { Tokens } from "@dotfiles/opencode-pool/limits"
 import * as LimitsLive from "@dotfiles/opencode-pool/opencode/limits"
@@ -246,8 +246,8 @@ export const Options = Schema.Struct({
 })
 export type Options = typeof Options.Type
 
-/** Each provider's own options, under its id, as its host side decodes them (its `options`). */
-const hostOptions = () => Schema.Struct(Object.fromEntries(SIDES.options))
+/** Each provider's own options, under its id, as the catalog's option table defines them. */
+const hostOptions = () => Schema.Struct(OPTION_FIELDS)
 
 const SEND_HOLD_PREFIX = "held-send/"
 /** A refusal's body as the provider's error envelope writes it, read for its error type alone. */
@@ -373,15 +373,13 @@ const readRefusedToken = Schema.decodeUnknownOption(RefusedToken)
 const sidesOf = () => {
   const meters: Array<{ readonly id: string; readonly meter: Meter }> = []
   const scopes: Array<{ readonly id: string; readonly scope: (status: number, header: (name: string) => Option.Option<string>) => RefusalScope }> = []
-  const options: Array<readonly [string, Schema.Codec<unknown, unknown, never, never>]> = []
   const stores: Array<{ readonly stores: Stores<StoreSource, StoreReach>; readonly integration: string }> = []
   for (const side of HOSTS) {
     if ("stores" in side) stores.push({ stores: side.stores, integration: side.provider.integrations[0] })
     if ("meter" in side) meters.push({ id: side.provider.id, meter: side.meter })
     if ("refusalScope" in side) scopes.push({ id: side.provider.id, scope: side.refusalScope })
-    if ("options" in side) options.push([side.provider.id, side.options])
   }
-  return { meters, scopes, options, stores }
+  return { meters, scopes, stores }
 }
 const SIDES = sidesOf()
 /** The meters of the host sides that have one. */
@@ -717,8 +715,9 @@ export const make = <R = never,>(
       }
       // What each host side runs while the plugin runs (its peer report, tools, rows), from its own options and the fleet.
       const started = new Map<string, Started>()
+      const ownOptions = new Map<string, unknown>(Object.entries(own))
       for (const side of HOSTS)
-        if ("start" in side) started.set(side.provider.id, yield* side.start({ plugin: ctx, option: own[side.provider.id], fleet, root }))
+        if ("start" in side) started.set(side.provider.id, yield* side.start({ plugin: ctx, option: ownOptions.get(side.provider.id), fleet, root }))
       const startedOf = (id: string): Started => Option.getOrElse(Option.fromUndefinedOr(started.get(id)), () => ({}))
       const routeTracking = (integration: string, input: Model.PlaceInput) => Effect.gen(function* () {
         const login = yield* loginOf(integration)
@@ -1101,7 +1100,7 @@ export const make = <R = never,>(
                 startCost: options.fleet.startCost,
                 pollMs: options.fleet.pollSeconds * 1000,
               },
-              resets: Schema.decodeUnknownSync(Schema.Record(Schema.String, ResetProvider))(resetsOf(options)),
+              resets: resetsOf(options),
               autoClaims: autoClaimsOf(options),
               ...(options.unitCost === undefined ? {} : { unitCost: options.unitCost }),
             }).pipe(
