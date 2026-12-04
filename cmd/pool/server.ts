@@ -138,7 +138,7 @@ import { Array as Arr, Cause, Clock, Context, DateTime, Deferred, Duration, Effe
 import { type AccountsHeld, heldMessage, PoolId } from "@dotfiles/opencode-pool/account-pool"
 import * as HoldWake from "@dotfiles/opencode-pool/hold-wake"
 import { type HoldReason, type Pace, RequestHeld, requestHeldMessage, storeHeld, nextRetryAt } from "@dotfiles/opencode-pool/pace"
-import { deferRoute, HeldSend, refuseSend, type SendHold, sendHoldMessage, signInHold, stepIDOf, untilAdmitted, waitsInHook } from "@dotfiles/opencode-pool/refuse"
+import { compactionRetry, deferRoute, HeldSend, refuseSend, type SendHold, sendHoldMessage, signInHold, stepIDOf, untilAdmitted, waitsInHook } from "@dotfiles/opencode-pool/refuse"
 import { HANDOFF_HEADER, HOLD_STORE_RETRY_MS, Handoff, HandoffInput, sentPlacementOf } from "@dotfiles/opencode-pool/handoff"
 import { CACHE_LIFE_MS, ttlMs, ttlOf } from "@dotfiles/opencode-pool/accounts"
 import { OUTAGE_AFTER_MS } from "@dotfiles/opencode-pool/alerts"
@@ -596,6 +596,8 @@ const questionsHost = (ctx: Plugin.Context): OwnerLive.Host => {
 
 /** How many started steps' models are held at most until their steps end. */
 const STEP_MODELS = 1_000
+/** The most sessions whose newest retried request's kind is kept, the oldest forgotten first. */
+const REQUEST_KINDS = 1_000
 
 /** The events that end a session's execution: the session goes idle on each, but an interruption for a shutdown. */
 const EXECUTION_ENDED = ["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"] as const
@@ -1232,31 +1234,48 @@ export const make = <R = never,>(
         )
       // What a held request does in its hook. A primary on a host that holds it on its Step goes on to the send, its
       // proposal left without a login: the handoff asks the pool afresh there and the host holds the Step on its
-      // answer. A compaction or a generation waits out the hold here and asks again (`waitsInHook`). A primary on a host
+      // answer. A compaction or a generation waits out the hold here and asks again (`waitsInHook`; a compaction only
+      // briefly, `waitsFor`). A primary on a host
       // with no Step, and a title, end on the pool's words, as before.
-      const onHeld = (event: { readonly kind: string; readonly headers: Record<string, string> }, refuse: Effect.Effect<never>, retryAt: number): Effect.Effect<Option.Option<number>> => {
-        if (waitsInHook(event.kind)) return Effect.succeed(Option.some(retryAt))
+      const onHeld = (event: { readonly kind: string; readonly headers: Record<string, string> }, refuse: Effect.Effect<never>, hold: SendHold): Effect.Effect<Option.Option<SendHold>> => {
+        if (waitsInHook(event.kind)) return Effect.succeed(Option.some(hold))
         if (event.kind !== "primary" || !canDeferPrimary) return refuse
         return Effect.sync(() => {
           delete event.headers[CREDENTIAL_HEADER]
           event.headers[HANDOFF_HEADER] = "1"
-          return Option.none<number>()
+          return Option.none<SendHold>()
         })
       }
+      // The kind of each session's newest request the host retries (a primary's or a compaction's; a title or a
+      // generation never reaches the `retry` hook and could run beside one): the hook names none, and a compaction's
+      // retry is decided on the login it went out on, not the session's turn's.
+      const requestKinds = (() => {
+        const kinds = new Map<string, Model.PlaceInput["kind"]>()
+        return {
+          note: (sessionID: string, kind: Model.PlaceInput["kind"]) => {
+            if (kind !== "primary" && kind !== "compaction") return
+            kinds.delete(sessionID)
+            if (kinds.size >= REQUEST_KINDS) kinds.delete(kinds.keys().next().value ?? "")
+            kinds.set(sessionID, kind)
+          },
+          of: (sessionID: string): Model.PlaceInput["kind"] => kinds.get(sessionID) ?? "primary",
+        }
+      })()
       // An unsigned provider's known-hold gate, asked once: admitted, or held until a time (its hold already recorded).
       const askGate = (event: SendEvent, phase: "known-hold" | "send") => Effect.suspend(() => {
-        let until = Option.none<number>()
-        return gateActive(event, phase, (hold) => Effect.sync(() => { until = Option.some(hold.until) })).pipe(
+        let until = Option.none<SendHold>()
+        return gateActive(event, phase, (hold) => Effect.sync(() => { until = Option.some(hold) })).pipe(
           Effect.map(() => until),
         )
       })
       yield* ctx.session.hook("model.request", (event) => {
+        requestKinds.note(event.sessionID, event.kind)
         if (!signed(event.model.providerID)) {
           if (canDeferPrimary && event.kind === "primary") return Effect.void
-          if (waitsInHook(event.kind)) return untilAdmitted(askGate(event, "known-hold"))
+          if (waitsInHook(event.kind)) return untilAdmitted(event, askGate(event, "known-hold"))
           return gateActive(event, "known-hold", (hold) => Effect.die(new Error(sendHoldMessage(hold.reason, hold.until))))
         }
-        return untilAdmitted(Effect.all([agentCacheLife(event.agent), cacheOf(event.sessionID), priorityOf(event)]).pipe(
+        return untilAdmitted(event, Effect.all([agentCacheLife(event.agent), cacheOf(event.sessionID), priorityOf(event)]).pipe(
           Effect.flatMap(([cacheLifeMs, source, priority]) =>
             withPool((pool) =>
               pool.place({
@@ -1276,16 +1295,16 @@ export const make = <R = never,>(
                   if (placed.cacheLifeMs !== undefined && placed.cacheLifeMs !== cacheLifeMs)
                     event.headers[CACHE_TTL_HEADER] = ttlOf(placed.cacheLifeMs)
                 }),
-                Effect.as(Option.none<number>()),
+                Effect.as(Option.none<SendHold>()),
                 // Every account held: the request goes out on none now (`onHeld`). Where it ends the turn, it does so on
                 // the pool's own words and when the first account opens; a hook declares no failure, so that refusal is its defect.
                 Effect.catchTag("AccountsHeld", (held) => onHeld(event,
                   failProposal({ sessionID: event.sessionID, providerID: event.model.providerID, kind: event.kind, model: event.model.id }, heldMessage(held), "account-held", held.retryAt),
-                  held.retryAt)),
+                  { reason: heldMessage(held), until: held.retryAt })),
                 // Held by the pace at its dispatch: nothing goes out now and no credential is set (`onHeld`).
                 Effect.catchTag("RequestHeld", (held) => onHeld(event,
                   failProposal({ sessionID: event.sessionID, providerID: event.model.providerID, kind: event.kind, model: event.model.id }, requestHeldMessage(held), held.reasonCode, held.retryAt),
-                  held.retryAt)),
+                  { reason: requestHeldMessage(held), until: held.retryAt })),
               ),
           ),
         ))
@@ -1317,7 +1336,7 @@ export const make = <R = never,>(
       // no permit survives to another send, even on the same Step or socket.
       // A compaction or a generation has no Step to hold: it waits out the hold in the hook (`waitsInHook`).
       const gateSend = (event: SendEvent) => {
-        if (waitsInHook(event.kind)) return untilAdmitted(askGate(event, "send"))
+        if (waitsInHook(event.kind)) return untilAdmitted(event, askGate(event, "send"))
         return gateActive(event, "send", (hold) => refuseSend(event, hold))
       }
       yield* ctx.session.hook("http.request", (event) => {
@@ -1402,13 +1421,25 @@ export const make = <R = never,>(
           observe(event.model.providerID, (now) => firstReading(METERS.map(({ meter }) => Option.fromUndefinedOr(meter.fromFrame)), (read) => read(event.frame, now))),
         )
 
-      yield* ctx.session.hook("retry", (event) =>
-        withPool((pool) => pool.retry({ providerID: event.model.providerID, sessionID: event.sessionID, error: event.error.type, model: event.model.id })).pipe(
-          Effect.map((failOver) => {
-            if (failOver) event.decision = { retry: true, delay: 0 }
+      // A failed request the host would send again: at once where the login it went out on is now held. A
+      // compaction's never sleeps a provider's retry-after (`compactionRetry`), and one line says what became of it.
+      yield* ctx.session.hook("retry", (event) => {
+        const kind = requestKinds.of(event.sessionID)
+        return withPool((pool) => pool.retry({ providerID: event.model.providerID, sessionID: event.sessionID, error: event.error.type, model: event.model.id, kind })).pipe(
+          Effect.flatMap((failOver) => {
+            if (kind !== "compaction") return Effect.sync(() => {
+              if (failOver) event.decision = { retry: true, delay: 0 }
+            })
+            return Option.match(compactionRetry(event.decision, event.error.type, failOver), {
+              onNone: () => Effect.void,
+              onSome: ({ decision, said }) => Effect.andThen(
+                Effect.sync(() => { event.decision = decision }),
+                Effect.logInfo(`pool: the compaction of ${event.sessionID} failed: ${said}`),
+              ),
+            })
           }),
-        ),
-      )
+        )
+      })
 
       // The model each step runs, by its assistant message, from its start until it ends: the end names none.
       const stepModels = new Map<string, { readonly providerID: string; readonly id: string }>()
