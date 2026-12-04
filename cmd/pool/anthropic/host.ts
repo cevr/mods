@@ -33,8 +33,7 @@ const stores: Stores<StoreSource, StoreReach> = {
 export const host = {
   provider: Anthropic.provider,
   layerOf: (integration: string) => Anthropic.layerOf(PoolId.make(integration)),
-  signIn,
-  flags,
+  signIn: { ...signIn, flags },
   stores,
   refusalScope,
 } satisfies Side<unknown, StoreSource, StoreReach, unknown>

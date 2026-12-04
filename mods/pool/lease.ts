@@ -45,7 +45,8 @@
 // service; `HOST` is the process's, shared by every plugin instance in it.
 import { Clock, Context, Effect, Schema, Semaphore } from "effect"
 import { formatNotificationTime } from "@dotfiles/decider/notification-time"
-import { ResetProvider, SETTLE_MS } from "./resets.ts"
+import { ResetKey } from "./provider/domain.ts"
+import { SETTLE_MS } from "./resets.ts"
 
 export { SETTLE_MS }
 
@@ -67,7 +68,7 @@ const LeaseFields = {
   host: Schema.String,
   /** The ask's id: one claim's, released under it. */
   id: Schema.String,
-  provider: ResetProvider,
+  provider: ResetKey,
   /** The reset ids the asker's reading lists, for the record. */
   grants: Schema.Array(Schema.String),
 }
@@ -88,7 +89,7 @@ export const LeaseAnswer = Schema.Struct({ granted: Schema.Boolean, reason: Sche
 export type LeaseAnswer = typeof LeaseAnswer.Type
 
 interface Scoped {
-  readonly provider: ResetProvider
+  readonly provider: ResetKey
 }
 
 /** A lease this host asks for (`asking`), holds while its claim is out (`held`), or gave up to a host that asked first (`yielded`). */
@@ -139,7 +140,7 @@ const prune = (table: LeaseTable, now: number): LeaseTable => ({
 })
 
 /** Why the provider is not free at `now` (this host's clock) for a lease asked by `asker`, by what was lent and seen; none when it is. */
-const taken = (table: LeaseTable, provider: ResetProvider, asker: string, now: number): string | undefined => {
+const taken = (table: LeaseTable, provider: ResetKey, asker: string, now: number): string | undefined => {
   const lent = table.lent.find((item) => item.host !== asker && item.provider === provider)
   if (lent !== undefined) return `${lent.host} holds the ${provider} lease until ${formatNotificationTime(lent.expiresAt)}`
   const seen = table.seen.find((item) => item.provider === provider && now < item.at + SETTLE_MS)
@@ -228,7 +229,7 @@ export const verdict = (answers: ReadonlyArray<{ readonly peer: string; readonly
 export class Leases extends Context.Service<
   Leases,
   {
-    readonly lock: (provider: ResetProvider) => Semaphore.Semaphore
+    readonly lock: (provider: ResetKey) => Semaphore.Semaphore
     readonly resetLedgerLock: Semaphore.Semaphore
     readonly answer: (self: string, ask: LeaseAsk) => Effect.Effect<LeaseAnswer>
     readonly release: (message: LeaseRelease) => Effect.Effect<void>
@@ -245,7 +246,7 @@ export class Leases extends Context.Service<
  */
 export const make = (options: { readonly quietMs?: number } = {}): Leases["Service"] => {
   let table: LeaseTable | undefined
-  const locks = new Map<ResetProvider, Semaphore.Semaphore>()
+  const locks = new Map<ResetKey, Semaphore.Semaphore>()
   /** Change the table at the clock's time, and answer what the change says. */
   const change = <A>(body: (current: LeaseTable, at: number) => readonly [A, LeaseTable]) =>
     Effect.map(Clock.currentTimeMillis, (at) => {

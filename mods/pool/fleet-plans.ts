@@ -17,7 +17,8 @@
 // known still count as spent, and the line is the week's own. This host is then
 // never looser than the shared line, and the status says which line is in force.
 import { Array as Arr, Match, Option, Order, Record as Rec, Schema } from "effect"
-import { Claim, pacePlans, type ResetProvider, type ResetsState, type Spend } from "./resets.ts"
+import type { ResetKey } from "./provider/domain.ts"
+import { Claim, pacePlans, type ResetsState, type Spend } from "./resets.ts"
 import type { AccountStatus, PlanRecords } from "./status.ts"
 import { lineOf, ordinaryPlan, type PacePlan } from "./weekly-pace.ts"
 
@@ -122,7 +123,7 @@ export const fleetRecords = (own: PlanRecords, peers: ReadonlyArray<PeerPlans>):
 
 /** Every login's line (`pacePlans`) from the fleet's merged records; while a peer cannot be read, no claim's room is lent. */
 export const fleetPlans = (
-  provider: ResetProvider,
+  provider: ResetKey,
   accounts: ReadonlyArray<AccountStatus>,
   own: PlanRecords,
   peers: ReadonlyArray<PeerPlans>,

@@ -10,9 +10,10 @@
 import { readableStreamToText, spawn } from "bun"
 import { Clock, Effect, FileSystem, Match, Option, Path, Random, Redacted, Schedule, Schema } from "effect"
 import * as TuiDirs from "@dotfiles/decider/tui-dirs"
+import { PoolOption } from "./data.ts"
 import { DEFAULT_GEMINI_CAP, type GeminiCap } from "./gate.ts"
 import { envFileText, type ManagedProfile, signInLine, type UserLink } from "./profile.ts"
-import { type AuthMethod, AuthMethod as AuthMethodSchema, GOOGLE, userAgent } from "./reader.ts"
+import { type AuthMethod, GOOGLE, userAgent } from "./reader.ts"
 import { KeychainRead, type Places } from "./signin.ts"
 import { type FleetContext, make, type Source, type Store, StoreFailed } from "./source.ts"
 import { EMPTY, State, unreadable } from "./state.ts"
@@ -316,26 +317,7 @@ export interface LiveConfig {
   readonly geminiCap?: GeminiCap
 }
 
-/** The pool's `antigravity` option: `false` reads nothing; else where to read, all defaulted. */
-export const PoolOption = Schema.Union([
-  Schema.Literal(false),
-  Schema.Struct({
-    /** The CLI's profile; default the managed one, `$XDG_STATE_HOME/opencode-pool/antigravity/profiles/default`. */
-    profile: Schema.optionalKey(Schema.String),
-    /** The state file; default `$XDG_STATE_HOME/opencode-pool/antigravity.json`. */
-    stateFile: Schema.optionalKey(Schema.String),
-    /** `personal` (the daily host first, the default) or `business` (production first). */
-    auth: Schema.optionalKey(AuthMethodSchema),
-    /** Concurrent Gemini agent cap: default 16 per agent and 24 fleet total across hosts. */
-    geminiCap: Schema.optionalKey(
-      Schema.Struct({
-        perAgent: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
-        fleet: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
-      }),
-    ),
-  }),
-])
-export type PoolOption = typeof PoolOption.Type
+export { PoolOption }
 
 /** The state file beside the pool's other state. */
 export const defaultStateFile = () => `${TuiDirs.dirs().state}/opencode-pool/antigravity.json`

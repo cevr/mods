@@ -9,6 +9,7 @@
 // file beside the pool's other state.
 import { Effect, Layer, Option, Schema, Stream, type FileSystem, type Path, type Scope } from "effect"
 import { FetchHttpClient } from "effect/http"
+import { OPTION_FIELDS } from "@dotfiles/opencode-pool/provider/catalog"
 import { ACP_AGENT, Accounts as AcpAgentAccounts, Lines as AcpAgentLines } from "@dotfiles/opencode-acp-agent/rpc"
 import * as AgyLive from "@dotfiles/opencode-pool/antigravity/live"
 import * as AgyProvider from "@dotfiles/opencode-pool/antigravity/provider"
@@ -39,7 +40,7 @@ export const liveAntigravity: AntigravityRoot<AntigravityHost> = (option, fleet)
 const decodeAgyRpc = Schema.decodeUnknownOption(AgyWiring.RpcInput)
 const decodeAgyLines = Schema.decodeUnknownOption(AcpAgentLines)
 const decodeAgyAccounts = Schema.decodeUnknownOption(AcpAgentAccounts)
-const decodeOption = Schema.decodeUnknownSync(AgyLive.PoolOption)
+const decodeOption = Schema.decodeUnknownSync(OPTION_FIELDS.antigravity)
 /** The status answer's key for the agy logins (the panel names the pool by it). */
 const AGY_POOL = "agy"
 
@@ -63,7 +64,7 @@ const start = <R,>({ plugin: ctx, option, fleet, root }: Start<AntigravityRoot<R
       Effect.catchCause(() => Effect.succeed(Option.none())),
     )
     const agyFleet: AgySource.FleetContext = fleet
-    const agy = AgyWiring.wire(yield* AgyWiring.availability(root(decodeOption(option), agyFleet)), agyWorkers)
+    const agy = AgyWiring.wire(yield* AgyWiring.availability(root(Option.getOrElse(Option.fromUndefinedOr(decodeOption(option)), (): AgyLive.PoolOption => ({})), agyFleet)), agyWorkers)
     // The provider's peer report over this host's read authority (antigravity/report.ts): the record it sends its peers, the reader for theirs, and the status method of its id, passed through unread.
     const report = AgyReport.peerReport({
       report: agy.report,
@@ -94,8 +95,6 @@ export const host = {
   provider: AgyProvider.provider,
   layerOf,
   tools: (ctx: Ctx) => ctx.own.tools ?? {},
-  signIn,
+  signIn: { ...signIn, flags },
   start,
-  flags,
-  options: AgyLive.PoolOption.pipe(Schema.withDecodingDefaultType(Effect.succeed<AgyLive.PoolOption>({}))),
 } satisfies Side<AntigravityRoot<AntigravityHost>, never, never, unknown>
