@@ -169,7 +169,11 @@ export const layer = Layer.effect(
         const report = yield* found.value.source.report
         const reading = Option.fromUndefinedOr(report.reading)
         const failure = Option.filter(Option.fromUndefinedOr(report.failure), (failed) => !Option.exists(reading, (read) => read.at > failed.at))
-        if (Option.isSome(failure)) return yield* Effect.fail(unread(account, causeOf(failure.value.why)))
+        if (Option.isSome(failure)) {
+          const cause = causeOf(failure.value.why)
+          if (cause === "signed-out") yield* mark(account, true)
+          return yield* Effect.fail(unread(account, cause))
+        }
         return yield* Option.match(reading, {
           onNone: () => Effect.fail(unread(account, "unknown")),
           onSome: (read) => Effect.map(mark(account, false), () => usageOf(read)),
