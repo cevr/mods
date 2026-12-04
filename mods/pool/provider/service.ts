@@ -3,10 +3,11 @@
 // states what each owes. `Providers` is every provider of this host by id, built
 // from those Layers in one place (registry.ts), and the only thing the core reads
 // a provider through.
-import { Context, Effect, type Layer, Option, Schema, Semaphore, type Stream } from "effect"
+import { Context, Effect, HashMap, type Layer, Option, Ref, Schema, Semaphore, type Stream } from "effect"
 import type { StoreRefreshes } from "../alerts.ts"
 import type { SourceStatus } from "../status.ts"
 import type { Learned, Standing, StoredMessage } from "./worth.ts"
+import { type Said, type SignInMark, signInStep, UNMARKED } from "./domain.ts"
 import type { Account, AccountId, AccountsUnavailable, Answer, ClaimAnswer, LaunchAnswer, LaunchAsk, Limit, Provider, ProviderId, Usage, UsageKey, Spend, Tokens, UsageRecord, UsageUnread, WindowKey } from "./domain.ts"
 
 /** A usage that reached the provider's Layer without being asked: carried by one of its responses or frames, or by another host's report of the account. */
@@ -60,9 +61,10 @@ export class PoolProvider extends Context.Service<
      * mark itself: an account whose usage (asked or observed) says it must sign
      * in, by a limit that is a sign-in or by not being read because the login
      * is signed out, is listed with `signIn` from then on, until a usage of it
-     * says otherwise (sign-in.ts `marking` is that rule, once). The pool
-     * decides no mark: it carries what is listed here to the host
-     * (`signInCarrier`), which is where a person sees it.
+     * says otherwise (domain.ts `signInStep` is that rule, once; sign-in.ts
+     * `marking` keeps it over a Layer). This is the mark of the usages the
+     * Layer itself was asked or carried. What a person sees on the host is
+     * told by the pool from its own reads, by the same rule (`signInTeller`).
      */
     readonly accounts: (force: boolean) => Effect.Effect<ReadonlyArray<Account>, AccountsUnavailable>
     /** One account's usage, asked of the provider now (or a held answer young enough): every window as a list. */
@@ -280,32 +282,32 @@ export class SignInStatus extends Context.Service<
 >()("dotfiles-opencode/pool/provider/SignInStatus") {}
 
 /**
- * The carrier of the sign-in marks to the host, made once by the pool: run for
- * an integration, it shows the host what the integration's provider lists with
- * `signIn` now. The pool runs it after every usage it takes of the
- * integration and after every usage it could not read, so the host's status
- * follows the Layer's mark and nothing else decides it. Accounts that cannot
- * be listed change nothing. It shows what the Layer marked, so the pool's
- * usages must be asked of the Layer (provider/quota.ts over `Providers`): a
- * usage read past the Layer marks nothing and the host is shown nothing.
+ * The pool tells the host of a login's sign-in from its own reads of the
+ * login's usage: made once by the pool, and told what each read said and when
+ * it was read (`saidOf` a reading's refusal at the reading's time,
+ * `saidOfUnread` a failed read's cause at the time it failed). It keeps each
+ * login's mark by the one rule (`signInStep`) and shows the host the
+ * integration's logins that need a sign-in whenever a mark was said anew. The
+ * pool decides nothing else: no provider's name, no reading of its own.
  *
- * One run at a time: reading the marks and showing them is one step, so two
- * usages taken at once cannot leave the older marks on the host. Every change
- * of a mark is followed by a run that begins after it, the runs are in a row,
- * and so the last run shows the last marks.
+ * One telling at a time: stepping the mark and showing the list is one step
+ * under a lock of one, so two reads taken at once cannot leave the older list
+ * on the host. A say older than the mark changes nothing, so the order two
+ * reads arrive in does not matter either.
  */
-export const signInCarrier: Effect.Effect<(integrationID: string) => Effect.Effect<void>, never, Providers | SignInStatus> = Effect.gen(function* () {
-  const providers = yield* Providers
+export const signInTeller: Effect.Effect<(integrationID: string, account: AccountId, said: Said, at: number) => Effect.Effect<void>, never, SignInStatus> = Effect.gen(function* () {
   const status = yield* SignInStatus
   const one = yield* Semaphore.make(1)
-  return (integrationID: string) =>
-    one.withPermits(1)(Effect.forEach(
-      Option.toArray(providers.ofIntegration(integrationID)),
-      (provider) =>
-        provider.accounts(false).pipe(
-          Effect.flatMap((accounts) => status.show(integrationID, accounts.flatMap((account) => Option.toArray(Option.map(Option.liftPredicate(account, (each) => each.signIn === true), (each) => each.id))))),
-          Effect.catchTag("AccountsUnavailable", () => Effect.void),
-        ),
-      { discard: true },
-    ))
+  const marks = yield* Ref.make(HashMap.empty<string, HashMap.HashMap<AccountId, SignInMark>>())
+  return (integrationID: string, account: AccountId, said: Said, at: number) =>
+    one.withPermits(1)(Effect.gen(function* () {
+      const all = yield* Ref.get(marks)
+      const mine = Option.getOrElse(HashMap.get(all, integrationID), () => HashMap.empty<AccountId, SignInMark>())
+      const before = Option.getOrElse(HashMap.get(mine, account), () => UNMARKED)
+      const after = signInStep(before, said, at)
+      if (after === before) return
+      const next = HashMap.set(mine, account, after)
+      yield* Ref.set(marks, HashMap.set(all, integrationID, next))
+      yield* status.show(integrationID, [...next].flatMap(([id, mark]) => Option.toArray(Option.liftPredicate(id, () => mark.needed))))
+    }))
 })

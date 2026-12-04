@@ -3,6 +3,7 @@
 // back without loss.
 import { describe, expect, test } from "bun:test"
 import { Option, Result, Schema } from "effect"
+import { saidOf, saidOfUnread, signInStep, UNMARKED } from "./domain.ts"
 import { absences, AccountId, bind, clearedBy, declaredModelWindows, type Defaults, defaultsFlaws, familyOf, flaws, keyOf, kindLabel, kindOf, KindRule, modelWindows, MONTH, policyOf, priceOf, pricesOf, type Provider, ProviderId, recordsOf, reportKeys, resetHolds, signInFor, resetKinds, type ResetPolicy, RESET_SLACK_MS, rolling, spent, spillsFrom, UNSTATED, Usage, WindowKey, windowOfKey } from "./domain.ts"
 
 describe("a window's key", () => {
@@ -180,5 +181,18 @@ describe("a provider's resets, models and reports are data", () => {
     expect(["tell:main", "main", "other:main", "tell:", "tellmain"].map((label) => whose(signing, label))).toEqual(["telling main", "placed main", "placed other:main", "telling ", "placed tellmain"])
     expect([whose([paced, { ...telling, signIn: { prefix: "tell" } }], "main"), whose([paced], "tell:main")]).toEqual(["nobody", "nobody"])
     expect(flaws([{ ...placed, signIn: {} }, { ...paced, signIn: {} }, { ...telling, signIn: { prefix: "tell" } }, { ...base("plain"), signIn: { prefix: "tell" } }])).toEqual(["two providers sign in bare labels", "two providers sign in under tell:"])
+  })
+})
+
+describe("the sign-in mark's one rule", () => {
+  test("a reading says a sign-in only by a refusal of that kind; an unread only by a signed-out login", () => {
+    expect([saidOf(Option.some("signin")), saidOf(Option.some("usage-limit")), saidOf(Option.some("unauthorized")), saidOf(Option.none())]).toEqual(["signin", "ordinary", "ordinary", "ordinary"])
+    expect([saidOfUnread("signed-out"), saidOfUnread("network"), saidOfUnread("unknown")]).toEqual(["signed-out", "unreadable", "unreadable"])
+  })
+
+  test("a sign-in or a signed-out login marks, an ordinary reading clears, an unreadable one and anything read before the mark change nothing", () => {
+    const marked = signInStep(UNMARKED, "signed-out", 10)
+    expect([marked, signInStep(UNMARKED, "signin", 10), signInStep(marked, "ordinary", 10)]).toEqual([{ needed: true, at: 10 }, { needed: true, at: 10 }, { needed: false, at: 10 }])
+    expect([signInStep(marked, "unreadable", 11), signInStep(marked, "ordinary", 9), signInStep(marked, "signin", 9)].every((after) => after === marked)).toBe(true)
   })
 })
