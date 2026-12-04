@@ -194,9 +194,13 @@
                   "*/**/effect",
                   "!@dotfiles/decider/*",
                   "!./*.ts",
+                  "!./provider/catalog.ts",
+                  "!./provider/domain.ts",
+                  "!./anthropic/limit.ts",
+                  "!./anthropic/grant.ts",
                   "!bun:test"
                 ],
-                "message": "The pool domain fence: the pool's domain files import effect, @dotfiles/decider/*, the pool's own root files and bun:test only; never @opencode/*, node:*, bun, a vendor package or one of the pool's folders."
+                "message": "The pool domain fence: the pool's domain files import effect, @dotfiles/decider/*, the pool's own root files, the provider catalog and its pure data helpers (./provider/{catalog,domain}.ts), the provider's own refusal and grant readers (./anthropic/{limit,grant}.ts, interim until rows 2c and 3 read the provider's data) and bun:test only; never @opencode/*, node:*, bun, a vendor package or one of the pool's provider folders."
               }
             ]
           }
@@ -1153,9 +1157,11 @@
                   "!@dotfiles/decider/*",
                   "!./*.ts",
                   "!bun:test",
-                  "!@dotfiles/opencode-pool/quota"
+                  "!@dotfiles/opencode-pool/quota",
+                  "!@dotfiles/opencode-pool/anthropic/limit",
+                  "!@dotfiles/opencode-pool/anthropic/grant"
                 ],
-                "message": "The Anthropic auth domain fence: its domain files import effect, @dotfiles/decider/*, the mod's own root files, the pool's quota protocol (@dotfiles/opencode-pool/quota) and bun:test only; never @opencode/*, node:*, bun, a vendor package or one of the mod's folders. (`*/**/effect` takes back what `!effect` lets through: any path ending in `effect`, such as @opencode/plugin/effect.)"
+                "message": "The Anthropic auth domain fence: its domain files import effect, @dotfiles/decider/*, the mod's own root files, the pool's quota protocol (@dotfiles/opencode-pool/quota), its own provider's limit and grant readers (@dotfiles/opencode-pool/anthropic/{limit,grant}) and bun:test only; never @opencode/*, node:*, bun, a vendor package or one of the mod's folders. (`*/**/effect` takes back what `!effect` lets through: any path ending in `effect`, such as @opencode/plugin/effect.)"
               }
             ]
           }
