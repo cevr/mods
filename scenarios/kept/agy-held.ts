@@ -38,7 +38,7 @@ export const agyHeld: Scenario = {
     const fifth = rows[HANGING] ?? []
     const fifthID = fifth[0] ?? ""
     const ran = yield* until(context(server, parent), (text) => reportsOf(text, fifthID) > 0 && plain(text).includes(WORD), 90_000)
-    const rest = yield* cell(server, parent, printed("STOPS", stop(ids.slice(0, HANGING))), "STOPS", 60_000)
+    const rest = yield* cell(server, parent, printed("STOPS", stop(ids)), "STOPS", 60_000)
     const left = (yield* until(mine, (procs) => procs.length === 0, 20_000)).value
     return outcomeOf([
       [rows.length === HANGING + 1 && ids.every((id) => id.startsWith("ses_")), `${HANGING + 1} agy starts answer, none an error (${said.slice(0, 300)})`],
