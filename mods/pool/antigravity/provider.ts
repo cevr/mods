@@ -12,12 +12,9 @@ import {
   type AccountId,
   ADMITTED,
   type Answer,
-  keyOf,
   LaunchAnswer,
   type Limit,
   NO_RESETS,
-  type Provider,
-  ProviderId,
   rolling,
   type Span,
   UNSTATED,
@@ -26,23 +23,16 @@ import {
   type Window,
 } from "../provider/domain.ts"
 import { type PeerReport, PoolProvider } from "../provider/service.ts"
+import { PROVIDER as provider } from "./data.ts"
 import { resolveGroup } from "./fleet.ts"
 import { parseLimit } from "./limit.ts"
-import { GEMINI, SHARED, type Window as GroupWindow } from "./quota.ts"
+import type { Window as GroupWindow } from "./quota.ts"
 import type { Source } from "./source.ts"
 
 const FIVE_HOURS = rolling(300)
 const WEEK = rolling(10_080)
 
-export const provider: Provider = {
-  id: ProviderId.make("antigravity"),
-  name: "Antigravity",
-  integrations: ["antigravity"],
-  login: "app",
-  windows: [GEMINI, SHARED].flatMap((group) => [keyOf(FIVE_HOURS, Option.some(group)), keyOf(WEEK, Option.some(group))]),
-  resets: false,
-  admission: { placement: "client", gated: true },
-}
+export { provider }
 
 /** One signed-in account of the host and the read authority over its sign-in. */
 export interface Signed {

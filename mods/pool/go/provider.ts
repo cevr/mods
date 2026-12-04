@@ -3,19 +3,12 @@
 // served as a quota RPC, go/usage.ts). It gives no resets. Today's modules answer
 // as they are (provider/adapt.ts); nothing reads this Layer yet.
 import { Option } from "effect"
-import { MONTH_WINDOW, retryAfterMs, TRACKED_WINDOWS } from "../quota.ts"
+import { retryAfterMs } from "../quota.ts"
 import { poolLayer } from "../provider/adapt.ts"
-import { type Answer, type Limit, type Provider, ProviderId, WindowKey } from "../provider/domain.ts"
+import { type Answer, type Limit } from "../provider/domain.ts"
+import { PROVIDER as provider } from "./data.ts"
 
-export const provider: Provider = {
-  id: ProviderId.make("go"),
-  name: "OpenCode Go",
-  integrations: ["opencode-go"],
-  login: "key",
-  windows: [...TRACKED_WINDOWS, MONTH_WINDOW].map((name) => WindowKey.make(name)),
-  resets: false,
-  admission: { placement: "client", gated: false },
-}
+export { provider }
 
 /** What an OpenCode Go answer says of a limit: a 401 is the key's; past a meter's limit it answers 429, until its `retry-after`. */
 export const limitOf = (answer: Answer, now: number): Option.Option<Limit> => {

@@ -3,20 +3,13 @@
 // meter served as a quota RPC, chatgpt/usage.ts). Today's modules answer as they
 // are (provider/adapt.ts); nothing reads this Layer yet.
 import { Option } from "effect"
-import { retryAfterMs, TRACKED_WINDOWS } from "../quota.ts"
+import { retryAfterMs } from "../quota.ts"
 import { poolLayer } from "../provider/adapt.ts"
-import { type Answer, type Limit, type Provider, ProviderId, WindowKey } from "../provider/domain.ts"
+import { type Answer, type Limit } from "../provider/domain.ts"
+import { PROVIDER as provider } from "./data.ts"
 import { fromHeaders } from "./usage.ts"
 
-export const provider: Provider = {
-  id: ProviderId.make("chatgpt"),
-  name: "Codex",
-  integrations: ["openai"],
-  login: "oauth",
-  windows: TRACKED_WINDOWS.map((name) => WindowKey.make(name)),
-  resets: true,
-  admission: { placement: "client", gated: false },
-}
+export { provider }
 
 /**
  * What a ChatGPT answer says of a limit: a 401 is the login's sign-in; a 429 is
