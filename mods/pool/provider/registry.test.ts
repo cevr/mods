@@ -1,4 +1,5 @@
-// The registry lists every provider once, each integration under exactly one,
+// The registry lists every provider once, each integration under exactly one
+// (the configuration's bindings first: `providersLaws`),
 // and each provider's Layer keeps the PoolProvider laws over a fake of what it
 // reads today: the pool's logins and quota RPC (Claude, ChatGPT, OpenCode Go),
 // or the read authority of each signed-in account (Antigravity). No law reaches
@@ -19,17 +20,17 @@ import * as MemoryQuota from "../memory/quota.ts"
 import type { Connection } from "../opencode/logins.ts"
 import { type QuotaReading, unread, type UsageRead } from "../quota.ts"
 import type { Logins, PublishedReading, Quota } from "../service.ts"
-import { AccountId, ADMITTED, Answer, LaunchAnswer, NO_RESETS, type Provider, ProviderId, UsageUnread, windowOfKey } from "./domain.ts"
-import { type ProbeWindow, type ProviderProbe, providerLaws, T0 } from "./laws.ts"
-import { clashes, layerOf, PROVIDERS, providerOf } from "./registry.ts"
-import { PoolProvider, Providers } from "./service.ts"
+import { AccountId, ADMITTED, Answer, bind, LaunchAnswer, NO_RESETS, type Provider, ProviderId, UsageUnread, windowOfKey } from "./domain.ts"
+import { type ProbeWindow, type ProviderProbe, providerLaws, providersLaws, T0 } from "./laws.ts"
+import { layerOf, PROVIDERS, providerOf } from "./registry.ts"
+import { type Folder, PoolProvider, Providers } from "./service.ts"
 
 const SECRET = "registry-law-secret-0001"
 
 describe("the registry", () => {
   test("lists each provider once, by its folder's name", () => {
     expect(PROVIDERS.map((provider) => provider.id)).toEqual(["anthropic", "chatgpt", "antigravity", "go"].map((id) => ProviderId.make(id)))
-    expect(clashes(PROVIDERS)).toEqual([])
+    expect(Result.isSuccess(bind(PROVIDERS, {}))).toBe(true)
   })
 
   test("each configured integration has exactly one provider", () => {
@@ -37,34 +38,52 @@ describe("the registry", () => {
       expect(PROVIDERS.filter((provider) => provider.integrations.includes(integration)).length).toBe(1)
     expect(Option.map(providerOf(PROVIDERS, "opencode-go"), (provider) => provider.id)).toEqual(Option.some(ProviderId.make("go")))
     expect(providerOf(PROVIDERS, "unconfigured")).toEqual(Option.none())
+    expect(Option.map(providerOf(PROVIDERS, "unconfigured", { unconfigured: ProviderId.make("go") }), (provider) => provider.id)).toEqual(Option.some(ProviderId.make("go")))
   })
 
-  const memory = (id: string, integrations: readonly [string, ...Array<string>]): Layer.Layer<PoolProvider> =>
-    Layer.succeed(PoolProvider, PoolProvider.of({
-      provider: { id: ProviderId.make(id), name: id, integrations, login: "key", windows: [], resets: false, admission: { placement: "client", gated: false } },
+  const stub = (provider: Provider): Folder => ({
+    provider,
+    layerOf: () => Layer.succeed(PoolProvider, PoolProvider.of({
+      provider,
       accounts: () => Effect.succeed([]),
-      usage: (account) => Effect.fail(new UsageUnread({ provider: ProviderId.make(id), account, cause: "unknown" })),
+      usage: (account) => Effect.fail(new UsageUnread({ provider: provider.id, account, cause: "unknown" })),
       observed: Stream.empty,
       limitOf: () => Option.none(),
       claim: () => Effect.succeed(NO_RESETS),
       gate: () => Effect.succeed(ADMITTED),
+    })),
+  })
+  const memory = (id: string, integrations: readonly [string, ...Array<string>]): Folder =>
+    stub({ id: ProviderId.make(id), name: id, integrations, login: "key", windows: [], resets: false, admission: { placement: "client", gated: false } })
+
+  it.effect.layer(layerOf(PROVIDERS.map(stub), { "law-paced": ProviderId.make("go") }))("the registry's providers answer their defaults with no binding, and a bound integration is its provider's", () =>
+    Effect.gen(function* () {
+      const providers = yield* Providers
+      const whose = (integration: string) => Option.map(providers.ofIntegration(integration), (each) => each.provider.id)
+      expect(whose("openai")).toEqual(Option.some(ProviderId.make("chatgpt")))
+      expect(whose("law-paced")).toEqual(Option.some(ProviderId.make("go")))
+      expect(whose("opencode-go")).toEqual(Option.some(ProviderId.make("go")))
     }))
 
   it.effect.layer(layerOf([memory("one", ["first"]), memory("two", ["second", "third"])]))("Providers finds each by id and by integration", () =>
     Effect.gen(function* () {
       const providers = yield* Providers
-      expect(providers.all.map((each) => each.provider.id)).toEqual([ProviderId.make("one"), ProviderId.make("two")])
+      expect(providers.all.map((each) => each.provider.id)).toEqual([ProviderId.make("one"), ProviderId.make("two"), ProviderId.make("two")])
       expect(Option.map(providers.byId(ProviderId.make("two")), (each) => each.provider.id)).toEqual(Option.some(ProviderId.make("two")))
       expect(Option.map(providers.ofIntegration("third"), (each) => each.provider.id)).toEqual(Option.some(ProviderId.make("two")))
       expect(providers.ofIntegration("fourth")).toEqual(Option.none())
     }))
 
-  it.effect("two providers that claim one integration are a defect of the registry", () =>
+  it.effect("two providers that default to one integration clash, unless a binding says whose it is", () =>
     Effect.gen(function* () {
       const exit = yield* Effect.exit(Effect.scoped(Layer.build(layerOf([memory("one", ["first"]), memory("two", ["first"])]))))
-      expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(true)
+      expect(Exit.isFailure(exit) && Cause.hasFails(exit.cause)).toBe(true)
+      const settled = yield* Effect.exit(Effect.scoped(Layer.build(layerOf([memory("one", ["first"]), memory("two", ["first"])], { first: ProviderId.make("two") }))))
+      expect(Exit.isSuccess(settled)).toBe(true)
     }))
 })
+
+providersLaws("the registry's Providers", (folders, bindings) => layerOf(folders, bindings))
 
 // ── the pool's providers: logins and the quota RPC, faked ──
 

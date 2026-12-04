@@ -1,56 +1,67 @@
 // Every provider of this host, in one place: one line per provider's folder.
-// `Providers` is built from their Layers, each an integration's alone; the core
-// reads providers only through it. Nothing reads it yet.
-import { Context, Effect, Layer, Option } from "effect"
+// `Providers` is built from their folders and the configuration's bindings as
+// `bind` resolves them (a binding wins over a provider's default; a default two
+// providers share is a clash until a binding settles it), one service for each
+// bound integration. The core reads providers only through it.
+import { Context, Effect, Layer, Option, Result } from "effect"
+import { PoolId } from "../account-pool.ts"
 import * as Anthropic from "../anthropic/provider.ts"
 import * as Antigravity from "../antigravity/provider.ts"
 import * as ChatGPT from "../chatgpt/provider.ts"
 import * as Go from "../go/provider.ts"
 import type { Logins, Quota } from "../service.ts"
-import type { Provider } from "./domain.ts"
-import { PoolProvider, Providers } from "./service.ts"
+import { type Bindings, bind, type Provider } from "./domain.ts"
+import { type Folder, PoolProvider, Providers } from "./service.ts"
 
-/** Each provider's folder: its data and its Layer. */
-export const FOLDERS = [Anthropic, ChatGPT, Antigravity, Go] as const
+/** What the providers' Layers need of the host. */
+export type Host = Logins | Quota | Antigravity.Sources
+
+/** A provider's folder over the pool of an integration. */
+const pooled = (folder: { readonly provider: Provider; readonly layerOf: (pool: PoolId) => Layer.Layer<PoolProvider, never, Logins | Quota> }): Folder<never, Host> => ({
+  provider: folder.provider,
+  layerOf: (integration) => folder.layerOf(PoolId.make(integration)),
+})
+
+/** Each provider's folder: its data and its Layer over an integration. */
+export const FOLDERS: ReadonlyArray<Folder<never, Host>> = [
+  pooled(Anthropic),
+  pooled(ChatGPT),
+  { provider: Antigravity.provider, layerOf: () => Antigravity.layer },
+  pooled(Go),
+]
 
 /** Every provider's data, in the registry's order. */
 export const PROVIDERS: ReadonlyArray<Provider> = FOLDERS.map((folder) => folder.provider)
 
-/** Two providers that claim one id or one integration: the registry cannot say whose it is. */
-export const clashes = (providers: ReadonlyArray<Provider>): ReadonlyArray<string> => {
-  const ids = providers.map((provider) => provider.id)
-  const integrations = providers.flatMap((provider) => provider.integrations)
-  return [...ids.filter((id, index) => ids.indexOf(id) !== index), ...integrations.filter((name, index) => integrations.indexOf(name) !== index)]
-}
-
-/** The provider whose accounts an integration's logins are, among `providers`. */
-export const providerOf = (providers: ReadonlyArray<Provider>, integrationID: string): Option.Option<Provider> =>
-  Option.fromUndefinedOr(providers.find((provider) => provider.integrations.includes(integrationID)))
-
-/** `Providers` over providers built apart: by id and by integration. */
-export const make = (all: ReadonlyArray<PoolProvider["Service"]>): Providers["Service"] =>
-  Providers.of({
-    all,
-    byId: (id) => Option.fromUndefinedOr(all.find((each) => each.provider.id === id)),
-    ofIntegration: (integrationID) => Option.fromUndefinedOr(all.find((each) => each.provider.integrations.includes(integrationID))),
+/** The provider whose accounts an integration's logins are, among `providers`, under `bindings`: none for one nobody binds or defaults to, or a clash. */
+export const providerOf = (providers: ReadonlyArray<Provider>, integrationID: string, bindings: Bindings = {}): Option.Option<Provider> =>
+  Result.match(bind(providers, bindings), {
+    onFailure: () => Option.none(),
+    onSuccess: (bound) =>
+      Option.flatMap(Option.fromUndefinedOr(bound.find(([integration]) => integration === integrationID)), ([, id]) =>
+        Option.fromUndefinedOr(providers.find((provider) => provider.id === id)),
+      ),
   })
 
-/** `make`, unless two of them claim one id or integration: a defect of the registry. */
-const checked = (all: ReadonlyArray<PoolProvider["Service"]>) =>
-  Option.match(Option.liftPredicate(clashes(all.map((each) => each.provider)), (clashed) => clashed.length > 0), {
-    onNone: () => Effect.succeed(make(all)),
-    onSome: (clashed) => Effect.die(`providers clash on ${clashed.join(", ")}`),
-  })
-
-/** `Providers` of the Layers given, each built on its own. */
-export const layerOf = <E, R>(layers: ReadonlyArray<Layer.Layer<PoolProvider, E, R>>) =>
+/** `Providers` of `folders` under `bindings`: one service for each integration `bind` gives a provider, else `ProvidersClash`. */
+export const layerOf = <E, R>(folders: ReadonlyArray<Folder<E, R>>, bindings: Bindings = {}) =>
   Layer.effect(
     Providers,
-    Effect.flatMap(
-      Effect.forEach(layers, (layer) => Effect.map(Layer.build(layer), (context) => Context.get(context, PoolProvider))),
-      checked,
-    ),
+    Effect.gen(function* () {
+      const bound = yield* Effect.fromResult(bind(folders.map((folder) => folder.provider), bindings))
+      const services = yield* Effect.forEach(bound, ([integration, id]) =>
+        Effect.map(Layer.build(Option.getOrThrow(Option.fromUndefinedOr(folders.find((folder) => folder.provider.id === id))).layerOf(integration)), (context) => ({
+          integration,
+          service: Context.get(context, PoolProvider),
+        })),
+      )
+      return Providers.of({
+        all: services.map((each) => each.service),
+        byId: (id) => Option.map(Option.fromUndefinedOr(services.find((each) => each.service.provider.id === id)), (each) => each.service),
+        ofIntegration: (integrationID) => Option.map(Option.fromUndefinedOr(services.find((each) => each.integration === integrationID)), (each) => each.service),
+      })
+    }),
   )
 
-/** Every provider of the registry, over what their Layers need of the host. */
-export const layer = layerOf<never, Logins | Quota | Antigravity.Sources>(FOLDERS.map((folder) => folder.layer))
+/** Every provider of the registry under the configuration's `bindings`, over what their Layers need of the host. */
+export const layer = (bindings: Bindings = {}) => layerOf(FOLDERS, bindings)
