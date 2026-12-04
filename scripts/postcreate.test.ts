@@ -54,8 +54,7 @@ const runHook = (workspace: string, home: string, anchors: string, dev: Option.O
     const env = {
       HOME: home,
       OPENCODE_FORK_ANCHORS: anchors,
-      PATH: "/Users/cvr/.bun/bin:/usr/bin:/bin",
-      ...Option.match(dev, { onNone: () => ({}), onSome: (OPENCODE_DEV) => ({ OPENCODE_DEV }) }),
+      OPENCODE_DEV: Option.getOrElse(dev, () => ""),
     }
     const child = yield* spawner.spawn(
       ChildProcess.make("sh", ["scripts/postcreate.sh"], {
