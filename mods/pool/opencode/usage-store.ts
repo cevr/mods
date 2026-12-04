@@ -8,7 +8,8 @@
 // order they came in. A window keeps its records back USAGE_RETAIN_MS from its
 // newest one: a read answers only those, and a write removes the older ones it
 // finds (at most once a day of a window's records per copy), so the store stops
-// growing and what it answers depends on the records alone.
+// growing and what it answers depends on the records alone. A copy writes a
+// window's unchanged reading at most once a minute.
 import { Array as Arr, Effect, Layer, Option, Order, Schema } from "effect"
 import type { AccountId, ProviderId, UsageKey } from "../provider/domain.ts"
 import { USAGE_RETAIN_MS, UsageRecord } from "../provider/domain.ts"
@@ -35,6 +36,9 @@ const byReading = Order.combine(
 )
 const byTime = Order.mapInput(Order.Number, (record: UsageRecord) => record.at)
 const byWindow = Order.mapInput(Order.String, (record: UsageRecord) => record.window)
+
+/** How often (in a window's record time) a copy of the store writes a window's reading that has not changed: a curve's flat stretch needs no more points. */
+const RECORD_EVERY_MS = 60_000
 
 /** How often (in a window's record time) a copy of the store removes a window's records past the retention: rarely, since a read already leaves them out. */
 const FORGET_EVERY_MS = 24 * 3_600_000
@@ -79,7 +83,17 @@ export const layer = (storage: Storage) => {
   /** When each window was last swept, by the time of the record that swept it: a window is swept at most once a FORGET_EVERY_MS of its records. */
   const swept = new Map<string, number>()
   /** The record each window last wrote in this copy. */
-  const written = new Map<string, string>()
+  const written = new Map<string, UsageRecord>()
+  /** Whether a record says something the window's last write in this copy does not: another reading, an earlier time, or a time RECORD_EVERY_MS on. */
+  const news = (record: UsageRecord) =>
+    !Option.exists(
+      Option.fromUndefinedOr(written.get(windowPrefix(record))),
+      (last) =>
+        last.reading.used === record.reading.used &&
+        last.reading.resetsAt === record.reading.resetsAt &&
+        record.at >= last.at &&
+        record.at - last.at < RECORD_EVERY_MS,
+    )
   const due = (record: UsageRecord) =>
     !Option.exists(Option.fromUndefinedOr(swept.get(windowPrefix(record))), (last) => record.at >= last && record.at - last < FORGET_EVERY_MS)
   const sweep = (record: UsageRecord) => Effect.andThen(forget(record), Effect.sync(() => void swept.set(windowPrefix(record), record.at)))
@@ -89,9 +103,9 @@ export const layer = (storage: Storage) => {
     UsageStore.of({
       record: (records) =>
         Effect.gen(function* () {
-          // A window's same record again (a reading published and read alike) is written once.
-          const fresh = records.filter((record) => written.get(windowPrefix(record)) !== recordKey(record))
-          yield* Effect.forEach(fresh, (record) => Effect.andThen(storage.set(recordKey(record), encodeRecord(record)), Effect.sync(() => void written.set(windowPrefix(record), recordKey(record)))), { discard: true })
+          // A window's unchanged reading (one published and read alike, or read again soon) is written once a RECORD_EVERY_MS.
+          const fresh = records.filter(news)
+          yield* Effect.forEach(fresh, (record) => Effect.andThen(storage.set(recordKey(record), encodeRecord(record)), Effect.sync(() => void written.set(windowPrefix(record), record))), { discard: true })
           yield* Effect.forEach(Arr.dedupeWith(fresh.filter(due), (one, other) => windowPrefix(one) === windowPrefix(other)), sweep, { discard: true })
         }).pipe(Effect.mapError(unavailable("written"))),
       latest: (provider, account) =>
