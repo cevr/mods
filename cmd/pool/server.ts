@@ -151,9 +151,9 @@ import * as AgyReport from "@dotfiles/opencode-pool/antigravity/report"
 import * as AgyWiring from "@dotfiles/opencode-pool/antigravity/wiring"
 import * as ChatGPT from "@dotfiles/opencode-pool/chatgpt/usage"
 import * as Go from "@dotfiles/opencode-pool/go/usage"
-import { holdsResets, loginMethodOf, pacedProviderOf, signInOf, PROVIDERS, providerOf as registryProviderOf } from "@dotfiles/opencode-pool/provider/registry"
+import { loginMethodOf, pacedProviderOf, signInOf, PROVIDERS, providerOf as registryProviderOf } from "@dotfiles/opencode-pool/provider/registry"
 import { toUsage } from "@dotfiles/opencode-pool/provider/adapt"
-import { AccountId, type ProviderId, recordsOf } from "@dotfiles/opencode-pool/provider/domain"
+import { AccountId, type Provider, type ProviderId, recordsOf, type ResetKey } from "@dotfiles/opencode-pool/provider/domain"
 import { UsageStore } from "@dotfiles/opencode-pool/provider/service"
 import * as UsageStoreLive from "@dotfiles/opencode-pool/opencode/usage-store"
 import type { RefusedTokens, Source as UsageSource } from "@dotfiles/opencode-pool/provider/source"
@@ -171,7 +171,6 @@ import * as QuotaLive from "@dotfiles/opencode-pool/opencode/quota"
 import * as ResetsStoreLive from "@dotfiles/opencode-pool/opencode/resets"
 import * as Records from "@dotfiles/opencode-pool/opencode/records"
 import { quotaProtocol, type QuotaReading, rateLimitHeaderNames, refusalScope } from "@dotfiles/opencode-pool/quota"
-import type { ResetProvider } from "@dotfiles/opencode-pool/resets"
 import { LeaseMessage } from "@dotfiles/opencode-pool/lease"
 import type { Tokens } from "@dotfiles/opencode-pool/limits"
 import * as LimitsLive from "@dotfiles/opencode-pool/opencode/limits"
@@ -310,15 +309,20 @@ const wakeBells = (): Set<() => void> =>
 export type Externals = Logins | Quota | Ledger | Peers | FleetStore | ResetsStore | Owner
 
 /**
- * Whose rate-limit resets each pool holds, when `resets` is on: the pool of
- * the `anthropic` provider holds Claude grants; a ChatGPT pool holds Codex
- * credits. The pool claims both on its own.
+ * Whose rate-limit resets each pool holds, when `resets` is on: a pool holds
+ * the resets of the provider its integration's logins are, under the name its
+ * data says they are stored by (`ResetPolicy.key`). A pool whose provider
+ * gives no resets is absent, so the pool claims none. No provider is named
+ * here: the key is the provider's data.
  */
-export const resetsOf = (options: Options): Readonly<Record<string, ResetProvider>> => {
+export const resetsOf = (options: Options): Readonly<Record<string, ResetKey>> => {
   if (!options.resets) return {}
-  const resets: Record<string, ResetProvider> = {}
-  if (options.providers.anthropic !== undefined) resets[options.providers.anthropic] = "claude"
-  for (const pool of pacedPools(options).filter(holdsResets)) resets[pool] = "codex"
+  const resets: Record<string, ResetKey> = {}
+  const hold = (pool: string, provider: Option.Option<Provider>) => {
+    for (const policy of Option.toArray(Option.flatMap(provider, (each) => Option.fromUndefinedOr(each.reset)))) resets[pool] = policy.key
+  }
+  for (const [integration, pool] of Object.entries(options.providers)) hold(pool, registryProviderOf(PROVIDERS, integration))
+  for (const pool of pacedPools(options)) hold(pool, Option.some(pacedProviderOf(pool)))
   return resets
 }
 
@@ -710,7 +714,7 @@ export const make = <R = never,>(
       // The provider's peer report over this host's read authority (antigravity/report.ts): the record it sends its peers, the reader for theirs, and the status method of its id, passed through unread.
       const agyReport = AgyReport.peerReport({
         report: agy.report,
-        status: (input) => Effect.map(agy.rpc(Option.getOrUndefined(decodeAgyRpc(input))), (answer): Schema.Json => answer as unknown as Schema.Json),
+        status: (input) => Effect.map(agy.rpc(Option.getOrUndefined(decodeAgyRpc(input))), (answer) => Schema.decodeUnknownSync(Schema.Json)(answer)),
       })
       const routeTracking = (integration: string, input: Model.PlaceInput) => Effect.gen(function* () {
         const login = yield* loginOf(integration)
@@ -1093,7 +1097,7 @@ export const make = <R = never,>(
                 startCost: options.fleet.startCost,
                 pollMs: options.fleet.pollSeconds * 1000,
               },
-              resets: resetsOf(options),
+              resets: resetsOf(options) as Parameters<typeof Model.layer>[0]["resets"],
               autoClaims: autoClaimsOf(options),
               ...(options.unitCost === undefined ? {} : { unitCost: options.unitCost }),
             }).pipe(
@@ -1557,7 +1561,7 @@ export const make = <R = never,>(
               onNone: () => Effect.succeed({ ok: false, text: "not a push request", pushes: [] }),
               onSome: (request) => withPool((pool) => pool.push(request)),
             }),
-          antigravity: (input) => Effect.map(agyReport.status(input as Schema.Json), (answer) => answer as object),
+          antigravity: (input) => agyReport.status(Schema.decodeUnknownSync(Schema.Json)(input)),
           // Asked as the session wakes (idle compaction's `experimental.wake`), before its turn builds a request: the
           // placement its next primary request would get now, with its agent's lifetime, its fork's source and its
           // priority, recorded nowhere. A pool that cannot answer says it stays.
