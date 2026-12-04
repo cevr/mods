@@ -1,0 +1,471 @@
+// What a token is worth: the pool's one model of usage between readings, for
+// every provider. A provider's meter is read now and then, in whole points;
+// between two readings the pool counts the tokens it sent, by kind. A rate
+// (points of one account's window per million tokens, per model family and
+// token kind) is learned from the intervals between consecutive readings, and
+// the usage now is the last reading plus rate × tokens since. Pure: the kept
+// readings (UsageStore) and the kept tokens (SpendStore) are its only inputs,
+// both sets, so nothing here depends on the order anything arrived in.
+import { Array as Arr, Match, Option, Order, Schema } from "effect"
+import { nnls } from "../limits.ts"
+import { AccountId, type Price, type Provider, ProviderId, type Span, TOKEN_KINDS, type TokenKind, Tokens, type UsageRecord, familyOf, modelId, priceOf } from "./domain.ts"
+
+const MINUTE = 60_000
+const HOUR = 60 * MINUTE
+const MTOK = 1_000_000
+
+/** A meter reads in whole points: a reading is off by up to half of one, a rise between two by up to one. */
+export const QUANTUM = 1
+/** One period's reset time as read moves a little between readings: resets this close are one period. */
+export const RESET_ROUND_MS = 10 * MINUTE
+/** A fall of more than this (points) under one reset is a reset inside the interval (a claimed reset): the interval is dropped. */
+export const FALL_POINTS = 1.5
+/** A kind is freed from its family's prior only with tokens in at least this many intervals. */
+export const FREE_ROWS = 6
+/** …and only when the part of its tokens the family's other tokens cannot stand for would move the meter by this many points at the prior's rate. */
+export const FREE_POINTS = 3 * QUANTUM
+/** A fit has at most this many columns (a scale per family, then one per freed kind, largest first). */
+export const FIT_COLUMNS = 8
+/** A rise this far (points) above what the tokens explain is spend the pool did not see: the interval is marked and left out of the fit. Only once this many intervals are clean. */
+export const UNSEEN_POINTS = 3 * QUANTUM
+export const UNSEEN_ROWS = 6
+/** …and only when it stands this many times above the spread of the other intervals' misses: a prior that is wrong misses every row alike, and marks none. */
+export const UNSEEN_SPREAD = 3
+/** An estimate wider than this (points, low to high) is no evidence: the account is held for a reading. */
+export const WIDE_POINTS = 25
+
+export const NO_TOKENS: Tokens = { input: 0, cacheWrite: 0, cacheRead: 0, output: 0 }
+export const plus = (left: Tokens, right: Tokens): Tokens => ({ input: left.input + right.input, cacheWrite: left.cacheWrite + right.cacheWrite, cacheRead: left.cacheRead + right.cacheRead, output: left.output + right.output })
+
+/**
+ * The tokens of one request the pool saw: kept in the SpendStore under its
+ * `id` (the stored message's), so the same request recorded twice, by two
+ * hosts or by a backfill after the live tally, is one.
+ */
+export const Spend = Schema.Struct({
+  id: Schema.NonEmptyString,
+  provider: ProviderId,
+  account: AccountId,
+  /** The model's family, as `familyOf` names it. */
+  family: Schema.NonEmptyString,
+  /** When the request ended (epoch ms). */
+  at: Schema.Finite,
+  tokens: Tokens,
+})
+export type Spend = typeof Spend.Type
+
+/** A stored session message, as a backfill reads it from the owner's own database: never a secret. */
+export interface StoredMessage {
+  readonly id: string
+  readonly at: number
+  /** The integration it was sent on. */
+  readonly integration: string
+  readonly model: string
+  readonly tokens: Tokens
+  /** The login it went out on, when the message records one. */
+  readonly login: Option.Option<string>
+}
+
+/** The token kinds a provider's usage reports: all four unless its data names fewer. */
+export const kindsOf = (provider: Provider): ReadonlyArray<TokenKind> =>
+  Option.getOrElse(Option.flatMap(Option.fromUndefinedOr(provider.models), (models) => Option.fromUndefinedOr(models.kinds)), () => TOKEN_KINDS)
+
+/** A request's tokens as the provider reports them: a kind it does not report is 0, whatever was counted. The live tally and a backfill both keep these, so no row tells which made it. */
+export const reported = (provider: Provider, tokens: Tokens): Tokens => {
+  const seen = (kind: TokenKind) => Option.getOrElse(Option.liftPredicate(tokens[kind], () => kindsOf(provider).includes(kind)), () => 0)
+  return { input: seen("input"), cacheWrite: seen("cacheWrite"), cacheRead: seen("cacheRead"), output: seen("output") }
+}
+
+/**
+ * A stored message as a spend: of the provider bound to its integration, on
+ * the account `accountOf` names (a provider's Layer says how; none when the
+ * message does not tell, and then it is nobody's spend: never guessed), with
+ * only the kinds the provider reports. The id is the message's, so a message
+ * the live tally already kept, or a backfill run before, adds nothing.
+ */
+export const spendOf = (providers: ReadonlyArray<Provider>, provider: Provider, accountOf: (message: StoredMessage) => Option.Option<AccountId>, message: StoredMessage): Option.Option<Spend> =>
+  Option.map(accountOf(message), (account) => ({
+    id: message.id,
+    provider: provider.id,
+    account,
+    family: familyOf(providers, message.model),
+    at: message.at,
+    tokens: reported(provider, message.tokens),
+  }))
+
+// ── Rows: the intervals between consecutive readings ──
+
+/** A reading's use in points. */
+export const pointsOf = (record: UsageRecord): number => record.reading.used * 100
+
+/** One learning row: two consecutive readings of one account's window in one period, and the tokens the pool sent on the account after the first, up to the second. */
+export interface Interval {
+  readonly account: AccountId
+  readonly from: number
+  readonly to: number
+  /** The meter's rise in points, off by up to QUANTUM whatever the interval's length. */
+  readonly rise: number
+  /** Tokens by family. */
+  readonly tokens: Readonly<Record<string, Tokens>>
+}
+
+const byAt = Order.mapInput(Order.Number, (each: { readonly at: number }) => each.at)
+/** Spends in one order whatever order they were kept or given in, so a sum of them is the same number every time. */
+const spendOrder = Order.combine(Order.mapInput(Order.Number, (spend: Spend) => spend.at), Order.mapInput(Order.String, (spend: Spend) => spend.id))
+
+const sumByFamily = (spends: ReadonlyArray<Spend>): Readonly<Record<string, Tokens>> => {
+  const sorted = Arr.sort(spends, spendOrder)
+  return Object.fromEntries(Arr.dedupe(sorted.map((spend) => spend.family)).map((family) => [family, sorted.filter((spend) => spend.family === family).reduce((sum, spend) => plus(sum, spend.tokens), NO_TOKENS)]))
+}
+
+const samePeriod = (left: UsageRecord, right: UsageRecord): boolean =>
+  Option.exists(Option.all([Option.fromUndefinedOr(left.reading.resetsAt), Option.fromUndefinedOr(right.reading.resetsAt)]), ([first, second]) => Math.abs(first - second) <= RESET_ROUND_MS)
+
+/**
+ * The intervals of one account's window: each pair of consecutive readings
+ * (by their own times; a reading kept twice is one) of one period whose meter
+ * did not fall. A pair across a reset is dropped, not split: nobody read the
+ * meter at the reset, and the period's first reading after it starts the next
+ * interval. So a period's rises sum to its last reading less its first, and a
+ * reading that arrives late re-cuts only the interval it falls in.
+ */
+export const intervalsOf = (readings: ReadonlyArray<UsageRecord>, spends: ReadonlyArray<Spend>): ReadonlyArray<Interval> => {
+  const sorted = Arr.dedupeWith(Arr.sort(readings, byAt), (left: UsageRecord, right: UsageRecord) => left.at === right.at)
+  return Arr.zip(sorted, Arr.drop(sorted, 1)).flatMap(([first, second]) =>
+    Option.toArray(
+      Option.map(Option.liftPredicate(pointsOf(second) - pointsOf(first), (rise) => samePeriod(first, second) && rise > -FALL_POINTS), (rise) => ({
+        account: first.account,
+        from: first.at,
+        to: second.at,
+        rise: Math.max(rise, 0),
+        tokens: sumByFamily(spends.filter((each) => each.account === first.account && each.at > first.at && each.at <= second.at)),
+      })),
+    ),
+  )
+}
+
+// ── The rate, and how it is learned ──
+
+/** One kind's rate: points per million tokens, with its range (the fit's 95% interval; 0 to infinity while the rows give none). */
+export interface KindRate {
+  readonly rate: number
+  readonly low: number
+  readonly high: number
+}
+
+/**
+ * A family's rate on one window, by token kind, and how it is known:
+ * `declared` from the provider's allowance alone; `scale` when the rows fitted
+ * one scale for the family and the kinds keep the prior's ratios (the
+ * provider's API price ratios); `kinds` when the rows identified the kinds in
+ * `free`, each then with a rate of its own while the rest keep the ratios.
+ */
+export interface FamilyRate {
+  readonly family: string
+  readonly regime: "declared" | "scale" | "kinds"
+  readonly free: ReadonlyArray<TokenKind>
+  /** The intervals the family had tokens in. */
+  readonly rows: number
+  readonly rates: Readonly<Record<TokenKind, KindRate>>
+}
+
+/** What learning gives: each family's rate, and the intervals whose rise the tokens could not explain. */
+export interface Learned {
+  readonly rates: ReadonlyArray<FamilyRate>
+  readonly unseen: ReadonlyArray<Interval>
+}
+
+/** The prior: each kind's price over the input price (input is 1). A family with no price row weighs every kind as input. */
+export const ratiosOf = (price: Option.Option<Price>): Readonly<Record<TokenKind, number>> =>
+  Option.match(Option.filter(price, (row) => row[0] > 0), {
+    onNone: () => ({ input: 1, cacheWrite: 1, cacheRead: 1, output: 1 }),
+    onSome: (row) => ({ input: 1, cacheWrite: row[1] / row[0], cacheRead: row[2] / row[0], output: row[3] / row[0] }),
+  })
+
+/** The prior of a family among providers: the ratios of the first price row of that family. */
+export const priorOf = (providers: ReadonlyArray<Provider>, family: string): Readonly<Record<TokenKind, number>> =>
+  ratiosOf(Option.flatMap(Arr.findFirst(providers.flatMap((provider) => Option.toArray(Option.fromUndefinedOr(provider.models)).flatMap((models) => Object.keys(models.prices))), (id) => familyOf(providers, id) === family), (id) => priceOf(providers, modelId(id))))
+
+const mtok = (tokens: Tokens, kind: TokenKind): number => tokens[kind] / MTOK
+const tokensIn = (row: Interval, family: string): Tokens => Option.getOrElse(Option.fromUndefinedOr(row.tokens[family]), () => NO_TOKENS)
+const dot = (left: ReadonlyArray<number>, right: ReadonlyArray<number>): number => left.reduce((sum, value, index) => sum + value * Option.getOrElse(Option.fromUndefinedOr(right[index]), () => 0), 0)
+
+interface Column {
+  readonly family: string
+  /** The kinds the column stands for: one freed kind, or every kind of the family still tied to the prior. */
+  readonly kinds: ReadonlyArray<TokenKind>
+  readonly values: ReadonlyArray<number>
+}
+
+type Prior = (family: string) => Readonly<Record<TokenKind, number>>
+
+const tied = (rows: ReadonlyArray<Interval>, prior: Prior, family: string, kinds: ReadonlyArray<TokenKind>): ReadonlyArray<number> =>
+  rows.map((row) => kinds.reduce((sum, kind) => sum + prior(family)[kind] * mtok(tokensIn(row, family), kind), 0))
+
+/** How many points the part of a kind's tokens that the family's other tokens cannot stand for would move the meter, at the scale the rows fitted. */
+const signal = (rows: ReadonlyArray<Interval>, prior: Prior, family: string, kind: TokenKind, scale: number): number => {
+  const own = tied(rows, prior, family, [kind])
+  const rest = tied(rows, prior, family, TOKEN_KINDS.filter((each) => each !== kind))
+  const [ownSquare, restSquare] = [dot(own, own), dot(rest, rest)]
+  const apart = Option.match(Option.liftPredicate(restSquare, (square) => square > 0), { onNone: () => ownSquare, onSome: (square) => ownSquare - dot(own, rest) ** 2 / square })
+  return scale * Math.sqrt(Math.max(apart, 0))
+}
+
+const fit = (rows: ReadonlyArray<Interval>, columns: ReadonlyArray<Column>) =>
+  nnls(rows.map((row, at) => ({ y: row.rise, x: columns.map((column) => Option.getOrElse(Option.fromUndefinedOr(column.values[at]), () => 0)) })), columns.length)
+
+const rangeOf = (fitted: { readonly rate: number; readonly low?: number; readonly high?: number }, weight: number): KindRate => ({
+  rate: fitted.rate * weight,
+  low: Option.getOrElse(Option.fromUndefinedOr(fitted.low), () => 0) * weight,
+  high: Option.getOrElse(Option.fromUndefinedOr(fitted.high), () => Number.POSITIVE_INFINITY) * weight,
+})
+
+const NO_RATE: KindRate = { rate: 0, low: 0, high: 0 }
+
+const fitted = (rows: ReadonlyArray<Interval>, prior: Prior): ReadonlyArray<FamilyRate> => {
+  const families = Arr.sort(Arr.dedupe(rows.flatMap((row) => Object.keys(row.tokens))), Order.String)
+  const scales = families.map((family): Column => ({ family, kinds: TOKEN_KINDS, values: tied(rows, prior, family, TOKEN_KINDS) }))
+  const first = fit(rows, scales)
+  const scaleOf = (family: string) => Option.getOrElse(Option.map(Option.fromUndefinedOr(first[families.indexOf(family)]), (each) => each.rate), () => 0)
+  const candidates = families.flatMap((family) =>
+    TOKEN_KINDS.flatMap((kind) =>
+      Option.toArray(
+        Option.liftPredicate(
+          { family, kind, signal: signal(rows, prior, family, kind, scaleOf(family)) },
+          (each) => each.signal >= FREE_POINTS && rows.filter((row) => mtok(tokensIn(row, family), kind) > 0).length >= FREE_ROWS,
+        ),
+      ),
+    ),
+  )
+  const freed = Arr.take(Arr.sort(candidates, Order.flip(Order.mapInput(Order.Number, (each: { readonly signal: number }) => each.signal))), Math.max(FIT_COLUMNS - families.length, 0))
+  const freeOf = (family: string) => TOKEN_KINDS.filter((kind) => freed.some((each) => each.family === family && each.kind === kind))
+  const columns: ReadonlyArray<Column> = [
+    ...families.flatMap((family): ReadonlyArray<Column> => {
+      const kinds = TOKEN_KINDS.filter((kind) => !freeOf(family).includes(kind))
+      return Option.toArray(Option.liftPredicate({ family, kinds, values: tied(rows, prior, family, kinds) }, (column) => column.kinds.length > 0))
+    }),
+    ...freed.map((each): Column => ({ family: each.family, kinds: [each.kind], values: rows.map((row) => mtok(tokensIn(row, each.family), each.kind)) })),
+  ]
+  const second = fit(rows, columns)
+  const rateOf = (family: string, kind: TokenKind): KindRate =>
+    Option.getOrElse(
+      Option.flatMap(Arr.findFirstIndex(columns, (column) => column.family === family && column.kinds.includes(kind)), (at) =>
+        Option.map(Option.all([Option.fromUndefinedOr(second[at]), Option.fromUndefinedOr(columns[at])]), ([rate, column]) =>
+          rangeOf(rate, Option.getOrElse(Option.liftPredicate(1, () => column.kinds.length === 1 && freeOf(family).includes(kind)), () => prior(family)[kind])),
+        ),
+      ),
+      () => NO_RATE,
+    )
+  return families.map((family) => ({
+    family,
+    regime: Option.match(Option.liftPredicate(freeOf(family), (free) => free.length > 0), { onNone: () => "scale" as const, onSome: () => "kinds" as const }),
+    free: freeOf(family),
+    rows: rows.filter((row) => Object.hasOwn(row.tokens, family)).length,
+    rates: { input: rateOf(family, "input"), cacheWrite: rateOf(family, "cacheWrite"), cacheRead: rateOf(family, "cacheRead"), output: rateOf(family, "output") },
+  }))
+}
+
+/** What the rates say an interval's tokens moved the meter by, in points. */
+export const explained = (rates: ReadonlyArray<FamilyRate>, tokens: Readonly<Record<string, Tokens>>, bound: "rate" | "low" | "high" = "rate"): number =>
+  Object.entries(tokens).reduce(
+    (sum, [family, counted]) =>
+      sum + Option.match(Arr.findFirst(rates, (each) => each.family === family), { onNone: () => 0, onSome: (found) => TOKEN_KINDS.filter((kind) => counted[kind] > 0).reduce((part, kind) => part + found.rates[kind][bound] * mtok(counted, kind), 0) }),
+    0,
+  )
+
+const trimmed = (rows: ReadonlyArray<Interval>, prior: Prior, unseen: ReadonlyArray<Interval>): Learned => {
+  const rates = fitted(rows, prior)
+  const overs = Arr.sort(rows.map((row) => ({ row, over: row.rise - explained(rates, row.tokens) })), Order.flip(Order.mapInput(Order.Number, (each: { readonly over: number }) => each.over)))
+  const spread = Math.sqrt(Arr.drop(overs, 1).reduce((sum, each) => sum + each.over ** 2, 0) / Math.max(overs.length - 1, 1))
+  return Option.match(Option.filter(Arr.head(overs), (each) => each.over > Math.max(UNSEEN_POINTS, UNSEEN_SPREAD * spread) && rows.length > UNSEEN_ROWS), {
+    onNone: () => ({ rates, unseen }),
+    onSome: (each) => trimmed(rows.filter((row) => row !== each.row), prior, [...unseen, each.row]),
+  })
+}
+
+/**
+ * A span of an account's time in which another host sent on it without
+ * telling its tokens by kind (a peer whose report has only its sums: an older
+ * version, or one not yet updated). What was spent in it cannot be counted.
+ */
+export interface Blind {
+  readonly account: AccountId
+  readonly from: number
+  readonly to: number
+}
+
+const blinded = (row: Interval, blind: ReadonlyArray<Blind>): boolean => blind.some((span) => span.account === row.account && span.from < row.to && span.to > row.from)
+
+const rowOrder = Order.combine(Order.mapInput(Order.String, (row: Interval) => row.account), Order.mapInput(Order.Number, (row: Interval) => row.from))
+
+/**
+ * Learn a window's rates from its intervals, of every account of a provider.
+ *
+ * Every rise carries the same error (two whole-point readings: up to QUANTUM),
+ * whatever the interval's length, so the rows are weighed equally in points
+ * and a reading more only splits a row in two that sum to it. Four kinds are
+ * four unknowns a family, more than a few rows can tell: while a kind is not
+ * identified, the family's kinds keep the prior's ratios and the rows fit one
+ * scale (`scale`); a kind is freed, largest first, when it has tokens in
+ * FREE_ROWS intervals and the part of them the family's other tokens cannot
+ * stand for would move the meter by FREE_POINTS (`kinds`). So a wrong prior
+ * only matters while rows are few, and never for the traffic's own mix.
+ *
+ * An interval whose rise is UNSEEN_POINTS above what its tokens explain, and
+ * UNSEEN_SPREAD times the other intervals' misses, holds spend the pool did
+ * not see (another harness on the account): it is marked and left out, worst
+ * first, so it never moves a rate. Rows with no tokens of
+ * any family and a rise are such intervals too, and so is every interval that
+ * touches a `blind` span, whatever its rise: marked, never fitted. The answer
+ * depends on the set of intervals alone, never on their order.
+ */
+export const learn = (intervals: ReadonlyArray<Interval>, prior: Prior, blind: ReadonlyArray<Blind> = []): Learned => {
+  const rows = Arr.sort(intervals, rowOrder)
+  const dark = rows.filter((row) => blinded(row, blind))
+  const seen = rows.filter((row) => !blinded(row, blind))
+  const idle = seen.filter((row) => Object.keys(row.tokens).length === 0 && row.rise > UNSEEN_POINTS)
+  return trimmed(seen.filter((row) => Object.keys(row.tokens).length > 0), prior, [...dark, ...idle])
+}
+
+/** A family's rate from a declared allowance alone: the window's 100 points over its millions of input-equivalent tokens, each kind by the prior's ratio. Exact by declaration. */
+export const declared = (family: string, mtokAllowed: number, prior: Readonly<Record<TokenKind, number>>): FamilyRate => {
+  const of = (kind: TokenKind): KindRate => ({ rate: (100 / mtokAllowed) * prior[kind], low: (100 / mtokAllowed) * prior[kind], high: (100 / mtokAllowed) * prior[kind] })
+  return { family, regime: "declared", free: [], rows: 0, rates: { input: of("input"), cacheWrite: of("cacheWrite"), cacheRead: of("cacheRead"), output: of("output") } }
+}
+
+// ── The estimate ──
+
+/** How old a window's last reading may be before its estimate is no evidence: a seventh of the window, a quarter hour at least, a day when the provider states no length. */
+export const maxAgeOf = (span: Span): number =>
+  Match.valueTags(span, {
+    Rolling: ({ minutes }) => Math.max(15 * MINUTE, (minutes * MINUTE) / 7),
+    Month: () => 4 * 24 * HOUR,
+    Unstated: () => 24 * HOUR,
+  })
+
+/** Why an account's window has no usable estimate. */
+export const HeldWhy = Schema.Literals(["unread", "stale", "wide", "no-rate"])
+export type HeldWhy = typeof HeldWhy.Type
+
+const Points = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))
+
+/**
+ * Where an account's window stands now. `Paced`: the estimate, in points: the
+ * last reading plus what the tokens since are worth, with its range, the
+ * reading's age and how the rate is known. `Held`: there is no usable
+ * estimate, and `way` says what ends the hold. A window is never unpaced, and
+ * an unread or stale one is never read as empty.
+ */
+export const Standing = Schema.TaggedUnion({
+  Paced: { used: Points, low: Points, high: Points, age: Points, tokens: Points, regime: Schema.Literals(["measured", "declared", "scale", "kinds"]) },
+  Held: { why: HeldWhy, way: Schema.NonEmptyString, low: Schema.optionalKey(Points) },
+})
+export type Standing = typeof Standing.Type
+
+const minutes = (ms: number) => `${Math.round(ms / MINUTE)} min`
+
+/**
+ * An account's window now.
+ *
+ * With a meter (`last` is its newest reading, none when it was never read):
+ * the reading, plus the worth of the spends after it. A reading replaces the
+ * estimate: only spends after its own time count. Once the window's reset has
+ * passed, the window was empty at the reset and the spends after that count.
+ * It is never below the reading within the reading's period.
+ *
+ * With no meter (`metered` false: a declared allowance): the worth of the
+ * spends of the last `span`, from nothing.
+ *
+ * Held when it was never read, when the reading is older than `maxAgeOf`,
+ * when a family was sent with no rate, or when the range is wider than
+ * WIDE_POINTS; each names the way out, which is always a usage read the pool
+ * makes itself (and a sign-in when the read says so) or a declared allowance.
+ */
+export const standing = (input: {
+  readonly span: Span
+  readonly metered: boolean
+  readonly last: Option.Option<UsageRecord>
+  /** The account's spends, any order; those outside what counts are ignored. */
+  readonly spends: ReadonlyArray<Spend>
+  readonly rates: ReadonlyArray<FamilyRate>
+  readonly now: number
+}): Standing => {
+  const held = (why: HeldWhy, way: string, low?: number): Standing => Standing.cases.Held.make({ why, way, ...Option.match(Option.fromUndefinedOr(low), { onNone: () => ({}), onSome: (floor) => ({ low: floor }) }) })
+  const rollingFrom = Match.valueTags(input.span, { Rolling: ({ minutes: length }) => input.now - length * MINUTE, Month: () => input.now - 30 * 24 * HOUR, Unstated: () => Number.NEGATIVE_INFINITY })
+  const base = Option.match(Option.liftPredicate(input.last, () => input.metered), {
+    onNone: () => Option.liftPredicate({ points: 0, at: rollingFrom, measured: false }, () => !input.metered),
+    onSome: (last) =>
+      Option.map(last, (reading) =>
+        Option.match(Option.filter(Option.fromUndefinedOr(reading.reading.resetsAt), (resetsAt) => input.now >= resetsAt), {
+          onNone: () => ({ points: pointsOf(reading), at: reading.at, measured: true }),
+          onSome: (resetsAt) => ({ points: 0, at: resetsAt, measured: true }),
+        }),
+      ),
+  })
+  if (Option.isNone(base)) return held("unread", "its usage was never read: the pool reads it at its next usage read, and says so if the account must sign in first")
+  const since = input.spends.filter((spend) => spend.at > base.value.at && spend.at <= input.now)
+  const tokens = sumByFamily(since)
+  const age = Option.getOrElse(Option.liftPredicate(input.now - base.value.at, () => base.value.measured), () => 0)
+  const unrated = Object.keys(tokens).filter((family) => !input.rates.some((rate) => rate.family === family))
+  const low = base.value.points + explained(input.rates, tokens, "low")
+  if (age > maxAgeOf(input.span)) return held("stale", `its last usage reading is ${minutes(age)} old (more than ${minutes(maxAgeOf(input.span))}): the pool reads it again at its next usage read`, low)
+  if (unrated.length > 0) return held("no-rate", `no rate is known for ${unrated.join(", ")} yet: the next usage read gives its first row, or declare its allowance`, low)
+  const [used, high] = [base.value.points + explained(input.rates, tokens), base.value.points + explained(input.rates, tokens, "high")]
+  if (!(high - low <= WIDE_POINTS)) return held("wide", `its usage is only known to lie above ${Math.round(low)} points: the pool reads it again at its next usage read`, low)
+  const count = since.reduce((sum, spend) => sum + TOKEN_KINDS.reduce((part, kind) => part + spend.tokens[kind], 0), 0)
+  const regimes = Object.keys(tokens).flatMap((family) => Option.toArray(Option.map(Arr.findFirst(input.rates, (rate) => rate.family === family), (rate) => rate.regime)))
+  const regime = Option.getOrElse(Arr.findFirst(["declared", "scale", "kinds"] as const, (each) => regimes.includes(each)), () => "measured" as const)
+  return Standing.cases.Paced.make({ used, low, high, age, tokens: count, regime })
+}
+
+/** What one start of `tokens` is worth in points, at the rates' upper bound: none while a family has no rate or its bound is not yet finite. */
+export const startOf = (rates: ReadonlyArray<FamilyRate>, tokens: Readonly<Record<string, Tokens>>): Option.Option<number> =>
+  Option.filter(
+    Option.liftPredicate(explained(rates, tokens, "high"), () => Object.keys(tokens).every((family) => rates.some((rate) => rate.family === family))),
+    (points) => Number.isFinite(points) && points > 0,
+  )
+
+/**
+ * How many starts an account's window admits now: a function of where it
+ * stands, the pace line (the points it may have used by now) and what one
+ * start is worth (`startOf`), and of nothing else. No count is written
+ * anywhere: a held window admits none; a paced one as many as fit under the
+ * line above the estimate's upper bound; and while a start's worth is not
+ * known, one at a time under the line, which is what the first rows are
+ * learned from (none would never learn, more has nothing to bound it).
+ */
+export const widthOf = (stands: Standing, line: number, start: Option.Option<number>): number =>
+  Match.valueTags(stands, {
+    Held: () => 0,
+    Paced: ({ high }) =>
+      Option.match(start, {
+        onNone: () => Math.min(Math.max(Math.ceil(line - high), 0), 1),
+        onSome: (cost) => Math.max(Math.floor((line - high) / cost), 0),
+      }),
+  })
+
+// ── One account's window from the two stores ──
+
+/** The window's declared allowance, in millions of input-equivalent tokens, when the provider's data states one. */
+export const allowanceOf = (provider: Provider, window: string): Option.Option<number> =>
+  Option.map(
+    Arr.findFirst(Option.getOrElse(Option.flatMap(Option.fromUndefinedOr(provider.models), (models) => Option.fromUndefinedOr(models.allowance)), () => []), (each) => each.window === window),
+    (each) => each.mtok,
+  )
+
+/**
+ * The rates a provider's window is estimated by: each family's learned rate,
+ * and for a family the rows have none for, the declared one when the
+ * provider's data states the window's allowance. A window the provider gives
+ * no meter for has only declared rates.
+ */
+export const ratesOf = (providers: ReadonlyArray<Provider>, provider: Provider, window: string, learned: Learned, families: ReadonlyArray<string>): ReadonlyArray<FamilyRate> => {
+  const metered = provider.windows.some((key) => key === window)
+  const kept = learned.rates.filter(() => metered)
+  return [
+    ...kept,
+    ...Arr.dedupe(families)
+      .filter((family) => !kept.some((rate) => rate.family === family))
+      .flatMap((family) => Option.toArray(Option.map(allowanceOf(provider, window), (allowed) => declared(family, allowed, priorOf(providers, family))))),
+  ]
+}

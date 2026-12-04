@@ -3,19 +3,13 @@
 // Today's modules answer as they are (provider/adapt.ts); nothing reads this
 // Layer yet.
 import { Option } from "effect"
-import { DEFINED_MODEL_WINDOWS, refusalScope, retryAfterMs, TRACKED_WINDOWS } from "../quota.ts"
+import { retryAfterMs } from "../quota.ts"
+import { refusalScope } from "./limit.ts"
 import { poolLayer } from "../provider/adapt.ts"
-import { type Answer, type Limit, type Provider, ProviderId, WindowKey } from "../provider/domain.ts"
+import { type Answer, type Limit } from "../provider/domain.ts"
+import { PROVIDER as provider } from "./data.ts"
 
-export const provider: Provider = {
-  id: ProviderId.make("anthropic"),
-  name: "Claude",
-  integrations: ["anthropic"],
-  login: "oauth",
-  windows: [...TRACKED_WINDOWS, ...DEFINED_MODEL_WINDOWS].map((name) => WindowKey.make(name)),
-  resets: true,
-  admission: { placement: "pool", gated: false },
-}
+export { provider }
 
 const UNIFIED = "anthropic-ratelimit-unified-"
 /** The account windows a rejection names (`representative-claim`), by their header name. */

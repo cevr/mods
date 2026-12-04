@@ -46,7 +46,8 @@ import { AccountPool, type AccountPoolState, type Command, empty } from "../../m
 import { DEFAULT_RULES, held, type Mark, modelHold, placedOn, type Rules, shouldFailOver, status, type Step } from "../../mods/pool/accounts.ts"
 import { StoreSource } from "../../mods/pool/anthropic/store/store.ts"
 import { type Pace, poolPace } from "../../mods/pool/pace.ts"
-import { type QuotaReading, refusalScope, retryAfterMs } from "../../mods/pool/quota.ts"
+import { type QuotaReading, retryAfterMs } from "../../mods/pool/quota.ts"
+import { refusalScope } from "../../mods/pool/anthropic/limit.ts"
 import type { AccountStatus, Hold } from "../../mods/pool/status.ts"
 
 /** The login store the owner's pool plugin reads (its `sources` option in ~/.config/opencode/opencode.json). */

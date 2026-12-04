@@ -3,7 +3,7 @@
 // back without loss.
 import { describe, expect, test } from "bun:test"
 import { Option, Result, Schema } from "effect"
-import { absences, AccountId, bind, keyOf, MONTH, type Provider, ProviderId, recordsOf, resetHolds, RESET_SLACK_MS, rolling, spent, UNSTATED, Usage, WindowKey, windowOfKey } from "./domain.ts"
+import { absences, AccountId, bind, clearedBy, declaredModelWindows, type Defaults, defaultsFlaws, familyOf, flaws, keyOf, kindLabel, kindOf, KindRule, modelWindows, MONTH, policyOf, priceOf, pricesOf, type Provider, ProviderId, recordsOf, reportKeys, resetHolds, signInFor, resetKinds, type ResetPolicy, RESET_SLACK_MS, rolling, spent, spillsFrom, UNSTATED, Usage, WindowKey, windowOfKey } from "./domain.ts"
 
 describe("a window's key", () => {
   test("is the pool's name for the span, then the model it alone limits", () => {
@@ -93,5 +93,92 @@ describe("whose an integration is", () => {
     expect(bound([one, two, data("rival", ["two"])], { two: "rival" })).toBe("two=rival one=one one-b=one")
     expect(bound([one, two], { elsewhere: "none" })).toBe("clash ids: integrations: unknown:elsewhere")
     expect(bound([one, data("one", ["other"])], {})).toBe("clash ids:one integrations: unknown:")
+  })
+})
+
+describe("a provider's resets, models and reports are data", () => {
+  const base = (id: string): Provider => ({ id: ProviderId.make(id), name: id, integrations: [id], login: "key", windows: [keyOf(rolling(300)), keyOf(rolling(10_080))], resets: false, admission: { placement: "client", gated: false } })
+  const named: ResetPolicy = {
+    key: "grants",
+    kinds: [{ kind: "short", label: "short reset", notice: "s reset", period: keyOf(rolling(300)) }, { kind: "long", label: "long reset" }, { kind: "gift", label: "gift reset" }, { kind: "whole", label: "whole reset" }],
+    kind: KindRule.cases.Named.make({ givesBack: "gift", alone: { name: "short_window", kind: "short" }, others: "long", both: "whole" }),
+    clears: "named",
+    names: { short_window: keyOf(rolling(300)), long_window: keyOf(rolling(10_080)) },
+    deadline: "kept",
+  }
+  const one: ResetPolicy = { key: "credits", kinds: [{ kind: "credit", label: "credit reset" }], kind: KindRule.cases.One.make({ kind: "credit" }), clears: "all", names: {}, deadline: "restarted" }
+  const placed: Provider = {
+    ...base("placed"),
+    windows: [keyOf(rolling(300)), keyOf(rolling(10_080)), keyOf(rolling(10_080), Option.some("Big"))],
+    resets: true,
+    reset: named,
+    models: { family: { pattern: "^alpha-([a-z]+)", capital: true }, prices: { "alpha-big-1": [4, 5, 0.2, 20], "alpha-big-2": [8, 10, 0.4, 40], "alpha-small-1": [1, 1.25, 0.1, 5] } },
+    admission: { placement: "pool", gated: false },
+  }
+  const paced: Provider = { ...base("paced"), resets: true, reset: one, models: { family: { pattern: "^beta-[\\d.]+-(.+)$", capital: false }, prices: { "beta-1.5-swift": [2, 2.5, 0.1, 10] } } }
+  const telling: Provider = { ...base("telling"), windows: [keyOf(rolling(300), Option.some("group"))], reports: true }
+  const all = [placed, paced, telling, base("plain")]
+
+  test("a credit is of the kind it names, else of the kind its provider's rule tells by what it clears", () => {
+    expect([
+      kindOf(named, { clears: ["short_window"] }), kindOf(named, { clears: ["long_window"] }), kindOf(named, { clears: ["short_window", "long_window"] }), kindOf(named, {}),
+      kindOf(named, { clears: ["long_window"], givesBack: true }), kindOf(named, { kind: "long", clears: ["short_window"], givesBack: true }),
+    ]).toEqual(["short", "long", "whole", "whole", "gift", "long"])
+    expect([kindOf(one, {}), kindOf(one, { kind: "short", clears: ["short_window"], givesBack: true })]).toEqual(["credit", "credit"])
+  })
+
+  test("a kind is read and told by its provider's words, and a kind nobody declares by its own name", () => {
+    expect(resetKinds(all).map((each) => each.kind)).toEqual(["short", "long", "gift", "whole", "credit"])
+    expect([kindLabel(all, "short"), kindLabel(all, "short", "notice"), kindLabel(all, "credit"), kindLabel(all, "credit", "notice"), kindLabel(all, "unheard", "notice")]).toEqual(["short reset", "s reset", "credit reset", "credit reset", "unheard"])
+  })
+
+  test("a policy is found by the key its resets are stored under, and a credit's names are window keys by its provider's map", () => {
+    expect(["grants", "credits", "placed"].map((key) => Option.match(policyOf(all, key), { onNone: () => "none", onSome: (policy) => `${policy.clears} ${policy.deadline}` }))).toEqual(["named kept", "all restarted", "none"])
+    expect(clearedBy(named, ["short_window", "long_window", "7d:Big", "elsewhere"])).toEqual(["5h", "7d", "7d:Big", "elsewhere"])
+  })
+
+  test("a model is of the family its provider's pattern names, whatever integration and case it is asked in, else of its own id", () => {
+    expect(["alpha-big-2", "one/Alpha-Small-9", "beta-1.5-swift", "two/beta-2-swift-turbo", "gamma-7", "alpha"].map((model) => familyOf(all, model))).toEqual(["Big", "Small", "swift", "swift-turbo", "gamma-7", "alpha"])
+  })
+
+  test("a model weighs as its own row, else the first row of its family, else of the family that one extends, else nothing", () => {
+    expect(pricesOf(all).map(([model]) => model)).toEqual(["alpha-big-1", "alpha-big-2", "alpha-small-1", "beta-1.5-swift"])
+    expect(["alpha-big-2", "one/alpha-big-2", "alpha-big-9", "beta-2-swift-turbo-max", "gamma-7", "beta-2-slow"].map((model) => Option.getOrElse(Option.map(priceOf(all, model), (price) => price[0]), () => -1))).toEqual([8, 8, 4, 2, -1, -1])
+  })
+
+  test("the model windows asked before any reading are those of the providers the pool places requests on", () => {
+    expect([modelWindows(placed), modelWindows(telling), declaredModelWindows(all), declaredModelWindows([paced, telling])]).toEqual([[WindowKey.make("7d:Big")], [WindowKey.make("5h:group")], [WindowKey.make("7d:Big")], []])
+  })
+
+  test("the providers that report are the wire's keys, by their ids", () => {
+    expect([reportKeys(all), reportKeys([placed, paced])]).toEqual([[ProviderId.make("telling")], []])
+  })
+
+  test("sound data has no flaw", () => {
+    expect(flaws(all)).toEqual([])
+  })
+
+  test("a flaw is told: resets with no policy or a policy with no resets, a key or a kind two providers share, a rule's undeclared kind, a name that is no window key, a pattern with no group", () => {
+    expect(flaws([{ ...base("bare"), resets: true }, { ...base("extra"), reset: one }])).toEqual(["bare: resets and its reset policy disagree", "extra: resets and its reset policy disagree"])
+    expect(flaws([paced, { ...base("twin"), resets: true, reset: one }])).toEqual(["two providers store resets under credits", "the reset kind credit is declared twice"])
+    expect(flaws([{ ...paced, reset: { ...one, kind: KindRule.cases.One.make({ kind: "other" }) } }])).toEqual(["credits: its rule gives the undeclared kind other"])
+    expect(flaws([{ ...placed, reset: { ...named, names: { short_window: WindowKey.make("soon") }, kinds: [...named.kinds, { kind: "odd", label: "odd reset", period: WindowKey.make("later") }] } }])).toEqual(["grants: later is no window key", "grants: soon is no window key"])
+    expect(flaws([{ ...paced, models: { family: { pattern: "^beta-", capital: false }, prices: {} } }, { ...placed, models: { family: { pattern: "(", capital: false }, prices: {} } }])).toEqual(["paced: its family pattern is no pattern with a group", "placed: its family pattern is no pattern with a group"])
+  })
+
+  test("held work spills where the host's defaults say, by the keys the resets are stored under", () => {
+    const defaults: Defaults = { integration: "placed", spill: [{ from: placed.id, to: paced.id }] }
+    const bound = Result.getOrThrow(bind(all, {}))
+    expect([spillsFrom(all, defaults, "credits"), spillsFrom(all, defaults, "grants"), spillsFrom(all, { ...defaults, spill: [] }, "credits")]).toEqual([["grants"], [], []])
+    expect(defaultsFlaws(all, bound, defaults)).toEqual([])
+    expect(defaultsFlaws(all, bound, { integration: "nobody", spill: [{ from: placed.id, to: telling.id }, { from: paced.id, to: paced.id }] })).toEqual(["the default integration nobody is nobody's", "work spills by telling, which gives no resets here", "paced spills to itself"])
+  })
+
+  test("a label typed to the sign-in command is the provider's whose prefix it carries, else the bare one's, whole", () => {
+    const signing = [{ ...placed, signIn: {} }, paced, { ...telling, signIn: { prefix: "tell" } }]
+    const whose = (providers: ReadonlyArray<Provider>, label: string) => Option.match(signInFor(providers, label), { onNone: () => "nobody", onSome: (found) => `${found.provider} ${found.label}` })
+    expect(["tell:main", "main", "other:main", "tell:", "tellmain"].map((label) => whose(signing, label))).toEqual(["telling main", "placed main", "placed other:main", "telling ", "placed tellmain"])
+    expect([whose([paced, { ...telling, signIn: { prefix: "tell" } }], "main"), whose([paced], "tell:main")]).toEqual(["nobody", "nobody"])
+    expect(flaws([{ ...placed, signIn: {} }, { ...paced, signIn: {} }, { ...telling, signIn: { prefix: "tell" } }, { ...base("plain"), signIn: { prefix: "tell" } }])).toEqual(["two providers sign in bare labels", "two providers sign in under tell:"])
   })
 })

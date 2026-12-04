@@ -120,31 +120,9 @@ export const RefusalKind = Schema.Literals(["usage-limit", "rate-limit", "unauth
 export const RefusalScope = Schema.Literals(["account", "model"])
 export type RefusalScope = typeof RefusalScope.Type
 
-/** The account windows a plan refusal names (`anthropic-ratelimit-unified-representative-claim`), by their header name. */
-const ACCOUNT_CLAIMS = new Map([["five_hour", "5h"], ["seven_day", "7d"]])
-
-/**
- * What a refused response holds, from its status and headers (`header`: one by name, none when absent): a 401 the
- * login; a 429 that reports the account's status (Anthropic's unified headers) the login only when that status is
- * `rejected` on the account's own window (its claim the five-hour or weekly window, that window not read under 100%
- * in the same headers); any other such 429 (a per-model or per-minute limit, a model's own window) the request's model
- * on that login alone, and so does a 429 with no account status at all, whatever other headers it carries: only the
- * account's own rejected window holds the login (workbox, 2026-11-29). A plan limit the headers miss still holds the
- * login through the account's reading, which the pool takes before the refusal.
- */
 /** The rate-limit headers a response carries, by NAME only (never a value): what a hold's log line says it read. */
 export const rateLimitHeaderNames = (names: Iterable<string>): ReadonlyArray<string> =>
   Array.from(names, (name) => name.toLowerCase()).filter((name) => /ratelimit|retry-after|should-retry/u.test(name)).toSorted()
-
-export const refusalScope = (status: number, header: (name: string) => Option.Option<string>): RefusalScope => {
-  const unified = header("anthropic-ratelimit-unified-status")
-  if (status !== 429) return "account"
-  if (!Option.contains(unified, "rejected")) return "model"
-  const window = Option.flatMap(header("anthropic-ratelimit-unified-representative-claim"), (claim) => Option.fromUndefinedOr(ACCOUNT_CLAIMS.get(claim)))
-  if (Option.isNone(window)) return "model"
-  const room = Option.exists(header(`anthropic-ratelimit-unified-${window.value}-utilization`), (text) => Number.isFinite(Number(text)) && Number(text) < 1)
-  return Match.value(room).pipe(Match.when(true, (): RefusalScope => "model"), Match.orElse((): RefusalScope => "account"))
-}
 
 export type RefusalKind = typeof RefusalKind.Type
 
@@ -156,25 +134,12 @@ export const QuotaRefusal = Schema.Struct({
 export type QuotaRefusal = typeof QuotaRefusal.Type
 
 /**
- * What a reset gives back, as the provider's tools name it. Claude Code
- * (2.1.318, its `cedar_ember` grant reader) names a grant's kind by its
- * fields: `fable` when it gives back to the weekly window what Fable used
- * (`gives_back_weekly`), else its `type` (`session`, `weekly`, `full`), else by
- * what it clears (the 5-hour window alone `session`, other windows alone
- * `weekly`, both `full`). A Codex reset credit restarts the account's
- * windows: `codex`.
+ * A reset's kind as it is stored: a name the core does not know (`provider/domain.ts`
+ * holds the same). Which names there are, and what each reads as, is the
+ * provider's data; a name once stored is never renamed.
  */
-export const ResetKind = Schema.Literals(["session", "weekly", "fable", "full", "codex"])
+export const ResetKind = Schema.NonEmptyString
 export type ResetKind = typeof ResetKind.Type
-
-/** A Claude grant's kind by Claude Code's rule: `fable` when it gives back to the weekly window, else its `type`, else by what it clears. */
-export const grantKind = (grant: { readonly clears: ReadonlyArray<string>; readonly type?: unknown; readonly givesBack: boolean }): ResetKind => {
-  if (grant.givesBack) return "fable"
-  if (grant.type === "session" || grant.type === "weekly" || grant.type === "full") return grant.type
-  const session = grant.clears.includes("five_hour")
-  const other = grant.clears.some((name) => name !== "five_hour")
-  return session && !other ? "session" : other && !session ? "weekly" : "full"
-}
 
 /**
  * One grant of rate-limit resets: a provider's grant (`count` resets left on
@@ -361,9 +326,6 @@ export const limitsModel = (scope: string, modelID: string): boolean => {
     .filter((word) => word !== "")
     .every((word) => id.includes(word))
 }
-
-/** The provider's declared model limits, before we have read any account. Other scopes are learned from usage. */
-export const DEFINED_MODEL_WINDOWS = ["7d:Fable"] as const
 
 const usageEvidence = (previous: Option.Option<typeof UsageEvidence.Type>, incoming: Option.Option<typeof UsageEvidence.Type>) =>
   Option.match(previous, {

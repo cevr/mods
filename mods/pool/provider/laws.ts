@@ -3,11 +3,12 @@
 // Layer runs `providerLaws` over a probe of its own fake backend; adding a
 // provider is that folder, that Layer and these laws green on it.
 import { expect } from "bun:test"
-import { Array as Arr, Effect, Exit, Fiber, Layer, Option, Order, Schema, Stream } from "effect"
+import { Array as Arr, Effect, Exit, Fiber, Layer, Option, Order, Predicate, Result, Schema, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { describe, it } from "effect-bun-test"
-import { AccountId, ADMITTED, type Answer, type Bindings, keyOf, type Limit, NO_RESETS, Provider, ProviderId, type ProvidersClash, recordsOf, resetHolds, rolling, USAGE_RETAIN_MS, UsageRecord, type UsageRecord as Record, UsageUnread, WindowKey, windowKey, windowOfKey } from "./domain.ts"
-import { type Folder, PoolProvider, Providers, UsageStore } from "./service.ts"
+import { type TokenKind, type Tokens, MONTH, TOKEN_KINDS, AccountId, ADMITTED, type Answer, type Bindings, bind, clearedBy, declaredModelWindows, type Defaults, defaultsFlaws, familyOf, flaws, keyOf, kindLabel, kindOf, type Limit, NO_RESETS, policyOf, priceOf, pricesOf, Provider, ProviderId, type ProvidersClash, recordsOf, reportKeys, ResetKey, ResetKind, resetHolds, resetKinds, rolling, signInFor, spillsFrom, USAGE_RETAIN_MS, UsageRecord, type UsageRecord as Record, UsageUnread, WindowKey, windowKey, windowOfKey } from "./domain.ts"
+import { type Folder, type PeerReport, PoolProvider, Providers, SpendStore, type Stores, UsageStore, type UsageStoreUnavailable, Worth } from "./service.ts"
+import { type FamilyRate, type Learned, type Spend, type Standing, type StoredMessage, spendOf } from "./worth.ts"
 
 /** When the laws' clock starts. */
 export const T0 = Date.parse("2026-12-03T12:00:00Z")
@@ -52,6 +53,7 @@ const scripted = (provider: Provider, spentKey: Option.Option<WindowKey> = Optio
   }))
 
 const printed = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))
+const parsed = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown))
 
 /** `make` gives a fresh provider with nobody signed in, each time it is called. */
 export const providerLaws = (name: string, make: () => ProviderProbe) => {
@@ -72,6 +74,11 @@ export const providerLaws = (name: string, make: () => ProviderProbe) => {
         expect(new Set(data.windows).size).toBe(data.windows.length)
         expect(data.windows.length).toBeGreaterThan(0)
         expect(data.windows.map((key) => Option.isSome(windowOfKey(key)))).toEqual(data.windows.map(() => true))
+      }))
+
+    law("its Layer has a word for its other hosts only when its data says it reports", (_, provider) =>
+      Effect.sync(() => {
+        expect(Option.isSome(Option.fromUndefinedOr(provider.report)) && provider.provider.reports !== true).toBe(false)
       }))
 
     law("it lists nobody before a sign-in, then each signed-in account once, in sign-in order, under its own id", (probe, provider) =>
@@ -237,6 +244,348 @@ export const gateLaws = (name: string, make: () => GateProbe) => {
         expect(holds.map((hold) => Number.isFinite(hold.retryAt) && hold.retryAt > T0 && hold.cause !== "")).toEqual([true, true])
         yield* probe.drain
         expect(yield* provider.gate(ask)).toEqual(ADMITTED)
+      }))
+  })
+}
+
+// ── What a Layer may also have: a word to its other hosts, an observer, outside stores ──
+
+/** A reporting provider under test: its Layer over a fake host of its own. */
+export interface ReportProbe {
+  readonly layer: Layer.Layer<PoolProvider>
+  /** A secret the host holds (a token, a profile's path): no record or answer may hold it. */
+  readonly secret: string
+  /** The host has read its accounts: it has a record to send from now on. */
+  readonly read: Effect.Effect<void>
+}
+
+/** Values no provider's record is. */
+const NO_RECORDS: ReadonlyArray<Schema.Json> = [7, "law-text", true, []]
+
+/** What a provider whose data says `reports` owes beside `providerLaws`: its record crosses hosts as JSON, whole or not at all. */
+export const reportLaws = (name: string, make: () => ReportProbe) => {
+  const law = <E>(title: string, body: (probe: ReportProbe, report: PeerReport) => Effect.Effect<void, E, TestClock.TestClock>) => {
+    const probe = make()
+    it.effect.layer(probe.layer)(title, () => PoolProvider.use((provider) => body(probe, Option.getOrThrow(Option.fromUndefinedOr(provider.report)))))
+  }
+  const sent = (probe: ReportProbe, report: PeerReport) => Effect.map(Effect.andThen(probe.read, report.report), Option.getOrThrow)
+
+  describe(`${name} keeps the peer report laws`, () => {
+    it.effect.layer(make().layer)("its data says it reports, and its Layer has the report", () =>
+      PoolProvider.use((provider) => Effect.sync(() => expect([provider.provider.reports, Option.isSome(Option.fromUndefinedOr(provider.report))]).toEqual([true, true]))))
+
+    law("a host that has read nothing sends no record, and still answers its status", (_, report) =>
+      Effect.gen(function* () {
+        expect(Option.isNone(yield* report.report)).toBe(true)
+        expect(parsed(printed(yield* report.status({})))).toEqual(yield* report.status({}))
+      }))
+
+    law("its record and its status hold no secret, and the record is JSON", (probe, report) =>
+      Effect.gen(function* () {
+        const record = yield* sent(probe, report)
+        expect(printed(record).includes(probe.secret)).toBe(false)
+        expect(printed(yield* report.status({})).includes(probe.secret)).toBe(false)
+        expect(parsed(printed(record))).toEqual(record)
+      }))
+
+    law("its status answers every input, one it does not know as any other", (probe, report) =>
+      Effect.gen(function* () {
+        yield* probe.read
+        const answers = yield* Effect.forEach([{}, { "law-unknown": true }, ...NO_RECORDS], (input) => Effect.exit(report.status(input)))
+        expect(answers.map(Exit.isSuccess)).toEqual(answers.map(() => true))
+      }))
+
+    law("another host reads the record it sends, and one with a field from a later version", (probe, report) =>
+      Effect.gen(function* () {
+        const record = yield* sent(probe, report)
+        expect(Option.isSome(report.normalize(record, T0 + HOUR))).toBe(true)
+        const later = Option.map(Option.liftPredicate(record, Predicate.isObject), (fields) => ({ ...fields, "law-later-field": 1 }))
+        expect(Option.isSome(Option.flatMap(later, (raw) => report.normalize(raw, T0 + HOUR)))).toBe(true)
+      }))
+
+    law("a record arrives once: the same record at the same arrival reads the same, and what was read reads as itself", (probe, report) =>
+      Effect.gen(function* () {
+        const record = yield* sent(probe, report)
+        const arrived = Option.getOrThrow(report.normalize(record, T0 + HOUR))
+        expect(Option.getOrThrow(report.normalize(record, T0 + HOUR))).toEqual(arrived)
+        expect(Option.getOrThrow(report.normalize(arrived, T0 + HOUR))).toEqual(arrived)
+      }))
+
+    law("a record it cannot read is none, never a failure", (_, report) =>
+      Effect.sync(() => {
+        expect(NO_RECORDS.map((raw) => Option.isNone(report.normalize(raw, T0)))).toEqual(NO_RECORDS.map(() => true))
+      }))
+  })
+}
+
+/** A provider whose answers carry usage, under test. */
+export interface ObserveProbe extends ProviderProbe {
+  /** An answer of the provider that carries these windows of an account's usage (a response's headers, a frame). */
+  readonly carrying: (windows: ReadonlyArray<ProbeWindow>) => Answer
+}
+
+/** What a provider whose answers carry usage owes beside `providerLaws`: an answer the pool shows it comes out as an observed usage, and nothing else does. */
+export const observeLaws = (name: string, make: () => ObserveProbe) => {
+  describe(`${name} keeps the observer laws`, () => {
+    const probe = make()
+    it.effect.layer(probe.layer)("an answer that carries a usage is observed for the account it went out on, an ordinary answer is nothing, and neither fails", () =>
+      PoolProvider.use((provider) =>
+        Effect.gen(function* () {
+          const observe = Option.getOrThrow(Option.fromUndefinedOr(provider.observe))
+          const windows = scripted(provider.provider)
+          yield* probe.signIn(A, windows)
+          const seen = yield* Effect.forkChild(Stream.runHead(provider.observed))
+          yield* Effect.yieldNow
+          yield* observe({ answer: probe.ordinary, account: Option.some(A), now: T0 })
+          yield* observe({ answer: probe.carrying(windows), account: Option.some(A), now: T0 })
+          const first = Option.getOrThrow(yield* Fiber.join(seen))
+          expect(first.account).toBe(A)
+          expect(first.usage.windows.map((window) => [windowKey(window), window.used])).toEqual(windows.map((window) => [window.key, window.used]))
+          expect(printed(first.usage).includes(probe.secret)).toBe(false)
+        })))
+  })
+}
+
+/** What every Layer owes of the sign-in mark, which the pool no longer keeps: the provider's rows run it beside `providerLaws`. */
+export const signInLaws = (name: string, make: () => ProviderProbe) => {
+  describe(`${name} keeps the sign-in laws`, () => {
+    const probe = make()
+    it.effect.layer(probe.layer)("an account whose login is refused is listed as needing a sign-in once its usage was asked, and no longer once it reads again", () =>
+      PoolProvider.use((provider) =>
+        Effect.gen(function* () {
+          const marks = Effect.map(provider.accounts(true), (accounts) => accounts.map((account) => [account.id, account.signIn === true]))
+          yield* probe.signIn(A, scripted(provider.provider))
+          yield* probe.signIn(B, scripted(provider.provider))
+          yield* provider.usage(A)
+          expect(yield* marks).toEqual([[A, false], [B, false]])
+          yield* probe.signOut(A)
+          expect((yield* Effect.flip(provider.usage(A))).cause).toBe("signed-out")
+          expect(yield* marks).toEqual([[A, true], [B, false]])
+          yield* probe.signIn(A, scripted(provider.provider))
+          yield* provider.usage(A)
+          expect(yield* marks).toEqual([[A, false], [B, false]])
+        })))
+  })
+}
+
+/** A provider with an outside store of accounts, under test. */
+export interface StoresProbe extends ProviderProbe {
+  /** An outside store at `dir` gives the provider these accounts and skips these labels, from now on. */
+  readonly store: (dir: string, accounts: ReadonlyArray<AccountId>, skipped: ReadonlyArray<{ readonly label: string; readonly reason: string }>) => Effect.Effect<void>
+}
+
+/** What a provider with outside stores owes beside `providerLaws`. */
+export const storesLaws = (name: string, make: () => StoresProbe) => {
+  const law = <E>(title: string, body: (probe: StoresProbe, provider: PoolProvider["Service"], stores: Stores) => Effect.Effect<void, E, TestClock.TestClock>) => {
+    const probe = make()
+    it.effect.layer(probe.layer)(title, () => PoolProvider.use((provider) => body(probe, provider, Option.getOrThrow(Option.fromUndefinedOr(provider.stores)))))
+  }
+
+  describe(`${name} keeps the outside stores laws`, () => {
+    law("with no outside store it has no source and no refresh", (_, __, stores) =>
+      Effect.gen(function* () {
+        expect([yield* stores.sources, yield* stores.refreshes]).toEqual([[], []])
+      }))
+
+    law("a store's accounts are the provider's accounts, after its signed-in ones, and a label it skipped is nobody", (probe, provider, stores) =>
+      Effect.gen(function* () {
+        yield* probe.signIn(A, scripted(provider.provider))
+        yield* probe.store("law-store", [B], [{ label: "law-skipped", reason: "law-reason" }])
+        const sources = yield* stores.sources
+        expect(sources.map((source) => ({ dir: source.dir, accounts: [...source.accounts], skipped: source.skipped.map((each) => each.label) }))).toEqual([{ dir: "law-store", accounts: [B], skipped: ["law-skipped"] }])
+        expect((yield* provider.accounts(true)).map((account) => account.id)).toEqual([A, B])
+      }))
+
+    law("no source and no refresh holds an account's secret, and a refresh is of a store that is a source", (probe, provider, stores) =>
+      Effect.gen(function* () {
+        yield* probe.store("law-store", [A], [])
+        yield* provider.accounts(true)
+        const [sources, refreshes] = [yield* stores.sources, yield* stores.refreshes]
+        expect(printed([sources, refreshes]).includes(probe.secret)).toBe(false)
+        expect(refreshes.filter((each) => !sources.some((source) => source.dir === each.dir))).toEqual([])
+      }))
+  })
+}
+
+// ── What is stored and on the wire today ──
+
+/**
+ * Today's stored and wire values, as they stand on disk and between hosts on
+ * 2026-12-03. They are the provider's own words, kept here so the core names
+ * none: a host's providers must still read every one, byte for byte.
+ */
+export const STORED = {
+  /** `ResetCredit.kind` in stored readings, `Reset.kind` and `Claim.kind` in the resets state, a push's `kinds`; with what a person reads for each, and the order a person is told them in. */
+  kinds: [
+    { kind: "session", label: "5-hour reset", notice: "5h reset" },
+    { kind: "weekly", label: "weekly reset", notice: "weekly reset" },
+    { kind: "fable", label: "Fable reset", notice: "Fable reset" },
+    { kind: "full", label: "full reset", notice: "full reset" },
+    { kind: "codex", label: "Codex reset", notice: "Codex reset" },
+  ],
+  /** `Reset.provider`, `Claim.provider` and the claim lease's `provider`, with what a claim of each does. */
+  resetKeys: [
+    { key: "claude", integration: "anthropic", clears: "named", deadline: "kept" },
+    { key: "codex", integration: "openai", clears: "all", deadline: "restarted" },
+  ],
+  /** Credits as readings hold them, and the kind each is under each key. */
+  credits: [
+    { credit: { id: "g1", count: 1, usable: true, clears: ["five_hour"] }, claude: "session", codex: "codex" },
+    { credit: { id: "g2", count: 1, usable: true, clears: ["seven_day"] }, claude: "weekly", codex: "codex" },
+    { credit: { id: "g3", count: 1, usable: true, clears: ["five_hour", "seven_day_overage_included"] }, claude: "full", codex: "codex" },
+    { credit: { id: "g4", count: 1, usable: false, clears: ["seven_day_overage_included"], givesBack: true, requiresLimit: true }, claude: "fable", codex: "codex" },
+    { credit: { id: "g5", count: 2, usable: true, kind: "weekly", clears: ["five_hour"] }, claude: "weekly", codex: "codex" },
+    { credit: { id: "g6", count: 1, usable: true, kind: "session", givesBack: true }, claude: "session", codex: "codex" },
+    { credit: { id: "c1", count: 1, usable: true, status: "available", expiresAt: 1_796_000_000_000 }, claude: "full", codex: "codex" },
+    { credit: { id: "c2", count: 1, usable: true, kind: "codex" }, claude: "codex", codex: "codex" },
+  ],
+  /** A grant's window names as its provider spells them, and the key the pool keeps each under. */
+  cleared: { key: "claude", names: ["five_hour", "seven_day", "seven_day_overage_included", "seven_day_opus", "seven_day_sonnet", "7d", "law-unknown"], keys: ["5h", "7d", "7d:Fable", "7d:Opus", "7d:Sonnet", "7d", "law-unknown"] },
+  /** The one kind that serves one window's end. */
+  periods: { session: "5h" },
+  /** A push's stored allowance, and the heads of a stored reset and claim record. */
+  records: [
+    { max: 2, asNeeded: false, kinds: ["session", "fable"] },
+    { key: "r1", pool: "anthropic", provider: "claude", kind: "fable" },
+    { key: "r2", pool: "openai", provider: "codex", kind: "codex" },
+  ],
+  /** The price table, in its order (a reader of it lists the rows). */
+  prices: [
+    ["claude-opus-5-5", [4, 5, 0.2, 20]],
+    ["claude-sonnet-5-5", [2, 2.5, 0.2, 10]],
+    ["claude-haiku-5-5", [0.1, 0.125, 0.01, 0.5]],
+    ["claude-fable-5-1", [10, 12.5, 0.25, 50]],
+    ["claude-fable-5-2", [8, 10, 0.2, 40]],
+    ["gpt-6.1-sol", [2, 2.5, 0.1, 10]],
+    ["gpt-6-luna", [0.1, 0.125, 0.01, 0.5]],
+    ["gpt-6-astra", [10, 12.5, 1, 50]],
+    ["gpt-5.6-luna", [0.2, 0.25, 0.02, 1.2]],
+  ],
+  /** A model id, the family the limit tally (a stored key) names it by, and the row it weighs as. */
+  models: [
+    { model: "claude-opus-5-5", family: "Opus", price: [4, 5, 0.2, 20] },
+    { model: "anthropic/claude-fable-5-2", family: "Fable", price: [8, 10, 0.2, 40] },
+    { model: "Claude-Sonnet-5-5", family: "Sonnet", price: [2, 2.5, 0.2, 10] },
+    { model: "claude-fable-9", family: "Fable", price: [10, 12.5, 0.25, 50] },
+    { model: "gpt-6.1-sol", family: "sol", price: [2, 2.5, 0.1, 10] },
+    { model: "openai/gpt-6.1-sol-ultrafast", family: "sol-ultrafast", price: [2, 2.5, 0.1, 10] },
+    { model: "gpt-9-luna", family: "luna", price: [0.1, 0.125, 0.01, 0.5] },
+    { model: "gemini-3-pro", family: "gemini-3-pro", price: [] },
+    { model: "claude", family: "claude", price: [] },
+  ],
+  /** The model windows asked of every placed account before any is read. */
+  modelWindows: ["7d:Fable"],
+  /** The status method and the fleet report's field of each provider whose hosts report to each other. */
+  reports: ["antigravity"],
+  /** The owner's options that are one provider's own, by the key they stand under in the owner's configuration. */
+  options: ["antigravity"],
+  /** A label as the owner types it to the sign-in command, whose it is, and the label as that provider knows it. */
+  signIns: [
+    { typed: "agy:main", provider: "antigravity", label: "main" },
+    { typed: "alpha", provider: "anthropic", label: "alpha" },
+    { typed: "other:alpha", provider: "anthropic", label: "other:alpha" },
+  ],
+  /** What a person is told a provider's sign-in as, by a default integration of it. */
+  names: [["anthropic", "Claude"], ["openai", "Codex"], ["opencode-go", "OpenCode Go"], ["antigravity", "Antigravity"]],
+  /** The integration a hold stored before holds named one was on; and whose held work a key's pools take. */
+  integration: "anthropic",
+  spills: [{ key: "codex", from: ["claude"] }, { key: "claude", from: [] }],
+} as const
+
+/** A host's data as the catalog holds it: the providers, the host's defaults, and the keys of the wire's method and field tables. */
+export interface Catalog {
+  readonly providers: ReadonlyArray<Provider>
+  readonly defaults: Defaults
+  readonly methods: ReadonlyArray<string>
+  readonly fields: ReadonlyArray<string>
+  /** The keys of the option table: the owner's options that are one provider's own. */
+  readonly options: ReadonlyArray<string>
+}
+
+/** What a credit's kind is told by, as a stored reading holds it. */
+const storedCredit = Schema.decodeUnknownSync(Schema.Struct({ kind: Schema.optionalKey(ResetKind), clears: Schema.optionalKey(Schema.Array(Schema.String)), givesBack: Schema.optionalKey(Schema.Boolean) }))
+
+const Stored = Schema.Struct({ provider: Schema.optionalKey(ResetKey), kind: Schema.optionalKey(ResetKind), kinds: Schema.optionalKey(Schema.Array(ResetKind)) })
+
+/**
+ * What the data of a host's providers owes what is already stored and on the
+ * wire: every stored kind, reset key, family and wire key is still read as it
+ * was, so no stored value and no byte between hosts changes. The catalog of the
+ * real providers runs it; a provider added later only adds.
+ */
+export const storedLaws = (name: string, make: () => Catalog) => {
+  const policy = (key: string) => Option.getOrThrow(policyOf(make().providers, key))
+  const ofIntegration = (integration: string) =>
+    Option.flatMap(Arr.findFirst(Result.getOrThrow(bind(make().providers, {})), ([bound]) => bound === integration), ([, id]) => Arr.findFirst(make().providers, (provider) => provider.id === id))
+
+  describe(`${name} still reads what is stored and on the wire`, () => {
+    it.effect("the data is sound", () =>
+      Effect.sync(() => {
+        const { providers, defaults } = make()
+        expect(flaws(providers)).toEqual([])
+        expect(defaultsFlaws(providers, Result.getOrThrow(bind(providers, {})), defaults)).toEqual([])
+        expect(providers.map((provider) => Schema.is(Provider)(provider))).toEqual(providers.map(() => true))
+      }))
+
+    it.effect("every stored reset kind is a kind some provider gives, read and told as it was, in the order it was", () =>
+      Effect.sync(() => {
+        const { providers } = make()
+        expect(Arr.take(resetKinds(providers), STORED.kinds.length).map((each) => each.kind)).toEqual(STORED.kinds.map((each) => each.kind))
+        expect(STORED.kinds.map(({ kind }) => ({ kind, label: kindLabel(providers, kind), notice: kindLabel(providers, kind, "notice") }))).toEqual([...STORED.kinds])
+        expect(STORED.kinds.flatMap(({ kind }) => Option.toArray(Option.flatMap(Arr.findFirst(resetKinds(providers), (each) => each.kind === kind), (each) => Option.map(Option.fromUndefinedOr(each.period), (period): ReadonlyArray<string> => [kind, period])))))
+          .toEqual(Object.entries(STORED.periods).map((each): ReadonlyArray<string> => each))
+      }))
+
+    it.effect("every stored reset key is the key of the provider that answered its integration, and its claims do what they did", () =>
+      Effect.sync(() => {
+        expect(STORED.resetKeys.map(({ key, integration }) => ({ key, integration, clears: policy(key).clears, deadline: policy(key).deadline }))).toEqual([...STORED.resetKeys])
+        expect(STORED.resetKeys.map(({ integration }) => Option.getOrThrow(Option.flatMap(ofIntegration(integration), (provider) => Option.fromUndefinedOr(provider.reset))).key)).toEqual(STORED.resetKeys.map(({ key }) => key))
+      }))
+
+    it.effect("a stored credit is of the kind it was under each key, and clears the windows it did", () =>
+      Effect.sync(() => {
+        expect(STORED.credits.map(({ credit }) => ({ id: credit.id, claude: kindOf(policy("claude"), storedCredit(credit)), codex: kindOf(policy("codex"), storedCredit(credit)) }))).toEqual(STORED.credits.map(({ credit, claude, codex }) => ({ id: credit.id, claude, codex })))
+        expect(clearedBy(policy(STORED.cleared.key), STORED.cleared.names)).toEqual([...STORED.cleared.keys])
+      }))
+
+    it.effect("a stored record's key and kinds decode and encode to the bytes they were", () =>
+      Effect.sync(() => {
+        expect(STORED.records.map((record) => printed(Schema.encodeSync(Stored)(Schema.decodeUnknownSync(Stored)(record))))).toEqual(STORED.records.map((record) => printed(Object.fromEntries(Object.entries(record).filter(([field]) => field === "provider" || field === "kind" || field === "kinds")))))
+        expect(STORED.records.flatMap((record) => Object.entries(record)).filter(([field]) => field === "kind").map(([, kind]) => Arr.some(resetKinds(make().providers), (each) => each.kind === kind))).toEqual([true, true])
+      }))
+
+    it.effect("the price table is the table it was, a model is of the family it was and weighs as the row it did", () =>
+      Effect.sync(() => {
+        const { providers } = make()
+        expect(pricesOf(providers).map(([model, price]) => [model, [...price]])).toEqual(STORED.prices.map(([model, price]) => [model, [...price]]))
+        expect(STORED.models.map(({ model }) => ({ model, family: familyOf(providers, model), price: Option.match(priceOf(providers, model), { onNone: (): ReadonlyArray<number> => [], onSome: (price) => [...price] }) })))
+          .toEqual(STORED.models.map(({ model, family, price }) => ({ model, family, price: [...price] })))
+      }))
+
+    it.effect("the model windows asked of a placed account before any is read are the ones they were", () =>
+      Effect.sync(() => {
+        expect(declaredModelWindows(make().providers)).toEqual(STORED.modelWindows.map((key) => WindowKey.make(key)))
+      }))
+
+    it.effect("the status method and the fleet report's field of a reporting provider are its id, as they were", () =>
+      Effect.sync(() => {
+        const { providers, methods, fields } = make()
+        expect([reportKeys(providers), methods, fields]).toEqual([[...STORED.reports], [...STORED.reports], [...STORED.reports]])
+      }))
+
+    it.effect("an option of one provider stands under its id, and a label typed to the sign-in command is whose it was", () =>
+      Effect.sync(() => {
+        const { providers, options } = make()
+        expect([options, options.filter((key) => providers.some((provider) => provider.id === key))]).toEqual([[...STORED.options], [...STORED.options]])
+        expect(STORED.signIns.map(({ typed }) => Option.match(signInFor(providers, typed), { onNone: () => ({ typed, provider: "", label: "" }), onSome: (found) => ({ typed, provider: `${found.provider}`, label: found.label }) }))).toEqual([...STORED.signIns])
+      }))
+
+    it.effect("a provider is told to a person as it was, an old hold is its integration's, and held work spills where it did", () =>
+      Effect.sync(() => {
+        const { providers, defaults } = make()
+        expect(STORED.names.map(([integration]) => [integration, Option.match(ofIntegration(integration), { onNone: () => "", onSome: (provider) => provider.name })])).toEqual(STORED.names.map((each) => [...each]))
+        expect(defaults.integration).toBe(STORED.integration)
+        expect(STORED.spills.map(({ key }) => ({ key, from: spillsFrom(providers, defaults, key) }))).toEqual(STORED.spills.map(({ key, from }) => ({ key, from: [...from] })))
       }))
   })
 }
@@ -460,3 +809,292 @@ export const usageRetentionLaws = (name: string, make: () => StoreProbe) => {
       }))
   })
 }
+
+// ── What a token is worth ──
+
+/** A seeded run of numbers in [0, 1): the same world every run. */
+export const seeded = (seed: number) => {
+  const state = { at: seed % 4_294_967_296 }
+  return (): number => {
+    state.at = (state.at * 1_664_525 + 1_013_904_223) % 4_294_967_296
+    return state.at / 4_294_967_296
+  }
+}
+
+/** The worth laws' window: twelve hours, read every hour. */
+export const WORTH_SPAN = rolling(720)
+export const WORTH_WINDOW = keyOf(WORTH_SPAN)
+/** A window the laws' provider gives no meter for, and declares an allowance of. */
+export const UNMETERED = keyOf(MONTH)
+const PERIOD = 12 * HOUR
+const READS = 9
+export const WORTH_FAMILY = "big"
+const WORTH_MODEL = "law-big-1"
+/** The laws' provider: one metered window, one declared; its price row says a cache read costs a tenth of an input token. */
+export const WORTH_PROVIDER: Provider = {
+  id: P1,
+  name: "Law",
+  integrations: ["law"],
+  login: "oauth",
+  windows: [WORTH_WINDOW],
+  resets: false,
+  models: { family: { pattern: "^law-([a-z]+)", capital: false }, prices: { [WORTH_MODEL]: [4, 5, 0.4, 20] }, allowance: [{ window: UNMETERED, mtok: 1_000 }] },
+  admission: { placement: "pool", gated: false },
+}
+/** A meter that follows the price row: half a point per million input tokens. */
+export const PRICED = { input: 0.5, cacheWrite: 0.625, cacheRead: 0.05, output: 2.5 }
+/** A meter whose cache reads cost two fifths of what the price row says. */
+export const CHEAP_READS = { ...PRICED, cacheRead: 0.02 }
+
+export const worthOf = (truth: Readonly<{ [K in TokenKind]: number }>, tokens: Tokens): number => TOKEN_KINDS.reduce((sum, kind) => sum + (truth[kind] * tokens[kind]) / 1_000_000, 0)
+
+export interface World {
+  readonly readings: ReadonlyArray<Record>
+  /** Each as the stored message a backfill would read it from. */
+  readonly messages: ReadonlyArray<StoredMessage>
+  readonly spends: ReadonlyArray<Spend>
+  /** One more spend after the last reading, and the meter's true value after it. */
+  readonly tail: Spend
+  readonly now: number
+  readonly meter: number
+}
+
+/**
+ * A world of `periods` windows of one account: the meter read every hour (in
+ * whole points when `whole`), one request between two readings, its mix
+ * different each time and mostly cache reads, the meter moving by `truth`.
+ */
+export const worldOf = (input: { readonly seed: number; readonly periods: number; readonly truth: Readonly<{ [K in TokenKind]: number }>; readonly whole: boolean; readonly account?: AccountId; readonly start?: number }): World => {
+  const next = seeded(input.seed)
+  const account = Option.getOrElse(Option.fromUndefinedOr(input.account), () => A)
+  const start = Option.getOrElse(Option.fromUndefinedOr(input.start), () => T0)
+  const between = (low: number, high: number) => Math.round((low + next() * (high - low)) * 1_000_000)
+  const request = (): Tokens => ({ input: between(1, 4), cacheWrite: between(0, 2), cacheRead: between(20, 120), output: between(0.1, 1) })
+  const message = (id: string, at: number): StoredMessage => ({ id, at, integration: "law", model: WORTH_MODEL, tokens: request(), login: Option.some(account) })
+  const read = (points: number) => Option.getOrElse(Option.liftPredicate(Math.floor(points), () => input.whole), () => points) / 100
+  const periods = Arr.makeBy(input.periods, (period) => {
+    const from = start + period * PERIOD
+    const messages = Arr.makeBy(READS - 1, (index) => message(`${account}-${input.seed}-${period}-${index}`, from + index * HOUR + HOUR / 2))
+    const meters = Arr.scan(messages, 0, (points, each) => points + worthOf(input.truth, each.tokens))
+    return { messages, readings: meters.map((points, index): Record => ({ provider: P1, account, window: WORTH_WINDOW, reading: { used: read(points), resetsAt: from + PERIOD }, at: from + index * HOUR })), last: Option.getOrElse(Arr.last(meters), () => 0) }
+  })
+  const asSpend = (each: StoredMessage) => Option.getOrThrow(spendOf([WORTH_PROVIDER], WORTH_PROVIDER, (stored) => Option.map(stored.login, AccountId.make), each))
+  const messages = periods.flatMap((period) => period.messages)
+  const lastAt = start + (input.periods - 1) * PERIOD + (READS - 1) * HOUR
+  const tail = message(`${account}-${input.seed}-tail`, lastAt + HOUR / 2)
+  return {
+    readings: periods.flatMap((period) => period.readings),
+    messages: [...messages, tail],
+    spends: messages.map(asSpend),
+    tail: asSpend(tail),
+    now: lastAt + (3 * HOUR) / 4,
+    meter: Option.getOrElse(Option.map(Arr.last(periods), (period) => period.last), () => 0) + worthOf(input.truth, tail.tokens),
+  }
+}
+
+/** `items` in a seeded order. */
+export const shuffled = <T>(items: ReadonlyArray<T>, seed: number): ReadonlyArray<T> => {
+  const next = seeded(seed)
+  return Arr.sort(items.map((item) => ({ item, key: next() })), Order.mapInput(Order.Number, (each: { readonly key: number }) => each.key)).map((each) => each.item)
+}
+
+const tokens = (cacheRead: number, input = 0): Tokens => ({ input, cacheWrite: 0, cacheRead, output: 0 })
+const spend = (id: string, at: number, counted: Tokens, account = A, provider = P1): Spend => ({ id, provider, account, family: WORTH_FAMILY, at, tokens: counted })
+
+/** A spend store under test: its Layer, and a way to make it unreadable and readable again. */
+export interface SpendProbe {
+  readonly layer: Layer.Layer<SpendStore>
+  readonly spoil: Effect.Effect<void>
+  readonly mend: Effect.Effect<void>
+}
+
+/** `make` gives a fresh, empty store each time it is called. */
+export const spendStoreLaws = (name: string, make: () => SpendProbe) => {
+  const law = <E>(title: string, body: (probe: SpendProbe, store: SpendStore["Service"]) => Effect.Effect<void, E, TestClock.TestClock>) => {
+    const probe = make()
+    it.effect.layer(probe.layer)(title, () => SpendStore.use((store) => body(probe, store)))
+  }
+  const first = spend("law-1", T0, tokens(10))
+  const second = spend("law-2", T0 + 1, tokens(20))
+  const third = spend("law-3", T0 + 2, tokens(30), B)
+  const other = spend("law-4", T0 + 1, tokens(40), A, P2)
+
+  describe(`${name} keeps the SpendStore laws`, () => {
+    law("a store nothing was recorded in reads empty", (_, store) =>
+      Effect.gen(function* () {
+        expect(yield* store.since(P1, 0)).toEqual([])
+      }))
+
+    law("a provider's spends from a time on, of every account, oldest first; never another provider's", (_, store) =>
+      Effect.gen(function* () {
+        yield* store.record([third, other, first, second])
+        expect(yield* store.since(P1, 0)).toEqual([first, second, third])
+        expect(yield* store.since(P1, T0 + 1)).toEqual([second, third])
+        expect(yield* store.since(P2, 0)).toEqual([other])
+        expect(yield* store.since(P1, T0 + 3)).toEqual([])
+      }))
+
+    law("the same request twice is one: recorded again, by another host or by a backfill", (_, store) =>
+      Effect.gen(function* () {
+        yield* store.record([first, first])
+        yield* store.record([first])
+        expect(yield* store.since(P1, 0)).toEqual([first])
+      }))
+
+    for (const [index, order] of orders([first, spend("law-1", T0, tokens(10, 5)), second, third]).entries())
+      it.effect(`what it holds never depends on the order spends arrived in, and of two copies that differ the fuller is kept (arrival order ${index + 1})`, () =>
+        Effect.provide(
+          SpendStore.use((store) =>
+            Effect.gen(function* () {
+              yield* Effect.forEach(order, (each) => store.record([each]), { discard: true })
+              expect(yield* store.since(P1, 0)).toEqual([spend("law-1", T0, tokens(10, 5)), second, third])
+            })),
+          make().layer,
+        ))
+
+    law("an account's spends reach back as far as its usage is kept from its newest, and a busy account forgets nothing of a quiet one", (_, store) =>
+      Effect.gen(function* () {
+        const edge = spend("law-edge", T0 + 1, tokens(5))
+        const newest = spend("law-new", T0 + 1 + USAGE_RETAIN_MS, tokens(6))
+        yield* store.record([first, edge, third])
+        yield* store.record([newest])
+        yield* store.record([first])
+        expect(yield* store.since(P1, 0)).toEqual([edge, third, newest])
+      }))
+
+    law("a store that cannot be read fails UsageStoreUnavailable and says why; readable again, it holds what it held", (probe, store) =>
+      Effect.gen(function* () {
+        yield* store.record([first])
+        yield* probe.spoil
+        const failures = yield* Effect.all([Effect.flip(store.since(P1, 0)), Effect.flip(store.record([second]))], { concurrency: "unbounded" })
+        expect(failures.map((failure) => failure._tag)).toEqual(["UsageStoreUnavailable", "UsageStoreUnavailable"])
+        expect(failures.map((failure) => failure.message !== "")).toEqual([true, true])
+        yield* probe.mend
+        expect(yield* store.since(P1, 0)).toEqual([first])
+      }))
+  })
+}
+
+/** Worth under test: `make` gives it over fresh, empty stores of its own, for these providers' data, each time it is called. */
+export type WorthProbe = (providers: ReadonlyArray<Provider>) => Layer.Layer<Worth | UsageStore | SpendStore>
+
+interface Fed {
+  readonly learned: Learned
+  readonly standing: Standing
+}
+
+type Arrival = { readonly reading: Record } | { readonly spend: Spend }
+const arrivalsOf = (world: World, spends: ReadonlyArray<Spend> = [...world.spends, world.tail]): ReadonlyArray<Arrival> => [...world.readings.map((reading) => ({ reading })), ...spends.map((each) => ({ spend: each }))]
+
+const rateOf = (learned: Learned, kind: TokenKind): number => Option.getOrElse(Option.map(Arr.findFirst(learned.rates, (rate: FamilyRate) => rate.family === WORTH_FAMILY), (rate) => rate.rates[kind].rate), () => 0)
+const usedOf = (stands: Standing): Option.Option<number> => Option.map(Option.liftPredicate(stands, (each) => each._tag === "Paced"), (paced) => paced.used)
+
+export const worthLaws = (name: string, make: WorthProbe) => {
+  /** Everything arrives, one at a time in this order, into fresh stores; then the window is learned and the account stands at `now`. */
+  const fed = (arrivals: ReadonlyArray<Arrival>, now: number, window: WindowKey = WORTH_WINDOW, account = A): Effect.Effect<Fed, UsageStoreUnavailable> =>
+    Effect.provide(
+      Effect.gen(function* () {
+        const usage = yield* UsageStore
+        const spends = yield* SpendStore
+        const worth = yield* Worth
+        yield* Effect.forEach(arrivals, (each) => Option.match(Option.liftPredicate(each, (arrival) => "reading" in arrival), { onSome: (arrival) => usage.record([arrival.reading]), onNone: () => Effect.forEach(Option.toArray(Option.liftPredicate(each, (arrival) => "spend" in arrival)), (arrival) => spends.record([arrival.spend]), { discard: true }) }), { discard: true })
+        return { learned: yield* worth.learned(P1, window), standing: yield* worth.standing({ provider: P1, account, window }, now) }
+      }),
+      make([WORTH_PROVIDER]),
+    )
+  const exact = worldOf({ seed: 7, periods: 2, truth: PRICED, whole: false })
+  const whole = worldOf({ seed: 11, periods: 3, truth: PRICED, whole: true })
+
+  describe(`${name} keeps the Worth laws`, () => {
+    it.effect("with exact readings and every token seen, the estimate is the true meter: the last reading plus what the tokens since are worth", () =>
+      Effect.gen(function* () {
+        const answer = yield* fed(arrivalsOf(exact), exact.now)
+        expect(Option.map(usedOf(answer.standing), (used) => Math.round(used * 1e6))).toEqual(Option.some(Math.round(exact.meter * 1e6)))
+        expect(TOKEN_KINDS.map((kind) => Math.round(rateOf(answer.learned, kind) * 1e6))).toEqual(TOKEN_KINDS.map((kind) => Math.round(PRICED[kind] * 1e6)))
+      }))
+
+    it.effect("what is learned and where an account stands never depend on the order readings and spends arrived in, on any host", () =>
+      Effect.gen(function* () {
+        const arrivals = arrivalsOf(whole)
+        const answers = yield* Effect.forEach([arrivals, [...arrivals].reverse(), shuffled(arrivals, 1), shuffled(arrivals, 2), shuffled(arrivals, 3)], (order) => fed(order, whole.now))
+        expect(answers.map((answer) => answer.standing._tag)).toEqual(["Paced", "Paced", "Paced", "Paced", "Paced"])
+        for (const answer of answers) expect(answer).toEqual(Option.getOrThrow(Arr.head(answers)))
+      }))
+
+    it.effect("a reading or a spend kept twice, by two hosts, is one: nothing is counted double", () =>
+      Effect.gen(function* () {
+        const arrivals = arrivalsOf(whole)
+        expect(yield* fed([...arrivals, ...shuffled(arrivals, 4)], whole.now)).toEqual(yield* fed(arrivals, whole.now))
+      }))
+
+    it.effect("a backfill and the live tally commute, a backfill run twice adds nothing, and no row tells which kept its tokens", () =>
+      Effect.gen(function* () {
+        const backfill = whole.messages.flatMap((message) => Option.toArray(spendOf([WORTH_PROVIDER], WORTH_PROVIDER, (stored) => Option.map(stored.login, AccountId.make), message)))
+        const live = Arr.takeRight(backfill, READS)
+        const [all, liveFirst, backFirst, twice] = yield* Effect.all([
+          fed(arrivalsOf(whole), whole.now),
+          fed(arrivalsOf(whole, [...live, ...backfill]), whole.now),
+          fed(arrivalsOf(whole, [...backfill, ...live]), whole.now),
+          fed(arrivalsOf(whole, [...backfill, ...backfill]), whole.now),
+        ])
+        expect([liveFirst, backFirst, twice]).toEqual([all, all, all])
+        const before = yield* fed(arrivalsOf(whole, live), whole.now)
+        expect(Option.isSome(usedOf(before.standing)) && before.learned.rates.every((rate) => rate.rows < Option.getOrElse(Option.map(Arr.head(all.learned.rates), (each) => each.rows), () => 0))).toBe(true)
+      }))
+
+    it.effect("a stored message that does not tell its account is nobody's spend", () =>
+      Effect.gen(function* () {
+        const untold = whole.messages.flatMap((message) => Option.toArray(spendOf([WORTH_PROVIDER], WORTH_PROVIDER, () => Option.none(), message)))
+        expect(untold).toEqual([])
+      }))
+
+    it.effect("an account whose usage was never read is held and told the way out: never paced, never read as empty", () =>
+      Effect.gen(function* () {
+        const answer = yield* fed([{ spend: spend("law-unread", T0, tokens(1_000_000), B) }, ...arrivalsOf(exact)], exact.now, WORTH_WINDOW, B)
+        expect([answer.standing._tag, Option.getOrElse(Option.map(Option.liftPredicate(answer.standing, (each) => each._tag === "Held"), (held) => held.why), () => "")]).toEqual(["Held", "unread"])
+        expect(Option.exists(Option.liftPredicate(answer.standing, (each) => each._tag === "Held"), (held) => held.way.length > 20)).toBe(true)
+      }))
+
+    it.effect("a reading grown too old is a hold that names the next usage read, with what is known at least: never the old number", () =>
+      Effect.gen(function* () {
+        const answer = yield* fed(arrivalsOf(exact), exact.now + 3 * HOUR)
+        expect(Option.map(Option.liftPredicate(answer.standing, (each) => each._tag === "Held"), (held) => [held.why, held.way.includes("usage read"), Math.round(Option.getOrElse(Option.fromUndefinedOr(held.low), () => 0) * 1e6)])).toEqual(Option.some(["stale", true, Math.round(exact.meter * 1e6)]))
+      }))
+
+    it.effect("a window the provider gives no meter for is paced by its declared allowance, from the tokens alone", () =>
+      Effect.gen(function* () {
+        const answer = yield* fed([{ spend: spend("law-a", T0, tokens(50_000_000, 5_000_000)) }, { spend: spend("law-b", T0 + HOUR, tokens(0, 10_000_000)) }], T0 + 2 * HOUR, UNMETERED)
+        expect(Option.map(Option.liftPredicate(answer.standing, (each) => each._tag === "Paced"), (paced) => [Math.round(paced.used * 1e6), paced.regime])).toEqual(Option.some([Math.round(((5 + 10 + 50 * 0.1) / 1_000) * 100 * 1e6), "declared"]))
+      }))
+
+    it.effect("an interval with spend the pool did not see is marked, and moves no rate", () =>
+      Effect.gen(function* () {
+        const cut = Option.getOrThrow(Arr.get(whole.readings, 4)).at
+        const sameWindow = (reading: Record) => reading.at >= cut && reading.at < T0 + PERIOD
+        const unseen = whole.readings.map((reading): Record => Option.match(Option.liftPredicate(reading, sameWindow), { onNone: () => reading, onSome: (late) => ({ ...late, reading: { ...late.reading, used: late.reading.used + 0.2 } }) }))
+        const [clean, marked] = yield* Effect.all([fed(arrivalsOf(whole), whole.now), fed(arrivalsOf({ ...whole, readings: unseen }), whole.now)])
+        expect([clean.learned.unseen.length, marked.learned.unseen.map((row) => row.to)]).toEqual([0, [cut]])
+        for (const kind of TOKEN_KINDS) expect(Math.abs(rateOf(marked.learned, kind) - rateOf(clean.learned, kind)) / PRICED[kind]).toBeLessThan(0.1)
+      }))
+
+    it.effect("with a prior that is wrong, the rate of the kind it is wrong about is found as rows grow, and the estimate with it", () =>
+      Effect.gen(function* () {
+        const worlds = (periods: number) => [A, B].map((account, index) => worldOf({ seed: 23 + index, periods, truth: CHEAP_READS, whole: true, account }))
+        const miss = (periods: number) =>
+          Effect.map(fed(worlds(periods).flatMap((world) => arrivalsOf(world)), Option.getOrThrow(Arr.head(worlds(periods))).now), (answer) => ({
+            rate: Math.abs(rateOf(answer.learned, "cacheRead") - CHEAP_READS.cacheRead) / CHEAP_READS.cacheRead,
+            used: Option.map(usedOf(answer.standing), (used) => Math.abs(used - Option.getOrThrow(Arr.head(worlds(periods))).meter)),
+            free: answer.learned.rates.flatMap((rate) => rate.free),
+            covered: answer.learned.rates.map((rate) => rate.rates.cacheRead.low <= CHEAP_READS.cacheRead && CHEAP_READS.cacheRead <= rate.rates.cacheRead.high),
+          }))
+        const [few, many] = yield* Effect.all([miss(1), miss(12)])
+        expect(many.free).toContain("cacheRead")
+        expect([few.covered, many.covered]).toEqual([[true], [true]])
+        expect(many.rate).toBeLessThan(0.1)
+        expect(many.rate).toBeLessThan(few.rate)
+        expect(Option.getOrElse(many.used, () => Number.POSITIVE_INFINITY)).toBeLessThan(QUANTUM_POINTS)
+      }))
+  })
+}
+/** A reading is in whole points: an estimate from one is that near at best. */
+const QUANTUM_POINTS = 1.5
