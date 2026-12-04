@@ -1561,7 +1561,7 @@ export const make = <R = never,>(
               onNone: () => Effect.succeed({ ok: false, text: "not a push request", pushes: [] }),
               onSome: (request) => withPool((pool) => pool.push(request)),
             }),
-          antigravity: (input) => agyReport.status(Schema.decodeUnknownSync(Schema.Json)(input)),
+          antigravity: (input) => agyReport.status(Option.getOrElse(Schema.decodeUnknownOption(Schema.Json)(input), () => ({}))),
           // Asked as the session wakes (idle compaction's `experimental.wake`), before its turn builds a request: the
           // placement its next primary request would get now, with its agent's lifetime, its fork's source and its
           // priority, recorded nowhere. A pool that cannot answer says it stays.
