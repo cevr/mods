@@ -452,9 +452,9 @@ export const memoryLedger: LedgerLayer = (ctx) =>
  * The outside systems as OpenCode, the filesystem and processes provide them;
  * `start` runs a latched child through the subagent tool.
  */
-export const live = (ctx: Plugin.Context, options: Options, start: LatchesLive.Start, background: Background): Layer.Layer<Externals, never, LedgerServices> =>
+export const live = (ctx: Plugin.Context, options: Options, start: LatchesLive.Start): Layer.Layer<Externals, never, LedgerServices> =>
   Layer.merge(
-    hosted(ctx, start, background),
+    hosted(ctx, start),
     Layer.mergeAll(
       CallLogLive.layer,
       UnitLogsLive.layer(options.unitLog),
@@ -474,7 +474,7 @@ export const live = (ctx: Plugin.Context, options: Options, start: LatchesLive.S
  * pool's, the wakes', the status's, the questions' and the queue's RPC. Any host that gives the context gives these
  * (the simulated one too: sim/plugins.ts); `start` runs a latched child through the subagent tool.
  */
-export const hosted = (ctx: Plugin.Context, start: LatchesLive.Start, background: Background): Layer.Layer<Exclude<Externals, Kept>> =>
+export const hosted = (ctx: Plugin.Context, start: LatchesLive.Start): Layer.Layer<Exclude<Externals, Kept>> =>
   Layer.mergeAll(
     SteerLive.remindLayer(synthetic(ctx)),
     SessionsLive.layer(
@@ -787,7 +787,7 @@ type ForkTask = (scope: Scope.Scope) => <A, E, R>(task: Effect.Effect<A, E, R>) 
  * before the footer leave it out.
  */
 export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never>(
-  externals: (ctx: Plugin.Context, options: Options, start: LatchesLive.Start, background: Background) => Layer.Layer<Externals, never, LedgerServices>,
+  externals: (ctx: Plugin.Context, options: Options, start: LatchesLive.Start) => Layer.Layer<Externals, never, LedgerServices>,
   heavy?: (ctx: Plugin.Context, options: Options, background: Background) => Layer.Layer<HeavyHost, never, LedgerStore>,
   record: RecordLayer<R> = namedRecord,
   ledger: LedgerLayer<L> = memoryLedger,
@@ -881,7 +881,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never>(
           Model.verdictLayer,
           Model.idleLayer({ place: options.place, ...(options.now === undefined ? {} : { now: options.now }) }),
           Model.driftLayer({ place: options.place, ...(options.now === undefined ? {} : { now: options.now }) }),
-        ).pipe(Layer.provideMerge(externals(ctx, options, start, ownBackground)), Layer.provideMerge(ledgerLayer)),
+        ).pipe(Layer.provideMerge(externals(ctx, options, start)), Layer.provideMerge(ledgerLayer)),
       )
       const orchestrate = Context.get(services, Model.Orchestrate)
       const verdicts = Context.get(services, Model.Verdicts)
