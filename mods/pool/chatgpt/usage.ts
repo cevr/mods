@@ -19,7 +19,7 @@
 // token is kept or logged: only a digest of the refused one, to see it change.
 import { Array as Arr, Cause, Clock, Effect, Option, PubSub, Result, Schema, Stream } from "effect"
 import type { QuotaRpc } from "../opencode/quota.ts"
-import { digest, ownRefusedTokens, type RefusedTokens, type Source } from "../usage-source.ts"
+import { digest, ownRefusedTokens, type RefusedTokens, type Source } from "../provider/source.ts"
 import { accountWide, renewLine, tracked, TRACKED_WINDOWS, unreadAnswer, unreadOfStatus, USAGE_TIMEOUT_MS, type ClaimAnswer, type QuotaReading, type QuotaWindow, type ResetCredit, type UnreadAnswer } from "../quota.ts"
 
 export const USAGE_URL = "https://chatgpt.com/backend-api/wham/usage"

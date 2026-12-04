@@ -9,7 +9,7 @@
 // pool places the retry on beta, where the turn completes with no error.
 import { Effect, Option } from "effect"
 import * as MemorySlots from "@dotfiles/opencode-pool/memory/slots"
-import { decodeStoredOAuth, encodeRefresh } from "@dotfiles/opencode-pool/store/store"
+import { decodeStoredOAuth, encodeRefresh } from "@dotfiles/opencode-pool/anthropic/store/store"
 import * as Plugins from "../../sim/plugins.ts"
 import * as Provider from "../../sim/provider.ts"
 import { line } from "../../sim/runtime.ts"

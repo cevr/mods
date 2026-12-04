@@ -144,7 +144,7 @@ export const quoted = (value: string) => `'${value.replaceAll("'", `'"'"'`)}'`
  */
 export const envFileText = (profile: ManagedProfile) =>
   [
-    "# The managed Antigravity profile's environment, as T3 Code sets it (written by bun cmd/pool/antigravity-read.ts --profile-env).",
+    "# The managed Antigravity profile's environment, as T3 Code sets it (written by bun cmd/pool/antigravity/read.ts --profile-env).",
     `unset ${profile.environment.unset.join(" ")}`,
     `export SSH_CONNECTION="\${SSH_CONNECTION:-${profile.environment.sshConnectionDefault}}"`,
     ...profile.environment.set.map(([name, value]) => `export ${name}=${quoted(value)}`),

@@ -1,5 +1,5 @@
 // @reads all
-// @reads-reason computed read at mods/pool/store/store.ts: names: readdirSync, read: (path) => readFileSync(path, "utf8"),
+// @reads-reason computed read at mods/pool/anthropic/store/store.ts: names: readdirSync, read: (path) => readFileSync(path, "utf8"),
 // A model of the store's waiters on the simulated world, at 20 seeds and the past failing ones: one login of a store,
 // several resolves of it in this process (each a turn: resolve, send, and on a 401 tell the store), and another
 // process holding the same store that trades the login, fails its write some times, lands it, and holds the lock
@@ -21,7 +21,7 @@ import {
   StoreSource,
   type StoreUnreadable,
   storeProcess,
-} from "@dotfiles/opencode-pool/store/store"
+} from "@dotfiles/opencode-pool/anthropic/store/store"
 import * as Provider from "../../sim/provider.ts"
 import { below, generator, line } from "../../sim/runtime.ts"
 import { simulationRunner } from "../../sim/seed.ts"

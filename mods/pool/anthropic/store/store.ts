@@ -77,6 +77,7 @@ import * as TuiDirs from "@dotfiles/decider/tui-dirs"
 import { basename, dirname, join, resolve } from "node:path"
 import { Clock, Context, Effect, Logger, Option, Predicate, Schema } from "effect"
 import { formatNotificationTime } from "@dotfiles/decider/notification-time"
+import type { SlotFiles } from "../../provider/source.ts"
 
 /** The token endpoint Claude Code and the Anthropic auth plugin refresh at, and Claude Code's public client id. */
 export const CLAUDE_TOKEN_URL = "https://platform.claude.com/v1/oauth/token"
@@ -398,26 +399,8 @@ const writeSlotAtomicFrom = (path: string, content: string, canonical: (path: st
 const openStaging: OpenStaging = (file) => open(file, "wx", 0o600)
 export const writeSlotAtomic = (path: string, content: string) => writeSlotAtomicFrom(path, content, realpathSync, openStaging)
 
-/**
- * A store's files and its lock, as a `StoreSource` reaches them: the disk and
- * SQLite in OpenCode (`NODE_FILES`), a memory double on the simulated world
- * (`memory/slots.ts`). Both keep the laws in `laws.ts`.
- */
-export interface SlotFiles {
-  /** The entries of the directory at `path`; a failure when it cannot be read. */
-  readonly names: (path: string) => Effect.Effect<ReadonlyArray<string>, unknown>
-  /** The file at `path`, as text; a missing file fails with `{ code: "ENOENT" }`. */
-  readonly read: (path: string) => Effect.Effect<string, unknown>
-  /** The file at `path` replaced whole by `content`, mode 0600, its missing folders made (0700), or left as it was. */
-  readonly write: (path: string, content: string) => Effect.Effect<void, unknown>
-  /** The file at `path` gone; a missing file is gone already. */
-  readonly remove: (path: string) => Effect.Effect<void, unknown>
-  /**
-   * One try at the store's lock: its release when taken, none while another holder has it; a failure when the lock
-   * cannot be made or opened at all (a folder that cannot be written).
-   */
-  readonly tryLock: (dir: string) => Effect.Effect<Option.Option<Effect.Effect<void>>, unknown>
-}
+/** A store's files and its lock (provider/source.ts): the disk and SQLite in OpenCode (`NODE_FILES`), a memory double on the simulated world. */
+export type { SlotFiles }
 
 /** Why a store's file system refused: the error's own words (they name the path), never a file's content. */
 export const reasonOf = (cause: unknown): string =>

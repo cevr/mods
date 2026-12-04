@@ -8,7 +8,7 @@
 // the account's own spent window still holds that login.
 import { Effect, Schema } from "effect"
 import * as MemorySlots from "@dotfiles/opencode-pool/memory/slots"
-import { encodeRefresh } from "@dotfiles/opencode-pool/store/store"
+import { encodeRefresh } from "@dotfiles/opencode-pool/anthropic/store/store"
 import { Pace } from "@dotfiles/opencode-pool/pace"
 import * as Plugins from "../../sim/plugins.ts"
 import * as Provider from "../../sim/provider.ts"

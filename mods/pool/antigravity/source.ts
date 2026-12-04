@@ -364,7 +364,7 @@ export const make = Effect.fn("Antigravity.make")(function* (options: Options) {
           Match.when({ kind: "floored" }, (floored) => Effect.succeed(`Not read: a read was attempted within the floor (5 minutes after each attempt, longer after failures); the next read is possible at ${formatNotificationTime(floored.nextReadAt)}.`)),
           Match.when({ kind: "delegated" }, (delegated) => Effect.succeed(`Not read: ${delegated.leader} is the fleet's reading host (${delegated.host} leaves active reads to it).`)),
           Match.when({ kind: "unavailable" }, () => Match.value(options.auth).pipe(
-            Match.when("personal", () => Effect.succeed(`Not read: no sign-in in the managed profile ${options.profile}. Sign in there (bun cmd/pool/antigravity-read.ts --profile-env ${options.profile} prints how).`)),
+            Match.when("personal", () => Effect.succeed(`Not read: no sign-in in the managed profile ${options.profile}. Sign in there (bun cmd/pool/antigravity/read.ts --profile-env ${options.profile} prints how).`)),
             Match.orElse(() => Effect.succeed("Not read: no token file, and no sign-in held. Read with consent to try the keychain once.")),
           )),
           Match.orElse((go) =>

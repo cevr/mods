@@ -43,7 +43,7 @@ import {
   TOKEN_URL,
 } from "@dotfiles/opencode-anthropic-auth/oauth"
 import { pkceFrom } from "@dotfiles/opencode-anthropic-auth/pkce"
-import { limitDetail, type StoreAccount, type StoreEmailRefused, StoreSource } from "@dotfiles/opencode-pool/store/store"
+import { limitDetail, type StoreAccount, type StoreEmailRefused, StoreSource } from "@dotfiles/opencode-pool/anthropic/store/store"
 
 export const USAGE = "usage: bun cmd/pool/signin.ts [label [--email <address>]] [--dir <store>] [--token-url <url>]"
 

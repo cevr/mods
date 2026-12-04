@@ -19,7 +19,7 @@ import { LIVE_STORE_HOST, type StoreHost, liveWith, make as makePool } from "@do
 import * as Lease from "@dotfiles/opencode-pool/lease"
 import * as MemoryPeers from "@dotfiles/opencode-pool/memory/peers"
 import type * as MemorySlots from "@dotfiles/opencode-pool/memory/slots"
-import { type CredentialSource, storeProcess } from "@dotfiles/opencode-pool/store/store"
+import { type CredentialSource, storeProcess } from "@dotfiles/opencode-pool/anthropic/store/store"
 import * as Provider from "./provider.ts"
 import { backstopOf, make as makeWake } from "@dotfiles/opencode-cmd-wake/server"
 import * as MemoryRunner from "@dotfiles/opencode-wake/memory/runner"

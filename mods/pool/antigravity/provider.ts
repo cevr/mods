@@ -4,7 +4,7 @@
 // keeps its own floor); its gate is the authority's start gate; a pane's limit
 // line is its limit answer. Nothing reads this Layer yet.
 import { Context, Effect, Layer, Match, Option, Stream } from "effect"
-import type { HostReading, WireWhy } from "../antigravity-report.ts"
+import type { HostReading, WireWhy } from "./report.ts"
 import type { UnreadCause } from "../quota.ts"
 import { spentLimit } from "../provider/adapt.ts"
 import {

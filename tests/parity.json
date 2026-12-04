@@ -96,7 +96,7 @@
           "name": "lists the accounts the store owns by label, and says why it leaves the rest alone",
           "expects": 5,
           "carried": "simulated",
-          "why": "listing a directory is the files laws' (mods/pool/store/files-laws.ts), on the disk and the memory slots alike"
+          "why": "listing a directory is the files laws' (mods/pool/anthropic/store/files-laws.ts), on the disk and the memory slots alike"
         },
         { "name": "serves each slot's own token, read again for every request", "expects": 6, "carried": "simulated" },
         {

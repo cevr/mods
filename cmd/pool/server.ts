@@ -32,7 +32,7 @@
  *   request's cache breakpoints) while each follows the last within it.
  * - `sources`: other stores whose logins join a pool beside OpenCode's own, read
  *   in place, never copied. Default none. `[{ kind: "store", dir: "~/.local/share/opencode-prime/pool-auth" }]`
- *   adds the Claude accounts signed in to that login store (`@dotfiles/opencode-pool/store/store`) to the
+ *   adds the Claude accounts signed in to that login store (`@dotfiles/opencode-pool/anthropic/store/store`) to the
  *   `anthropic` pool as `store:<label>`; the pool refreshes their tokens under
  *   the store's lock and the auth plugin takes them from it (`registerCredentialSource`).
  *   `tokenURL` points a source's refresh elsewhere, for tests. The `anthropic`
@@ -150,8 +150,9 @@ import type * as AgySource from "@dotfiles/opencode-pool/antigravity/source"
 import * as AgyWiring from "@dotfiles/opencode-pool/antigravity/wiring"
 import * as ChatGPT from "@dotfiles/opencode-pool/chatgpt/usage"
 import * as Go from "@dotfiles/opencode-pool/go/usage"
-import { loginMethodOf, holdsResets, type RefusedTokens, type Source as UsageSource, usageKindOf } from "@dotfiles/opencode-pool/usage-source"
-import { StoreSource, type StoreSourceOptions, registerCredentialSource } from "@dotfiles/opencode-pool/store/store"
+import { holdsResets, loginMethodOf, pacedProviderOf } from "@dotfiles/opencode-pool/provider/registry"
+import type { RefusedTokens, Source as UsageSource } from "@dotfiles/opencode-pool/provider/source"
+import { StoreSource, type StoreSourceOptions, registerCredentialSource } from "@dotfiles/opencode-pool/anthropic/store/store"
 import * as Model from "@dotfiles/opencode-pool/model"
 import * as FleetStoreLive from "@dotfiles/opencode-pool/opencode/fleet"
 import * as LedgerLive from "@dotfiles/opencode-pool/opencode/ledger"
@@ -379,6 +380,9 @@ const sharedRefusedTokens = (storage: Plugin.Context["storage"]): RefusedTokens 
     clear: (credentialID) => storage.remove(keyOf(credentialID)),
   }
 }
+
+/** Which provider's meter a paced pool reads (`pacedProviderOf`), by its id. */
+const usageKindOf = (pool: string): string => pacedProviderOf(pool).id
 
 /** The usage sources of the paced pools, by pool: each its provider's meter (`usageKindOf`). */
 const usageSources = (ctx: Plugin.Context, options: Options, host: StoreHost) =>

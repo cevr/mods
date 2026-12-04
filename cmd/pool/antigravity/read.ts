@@ -1,4 +1,4 @@
-// `bun cmd/pool/antigravity-read.ts [--profile <dir>] [--business [--consent]]`:
+// `bun cmd/pool/antigravity/read.ts [--profile <dir>] [--business [--consent]]`:
 // one read of Antigravity's quota on this host, as the pool's source makes it,
 // printed as the pool's rows (each group, its 5-hour and weekly windows' use
 // and reset, the groups Antigravity reported). It prints no token, no account
@@ -11,7 +11,7 @@
 // the owner's consent to ONE keychain attempt, used by this read when no token
 // file reads (on macOS it may show the keychain's dialog once).
 //
-// `bun cmd/pool/antigravity-read.ts --profile-env [<dir>]` reads nothing: it
+// `bun cmd/pool/antigravity/read.ts --profile-env [<dir>]` reads nothing: it
 // makes the managed profile for a personal sign-in as T3 Code makes one
 // (profile.ts: 0700 directories, settings.json, links into ~/.gemini), writes
 // the environment agy runs with there to `<dir>.env` (0600, no secret) and

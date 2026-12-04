@@ -2,7 +2,7 @@
 // a pasted code for a grant naming an account and rotates refresh tokens (a spent one answers 400). The owner's
 // answers are scripted: each pasted code carries the state of the URL the command printed. Every token is a fake.
 // @reads all
-// @reads-reason computed read at mods/pool/store/store.ts: the store reads its slot files in the test's scratch store
+// @reads-reason computed read at mods/pool/anthropic/store/store.ts: the store reads its slot files in the test's scratch store
 import * as BunHttpServer from "@effect/platform-bun/BunHttpServer"
 import * as BunServices from "@effect/platform-bun/BunServices"
 import { expect } from "bun:test"
@@ -12,7 +12,7 @@ import { FetchHttpClient, HttpServer, HttpServerRequest, HttpServerResponse } fr
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { TestClock } from "effect/testing"
 import { it } from "effect-bun-test"
-import { decodeStoredOAuth, StoreCredentialError, StoreSource, storeProcess } from "@dotfiles/opencode-pool/store/store"
+import { decodeStoredOAuth, StoreCredentialError, StoreSource, storeProcess } from "@dotfiles/opencode-pool/anthropic/store/store"
 import { hangGuard } from "../../tests/hang-guard.ts"
 import { argsOf, type Endpoint, type Prompter, run } from "./signin.ts"
 

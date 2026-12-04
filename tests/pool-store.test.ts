@@ -13,7 +13,7 @@ import { readScratchDirectorySync as readdirSync, scratchExistsSync as existsSyn
 import { join } from "node:path"
 import { Clock, Effect, Option, Schema } from "effect"
 import { it } from "effect-bun-test"
-import { decodeStoredOAuth, STORE_PREFIX, StoreCredentialError, SlotStoreSource as StoreSource, storeProcess } from "../mods/pool/store/store.ts"
+import { decodeStoredOAuth, STORE_PREFIX, StoreCredentialError, SlotStoreSource as StoreSource, storeProcess } from "../mods/pool/anthropic/store/store.ts"
 import { fakeAccount, startFakeAnthropic, type FakeAccount, type FakeAnthropic, type FakeTokenAnswer } from "./fake-anthropic.ts"
 import { openSlotStore, scratchSlotFiles, type SlotStore } from "./store/store.ts"
 import { ownedCheckoutBun } from "./owned.ts"

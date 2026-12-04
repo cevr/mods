@@ -1836,7 +1836,7 @@ Claude & GPT quota they share, each with its 5-hour and weekly window. It reads
 the same way T3 Code does (`antigravityUsageLimits.ts` at 55085df2).
 
 A read happens only when asked: the tool's `read` action or
-`bun cmd/pool/antigravity-read.ts`. Plugin start, `pool_push` status and the
+`bun cmd/pool/antigravity/read.ts`. Plugin start, `pool_push` status and the
 `/pool` pane only show the stored reading and its age; no timer reads. All
 plugin instances and processes on a host share one state file
 (`$XDG_STATE_HOME/opencode-pool/antigravity.json`, no token in it) under a lock.
@@ -1853,7 +1853,7 @@ read by default). One description in `mods/pool/antigravity/profile.ts` gives
 all of it: the layout, `antigravity-acp/settings.json`, the links into
 `~/.gemini`, the environment, and the launch `agy acp --gemini-dir <profile>
 --app-data-dir antigravity-acp`, with `--login` added for the sign-in.
-`bun cmd/pool/antigravity-read.ts --profile-env` makes the profile and prints the
+`bun cmd/pool/antigravity/read.ts --profile-env` makes the profile and prints the
 one line that signs agy in on it. T3's BROWSER helper and its TMPDIR are left
 out: both are local only and change nothing Google sees, but without the helper
 the sign-in may open the default browser. Every agy pane must start on this
@@ -1889,7 +1889,7 @@ A group answers in one of these states:
 
 The `antigravity` tool answers `status`, `open`, `record` (alias `limit`), `gate`, `heartbeat`, `release`, `clear` and `read`. The
 same rows appear in `pool_push` status, in `orchestrate status` and `land`, in the `/pool` pane (the pool's
-`antigravity` RPC method) and from `bun cmd/pool/antigravity-read.ts`. The pool
+`antigravity` RPC method) and from `bun cmd/pool/antigravity/read.ts`. The pool
 option `antigravity: false` turns all of this off.
 
 Across a fleet, each host includes its Antigravity record (limit events, latest

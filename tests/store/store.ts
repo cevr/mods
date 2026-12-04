@@ -9,7 +9,7 @@ import { mkdirSync, promises, realpathSync, renameSync, writeFileSync } from "no
 import { readScratchDirectorySync, readScratchFileSync, scratchInput } from "../read-path.ts"
 import { join } from "node:path"
 import { Effect, Option, Schedule } from "effect"
-import { decodeStoredOAuth, encodeRefresh, slotFiles, type StoredOAuth } from "../../mods/pool/store/store.ts"
+import { decodeStoredOAuth, encodeRefresh, slotFiles, type StoredOAuth } from "../../mods/pool/anthropic/store/store.ts"
 
 export const scratchSlotFiles = slotFiles({
   names: readScratchDirectorySync, read: (file) => readScratchFileSync(file, "utf8"),

@@ -1,9 +1,9 @@
 // @reads all
-// @reads-reason computed read at mods/pool/store/store.ts: names: readdirSync, read: (path) => readFileSync(path, "utf8"),
+// @reads-reason computed read at mods/pool/anthropic/store/store.ts: names: readdirSync, read: (path) => readFileSync(path, "utf8"),
 // The pool's login store source on the simulated world, each test at 20
 // seeds: tests/pool-store.test.ts's names and claims, moved off the disk. The
 // store is memory slots (mods/pool/memory/slots.ts, which keep the disk's laws
-// in mods/pool/store/files-laws.ts), another process is a second process state
+// in mods/pool/anthropic/store/files-laws.ts), another process is a second process state
 // over the same slots and lock, and the token endpoint is the world's
 // Anthropic (sim/provider.ts, which answers as tests/fake-anthropic.ts does).
 // Every token is drawn from the seed; every time is the world's.
@@ -22,7 +22,7 @@ import {
   StoreSource,
   type StoreProcess,
   storeProcess,
-} from "@dotfiles/opencode-pool/store/store"
+} from "@dotfiles/opencode-pool/anthropic/store/store"
 import * as Provider from "../../sim/provider.ts"
 import { simulationRunner } from "../../sim/seed.ts"
 import * as World from "../../sim/world.ts"

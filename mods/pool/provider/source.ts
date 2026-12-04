@@ -1,11 +1,10 @@
-// A paced pool's usage source: what the pool reads a provider's own meter
-// through when no auth plugin answers the quota RPC for it (opencode/quota.ts's
-// QuotaRpc, typed as it answers), and which source a paced integration reads.
-// Two exist: the ChatGPT account's Codex quota (chatgpt/usage.ts) and the
-// OpenCode Go key's limits (go/usage.ts). A source keeps no token or key: a
-// refused one is remembered by a digest only, to see it change.
-import { Effect, Hash, Match, Option, type Stream } from "effect"
-import type { ClaimAnswer, QuotaReading, SignInProvider, UnreadAnswer } from "./quota.ts"
+// What a provider's own reader serves the pool, in no provider's words: a paced
+// pool's quota source (the quota RPC it reads, as an auth plugin would answer it,
+// and where the hooks hand it what a response showed), the record of each login's
+// refused token by its digest, and a login store's files and lock. A source keeps
+// no token or key: a refused one is remembered by a digest only, to see it change.
+import { Effect, Hash, Option, type Stream } from "effect"
+import type { ClaimAnswer, QuotaReading, UnreadAnswer } from "../quota.ts"
 
 /** The quota source of a paced pool: the quota RPC the pool reads, and where the hooks hand it what a response showed. */
 export interface Source {
@@ -50,25 +49,24 @@ export const ownRefusedTokens = (): RefusedTokens => {
 /** A 32-bit hash of a token or key: enough to see it change, nothing to use. */
 export const digest = (secret: string) => Hash.string(secret)
 
-/** The integration whose paced pool reads the OpenCode Go key's limits. */
-export const GO_INTEGRATION = "opencode-go"
 
-/** Which meter a paced integration reads: OpenCode Go's for `opencode-go`, the ChatGPT account's for any other. */
-export type UsageKind = "chatgpt" | "go"
-export const usageKindOf = (integrationID: string): UsageKind =>
-  Match.value(integrationID).pipe(Match.when(GO_INTEGRATION, (): UsageKind => "go"), Match.orElse((): UsageKind => "chatgpt"))
-
-/** Each meter's logins: the connection method they are and whose sign-in the renew line names. */
-const KINDS = {
-  go: { method: "key", signIn: "OpenCode Go" },
-  chatgpt: { method: "oauth", signIn: "Codex" },
-} as const satisfies Record<UsageKind, { readonly method: "key" | "oauth"; readonly signIn: SignInProvider }>
-
-/** The connection method a paced integration's logins are: an API key for OpenCode Go, an OAuth sign-in for ChatGPT. */
-export const loginMethodOf = (integrationID: string): "key" | "oauth" => KINDS[usageKindOf(integrationID)].method
-
-/** Whose sign-in a paced-only pool's logins are, as its renew line names it. */
-export const signInOf = (integrationID: string): SignInProvider => KINDS[usageKindOf(integrationID)].signIn
-
-/** Whether a paced pool holds rate-limit resets the pool can claim: ChatGPT's Codex credits; OpenCode Go has none. */
-export const holdsResets = (integrationID: string): boolean => usageKindOf(integrationID) === "chatgpt"
+/**
+ * A login store's files and its lock, as its source reaches them: the disk and
+ * SQLite in OpenCode, a memory double on the simulated world (`memory/slots.ts`).
+ * Both keep the store's files laws.
+ */
+export interface SlotFiles {
+  /** The entries of the directory at `path`; a failure when it cannot be read. */
+  readonly names: (path: string) => Effect.Effect<ReadonlyArray<string>, unknown>
+  /** The file at `path`, as text; a missing file fails with `{ code: "ENOENT" }`. */
+  readonly read: (path: string) => Effect.Effect<string, unknown>
+  /** The file at `path` replaced whole by `content`, mode 0600, its missing folders made (0700), or left as it was. */
+  readonly write: (path: string, content: string) => Effect.Effect<void, unknown>
+  /** The file at `path` gone; a missing file is gone already. */
+  readonly remove: (path: string) => Effect.Effect<void, unknown>
+  /**
+   * One try at the store's lock: its release when taken, none while another holder has it; a failure when the lock
+   * cannot be made or opened at all (a folder that cannot be written).
+   */
+  readonly tryLock: (dir: string) => Effect.Effect<Option.Option<Effect.Effect<void>>, unknown>
+}

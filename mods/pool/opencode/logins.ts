@@ -1,11 +1,10 @@
 // A pool's logins: its integration's OAuth logins, as OpenCode lists them,
-// then each login store's (store/store.ts). The list is trusted for a short
+// then each login store's. The list is trusted for a short
 // while, a login store's logins join even when the integration cannot be read,
 // and a login is marked as needing a sign-in only when that changes.
 import { Clock, Effect, Layer } from "effect"
 import type { PoolId } from "../account-pool.ts"
 import type { RefreshRecord, StoreLostLogin } from "../alerts.ts"
-import type { StoreListing, StoreSource } from "../store/store.ts"
 import { Logins, LoginsUnavailable } from "../service.ts"
 import type { SourceStatus } from "../status.ts"
 
@@ -31,6 +30,12 @@ export interface Connection {
 export interface Integration<C extends Connection> {
   readonly connections: (pool: PoolId) => Effect.Effect<ReadonlyArray<C>, unknown>
   readonly status: (pool: PoolId, connection: C, status: typeof NEEDS_SIGN_IN | undefined) => Effect.Effect<void, unknown>
+}
+
+/** A login store's logins as it lists them: the accounts it holds, and the labels it passed over and why. */
+export interface StoreListing {
+  readonly accounts: ReadonlyArray<string>
+  readonly skipped: ReadonlyArray<{ readonly label: string; readonly reason: string }>
 }
 
 /** An outside store whose logins join a pool. */
@@ -126,7 +131,7 @@ export const layer = <C extends Connection>(
   )
 
 /** A login store as the pool lists it. */
-export const storeSource = (source: StoreSource): Store => ({
+export const storeSource = (source: Store): Store => ({
   dir: source.dir,
   listing: source.listing,
   label: (credentialID) => source.label(credentialID),

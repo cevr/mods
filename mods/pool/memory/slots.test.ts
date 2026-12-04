@@ -1,7 +1,7 @@
 // @reads all
-// @reads-reason computed read at mods/pool/store/store.ts: names: readdirSync, read: (path) => readFileSync(path, "utf8"),
+// @reads-reason computed read at mods/pool/anthropic/store/store.ts: names: readdirSync, read: (path) => readFileSync(path, "utf8"),
 import { Effect } from "effect"
-import { slotFilesLaws } from "../store/files-laws.ts"
+import { slotFilesLaws } from "../anthropic/store/files-laws.ts"
 import * as MemorySlots from "./slots.ts"
 
 slotFilesLaws(

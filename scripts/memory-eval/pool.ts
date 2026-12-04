@@ -2,7 +2,7 @@
 // as OpenCode's Anthropic auth plugin sends it. Nothing here re-implements the
 // pool or the plugin; it drives their modules from a script.
 //
-// - Accounts: the Claude accounts signed in to the login store (mods/pool/store/store.ts),
+// - Accounts: the Claude accounts signed in to the login store (mods/pool/anthropic/store/store.ts),
 //   read and refreshed in place under the store's lock, as the pool plugin reads
 //   them. OpenCode's own logins are left alone: the server refreshes those, and
 //   a refresh token is spent when it is traded, so a second refresher would
@@ -44,7 +44,7 @@ import { stripToolPrefix, ToolNameAliasTable } from "../../mods/anthropic-auth/t
 import { CLAUDE_CODE_VERSION, compareClaudeCodeVersions, parseClaudeCodeVersionRejection } from "../../mods/anthropic-auth/version.ts"
 import { AccountPool, type AccountPoolState, type Command, empty } from "../../mods/pool/account-pool.ts"
 import { DEFAULT_RULES, held, type Mark, modelHold, placedOn, type Rules, shouldFailOver, status, type Step } from "../../mods/pool/accounts.ts"
-import { StoreSource } from "../../mods/pool/store/store.ts"
+import { StoreSource } from "../../mods/pool/anthropic/store/store.ts"
 import { type Pace, poolPace } from "../../mods/pool/pace.ts"
 import { type QuotaReading, refusalScope, retryAfterMs } from "../../mods/pool/quota.ts"
 import type { AccountStatus, Hold } from "../../mods/pool/status.ts"

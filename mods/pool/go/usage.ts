@@ -16,9 +16,9 @@
 import { Clock, Deferred, Effect, Match, Option, PubSub, Result, Stream } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import type { QuotaRpc } from "../opencode/quota.ts"
-import { decodeAnswer, fromUsage } from "../go-meters.ts"
+import { decodeAnswer, fromUsage } from "./meters.ts"
 import { renewLine, unreadAnswer, unreadOfStatus, USAGE_TIMEOUT_MS, type ClaimAnswer, type QuotaReading, type UnreadAnswer, type UnreadCause } from "../quota.ts"
-import { digest, ownRefusedTokens, type RefusedTokens, type Source } from "../usage-source.ts"
+import { digest, ownRefusedTokens, type RefusedTokens, type Source } from "../provider/source.ts"
 
 export const USAGE_URL = "https://opencode.ai/inference/go/v1/usage"
 

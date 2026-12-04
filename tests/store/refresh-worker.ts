@@ -5,7 +5,7 @@
 import { createHash } from "node:crypto"
 import { argv, write } from "bun"
 import { Effect, Option, Schema } from "effect"
-import { SlotStoreSource } from "../../mods/pool/store/store.ts"
+import { SlotStoreSource } from "../../mods/pool/anthropic/store/store.ts"
 import { readScratchFileSync, scratchInput } from "../read-path.ts"
 import { RefreshRequest } from "./refresh-request.ts"
 import { scratchSlotFiles } from "./store.ts"

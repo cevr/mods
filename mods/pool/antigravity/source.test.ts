@@ -383,7 +383,7 @@ describe("Antigravity read authority on a fake Google", () => {
       expect(yield* setup.keychainReads).toBe(0)
       expect(yield* google.seen).toEqual([])
       expect(failureOf(yield* setup.state)).toEqual(Option.some(Why.cases.NotSignedIn.make({ profile: setup.profile })))
-      expect((yield* source.lines).join("\n")).toContain(`sign-in not readable: sign in to the managed profile (bun cmd/pool/antigravity-read.ts --profile-env ${setup.profile})`)
+      expect((yield* source.lines).join("\n")).toContain(`sign-in not readable: sign in to the managed profile (bun cmd/pool/antigravity/read.ts --profile-env ${setup.profile})`)
     }),
   )
 

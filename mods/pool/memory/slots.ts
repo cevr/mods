@@ -1,10 +1,10 @@
-// A login store's files and lock held in memory (store.ts `SlotFiles`), as the
+// A login store's files and lock held in memory (provider/source.ts `SlotFiles`), as the
 // simulated world keeps them: every holder of the store (each `StoreSource`, in
 // any process) reads and writes the same files and takes the same lock. A test
 // puts a sign-in in a slot as the store's own sign-in writes it, holds the lock
 // as another process would, and makes the next writes fail.
 import { Effect, Option } from "effect"
-import type { SlotFiles } from "../store/store.ts"
+import type { SlotFiles } from "../provider/source.ts"
 
 /** A missing file or directory, as the disk names it. */
 const missing = (path: string) => ({ code: "ENOENT", message: `no such file: ${path}` })

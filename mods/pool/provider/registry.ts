@@ -3,7 +3,7 @@
 // `bind` resolves them (a binding wins over a provider's default; a default two
 // providers share is a clash until a binding settles it), one service for each
 // bound integration. The core reads providers only through it.
-import { Context, Effect, Layer, Option, Result } from "effect"
+import { Context, Effect, Layer, Match, Option, Result } from "effect"
 import { PoolId } from "../account-pool.ts"
 import * as Anthropic from "../anthropic/provider.ts"
 import * as Antigravity from "../antigravity/provider.ts"
@@ -29,6 +29,27 @@ export const FOLDERS: ReadonlyArray<Folder<never, Host>> = [
   { provider: Antigravity.provider, layerOf: () => Antigravity.layer },
   pooled(Go),
 ]
+
+/**
+ * The providers a pool paces by their own meter, read through a quota source of
+ * the provider's (provider/source.ts): the configuration's default for a paced
+ * integration none of them claims is the first.
+ */
+const METERED: readonly [Provider, ...Array<Provider>] = [ChatGPT.provider, Go.provider]
+
+/** The provider whose meter a paced integration reads: the metered provider that defaults to it, else the first. */
+export const pacedProviderOf = (integrationID: string): Provider =>
+  Option.getOrElse(Option.fromUndefinedOr(METERED.find((provider) => provider.integrations.includes(integrationID))), () => METERED[0])
+
+/** Whose sign-in a paced-only pool's logins are, as its renew line names it. */
+export const signInOf = (integrationID: string): string => pacedProviderOf(integrationID).name
+
+/** The connection method a paced integration's logins are. */
+export const loginMethodOf = (integrationID: string): "key" | "oauth" =>
+  Match.value(pacedProviderOf(integrationID).login).pipe(Match.when("key", (): "key" | "oauth" => "key"), Match.orElse((): "key" | "oauth" => "oauth"))
+
+/** Whether a paced pool holds rate-limit resets the pool can claim. */
+export const holdsResets = (integrationID: string): boolean => pacedProviderOf(integrationID).resets
 
 /** Every provider's data, in the registry's order. */
 export const PROVIDERS: ReadonlyArray<Provider> = FOLDERS.map((folder) => folder.provider)

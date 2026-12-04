@@ -78,7 +78,7 @@ describe("the managed Antigravity profile, as T3 makes it", () => {
     const text = envFileText(profile)
     expect(text).toBe(
       [
-        "# The managed Antigravity profile's environment, as T3 Code sets it (written by bun cmd/pool/antigravity-read.ts --profile-env).",
+        "# The managed Antigravity profile's environment, as T3 Code sets it (written by bun cmd/pool/antigravity/read.ts --profile-env).",
         `unset ${REMOVED.join(" ")}`,
         'export SSH_CONNECTION="${SSH_CONNECTION:-127.0.0.1 0 127.0.0.1 0}"',
         "export GEMINI_HOME='/s/profiles/default'",
