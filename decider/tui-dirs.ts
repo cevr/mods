@@ -63,3 +63,12 @@ export const dirs = (): Dirs =>
       onSome: (provider) => Effect.provideService(Effect.orDie(read), ConfigProvider.ConfigProvider, provider),
     }),
   )
+
+/** One variable of the host's environment, from the source in force (the process's env unless a harness installed its own); none when unset or empty. */
+export const variable = (name: string): Option.Option<string> =>
+  Effect.runSync(
+    Option.match(current(), {
+      onNone: () => Effect.orDie(Config.option(Config.String(name))),
+      onSome: (provider) => Effect.provideService(Effect.orDie(Config.option(Config.String(name))), ConfigProvider.ConfigProvider, provider),
+    }).pipe(Effect.map(Option.filter((value) => value !== ""))),
+  )

@@ -11,6 +11,10 @@
 import { Plugin } from "@opencode/plugin/tui"
 import { nextDetail, rowGap, type Detail } from "@dotfiles/opencode-prime/detail"
 import { emphasisOn } from "@dotfiles/opencode-prime/emphasis"
+import { live as leafPane } from "@dotfiles/opencode-prime/opencode/leaf-pane"
+import { linksOn, OPEN_COMMAND, OPEN_KEY } from "@dotfiles/opencode-prime/links"
+import { replyLinks } from "@dotfiles/opencode-prime/opencode/links"
+import { LinkWatch } from "@dotfiles/opencode-prime/tui/links"
 import { asks } from "@dotfiles/opencode-prime/opencode/asks"
 import { goals } from "@dotfiles/opencode-prime/opencode/goal"
 import { readUpstream } from "@dotfiles/opencode-prime/filestore/upstream"
@@ -41,6 +45,9 @@ export default Plugin.define({
     const zone = ownerZone(context.options)
     // Chips and queue labels in replies (mods/prime/emphasis.ts), unless the option `emphasis` is false.
     const emphasis = emphasisOn(context.options)
+    // Paths, commits and pull requests in replies open in Leaf beside the TUI's Rex pane (mods/prime/links.ts), unless the option `links` is false.
+    const links = replyLinks(context, () => leafPane())
+    const forMessage = Option.liftPredicate(links.forMessage, () => linksOn(context.options))
     // A prompt the runner has not taken draws nothing in the transcript (tui/transcript.tsx UserBand), so its row takes no gap either.
     const hidden = (messageID: string | undefined) => {
       const sessionID = h.route()
@@ -72,6 +79,11 @@ export default Plugin.define({
       append: "session.transcript.overlay",
       render: (input) => <PinnedAsk host={h} input={input} />,
     })
+    // Which messages are on screen, for the open-link list (<leader>o).
+    context.ui.slot({
+      append: "session.transcript.overlay",
+      render: (input) => <LinkWatch input={input} rows={links.rows} />,
+    })
     context.ui.slot({
       replace: "session.message.user",
       render: (input) => <UserBand host={h} sessionID={input.sessionID} messageID={input.messageID} />,
@@ -83,7 +95,7 @@ export default Plugin.define({
     })
     context.ui.slot({
       replace: "session.part.text",
-      render: (input) => <AssistantText host={h} {...input} emphasis={emphasis} />,
+      render: (input) => <AssistantText host={h} {...input} emphasis={emphasis} links={forMessage} />,
     })
     context.ui.slot({
       replace: "session.part.tool",
@@ -160,6 +172,15 @@ export default Plugin.define({
           bind: "ctrl+o",
           run() {
             setDetail(nextDetail)
+          },
+        },
+        {
+          id: OPEN_COMMAND,
+          title: "Open a reply link in Leaf",
+          group: "Session",
+          bind: OPEN_KEY,
+          run() {
+            Option.map(Option.filter(Option.fromNullishOr(h.route()), () => linksOn(context.options)), links.pick)
           },
         },
       ],

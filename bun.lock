@@ -432,6 +432,7 @@
         "@dotfiles/opencode-kernel": "workspace:*",
         "@dotfiles/opencode-model-next": "workspace:*",
         "@dotfiles/opencode-pane-agent": "workspace:*",
+        "@dotfiles/opencode-rex": "workspace:*",
         "@dotfiles/opencode-subagents": "workspace:*",
         "@dotfiles/opencode-wake": "workspace:*",
       },

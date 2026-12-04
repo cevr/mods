@@ -1,0 +1,15 @@
+#!/bin/sh
+# Rex's tool for cmd/prime/prime-links.sim.test.tsx, never the real one: each
+# call's arguments go to $TMPDIR/fake-rex.log, one call a line; a split runs
+# the pane's program as Rex would, with `leaf` the fake Leaf
+# (tests/leaf-review/fake-leaf.sh, its argv to $TMPDIR/fake-leaf.argv), and
+# answers as `rex split --json` does. Any other call fails.
+log="${TMPDIR:-/tmp}/fake-rex.log"
+printf '%s\n' "$*" >> "$log"
+[ "$1" = split ] || exit 9
+while [ $# -gt 0 ] && [ "$1" != "--" ]; do shift; done
+shift
+[ "$1" = leaf ] || exit 8
+shift
+FAKE_LEAF_ARGV="${TMPDIR:-/tmp}/fake-leaf.argv" "$(dirname "$0")/../../../tests/leaf-review/fake-leaf.sh" "$@" > /dev/null 2>&1
+echo '{"anchor_id":"block:sim","block_ids":["block:leaf"],"split_ids":["split:1"],"revision":1}'

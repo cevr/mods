@@ -7,6 +7,7 @@ import { Option } from "effect"
 import { inboxOf, isWaiting } from "../pending.ts"
 import { attachedLine, promptText } from "../prompt.ts"
 import type { Host, Overlay, Palette } from "./host.ts"
+import type { LinkHost } from "./links.tsx"
 import { Prose } from "./prose.tsx"
 
 export type PartProps = { host: Host; sessionID: string; messageID: string; partID: string }
@@ -79,8 +80,8 @@ export function UserBand(props: { host: Host; sessionID: string; messageID: stri
   )
 }
 
-/** The reply's text as the host's Markdown, its emphasis drawn unless the option `emphasis` is off (tui/prose.tsx). */
-export function AssistantText(props: PartProps & { emphasis: boolean }) {
+/** The reply's text as the host's Markdown, its emphasis drawn unless the option `emphasis` is off, its Leaf links with `links` (tui/prose.tsx). */
+export function AssistantText(props: PartProps & { emphasis: boolean; links: Option.Option<(sessionID: string, messageID: string) => LinkHost> }) {
   const part = usePart(props)
   const content = createMemo(() => {
     const item = part()
@@ -93,7 +94,13 @@ export function AssistantText(props: PartProps & { emphasis: boolean }) {
   return (
     <Show when={content()}>
       <box paddingLeft={GUTTER} flexShrink={0}>
-        <Prose host={props.host} content={content()} streaming={streaming()} emphasis={props.emphasis} />
+        <Prose
+          host={props.host}
+          content={content()}
+          streaming={streaming()}
+          emphasis={props.emphasis}
+          links={Option.map(props.links, (forMessage) => forMessage(props.sessionID, props.messageID))}
+        />
       </box>
     </Show>
   )
