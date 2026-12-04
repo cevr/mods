@@ -5,7 +5,7 @@
 // the key for its usage limit until the latest such reset. Pure: the read, the
 // key and the endpoint stay in go/usage.ts.
 import { Array as Arr, Match, Option, Schema } from "effect"
-import { MONTH_WINDOW, type QuotaReading, type QuotaWindow } from "../quota.ts"
+import { MONTH_WINDOW, type QuotaReading, type QuotaWindow } from "./quota.ts"
 
 /** The answer's windows, by the provider's names, as the pool names them. */
 export const WINDOWS = [

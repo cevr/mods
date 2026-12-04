@@ -4,7 +4,7 @@
 import { describe, expect, test } from "bun:test"
 import { DateTime, Option, Schema } from "effect"
 import { fromUsage as chatgptUsage, fromHeaders as chatgptHeaders, fromFrame as chatgptFrame } from "../chatgpt/usage.ts"
-import { fromUsage as goUsage } from "../go/meters.ts"
+import { fromUsage as goUsage } from "../go-meters.ts"
 import type { QuotaReading } from "../quota.ts"
 import { OUTSIDE_USAGE, spentLimit, toReading, toUsage, usageOf } from "./adapt.ts"
 import { Usage } from "./domain.ts"

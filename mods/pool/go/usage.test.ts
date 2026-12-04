@@ -7,7 +7,7 @@ import { TestClock } from "effect/testing"
 import { test } from "bun:test"
 import { describe, expect, it } from "effect-bun-test"
 import { answer, make as fakeGo, meter, USAGE_PATH } from "../../../tests/fake-go.ts"
-import { decodeAnswer, fromUsage, type Answer } from "./meters.ts"
+import { decodeAnswer, fromUsage, type Answer } from "../go-meters.ts"
 import { make } from "./usage.ts"
 
 const now = Date.parse("2026-11-20T10:00:00Z")

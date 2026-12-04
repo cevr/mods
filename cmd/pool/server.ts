@@ -150,7 +150,7 @@ import type * as AgySource from "@dotfiles/opencode-pool/antigravity/source"
 import * as AgyWiring from "@dotfiles/opencode-pool/antigravity/wiring"
 import * as ChatGPT from "@dotfiles/opencode-pool/chatgpt/usage"
 import * as Go from "@dotfiles/opencode-pool/go/usage"
-import { holdsResets, loginMethodOf, pacedProviderOf, PROVIDERS, providerOf as registryProviderOf } from "@dotfiles/opencode-pool/provider/registry"
+import { holdsResets, loginMethodOf, pacedProviderOf, signInOf, PROVIDERS, providerOf as registryProviderOf } from "@dotfiles/opencode-pool/provider/registry"
 import { toUsage } from "@dotfiles/opencode-pool/provider/adapt"
 import { AccountId, type ProviderId, recordsOf } from "@dotfiles/opencode-pool/provider/domain"
 import { UsageStore } from "@dotfiles/opencode-pool/provider/service"
@@ -1080,6 +1080,7 @@ export const make = <R = never,>(
               cacheLifeMs: options.cacheLifeMs,
               refreshOutageMs: options.refreshOutageMinutes * 60_000,
               paced: options.paced,
+              signInOf,
               fleet: {
                 host: options.fleet.host,
                 settleMs: options.fleet.settleMinutes * 60_000,

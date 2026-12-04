@@ -35,12 +35,11 @@ import * as Burn from "./burn.ts"
 import * as FleetModel from "./fleet.ts"
 import * as FleetPlans from "./fleet-plans.ts"
 import * as LaunchCost from "./launch-cost.ts"
-import { decodeAntigravityReport, normalizeAntigravityReport } from "./antigravity/report.ts"
+import { decodeAntigravityReport, normalizeAntigravityReport } from "./antigravity-report.ts"
 import { dispatchPace, type HoldReason, LACKS_LOGIN, needsSignIn, needsUsageRefresh, nextRetryAt, poolPace, RequestHeld, requiredScopes, staleTracked, storeHeld, UNPOOLED, UNREAD_RETRY_MS, type DispatchPolicy, type Pace } from "./pace.ts"
 import { type Hold, holdRecheckAt, type RecoveryAttempt, UNREADABLE_HOLD_MS } from "./hold.ts"
 import { limitsLine, weeklyRatios, type Tally, type Tokens } from "./limits.ts"
 import type { AccountStatus } from "./status.ts"
-import { signInOf } from "./provider/registry.ts"
 import * as LaunchQueue from "./launch-queue.ts"
 import { asReading, ClaimAnswer, QuotaWindow, renewLine, type SignInProvider, USAGE_TIMEOUT_MS, UsageUnread, type QuotaReading, type RefusalScope, retryAfterMs, type UsageRead } from "./quota.ts"
 import * as Lease from "./lease.ts"
@@ -96,6 +95,8 @@ export interface Config extends Rules {
    * pool only reads its quota. A provider in `providers` is placed as well.
    */
   readonly paced?: Readonly<Record<string, PoolId>>
+  /** Whose sign-in a paced-only pool's logins are, as its renew line names it (the provider of its meter); default the pool's id. */
+  readonly signInOf?: (pool: PoolId) => SignInProvider
   /** This host in the fleet, and what an admitted agent costs the pace until it settles; default `DEFAULT_FLEET`. */
   readonly fleet?: FleetConfig
   /**
@@ -646,7 +647,7 @@ export const layer = (config: Config) =>
 
       /** The renew line of a pool on this host: Claude's for a placed pool, its meter's (Codex's, OpenCode Go's) for one it only paces. */
       const renewOf = (pool: PoolId) => renewLine(
-        Option.match(Option.liftPredicate(pool, (id) => placedPools.has(id)), { onSome: (): SignInProvider => "Claude", onNone: (): SignInProvider => signInOf(pool) }),
+        Option.match(Option.liftPredicate(pool, (id) => placedPools.has(id)), { onSome: (): SignInProvider => "Claude", onNone: (): SignInProvider => Option.getOrElse(Option.map(Option.fromUndefinedOr(config.signInOf), (named) => named(pool)), () => pool) }),
         fleetConfig.host,
       )
 

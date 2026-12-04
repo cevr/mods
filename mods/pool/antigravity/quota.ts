@@ -8,8 +8,8 @@
 // or one with no fraction is no reading, which the pool shows as unknown,
 // never as unlimited. Pure: no request, no clock.
 import { Array as Arr, DateTime, Match, Option, Schema } from "effect"
-import { Span, Window } from "./report.ts"
-export { Span, Window } from "./report.ts"
+import { Span, Window } from "../antigravity-report.ts"
+export { Span, Window } from "../antigravity-report.ts"
 
 /** The quota groups Antigravity meters apart. */
 export const GEMINI = "gemini"
