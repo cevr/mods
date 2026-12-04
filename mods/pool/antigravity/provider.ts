@@ -2,8 +2,9 @@
 // gate, over the read authority each of the host's signed-in accounts has
 // (source.ts) as it is. Its usage is the authority's report (a read first, which
 // keeps its own floor); its gate is the authority's start gate; a pane's limit
-// line is its limit answer. Nothing reads this Layer yet.
-import { Context, Effect, Layer, Match, Option, Stream } from "effect"
+// line is its limit answer; its accounts are the authority's, with the sign-in
+// mark it keeps from the usages it reads. Nothing reads this Layer yet.
+import { Context, Effect, Layer, Match, Option, Ref, Stream } from "effect"
 import type { HostReading, WireWhy } from "./report.ts"
 import type { UnreadCause } from "../quota.ts"
 import { spentLimit } from "../provider/adapt.ts"
@@ -133,12 +134,37 @@ export const layer = Layer.effect(
   PoolProvider,
   Effect.gen(function* () {
     const sources = yield* Sources
+    /** Every account this Layer has seen sign in, in the order it first saw it: a refused one stays listed, marked, until it reads again. */
+    const known = yield* Ref.make<ReadonlyArray<Account>>([])
+    /** The accounts whose usage was last refused for want of a sign-in: the mark the Layer keeps itself. */
+    const refused = yield* Ref.make<ReadonlySet<AccountId>>(new Set())
     const signed = (account: AccountId) => Effect.map(sources.signedIn, (all) => Option.fromUndefinedOr(all.find((each) => each.account === account)))
     const unread = (account: AccountId, cause: UnreadCause) => new UsageUnread({ provider: provider.id, account, cause })
+    const remember = (account: AccountId, label: Option.Option<string>) =>
+      Ref.update(known, (prior) => {
+        const named = Option.match(label, { onNone: () => ({}), onSome: (text) => ({ label: text }) })
+        if (!prior.some((each) => each.id === account)) return [...prior, { provider: provider.id, id: account, ...named }]
+        return prior.map((each) => {
+          if (each.id !== account) return each
+          return { ...each, ...named }
+        })
+      })
+    const mark = (account: AccountId, needsSignIn: boolean) =>
+      Ref.update(refused, (prior) => {
+        if (prior.has(account) === needsSignIn) return prior
+        const next = new Set(prior)
+        if (needsSignIn) next.add(account)
+        else next.delete(account)
+        return next
+      })
     const usage = (account: AccountId) =>
       Effect.gen(function* () {
         const found = yield* signed(account)
-        if (Option.isNone(found)) return yield* Effect.fail(unread(account, "signed-out"))
+        if (Option.isNone(found)) {
+          if ((yield* Ref.get(known)).some((each) => each.id === account)) yield* mark(account, true)
+          return yield* Effect.fail(unread(account, "signed-out"))
+        }
+        yield* remember(account, Option.fromUndefinedOr(found.value.label))
         yield* found.value.source.read(false)
         const report = yield* found.value.source.report
         const reading = Option.fromUndefinedOr(report.reading)
@@ -146,20 +172,25 @@ export const layer = Layer.effect(
         if (Option.isSome(failure)) return yield* Effect.fail(unread(account, causeOf(failure.value.why)))
         return yield* Option.match(reading, {
           onNone: () => Effect.fail(unread(account, "unknown")),
-          onSome: (read) => Effect.succeed(usageOf(read)),
+          onSome: (read) => Effect.map(mark(account, false), () => usageOf(read)),
         })
       })
     return PoolProvider.of({
       provider,
       ...Option.match(Option.fromUndefinedOr(sources.report), { onNone: () => ({}), onSome: (report) => ({ report }) }),
       accounts: () =>
-        Effect.map(sources.signedIn, (all) =>
-          all.map((each): Account => ({
-            provider: provider.id,
-            id: each.account,
-            ...Option.match(Option.fromUndefinedOr(each.label), { onNone: () => ({}), onSome: (label) => ({ label }) }),
-          })),
-        ),
+        Effect.gen(function* () {
+          const all = yield* sources.signedIn
+          yield* Effect.forEach(all, (each) => remember(each.account, Option.fromUndefinedOr(each.label)), { discard: true })
+          const signedIds = new Set(all.map((each) => each.account))
+          const marked = yield* Ref.get(refused)
+          return (yield* Ref.get(known))
+            .filter((each) => signedIds.has(each.id) || marked.has(each.id))
+            .map((each): Account => {
+              if (!marked.has(each.id)) return each
+              return { ...each, signIn: true }
+            })
+        }),
       usage,
       observed: Stream.map(sources.carried, (carried) => ({ account: carried.account, usage: usageOf(carried.reading) })),
       limitOf,
