@@ -339,7 +339,7 @@ export interface UnresetPool {
   readonly id: string
   readonly credentials?: ReadonlyArray<string>
   readonly signIn?: string
-  readonly untracked?: true
+  readonly untracked?: boolean
   readonly accounts: ReadonlyArray<ReadonlyArray<{ readonly name: string; readonly utilization: number; readonly resetAt?: number }>>
 }
 
