@@ -1,0 +1,5 @@
+interface:
+  display_name: "Orchestrate"
+  short_description: "Run units through implementor and verifier agents, by mode"
+policy:
+  allow_implicit_invocation: true
