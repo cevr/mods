@@ -1,13 +1,19 @@
 // ChatGPT (Codex) as a pool provider: its data and its limit reader, over the
 // pool the host paces for its integration (its logins, and the account's usage
-// meter served as a quota RPC, chatgpt/usage.ts). Today's modules answer as they
-// are (provider/adapt.ts); nothing reads this Layer yet.
-import { Option } from "effect"
+// meter served as a quota RPC, chatgpt/usage.ts), and its observer: what a
+// Codex response's `x-codex-*` headers or a `codex.rate_limits` frame says of
+// the account, read as the same windows the meter serves. Reset credits are the
+// meter's (`usage.ts` reads them with a usage, claims them under the pool's
+// request id); the Layer keeps its sign-in mark itself, from the usages it reads.
+import { Effect, Layer, Match, Option, Queue, Stream } from "effect"
+import type { QuotaReading } from "../quota.ts"
 import { retryAfterMs } from "../quota.ts"
-import { poolLayer } from "../provider/adapt.ts"
-import { type Answer, type Limit } from "../provider/domain.ts"
+import { type Answer, type Account, AccountId, type Limit } from "../provider/domain.ts"
+import { usageOf, poolLayer } from "../provider/adapt.ts"
+import { type Observed, PoolProvider } from "../provider/service.ts"
+import type { Logins, Quota } from "../service.ts"
 import { PROVIDER as provider } from "./data.ts"
-import { fromHeaders } from "./usage.ts"
+import { fromFrame, fromHeaders } from "./usage.ts"
 
 export { provider }
 
@@ -34,6 +40,69 @@ export const limitOf = (answer: Answer, now: number): Option.Option<Limit> => {
   })
 }
 
+/** The reading an answer carries, from its `x-codex-*` headers or its `codex.rate_limits` frame: none for one that carries none. */
+const readingOf = (answer: Answer, now: number): Option.Option<QuotaReading> =>
+  Match.valueTags(answer, {
+    Http: (http) => Option.fromUndefinedOr(fromHeaders((name) => Option.getOrNull(http.header(name)), now)),
+    Line: (line) => Option.fromUndefinedOr(fromFrame(line.text, now)),
+  })
+
+/**
+ * A provider's Layer with its observer over it: an answer the pool shows it
+ * that carries a usage comes out of `observed` for its account, and its account
+ * is no longer held for a sign-in; an answer that carries none is nothing. The
+ * sign-in mark is kept here, from the usages it asks and the ones it observes.
+ */
+const observedLayer = (base: Layer.Layer<PoolProvider, never, Logins | Quota>): Layer.Layer<PoolProvider, never, Logins | Quota> =>
+  Layer.provide(
+    Layer.effect(
+      PoolProvider,
+      Effect.gen(function* () {
+        const inner = yield* PoolProvider
+        const carried = yield* Queue.unbounded<Observed>()
+        const held = new Set<AccountId>()
+        const observe = (seen: { readonly answer: Answer; readonly account: Option.Option<AccountId>; readonly now: number }) =>
+          Option.match(seen.account, {
+            onNone: () => Effect.void,
+            onSome: (account) =>
+              Option.match(readingOf(seen.answer, seen.now), {
+                onNone: () => Effect.void,
+                onSome: (reading) =>
+                  Effect.andThen(
+                    Effect.sync(() => void held.delete(account)),
+                    Queue.offer(carried, { account, usage: usageOf(reading) }),
+                  ),
+              }),
+          })
+        return PoolProvider.of({
+          provider: inner.provider,
+          accounts: (force) =>
+            Effect.map(inner.accounts(force), (listed) =>
+              listed.map((account): Account => {
+                if (held.has(account.id)) return { ...account, signIn: true }
+                return account
+              }),
+            ),
+          usage: (account) =>
+            inner.usage(account).pipe(
+              Effect.tap(() => Effect.sync(() => void held.delete(account))),
+              Effect.tapError((error) =>
+                Effect.sync(() => {
+                  if (error.cause === "signed-out") held.add(account)
+                }),
+              ),
+            ),
+          observed: Stream.merge(inner.observed, Stream.fromQueue(carried)),
+          limitOf: inner.limitOf,
+          claim: inner.claim,
+          gate: inner.gate,
+          observe,
+        })
+      }),
+    ),
+    base,
+  )
+
 /** The provider over the pool of its integration (`layerOf` names another pool than its own). */
-export const layer = poolLayer({ provider, limitOf })
-export const layerOf = (pool: Parameters<typeof poolLayer>[1]) => poolLayer({ provider, limitOf }, pool)
+export const layer = observedLayer(poolLayer({ provider, limitOf }))
+export const layerOf = (pool: Parameters<typeof poolLayer>[1]) => observedLayer(poolLayer({ provider, limitOf }, pool))
