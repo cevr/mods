@@ -84,6 +84,8 @@ export interface Options {
    * the end like one of its own; by default a new one in the system temp directory.
    */
   readonly root?: string
+  /** Optional hook notified with the spawned service PID so a reaper can track it. */
+  readonly onSpawn?: (pid: number) => void
 }
 
 export interface Location {
@@ -265,6 +267,7 @@ export const measure = async (options: Options): Promise<Measure> => {
   const t0 = Date.now()
   // Its own process group, stopped below whatever happens.
   const child = Bun.spawn(serviceCommand(options.launch.base, root), { cwd: directories[0], env, stdout: Bun.file(logFile), stderr: Bun.file(logFile), detached: true })
+  if (options.onSpawn) options.onSpawn(child.pid)
   const since = () => performance.now() - started
   const deadline = Date.now() + 90_000
   const until = async <A>(read: () => Promise<A | undefined>, label: () => string): Promise<A> => {

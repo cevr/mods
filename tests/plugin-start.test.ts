@@ -28,7 +28,7 @@ import { type Measure, measure, rows } from "../scripts/perf/plugin-start.ts"
 import { externalInput } from "./read-path.ts"
 import { scratch } from "./scratch.ts"
 // The scratch service is stopped once this test process is gone, however it went (testbeds/reaper/start.ts).
-import "../testbeds/reaper/start.ts"
+import { trackReaperChild } from "../testbeds/reaper/start.ts"
 import { hangGuard, measured } from "./hang-guard.ts"
 
 /** Holds the builds lock of `home` exclusively (a `flock`, as daily's stage takes it) until the answered release runs. */
@@ -72,7 +72,7 @@ describe.skipIf(!fork)("our server plugins at a service's start", () => {
           using temp = scratch("plugin-start-")
           const root = temp.path
           const release = yield* holdBuildsLock(`${root}/home`)
-          check(yield* Effect.promise(() => measure({ launch: forkLaunch(externalInput(fork ?? ""), process.execPath), locations: 3, alone: 2, root })).pipe(Effect.ensuring(release)))
+          check(yield* Effect.promise(() => measure({ launch: forkLaunch(externalInput(fork ?? ""), process.execPath), locations: 3, alone: 2, root, onSpawn: trackReaperChild })).pipe(Effect.ensuring(release)))
         }),
       ),
     hangGuard("installer"),

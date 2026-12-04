@@ -41,7 +41,7 @@ import { type ChildTemp, childTemp, parentEnv, scratch, scratchRoot } from "./sc
 import { checkOwnedCommand, scratchInput } from "./read-path.ts"
 import { checkoutBun, checkoutTests, driveScenarioFixture, forkFixture, scratchShell } from "./scratch-child.ts"
 // What this test process starts is stopped once it is gone, however it went (testbeds/reaper/start.ts).
-import "../testbeds/reaper/start.ts"
+import { trackReaperChild, untrackReaperChild } from "../testbeds/reaper/start.ts"
 import { watchdog } from "./hang-guard.ts"
 
 /** How often a running child's descendants are sampled. */
@@ -157,6 +157,7 @@ export const owned = <
   }
   const [program = "", ...rest] = command
   const child = Bun.spawn([unboundBuild(program, build.path), ...rest], { ...options, env: { ...outsideBuild(outsidePanes(temp.env, parentEnv), parentEnv), OPENCODE_FLAGS: releaseFlags(temp.env["OPENCODE_FLAGS"] || ""), ...NO_FREE_MODELS, ...testHostEnv() }, detached: true })
+  trackReaperChild(child.pid)
   const watching = watch(child.pid, SAMPLE_MS)
   running.set(child.pid, watching)
   temps.set(child.pid, temp)
@@ -169,6 +170,7 @@ export const owned = <
       signalGroup(child.pid, "SIGKILL")
     }
     await stop(left, GRACE_MS)
+    untrackReaperChild(child.pid)
     temp[Symbol.dispose]()
     temps.delete(child.pid)
     releases.delete(child.pid)

@@ -7,7 +7,7 @@
 // `/api/info` answers 503 too (500 once the boot failed). A test that calls
 // the service on the file alone races the boot.
 // The background service a test starts is stopped once the test process is gone, however it went (testbeds/reaper/start.ts).
-import "../testbeds/reaper/start.ts"
+import { trackReaperChild } from "../testbeds/reaper/start.ts"
 import { readScratchFileSync } from "./read-path.ts"
 import { watchdog } from "./hang-guard.ts"
 
@@ -18,7 +18,8 @@ export interface Service {
 
 const readService = (file: string): Service | undefined => {
   try {
-    const value = JSON.parse(readScratchFileSync(file, "utf8")) as Partial<Service>
+    const value = JSON.parse(readScratchFileSync(file, "utf8")) as Partial<Service & { readonly pid: number }>
+    if (Number.isSafeInteger(value.pid)) trackReaperChild(Number(value.pid))
     return typeof value.url === "string" && typeof value.password === "string" ? { url: value.url, password: value.password } : undefined
   } catch {
     return undefined

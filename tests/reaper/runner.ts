@@ -7,7 +7,7 @@ import * as BunRuntime from "@effect/platform-bun/BunRuntime"
 import * as BunServices from "@effect/platform-bun/BunServices"
 import { Config, Console, Effect, Scope, Stream } from "effect"
 import { ChildProcessSpawner } from "effect/process"
-import "../../testbeds/reaper/start.ts"
+import { registerReaperChild } from "../../testbeds/reaper/start.ts"
 import { reaperChild } from "../scratch-child.ts"
 
 const program = Effect.gen(function* () {
@@ -20,12 +20,19 @@ const program = Effect.gen(function* () {
   const sh = yield* spawner.spawn(reaperChild("daemon", seen)).pipe(Scope.provide(scope))
   const daemon = yield* sh.stdout.pipe(Stream.decodeText(), Stream.mkString)
   yield* Console.log(`daemon ${daemon.trim()}`)
+  const fastSh = yield* spawner.spawn(reaperChild("fastdaemon", seen)).pipe(Scope.provide(scope))
+  const fastDaemon = yield* fastSh.stdout.pipe(Stream.decodeText(), Stream.mkString)
+  yield* Console.log(`fastdaemon ${fastDaemon.trim()}`)
   const child = yield* spawner.spawn(reaperChild("child", seen)).pipe(Scope.provide(scope))
   // One that starts another when it is told to stop, as a TUI starts a service when its own ends: never asked, never started.
   // It writes that one's pid beside the reaper's `REAPER_SEEN` file, so the test can stop it after a failed run.
   const respawner = yield* spawner
     .spawn(reaperChild("respawner", seen))
     .pipe(Scope.provide(scope))
+  yield* registerReaperChild(Number(daemon.trim()))
+  yield* registerReaperChild(Number(fastDaemon.trim()))
+  yield* registerReaperChild(respawner.pid)
+  yield* registerReaperChild(child.pid)
   yield* Console.log(`respawner ${respawner.pid}`)
   yield* Console.log(`child ${child.pid}`)
   yield* Effect.never
