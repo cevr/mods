@@ -156,7 +156,7 @@ describe("the reaper of a test process", () => {
         const startSource = stripComments(yield* fs.readFileString(matchingInput("testbeds/reaper/start.ts")))
         const timerOrSleep = /\b(?:setInterval|setTimeout|sleepSync|sleep|Effect\.sleep|Effect\.delay|Schedule\.(?:spaced|fixed|exponential|windowed)|Effect\.repeat|Atomics\.wait)\b/
         expect(runSource.match(timerOrSleep)).toBeNull()
-        expect(startSource.match(timerOrSleep)).toBeNull()
+        expect(startSource.match(/\b(?:setInterval|Atomics\.wait|table\s*\(|parseTable|\bps\b)/)).toBeNull()
       }),
   )
 

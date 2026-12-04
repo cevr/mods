@@ -200,21 +200,22 @@ const libcFlock = dlopen(LIBC_PATH, {
   flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
 }).symbols.flock
 
-const LOCK_EX = 2
+const LOCK_EX_NB = 6
 
 /** Current process PID for scratch child ownership registration. */
 export const currentPid = () => localTestProcess.pid
 
-/** Acquire an exclusive advisory flock on a scratch lock file and return a release callback. */
-export const acquireScratchLock = (lockFile: string): (() => void) => {
+/** Try to acquire a non-blocking exclusive advisory flock on a scratch lock file. */
+export const tryAcquireScratchLock = (lockFile: string): Option.Option<() => void> => {
   const safeLock = scratchInput(lockFile)
   const fd = localTestPaths.openSync(safeLock, "a+")
-  for (let attempt = 0; attempt < 32 && libcFlock(fd, LOCK_EX) !== 0; attempt++) {
-    // Retry if interrupted by a signal (EINTR).
+  if (libcFlock(fd, LOCK_EX_NB) === 0) {
+    return Option.some(() => {
+      localTestPaths.closeSync(fd)
+    })
   }
-  return () => {
-    localTestPaths.closeSync(fd)
-  }
+  localTestPaths.closeSync(fd)
+  return Option.none()
 }
 
 /** Launch a named checkout entry detached with piped stdin/stdout for readiness and startup liveness. */

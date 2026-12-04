@@ -10,7 +10,7 @@
 import * as BunServices from "@effect/platform-bun/BunServices"
 import { connect, type Socket } from "bun"
 import { Config, Deferred, Effect, FileSystem, Match, Option, Path, Schema, Stream } from "effect"
-import { acquireScratchLock, currentPid, detachedCheckoutBun } from "../../tests/scratch-child.ts"
+import { currentPid, detachedCheckoutBun, tryAcquireScratchLock } from "../../tests/scratch-child.ts"
 
 const encodeHello = Schema.encodeSync(
   Schema.fromJsonString(Schema.Struct({ op: Schema.Literal("hello"), pid: Schema.Int, seen: Schema.optional(Schema.String) })),
@@ -150,23 +150,33 @@ const spawnAndConnect = (sockPath: string, pid: number, seen: Option.Option<stri
     )
   })
 
+const LOCK_RETRY_LIMIT = 250
+const LOCK_PAUSE = "20 millis"
+
 const ensureConnected = (sockPath: string, lockPath: string, pid: number, seen: Option.Option<string>) =>
   Effect.gen(function* () {
     const fast = yield* connectAndHello(sockPath, pid, seen)
     if (Option.isSome(fast)) return fast
-    return yield* Effect.acquireUseRelease(
-      Effect.sync(() => acquireScratchLock(lockPath)),
-      () =>
-        connectAndHello(sockPath, pid, seen).pipe(
-          Effect.flatMap((second) =>
-            Option.match(second, {
-              onSome: () => Effect.succeed(second),
-              onNone: () => spawnAndConnect(sockPath, pid, seen),
-            }),
+    for (let attempt = 0; attempt < LOCK_RETRY_LIMIT; attempt++) {
+      const lock = tryAcquireScratchLock(lockPath)
+      if (Option.isSome(lock)) {
+        return yield* Effect.ensuring(
+          connectAndHello(sockPath, pid, seen).pipe(
+            Effect.flatMap((second) =>
+              Option.match(second, {
+                onSome: () => Effect.succeed(second),
+                onNone: () => spawnAndConnect(sockPath, pid, seen),
+              }),
+            ),
           ),
-        ),
-      (unlock) => Effect.sync(unlock),
-    )
+          Effect.sync(lock.value),
+        )
+      }
+      yield* Effect.sleep(LOCK_PAUSE)
+      const retry = yield* connectAndHello(sockPath, pid, seen)
+      if (Option.isSome(retry)) return retry
+    }
+    return Option.none<ReaperConnection>()
   })
 
 const makeClient = () => {
