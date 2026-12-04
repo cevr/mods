@@ -37,8 +37,8 @@ const hostOptions = (paced: "installed" | "openai only") => {
   return decodeOptions({ ...options, ...overrides, sweepMinutes: 0, usageURLs: { "opencode-go": Go.USAGE_URL }, limitsFile: "/nonexistent/sim/limits.json" })
 }
 
-/** A host with the Go key signed in, its pool loaded with `options`, and a session on OpenCode Go's swarm model. */
-const hostWorld = (seed: number, options: ReturnType<typeof hostOptions>) => Effect.gen(function* () {
+/** A host with the Go key signed in (`key` "signed in", else none), its pool loaded with `options`, and a session on OpenCode Go's swarm model. */
+const hostWorld = (seed: number, options: ReturnType<typeof hostOptions>, key: "signed in" | "none" = "signed in") => Effect.gen(function* () {
   const backend = Go.make()
   backend.accounts.set(KEY, {
     rolling: Go.meter(40, World.START + 3 * HOUR),
@@ -48,7 +48,10 @@ const hostWorld = (seed: number, options: ReturnType<typeof hostOptions>) => Eff
   const world = World.make({
     seed, model: MODEL, latency: [1, 10], script: () => World.say("done"),
     provider: { id: "opencode-go", baseURL: "http://127.0.0.1:11", handle: () => Effect.succeed(new Response("data: {\"type\":\"message_stop\"}\n\n")) },
-    integrations: { "opencode-go": [{ id: "cred_go", label: "Go", access: KEY, refresh: "", expires: World.START + 30 * DAY, method: "key" }] },
+    integrations: { "opencode-go": Match.value(key).pipe(
+      Match.when("none", () => []),
+      Match.orElse(() => [{ id: "cred_go", label: "Go", access: KEY, refresh: "", expires: World.START + 30 * DAY, method: "key" }]),
+    ) },
   })
   const network = Provider.make({ seed, accounts: {}, backends: [backend] }, world.runtime)
   yield* world.load(Plugins.pool(new Map(), Plugins.network(network)), { directory: DIRECTORY, options })
@@ -83,4 +86,14 @@ seeded("a session on OpenCode Go where no pool paces it: the push status says so
     // An hour on, with no step since, it is in use no more.
     yield* world.advance(HOUR)
     expect(decodeText(yield* world.rpc(POOL, "push", { action: "status" })).text).not.toContain("Provider opencode-go")
+  }))
+
+seeded("on an installed host with no Go key, a start on OpenCode Go runs unpaced, never held or refused, and the status says why", ({ seed, expect }) =>
+  Effect.gen(function* () {
+    const world = yield* hostWorld(seed, hostOptions("installed"), "none")
+    const pace = yield* world.rpc(POOL, "pace", { providerID: MODEL.providerID, model: MODEL.id })
+    expect(pace).toMatchObject({ ok: true, measured: false, tracking: "not-tracked-no-pool-login" })
+    const launch = yield* world.rpc(POOL, "reserveLaunch", { ...MODEL, model: MODEL.id, sessionID: "parent", launchID: "no-key" })
+    expect(launch).toMatchObject({ ok: true, tracking: "not-tracked-no-pool-login" })
+    expect(yield* world.rpc(POOL, "status", {})).toMatchObject({ "opencode-go": { accounts: [], untrackedRoutes: { "opencode-go": "not-tracked-no-pool-login" } } })
   }))
