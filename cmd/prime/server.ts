@@ -15,11 +15,18 @@
  * - `scripts/daily.ts` lists it before memory, whose digest stays last.
  * - A deleted session's entry goes.
  *
+ * - The RPC `LINKS` (`@dotfiles/opencode-prime/links`) says what the paths and
+ *   hashes a reply names are on this host (`opencode/link-resolver.ts`), for the
+ *   TUI half's Leaf links; it answers whatever `rules` says.
+ *
  * Options: `rules` (default true); `false` sends the section to no session.
  */
 import { Plugin } from "@opencode/plugin/effect"
-import { Context, Effect, Layer, Option, Schema, Stream } from "effect"
+import { Context, Effect, FileSystem, Layer, Option, Path, Schema, Stream } from "effect"
+import { ChildProcessSpawner } from "effect/process"
 import { guidance } from "@dotfiles/opencode-prime/emphasis"
+import { LINKS, ResolveInput } from "@dotfiles/opencode-prime/links"
+import { hostName, resolve } from "@dotfiles/opencode-prime/opencode/link-resolver"
 import * as OpenCodeReplyStyles from "@dotfiles/opencode-prime/opencode/reply-style"
 import { ReplyStyles, sectionOf, type Sighting } from "@dotfiles/opencode-prime/reply-style"
 
@@ -55,6 +62,32 @@ export const make = (styles: (ctx: Plugin.Context) => Layer.Layer<ReplyStyles>, 
         Effect.mapError((error) => new InvalidOptions({ message: `dotfiles-opencode.prime: invalid options: ${error.message}` })),
         Effect.orDie,
       )
+      // A malformed request answers nothing resolved; the TUI draws the reply as typed. Each call runs on the host's
+      // files and processes (Plugin.Environment), read as options so a host without them (the simulated world)
+      // answers nothing resolved rather than failing to load the plugin.
+      const platform = Option.all({
+        fs: yield* Effect.serviceOption(FileSystem.FileSystem),
+        path: yield* Effect.serviceOption(Path.Path),
+        spawner: yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner),
+      }).pipe(
+        Option.map(({ fs, path, spawner }) =>
+          Context.make(FileSystem.FileSystem, fs).pipe(Context.add(Path.Path, path), Context.add(ChildProcessSpawner.ChildProcessSpawner, spawner)),
+        ),
+      )
+      yield* ctx.rpc
+        .register(LINKS, {
+          resolve: (input) =>
+            Option.match(platform, {
+              onNone: () => Effect.succeed({ resolutions: [], host: "" }),
+              onSome: (services) =>
+                Schema.decodeUnknownEffect(ResolveInput)(input).pipe(
+                  Effect.flatMap((asked) => Effect.all({ resolutions: resolve(asked.directory, asked.candidates), host: hostName() }, { concurrency: 2 })),
+                  Effect.orElseSucceed(() => ({ resolutions: [], host: "" })),
+                  Effect.provideContext(services),
+                ),
+            }),
+        })
+        .pipe(Effect.orDie)
       if (!options.rules) return
       const services = yield* Layer.build(styles(ctx))
       const kept = Context.get(services, ReplyStyles)

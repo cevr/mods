@@ -758,6 +758,8 @@ export interface Tui {
   readonly resize: (cols: number, rows: number) => Effect.Effect<void, SimTuiError>
   /** A mouse event at a cell: a move, a left button's press or release, or a wheel step. */
   readonly mouse: (event: Mouse) => Effect.Effect<void, SimTuiError>
+  /** The hyperlink (OSC 8) the last frame drew at a cell, if any. */
+  readonly linkAt: (x: number, y: number) => Option.Option<string>
   /**
    * Runs `during` and returns, with its result, every frame drawn meanwhile (as text, a frame
    * drawn twice in a row once), as a real scenario captures frames back to back.
@@ -956,6 +958,7 @@ export const seed = <A, E>(options: BootOptions, seedOptions: SeedOptions, body:
           Effect.sync(() => record({ at: since(), kind: "key", value: ["mouse", event.action, ...Option.toArray(Option.fromUndefinedOr(event.direction)), `${event.x},${event.y}`].join(" ") })).pipe(
             Effect.andThen(settled(Effect.promise(() => mouseOn(app.fixture, event)))),
           ),
+        linkAt: (x, y) => Option.fromNullishOr(app.fixture.renderer.getLinkAt(x, y)),
         record: (during) =>
           Effect.gen(function* () {
             const frames: Array<ReadonlyArray<string>> = [textOf(harness.frame)]
