@@ -734,22 +734,22 @@ export type Standings = Readonly<Record<string, ReadonlyArray<{ readonly window:
  * one's way out (`Held.way`). An unread or stale window is never paced as
  * empty or let go unpaced. None while one account has fresh evidence (the
  * pace is the reading's, as it was), or one with none still stands by an
- * estimate (the last reported windows bind, as they did), or without standings.
+ * estimate or had its last usage read fail (it sends on its last reported
+ * limits, as it did), or without standings.
  */
 const worthHold = (accounts: ReadonlyArray<AccountStatus>, now: number, required: ReadonlyArray<string>, standings: Option.Option<Standings>): Option.Option<HeldPace> =>
   Option.flatMap(Option.filter(standings, () => noFreshEvidence(accounts, now, required)), (stands) => {
-    const held = openAccounts(accounts, now).map((a) => ({
-      account: a,
-      ways: Option.getOrElse(Option.fromUndefinedOr(stands[a.credentialID]), () => []).flatMap(({ window, standing }) =>
-        Match.valueTags(standing, { Held: ({ way }) => [`${a.credentialID} ${window}: ${way}`], Paced: () => [] })),
-    }))
-    const ways = held.map((each) => each.ways)
-    // A held login whose reads are failing says so, so waiting for the next read reads apart from reads that fail.
-    const failing = held.flatMap(({ account, ways }) =>
-      Option.toArray(Option.map(Option.filter(failingSince(account), () => ways.length > 0), (failedAt) => `${account.credentialID}'s usage reads are failing: the last failed ${Math.round((now - failedAt) / 60_000)} min ago`)))
+    // A login whose last usage read failed sends on its last reported limits, as it did, however old its reading
+    // (owner, q339): it has no way, so the pool is not held while one is open.
+    const ways = openAccounts(accounts, now).map((a) =>
+      Option.match(failingSince(a), {
+        onSome: () => [],
+        onNone: () => Option.getOrElse(Option.fromUndefinedOr(stands[a.credentialID]), () => []).flatMap(({ window, standing }) =>
+          Match.valueTags(standing, { Held: ({ way }) => [`${a.credentialID} ${window}: ${way}`], Paced: () => [] })),
+      }))
     return Option.liftPredicate({
       ok: false, measured: false, admission: "held", eligible: [], reasonCode: "usage-unread",
-      reason: `no account of the pool has usage it may be paced on: ${[...ways.flat(), ...failing].join("; ")}`,
+      reason: `no account of the pool has usage it may be paced on: ${ways.flat().join("; ")}`,
       retryAt: nextRetryAt(now, [now + UNREAD_RETRY_MS]),
     } satisfies HeldPace, () => ways.every((each) => each.length > 0))
   })
