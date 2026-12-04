@@ -4,6 +4,7 @@
 // opencode.ai). The Go pool is a pool like any other: its status shows its three windows, each with its reset. And
 // where no pool paces a provider a session runs on, the push status says so in words rather than list nothing.
 import { Effect, Match, Option, Schema } from "effect"
+import { decodePools, poolStatusRows } from "../../mods/orchestrate/pool-status.ts"
 import { poolEntry } from "../../scripts/daily.ts"
 import * as Go from "../../sim/go.ts"
 import type { Login } from "../../sim/host.ts"
@@ -39,7 +40,7 @@ const hostOptions = (paced: "installed" | "openai only") => {
 }
 
 /** A host with the Go key signed in (`key` "signed in", else none), its pool loaded with `options`, and a session on OpenCode Go's swarm model. */
-const hostWorld = (seed: number, options: ReturnType<typeof hostOptions>, key: "signed in" | "none" = "signed in") => Effect.gen(function* () {
+const hostWorld = (seed: number, options: ReturnType<typeof hostOptions>, key: "signed in" | "none" = "signed in", start: "start" | "no start" = "start") => Effect.gen(function* () {
   const backend = Go.make()
   backend.accounts.set(KEY, {
     rolling: Go.meter(40, World.START + 3 * HOUR),
@@ -56,6 +57,7 @@ const hostWorld = (seed: number, options: ReturnType<typeof hostOptions>, key: "
   })
   const network = Provider.make({ seed, accounts: {}, backends: [backend] }, world.runtime)
   yield* world.load(Plugins.pool(new Map(), Plugins.network(network)), { directory: DIRECTORY, options })
+  if (start === "no start") return world
   const session = yield* world.session(DIRECTORY, { title: "DeepSeek worker", model: MODEL })
   yield* world.prompt(session, "say done")
   yield* world.advance(MINUTE)
@@ -77,6 +79,22 @@ seeded("on an installed host with the Go key signed in, the pool's status and it
     expect(printed([status, push, world.logs()])).not.toContain(KEY)
   }))
 
+seeded("on an installed host with the Go key signed in, before any start and again after a restart, pool_push never says no key is signed in", ({ seed, expect }) =>
+  Effect.gen(function* () {
+    const world = yield* hostWorld(seed, hostOptions("installed"), "signed in", "no start")
+    // Unread until the next start, or its windows when a read has happened: never "not tracked".
+    const said = (text: string) => {
+      expect(text).not.toContain("not tracked")
+      expect(text).toMatch(/Pool opencode-go( \(unread: its meters are read at the next start on it\)|: 5h 40%)/u)
+    }
+    said(decodeText(yield* world.rpc(POOL, "push", { action: "status" })).text)
+    yield* world.advance(1_000)
+    said(decodeText(yield* world.rpc(POOL, "push", { action: "status" })).text)
+    yield* world.restart
+    said(decodeText(yield* world.rpc(POOL, "push", { action: "status" })).text)
+    expect(poolStatusRows(decodePools(yield* world.rpc(POOL, "status", {})), Option.none()).some((row) => row.startsWith("opencode-go · not tracked"))).toBe(false)
+  }))
+
 seeded("a session on OpenCode Go where no pool paces it: the push status says so in words, not nothing", ({ seed, expect }) =>
   Effect.gen(function* () {
     const world = yield* hostWorld(seed, hostOptions("openai only"))
@@ -96,5 +114,13 @@ seeded("on an installed host with no Go key, a start on OpenCode Go runs unpaced
     expect(pace).toMatchObject({ ok: true, measured: false, tracking: "not-tracked-no-pool-login" })
     const launch = yield* world.rpc(POOL, "reserveLaunch", { ...MODEL, model: MODEL.id, sessionID: "parent", launchID: "no-key" })
     expect(launch).toMatchObject({ ok: true, tracking: "not-tracked-no-pool-login" })
-    expect(yield* world.rpc(POOL, "status", {})).toMatchObject({ "opencode-go": { accounts: [], untrackedRoutes: { "opencode-go": "not-tracked-no-pool-login" } } })
+    const status = yield* world.rpc(POOL, "status", {})
+    expect(status).toMatchObject({ "opencode-go": { accounts: [], untrackedRoutes: { "opencode-go": "not-tracked-no-pool-login" } } })
+    // Both statuses say it in words: not tracked, why, that starts run unpaced, and how to sign in; never "unread".
+    const push = decodeText(yield* world.rpc(POOL, "push", { action: "status" })).text
+    expect(push).toContain("Pool opencode-go is not tracked: no OpenCode Go key or login is signed in on this host, so starts on it run unpaced. To track it, sign in: opencode auth login.")
+    expect(push).not.toContain("unread")
+    expect(poolStatusRows(decodePools(status), Option.none())).toContain(
+      "opencode-go · not tracked: no key or login is signed in for it on this host, so starts on it run unpaced. To track it, sign in: opencode auth login",
+    )
   }))

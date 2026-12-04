@@ -19,6 +19,7 @@ import {
   type PushState,
   StartPush,
   Tick,
+  unresetText,
 } from "./push.ts"
 import type { QuotaWindow, ResetCredit } from "./quota.ts"
 import {
@@ -231,6 +232,19 @@ describe("a push's resets", () => {
     // A spent 5-hour window alone refills in hours: no claim without a held start.
     const shortSpent = account("c", [window("5h", 1, T0 + 2 * HOUR), window("7d", 0.5, T0 + 5 * DAY)], [grant("g-c", T0 + 30 * DAY, SESSION)])
     expect(resets([[T0, Review.make({ pools: [pool([shortSpent, roomy])], pushes: [grantFor()] })]]).events).toEqual([])
+  })
+})
+
+describe("a paced pool with no reset", () => {
+  test("when the host finds no login it says it is not tracked, that starts run unpaced and how to sign in; unread only with a login not yet read", () => {
+    const none = unresetText({ id: "opencode-go", credentials: [], signIn: "OpenCode Go", untracked: true, accounts: [] })
+    expect(none).toStartWith("Pool opencode-go is not tracked: no OpenCode Go key or login is signed in on this host, so starts on it run unpaced. To track it, sign in: opencode auth login.")
+    expect(none).not.toContain("unread")
+    const unread = unresetText({ id: "opencode-go", credentials: ["cred_go"], signIn: "OpenCode Go", accounts: [[]] })
+    expect(unread).toStartWith("Pool opencode-go (unread: its meters are read at the next start on it).")
+    expect(unread).not.toContain("not tracked")
+    // A login the host has signed in that the pool has not listed yet is unread, never "not tracked".
+    expect(unresetText({ id: "opencode-go", credentials: [], signIn: "OpenCode Go", accounts: [] })).toStartWith("Pool opencode-go (unread: its meters are read at the next start on it).")
   })
 })
 

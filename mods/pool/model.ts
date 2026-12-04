@@ -333,9 +333,10 @@ export class Pool extends Context.Service<
     /**
      * The owner's session starts, ends, reads or plans a push (push.ts
      * `PushRequest`); one for a peer goes to that peer. The answer says what
-     * it did, with the plan measured from the pool.
+     * it did, with the plan measured from the pool. `untracked`: the pools no login on this host tracks, as the host
+     * judges it (the status's `untrackedRoutes`); a pool named there is told as not tracked, no other is.
      */
-    readonly push: (request: PushRequest) => Effect.Effect<PushAnswer>
+    readonly push: (request: PushRequest, untracked?: ReadonlySet<string>) => Effect.Effect<PushAnswer>
     /**
      * Work the pushes: end those past their end or whose run closed. It asks
      * nothing; a push starts only when the owner's session asks for one
@@ -1139,14 +1140,14 @@ export const layer = (config: Config) =>
       })
 
       /** The pools paced here that hold no reset, with their accounts' meters, for a push's plan. */
-      const unresetViews = Effect.gen(function* () {
+      const unresetViews = (untracked: ReadonlySet<string>) => Effect.gen(function* () {
         const views: Array<PushModel.UnresetPool> = []
         for (const id of new Set(Object.values(config.paced ?? {}))) {
           const where = Option.fromUndefinedOr(poolOf(id))
           if (Option.isNone(where) || Object.hasOwn(config.resets ?? {}, id) || placedPools.has(id)) continue
           const state = yield* SynchronizedRef.get(where.value.pool)
           views.push({
-            id, credentials: state.credentials,
+            id, credentials: state.credentials, signIn: Option.getOrElse(Option.map(Option.fromUndefinedOr(config.signInOf), (named) => named(id)), () => id), untracked: untracked.has(id),
             accounts: state.credentials.map((credentialID) => (state.readings[credentialID]?.windows ?? []).map(({ name, utilization, resetAt }) =>
               Option.match(Option.fromUndefinedOr(resetAt), { onNone: () => ({ name, utilization }), onSome: (at) => ({ name, utilization, resetAt: at }) }))),
           })
@@ -1504,13 +1505,13 @@ export const layer = (config: Config) =>
         })
 
       /** A push's text and its plan now. */
-      const describe = Effect.fn("Pool.describe")(function* (push: PushModel.Push) {
+      const describe = Effect.fn("Pool.describe")(function* (push: PushModel.Push, untracked: ReadonlySet<string>) {
         const now = yield* Clock.currentTimeMillis
         const used = ResetsModel.pushUsed(yield* resetsStore.read, push.id).length
         const load = yield* hostLoad
         const plan = PushModel.planOf({
           views: yield* resetViews,
-          unreset: yield* unresetViews,
+          unreset: yield* unresetViews(untracked),
           grant: { ...push.allowance, max: Math.max(0, push.allowance.max - used) },
           now,
           ...(load === undefined ? {} : { load }),
@@ -1518,8 +1519,8 @@ export const layer = (config: Config) =>
         return `${PushModel.pushText(push, used, now)}\n${PushModel.planText(plan)}`
       })
 
-      const push: (request: PushRequest) => Effect.Effect<PushAnswer> = Effect.fn("Pool.push")(
-        function* (request: PushRequest) {
+      const push: (request: PushRequest, untracked?: ReadonlySet<string>) => Effect.Effect<PushAnswer> = Effect.fn("Pool.push")(
+        function* (request: PushRequest, untracked: ReadonlySet<string> = new Set()) {
           const host = request.host ?? fleetConfig.host
           if (host !== fleetConfig.host) {
             if (!peers.names.includes(host)) return yield* answered(false, `No host ${host}: this is ${fleetConfig.host}, and its peers are ${peers.names.join(", ") || "none"}.`)
@@ -1540,8 +1541,8 @@ export const layer = (config: Config) =>
               // The pools with no reset are named all the same: their meters, and what a push would do there.
               // So is a provider in use that no pool paces: nothing here holds it at its limits.
               const unpaced = unpacedNow(now).map((provider) => PushModel.unpacedText(provider, host))
-              if (active.length === 0) return yield* answered(true, [`No push is active on ${host}.`, ...(yield* unresetViews).map(PushModel.unresetText), ...unpaced].join("\n"))
-              const texts = yield* Effect.forEach(active, describe)
+              if (active.length === 0) return yield* answered(true, [`No push is active on ${host}.`, ...(yield* unresetViews(untracked)).map(PushModel.unresetText), ...unpaced].join("\n"))
+              const texts = yield* Effect.forEach(active, (item) => describe(item, untracked))
               return yield* answered(true, [texts.join("\n\n"), ...unpaced].join("\n"))
             }
             case "end": {
@@ -1554,7 +1555,7 @@ export const layer = (config: Config) =>
               const load = yield* hostLoad
               const plan = PushModel.planOf({
                 views: yield* resetViews,
-          unreset: yield* unresetViews,
+          unreset: yield* unresetViews(untracked),
                 grant: { ...allowanceOf(request), max: request.resets === undefined ? ALL : allowanceOf(request).max },
                 now,
                 ...(request.units === undefined ? {} : { need: { units: request.units, cost: request.units * (config.unitCost ?? PushModel.UNIT_COST) } }),
@@ -1566,7 +1567,7 @@ export const layer = (config: Config) =>
               const goal = request.goal?.trim() ?? ""
               if (goal === "") return yield* answered(false, "A push needs a goal: say what the work is.")
               // Resets asked on pools that hold none, and nowhere else, have nothing to claim: the push is refused.
-              const unresetAsked = Option.filter(PushModel.unresetOnly(request.accounts ?? [], yield* unresetViews), () => allowanceOf(request).max > 0)
+              const unresetAsked = Option.filter(PushModel.unresetOnly(request.accounts ?? [], yield* unresetViews(untracked)), () => allowanceOf(request).max > 0)
               if (Option.isSome(unresetAsked))
                 return yield* answered(false, [...unresetAsked.value.map(PushModel.unresetText), "Nothing started: ask the push without resets there."].join("\n"))
               const until = request.until === undefined || request.until === "done" ? undefined : Date.parse(request.until)
@@ -1593,7 +1594,7 @@ export const layer = (config: Config) =>
               yield* carryPush(events)
               const started = events.flatMap((event) => (event._tag === "PushStarted" ? [event.push] : []))[0]
               if (started === undefined) return yield* answered(false, "The push did not start.")
-              return yield* answered(true, yield* describe(started))
+              return yield* answered(true, yield* describe(started, untracked))
             }
           }
         },

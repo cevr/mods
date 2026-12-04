@@ -68,6 +68,13 @@ describe("orchestrate pool status rows", () => {
     expect(rows.some((row) => row.includes("peer workbox · stale"))).toBe(true)
   })
 
+  test("a paced provider with no login on this host says in words that it is not tracked and starts on it run unpaced", () => {
+    const pools = decodePools({ "some-provider": { accounts: [], untrackedRoutes: { "some-route": "not-tracked-no-pool-login" } } })
+    expect(poolStatusRows(pools, Option.none())).toEqual([
+      "some-route · not tracked: no key or login is signed in for it on this host, so starts on it run unpaced. To track it, sign in: opencode auth login",
+    ])
+  })
+
   test("returns no rows when neither pools nor antigravity answered", () => {
     expect(poolStatusRows(Option.none(), Option.none())).toEqual([])
     expect(poolStatusRows(decodePools({}), decodeAntigravity({ lines: [] }))).toEqual([])
