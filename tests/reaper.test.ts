@@ -156,8 +156,36 @@ describe("the reaper of a test process", () => {
         const startSource = stripComments(yield* fs.readFileString(matchingInput("testbeds/reaper/start.ts")))
         const timerOrSleep = /\b(?:setInterval|setTimeout|sleepSync|sleep|Effect\.sleep|Effect\.delay|Schedule\.(?:spaced|fixed|exponential|windowed)|Effect\.repeat|Atomics\.wait)\b/
         expect(runSource.match(timerOrSleep)).toBeNull()
-        expect(startSource.match(/\b(?:setInterval|Atomics\.wait|table\s*\(|parseTable|\bps\b)/)).toBeNull()
+        expect(startSource.match(timerOrSleep)).toBeNull()
+        expect(startSource.match(/\b(?:table\s*\(|parseTable|\bps\b)/)).toBeNull()
       }),
+  )
+
+  it.live.layer(BunServices.layer)(
+    "prints one line on stderr naming the cause when REAPER_DIR cannot hold a socket",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const path = yield* Path.Path
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+        const { dir, seen } = yield* seenFile
+        const notADir = scratchInput(path.join(dir, "file-not-dir"))
+        yield* fs.writeFileString(notADir, "occupied")
+        const child = yield* spawner.spawn(
+          checkoutBunCommand(
+            "tests/reaper/quick.ts",
+            { scratch: { ...reaperEnv(dir, seen), REAPER_DIR: notADir }, external: {}, values: {} },
+            { detached: true, stderr: "pipe", forceKillAfter: "1 second" },
+          ),
+        )
+        const stderr = yield* child.stderr.pipe(Stream.decodeText(), Stream.mkString)
+        const code = yield* child.exitCode
+        const lines = stderr.trim().split("\n").filter((line) => line.length > 0)
+        expect(Number(code)).toBe(0)
+        expect(lines.length).toBe(1)
+        expect(lines[0]).toMatch(/reaper:.*(?:ENOTDIR|EEXIST|not a directory|file exists|failed)/i)
+      }).pipe(Effect.scoped),
+    hangGuard("readiness-fixture"),
   )
 
   it.live.layer(BunServices.layer)(

@@ -10,8 +10,9 @@
 import * as BunRuntime from "@effect/platform-bun/BunRuntime"
 import * as BunServices from "@effect/platform-bun/BunServices"
 import { listen, type Socket, spawnSync, stdin, stdout, write } from "bun"
-import { Config, Deferred, Effect, FileSystem, Match, Option, Schema, Stream } from "effect"
+import { Cause, Config, Console, Deferred, Effect, FileSystem, Match, Option, Schema, Stream } from "effect"
 import { descendants, parseTable, type Proc, signal, survivors, table } from "../../scripts/leaks.ts"
+import { acquireBlockingScratchLock } from "../../tests/scratch-child.ts"
 
 /** The reaper's own command line: never one of the processes it stops. */
 const REAPER = /testbeds\/reaper\/run\.ts/
@@ -80,8 +81,13 @@ const reapOwner = (owner: Owner) => {
 
 const program = Effect.gen(function* () {
   const socketPath = yield* Config.String("REAPER_SOCKET")
+  const livePath = yield* Config.String("REAPER_LIVE")
   const defaultSeen = yield* Config.option(Config.String("REAPER_SEEN"))
   const fs = yield* FileSystem.FileSystem
+  const unlockLive = yield* Effect.try({
+    try: () => acquireBlockingScratchLock(livePath),
+    catch: (cause) => String(cause),
+  })
   yield* fs.remove(socketPath).pipe(Effect.ignore)
   const done = yield* Deferred.make<boolean>()
   const owners = new Map<Socket<ConnData>, Owner>()
@@ -91,7 +97,13 @@ const program = Effect.gen(function* () {
     if (state.stopping) return
     state.stopping = true
     listener.stop(true)
-    Effect.runFork(fs.remove(socketPath).pipe(Effect.ignore, Effect.andThen(Deferred.succeed(done, true))))
+    Effect.runFork(
+      fs.remove(socketPath).pipe(
+        Effect.ignore,
+        Effect.andThen(Effect.sync(unlockLive)),
+        Effect.andThen(Deferred.succeed(done, true)),
+      ),
+    )
   }
 
   const writeSeen = (owner: Owner, replySocket: Socket<ConnData>) => {
@@ -160,22 +172,29 @@ const program = Effect.gen(function* () {
     if (owners.size === 0 && state.everConnected) finish()
   }
 
-  const listener = listen<ConnData>({
-    unix: socketPath,
-    socket: {
-      open: (socket) => {
-        socket.data = { buffer: "" }
-      },
-      data: (socket, chunk) => {
-        socket.data.buffer += chunk.toString("utf8")
-        for (let nl = socket.data.buffer.indexOf("\n"); nl !== -1; nl = socket.data.buffer.indexOf("\n")) {
-          const line = socket.data.buffer.slice(0, nl)
-          socket.data.buffer = socket.data.buffer.slice(nl + 1)
-          handleLine(socket, line)
-        }
-      },
-      close: onDrop,
-      error: onDrop,
+  const listener = yield* Effect.try({
+    try: () =>
+      listen<ConnData>({
+        unix: socketPath,
+        socket: {
+          open: (socket) => {
+            socket.data = { buffer: "" }
+          },
+          data: (socket, chunk) => {
+            socket.data.buffer += chunk.toString("utf8")
+            for (let nl = socket.data.buffer.indexOf("\n"); nl !== -1; nl = socket.data.buffer.indexOf("\n")) {
+              const line = socket.data.buffer.slice(0, nl)
+              socket.data.buffer = socket.data.buffer.slice(nl + 1)
+              handleLine(socket, line)
+            }
+          },
+          close: onDrop,
+          error: onDrop,
+        },
+      }),
+    catch: (cause) => {
+      unlockLive()
+      return String(cause)
     },
   })
 
@@ -194,4 +213,9 @@ const program = Effect.gen(function* () {
   yield* Deferred.await(done)
 })
 
-BunRuntime.runMain(program.pipe(Effect.provide(BunServices.layer), Effect.orDie))
+BunRuntime.runMain(
+  program.pipe(
+    Effect.provide(BunServices.layer),
+    Effect.catchCause((cause) => Console.error(Cause.pretty(cause)).pipe(Effect.andThen(Effect.fail(cause)))),
+  ),
+)

@@ -1,16 +1,17 @@
 // testbeds/reaper/start.ts: importing it connects this process to the ONE shared reaper (testbeds/reaper/run.ts)
 // for this test run (keyed by a socket and lock in the run's temp dir, or REAPER_DIR when isolated from a TMPDIR
-// leak detector). The first process to need the reaper starts it under an exclusive flock; later processes find
-// the listening socket directly. Each owner keeps an unref'd Unix socket connection to the reaper so a plain bun
-// script is never held open by it, and the kernel closes the socket immediately when the owner exits or is killed
-// with SIGKILL — waking the reaper on EOF with zero polling.
+// leak detector). The first process to need the reaper starts it under a blocking exclusive flock held only across
+// synchronous spawn+readiness (never across async I/O, so isolated realms sharing one JS thread never deadlock);
+// kernel wake on lock release lets waiting processes connect directly. Each owner keeps an unref'd Unix socket
+// connection to the reaper so a plain bun script is never held open by it, and the kernel closes the socket
+// immediately when the owner exits or is killed with SIGKILL — waking the reaper on EOF with zero polling.
 //
 // tests/owned.ts, tests/service.ts and tests/plugin-start.test.ts import it and register spawned child PIDs via
 // trackReaperChild / registerReaperChild so background services and detached TUIs are reaped when the test dies.
 import * as BunServices from "@effect/platform-bun/BunServices"
 import { connect, type Socket } from "bun"
-import { Config, Deferred, Effect, FileSystem, Match, Option, Path, Schema, Stream } from "effect"
-import { currentPid, detachedCheckoutBun, tryAcquireScratchLock } from "../../tests/scratch-child.ts"
+import { Cause, Config, Console, Deferred, Effect, FileSystem, Match, Option, Path, Schema } from "effect"
+import { acquireBlockingScratchLock, currentPid, detachedCheckoutBun, tryAcquireScratchLock } from "../../tests/scratch-child.ts"
 
 const encodeHello = Schema.encodeSync(
   Schema.fromJsonString(Schema.Struct({ op: Schema.Literal("hello"), pid: Schema.Int, seen: Schema.optional(Schema.String) })),
@@ -43,7 +44,22 @@ interface ConnectState {
 
 interface ClientState {
   current: Option.Option<ReaperConnection>
+  reported: boolean
 }
+
+type LaunchedProc = ReturnType<typeof detachedCheckoutBun>["proc"]
+
+type ProbeOutcome =
+  | { readonly ok: true; readonly spawned: Option.Option<LaunchedProc> }
+  | { readonly ok: false; readonly error: string }
+
+const singleLine = (cause: string) => cause.replace(/\s+/g, " ").trim()
+
+const messageOf = (cause: unknown): string =>
+  Match.value(cause).pipe(
+    Match.when((value): value is Error => value instanceof Error, (error) => error.message),
+    Match.orElse((other) => String(other)),
+  )
 
 const connectAndHello = (sockPath: string, pid: number, seen: Option.Option<string>): Effect.Effect<Option.Option<ReaperConnection>> =>
   Effect.callback<Option.Option<ReaperConnection>>((resume) => {
@@ -118,71 +134,77 @@ const connectAndHello = (sockPath: string, pid: number, seen: Option.Option<stri
     Effect.runFork(opening)
   })
 
-const waitForReady = (stream: ReadableStream<Uint8Array>): Effect.Effect<boolean> =>
-  Stream.fromReadableStream({ evaluate: () => stream, onError: (error) => error }).pipe(
-    Stream.decodeText(),
-    Stream.takeUntil((chunk) => chunk.includes("ready\n")),
-    Stream.runCollect,
-    Effect.map((chunks) => Array.from(chunks).join("").includes("ready\n")),
-    Effect.orElseSucceed(() => false),
-  )
+const probeOrSpawnSync = (sockPath: string, livePath: string, seen: Option.Option<string>): ProbeOutcome => {
+  const live = tryAcquireScratchLock(livePath)
+  if (Option.isNone(live)) return { ok: true, spawned: Option.none() }
+  live.value()
+  const seenVars = Option.toArray(seen).map((file) => ["REAPER_SEEN", file] as const)
+  const { proc, readReadySync } = detachedCheckoutBun("testbeds/reaper/run.ts", "REAPER_OWNER", [
+    ["REAPER_SOCKET", sockPath],
+    ["REAPER_LIVE", livePath],
+    ...seenVars,
+  ])
+  const ready = readReadySync()
+  if (!ready.ok) {
+    proc.stdin.end()
+    proc.unref()
+    return { ok: false, error: ready.error }
+  }
+  return { ok: true, spawned: Option.some(proc) }
+}
 
-const spawnAndConnect = (sockPath: string, pid: number, seen: Option.Option<string>) =>
+const attemptUnderLock = (sockPath: string, lockPath: string, livePath: string, pid: number, seen: Option.Option<string>) =>
   Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem
-    yield* fs.remove(sockPath).pipe(Effect.ignore)
-    const seenVars = Option.toArray(seen).map((file) => ["REAPER_SEEN", file] as const)
-    const proc = detachedCheckoutBun("testbeds/reaper/run.ts", "REAPER_OWNER", [["REAPER_SOCKET", sockPath], ...seenVars])
-    return yield* waitForReady(proc.stdout).pipe(
-      Effect.flatMap((ok) =>
-        Match.value(ok).pipe(
-          Match.when(true, () => connectAndHello(sockPath, pid, seen)),
-          Match.when(false, () => Effect.succeed(Option.none<ReaperConnection>())),
-          Match.exhaustive,
-        ),
-      ),
+    const outcome = yield* Effect.acquireUseRelease(
+      Effect.try({ try: () => acquireBlockingScratchLock(lockPath), catch: messageOf }),
+      () => Effect.try({ try: () => probeOrSpawnSync(sockPath, livePath, seen), catch: messageOf }),
+      (unlock) => Effect.sync(unlock),
+    )
+    if (!outcome.ok) return yield* Effect.fail(outcome.error)
+    const conn = yield* connectAndHello(sockPath, pid, seen).pipe(
       Effect.ensuring(
         Effect.sync(() => {
-          proc.stdin.end()
-          proc.unref()
+          if (Option.isSome(outcome.spawned)) {
+            outcome.spawned.value.stdin.end()
+            outcome.spawned.value.unref()
+          }
         }),
       ),
     )
+    if (Option.isSome(conn)) return conn
+    if (Option.isSome(outcome.spawned)) return yield* Effect.fail("reaper closed connection before hello completed")
+    return Option.none<ReaperConnection>()
   })
 
-const LOCK_RETRY_LIMIT = 250
-const LOCK_PAUSE = "20 millis"
-
-const ensureConnected = (sockPath: string, lockPath: string, pid: number, seen: Option.Option<string>) =>
+const ensureConnected = (sockPath: string, lockPath: string, livePath: string, pid: number, seen: Option.Option<string>) =>
   Effect.gen(function* () {
     const fast = yield* connectAndHello(sockPath, pid, seen)
     if (Option.isSome(fast)) return fast
-    for (let attempt = 0; attempt < LOCK_RETRY_LIMIT; attempt++) {
-      const lock = tryAcquireScratchLock(lockPath)
-      if (Option.isSome(lock)) {
-        return yield* Effect.ensuring(
-          connectAndHello(sockPath, pid, seen).pipe(
-            Effect.flatMap((second) =>
-              Option.match(second, {
-                onSome: () => Effect.succeed(second),
-                onNone: () => spawnAndConnect(sockPath, pid, seen),
-              }),
-            ),
-          ),
-          Effect.sync(lock.value),
-        )
-      }
-      yield* Effect.sleep(LOCK_PAUSE)
-      const retry = yield* connectAndHello(sockPath, pid, seen)
-      if (Option.isSome(retry)) return retry
+    for (;;) {
+      const conn = yield* attemptUnderLock(sockPath, lockPath, livePath, pid, seen)
+      if (Option.isSome(conn)) return conn
     }
-    return Option.none<ReaperConnection>()
   })
 
 const makeClient = () => {
   const ready = Effect.runSync(Deferred.make<Option.Option<ReaperConnection>>())
   const pending: Array<PendingOp> = []
-  const state: ClientState = { current: Option.none() }
+  const state: ClientState = { current: Option.none(), reported: false }
+
+  const reportOnce = (cause: string) =>
+    Effect.sync(() => {
+      if (state.reported) return false
+      state.reported = true
+      return true
+    }).pipe(
+      Effect.flatMap((shouldPrint) =>
+        Match.value(shouldPrint).pipe(
+          Match.when(true, () => Console.error(`reaper: disabled: ${singleLine(cause)}`)),
+          Match.when(false, () => Effect.void),
+          Match.exhaustive,
+        ),
+      ),
+    )
 
   const start = Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
@@ -190,12 +212,13 @@ const makeClient = () => {
     const reaperDir = yield* Config.option(Config.String("REAPER_DIR"))
     const tmpDir = yield* Config.option(Config.String("TMPDIR"))
     const rawDir = Option.getOrElse(Option.orElse(reaperDir, () => tmpDir), () => "/tmp")
-    yield* fs.makeDirectory(rawDir, { recursive: true }).pipe(Effect.ignore)
+    yield* fs.makeDirectory(rawDir, { recursive: true })
     const runDir = yield* fs.realPath(rawDir)
     const sockPath = path.join(runDir, "r.sock")
     const lockPath = path.join(runDir, "r.lock")
+    const livePath = path.join(runDir, "r.live")
     const seen = yield* Config.option(Config.String("REAPER_SEEN"))
-    const conn = yield* ensureConnected(sockPath, lockPath, currentPid(), seen)
+    const conn = yield* ensureConnected(sockPath, lockPath, livePath, currentPid(), seen)
     state.current = conn
     if (Option.isSome(conn)) {
       for (const item of pending) conn.value.sendSync(`${encodePid(item)}\n`)
@@ -203,6 +226,7 @@ const makeClient = () => {
     }
     yield* Deferred.succeed(ready, conn)
   }).pipe(
+    Effect.catchCause((cause) => reportOnce(Cause.pretty(cause))),
     Effect.ensuring(Deferred.succeed(ready, Option.none())),
     Effect.provide(BunServices.layer),
     Effect.ignore,
