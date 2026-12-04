@@ -73,12 +73,15 @@ effectTest(
     writeFileSync(log, "")
     writeFileSync(join(dir, "rex"), `#!/bin/sh\nFAKE_REX_LOG='${log}' FAKE_REX_MODE='ok' exec '${FAKE}' "$@"\n`)
     chmodSync(join(dir, "rex"), 0o755)
+    // Leaf is on this host: a program named leaf on the TUI's PATH (never run here: the stand-in tool starts nothing).
+    writeFileSync(join(dir, "leaf"), "#!/bin/sh\nexit 0\n")
+    chmodSync(join(dir, "leaf"), 0o755)
     const calls = Effect.sync(() => readFileSync(log, "utf8").split("\n").filter((line) => line !== ""))
     const press = (vars: Readonly<Record<string, string>>) =>
       Effect.gen(function* () {
         const pane = yield* LeafPane
         return ended(yield* Effect.result(pane.open(["open", "/w/a.md"], "/w")))
-      }).pipe(Effect.provide(live(env({ ...vars, REX_BIN_DIR: dir }))))
+      }).pipe(Effect.provide(live(env({ ...vars, REX_BIN_DIR: dir, PATH: dir }))))
     expect(yield* press({ REX_BLOCK: "block:tui" })).toBe("opened block:new")
     expect(yield* press({ REX_SESSION: "session:old", REX_BLOCK: "block:tui" })).toBe("opened block:new")
     expect(yield* calls).toEqual([
