@@ -122,7 +122,7 @@ export const sessionRetention: Scenario = {
     const file = yield* local(storeOf(server.home))
     const measured = yield* Ref.make(Option.none<Measure>())
     yield* server.restart(
-      DEFAULT_KNOBS,
+      { ...DEFAULT_KNOBS, retention: false },
       local(
         Effect.gen(function* () {
           yield* age(file, [old, oldKid, oldGrandkid, ...others, asked], now - 40 * DAY_MS)
@@ -134,8 +134,8 @@ export const sessionRetention: Scenario = {
     )
     const before = yield* Ref.get(measured)
 
-    // Off: the dry run counts what would go; once the server settled after it, nothing went and no pass logged (off, the
-    // plugin starts no pass loop at all: cmd/memory/retention.ts).
+    // Off (explicit retention: false): the dry run counts what would go; once the server settled after it, nothing went
+    // and no pass logged (off, the plugin starts no pass loop at all: cmd/memory/retention.ts).
     const everyone = Effect.map(Effect.forEach([...removed, ...kept], (id) => exists(server, id)), (found) => found.every(Boolean))
     const dry = Option.getOrElse(yield* cell(server, fresh, printed("DRY", "tools.sessions_retention({}).then((r) => JSON.stringify(r))"), "DRY"), () => "none")
     const quiet = yield* onceSettled(server, Effect.all([everyone, server.logs]), ([all, logs]) => all && !logs.includes("memory retention:"))
@@ -160,7 +160,7 @@ export const sessionRetention: Scenario = {
 
     // Stopped again: the store after.
     yield* server.restart(
-      DEFAULT_KNOBS,
+      { ...DEFAULT_KNOBS, retention: false },
       local(Effect.flatMap(measure(file, [...removed, ...kept]), (seen) => Ref.set(measured, Option.some(seen)))),
     )
     const after = yield* Ref.get(measured)

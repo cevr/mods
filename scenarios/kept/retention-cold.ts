@@ -53,7 +53,7 @@ export const retentionCold: Scenario = {
       Effect.mapError((cause) => new ScenarioFailed({ step: "home session", reason: String(cause) })),
     )
     const file = yield* local(storeOf(server.home))
-    yield* server.restart(DEFAULT_KNOBS, local(age(file, [root, quiet, plain], now - 40 * DAY_MS)))
+    yield* server.restart({ ...DEFAULT_KNOBS, retention: false }, local(age(file, [root, quiet, plain], now - 40 * DAY_MS)))
 
     // Each round: a cold start, three passes fired in the home (no request opens the project), each answered with its
     // line, a stop, and the store read while stopped.
@@ -64,7 +64,7 @@ export const retentionCold: Scenario = {
         yield* Effect.forEach(Arr.range(1, 3), () => firePass(server, server.home), { discard: true })
         return round
       }), { discard: true })
-    yield* server.restart(DEFAULT_KNOBS, held(file, [root, quiet, plain]).pipe(Effect.flatMap((found) => Ref.update(seen, (all) => [...all, found]))))
+    yield* server.restart({ ...DEFAULT_KNOBS, retention: false }, held(file, [root, quiet, plain]).pipe(Effect.flatMap((found) => Ref.update(seen, (all) => [...all, found]))))
     // The first read is before any cold start; each later one after a cold start's passes.
     const after = (yield* Ref.get(seen)).slice(1)
     const logs = yield* server.logs

@@ -41,7 +41,7 @@ export interface Knobs {
   readonly label?: string
   /** The fork's session search (`sqlite_fts`) and memory's sessions_search and sessions_read: on, as SESSION_SEARCH ships. */
   readonly sessionSearch: boolean
-  /** Memory's session retention (`RETENTION_ON`): off, as it ships; on, a pass every `RETENTION_EVERY_MS` of one tree. */
+  /** Memory's session retention (`RETENTION_ON`): on, as it ships; `false`, off; `true`, a pass every `RETENTION_EVERY_MS` of one tree with the pass trigger. */
   readonly retention?: boolean
   /** With retention on, the days it keeps (a fraction keeps seconds); absent, the plugin's 30. */
   readonly retentionDays?: number
@@ -210,15 +210,22 @@ const overrides = (name: string, places: Places, knobs: Knobs, tree: string, bun
     Match.when("orchestrate", () => ({ ...ledgerOf(places, knobs), indexTrigger: true })),
     Match.when("status", () => ledgerOf(places, knobs)),
     Match.when("memory", () =>
-      Bool.match(knobs.retention === true, { onTrue: () => ({
-          retention: true,
-          retentionEveryMs: knobs.retentionEveryMs ?? RETENTION_EVERY_MS,
-          retentionStartQuietMs: knobs.retentionStartQuietMs ?? 0,
-          retentionTrees: knobs.retentionTrees ?? 1,
-          // The pass trigger (cmd/memory/retention.ts `TRIGGER`): a scenario fires the pass it needs (kit.ts `firePass`).
-          retentionTrigger: true,
-          ...Option.match(Option.fromNullishOr(knobs.retentionDays), { onNone: () => ({}), onSome: (retentionDays) => ({ retentionDays }) }),
-        }), onFalse: () => ({}) }),
+      Option.match(Option.fromUndefinedOr(knobs.retention), {
+        onNone: () => ({}),
+        onSome: (retention) =>
+          Bool.match(retention, {
+            onTrue: () => ({
+              retention: true,
+              retentionEveryMs: knobs.retentionEveryMs ?? RETENTION_EVERY_MS,
+              retentionStartQuietMs: knobs.retentionStartQuietMs ?? 0,
+              retentionTrees: knobs.retentionTrees ?? 1,
+              // The pass trigger (cmd/memory/retention.ts `TRIGGER`): a scenario fires the pass it needs (kit.ts `firePass`).
+              retentionTrigger: true,
+              ...Option.match(Option.fromNullishOr(knobs.retentionDays), { onNone: () => ({}), onSome: (retentionDays) => ({ retentionDays }) }),
+            }),
+            onFalse: () => ({ retention: false }),
+          }),
+      }),
     ),
     // The scratch has no Claude login: `anthropic` here is the scripted model (`SIM_OPUS`), placed unpooled.
     // With `goUsage`, `opencode-go` is paced on the fake OpenCode Go endpoint (Server.go), never on opencode.ai.
