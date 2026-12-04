@@ -12,7 +12,7 @@
 // token. A login whose last read failed keeps its last reading at any age
 // (the owner's rule q339: Worth never holds it).
 import { Array as Arr, Clock, Effect, Option, Order, Ref, Schema } from "effect"
-import { AccountId, familyOf, keyOf, rolling, type Span, type Spend, type Tokens, USAGE_RETAIN_MS, type UsageRecord, type WindowKey, windowOfKey } from "../provider/domain.ts"
+import { AccountId, countedBy, keyOf, rolling, type Span, type Spend, type Tokens, USAGE_RETAIN_MS, type UsageRecord, type WindowKey, windowOfKey } from "../provider/domain.ts"
 import { intervalsOf, learn, pointsOf, priorOf, ratesOf, standing, Standing, startOf, widthOf } from "../provider/worth.ts"
 import { lineOf } from "../weekly-pace.ts"
 import { PROVIDER } from "./data.ts"
@@ -24,9 +24,6 @@ import { READ_EVERY_MS } from "./state.ts"
 export { READ_EVERY_MS }
 
 const PROVIDERS = [PROVIDER]
-
-/** The family agy's Gemini models are counted under (data.ts), the family the Gemini group's windows count. */
-export const GEMINI_FAMILY = familyOf(PROVIDERS, "gemini-4-neon")
 
 /** The Gemini group's windows, as the provider's data keys them: they decide a start. */
 export const GEMINI_WINDOWS: ReadonlyArray<WindowKey> = [keyOf(rolling(300), Option.some(GEMINI)), keyOf(rolling(10_080), Option.some(GEMINI))]
@@ -140,15 +137,15 @@ export const loginWidth = (input: {
   const named = (width: number, text: string): LoginWidth => ({ label: seen.label, width, text: `${seen.label} ${text}` })
   if (Option.exists(seen.last, (last) => last.read._tag === "SignedOut")) return named(0, `needs a sign-in: bun cmd/pool/signin.ts agy:${seen.label}`)
   const account = AccountId.make(seen.label)
-  const spends = input.spends.filter((spend) => spend.account === account && spend.family === GEMINI_FAMILY)
-  // The one place the Gemini group's windows are mapped to the family they count (spec question 1: the generic
-  // Worth layer matches a window's model to a family by name, `gemini` against `Gemini`); drop it once it counts these.
-  const start = Object.fromEntries(Object.entries(input.start).filter(([family]) => family === GEMINI_FAMILY))
   const windows = GEMINI_WINDOWS.map((window) => {
+    // Which families a window counts is the provider's data (its quota groups: domain.ts `countedBy`), as Worth counts them.
+    const counts = countedBy(Option.some(PROVIDER), window)
+    const spends = input.spends.filter((spend) => spend.account === account && counts(spend.family))
+    const start = Object.fromEntries(Object.entries(input.start).filter(([family]) => counts(family)))
     const readings = seen.history.filter((record) => record.window === window).toSorted((a, b) => a.at - b.at)
     const last = Arr.last(readings)
     const learned = learn(intervalsOf(readings, spends), (family) => priorOf(PROVIDERS, family))
-    const rates = ratesOf(PROVIDERS, PROVIDER, window, learned, [GEMINI_FAMILY])
+    const rates = ratesOf(PROVIDERS, PROVIDER, window, learned, Arr.dedupe([...spends.map((spend) => spend.family), ...Object.keys(start)]))
     const span = Option.getOrElse(Option.map(windowOfKey(window), (found) => found.span), () => rolling(300))
     const stood = standing({ span, metered: true, last, spends, rates, now })
     // q339: a login whose last read failed keeps sending on its last reading, however old: never held as stale.
@@ -177,21 +174,35 @@ export const loginWidth = (input: {
 
 /** What the gate's width is of: the logins as known now, their kept spends since a time, and what one start spends by family (none known: `{}`). */
 export interface LoginsView {
+  /** The agy logins on this host now (their homes): none means Antigravity is not tracked here. */
+  readonly labels: Effect.Effect<ReadonlyArray<string>>
   readonly seen: Effect.Effect<ReadonlyArray<LoginSeen>>
   readonly spends: (since: number) => Effect.Effect<ReadonlyArray<Spend>>
   readonly start: Effect.Effect<Readonly<Record<string, Tokens>>>
 }
 
-/** What each login admits at `now`; none without a view (no login is read here). */
-export const widthsOf = (view: Option.Option<LoginsView>, now: number): Effect.Effect<ReadonlyArray<LoginWidth>> =>
+/**
+ * What each login admits at `now`, by label; one listed but not read yet stands as never read. None when no agy
+ * login is on this host (or none is read here at all): Antigravity is then not tracked here, and a start on it runs
+ * unpaced, as a paced provider with no login on the host does (the status's `untrackedRoutes`).
+ */
+export const widthsOf = (view: Option.Option<LoginsView>, now: number): Effect.Effect<Option.Option<ReadonlyArray<LoginWidth>>> =>
   Option.match(view, {
-    onNone: () => Effect.succeed([]),
+    onNone: () => Effect.succeed(Option.none()),
     onSome: (logins) =>
       Effect.gen(function* () {
+        const labels = yield* logins.labels
+        if (labels.length === 0) return Option.none()
         const [seen, spends, start] = yield* Effect.all([logins.seen, logins.spends(now - USAGE_RETAIN_MS), logins.start])
-        return Arr.sort(seen, Order.mapInput(Order.String, (each: LoginSeen) => each.label)).map((each) => loginWidth({ seen: each, spends, start, now }))
+        const known = new Map(seen.map((each) => [each.label, each]))
+        const all = labels.map((label) => Option.getOrElse(Option.fromUndefinedOr(known.get(label)), (): LoginSeen => ({ label, history: [], last: Option.none(), failedSince: Option.none() })))
+        return Option.some(Arr.sort(all, Order.mapInput(Order.String, (each: LoginSeen) => each.label)).map((each) => loginWidth({ seen: each, spends, start, now })))
       }),
   })
+
+/** The status row of a host Antigravity is not tracked on: no agy login is here. */
+export const UNTRACKED_ROW =
+  "antigravity · not tracked: no agy login is on this host, so Gemini starts on it run unpaced. To track it, add one: bun cmd/pool/signin.ts agy:<label>"
 
 /** The logins' readings, kept in memory: `refresh` reads each login due a read (one at a time); `seen` is what is known now. */
 export const readings = (logins: AgyLogins) =>
@@ -215,6 +226,6 @@ export const readings = (logins: AgyLogins) =>
     const kick = Effect.flatMap(Ref.getAndSet(running, true), (already) =>
       Effect.when(Effect.asVoid(Effect.forkDetach(Effect.ensuring(refresh, Ref.set(running, false)))), Effect.succeed(!already)),
     )
-    return { refresh, seen, kick }
+    return { labels: logins.labels, refresh, seen, kick }
   })
 export type Readings = Effect.Success<ReturnType<typeof readings>>

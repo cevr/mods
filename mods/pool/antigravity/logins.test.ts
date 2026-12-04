@@ -3,10 +3,15 @@
 // worth is unknown, as many as fit once the rows tell it, none when held.
 import { describe, expect, test } from "bun:test"
 import { it } from "effect-bun-test"
-import { Effect, Option, Ref } from "effect"
-import { AccountId, type Spend, type Tokens } from "../provider/domain.ts"
+import { Effect, Layer, Option, Ref } from "effect"
+import { AccountId, familyOf, keyOf, rolling, type Spend, type Tokens } from "../provider/domain.ts"
 import { PROVIDER } from "./data.ts"
-import { afterRead, GEMINI_FAMILY, LoginRead, type LoginSeen, loginWidth, READ_EVERY_MS, readings, windowsOf } from "./logins.ts"
+import { SpendStore, UsageStore, Worth } from "../provider/service.ts"
+import * as MemorySpends from "../provider/memory/spend-store.ts"
+import * as MemoryUsage from "../provider/memory/usage-store.ts"
+import * as WorthLayer from "../provider/worth-layer.ts"
+import { Standing } from "../provider/worth.ts"
+import { afterRead, LoginRead, type LoginSeen, loginWidth, READ_EVERY_MS, readings, recordsOf, windowsOf } from "./logins.ts"
 
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
@@ -16,7 +21,9 @@ const T0 = Date.parse("2026-12-02T12:00:00Z")
 const WEEK_RESET = T0 + 3.5 * DAY
 /** The tokens of one turn of the fake agy (scenarios/fake-agy.ts): 2000 in, 1500 cached, 100 out and 40 thought. */
 const TURN: Tokens = { input: 2000, cacheWrite: 0, cacheRead: 1500, output: 140 }
-const SESSION = { [GEMINI_FAMILY]: { input: TURN.input * 10, cacheWrite: 0, cacheRead: TURN.cacheRead * 10, output: TURN.output * 10 } }
+/** agy's Gemini 4 models' family, as its data names it. */
+const FAMILY = familyOf([PROVIDER], "gemini-4-neon")
+const SESSION = { [FAMILY]: { input: TURN.input * 10, cacheWrite: 0, cacheRead: TURN.cacheRead * 10, output: TURN.output * 10 } }
 
 const fresh = (label = "main"): LoginSeen => ({ label, history: [], last: Option.none(), failedSince: Option.none() })
 const readAt = (seen: LoginSeen, at: number, used7: number, used5: number) =>
@@ -31,7 +38,7 @@ const afterTurns = (turns: number, per7: number, per5: number) => {
   const spends: Array<Spend> = []
   for (let n = 1; n <= turns; n++) {
     const at = T0 + n * READ_EVERY_MS
-    spends.push({ id: `turn-${n}`, provider: PROVIDER.id, account: AccountId.make("main"), family: GEMINI_FAMILY, at: at - MINUTE, tokens: TURN })
+    spends.push({ id: `turn-${n}`, provider: PROVIDER.id, account: AccountId.make("main"), family: FAMILY, at: at - MINUTE, tokens: TURN })
     seen = readAt(seen, at, 30 + n * per7, 10 + n * per5)
   }
   return { seen, spends, now: T0 + turns * READ_EVERY_MS }
@@ -49,6 +56,25 @@ describe("agy usage --json as the pool's group windows", () => {
       { group: "claude-gpt", label: "Claude and GPT models", span: "7d", used: 1, resetAt: T0 },
     ])
   })
+})
+
+describe("the generic Worth counts an agy spend by Antigravity's declared quota groups", () => {
+  const stores = () => Layer.merge(MemoryUsage.layer(MemoryUsage.empty()), MemorySpends.layer(MemorySpends.empty()))
+  const A = AccountId.make("main")
+  const spend = (id: string, model: string, at: number): Spend => ({ id, provider: PROVIDER.id, account: A, family: familyOf([PROVIDER], model), at, tokens: TURN })
+  it.effect.layer(Layer.provideMerge(WorthLayer.layer([PROVIDER]), stores()))("a Gemini spend counts in 5h:gemini, a Claude one in 5h:claude-gpt, with no mapping of the provider's own", () =>
+    Effect.gen(function* () {
+      yield* UsageStore.use((usage) => usage.record(recordsOf("main", T0, [
+        { group: "gemini", label: "Gemini Models", span: "5h", used: 0.1, resetAt: T0 + 4 * HOUR },
+        { group: "claude-gpt", label: "Claude and GPT models", span: "5h", used: 0.1, resetAt: T0 + 4 * HOUR },
+      ])))
+      yield* SpendStore.use((spends) => spends.record([spend("g", "gemini-4-neon-high", T0 + MINUTE), spend("c", "claude-opus-5-5", T0 + 2 * MINUTE), spend("c2", "claude-opus-5-5", T0 + 3 * MINUTE)]))
+      const standingOf = (group: string) => Worth.use((worth) => worth.standing({ provider: PROVIDER.id, account: A, window: keyOf(rolling(300), Option.some(group)) }, T0 + 4 * MINUTE))
+      // No rows yet, so each window is held for the families it counted and has no rate for: its own group's alone.
+      // A window that counted nothing would stand at its reading (Paced, 0 tokens since).
+      expect(yield* standingOf("gemini")).toEqual(Standing.cases.Held.make({ why: "no-rate", way: "no rate is known for Gemini yet: the next usage read gives its first row, or declare its allowance", low: 10 }))
+      expect(yield* standingOf("claude-gpt")).toEqual(Standing.cases.Held.make({ why: "no-rate", way: "no rate is known for claude-opus-5-5 yet: the next usage read gives its first row, or declare its allowance", low: 10 }))
+    }))
 })
 
 describe("what an agy login admits", () => {

@@ -15,7 +15,7 @@
 // until a new consent. Nothing here runs on its own: building it does no I/O.
 // Every failure in it, typed or a defect, is contained at its methods: it
 // answers a typed unknown and never fails its caller.
-import { Array as Arr, Cause, Clock, Effect, Match, Option, Predicate, Random, Redacted, Ref, Result, Schema, Semaphore } from "effect"
+import { Cause, Clock, Effect, Match, Option, Predicate, Random, Redacted, Ref, Result, Schema, Semaphore } from "effect"
 import { formatNotificationTime } from "@dotfiles/decider/notification-time"
 import { HttpClient } from "effect/http"
 import {
@@ -35,7 +35,7 @@ import {
   WireWhy,
 } from "./fleet.ts"
 import { checkStartGate, GateDecision, type GateQuery, geminiStartProvider, type PeerBusy } from "./gate.ts"
-import { type LoginsView, type LoginWidth, widthsOf } from "./logins.ts"
+import { type LoginsView, type LoginWidth, UNTRACKED_ROW, widthsOf } from "./logins.ts"
 import { type PaneLimit, parsePaneLimits, validateRecordAt } from "./limit.ts"
 import { type Access, type AuthMethod, accessOf, EXPIRY_MARGIN_MS, endpointOrder, type Endpoints, ReadFailed, readQuota } from "./reader.ts"
 import { fromFiles, fromKeychain, Lookup, type Places, SignIn as SignInSchema, type SignIn } from "./signin.ts"
@@ -126,7 +126,9 @@ export interface Source {
   /** This host's own Antigravity report (never carries a token or peer data), for the fleet Report. */
   readonly report: Effect.Effect<AntigravityReport>
   /** What each agy login admits now (logins.ts `loginWidth`): the gate's width, and what an agy worker's start asks. */
-  readonly widths?: Effect.Effect<ReadonlyArray<LoginWidth>>
+  readonly widths?: Effect.Effect<Option.Option<ReadonlyArray<LoginWidth>>>
+  /** Whether no agy login is on this host while logins are read here: Antigravity is then not tracked (the status's `untrackedRoutes`). */
+  readonly untracked?: Effect.Effect<boolean>
   /** Start gate before starting or resuming an agy pane/worker; with `recordStart`, records a Gemini pane busy when admitted. */
   readonly gate: (query: GateQuery & { readonly recordStart?: boolean }) => Effect.Effect<GateDecision>
   /** Refresh a running Gemini pane's live busy entry so long-running panes (> 60m) never drop out of the concurrency count. */
@@ -382,7 +384,7 @@ export const make = Effect.fn("Antigravity.make")(function* (options: Options) {
       }),
     ).pipe(Effect.catchCause((cause) => Effect.succeed({ note: `Not read: ${reasonOf(cause)}.`, lines: unknownLines(cause) })))
 
-  const widths: Effect.Effect<ReadonlyArray<LoginWidth>> = Effect.flatMap(now, (at) => widthsOf(Option.fromUndefinedOr(options.logins), at))
+  const widths: Effect.Effect<Option.Option<ReadonlyArray<LoginWidth>>> = Effect.flatMap(now, (at) => widthsOf(Option.fromUndefinedOr(options.logins), at))
 
   /**
    * The merged record the gate reads: the pane limits of every host, and no Google reading (this host's or a
@@ -450,6 +452,10 @@ export const make = Effect.fn("Antigravity.make")(function* (options: Options) {
     lines: Effect.map(Effect.all([lines, widths]), ([rows, logins]) => [...rows, ...loginRows(logins, Option.fromUndefinedOr(options.logins), Option.getOrElse(Option.fromUndefinedOr(options.ignored), () => []))]),
     report,
     widths,
+    untracked: Option.match(Option.fromUndefinedOr(options.logins), {
+      onNone: () => Effect.succeed(false),
+      onSome: (logins) => Effect.map(logins.labels, (labels) => labels.length === 0),
+    }),
     gate,
     open: (groupOrModel) =>
       mergedView.pipe(
@@ -547,13 +553,14 @@ const withoutReading = (record: PeerRecord): PeerRecord =>
   )
 
 /** The rows the logins add to the status: what each admits now, and the option keys read and ignored. */
-export const loginRows = (logins: ReadonlyArray<LoginWidth>, view: Option.Option<LoginsView>, ignored: ReadonlyArray<string>): ReadonlyArray<string> => [
+export const loginRows = (logins: Option.Option<ReadonlyArray<LoginWidth>>, view: Option.Option<LoginsView>, ignored: ReadonlyArray<string>): ReadonlyArray<string> => [
   ...Option.match(view, {
+    // No login is read here at all (the host gives no processes): nothing is said, never a false "not tracked".
     onNone: () => [],
     onSome: () =>
-      Arr.match(logins, {
-        onEmpty: () => ["antigravity · width: no agy login read yet (bun cmd/pool/signin.ts agy:<label> adds one)"],
-        onNonEmpty: (some) => [`antigravity · width ${some.reduce((sum, login) => sum + login.width, 0)} (agy usage --json, under the pace line): ${some.map((login) => login.text).join("; ")}`],
+      Option.match(logins, {
+        onNone: () => [UNTRACKED_ROW],
+        onSome: (some) => [`antigravity · width ${some.reduce((sum, login) => sum + login.width, 0)} (agy usage --json, under the pace line): ${some.map((login) => login.text).join("; ")}`],
       }),
   }),
   ...ignored.map((key) => `antigravity · option ${key} is ignored: how many Gemini agents start is each agy login's width under its pace line, not a count`),

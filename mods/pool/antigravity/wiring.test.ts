@@ -19,7 +19,7 @@ const RESET = Date.parse("2026-11-25T03:00:00Z")
 const present: Source = {
   lines: Effect.succeed(ROWS),
   report: Effect.succeed({ host: "mac", at: RESET - 60_000, readableSignIn: true, limits: [] }),
-  widths: Effect.succeed([]),
+  widths: Effect.succeed(Option.none()),
   open: (target) =>
     Effect.succeed(
       Match.value(Option.contains(target, "claude-opus-4-6")).pipe(

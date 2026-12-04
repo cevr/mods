@@ -37,6 +37,7 @@ export const PROVIDER: Provider = {
       "gemini-4-argon": [2, 2, 0.2, 12],
     },
     kinds: ["input", "cacheRead", "output"],
+    groups: { gemini: "^gemini", "claude-gpt": "^(?!gemini)" },
   },
 }
 

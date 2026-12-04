@@ -33,7 +33,7 @@ const reading = evolve(
 const fake = (state: Ref.Ref<State>, asked: Ref.Ref<number>): Source => ({
   lines: Effect.map(Ref.get(state), (now) => statusLines(now, NOW)),
   report: Effect.map(Ref.get(state), (now) => fromLocalState("mac", now, NOW, true)),
-  widths: Effect.succeed([{ label: "main", width: 4, text: "main 4: words" }]),
+  widths: Effect.succeed(Option.some([{ label: "main", width: 4, text: "main 4: words" }])),
   open: (group) =>
     Effect.map(Ref.get(state), (now) => {
       const merged = fromReport(fromLocalState("mac", now, NOW, true), NOW)
@@ -76,7 +76,7 @@ const fake = (state: Ref.Ref<State>, asked: Ref.Ref<number>): Source => ({
         merged: fromReport(fromLocalState("mac", now, NOW, true), NOW),
         ownBusy: [],
         peerBusy: [],
-        logins: [{ label: "main", width: 4, text: "main 4: words" }],
+        logins: Option.some([{ label: "main", width: 4, text: "main 4: words" }]),
         now: NOW,
         query,
       }),

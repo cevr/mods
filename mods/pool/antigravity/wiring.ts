@@ -184,7 +184,8 @@ export const wire = (agy: Availability, workers: Effect.Effect<ReadonlyArray<str
             ...Option.match(Option.fromUndefinedOr(parsed.resume), { onNone: () => ({}), onSome: (resume) => ({ resume }) }),
             ...Option.match(Option.fromUndefinedOr(parsed.recordStart), { onNone: () => ({}), onSome: (recordStart) => ({ recordStart }) }),
           })
-          const logins = yield* Option.getOrElse(Option.fromUndefinedOr(source.widths), () => Effect.succeed<ReadonlyArray<LoginWidth>>([]))
+          // No agy login on this host (not tracked: the start runs unpaced): the answer carries no widths.
+          const logins = Option.getOrElse(yield* Option.getOrElse(Option.fromUndefinedOr(source.widths), () => Effect.succeed(Option.none<ReadonlyArray<LoginWidth>>())), (): ReadonlyArray<LoginWidth> => [])
           const answer = rpcGateOf(decision)
           return { gate: Arr.match(logins, { onEmpty: () => answer, onNonEmpty: (some) => ({ ...answer, logins: some }) }), lines: yield* source.lines }
         }),

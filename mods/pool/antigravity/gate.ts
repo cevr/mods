@@ -12,7 +12,7 @@
 //   stale, signed out) admits none.
 // - The gate always answers Admitted ("start") or Held ("hold until <finite time>").
 // Pure: no clock, no I/O.
-import { Array as Arr, Option, Schema } from "effect"
+import { Option, Schema } from "effect"
 import { formatNotificationTime } from "@dotfiles/decider/notification-time"
 import { BUSY_FRESH_MS } from "../fleet.ts"
 import { type MergedRecord, openDecisionAt, OpenStatus, resolveGroup } from "./fleet.ts"
@@ -95,8 +95,8 @@ export const checkStartGate = (input: {
   readonly ownBusy: ReadonlyArray<string>
   readonly peerBusy: ReadonlyArray<PeerBusy>
   readonly busyFreshMs?: number
-  /** What each agy login admits now. */
-  readonly logins: ReadonlyArray<LoginWidth>
+  /** What each agy login admits now; none when no agy login is on this host (not tracked: Gemini starts run unpaced). */
+  readonly logins: Option.Option<ReadonlyArray<LoginWidth>>
   readonly now: number
   readonly query: GateQuery
 }): GateDecision => {
@@ -131,13 +131,12 @@ export const checkStartGate = (input: {
     })
   }
 
-  const width = input.logins.reduce((sum, login) => sum + login.width, 0)
-  if (isGeminiGroup(group) && geminiFleetCount >= width) {
+  // No agy login on this host: Antigravity is not tracked here, and a Gemini start runs unpaced (as today).
+  const full = Option.filter(input.logins, (logins) => isGeminiGroup(group) && geminiFleetCount >= logins.reduce((sum, login) => sum + login.width, 0))
+  if (Option.isSome(full)) {
+    const width = full.value.reduce((sum, login) => sum + login.width, 0)
     const retryAt = input.now + WIDTH_RECHECK_MS
-    const logins = Arr.match(input.logins, {
-      onEmpty: () => "no agy login: add one with bun cmd/pool/signin.ts agy:<label>",
-      onNonEmpty: (some) => some.map((login) => login.text).join("; "),
-    })
+    const logins = full.value.map((login) => login.text).join("; ")
     return GateDecision.cases.Held.make({
       group,
       why: "width",

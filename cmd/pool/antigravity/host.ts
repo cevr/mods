@@ -16,6 +16,7 @@ import * as FilesystemLogins from "@dotfiles/opencode-acp-agent/filesystem/login
 import * as ProcessCli from "@dotfiles/opencode-acp-agent/process/cli"
 import { AgyCli, LoginHomes, type UsageRead } from "@dotfiles/opencode-acp-agent/service"
 import * as AgyLive from "@dotfiles/opencode-pool/antigravity/live"
+import type { NoPoolLogin } from "@dotfiles/opencode-pool/pace"
 import * as AgyLogins from "@dotfiles/opencode-pool/antigravity/logins"
 import * as AgyProvider from "@dotfiles/opencode-pool/antigravity/provider"
 import * as AgyReport from "@dotfiles/opencode-pool/antigravity/report"
@@ -74,6 +75,7 @@ export const agyLogins = (parent: string, command: ReadonlyArray<string>, spawne
  * login admits one start at a time under its pace line.
  */
 export const loginsView = (kept: AgyLogins.Readings): AgyLogins.LoginsView => ({
+  labels: kept.labels,
   seen: Effect.andThen(kept.kick, kept.seen),
   spends: () => Effect.succeed([]),
   start: Effect.succeed({}),
@@ -116,6 +118,8 @@ const decodeAgyRpc = Schema.decodeUnknownOption(AgyWiring.RpcInput)
 const decodeAgyLines = Schema.decodeUnknownOption(AcpAgentLines)
 const decodeAgyAccounts = Schema.decodeUnknownOption(AcpAgentAccounts)
 const decodeOption = Schema.decodeUnknownSync(OPTION_FIELDS.antigravity)
+/** A route no login on this host tracks, as the status's `untrackedRoutes` says it. */
+const NOT_TRACKED: typeof NoPoolLogin.Type = "not-tracked-no-pool-login"
 /** The status answer's key for the agy logins (the panel names the pool by it). */
 const AGY_POOL = "agy"
 
@@ -139,7 +143,14 @@ const start = <R,>({ plugin: ctx, option, fleet, root }: Start<AntigravityRoot<R
       Effect.catchCause(() => Effect.succeed(Option.none())),
     )
     const agyFleet: AgySource.FleetContext = fleet
-    const agy = AgyWiring.wire(yield* AgyWiring.availability(root(Option.getOrElse(Option.fromUndefinedOr(decodeOption(option)), (): AgyLive.PoolOption => ({})), agyFleet)), agyWorkers)
+    const available = yield* AgyWiring.availability(root(Option.getOrElse(Option.fromUndefinedOr(decodeOption(option)), (): AgyLive.PoolOption => ({})), agyFleet))
+    const agy = AgyWiring.wire(available, agyWorkers)
+    // No agy login on this host while logins are read here: Antigravity is not tracked, told as every paced pool with no login is.
+    const untracked = Match.valueTags(available, {
+      Present: ({ source }) => Option.getOrElse(Option.fromUndefinedOr(source.untracked), () => Effect.succeed(false)).pipe(Effect.catchCause(() => Effect.succeed(false))),
+      Off: () => Effect.succeed(false),
+      Failed: () => Effect.succeed(false),
+    })
     // The provider's peer report over this host's read authority (antigravity/report.ts): the record it sends its peers, the reader for theirs, and the status method of its id, passed through unread.
     const report = AgyReport.peerReport({
       report: agy.report,
@@ -150,8 +161,12 @@ const start = <R,>({ plugin: ctx, option, fleet, root }: Start<AntigravityRoot<R
       // A status names Antigravity's quota too, as last read.
       pushText: agy.pushText,
       tools: { [AgyWiring.TOOL_NAME]: agy.tool },
-      // The agy logins, in the same rows as the pools' accounts.
-      status: Effect.map(agyAccounts, (accounts) => Object.fromEntries(Option.toArray(Option.filter(accounts, (some) => some.length > 0)).map((some) => [AGY_POOL, { accounts: some }]))),
+      // The agy logins, in the same rows as the pools' accounts; with none on this host, the status's `untrackedRoutes` fact.
+      status: Effect.map(Effect.all([agyAccounts, untracked]), ([accounts, none]) =>
+        Match.value(none).pipe(
+          Match.when(true, () => ({ [AGY_POOL]: { accounts: [], untrackedRoutes: { [AgyProvider.provider.id]: NOT_TRACKED } } })),
+          Match.orElse(() => Object.fromEntries(Option.toArray(Option.filter(accounts, (some) => some.length > 0)).map((some) => [AGY_POOL, { accounts: some }]))),
+        )),
     } satisfies Started
   })
 

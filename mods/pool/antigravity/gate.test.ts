@@ -7,6 +7,7 @@
 // - Claude/GPT is not held by the Gemini width
 // - gate always answers Admitted ("start") or Held ("hold until <finite time>")
 import { describe, expect, test } from "bun:test"
+import { Option } from "effect"
 import { BUSY_FRESH_MS } from "../fleet.ts"
 import { fromReport, fromStalePeer, mergeAll, mergeRecords } from "./fleet.ts"
 import { checkStartGate, gateText, geminiStartProvider, isGeminiStart, WIDTH_RECHECK_MS } from "./gate.ts"
@@ -37,7 +38,7 @@ const roomyMerged = fromReport(
 )
 
 /** Logins admitting `widths` each. */
-const loginsOf = (...widths: ReadonlyArray<number>): ReadonlyArray<LoginWidth> => widths.map((width, index) => ({ label: `l${index}`, width, text: `l${index} ${width}: words` }))
+const loginsOf = (...widths: ReadonlyArray<number>): Option.Option<ReadonlyArray<LoginWidth>> => Option.some(widths.map((width, index) => ({ label: `l${index}`, width, text: `l${index} ${width}: words` })))
 const WIDE = loginsOf(50)
 
 describe("the Antigravity start gate", () => {
@@ -160,10 +161,14 @@ describe("the Antigravity start gate", () => {
     expect(checkStartGate({ merged: roomyMerged, ownBusy: starts("implementor", 5), peerBusy, logins, now: NOW, query: { model: "claude-opus-4-6" } })._tag).toBe("Admitted")
   })
 
-  test("with no agy login read here a Gemini start is held, saying how to add one", () => {
-    const held = checkStartGate({ merged: roomyMerged, ownBusy: [], peerBusy: [], logins: [], now: NOW, query: { model: "gemini-3-pro" } })
-    expect(held._tag).toBe("Held")
-    if (held._tag === "Held") expect(held.reason).toContain("no agy login: add one with bun cmd/pool/signin.ts agy:<label>")
+  test("with no agy login on the host Antigravity is not tracked: a Gemini start runs unpaced, however many run", () => {
+    const busy = Array.from({ length: 30 }, () => geminiStartProvider("worker"))
+    const admitted = checkStartGate({ merged: roomyMerged, ownBusy: busy, peerBusy: [], logins: Option.none(), now: NOW, query: { model: "gemini-3-pro" } })
+    expect(admitted._tag).toBe("Admitted")
+  })
+
+  test("a host with logins all held admits no Gemini start", () => {
+    expect(checkStartGate({ merged: roomyMerged, ownBusy: [], peerBusy: [], logins: loginsOf(0, 0), now: NOW, query: { model: "gemini-3-pro" } })._tag).toBe("Held")
   })
 
   test("a stale peer's running agents count until its report is older than BUSY_FRESH_MS", () => {
