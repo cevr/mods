@@ -34,6 +34,14 @@
  * (HOSTS, service.ts `Host`): out of the names' scope as the registry is, and
  * importing only each provider folder's `host.ts` beside the pool's packages,
  * so the server and the owner's commands read providers from it and name none.
+ *
+ * `--caps`: nothing writes how many may run. How many starts an account
+ * admits is a function of where its window stands and its pace line
+ * (worth.ts `widthOf`), for every provider, so no source file under CAP_ROOTS
+ * (the pool, its root, and the agent that asks the pool to start workers; a
+ * provider's own folder included) declares a count of workers, agents or
+ * starts as a constant (`capsIn`). A time (`…_MS`) is no count. Exit 0 when
+ * none does, 1 with each by file and line.
  */
 import * as BunRuntime from "@effect/platform-bun/BunRuntime"
 import * as BunServices from "@effect/platform-bun/BunServices"
@@ -161,6 +169,21 @@ export const inScope = (file: string): boolean =>
   ROOTS.some((root) => file.startsWith(`${root}/`)) &&
   !ROOTS.some((root) => PROVIDER_FOLDERS.some((folder) => file.startsWith(`${root}/${folder}/`)))
 
+/** Every root the caps rule holds: the names' roots, and the agent whose workers the pool admits. */
+export const CAP_ROOTS = [...ROOTS, "mods/acp-agent"] as const
+
+const CAP_NAME = /^\s*(?:export\s+)?const\s+((?:[A-Z0-9]+_)*(?:CAPS?|(?:MAX|LIMIT)_(?:WORKERS|AGENTS|STARTS|RUNNING)))\b/
+
+/** The count constants a file's text declares, by line: a constant named a cap, or a most of workers, agents, starts or running. */
+export const capsIn = (text: string): ReadonlyArray<Violation> =>
+  text.split("\n").flatMap((line, index) => Option.toArray(Option.flatMap(Option.fromNullishOr(CAP_NAME.exec(line)), (found) => Option.fromUndefinedOr(found[1]))).map((name) => ({ line: index + 1, name })))
+
+/** Whether the caps rule holds the file: every source file under CAP_ROOTS, a provider's folder included; no test, no fixture, not this file. */
+export const capScope = (file: string): boolean =>
+  file.endsWith(".ts") && !file.includes("node_modules/") && !TEST.test(file) && file !== SELF && CAP_ROOTS.some((root) => file.startsWith(`${root}/`))
+
+class CoreHoldsCap extends Data.TaggedError("CoreHoldsCap")<{ readonly count: number }> {}
+
 class CoreNamesProvider extends Data.TaggedError("CoreNamesProvider")<{ readonly count: number }> {}
 
 /** The files under `target` (from `root`), or `target` itself when it is a file: no installed package is walked. */
@@ -220,12 +243,27 @@ export const program = (root: string, args: ReadonlyArray<string>) =>
     if (count > 0) return yield* new CoreNamesProvider({ count })
   })
 
+export const capsProgram = (root: string, args: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const asked = args.filter((arg) => !arg.startsWith("--"))
+    const targets = Option.getOrElse(Option.liftPredicate(asked, (paths) => paths.length > 0), (): ReadonlyArray<string> => CAP_ROOTS)
+    const present = yield* Effect.filter(targets, (target) => fs.exists(path.join(root, target)))
+    const files = Arr.sort(Arr.dedupe((yield* Effect.forEach(present, (target) => filesUnder(root, target))).flat().filter(capScope)), Order.String)
+    const found = (yield* Effect.forEach(files, (file) => Effect.map(fs.readFileString(path.join(root, file)), (text) => capsIn(text).map((violation) => ({ file, ...violation }))))).flat()
+    for (const each of found) yield* Console.log(`  ${each.file}:${each.line}  ${each.name}`)
+    yield* Console.log(`core-law: ${found.length} count constants in ${files.length} files`)
+    if (found.length > 0) return yield* new CoreHoldsCap({ count: found.length })
+  })
+
 if (import.meta.main)
   BunRuntime.runMain(
     Effect.gen(function* () {
       const path = yield* Path.Path
       const root = path.resolve(path.dirname(yield* path.fromFileUrl(new URL(import.meta.url))), "../../..")
-      return yield* program(root, Bun.argv.slice(2))
+      const args = Bun.argv.slice(2)
+      return yield* Option.match(Option.liftPredicate(args, (given) => given.includes("--caps")), { onNone: () => program(root, args), onSome: (given) => capsProgram(root, given) })
     }).pipe(Effect.provide(BunServices.layer)),
     { disableErrorReporting: true, teardown: (exit, onExit) => onExit(Exit.match(exit, { onSuccess: () => 0, onFailure: () => 1 })) },
   )

@@ -302,6 +302,16 @@ export type ResetPolicy = typeof ResetPolicy.Type
 
 // ── What a provider's models are ──
 
+/** The kinds of token a request is counted in, as a provider's API prices them: in the order of a price row. */
+export const TokenKind = Schema.Literals(["input", "cacheWrite", "cacheRead", "output"])
+export type TokenKind = typeof TokenKind.Type
+export const TOKEN_KINDS: ReadonlyArray<TokenKind> = ["input", "cacheWrite", "cacheRead", "output"]
+
+const TokenCount = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))
+/** Tokens by kind. `output` counts reasoning too. A kind a provider does not report is 0, never guessed. */
+export const Tokens = Schema.Struct({ input: TokenCount, cacheWrite: TokenCount, cacheRead: TokenCount, output: TokenCount })
+export type Tokens = typeof Tokens.Type
+
 /** A model's rates, $ per million tokens: input, cache write (shortest lifetime), cache read, output. */
 const Rate = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))
 export const Price = Schema.Tuple([Rate, Rate, Rate, Rate])
@@ -317,6 +327,19 @@ export const Models = Schema.Struct({
   family: Schema.Struct({ pattern: Schema.NonEmptyString, capital: Schema.Boolean }),
   /** A price row by model id. A model with no row weighs as a row of its family, else of the family that one extends. */
   prices: Schema.Record(Schema.String, Price),
+  /**
+   * The token kinds its usage reports, when not all four. A kind it cannot see
+   * is counted 0 and has no rate of its own: what the provider bills for it is
+   * inside the kinds it does report, and is learned there.
+   */
+  kinds: Schema.optionalKey(Schema.NonEmptyArray(TokenKind)),
+  /**
+   * Its declared allowance per account and window, in millions of input-equivalent
+   * tokens (each kind weighed by its price over the input price): the rate
+   * before any row was learned, and the whole of it for a window the provider
+   * gives no meter for (one not in `windows`), which is then paced by tokens alone.
+   */
+  allowance: Schema.optionalKey(Schema.Array(Schema.Struct({ window: WindowKey, mtok: Schema.Finite.check(Schema.isGreaterThan(0)) }))),
 })
 export type Models = typeof Models.Type
 

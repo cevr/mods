@@ -6,7 +6,8 @@
 import { Context, type Effect, type Layer, Option, Schema, type Stream } from "effect"
 import type { StoreRefreshes } from "../alerts.ts"
 import type { SourceStatus } from "../status.ts"
-import type { Account, AccountId, AccountsUnavailable, Answer, ClaimAnswer, LaunchAnswer, LaunchAsk, Limit, Provider, ProviderId, Usage, UsageKey, UsageRecord, UsageUnread } from "./domain.ts"
+import type { Learned, Spend, Standing, StoredMessage } from "./worth.ts"
+import type { Account, AccountId, AccountsUnavailable, Answer, ClaimAnswer, LaunchAnswer, LaunchAsk, Limit, Provider, ProviderId, Usage, UsageKey, UsageRecord, UsageUnread, WindowKey } from "./domain.ts"
 
 /** A usage that reached the provider's Layer without being asked: carried by one of its responses or frames, or by another host's report of the account. */
 export interface Observed {
@@ -88,6 +89,15 @@ export class PoolProvider extends Context.Service<
     readonly report?: PeerReport
     /** The outside stores its accounts come from, for a provider that has any. */
     readonly stores?: Stores
+    /**
+     * Which of its accounts a stored session message went out on, for a
+     * backfill of the tokens the pool sent before it kept them: none when the
+     * message does not tell (then it is nobody's spend, never guessed). Pure,
+     * from the message alone: it reads no store and no secret. For a provider
+     * whose stored messages record the login; without it, its past is not
+     * backfilled and its rows begin with the live tally.
+     */
+    readonly accountOf?: (message: StoredMessage) => Option.Option<AccountId>
   }
 >()("dotfiles-opencode/pool/provider/PoolProvider") {}
 
@@ -186,3 +196,37 @@ export class UsageStore extends Context.Service<
     readonly history: (key: UsageKey, since: number) => Effect.Effect<ReadonlyArray<UsageRecord>, UsageStoreUnavailable>
   }
 >()("dotfiles-opencode/pool/provider/UsageStore") {}
+
+/**
+ * The kept tokens: every request the pool saw go out on an account, as a
+ * `Spend`, in one store beside the kept usage and for as long (USAGE_RETAIN_MS
+ * back from an account's newest), so every kept interval has its tokens. A set
+ * under the spend's `id`: the same request recorded twice, by two hosts or by a
+ * backfill after the live tally, is one (of two copies that differ, the one
+ * with more tokens, whichever came first), so what it holds never depends on
+ * the order anything arrived in.
+ */
+export class SpendStore extends Context.Service<
+  SpendStore,
+  {
+    readonly record: (spends: ReadonlyArray<Spend>) => Effect.Effect<void, UsageStoreUnavailable>
+    /** A provider's spends from `since` on, of every account, oldest first (then by id). */
+    readonly since: (provider: ProviderId, since: number) => Effect.Effect<ReadonlyArray<Spend>, UsageStoreUnavailable>
+  }
+>()("dotfiles-opencode/pool/provider/SpendStore") {}
+
+/**
+ * What a token is worth and where an account stands, from the two stores
+ * alone (worth.ts): the pool's one answer to "how used is this window now",
+ * for every provider. Nothing it answers depends on the order readings and
+ * spends arrived in, or on which host kept them.
+ */
+export class Worth extends Context.Service<
+  Worth,
+  {
+    /** A provider's window as learned from every account's intervals: each family's rate by token kind, and the intervals marked for spend the pool did not see. */
+    readonly learned: (provider: ProviderId, window: WindowKey) => Effect.Effect<Learned, UsageStoreUnavailable>
+    /** One account's window at `now`: the estimate, or a hold that names its way out. Never unpaced, and never empty for want of a reading. */
+    readonly standing: (key: UsageKey, now: number) => Effect.Effect<Standing, UsageStoreUnavailable>
+  }
+>()("dotfiles-opencode/pool/provider/Worth") {}

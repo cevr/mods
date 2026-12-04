@@ -73,6 +73,7 @@ const chatgpt: Provider = {
       "gpt-6-astra": [10, 12.5, 1, 50],
       "gpt-5.6-luna": [0.2, 0.25, 0.02, 1.2],
     },
+    kinds: ["input", "cacheRead", "output"],
   },
   admission: { placement: "client", gated: false },
 }
