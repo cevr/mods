@@ -218,13 +218,14 @@ export const fenceFlaws = (file: string, text: string): ReadonlyArray<Violation>
 
 /** What the core still holds of the time before the provider seam: where it stands, how it is spelled, and the row that removes it. */
 export const RETIRED: ReadonlyArray<{ readonly what: string; readonly row: string; readonly file: Option.Option<string>; readonly pattern: RegExp }> = [
-  { what: "the pool marks a sign-in (markSignIn): the provider's Layer keeps the mark", row: "7", file: Option.none(), pattern: /\bmarkSignIn\b/ },
+  { what: "the pool marks a sign-in (markSignIn): the pool tells the host by one rule (signInTeller)", row: "7b", file: Option.none(), pattern: /\bmarkSignIn\b/ },
   { what: "Logins.sources: a provider's stores are its Layer's `stores`", row: "8b", file: Option.some("mods/pool/service.ts"), pattern: /^\s*readonly sources:/ },
   { what: "Logins.refreshes: a provider's stores are its Layer's `stores`", row: "8b", file: Option.some("mods/pool/service.ts"), pattern: /^\s*readonly refreshes:/ },
   { what: "ResetProvider: a reset policy's stored key is ResetKey, and no provider's id", row: "8a", file: Option.none(), pattern: /\bResetProvider\b/ },
   { what: "Side.meter: a provider's usage is its Layer's `usage`, `observe` and `observed`", row: "8c", file: Option.some("cmd/pool/host.ts"), pattern: /^\s*readonly meter\?:/ },
   { what: "a response's usage reaches the pool one way, its Layer's `observe`: the root tells no meter", row: "8c", file: Option.some("cmd/pool/server.ts"), pattern: /\bsource\.observe\(/ },
   { what: "a Layer's `observed` is one stream of its own, for its one follower: it merges nothing of the pool's Quota", row: "8c", file: Option.none(), pattern: /Stream\.merge\(inner\.observed\b/ },
+  { what: "a usage is never turned back into a reading (toReading): the pool's ledger takes a reading as its meter made it, and a Usage is a view of one", row: "8c", file: Option.some("mods/pool/provider/quota.ts"), pattern: /\btoReading\(/ },
   { what: "Side.stores: a provider's stores are made inside its Layer", row: "8b", file: Option.some("cmd/pool/host.ts"), pattern: /^\s*readonly stores\?:/ },
   { what: "Side.refusalScope: what an answer says of a limit is its Layer's `limitOf`", row: "8b", file: Option.some("cmd/pool/host.ts"), pattern: /^\s*readonly refusalScope\?:/ },
   { what: "Side.flags: a sign-in's flags are its `SignIn.flags`", row: "8a", file: Option.some("cmd/pool/host.ts"), pattern: /^\s*readonly flags\?:/ },
@@ -244,6 +245,7 @@ export const retiredIn = (file: string, text: string): ReadonlyArray<Violation &
  */
 export const OWED: ReadonlyArray<{ readonly law: string; readonly row: string; readonly file: string; readonly needle: string }> = [
   { law: "signInCarryLaws over the pool's own model and its host's status: the host shows a login that needs a sign-in", row: "7b", file: "mods/pool/memory/sign-in.test.ts", needle: "signInCarryLaws(" },
+  { law: "the pool tells the host by the one rule (signInTeller in the model)", row: "7b", file: "mods/pool/model.ts", needle: "signInTeller" },
   { law: "the host's sign-in status is OpenCode's connection status (SignInStatus over it)", row: "7b", file: "mods/pool/opencode/sign-in-status.ts", needle: "SignInStatus" },
   { law: "signInLimitLaws on the Claude Layer", row: "7a", file: "mods/pool/anthropic/provider.test.ts", needle: "signInLimitLaws(" },
   { law: "signInLimitLaws on the ChatGPT Layer", row: "7a", file: "mods/pool/chatgpt/provider.test.ts", needle: "signInLimitLaws(" },

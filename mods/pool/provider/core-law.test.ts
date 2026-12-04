@@ -159,8 +159,8 @@ describe("the import fence", () => {
 
 describe("what the core still holds of the time before the seam", () => {
   test("each is found where it stands, with the row that removes it; the same word elsewhere is none", () => {
-    expect(RETIRED.map((each) => each.row)).toEqual(["7", "8b", "8b", "8a", "8c", "8c", "8c", "8b", "8b", "8a", "8a"])
-    expect(retiredIn("mods/pool/service.ts", "    readonly sources: (pool: PoolId) => Effect\n    readonly refreshes: (pool: PoolId) => Effect\n    readonly markSignIn: (id: string) => Effect").map((each) => [each.line, each.row])).toEqual([[1, "8b"], [2, "8b"], [3, "7"]])
+    expect(RETIRED.map((each) => each.row)).toEqual(["7b", "8b", "8b", "8a", "8c", "8c", "8c", "8c", "8b", "8b", "8a", "8a"])
+    expect(retiredIn("mods/pool/service.ts", "    readonly sources: (pool: PoolId) => Effect\n    readonly refreshes: (pool: PoolId) => Effect\n    readonly markSignIn: (id: string) => Effect").map((each) => [each.line, each.row])).toEqual([[1, "8b"], [2, "8b"], [3, "7b"]])
     expect(retiredIn("mods/pool/provider/service.ts", "  readonly sources: Effect.Effect<ReadonlyArray<SourceStatus>>\n  readonly refreshes: Effect.Effect<ReadonlyArray<StoreRefreshes>>")).toEqual([])
     expect(retiredIn("mods/pool/lease.ts", "  provider: ResetProvider,\n  key: ResetKey,").map((each) => each.line)).toEqual([1])
     expect(retiredIn("cmd/pool/host.ts", "  readonly start?: (start: Start<Root>) => Effect\n  readonly meter?: Meter\n  readonly stores?: Stores<Store, Reach>\n  readonly refusalScope?: (status: number) => RefusalScope\n  readonly flags?: Flags\n  readonly options?: Schema.Codec<unknown, unknown>\n  readonly signIn?: SignIn").map((each) => each.line)).toEqual([2, 3, 4, 5, 6])
@@ -209,5 +209,12 @@ describe("one way for a response's usage", () => {
     expect(retiredIn("cmd/pool/server.ts", "  source.observe(connection.id, reading)\n  provider.observe(answer)").map((each) => [each.line, each.row])).toEqual([[1, "8c"]])
     expect(retiredIn("mods/pool/chatgpt/provider.ts", "observed: Stream.merge(inner.observed, Stream.fromQueue(carried))\nobserved: Stream.fromQueue(carried)").map((each) => [each.line, each.row])).toEqual([[1, "8c"]])
     expect(retiredIn("mods/pool/chatgpt/provider.ts", "source.observe(id, reading)")).toEqual([])
+  })
+})
+
+describe("a reading is never rebuilt from a usage", () => {
+  test("provider/quota.ts turning a usage back into a reading is held until row 8c; the view the other way is not", () => {
+    expect(retiredIn("mods/pool/provider/quota.ts", "Result.succeed(toReading(answer))\nconst usage = toUsage(reading)").map((each) => [each.line, each.row])).toEqual([[1, "8c"]])
+    expect(retiredIn("mods/pool/provider/adapt.ts", "export const toReading = (usage: Usage)")).toEqual([])
   })
 })

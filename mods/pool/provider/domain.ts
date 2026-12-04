@@ -649,3 +649,43 @@ export const reported = (provider: Provider, tokens: Tokens): Tokens => {
   const seen = (kind: TokenKind) => Option.getOrElse(Option.liftPredicate(tokens[kind], () => kindsOf(provider).includes(kind)), () => 0)
   return { input: seen("input"), cacheWrite: seen("cacheWrite"), cacheRead: seen("cacheRead"), output: seen("output") }
 }
+
+// ── The sign-in mark ──
+
+/**
+ * What one read of a login's usage says of its sign-in: a reading the provider
+ * refused for a sign-in; no reading because the login is signed out; a reading
+ * that says neither; no reading for another reason.
+ */
+export type Said = "signin" | "signed-out" | "ordinary" | "unreadable"
+
+/** A login's sign-in mark: whether it needs a sign-in, and when that was last said (a time that only grows). */
+export interface SignInMark {
+  readonly needed: boolean
+  readonly at: number
+}
+
+/** A login nothing was said of yet. */
+export const UNMARKED: SignInMark = { needed: false, at: Number.NEGATIVE_INFINITY }
+
+/**
+ * The one rule of the mark, for the pool and for every Layer that keeps one.
+ * Said at `at`: a sign-in refusal or a signed-out login marks; an ordinary
+ * reading clears; a reading that could not be read for another reason changes
+ * nothing; and whatever was read BEFORE the mark was last said changes nothing
+ * (what a client still holds from before a sign-out is not news of it).
+ * A mark it leaves as it was is the same object.
+ */
+export const signInStep = (mark: SignInMark, said: Said, at: number): SignInMark =>
+  Option.match(Option.liftPredicate(said, (each) => each !== "unreadable" && at >= mark.at), {
+    onNone: () => mark,
+    onSome: (each) => ({ needed: each !== "ordinary", at }),
+  })
+
+/** What a reading says of the sign-in, by the kind of its refusal, if it has one. */
+export const saidOf = (refusal: Option.Option<(typeof RefusalKind)["Type"]>): Said =>
+  Option.match(Option.filter(refusal, (kind) => kind === "signin"), { onNone: () => "ordinary", onSome: () => "signin" })
+
+/** What a usage that could not be read says of it, by its cause. */
+export const saidOfUnread = (cause: (typeof UnreadCause)["Type"]): Said =>
+  Option.match(Option.liftPredicate(cause, (each) => each === "signed-out"), { onNone: () => "unreadable", onSome: () => "signed-out" })

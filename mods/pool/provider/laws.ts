@@ -429,14 +429,15 @@ export const signInLimitLaws = (name: string, make: () => RefusingProbe) => {
   })
 }
 
-/** What the pool takes of account `CARRY_ACCOUNT`'s usage, as a carrier's probe makes it happen. */
-export type Said = "signin" | "signed-out" | "ordinary" | "unreadable"
+import type { Said } from "./domain.ts"
+export type { Said }
+/** The login the carry laws read. */
 export const CARRY_ACCOUNT = A
 
-/** The pool over a provider and a host whose sign-in status is recorded, under test. */
+/** The pool and a host whose sign-in status is recorded, under test. */
 export interface CarryProbe {
-  /** The pool asks the account's usage and the provider answers this: a usage whose limit is a sign-in, no usage because the login is signed out, an ordinary usage, or no usage for another reason. */
-  readonly takes: (said: Said) => Effect.Effect<void>
+  /** The pool takes this of the login's usage, read at `at`: a reading refused for a sign-in, no reading because the login is signed out, an ordinary reading, or no reading for another reason. */
+  readonly takes: (said: Said, at: number) => Effect.Effect<void>
   /** The logins the host shows as needing a sign-in now. */
   readonly shown: Effect.Effect<ReadonlyArray<string>>
   /** How often the host's status was written. */
@@ -444,45 +445,56 @@ export interface CarryProbe {
 }
 
 /**
- * The host shows what the provider's Layer marks: a person sees on the host
- * that a login needs a sign-in, whichever way the provider said it, and sees
- * it gone when the login reads again. What the pool owes once it marks nothing
- * itself: run over the pool's own model and its host's status.
+ * The host shows what the pool's reads of a login say of its sign-in: a person
+ * sees on the host that a login needs a sign-in, whichever way the provider
+ * said it, and sees it gone when the login reads again. Run over the pool's
+ * own model and its host's status.
  */
 export const signInCarryLaws = (name: string, make: () => Effect.Effect<CarryProbe, never, Scope.Scope>) => {
   describe(`${name} keeps the sign-in carry laws`, () => {
-    it.scoped("a usage that says the login must sign in again is shown on the host, and a usage that reads after it clears it", () =>
+    it.scoped("a reading that says the login must sign in again is shown on the host, and a reading after it that says otherwise clears it", () =>
       Effect.gen(function* () {
         const probe = yield* make()
-        yield* probe.takes("ordinary")
+        yield* probe.takes("ordinary", T0)
         expect(yield* probe.shown).toEqual([])
-        yield* probe.takes("signin")
+        yield* probe.takes("signin", T0 + 1)
         expect(yield* probe.shown).toEqual([CARRY_ACCOUNT])
-        yield* probe.takes("ordinary")
+        yield* probe.takes("ordinary", T0 + 2)
         expect(yield* probe.shown).toEqual([])
       }))
 
     it.scoped("a usage that could not be read because the login is signed out is shown too; one that could not be read for another reason changes nothing", () =>
       Effect.gen(function* () {
         const probe = yield* make()
-        yield* probe.takes("ordinary")
-        yield* probe.takes("unreadable")
+        yield* probe.takes("ordinary", T0)
+        yield* probe.takes("unreadable", T0 + 1)
         expect(yield* probe.shown).toEqual([])
-        yield* probe.takes("signed-out")
+        yield* probe.takes("signed-out", T0 + 2)
         expect(yield* probe.shown).toEqual([CARRY_ACCOUNT])
-        yield* probe.takes("unreadable")
+        yield* probe.takes("unreadable", T0 + 3)
         expect(yield* probe.shown).toEqual([CARRY_ACCOUNT])
-        yield* probe.takes("ordinary")
+        yield* probe.takes("ordinary", T0 + 4)
+        expect(yield* probe.shown).toEqual([])
+      }))
+
+    it.scoped("what was read before the login was signed out clears nothing, however late it is taken in; a reading after it does", () =>
+      Effect.gen(function* () {
+        const probe = yield* make()
+        yield* probe.takes("signed-out", T0 + 10)
+        yield* probe.takes("ordinary", T0 + 5)
+        yield* probe.takes("ordinary", T0 + 9)
+        expect([yield* probe.shown, yield* probe.writes]).toEqual([[CARRY_ACCOUNT], 1])
+        yield* probe.takes("ordinary", T0 + 10)
         expect(yield* probe.shown).toEqual([])
       }))
 
     it.scoped("the host hears a change once, however often the same is said", () =>
       Effect.gen(function* () {
         const probe = yield* make()
-        yield* probe.takes("signin")
+        yield* probe.takes("signin", T0)
         const once = yield* probe.writes
-        yield* probe.takes("signin")
-        yield* probe.takes("signin")
+        yield* probe.takes("signin", T0 + 1)
+        yield* probe.takes("signin", T0 + 2)
         expect([yield* probe.writes, once]).toEqual([once, 1])
       }))
   })
