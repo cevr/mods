@@ -146,13 +146,14 @@ import { DEFAULTS, REPORT_METHODS } from "@dotfiles/opencode-pool/provider/catal
 import { layerOf as providersOf, loginMethodOf, pacedProviderOf, signInOf, PROVIDERS, providerOf as registryProviderOf } from "@dotfiles/opencode-pool/provider/registry"
 import { toUsage } from "@dotfiles/opencode-pool/provider/adapt"
 import { AccountId, type Provider, type ProviderId, recordsOf, type ResetKey } from "@dotfiles/opencode-pool/provider/domain"
-import { UsageStore } from "@dotfiles/opencode-pool/provider/service"
+import { type SignInStatus, UsageStore } from "@dotfiles/opencode-pool/provider/service"
 import * as UsageStoreLive from "@dotfiles/opencode-pool/opencode/usage-store"
 import type { RefusedTokens, Source as UsageSource } from "@dotfiles/opencode-pool/provider/source"
 import * as Model from "@dotfiles/opencode-pool/model"
 import * as FleetStoreLive from "@dotfiles/opencode-pool/opencode/fleet"
 import * as LedgerLive from "@dotfiles/opencode-pool/opencode/ledger"
 import * as LoginsLive from "@dotfiles/opencode-pool/opencode/logins"
+import * as SignInStatusLive from "@dotfiles/opencode-pool/opencode/sign-in-status"
 import { migrate } from "@dotfiles/opencode-pool/opencode/migrate"
 import * as OwnerLive from "@dotfiles/opencode-pool/opencode/owner"
 import * as PushStoreLive from "@dotfiles/opencode-pool/opencode/pushes"
@@ -515,8 +516,15 @@ export const liveWith = (
     options: Options,
     sources: ReadonlyArray<StoreSource>,
     meters: ReadonlyMap<PoolId, UsageSource>,
-  ): Layer.Layer<Externals | Limits | PushStore | Workload> => {
+  ): Layer.Layer<Externals | Limits | PushStore | Workload | SignInStatus> => {
     const pools = new Set([...Object.values(options.providers), ...Object.values(options.paced)])
+    // The integration's logins and their connection status, as the plugin reaches them.
+    const integration = {
+      connections: (pool: PoolId) =>
+        ctx.integration.get({ integrationID: Integration.ID.make(pool) }).pipe(Effect.map((integration) => integration.data.connections)),
+      status: (pool: PoolId, connection: Parameters<typeof ctx.integration.connection.status>[0]["connection"], status: Parameters<typeof ctx.integration.connection.status>[0]["status"]) =>
+        ctx.integration.connection.status({ integrationID: pool, connection, status }),
+    }
     const storage = ctx.storage
     const stores = records(storage)
     // State an older pool wrote names store logins by their legacy id: renamed before anything reads it.
@@ -525,14 +533,12 @@ export const liveWith = (
       Layer.effectDiscard(Effect.forkScoped(stores.fold([...pools]))),
       LimitsLive.layer(storage, options.limitsFile ?? LimitsLive.defaultPath(), stores.uses),
       LoginsLive.layer(
-        {
-          connections: (pool) =>
-            ctx.integration.get({ integrationID: Integration.ID.make(pool) }).pipe(Effect.map((integration) => integration.data.connections)),
-          status: (pool, connection, status) => ctx.integration.connection.status({ integrationID: pool, connection, status }),
-        },
+        integration,
         (pool) => (pool === storePool(options) ? sources.map(LoginsLive.storeSource) : []),
         loginMethodOf,
       ),
+      // The host's sign-in status on those logins, as the pool tells it.
+      SignInStatusLive.layer(integration),
       recordingUsage(providerOfPool(options)).pipe(Layer.provide(Layer.merge(QuotaLive.layer((pool) => {
         const paced = meters.get(pool)
         if (paced !== undefined) return paced.rpc

@@ -33,7 +33,7 @@ import * as PeersTest from "@dotfiles/opencode-pool/memory/peers"
 import * as QuotaTest from "@dotfiles/opencode-pool/memory/quota"
 import * as ResetsTest from "@dotfiles/opencode-pool/memory/resets"
 import type { Pace } from "@dotfiles/opencode-pool/pace"
-import type { QuotaReading, UsageRead } from "@dotfiles/opencode-pool/quota"
+import { type QuotaReading, unread, type UsageRead } from "@dotfiles/opencode-pool/quota"
 import { type PublishedReading, Quota } from "@dotfiles/opencode-pool/service"
 import { StoreSource } from "@dotfiles/opencode-pool/anthropic/store/store"
 import { type Alerts, type FleetStatus, POOL_STATUS, type PoolsStatus, type Report, type ResetsStatus, type SessionAnswer, type SessionLogins } from "@dotfiles/opencode-pool/status"
@@ -1902,6 +1902,33 @@ describe("on the live adapters", () => {
         })
         expect(state.storage.has("anthropic/hold/cred-b")).toBe(true)
         expect(Object.keys(plugin.rpc)).toEqual(["dotfiles-opencode.pool"])
+      }),
+    ))
+
+  test("a login whose usage comes back unread because it is signed out is asked to sign in too, through the live server", () =>
+    onTestClock(
+      Effect.gen(function* () {
+        const state = world()
+        // The auth plugin's usage read of cred-a answers that the login is signed out; every other read is the live one.
+        const signedOut: Parameters<typeof make>[0] = (ctx, options, sources, meters) =>
+          Layer.effect(Quota, Effect.map(Effect.service(Quota), (quota) => Quota.of({
+            ...quota,
+            usage: (pool, credentialID) => Option.match(Option.liftPredicate(credentialID, (id) => id === "cred-a"), { onNone: () => quota.usage(pool, credentialID), onSome: () => Effect.succeed(unread("signed-out")) }),
+          }))).pipe(Layer.provideMerge(live()(ctx, options, sources, meters)))
+        // The plugin still holds an ordinary reading of the login, read before it was signed out.
+        state.readings.set("cred-a", { at: 0, windows: [] })
+        const plugin = yield* start({ sweepMinutes: 5 }, state, signedOut)
+        // The first sweep reads each login's usage.
+        yield* TestClock.adjust("1 second")
+        expect(plugin.statuses).toEqual([
+          { credentialID: "cred-a", status: { status: "needs_auth", message: expect.stringContaining("sign in") } },
+        ])
+        // Taking in what is held, older than the sign-out, clears nothing.
+        yield* plugin.pace("anthropic")
+        yield* plugin.pace("anthropic")
+        expect(plugin.statuses).toEqual([
+          { credentialID: "cred-a", status: { status: "needs_auth", message: expect.stringContaining("sign in") } },
+        ])
       }),
     ))
 

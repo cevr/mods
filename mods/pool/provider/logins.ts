@@ -2,8 +2,7 @@
 // integration, its logins the accounts of the provider bound to it, in the
 // provider's order, each named by its label. An integration nobody answers has
 // no logins to read. A provider's outside stores, and what they report of their
-// refreshes, are its optional `stores` member; a sign-in mark is the provider's
-// own to keep: `markSignIn` asks nothing of it.
+// refreshes, are its optional `stores` member.
 import { Effect, Layer, Option } from "effect"
 import type { PoolId } from "../account-pool.ts"
 import { Logins, LoginsUnavailable } from "../service.ts"
@@ -25,7 +24,6 @@ export const layer = Layer.effect(
 
     return Logins.of({
       list: (pool, force) => Effect.map(accounts(pool, force), (all) => all.map((account) => String(account.id))),
-      markSignIn: () => Effect.void,
       sources: (pool) =>
         Option.match(storesOf(pool), {
           onNone: () => Effect.succeed([]),

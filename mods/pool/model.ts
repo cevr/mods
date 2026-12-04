@@ -45,8 +45,8 @@ import * as Lease from "./lease.ts"
 import type { LeaseAnswer, LeaseMessage } from "./lease.ts"
 import * as ResetsModel from "./resets.ts"
 import { DEFAULTS, PROVIDERS } from "./provider/catalog.ts"
-import type { ResetKey } from "./provider/domain.ts"
-import { Providers } from "./provider/service.ts"
+import { AccountId, type ResetKey, type Said, saidOf, saidOfUnread } from "./provider/domain.ts"
+import { Providers, SignInStatus, signInTeller } from "./provider/service.ts"
 import { FleetStore, Ledger, Limits, Logins, Owner, Peers, PeerUnreachable, PushStore, Quota, ResetsStore, Workload, LoginsUnavailable } from "./service.ts"
 import * as PushModel from "./push.ts"
 import { used as usedOf } from "./usage-text.ts"
@@ -380,6 +380,20 @@ export const layer = (config: Config) =>
       const providerServices = Option.match(Option.fromUndefinedOr(providers), { onNone: () => [], onSome: (built) => built.all })
       // The limit tally is optional: a pool built without it tallies nothing.
       const limits = Option.getOrUndefined(yield* Effect.serviceOption(Limits))
+      // Where the host shows a login that needs a sign-in, told by the pool's own reads; a pool built without it tells nobody.
+      const teller = yield* Option.match(yield* Effect.serviceOption(SignInStatus), {
+        onNone: () => Effect.succeed(Option.none<Effect.Success<typeof signInTeller>>()),
+        onSome: (status) => Effect.map(Effect.provideService(signInTeller, SignInStatus, status), Option.some),
+      })
+      /** Tell the host what one read of a login said of its sign-in, at the time it was read. */
+      const tellSignIn = (id: PoolId, credentialID: string, said: Said, at: number) =>
+        Effect.forEach(Option.toArray(Option.all({ tell: teller, account: Option.liftPredicate(credentialID, (each) => each !== "") })), ({ tell, account }) => tell(id, AccountId.make(account), said, at), { discard: true })
+      /** Tell the host what a usage read that came back unread says of the login's sign-in, now. */
+      const tellUnread = (id: PoolId, credentialID: string, unread: UsageUnread) =>
+        Effect.flatMap(Clock.currentTimeMillis, (now) => tellSignIn(id, credentialID, saidOfUnread(unread.cause), now))
+      /** `tellUnread` of a read that came back with no reading; a read with one is told where it is taken. */
+      const tellRead = (id: PoolId, credentialID: string, read: UsageRead) =>
+        Result.match(read, { onSuccess: () => Effect.void, onFailure: (unread) => tellUnread(id, credentialID, unread) })
       const scope = yield* Scope.Scope
       // The host's leases and locks are shared by all its directory instances.
       const leases = Option.getOrElse(yield* Effect.serviceOption(Lease.Leases), () => Lease.HOST)
@@ -460,7 +474,7 @@ export const layer = (config: Config) =>
           }
         })))
 
-      /** Take a reading in, and mark the login as needing a sign-in exactly when the reading says so; a hold it makes is logged with `cause`. */
+      /** Take a reading in, and tell the host what it says of the login's sign-in, at its time; a hold it makes is logged with `cause`. */
       const take = ({ id, pool }: Pooled, credentialID: string, reading: QuotaReading | undefined, freshUsage = false, more: { readonly recovery?: RecoveryAttempt; readonly cause?: string } = {}) =>
         reading === undefined
           ? Effect.void
@@ -473,15 +487,16 @@ export const layer = (config: Config) =>
                   onNone: () => cause, onSome: (refusal) => `${cause}; the reading refuses the login (${refusal.kind})`,
                 }))
               }),
-              Effect.andThen(logins.markSignIn(id, credentialID, reading.refusal?.kind === "signin")),
+              Effect.andThen(tellSignIn(id, credentialID, saidOf(Option.fromUndefinedOr(reading.refusal?.kind)), reading.at)),
               Effect.andThen(limits?.observe(id, credentialID, reading) ?? Effect.void),
               Effect.andThen(observeClaim(id, credentialID, reading)),
             )
 
-      /** A usage read that came back with no reading, logged with its cause by the login's name (never a token). */
+      /** A usage read that came back with no reading, logged with its cause by the login's name (never a token), and told to the host. */
       const unreadLogged = (where: Pooled, credentialID: string, unread: UsageUnread) =>
         logins.label(where.id, credentialID).pipe(
           Effect.flatMap((label) => Effect.logWarning(`pool: the usage read of ${label} on ${where.id} came back unread: ${ResetsModel.unreadText(unread)}`)),
+          Effect.andThen(tellUnread(where.id, credentialID, unread)),
         )
 
       const readUsage = (where: Pooled, credentialID: string, recovery: boolean, signIn = Option.none<true>()) => {
@@ -507,7 +522,10 @@ export const layer = (config: Config) =>
           if (Option.isNone(reserved)) return
           const at = yield* Clock.currentTimeMillis
           const usage = yield* quota.usage(where.id, credentialID).pipe(Effect.timeoutOption(UNREADABLE_HOLD_MS))
-          if (Option.isSome(usage)) yield* take(where, credentialID, Result.getOrUndefined(usage.value), true, { recovery: { at, until: holdRecheckAt(reserved.value.hold) } })
+          if (Option.isSome(usage)) {
+            yield* tellRead(where.id, credentialID, usage.value)
+            yield* take(where, credentialID, Result.getOrUndefined(usage.value), true, { recovery: { at, until: holdRecheckAt(reserved.value.hold) } })
+          }
         })
       }
 
@@ -517,6 +535,7 @@ export const layer = (config: Config) =>
         if (Object.hasOwn(current.readings, credentialID)) return
         const measure = Effect.gen(function* () {
           const sampled = yield* quota.usage(where.id, credentialID).pipe(Effect.timeoutOption(USAGE_TIMEOUT_MS))
+          yield* Effect.forEach(Option.toArray(sampled), (read) => tellRead(where.id, credentialID, read), { discard: true })
           const fresh = Option.flatMap(sampled, Result.getSuccess)
           if (Option.isSome(fresh)) yield* take(where, credentialID, fresh.value, true)
           return fresh
@@ -1332,7 +1351,9 @@ export const layer = (config: Config) =>
         // A claim that emptied the windows frees the account; the reading taken next holds it again if a window is still spent.
         if (answer.outcome === "reset")
           yield* apply(where.pool, where.id, ClearHold.make({ credentialID: reset.credentialID }))
-        const after = Result.getOrUndefined(yield* quota.usage(where.id, reset.credentialID))
+        const afterRead = yield* quota.usage(where.id, reset.credentialID)
+        yield* tellRead(where.id, reset.credentialID, afterRead)
+        const after = Result.getOrUndefined(afterRead)
         yield* take(where, reset.credentialID, after)
         const settled = yield* sendResets(
           ResetsModel.SettleClaim.make({

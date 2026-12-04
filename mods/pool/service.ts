@@ -59,12 +59,6 @@ export class Logins extends Context.Service<
   Logins,
   {
     readonly list: (pool: PoolId, force: boolean) => Effect.Effect<ReadonlyArray<string>, LoginsUnavailable>
-    /**
-     * Mark a login of the integration as needing a sign-in (`needed`), or
-     * clear the mark. Only a change reaches the host, and only for a login
-     * the integration lists.
-     */
-    readonly markSignIn: (pool: PoolId, credentialID: string, needed: boolean) => Effect.Effect<void>
     /** The outside stores whose logins join the pool, as they list them now. */
     readonly sources: (pool: PoolId) => Effect.Effect<ReadonlyArray<SourceStatus>, LoginsUnavailable>
     /**

@@ -1,7 +1,7 @@
 // A pool's logins: its integration's OAuth logins, as OpenCode lists them,
 // then each login store's. The list is trusted for a short
-// while, a login store's logins join even when the integration cannot be read,
-// and a login is marked as needing a sign-in only when that changes.
+// while, and a login store's logins join even when the integration cannot be
+// read. The host's sign-in status on them is sign-in-status.ts's.
 import { Clock, Effect, Layer } from "effect"
 import type { PoolId } from "../account-pool.ts"
 import type { RefreshRecord, StoreLostLogin } from "../alerts.ts"
@@ -64,12 +64,12 @@ export const layer = <C extends Connection>(
     Effect.sync(() => {
       const pools = new Map<
         PoolId,
-        { connections: ReadonlyArray<C & { readonly id: string }>; readAt: number; list: ReadonlyArray<string>; readonly flagged: Set<string> }
+        { connections: ReadonlyArray<C & { readonly id: string }>; readAt: number; list: ReadonlyArray<string> }
       >()
       const stateOf = (pool: PoolId) => {
         let state = pools.get(pool)
         if (state === undefined) {
-          state = { connections: [], readAt: Number.NEGATIVE_INFINITY, list: [], flagged: new Set() }
+          state = { connections: [], readAt: Number.NEGATIVE_INFINITY, list: [] }
           pools.set(pool, state)
         }
         return state
@@ -101,15 +101,6 @@ export const layer = <C extends Connection>(
           const sources = yield* listed(pool)
           state.list = [...connections.map((connection) => connection.id), ...sources.flatMap((source) => source.accounts)]
           return state.list
-        }),
-        markSignIn: Effect.fn("Logins.markSignIn")(function* (pool: PoolId, credentialID: string, needed: boolean) {
-          const state = stateOf(pool)
-          if (needed === state.flagged.has(credentialID)) return
-          const connection = state.connections.find((entry) => entry.id === credentialID)
-          if (connection === undefined) return
-          if (needed) state.flagged.add(credentialID)
-          else state.flagged.delete(credentialID)
-          yield* integration.status(pool, connection, needed ? NEEDS_SIGN_IN : undefined).pipe(Effect.ignoreCause)
         }),
         sources: listed,
         label: (pool: PoolId, credentialID: string) =>

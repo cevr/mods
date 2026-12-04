@@ -243,20 +243,6 @@ export const loginsLaws = (name: string, layer: (world: LoginsWorld) => Layer.La
           expect(yield* logins.refreshes(missing)).toEqual([])
         }),
       ))
-
-    test("marking a login, listed or not, never fails", () =>
-      check(
-        layer(world),
-        Effect.gen(function* () {
-          const logins = yield* Logins
-          yield* logins.list(pool, true)
-          yield* logins.markSignIn(pool, "cred-a", true)
-          yield* logins.markSignIn(pool, "cred-a", true)
-          yield* logins.markSignIn(pool, "cred-a", false)
-          yield* logins.markSignIn(pool, "cred-unknown", true)
-          yield* logins.markSignIn(missing, "cred-a", true)
-        }),
-      ))
   })
 
 // ── Quota ──
