@@ -1,14 +1,13 @@
 // The seam between today's readings and the provider domain: a QuotaReading
 // (what a provider's reader, an auth plugin's quota RPC and the pool's ledger
-// hold) as a Usage and back, and a PoolProvider over a pool the host already
-// runs (its Logins and its Quota, keyed by the integration). Nothing here names
-// a provider: each provider's folder gives its data and its limit reader.
+// hold) as a Usage, and a PoolProvider over a pool the host already runs (its
+// Logins and its Quota, keyed by the integration). Nothing here names a
+// provider: each provider's folder gives its data and its limit reader.
 import { Clock, Effect, Layer, Match, Option, Result, Stream } from "effect"
 import { PoolId } from "../account-pool.ts"
 import type { AbsentWindow, QuotaReading, QuotaRefusal, QuotaWindow } from "../quota.ts"
 import { Logins, Quota } from "../service.ts"
 import {
-  absences,
   type Account,
   AccountId,
   AccountsUnavailable,
@@ -26,9 +25,6 @@ import {
   windowOfKey,
 } from "./domain.ts"
 import { PoolProvider } from "./service.ts"
-
-/** A reading's fields a Usage has no place for: none, so a reading converts to a Usage and back with nothing lost. */
-export const OUTSIDE_USAGE = [] as const
 
 /** A reading's window as a usage window: none for a window whose name is no key a span has. */
 export const windowOf = (window: QuotaWindow): Option.Option<Window> =>
@@ -59,11 +55,6 @@ const limitOfRefusal = (refusal: QuotaRefusal): Limit => ({
   kind: refusal.kind,
   scope: "account",
   ...Option.match(Option.fromUndefinedOr(refusal.until), { onNone: () => ({}), onSome: (until) => ({ until }) }),
-})
-
-const refusalOfLimit = (limit: Limit): QuotaRefusal => ({
-  kind: limit.kind,
-  ...Option.match(Option.fromUndefinedOr(limit.until), { onNone: () => ({}), onSome: (until) => ({ until }) }),
 })
 
 /** A reading's absences whose name is a key, each with its own time. */
@@ -98,21 +89,6 @@ export const toUsage = (reading: QuotaReading): Usage => ({
   ...Option.match(Option.fromUndefinedOr(reading.unrecognised), { onNone: () => ({}), onSome: (unrecognised) => ({ unrecognised }) }),
   ...Option.match(Option.fromUndefinedOr(reading.refusal), { onNone: () => ({}), onSome: (refusal) => ({ limit: limitOfRefusal(refusal) }) }),
   ...Option.match(Option.fromUndefinedOr(reading.resets), { onNone: () => ({}), onSome: (resets) => ({ resets }) }),
-})
-
-/** A Usage as a reading: `toUsage`'s inverse, every absence at its own time; a limit of the whole account is its refusal (a model's limit is no reading's). */
-export const toReading = (usage: Usage): QuotaReading => ({
-  at: usage.at,
-  ...Option.match(Option.fromUndefinedOr(usage.status), { onNone: () => ({}), onSome: (status) => ({ status }) }),
-  ...Option.match(Option.fromUndefinedOr(usage.evidence), { onNone: () => ({}), onSome: (evidence) => ({ usage: evidence }) }),
-  ...Option.match(Option.fromUndefinedOr(usage.absent), {
-    onNone: () => ({}),
-    onSome: () => ({ absent: absences(usage).map(({ window, at }): AbsentWindow => ({ name: window, at })) }),
-  }),
-  ...Option.match(Option.fromUndefinedOr(usage.unrecognised), { onNone: () => ({}), onSome: (unrecognised) => ({ unrecognised }) }),
-  windows: usage.windows.map(quotaWindowOf),
-  ...Option.match(Option.filter(Option.fromUndefinedOr(usage.limit), (limit) => limit.scope === "account"), { onNone: () => ({}), onSome: (limit) => ({ refusal: refusalOfLimit(limit) }) }),
-  ...Option.match(Option.fromUndefinedOr(usage.resets), { onNone: () => ({}), onSome: (resets) => ({ resets }) }),
 })
 
 /**

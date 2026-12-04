@@ -1,12 +1,11 @@
-// A kept reading of each provider maps to a Usage and back unchanged: a Usage has
-// a place for every field (OUTSIDE_USAGE is empty). Readings from each provider's
+// A kept reading of each provider maps to a Usage. Readings from each provider's
 // own reader where the pool has it, else in the shape its reader keeps.
 import { describe, expect, test } from "bun:test"
 import { DateTime, Option, Schema } from "effect"
 import { fromUsage as chatgptUsage, fromHeaders as chatgptHeaders, fromFrame as chatgptFrame } from "../chatgpt/usage.ts"
 import { fromUsage as goUsage } from "../go/meters.ts"
 import type { QuotaReading } from "../quota.ts"
-import { OUTSIDE_USAGE, spentLimit, toReading, toUsage, usageOf } from "./adapt.ts"
+import { spentLimit, toUsage, usageOf } from "./adapt.ts"
 import { Usage } from "./domain.ts"
 
 const now = Date.parse("2026-12-03T12:00:00Z")
@@ -60,23 +59,13 @@ const kept: ReadonlyArray<readonly [string, QuotaReading]> = [
   ],
 ]
 
-describe("a kept reading maps to a Usage and back", () => {
+describe("a kept reading maps to a Usage", () => {
   for (const [name, reading] of kept)
     test(name, () => {
       const usage = toUsage(reading)
       expect(Schema.decodeUnknownSync(Usage)(usage)).toEqual(usage)
       expect(usage.windows.length).toBe(reading.windows.length)
-      expect(toReading(usage)).toEqual(reading)
-      expect(toUsage(toReading(usage))).toEqual(usage)
     })
-
-  test("a Usage has a place for every field of a reading", () => {
-    const lost = new Set(kept.flatMap(([, reading]) => {
-      const back = new Map(Object.entries(toReading(toUsage(reading))))
-      return Object.entries(reading).filter(([field, value]) => !Bun.deepEquals(back.get(field), value)).map(([field]) => field)
-    }))
-    expect([...lost].sort()).toEqual([...OUTSIDE_USAGE])
-  })
 
   test("a window or absence named by no key a span has is left out", () => {
     const usage = toUsage({ at: now, absent: [{ name: "weird", at: now }], windows: [{ name: "five_hour", utilization: 0.1 }, { name: "5h", utilization: 0.2 }] })

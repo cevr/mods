@@ -1,17 +1,15 @@
 // ChatGPT (Codex) as a pool provider, over a stand-in Codex backend of its own:
 // its accounts' windows and reset credits, a refused or failing backend, and
-// the x-codex-* headers a response carries and a codex.rate_limits frame. Its
-// Layer keeps the sign-in mark itself, and an answer it is shown comes out of
-// observed for its account.
-import { Clock, Effect, Fiber, Layer, Option, Queue, Result, Schema, Stream } from "effect"
+// readings published to its Quota. Its Layer keeps the sign-in mark itself.
+import { Clock, Effect, Fiber, Layer, Option, Queue, Result, Stream } from "effect"
 import { describe, expect, it } from "effect-bun-test"
 import { PoolId } from "../account-pool.ts"
 import * as MemoryLogins from "../memory/logins.ts"
 import type { Connection } from "../opencode/logins.ts"
 import type { ClaimAnswer, QuotaReading, UsageRead } from "../quota.ts"
 import { unreadAnswer, UsageUnread } from "../quota.ts"
-import { AccountId, Answer, type Provider, type WindowKey, windowKey } from "../provider/domain.ts"
-import { observeLaws, type ObserveProbe, type ProbeWindow, providerLaws, type RefusingProbe, signInLaws, signInLimitLaws, T0 } from "../provider/laws.ts"
+import { AccountId, Answer, type Provider } from "../provider/domain.ts"
+import { type ProbeWindow, providerLaws, type RefusingProbe, signInLaws, signInLimitLaws, T0 } from "../provider/laws.ts"
 import { PoolProvider } from "../provider/service.ts"
 import { type PublishedReading, Quota } from "../service.ts"
 import * as ChatGPT from "./provider.ts"
@@ -19,15 +17,6 @@ import * as ChatGPT from "./provider.ts"
 const SECRET = "chatgpt-law-secret-0001"
 const HOUR = 3_600_000
 const A = AccountId.make("law-account-a")
-
-const printed = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))
-
-/** A window's length in minutes, by its key: the two the provider declares. */
-const minutesOf = (key: WindowKey): Option.Option<number> => {
-  if (key === "5h") return Option.some(300)
-  if (key === "7d") return Option.some(10_080)
-  return Option.none()
-}
 
 /** A sign-in's windows as the backend holds them, and whether it refuses the login. */
 interface Held {
@@ -58,35 +47,13 @@ const readingOf = (held: Held, now: number): QuotaReading => {
 /** The reading an unasked answer carried, at the law's clock. */
 const readingFor = (windows: ReadonlyArray<ProbeWindow>): QuotaReading => ({ at: T0, status: "allowed", windows: windows.map((window) => ({ name: window.key, utilization: window.used, resetAt: window.resetsAt })) })
 
-/** Which of the endpoint's slots a window is. */
-const slotNameOf = (key: WindowKey): Option.Option<string> => {
-  if (key === "5h") return Option.some("primary")
-  if (key === "7d") return Option.some("secondary")
-  return Option.none()
-}
-
-/** A response's headers as a map, for an answer the pool is shown. */
-const headersFor = (windows: ReadonlyArray<ProbeWindow>): ReadonlyMap<string, string> =>
-  new Map(
-    windows.flatMap((window) =>
-      Option.match(slotNameOf(window.key), {
-        onNone: (): Array<readonly [string, string]> => [],
-        onSome: (which): Array<readonly [string, string]> => [
-          ["x-codex-" + which + "-used-percent", String(Math.round(window.used * 100))],
-          ["x-codex-" + which + "-window-minutes", String(Option.getOrElse(minutesOf(window.key), () => 0))],
-          ["x-codex-" + which + "-reset-at", String(window.resetsAt / 1000 - 1)],
-        ],
-      }),
-    ),
-  )
-
 /** One probe's published readings, once its Layer is built. */
 interface Slot {
   queue?: Queue.Queue<PublishedReading>
 }
 
 /** A probe of ChatGPT's Layer over its own stand-in backend. */
-interface Probe extends ObserveProbe, RefusingProbe {
+interface Probe extends RefusingProbe {
   /** Give the account these reset credits to list and redeem. */
   readonly grant: (account: AccountId, credits: ReadonlyArray<string>) => Effect.Effect<void>
   /** The meter holds the account for a sign-in (or, `false`, lets it go): its reads answer a reading refused for one. */
@@ -167,10 +134,6 @@ const probe = (): Probe => {
           onSome: (queue) => Queue.offer(queue, { credentialID: account, reading: readingFor(windows) }),
         }),
       ),
-    carrying: (windows) => {
-      const headers = headersFor(windows)
-      return Answer.Http({ status: 200, header: (name) => Option.fromUndefinedOr(headers.get(name)), body: Option.none(), model: Option.some("law-model") })
-    },
     limited: (until) => {
       const headers = new Map([
         ["x-codex-primary-used-percent", "100"],
@@ -192,25 +155,8 @@ const chatgpt = (): Probe => probe()
 providerLaws("ChatGPT (Codex) paced by its client", chatgpt)
 signInLaws("ChatGPT (Codex) paced by its client", chatgpt)
 signInLimitLaws("ChatGPT (Codex) paced by its client", chatgpt)
-observeLaws("ChatGPT (Codex) paced by its client", chatgpt)
 
-describe("ChatGPT's own observer and reset credits", () => {
-  const framed = probe()
-  it.effect.layer(framed.layer)("a codex.rate_limits frame is observed for the account it went out on", () =>
-    PoolProvider.use((provider) =>
-      Effect.gen(function* () {
-        const seen = yield* Effect.forkChild(Stream.runHead(provider.observed))
-        yield* Effect.yieldNow
-        const observe = Option.getOrThrow(Option.fromUndefinedOr(provider.observe))
-        const text =
-          '{"type":"codex.rate_limits","rate_limits":{"primary":{"used_percent":5,"window_minutes":300,"reset_at":1800000000}}}'
-        yield* observe({ answer: Answer.Line({ text, model: Option.some("gpt-6.1-sol") }), account: Option.some(A), now: T0 })
-        const observed = Option.getOrThrow(yield* Fiber.join(seen))
-        expect(observed.account).toBe(A)
-        expect(observed.usage.windows.map((window) => [String(windowKey(window)), window.used])).toEqual([["5h", 0.05]])
-        expect(printed(observed.usage).includes(framed.secret)).toBe(false)
-      })))
-
+describe("ChatGPT's sign-in mark and reset credits", () => {
   const holding = probe()
   it.effect.layer(holding.layer)("a usage the meter answers refused for a sign-in marks its account, and a usage that is not clears it", () =>
     PoolProvider.use((provider) =>

@@ -87,14 +87,6 @@ export class PoolProvider extends Context.Service<
     readonly claim: (input: { readonly account: AccountId; readonly creditID: string; readonly requestID: string }) => Effect.Effect<ClaimAnswer>
     /** The provider's own word on a launch beyond its windows. A provider that is not gated admits. */
     readonly gate: (ask: LaunchAsk) => Effect.Effect<LaunchAnswer>
-    /**
-     * The pool shows it an answer of the provider that passed through the host
-     * (a response's status and headers, a line of its stream), with the account
-     * it went out on when the pool chose it. What usage the answer carries comes
-     * out of `observed`; an answer that carries none is nothing. For a provider
-     * whose answers carry usage; never fails.
-     */
-    readonly observe?: (seen: { readonly answer: Answer; readonly account: Option.Option<AccountId>; readonly now: number }) => Effect.Effect<void>
     /** Its word to its other hosts: there exactly when its data says `reports`. */
     readonly report?: PeerReport
     /** The outside stores its accounts come from, for a provider that has any. */
