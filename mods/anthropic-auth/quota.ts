@@ -11,7 +11,9 @@
  * its reset.
  */
 import type { ClaimAnswer, QuotaReading, QuotaRefusal, QuotaResets, QuotaStatus, QuotaWindow, ResetCredit } from "@dotfiles/opencode-pool/quota"
-import { Absent, grantKind, refusalScope, Reported, Unknown, type WindowReading } from "@dotfiles/opencode-pool/quota"
+import { Absent, Reported, Unknown, type WindowReading } from "@dotfiles/opencode-pool/quota"
+import { grantKind } from "@dotfiles/opencode-pool/anthropic/grant"
+import { refusalScope } from "@dotfiles/opencode-pool/anthropic/limit"
 import { Array as Arr, Match, Option, Schema } from "effect"
 import { isRecord } from "./json.ts"
 import type { RateLimitCategory } from "./rate-limit.ts"
