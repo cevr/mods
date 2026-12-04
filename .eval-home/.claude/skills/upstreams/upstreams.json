@@ -1,0 +1,317 @@
+[
+  {
+    "name": "emil-skills",
+    "repo": "emilkowalski/skills",
+    "paths": [
+      "skills",
+      ":!skills/write-swift"
+    ],
+    "into": [
+      "ui"
+    ],
+    "license": "MIT",
+    "folded": {
+      "sha": "f1090bec277140d02ed202440185ad9d02ac1490",
+      "date": "2026-11-02"
+    }
+  },
+  {
+    "name": "jakub-skills",
+    "repo": "jakubkrehel/skills",
+    "paths": [
+      "skills"
+    ],
+    "into": [
+      "ui"
+    ],
+    "license": "MIT",
+    "folded": {
+      "sha": "60bf140e43c98b248e6594487384ec967e89d98a",
+      "date": "2026-11-02"
+    }
+  },
+  {
+    "name": "taste-skill",
+    "repo": "Leonxlnx/taste-skill",
+    "paths": [
+      "skills/taste-skill"
+    ],
+    "into": [
+      "ui"
+    ],
+    "license": "MIT",
+    "folded": {
+      "sha": "12af471f627f866411b4bd785b19646d3672784c",
+      "date": "2026-11-02"
+    }
+  },
+  {
+    "name": "web-interface-guidelines",
+    "repo": "vercel-labs/web-interface-guidelines",
+    "paths": [
+      "."
+    ],
+    "into": [
+      "ui"
+    ],
+    "license": "MIT",
+    "folded": {
+      "sha": "434b7f91364665f2f733b310ec54809bf8f37937",
+      "date": "2026-10-14T19:32:24-04:00"
+    }
+  },
+  {
+    "name": "shadcn-design",
+    "repo": "shadcn/ui",
+    "paths": [
+      "skills/shadcn"
+    ],
+    "into": [
+      "ui"
+    ],
+    "license": "MIT",
+    "folded": {
+      "sha": "4233ed1caded8c38f4bc14b14afe1f93ebcaf966",
+      "date": "2026-10-14T19:32:24-04:00"
+    }
+  },
+  {
+    "name": "pstack-why-how-architect",
+    "repo": "cursor/plugins",
+    "paths": [
+      "pstack/skills/why",
+      "pstack/skills/how",
+      "pstack/skills/architect"
+    ],
+    "into": [
+      "why",
+      "how",
+      "architect"
+    ],
+    "license": "MIT",
+    "folded": {
+      "sha": "190d28736eff128ec94f502a22c7fe0c4b56cd37",
+      "date": "2026-10-20T23:39:14-04:00"
+    }
+  },
+  {
+    "name": "pstack-verification",
+    "repo": "cursor/plugins",
+    "paths": [
+      "pstack/skills/create-verification-skill",
+      "pstack/skills/maintain-verification-skill"
+    ],
+    "into": [
+      "create-verification-skill",
+      "maintain-verification-skill"
+    ],
+    "license": "MIT",
+    "folded": {
+      "sha": "fe53d9e9093dbb9ae298563b1a9d702dd6e2ca08",
+      "date": "2026-10-12T22:15:54-04:00"
+    }
+  },
+  {
+    "name": "pstack-principles",
+    "repo": "cursor/plugins",
+    "paths": [
+      "pstack/skills/principle-*"
+    ],
+    "into": [
+      "principle-*"
+    ],
+    "license": "MIT",
+    "folded": {
+      "sha": "35a90942a7f02e1ebbc2443643179815f2147954",
+      "date": "2026-11-18T04:24:36-08:00"
+    }
+  },
+  {
+    "name": "pstack-run-discipline",
+    "repo": "cursor/plugins",
+    "paths": [
+      "pstack/skills/poteto-mode",
+      "pstack/skills/swarm"
+    ],
+    "into": [
+      "orchestrate",
+      "loop"
+    ],
+    "license": "MIT",
+    "folded": {
+      "sha": "ae5650febf4320793844c12c4adaa937f417f8da",
+      "date": "2026-11-02"
+    }
+  },
+  {
+    "name": "pstack-correct",
+    "repo": "cursor/plugins",
+    "paths": [
+      "pstack/skills/correct"
+    ],
+    "into": [
+      "retro"
+    ],
+    "license": "MIT",
+    "folded": {
+      "sha": "e5136d82418d2db3165ea1050d17577cd618cc05",
+      "date": "2026-10-15T11:41:18-04:00"
+    }
+  },
+  {
+    "name": "mattpocock-tdd",
+    "repo": "mattpocock/skills",
+    "paths": [
+      "skills/engineering/tdd"
+    ],
+    "into": [
+      "writing-tests"
+    ],
+    "license": "MIT",
+    "folded": {
+      "sha": "5beb35b040e3de97e54fa9e386d7e42d15c295c2",
+      "date": "2026-10-20T23:41:00-04:00"
+    }
+  },
+  {
+    "name": "mattpocock-implement",
+    "repo": "mattpocock/skills",
+    "paths": [
+      "skills/engineering/implement",
+      "skills/engineering/implement-spec"
+    ],
+    "into": [
+      "implement",
+      "orchestrate"
+    ],
+    "license": "MIT",
+    "folded": {
+      "sha": "4ae2317ddb22b046e26455e4f9c9b3aaaf62212d",
+      "date": "2026-11-02"
+    }
+  },
+  {
+    "name": "mattpocock-prototype",
+    "repo": "mattpocock/skills",
+    "paths": [
+      "skills/engineering/prototype"
+    ],
+    "into": [
+      "prototype"
+    ],
+    "license": "MIT",
+    "folded": {
+      "sha": "5beb35b040e3de97e54fa9e386d7e42d15c295c2",
+      "date": "2026-10-20T23:41:32-04:00"
+    }
+  },
+  {
+    "name": "fold-effect-program-design",
+    "repo": "humanlayer/fold",
+    "paths": [
+      ".claude/skills/effect-program-design"
+    ],
+    "into": [
+      "effect"
+    ],
+    "license": "MIT",
+    "folded": {
+      "sha": "4bd8c58c4c644ad43df573c156ecdf8bddedd04d",
+      "date": "2026-11-02"
+    }
+  },
+  {
+    "name": "nando-product-engineering",
+    "repo": "nandorojo/nando-skill",
+    "paths": [
+      "skills/fernando-product-engineering"
+    ],
+    "into": [
+      "effect",
+      "react",
+      "ui"
+    ],
+    "license": "none: restate, never copy",
+    "folded": {
+      "sha": "85fb76f9f7f1ebce6b2cd167d1dfd867163396b6",
+      "date": "2026-11-02"
+    }
+  },
+  {
+    "name": "openclaw-test-audit",
+    "repo": "openclaw/openclaw",
+    "paths": [
+      ".agents/skills/test-audit"
+    ],
+    "into": [
+      "code-review"
+    ],
+    "license": "MIT",
+    "folded": {
+      "sha": "70243cfd580764701b57321f03c29b322bb505d2",
+      "date": "2026-11-02"
+    }
+  },
+  {
+    "name": "rat-stack-capability",
+    "repo": "joelhooks/rat-stack",
+    "paths": [
+      "packages/capability"
+    ],
+    "into": [
+      "effect"
+    ],
+    "license": "MIT",
+    "folded": {
+      "sha": "4a653d322bf8637c6e6ff3fc71c085b91c01ee26",
+      "date": "2026-11-02"
+    }
+  },
+  {
+    "name": "alchemy-domain-docs",
+    "repo": "alchemy-run/alchemy",
+    "paths": [
+      "website/src/content/docs/domain",
+      "website/src/content/docs/testing"
+    ],
+    "into": [
+      "alchemy",
+      "effect"
+    ],
+    "license": "Apache-2.0",
+    "folded": {
+      "sha": "33c10dd55f5559beee2ec96b155c3a6429e44a93",
+      "date": "2026-11-16"
+    }
+  },
+  {
+    "name": "pstack-proof",
+    "repo": "cursor/plugins",
+    "paths": [
+      "pstack/skills/interrogate",
+      "pstack/skills/blast-radius",
+      "pstack/skills/show-me-your-work"
+    ],
+    "into": [
+      "code-review",
+      "orchestrate"
+    ],
+    "license": "MIT",
+    "folded": {
+      "sha": "3dbd22ff12742fb28c9700b9760baa29ed41dc13",
+      "date": "2026-11-14"
+    }
+  },
+  {
+    "name": "clean-copy",
+    "url": "https://paste.rachel.systems/raw/ukogokijaz",
+    "into": [
+      "ui"
+    ],
+    "license": "none: restate, never copy",
+    "folded": {
+      "hash": "a568ecd85c277768d7b6774d9d4864974f31eb03581bb2dd85397078d734648f",
+      "date": "2026-11-09"
+    }
+  }
+]
