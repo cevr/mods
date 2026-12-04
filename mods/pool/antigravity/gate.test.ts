@@ -1,5 +1,5 @@
 // Start gate and cross-host Gemini CONCURRENCY cap tests:
-// - defaults are coherent: perAgent 4, fleet 8 (configurable via pool option)
+// - defaults are coherent: perAgent 16, fleet 24 (configurable via pool option)
 // - limited group (from own host or peer, pane limit or full window, with or without reset) -> held with finite retryAt
 // - unknown/absent window or unmeasured -> admitted (never blocks by itself)
 // - stale peer with no limit -> admitted (never blocks by itself, measured: false)
@@ -39,8 +39,8 @@ const roomyMerged = fromReport(
 )
 
 describe("Antigravity start gate and cross-host Gemini concurrency cap", () => {
-  test("defaults are coherent: 4 per agent and 8 across the fleet (so perAgent can bind on a multi-host fleet)", () => {
-    expect(DEFAULT_GEMINI_CAP).toEqual({ perAgent: 4, fleet: 8 })
+  test("defaults are coherent: 16 per agent and 24 across the fleet (so perAgent can bind on a multi-host fleet)", () => {
+    expect(DEFAULT_GEMINI_CAP).toEqual({ perAgent: 16, fleet: 24 })
     expect(isGeminiStart(geminiStartProvider())).toBe(true)
     expect(isGeminiStart(geminiStartProvider("implementor"))).toBe(true)
     expect(isGeminiStart("anthropic")).toBe(false)
@@ -136,14 +136,17 @@ describe("Antigravity start gate and cross-host Gemini concurrency cap", () => {
     if (decision._tag === "Admitted") expect(decision.measured).toBe(false)
   })
 
-  test("caps TRUE concurrency across hosts from the fleet busy set: perAgent 4 binds before fleet 8, and stale peers count until BUSY_FRESH_MS", () => {
-    // 4 running on implementor (2 on mac + 2 on workbox) -> 5th implementor is held by perAgent (4/4),
-    // while worker is ADMITTED because fleet is only 4/8!
-    const ownBusy = [geminiStartProvider("implementor"), geminiStartProvider("implementor"), "anthropic"]
+  test("caps TRUE concurrency across hosts from the fleet busy set: perAgent binds before fleet, and stale peers count until BUSY_FRESH_MS", () => {
+    const { perAgent, fleet } = DEFAULT_GEMINI_CAP
+    const starts = (agent: string, count: number) => Array.from({ length: count }, () => geminiStartProvider(agent))
+    const half = perAgent / 2
+    // perAgent running on implementor (half on mac, half on workbox) -> the next implementor is held by perAgent,
+    // while worker is ADMITTED because the fleet is under its total!
+    const ownBusy = [...starts("implementor", half), "anthropic"]
     const peerBusy = [
       {
         host: "workbox",
-        busy: [geminiStartProvider("implementor"), geminiStartProvider("implementor"), "openai"],
+        busy: [...starts("implementor", perAgent - half), "openai"],
         seenAt: NOW - 2 * MINUTE,
       },
     ]
@@ -157,8 +160,8 @@ describe("Antigravity start gate and cross-host Gemini concurrency cap", () => {
     expect(heldAgent._tag).toBe("Held")
     if (heldAgent._tag === "Held") {
       expect(heldAgent.why).toBe("gemini-cap-agent")
-      expect(heldAgent.geminiAgentCount).toBe(4)
-      expect(heldAgent.geminiFleetCount).toBe(4)
+      expect(heldAgent.geminiAgentCount).toBe(perAgent)
+      expect(heldAgent.geminiFleetCount).toBe(perAgent)
       expect(Number.isFinite(heldAgent.retryAt)).toBe(true)
       expect(heldAgent.retryAt).toBeGreaterThan(NOW)
       expect(gateText(heldAgent)).toContain("held")
@@ -173,22 +176,16 @@ describe("Antigravity start gate and cross-host Gemini concurrency cap", () => {
     })
     expect(otherAgentAdmitted._tag).toBe("Admitted")
     if (otherAgentAdmitted._tag === "Admitted") {
-      expect(otherAgentAdmitted.geminiFleetCount).toBe(4)
+      expect(otherAgentAdmitted.geminiFleetCount).toBe(perAgent)
       expect(otherAgentAdmitted.geminiAgentCount).toBe(0)
     }
 
-    // 8 running across hosts (4 implementor + 4 worker) -> 9th Gemini agent (even a 3rd role) is held by fleet cap (8/8)!
+    // fleet running across hosts (2 implementor here; the rest implementor and worker on the workbox, each under perAgent)
+    // -> the next Gemini agent (even a 3rd role) is held by the fleet cap!
     const fullPeerBusy = [
       {
         host: "workbox",
-        busy: [
-          geminiStartProvider("implementor"),
-          geminiStartProvider("implementor"),
-          geminiStartProvider("worker"),
-          geminiStartProvider("worker"),
-          geminiStartProvider("worker"),
-          geminiStartProvider("worker"),
-        ],
+        busy: [...starts("implementor", perAgent - 3), ...starts("worker", fleet - 2 - (perAgent - 3))],
         seenAt: NOW - 5 * MINUTE,
       },
     ]
@@ -202,7 +199,7 @@ describe("Antigravity start gate and cross-host Gemini concurrency cap", () => {
     expect(heldFleet._tag).toBe("Held")
     if (heldFleet._tag === "Held") {
       expect(heldFleet.why).toBe("gemini-cap-fleet")
-      expect(heldFleet.geminiFleetCount).toBe(8)
+      expect(heldFleet.geminiFleetCount).toBe(fleet)
       expect(Number.isFinite(heldFleet.retryAt)).toBe(true)
       expect(heldFleet.retryAt).toBeGreaterThan(NOW)
     }

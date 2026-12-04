@@ -85,7 +85,7 @@ export interface Options {
   readonly host?: string
   /** Optional fleet context: enables cross-host merge, single reading host and fleet Gemini concurrency cap. */
   readonly fleet?: FleetContext
-  /** Concurrent Gemini agent cap: default 4 per agent and 8 fleet total across hosts. */
+  /** Concurrent Gemini agent cap: default 16 per agent and 24 fleet total across hosts. */
   readonly geminiCap?: GeminiCap
 }
 
