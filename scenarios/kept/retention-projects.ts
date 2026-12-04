@@ -73,7 +73,7 @@ export const retentionProjects: Scenario = {
     const laterB = yield* rootIn(server, projectB)
     const file = yield* local(storeOf(server.home))
     yield* server.restart(
-      DEFAULT_KNOBS,
+      { ...DEFAULT_KNOBS, retention: false },
       local(
         Effect.gen(function* () {
           yield* age(file, [promisedRoot, ...quietA], now - 40 * DAY_MS)

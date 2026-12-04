@@ -21,7 +21,7 @@
  * - `digestChars`: the most characters its note lines take; default 4000 (about 1k tokens).
  * - `host`: the host name a recall reference starts with (`<host>:ses_…/msg_…`); default this machine's short name.
  *
- * - `retention`: whether passes remove old session trees (./retention.ts); default `RETENTION_ON` (off).
+ * - `retention`: whether passes remove old session trees (./retention.ts); default `RETENTION_ON` (on).
  * - `retentionDays`: the days a host keeps; default 30. `retentionTrees`: trees a pass removes at most; default 5.
  * - `retentionEveryMs`: ms between passes; default a minute. `retentionBusy`: running sessions that skip a pass; default 3.
  * - `retentionStartQuietMs`: ms after a start before the first pass; default three minutes (`START_QUIET_MS`).
@@ -173,7 +173,7 @@ export const make = (externals: (ctx: Plugin.Context, options: Options) => Layer
         editor.add(RetentionWiring.tool(ctx, idOf, settings, retention))
       })
 
-      // Retention: off, no pass runs and nothing is removed (./retention.ts).
+      // Retention: when off, no pass runs and nothing is removed (./retention.ts).
       // Retention ends when the server begins to shut down: its markers' sources close first, and no pass starts after.
       if (options.retention) {
         yield* RetentionWiring.watchStop

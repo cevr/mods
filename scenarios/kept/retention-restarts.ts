@@ -35,7 +35,7 @@ export const retentionRestarts: Scenario = {
     const promised = Option.getOrElse(yield* cell(server, held, printed("COMMIT", COMMIT), "COMMIT"), () => "none")
     const quiet = yield* Effect.forEach([1, 2], () => session(server))
     const file = yield* local(storeOf(server.home))
-    yield* server.restart(DEFAULT_KNOBS, local(age(file, [held, ...quiet], now - 40 * DAY_MS)))
+    yield* server.restart({ ...DEFAULT_KNOBS, retention: false }, local(age(file, [held, ...quiet], now - 40 * DAY_MS)))
 
     // Each round: a start with retention on, a pass line, and a stop right after it while requests keep coming.
     const passes = Effect.map(server.logs, (logs) => linesOf(logs).length)
