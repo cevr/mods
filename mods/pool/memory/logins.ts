@@ -16,6 +16,7 @@ export interface Integration {
 export const layer = (
   integration: Integration,
   stores: (pool: PoolId) => ReadonlyArray<OpenCodeLogins.Store> = () => [],
+  methodOf: (pool: PoolId) => "key" | "oauth" = () => "oauth",
 ) =>
   OpenCodeLogins.layer<OpenCodeLogins.Connection>(
     {
@@ -29,4 +30,5 @@ export const layer = (
         }),
     },
     stores,
+    methodOf,
   )
