@@ -122,12 +122,12 @@ const play = (seed: number, pane: boolean, clicks: ReadonlyArray<string>, goneAt
       )
     return yield* withEnv(
       Option.liftPredicate(path.resolve("cmd/prime/fake-rex"), () => pane),
-      App.seed(BOOT, { key: `prime-links-${pane}-${goneAtPress}`, seed, model, rpc, title: () => "links" }, (tui) =>
+      App.seed(BOOT, { key: `prime-links-${pane}-${goneAtPress}-${leader}-${clicks.length}`, seed, model, rpc, title: () => "links" }, (tui) =>
         Effect.gen(function* () {
           yield* tui.type(ASK)
           yield* tui.press({ name: "enter" })
           yield* tui.until("reply", (shown) => shown.join("\n").includes("today."))
-          yield* tui.until("tokens", () => underlined(tui.frame(), PULL))
+          yield* tui.until("tokens", () => ["docs/plan.md", LANDED.slice(0, 8), LANE.slice(0, 8), PULL].every((needle) => underlined(tui.frame(), needle)))
           const drawn = { text: tui.text(), frame: tui.frame() }
           const plan = cellOf(drawn.text, "docs/plan.md")
           const missing = cellOf(drawn.text, "docs/missing.md")
@@ -144,7 +144,8 @@ const play = (seed: number, pane: boolean, clicks: ReadonlyArray<string>, goneAt
               yield* tui.mouse({ action: "move", ...at })
               yield* tui.mouse({ action: "down", ...at })
               yield* tui.mouse({ action: "up", ...at })
-              yield* tui.until("the press", (shown) => /Leaf: |No Rex pane|no longer there|did not open/.test(shown.join("\n")), 3000)
+              // Real child processes (fake-rex -> fake-leaf.sh) run on wall time, not virtual time.
+              yield* App.within([{ what: "the press", done: () => /Leaf: |No Rex pane|no longer there|did not open/.test(tui.text().join("\n")) }], tui.settle, 10_000)
               pressed.push({ rex: (yield* readOr(fs, files.rex)).trim(), leaf: (yield* readOr(fs, files.leaf)).trim(), shown: tui.text().join("\n") })
               yield* tui.advance(6000)
             }),
