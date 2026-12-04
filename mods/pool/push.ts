@@ -29,9 +29,16 @@ import { Effect, Match, Option, Schema } from "effect"
 import type { Decider } from "@dotfiles/decider/decider"
 import { formatNotificationTime } from "@dotfiles/decider/notification-time"
 import { toolInput } from "@dotfiles/decider/tool-input"
-import { accountWindow, ResetKind } from "./quota.ts"
-import { KIND_LABEL, type PoolView, type PushGrant, pushOptions, rankPush, spanOf, sparesOf } from "./resets.ts"
+import { PROVIDERS } from "./provider/catalog.ts"
+import { kindLabel, resetKinds, type ResetKind } from "./provider/domain.ts"
+import { accountWindow } from "./quota.ts"
+import { type PoolView, type PushGrant, pushOptions, rankPush, spanOf, sparesOf } from "./resets.ts"
 import { byCount, percent, perHour, used as usedOf } from "./usage-text.ts"
+
+/** Every kind a provider gives, in the order a person is told them: the tool's schema and its words. */
+const RESET_KINDS = resetKinds(PROVIDERS)
+/** The kinds as a push stores them: the same enum, in the same order, whichever providers this build has. */
+const ResetKindSchema = Schema.Literals(RESET_KINDS.map((kind) => kind.kind))
 
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
@@ -64,7 +71,7 @@ export type PushScope = typeof PushScope.Type
 export const Allowance = Schema.Struct({
   max: Schema.Number,
   asNeeded: Schema.Boolean,
-  kinds: Schema.optionalKey(Schema.Array(ResetKind)),
+  kinds: Schema.optionalKey(Schema.Array(ResetKindSchema)),
   accounts: Schema.optionalKey(Schema.Array(Schema.String)),
 })
 export type Allowance = typeof Allowance.Type
@@ -239,7 +246,7 @@ const requestFields = {
   hours: Schema.optionalKey(Schema.Finite).annotate({ description: "Instead of until: it ends this many hours from now." }),
   resets: Schema.optionalKey(Schema.Finite).annotate({ description: "How many resets the owner approved; default 0 (the push only lifts the spend-evenly hold)." }),
   asNeeded: Schema.optionalKey(Schema.Boolean).annotate({ description: 'true when the owner said "as needed, up to N".' }),
-  kinds: Schema.optionalKey(Schema.Array(ResetKind)).annotate({ description: "Only these reset kinds (session, weekly, fable, full, codex); default any the owner approved." }),
+  kinds: Schema.optionalKey(Schema.Array(ResetKindSchema)).annotate({ description: `Only these reset kinds (${RESET_KINDS.map((kind) => kind.kind).join(", ")}); default any the owner approved.` }),
   accounts: Schema.optionalKey(Schema.Array(Schema.String)).annotate({ description: "Only resets on these accounts (labels or ids); default any." }),
   units: Schema.optionalKey(Schema.Finite).annotate({ description: "For plan: how many units of work are queued." }),
   id: Schema.optionalKey(Schema.String).annotate({ description: "For end: the push to end; default every push of the host." }),
@@ -252,7 +259,7 @@ export type PushToolInput = typeof PushToolInput.Type
 /** What the `pool_push` tool tells the model. */
 export const PUSH_DESCRIPTION = [
   "Start, read, end or plan a push: an owner-approved, time-boxed spend plan that uses rate-limit resets to get a body of work done. Call it only when the owner asked for a push: the pool spends resets on its own without one, and a push caps or shapes that for its work.",
-  "While a push is active in its scope (a whole host, or this session's tree, which a run's push also is), agents start without the spend-evenly hold (planners and verifiers stay on Opus), and a start held for real lack of quota claims one of the push's approved resets (the most valuable first, one at a time, through the fleet's lease) and goes on. Outside the scope nothing changes. It ends by itself at its end time, when its run closes, or on end.",
+  "While a push is active in its scope (a whole host, or this session's tree, which a run's push also is), agents start without the spend-evenly hold (planners and verifiers stay on their strongest model), and a start held for real lack of quota claims one of the push's approved resets (the most valuable first, one at a time, through the fleet's lease) and goes on. Outside the scope nothing changes. It ends by itself at its end time, when its run closes, or on end.",
   "Answers with the plan, measured from the pool: what the scope can spend before its windows reset by themselves, what each approved reset adds, when each would likely be claimed at the current burn, and the host's load against its cores (a push raises no CPU gate).",
 ].join("\n\n")
 
@@ -502,7 +509,7 @@ export const forecastText = (forecast: Forecast): string | undefined => {
   const each = wasted.reduce((total, item) => total + item.spare, 0) / wasted.length
   const first = Math.min(...wasted.map((item) => item.expiresAt))
   const last = Math.max(...wasted.map((item) => item.expiresAt))
-  const kinds = [...new Set(wasted.map((item) => KIND_LABEL[item.kind]))].join(", ")
+  const kinds = [...new Set(wasted.map((item) => kindLabel(PROVIDERS, item.kind)))].join(", ")
   return (
     `Pool ${forecast.pool}: at this rate (it uses ${perHour(forecast.burn, "a week")}), ${wasted.length} of its ${forecast.inHand} resets (${kinds}; each gives back ≈${percent(each)} of a week) ` +
     `expire unused by ${formatNotificationTime(last)}${first === last ? "" : `, the first ${formatNotificationTime(first)}`}.`
@@ -591,7 +598,7 @@ export const planText = (plan: Plan): string => {
         ? "claimed when a start is held for lack of quota (no burn measured)"
         : `likely claimed ~${formatNotificationTime(reset.at)} at the current burn`
     const expires = reset.expiresAt === undefined ? "" : `, expires ${formatNotificationTime(reset.expiresAt)}${reset.expiresFirst ? " (before its week resets: spent first)" : ""}`
-    lines.push(`${index + 1}. ${KIND_LABEL[reset.kind]} on ${reset.label} (${reset.pool}): ${adds}${expires}; ${when}.`)
+    lines.push(`${index + 1}. ${kindLabel(PROVIDERS, reset.kind)} on ${reset.label} (${reset.pool}): ${adds}${expires}; ${when}.`)
   })
   if (plan.need !== undefined) lines.push(needLine(plan, plan.need))
   for (const forecast of plan.forecasts) {
@@ -606,7 +613,7 @@ export const planText = (plan: Plan): string => {
 export const pushText = (push: Push, used: number, now: number): string => {
   const scope = [`host ${push.scope.host}`, ...(push.scope.sessionID === undefined ? [] : [`session ${push.scope.sessionID}`]), ...(push.scope.run === undefined ? [] : [`run ${push.scope.run}`])].join(", ")
   const end = push.untilDone ? `until the work is done (at most ${formatNotificationTime(push.endsAt)})` : `until ${formatNotificationTime(push.endsAt)}`
-  const kinds = push.allowance.kinds === undefined ? "" : ` (${push.allowance.kinds.map((kind) => KIND_LABEL[kind]).join(", ")})`
+  const kinds = push.allowance.kinds === undefined ? "" : ` (${push.allowance.kinds.map((kind) => kindLabel(PROVIDERS, kind)).join(", ")})`
   const accounts = push.allowance.accounts === undefined ? "" : ` on ${push.allowance.accounts.join(", ")}`
   const resets = `${push.allowance.asNeeded ? "as needed, up to" : "up to"} ${push.allowance.max} reset${push.allowance.max === 1 ? "" : "s"}${kinds}${accounts}, ${used} spent`
   return `Push ${push.id} "${push.goal}" (${push.by}): ${scope}; ${end}, ${spanOf(Math.max(0, push.endsAt - now))} left; ${resets}.`

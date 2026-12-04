@@ -35,7 +35,6 @@ import * as Burn from "./burn.ts"
 import * as FleetModel from "./fleet.ts"
 import * as FleetPlans from "./fleet-plans.ts"
 import * as LaunchCost from "./launch-cost.ts"
-import { decodeAntigravityReport, normalizeAntigravityReport } from "./antigravity-report.ts"
 import { dispatchPace, type HoldReason, LACKS_LOGIN, needsSignIn, needsUsageRefresh, nextRetryAt, poolPace, RequestHeld, requiredScopes, staleTracked, storeHeld, UNPOOLED, UNREAD_RETRY_MS, type DispatchPolicy, type Pace } from "./pace.ts"
 import { type Hold, holdRecheckAt, type RecoveryAttempt, UNREADABLE_HOLD_MS } from "./hold.ts"
 import { limitsLine, weeklyRatios, type Tally, type Tokens } from "./limits.ts"
@@ -45,8 +44,10 @@ import { asReading, ClaimAnswer, QuotaWindow, renewLine, type SignInProvider, US
 import * as Lease from "./lease.ts"
 import type { LeaseAnswer, LeaseMessage } from "./lease.ts"
 import * as ResetsModel from "./resets.ts"
-import type { ResetProvider } from "./resets.ts"
-import { AntigravityReporter, FleetStore, Ledger, Limits, Logins, Owner, Peers, PeerUnreachable, PushStore, Quota, ResetsStore, Workload, type LoginsUnavailable } from "./service.ts"
+import { PROVIDERS } from "./provider/catalog.ts"
+import type { ResetKey } from "./provider/domain.ts"
+import { Providers } from "./provider/service.ts"
+import { FleetStore, Ledger, Limits, Logins, Owner, Peers, PeerUnreachable, PushStore, Quota, ResetsStore, Workload, LoginsUnavailable } from "./service.ts"
 import * as PushModel from "./push.ts"
 import { used as usedOf } from "./usage-text.ts"
 import type { PushAnswer, PushRequest } from "./push.ts"
@@ -100,11 +101,11 @@ export interface Config extends Rules {
   /** This host in the fleet, and what an admitted agent costs the pace until it settles; default `DEFAULT_FLEET`. */
   readonly fleet?: FleetConfig
   /**
-   * The pools whose rate-limit resets the pool works, by pool, and whose they
-   * are: a Claude pool's grants are asked about, a Codex pool's credits
-   * claimed (resets.ts). A pool not named has its resets left alone.
+   * The pools whose rate-limit resets the pool works, by pool, and the
+   * policy's key whose resets they are (resets.ts). A pool not named has its
+   * resets left alone.
    */
-  readonly resets?: Readonly<Record<string, ResetProvider>>
+  readonly resets?: Readonly<Record<string, ResetKey>>
   /** Whether resets are claimed with no one asked (resets.ts `Review.auto`); default true. False: only on the owner's yes. */
   readonly autoClaims?: boolean
   /** What one queued orchestrate unit is taken to cost, as a share of one account's week, for a push plan's need; default push.ts `UNIT_COST`. */
@@ -370,6 +371,9 @@ export const layer = (config: Config) =>
       const fleetConfig = config.fleet ?? DEFAULT_FLEET
       const resetsStore = yield* ResetsStore
       const owner = yield* Owner
+      // The bound providers, when the host has built them: their reports and outside stores.
+      const providers = Option.getOrUndefined(yield* Effect.serviceOption(Providers))
+      const providerServices = Option.match(Option.fromUndefinedOr(providers), { onNone: () => [], onSome: (built) => built.all })
       // The limit tally is optional: a pool built without it tallies nothing.
       const limits = Option.getOrUndefined(yield* Effect.serviceOption(Limits))
       const scope = yield* Scope.Scope
@@ -385,8 +389,6 @@ export const layer = (config: Config) =>
       const pushLock = yield* Semaphore.make(1)
       // What the host is doing: optional, a plan goes without its load and runs.
       const workload = Option.getOrUndefined(yield* Effect.serviceOption(Workload))
-      // Antigravity's own report for peers: optional, contained so a failure never breaks the fleet report.
-      const antigravity = yield* Effect.serviceOption(AntigravityReporter)
 
       /**
        * Have the aggregate decide a command against the pool's state, fold
@@ -525,6 +527,22 @@ export const layer = (config: Config) =>
       /** Any directory can offer a reading to the pending claim on the shared host ledger. */
       const resetProvider = (pool: string) =>
         Option.flatMap(Option.fromUndefinedOr(config.resets), (pools) => Option.fromUndefinedOr(pools[pool]))
+
+      /** The key an integration's resets are stored under, from the catalog: none for an integration with no policy. */
+      const resetKeyOf = (integration: string): Option.Option<ResetKey> =>
+        Option.flatMap(Option.fromUndefinedOr(PROVIDERS.find((provider) => provider.integrations.includes(integration))), (provider) => Option.map(Option.fromUndefinedOr(provider.reset), (policy) => policy.key))
+
+      /** The outside stores of the provider a pool is bound to, when the host has built its Layer. */
+      const storesOf = (pool: PoolId) =>
+        Option.flatMap(Option.fromUndefinedOr(providers), (built) => Option.flatMap(built.ofIntegration(pool), (service) => Option.fromUndefinedOr(service.stores)))
+      /** A pool's outside stores as they list themselves now: the provider's, else the host's logins. */
+      const sourcesOf = (pool: PoolId) =>
+        Option.match(storesOf(pool), {
+          onNone: () => logins.sources(pool),
+          onSome: (stores) => Effect.mapError(stores.sources, (unavailable) => new LoginsUnavailable({ pool, message: unavailable.message })),
+        })
+      /** What each outside store of a pool reports of its refreshes: the provider's, else the host's logins. */
+      const refreshesOf = (pool: PoolId) => Option.match(storesOf(pool), { onNone: () => logins.refreshes(pool), onSome: (stores) => stores.refreshes })
       const observeClaim = (pool: PoolId, credentialID: string, reading: QuotaReading) =>
         Option.match(resetProvider(pool), {
           onNone: () => Effect.void,
@@ -645,9 +663,16 @@ export const layer = (config: Config) =>
         })
       })
 
-      /** The renew line of a pool on this host: Claude's for a placed pool, its meter's (Codex's, OpenCode Go's) for one it only paces. */
+      /** The name of the provider an integration's logins are, from the bound providers, else the catalog, else the pool's own id. */
+      const providerName = (pool: PoolId): SignInProvider =>
+        Option.getOrElse(
+          Option.flatMap(Option.fromUndefinedOr(providers), (built) => Option.map(built.ofIntegration(pool), (service) => service.provider.name)),
+          () => Option.getOrElse(Option.map(Option.fromUndefinedOr(PROVIDERS.find((provider) => provider.integrations.includes(pool))), (provider) => provider.name), () => pool),
+        )
+
+      /** The renew line of a pool on this host: the bound provider's name for a placed pool, its meter's for one it only paces. */
       const renewOf = (pool: PoolId) => renewLine(
-        Option.match(Option.liftPredicate(pool, (id) => placedPools.has(id)), { onSome: (): SignInProvider => "Claude", onNone: (): SignInProvider => Option.getOrElse(Option.map(Option.fromUndefinedOr(config.signInOf), (named) => named(pool)), () => pool) }),
+        Option.match(Option.liftPredicate(pool, (id) => placedPools.has(id)), { onSome: (): SignInProvider => providerName(pool), onNone: (): SignInProvider => Option.getOrElse(Option.map(Option.fromUndefinedOr(config.signInOf), (named) => named(pool)), () => pool) }),
         fleetConfig.host,
       )
 
@@ -1259,7 +1284,7 @@ export const layer = (config: Config) =>
        * Send a claim the aggregate decided (`sendClaim`), then read the account's
        * usage again, record the outcome with the windows before and after and
        * how the fleet agreed to it, and log what it did to them: whether the
-       * weekly reset moved answers what a Claude grant does to the week. A
+       * weekly reset moved answers what a policy that keeps it does to the week. A
        * claim not sent (`unsent`) is recorded as what it was, not a claim:
        * no record among the claims, no attempt spent, no read after it; it
        * goes again by its cause (`SettleUnsent`), unless it no longer pays.
@@ -1732,7 +1757,7 @@ export const layer = (config: Config) =>
         Arr.match(held, {
           onEmpty: () => Effect.succeed(new Set<string>()),
           onNonEmpty: (some) =>
-            Effect.all({ sources: logins.sources(where.id), refreshes: logins.refreshes(where.id) }).pipe(
+            Effect.all({ sources: sourcesOf(where.id), refreshes: refreshesOf(where.id) }).pipe(
               Effect.map(({ sources, refreshes }) => {
                 const stored = new Set(sources.flatMap((source) => source.accounts))
                 const lost = new Set(refreshes.flatMap((store) => store.lost.map((login) => login.credentialID)))
@@ -1865,9 +1890,7 @@ export const layer = (config: Config) =>
             Effect.catchTag("LaunchStoreUnavailable", (error) => held(error.message, "fleet-unavailable")),
           )
         }
-        const provider = Option.getOrElse(resetProvider(poolID.value), () => Match.value(input.providerID).pipe(
-          Match.when("openai", () => "codex" as const), Match.orElse(() => "claude" as const),
-        ))
+        const provider = Option.getOrElse(resetProvider(poolID.value), () => Option.getOrElse(resetKeyOf(input.providerID), () => input.providerID))
         const admission = Effect.gen(function* () {
           const prior = Option.fromUndefinedOr((yield* fleetStore.starts).find((start) => start.id === id))
           const now = yield* Clock.currentTimeMillis
@@ -1954,10 +1977,15 @@ export const layer = (config: Config) =>
           }
         }
         const now = yield* Clock.currentTimeMillis
-        const agyReport = yield* Option.match(antigravity, {
-          onNone: () => Effect.succeed(Option.none()),
-          onSome: (reporter) => reporter.report.pipe(Effect.catchCause(() => Effect.succeed(Option.none()))),
-        })
+        // Each reporting provider's own record, under the field of its id: a failure leaves that field out.
+        const records: Record<string, Schema.Json> = {}
+        for (const service of providerServices) {
+          const record = yield* Option.match(Option.fromUndefinedOr(service.report), {
+            onNone: () => Effect.succeed(Option.none<Schema.Json>()),
+            onSome: (report) => report.report.pipe(Effect.catchCause(() => Effect.succeed(Option.none<Schema.Json>()))),
+          })
+          if (Option.isSome(record)) records[service.provider.id] = record.value
+        }
         const answer = { ...FleetModel.report(
           { ...yield* fleetStore.read, starts: yield* fleetStore.starts.pipe(Effect.orDie) },
           fleetConfig.host,
@@ -1965,8 +1993,7 @@ export const layer = (config: Config) =>
           fleetConfig.settleMs,
           readings,
           busyNow(now),
-          Option.getOrUndefined(agyReport),
-        ), launchProtocol: 1 as const, plans: yield* ownPlanRecords }
+        ), ...records, launchProtocol: 1 as const, plans: yield* ownPlanRecords }
         // The tokens this host sent count in a peer's tally of the same accounts.
         return limits === undefined ? answer : { ...answer, limits: yield* limits.report }
       }).pipe(Effect.withSpan("Pool.report"))
@@ -2010,16 +2037,22 @@ export const layer = (config: Config) =>
             onSuccess: (answer) =>
               Effect.gen(function* () {
                 const missed = (yield* fleetStore.read).peers[peer]?.missed
-                // Normalize a peer's Antigravity timestamps onto this host's clock ONCE at arrival (Rule A),
-                // leaving undecodable/garbage payloads untouched so the peer's pool data is never dropped (B5).
+                // Normalize each reporting provider's record onto this host's clock ONCE at arrival (Rule A),
+                // leaving a record it cannot read untouched so the peer's pool data is never dropped (B5).
                 const receivedAt = yield* Clock.currentTimeMillis
-                const normalizedReport = Option.match(
-                  Option.flatMap(Option.fromUndefinedOr(answer.antigravity), (raw) => decodeAntigravityReport(raw)),
-                  {
-                    onNone: () => answer,
-                    onSome: (agyReport) => ({ ...answer, antigravity: normalizeAntigravityReport(agyReport, receivedAt) }),
-                  },
-                )
+                const reporters = new Map(providerServices.flatMap((service) => Option.toArray(Option.map(Option.fromUndefinedOr(service.report), (report) => [String(service.provider.id), report] as const))))
+                const normalizedReport: Report = {
+                  ...answer,
+                  ...Object.fromEntries(
+                    Object.entries(answer).map(([field, value]) => [
+                      field,
+                      Option.match(Option.fromUndefinedOr(reporters.get(field)), {
+                        onNone: () => value,
+                        onSome: (report) => Option.getOrElse(report.normalize(value, receivedAt), () => value),
+                      }),
+                    ]),
+                  ),
+                }
                 yield* sendFleet(FleetModel.TakeReport.make({ peer, report: normalizedReport }))
                 if (missed !== undefined) yield* Effect.logInfo(`pool fleet: ${peer} answers again`)
                 yield* Effect.forEach(answer.readings, merge, { discard: true })
@@ -2071,7 +2104,7 @@ export const layer = (config: Config) =>
               }) }
             }))),
           )
-          const sources = yield* logins.sources(id)
+          const sources = yield* sourcesOf(id)
           answer[id] = { accounts, ...(sources.length === 0 ? {} : { sources }) }
         }
         return answer
@@ -2082,7 +2115,7 @@ export const layer = (config: Config) =>
         const outages: Array<RefreshOutage> = []
         for (const { id } of every) {
           const now = yield* Clock.currentTimeMillis
-          for (const store of yield* logins.refreshes(id)) {
+          for (const store of yield* refreshesOf(id)) {
             lost.push(...store.lost.map((login) => ({ pool: id, ...login })))
             const out = outage(store.record, now, config.refreshOutageMs ?? OUTAGE_AFTER_MS)
             if (out !== undefined) outages.push({ pool: id, dir: store.dir, ...out })

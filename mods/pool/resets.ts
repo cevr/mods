@@ -1,9 +1,11 @@
 // Automatic usage resets under standing owner approval: redeem and notify.
 // Measured exhaustion with work waiting (a start held, or running work no
 // account of the pool has room for) authorizes an ordinary refill; expiring
-// credits get first choice. Anthropic preserves the weekly deadline, Codex
-// restarts it. Fable clears its own quota and subtracts only its reported
-// contribution from the shared week. See claim-rule.ts for exact boundaries.
+// credits get first choice. A policy that keeps the weekly deadline has it
+// kept; one that restarts the week restarts it. A credit that gives back
+// clears its own windows and subtracts only its reported contribution from
+// the shared week. Each is the provider's data (`ResetPolicy`). See
+// claim-rule.ts for exact boundaries.
 //
 // Spending is guarded at three levels:
 // - Here, the decision: a claim rests only on the account's fields read
@@ -44,8 +46,9 @@ import { periodBurn } from "./burn.ts"
 import { type AccountLoad, type ClaimOption, type ClaimSituation, type ClaimStep, decideClaim, EXPIRING_MS, LAST_CALL_MS, MIN_RESTORE, NATURAL_MS, STEP_TEXT, plural } from "./claim-rule.ts"
 import { windowMs } from "./limits.ts"
 import { hasRoom, type PacePlan, roomLeft, SHORT_5H, TARGET } from "./pace.ts"
-import { grantKind } from "./anthropic/grant.ts"
-import { accountWide, accountWindow, ClaimOutcome, limitsModel, type QuotaReading, QuotaWindow, type ResetCredit, ResetKind, scopeOf, UnreadCause } from "./quota.ts"
+import { DEFAULTS, PROVIDERS } from "./provider/catalog.ts"
+import { clearedBy, kindLabel, kindOf as kindByRule, policyOf, ResetKey, ResetKind, spillsFrom, type ResetPolicy } from "./provider/domain.ts"
+import { accountWide, accountWindow, ClaimOutcome, limitsModel, type QuotaReading, QuotaWindow, type ResetCredit, scopeOf, UnreadCause } from "./quota.ts"
 import type { AccountStatus } from "./status.ts"
 import { percent, used } from "./usage-text.ts"
 
@@ -137,8 +140,8 @@ export const SETTLE_MS = 5 * MINUTE
  */
 export const OBSERVE_MS = 30 * MINUTE
 
-/** Whose resets a pool holds: Claude grants or Codex credits. */
-export const ResetProvider = Schema.Literals(["claude", "codex"])
+/** The name a provider's resets are stored under: its policy's `key` (domain `ResetKey`), never a pool's. */
+export const ResetProvider = ResetKey
 export type ResetProvider = typeof ResetProvider.Type
 
 /**
@@ -230,7 +233,7 @@ export type Stage = typeof Stage.Type
 export const Reset = Schema.Struct({
   key: Schema.String,
   pool: Schema.String,
-  provider: ResetProvider,
+  provider: ResetKey,
   credentialID: Schema.String,
   /** The account's name as its store lists it, never a secret. */
   label: Schema.String,
@@ -270,7 +273,7 @@ export const Reset = Schema.Struct({
 })
 export type Reset = typeof Reset.Type
 
-/** Whether the weekly window's reset moved with a claim: the open question about Claude's grants. */
+/** Whether the weekly window's reset moved with a claim: the open question about a policy that keeps it. */
 export const WeeklyMove = Schema.Literals(["moved", "kept", "unread"])
 export type WeeklyMove = typeof WeeklyMove.Type
 
@@ -278,7 +281,7 @@ export type WeeklyMove = typeof WeeklyMove.Type
 export const Claim = Schema.Struct({
   key: Schema.String,
   pool: Schema.String,
-  provider: ResetProvider,
+  provider: ResetKey,
   credentialID: Schema.String,
   label: Schema.String,
   creditID: Schema.String,
@@ -373,31 +376,35 @@ export const usableCredits = (account: AccountStatus, now: number): ReadonlyArra
 
 // ── Kinds, and what a reset gives back ──
 
-/** A reset's kind: a Codex credit's is `codex`; a Claude grant's as read, else by Claude Code's rule. */
-export const kindOf = (provider: ResetProvider, credit: ResetCredit): ResetKind =>
-  provider === "codex" ? "codex" : (credit.kind ?? grantKind({ clears: credit.clears ?? [], givesBack: credit.givesBack === true }))
+/** The policy stored under a key, from the catalog: none for a key no provider declares (an old record). */
+const policyFor = (key: ResetKey): Option.Option<ResetPolicy> => policyOf(PROVIDERS, key)
 
-/** A kind as the owner reads it (Claude Code's words). */
-export const KIND_LABEL: Readonly<Record<ResetKind, string>> = {
-  session: "5-hour reset",
-  weekly: "weekly reset",
-  fable: "Fable reset",
-  full: "full reset",
-  codex: "Codex reset",
-}
+/** A reset's kind: its policy's rule over the credit as read. A key no provider declares keeps the credit's own name. */
+export const kindOf = (provider: ResetKey, credit: ResetCredit): ResetKind =>
+  Option.match(policyFor(provider), {
+    onNone: () => Option.getOrElse(Option.fromUndefinedOr(credit.kind), () => "reset"),
+    onSome: (policy) => kindByRule(policy, credit),
+  })
 
-/**
- * Claude's window names as the pool names them. Claude Code calls
- * `seven_day_overage_included` the "Fable limit": Fable's own week, which the
- * usage endpoint lists as `7d:Fable`.
- */
-const CLAUDE_WINDOWS: Readonly<Record<string, string>> = {
-  five_hour: "5h",
-  seven_day: "7d",
-  seven_day_overage_included: "7d:Fable",
-  seven_day_opus: "7d:Opus",
-  seven_day_sonnet: "7d:Sonnet",
-}
+/** A kind as the owner reads it (a policy's `label`), or its own name for a kind no provider declares. */
+export const kindLabelOf = (kind: ResetKind) => kindLabel(PROVIDERS, kind)
+
+/** A kind as a claim's notice names it: a policy's `notice`, else its label. */
+export const noticeOf = (kind: ResetKind) => kindLabel(PROVIDERS, kind, "notice")
+
+/** The window keys a credit's `clears` names, by its provider's policy: its own names for a key no provider declares. */
+const clearedNames = (provider: ResetKey, clears: ReadonlyArray<string>): ReadonlyArray<string> =>
+  Option.match(policyFor(provider), { onNone: () => clears, onSome: (policy) => clearedBy(policy, clears) })
+
+/** Whether a claim of the policy empties every window of the account, or only those the credit names. */
+const clearsAll = (provider: ResetKey): boolean => Option.exists(policyFor(provider), (policy) => policy.clears === "all")
+
+/** Whether a policy keeps the weekly window's deadline, so a claim of it can be planned ahead as capacity. */
+const keepsDeadline = (provider: ResetKey): boolean => Option.exists(policyFor(provider), (policy) => policy.deadline === "kept")
+
+/** The kind a policy gives back when a credit gives back (a model's share of the shared window), if it has one. */
+const givesBackKind = (provider: ResetKey): Option.Option<ResetKind> =>
+  Option.flatMap(policyFor(provider), (policy) => (policy.kind._tag === "Named" ? Option.some(policy.kind.givesBack) : Option.none()))
 
 /** Weekly points per point of a model's own week, and where the figure comes from. */
 export interface Ratio {
@@ -451,13 +458,13 @@ export interface Giveback {
 }
 
 /**
- * What claiming `credit` on `account` gives back now. A Codex credit empties
- * every window of the account. A Claude grant empties each window it clears
- * that the account reads, and one that gives back (a Fable reset) takes off the
- * weekly window the use its model's own week took of it (`shareOf`).
+ * What claiming `credit` on `account` gives back now. A policy that clears
+ * all empties every window of the account. One that clears named windows
+ * empties each of those the account reads, and a credit that gives back takes
+ * off the weekly window the use its model's own week took of it (`shareOf`).
  */
 export const effectOf = (
-  provider: ResetProvider,
+  provider: ResetKey,
   account: AccountStatus,
   credit: ResetCredit,
   ratios: Readonly<Record<string, Ratio>> = {},
@@ -469,8 +476,8 @@ export const effectOf = (
     to: 0,
     ...(window.resetAt === undefined ? {} : { resetAt: window.resetAt }),
   })
-  if (provider === "codex") return windows.filter(accountWide).map(emptied)
-  const cleared = new Set((credit.clears ?? []).map((name) => CLAUDE_WINDOWS[name] ?? name))
+  if (clearsAll(provider)) return windows.filter(accountWide).map(emptied)
+  const cleared = new Set(clearedNames(provider, credit.clears ?? []))
   const gives = windows.filter((window) => cleared.has(window.name)).map(emptied)
   if (credit.givesBack !== true) return gives
   const weekly = windows.find((window) => window.name === "7d")
@@ -500,10 +507,10 @@ const SOURCES: Readonly<Record<Share["source"], string>> = {
   unread: "",
 }
 
-const shareText = (share: Share) =>
+const shareText = (share: Share, label: string) =>
   share.source === "unread"
-    ? "Fable's part unread, none counted"
-    : `Fable's part ${percent(share.points)} of the week${share.low === share.high ? "" : ` (${percent(share.low)}–${percent(share.high)})`} ${SOURCES[share.source]}`
+    ? `${label}'s part unread, none counted`
+    : `${label}'s part ${percent(share.points)} of the week${share.low === share.high ? "" : ` (${percent(share.low)}–${percent(share.high)})`} ${SOURCES[share.source]}`
 
 /** A week-long window's own reset, which a claim does not move: `, next reset Nov 18, 2026, 7:00:00 AM EST`; none for the 5-hour window, which starts again. */
 const resetsText = (give: Giveback) =>
@@ -511,9 +518,9 @@ const resetsText = (give: Giveback) =>
 
 /**
  * What a reset gives back, as the owner reads it, each window's use before
- * and after: `5h 100% used of 100% → 0% used, Fable week 80% used of 100% →
+ * and after: `5h 100% used of 100% → 0% used, <Model> week 80% used of 100% →
  * 0% used, next reset <time>, weekly 45% used of 100% → ~39% used, next reset <time>
- * (Fable's part 6% of the week (4%–8%) by the limit tally)`.
+ * (<Model>'s part 6% of the week (4%–8%) by the limit tally)`.
  */
 export const buysOf = (gives: ReadonlyArray<Giveback>): string =>
   gives.length === 0
@@ -522,7 +529,7 @@ export const buysOf = (gives: ReadonlyArray<Giveback>): string =>
         .map((give) =>
           give.share === undefined
             ? `${windowLabel(give.window)} ${used(give.from)} → ${percent(give.to)} used${resetsText(give)}`
-            : `${windowLabel(give.window)} ${used(give.from)} → ~${percent(give.to)} used${resetsText(give)} (${shareText(give.share)})`,
+            : `${windowLabel(give.window)} ${used(give.from)} → ~${percent(give.to)} used${resetsText(give)} (${shareText(give.share, Option.getOrElse(Option.fromUndefinedOr(gives.flatMap((each) => Option.toArray(Option.fromUndefinedOr(scopeOf(each.window))))[0]), () => "its"))})`,
         )
         .join(", ")
 
@@ -571,7 +578,7 @@ export const grantsOf = (account: Pick<AccountStatus, "reading">): ReadonlyArray
  * A claim's request id, the provider's idempotency key, from what every host
  * reading the account sees alike: the account (`grantsOf`, its first id),
  * the reset's kind, the period it serves (the 5-hour window's for a 5-hour
- * reset, the hold's for a Codex credit, else the week) and how many resets of
+ * reset, the hold's for a credit that clears all, else the week) and how many resets of
  * the kind are left. Never the window a host ranked first, the grant it
  * picked, the pool or the host. A provider's dedupe of it is a bonus, never
  * the guard: hosts whose lists of the grants differ decide other ids, and
@@ -599,7 +606,7 @@ const claimRequestIDs = (provider: ResetProvider, account: AccountStatus, credit
 const requestOf = (provider: ResetProvider, account: AccountStatus, credit: ResetCredit, now: number) => {
   const kind = kindOf(provider, credit)
   const windowOf = (name: string) => account.reading?.windows.find((window) => window.name === name && accountWide(window))?.resetAt
-  const period = Option.fromUndefinedOr((kind === "session" ? windowOf("5h") : provider === "codex" ? spentUntil(account, now) : undefined) ?? windowOf("7d"))
+  const period = Option.fromUndefinedOr((kind === "session" ? windowOf("5h") : clearsAll(provider) ? spentUntil(account, now) : undefined) ?? windowOf("7d"))
   const end = Option.getOrElse(period, () => credit.expiresAt ?? 0)
   const left = Option.getOrElse(Option.fromUndefinedOr(account.reading?.resets?.credits), () => [])
     .filter((item) => inHand(item, now) && kindOf(provider, item) === kind)
@@ -747,7 +754,7 @@ export interface NoteSend extends Schema.Schema.Type<typeof NoteSend> {}
  */
 export const ObserveClaim = Schema.TaggedStruct("ObserveClaim", {
   pool: Schema.String,
-  provider: ResetProvider,
+  provider: ResetKey,
   credentialID: Schema.String,
   windows: Schema.Array(QuotaWindow),
   at: Schema.Number,
@@ -1103,18 +1110,19 @@ interface HeldWork {
 }
 
 /**
- * The work held on a pool: its own newest held start, or for a Codex pool,
- * a Claude pool's while every Claude account is spent (Codex takes that work,
- * on no Claude model's window).
+ * The work held on a pool: its own newest held start, or a pool's whose held
+ * work this one takes while every account of it is spent (the host's
+ * `Defaults.spill`, `spillsFrom`), on no model's window of that pool.
  */
 const heldWork = (state: ResetsState, view: PoolView, pools: ReadonlyArray<PoolView>, now: number): HeldWork | undefined => {
   const own = waiting(state, view.id, now, view.accounts)
   if (own !== undefined) return { wait: own, ...(own.model === undefined ? {} : { model: own.model }) }
-  if (view.provider !== "codex") return undefined
-  const claude = pools
-    .filter((other) => other.provider === "claude" && allSpent(other.accounts, now))
+  const spilled = spillsFrom(PROVIDERS, DEFAULTS, view.provider)
+  if (spilled.length === 0) return undefined
+  const spilledWork = pools
+    .filter((other) => spilled.includes(other.provider) && allSpent(other.accounts, now))
     .flatMap((other) => Option.toArray(Option.fromUndefinedOr(waiting(state, other.id, now, other.accounts))))[0]
-  return claude === undefined ? undefined : { wait: claude }
+  return spilledWork === undefined ? undefined : { wait: spilledWork }
 }
 
 
@@ -1133,7 +1141,7 @@ const restoredOf = (give: Giveback) => give.from - give.to
 
 /**
  * What a give-back surely restores: all of an emptied window; of the week a
- * Fable reset gives back, the part its model's week is known to have taken,
+ * give-back reset returns, the part its model's week is known to have taken,
  * as the endpoint reports it, else the low end of the limit tally's fit.
  * Never the allowance share alone (the most the model may take, not what it
  * took) and never an unread part.
@@ -1180,8 +1188,8 @@ const weighed = (estimated: ReadonlyArray<Giveback>, held: boolean): ReadonlyArr
  * only while that window's period has had no claim (`expiringKey`). For a
  * start held for lack of quota (`held`), a reset that surely relieves a
  * window holding the start is judged on that window instead (`sureRestored`):
- * a Fable reset on an account whose shared week holds it is judged on the
- * week it gives back, not on Fable's own week, which holds nothing.
+ * a give-back reset on an account whose shared week holds it is judged on the
+ * week it gives back, not on its own week, which holds nothing.
  */
 const candidatesOf = (
   state: ResetsState,
@@ -1229,7 +1237,7 @@ const candidatesOf = (
         frees: blocking.every((held) => !stillBlocks(held.name, gives.find((give) => give.window === held.name)?.to ?? held.utilization)),
         weekUsed: week?.utilization ?? 0,
         weekResetAt: Option.fromUndefinedOr(week?.resetAt),
-        preservesWeekly: view.provider === "claude",
+        preservesWeekly: keepsDeadline(view.provider),
       }
       // The owner reads what it is estimated to give back, with the estimate's range.
       return [{ option, account, credit, key: generation, gives: estimated, reopened }]
@@ -1314,10 +1322,10 @@ const poolDue = (
 const inHand = (credit: ResetCredit, now: number) =>
   credit.count > 0 && credit.paused !== true && (credit.expiresAt === undefined || credit.expiresAt > now) && (credit.usable || credit.requiresLimit === true)
 
-/** The share of a spent week a credit gives back: all of it for a Codex credit or a grant that clears the weekly window, a model's part for a Fable reset. */
-const spareOf = (provider: ResetProvider, account: AccountStatus, credit: ResetCredit, ratios: Readonly<Record<string, Ratio>>): number => {
-  if (provider === "codex") return TARGET_WEEK
-  const cleared = (credit.clears ?? []).map((name) => CLAUDE_WINDOWS[name] ?? name)
+/** The share of a spent week a credit gives back: all of it for a policy that clears all or a credit that clears the weekly window, a model's part for a give-back reset. */
+const spareOf = (provider: ResetKey, account: AccountStatus, credit: ResetCredit, ratios: Readonly<Record<string, Ratio>>): number => {
+  if (clearsAll(provider)) return TARGET_WEEK
+  const cleared = clearedNames(provider, credit.clears ?? [])
   if (cleared.includes("7d")) return TARGET_WEEK
   if (credit.givesBack !== true) return 0
   const scoped = (account.reading?.windows ?? []).filter((window) => cleared.includes(window.name) && window.name.startsWith("7d:"))
@@ -1332,7 +1340,7 @@ const TARGET_WEEK = 0.99
 
 /** Each reset in hand on an account (a credit's every count) that gives back some of a spent week: its spare and its expiry. */
 export const sparesOf = (
-  provider: ResetProvider,
+  provider: ResetKey,
   account: AccountStatus,
   now: number,
   ratios: Readonly<Record<string, Ratio>> = {},
@@ -1419,7 +1427,7 @@ export const recoveryIn = (claim: Claim, windows: ReadonlyArray<QuotaWindow>, at
   claim.outcome === "reset" && at > claim.at && at <= claim.at + OBSERVE_MS && recovered(claim, Option.some(windows))
 
 /**
- * Each account's line (pace.ts `PacePlan`). Fresh, approved Anthropic stock
+ * Each account's line (pace.ts `PacePlan`). Fresh, approved stock a policy keeps
  * accelerates existing quota toward exhaustion and credit expiry; it never
  * bypasses a hard quota. Once a reset was claimed this
  * week and its own readings observed the week lower after it
@@ -1432,7 +1440,7 @@ export const recoveryIn = (claim: Claim, windows: ReadonlyArray<QuotaWindow>, at
  * until a reading shows the week past them (`PacePlan.rebase.spent`).
  */
 export const pacePlans = (
-  provider: ResetProvider,
+  provider: ResetKey,
   accounts: ReadonlyArray<AccountStatus>,
   claims: ReadonlyArray<Claim>,
   now: number,
@@ -1464,12 +1472,12 @@ export const pacePlans = (
  * The share of the shared week a claim of `credit` gives back to every model
  * when the pace has run the week to its stop: all of it for a grant that
  * empties the weekly window (effectOf), none for one that gives back a
- * model's part (a Fable reset: it returns only what Fable spent, so pacing
- * other models on it spends into a hole the reset does not clear), nor for one
- * that leaves the week as it is.
+ * model's part (a give-back reset: it returns only what its own model spent,
+ * so pacing other models on it spends into a hole the reset does not clear),
+ * nor for one that leaves the week as it is.
  */
-const pacedSpareOf = (credit: ResetCredit): number =>
-  Match.value(credit.givesBack !== true && Option.exists(Option.fromUndefinedOr(credit.clears), (clears) => clears.some((name) => Option.getOrElse(Option.fromUndefinedOr(CLAUDE_WINDOWS[name]), () => name) === "7d"))).pipe(
+const pacedSpareOf = (provider: ResetKey, credit: ResetCredit): number =>
+  Match.value(credit.givesBack !== true && clearedNames(provider, credit.clears ?? []).includes("7d")).pipe(
     Match.when(true, () => TARGET_WEEK),
     Match.orElse(() => 0),
   )
@@ -1483,7 +1491,7 @@ const pacedSpareOf = (credit: ResetCredit): number =>
  * deadline).
  */
 const plannedCapacity = (
-  provider: ResetProvider,
+  provider: ResetKey,
   account: AccountStatus,
   claims: ReadonlyArray<Claim>,
   // The reset records, tries not sent among them: given for the planned-capacity follow-up, read by no rule yet.
@@ -1495,7 +1503,7 @@ const plannedCapacity = (
   const read = Option.fromUndefinedOr(readAt(account))
   const last = Math.max(...Arr.filterMap(claims, (claim) => Result.liftPredicate(claim.at, () => claim.provider === provider && claim.credentialID === account.credentialID, () => false)), Number.NEGATIVE_INFINITY)
   const guarded = Option.exists(Option.flatMap(Option.fromUndefinedOr(weekly(account)), (week) => Option.fromUndefinedOr(week.resetAt)), (resetAt) => resetAt - now <= NATURAL_MS)
-  if (!approved || provider !== "claude" || guarded || Option.isNone(reading) || !Option.exists(read, (at) => at <= now && now - at < FRESH_MS && at > last)) return Option.none()
+  if (!approved || !keepsDeadline(provider) || guarded || Option.isNone(reading) || !Option.exists(read, (at) => at <= now && now - at < FRESH_MS && at > last)) return Option.none()
   const observed = new Set(Arr.filterMap(claims, (claim) => Result.liftPredicate(claim.requestID, () => claim.provider === provider && claim.credentialID === account.credentialID && (claim.outcome === "reset" || claim.outcome === "already-redeemed"), () => false)))
   const fields = reading.value
   const fresh = { ...account, reading: { ...fields, windows: fields.windows.filter((window) => {
@@ -1507,7 +1515,7 @@ const plannedCapacity = (
   if (Option.isNone(Option.fromUndefinedOr(weekly(fresh)))) return Option.none()
   const stock = sparesOf(provider, fresh, now)
     .filter(({ credit }) => !claimRequestIDs(provider, account, credit, now).some((id) => observed.has(id)))
-    .map((item) => ({ ...item, spare: pacedSpareOf(item.credit) }))
+    .map((item) => ({ ...item, spare: pacedSpareOf(provider, item.credit) }))
     .filter(({ spare }) => spare > 0)
   const extra = stock.reduce((sum, item) => sum + item.spare, 0)
   if (extra <= 0) return Option.none()
@@ -1619,8 +1627,8 @@ const allows = (grant: Pick<PushGrant, "kinds" | "accounts">, view: PoolView, ac
 /**
  * The resets a push may spend on an account for a start of `model`: of a kind
  * and an account it allows, that give back at least MIN_RESTORE of a window
- * and leave no window holding the start. A Fable reset only when the model's
- * own week is what holds it: Fable's share comes back, nothing else. With
+ * and leave no window holding the start. A give-back reset only when the
+ * model's own week is what holds it: its share comes back, nothing else. With
  * `held` false (a plan), an account no window holds yet counts what each
  * reset would give back once spent: every usable reset of the kinds allowed.
  */
@@ -1635,12 +1643,12 @@ export const pushOptions = (
   if (weekAbsent(account)) return []
   const blocking = blockingOf(account, now, model)
   if (held && blocking.length === 0) return []
-  const fableOut = blocking.some((window) => scopeOf(window.name) !== undefined)
+  const giveBackOut = blocking.some((window) => scopeOf(window.name) !== undefined)
   const weekResetAt = weekly(account)?.resetAt
   return usableCredits(account, now).flatMap((credit) => {
     const kind = kindOf(view.provider, credit)
     if (!allows(grant, view, account, kind)) return []
-    if (kind === "fable" && held && !fableOut) return []
+    if (Option.contains(givesBackKind(view.provider), kind) && held && !giveBackOut) return []
     const gives = effectOf(view.provider, account, credit, view.ratios)
     const given = new Map(gives.map((give) => [give.window, give]))
     if (held && blocking.some((window) => stillBlocks(window.name, given.get(window.name)?.to ?? window.utilization))) return []
@@ -1877,8 +1885,8 @@ const settleUnsent = (state: ResetsState, command: SettleUnsent, now: number): R
     },
   })
 
-/** A kind as a notice names it: the 5-hour reset as the usage wording does, `5h`. */
-const NOTICE_KIND: Readonly<Record<ResetKind, string>> = { ...KIND_LABEL, session: "5h reset" }
+/** A kind as a notice names it: the policy's `notice` (the 5-hour reset's as the usage wording does it), else its label. */
+const noticeKind = (kind: string) => noticeOf(kind)
 
 const leftText = (reset: Pick<Reset, "left" | "nextExpires">) =>
   Option.match(Option.fromUndefinedOr(reset.left), {
@@ -1900,7 +1908,7 @@ const leftText = (reset: Pick<Reset, "left" | "nextExpires">) =>
  * next expires 2026-11-18 12:00Z.`
  */
 export const toldText = (reset: Pick<Reset, "kind" | "label" | "buys" | "reason" | "left" | "nextExpires">): string =>
-  `Claimed the ${Option.match(Option.fromUndefinedOr(reset.kind), { onNone: () => "reset", onSome: (kind) => NOTICE_KIND[kind] })} on ${reset.label}` +
+  `Claimed the ${Option.match(Option.fromUndefinedOr(reset.kind), { onNone: () => "reset", onSome: (kind) => noticeKind(kind) })} on ${reset.label}` +
   `${Option.match(Option.fromUndefinedOr(reset.buys), { onNone: () => "", onSome: (buys) => `: ${buys}` })}` +
   `${Option.match(Option.fromUndefinedOr(reset.reason), { onNone: () => "", onSome: (reason) => ` (${reason})` })}.${leftText(reset)}`
 
@@ -1933,7 +1941,7 @@ export const staleReason = (view: PoolView, account: AccountStatus, reset: Pick<
     (account.reading?.windows ?? []).some((window) => scopeOf(window.name) !== undefined && window.utilization >= 1)
   if (reset.why === "held" && !holding) return "no window holds the account any more"
   // A grant that does not say what it clears is judged by the hold it was claimed for.
-  if (reset.provider === "claude" && credit.clears === undefined)
+  if (Option.exists(policyFor(reset.provider), (policy) => policy.clears === "named") && credit.clears === undefined)
     return spentUntil(account, now) === undefined ? "no spent window holds the account any more" : undefined
   const restores = effectOf(view.provider, account, credit, view.ratios).some((give) => give.from - give.to >= floor)
   return restores ? undefined : "it would give nothing back now"
