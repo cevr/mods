@@ -35,6 +35,12 @@ export const USAGE_URL = "https://opencode.ai/inference/go/v1/usage"
 /** A held reading younger than this answers `reading` without asking the endpoint again: the read interval while agents run. */
 export const FRESH_MS = 60_000
 
+/**
+ * How long a caller waits for a read before it is answered as unread: under the pace's own bound (8 s), so a start
+ * asking on a hanging meter is held, not failed open. The read goes on, and its end is kept for every path.
+ */
+export const ANSWER_WAIT_MS = 4_000
+
 /** A failed read answers every path for this long before the endpoint is asked again. */
 export const RECHECK_MS = 60_000
 
@@ -242,7 +248,15 @@ export const make = (options: Options) =>
           // It leaves the in-flight map before it answers, so a caller after the answer reads afresh.
           const settle = (result: Result.Result<QuotaReading, UnreadAnswer>) =>
             Effect.sync(() => { if (inflight.get(credentialID) === done) inflight.delete(credentialID) }).pipe(Effect.andThen(Deferred.succeed(done, result)))
+          // A failed read is kept for every path until its recheck, though no caller waited for its end.
+          const kept = (read: Result.Result<QuotaReading, UnreadAnswer>) =>
+            Effect.flatMap(Clock.currentTimeMillis, (at) => Effect.sync(() => {
+              if (Result.isFailure(read))
+                failed.set(credentialID, { unread: read.failure, recheckAt: at + Math.max(RECHECK_MS, Option.getOrElse(Option.fromUndefinedOr(read.failure.retryAfterMs), () => 0)) })
+              return read
+            }))
           yield* Effect.forkDetach(fetchUsage(credentialID).pipe(
+            Effect.flatMap(kept),
             Effect.flatMap(settle),
             Effect.onInterrupt(() => settle(Result.fail(unreadAnswer("unknown")))),
           ))
@@ -258,13 +272,9 @@ export const make = (options: Options) =>
         if (Option.isSome(fresh)) return Result.succeed(fresh.value)
         const cached = Option.filter(Option.fromUndefinedOr(failed.get(credentialID)), (failure) => now < failure.recheckAt)
         if (Option.isSome(cached)) return Result.fail(cached.value.unread)
-        const read = yield* shared(credentialID)
-        if (Result.isFailure(read)) {
-          const at = yield* Clock.currentTimeMillis
-          const wait = Math.max(RECHECK_MS, Option.getOrElse(Option.fromUndefinedOr(read.failure.retryAfterMs), () => 0))
-          failed.set(credentialID, { unread: read.failure, recheckAt: at + wait })
-        }
-        return read
+        const waited = yield* shared(credentialID).pipe(Effect.timeoutOption(ANSWER_WAIT_MS))
+        if (Option.isNone(waited)) return Result.fail(unreadAnswer("network"))
+        return waited.value
       })
 
     /**
@@ -279,7 +289,11 @@ export const make = (options: Options) =>
         const now = yield* Clock.currentTimeMillis
         const standing = Option.filter(Option.fromUndefinedOr(good.get(credentialID)), (reading) => now - reading.at < STANDS_MS)
         if (Option.isSome(standing)) return { reading: standing.value }
-        const recheckAt = Option.getOrElse(Option.map(Option.fromUndefinedOr(failed.get(credentialID)), (failure) => failure.recheckAt), () => now + RECHECK_MS)
+        // The failed read's recheck; while a read goes on past it, that read's end.
+        const recheckAt = Option.getOrElse(
+          Option.filter(Option.map(Option.fromUndefinedOr(failed.get(credentialID)), (failure) => failure.recheckAt), (at) => at > now),
+          () => now + USAGE_TIMEOUT_MS,
+        )
         const holding: QuotaReading = { at: now, windows: [], status: "rejected", refusal: { kind: "rate-limit", until: recheckAt } }
         return { reading: holding }
       })

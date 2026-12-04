@@ -92,7 +92,8 @@ const allReported = (server: Server, parent: string, ids: ReadonlyArray<string>,
 const tagsOf = (prefix: string, n: number) => Arr.range(1, n).map((i) => `${prefix}_${String(i).padStart(2, "0")}`)
 const noKey = (logs: string, texts: ReadonlyArray<string>): Check =>
   [!logs.includes(SYNTHETIC_KEY) && texts.every((text) => !text.includes(SYNTHETIC_KEY)), "the key is in no log line and no status text"]
-const held = (row: Row) => /Latched|Held/u.test(col(row, 2))
+/** A start held or latched: its phase, or, when the cell's bound cut the call, the tool's own answer. */
+const held = (row: Row) => /Latched|Held|"status":"latched"/u.test(row.join(" "))
 const isSession = (row: Row) => col(row, 1).startsWith("ses_")
 
 export const goMeters: Scenario = {

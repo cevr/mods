@@ -1,7 +1,7 @@
 // The OpenCode Go quota source: the usage endpoint's three meters read as the pool's 5h, 7d and 1mo windows, a
 // limited meter refuses the key until its reset, one read in flight answers every caller, a held reading answers for
 // a minute, and the key reaches nothing but the request's bearer.
-import { Array as Arr, Effect, Fiber, Logger, Option, Schema, Stream } from "effect"
+import { Array as Arr, Clock, Effect, Fiber, Logger, Option, Schema, Stream } from "effect"
 import { HttpClient, HttpClientResponse } from "effect/http"
 import { TestClock } from "effect/testing"
 import { test } from "bun:test"
@@ -157,7 +157,9 @@ describe("the OpenCode Go quota source", () => {
       yield* TestClock.adjust(STANDS_MS)
       const holding = yield* read
       expect(holding.reading?.refusal?.kind).toBe("rate-limit")
-      expect(holding.reading?.refusal?.until).toBe((yield* go.unreadable)[0].recheckAt)
+      // Held until the recheck: the failed read's, or, while a hanging read goes on, its end.
+      expect(holding.reading?.refusal?.until).toBeLessThanOrEqual((yield* go.unreadable)[0].recheckAt)
+      expect(holding.reading?.refusal?.until).toBeGreaterThan(yield* Clock.currentTimeMillis)
       expect(fake.reads).toHaveLength(3)
       fake.meter.mode = "ok"
       yield* TestClock.adjust(RECHECK_MS)
