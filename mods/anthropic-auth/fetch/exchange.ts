@@ -6,7 +6,7 @@ import { type Clock, Duration, Effect, Option, Result, Schema } from "effect"
 import type { RequestKind } from "@dotfiles/opencode-pool/accounts"
 import { HANDOFF_HEADER, HOLD_STORE_RETRY_MS, Handoff, HandoffHeld, type HandoffInput, rememberSentPlacement } from "@dotfiles/opencode-pool/handoff"
 import { RequestHeld, requestHeldMessage, storeHeld } from "@dotfiles/opencode-pool/pace"
-import { HOLD_WAIT_MIN_MS, stepIDOf, waitsInHook } from "@dotfiles/opencode-pool/refuse"
+import { HOLD_WAIT_MIN_MS, notWaitedLine, stepIDOf, waitsFor, waitsInHook } from "@dotfiles/opencode-pool/refuse"
 export { POOL_STATUS as HANDOFF_PROTOCOL } from "@dotfiles/opencode-pool/status"
 import type { Endpoint } from "../endpoint.ts"
 import type { Auth } from "../model.ts"
@@ -121,6 +121,7 @@ export const pooledRequest = (
   if (!event.request.headers.has(HANDOFF_HEADER)) return onRequest(originalExchange)(event)
   return Effect.gen(function* () {
     const original = event.request
+    const since = originalExchange.clock.currentTimeMillisUnsafe()
     const headers = new Headers(original.headers)
     headers.delete(HANDOFF_HEADER)
     const unavailable = (): HeldAnswer => {
@@ -130,7 +131,8 @@ export const pooledRequest = (
     }
     // A held answer. A primary request with a Step is held on it: the host routes it again when the hold ends, and the
     // pool answers afresh then. A compaction or a generation has no Step: it waits out the hold here and asks the pool
-    // again, placed afresh (`waitsInHook`). Any other (a title, a host with no Step) fails on the pool's words.
+    // again, placed afresh (`waitsInHook`; a compaction only briefly, `waitsFor`). Any other (a title, a host with no
+    // Step) fails on the pool's words.
     const held = Effect.fn("pooledRequest.held")(function* (answer: HeldAnswer) {
       const now = originalExchange.clock.currentTimeMillisUnsafe()
       const until = Option.getOrElse(Option.fromUndefinedOr(answer.retryAt), () => now + HOLD_STORE_RETRY_MS)
@@ -139,6 +141,10 @@ export const pooledRequest = (
         return true
       }
       if (!waitsInHook(event.kind)) return yield* new HandoffHeld({ message: answer.message })
+      if (!waitsFor(event.kind, since, until)) {
+        yield* Effect.logWarning(notWaitedLine(event.sessionID, until, answer.message))
+        return yield* new HandoffHeld({ message: answer.message })
+      }
       yield* Effect.sleep(Duration.millis(Math.max(until - now, HOLD_WAIT_MIN_MS)))
       headers.delete(CREDENTIAL_HEADER)
       return false
