@@ -75,6 +75,21 @@ describe("orchestrate pool status rows", () => {
     ])
   })
 
+  test("a provider whose data names its own sign-in says that step, not the host's auth login", () => {
+    const pools = decodePools({ agy: { accounts: [], untrackedRoutes: { antigravity: "not-tracked-no-pool-login" } } })
+    const providers = [
+      { id: "antigravity", integrations: ["antigravity"], signIn: { prefix: "agy" } },
+      { id: "chatgpt", integrations: ["openai"] },
+    ]
+    expect(poolStatusRows(pools, Option.none(), providers)).toEqual([
+      "antigravity · not tracked: no key or login is signed in for it on this host, so starts on it run unpaced. To track it, sign in: bun cmd/pool/signin.ts agy:<label>",
+    ])
+    const openai = decodePools({ openai: { accounts: [], untrackedRoutes: { openai: "not-tracked-no-pool-login" } } })
+    expect(poolStatusRows(openai, Option.none(), providers)).toEqual([
+      "openai · not tracked: no key or login is signed in for it on this host, so starts on it run unpaced. To track it, sign in: opencode auth login",
+    ])
+  })
+
   test("returns no rows when neither pools nor antigravity answered", () => {
     expect(poolStatusRows(Option.none(), Option.none())).toEqual([])
     expect(poolStatusRows(decodePools({}), decodeAntigravity({ lines: [] }))).toEqual([])

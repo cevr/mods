@@ -72,17 +72,35 @@ const accountLines = (pools: PoolSnapshot): ReadonlyArray<string> =>
     }),
   )
 
-/** Why a route is not tracked, in words: the pool's one reason (no login on this host), else its reason as given. */
-const untrackedWhy = (reason: string) =>
+/**
+ * What of a pool provider's data says how a login of it is signed in (the pool's provider/domain.ts `Provider`): its id,
+ * the integrations its routes go by, and its own sign-in when it has one (the owner's `bun cmd/pool/signin.ts`, its
+ * labels under `prefix:` when it names one).
+ */
+export interface SignInData {
+  readonly id: string
+  readonly integrations: ReadonlyArray<string>
+  readonly signIn?: { readonly prefix?: string }
+}
+
+/** The step that signs a login of `route` in on this host: its provider's own sign-in from its data, else the host's. */
+const signInStep = (route: string, providers: ReadonlyArray<SignInData>) =>
+  Option.match(Option.flatMap(Arr.findFirst(providers, (provider) => provider.id === route || provider.integrations.includes(route)), (provider) => Option.fromUndefinedOr(provider.signIn)), {
+    onNone: () => "opencode auth login",
+    onSome: (signIn) => `bun cmd/pool/signin.ts ${Option.match(Option.fromUndefinedOr(signIn.prefix), { onNone: () => "", onSome: (prefix) => `${prefix}:` })}<label>`,
+  })
+
+/** Why a route is not tracked, in words: the pool's one reason (no login on this host), with its sign-in step, else its reason as given. */
+const untrackedWhy = (route: string, reason: string, providers: ReadonlyArray<SignInData>) =>
   Match.value(reason).pipe(
-    Match.when("not-tracked-no-pool-login", () => "no key or login is signed in for it on this host, so starts on it run unpaced. To track it, sign in: opencode auth login"),
+    Match.when("not-tracked-no-pool-login", () => `no key or login is signed in for it on this host, so starts on it run unpaced. To track it, sign in: ${signInStep(route, providers)}`),
     Match.orElse(() => `${reason}, so starts on it run unpaced`),
   )
 
 /** One line per provider a pool paces that no login here tracks. */
-const untrackedLines = (pools: PoolSnapshot): ReadonlyArray<string> =>
+const untrackedLines = (pools: PoolSnapshot, providers: ReadonlyArray<SignInData>): ReadonlyArray<string> =>
   Object.values(pools).flatMap((entry) =>
-    Object.entries(Option.getOrElse(Option.fromUndefinedOr(entry.untrackedRoutes), () => ({}))).map(([providerID, reason]) => `${providerID} · not tracked: ${untrackedWhy(reason)}`))
+    Object.entries(Option.getOrElse(Option.fromUndefinedOr(entry.untrackedRoutes), () => ({}))).map(([providerID, reason]) => `${providerID} · not tracked: ${untrackedWhy(providerID, reason, providers)}`))
 
 /**
  * Pool quota rows for `orchestrate status` and `orchestrate land`:
@@ -92,8 +110,10 @@ const untrackedLines = (pools: PoolSnapshot): ReadonlyArray<string> =>
 export const poolStatusRows = (
   pools: Option.Option<PoolSnapshot>,
   antigravity: Option.Option<AntigravitySnapshot>,
+  /** The pool's providers (its catalog's `PROVIDERS`), whose data names each one's sign-in step. */
+  providers: ReadonlyArray<SignInData> = [],
 ): ReadonlyArray<string> => {
-  const accounts = Option.match(pools, { onNone: () => Arr.empty<string>(), onSome: (snap) => [...accountLines(snap), ...untrackedLines(snap)] })
+  const accounts = Option.match(pools, { onNone: () => Arr.empty<string>(), onSome: (snap) => [...accountLines(snap), ...untrackedLines(snap, providers)] })
   const agy = Option.match(antigravity, { onNone: () => Arr.empty<string>(), onSome: (snap) => snap.lines })
   return [...accounts, ...agy]
 }

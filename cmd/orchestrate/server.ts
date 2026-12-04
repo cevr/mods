@@ -139,6 +139,7 @@ import type { ChildProcessSpawner } from "effect/process"
 import { DIGEST, DigestLog } from "@dotfiles/opencode-digest/event"
 import * as Relay from "@dotfiles/opencode-digest/relay"
 import { POOL_STATUS } from "@dotfiles/opencode-pool/status"
+import { PROVIDERS } from "@dotfiles/opencode-pool/provider/catalog"
 import * as Digest from "./digest.ts"
 import { QUESTIONS } from "@dotfiles/opencode-questions/question"
 import { QUEUE } from "@dotfiles/opencode-queue/queue"
@@ -1096,7 +1097,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never>(
           ],
           { concurrency: 2 },
         )
-        return PoolStatus.poolStatusRows(pools, agy)
+        return PoolStatus.poolStatusRows(pools, agy, PROVIDERS)
       })
 
       // A ledger that does not answer is said once a session for each cause, in its status (ledger-notice.ts); its writes
