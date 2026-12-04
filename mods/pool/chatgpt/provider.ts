@@ -8,7 +8,7 @@
 import { Effect, Layer, Match, Option, Queue, Stream } from "effect"
 import type { QuotaReading } from "../quota.ts"
 import { retryAfterMs } from "../quota.ts"
-import { type Answer, type Account, AccountId, type Limit } from "../provider/domain.ts"
+import { type Answer, type Account, AccountId, type Limit, type Usage } from "../provider/domain.ts"
 import { usageOf, poolLayer } from "../provider/adapt.ts"
 import { type Observed, PoolProvider } from "../provider/service.ts"
 import type { Logins, Quota } from "../service.ts"
@@ -49,9 +49,10 @@ const readingOf = (answer: Answer, now: number): Option.Option<QuotaReading> =>
 
 /**
  * A provider's Layer with its observer over it: an answer the pool shows it
- * that carries a usage comes out of `observed` for its account, and its account
- * is no longer held for a sign-in; an answer that carries none is nothing. The
- * sign-in mark is kept here, from the usages it asks and the ones it observes.
+ * that carries a usage comes out of `observed` for its account; an answer that
+ * carries none is nothing. The sign-in mark is kept here, from the usages it
+ * asks and the ones it observes: an account is held for a sign-in while its
+ * newest usage's limit is a sign-in (or its read was refused as signed out).
  */
 const observedLayer = (base: Layer.Layer<PoolProvider, never, Logins | Quota>): Layer.Layer<PoolProvider, never, Logins | Quota> =>
   Layer.provide(
@@ -61,17 +62,24 @@ const observedLayer = (base: Layer.Layer<PoolProvider, never, Logins | Quota>): 
         const inner = yield* PoolProvider
         const carried = yield* Queue.unbounded<Observed>()
         const held = new Set<AccountId>()
+        /** Mark or clear an account from what a usage of it says: held exactly when its limit is a sign-in. */
+        const note = (account: AccountId, usage: Usage): void => {
+          if (Option.exists(Option.fromUndefinedOr(usage.limit), (limit) => limit.kind === "signin")) held.add(account)
+          else held.delete(account)
+        }
         const observe = (seen: { readonly answer: Answer; readonly account: Option.Option<AccountId>; readonly now: number }) =>
           Option.match(seen.account, {
             onNone: () => Effect.void,
             onSome: (account) =>
               Option.match(readingOf(seen.answer, seen.now), {
                 onNone: () => Effect.void,
-                onSome: (reading) =>
-                  Effect.andThen(
-                    Effect.sync(() => void held.delete(account)),
-                    Queue.offer(carried, { account, usage: usageOf(reading) }),
-                  ),
+                onSome: (reading) => {
+                  const usage = usageOf(reading)
+                  return Effect.andThen(
+                    Effect.sync(() => note(account, usage)),
+                    Queue.offer(carried, { account, usage }),
+                  )
+                },
               }),
           })
         return PoolProvider.of({
@@ -85,14 +93,14 @@ const observedLayer = (base: Layer.Layer<PoolProvider, never, Logins | Quota>): 
             ),
           usage: (account) =>
             inner.usage(account).pipe(
-              Effect.tap(() => Effect.sync(() => void held.delete(account))),
+              Effect.tap((usage) => Effect.sync(() => note(account, usage))),
               Effect.tapError((error) =>
                 Effect.sync(() => {
                   if (error.cause === "signed-out") held.add(account)
                 }),
               ),
             ),
-          observed: Stream.merge(inner.observed, Stream.fromQueue(carried)),
+          observed: Stream.tap(Stream.merge(inner.observed, Stream.fromQueue(carried)), (seen) => Effect.sync(() => note(seen.account, seen.usage))),
           limitOf: inner.limitOf,
           claim: inner.claim,
           gate: inner.gate,

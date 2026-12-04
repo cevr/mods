@@ -30,6 +30,8 @@ const minutesOf = (key: WindowKey): Option.Option<number> => {
 interface Held {
   windows: ReadonlyArray<ProbeWindow>
   refused: boolean
+  /** The meter holds the login for a sign-in: its later reads answer from the record, refused for one (usage.ts `holdSignIn`). */
+  held?: boolean
   readonly credits: Set<string>
 }
 
@@ -43,7 +45,9 @@ interface World {
 
 /** A metered account's reading: its windows, and the reset credits the endpoint listed. */
 const readingOf = (held: Held, now: number): QuotaReading => {
-  const reading: QuotaReading = { at: now, windows: held.windows.map((window) => ({ name: window.key, utilization: window.used, resetAt: window.resetsAt })) }
+  const windows = held.windows.map((window) => ({ name: window.key, utilization: window.used, resetAt: window.resetsAt }))
+  if (held.held === true) return { at: now, windows, refusal: { kind: "signin", until: now + HOUR } }
+  const reading: QuotaReading = { at: now, windows }
   if (held.credits.size === 0) return reading
   return { ...reading, resets: { available: held.credits.size, credits: [...held.credits].map((id) => ({ id, count: 1, usable: true })) } }
 }
@@ -82,6 +86,8 @@ interface Slot {
 interface Probe extends ObserveProbe {
   /** Give the account these reset credits to list and redeem. */
   readonly grant: (account: AccountId, credits: ReadonlyArray<string>) => Effect.Effect<void>
+  /** The meter holds the account for a sign-in (or, `false`, lets it go): its reads answer a reading refused for one. */
+  readonly hold: (account: AccountId, held: boolean) => Effect.Effect<void>
 }
 
 const probe = (): Probe => {
@@ -143,6 +149,10 @@ const probe = (): Probe => {
     mend: Effect.sync(() => {
       made.failing = false
     }),
+    hold: (account, held) =>
+      Effect.sync(() => {
+        for (const entry of Option.toArray(Option.fromUndefinedOr(made.accounts.get(account)))) entry.held = held
+      }),
     grant: (account, credits) =>
       Effect.sync(() => {
         for (const entry of Option.toArray(Option.fromUndefinedOr(made.accounts.get(account)))) for (const credit of credits) entry.credits.add(credit)
@@ -195,6 +205,20 @@ describe("ChatGPT's own observer and reset credits", () => {
         expect(observed.account).toBe(A)
         expect(observed.usage.windows.map((window) => [String(windowKey(window)), window.used])).toEqual([["5h", 0.05]])
         expect(printed(observed.usage).includes(framed.secret)).toBe(false)
+      })))
+
+  const holding = probe()
+  it.effect.layer(holding.layer)("a usage the meter answers refused for a sign-in marks its account, and a usage that is not clears it", () =>
+    PoolProvider.use((provider) =>
+      Effect.gen(function* () {
+        const signIn = Effect.map(provider.accounts(true), (listed) => listed.find((account) => account.id === A)?.signIn === true)
+        yield* holding.signIn(A, scripted(provider.provider))
+        yield* holding.hold(A, true)
+        expect((yield* provider.usage(A)).limit?.kind).toBe("signin")
+        expect(yield* signIn).toBe(true)
+        yield* holding.hold(A, false)
+        yield* provider.usage(A)
+        expect(yield* signIn).toBe(false)
       })))
 
   const credited = probe()
