@@ -15,7 +15,7 @@ const { seeded } = simulationRunner("cmd/pool/pool-go.sim.test.ts")
 const decode = Schema.decodeUnknownSync(Pace)
 /** A held send's state; none when the pool holds nothing for the session. */
 const decodeHeld = Schema.decodeUnknownSync(Schema.Struct({ state: Schema.optionalKey(Schema.String) }))
-const decodePlan = Schema.decodeUnknownSync(Schema.Struct({ text: Schema.String }))
+const decodePlan = Schema.decodeUnknownSync(Schema.Struct({ text: Schema.String, ok: Schema.optionalKey(Schema.Boolean) }))
 /** A value as JSON text, to look for the key in it. */
 const printed = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))
 /** When a held launch asks again; an admitted one never does. */
@@ -134,6 +134,32 @@ seeded("thirty starts their own pace holds at the rolling limit wake one by one 
     expect(admitted.every((each) => each.at >= reopen - 100)).toBe(true)
   }))
 
+seeded("an unreadable meter lets starts go on a reading under ten minutes old, then holds them until a good read, never erring", ({ seed, expect }) =>
+  Effect.gen(function* () {
+    const { backend, world, startPace, launch } = yield* goWorld(seed)
+    backend.accounts.set(KEY, { rolling: Go.meter(10, World.START + 5 * HOUR), weekly: Go.meter(10, World.START + 4 * DAY), monthly: Go.meter(5, World.START + 25 * DAY) })
+    /** A start as orchestrate makes it: its pace, then its launch when the pace admits it. */
+    const start = () => Effect.flatMap(startPace(), (paced) => Match.value(paced).pipe(Match.when({ ok: true }, () => launch()), Match.orElse((held) => Effect.succeed(held))))
+    expect((yield* start()).ok).toBe(true)
+    backend.meter.mode = "500"
+    yield* world.advance(5 * MINUTE)
+    expect((yield* start()).ok).toBe(true)
+    const readsAt5 = backend.reads.length
+    yield* world.advance(6 * MINUTE)
+    const held = yield* start()
+    expect(held.ok).toBe(false)
+    expect(backend.reads.length - readsAt5).toBeLessThanOrEqual(2)
+    // Held to the recheck, then held again while the meter still cannot be read.
+    const recheck = Option.getOrThrow(retryOf(held))
+    expect(recheck - world.now()).toBeLessThanOrEqual(2 * MINUTE)
+    yield* world.advance(recheck - world.now())
+    const still = yield* start()
+    expect(still.ok).toBe(false)
+    backend.meter.mode = "ok"
+    yield* world.advance(Option.getOrThrow(retryOf(still)) - world.now())
+    expect((yield* start()).ok).toBe(true)
+  }))
+
 seeded("random readings, launches, refusals and clock moves: no launch while a window is limited or at its hold line, none woken early, nothing errors", ({ seed, expect }) =>
   Effect.gen(function* () {
     const { backend, world, launch, refuse } = yield* goWorld(seed)
@@ -193,5 +219,28 @@ seeded("the pool's status, its push plan and its log show OpenCode Go's three me
     expect(plan.text).toContain("Pool opencode-go: 5h 99%")
     expect(plan.text).toContain("It has no resets to claim: a push lifts only its weekly spend-evenly line there")
     const alerts = yield* world.rpc(POOL, "alerts", {})
-    expect(printed([status, plan, alerts, world.logs()])).not.toContain(KEY)
+    // With no push active, its status names the pool with its meters, each with its reset.
+    const idle = decodePlan(yield* world.rpc(POOL, "push", { action: "status" }))
+    expect(idle.text).toContain("No push is active")
+    expect(idle.text).toMatch(/Pool opencode-go: 5h 99%[^·]*, reset .* · 7d 10%[^·]*, reset .* · 1mo 5%[^·]*, reset /u)
+    // Resets asked on OpenCode Go alone are refused with its no-resets sentence; a push without resets starts.
+    const goOnly = decodePlan(yield* world.rpc(POOL, "push", { action: "start", goal: "go resets", hours: 1, resets: 2, accounts: ["opencode-go"] }))
+    expect(goOnly).toMatchObject({ ok: false })
+    expect(goOnly.text).toContain("It has no resets to claim")
+    expect(goOnly.text).toContain("Nothing started")
+    const plain = decodePlan(yield* world.rpc(POOL, "push", { action: "start", goal: "go work", hours: 1 }))
+    expect(plain).toMatchObject({ ok: true })
+    expect(printed([status, plan, alerts, idle, goOnly, plain, world.logs()])).not.toContain(KEY)
+  }))
+
+seeded("a meter that cannot be read says so in the pool's status: the cause, the last good reading's age and the recheck", ({ seed, expect }) =>
+  Effect.gen(function* () {
+    const { backend, world, launch } = yield* goWorld(seed)
+    yield* launch()
+    backend.meter.mode = "junk"
+    yield* world.advance(2 * MINUTE)
+    yield* launch()
+    const status = printed(yield* world.rpc(POOL, "status", {}))
+    expect(status).toContain("meter cannot be read (the usage answer did not read): the last good reading, 2 min old, decides starts until it is 10 min old; rechecks ")
+    expect(status).not.toContain(KEY)
   }))
