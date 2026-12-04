@@ -1255,7 +1255,11 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
    * `failed` says it failed.
    */
   const request = (session: Session, kind: Kind, extra = "") =>
-    attempt(session, kind, extra).pipe(
+    Match.value(kind).pipe(
+      // The fork's compaction sends its request again under the session's retry policy (compaction.ts `deliver`).
+      Match.when("compaction", () => retried(session, kind, extra)),
+      Match.orElse(() => attempt(session, kind, extra)),
+    ).pipe(
       Effect.map(({ outcome, startedAt }) => ({ reply: Result.getOrElse(outcome, (): Reply => ({ items: [] })), startedAt, failed: Result.isFailure(outcome) })),
       Effect.catchDefect((defect) => {
         if (!(defect instanceof HookDied)) return Effect.die(defect)
@@ -1265,24 +1269,26 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
     )
 
   /**
-   * A primary request and its retries: each failure goes to the `retry` hook with the policy's decision
-   * (sim/http.ts), and a retry waits its gap and asks again, the `model.request` hook running again.
+   * A request and its retries (a primary's, a compaction's): each failure goes to the `retry` hook with the policy's
+   * decision (sim/http.ts), and a retry waits its gap and asks again, the `model.request` hook running again. Only a
+   * primary's retry is published (the fork's runner `wait`); a compaction's waits unannounced (compaction.ts `deliver`).
    */
-  const primary = (session: Session) =>
+  const retried = (session: Session, kind: Kind, extra = "") =>
     Effect.gen(function* () {
       for (let retries = 0; ; retries += 1) {
-        const { outcome, startedAt } = yield* attempt(session, "primary", "", retries + 1)
-        if (Result.isSuccess(outcome)) return Result.succeed({ reply: outcome.success, startedAt })
+        const { outcome, startedAt } = yield* attempt(session, kind, extra, retries + 1)
+        if (Result.isSuccess(outcome)) return { outcome, startedAt }
         const failure = outcome.failure
         const recheck = Option.fromUndefinedOr(failure.heldUntil)
         if (Option.isSome(recheck)) {
           const at = Math.max(runtime.now() + 1_000, recheck.value)
+          // A Step's hold: only a primary has one.
           yield* publish({ type: "session.retry.scheduled", data: { sessionID: session.id, attempt: retries + 2, at } })
           yield* Effect.sleep(at - runtime.now())
           continue
         }
         const gap = Http.gapOf(runtime, retries, failure)
-        if (Option.isNone(gap)) return Result.fail(failure)
+        if (Option.isNone(gap)) return { outcome, startedAt }
         const event: RetryInput = {
           sessionID: session.id,
           agent: requestAgent(session),
@@ -1297,13 +1303,17 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
         yield* runHooks("retry", session, event, { attempt: event.attempt })
         const decision = event.decision
         record("retry-decision", { sessionID: session.id, ...decision })
-        if (!decision.retry) return Result.fail(failure)
+        if (!decision.retry) return { outcome, startedAt }
         let delay = gap.value
         if (Number.isFinite(decision.delay) && decision.delay >= 0) delay = Math.ceil(decision.delay)
-        yield* publish({ type: "session.retry.scheduled", data: { sessionID: session.id, attempt: event.attempt, at: runtime.now() + delay } })
+        if (kind === "primary") yield* publish({ type: "session.retry.scheduled", data: { sessionID: session.id, attempt: event.attempt, at: runtime.now() + delay } })
         yield* Effect.sleep(delay)
       }
     })
+
+  /** A primary request and its retries (`retried`): its reply, or the last failure. */
+  const primary = (session: Session) =>
+    Effect.map(retried(session, "primary"), ({ outcome, startedAt }) => Result.map(outcome, (reply) => ({ reply, startedAt })))
 
   /** A background shell: it runs on its own; its end steers a notice into the session, which wakes it. */
   const background = (session: Session, command: string) => {
