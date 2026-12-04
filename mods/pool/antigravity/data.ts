@@ -10,10 +10,13 @@ const WEEK = rolling(10_080)
 
 const GROUPS = ["gemini", "claude-gpt"]
 
+/** Its id, spelled here once: the catalog keys its wire tables by it. */
+export const ID = "antigravity" as const
+
 export const PROVIDER: Provider = {
-  id: ProviderId.make("antigravity"),
+  id: ProviderId.make(ID),
   name: "Antigravity",
-  integrations: ["antigravity"],
+  integrations: [ID],
   login: "app",
   windows: GROUPS.flatMap((group) => [keyOf(FIVE_HOURS, Option.some(group)), keyOf(WEEK, Option.some(group))]),
   resets: false,
