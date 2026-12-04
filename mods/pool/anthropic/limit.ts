@@ -33,6 +33,33 @@ export const refusalScope = (status: number, header: (name: string) => Option.Op
   return Match.value(room).pipe(Match.when(true, (): RefusalScope => "model"), Match.orElse((): RefusalScope => "account"))
 }
 
+/** A response's header by name, none when it carried none. */
+export type HeaderOf = (name: string) => Option.Option<string>
+
+/** When the ends a Claude refusal names fall, in epoch ms, each when the headers name one. */
+export interface Until {
+  /** The claimed window's reset, else the overall one. */
+  readonly reset: Option.Option<number>
+  /** The `retry-after` deadline. */
+  readonly retryAfter: Option.Option<number>
+}
+
+/**
+ * When a Claude response's refusal ends, read from its headers once for both
+ * readers (the pool's `limitOf` and the auth plugin's `refusalOf`): the
+ * account's rejected window's reset (else the overall one), and its
+ * `retry-after` as a deadline.
+ */
+export const untilOf = (header: HeaderOf, now: number): Until => {
+  const claimed = Option.flatMap(header(`${UNIFIED}representative-claim`), (claim) => Option.fromUndefinedOr(ACCOUNT_CLAIMS.get(claim)))
+  const reset = Option.orElse(
+    Option.flatMap(claimed, (window) => epochSeconds(header(`${UNIFIED}${window}-reset`))),
+    () => epochSeconds(header(`${UNIFIED}reset`)),
+  )
+  const retryAfter = Option.map(retryAfterMs(header("retry-after"), now), (ms) => now + ms)
+  return { reset, retryAfter }
+}
+
 /**
  * What a Claude answer says of a limit, as the auth plugin and the pool read it
  * today: a 401 is the login's sign-in; a 429 that rejects the account on its own
@@ -44,22 +71,17 @@ export const limitOf = (answer: Answer, now: number): Option.Option<Limit> => {
   if (answer._tag !== "Http") return Option.none()
   if (answer.status === 401) return Option.some({ kind: "unauthorized", scope: "account" })
   if (answer.status !== 429) return Option.none()
-  const wait = Option.map(retryAfterMs(answer.header("retry-after"), now), (ms) => now + ms)
+  const ends = untilOf(answer.header, now)
   if (refusalScope(429, answer.header) === "model")
     return Option.some({
       kind: "rate-limit",
       scope: "model",
       ...Option.match(answer.model, { onNone: () => ({}), onSome: (model) => ({ model }) }),
-      ...Option.match(wait, { onNone: () => ({}), onSome: (until) => ({ until }) }),
+      ...Option.match(ends.retryAfter, { onNone: () => ({}), onSome: (until) => ({ until }) }),
     })
-  const claimed = Option.flatMap(answer.header(`${UNIFIED}representative-claim`), (claim) => Option.fromUndefinedOr(ACCOUNT_CLAIMS.get(claim)))
-  const reset = Option.orElse(
-    Option.flatMap(claimed, (window) => epochSeconds(answer.header(`${UNIFIED}${window}-reset`))),
-    () => epochSeconds(answer.header(`${UNIFIED}reset`)),
-  )
   return Option.some({
     kind: "usage-limit",
     scope: "account",
-    ...Option.match(Option.orElse(reset, () => wait), { onNone: () => ({}), onSome: (until) => ({ until }) }),
+    ...Option.match(Option.orElse(ends.reset, () => ends.retryAfter), { onNone: () => ({}), onSome: (until) => ({ until }) }),
   })
 }
