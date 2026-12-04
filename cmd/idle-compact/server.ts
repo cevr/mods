@@ -172,6 +172,15 @@ export const make = (externals: (ctx: Plugin.Context, options: Options) => Layer
       // another login compacts first when that is worth it, ahead of the input (the fork's inbox runs a steered
       // compaction before the prompts that wait).
       yield* ctx.session.hook("experimental.wake", (event) => compactor.waking(event.sessionID))
+      // A request the host would send again after a failure: the summary of a compaction asked for ahead of a move goes
+      // again at once (on a login the pool does not hold for the model) or is given up, never left to wait on a hold.
+      yield* ctx.session.hook("retry", (event) =>
+        compactor.summaryRefused(event.sessionID).pipe(
+          Effect.map(Option.map((again) => {
+            event.decision = again ? { retry: true, delay: 0 } : { retry: false }
+          })),
+        ),
+      )
       yield* ctx.session.hook("experimental.idle", (event) =>
         compactor.background(
           event.sessionID,

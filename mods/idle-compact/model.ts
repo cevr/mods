@@ -72,6 +72,13 @@ export class IdleCompactor extends Context.Service<
      * before the request and routes the Step again. At most once per Step.
      */
     readonly resolving: (sessionID: string, stepID: string, route: Route) => Effect.Effect<boolean>
+    /**
+     * The host would send a request of the session again after a failure (`retry`): while the summary of a compaction
+     * asked for ahead of a move is out, it is decided again on the pool's quote now, never left to wait on a hold of
+     * the login it was decided for. Some(true): send it again at once (the pool places it on a login not held for the
+     * model); some(false): give the compaction up, so the turn moves uncompacted; none: the host's retry stands.
+     */
+    readonly summaryRefused: (sessionID: string) => Effect.Effect<Option.Option<boolean>>
     /** An execution of the session ended: decide, and set the timer. */
     readonly settled: (sessionID: string) => Effect.Effect<void>
     /** The session is gone. */
@@ -96,6 +103,19 @@ interface Watch {
   route: Option.Option<Route>
   /** The last runner Step it asked to compact first: never twice in one. */
   compactedStep: Option.Option<string>
+  /**
+   * The compaction it asked for ahead of a move, from the decision until the session's next model request or settle:
+   * a refusal of its summary request is decided again (`summaryRefused`), once on the new login at most.
+   */
+  summary: Option.Option<Summary>
+}
+
+/** A compaction asked for ahead of a move, while its summary request is out. */
+interface Summary {
+  readonly route: Route
+  readonly trigger: "wake" | "step"
+  /** It already went again on the new login after a refusal: a second refusal gives it up. */
+  readonly again: boolean
 }
 
 /** Where a session's request goes: the pool's question about it, less the session. */
@@ -137,7 +157,7 @@ export const layer = (policy: Policy) =>
       const watch = (sessionID: string): Watch => {
         const found = watches.get(sessionID)
         if (found !== undefined) return found
-        const made: Watch = { generation: 0, timer: undefined, startedAt: undefined, jobs: [], route: Option.none(), compactedStep: Option.none() }
+        const made: Watch = { generation: 0, timer: undefined, startedAt: undefined, jobs: [], route: Option.none(), compactedStep: Option.none(), summary: Option.none() }
         watches.set(sessionID, made)
         return made
       }
@@ -325,6 +345,7 @@ export const layer = (policy: Policy) =>
           Compact: ({ on, threshold, bill }) =>
             Effect.gen(function* () {
               for (const key of Option.toArray(compactedKey(sessionID, facts))) compacted.add(key)
+              watch(sessionID).summary = Option.some({ route, trigger, again: false })
               yield* Effect.logInfo("idle-compact: compacting before the pool moves the session to another login").pipe(
                 Effect.annotateLogs({ ...seen, summaryOn: on, threshold, ...priced(bill) }),
               )
@@ -355,6 +376,63 @@ export const layer = (policy: Policy) =>
         const compact = yield* beforeMoving(sessionID, route, "step")
         if (compact) state.compactedStep = Option.some(stepID)
         return compact
+      })
+
+      /**
+       * The summary request of a compaction asked for ahead of a move failed and the host would send it again: decided
+       * again on the pool's quote now, so it never waits on a hold of the login it was decided for. Some(true): it goes
+       * again at once (the pool places it on a login not held for the model, the new one); some(false): it is given up
+       * and the turn moves uncompacted, as a failed compaction leaves it; none: the old login still serves, or no
+       * summary of this session is out, and the host's retry stands. One line says which, at info.
+       */
+      const summaryRefused = Effect.fn("IdleCompactor.summaryRefused")(function* (sessionID: string) {
+        const state = watches.get(sessionID)
+        const out = Option.flatMap(Option.fromUndefinedOr(state), (found) => found.summary)
+        if (state === undefined || Option.isNone(out)) return Option.none<boolean>()
+        const { route, trigger, again } = out.value
+        const seen = { sessionID, trigger: `move at ${trigger}` }
+        const giveUp = (reason: string, fields: Record<string, unknown> = {}) =>
+          Effect.logInfo("idle-compact: the summary before a move was refused: given up, the turn moves uncompacted").pipe(
+            Effect.annotateLogs({ ...seen, ...fields, reason }),
+            Effect.andThen(Effect.sync(() => void (state.summary = Option.none()))),
+            Effect.as(Option.some(false)),
+          )
+        // Refused on the new login too: no third login is tried.
+        if (again) return yield* giveUp("refused-again")
+        const move = yield* moves.quote({ sessionID, ...route })
+        if (Option.isNone(move)) return yield* giveUp("no-move")
+        const read = yield* Effect.result(sessions.facts(sessionID))
+        if (read._tag === "Failure") return yield* giveUp("unreadable", { error: read.failure.message })
+        // Its cache counts as compacted since the decision; the summary is decided again on the move as it is now.
+        const facts = { ...merge(sessionID, state, read.success), compacted: read.success.compacted }
+        const quoted = {
+          ...seen,
+          from: move.value.from,
+          to: move.value.to,
+          tokens: Option.match(facts.last, { onNone: () => 0, onSome: (last) => last.prompt }),
+          // The login the summary would read the prompt on now: the old one while the quote says it still serves.
+          summaryOn: Match.value(move.value.fromServes).pipe(Match.when(true, () => "old"), Match.orElse(() => "new")),
+        }
+        return yield* MoveDecision.$match(beforeMove(facts, move.value, policy), {
+          Stay: ({ reason, bill }) => giveUp(reason, { ...quoted, ...priced(bill) }),
+          Compact: ({ on, bill }) =>
+            Match.value(on).pipe(
+              // The old login still serves: no hold to wait on; the host's retry stands.
+              Match.when("old", () =>
+                Effect.logInfo("idle-compact: the summary before a move failed: it goes again on the old login, which still serves").pipe(
+                  Effect.annotateLogs({ ...quoted, ...priced(bill) }),
+                  Effect.as(Option.none<boolean>()),
+                ),
+              ),
+              Match.orElse(() =>
+                Effect.logInfo("idle-compact: the summary before a move was refused: it goes again at once on the new login").pipe(
+                  Effect.annotateLogs({ ...quoted, ...priced(bill) }),
+                  Effect.andThen(Effect.sync(() => void (state.summary = Option.some({ ...out.value, again: true })))),
+                  Effect.as(Option.some(true)),
+                ),
+              ),
+            ),
+        })
       })
 
       const schedule = (sessionID: string, state: Watch, delay: number) =>
@@ -389,6 +467,8 @@ export const layer = (policy: Policy) =>
             const state = watch(sessionID)
             state.startedAt = yield* Clock.currentTimeMillis
             state.route = Option.some(route)
+            // The request after a compaction for a move: its summary is no longer out.
+            state.summary = Option.none()
             yield* wake(sessionID)
           }),
         refreshed: (sessionID) =>
@@ -402,8 +482,13 @@ export const layer = (policy: Policy) =>
         woke: wake,
         waking,
         resolving,
+        summaryRefused,
         background: (sessionID, jobs) => Effect.sync(() => void (watch(sessionID).jobs = jobs)),
-        settled: (sessionID) => decide(sessionID, "settled"),
+        settled: (sessionID) =>
+          Effect.suspend(() => {
+            watch(sessionID).summary = Option.none()
+            return decide(sessionID, "settled")
+          }),
         forget: drop,
         resume: (trigger) =>
           Effect.gen(function* () {
