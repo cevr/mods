@@ -265,32 +265,32 @@ export const layer = (config: Config) =>
 
 
 
-      const batchOfFindings = (path: string): string => {
-        if (path.endsWith("-findings.md")) return `${path.slice(0, -"-findings.md".length)}.md`
-        return path
-      }
-
       /** The units a verifier's `changes` hand-back sends back to `implement`, read from its findings table, else its batch file, else a single-unit line. */
       const changesTargets = Effect.fnUntraced(function* (
-        said: { readonly unit: string; readonly round: number; readonly verdict: string },
+        said: { readonly unit: string; readonly verdict: string },
+        words: string,
         report: Option.Option<string>,
       ): Effect.fn.Return<ReadonlyArray<{ readonly unit: string; readonly round: number }>> {
         const findingsText = yield* Option.match(report, { onNone: () => Effect.succeedNone, onSome: runFiles.read })
         const rows = Option.getOrElse(Option.map(findingsText, findingsRowsOf), () => [])
         if (rows.length > 0) return rows.filter((row) => row.verdict === "changes").map((row) => ({ unit: row.unit, round: row.round }))
         if (said.verdict !== "changes") return []
-        const batchPath = Option.filter(report, (path) => path.endsWith("-findings.md")).pipe(Option.map(batchOfFindings))
+        const batchPath = Option.filter(report, (path) => path.endsWith("-findings.md")).pipe(Option.map((path) => path.replace(/-findings\.md$/, ".md")))
         const batchText = yield* Option.match(batchPath, { onNone: () => Effect.succeedNone, onSome: runFiles.read })
         const listed = Option.getOrElse(Option.map(batchText, batchUnitsOf), () => [])
         if (listed.length > 0) return listed
         if (said.unit.startsWith("batch-")) return []
-        return [{ unit: said.unit, round: said.round }]
+        const round = Option.getOrElse(
+          Option.flatMap(Option.fromNullishOr(/^[`*\s]*\w+ [a-z0-9][a-z0-9._-]* r(\d+)/i.exec(words.trimStart())), (match) => Option.map(Arr.get(match, 1), Number)),
+          () => 1,
+        )
+        return [{ unit: said.unit, round }]
       })
 
       /** Applies a verifier's hand-back: `changes` moves each unit back to `implement` at the next round; `accepted` leaves it at `verify`. */
       const verifierHandBack = Effect.fnUntraced(function* (
         sessionID: string,
-        said: { readonly unit: string; readonly round: number; readonly verdict: string; readonly file: string | undefined },
+        said: { readonly unit: string; readonly verdict: string; readonly file: string | undefined },
         words: string,
         directories: ReadonlyArray<string | undefined>,
       ) {
@@ -301,13 +301,13 @@ export const layer = (config: Config) =>
         const fileName = Option.getOrElse(Option.flatMap(report, (path) => Arr.last(path.split("/"))), () => "findings")
         const runDirs = Option.match(report, { onNone: () => [], onSome: runDirsOfFindings })
         // The verdict on each unit of its batch, as a verify receipt at the head the batch file lists.
-        const batchFile = Option.map(Option.filter(report, (path) => path.endsWith("-findings.md")), batchOfFindings)
+        const batchFile = Option.map(Option.filter(report, (path) => path.endsWith("-findings.md")), (path) => path.replace(/-findings\.md$/, ".md"))
         const batchText = yield* Option.match(batchFile, { onNone: () => Effect.succeedNone, onSome: runFiles.read })
         const findingsText = yield* Option.match(report, { onNone: () => Effect.succeedNone, onSome: runFiles.read })
         yield* Effect.forEach(Option.toArray(Option.all({ file: batchFile, text: batchText })), ({ file, text }) =>
           ledger.write(verdictWrites(where, file, text, Option.getOrElse(findingsText, () => ""), said.verdict)),
         )
-        const targets = yield* changesTargets(said, report)
+        const targets = yield* changesTargets(said, words, report)
         for (const each of targets) {
           const named = [...unitDirsIn(said.file, each.unit), ...runDirs.map((dir) => `${dir}/${each.unit}`)]
           yield* move({ unit: each.unit, to: "implement", round: each.round + 1, note: `${fileName} changes` }, named, directories)

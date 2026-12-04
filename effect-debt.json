@@ -640,7 +640,7 @@
     "mods/orchestrate/tool-call.test.ts": {"effect/noEffectRunInTests":1,"effect/noNullish":8,"effect/noPromiseChainsInTests":39,"effect/noUnknownParameters":1},
     "mods/orchestrate/tool-call.ts": {"effect/noConditionalEmptyObjectSpread":10,"effect/noNullish":28,"effect/noRuntimeTypeof":2,"effect/noTernary":17,"effect/preferMatchTagsExhaustive":2},
     "mods/orchestrate/unit-log.test.ts": {"effect/noNullish":5},
-    "mods/orchestrate/unit-log.ts": {"effect/noNullish":23,"effect/noTernary":6},
+    "mods/orchestrate/unit-log.ts": {"effect/noNullish":29,"effect/noTernary":6},
     "mods/pool/account-pool.test.ts": {"effect/noConditionalEmptyObjectSpread":2,"effect/noEffectRunInTests":6,"effect/noPromiseChainsInTests":36,"effect/noTernary":2},
     "mods/pool/account-pool.ts": {"effect/noConditionalEmptyObjectSpread":7,"effect/noKnownValueWidening":1,"effect/noNullish":15,"effect/noTernary":14,"effect/preferMatchTagsExhaustive":1},
     "mods/pool/accounts.test.ts": {"effect/noConditionalEmptyObjectSpread":2,"effect/noNullish":10,"effect/noTernary":2},

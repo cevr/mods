@@ -18,43 +18,8 @@ const PHASE_OF: Readonly<Record<Transition["to"], Option.Option<Phase>>> = {
   merged: Option.none(),
 }
 
-const trimTrailingSlashes = (path: string): string => {
-  let end = path.length
-  while (end > 0 && path.charAt(end - 1) === "/") end -= 1
-  return path.slice(0, end)
-}
-
-const isWs = (ch: string): boolean => ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f" || ch === "\v"
-
-const isWordChar = (ch: string): boolean =>
-  (ch >= "0" && ch <= "9") || (ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z") || ch === "_"
-
-const isAcceptanceLawHeading = (line: string): boolean => {
-  const trimmed = line.trim()
-  if (!trimmed.startsWith("##")) return false
-  let at = 2
-  while (at < trimmed.length && isWs(trimmed.charAt(at))) at += 1
-  if (at === 2) return false
-  const rest = trimmed.slice(at).toLowerCase()
-  const label = "acceptance law"
-  if (!rest.startsWith(label)) return false
-  return !isWordChar(rest.charAt(label.length))
-}
-
-const isH1OrH2 = (line: string): boolean => {
-  if (!line.startsWith("#")) return false
-  let hashes = 1
-  if (line.charAt(1) === "#") hashes = 2
-  return isWs(line.charAt(hashes))
-}
-
-const stripMdExt = (name: string): string => {
-  if (name.endsWith(".md")) return name.slice(0, -3)
-  return name
-}
-
-const lastSegment = (path: string): string => trimTrailingSlashes(path).split("/").at(-1) ?? ""
-const parentOf = (path: string): string => trimTrailingSlashes(path).split("/").slice(0, -1).join("/")
+const lastSegment = (path: string): string => path.replace(/\/+$/, "").split("/").at(-1) ?? ""
+const parentOf = (path: string): string => path.replace(/\/+$/, "").split("/").slice(0, -1).join("/")
 
 /** The run a unit dir is in: its parent's name (`<run dir>/<unit>`). */
 export const runOfUnitDir = (unitDir: string): string => lastSegment(parentOf(unitDir))
@@ -62,10 +27,10 @@ export const runOfUnitDir = (unitDir: string): string => lastSegment(parentOf(un
 /** The law a spec states: the first line of its `## Acceptance law` section, when it has one that says something. */
 export const lawOf = (spec: string): Option.Option<string> => {
   const lines = spec.split("\n")
-  const start = lines.findIndex(isAcceptanceLawHeading)
+  const start = lines.findIndex((line) => /^##\s+acceptance law\b/i.test(line.trim()))
   if (start < 0) return Option.none()
   const rest = lines.slice(start + 1)
-  const end = Option.getOrElse(Option.liftPredicate(rest.findIndex(isH1OrH2), (at) => at >= 0), () => rest.length)
+  const end = Option.getOrElse(Option.liftPredicate(rest.findIndex((line) => /^#{1,2}\s/.test(line)), (at) => at >= 0), () => rest.length)
   const body = rest.slice(0, end).flatMap((line) => Option.toArray(Option.liftPredicate(line.trim(), (text) => text !== "")))
   return Option.liftPredicate(body.join(" ").slice(0, 500), (text) => text !== "")
 }
@@ -90,7 +55,7 @@ export const runOfBatchFile = (batchFile: string): string => {
  */
 export const verdictWrites = (where: Where, batchFile: string, batchText: string, findingsText: string, said: string): ReadonlyArray<LedgerWrite> => {
   const run = runOfBatchFile(batchFile)
-  const batch = stripMdExt(lastSegment(batchFile))
+  const batch = lastSegment(batchFile).replace(/\.md$/, "")
   const rows = findingsRowsOf(findingsText)
   return batchUnitsOf(batchText).flatMap((entry) => {
     const key = { repo: where.repo, run, unit: entry.unit }

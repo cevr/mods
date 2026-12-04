@@ -22,7 +22,7 @@ export interface Listed {
 const LANDS_READ = 50
 
 /** A unit state that waits on the unit's lane: an owner, or something blocking it. */
-const isUnitWaiting = (state: string): boolean => state.startsWith("waiting") || state.startsWith("blocked")
+const WAITS = /^(waiting|blocked)/
 /** A queue item that waits: on the owner or on something else. */
 const QUEUE_WAITS = /^(waiting|needs-you)/
 
@@ -39,7 +39,7 @@ const waitedOn = (lane: Lane, runs: ReadonlyArray<Run>, listed: Listed, held: He
     Option.map(
       Arr.findFirst(
         runs.flatMap((run) => run.units),
-        (unit) => isUnitWaiting(unit.state) && lanesOf(unit.unit, [lane], listed.workrift).length > 0,
+        (unit) => WAITS.test(unit.state) && lanesOf(unit.unit, [lane], listed.workrift).length > 0,
       ),
       (unit) => `unit ${unit.unit} is ${unit.state}`,
     ),

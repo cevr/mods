@@ -9,7 +9,6 @@ import {
   findingsVerdictOf,
   holdsVerdict,
   isBatchPlace,
-  isRoundFindingsName,
   newestRound,
   newestVerified,
   requestHeadOf,
@@ -68,7 +67,7 @@ const verdictsIn = (files: Files, runDirs: ReadonlyArray<string>, unit: string):
   const fromUnit = runDirs.flatMap((runDir) => {
     const dir = `${under(runDir)}${unit}`
     return namesIn(files, dir)
-      .filter(isRoundFindingsName)
+      .filter((name) => /^round-\d+-findings\.md$/.test(name))
       .flatMap((name) => {
         const path = `${under(dir)}${name}`
         return Option.toArray(

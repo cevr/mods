@@ -10,7 +10,6 @@ import {
   findingsVerdictOf,
   holdsVerdict,
   isBatchPlace,
-  isRoundFindingsName,
   newestRound,
   newestVerified,
   requestHeadOf,
@@ -87,7 +86,7 @@ const batchVerdictsOf = Effect.fn("RunFiles.batchVerdictsOf")(function* (batch: 
 const unitFindingsVerdictsIn = Effect.fn("RunFiles.unitFindingsVerdictsIn")(function* (runDir: string, unit: string) {
   const dir = at(runDir, unit)
   const names = yield* namesIn(dir)
-  const findingsNames = names.filter(isRoundFindingsName)
+  const findingsNames = names.filter((name) => /^round-\d+-findings\.md$/.test(name))
   return (
     yield* Effect.forEach(
       findingsNames,

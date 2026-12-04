@@ -61,19 +61,9 @@ export interface Run {
 /** The unit a step's description names: the first word after the role (described.ts's `rest`). */
 export const unitOf = (rest: string): string | undefined => rest.trim().split(/\s+/)[0] || undefined
 
-const isWordChar = (ch: string): boolean =>
-  (ch >= "0" && ch <= "9") || (ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z") || ch === "_"
-
 /** Whether a run table's unit row shows an accepted verdict (`accepted` or `pass`). */
-const isAcceptedVerdict = (verdict: string): boolean => {
-  const lower = verdict.trim().toLowerCase()
-  if (lower.startsWith("accepted")) return !isWordChar(lower.charAt("accepted".length))
-  if (lower.startsWith("pass")) return !isWordChar(lower.charAt("pass".length))
-  return false
-}
-
 const isAcceptedUnit = (unit: RunUnit, accepted: ReadonlySet<string>): boolean =>
-  accepted.has(unit.unit) || Option.exists(Option.fromUndefinedOr(unit.verdict), isAcceptedVerdict)
+  accepted.has(unit.unit) || Option.exists(Option.fromUndefinedOr(unit.verdict), (v) => /^(?:accepted|pass)\b/i.test(v.trim()))
 
 /** What the root's runs hold for it: unstarted `implement`/`verify` units, and accepted units awaiting `land`. */
 export interface RootUnits {

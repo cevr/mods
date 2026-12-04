@@ -154,23 +154,11 @@ export type Memory = Ref.Ref<State>
 /** A ledger's memory, empty. */
 export const empty = (): Memory => Ref.makeUnsafe(EMPTY)
 
-const stripSubsecondZ = (iso: string): string => {
-  if (!iso.endsWith("Z")) return iso
-  const dot = iso.lastIndexOf(".")
-  if (dot < 0 || dot === iso.length - 2) return iso
-  const frac = iso.slice(dot + 1, -1)
-  for (let i = 0; i < frac.length; i += 1) {
-    const ch = frac.charAt(i)
-    if (ch < "0" || ch > "9") return iso
-  }
-  return `${iso.slice(0, dot)}Z`
-}
-
 /** The store over `state`: every write applied to it, every read from it. */
 const storeOn = (state: Memory) => {
   const write = Effect.fn("MemoryLedgerStore.write")(function* (writes: ReadonlyArray<LedgerWrite>) {
     for (const each of writes) {
-      const now = stripSubsecondZ(DateTime.formatIso(DateTime.makeUnsafe(yield* Clock.currentTimeMillis)))
+      const now = DateTime.formatIso(DateTime.makeUnsafe(yield* Clock.currentTimeMillis)).replace(/\.\d+Z$/, "Z")
       const outcome = yield* Ref.modify(state, (was): readonly [Option.Option<Refusal>, State] => {
         const next = once(was, each, now)
         if ("refused" in next) return [Option.some(next.refused), was]
