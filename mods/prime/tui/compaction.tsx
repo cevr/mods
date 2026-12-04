@@ -4,6 +4,7 @@
 // row; a failure or cancel in the warning tone. At All (Ctrl+O)
 // it is everything the host draws today: a rule with its label and usage,
 // then the summary or the error (compaction.ts).
+import { Option } from "effect"
 import { createMemo, For, Match, Show, Switch, type Accessor } from "solid-js"
 import { compactionAt, compactionBlock, compactionLine } from "../compaction.ts"
 import type { Detail } from "../detail.ts"
@@ -70,7 +71,7 @@ function Block(props: { host: Host; block: ReturnType<typeof compactionBlock>; e
       </box>
       <Show when={props.block.body}>
         <box paddingTop={1} paddingLeft={3}>
-          <Prose host={props.host} content={props.block.body} streaming={props.block.running} emphasis={props.emphasis} />
+          <Prose host={props.host} content={props.block.body} streaming={props.block.running} emphasis={props.emphasis} links={Option.none()} />
         </box>
       </Show>
     </box>
