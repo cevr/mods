@@ -1121,7 +1121,7 @@ export const layer = (config: Config) =>
           if (Option.isNone(where) || Object.hasOwn(config.resets ?? {}, id) || placedPools.has(id)) continue
           const state = yield* SynchronizedRef.get(where.value.pool)
           views.push({
-            id, credentials: state.credentials,
+            id, credentials: state.credentials, signIn: signInOf(id),
             accounts: state.credentials.map((credentialID) => (state.readings[credentialID]?.windows ?? []).map(({ name, utilization, resetAt }) =>
               Option.match(Option.fromUndefinedOr(resetAt), { onNone: () => ({ name, utilization }), onSome: (at) => ({ name, utilization, resetAt: at }) }))),
           })

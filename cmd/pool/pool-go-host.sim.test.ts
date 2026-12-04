@@ -4,6 +4,7 @@
 // opencode.ai). The Go pool is a pool like any other: its status shows its three windows, each with its reset. And
 // where no pool paces a provider a session runs on, the push status says so in words rather than list nothing.
 import { Effect, Match, Option, Schema } from "effect"
+import { decodePools, poolStatusRows } from "../../mods/orchestrate/pool-status.ts"
 import { poolEntry } from "../../scripts/daily.ts"
 import * as Go from "../../sim/go.ts"
 import type { Login } from "../../sim/host.ts"
@@ -96,5 +97,13 @@ seeded("on an installed host with no Go key, a start on OpenCode Go runs unpaced
     expect(pace).toMatchObject({ ok: true, measured: false, tracking: "not-tracked-no-pool-login" })
     const launch = yield* world.rpc(POOL, "reserveLaunch", { ...MODEL, model: MODEL.id, sessionID: "parent", launchID: "no-key" })
     expect(launch).toMatchObject({ ok: true, tracking: "not-tracked-no-pool-login" })
-    expect(yield* world.rpc(POOL, "status", {})).toMatchObject({ "opencode-go": { accounts: [], untrackedRoutes: { "opencode-go": "not-tracked-no-pool-login" } } })
+    const status = yield* world.rpc(POOL, "status", {})
+    expect(status).toMatchObject({ "opencode-go": { accounts: [], untrackedRoutes: { "opencode-go": "not-tracked-no-pool-login" } } })
+    // Both statuses say it in words: not tracked, why, that starts run unpaced, and how to sign in; never "unread".
+    const push = decodeText(yield* world.rpc(POOL, "push", { action: "status" })).text
+    expect(push).toContain("Pool opencode-go is not tracked: no OpenCode Go key or login is signed in on this host, so starts on it run unpaced. To track it, sign in: opencode auth login.")
+    expect(push).not.toContain("unread")
+    expect(poolStatusRows(decodePools(status), Option.none())).toContain(
+      "opencode-go · not tracked: no key or login is signed in for it on this host, so starts on it run unpaced. To track it, sign in: opencode auth login",
+    )
   }))

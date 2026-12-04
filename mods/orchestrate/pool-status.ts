@@ -19,7 +19,10 @@ const AccountRow = Schema.Struct({
 })
 type AccountRow = typeof AccountRow.Type
 
-export const PoolSnapshot = Schema.Record(Schema.String, Schema.Struct({ accounts: Schema.Array(AccountRow) }))
+/** A pool's routes no login on this host tracks, by provider id, each with the pool's reason. */
+const UntrackedRoutes = Schema.Record(Schema.String, Schema.String)
+
+export const PoolSnapshot = Schema.Record(Schema.String, Schema.Struct({ accounts: Schema.Array(AccountRow), untrackedRoutes: Schema.optionalKey(UntrackedRoutes) }))
 export type PoolSnapshot = typeof PoolSnapshot.Type
 
 export const AntigravitySnapshot = Schema.Struct({ lines: Schema.Array(Schema.String) })
@@ -69,6 +72,18 @@ const accountLines = (pools: PoolSnapshot): ReadonlyArray<string> =>
     }),
   )
 
+/** Why a route is not tracked, in words: the pool's one reason (no login on this host), else its reason as given. */
+const untrackedWhy = (reason: string) =>
+  Match.value(reason).pipe(
+    Match.when("not-tracked-no-pool-login", () => "no key or login is signed in for it on this host, so starts on it run unpaced. To track it, sign in: opencode auth login"),
+    Match.orElse(() => `${reason}, so starts on it run unpaced`),
+  )
+
+/** One line per provider a pool paces that no login here tracks. */
+const untrackedLines = (pools: PoolSnapshot): ReadonlyArray<string> =>
+  Object.values(pools).flatMap((entry) =>
+    Object.entries(Option.getOrElse(Option.fromUndefinedOr(entry.untrackedRoutes), () => ({}))).map(([providerID, reason]) => `${providerID} · not tracked: ${untrackedWhy(reason)}`))
+
 /**
  * Pool quota rows for `orchestrate status` and `orchestrate land`:
  * Claude (`anthropic`), OpenAI (`openai`) and Antigravity per group.
@@ -78,7 +93,7 @@ export const poolStatusRows = (
   pools: Option.Option<PoolSnapshot>,
   antigravity: Option.Option<AntigravitySnapshot>,
 ): ReadonlyArray<string> => {
-  const accounts = Option.match(pools, { onNone: () => Arr.empty<string>(), onSome: accountLines })
+  const accounts = Option.match(pools, { onNone: () => Arr.empty<string>(), onSome: (snap) => [...accountLines(snap), ...untrackedLines(snap)] })
   const agy = Option.match(antigravity, { onNone: () => Arr.empty<string>(), onSome: (snap) => snap.lines })
   return [...accounts, ...agy]
 }

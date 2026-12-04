@@ -37,11 +37,14 @@ export type UnreadAnswer = typeof UnreadAnswer.Type
 /** Whose sign-in a pool's logins are: Claude's (a placed pool), Codex's (a ChatGPT pool the pool only paces) or OpenCode Go's (its key). */
 export type SignInProvider = "Claude" | "Codex" | "OpenCode Go"
 
+/** The command that signs a login in (or renews one) on a host. */
+export const SIGN_IN_COMMAND = "opencode auth login"
+
 /**
  * What a dead sign-in asks of the owner, on `host`: the provider, the host and the command that renews it, never a
  * credential id. The one line a held request, a latched start and the log all say.
  */
-export const renewLine = (provider: SignInProvider, host: string) => `the ${provider} sign-in on ${host} must be renewed: opencode auth login`
+export const renewLine = (provider: SignInProvider, host: string) => `the ${provider} sign-in on ${host} must be renewed: ${SIGN_IN_COMMAND}`
 
 /** A usage read that came back with no reading (`UnreadAnswer`). */
 export const UsageUnread = Schema.TaggedStruct("UsageUnread", UnreadAnswer.fields)

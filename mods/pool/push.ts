@@ -29,7 +29,7 @@ import { Effect, Match, Option, Schema } from "effect"
 import type { Decider } from "@dotfiles/decider/decider"
 import { formatNotificationTime } from "@dotfiles/decider/notification-time"
 import { toolInput } from "@dotfiles/decider/tool-input"
-import { accountWindow, ResetKind } from "./quota.ts"
+import { accountWindow, ResetKind, SIGN_IN_COMMAND } from "./quota.ts"
 import { KIND_LABEL, type PoolView, type PushGrant, pushOptions, rankPush, spanOf, sparesOf } from "./resets.ts"
 import { byCount, percent, perHour, used as usedOf } from "./usage-text.ts"
 
@@ -330,10 +330,14 @@ export interface Plan {
   readonly unreset?: ReadonlyArray<UnresetPool>
 }
 
-/** A paced pool that holds no reset: its id, its accounts' ids and each account's meters (`5h`, `7d`, `1mo`). */
+/**
+ * A paced pool that holds no reset: its id, its accounts' ids and each account's meters (`5h`, `7d`, `1mo`), and whose
+ * sign-in its logins are (the renew line's name; the pool's id when none is given).
+ */
 export interface UnresetPool {
   readonly id: string
   readonly credentials?: ReadonlyArray<string>
+  readonly signIn?: string
   readonly accounts: ReadonlyArray<ReadonlyArray<{ readonly name: string; readonly utilization: number; readonly resetAt?: number }>>
 }
 
@@ -354,10 +358,17 @@ export const unresetOnly = (accounts: ReadonlyArray<string>, pools: ReadonlyArra
     accounts.length > 0 && accounts.every((account) => hit.some((pool) => named(pool, account))))
 }
 
-/** What a push does on a pool with no reset: it lifts the weekly even line alone; every window still ends by itself. */
+/**
+ * What a push does on a pool with no reset: it lifts the weekly even line alone; every window still ends by itself.
+ * A pool with no login on this host is not tracked: its starts run unpaced until one signs in (`renewLine`'s command).
+ * One with a login whose meters are not read yet is unread until the next start on it reads them.
+ */
 export const unresetText = (pool: UnresetPool): string => {
   const meters = pool.accounts.map((windows) => windows.map(meterText).join(" · ")).join("; ")
-  const read = Option.match(Option.liftPredicate(meters, (text) => text !== ""), { onNone: () => " (unread)", onSome: (text) => `: ${text}` })
+  const read = Match.value((pool.credentials ?? []).length === 0 && pool.accounts.length === 0).pipe(
+    Match.when(true, () => ` is not tracked: no ${pool.signIn ?? pool.id} key or login is signed in on this host, so starts on it run unpaced. To track it, sign in: ${SIGN_IN_COMMAND}`),
+    Match.orElse(() => Option.match(Option.liftPredicate(meters, (text) => text !== ""), { onNone: () => " (unread: its meters are read at the next start on it)", onSome: (text) => `: ${text}` })),
+  )
   return `Pool ${pool.id}${read}. It has no resets to claim: a push lifts only its weekly spend-evenly line there; the month's even line, the 5-hour hold line and the provider's limits still hold, and each window ends only by itself.`
 }
 
