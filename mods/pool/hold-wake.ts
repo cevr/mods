@@ -24,6 +24,7 @@
 // parent once.
 import { Option, Schema } from "effect"
 import { HoldReason, nextRetryAt } from "./pace.ts"
+import { DEFAULTS } from "./provider/catalog.ts"
 import { HeldSend } from "./refuse.ts"
 
 /** The first wait after a failed attempt; each later failure doubles it, up to `WAKE_RETRY_MAX_MS`. */
@@ -241,7 +242,7 @@ export const repaired = (sessionID: string, stored: Schema.Json, now: number): O
   return Option.map(damagedOf(stored), (head) =>
     HeldSend.make({
       sessionID,
-      providerID: Option.getOrElse(stringOf(head.providerID), () => "anthropic"),
+      providerID: Option.getOrElse(stringOf(head.providerID), () => DEFAULTS.integration),
       model: head.model,
       reasonCode: Option.getOrElse(reasonOf(head.reasonCode), () => "record-unreadable"),
       retryAt: Option.getOrElse(finiteOf(head.retryAt), () => now),

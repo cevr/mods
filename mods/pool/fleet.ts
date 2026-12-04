@@ -13,7 +13,7 @@
 // the host's whole.
 import { Effect, Option, Schema } from "effect"
 import type { Decider } from "@dotfiles/decider/decider"
-import type { AntigravityReport } from "./antigravity-report.ts"
+import { REPORT_FIELDS } from "./provider/catalog.ts"
 import { type PeerStatus, Report, type SharedReading, Start } from "./status.ts"
 
 /** How long a start is kept at all; it counts on the pace only for the settle time. */
@@ -207,9 +207,13 @@ export const inflight = (state: FleetState, now: number, settleMs: number): Read
   ...Object.values(state.peers).flatMap((peer) => (peer.report?.starts ?? []).filter((start) => unsettled(start, now, settleMs))),
 ]
 
+/** Each reporting provider's own record, under its id (the catalog's `REPORT_FIELDS`): what this host tells its peers about it. */
+export type ReportRecords = Readonly<Partial<Record<keyof typeof REPORT_FIELDS, Schema.Json>>>
+
 /**
  * What this host answers a peer: its own starts that still count, the
- * provider of each of its sessions busy now (`busy`), and its readings.
+ * provider of each of its sessions busy now (`busy`), its readings, and each
+ * reporting provider's own record under its id (the catalog's `REPORT_FIELDS`).
  */
 export const report = (
   state: FleetState,
@@ -218,10 +222,14 @@ export const report = (
   settleMs: number,
   readings: ReadonlyArray<SharedReading>,
   busy: ReadonlyArray<string>,
-  antigravity?: AntigravityReport,
+  records: ReportRecords = {},
 ): Report => {
   const base: Report = { host, at: now, starts: ownStarts(state, now, settleMs), busy, readings }
-  return Option.match(Option.fromUndefinedOr(antigravity), { onNone: () => base, onSome: (record) => ({ ...base, antigravity: record }) })
+  for (const [id, held] of Object.entries(records)) {
+    const record = Option.fromNullishOr(held)
+    if (id in REPORT_FIELDS && Option.isSome(record)) Object.assign(base, { [id]: record.value })
+  }
+  return base
 }
 
 /** A peer's busy sessions count while its last report came within this long: a peer that stops answering runs nothing known. */

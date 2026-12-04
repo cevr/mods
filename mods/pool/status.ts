@@ -14,6 +14,7 @@ import { QuotaReading, UsageReadFailure } from "./quota.ts"
 import { HeldSendAnswer } from "./refuse.ts"
 import { Claim, Reset, Spend } from "./resets.ts"
 import { NoPoolLogin } from "./pace.ts"
+import { REPORT_FIELDS, REPORT_METHODS } from "./provider/catalog.ts"
 export const LaunchRequest = Schema.Struct({
   providerID: Schema.String, model: Schema.String, sessionID: Schema.String, launchID: Schema.String,
 })
@@ -98,8 +99,8 @@ export const POOL_STATUS = {
       input: Schema.toStandardSchemaV1(MoveQuery),
       output: Schema.toStandardSchemaV1(MoveAnswer),
     },
-    /** Antigravity's quota as the pool last read it (antigravity/text.ts `statusLines`), `{ lines }`; no lines when this host does not read it. Read only: never waits on Google. */
-    antigravity: { input: { type: "object" }, output: { type: "object" } },
+    /** Each reporting provider's own method, under its id (provider/catalog.ts `REPORT_METHODS`): its question and answer pass through unread. */
+    ...REPORT_METHODS,
   },
   events: {},
 } as const
@@ -304,8 +305,8 @@ export const Report = Schema.Struct({
       ),
     }),
   ),
-  /** This host's Antigravity quota record, decoded tolerantly on its own (antigravity-report.ts) so future fields never drop the peer's pool data. Never a token or profile path. */
-  antigravity: Schema.optionalKey(Schema.Json),
+  /** Each reporting provider's own record, under its id (provider/catalog.ts `REPORT_FIELDS`), carried opaquely: future fields never drop the peer's pool data, and none is a token or path. */
+  ...REPORT_FIELDS,
 })
 export type Report = typeof Report.Type
 
