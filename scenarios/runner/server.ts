@@ -277,6 +277,10 @@ const serverEnv = (places: Places, password: string, knobs: Knobs, proxy: number
   OPENCODE_DISABLE_AUTOUPDATE: "1",
   OPENCODE_DISABLE_LSP_DOWNLOAD: "1",
   OPENCODE_DISABLE_FREE_MODELS: "1",
+  // Every log line on the server's stderr as well, as it is logged: the start's output is captured (each chunk a signal
+  // `until` wakes on), while the log file is written in batches a second apart, and Bun's file watch reports no append
+  // to an open file on macOS (only its first write), so a line there wakes no wait. `readLogs` reads each line once.
+  OPENCODE_PRINT_LOGS: "1",
   // Session search on unless a knob turns it off, as the owner's hosts run it with SESSION_SEARCH
   // (mods/update/filestore/launcher.ts): the index builds in the scratch store and memory offers sessions_search and
   // sessions_read (scenarios/kept/recall.ts, recall-switch.ts).
@@ -467,6 +471,10 @@ const writeLogins = Effect.fn("scenarios.writeLogins")(function* (places: Places
 }, Effect.mapError(failed("logins")))
 
 /** Every log line the server wrote: its captured output and the files in its log folder. */
+/** A log line's run id (the fork's packages/util/src/observability/logging.ts formatter: `run=<id>`). */
+const RUN = /^timestamp=\S+ level=\S+ run=(\S+) /gm
+const RUN_OF = /^timestamp=\S+ level=\S+ run=(\S+) /
+
 const readLogs = (places: Places) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
@@ -475,8 +483,14 @@ const readLogs = (places: Places) =>
     // needs the server's own log last.
     const named = (yield* fs.readDirectory(folder).pipe(Effect.orElseSucceed(() => []))).filter((name) => name.endsWith(".log"))
     const own = (yield* fs.readDirectory(places.logs).pipe(Effect.orElseSucceed(() => []))).filter((name) => name.startsWith("server-")).map((name) => `${places.logs}/${name}`)
-    const texts = yield* Effect.forEach([...own, ...named.map((name) => `${folder}/${name}`)], (file) => fs.readFileString(file).pipe(Effect.orElseSucceed(() => "")))
-    return texts.join("\n")
+    const read = (file: string) => fs.readFileString(file).pipe(Effect.orElseSucceed(() => ""))
+    const printed = yield* Effect.forEach(own, read)
+    // The server's runs print each line (OPENCODE_PRINT_LOGS) as well as filing it: a filed line of a run that prints
+    // is left out, so each line is read once; another process's lines (a CLI the server starts) come from the files.
+    const runs = new Set([...printed.join("\n").matchAll(RUN)].map((match) => match[1] ?? ""))
+    const filed = yield* Effect.forEach(named.map((name) => `${folder}/${name}`), read)
+    const others = filed.map((text) => text.split("\n").filter((line) => !runs.has(RUN_OF.exec(line)?.[1] ?? "")).join("\n"))
+    return [...printed, ...others].join("\n")
   })
 
 /** Starts the build once and serves the scenarios; the run's scope stops it. */
