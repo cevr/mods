@@ -3,7 +3,8 @@
 // Today's modules answer as they are (provider/adapt.ts); nothing reads this
 // Layer yet.
 import { Option } from "effect"
-import { refusalScope, retryAfterMs } from "../quota.ts"
+import { retryAfterMs } from "../quota.ts"
+import { refusalScope } from "./limit.ts"
 import { poolLayer } from "../provider/adapt.ts"
 import { type Answer, type Limit } from "../provider/domain.ts"
 import { PROVIDER as provider } from "./data.ts"

@@ -14,7 +14,9 @@ import { Array as Arr, DateTime, Match, Option, Order, Result, Schema } from "ef
 import { formatNotificationTime } from "@dotfiles/decider/notification-time"
 import type { RequestKind } from "./accounts.ts"
 import { futureRetryAt, holdRecheckAt, pendingRecoveryAt, type FutureRetryAt } from "./hold.ts"
-import { accountWindow, DEFINED_MODEL_WINDOWS, MONTH_WINDOW, limitsModel, type QuotaReading, type QuotaWindow, Reported, SCOPE_REPORT_SAMPLES, scopeOf, tracked, TRACKED_WINDOWS, windowReading, type WindowReading } from "./quota.ts"
+import { declaredModelWindows } from "./provider/domain.ts"
+import { PROVIDERS } from "./provider/catalog.ts"
+import { accountWindow, MONTH_WINDOW, limitsModel, type QuotaReading, type QuotaWindow, Reported, SCOPE_REPORT_SAMPLES, scopeOf, tracked, TRACKED_WINDOWS, windowReading, type WindowReading } from "./quota.ts"
 import { lineOf, monthCatchUpAt, monthLineOf, ordinaryPlan, usedOf, weeklyPace, TARGET, WEEK, type PacePlan } from "./weekly-pace.ts"
 export { lineOf, usedOf, TARGET, type PacePlan } from "./weekly-pace.ts"
 import type { AccountStatus } from "./status.ts"
@@ -588,7 +590,7 @@ export const requiredScopes = (accounts: ReadonlyArray<AccountStatus>, model?: s
   Option.match(Option.fromUndefinedOr(model), {
     onNone: () => [],
     onSome: (id) => {
-      const names = [...DEFINED_MODEL_WINDOWS, ...accounts.flatMap((a) => windowsOf(a).map((w) => w.name))].filter((name) =>
+      const names = [...declaredModelWindows(PROVIDERS), ...accounts.flatMap((a) => windowsOf(a).map((w) => w.name))].filter((name) =>
         Option.exists(Option.fromUndefinedOr(scopeOf(name)), (scope) => limitsModel(scope, id)),
       )
       return [...new Set(names)].toSorted()

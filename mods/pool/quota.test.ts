@@ -2,7 +2,8 @@
 // window scoped to one model.
 import { describe, expect, test } from "bun:test"
 import { Option } from "effect"
-import { accountWide, asReading, limitsModel, refusalScope, scopeOf } from "./quota.ts"
+import { refusalScope } from "./anthropic/limit.ts"
+import { accountWide, asReading, limitsModel, scopeOf } from "./quota.ts"
 
 describe("asReading", () => {
   test("preserves explicit absences over RPC, dropping malformed or contradictory evidence", () => {
