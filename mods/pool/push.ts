@@ -10,7 +10,7 @@
 // scope:
 //
 // - the pace's soft hold (the spend-evenly target) does not hold a start
-//   there: planners and verifiers stay on Opus (model.ts `pace`);
+//   there: planners and verifiers stay on their strongest model (model.ts `pace`);
 // - a start held for real lack of quota has one of the push's resets claimed
 //   (resets.ts `pushDue`): a claim the owner approved with the push, so
 //   it passes over a peer that cannot be reached, and it still goes through the fleet's lease, the fresh read before
@@ -326,7 +326,7 @@ export interface Plan {
   readonly load?: HostLoad
   /** Each pool's use-or-lose forecast at the current burn. */
   readonly forecasts: ReadonlyArray<Forecast>
-  /** The pools the pool paces that hold no reset (OpenCode Go): what a push does there. */
+  /** The pools the pool paces that hold no reset: what a push does there. */
   readonly unreset?: ReadonlyArray<UnresetPool>
 }
 

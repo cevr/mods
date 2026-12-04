@@ -92,7 +92,7 @@ export interface Config extends Rules {
   readonly refreshOutageMs?: number
   /**
    * Providers whose pace a pool measures without placing their requests: the
-   * provider's own login chooses the account (OpenAI's ChatGPT login), and the
+   * provider's own login chooses the account (its client's own login), and the
    * pool only reads its quota. A provider in `providers` is placed as well.
    */
   readonly paced?: Readonly<Record<string, PoolId>>
@@ -214,7 +214,7 @@ export class Pool extends Context.Service<
       readonly providerID: string
       readonly sessionID: string
       readonly kind: RequestKind
-      /** The model the request asks for: a window of its own (`7d:Fable`) holds it too. */
+      /** The model the request asks for: a window of its own (`7d:<model>`) holds it too. */
       readonly model?: string
       /** How long its agent keeps the request's cache when it keeps its own lifetime (ms); else the provider's. */
       readonly cacheLifeMs?: number
@@ -280,7 +280,7 @@ export class Pool extends Context.Service<
     readonly sweep: Effect.Effect<void>
     /**
      * Whether a new agent on the provider may start now; of `model`, when
-     * named, so a window of that model's own (`7d:Fable`) can hold it too. With `dispatch`, the pace of a
+     * named, so a window of that model's own (`7d:<model>`) can hold it too. With `dispatch`, the pace of a
      * request about to go out (`place`): the fleet's unsettled starts are not counted again.
      */
     readonly pace: (providerID: string, model?: string, sessionID?: string, dispatch?: boolean) => Effect.Effect<Pace, LoginsUnavailable>
@@ -299,7 +299,7 @@ export class Pool extends Context.Service<
     readonly bindLaunch: (launchID: string, sessionID: string) => Effect.Effect<void>
     /** A step of a session started on the provider: the session is busy, an agent running, until it goes idle (`release`). */
     readonly stepStarted: (sessionID: string, providerID: string) => Effect.Effect<void>
-    /** Providers of sessions currently busy on this host (used by fleet reports and Antigravity's concurrency gate). */
+    /** Providers of sessions currently busy on this host (used by fleet reports and a gated provider's concurrency gate). */
     readonly busy: Effect.Effect<ReadonlyArray<string>>
     /** What this host tells a peer: its starts that still count, its busy sessions' providers and its readings. */
     readonly report: Effect.Effect<Report>
@@ -1091,7 +1091,7 @@ export const layer = (config: Config) =>
         return views
       })
 
-      /** The pools paced here that hold no reset (OpenCode Go's), with their accounts' meters, for a push's plan. */
+      /** The pools paced here that hold no reset, with their accounts' meters, for a push's plan. */
       const unresetViews = Effect.gen(function* () {
         const views: Array<PushModel.UnresetPool> = []
         for (const id of new Set(Object.values(config.paced ?? {}))) {

@@ -67,7 +67,7 @@ export const KEEP_MS = 7 * DAY
 export const MAX_CLAIMS = 20
 /**
  * A window period is named by its end rounded to the nearest of these
- * (`periodOf`). The providers end a period on the hour (Anthropic's
+ * (`periodOf`). The providers end a period on the hour (a provider's
  * `resets_at`, measured 2026-11-24..26: 13:59:59.760, 14:00:00.485, 01:59:59.358),
  * so a rounding boundary sits half an hour from every end: readings of one
  * end name one period on every host, whatever their jitter below half an hour.
@@ -264,7 +264,7 @@ export const Reset = Schema.Struct({
   unsent: Schema.optionalKey(Unsent),
   /** When a try not sent goes again (`unsentRetryAt`); one sent that failed goes again RETRY_MS after it. */
   retryAt: Schema.optionalKey(Schema.Number),
-  /** The windows it is claimed for, by name as read (`5h`, `7d`, `7d:Fable`): a reading showing one of them back observes it (`recovered`). */
+  /** The windows it is claimed for, by name as read (`5h`, `7d`, `7d:<model>`): a reading showing one of them back observes it (`recovered`). */
   judged: Schema.optionalKey(Schema.Array(Schema.String)),
 })
 export type Reset = typeof Reset.Type
@@ -552,8 +552,8 @@ const fnv = (text: string) => {
 
 /**
  * A claim's request id from its key: the same key, the same id, so a claim
- * sent again is the same claim. Letters, digits and `-` only, as Claude's
- * endpoint takes (`[A-Za-z0-9_-]{1,64}`).
+ * sent again is the same claim. Letters, digits and `-` only, as the strictest
+ * provider's endpoint takes (`[A-Za-z0-9_-]{1,64}`).
  */
 export const requestIdOf = (key: string) => `pool-${fnv(key)}${fnv(`${key}#`)}${fnv(`#${key}`)}`
 
@@ -619,7 +619,7 @@ export interface PoolView {
   readonly provider: ResetProvider
   readonly accounts: ReadonlyArray<AccountStatus>
   readonly labels: Readonly<Record<string, string>>
-  /** Points of the weekly window per point of a model's own week, by that window's name (`7d:Fable`); `weeklyRatios`. */
+  /** Points of the weekly window per point of a model's own week, by that window's name (`7d:<model>`); `weeklyRatios`. */
   readonly ratios?: Readonly<Record<string, Ratio>>
   /** The agents of the pool's provider running across the fleet (its sessions busy now, this host's and its peers'), and the hosts they run on. */
   readonly running?: number
@@ -1578,7 +1578,7 @@ export const reservationHolds = (state: ResetsState, provider: ResetProvider, ac
 /**
  * The windows that hold a start of `model` on an account now, for lack of
  * quota: an account-wide 5-hour or weekly window spent or past the pace's
- * room (`SHORT_5H`, `TARGET`), and the model's own week (`7d:Fable`) spent.
+ * room (`SHORT_5H`, `TARGET`), and the model's own week (`7d:<model>`) spent.
  */
 export const blockingOf = (account: AccountStatus, now: number, model?: string): ReadonlyArray<QuotaWindow> =>
   (account.reading?.windows ?? []).filter((window) => {

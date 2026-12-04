@@ -45,7 +45,7 @@ export interface Store {
   readonly refreshes: Effect.Effect<RefreshRecord>
 }
 
-/** A login of a pool whose logins are connections of `method`: an OAuth sign-in, or an API key (OpenCode Go's). */
+/** A login of a pool whose logins are connections of `method`: an OAuth sign-in, or an API key. */
 const isLogin = (method: "key" | "oauth") => <C extends Connection>(connection: C): connection is C & { readonly id: string } =>
   connection.type === "credential" && connection.method === method && typeof connection.id === "string"
 
