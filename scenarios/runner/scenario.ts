@@ -2,7 +2,7 @@
 // when the diff touches one), and a run that answers pass or fail with evidence lines. A scenario reaches the scratch
 // server through `Scratch` (built and started on the first ask, shared by every scenario of the run), and writes
 // anything else it makes under its own scratch folder.
-import { Context, Data, Effect, FileSystem, Option, Path } from "effect"
+import { Context, Data, Effect, FileSystem, Option, Path, PubSub, type Scope } from "effect"
 import { HttpClient } from "effect/http"
 import { ChildProcessSpawner } from "effect/process"
 import type { Server } from "./server.ts"
@@ -29,11 +29,19 @@ export class Scratch extends Context.Service<
     /** The repository the runner runs from. */
     readonly repo: string
     readonly server: Effect.Effect<Server, ScenarioFailed>
+    /**
+     * The scenario's change signals: its server's events and every file written under its scratch or its server's
+     * log folder. `until` (drive.ts) subscribes and reads again on each, in place of a timer.
+     */
+    readonly changes: PubSub.PubSub<true>
+    /** Starts another server for the scenario (its own home, project and ports) whose ledger store is the one in `store`. */
+    readonly another: (store: string) => Effect.Effect<Server, ScenarioFailed>
   }
 >()("scenarios/Scratch") {}
 
 /** What a scenario's run may use besides `Scratch`. */
-export type Needs = Scratch | FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner | HttpClient.HttpClient
+/** What a scenario's run may use besides `Scratch`; its scope ends with the scenario (a gate, a second server). */
+export type Needs = Scratch | FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner | HttpClient.HttpClient | Scope.Scope
 
 export interface Scenario {
   readonly name: string
@@ -68,12 +76,21 @@ export const outcomeOf = (checks: ReadonlyArray<readonly [boolean, string]>, not
 /** Whether `file` falls under one of `covers`. */
 export const coversFile = (covers: ReadonlyArray<string>, file: string): boolean => covers.some((prefix) => file === prefix || file.startsWith(prefix))
 
-/** The scenarios a run takes: the named ones (all when none are named), then, with a diff, only those it touches and the always ones. */
-export const pick = (all: ReadonlyArray<Scenario>, named: ReadonlyArray<string>, changed: Option.Option<ReadonlyArray<string>>): ReadonlyArray<Scenario> => {
+/**
+ * The scenarios a run takes: the named ones (all when none are named), then, with a diff, only those it touches (a
+ * changed path under its `covers`, or among the files its module reaches by import: `reaches`) and the always ones.
+ */
+export const pick = (
+  all: ReadonlyArray<Scenario>,
+  named: ReadonlyArray<string>,
+  changed: Option.Option<ReadonlyArray<string>>,
+  reaches: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
+): ReadonlyArray<Scenario> => {
   const byName = all.filter((each) => named.length === 0 || named.includes(each.name))
+  const reached = (each: Scenario, file: string) => Option.exists(Option.fromUndefinedOr(reaches.get(each.name)), (files) => files.has(file))
   return Option.match(changed, {
     onNone: () => byName,
-    onSome: (files) => byName.filter((each) => each.always || files.some((file) => coversFile(each.covers, file))),
+    onSome: (files) => byName.filter((each) => each.always || files.some((file) => coversFile(each.covers, file) || reached(each, file))),
   })
 }
 

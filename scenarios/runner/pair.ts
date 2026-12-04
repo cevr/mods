@@ -1,16 +1,17 @@
-// The pair the scenarios run: the fork's compiled build and this repository's plugin tree for it, made once in the
-// run's folder, or taken from an earlier run's compiled folder (`--resume-compiled`). The fork is cloned into the
-// scratch (its checkout is only read), installed and compiled there, one compile on the host at a time; the tree is
-// made the way the update makes one (mods/update/filestore/trees.ts) from this repository's HEAD, and every step runs
-// with OPENCODE_DEV naming the fork and OPENCODE_FORK_ANCHORS inside the run's folder, never the owner's.
-import { Effect, FileSystem, Option, Schedule, Schema } from "effect"
+// The pair the scenarios run: the fork's compiled build and this repository's plugin tree for it, from the host's pair
+// cache (scenarios/runner/cache.ts: made once per fork commit and once per mods commit, then reused by every run), or
+// taken from an earlier run's compiled folder (`--resume-compiled`). The fork is cloned into the cache entry (its
+// checkout is only read), installed and compiled there, one compile on the host at a time; the tree is made the way
+// the update makes one (mods/update/filestore/trees.ts) from the mods commit, and every step runs with OPENCODE_DEV
+// naming the fork and OPENCODE_FORK_ANCHORS inside the entry, never the owner's.
+import { Effect, FileSystem, Option, Path, Schema } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import { buildName } from "../../mods/update/builds.ts"
 import { make } from "../../mods/update/filestore/trees.ts"
 import { settingsFor, treeOptions } from "../../mods/update/process/install.ts"
 import { shareDir } from "../../mods/update/settings.ts"
+import { buildKey, treeKey, withLock } from "./cache.ts"
 import { ScenarioFailed } from "./scenario.ts"
-import { exec } from "./server.ts"
+import { exec, ptyOf } from "./server.ts"
 
 /** A compiled pair: the build, its tree, and the heads they were made at. */
 export const Built = Schema.Struct({
@@ -62,7 +63,10 @@ export const checkDisk = (dir: string) =>
     Effect.when(Effect.fail(new ScenarioFailed({ step: "disk", reason: `${gib.toFixed(1)} GiB free, under ${DISK_FLOOR_GIB}: stopped` })), Effect.succeed(gib < DISK_FLOOR_GIB)),
   )
 
-/** Waits while another compile runs on the host (`script/build.ts`), at most 30 minutes. */
+/**
+ * Fails at once while another compile runs on the host (`script/build.ts`): one compile at a time, and a run never
+ * waits on one it did not start; the cache's own makes are serialized by its lock (cache.ts).
+ */
 const otherCompile = Effect.gen(function* () {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
   const code = yield* spawner.exitCode(ChildProcess.make("/usr/bin/pgrep", ["-f", "packages/cli/script/build.ts"], { stdin: "ignore", stdout: "ignore", forceKillAfter: "3 seconds" }))
@@ -70,52 +74,123 @@ const otherCompile = Effect.gen(function* () {
 })
 
 const waitForCompiles = otherCompile.pipe(
+  Effect.mapError((cause) => new ScenarioFailed({ step: "compile", reason: String(cause) })),
   Effect.filterOrFail(
     (running) => !running,
-    () => new ScenarioFailed({ step: "compile", reason: "another compile runs on the host" }),
+    () => new ScenarioFailed({ step: "compile", reason: "another compile runs on the host; run again when it ends (the cache keeps every part already made)" }),
   ),
-  Effect.retry({ schedule: Schedule.spaced("10 seconds"), times: 180 }),
-  Effect.mapError((cause) => new ScenarioFailed({ step: "compile", reason: String(cause) })),
 )
 
 const head = (dir: string, env: Record<string, string>) => Effect.map(exec("head", "git", ["-C", dir, "rev-parse", "HEAD"], { cwd: dir, env }), (said) => said.trim())
 
-/** The version a build of `forkHead` with mods `modsHead` is named, as the update names a tree build. */
+/** The version a tree of `forkHead` with mods `modsHead` is named, as the update names a tree build. */
 export const versionOf = (forkHead: string, modsHead: string) => `2.4.3-prime.${forkHead.slice(0, 8)}.${modsHead.slice(0, 8)}.tree`
 
-/** Clones, installs and compiles the fork; makes the tree; writes `<run>/compiled/compiled.json`. */
-export const build = Effect.fn("scenarios.build")(function* (input: BuildInput) {
+/** The version the cached build of `forkHead` carries: the fork's alone, so every mods commit runs on the one build. */
+export const buildVersionOf = (forkHead: string) => `2.4.3-prime.${forkHead.slice(0, 8)}`
+
+/** A pair from the cache, and how it was had: `reused` when both parts were there, else what was made. */
+export interface Cached {
+  readonly built: Built
+  readonly how: string
+}
+
+const BuildRecord = Schema.fromJsonString(Schema.Struct({ forkHead: Schema.String, binary: Schema.String }))
+const TreeRecord = Schema.fromJsonString(Schema.Struct({ modsHead: Schema.String, forkHead: Schema.String, tree: Schema.String }))
+
+/** Whether the manifest at `file` is there: an entry is whole only once its manifest is written, last. */
+const whole = (file: string) => Effect.flatMap(FileSystem.FileSystem, (fs: FileSystem.FileSystem) => fs.exists(file).pipe(Effect.orElseSucceed(() => false)))
+
+/** Clones, installs and compiles the fork at `forkHead` into the cache entry `dir` (under the lock); answers the binary. */
+const compileInto = Effect.fn("scenarios.compile")(function* (input: BuildInput, forkHead: string, dir: string) {
   const fs = yield* FileSystem.FileSystem
-  const env = buildEnv(input)
-  yield* Effect.forEach([env.HOME, env.TMPDIR], (dir) => fs.makeDirectory(dir, { recursive: true }), { discard: true }).pipe(Effect.mapError((cause) => new ScenarioFailed({ step: "build", reason: String(cause) })))
-  yield* checkDisk(input.run)
-  const [forkHead, modsHead] = yield* Effect.all([head(input.fork, env), head(input.repo, env)], { concurrency: 2 })
-  const clone = `${input.scratch}/fork`
-  yield* exec("clone", "git", ["clone", "-q", "--shared", "--no-checkout", input.fork, clone], { cwd: input.scratch, env })
-  yield* exec("clone", "git", ["-C", clone, "checkout", "-q", "--detach", forkHead], { cwd: input.scratch, env })
+  const scratch = `${dir}/making`
+  const env = buildEnv({ ...input, scratch })
+  yield* fs.remove(dir, { recursive: true, force: true }).pipe(Effect.ignore)
+  yield* Effect.forEach([env.HOME, env.TMPDIR], (each) => fs.makeDirectory(each, { recursive: true }), { discard: true }).pipe(Effect.mapError((cause) => new ScenarioFailed({ step: "build", reason: String(cause) })))
+  const clone = `${scratch}/fork`
+  yield* exec("clone", "git", ["clone", "-q", "--shared", "--no-checkout", input.fork, clone], { cwd: scratch, env })
+  yield* exec("clone", "git", ["-C", clone, "checkout", "-q", "--detach", forkHead], { cwd: scratch, env })
   yield* exec("install", "nice", ["-n", "10", input.bun, "install", "--frozen-lockfile"], { cwd: clone, env })
   yield* waitForCompiles
   yield* checkDisk(input.run)
-  const version = versionOf(forkHead, modsHead)
   yield* exec("compile", "nice", ["-n", "10", input.bun, "run", "script/build.ts", "--single", "--skip-install", "--skip-web-ui"], {
     cwd: `${clone}/packages/cli`,
-    env: { ...env, OPENCODE_CHANNEL: "latest", OPENCODE_VERSION: version },
+    env: { ...env, OPENCODE_CHANNEL: "latest", OPENCODE_VERSION: buildVersionOf(forkHead) },
   })
-  const compiled = `${input.run}/compiled`
-  const home = `${compiled}/home`
-  const share = shareDir(home)
-  yield* fs.makeDirectory(share, { recursive: true }).pipe(Effect.mapError((cause) => new ScenarioFailed({ step: "tree", reason: String(cause) })))
+  const binary = `${dir}/opencode`
+  yield* fs.copyFile(`${clone}/packages/cli/dist/cli-${platformOf()}/bin/opencode`, binary).pipe(Effect.andThen(fs.chmod(binary, 0o755)), Effect.mapError((cause) => new ScenarioFailed({ step: "compiled", reason: String(cause) })))
+  // The pty helper the build embeds, kept beside it (`ptyOf`): every start runs this file, none writes its own.
+  const script = yield* Effect.flatMap(Path.Path, (path) => path.fromFileUrl(new URL("./pty-source.ts", import.meta.url))).pipe(Effect.mapError((cause) => new ScenarioFailed({ step: "pty", reason: String(cause) })))
+  const ptySource = (yield* exec("pty", input.bun, [script, clone], { cwd: clone, env })).trim()
+  yield* Effect.forEach(Option.toArray(Option.liftPredicate(ptySource, (source) => source !== "")), (source) =>
+    fs.copyFile(source, ptyOf(binary)).pipe(Effect.andThen(fs.chmod(ptyOf(binary), 0o755)), Effect.mapError((cause) => new ScenarioFailed({ step: "compiled", reason: String(cause) }))),
+  )
+  yield* exec("cleanup", "/bin/chmod", ["-R", "u+w", scratch], { cwd: "/", env: {} }).pipe(Effect.ignore)
+  yield* fs.remove(scratch, { recursive: true, force: true }).pipe(Effect.ignore)
+  yield* fs.writeFileString(`${dir}/build.json`, `${Schema.encodeSync(BuildRecord)({ forkHead, binary })}\n`).pipe(Effect.mapError((cause) => new ScenarioFailed({ step: "compiled", reason: String(cause) })))
+  return binary
+})
+
+/** Makes the plugin tree of mods `modsHead` into the cache entry `dir` the way the update makes one (under the lock). */
+const treeInto = Effect.fn("scenarios.tree")(function* (input: BuildInput, forkHead: string, modsHead: string, dir: string) {
+  const fs = yield* FileSystem.FileSystem
+  const env = buildEnv({ ...input, scratch: `${dir}/making` })
+  yield* exec("cleanup", "/bin/chmod", ["-R", "u+w", dir], { cwd: "/", env: {} }).pipe(Effect.ignore)
+  yield* fs.remove(dir, { recursive: true, force: true }).pipe(Effect.ignore)
+  const home = `${dir}/home`
+  yield* Effect.forEach([env.HOME, env.TMPDIR, shareDir(home)], (each) => fs.makeDirectory(each, { recursive: true }), { discard: true }).pipe(Effect.mapError((cause) => new ScenarioFailed({ step: "tree", reason: String(cause) })))
   const state = `${home}/.local/state`
   const settings = settingsFor({ host: "scenarios", home, state, checkout: input.repo, fork: input.fork, bun: input.bun, resident: `${state}/opencode-prime/resident`, launcher: `${home}/.local/bin/opencode` })
-  const tree = yield* make(treeOptions(settings, env, home, process.pid), version, modsHead).pipe(Effect.mapError((cause) => new ScenarioFailed({ step: "tree", reason: String(cause) })))
-  const binary = `${share}/${buildName(version)}`
-  const built: Built = { binary, tree, bun: input.bun, forkHead, modsHead }
-  yield* Effect.all([
-    fs.copyFile(`${clone}/packages/cli/dist/cli-${platformOf()}/bin/opencode`, binary),
-    fs.writeFileString(`${compiled}/compiled.json`, `${Schema.encodeSync(Manifest)(built)}\n`),
-  ]).pipe(Effect.mapError((cause) => new ScenarioFailed({ step: "compiled", reason: String(cause) })))
-  yield* fs.chmod(binary, 0o755).pipe(Effect.mapError((cause) => new ScenarioFailed({ step: "compiled", reason: String(cause) })))
-  return built
+  const tree = yield* make(treeOptions(settings, env, home, process.pid), versionOf(forkHead, modsHead), modsHead).pipe(Effect.mapError((cause) => new ScenarioFailed({ step: "tree", reason: String(cause) })))
+  yield* fs.remove(`${dir}/making`, { recursive: true, force: true }).pipe(Effect.ignore)
+  yield* fs.writeFileString(`${dir}/tree.json`, `${Schema.encodeSync(TreeRecord)({ modsHead, forkHead, tree })}\n`).pipe(Effect.mapError((cause) => new ScenarioFailed({ step: "tree", reason: String(cause) })))
+  return tree
+})
+
+/** The heads a pair is asked at: the fork's and the mods commit's (`modsCommit`, else the repository's HEAD). */
+const headsOf = (input: BuildInput, modsCommit: Option.Option<string>, forkCommit: Option.Option<string>) =>
+  Effect.gen(function* () {
+    const env = buildEnv(input)
+    const forkHead = yield* Option.match(forkCommit, {
+      onNone: () => head(input.fork, env),
+      onSome: (commit) => Effect.map(exec("head", "git", ["-C", input.fork, "rev-parse", "--verify", `${commit}^{commit}`], { cwd: input.fork, env }), (said) => said.trim()),
+    })
+    const modsHead = yield* Option.match(modsCommit, {
+      onNone: () => head(input.repo, env),
+      onSome: (commit) => Effect.map(exec("head", "git", ["-C", input.repo, "rev-parse", "--verify", `${commit}^{commit}`], { cwd: input.repo, env }), (said) => said.trim()),
+    })
+    return { forkHead, modsHead }
+  })
+
+/**
+ * The pair for fork `forkCommit` (else the fork checkout's HEAD) and mods `modsCommit` (else the repository's HEAD), from the cache at `cache`: each part
+ * missing there is made under the host's lock (one make at a time) and then reused by every later run.
+ */
+export const cachedPair = Effect.fn("scenarios.cachedPair")(function* (input: BuildInput, cache: string, modsCommit: Option.Option<string>, forkCommit: Option.Option<string> = Option.none()) {
+  const fs = yield* FileSystem.FileSystem
+  const { forkHead, modsHead } = yield* headsOf(input, modsCommit, forkCommit)
+  const inputs = { forkHead, modsHead, bunVersion: process.versions.bun, platform: process.platform, arch: process.arch }
+  const keys = Option.all([buildKey(inputs), treeKey(inputs)])
+  if (Option.isNone(keys)) return yield* new ScenarioFailed({ step: "cache", reason: `a key field is malformed: fork ${inputs.forkHead}, mods ${inputs.modsHead}, bun ${inputs.bunVersion}, ${inputs.platform}-${inputs.arch}` })
+  const [bkey, tkey] = keys.value
+  const buildDir = `${cache}/builds/${bkey}`
+  const treeDir = `${cache}/trees/${tkey}`
+  const have = yield* Effect.all([whole(`${buildDir}/build.json`), whole(`${treeDir}/tree.json`)])
+  const made: Array<string> = []
+  if (!have.every(Boolean))
+    yield* withLock(
+      cache,
+      process.pid,
+      Effect.gen(function* () {
+        yield* checkDisk(cache)
+        if (!(yield* whole(`${buildDir}/build.json`))) yield* compileInto(input, forkHead, buildDir).pipe(Effect.tap(() => Effect.sync(() => made.push("build"))))
+        if (!(yield* whole(`${treeDir}/tree.json`))) yield* treeInto(input, forkHead, modsHead, treeDir).pipe(Effect.tap(() => Effect.sync(() => made.push("tree"))))
+      }),
+    )
+  const tree = yield* fs.readFileString(`${treeDir}/tree.json`).pipe(Effect.flatMap(Schema.decodeUnknownEffect(TreeRecord)), Effect.mapError((cause) => new ScenarioFailed({ step: "cache", reason: String(cause) })))
+  const built: Built = { binary: `${buildDir}/opencode`, tree: tree.tree, bun: input.bun, forkHead, modsHead }
+  return { built, how: Option.getOrElse(Option.map(Option.liftPredicate(made.join(" and "), (said) => said !== ""), (said) => `made ${said} in ${cache}`), () => `reused ${cache}`) } satisfies Cached
 })
 
 /** The compiled build's platform folder: `darwin-arm64`, `linux-x64`. */

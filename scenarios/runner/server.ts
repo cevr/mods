@@ -5,7 +5,7 @@
 // outbound request goes to a proxy on a closed port. Two plugins stay out of the copy: `update`, which asks the
 // owner's service on :8240, and `digest`, which reads the host's tailnet.
 import * as BunHttpServer from "@effect/platform-bun/BunHttpServer"
-import { Array as Arr, Boolean as Bool, Clock, Data, Exit, Effect, FileSystem, Match, Option, Path, Ref, Schedule, Schema, Scope, Stream } from "effect"
+import { Array as Arr, Boolean as Bool, Clock, Context, Data, Exit, Layer, PubSub, Effect, FileSystem, Match, Option, Path, Ref, Schedule, Schema, Scope, Stream } from "effect"
 import { Base64 } from "effect/encoding"
 import { HttpClient, HttpClientRequest, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
@@ -30,6 +30,8 @@ export interface Knobs {
   readonly ledger?: "present" | "missing" | "old"
   /** The journal of the ledger's kept writes (`ledgerJournal`): absent, the plugins' default beside the scratch store. */
   readonly ledgerJournal?: string
+  /** How soon the ledger's plugins try a ledger that failed again (`ledgerRetryMs`): absent, the shipped 30 s. */
+  readonly ledgerRetryMs?: number
   /**
    * Whether `agy usage --json` reads (the default), fails as a fetch that cannot reach agy's server does, or hangs (an
    * agy that never answers).
@@ -109,9 +111,17 @@ export interface Server {
    * Sends `signal` to the server alone and waits until it has exited: no stop of its group follows, so what it started
    * and did not end itself is still there to be seen. The next `restart` ends the rest and starts it again.
    */
-  readonly kill: (signal: "TERM" | "KILL") => Effect.Effect<void, ScenarioFailed>
+  readonly kill: (signal: "TERM" | "INT" | "KILL") => Effect.Effect<void, ScenarioFailed>
+  /** Waits for the running start's process to exit (its own exit event, not a look at the process table); none running answers at once. */
+  readonly exited: Effect.Effect<void>
   /** The scripted model's latest request bodies, oldest first: what the model was offered and sent. */
   readonly requests: Effect.Effect<ReadonlyArray<string>>
+  /** The server's port, its scripted model's and its refusing proxy's: each start's own (the run checks them distinct). */
+  readonly ports: { readonly server: number; readonly model: number; readonly proxy: number }
+  /** The `authorization` header value the server takes (a probe process of a scenario's own sends it). */
+  readonly authorization: string
+  /** Every request that reached the refusing proxy (a provider's, which the scratch never lets out): none on a sound run. */
+  readonly proxied: Effect.Effect<ReadonlyArray<string>>
   /** The fake OpenCode Go usage endpoint beside the scripted model (tests/fake-go.ts), for the synthetic key alone. */
   readonly go: {
     readonly url: string
@@ -131,7 +141,9 @@ const Plugins = Schema.fromJsonString(Schema.Struct({ data: Schema.Array(Schema.
 
 class Stopped extends Data.TaggedError("Stopped")<{ readonly reason: string }> {}
 
-const failed = (step: string) => (cause: unknown) => new ScenarioFailed({ step, reason: String(cause) })
+/** A failure of `step`: the cause's own reason when it carries one (a `Stopped`), else its text. */
+const failed = (step: string) => (cause: unknown) =>
+  new ScenarioFailed({ step, reason: Option.getOrElse(Option.map(Option.liftPredicate(cause, (each): each is Stopped => each instanceof Stopped), (stopped) => stopped.reason), () => String(cause)) })
 
 /** An entry's plugin name: the last folder of its path. */
 export const entryName = (entry: Entry): string => Option.getOrElse(Arr.last(packageOf(entry).split("/")), () => "")
@@ -148,10 +160,13 @@ export interface Places {
   readonly logins: string
   readonly acp: string
   readonly logs: string
+  /** The folder of the ledger store the start's plugins write: the root's own, or another start's to share its store. */
+  readonly store: string
 }
 
-export const placesOf = (path: Path.Path, root: string, evidence: string): Places => ({
+export const placesOf = (path: Path.Path, root: string, evidence: string, store: string = root): Places => ({
   root,
+  store,
   home: path.join(root, "home"),
   project: path.join(root, "project"),
   bin: path.join(root, "bin"),
@@ -169,8 +184,9 @@ const agyOptions = (knobs: Knobs, tree: string, bun: string): Record<string, Sch
 
 /** The ledger options of a start: the scratch store under its root, and the binary the knobs name. */
 const ledgerOf = (places: Places, knobs: Knobs) => ({
-  ...ledgerOptions(places.root, Match.value(knobs.ledger).pipe(Match.when("missing", () => MISSING_LEDGER_BINARY), Match.when("old", () => OLD_LEDGER_BINARY), Match.orElse(() => LEDGER_BINARY))),
+  ...ledgerOptions(places.store, Match.value(knobs.ledger).pipe(Match.when("missing", () => MISSING_LEDGER_BINARY), Match.when("old", () => OLD_LEDGER_BINARY), Match.orElse(() => LEDGER_BINARY))),
   ...Option.match(Option.fromUndefinedOr(knobs.ledgerJournal), { onNone: () => ({}), onSome: (ledgerJournal) => ({ ledgerJournal }) }),
+  ...Option.match(Option.fromUndefinedOr(knobs.ledgerRetryMs), { onNone: () => ({}), onSome: (ledgerRetryMs) => ({ ledgerRetryMs }) }),
 })
 
 /** The options a start sets on a plugin, over the tree's own. */
@@ -182,7 +198,8 @@ const overrides = (name: string, places: Places, knobs: Knobs, tree: string, bun
     // Leaf is the fake that approves with notes; the acknowledgment's command is the tree's launcher.
     Match.when("leaf", () => ({ leaf: `${tree}/opencode/scenarios/fake-leaf-notes.sh`, bun, launcher: `${tree}/opencode/cmd/leaf/open.ts`, intervalMs: 500 })),
     // The ledger's plugins write and read a scratch store, never the host's: the binary's own, or none with `missing`.
-    Match.when("orchestrate", () => ledgerOf(places, knobs)),
+    // The index trigger (mods/orchestrate/retention-index.ts `TRIGGER`): a scenario writes the entry it needs (kit.ts `publishIndex`).
+    Match.when("orchestrate", () => ({ ...ledgerOf(places, knobs), indexTrigger: true })),
     Match.when("status", () => ledgerOf(places, knobs)),
     Match.when("memory", () =>
       Bool.match(knobs.retention === true, { onTrue: () => ({
@@ -190,6 +207,8 @@ const overrides = (name: string, places: Places, knobs: Knobs, tree: string, bun
           retentionEveryMs: knobs.retentionEveryMs ?? RETENTION_EVERY_MS,
           retentionStartQuietMs: knobs.retentionStartQuietMs ?? 0,
           retentionTrees: knobs.retentionTrees ?? 1,
+          // The pass trigger (cmd/memory/retention.ts `TRIGGER`): a scenario fires the pass it needs (kit.ts `firePass`).
+          retentionTrigger: true,
           ...Option.match(Option.fromNullishOr(knobs.retentionDays), { onNone: () => ({}), onSome: (retentionDays) => ({ retentionDays }) }),
         }), onFalse: () => ({}) }),
     ),
@@ -244,7 +263,7 @@ const projectConfig = (modelPort: number) => {
 }
 
 /** The server's whole environment: no variable of the caller's reaches it. */
-const serverEnv = (places: Places, password: string, knobs: Knobs) => ({
+const serverEnv = (places: Places, password: string, knobs: Knobs, proxy: number) => ({
   HOME: places.home,
   XDG_CONFIG_HOME: `${places.home}/.config`,
   XDG_DATA_HOME: `${places.home}/.local/share`,
@@ -258,12 +277,16 @@ const serverEnv = (places: Places, password: string, knobs: Knobs) => ({
   OPENCODE_DISABLE_AUTOUPDATE: "1",
   OPENCODE_DISABLE_LSP_DOWNLOAD: "1",
   OPENCODE_DISABLE_FREE_MODELS: "1",
+  // Every log line on the server's stderr as well, as it is logged: the start's output is captured (each chunk a signal
+  // `until` wakes on), while the log file is written in batches a second apart, and Bun's file watch reports no append
+  // to an open file on macOS (only its first write), so a line there wakes no wait. `readLogs` reads each line once.
+  OPENCODE_PRINT_LOGS: "1",
   // Session search on unless a knob turns it off, as the owner's hosts run it with SESSION_SEARCH
   // (mods/update/filestore/launcher.ts): the index builds in the scratch store and memory offers sessions_search and
   // sessions_read (scenarios/kept/recall.ts, recall-switch.ts).
   OPENCODE_FLAGS: Bool.match(knobs.sessionSearch, { onTrue: () => "sqlite_fts", onFalse: () => "" }),
-  HTTPS_PROXY: "http://127.0.0.1:9",
-  HTTP_PROXY: "http://127.0.0.1:9",
+  HTTPS_PROXY: `http://127.0.0.1:${proxy}`,
+  HTTP_PROXY: `http://127.0.0.1:${proxy}`,
   NO_PROXY: "127.0.0.1,localhost",
   GIT_CONFIG_GLOBAL: "/dev/null",
   GIT_CONFIG_NOSYSTEM: "1",
@@ -297,14 +320,19 @@ const model = (served: Ref.Ref<number>, bodies: Ref.Ref<ReadonlyArray<string>>, 
     return HttpServerResponse.text(chatResponse(body, `scn${count}`).join(""), { contentType: "text/event-stream" })
   }).pipe(Effect.orDie)
 
-/** Starts the scripted model in the run's scope; answers its port and the request bodies it was sent. */
+/** A loopback listener of its own on a free port, for the caller's scope. */
+export const listener = Layer.build(BunHttpServer.layer({ hostname: "127.0.0.1", port: 0 }))
+
+export const portOf = (server: { readonly address: Parameters<typeof HttpServer.formatAddress>[0] }) => Number(HttpServer.formatAddress(server.address).split(":").at(-1))
+
+/** Starts the scripted model on a listener of its own in the caller's scope; answers its port and the request bodies it was sent. */
 export const modelServer = Effect.gen(function* () {
   const served = yield* Ref.make(0)
   const bodies = yield* Ref.make<ReadonlyArray<string>>([])
   const go = fakeGo()
-  yield* HttpServer.serveEffect(model(served, bodies, go))
-  const server = yield* HttpServer.HttpServer
-  const port = Number(HttpServer.formatAddress(server.address).split(":").at(-1))
+  const services = yield* listener
+  yield* HttpServer.serveEffect(model(served, bodies, go)).pipe(Effect.provideContext(services))
+  const port = portOf(Context.get(services, HttpServer.HttpServer))
   return {
     port,
     requests: Ref.get(bodies),
@@ -316,16 +344,42 @@ export const modelServer = Effect.gen(function* () {
   }
 })
 
-/** A free loopback port (never 8240): a listener on port 0 tells it, and lets it go. */
-const freePort = (taken: number) =>
+/**
+ * The refusing proxy a start's HTTP_PROXY and HTTPS_PROXY name: it answers every request 403 (a CONNECT for HTTPS
+ * included) and keeps its first line, so a request that would have left for a provider is seen, never sent.
+ */
+export const refusingProxy = Effect.gen(function* () {
+  const seen = yield* Ref.make<ReadonlyArray<string>>([])
+  const services = yield* listener
+  const refuse = Effect.gen(function* () {
+    const request = yield* HttpServerRequest.HttpServerRequest
+    yield* Ref.update(seen, (kept) => [...kept, `${request.method} ${request.url}`])
+    return HttpServerResponse.text("refused by the scenario proxy", { status: 403 })
+  })
+  yield* HttpServer.serveEffect(refuse).pipe(Effect.provideContext(services))
+  return { port: portOf(Context.get(services, HttpServer.HttpServer)), seen: Ref.get(seen) }
+})
+
+/**
+ * A free loopback port (never 8240) no other start of this run holds: a listener on port 0 tells it, and lets it go;
+ * `ports` is the run's register of the ports its starts took, so two scenarios at once never share one.
+ */
+const freePort = (ports: Ref.Ref<ReadonlySet<number>>) =>
   Effect.scoped(
     Effect.gen(function* () {
-      const server = yield* HttpServer.HttpServer
-      const port = Number(HttpServer.formatAddress(server.address).split(":").at(-1))
-      if (port === 8240 || port === taken) return yield* new Stopped({ reason: `port ${port}` })
+      const server = Context.get(yield* listener, HttpServer.HttpServer)
+      const port = portOf(server)
+      const taken = yield* Ref.modify(ports, (held) => [held.has(port), new Set([...held, port])] as const)
+      if (port === 8240 || taken) return yield* new Stopped({ reason: `port ${port}` })
       return port
-    }).pipe(Effect.provide(BunHttpServer.layer({ hostname: "127.0.0.1", port: 0 }))),
-  ).pipe(Effect.retry({ times: 3 }))
+    }),
+  ).pipe(Effect.retry({ times: 10 }))
+
+/** Adds `port` to the run's register, failing when another start already holds it. */
+const register = (ports: Ref.Ref<ReadonlySet<number>>, port: number) =>
+  Effect.flatMap(Ref.modify(ports, (held) => [held.has(port), new Set([...held, port])] as const), (taken) =>
+    Effect.when(Effect.fail(new ScenarioFailed({ step: "port", reason: `port ${port} is held by another start of this run` })), Effect.succeed(taken)),
+  )
 
 /** Runs a command to its end; fails naming the step on a non-zero exit. */
 export const exec = (step: string, command: string, args: ReadonlyArray<string>, options: { readonly cwd: string; readonly env: Record<string, string> }) =>
@@ -351,6 +405,36 @@ export const linkSkills = Effect.fn("scenarios.linkSkills")(function* (home: str
   yield* Effect.forEach(skills.names, (name) => fs.symlink(`${skills.owner}/.claude/skills/${name}`, `${into}/${name}`), { discard: true })
 })
 
+/**
+ * The start's config as an unbound build takes it: the document the start writes beside its link (`opencode.json`) and
+ * the tree's `cli.json` text, as the delivered binding would load them.
+ */
+const configEnv = (places: Places) =>
+  Effect.flatMap(FileSystem.FileSystem, (fs) => fs.readFileString(`${places.bin}/opencode.plugins/config/cli.json`)).pipe(
+    Effect.map((cli) => ({ OPENCODE_CONFIG: `${places.bin}/opencode.plugins/config/opencode.json`, OPENCODE_CLI_CONFIG_CONTENT: cli })),
+    Effect.mapError(failed("server config")),
+  )
+
+/**
+ * Where the cached build unpacks its native libraries (Bun writes each embedded `.dylib`/`.node` to its temp folder,
+ * named by content): one folder beside the build, shared by every start of it, so a start writes no new library file
+ * for macOS to check, after the first.
+ */
+const nativeDirOf = (built: Built) => `${built.binary}.native`
+
+/** The pty helper the pair cache keeps beside a build (scenarios/runner/pair.ts; a build of recipe 2 on). */
+export const ptyOf = (binary: string) => `${binary}-pty`
+
+/**
+ * The kept pty helper, when there, as the start's OPENCODE_PTY_BIN: else the build writes its embedded copy into the
+ * start's home, a new executable each start.
+ */
+const ptyEnv = (built: Built) =>
+  Effect.flatMap(FileSystem.FileSystem, (fs) => fs.exists(ptyOf(built.binary))).pipe(
+    Effect.orElseSucceed(() => false),
+    Effect.map((there): Record<string, string> => Bool.match(there, { onTrue: () => ({ OPENCODE_PTY_BIN: ptyOf(built.binary) }), onFalse: () => ({}) })),
+  )
+
 /** The scratch home and project, once per run: the skills the run needs are in place before the server's first start. */
 const prepare = Effect.fn("scenarios.prepare")(function* (places: Places, built: Built, modelPort: number, work: Option.Option<string>, skills: Skills) {
   const fs = yield* FileSystem.FileSystem
@@ -358,13 +442,17 @@ const prepare = Effect.fn("scenarios.prepare")(function* (places: Places, built:
   yield* fs.symlink(built.bun, `${places.bin}/bun`)
   yield* Effect.forEach(Option.toArray(work), (binary) => fs.symlink(binary, `${places.bin}/work`), { discard: true })
   yield* Effect.forEach(["ssh", "tailscale"], (name) => fs.symlink("/usr/bin/false", `${places.bin}/${name}`), { discard: true })
-  yield* fs.copyFile(built.binary, `${places.bin}/opencode`)
-  yield* fs.chmod(`${places.bin}/opencode`, 0o755)
+  // The cached build itself, by a link: a copy is a new executable, which macOS checks (Gatekeeper, a dialog on the
+  // owner's screen) on its first run. The cached build has no tree beside it, so it is unbound (the fork's
+  // packages/cli/src/adjacent-config.ts) and takes its config from OPENCODE_CONFIG and OPENCODE_CLI_CONFIG_CONTENT,
+  // loaded where an adjacent binding would be (`configEnv`).
+  yield* fs.symlink(built.binary, `${places.bin}/opencode`)
+  yield* fs.makeDirectory(nativeDirOf(built), { recursive: true })
   yield* fs.makeDirectory(`${places.bin}/opencode.plugins/config`, { recursive: true })
   yield* fs.copyFile(`${built.tree}/config/cli.json`, `${places.bin}/opencode.plugins/config/cli.json`)
   yield* fs.writeFileString(`${places.project}/opencode.json`, `${encodeJson(projectConfig(modelPort))}\n`)
   yield* fs.writeFileString(`${places.project}/README.md`, "# scratch project\n")
-  const env = serverEnv(places, "", DEFAULT_KNOBS)
+  const env = serverEnv(places, "", DEFAULT_KNOBS, 9)
   yield* exec("project", "git", ["init", "-q", "-b", "main"], { cwd: places.project, env })
   yield* exec("project", "git", ["add", "-A"], { cwd: places.project, env })
   yield* exec("project", "git", ["commit", "-qm", "init"], { cwd: places.project, env })
@@ -383,6 +471,10 @@ const writeLogins = Effect.fn("scenarios.writeLogins")(function* (places: Places
 }, Effect.mapError(failed("logins")))
 
 /** Every log line the server wrote: its captured output and the files in its log folder. */
+/** A log line's run id (the fork's packages/util/src/observability/logging.ts formatter: `run=<id>`). */
+const RUN = /^timestamp=\S+ level=\S+ run=(\S+) /gm
+const RUN_OF = /^timestamp=\S+ level=\S+ run=(\S+) /
+
 const readLogs = (places: Places) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
@@ -391,25 +483,34 @@ const readLogs = (places: Places) =>
     // needs the server's own log last.
     const named = (yield* fs.readDirectory(folder).pipe(Effect.orElseSucceed(() => []))).filter((name) => name.endsWith(".log"))
     const own = (yield* fs.readDirectory(places.logs).pipe(Effect.orElseSucceed(() => []))).filter((name) => name.startsWith("server-")).map((name) => `${places.logs}/${name}`)
-    const texts = yield* Effect.forEach([...own, ...named.map((name) => `${folder}/${name}`)], (file) => fs.readFileString(file).pipe(Effect.orElseSucceed(() => "")))
-    return texts.join("\n")
+    const read = (file: string) => fs.readFileString(file).pipe(Effect.orElseSucceed(() => ""))
+    const printed = yield* Effect.forEach(own, read)
+    // The server's runs print each line (OPENCODE_PRINT_LOGS) as well as filing it: a filed line of a run that prints
+    // is left out, so each line is read once; another process's lines (a CLI the server starts) come from the files.
+    const runs = new Set([...printed.join("\n").matchAll(RUN)].map((match) => match[1] ?? ""))
+    const filed = yield* Effect.forEach(named.map((name) => `${folder}/${name}`), read)
+    const others = filed.map((text) => text.split("\n").filter((line) => !runs.has(RUN_OF.exec(line)?.[1] ?? "")).join("\n"))
+    return [...printed, ...others].join("\n")
   })
 
 /** Starts the build once and serves the scenarios; the run's scope stops it. */
-export const startServer = Effect.fn("scenarios.startServer")(function* (built: Built, places: Places, work: Option.Option<string>, skills: Skills) {
+export const startServer = Effect.fn("scenarios.startServer")(function* (built: Built, places: Places, work: Option.Option<string>, skills: Skills, ports: Ref.Ref<ReadonlySet<number>>, signal: Effect.Effect<void>) {
   const fs = yield* FileSystem.FileSystem
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
   const client = yield* HttpClient.HttpClient
   const outer = yield* Effect.scope
-  const scripted = yield* modelServer
+  const scripted = yield* modelServer.pipe(Effect.mapError(failed("model")))
   const modelPort = scripted.port
+  const proxy = yield* refusingProxy.pipe(Effect.mapError(failed("proxy")))
+  yield* register(ports, modelPort)
+  yield* register(ports, proxy.port)
   yield* prepare(places, built, modelPort, work, skills)
-  const port = yield* freePort(modelPort).pipe(Effect.mapError(failed("port")))
+  const port = yield* freePort(ports).pipe(Effect.mapError(failed("port")))
   const password = Base64.encode(`scratch-${port}-${modelPort}`)
   const auth = `Basic ${Base64.encode(`opencode:${password}`)}`
   const treeText = yield* fs.readFileString(`${built.tree}/config/opencode.json`).pipe(Effect.mapError(failed("tree config")))
   const knobsRef = yield* Ref.make(DEFAULT_KNOBS)
-  const live = yield* Ref.make<Option.Option<{ readonly scope: Scope.Closeable; readonly pid: number }>>(Option.none())
+  const live = yield* Ref.make<Option.Option<{ readonly scope: Scope.Closeable; readonly pid: number; readonly exited: Effect.Effect<void> }>>(Option.none())
   const starts = yield* Ref.make(0)
   const entries = yield* Ref.make(0)
 
@@ -425,17 +526,43 @@ export const startServer = Effect.fn("scenarios.startServer")(function* (built: 
       return text
     }).pipe(Effect.mapError(failed(`${method} ${route.split("?")[0]}`)))
 
-  /** Ready: the plugin list answers with every tree plugin settled (active or failed). */
-  const ready = (want: number, directory: string) =>
-    request("GET", "/api/plugin", Option.none(), directory).pipe(
-      Effect.flatMap((text) => Schema.decodeUnknownEffect(Plugins)(text).pipe(Effect.mapError(failed("plugins")))),
-      Effect.filterOrFail(
-        (plugins) => plugins.data.filter((each) => each.id.startsWith("dotfiles-opencode.")).length >= want && plugins.data.every((each) => ["active", "failed"].includes(each.state.status)),
-        () => new ScenarioFailed({ step: "ready", reason: "plugins still loading" }),
-      ),
-      Effect.retry({ schedule: Schedule.spaced("300 millis"), times: 400 }),
-      Effect.timeoutOrElse({ duration: "120 seconds", orElse: () => Effect.fail(new ScenarioFailed({ step: "ready", reason: "the server did not answer within 120 s" })) }),
-    )
+  /**
+   * Ready: the plugin list answers with every tree plugin settled (active or failed). It is asked on each sign of the
+   * start's progress, a line of its output or a file written in its home (its log among them), never on a timer.
+   */
+  const ready = (want: number, directory: string, progress: PubSub.PubSub<true>) =>
+    Effect.gen(function* () {
+      const moved = yield* PubSub.subscribe(progress)
+      // Once the server answers, its event stream is a sign too: a plugin that settles sends `plugin.updated`, which no
+      // log line or file need follow. Joined once, before the next ask, so no settle falls between the two.
+      const joined = yield* Ref.make(false)
+      const join = Effect.when(
+        Effect.gen(function* () {
+          const ask = HttpClientRequest.get(`http://127.0.0.1:${port}/api/event`).pipe(HttpClientRequest.setHeaders({ authorization: auth, "x-opencode-directory": encodeURIComponent(directory), accept: "text/event-stream" }))
+          const response = yield* client.execute(ask)
+          yield* Effect.forkScoped(response.stream.pipe(Stream.runForEach(() => PubSub.publish(progress, true)), Effect.ignore))
+        }).pipe(Effect.ignore),
+        Ref.modify(joined, (was) => [!was, true] as const),
+      )
+      const settled = request("GET", "/api/plugin", Option.none(), directory).pipe(
+        Effect.tap(() => join),
+        Effect.flatMap((text) => Schema.decodeUnknownEffect(Plugins)(text).pipe(Effect.mapError(failed("plugins")))),
+        Effect.map((plugins) => plugins.data.filter((each) => each.id.startsWith("dotfiles-opencode.")).length >= want && plugins.data.every((each) => ["active", "failed"].includes(each.state.status))),
+        Effect.orElseSucceed(() => false),
+      )
+      const loop: Effect.Effect<void, never, Scope.Scope> = Effect.flatMap(settled, (done) => Effect.suspend(() => Bool.match(done, { onTrue: () => Effect.void, onFalse: () => PubSub.take(moved).pipe(Effect.andThen(loop)) })))
+      yield* loop.pipe(Effect.timeoutOrElse({ duration: "120 seconds", orElse: () => Effect.fail(new ScenarioFailed({ step: "ready", reason: "the server did not answer within 120 s" })) }))
+    }).pipe(Effect.scoped)
+
+  /**
+   * The server's event stream (`/api/event`), each chunk a signal: what a scenario's `until` wakes on to read again,
+   * in place of a timer. It ends with the start's scope.
+   */
+  const events = Effect.gen(function* () {
+    const ask = HttpClientRequest.get(`http://127.0.0.1:${port}/api/event`).pipe(HttpClientRequest.setHeaders({ authorization: auth, "x-opencode-directory": encodeURIComponent(places.project), accept: "text/event-stream" }))
+    const response = yield* client.execute(ask)
+    yield* response.stream.pipe(Stream.runForEach(() => signal))
+  }).pipe(Effect.ignore)
 
   const start = (knobs: Knobs) =>
     Effect.gen(function* () {
@@ -446,17 +573,25 @@ export const startServer = Effect.fn("scenarios.startServer")(function* (built: 
       const scope = yield* Scope.fork(outer)
       const command = ChildProcess.make(`${places.bin}/opencode`, ["serve", "--hostname", "127.0.0.1", "--port", String(port)], {
         cwd: residentOf(places, knobs),
-        env: serverEnv(places, password, knobs),
+        env: { ...serverEnv(places, password, knobs, proxy.port), ...(yield* configEnv(places)), BUN_TMPDIR: nativeDirOf(built), ...(yield* ptyEnv(built)) },
         extendEnv: false,
         stdin: "ignore",
         forceKillAfter: "5 seconds",
       })
+      const progress = yield* PubSub.sliding<true>(1)
+      const moved = PubSub.publish(progress, true).pipe(Effect.andThen(signal))
+      yield* fs.makeDirectory(places.home, { recursive: true }).pipe(Effect.ignore)
+      yield* fs.watch(places.home, { recursive: true }).pipe(Stream.runForEach(() => moved), Effect.ignore, Effect.forkIn(scope))
       const handle = yield* spawner.spawn(command).pipe(Scope.provide(scope), Effect.mapError(failed("serve")))
-      yield* handle.all.pipe(Stream.run(fs.sink(`${places.logs}/server-${n}.log`)), Effect.ignore, Effect.forkIn(scope))
-      yield* Ref.set(live, Option.some({ scope, pid: handle.pid }))
+      yield* handle.all.pipe(Stream.tap(() => moved), Stream.run(fs.sink(`${places.logs}/server-${n}.log`)), Effect.ignore, Effect.forkIn(scope))
+      // The process's exit, awaited once and shared: a stop or a kill waits on it instead of looking again and again.
+      const exited = yield* Effect.cached(Effect.ignore(handle.exitCode))
+      yield* Effect.forkIn(exited, scope)
+      yield* Ref.set(live, Option.some({ scope, pid: handle.pid, exited }))
       yield* Ref.set(knobsRef, knobs)
       yield* Ref.set(entries, written.entries)
-      yield* ready(written.entries - 1, residentOf(places, knobs))
+      yield* ready(written.entries - 1, residentOf(places, knobs), progress)
+      yield* events.pipe(Effect.forkIn(scope))
     })
 
   /** SIGTERM to the server alone, as a service stop sends; its group goes when the scope closes. */
@@ -465,11 +600,7 @@ export const startServer = Effect.fn("scenarios.startServer")(function* (built: 
     yield* Effect.forEach(Option.toArray(current), (each) =>
       Effect.gen(function* () {
         yield* exec("stop", "/bin/kill", ["-TERM", String(each.pid)], { cwd: places.root, env: {} }).pipe(Effect.ignore)
-        yield* exec("stop", "/bin/kill", ["-0", String(each.pid)], { cwd: places.root, env: {} }).pipe(
-          Effect.flip,
-          Effect.retry({ schedule: Schedule.spaced("200 millis"), times: 50 }),
-          Effect.ignore,
-        )
+        yield* each.exited.pipe(Effect.timeoutOption("10 seconds"))
         yield* Scope.close(each.scope, Exit.void)
       }), { discard: true })
   })
@@ -478,7 +609,7 @@ export const startServer = Effect.fn("scenarios.startServer")(function* (built: 
   const server: Server = {
     project: places.project,
     home: places.home,
-    ledgerDir: places.root,
+    ledgerDir: places.store,
     tree: built.tree,
     entries: yield* Ref.get(entries),
     logs: readLogs(places).pipe(Effect.provideService(FileSystem.FileSystem, fs)),
@@ -494,12 +625,16 @@ export const startServer = Effect.fn("scenarios.startServer")(function* (built: 
         const current = yield* Ref.get(live)
         yield* Effect.forEach(Option.toArray(current), (each) =>
           exec("kill", "/bin/kill", [`-${signal}`, String(each.pid)], { cwd: places.root, env: {} }).pipe(
-            Effect.andThen(exec("kill", "/bin/kill", ["-0", String(each.pid)], { cwd: places.root, env: {} }).pipe(Effect.flip, Effect.retry({ schedule: Schedule.spaced("100 millis"), times: 200 }))),
+            Effect.andThen(each.exited.pipe(Effect.timeoutOrElse({ duration: "20 seconds", orElse: () => Effect.fail("still running") }))),
             Effect.asVoid,
             Effect.mapError(() => new ScenarioFailed({ step: "kill", reason: `the server ${each.pid} did not exit on SIG${signal}` })),
           ), { discard: true })
       }).pipe(Effect.provideService(FileSystem.FileSystem, fs), Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)),
+    exited: Effect.flatMap(Ref.get(live), (current) => Option.match(current, { onNone: () => Effect.void, onSome: (each) => each.exited })),
     requests: scripted.requests,
+    ports: { server: port, model: modelPort, proxy: proxy.port },
+    authorization: auth,
+    proxied: proxy.seen,
     go: scripted.go,
   }
   return server

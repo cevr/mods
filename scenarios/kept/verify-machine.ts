@@ -24,6 +24,7 @@ import { age, DAY_MS, exists, linesOf, storeOf } from "./session-retention.ts"
 import { gitEnv, projectOrigin, REPO } from "./project-origin.ts"
 import { outcomeOf, type Scenario, ScenarioFailed, Scratch } from "../runner/scenario.ts"
 import { exec, type Knobs, MISSING_LEDGER_BINARY, type Server, SIM_OPUS } from "../runner/server.ts"
+import { firePass, gate, publishIndex, TRIGGERED } from "../runner/kit.ts"
 import type { ChildProcessSpawner } from "effect/process"
 
 const COVERS = ["mods/orchestrate/", "cmd/orchestrate/", "mods/prime/units.ts", "mods/prime/tui/live.tsx", "decider/dock-record.ts", "mods/kernel/operations.ts", "mods/subagents/", "scenarios/kept/verify-machine.ts"]
@@ -74,6 +75,8 @@ interface Machine {
   readonly marks: { n: number }
   /** How long each hand-back took to end its agent and to move its unit's log, for the evidence. */
   readonly timings: Array<string>
+  /** The release gate the held agents wait on (kit.ts `gate`). */
+  readonly gate: { readonly url: (tag: string) => string; readonly open: (tag: string) => Effect.Effect<void> }
 }
 
 /** The project's origin: a bare clone of it made once per server, its main the project's. */
@@ -95,7 +98,7 @@ const machineOf = (name: string) =>
     if (!known.held) return yield* new ScenarioFailed({ step: "skill", reason: `the server never listed the ${ORCHESTRATE_SKILL} skill: ${known.value.slice(0, 400)}` })
     const run = `${server.project}/tmp/orchestrate/${name}`
     const root = yield* session(server)
-    return { server, root, run, origin, dir: scratch.dir, evidence: scratch.evidence, git, marks: { n: 0 }, timings: [listed] } satisfies Machine
+    return { server, root, run, origin, dir: scratch.dir, evidence: scratch.evidence, git, marks: { n: 0 }, timings: [listed], gate: yield* gate } satisfies Machine
   })
 
 /** A call of the root's tool from a kernel cell: its answer, or `ERR <message>`. */
@@ -140,8 +143,8 @@ const lane = (m: Machine, unit: string) =>
 /** An agent held working until the scenario writes `release`, then saying `line`: its session. */
 const startHeld = (m: Machine, agent: string, model: string, description: string, release: string, line: string) =>
   Effect.gen(function* () {
-    // A kernel cell that waits, no tool called, until the scenario writes the release file: the agent works till then.
-    const hold = `verify: call kernel ${quote({ code: `while (!(await Bun.file(${quote(release)}).exists())) await Bun.sleep(200); console.log("released")` })}`
+    // A kernel cell that waits, no tool called, until the scenario opens its gate: the agent works till then.
+    const hold = `verify: call kernel ${quote({ code: `await fetch(${quote(release)}); console.log("released")` })}`
     const spec = { agent, model, description, prompt: `${hold}\nverify: say ${line}`, background: true }
     m.marks.n += 1
     const mark = `START${m.marks.n}`
@@ -149,13 +152,10 @@ const startHeld = (m: Machine, agent: string, model: string, description: string
     return Option.getOrElse(said, () => "")
   })
 
-const releaseFile = (m: Machine, tag: string) => `${m.dir}/release-${tag}`
-/** Releases the agent held on `tag`: its release file written. */
-const release = (m: Machine, tag: string) =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem
-    yield* fs.writeFileString(releaseFile(m, tag), "").pipe(Effect.orDie)
-  })
+/** The release gate's URL for `tag` (kit.ts `gate`): a holder fetches it and is answered once the scenario opens the tag. */
+const releaseFile = (m: Machine, tag: string) => m.gate.url(tag)
+/** Releases every holder of `tag`: its gate opened. */
+const release = (m: Machine, tag: string) => m.gate.open(tag)
 
 /** Commits round `round` in `path` and writes its request: the lane head. */
 const commitRound = (m: Machine, unit: string, path: string, round: number) =>
@@ -367,7 +367,7 @@ export const verifyDock: Scenario = {
     // The land outlasts the kernel's waiting bound: its checks wait on a release file the scenario writes only once
     // the cell is cut, so the land ends later, as a handle, every run.
     const landHold = releaseFile(m, "land-u")
-    yield* holdChecks(m, `while [ ! -f ${landHold} ]; do sleep 0.2; done`)
+    yield* holdChecks(m, `curl -s ${landHold} > /dev/null`)
     m.marks.n += 1
     const mark = `OUT${m.marks.n}`
     yield* prompt(m.server, m.root, `${kernelCall(printed(mark, `tools.orchestrate(${quote({ action: "land", units: ["u"] })})`))}\nverify: say ${mark}_SAID`)
@@ -528,7 +528,7 @@ const keptLine = (id: string, session: string, cwd: string) =>
 /** `n` workers started at once from one cell, each held until `release` is written: their starts' writes come together. */
 const startManyHeld = (m: Machine, n: number, release: string) =>
   Effect.gen(function* () {
-    const hold = `verify: call kernel ${quote({ code: `while (!(await Bun.file(${quote(release)}).exists())) await Bun.sleep(200); console.log("released")` })}`
+    const hold = `verify: call kernel ${quote({ code: `await fetch(${quote(release)}); console.log("released")` })}`
     const specs = Array.from({ length: n }, (_, k) => ({ agent: "implementor", model: "sim/sim-model", description: `implementor many${k} r1`, prompt: `${hold}\nverify: say implementor many${k} r1: ready`, background: true }))
     m.marks.n += 1
     const mark = `MANY${m.marks.n}`
@@ -618,7 +618,9 @@ const ledgerJournalCap = (seeds: number): Scenario => ({
       const firstBefore = (yield* logLines(/past the journal's cap of 10000: the oldest are dropped/)).length
       const countBefore = (yield* logLines(/kept ledger writes were dropped, the oldest past/)).length
       yield* storeMode(m, 0o444)
-      yield* m.server.restart({ ...knobs, ledgerJournal: journal })
+      // A ledger that failed is tried again at the next call (`ledgerRetryMs`), not after the shipped 30 s: the count line
+      // comes once the store takes writes again, at the next write, not a retry period later.
+      yield* m.server.restart({ ...knobs, ledgerJournal: journal, ledgerRetryMs: 1 })
       // Many writes at once past the cap: each write dropped (and counted) once, however they interleave.
       yield* startManyHeld(m, 12, releaseFile(m, `many-${seeds}`))
       const first = yield* orch(m, { action: "status" })
@@ -666,7 +668,6 @@ export const ledgerRetention: Scenario = {
   always: false,
   server: true,
   skills: [ORCHESTRATE_SKILL],
-  limitMinutes: 6,
   run: Effect.gen(function* () {
     const m = yield* machineOf("retention")
     const knobs = yield* m.server.knobs
@@ -680,12 +681,16 @@ export const ledgerRetention: Scenario = {
       yield* idleOf(m, stepRoot)
       const plain = yield* session(m.server)
       yield* prompt(m.server, plain, "verify: say PLAIN_SAID")
-      yield* until(context(m.server, plain), (text) => text.includes("PLAIN_SAID"), 60_000)
+      // The prompt holds the word once; the reply makes it twice.
+      yield* until(context(m.server, plain), (text) => text.split("PLAIN_SAID").length > 2, 60_000)
       const store = yield* storeOf(m.server.home)
       const old = (yield* Clock.currentTimeMillis) - 40 * DAY_MS
-      // Retention on, as the retention scenarios force it; the quiet after a start stands in for the shipped one, so a
-      // pass reads the entry the start writes, not the one the last run left.
-      const on = { ...knobs, retention: true, retentionStartQuietMs: 15_000 }
+      // Retention on, as the retention scenarios force it, its timers held off: after each start the scenario writes the
+      // start's own index entry (`publishIndex`), then fires the pass (`firePass`), so the pass reads the entry this start
+      // wrote, never the one the last run left, with no quiet spell to wait out.
+      // A ledger that failed is tried again at the next call (`ledgerRetryMs`), not after the shipped 30 s: the store's
+      // return is then proven by the next index write, fired.
+      const on = { ...knobs, retention: true, ...TRIGGERED, ledgerRetryMs: 1 }
       const present = () => Effect.all([exists(m.server, stepRoot), exists(m.server, child), exists(m.server, plain)])
       const fs = yield* FileSystem.FileSystem
       const ledgerStore = ledgerStoreIn(m.server.ledgerDir)
@@ -697,10 +702,11 @@ export const ledgerRetention: Scenario = {
         { kind: "the store unreadable", knobs: on, before: unreadable },
       ]
       for (const fault of faults) {
-        const before = linesOf(yield* m.server.logs).length
         yield* m.server.restart(fault.knobs, fault.before)
-        const counted = yield* until(m.server.logs, (logs) => linesOf(logs).slice(before).some((row) => (row[5] ?? 0) >= 2), 90_000)
-        const rows = linesOf(counted.value).slice(before)
+        yield* publishIndex(m.server)
+        const line = yield* firePass(m.server)
+        const rows = linesOf(line)
+        const counted = { held: rows.some((row) => (row[5] ?? 0) >= 2) }
         const kept = yield* present()
         checks.push([
           counted.held && kept.every(Boolean) && rows.every((row) => (row[0] ?? 0) === 0),
@@ -713,11 +719,14 @@ export const ledgerRetention: Scenario = {
       checks.push([/ledger-unread [2-9]/.test(dry), `the dry run counts the trees ledger-unread: ${(/ledger-unread [^.]*/.exec(dry) ?? ["(none)"])[0].slice(0, 160)}`])
       // The store reads again, no restart: the plain tree goes and the step tree stays.
       yield* storeMode(m, 0o644)
-      const gone = yield* until(exists(m.server, plain), (found) => !found, 150_000)
+      // The entry written again now that the store reads (orchestrate's trigger, in place of REREAD_EVERY), then a pass.
+      const reread = yield* publishIndex(m.server)
+      const pass = yield* firePass(m.server)
+      const gone = { held: reread && !(yield* exists(m.server, plain)) }
       const stayed = yield* Effect.all([exists(m.server, stepRoot), exists(m.server, child)])
       checks.push([
         gone.held && stayed.every(Boolean),
-        `the store reads again: the plain tree goes (${gone.held}) and the step tree stays (root, child: ${stayed.join(", ")})`,
+        `the store reads again: the plain tree goes (${gone.held}; the index read the ledger: ${reread}; the pass: ${pass}) and the step tree stays (root, child: ${stayed.join(", ")})`,
       ])
     })
     yield* phases.pipe(Effect.ensuring(Effect.ignore(storeMode(m, 0o644).pipe(Effect.andThen(m.server.restart(knobs))))))
@@ -743,8 +752,11 @@ const stepTree = (m: Machine, tag: string) =>
 const passCount = (m: Machine) => Effect.map(m.server.logs, (logs) => linesOf(logs).length)
 /** Waits (up to 60 s) until `n` more pass lines than `before` are logged: the passes after a start. */
 const passesAfter = (m: Machine, before: number, n: number) => until(passCount(m), (count) => count >= before + n, 60_000)
-/** A start with retention on: a pass every 300 ms, no quiet after the start, so readiness alone guards. */
-const retentionOn = (knobs: Knobs): Knobs => ({ ...knobs, retention: true, retentionEveryMs: 300, retentionStartQuietMs: 0 })
+/**
+ * A start with retention on: a pass every 50 ms, no quiet after the start, so readiness alone guards. The passes run on
+ * the shipped timer from the start, as at 300 ms, six times as often: the rounds wait on their pass lines, not a period.
+ */
+const retentionOn = (knobs: Knobs): Knobs => ({ ...knobs, retention: true, retentionEveryMs: 50, retentionStartQuietMs: 0 })
 
 /**
  * F6: a step started, the server killed (SIGKILL) right after the start returned, so no index entry was written after

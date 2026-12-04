@@ -40,9 +40,10 @@ const BUSY_TRIES = 25
 /**
  * The ledger a plugin's options name, its `ledgerStore` (none: the binary's default) and its `ledgerBinary`, as the
  * checkout at `directory` sees it: the server process's one client, its project the one the binary resolves there.
+ * `retryMs` (test only, a plugin's `ledgerRetryMs`): how soon a ledger that failed is tried again; default 30 s.
  */
-export const fromOptions = (store: Option.Option<string>, binary: string, directory: string, journal: Option.Option<string> = Option.none()) =>
-  Layer.unwrap(Effect.map(journalOf(store, journal), (kept) => shared({ binary, store, journal: kept, ...DEFAULTS }, directory)))
+export const fromOptions = (store: Option.Option<string>, binary: string, directory: string, journal: Option.Option<string> = Option.none(), retryMs: Option.Option<number> = Option.none()) =>
+  Layer.unwrap(Effect.map(journalOf(store, journal), (kept) => shared({ binary, store, journal: kept, ...DEFAULTS, retryMs: Option.getOrElse(retryMs, () => DEFAULTS.retryMs) }, directory)))
 
 /**
  * Where the kept writes are journaled: the file a plugin names (`ledgerJournal`); else, for a store it names (a test's

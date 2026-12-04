@@ -4,6 +4,7 @@
 // binary here names its store (`--store`): one naming none opens, and migrates, the host's.
 import { env, spawnSync, which } from "bun"
 import { Effect, Option, Schema } from "effect"
+import { gitInit } from "./git-repo.ts"
 import { QueryAnswer, sessionRowsOf, sessionsSql, sessionsWhere, textAt, unitRowsOf, unitsSql } from "../mods/orchestrate/ledger-store.ts"
 
 /** The `orchestrate` binary the tests run: `ORCHESTRATE_BIN`, else the one installed at ~/.local/bin/orchestrate. */
@@ -28,7 +29,7 @@ export const projectRemote = (key: string): string => `https://example.invalid/$
 /** A git checkout at `checkout` whose origin is `remote`: what the binary resolves a project from. */
 export const checkoutAt = (checkout: string, remote: string): string => {
   spawnSync(["mkdir", "-p", checkout])
-  spawnSync(["git", "init", "-q"], { cwd: checkout })
+  gitInit(checkout, ["-q"])
   spawnSync(["git", "remote", "add", "origin", remote], { cwd: checkout })
   return checkout
 }

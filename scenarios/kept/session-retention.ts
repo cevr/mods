@@ -9,16 +9,18 @@
 // working agy subagent and a root holding a monitor stay.
 // Stopped again, it reports what the store holds: the removed sessions' search index rows, and the file's size, pages
 // and free pages before and after (the fork never vacuums: auto_vacuum and the freed pages are reported, not changed).
-import { Database } from "bun:sqlite"
 import { Array as Arr, Clock, Effect, FileSystem, Option, Path, Ref, Schema } from "effect"
-import { cell, context, holdsFor, printed, prompt, session, until } from "../runner/drive.ts"
+import { cell, context, onceSettled, printed, prompt, session, until } from "../runner/drive.ts"
+import { firePass, TRIGGERED } from "../runner/kit.ts"
+import { age, DAY_MS, sqlite, storeOf } from "../runner/store.ts"
+
+export { age, DAY_MS, storeOf }
 import { outcomeOf, type Scenario, ScenarioFailed, Scratch } from "../runner/scenario.ts"
-import { DEFAULT_KNOBS, RETENTION_EVERY_MS, type Server } from "../runner/server.ts"
+import { DEFAULT_KNOBS, type Server } from "../runner/server.ts"
 import { projectOrigin } from "./project-origin.ts"
 
-export const DAY_MS = 86_400_000
 /** How long the live-work phase keeps a quiet tree, seconds. */
-const SECONDS_KEPT = 15
+const SECONDS_KEPT = 1
 /** About 60 KB of text per prompted root, under the index's 64 KB a column, so each one weighs on the file. */
 const FILLER = Arr.makeBy(6000, (i) => `word${i % 997}`).join(" ")
 const LINE = /memory retention: removed (\d+) trees \((\d+) sessions\), kept: protected (\d+), incomplete (\d+), project-not-indexed (\d+), ledger-unread (\d+), no-project (\d+), (\d+) failed, (\d+) waiting/g
@@ -46,33 +48,6 @@ const prompted = (server: Server, word: string) =>
 
 /** Whether the host still has the session. */
 export const exists = (server: Server, id: string) => server.get(`/api/session/${id}`).pipe(Effect.as(true), Effect.orElseSucceed(() => false))
-
-const sqlite = <A>(step: string, file: string, readonly: boolean, body: (db: Database) => A) =>
-  Effect.acquireUseRelease(
-    Effect.try({ try: () => new Database(file, { readonly }), catch: failed(step) }),
-    (db) => Effect.try({ try: () => body(db), catch: failed(step) }),
-    (db) => Effect.sync(() => db.close()),
-  )
-
-/** The scratch server's session store: the one `.db` under its home holding `session_v2`. */
-export const storeOf = (home: string) =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem
-    const path = yield* Path.Path
-    const share = path.join(home, ".local/share")
-    const files = (yield* fs.readDirectory(share, { recursive: true }).pipe(Effect.mapError(failed("store")))).filter((file) => file.endsWith(".db")).map((file) => path.join(share, file))
-    const held = yield* Effect.filter(files, (file) =>
-      sqlite("store", file, true, (db) => db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'session_v2'").all().length > 0).pipe(Effect.orElseSucceed(() => false)),
-    )
-    return yield* Option.match(Arr.head(held), { onNone: () => Effect.fail(new ScenarioFailed({ step: "store", reason: `no session store under ${share}` })), onSome: Effect.succeed })
-  })
-
-/** Sets every time of each session to `at` (busy just before idle: quiet, not running). */
-export const age = (file: string, ids: ReadonlyArray<string>, at: number) =>
-  sqlite("age", file, false, (db) => {
-    const set = db.query("UPDATE session_v2 SET time_created = ?, time_updated = ?, time_busy = ?, time_idle = ?, time_viewed = NULL WHERE id = ?")
-    for (const id of ids) set.run(at, at, at - 1000, at, id)
-  })
 
 interface Measure {
   readonly bytes: number
@@ -159,30 +134,25 @@ export const sessionRetention: Scenario = {
     )
     const before = yield* Ref.get(measured)
 
-    // Off: nothing goes for three pass periods, no pass logs, and the dry run counts what would go.
+    // Off: the dry run counts what would go; once the server settled after it, nothing went and no pass logged (off, the
+    // plugin starts no pass loop at all: cmd/memory/retention.ts).
     const everyone = Effect.map(Effect.forEach([...removed, ...kept], (id) => exists(server, id)), (found) => found.every(Boolean))
-    const quiet = yield* holdsFor(
-      Effect.all([everyone, server.logs]),
-      ([all, logs]) => all && !logs.includes("memory retention:"),
-      3 * RETENTION_EVERY_MS,
-    )
     const dry = Option.getOrElse(yield* cell(server, fresh, printed("DRY", "tools.sessions_retention({}).then((r) => JSON.stringify(r))"), "DRY"), () => "none")
+    const quiet = yield* onceSettled(server, Effect.all([everyone, server.logs]), ([all, logs]) => all && !logs.includes("memory retention:"))
 
     // On: the first pass removes one tree; a restart then, and the next server finishes the rest.
-    yield* server.restart({ ...DEFAULT_KNOBS, retention: true })
-    const first = yield* until(server.logs, (logs) => linesOf(logs).some((row) => (row[0] ?? 0) > 0), 60_000)
-    const beforeRestart = sum(linesOf(first.value), 0)
-    yield* server.restart({ ...DEFAULT_KNOBS, retention: true })
-    const gone = yield* until(
-      Effect.forEach(removed, (id) => exists(server, id)),
-      (found) => found.every((each) => !each),
-      90_000,
-    )
+    // Each pass fired (kit.ts `firePass`), its timers held off: the answer is the pass's own summary line.
+    yield* server.restart({ ...DEFAULT_KNOBS, retention: true, ...TRIGGERED })
+    const first = yield* firePass(server)
+    const beforeRestart = sum(linesOf(first), 0)
+    yield* server.restart({ ...DEFAULT_KNOBS, retention: true, ...TRIGGERED })
+    // The rest, a pass at a time (one tree each), at most as many passes as trees were left.
+    const later = yield* Effect.forEach(Arr.range(1, removed.length), () => firePass(server))
+    const found = yield* Effect.forEach(removed, (id) => exists(server, id))
+    const gone = { held: found.every((each) => !each) }
     const stayed = yield* Effect.forEach(kept, (id) => exists(server, id))
-    // A pass logs its line after its last remove: read the log once the line of the last tree is written.
-    const logged = yield* until(server.logs, (logs) => sum(linesOf(logs), 0) >= 4, 15_000)
-    const rows = linesOf(logged.value)
-    const allLines = [...logged.value.matchAll(/memory retention: [^\n"]*/g)].map((match) => match[0])
+    const allLines = [first, ...later].filter((line) => line !== "")
+    const rows = linesOf(allLines.join("\n"))
     const recalled = Option.getOrElse(
       yield* cell(server, fresh, printed("GONE", `tools.sessions_read({ sessionID: "${old}" }).then(() => "READ", (e) => "ERR " + e.message)`), "GONE"),
       () => "none",
@@ -197,14 +167,15 @@ export const sessionRetention: Scenario = {
 
     // Live work keeps a tree whatever its age: retention keeping seconds, a root whose agy subagent still works and a
     // root holding a monitor stay while a quiet root made beside them goes.
-    yield* server.restart({ ...DEFAULT_KNOBS, retention: true, retentionDays: SECONDS_KEPT / 86_400 })
+    yield* server.restart({ ...DEFAULT_KNOBS, retention: true, retentionDays: SECONDS_KEPT / 86_400, ...TRIGGERED })
     const watched = yield* session(server)
     const monitor = yield* cell(server, watched, printed("MON", 'tools.monitor({ command: "false", intervalSeconds: 600, timeoutSeconds: 3600, note: "never done" }).then((r) => JSON.stringify(r))'), "MON")
     const external = yield* session(server)
     const started = yield* cell(server, external, printed("AGY", `tools.subagent({ agent: "agy", description: "hang (lane: ${server.project})", prompt: "HANG 1" }).then((h) => h.sessionID)`), "AGY", 90_000)
     const worker = Option.getOrElse(started, () => "")
     const quietRoot = yield* prompted(server, "QUIET_SAID")
-    const quietGone = yield* until(exists(server, quietRoot), (found) => !found, 120_000)
+    // A pass fired on each change until the quiet root, past its ${SECONDS_KEPT} s, goes (each pass's line is a change).
+    const quietGone = yield* until(Effect.andThen(firePass(server), exists(server, quietRoot)), (there) => !there, 30_000)
     const liveWork = yield* Effect.forEach([watched, external, worker], (id) => exists(server, id))
     yield* cell(server, external, printed("STOP", `tools.subagent.handle("${worker}").then((h) => h.stop()).then(() => "ok", (e) => "ERR " + e.message)`), "STOP", 60_000)
     const report = (label: string, seen: Option.Option<Measure>) =>
@@ -221,7 +192,7 @@ export const sessionRetention: Scenario = {
       [
         [late === 0, `no server run logged a pass line after its "shutdown started" (the most in one run: ${late})`],
         [question.pipe(Option.exists((text) => text.includes("q1"))), `the asked root holds an open question (${Option.getOrElse(question, () => "none").slice(0, 120)})`],
-        [quiet.held, "switched off, nothing is removed and no pass logs for three pass periods"],
+        [quiet.held, "switched off, nothing is removed and no pass logs"],
         [dry.includes("Would remove now: 4 trees, 6 sessions") && dry.includes("Kept though old: 1 trees") && dry.includes("off"), `the dry run counts 4 trees, 6 sessions, 1 kept, and says retention is off (${dry.slice(0, 300)})`],
         [beforeRestart >= 1 && beforeRestart < 4, `switched on, the first passes removed ${beforeRestart} of 4 trees before the restart`],
         [gone.held, "after the restart the next server removed the rest: every old session is gone"],

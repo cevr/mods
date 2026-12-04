@@ -93,13 +93,15 @@ describe("the kept-scenario runner", () => {
       yield* handle.kill({ killSignal: "SIGINT" })
       const code = yield* handle.exitCode
       expect(code).not.toBe(0)
-      // The run stops what it started on its way out: the stray is gone within its stop's grace.
+      // The run stops what it started on its way out: the stray is gone within its stop's grace. The run is told by the
+      // fork path it was given (no other process names it); a path in any process's argv (another lane's lint lists
+      // fake-set.ts) is not the run.
       const left = yield* strays.pipe(
         Effect.filterOrFail((count) => count === 0),
         Effect.retry({ schedule: Schedule.spaced("100 millis"), times: 50 }),
         Effect.catch(() => strays),
       )
-      expect([left, table().filter((proc) => proc.args.includes(STRAY) || proc.args.includes("fake-set")).map((proc) => `${proc.pid} ${proc.ppid} ${proc.pgid} ${proc.args}`)]).toEqual([0, []])
+      expect([left, table().filter((proc) => proc.args.includes(STRAY) || proc.args.includes(FORK)).map((proc) => `${proc.pid} ${proc.ppid} ${proc.pgid} ${proc.args}`)]).toEqual([0, []])
       expect(yield* fs.exists(`${dir}/run/s`)).toBe(false)
     }).pipe(Effect.scoped),
     hangGuard("local-fixture"),

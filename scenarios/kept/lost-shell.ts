@@ -2,7 +2,8 @@
 // once: one `lost at` letter naming the handle, and none more after another restart.
 import { Effect, Option } from "effect"
 import { table } from "../../scripts/leaks.ts"
-import { context, holdsFor, kernelCall, plain, prompt, quote, session, until } from "../runner/drive.ts"
+import { context, onceSettled, kernelCall, plain, prompt, quote, session, until } from "../runner/drive.ts"
+import { exitOf } from "../runner/kit.ts"
 import { outcomeOf, type Scenario, Scratch } from "../runner/scenario.ts"
 import { DEFAULT_KNOBS } from "../runner/server.ts"
 
@@ -23,14 +24,16 @@ export const lostShell: Scenario = {
     const server = yield* (yield* Scratch).server
     const id = yield* session(server)
     yield* prompt(server, id, `${kernelCall(`await tools.shell({ command: ${quote(`${SLEEP}; exit 5`)}, description: "Kept sleeper" })`)}\nverify: say LOST_SAID`)
-    const cut = yield* until(context(server, id), (text) => /shell → h_/.test(plain(text)) && text.includes("LOST_SAID"), 60_000)
+    const cut = yield* until(context(server, id), (text) => /shell → h_/.test(plain(text)) && text.split("LOST_SAID").length > 2, 60_000)
     const handle = Option.getOrElse(Option.fromNullishOr(/shell → (h_[A-Za-z0-9_-]+)/.exec(plain(cut.value))?.[1]), () => "")
     const before = yield* sleepers
     yield* server.restart(DEFAULT_KNOBS)
     const told = yield* until(context(server, id), (text) => lostLetters(text, handle) > 0, 60_000)
-    const after = (yield* until(sleepers, (left) => left.length === 0, 15_000)).value
+    // The sleepers' own exits, awaited (kit.ts `exitOf`), then the table read once.
+    yield* exitOf(before.map((line) => Number(line.split(" ")[0])), 15_000)
+    const after = yield* sleepers
     yield* server.restart(DEFAULT_KNOBS)
-    const again = yield* holdsFor(context(server, id), (text) => lostLetters(text, handle) <= 1, 8000)
+    const again = yield* onceSettled(server, context(server, id), (text) => lostLetters(text, handle) <= 1)
     const letters = lostLetters(again.value, handle)
     return outcomeOf([
       [cut.held && handle !== "" && before.length > 0, `the cell keeps its shell as a handle (${handle || "none"}, running: ${before.join("; ")})`],
