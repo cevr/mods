@@ -35,6 +35,20 @@
  * importing only each provider folder's `host.ts` beside the pool's packages,
  * so the server and the owner's commands read providers from it and name none.
  *
+ * The import fence (ROOT_IMPORTS and OUTSIDE, counted with the names, so the gate holds it at
+ * zero): a file at the pool's root (`mods/pool/*.ts`, tests too) reaches into
+ * the pool's folders by exactly three imports, `./provider/catalog.ts`,
+ * `./provider/domain.ts` and `./provider/service.ts`: never a provider's
+ * folder, a store or a host adapter, by a relative path or by the pool's own
+ * package name. And a package outside the pool imports of a provider's folder
+ * only what OUTSIDE lists for it: the auth plugin reads one provider's limit
+ * and grant rule, nothing else. The lint configuration says the same of the
+ * root's imports; this is the law, so the rule cannot be loosened there alone.
+ *
+ * `--retired`: what the core still holds of the time before the provider
+ * seam, each with the row that removes it (RETIRED). Exit 0 when none is
+ * left, 1 with each by file and line.
+ *
  * `--caps`: nothing writes how many may run. How many starts an account
  * admits is a function of where its window stands and its pace line
  * (worth.ts `widthOf`), for every provider, so no source file under CAP_ROOTS
@@ -169,6 +183,56 @@ export const inScope = (file: string): boolean =>
   ROOTS.some((root) => file.startsWith(`${root}/`)) &&
   !ROOTS.some((root) => PROVIDER_FOLDERS.some((folder) => file.startsWith(`${root}/${folder}/`)))
 
+/** The only imports a file at the pool's root makes into the pool's folders. */
+export const ROOT_IMPORTS = ["./provider/catalog.ts", "./provider/domain.ts", "./provider/service.ts"] as const
+const POOL_PACKAGE = "@dotfiles/opencode-pool/"
+/** What a package outside the pool may import of a provider's folder, by the pool's package name: every other import of one is a flaw. */
+export const OUTSIDE: ReadonlyArray<{ readonly folder: string; readonly may: ReadonlyArray<string> }> = [
+  { folder: "mods/anthropic-auth", may: ["anthropic/limit", "anthropic/grant"] },
+  { folder: "mods/acp-agent", may: ["antigravity/wiring"] },
+]
+
+const atRoot = (file: string): boolean => /^mods\/pool\/[^/]+\.ts$/.test(file)
+const outsideOf = (file: string): Option.Option<ReadonlyArray<string>> =>
+  Option.map(Arr.findFirst(OUTSIDE, (each) => file.startsWith(`${each.folder}/`) && file.endsWith(".ts") && !file.includes("node_modules/")), (each) => each.may)
+
+/** Whether the import fence holds the file: a file at the pool's root, or a file of a package OUTSIDE names. */
+export const fenced = (file: string): boolean => atRoot(file) || Option.isSome(outsideOf(file))
+
+const intoFolder = (module: string): boolean => /^\.\/[^/]+\//.test(module) || (module.startsWith(POOL_PACKAGE) && module.slice(POOL_PACKAGE.length).includes("/"))
+
+/** The imports of a fenced file that cross the fence. Nothing for any other file. */
+export const fenceFlaws = (file: string, text: string): ReadonlyArray<Violation> => {
+  const root = importsOf(text).filter((each) => atRoot(file) && intoFolder(each.module) && !ROOT_IMPORTS.some((allowed) => allowed === each.module))
+  const outside = Option.match(outsideOf(file), {
+    onNone: () => [],
+    onSome: (allowed) =>
+      importsOf(text).filter((each) => each.module.startsWith(POOL_PACKAGE) && PROVIDER_FOLDERS.some((folder) => each.module.startsWith(`${POOL_PACKAGE}${folder}/`)) && !allowed.some((path) => each.module === `${POOL_PACKAGE}${path}`)),
+  })
+  return [...root, ...outside].map((each) => ({ line: each.line, name: `import ${each.module} (across the fence)` }))
+}
+
+/** What the core still holds of the time before the provider seam: where it stands, how it is spelled, and the row that removes it. */
+export const RETIRED: ReadonlyArray<{ readonly what: string; readonly row: string; readonly file: Option.Option<string>; readonly pattern: RegExp }> = [
+  { what: "the pool marks a sign-in (markSignIn): the provider's Layer keeps the mark", row: "7", file: Option.none(), pattern: /\bmarkSignIn\b/ },
+  { what: "Logins.sources: a provider's stores are its Layer's `stores`", row: "7", file: Option.some("mods/pool/service.ts"), pattern: /^\s*readonly sources:/ },
+  { what: "Logins.refreshes: a provider's stores are its Layer's `stores`", row: "7", file: Option.some("mods/pool/service.ts"), pattern: /^\s*readonly refreshes:/ },
+  { what: "ResetProvider: a reset policy's stored key is ResetKey, and no provider's id", row: "7", file: Option.none(), pattern: /\bResetProvider\b/ },
+  { what: "Side.meter: a provider's usage is its Layer's `usage`, `observe` and `observed`", row: "8", file: Option.some("cmd/pool/host.ts"), pattern: /^\s*readonly meter\?:/ },
+  { what: "Side.stores: a provider's stores are made inside its Layer", row: "8", file: Option.some("cmd/pool/host.ts"), pattern: /^\s*readonly stores\?:/ },
+  { what: "Side.refusalScope: what an answer says of a limit is its Layer's `limitOf`", row: "8", file: Option.some("cmd/pool/host.ts"), pattern: /^\s*readonly refusalScope\?:/ },
+  { what: "Side.flags: a sign-in's flags are its `SignIn.flags`", row: "8", file: Option.some("cmd/pool/host.ts"), pattern: /^\s*readonly flags\?:/ },
+  { what: "Side.options: a provider's option schema is the catalog's, under its id", row: "8", file: Option.some("cmd/pool/host.ts"), pattern: /^\s*readonly options\?:/ },
+]
+
+/** What a file's text still holds of RETIRED, by line. */
+export const retiredIn = (file: string, text: string): ReadonlyArray<Violation & { readonly row: string }> =>
+  text.split("\n").flatMap((line, index) =>
+    RETIRED.flatMap((each) => Option.toArray(Option.liftPredicate({ line: index + 1, name: each.what, row: each.row }, () => Option.match(each.file, { onNone: () => true, onSome: (only) => only === file }) && each.pattern.test(line)))),
+  )
+
+class CoreHoldsRetired extends Data.TaggedError("CoreHoldsRetired")<{ readonly count: number }> {}
+
 /** Every root the caps rule holds: the names' roots, and the agent whose workers the pool admits. */
 export const CAP_ROOTS = [...ROOTS, "mods/acp-agent"] as const
 
@@ -224,14 +288,22 @@ export const program = (root: string, args: ReadonlyArray<string>) =>
     const list = args.includes("--list")
     const asked = args.filter((arg) => !arg.startsWith("--"))
     const targets = Option.getOrElse(Option.liftPredicate(asked, (paths) => paths.length > 0), (): ReadonlyArray<string> => ROOTS)
-    const files = Arr.sort(Arr.dedupe((yield* Effect.forEach(targets, (target) => filesUnder(root, target))).flat().filter((file) => inScope(file) || ruled(file))), Order.String)
+    const beyond = yield* Effect.filter(Option.match(Option.liftPredicate(asked, (paths) => paths.length === 0), { onNone: (): ReadonlyArray<string> => [], onSome: () => OUTSIDE.map((each) => each.folder) }), (target) => fs.exists(path.join(root, target)))
+    const files = Arr.sort(Arr.dedupe((yield* Effect.forEach([...targets, ...beyond], (target) => filesUnder(root, target))).flat().filter((file) => inScope(file) || ruled(file) || fenced(file))), Order.String)
     const reached = yield* reach(root, DOMAIN)
     const found = yield* Effect.forEach(files, (file) => Effect.map(fs.readFileString(path.join(root, file)), (text) => ({
       file,
-      violations: Option.match(Option.liftPredicate(file, ruled), {
-        onSome: (held) => importFlaws(held, text),
-        onNone: () => [...namesIn(file).map((name) => ({ line: 0, name })), ...violationsOf(text), ...Option.match(Option.liftPredicate(file, (each) => reached.includes(each)), { onNone: () => [], onSome: (each) => cycleFlaws(path, each, text) })],
-      }),
+      violations: [
+        ...fenceFlaws(file, text),
+        ...Option.match(Option.liftPredicate(file, ruled), {
+          onSome: (held) => importFlaws(held, text),
+          onNone: () =>
+            Option.match(Option.liftPredicate(file, inScope), {
+              onNone: () => [],
+              onSome: (core) => [...namesIn(core).map((name) => ({ line: 0, name })), ...violationsOf(text), ...Option.match(Option.liftPredicate(core, (each) => reached.includes(each)), { onNone: () => [], onSome: (each) => cycleFlaws(path, each, text) })],
+            }),
+        }),
+      ],
     })))
     const red = Arr.sort(found.filter((each) => each.violations.length > 0), Order.flip(Order.mapInput(Order.Number, (each: { readonly violations: ReadonlyArray<Violation> }) => each.violations.length)))
     const count = red.reduce((sum, each) => sum + each.violations.length, 0)
@@ -241,6 +313,18 @@ export const program = (root: string, args: ReadonlyArray<string>) =>
     }
     yield* Console.log(`core-law: ${count} provider names in ${red.length} of ${files.length} core files`)
     if (count > 0) return yield* new CoreNamesProvider({ count })
+  })
+
+export const retiredProgram = (root: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const present = yield* Effect.filter(ROOTS, (target) => fs.exists(path.join(root, target)))
+    const files = Arr.sort(Arr.dedupe((yield* Effect.forEach(present, (target) => filesUnder(root, target))).flat().filter((file) => file.endsWith(".ts") && !file.includes("node_modules/") && file !== SELF && file !== "mods/pool/provider/core-law.test.ts")), Order.String)
+    const found = (yield* Effect.forEach(files, (file) => Effect.map(fs.readFileString(path.join(root, file)), (text) => retiredIn(file, text).map((violation) => ({ file, ...violation }))))).flat()
+    for (const each of found) yield* Console.log(`  ${each.file}:${each.line}  row ${each.row}: ${each.name}`)
+    yield* Console.log(`core-law: ${found.length} retired holds in ${Arr.dedupe(found.map((each) => each.file)).length} of ${files.length} files`)
+    if (found.length > 0) return yield* new CoreHoldsRetired({ count: found.length })
   })
 
 export const capsProgram = (root: string, args: ReadonlyArray<string>) =>
@@ -263,6 +347,7 @@ if (import.meta.main)
       const path = yield* Path.Path
       const root = path.resolve(path.dirname(yield* path.fromFileUrl(new URL(import.meta.url))), "../../..")
       const args = Bun.argv.slice(2)
+      if (args.includes("--retired")) return yield* retiredProgram(root)
       return yield* Option.match(Option.liftPredicate(args, (given) => given.includes("--caps")), { onNone: () => program(root, args), onSome: (given) => capsProgram(root, given) })
     }).pipe(Effect.provide(BunServices.layer)),
     { disableErrorReporting: true, teardown: (exit, onExit) => onExit(Exit.match(exit, { onSuccess: () => 0, onFailure: () => 1 })) },

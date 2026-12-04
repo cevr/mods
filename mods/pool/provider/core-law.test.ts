@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test"
 import * as BunServices from "@effect/platform-bun/BunServices"
 import { Effect, Exit, FileSystem, Path } from "effect"
 import { it } from "effect-bun-test"
-import { CATALOG, capScope, capsIn, capsProgram, HOSTS, importFlaws, importsOf, inScope, namesIn, program, ruled, violationsOf } from "./core-law.ts"
+import { CATALOG, capScope, capsIn, capsProgram, fenced, fenceFlaws, HOSTS, importFlaws, importsOf, inScope, namesIn, OUTSIDE, program, RETIRED, retiredIn, retiredProgram, ROOT_IMPORTS, ruled, violationsOf } from "./core-law.ts"
 
 describe("the core law's reader", () => {
   test("finds a provider, a product or a model family in any case or joint", () => {
@@ -109,6 +109,75 @@ describe("nothing writes how many may run", () => {
       const red = yield* Effect.exit(capsProgram(root, ["--caps"]))
       yield* write("mods/acp-agent/admission.ts", "export const admitted = (width: number, running: number) => running < width\n")
       const green = yield* Effect.exit(capsProgram(root, ["--caps"]))
+      expect([red, green].map(Exit.isSuccess)).toEqual([false, true])
+    }).pipe(Effect.provide(BunServices.layer)))
+})
+
+describe("the import fence", () => {
+  test("holds every file at the pool's root, tests too, and the packages it names outside the pool: no folder of the pool, no other package", () => {
+    expect(["mods/pool/pace.ts", "mods/pool/pace.test.ts", "mods/pool/laws.ts", "mods/anthropic-auth/quota.ts", "mods/anthropic-auth/fetch/exchange.ts", "mods/acp-agent/opencode/pool.ts"].map(fenced)).toEqual([true, true, true, true, true, true])
+    expect(["mods/pool/provider/domain.ts", "mods/pool/opencode/quota.ts", "mods/pool/anthropic/limit.ts", "cmd/pool/server.ts", "mods/queue/model.ts", "mods/anthropic-auth/node_modules/effect/index.ts"].filter(fenced)).toEqual([])
+  })
+
+  test("a root file reaches into the pool's folders by the catalog, the domain and the Providers contract, and by nothing else, however the import is spelled", () => {
+    expect(ROOT_IMPORTS).toEqual(["./provider/catalog.ts", "./provider/domain.ts", "./provider/service.ts"])
+    const kept = 'import { PROVIDERS } from "./provider/catalog.ts"\nimport type { ResetKey } from "./provider/domain.ts"\nimport { Providers } from "./provider/service.ts"\nimport { pace } from "./pace.ts"\nimport { Effect } from "effect"\nimport { clock } from "@dotfiles/decider/clock"'
+    expect(fenceFlaws("mods/pool/model.ts", kept)).toEqual([])
+    expect(fenceFlaws("mods/pool/model.ts", `${kept}\nimport { refusalScope } from "./anthropic/limit.ts"\nimport { registry } from "./provider/registry.ts"\nimport { layer } from "./opencode/quota.ts"\nimport type { Source } from "@dotfiles/opencode-pool/provider/source"\nimport { quota } from "./memory/quota.ts"`).map((flaw) => flaw.line)).toEqual([7, 8, 9, 10, 11])
+    expect(fenceFlaws("mods/pool/opencode/quota.ts", 'import { refusalScope } from "../anthropic/limit.ts"')).toEqual([])
+  })
+
+  test("a package outside the pool imports of a provider's folder only what is listed for it: the auth plugin one provider's limit and grant rule", () => {
+    expect(OUTSIDE.map((each) => [each.folder, each.may])).toEqual([["mods/anthropic-auth", ["anthropic/limit", "anthropic/grant"]], ["mods/acp-agent", ["antigravity/wiring"]]])
+    const kept = 'import { grantKind } from "@dotfiles/opencode-pool/anthropic/grant"\nimport { refusalScope } from "@dotfiles/opencode-pool/anthropic/limit"\nimport type { QuotaReading } from "@dotfiles/opencode-pool/quota"'
+    expect(fenceFlaws("mods/anthropic-auth/quota.ts", kept)).toEqual([])
+    expect(fenceFlaws("mods/anthropic-auth/quota.ts", `${kept}\nimport { PROVIDER } from "@dotfiles/opencode-pool/anthropic/data"\nimport { usage } from "@dotfiles/opencode-pool/chatgpt/usage"`)).toEqual([
+      { line: 4, name: "import @dotfiles/opencode-pool/anthropic/data (across the fence)" }, { line: 5, name: "import @dotfiles/opencode-pool/chatgpt/usage (across the fence)" },
+    ])
+    expect(fenceFlaws("mods/acp-agent/opencode/pool.ts", 'import type { RpcRequest } from "@dotfiles/opencode-pool/antigravity/wiring"\nimport { gate } from "@dotfiles/opencode-pool/antigravity/gate"').map((flaw) => flaw.line)).toEqual([2])
+  })
+
+  it.scoped("the core law is red on a root file that reaches into a provider's folder, and on an outside package that reads more of one than its list", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const root = yield* fs.makeTempDirectoryScoped()
+      const write = (file: string, text: string) => Effect.andThen(fs.makeDirectory(path.dirname(path.join(root, file)), { recursive: true }), fs.writeFileString(path.join(root, file), text))
+      yield* write("cmd/pool/server.ts", "export const served = 1\n")
+      yield* write("mods/pool/pace.ts", 'import { Providers } from "./provider/service.ts"\n')
+      yield* write("mods/pool/pace.test.ts", 'import { pace } from "./pace.ts"\n')
+      yield* write("mods/anthropic-auth/quota.ts", 'import { refusalScope } from "@dotfiles/opencode-pool/anthropic/limit"\n')
+      const clean = yield* Effect.exit(program(root, []))
+      yield* write("mods/pool/pace.test.ts", 'import { quota } from "./memory/quota.ts"\n')
+      const rootReach = yield* Effect.exit(program(root, []))
+      yield* write("mods/pool/pace.test.ts", 'import { pace } from "./pace.ts"\n')
+      yield* write("mods/anthropic-auth/quota.ts", 'import { store } from "@dotfiles/opencode-pool/anthropic/store/files"\n')
+      const outside = yield* Effect.exit(program(root, []))
+      expect([clean, rootReach, outside].map(Exit.isSuccess)).toEqual([true, false, false])
+    }).pipe(Effect.provide(BunServices.layer)))
+})
+
+describe("what the core still holds of the time before the seam", () => {
+  test("each is found where it stands, with the row that removes it; the same word elsewhere is none", () => {
+    expect(RETIRED.map((each) => each.row)).toEqual(["7", "7", "7", "7", "8", "8", "8", "8", "8"])
+    expect(retiredIn("mods/pool/service.ts", "    readonly sources: (pool: PoolId) => Effect\n    readonly refreshes: (pool: PoolId) => Effect\n    readonly markSignIn: (id: string) => Effect").map((each) => [each.line, each.row])).toEqual([[1, "7"], [2, "7"], [3, "7"]])
+    expect(retiredIn("mods/pool/provider/service.ts", "  readonly sources: Effect.Effect<ReadonlyArray<SourceStatus>>\n  readonly refreshes: Effect.Effect<ReadonlyArray<StoreRefreshes>>")).toEqual([])
+    expect(retiredIn("mods/pool/lease.ts", "  provider: ResetProvider,\n  key: ResetKey,").map((each) => each.line)).toEqual([1])
+    expect(retiredIn("cmd/pool/host.ts", "  readonly start?: (start: Start<Root>) => Effect\n  readonly meter?: Meter\n  readonly stores?: Stores<Store, Reach>\n  readonly refusalScope?: (status: number) => RefusalScope\n  readonly flags?: Flags\n  readonly options?: Schema.Codec<unknown, unknown>\n  readonly signIn?: SignIn").map((each) => each.line)).toEqual([2, 3, 4, 5, 6])
+    expect(retiredIn("cmd/pool/server.ts", "  readonly meter?: Meter")).toEqual([])
+  })
+
+  it.scoped("is red while one is left and green when the last is gone", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const root = yield* fs.makeTempDirectoryScoped()
+      const write = (file: string, text: string) => Effect.andThen(fs.makeDirectory(path.dirname(path.join(root, file)), { recursive: true }), fs.writeFileString(path.join(root, file), text))
+      yield* write("mods/pool/lease.ts", "export const lease = (provider: ResetProvider) => provider\n")
+      yield* write("cmd/pool/host.ts", "export interface Side {\n  readonly start?: Start\n}\n")
+      const red = yield* Effect.exit(retiredProgram(root))
+      yield* write("mods/pool/lease.ts", "export const lease = (key: ResetKey) => key\n")
+      const green = yield* Effect.exit(retiredProgram(root))
       expect([red, green].map(Exit.isSuccess)).toEqual([false, true])
     }).pipe(Effect.provide(BunServices.layer)))
 })

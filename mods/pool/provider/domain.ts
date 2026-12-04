@@ -620,3 +620,32 @@ export const recordsOf = (provider: ProviderId, account: AccountId, usage: Usage
 
 /** The limited windows of a usage: each at or past its whole allowance. */
 export const spent = (usage: Usage): ReadonlyArray<Window> => usage.windows.filter((window) => window.used >= 1)
+
+// ── The tokens of a request, as the pool keeps them ──
+
+/**
+ * The tokens of one request the pool saw: kept in the SpendStore under its
+ * `id` (the stored message's), so the same request recorded twice, by two
+ * hosts or by a backfill after the live tally, is one.
+ */
+export const Spend = Schema.Struct({
+  id: Schema.NonEmptyString,
+  provider: ProviderId,
+  account: AccountId,
+  /** The model's family, as `familyOf` names it. */
+  family: Schema.NonEmptyString,
+  /** When the request ended (epoch ms). */
+  at: Schema.Finite,
+  tokens: Tokens,
+})
+export type Spend = typeof Spend.Type
+
+/** The token kinds a provider's usage reports: all four unless its data names fewer. */
+export const kindsOf = (provider: Provider): ReadonlyArray<TokenKind> =>
+  Option.getOrElse(Option.flatMap(Option.fromUndefinedOr(provider.models), (models) => Option.fromUndefinedOr(models.kinds)), () => TOKEN_KINDS)
+
+/** A request's tokens as the provider reports them: a kind it does not report is 0, whatever was counted. The live tally and a backfill both keep these, so no row tells which made it. */
+export const reported = (provider: Provider, tokens: Tokens): Tokens => {
+  const seen = (kind: TokenKind) => Option.getOrElse(Option.liftPredicate(tokens[kind], () => kindsOf(provider).includes(kind)), () => 0)
+  return { input: seen("input"), cacheWrite: seen("cacheWrite"), cacheRead: seen("cacheRead"), output: seen("output") }
+}

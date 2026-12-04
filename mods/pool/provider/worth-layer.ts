@@ -4,7 +4,7 @@
 import { Array as Arr, Effect, Layer, Option } from "effect"
 import { type Provider, type ProviderId, type UsageKey, USAGE_RETAIN_MS, type UsageRecord, type WindowKey, UNSTATED, windowOfKey } from "./domain.ts"
 import { SpendStore, UsageStore, Worth } from "./service.ts"
-import { type Blind, intervalsOf, type Learned, learn, priorOf, ratesOf, type Spend, standing } from "./worth.ts"
+import { type Blind, intervalsOf, type Learned, learn, priorOf, ratesOf, type Spend, standing, startOf, widthOf } from "./worth.ts"
 
 const NOTHING: Learned = { rates: [], unseen: [] }
 
@@ -33,23 +33,20 @@ export const layer = (providers: ReadonlyArray<Provider>, blind: (provider: Prov
           )
           return learn(rows.flat(), (family) => priorOf(providers, family), yield* blind(provider))
         })
-      return Worth.of({
-        learned,
-        standing: (key: UsageKey, now: number) =>
+      /** Where the account's window stands, and the rates it stands by with those of the families in `also`. */
+      const stands = (key: UsageKey, now: number, also: ReadonlyArray<string>) =>
           Effect.gen(function* () {
             const metered = Option.exists(dataOf(key.provider), (provider) => provider.windows.some((window) => window === key.window))
             const rows = yield* Option.match(Option.liftPredicate(key, () => metered), { onNone: () => Effect.succeed(NOTHING), onSome: (asked) => learned(asked.provider, asked.window) })
             const spends = counted(key.window, yield* kept.since(key.provider, now - USAGE_RETAIN_MS)).filter((spend) => spend.account === key.account)
             const last = Arr.findFirst(yield* usage.latest(key.provider, key.account), (record) => record.window === key.window)
-            return standing({
-              span: Option.getOrElse(Option.map(windowOfKey(key.window), (window) => window.span), () => UNSTATED),
-              metered,
-              last,
-              spends,
-              rates: Option.match(dataOf(key.provider), { onNone: () => rows.rates, onSome: (provider) => ratesOf(providers, provider, key.window, rows, spends.map((spend) => spend.family)) }),
-              now,
-            })
-          }),
+            const rates = Option.match(dataOf(key.provider), { onNone: () => rows.rates, onSome: (provider) => ratesOf(providers, provider, key.window, rows, [...spends.map((spend) => spend.family), ...also]) })
+            return { rates, standing: standing({ span: Option.getOrElse(Option.map(windowOfKey(key.window), (window) => window.span), () => UNSTATED), metered, last, spends, rates, now }) }
+          })
+      return Worth.of({
+        learned,
+        standing: (key, now) => Effect.map(stands(key, now, []), (found) => found.standing),
+        width: (key, now, line, start) => Effect.map(stands(key, now, Object.keys(start)), (found) => widthOf(found.standing, line, startOf(found.rates, start))),
       })
     }),
   )

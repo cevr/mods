@@ -479,6 +479,13 @@ export const STORED = {
   reports: ["antigravity"],
   /** The owner's options that are one provider's own, by the key they stand under in the owner's configuration. */
   options: ["antigravity"],
+  /** What the owner's configuration may hold under each such key today (absent is always one), and what it may not: the table's schema reads the first and refuses the second. */
+  optionValues: {
+    antigravity: {
+      read: [false, {}, { profile: "law-profile" }, { stateFile: "law-state.json", auth: "business" }, { profile: "law-profile", auth: "personal", geminiCap: { perAgent: 4, fleet: 8 } }, { geminiCap: {} }],
+      refused: [true, 7, "law-text", { geminiCap: { perAgent: 0 } }, { auth: "law-other" }, { profile: 7 }],
+    },
+  },
   /** A label as the owner types it to the sign-in command, whose it is, and the label as that provider knows it. */
   signIns: [
     { typed: "agy:main", provider: "antigravity", label: "main" },
@@ -1042,6 +1049,23 @@ export const worthLaws = (name: string, make: WorthProbe) => {
         expect(Option.isSome(usedOf(before.standing)) && before.learned.rates.every((rate) => rate.rows < Option.getOrElse(Option.map(Arr.head(all.learned.rates), (each) => each.rows), () => 0))).toBe(true)
       }))
 
+    it.effect("how many starts a window admits is asked of Worth: as many as fit under the pace line above where it stands, none for a held window, and no count is given it", () =>
+      Effect.provide(
+        Effect.gen(function* () {
+          yield* UsageStore.use((usage) => usage.record(exact.readings))
+          yield* SpendStore.use((spends) => spends.record([...exact.spends, exact.tail]))
+          const worth = yield* Worth
+          const key = { provider: P1, account: A, window: WORTH_WINDOW }
+          const start = { [WORTH_FAMILY]: tokens(40_000_000) }
+          const widths = yield* Effect.forEach([exact.meter + 10.5, exact.meter + 1.5, exact.meter - 5], (line) => worth.width(key, exact.now, line, start))
+          expect(widths).toEqual([5, 0, 0])
+          expect(yield* worth.width({ ...key, account: B }, exact.now, 100, start)).toBe(0)
+          expect(yield* worth.width(key, exact.now + 3 * HOUR, 100, start)).toBe(0)
+          expect(yield* worth.width({ ...key, window: UNMETERED }, exact.now, 50, start)).toBe(Math.floor((50 - Option.getOrElse(usedOf(yield* worth.standing({ ...key, window: UNMETERED }, exact.now)), () => 0)) / 0.4))
+        }),
+        make([WORTH_PROVIDER]),
+      ))
+
     it.effect("a stored message that does not tell its account is nobody's spend", () =>
       Effect.gen(function* () {
         const untold = whole.messages.flatMap((message) => Option.toArray(spendOf([WORTH_PROVIDER], WORTH_PROVIDER, () => Option.none(), message)))
@@ -1098,3 +1122,41 @@ export const worthLaws = (name: string, make: WorthProbe) => {
 }
 /** A reading is in whole points: an estimate from one is that near at best. */
 const QUANTUM_POINTS = 1.5
+
+// ── The owner's options that are one provider's own ──
+
+/**
+ * The option table (the catalog's, each provider's schema under its id) is the
+ * one schema an owner's option is read by: it reads every value the owner's
+ * configuration may hold today back to the same value, an absent key too, and
+ * refuses what the provider's own reader refuses. So no host side reads its
+ * option by a second schema, and the table is never "any object".
+ */
+/** One provider's option schema, as a field of the owner's configuration: read with no service. */
+export type OptionField = Schema.Top & { readonly DecodingServices: never; readonly EncodingServices: never }
+
+export const optionLaws = (name: string, make: () => Readonly<{ [key: string]: OptionField }>) => {
+  describe(`${name} keeps the option laws`, () => {
+    const table = Schema.Struct(make())
+    const reads = Schema.decodeUnknownOption(table)
+    const writes = Schema.encodeUnknownOption(table)
+
+    it.effect("the table has the stored keys, and reads a configuration with none of them", () =>
+      Effect.sync(() => {
+        expect(Object.keys(make())).toEqual([...STORED.options])
+        expect(Option.isSome(reads({}))).toBe(true)
+      }))
+
+    for (const [key, values] of Object.entries(STORED.optionValues)) {
+      it.effect(`every value the owner may write under ${key} is read, and written back the same`, () =>
+        Effect.sync(() => {
+          expect(values.read.map((value) => Option.match(Option.flatMap(reads({ [key]: value }), writes), { onNone: () => "unread", onSome: printed }))).toEqual(values.read.map((value) => printed({ [key]: value })))
+        }))
+
+      it.effect(`a value the provider's own reader refuses under ${key} is refused by the table`, () =>
+        Effect.sync(() => {
+          expect(values.refused.map((value) => Option.isSome(reads({ [key]: value })))).toEqual(values.refused.map(() => false))
+        }))
+    }
+  })
+}

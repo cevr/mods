@@ -8,7 +8,10 @@
 // both sets, so nothing here depends on the order anything arrived in.
 import { Array as Arr, Match, Option, Order, Schema } from "effect"
 import { nnls } from "../limits.ts"
-import { AccountId, type Price, type Provider, ProviderId, type Span, TOKEN_KINDS, type TokenKind, Tokens, type UsageRecord, familyOf, modelId, priceOf } from "./domain.ts"
+import { type AccountId, type Price, type Provider, reported, type Span, type Spend, TOKEN_KINDS, type TokenKind, type Tokens, type UsageRecord, familyOf, modelId, priceOf } from "./domain.ts"
+
+// The spend and what a provider reports of a request's tokens are the domain's (domain.ts): a file at the pool's root reads them there.
+export { kindsOf, reported, Spend } from "./domain.ts"
 
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
@@ -37,23 +40,6 @@ export const WIDE_POINTS = 25
 export const NO_TOKENS: Tokens = { input: 0, cacheWrite: 0, cacheRead: 0, output: 0 }
 export const plus = (left: Tokens, right: Tokens): Tokens => ({ input: left.input + right.input, cacheWrite: left.cacheWrite + right.cacheWrite, cacheRead: left.cacheRead + right.cacheRead, output: left.output + right.output })
 
-/**
- * The tokens of one request the pool saw: kept in the SpendStore under its
- * `id` (the stored message's), so the same request recorded twice, by two
- * hosts or by a backfill after the live tally, is one.
- */
-export const Spend = Schema.Struct({
-  id: Schema.NonEmptyString,
-  provider: ProviderId,
-  account: AccountId,
-  /** The model's family, as `familyOf` names it. */
-  family: Schema.NonEmptyString,
-  /** When the request ended (epoch ms). */
-  at: Schema.Finite,
-  tokens: Tokens,
-})
-export type Spend = typeof Spend.Type
-
 /** A stored session message, as a backfill reads it from the owner's own database: never a secret. */
 export interface StoredMessage {
   readonly id: string
@@ -64,16 +50,6 @@ export interface StoredMessage {
   readonly tokens: Tokens
   /** The login it went out on, when the message records one. */
   readonly login: Option.Option<string>
-}
-
-/** The token kinds a provider's usage reports: all four unless its data names fewer. */
-export const kindsOf = (provider: Provider): ReadonlyArray<TokenKind> =>
-  Option.getOrElse(Option.flatMap(Option.fromUndefinedOr(provider.models), (models) => Option.fromUndefinedOr(models.kinds)), () => TOKEN_KINDS)
-
-/** A request's tokens as the provider reports them: a kind it does not report is 0, whatever was counted. The live tally and a backfill both keep these, so no row tells which made it. */
-export const reported = (provider: Provider, tokens: Tokens): Tokens => {
-  const seen = (kind: TokenKind) => Option.getOrElse(Option.liftPredicate(tokens[kind], () => kindsOf(provider).includes(kind)), () => 0)
-  return { input: seen("input"), cacheWrite: seen("cacheWrite"), cacheRead: seen("cacheRead"), output: seen("output") }
 }
 
 /**

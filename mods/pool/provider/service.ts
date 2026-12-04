@@ -6,8 +6,8 @@
 import { Context, type Effect, type Layer, Option, Schema, type Stream } from "effect"
 import type { StoreRefreshes } from "../alerts.ts"
 import type { SourceStatus } from "../status.ts"
-import type { Learned, Spend, Standing, StoredMessage } from "./worth.ts"
-import type { Account, AccountId, AccountsUnavailable, Answer, ClaimAnswer, LaunchAnswer, LaunchAsk, Limit, Provider, ProviderId, Usage, UsageKey, UsageRecord, UsageUnread, WindowKey } from "./domain.ts"
+import type { Learned, Standing, StoredMessage } from "./worth.ts"
+import type { Account, AccountId, AccountsUnavailable, Answer, ClaimAnswer, LaunchAnswer, LaunchAsk, Limit, Provider, ProviderId, Usage, UsageKey, Spend, Tokens, UsageRecord, UsageUnread, WindowKey } from "./domain.ts"
 
 /** A usage that reached the provider's Layer without being asked: carried by one of its responses or frames, or by another host's report of the account. */
 export interface Observed {
@@ -121,6 +121,13 @@ export interface SignIn<Line, Io, E = never, R = never> {
    * Nothing it prints holds a secret.
    */
   readonly run: (label: Option.Option<string>, line: Line, io: Io) => Effect.Effect<number, E, R>
+  /**
+   * Its own flags on the command's line, for a sign-in that reads any: those
+   * that take a value (so the command can tell a flag's value from a label),
+   * and whether a line reads as they say, with the label it names. The
+   * command asks every sign-in and names none.
+   */
+  readonly flags?: { readonly valued: ReadonlyArray<string>; readonly reads: (line: Line, label: Option.Option<string>) => boolean }
   /** Sign a label out, for a provider whose accounts can be: its exit code, and what the command says when asked to sign out and given no label of such a provider. */
   readonly signOut?: { readonly usage: string; readonly run: (label: string, line: Line, io: Io) => Effect.Effect<number, E, R> }
 }
@@ -228,5 +235,13 @@ export class Worth extends Context.Service<
     readonly learned: (provider: ProviderId, window: WindowKey) => Effect.Effect<Learned, UsageStoreUnavailable>
     /** One account's window at `now`: the estimate, or a hold that names its way out. Never unpaced, and never empty for want of a reading. */
     readonly standing: (key: UsageKey, now: number) => Effect.Effect<Standing, UsageStoreUnavailable>
+    /**
+     * How many starts the account's window admits at `now`: `widthOf` of where
+     * it stands, under the pace line `line` (the points it may have used by
+     * now), each start worth `start` (its tokens by family, at the window's
+     * rates' upper bound). A held window admits none. A file at the pool's root
+     * asks here: it reads no rate and no count of its own.
+     */
+    readonly width: (key: UsageKey, now: number, line: number, start: Readonly<Record<string, Tokens>>) => Effect.Effect<number, UsageStoreUnavailable>
   }
 >()("dotfiles-opencode/pool/provider/Worth") {}
