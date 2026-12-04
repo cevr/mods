@@ -235,6 +235,7 @@ describe("a rule no row may undo", () => {
   test("the failed-read rule (q339) is owed for good: a tree whose pace test no longer holds it owes it", () => {
     const rule = OWED.filter((each) => each.row === "rule")
     expect(rule.map((each) => [each.file, each.needle])).toEqual([["mods/pool/worth-pace.test.ts", "a login whose last usage read failed sends on its last reported limits as it did, however old its reading"]])
+    expect(OWED.filter((each) => each.row === "W9").map((each) => each.file)).toEqual(["mods/pool/memory/worth-forecast.test.ts"])
     expect(owedIn((file) => Option.some(OWED.filter((each) => each.file === file && each.row !== "rule").map((each) => each.needle).join("\n"))).map((each) => each.row)).toEqual(["rule"])
   })
 })
