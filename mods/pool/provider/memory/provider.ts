@@ -26,8 +26,6 @@ export interface World {
   full: boolean
   /** The usages its responses carried. */
   readonly carried: Queue.Queue<Observed>
-  /** The accounts whose usage could not be read when last asked, with why. */
-  readonly unread: Map<AccountId, UnreadCause>
   /** The accounts whose usage still reads, and says the login must sign in again. */
   readonly refusing: Set<AccountId>
   /** Its word to its other hosts, for a world whose provider's data says it reports. */
@@ -57,7 +55,6 @@ export const world = (provider: Provider, cap = 2): Effect.Effect<World> =>
     full: false,
     carried,
     refusing: new Set(),
-    unread: new Map(),
     report: Option.none(),
     stores: [],
   }))
@@ -104,11 +101,7 @@ export const layer = (held: World) => {
   const usage = (account: AccountId): Effect.Effect<Usage, UsageUnread> =>
     Effect.gen(function* () {
       if (Option.isNone(signedIn(account))) return yield* unread(account, "signed-out")
-      if (Option.isSome(held.failing)) {
-        held.unread.set(account, held.failing.value)
-        return yield* unread(account, held.failing.value)
-      }
-      held.unread.delete(account)
+      if (Option.isSome(held.failing)) return yield* unread(account, held.failing.value)
       const windows = Option.fromUndefinedOr(held.windows.get(account))
       if (Option.isNone(windows)) return yield* unread(account, "unknown")
       const read = usageOf(windows.value, yield* Clock.currentTimeMillis)
@@ -142,7 +135,6 @@ export const layer = (held: World) => {
     provider: held.provider,
     accounts: () => Effect.sync(() => [...held.accounts.values()]),
     observe,
-    unreadable: Effect.sync(() => [...held.unread].map(([account, cause]) => ({ account, text: `usage cannot be read (${cause})` }))),
     stores: { sources: Effect.sync(() => [...held.stores]), refreshes: Effect.succeed([]) },
     ...Option.match(held.report, { onNone: () => ({}), onSome: (report) => ({ report }) }),
     usage,

@@ -216,20 +216,25 @@ export const fenceFlaws = (file: string, text: string): ReadonlyArray<Violation>
   return [...root, ...outside].map((each) => ({ line: each.line, name: `import ${each.module} (across the fence)` }))
 }
 
-/** What the core still holds of the time before the provider seam: where it stands, how it is spelled, and the row that removes it. */
+/**
+ * What the tree still holds that goes: of the time before the provider seam,
+ * and of a plan that probes showed wrong (a second form of a fact the pool
+ * already keeps in stored form). Where it stands, how it is spelled, and the
+ * row that removes it. What STAYS the host's seam is not here (r8): the root's
+ * `Side.meter`, `Side.stores`, `Side.refusalScope` and the host Logins'
+ * `sources` and `refreshes`.
+ */
 export const RETIRED: ReadonlyArray<{ readonly what: string; readonly row: string; readonly file: Option.Option<string>; readonly pattern: RegExp }> = [
   { what: "the pool marks a sign-in (markSignIn): the pool tells the host by one rule (signInTeller)", row: "7b", file: Option.none(), pattern: /\bmarkSignIn\b/ },
-  { what: "Logins.sources: a provider's stores are its Layer's `stores`", row: "8b", file: Option.some("mods/pool/service.ts"), pattern: /^\s*readonly sources:/ },
-  { what: "Logins.refreshes: a provider's stores are its Layer's `stores`", row: "8b", file: Option.some("mods/pool/service.ts"), pattern: /^\s*readonly refreshes:/ },
   { what: "ResetProvider: a reset policy's stored key is ResetKey, and no provider's id", row: "8a", file: Option.none(), pattern: /\bResetProvider\b/ },
-  { what: "Side.meter: a provider's usage is its Layer's `usage`, `observe` and `observed`", row: "8c", file: Option.some("cmd/pool/host.ts"), pattern: /^\s*readonly meter\?:/ },
-  { what: "a response's usage reaches the pool one way, its Layer's `observe`: the root tells no meter", row: "8c", file: Option.some("cmd/pool/server.ts"), pattern: /\bsource\.observe\(/ },
-  { what: "a Layer's `observed` is one stream of its own, for its one follower: it merges nothing of the pool's Quota", row: "8c", file: Option.none(), pattern: /Stream\.merge\(inner\.observed\b/ },
-  { what: "a usage is never turned back into a reading (toReading): the pool's ledger takes a reading as its meter made it, and a Usage is a view of one", row: "8c", file: Option.some("mods/pool/provider/quota.ts"), pattern: /\btoReading\(/ },
-  { what: "Side.stores: a provider's stores are made inside its Layer", row: "8b", file: Option.some("cmd/pool/host.ts"), pattern: /^\s*readonly stores\?:/ },
-  { what: "Side.refusalScope: what an answer says of a limit is its Layer's `limitOf`", row: "8b", file: Option.some("cmd/pool/host.ts"), pattern: /^\s*readonly refusalScope\?:/ },
   { what: "Side.flags: a sign-in's flags are its `SignIn.flags`", row: "8a", file: Option.some("cmd/pool/host.ts"), pattern: /^\s*readonly flags\?:/ },
   { what: "Side.options: a provider's option schema is the catalog's, under its id", row: "8a", file: Option.some("cmd/pool/host.ts"), pattern: /^\s*readonly options\?:/ },
+  { what: "a usage is never turned back into a reading: provider/quota.ts (Quota over the Layers) is never wired and goes", row: "9a", file: Option.some("mods/pool/provider/quota.ts"), pattern: /\btoReading\(/ },
+  { what: "the model's Logins is the host's: provider/logins.ts (Logins over the Layers) is never wired and goes", row: "9a", file: Option.some("mods/pool/provider/logins.ts"), pattern: /^export const layer\b/ },
+  { what: "a Usage is a view of a reading, one way: adapt.ts toReading goes", row: "9a", file: Option.some("mods/pool/provider/adapt.ts"), pattern: /^export const toReading\b/ },
+  { what: "a response's usage has one way in, the meter's reading in stored form: a Layer's own `observe` and the queue it merges go", row: "9a", file: Option.none(), pattern: /Stream\.merge\(inner\.observed\b/ },
+  { what: "a login store's status is the host Logins' (sources, refreshes): the model reads no Layer's `stores`", row: "9b", file: Option.some("mods/pool/model.ts"), pattern: /\bservice\.stores\b/ },
+  { what: "a login store's status is the host Logins': the Claude Layer's `stores` view goes", row: "9b", file: Option.some("mods/pool/anthropic/provider.ts"), pattern: /^\s*stores: \{/ },
 ]
 
 /** What a file's text still holds of RETIRED, by line. */
@@ -254,7 +259,6 @@ export const OWED: ReadonlyArray<{ readonly law: string; readonly row: string; r
   { law: "the shared mark is the ChatGPT Layer's (sign-in.ts marking)", row: "7a", file: "mods/pool/chatgpt/provider.ts", needle: "provider/sign-in.ts" },
   { law: "the shared mark is the OpenCode Go Layer's (sign-in.ts marking)", row: "7a", file: "mods/pool/go/provider.ts", needle: "provider/sign-in.ts" },
   { law: "optionLaws over the catalog's option table", row: "8a", file: "mods/pool/provider/catalog.test.ts", needle: "optionLaws(" },
-  { law: "unreadableLaws on the OpenCode Go Layer: the status's words for a meter that cannot be read are its Layer's `unreadable`", row: "8c", file: "mods/pool/go/provider.test.ts", needle: "unreadableLaws(" },
   { law: "one reader of when a Claude limit ends (limit.ts untilOf), read by the auth plugin too", row: "8d", file: "mods/anthropic-auth/quota.ts", needle: "untilOf" },
 ]
 

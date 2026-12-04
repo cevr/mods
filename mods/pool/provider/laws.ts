@@ -368,33 +368,6 @@ export const signInLaws = (name: string, make: () => ProviderProbe) => {
   })
 }
 
-/** For a provider with words of its own for a usage it cannot read (`unreadable`). */
-export const unreadableLaws = (name: string, make: () => ProviderProbe) => {
-  describe(`${name} keeps the unreadable laws`, () => {
-    const probe = make()
-    it.effect.layer(probe.layer)("an account whose usage cannot be read is listed with words for the status, which carry no secret, until it reads again; an account that reads and a signed-out one are not listed", () =>
-      PoolProvider.use((provider) =>
-        Effect.gen(function* () {
-          const unreadable = Option.getOrThrow(Option.fromUndefinedOr(provider.unreadable))
-          yield* probe.signIn(A, scripted(provider.provider))
-          yield* probe.signIn(B, scripted(provider.provider))
-          yield* provider.usage(A)
-          yield* provider.usage(B)
-          expect(yield* unreadable).toEqual([])
-          yield* probe.fail
-          yield* Effect.flip(provider.usage(A))
-          const listed = yield* unreadable
-          expect(listed.map((each) => each.account)).toEqual([A])
-          expect(listed.every((each) => each.text.trim() !== "" && !each.text.includes(probe.secret))).toBe(true)
-          yield* probe.mend
-          yield* provider.usage(A)
-          yield* probe.signOut(B)
-          yield* Effect.flip(provider.usage(B))
-          expect(yield* unreadable).toEqual([])
-        })))
-  })
-}
-
 /** A provider whose usage can say, while it still reads, that the login must sign in again. */
 export interface RefusingProbe extends ProviderProbe {
   /** The backend's usage of the account still answers, and says its login must sign in again (a limit of kind `signin`), from now on. */

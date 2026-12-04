@@ -3,7 +3,7 @@
 // pool with resets, and gated.
 import { Effect, Layer, Option, Queue } from "effect"
 import { type AccountId, Answer, keyOf, MONTH, type Provider, ProviderId, rolling, type Window, windowOfKey } from "../domain.ts"
-import { gateLaws, type GateProbe, type ProbeWindow, providerLaws, unreadableLaws } from "../laws.ts"
+import { gateLaws, type GateProbe, type ProbeWindow, providerLaws } from "../laws.ts"
 import * as MemoryProvider from "./provider.ts"
 
 const SECRET = "memory-secret-0001"
@@ -89,4 +89,3 @@ const gated = probeOf({
 
 providerLaws("a memory provider its own app signs in, gated", gated)
 gateLaws("a memory provider its own app signs in, gated", gated)
-unreadableLaws("a memory provider its own app signs in, gated", gated)

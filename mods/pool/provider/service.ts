@@ -70,9 +70,10 @@ export class PoolProvider extends Context.Service<
     /** One account's usage, asked of the provider now (or a held answer young enough): every window as a list. */
     readonly usage: (account: AccountId) => Effect.Effect<Usage, UsageUnread>
     /**
-     * ONE follower: the pool (provider/quota.ts `readings`). A Layer need not
-     * serve a second, and whatever else wants these usages reads them where the
-     * pool keeps them (its Quota's readings, the UsageStore).
+     * A VIEW of the readings the pool takes, in the provider's own terms; one
+     * way only. The pool's record of a usage is the reading in its stored form
+     * (the host's Quota, fed by the provider's meter or its plugin); nothing
+     * turns what comes out here back into one.
      *
      * The usages that reached it unasked, as they arrive: what its responses and
      * frames carried, or, for a provider whose responses carry none, what other
@@ -94,16 +95,6 @@ export class PoolProvider extends Context.Service<
      * whose answers carry usage; never fails.
      */
     readonly observe?: (seen: { readonly answer: Answer; readonly account: Option.Option<AccountId>; readonly now: number }) => Effect.Effect<void>
-    /**
-     * The accounts whose usage it could not read when the pool last asked and
-     * still cannot, each with what a status says of it in the provider's own
-     * words (the cause, what decides starts meanwhile, when it looks again).
-     * For a provider that has words of its own for it; the pool shows them as
-     * given. An account that reads again is listed no longer; one whose login
-     * is signed out is the sign-in mark's and not listed here. No words carry
-     * a token or a key.
-     */
-    readonly unreadable?: Effect.Effect<ReadonlyArray<{ readonly account: AccountId; readonly text: string }>>
     /** Its word to its other hosts: there exactly when its data says `reports`. */
     readonly report?: PeerReport
     /** The outside stores its accounts come from, for a provider that has any. */
