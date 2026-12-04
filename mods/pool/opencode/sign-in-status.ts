@@ -10,6 +10,9 @@ import type { AccountId } from "../provider/domain.ts"
 import { SignInStatus } from "../provider/service.ts"
 import { type Connection, type Integration, NEEDS_SIGN_IN } from "./logins.ts"
 
+/** The status a login is shown with: `NEEDS_SIGN_IN` while it needs a sign-in, else none. */
+const statusOf = (needed: boolean) => Option.getOrUndefined(Option.map(Option.liftPredicate(needed, (yes) => yes), () => NEEDS_SIGN_IN))
+
 /** `SignInStatus` over the integration's connection status. */
 export const layer = <C extends Connection>(integration: Integration<C>) =>
   Layer.sync(SignInStatus, () => {
@@ -31,14 +34,15 @@ export const layer = <C extends Connection>(integration: Integration<C>) =>
           const pool = PoolId.make(integrationID)
           const connections = yield* integration.connections(pool)
           yield* Effect.forEach(changed, (id) =>
-            Option.match(Option.fromUndefinedOr(connections.find((connection) => connection.id === id)), {
-              onNone: () => Effect.void,
-              onSome: (connection) =>
-                integration.status(pool, connection, wanted.has(id) ? NEEDS_SIGN_IN : undefined).pipe(
-                  Effect.andThen(Effect.sync(() => (wanted.has(id) ? now.add(id) : now.delete(id)))),
-                  Effect.ignoreCause,
-                ),
-            }), { discard: true })
+            Effect.forEach(Option.toArray(Option.fromUndefinedOr(connections.find((connection) => connection.id === id))), (connection) =>
+              integration.status(pool, connection, statusOf(wanted.has(id))).pipe(
+                // Counted as shown only once the host took it.
+                Effect.andThen(Effect.sync(() => {
+                  now.delete(id)
+                  if (wanted.has(id)) now.add(id)
+                })),
+                Effect.ignoreCause,
+              ), { discard: true }), { discard: true })
         }).pipe(Effect.ignoreCause),
     })
   })
