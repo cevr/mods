@@ -692,6 +692,25 @@ export const make = <R = never,>(
           })))),
         )
       })
+      /**
+       * The routes no login on this host tracks, by pool and provider: the one fact the status's `untrackedRoutes` and a
+       * push's "not tracked" words both rest on (a route's integration has no active login of its method here).
+       */
+      const untrackedRoutes = Effect.gen(function* () {
+        const found: Record<string, Record<string, typeof noLogin.tracking>> = {}
+        for (const providerID of new Set([...Object.keys(options.providers), ...Object.keys(options.paced)])) {
+          const id = Option.filter(tracked(providerID), () => !signed(providerID))
+          if (Option.isNone(id)) continue
+          const tracking = yield* routeTracking(id.value, { providerID, sessionID: "", kind: "primary", model: "" })
+          if (Option.exists(tracking, (answer) => answer.tracking === noLogin.tracking)) found[id.value] = { ...found[id.value], [providerID]: noLogin.tracking }
+        }
+        return found
+      })
+      /** The pools a push tells as not tracked: those with a route no login tracks; none when that cannot be read (never a false "not tracked"). */
+      const untrackedPools = untrackedRoutes.pipe(
+        Effect.map((found) => new Set(Object.keys(found))),
+        Effect.catchCause(() => Effect.succeed(new Set<string>())),
+      )
       // The old host has no concrete unsent-Step result. New hosts expose
       // the Step during routing and again at the final send hook.
       let canDeferPrimary = false
@@ -1389,7 +1408,7 @@ export const make = <R = never,>(
           // A direct tool beside the others, so it is offered without code mode and reached from a kernel cell.
           options: { codemode: false },
           execute: (input, context) =>
-            withPool((pool) => pool.push({ ...input, sessionID: context.sessionID })).pipe(
+            untrackedPools.pipe(Effect.flatMap((untracked) => withPool((pool) => pool.push({ ...input, sessionID: context.sessionID }, untracked)))).pipe(
               // A status names Antigravity's quota too, as last read.
               Effect.flatMap((answer) => Effect.map(agy.pushText(input.action, answer.text), (text) => ({ ...answer, text }))),
               Effect.flatMap((answer) => Effect.map(withMeters(answer.text), (text) => ({ ...answer, text }))),
@@ -1471,14 +1490,9 @@ export const make = <R = never,>(
           handoff: (input) => handoff(decodeHandoff(input)),
           status: () => Effect.gen(function* () {
             const status = { ...yield* withPool((pool) => pool.status) }
-            for (const providerID of new Set([...Object.keys(options.providers), ...Object.keys(options.paced)])) {
-              const id = Option.filter(tracked(providerID), () => !signed(providerID))
-              if (Option.isNone(id)) continue
-              const entry = Option.fromUndefinedOr(status[id.value])
-              if (Option.isNone(entry)) continue
-              const tracking = yield* routeTracking(id.value, { providerID, sessionID: "", kind: "primary", model: "" })
-              if (Option.exists(tracking, (answer) => answer.tracking === noLogin.tracking))
-                status[id.value] = { ...entry.value, untrackedRoutes: { ...entry.value.untrackedRoutes, [providerID]: noLogin.tracking } }
+            for (const [id, routes] of Object.entries(yield* untrackedRoutes)) {
+              const entry = Option.fromUndefinedOr(status[id])
+              if (Option.isSome(entry)) status[id] = { ...entry.value, untrackedRoutes: { ...entry.value.untrackedRoutes, ...routes } }
             }
             // A paced account whose meter cannot be read says so in its row.
             for (const meter of yield* unreadableMeters) {
@@ -1530,7 +1544,7 @@ export const make = <R = never,>(
           push: (input) =>
             Option.match(decodePush(input), {
               onNone: () => Effect.succeed({ ok: false, text: "not a push request", pushes: [] }),
-              onSome: (request) => withPool((pool) => pool.push(request)).pipe(Effect.flatMap((answer) => Effect.map(withMeters(answer.text), (text) => ({ ...answer, text })))),
+              onSome: (request) => untrackedPools.pipe(Effect.flatMap((untracked) => withPool((pool) => pool.push(request, untracked)))).pipe(Effect.flatMap((answer) => Effect.map(withMeters(answer.text), (text) => ({ ...answer, text })))),
             }),
           antigravity: (input) => agy.rpc(Option.getOrUndefined(decodeAgyRpc(input))),
           // Asked as the session wakes (idle compaction's `experimental.wake`), before its turn builds a request: the

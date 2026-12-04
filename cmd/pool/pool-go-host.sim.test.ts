@@ -40,7 +40,7 @@ const hostOptions = (paced: "installed" | "openai only") => {
 }
 
 /** A host with the Go key signed in (`key` "signed in", else none), its pool loaded with `options`, and a session on OpenCode Go's swarm model. */
-const hostWorld = (seed: number, options: ReturnType<typeof hostOptions>, key: "signed in" | "none" = "signed in") => Effect.gen(function* () {
+const hostWorld = (seed: number, options: ReturnType<typeof hostOptions>, key: "signed in" | "none" = "signed in", start: "start" | "no start" = "start") => Effect.gen(function* () {
   const backend = Go.make()
   backend.accounts.set(KEY, {
     rolling: Go.meter(40, World.START + 3 * HOUR),
@@ -57,6 +57,7 @@ const hostWorld = (seed: number, options: ReturnType<typeof hostOptions>, key: "
   })
   const network = Provider.make({ seed, accounts: {}, backends: [backend] }, world.runtime)
   yield* world.load(Plugins.pool(new Map(), Plugins.network(network)), { directory: DIRECTORY, options })
+  if (start === "no start") return world
   const session = yield* world.session(DIRECTORY, { title: "DeepSeek worker", model: MODEL })
   yield* world.prompt(session, "say done")
   yield* world.advance(MINUTE)
@@ -76,6 +77,22 @@ seeded("on an installed host with the Go key signed in, the pool's status and it
     expect(push).toMatch(/Pool opencode-go: 5h 40%[^·]*, reset .* · 7d 20%[^·]*, reset .* · 1mo 5%[^·]*, reset /u)
     expect(push).not.toContain("no pool here paces it")
     expect(printed([status, push, world.logs()])).not.toContain(KEY)
+  }))
+
+seeded("on an installed host with the Go key signed in, before any start and again after a restart, pool_push never says no key is signed in", ({ seed, expect }) =>
+  Effect.gen(function* () {
+    const world = yield* hostWorld(seed, hostOptions("installed"), "signed in", "no start")
+    // Unread until the next start, or its windows when a read has happened: never "not tracked".
+    const said = (text: string) => {
+      expect(text).not.toContain("not tracked")
+      expect(text).toMatch(/Pool opencode-go( \(unread: its meters are read at the next start on it\)|: 5h 40%)/u)
+    }
+    said(decodeText(yield* world.rpc(POOL, "push", { action: "status" })).text)
+    yield* world.advance(1_000)
+    said(decodeText(yield* world.rpc(POOL, "push", { action: "status" })).text)
+    yield* world.restart
+    said(decodeText(yield* world.rpc(POOL, "push", { action: "status" })).text)
+    expect(poolStatusRows(decodePools(yield* world.rpc(POOL, "status", {})), Option.none()).some((row) => row.startsWith("opencode-go · not tracked"))).toBe(false)
   }))
 
 seeded("a session on OpenCode Go where no pool paces it: the push status says so in words, not nothing", ({ seed, expect }) =>

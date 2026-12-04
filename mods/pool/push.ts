@@ -331,13 +331,15 @@ export interface Plan {
 }
 
 /**
- * A paced pool that holds no reset: its id, its accounts' ids and each account's meters (`5h`, `7d`, `1mo`), and whose
- * sign-in its logins are (the renew line's name; the pool's id when none is given).
+ * A paced pool that holds no reset: its id, its accounts' ids and each account's meters (`5h`, `7d`, `1mo`), whose
+ * sign-in its logins are (the renew line's name; the pool's id when none is given), and `untracked` when the host
+ * finds no login signed in for it (the status's `untrackedRoutes`).
  */
 export interface UnresetPool {
   readonly id: string
   readonly credentials?: ReadonlyArray<string>
   readonly signIn?: string
+  readonly untracked?: true
   readonly accounts: ReadonlyArray<ReadonlyArray<{ readonly name: string; readonly utilization: number; readonly resetAt?: number }>>
 }
 
@@ -360,12 +362,12 @@ export const unresetOnly = (accounts: ReadonlyArray<string>, pools: ReadonlyArra
 
 /**
  * What a push does on a pool with no reset: it lifts the weekly even line alone; every window still ends by itself.
- * A pool with no login on this host is not tracked: its starts run unpaced until one signs in (`renewLine`'s command).
- * One with a login whose meters are not read yet is unread until the next start on it reads them.
+ * A pool the host finds no login for is not tracked: its starts run unpaced until one signs in (`renewLine`'s command).
+ * Any other pool whose meters are not read yet is unread until the next start on it reads them.
  */
 export const unresetText = (pool: UnresetPool): string => {
   const meters = pool.accounts.map((windows) => windows.map(meterText).join(" · ")).join("; ")
-  const read = Match.value((pool.credentials ?? []).length === 0 && pool.accounts.length === 0).pipe(
+  const read = Match.value(pool.untracked === true).pipe(
     Match.when(true, () => ` is not tracked: no ${pool.signIn ?? pool.id} key or login is signed in on this host, so starts on it run unpaced. To track it, sign in: ${SIGN_IN_COMMAND}`),
     Match.orElse(() => Option.match(Option.liftPredicate(meters, (text) => text !== ""), { onNone: () => " (unread: its meters are read at the next start on it)", onSome: (text) => `: ${text}` })),
   )
