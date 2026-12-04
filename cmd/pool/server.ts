@@ -652,6 +652,20 @@ export const make = <R = never,>(
       // The plugin's context carries the host's loggers.
       const sources = storeSources(options, yield* Effect.context<never>(), storeHost)
       const meters = yield* usageSources(ctx, options, storeHost)
+      /** Each paced account whose meter cannot be read, by pool, in the status's words (its meter's `unreadableText`). */
+      const unreadableMeters = Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis
+        const found: Array<{ readonly pool: string; readonly credentialID: string; readonly text: string }> = []
+        for (const [pool, source] of meters)
+          for (const meter of yield* Option.getOrElse(Option.fromUndefinedOr(source.unreadable), () => Effect.succeed([])))
+            for (const { meter: own } of Option.toArray(meterOf(pool)))
+              for (const said of Option.toArray(Option.fromUndefinedOr(own.unreadableText))) found.push({ pool, credentialID: meter.credentialID, text: said(meter, now) })
+        return found
+      })
+      /** A push's text with each meter that cannot be read under the pool it names. */
+      const withMeters = (text: string) =>
+        Effect.map(unreadableMeters, (found) =>
+          [text, ...found.filter(({ pool }) => text.includes(`Pool ${pool}`)).map(({ pool, credentialID, text: said }) => `Pool ${pool} / ${credentialID}: ${said}.`)].join("\n"))
       // The pool model starts from its ledger, a week of priced steps (~190k entries on the workbox, a scan of tens
       // of seconds at its load, in each location). The host activates a location's plugins one after another and
       // serves no provider or model until all have, so the model builds off that path: the plugin's hooks, tools and
@@ -1426,6 +1440,7 @@ export const make = <R = never,>(
                   (text) => ({ ...answer, text }),
                 ),
               ),
+              Effect.flatMap((answer) => Effect.map(withMeters(answer.text), (text) => ({ ...answer, text }))),
               Effect.flatMap((answer) =>
                 answer.ok
                   ? Effect.succeed({ content: [{ type: "text" as const, text: answer.text }] })
@@ -1514,6 +1529,13 @@ export const make = <R = never,>(
               if (Option.exists(tracking, (answer) => answer.tracking === noLogin.tracking))
                 status[id.value] = { ...entry.value, untrackedRoutes: { ...entry.value.untrackedRoutes, [providerID]: noLogin.tracking } }
             }
+            // A paced account whose meter cannot be read says so in its row.
+            for (const meter of yield* unreadableMeters) {
+              const entry = Option.fromUndefinedOr(status[meter.pool])
+              if (Option.isSome(entry))
+                status[meter.pool] = { ...entry.value, accounts: entry.value.accounts.map((account) => Match.value(account.credentialID === meter.credentialID).pipe(
+                  Match.when(true, () => ({ ...account, meter: meter.text })), Match.orElse(() => account))) }
+            }
             // The host sides' own rows, in the same rows as the pools' accounts.
             for (const side of started.values()) for (const rows of Option.toArray(Option.fromUndefinedOr(side.status))) Object.assign(status, yield* rows)
             return status
@@ -1557,7 +1579,7 @@ export const make = <R = never,>(
           push: (input) =>
             Option.match(decodePush(input), {
               onNone: () => Effect.succeed({ ok: false, text: "not a push request", pushes: [] }),
-              onSome: (request) => withPool((pool) => pool.push(request)),
+              onSome: (request) => withPool((pool) => pool.push(request)).pipe(Effect.flatMap((answer) => Effect.map(withMeters(answer.text), (text) => ({ ...answer, text })))),
             }),
           // Each reporting provider's status method, under its id: its peer report's answer, passed through unread.
           ...Rec.map(REPORT_METHODS, (_, id) => (input: Unread) =>

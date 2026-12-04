@@ -6,6 +6,8 @@ import { formatNotificationTime } from "@dotfiles/decider/notification-time"
 const AccountRow = Schema.Struct({
   credentialID: Schema.String,
   hold: Schema.optionalKey(Schema.Struct({ kind: Schema.String, until: Schema.Number })),
+  /** The account's meter when it cannot be read, in the pool's words (OpenCode Go's). */
+  meter: Schema.optionalKey(Schema.String),
   reading: Schema.optionalKey(
     Schema.Struct({
       windows: Schema.Array(
@@ -30,6 +32,13 @@ const WINDOWS = ["5h", "7d"] as const
 /** A window shown only when a reading has it: a month no reset moves (OpenCode Go's). */
 const MONTH = "1mo"
 
+/** A window's use, and its reset when it names one (as the Antigravity rows say it). */
+const used = (window: { readonly name: string; readonly utilization: number; readonly resetAt?: number }) =>
+  Option.match(Option.fromUndefinedOr(window.resetAt), {
+    onNone: () => `${window.name} ${Math.round(window.utilization * 100)}%/100% used`,
+    onSome: (at) => `${window.name} ${Math.round(window.utilization * 100)}%/100% used, reset ${formatNotificationTime(at)}`,
+  })
+
 const windowSummary = (account: AccountRow): string =>
   Option.match(Option.fromUndefinedOr(account.reading), {
     onNone: () => "5h unknown · 7d unknown",
@@ -37,14 +46,14 @@ const windowSummary = (account: AccountRow): string =>
       const absent = new Set(Option.getOrElse(Option.fromUndefinedOr(reading.absent), () => []).map((w) => w.name))
       return WINDOWS.map((name) =>
         Option.match(Arr.findFirst(reading.windows, (item) => item.name === name), {
-          onSome: (window) => `${name} ${Math.round(window.utilization * 100)}%/100% used`,
+          onSome: used,
           onNone: () =>
             Match.value(absent.has(name)).pipe(
               Match.when(true, () => `${name} none`),
               Match.orElse(() => `${name} unknown`),
             ),
         }),
-      ).concat(Option.toArray(Option.map(Arr.findFirst(reading.windows, (item) => item.name === MONTH), (window) => `${MONTH} ${Math.round(window.utilization * 100)}%/100% used`))).join(" · ")
+      ).concat(Option.toArray(Option.map(Arr.findFirst(reading.windows, (item) => item.name === MONTH), used))).join(" · ")
     },
   })
 
@@ -55,7 +64,8 @@ const accountLines = (pools: PoolSnapshot): ReadonlyArray<string> =>
         onNone: () => "available",
         onSome: (hold) => `held (${hold.kind}) until ${formatNotificationTime(hold.until)}`,
       })
-      return `${pool} / ${account.credentialID} · ${state} · ${windowSummary(account)}`
+      const meter = Option.match(Option.fromUndefinedOr(account.meter), { onNone: () => "", onSome: (text) => ` · ${text}` })
+      return `${pool} / ${account.credentialID} · ${state}${meter} · ${windowSummary(account)}`
     }),
   )
 

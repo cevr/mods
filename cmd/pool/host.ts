@@ -9,6 +9,9 @@ import type { PoolId } from "@dotfiles/opencode-pool/account-pool"
 import type { FleetState } from "@dotfiles/opencode-pool/fleet"
 import type { Host, PeerReport } from "@dotfiles/opencode-pool/provider/service"
 import type { RefusedTokens, Source } from "@dotfiles/opencode-pool/provider/source"
+
+/** A login whose meter cannot be read, as its source tells the status. */
+export type Unreadable = Effect.Success<NonNullable<Source["unreadable"]>>[number]
 import type { QuotaReading, RefusalScope } from "@dotfiles/opencode-pool/quota"
 
 type Editor = Parameters<Parameters<Plugin.Context["tool"]["transform"]>[0]>[0]
@@ -104,6 +107,8 @@ export interface Meter {
   readonly takesUsageURL: boolean
   /** The reading a response's headers carry, if any. */
   readonly fromHeaders?: (header: (name: string) => Option.Option<string>, now: number) => Option.Option<QuotaReading>
+  /** What the status says of a login whose meter cannot be read (provider/source.ts `unreadable`). */
+  readonly unreadableText?: (meter: Unreadable, now: number) => string
   /** The reading a socket frame carries, if any. */
   readonly fromFrame?: (frame: string, now: number) => Option.Option<QuotaReading>
 }

@@ -17,6 +17,8 @@ export interface Source {
   }
   /** A reading a response or frame of the login `credentialID` carried. */
   readonly observe: (credentialID: string, reading: QuotaReading) => Effect.Effect<void>
+  /** The logins whose meter cannot be read (go/usage.ts `Unreadable`), for the status; a source that does not say has none. */
+  readonly unreadable?: Effect.Effect<ReadonlyArray<{ readonly credentialID: string; readonly cause: string; readonly lastGoodAt: Option.Option<number>; readonly recheckAt: number }>>
 }
 
 /**

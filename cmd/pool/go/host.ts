@@ -22,9 +22,12 @@ const meter: Meter = {
       refused,
       ...Option.match(url, { onNone: () => ({}), onSome: (to) => ({ url: to }) }),
       ...Option.match(fetch, { onNone: () => ({}), onSome: (send) => ({ client: Usage.clientOf(send) }) }),
+      // Every copy of the plugin in the process reads the meter through one record; a simulated world's network is its own.
+      meters: Option.match(fetch, { onNone: Usage.processMeters, onSome: () => Usage.ownMeters() }),
     }),
   refusedKey: "codex-refused/",
   takesUsageURL: false,
+  unreadableText: Usage.unreadableText,
 }
 
 export const host = {

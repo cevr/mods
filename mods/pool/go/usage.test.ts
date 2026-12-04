@@ -1,14 +1,14 @@
 // The OpenCode Go quota source: the usage endpoint's three meters read as the pool's 5h, 7d and 1mo windows, a
 // limited meter refuses the key until its reset, one read in flight answers every caller, a held reading answers for
 // a minute, and the key reaches nothing but the request's bearer.
-import { Array as Arr, Effect, Fiber, Logger, Option, Schema, Stream } from "effect"
+import { Array as Arr, Clock, Effect, Fiber, Logger, Option, Schema, Stream } from "effect"
 import { HttpClient, HttpClientResponse } from "effect/http"
 import { TestClock } from "effect/testing"
 import { test } from "bun:test"
 import { describe, expect, it } from "effect-bun-test"
 import { answer, make as fakeGo, meter, USAGE_PATH } from "../../../tests/fake-go.ts"
 import { decodeAnswer, fromUsage, type Answer } from "./meters.ts"
-import { make } from "./usage.ts"
+import { make, ownMeters, RECHECK_MS, STANDS_MS } from "./usage.ts"
 
 const now = Date.parse("2026-11-20T10:00:00Z")
 const HOUR = 3_600_000
@@ -59,9 +59,9 @@ describe("the OpenCode Go quota source", () => {
     const fake = fakeGo()
     fake.accounts.set(KEY, { rolling: meter(20, rolling), weekly: meter(30, weekly), monthly: meter(40, monthly) })
     const logs: Array<string> = []
-    const client = HttpClient.make((request) => Effect.sync(() => HttpClientResponse.fromWeb(request, fake.respond({
+    const client = HttpClient.make((request) => Effect.map(fake.serve({
       path: new URL(request.url).pathname, method: request.method, authorization: Option.getOrElse(Option.fromUndefinedOr(request.headers["authorization"]), () => ""),
-    }, now))))
+    }, now), (answer) => HttpClientResponse.fromWeb(request, answer)))
     /** The source over the fake, its login the key `key` names; none signs nothing in. */
     const source = (key: Option.Option<string>) => make({
       login: (credentialID) => Effect.succeed(Option.filter(Option.map(key, (found) => ({ key: found })), () => credentialID === "cred_go")),
@@ -84,9 +84,9 @@ describe("the OpenCode Go quota source", () => {
       expect(answers.every((each) => Option.exists(Option.fromUndefinedOr(each.reading), (reading) => reading.windows.length === 3))).toBe(true)
       yield* go.rpc.reading({ credentialID: "cred_go" })
       expect(fake.reads).toHaveLength(1)
-      // A forced read is one read too, however many ask at once.
+      // The pool's own read is the same read: within the minute it asks the endpoint nothing.
       yield* Effect.forEach(Arr.range(1, 20), () => go.rpc.usage({ credentialID: "cred_go" }), { concurrency: 20 })
-      expect(fake.reads).toHaveLength(2)
+      expect(fake.reads).toHaveLength(1)
       const claimed = yield* go.rpc.claim({ credentialID: "cred_go", creditID: "x", requestID: "y" })
       expect(claimed.outcome).toBe("failed")
       return [answers, claimed, [...(yield* Fiber.join(published))]]
@@ -101,6 +101,9 @@ describe("the OpenCode Go quota source", () => {
       const go = yield* source(Option.some("fake-go-key-revoked"))
       const first = yield* go.rpc.usage({ credentialID: "cred_go" })
       expect(first).toEqual({ unread: { cause: "signed-out", httpStatus: 401 } })
+      // The refusal answers until its recheck; then the key, refused as it is, is not sent again.
+      expect(yield* go.rpc.usage({ credentialID: "cred_go" })).toEqual(first)
+      yield* TestClock.adjust(RECHECK_MS)
       const again = yield* go.rpc.usage({ credentialID: "cred_go" })
       expect(again).toEqual({ unread: { cause: "signed-out" } })
       const held = yield* go.rpc.reading({ credentialID: "cred_go" })
@@ -123,5 +126,68 @@ describe("the OpenCode Go quota source", () => {
     yield* TestClock.adjust("2 seconds")
     yield* go.rpc.reading({ credentialID: "cred_go" })
     expect(fake.reads).toHaveLength(2)
+  }).pipe(Effect.scoped))
+
+  // A 500, a body that is no usage and no answer at all are one case: the last good reading stands under STANDS_MS
+  // old, then the key is held until each recheck, and the first good read releases it.
+  for (const mode of ["500", "junk", "hang"] as const) {
+    it.effect(`a meter that cannot be read (${mode}) keeps its last good reading ten minutes, then holds the key until a good read`, () => Effect.gen(function* () {
+      const { fake, source } = world()
+      const go = yield* source(Option.some(KEY))
+      /** One read as the pool asks it, the clock moved past a hanging read's timeout meanwhile. */
+      const read = Effect.gen(function* () {
+        const asked = yield* Effect.forkScoped(go.rpc.usage({ credentialID: "cred_go" }))
+        yield* TestClock.adjust("11 seconds")
+        return yield* Fiber.join(asked)
+      })
+      const first = yield* read
+      expect(first.reading?.refusal).toBeUndefined()
+      fake.meter.mode = mode
+      yield* TestClock.adjust(RECHECK_MS)
+      const standing = yield* read
+      expect(standing).toEqual(first)
+      expect(fake.reads).toHaveLength(2)
+      const unreadable = (yield* go.unreadable)[0]
+      expect(unreadable.cause).toBe({ "500": "the usage endpoint answered 500", junk: "the usage answer did not read", hang: "no answer from the usage endpoint in 10 s" }[mode])
+      expect(unreadable.lastGoodAt).toEqual(Option.some(first.reading?.at ?? 0))
+      // The failure answers every path until its recheck.
+      yield* go.rpc.reading({ credentialID: "cred_go" })
+      yield* read
+      expect(fake.reads).toHaveLength(2)
+      yield* TestClock.adjust(STANDS_MS)
+      const holding = yield* read
+      expect(holding.reading?.refusal?.kind).toBe("rate-limit")
+      // Held until the recheck: the failed read's, or, while a hanging read goes on, its end.
+      expect(holding.reading?.refusal?.until).toBeLessThanOrEqual((yield* go.unreadable)[0].recheckAt)
+      expect(holding.reading?.refusal?.until).toBeGreaterThan(yield* Clock.currentTimeMillis)
+      expect(fake.reads).toHaveLength(3)
+      fake.meter.mode = "ok"
+      yield* TestClock.adjust(RECHECK_MS)
+      const released = yield* read
+      expect(released.reading?.refusal).toBeUndefined()
+      expect(released.reading?.windows).toHaveLength(3)
+      expect(yield* go.unreadable).toEqual([])
+    }).pipe(Effect.scoped))
+  }
+
+  it.effect("two copies of the source and two credentials of one key make one read a minute", () => Effect.gen(function* () {
+    const { fake } = world()
+    const client = HttpClient.make((request) => Effect.map(fake.serve({
+      path: new URL(request.url).pathname, method: request.method, authorization: Option.getOrElse(Option.fromUndefinedOr(request.headers["authorization"]), () => ""),
+    }, now), (answer) => HttpClientResponse.fromWeb(request, answer)))
+    const meters = ownMeters()
+    const copy = () => make({ login: () => Effect.succeed(Option.some({ key: KEY })), url: `http://go.fake${USAGE_PATH}`, client, meters })
+    const [one, two] = [yield* copy(), yield* copy()]
+    yield* Effect.forEach(["cred_a", "cred_b"], (credentialID) => Effect.all([one.rpc.usage({ credentialID }), two.rpc.reading({ credentialID })]), { concurrency: 2 })
+    expect(fake.reads).toHaveLength(1)
+  }).pipe(Effect.scoped))
+
+  it.effect("a key whose meter never read holds until its first good read", () => Effect.gen(function* () {
+    const { fake, source } = world()
+    const go = yield* source(Option.some(KEY))
+    fake.meter.mode = "500"
+    const held = yield* go.rpc.usage({ credentialID: "cred_go" })
+    expect(held.reading?.refusal?.kind).toBe("rate-limit")
+    expect((yield* go.unreadable)[0].lastGoodAt).toEqual(Option.none())
   }).pipe(Effect.scoped))
 })
