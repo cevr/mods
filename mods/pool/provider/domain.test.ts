@@ -3,7 +3,7 @@
 // back without loss.
 import { describe, expect, test } from "bun:test"
 import { Option, Result, Schema } from "effect"
-import { saidOf, saidOfUnread, signInStep, UNMARKED } from "./domain.ts"
+import { countedBy, saidOf, saidOfUnread, signInStep, UNMARKED } from "./domain.ts"
 import { absences, AccountId, bind, clearedBy, declaredModelWindows, type Defaults, defaultsFlaws, familyOf, flaws, keyOf, kindLabel, kindOf, KindRule, modelWindows, MONTH, policyOf, priceOf, pricesOf, type Provider, ProviderId, recordsOf, reportKeys, resetHolds, signInFor, resetKinds, type ResetPolicy, RESET_SLACK_MS, rolling, spent, spillsFrom, UNSTATED, Usage, WindowKey, windowOfKey } from "./domain.ts"
 
 describe("a window's key", () => {
@@ -194,5 +194,40 @@ describe("the sign-in mark's one rule", () => {
     const marked = signInStep(UNMARKED, "signed-out", 10)
     expect([marked, signInStep(UNMARKED, "signin", 10), signInStep(marked, "ordinary", 10)]).toEqual([{ needed: true, at: 10 }, { needed: true, at: 10 }, { needed: false, at: 10 }])
     expect([signInStep(marked, "unreadable", 11), signInStep(marked, "ordinary", 9), signInStep(marked, "signin", 9)].every((after) => after === marked)).toBe(true)
+  })
+})
+
+describe("which spends a window counts", () => {
+  const FIVE_HOURS = keyOf(rolling(300))
+  const GRP = keyOf(rolling(300), Option.some("grp"))
+  const REST = keyOf(rolling(10_080), Option.some("rest"))
+  const data = (windows: Provider["windows"], models: NonNullable<Provider["models"]>): Provider => ({ id: ProviderId.make("law-grouped"), name: "Law", integrations: ["law-grouped"], login: "app", windows, resets: false, models, admission: { placement: "client", gated: false } })
+  const models = { family: { pattern: "^(grp)-4-", capital: true }, prices: { "grp-4-a": [2, 2, 0.2, 12] } } as const
+  const grouped = data([GRP, REST], { ...models, groups: { grp: "^grp", rest: "^(?!grp)" } })
+
+  test("a window of the whole account counts every family; one on a model counts the family of its name, spelled as it is, when its provider says no group", () => {
+    const none = Option.none<Provider>()
+    expect(["Fable", "fable", "Opus"].map(countedBy(none, "7d:Fable"))).toEqual([true, false, false])
+    expect(["Fable", "anything"].map(countedBy(none, "7d"))).toEqual([true, true])
+    expect(["Grp", "grp"].map(countedBy(Option.some(data([GRP], models)), GRP))).toEqual([false, true])
+  })
+
+  test("a window on a quota group counts the families its provider's pattern says, in any case: each family in one group", () => {
+    const families = ["Grp", "grp-3-old", "grp-9-new", "Opus", "sol"]
+    expect(families.map(countedBy(Option.some(grouped), "5h:grp"))).toEqual([true, true, true, false, false])
+    expect(families.map(countedBy(Option.some(grouped), "7d:rest"))).toEqual([false, false, false, true, true])
+  })
+
+  test("the data is unsound when a family of its price rows is counted by no window, when a group is no window's model, and when its pattern is none", () => {
+    expect(flaws([grouped])).toEqual([])
+    expect(flaws([data([GRP], models)])).toEqual(["law-grouped: none of its windows counts its family Grp"])
+    expect(flaws([data([GRP], { ...models, groups: { grp: "^grp", other: "(" } })])).toEqual(["law-grouped: its quota group other is the model of none of its windows", "law-grouped: the pattern of its quota group other is no pattern"])
+    expect(flaws([data([FIVE_HOURS, GRP], models)])).toEqual([])
+  })
+
+  test("the data is unsound when a provider's price row is named by an earlier provider's pattern", () => {
+    const first: Provider = { ...data([FIVE_HOURS], { family: { pattern: "^([a-z]+)-", capital: false }, prices: { "any-1": [1, 1, 1, 1] } }), id: ProviderId.make("law-first"), integrations: ["law-first"] }
+    expect(flaws([first, grouped])).toEqual(["law-grouped: its price row grp-4-a is named by another provider's pattern"])
+    expect(flaws([grouped, first])).toEqual([])
   })
 })
