@@ -175,7 +175,7 @@ describe("OpenCode Go models, accountOf, and worth standing", () => {
       const month = keyOf(MONTH)
       const step = { input: 100, cacheWrite: 500, cacheRead: 400, output: 10 }
 
-      expect(familyOf(PROVIDERS, "deepseek-v4.1-flash")).toBe("deepseek")
+      expect(familyOf(PROVIDERS, "deepseek-v4.1-flash")).toBe("flash")
       expect(familyOf(PROVIDERS, "glm-5.3")).toBe("glm")
       expect(Option.isSome(priceOf(PROVIDERS, "deepseek-v4.1-flash"))).toBe(true)
       expect(reported(Go.provider, step)).toEqual({ input: 100, cacheWrite: 0, cacheRead: 400, output: 10 })
@@ -283,7 +283,7 @@ describe("OpenCode Go models, accountOf, and worth standing", () => {
           id: "msg-go-1",
           provider: Go.provider.id,
           account: Id.make("cred_go"),
-          family: "deepseek",
+          family: "flash",
           at: T0,
           tokens: { input: 100, cacheWrite: 0, cacheRead: 400, output: 10 },
         }),
