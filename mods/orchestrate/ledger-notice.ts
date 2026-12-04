@@ -15,8 +15,26 @@ export const whyDown = (ledger: LedgerStore["Service"], repo: string, within: Du
     Effect.catchTag("LedgerUnavailable", (unavailable) => Effect.map(ledger.costs, (costs) => Option.some(new LedgerUnavailable({ reason: `${unavailable.reason}${costs}`, ...Option.match(Option.fromUndefinedOr(unavailable.noProject), { onNone: () => ({}), onSome: (noProject) => ({ noProject }) }) })))),
   )
 
-/** Where a reason's clauses of what the ledger being down costs its kept writes begin (process/ledger-store.ts `costs`). */
-const COST = /; (?=its journal |the oldest kept writes are dropped)/
+const COST_PREFIXES = ["; its journal ", "; the oldest kept writes are dropped"] as const
+
+/** Splits a reason into its cause and the cost clauses (process/ledger-store.ts `costs`). */
+const splitCostClauses = (line: string): ReadonlyArray<string> => {
+  const parts: Array<string> = []
+  let start = 0
+  while (true) {
+    let next = -1
+    for (const marker of COST_PREFIXES) {
+      const at = line.indexOf(marker, start)
+      if (at >= 0 && (next < 0 || at < next)) next = at
+    }
+    if (next < 0) {
+      parts.push(line.slice(start))
+      return parts
+    }
+    parts.push(line.slice(start, next))
+    start = next + 2
+  }
+}
 
 /**
  * The lines a session's status tells of `down`: once a session for each cause, and each clause of what it costs the
@@ -27,7 +45,7 @@ export const noticeOf = (told: Set<string>, sessionID: string, down: Option.Opti
   Option.match(Option.map(down, unavailableLine), {
     onNone: () => [],
     onSome: (line) => {
-      const [cause = line, ...costs] = line.split(COST)
+      const [cause = line, ...costs] = splitCostClauses(line)
       const fresh = costs.filter((cost) => !told.has(`${sessionID} cost ${cost}`))
       const key = `${sessionID} ${cause}`
       if (told.has(key) && fresh.length === 0) return []

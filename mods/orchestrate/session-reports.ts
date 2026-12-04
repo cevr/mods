@@ -23,18 +23,63 @@ export interface Started {
   readonly description: Option.Option<string>
 }
 
-const ROUND = /^r(\d+)$/
+const isWs = (ch: string): boolean => ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f" || ch === "\v"
+
+const parseRoundToken = (word: string): Option.Option<number> => {
+  if (!word.startsWith("r") || word.length < 2) return Option.none()
+  const num = word.slice(1)
+  for (let i = 0; i < num.length; i += 1) {
+    const ch = num.charAt(i)
+    if (ch < "0" || ch > "9") return Option.none()
+  }
+  return Option.some(Number(num))
+}
+
+const splitWs = (text: string): ReadonlyArray<string> => {
+  const out: Array<string> = []
+  let start = -1
+  for (let i = 0; i < text.length; i += 1) {
+    if (isWs(text.charAt(i))) {
+      if (start >= 0) {
+        out.push(text.slice(start, i))
+        start = -1
+      }
+    } else if (start < 0) {
+      start = i
+    }
+  }
+  if (start >= 0) out.push(text.slice(start))
+  return out
+}
+
+const collapseWs = (text: string): string => {
+  let out = ""
+  let inWs = false
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text.charAt(i)
+    if (isWs(ch)) {
+      if (!inWs) {
+        out += "_"
+        inWs = true
+      }
+    } else {
+      out += ch
+      inWs = false
+    }
+  }
+  return out
+}
 
 /** The step a description names: its role, unit and round, each only when it names it. */
 export const stepFields = (description: Option.Option<string>): Pick<SessionFields, "role" | "unit" | "round"> =>
   Option.match(Option.flatMap(description, (text) => Option.fromUndefinedOr(described(text))), {
     onNone: () => ({}),
     onSome: (step) => {
-      const [unit, ...rest] = step.rest.trim().split(/\s+/)
-      const round = Option.firstSomeOf(rest.map((word) => Option.map(Option.fromNullishOr(ROUND.exec(word)), (match) => Number(match[1]))))
+      const [unit, ...rest] = splitWs(step.rest.trim())
+      const round = Option.firstSomeOf(rest.map(parseRoundToken))
       return {
         role: step.role,
-        ...Option.match(Option.filter(Option.fromUndefinedOr(unit), (word) => word !== "" && !ROUND.test(word)), { onNone: () => ({}), onSome: (each) => ({ unit: each }) }),
+        ...Option.match(Option.filter(Option.fromUndefinedOr(unit), (word) => word !== "" && Option.isNone(parseRoundToken(word))), { onNone: () => ({}), onSome: (each) => ({ unit: each }) }),
         ...Option.match(round, { onNone: () => ({}), onSome: (n) => ({ round: n }) }),
       }
     },
@@ -49,7 +94,7 @@ const admissionWord = (admission: Admission): string => {
   return "held"
 }
 
-const word = (name: string, value: Option.Option<string>) => Option.toArray(Option.map(value, (each) => `${name}=${each.replace(/\s+/g, "_")}`))
+const word = (name: string, value: Option.Option<string>) => Option.toArray(Option.map(value, (each) => `${name}=${collapseWs(each)}`))
 
 /** A start's or a latch's routing facts, one line of codes. */
 const routing = (line: Extract<CallLine, { readonly kind: "call" | "latched" }>): string =>

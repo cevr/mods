@@ -20,7 +20,8 @@ export const nameOfOrigin = (url: string): Option.Option<string> =>
       .trim()
       .replace(/\/+$/, "")
       .replace(/\.git$/, "")
-      .split(/[/:]/)
+      .replaceAll(":", "/")
+      .split("/")
       .at(-1) ?? "",
     (name) => name !== "",
   )

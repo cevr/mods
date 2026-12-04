@@ -64,8 +64,50 @@ export const startOf = (agent: string, description: string | undefined): Transit
   return { unit, to, round: Number(round), note: startCause(Number(round)) }
 }
 
-/** The hand-back line: `<role> <unit> r<N>: <verdict> <path>`, maybe in backticks or bold. */
-const HAND_BACK = /^[`*\s]*(implementor|verifier) ([a-z0-9][a-z0-9._-]*) r(\d+):\s*(ready|done|verify|blocked|pass|issues|accepted|changes|stuck)\b[`*]*\s*([^\s`*]*)/i
+const HAND_BACK_VERDICTS = ["ready", "done", "verify", "blocked", "pass", "issues", "accepted", "changes", "stuck"] as const
+
+const isWs = (ch: string): boolean => ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f" || ch === "\v"
+const isWordChar = (ch: string): boolean =>
+  (ch >= "0" && ch <= "9") || (ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z") || ch === "_"
+const isWrapper = (ch: string): boolean => ch === "`" || ch === "*"
+
+const skipWhile = (text: string, from: number, pred: (ch: string) => boolean): number => {
+  let at = from
+  while (at < text.length && pred(text.charAt(at))) at += 1
+  return at
+}
+
+const matchVerdictWord = (text: string, from: number): Option.Option<string> => {
+  const lower = text.slice(from).toLowerCase()
+  for (const word of HAND_BACK_VERDICTS) {
+    if (lower.startsWith(word) && !isWordChar(lower.charAt(word.length))) return Option.some(text.slice(from, from + word.length))
+  }
+  return Option.none()
+}
+
+const parseHandBackLine = (first: string): Option.Option<{ readonly role: string; readonly unit: string; readonly n: string; readonly said: string; readonly path: string }> => {
+  const start = skipWhile(first, 0, (ch) => isWs(ch) || isWrapper(ch))
+  const sp1 = first.indexOf(" ", start)
+  if (sp1 < 0) return Option.none()
+  const role = first.slice(start, sp1)
+  const roleLower = role.toLowerCase()
+  if (roleLower !== "implementor" && roleLower !== "verifier") return Option.none()
+  const sp2 = first.indexOf(" ", sp1 + 1)
+  if (sp2 < 0) return Option.none()
+  const unit = first.slice(sp1 + 1, sp2)
+  if (!UNIT.test(unit.toLowerCase())) return Option.none()
+  const colon = first.indexOf(":", sp2 + 1)
+  if (colon < 0) return Option.none()
+  const n = Option.fromUndefinedOr(ROUND.exec(first.slice(sp2 + 1, colon))?.[1])
+  if (Option.isNone(n)) return Option.none()
+  const verdictAt = skipWhile(first, colon + 1, isWs)
+  const said = matchVerdictWord(first, verdictAt)
+  if (Option.isNone(said)) return Option.none()
+  const afterWrap = skipWhile(first, verdictAt + said.value.length, isWrapper)
+  const pathAt = skipWhile(first, afterWrap, isWs)
+  const pathEnd = skipWhile(first, pathAt, (ch) => !isWs(ch) && !isWrapper(ch))
+  return Option.some({ role, unit, n: n.value, said: said.value, path: first.slice(pathAt, pathEnd) })
+}
 
 /** The skill's verifier words as the record's verdicts: `pass` is `accepted`, `issues` is `changes`. */
 const VERDICT_OF: Readonly<Record<string, string>> = Object.freeze({ pass: "accepted", issues: "changes" })
@@ -92,10 +134,9 @@ export interface HandBack {
  */
 export const handBackOf = (agent: string, text: string | undefined): HandBack | undefined => {
   const first = (text ?? "").split("\n").find((line) => line.trim() !== "") ?? ""
-  const match = HAND_BACK.exec(first)
-  if (match === null) return undefined
-  const [, role, unit, n, said, path] = match
-  if (role === undefined || unit === undefined || n === undefined || said === undefined) return undefined
+  const parsed = parseHandBackLine(first)
+  if (Option.isNone(parsed)) return undefined
+  const { role, unit, n, said, path } = parsed.value
   // An agy worker runs as the step its line names; any other agent only as its own.
   const named = Option.filter(stepOf(agent, Option.some(`${role.toLowerCase()} ${unit} r${n}`)), (step) => role.toLowerCase() === step)
   return Option.getOrUndefined(

@@ -33,7 +33,7 @@ export interface Config {
 export const DEFAULTS = { retryMs: 30_000, callMs: 10_000 } as const
 
 /** A store another process holds while it opens it: SQLite's busy answer, tried again every `BUSY_PAUSE_MS`, `BUSY_TRIES` times. */
-const BUSY = /SQLITE_BUSY|database is locked/
+const BUSY = { test: (text: string): boolean => text.includes("SQLITE_BUSY") || text.includes("database is locked") }
 const BUSY_PAUSE_MS = 200
 const BUSY_TRIES = 25
 
@@ -53,7 +53,12 @@ export const fromOptions = (store: Option.Option<string>, binary: string, direct
 export const journalOf = (store: Option.Option<string>, journal: Option.Option<string>): Effect.Effect<Option.Option<string>> =>
   Effect.gen(function* () {
     if (Option.isSome(journal)) return journal
-    if (Option.isSome(store)) return Option.some(`${store.value.replace(/[^/]*$/, "")}opencode-orchestrate-journal.jsonl`)
+    if (Option.isSome(store)) {
+      const slash = store.value.lastIndexOf("/")
+      let dir = ""
+      if (slash >= 0) dir = store.value.slice(0, slash + 1)
+      return Option.some(`${dir}opencode-orchestrate-journal.jsonl`)
+    }
     const underTest = (yield* EffectConfig.String("NODE_ENV").pipe(EffectConfig.withDefault(""), Effect.orElseSucceed(() => ""))) === "test"
     if (underTest) return Option.none()
     const state = yield* EffectConfig.String("XDG_STATE_HOME").pipe(EffectConfig.withDefault(""), Effect.orElseSucceed(() => ""))
@@ -198,7 +203,13 @@ export const client = (config: Config) =>
             })
           const gone = Effect.gen(function* () {
             const said = yield* Ref.get(lastErr)
-            const reason = Option.match(Option.liftPredicate(said, (line) => line !== ""), { onNone: () => "the ledger's process ended", onSome: (line) => line.replace(/^orchestrate: /, "") })
+            const reason = Option.match(Option.liftPredicate(said, (line) => line !== ""), {
+              onNone: () => "the ledger's process ended",
+              onSome: (line) => {
+                if (line.startsWith("orchestrate: ")) return line.slice("orchestrate: ".length)
+                return line
+              },
+            })
             const waiting = yield* Ref.getAndSet(pending, new Map())
             yield* Effect.forEach(waiting.values(), (deferred) => Deferred.fail(deferred, unavailable(reason)), { discard: true })
             // Only the running child's end puts the ledger down: a child that ended while it started fails its start instead.

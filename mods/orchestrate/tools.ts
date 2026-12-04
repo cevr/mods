@@ -821,17 +821,109 @@ export interface FindingsRow {
   readonly verdict: string
 }
 
+const isDigitChar = (ch: string): boolean => ch >= "0" && ch <= "9"
+const isLowerHexChar = (ch: string): boolean => isDigitChar(ch) || (ch >= "a" && ch <= "f")
+const isHexChar = (ch: string): boolean => isLowerHexChar(ch) || (ch >= "A" && ch <= "F")
+const isWsChar = (ch: string): boolean => ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f" || ch === "\v"
+const isWordChar = (ch: string): boolean =>
+  isDigitChar(ch) || (ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z") || ch === "_"
+const isAlphaNumChar = (ch: string): boolean =>
+  isDigitChar(ch) || (ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z")
+const isSlugRestChar = (ch: string): boolean => isAlphaNumChar(ch) || ch === "." || ch === "_" || ch === "-"
+
+const isAllDigits = (text: string): boolean => {
+  if (text.length === 0) return false
+  for (let i = 0; i < text.length; i += 1) if (!isDigitChar(text.charAt(i))) return false
+  return true
+}
+
+const isLowerHexHead = (text: string): boolean => {
+  if (text.length < 7 || text.length > 40) return false
+  for (let i = 0; i < text.length; i += 1) if (!isLowerHexChar(text.charAt(i))) return false
+  return true
+}
+
+/** Whether a file name in a unit dir is a round findings file (`round-N-findings.md`). */
+export const isRoundFindingsName = (name: string): boolean =>
+  name.startsWith("round-") && name.endsWith("-findings.md") && isAllDigits(name.slice("round-".length, name.length - "-findings.md".length))
+
+const skipWs = (text: string, from: number): number => {
+  let at = from
+  while (at < text.length && isWsChar(text.charAt(at))) at += 1
+  return at
+}
+
+const readSlugPrefix = (text: string, from: number): string => {
+  if (!isAlphaNumChar(text.charAt(from))) return ""
+  let at = from + 1
+  while (at < text.length && isSlugRestChar(text.charAt(at))) at += 1
+  return text.slice(from, at)
+}
+
+const FINDINGS_VERDICTS = ["accepted", "changes", "stuck"] as const
+
+const parseFindingsRow = (line: string): Option.Option<FindingsRow> => {
+  if (!line.startsWith("|")) return Option.none()
+  const parts = line.split("|")
+  if (parts.length < 4) return Option.none()
+  const cell1 = (parts[1] ?? "").trimStart()
+  let uStart = 0
+  if (cell1.startsWith("`")) uStart = 1
+  const unit = readSlugPrefix(cell1, uStart)
+  if (unit === "") return Option.none()
+  const cell2 = (parts[2] ?? "").trim()
+  let rStart = 0
+  if (cell2.startsWith("r") || cell2.startsWith("R")) rStart = 1
+  const digits = cell2.slice(rStart)
+  if (!isAllDigits(digits)) return Option.none()
+  const cell3 = (parts[3] ?? "").trimStart()
+  let vStart = 0
+  while (vStart < cell3.length && (cell3.charAt(vStart) === "*" || cell3.charAt(vStart) === "_" || cell3.charAt(vStart) === "`")) vStart += 1
+  const rest = cell3.slice(vStart).toLowerCase()
+  for (const verdict of FINDINGS_VERDICTS) {
+    if (rest.startsWith(verdict) && !isWordChar(rest.charAt(verdict.length))) {
+      return Option.some({ unit, round: Number(digits), verdict })
+    }
+  }
+  return Option.none()
+}
+
+const parseBatchUnitLine = (line: string): Option.Option<BatchUnit> => {
+  const trimmed = line.trim()
+  if (!trimmed.startsWith("-") || !isWsChar(trimmed.charAt(1))) return Option.none()
+  const unitAt = skipWs(trimmed, 1)
+  const unit = readSlugPrefix(trimmed, unitAt)
+  if (unit === "" || !isWsChar(trimmed.charAt(unitAt + unit.length))) return Option.none()
+  const rAt = skipWs(trimmed, unitAt + unit.length)
+  const rChar = trimmed.charAt(rAt)
+  if (rChar !== "r" && rChar !== "R") return Option.none()
+  const colon = trimmed.indexOf(":", rAt + 1)
+  if (colon < 0) return Option.none()
+  const digits = trimmed.slice(rAt + 1, colon)
+  if (!isAllDigits(digits) || !isWsChar(trimmed.charAt(colon + 1))) return Option.none()
+  const headKwAt = skipWs(trimmed, colon + 1)
+  if (trimmed.slice(headKwAt, headKwAt + 4).toLowerCase() !== "head" || !isWsChar(trimmed.charAt(headKwAt + 4))) return Option.none()
+  const shaAt = skipWs(trimmed, headKwAt + 4)
+  let shaEnd = shaAt
+  while (shaEnd < trimmed.length && isHexChar(trimmed.charAt(shaEnd))) shaEnd += 1
+  const len = shaEnd - shaAt
+  if (len < 7 || len > 40 || isWordChar(trimmed.charAt(shaEnd))) return Option.none()
+  return Option.some({ unit, round: Number(digits), head: trimmed.slice(shaAt, shaEnd).toLowerCase() })
+}
+
+const findPrefixedHex = (lines: ReadonlyArray<string>, prefix: string): Option.Option<string> => {
+  for (const line of lines) {
+    if (line.startsWith(prefix)) {
+      const value = line.slice(prefix.length)
+      if (isLowerHexHead(value)) return Option.some(value)
+    }
+  }
+  return Option.none()
+}
+
 /** A findings file's verdict table, one row per unit: `| <unit> (…) | r<N> or <N> | <verdict> … |`. */
 export const findingsRowsOf = (findings: string): ReadonlyArray<FindingsRow> =>
-  findings.split("\n").flatMap((line) =>
-    Option.toArray(
-      Option.map(Option.fromNullishOr(/^\|\s*`?([a-z0-9][a-z0-9._-]*)`?[^|]*\|\s*r?(\d+)\s*\|\s*[*_`]*(accepted|changes|stuck)\b/i.exec(line)), ([, unit = "", round = "0", verdict = ""]) => ({
-        unit,
-        round: Number(round),
-        verdict: verdict.toLowerCase(),
-      })),
-    ),
-  )
+  findings.split("\n").flatMap((line) => Option.toArray(parseFindingsRow(line)))
 
 /** One unit entry in a candidate batch file: its name, round, and verified lane head. */
 export interface BatchUnit {
@@ -842,23 +934,13 @@ export interface BatchUnit {
 
 /** The units and heads a candidate batch file records (`- <unit> r<N>: head <sha>...`). */
 export const batchUnitsOf = (text: string): ReadonlyArray<BatchUnit> =>
-  text.split("\n").flatMap((line) =>
-    Option.toArray(
-      Option.map(Option.fromNullishOr(/^-\s+([a-z0-9][a-z0-9._-]*)\s+r(\d+):\s+head\s+([0-9a-f]{7,40})\b/i.exec(line.trim())), ([, unit = "", round = "1", head = ""]) => ({
-        unit,
-        round: Number(round),
-        head: head.toLowerCase(),
-      })),
-    ),
-  )
-
-const HEX_HEAD = /^[0-9a-f]{7,40}$/
+  text.split("\n").flatMap((line) => Option.toArray(parseBatchUnitLine(line)))
 
 /** Whether two commit SHAs (full or unambiguous >=7-hex prefix) name the same commit. */
 export const headMatches = (recorded: string, current: string): boolean => {
   const a = recorded.toLowerCase()
   const b = current.toLowerCase()
-  if (!HEX_HEAD.test(a) || !HEX_HEAD.test(b)) return false
+  if (!isLowerHexHead(a) || !isLowerHexHead(b)) return false
   return a === b || a.startsWith(b) || b.startsWith(a)
 }
 
@@ -894,11 +976,13 @@ export interface UnitVerdictSeen {
 }
 
 /** A candidate batch's `Base:` and `Head:` lines, when it has both. */
-const candidateOf = (batchText: string): Option.Option<Candidate> =>
-  Option.all({
-    base: Option.fromNullishOr(/^Base: ([0-9a-f]{7,40})$/m.exec(batchText)?.[1]),
-    head: Option.fromNullishOr(/^Head: ([0-9a-f]{7,40})$/m.exec(batchText)?.[1]),
+const candidateOf = (batchText: string): Option.Option<Candidate> => {
+  const lines = batchText.split("\n")
+  return Option.all({
+    base: findPrefixedHex(lines, "Base: "),
+    head: findPrefixedHex(lines, "Head: "),
   })
+}
 
 /** Extracts each unit's verdict observation from one (batch file, findings file) pair. */
 export const verdictsInBatch = (batchFile: string, batchText: string, findingsFile: string, findingsText: string, at: number): ReadonlyArray<UnitVerdictSeen> => {
