@@ -1098,7 +1098,11 @@ export const layer = (config: Config) =>
           const where = Option.fromUndefinedOr(poolOf(id))
           if (Option.isNone(where) || Object.hasOwn(config.resets ?? {}, id) || placedPools.has(id)) continue
           const state = yield* SynchronizedRef.get(where.value.pool)
-          views.push({ id, accounts: state.credentials.map((credentialID) => (state.readings[credentialID]?.windows ?? []).map(({ name, utilization }) => ({ name, utilization }))) })
+          views.push({
+            id, credentials: state.credentials,
+            accounts: state.credentials.map((credentialID) => (state.readings[credentialID]?.windows ?? []).map(({ name, utilization, resetAt }) =>
+              Option.match(Option.fromUndefinedOr(resetAt), { onNone: () => ({ name, utilization }), onSome: (at) => ({ name, utilization, resetAt: at }) }))),
+          })
         }
         return views
       })
@@ -1486,7 +1490,8 @@ export const layer = (config: Config) =>
           const active = PushModel.activeOn(state, host, now)
           switch (request.action) {
             case "status": {
-              if (active.length === 0) return yield* answered(true, `No push is active on ${host}.`)
+              // The pools with no reset are named all the same: their meters, and what a push would do there.
+              if (active.length === 0) return yield* answered(true, [`No push is active on ${host}.`, ...(yield* unresetViews).map(PushModel.unresetText)].join("\n"))
               const texts = yield* Effect.forEach(active, describe)
               return yield* answered(true, texts.join("\n\n"))
             }
@@ -1511,6 +1516,10 @@ export const layer = (config: Config) =>
             case "start": {
               const goal = request.goal?.trim() ?? ""
               if (goal === "") return yield* answered(false, "A push needs a goal: say what the work is.")
+              // Resets asked on pools that hold none, and nowhere else, have nothing to claim: the push is refused.
+              const unresetAsked = Option.filter(PushModel.unresetOnly(request.accounts ?? [], yield* unresetViews), () => allowanceOf(request).max > 0)
+              if (Option.isSome(unresetAsked))
+                return yield* answered(false, [...unresetAsked.value.map(PushModel.unresetText), "Nothing started: ask the push without resets there."].join("\n"))
               const until = request.until === undefined || request.until === "done" ? undefined : Date.parse(request.until)
               if (until !== undefined && Number.isNaN(until)) return yield* answered(false, `"${request.until}" is not a time: give an ISO time, or "done".`)
               const endsAt = request.hours !== undefined ? now + request.hours * 3_600_000 : until
@@ -1711,17 +1720,15 @@ export const layer = (config: Config) =>
 
       /**
        * A start's pace (a new agent's, asked with its model and not as a dispatch: orchestrate's question before it
-       * reserves the launch) held on a pool takes that pool's next launch slot, so the starts held at one reopening
-       * wake one by one (launch-queue.ts). Any other question's answer is as the pace gave it.
+       * reserves the launch) held on a pool notes its reopening in that pool's launch queue, so the launches at that
+       * reopening go one by one (launch-queue.ts). The answer is as the pace gave it.
        */
-      const slotted = (providerID: string, answer: Pace, start: boolean) =>
+      const noteHold = (providerID: string, answer: Pace, start: boolean) =>
         Effect.gen(function* () {
           const where = Option.filter(Option.fromUndefinedOr(poolOf(measuredBy(config, providerID))), () => start && !answer.ok)
-          if (Option.isNone(where)) return answer
+          if (Option.isNone(where)) return
           const now = yield* Clock.currentTimeMillis
-          const [held, queued] = LaunchQueue.hold(launchQueues.get(where.value.id) ?? LaunchQueue.EMPTY, answer, now)
-          launchQueues.set(where.value.id, queued)
-          return held
+          launchQueues.set(where.value.id, LaunchQueue.hold(launchQueues.get(where.value.id) ?? LaunchQueue.EMPTY, answer, now))
         })
 
       const pace = Effect.fn("Pool.pace")(function* (
@@ -1733,9 +1740,8 @@ export const layer = (config: Config) =>
         const asked = yield* paceAsked(question)
         if (Option.isSome(asked.asker)) askers.set(asked.asker.value.pool, { at: asked.asker.value.at, sessionID: asked.asker.value.sessionID })
         const start = work === "new-work" && dispatch !== true && Option.isSome(Option.fromUndefinedOr(model))
-        const paced = yield* paceAnswered(asked, question)
-        const answer = yield* slotted(providerID, paced.answer, start)
-        const wait = paced.wait
+        const { answer, wait } = yield* paceAnswered(asked, question)
+        yield* noteHold(providerID, answer, start)
         if (Option.isNone(wait)) return answer
         yield* sendResets(wait.value)
         yield* Effect.forkIn(reviewResets, scope)
@@ -1898,7 +1904,7 @@ export const layer = (config: Config) =>
           const queue = launchQueues.get(poolID.value) ?? LaunchQueue.EMPTY
           const turn = LaunchQueue.turnAt(queue, now)
           if (Option.isSome(turn)) {
-            launchQueues.set(poolID.value, LaunchQueue.take(queue, turn.value))
+            launchQueues.set(poolID.value, LaunchQueue.take(queue, turn.value, now))
             return {
               ok: false as const, measured: true, reasonCode: "fleet-busy" as const, admission: "held" as const, eligible: [],
               reason: `launches reopen one every ${LaunchQueue.LAUNCH_SPACING_MS / 1000} s after a hold; this one's turn is ${formatNotificationTime(turn.value)}`,
