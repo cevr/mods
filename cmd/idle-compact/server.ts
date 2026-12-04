@@ -177,7 +177,8 @@ export const make = (externals: (ctx: Plugin.Context, options: Options) => Layer
       yield* ctx.session.hook("retry", (event) =>
         compactor.summaryRefused(event.sessionID).pipe(
           Effect.map(Option.map((again) => {
-            event.decision = again ? { retry: true, delay: 0 } : { retry: false }
+            event.decision = { retry: false }
+            if (again) event.decision = { retry: true, delay: 0 }
           })),
         ),
       )

@@ -59,11 +59,25 @@ const run = (seed: number, prices: World.CatalogModel["cost"]) =>
     const sent: Array<Sent> = []
     let window = 0.1
     let warmOn = ""
+    /** The conversation's prompt: the summary's once it carries one. */
+    const sizeOf = (summarized: boolean) => {
+      if (summarized) return 12_000
+      return SIZE
+    }
+    /** The prefix reads back only on the login that cached it, and a summary is a new prefix. */
+    const readOf = (account: string, summarized: boolean, size: number) => {
+      if (account !== warmOn || summarized) return 0
+      return size - 1_000
+    }
+    const windowOf = (account: string) => {
+      if (account === "first") return window
+      return 0.1
+    }
     const script = ({ account, body }: Provider.RequestInfo): Provider.Answer => {
       if ((!isTurn(body) && !isCompaction(body)) || !text(body).includes(MARK)) return { kind: "ok", text: "Title" }
       const summarized = text(body).includes(SUMMARY)
-      const size = summarized ? 12_000 : SIZE
-      const read = account === warmOn && !summarized ? size - 1_000 : 0
+      const size = sizeOf(summarized)
+      const read = readOf(account, summarized, size)
       if (isCompaction(body)) {
         // The old login refuses the model from now on: a 429 of the model's scope that names 14 hours.
         const refused = account === "first"
@@ -84,7 +98,7 @@ const run = (seed: number, prices: World.CatalogModel["cost"]) =>
         accounts,
         script,
         quota: (account) => ({
-          fiveHour: { utilization: account === "first" ? window : 0.1, resetAt: World.START + 3 * HOUR },
+          fiveHour: { utilization: windowOf(account), resetAt: World.START + 3 * HOUR },
           sevenDay: { utilization: 0.2, resetAt: World.START + 72 * HOUR },
         }),
       },

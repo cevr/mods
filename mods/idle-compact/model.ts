@@ -386,23 +386,22 @@ export const layer = (policy: Policy) =>
        * summary of this session is out, and the host's retry stands. One line says which, at info.
        */
       const summaryRefused = Effect.fn("IdleCompactor.summaryRefused")(function* (sessionID: string) {
-        const state = watches.get(sessionID)
-        const out = Option.flatMap(Option.fromUndefinedOr(state), (found) => found.summary)
-        if (state === undefined || Option.isNone(out)) return Option.none<boolean>()
-        const { route, trigger, again } = out.value
+        const found = Option.fromUndefinedOr(watches.get(sessionID))
+        const out = Option.flatMap(found, (state) => Option.map(state.summary, (summary) => ({ state, summary })))
+        if (Option.isNone(out)) return Option.none<boolean>()
+        const { state, summary } = out.value
+        const { route, trigger, again } = summary
         const seen = { sessionID, trigger: `move at ${trigger}` }
-        const giveUp = (reason: string, fields: Record<string, unknown> = {}) =>
-          Effect.logInfo("idle-compact: the summary before a move was refused: given up, the turn moves uncompacted").pipe(
-            Effect.annotateLogs({ ...seen, ...fields, reason }),
-            Effect.andThen(Effect.sync(() => void (state.summary = Option.none()))),
-            Effect.as(Option.some(false)),
-          )
+        /** The one line of a summary given up, from its annotations: the summary is no longer out. */
+        const giveUp = (annotations: Effect.Effect<void>) =>
+          annotations.pipe(Effect.andThen(Effect.sync(() => void (state.summary = Option.none()))), Effect.as(Option.some(false)))
+        const givenUp = Effect.logInfo("idle-compact: the summary before a move was refused: given up, the turn moves uncompacted")
         // Refused on the new login too: no third login is tried.
-        if (again) return yield* giveUp("refused-again")
+        if (again) return yield* giveUp(givenUp.pipe(Effect.annotateLogs({ ...seen, reason: "refused-again" })))
         const move = yield* moves.quote({ sessionID, ...route })
-        if (Option.isNone(move)) return yield* giveUp("no-move")
+        if (Option.isNone(move)) return yield* giveUp(givenUp.pipe(Effect.annotateLogs({ ...seen, reason: "no-move" })))
         const read = yield* Effect.result(sessions.facts(sessionID))
-        if (read._tag === "Failure") return yield* giveUp("unreadable", { error: read.failure.message })
+        if (read._tag === "Failure") return yield* giveUp(givenUp.pipe(Effect.annotateLogs({ ...seen, reason: "unreadable", error: read.failure.message })))
         // Its cache counts as compacted since the decision; the summary is decided again on the move as it is now.
         const facts = { ...merge(sessionID, state, read.success), compacted: read.success.compacted }
         const quoted = {
@@ -414,7 +413,7 @@ export const layer = (policy: Policy) =>
           summaryOn: Match.value(move.value.fromServes).pipe(Match.when(true, () => "old"), Match.orElse(() => "new")),
         }
         return yield* MoveDecision.$match(beforeMove(facts, move.value, policy), {
-          Stay: ({ reason, bill }) => giveUp(reason, { ...quoted, ...priced(bill) }),
+          Stay: ({ reason, bill }) => giveUp(givenUp.pipe(Effect.annotateLogs({ ...quoted, ...priced(bill), reason }))),
           Compact: ({ on, bill }) =>
             Match.value(on).pipe(
               // The old login still serves: no hold to wait on; the host's retry stands.
@@ -427,7 +426,7 @@ export const layer = (policy: Policy) =>
               Match.orElse(() =>
                 Effect.logInfo("idle-compact: the summary before a move was refused: it goes again at once on the new login").pipe(
                   Effect.annotateLogs({ ...quoted, ...priced(bill) }),
-                  Effect.andThen(Effect.sync(() => void (state.summary = Option.some({ ...out.value, again: true })))),
+                  Effect.andThen(Effect.sync(() => void (state.summary = Option.some({ ...summary, again: true })))),
                   Effect.as(Option.some(true)),
                 ),
               ),
