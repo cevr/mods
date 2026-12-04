@@ -156,6 +156,97 @@ describe("the launcher a stage and the handoff leave", () => {
         (dir) => Effect.sync(() => void spawnSync(["rm", "-rf", dir])),
       ),
     ))
+
+  test("each install in the handoff atomically creates and repairs ~/.local/bin/host-admit into current.plugins on a scratch HOME, and keeps it valid on rollback", () =>
+    Effect.runPromise(
+      Effect.acquireUseRelease(
+        Effect.sync(() => sh("mktemp -d -t update-host-admit").stdout.toString().trim()),
+        (dir) => {
+          const home = `${dir}/home`
+          const bun = Option.getOrElse(Option.fromNullishOr(argv.at(0)), () => "bun")
+          const path = Option.getOrElse(Option.fromNullishOr(env.PATH), () => "/usr/bin:/bin")
+          const settings = settingsFor({ host: "scratch-host", home, state: `${home}/.local/state`, checkout: `${dir}/mods`, fork: `${dir}/fork`, bun, resident: `${home}/.local/state/opencode-prime/resident`, launcher: `${home}/.local/bin/opencode` })
+          const trees = treeOptions(settings, { PATH: path, HOME: home }, home, 71234)
+          const share = trees.share
+          const bin = `${home}/.local/bin`
+          const admit = `${bin}/host-admit`
+          const expectedTarget = `${share}/current.plugins/opencode/cmd/host-admit/host-admit.ts`
+          const plantBuild = (version: string, marker: string) => {
+            const tree = `${share}/${treeOf(buildName(version))}`
+            sh(`mkdir -p '${dir}/build' '${tree}/config' '${tree}/opencode/cmd/host-admit' && printf '%s' "${marker}" > '${tree}/opencode/cmd/host-admit/host-admit.ts'`)
+            put(`${tree}/config/opencode.json`, '{ "plugins": [] }')
+            put(`${tree}/config/cli.json`, '{ "plugins": [] }')
+            put(`${dir}/build/${version}`, "#!/bin/sh\nexit 0\n")
+            return { built: `${dir}/build/${version}`, share, version, record: settings.record, launcher: settings.launcher, resident: settings.resident, lock: buildsLock(home), dotfiles: version.slice(-1).repeat(40), fork: version.slice(-1).repeat(40), pid: 71234 } satisfies Stage
+          }
+          let failNext = false
+          const seams = Layer.mergeAll(
+            RecordFile.layer(settings, 71234),
+            BuildsFile.layer(BuildsFile.optionsOf(share, buildsLock(home), process.platform)),
+            ConfigFile.layer(configPaths(settings, home)),
+            treesLayer(trees),
+            RejectionFile.layer(files(settings).rejected),
+            NoticeFile.layer(settings.notice),
+            LogFile.layer(files(settings).log, settings.host),
+            HandoffMarkFile.layer(files(settings).mark, 71234),
+            Layer.succeed(
+              Service,
+              Service.of({
+                restart: Effect.void,
+                read: Effect.sync(() => {
+                  const bad = failNext
+                  failNext = false
+                  return {
+                    configured: Option.toArray(Option.filter(Option.some("prime"), () => bad)),
+                    listed: Option.toArray(Option.filter(Option.some({ path: Option.some("prime"), failed: Option.some("boom") }), () => bad)),
+                    accounts: Option.some(1),
+                    providers: [],
+                    logins: [],
+                    placement: Option.none(),
+                  }
+                }),
+                logins: Effect.succeed([]),
+                digest: Effect.succeed(Option.none()),
+              }),
+            ),
+            Layer.succeed(
+              Source,
+              Source.of({
+                verified: Effect.die("a handoff reads no target"),
+                fetch: () => Effect.die("a handoff fetches nothing"),
+                commands: Effect.void,
+              }),
+            ),
+          )
+          return Effect.gen(function* () {
+            // Install the initial build through the handoff when host-admit does not exist yet.
+            stageBuild(plantBuild(OLD, "// old"))
+            expect(yield* handoff("initial install")).toBe("proven")
+            expect(sh(`readlink '${admit}'`).stdout.toString().trim()).toBe(expectedTarget)
+            expect(sh(`cat '${admit}'`).stdout.toString()).toBe("// old")
+            expect(entries(bin)).toEqual(["host-admit", "opencode"])
+
+            // Simulate a dangling host-admit symlink and a leftover temp link before the next install.
+            sh(`ln -sfn '/nonexistent/old/host-admit.ts' '${admit}' && ln -sfn '/nonexistent/stale' '${admit}.71234'`)
+            stageBuild(plantBuild(NEW, "// new"))
+            expect(yield* handoff("upgrade install")).toBe("proven")
+            expect(sh(`readlink '${admit}'`).stdout.toString().trim()).toBe(expectedTarget)
+            expect(sh(`cat '${admit}'`).stdout.toString()).toBe("// new")
+            expect(entries(bin)).toEqual(["host-admit", "opencode"])
+
+            // A failed install that rolls back leaves current.plugins and host-admit pointing at the good build.
+            const BAD = "2.2.7-prime.aaaaaaaa.cccccccc"
+            stageBuild(plantBuild(BAD, "// bad"))
+            failNext = true
+            expect(yield* handoff("bad install")).toBe("rolled-back")
+            expect(sh(`readlink '${admit}'`).stdout.toString().trim()).toBe(expectedTarget)
+            expect(sh(`cat '${admit}'`).stdout.toString()).toBe("// new")
+            expect(entries(bin)).toEqual(["host-admit", "opencode"])
+          }).pipe(Effect.provide(seams))
+        },
+        (dir) => Effect.sync(() => void spawnSync(["rm", "-rf", dir])),
+      ),
+    ), hangGuard("process-fixture"))
 })
 
 /** Runs `body` against the real file-backed configs over a scratch config directory, removing it after. */
