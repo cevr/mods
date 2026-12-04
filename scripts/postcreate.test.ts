@@ -6,6 +6,7 @@ import { argv } from "bun"
 import { Effect, FileSystem, Option, Path, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { it } from "effect-bun-test"
+import { gitInit, withProcessEnv } from "../tests/git-repo.ts"
 import { hangGuard } from "../tests/hang-guard.ts"
 import { matchingInput } from "../tests/read-path.ts"
 
@@ -134,7 +135,7 @@ describe("work postcreate hook (scripts/postcreate.ts)", () => {
           GIT_COMMITTER_NAME: "t",
           GIT_COMMITTER_EMAIL: "t@example.invalid",
         }
-        expect((yield* runCmd(base, "git", ["init", "-q", "-b", "main"], gitEnv)).code).toBe(0)
+        yield* Effect.sync(() => gitInit(base, ["-q", "-b", "main"], withProcessEnv(gitEnv)))
         const wtLane = yield* setupWorkspace(dir, "home/work/lane-wt")
         const wtAdmin = path.join(base, ".git/worktrees/lane-wt")
         yield* writeFile(path.join(wtAdmin, "HEAD"), "ref: refs/heads/main\n")

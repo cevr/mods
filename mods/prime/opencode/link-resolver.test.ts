@@ -8,6 +8,7 @@ import { Effect, FileSystem } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { hostServices } from "../../../sim/host-services.ts"
 import * as Seed from "../../../sim/seed.ts"
+import { gitClone, gitInit, withProcessEnv } from "../../../tests/git-repo.ts"
 import { Candidate, Resolution } from "../links.ts"
 import { defaultRef, laneFolders, resolve } from "./link-resolver.ts"
 
@@ -19,6 +20,7 @@ const ENV = {
   GIT_COMMITTER_NAME: "t",
   GIT_COMMITTER_EMAIL: "t@example.invalid",
 }
+const GIT_ENV = withProcessEnv(ENV)
 
 const git = (cwd: string, ...args: ReadonlyArray<string>) =>
   Effect.flatMap(ChildProcessSpawner.ChildProcessSpawner, (spawner) =>
@@ -31,7 +33,7 @@ const project = Effect.gen(function* () {
   const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: "prime-links-" }))
   const seed = `${root}/seed`
   yield* fs.makeDirectory(`${seed}/docs/sub`, { recursive: true })
-  yield* git(seed, "init", "-q", "-b", "trunk")
+  yield* Effect.sync(() => gitInit(seed, ["-q", "-b", "trunk"], GIT_ENV))
   yield* fs.writeFileString(`${seed}/docs/plan.md`, "# Plan\n")
   yield* fs.writeFileString(`${seed}/docs/sub/keep.txt`, "x\n")
   yield* git(seed, "add", ".")
@@ -39,8 +41,8 @@ const project = Effect.gen(function* () {
   yield* fs.writeFileString(`${seed}/board.excalidraw`, "{}\n")
   yield* git(seed, "add", ".")
   yield* git(seed, "commit", "-q", "-m", "landed")
-  yield* git(root, "clone", "-q", "--bare", seed, `${root}/origin.git`)
-  yield* git(root, "clone", "-q", `${root}/origin.git`, `${root}/p/proj`)
+  yield* Effect.sync(() => gitClone(seed, `${root}/origin.git`, ["-q", "--bare"], GIT_ENV))
+  yield* Effect.sync(() => gitClone(`${root}/origin.git`, `${root}/p/proj`, ["-q"], GIT_ENV))
   const base = `${root}/p/proj`
   const landed = yield* git(base, "rev-parse", "HEAD")
   yield* git(base, "checkout", "-q", "-b", "side")
@@ -49,7 +51,7 @@ const project = Effect.gen(function* () {
   yield* git(base, "checkout", "-q", "trunk")
   yield* fs.makeDirectory(`${root}/p/.work/proj`, { recursive: true })
   const lane = `${root}/p/.work/proj/lane-a`
-  yield* git(root, "clone", "-q", `${root}/origin.git`, lane)
+  yield* Effect.sync(() => gitClone(`${root}/origin.git`, lane, ["-q"], GIT_ENV))
   yield* git(lane, "commit", "-q", "--allow-empty", "-m", "lane")
   const laneOnly = yield* git(lane, "rev-parse", "HEAD")
   return { base, lane, landed, side, laneOnly }
