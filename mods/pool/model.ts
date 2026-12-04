@@ -35,7 +35,7 @@ import * as Burn from "./burn.ts"
 import * as FleetModel from "./fleet.ts"
 import * as FleetPlans from "./fleet-plans.ts"
 import * as LaunchCost from "./launch-cost.ts"
-import { dispatchPace, type HoldReason, LACKS_LOGIN, needsSignIn, needsUsageRefresh, nextRetryAt, poolPace, RequestHeld, requiredScopes, staleTracked, storeHeld, UNPOOLED, UNREAD_RETRY_MS, type DispatchPolicy, type Pace } from "./pace.ts"
+import { dispatchPace, type HoldReason, LACKS_LOGIN, needsSignIn, needsUsageRefresh, nextRetryAt, noFreshEvidence, poolPace, RequestHeld, requiredScopes, staleTracked, storeHeld, UNPOOLED, UNREAD_RETRY_MS, type DispatchPolicy, type Pace } from "./pace.ts"
 import { type Hold, holdRecheckAt, type RecoveryAttempt, UNREADABLE_HOLD_MS } from "./hold.ts"
 import { limitsLine, weeklyRatios, type Tally, type Tokens } from "./limits.ts"
 import { type AccountStanding, type AccountStatus, worthLine } from "./status.ts"
@@ -1975,8 +1975,27 @@ export const layer = (config: Config) =>
           nextCost: Option.match(Option.filter(Option.some(quote.cost), () => work === "new-work"), { onNone: () => 0, onSome: (cost) => cost }),
         }
         const renew = renewOf(paced.id)
-        if (dispatch === true && Option.isNone(Option.fromUndefinedOr(model))) return dispatchPace(accounts, now, plans, fleetConfig.startCost, model, { ...policy, inflight, renew })
-        const answer = poolPace(accounts, now, inflight, model, plans, { ...policy, renew })
+        // Where no account has a fresh reading, where each stands by the kept usage and tokens (Worth): the pace holds with
+        // each one's way out rather than send unpaced. Asked then alone; none without Worth, or when its stores cannot be read.
+        const scopes = requiredScopes(accounts, model)
+        const standings = yield* Effect.forEach(
+          Option.toArray(Option.all({
+            rated: Option.filter(worth, () => noFreshEvidence(accounts, now, scopes)),
+            provider: Arr.findFirst(PROVIDERS, (provider) => provider.integrations.includes(paced.id)),
+          })),
+          ({ rated, provider }) =>
+            Effect.forEach(accounts.filter((account) => account.credentialID !== ""), (account) =>
+              Effect.map(
+                Effect.forEach(provider.windows.filter((window) => !window.includes(":") || scopes.includes(window)), (window) =>
+                  Effect.map(rated.standing({ provider: provider.id, account: AccountId.make(account.credentialID), window }, now), (standing) => ({ window, standing }))),
+                (windows) => [account.credentialID, windows] as const,
+              )),
+        ).pipe(
+          Effect.map((all) => Option.match(Arr.head(all), { onNone: () => ({}), onSome: (each) => ({ standings: Object.fromEntries(each) }) })),
+          Effect.orElseSucceed(() => ({})),
+        )
+        if (dispatch === true && Option.isNone(Option.fromUndefinedOr(model))) return dispatchPace(accounts, now, plans, fleetConfig.startCost, model, { ...policy, inflight, renew, ...standings })
+        const answer = poolPace(accounts, now, inflight, model, plans, { ...policy, renew, ...standings })
         if (work === "new-work") return { ...answer, forecast: quote }
         return answer
       })

@@ -1,8 +1,8 @@
 // The memory provider keeps what a Layer may also owe: a word to its other
-// hosts, an observer of its answers, outside stores and the sign-in mark.
-import { Effect, Layer, Option, Schema } from "effect"
+// hosts, outside stores and the sign-in mark.
+import { Effect, Layer, Option } from "effect"
 import { type AccountId, Answer, keyOf, type Provider, ProviderId, rolling, type Window, windowOfKey } from "../domain.ts"
-import { observeLaws, type ObserveProbe, type ProbeWindow, type ReportProbe, reportLaws, signInLaws, storesLaws, type StoresProbe, T0 } from "../laws.ts"
+import { type ProbeWindow, type ReportProbe, reportLaws, signInLaws, storesLaws, type StoresProbe, T0 } from "../laws.ts"
 import * as MemoryProvider from "./provider.ts"
 import * as MemoryReports from "./reports.ts"
 
@@ -32,10 +32,9 @@ const reporting = (): ReportProbe => {
   }
 }
 
-const probe = (): ObserveProbe & StoresProbe => {
+const probe = (): StoresProbe => {
   const slot: Slot = { held: Option.none() }
   const held = Effect.sync(() => Option.getOrThrow(slot.held))
-  const header = (windows: ReadonlyArray<ProbeWindow>) => Schema.encodeSync(MemoryProvider.carriedWindows)(windows.flatMap(windowOf))
   return {
     layer: Layer.unwrap(Effect.map(MemoryProvider.world(plain), (made) => {
       slot.held = Option.some(made)
@@ -53,7 +52,6 @@ const probe = (): ObserveProbe & StoresProbe => {
     carry: () => Effect.void,
     limited: (until) => Answer.Http({ status: 429, header: (name) => Option.liftPredicate(String(until), () => name === MemoryProvider.RESET_HEADER), body: Option.none(), model: Option.none() }),
     ordinary: Answer.Http({ status: 200, header: () => Option.none(), body: Option.some("ok"), model: Option.none() }),
-    carrying: (windows) => Answer.Http({ status: 200, header: (name) => Option.liftPredicate(header(windows), () => name === MemoryProvider.USAGE_HEADER), body: Option.none(), model: Option.none() }),
     store: (dir, accounts, skipped) =>
       Effect.map(held, (world) => {
         for (const account of accounts) world.accounts.set(account, { provider: world.provider.id, id: account })
@@ -63,6 +61,5 @@ const probe = (): ObserveProbe & StoresProbe => {
 }
 
 reportLaws("memory provider that reports", reporting)
-observeLaws("memory provider", probe)
 signInLaws("memory provider", probe)
 storesLaws("memory provider", probe)

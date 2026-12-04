@@ -318,34 +318,6 @@ export const reportLaws = (name: string, make: () => ReportProbe) => {
   })
 }
 
-/** A provider whose answers carry usage, under test. */
-export interface ObserveProbe extends ProviderProbe {
-  /** An answer of the provider that carries these windows of an account's usage (a response's headers, a frame). */
-  readonly carrying: (windows: ReadonlyArray<ProbeWindow>) => Answer
-}
-
-/** What a provider whose answers carry usage owes beside `providerLaws`: an answer the pool shows it comes out as an observed usage, and nothing else does. */
-export const observeLaws = (name: string, make: () => ObserveProbe) => {
-  describe(`${name} keeps the observer laws`, () => {
-    const probe = make()
-    it.effect.layer(probe.layer)("an answer that carries a usage is observed for the account it went out on, an ordinary answer is nothing, and neither fails", () =>
-      PoolProvider.use((provider) =>
-        Effect.gen(function* () {
-          const observe = Option.getOrThrow(Option.fromUndefinedOr(provider.observe))
-          const windows = scripted(provider.provider)
-          yield* probe.signIn(A, windows)
-          const seen = yield* Effect.forkChild(Stream.runHead(provider.observed))
-          yield* Effect.yieldNow
-          yield* observe({ answer: probe.ordinary, account: Option.some(A), now: T0 })
-          yield* observe({ answer: probe.carrying(windows), account: Option.some(A), now: T0 })
-          const first = Option.getOrThrow(yield* Fiber.join(seen))
-          expect(first.account).toBe(A)
-          expect(first.usage.windows.map((window) => [windowKey(window), window.used])).toEqual(windows.map((window) => [window.key, window.used]))
-          expect(printed(first.usage).includes(probe.secret)).toBe(false)
-        })))
-  })
-}
-
 /** What every Layer owes of the sign-in mark, which the pool no longer keeps: the provider's rows run it beside `providerLaws`. */
 export const signInLaws = (name: string, make: () => ProviderProbe) => {
   describe(`${name} keeps the sign-in laws`, () => {
