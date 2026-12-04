@@ -46,6 +46,9 @@
  * - `now`: a fixed time (ISO 8601) for the Sabbath clock, for tests.
  * - `place`: `{ name, lat, lon, timeZone }` for the Sabbath, default Knowlton, QC.
  * - `fullAgent`: true lets an untyped or general call run as asked.
+ * - `indexTrigger`: test only; registers the retention index's trigger (mods/orchestrate/retention-index.ts `TRIGGER`):
+ *   the location's entry written on request. Default off.
+ * - `ledgerRetryMs`: test only; how soon a ledger that failed is tried again (process/ledger-store.ts); default 30 s.
  * - `codex`: `{ providers, script }`, the providers whose new subagents the
  *   Codex account's pace admits (default `["openai"]`) and the script run
  *   with `--codex --admit` (default the orchestrate skill's `budget.ts`, the
@@ -292,6 +295,9 @@ export const Options = Schema.Struct({
   now: Schema.optional(Instant),
   place: Place.pipe(withDefault<Place>(KNOWLTON)),
   fullAgent: Schema.Boolean.pipe(withDefault(false)),
+  indexTrigger: Schema.optional(Schema.Boolean),
+  /** Test only: how soon a ledger that failed is tried again (process/ledger-store.ts `retryMs`); default 30 s. */
+  ledgerRetryMs: Schema.optional(Schema.Number),
   codex: Schema.Union([Schema.Literal(false), Codex]).pipe(withDefault<false | typeof Codex.Type>(CODEX_DEFAULT)),
   unitLog: Schema.String.pipe(withDefault(UNIT_LOG)),
   skill: Schema.String.pipe(withDefault(SKILL_DIR)),
@@ -436,7 +442,7 @@ export type LedgerLayer<R = never> = (ctx: Plugin.Context, options: Options) => 
 
 /** The host's ledger through the `orchestrate` binary the options name, written as this checkout's repository on this host. */
 export const liveLedger: LedgerLayer<ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Path.Path> = (ctx, options) =>
-  Layer.merge(ProcessLedgerStore.fromOptions(Option.fromUndefinedOr(options.ledgerStore), options.ledgerBinary, ctx.location.directory, Option.fromUndefinedOr(options.ledgerJournal)), GitLedgerPlace.layer(ctx.location.directory, HeavyHostLive.hostName()))
+  Layer.merge(ProcessLedgerStore.fromOptions(Option.fromUndefinedOr(options.ledgerStore), options.ledgerBinary, ctx.location.directory, Option.fromUndefinedOr(options.ledgerJournal), Option.fromUndefinedOr(options.ledgerRetryMs)), GitLedgerPlace.layer(ctx.location.directory, HeavyHostLive.hostName()))
 
 /** A ledger in memory, one per plugin start, as this location's folder: what a host with no binary (a test's) keeps. */
 export const memoryLedger: LedgerLayer = (ctx) =>
@@ -446,9 +452,9 @@ export const memoryLedger: LedgerLayer = (ctx) =>
  * The outside systems as OpenCode, the filesystem and processes provide them;
  * `start` runs a latched child through the subagent tool.
  */
-export const live = (ctx: Plugin.Context, options: Options, start: LatchesLive.Start, background: Background): Layer.Layer<Externals, never, LedgerServices> =>
+export const live = (ctx: Plugin.Context, options: Options, start: LatchesLive.Start): Layer.Layer<Externals, never, LedgerServices> =>
   Layer.merge(
-    hosted(ctx, start, background),
+    hosted(ctx, start),
     Layer.mergeAll(
       CallLogLive.layer,
       UnitLogsLive.layer(options.unitLog),
@@ -468,7 +474,7 @@ export const live = (ctx: Plugin.Context, options: Options, start: LatchesLive.S
  * pool's, the wakes', the status's, the questions' and the queue's RPC. Any host that gives the context gives these
  * (the simulated one too: sim/plugins.ts); `start` runs a latched child through the subagent tool.
  */
-export const hosted = (ctx: Plugin.Context, start: LatchesLive.Start, background: Background): Layer.Layer<Exclude<Externals, Kept>> =>
+export const hosted = (ctx: Plugin.Context, start: LatchesLive.Start): Layer.Layer<Exclude<Externals, Kept>> =>
   Layer.mergeAll(
     SteerLive.remindLayer(synthetic(ctx)),
     SessionsLive.layer(
@@ -781,7 +787,7 @@ type ForkTask = (scope: Scope.Scope) => <A, E, R>(task: Effect.Effect<A, E, R>) 
  * before the footer leave it out.
  */
 export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never>(
-  externals: (ctx: Plugin.Context, options: Options, start: LatchesLive.Start, background: Background) => Layer.Layer<Externals, never, LedgerServices>,
+  externals: (ctx: Plugin.Context, options: Options, start: LatchesLive.Start) => Layer.Layer<Externals, never, LedgerServices>,
   heavy?: (ctx: Plugin.Context, options: Options, background: Background) => Layer.Layer<HeavyHost, never, LedgerStore>,
   record: RecordLayer<R> = namedRecord,
   ledger: LedgerLayer<L> = memoryLedger,
@@ -875,7 +881,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never>(
           Model.verdictLayer,
           Model.idleLayer({ place: options.place, ...(options.now === undefined ? {} : { now: options.now }) }),
           Model.driftLayer({ place: options.place, ...(options.now === undefined ? {} : { now: options.now }) }),
-        ).pipe(Layer.provideMerge(externals(ctx, options, start, ownBackground)), Layer.provideMerge(ledgerLayer)),
+        ).pipe(Layer.provideMerge(externals(ctx, options, start)), Layer.provideMerge(ledgerLayer)),
       )
       const orchestrate = Context.get(services, Model.Orchestrate)
       const verdicts = Context.get(services, Model.Verdicts)
@@ -1407,6 +1413,9 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never>(
       yield* Effect.forkScoped(
         Effect.forever(Effect.flatMap(publishIndex, (read) => Effect.sleep(Bool.match(read, { onTrue: () => RetentionIndex.REWRITE_EVERY, onFalse: () => RetentionIndex.REREAD_EVERY })))),
       )
+      // Test only (`indexTrigger`): the entry written on request, answered with whether the ledger read, so a scenario
+      // fires the rewrite it needs instead of waiting out REWRITE_EVERY or REREAD_EVERY.
+      if (options.indexTrigger === true) yield* ctx.rpc.register(RetentionIndex.TRIGGER, { publish: () => Effect.map(publishIndex, (read) => ({ read })) }).pipe(Effect.orDie)
       yield* ctx.rpc
         .register(RetentionIndex.INDEX, {
           index: () =>

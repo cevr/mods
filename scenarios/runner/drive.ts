@@ -1,8 +1,8 @@
 // What the kept scenarios do on the scratch server: open a session on the scripted model, type a prompt (the model
 // does what its `verify:` lines say, sim/verify-model.ts), read the session back, run a kernel cell and wait for its
 // printed mark.
-import { Array as Arr, Effect, Option, Schedule, Schema } from "effect"
-import { ScenarioFailed } from "./scenario.ts"
+import { Array as Arr, Duration, Effect, Exit, Option, PubSub, Schema } from "effect"
+import { ScenarioFailed, Scratch } from "./scenario.ts"
 import type { Server } from "./server.ts"
 
 const Created = Schema.fromJsonString(Schema.Struct({ data: Schema.Struct({ id: Schema.String }) }))
@@ -35,18 +35,46 @@ export const quote = (value: Schema.Json) => encodeJson(value)
 /** JSON text as a person reads it: escaped quotes and new lines undone. */
 export const plain = (text: string) => text.replaceAll("\\n", "\n").replaceAll('\\"', '"')
 
-/** Polls `read` every 500 ms until `ok` holds of its answer, at most `ms`; the last answer and whether it held. */
+/**
+ * Reads `read` now and again on each change the scenario can see (its server's events, a file written under its
+ * scratch or its server's logs: `Scratch.changes`) until `ok` holds of its answer; no timer reads it. `ms` only bounds
+ * the wait: past it, the last answer and `held: false`. A read that fails is read again on the next change.
+ */
 export const until = <A, E, R>(read: Effect.Effect<A, E, R>, ok: (value: A) => boolean, ms: number) =>
-  read.pipe(
-    Effect.filterOrFail(ok, () => new ScenarioFailed({ step: "until", reason: "not yet" })),
-    Effect.retry({ schedule: Schedule.spaced("500 millis"), times: Math.ceil(ms / 500) }),
-    Effect.map((value) => ({ held: true, value })),
-    Effect.catch(() => Effect.map(read, (value) => ({ held: false, value }))),
-  )
+  Effect.gen(function* () {
+    const scratch = yield* Scratch
+    const changed = yield* PubSub.subscribe(scratch.changes)
+    const settled = (value: A) => Effect.succeed(Option.some(value)).pipe(Effect.when(Effect.succeed(ok(value))), Effect.map(Option.flatten))
+    // The changes seen so far are dropped just before each read (it sees them all), never after it: a change made while
+    // it reads, or just after, wakes the next read, so none is lost.
+    const loop: Effect.Effect<A, never, R> = PubSub.takeUpTo(changed, 1_000).pipe(
+      Effect.andThen(Effect.exit(read)),
+      Effect.flatMap((exit) => Exit.match(exit, { onFailure: () => Effect.succeedNone, onSuccess: settled })),
+      Effect.flatMap(Option.match({ onSome: Effect.succeed, onNone: () => PubSub.take(changed).pipe(Effect.andThen(Effect.suspend(() => loop))) })),
+    )
+    return yield* loop.pipe(
+      Effect.map((value) => ({ held: true, value })),
+      // Past the bound, one last read decides: what it shows, held or not.
+      Effect.timeoutOrElse({ duration: Duration.millis(ms), orElse: () => Effect.map(read, (value) => ({ held: ok(value), value })) }),
+    )
+  }).pipe(Effect.scoped)
 
-/** Watches `read` for `ms`: whether `ok` held of every answer (a second report, a new line, never came), and the last. */
-export const holdsFor = <A, E, R>(read: Effect.Effect<A, E, R>, ok: (value: A) => boolean, ms: number) =>
-  Effect.map(until(read, (value) => !ok(value), ms), (seen) => ({ held: !seen.held, value: seen.value }))
+/**
+ * Until no session of the server runs (`/api/session/active` empty), read on each change: the event that ends every turn
+ * a step began, and so any report, wake or repeat it brings.
+ */
+export const settled = (server: Server, ms = 60_000) => until(server.get("/api/session/active"), (text) => /"data":\{\s*\}/.test(text), ms)
+
+/**
+ * Whether `ok` holds of `read` once the server settled (`settled`): what a step brings, a second report or a repeated
+ * line, has come by then. Answers as `until` does: held, and the answer read.
+ */
+export const onceSettled = <A, E, R>(server: Server, read: Effect.Effect<A, E, R>, ok: (value: A) => boolean, ms = 60_000) =>
+  Effect.gen(function* () {
+    const quiet = yield* settled(server, ms)
+    const value = yield* read
+    return { held: quiet.held && ok(value), value }
+  })
 
 /** The text after `mark=` in session text, up to the end of that output. */
 export const marked = (text: string, mark: string): Option.Option<string> =>
@@ -108,7 +136,11 @@ export const lettered = (text: string, handle: string): boolean =>
 export const cell = (server: Server, id: string, code: string, mark: string, ms = 60_000) =>
   Effect.gen(function* () {
     yield* prompt(server, id, `${kernelCall(code)}\nverify: say ${mark}_SAID`)
-    return yield* answerOf(server, id, mark, ms)
+    const answer = yield* answerOf(server, id, mark, ms)
+    // A cell's mark is printed before its turn's last model request (its reply): a step counted from here on must not
+    // see that request, so the cell ends with its turn, once the session is no longer active.
+    if (Option.isSome(answer)) yield* until(server.get("/api/session/active"), (text) => !text.includes(id), ms)
+    return answer
   })
 
 /** What `mark`'s cell printed, or, when its waiting bound cut it, the value of the call it kept running; none past `ms`. */

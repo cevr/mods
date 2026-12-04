@@ -40,6 +40,8 @@ const withDefault =
 export const Options = Schema.Struct({
   ledgerStore: Schema.optionalKey(Schema.String),
   ledgerJournal: Schema.optionalKey(Schema.String),
+  /** Test only: how soon a ledger that failed is tried again (orchestrate's `ledgerRetryMs`). */
+  ledgerRetryMs: Schema.optionalKey(Schema.Number),
   ledgerBinary: Schema.String.pipe(withDefault(join(TuiDirs.dirs().home, ".local/bin/orchestrate"))),
   statusScript: Schema.String.pipe(withDefault(join(TuiDirs.dirs().home, ".claude/skills/orchestrate/scripts/status.ts"))),
 })
@@ -57,7 +59,7 @@ export type Externals = CallLog | RunTables
  * the status script.
  */
 export const live = (options: Options, directory: string, runs: LedgerCallLog.HostRuns) =>
-  Layer.merge(LedgerCallLog.layerWith(runs).pipe(Layer.provide(ProcessLedgerStore.fromOptions(Option.fromUndefinedOr(options.ledgerStore), options.ledgerBinary, directory, Option.fromUndefinedOr(options.ledgerJournal)))), RunScript.layer(options.statusScript))
+  Layer.merge(LedgerCallLog.layerWith(runs).pipe(Layer.provide(ProcessLedgerStore.fromOptions(Option.fromUndefinedOr(options.ledgerStore), options.ledgerBinary, directory, Option.fromUndefinedOr(options.ledgerJournal), Option.fromUndefinedOr(options.ledgerRetryMs)))), RunScript.layer(options.statusScript))
 
 /** The plugin on `externals`: the live systems in OpenCode, test layers in the seam tests. */
 export const make = <R = never>(externals: (options: Options, directory: string, runs: LedgerCallLog.HostRuns) => Layer.Layer<Externals, never, R>) =>

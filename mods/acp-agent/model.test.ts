@@ -4,6 +4,7 @@ import { TestClock } from "effect/testing"
 import { effectTest } from "../../sim-tui/effect-test.ts"
 import { hangGuard } from "../../tests/hang-guard.ts"
 import { done, exhausted, homeOf, layer as doubles, makeSeen, type Seen } from "./memory/doubles.ts"
+import { CAP } from "./admission.ts"
 import * as Model from "./model.ts"
 import { AgyCli, type TurnEnd, UsageRead } from "./service.ts"
 
@@ -143,31 +144,32 @@ describe("agy workers", () => {
   )
 
   effectTest(
-    "the host's admit: four children are admitted, the fifth is held on the cap with an opening time, and a release withdraws a held start that never ran",
+    "the host's admit: CAP children are admitted, the next is held on the cap with an opening time, and a release withdraws a held start that never ran",
     run([done("Done.", 1, 1)], (workers) =>
       Effect.gen(function* () {
         const answers: Array<Option.Option<{ readonly reason: string; readonly until: number }>> = []
-        for (const n of [1, 2, 3, 4, 5]) answers.push(yield* workers.admit(`ses_kid${n}`))
-        expect(answers.slice(0, 4).every(Option.isNone)).toBe(true)
-        const fifth = Option.getOrThrow(answers[4]!)
-        expect(fifth.reason).toBe("4 agy workers already run; this one starts when one ends.")
-        expect(fifth.until).toBeGreaterThan(WEDNESDAY_NOON)
-        // Asked again (a follow-up, or the host asking twice), the fifth does not count itself.
-        expect(Option.isSome(yield* workers.admit("ses_kid5"))).toBe(true)
-        // A stop of one admitted child that never ran frees its slot: the fifth is admitted now.
+        const over = `ses_kid${CAP + 1}`
+        for (let n = 1; n <= CAP + 1; n += 1) answers.push(yield* workers.admit(`ses_kid${n}`))
+        expect(answers.slice(0, CAP).every(Option.isNone)).toBe(true)
+        const next = Option.getOrThrow(answers[CAP]!)
+        expect(next.reason).toBe(`${CAP} agy workers already run; this one starts when one ends.`)
+        expect(next.until).toBeGreaterThan(WEDNESDAY_NOON)
+        // Asked again (a follow-up, or the host asking twice), the held one does not count itself.
+        expect(Option.isSome(yield* workers.admit(over))).toBe(true)
+        // A stop of one admitted child that never ran frees its slot: the held one is admitted now.
         yield* workers.release("ses_kid1")
-        expect(yield* workers.admit("ses_kid5")).toEqual(Option.none())
+        expect(yield* workers.admit(over)).toEqual(Option.none())
       }),
     ),
     hangGuard("in-memory"),
   )
 
   effectTest(
-    "an external turn the cap of four holds goes through the host's hold before any text, then runs when a worker ends, never an error",
+    "an external turn the cap of CAP holds goes through the host's hold before any text, then runs when a worker ends, never an error",
     run([done("Done.", 1, 1)], (workers, seen, gate) =>
       Effect.gen(function* () {
-        for (const n of [1, 2, 3, 4]) yield* child(workers, `ses_w${n}`)
-        yield* settle(Effect.map(Ref.get(seen.prompts), (all) => all.length === 4))
+        for (let n = 1; n <= CAP; n += 1) yield* child(workers, `ses_w${n}`)
+        yield* settle(Effect.map(Ref.get(seen.prompts), (all) => all.length === CAP))
         const written = yield* Ref.make<ReadonlyArray<string>>([])
         const held = yield* Ref.make<ReadonlyArray<string>>([])
         const fifth = yield* Effect.forkChild(
@@ -183,7 +185,7 @@ describe("agy workers", () => {
           }),
         )
         yield* settle(Effect.map(Ref.get(held), (all) => all.length === 1))
-        expect([(yield* Ref.get(held))[0], (yield* Ref.get(written)).length]).toEqual(["4 agy workers already run; this one starts when one ends.", 0])
+        expect([(yield* Ref.get(held))[0], (yield* Ref.get(written)).length]).toEqual([`${CAP} agy workers already run; this one starts when one ends.`, 0])
         yield* Deferred.succeed(gate, true)
         expect(yield* Fiber.join(fifth)).toMatchObject({ tokens: { input: 1, output: 1 } })
         expect(yield* Ref.get(written)).toEqual(["Done."])

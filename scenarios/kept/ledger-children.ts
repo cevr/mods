@@ -4,12 +4,14 @@
 // run's scratch store, its own. Ended by SIGTERM alone, then by SIGKILL alone (no plugin finalizer runs in either in
 // time), its child is gone within seconds: it reads its stdin's end, which the kernel closes with the server. After
 // the runner's stop of a live server and a start, the one child on the store is the new server's.
-import { Effect, Schedule } from "effect"
+import { Effect, Exit } from "effect"
 import { DOCK } from "../../decider/dock-record.ts"
 import { STATUS } from "../../mods/status/status.ts"
 import { ledgerStoreIn } from "../../tests/ledger.ts"
 import { DEFAULT_KNOBS, exec, type Server } from "../runner/server.ts"
-import { outcomeOf, type Scenario, Scratch } from "../runner/scenario.ts"
+import { until } from "../runner/drive.ts"
+import { exitOf } from "../runner/kit.ts"
+import { outcomeOf, type Scenario, ScenarioFailed, Scratch } from "../runner/scenario.ts"
 
 /** The `orchestrate mcp` processes on `store`, each with its parent: every one this run's servers started. */
 const childrenOn = (store: string) =>
@@ -21,15 +23,19 @@ const childrenOn = (store: string) =>
       .map((words) => ({ pid: Number(words[0]), parent: Number(words[1]) })),
   )
 
-/** The ledger read at each of `locations` by both plugins that use it: asked again while a new location's plugins load. */
+/** The ledger read at each of `locations` by both plugins that use it: asked again on each change while a new location's plugins load. */
 const readAt = (server: Server, locations: ReadonlyArray<string>) =>
   Effect.forEach(
     locations,
     (location) =>
-      Effect.all([
-        server.postAt(location, `/api/rpc/${DOCK.id}/units`, { input: { sessionID: "ses_ledger_children" } }),
-        server.postAt(location, `/api/rpc/${STATUS.id}/status`, { input: {} }),
-      ], { concurrency: 2 }).pipe(Effect.retry({ schedule: Schedule.spaced("500 millis"), times: 120 })),
+      Effect.gen(function* () {
+        const both = Effect.exit(Effect.all([
+          server.postAt(location, `/api/rpc/${DOCK.id}/units`, { input: { sessionID: "ses_ledger_children" } }),
+          server.postAt(location, `/api/rpc/${STATUS.id}/status`, { input: {} }),
+        ], { concurrency: 2 }))
+        const read = yield* until(both, Exit.isSuccess, 60_000)
+        if (!read.held) return yield* new ScenarioFailed({ step: "read", reason: `the ledger was not read at ${location}: ${String(read.value)}` })
+      }),
     { concurrency: 3, discard: true },
   )
 
@@ -52,19 +58,23 @@ export const ledgerChildren: Scenario = {
         const found = yield* childrenOn(store)
         checks.push([found.length === 1 && found.every((child) => child.parent === pid), `${when}: one ledger child, the server's (${pid}): [${found.map((child) => `${child.pid}<-${child.parent}`).join(", ")}]`])
       })
-    const gone = (when: string) =>
+    const gone = (when: string, children: ReadonlyArray<number>) =>
       Effect.gen(function* () {
-        const left = yield* childrenOn(store).pipe(Effect.repeat({ until: (found) => found.length === 0, schedule: Schedule.spaced("200 millis"), times: 50 }))
+        // The children's own exits, awaited (kit.ts `exitOf`), then the table read once.
+        yield* exitOf(children, 10_000)
+        const left = yield* childrenOn(store)
         checks.push([left.length === 0, `${when}: no ledger child is left: [${left.map((child) => `${child.pid}<-${child.parent}`).join(", ")}]`])
       })
     const knobs = yield* server.knobs
     yield* one("three locations, orchestrate and status at each")
+    const first = (yield* childrenOn(store)).map((child) => child.pid)
     yield* server.kill("TERM")
-    yield* gone("after SIGTERM to the server alone")
+    yield* gone("after SIGTERM to the server alone", first)
     yield* server.restart(knobs)
     yield* one("started again")
+    const second = (yield* childrenOn(store)).map((child) => child.pid)
     yield* server.kill("KILL")
-    yield* gone("after SIGKILL to the server alone")
+    yield* gone("after SIGKILL to the server alone", second)
     yield* server.restart(knobs)
     yield* one("started again")
     // The runner's stop of a live server, then a start: the one child on the store is the new server's.

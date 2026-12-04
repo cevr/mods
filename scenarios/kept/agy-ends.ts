@@ -10,10 +10,11 @@
 // Within 5 s of the server's end no process of the read is left. The evidence keeps, for each ending, how long the
 // server took, whether it was killed, the server's own lines from "shutdown started" on, and what became of the agy
 // worker (`agy acp`), which is reported, not judged.
-import { Clock, Duration, Effect, Fiber, FileSystem, Match, Option, Schedule } from "effect"
+import { Clock, Duration, Effect, Fiber, FileSystem, Match, Option } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { readFakeAgyLog } from "../fake-agy-log.ts"
 import { cell, printed, session, until } from "../runner/drive.ts"
+import { exitOf } from "../runner/kit.ts"
 import { outcomeOf, type Scenario, Scratch } from "../runner/scenario.ts"
 import { DEFAULT_KNOBS, type Server } from "../runner/server.ts"
 
@@ -32,14 +33,8 @@ const signal = (pid: number, name: string) =>
     yield* spawner.exitCode(ChildProcess.make("/bin/kill", [`-${name}`, String(pid)], { stdout: "ignore", stderr: "ignore", forceKillAfter: "1 second" })).pipe(Effect.ignore)
   })
 
-/** Whether `pid` is gone within `ms`, looked at every 50 ms. */
-const goneWithin = (pid: number, ms: number) =>
-  alive(pid).pipe(
-    Effect.flatMap((up) => Effect.when(Effect.fail("running"), Effect.succeed(up))),
-    Effect.retry({ schedule: Schedule.spaced(Duration.millis(50)), times: Math.ceil(ms / 50) }),
-    Effect.as(true),
-    Effect.orElseSucceed(() => false),
-  )
+/** Whether the server's process exits within `ms`: its own exit event, awaited. */
+const goneWithin = (server: Server, ms: number) => Effect.map(server.exited.pipe(Effect.timeoutOption(Duration.millis(ms))), Option.isSome)
 
 /** The processes whose command line holds `marker`, as `pid ppid command` lines. */
 const processesWith = (marker: string) =>
@@ -70,10 +65,10 @@ const end = (server: Server, ending: Ending) =>
     yield* signal(pid, first)
     // SIGTERM alone is left to the server's own deadline (10 s), with room.
     const graceMs = Match.value(ending).pipe(Match.when("SIGTERM", () => 20_000), Match.orElse(() => 5_000))
-    const went = yield* goneWithin(pid, graceMs)
+    const went = yield* goneWithin(server, graceMs)
     const killed = !went && ending !== "SIGTERM"
     if (killed) yield* signal(pid, "KILL")
-    const gone = went || (yield* goneWithin(pid, 5_000))
+    const gone = went || (yield* goneWithin(server, 5_000))
     return { pid, ms: (yield* Clock.currentTimeMillis) - from, killed, gone }
   })
 
@@ -103,6 +98,10 @@ const endsScenario = (name: string, endings: ReadonlyArray<Ending>): Scenario =>
       const ended = yield* end(server, ending)
       // Within 5 s of the server's end: no read process (the fake agy, its shell and its watch carry the log's path,
       // or its pid) is left.
+      // The reads' own exits, awaited (kit.ts `exitOf`); then the shells that carried them, by the same exit event.
+      yield* exitOf(reads, 5_000)
+      const shellPids = (yield* processesWith(`${server.home}/fake-agy.log`)).filter((line) => line.includes("usage --json")).map((line) => Number(line.trim().split(/\s+/)[0]))
+      yield* exitOf(shellPids, 5_000)
       const settled = yield* until(
         Effect.gen(function* () {
           const left = yield* Effect.filter(reads, alive)
@@ -124,8 +123,6 @@ const endsScenario = (name: string, endings: ReadonlyArray<Ending>): Scenario =>
       // What this ending left (the workers, a read the check above found) ends here, so the next ending starts clean.
       yield* Effect.forEach([...workersLeft, ...settled.value.left], (pid) => signal(pid, "KILL"), { discard: true })
     }
-    // The run's next scenario finds the server as the runner leaves it: up, on the default knobs.
-    yield* server.restart(DEFAULT_KNOBS)
     return outcomeOf(checks, notes)
   }),
 })

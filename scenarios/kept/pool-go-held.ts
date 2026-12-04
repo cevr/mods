@@ -47,11 +47,13 @@ export const poolGoHeld: Scenario = {
       (said) => Option.getOrElse(said, () => ""),
     )
     const during = yield* phase
-    // Until just before the reopening, no turn of the child reaches the model.
-    yield* until(Clock.currentTimeMillis, (now) => now >= reopenAt - 2_000, LIMITED_MS)
-    const early = flashTurns(yield* server.requests)
+    // Until just before the reopening, no turn of the child reaches the model: a Flash request ends the wait at once
+    // (the step fails), else the instant 2 s before the reopening bounds it. A clock is no event (`until` reads on
+    // changes), so each instant is its wait's bound, never a condition read.
+    const left = (to: number) => Effect.map(Clock.currentTimeMillis, (now) => Math.max(0, to - now))
+    const early = (yield* until(Effect.map(server.requests, flashTurns), (count) => count > 0, yield* left(reopenAt - 2_000))).value
     const heldAtEnd = yield* Clock.currentTimeMillis
-    yield* until(Clock.currentTimeMillis, (now) => now >= reopenAt, LIMITED_MS)
+    yield* until(Clock.currentTimeMillis, (now) => now >= reopenAt, yield* left(reopenAt))
     // The window reopens: the meter reads barely used from now on.
     yield* server.go.set({ rolling: meter(1, reopenAt + 5 * HOUR), ...later })
     const ran = yield* until(context(server, parent), (text) => reportsOf(text, child) > 0 && plain(text).includes(WORD), 120_000)

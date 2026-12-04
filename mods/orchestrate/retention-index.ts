@@ -133,6 +133,13 @@ export class RecordFile extends Context.Service<
  * - `index({})`: every location's entry on this host with whether it is `fresh`, `complete` when the storage read
  *   whole, and `covers`: the locations whose entry is fresh.
  */
+/** Test only: the trigger the orchestrate plugin registers with its `indexTrigger` option: `publish` writes the location's entry now. */
+export const TRIGGER = {
+  id: "dotfiles-opencode.orchestrate.index-trigger",
+  methods: { publish: { input: { type: "object", properties: {}, required: [] }, output: { type: "object" } } },
+  events: {},
+} as const
+
 export const INDEX = {
   id: "dotfiles-opencode.orchestrate.index",
   methods: { index: { input: { type: "object", properties: {}, required: [] }, output: { type: "object" } } },

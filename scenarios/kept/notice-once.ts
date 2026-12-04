@@ -4,10 +4,10 @@
 // restart that changes nothing. In those, the notice first comes in one request, just before its newest user message;
 // every later request carries it byte for byte at that place; none answers it; an idle session makes no request
 // until it is prompted. Both ways: tools that join (on) and tools that leave (off).
-import { Array as Arr, Clock, Effect, Option } from "effect"
-import { cell, context, kernelCall, printed, prompt, quote, session, until } from "../runner/drive.ts"
+import { Array as Arr, Effect, Option } from "effect"
+import { cell, context, kernelCall, printed, prompt, quote, session, settled, until } from "../runner/drive.ts"
 import { outcomeOf, type Scenario, Scratch } from "../runner/scenario.ts"
-import { DEFAULT_KNOBS, type Server } from "../runner/server.ts"
+import { DEFAULT_KNOBS, exec, type Server } from "../runner/server.ts"
 
 /** The words every notice opens with (mods/kernel/frozen.ts `notice`). */
 const NOTICE = "The kernel's tools changed since this session's tool list was written."
@@ -37,21 +37,12 @@ interface Seen {
 const said = (server: Server, id: string, word: string) =>
   Effect.andThen(prompt(server, id, `verify: say ${word}`), until(context(server, id), (text) => count(text, word) >= 2, 60_000))
 
-/** Waits until `read` has had no new item for `ms`, at most `cap`. */
-const quiet = (read: Effect.Effect<ReadonlyArray<string>>, ms: number, cap: number) =>
-  Effect.gen(function* () {
-    const state = { length: -1, since: yield* Clock.currentTimeMillis }
-    yield* until(Effect.zip(read, Clock.currentTimeMillis), ([items, now]) => {
-      if (items.length === state.length) return now - state.since >= ms
-      state.length = items.length
-      state.since = now
-      return false
-    }, cap)
-  })
-
 /** Opens the set's sessions before the restart: each says one word; the parent starts a child whose cell runs on. */
 const open = (server: Server, name: string) =>
   Effect.gen(function* () {
+    const scratch = yield* Scratch
+    const fifo = `${scratch.dir}/${name}-hold.fifo`
+    yield* exec("fifo", "/usr/bin/mkfifo", [fifo], { cwd: scratch.dir, env: {} })
     const tags = { root: `${name}ROOTQ`, idle: `${name}IDLEQ`, parent: `${name}PARENTQ`, child: `${name}CHILDQ` }
     const root = yield* session(server)
     const idle = yield* session(server)
@@ -59,9 +50,10 @@ const open = (server: Server, name: string) =>
     yield* said(server, root, tags.root)
     yield* said(server, idle, tags.idle)
     yield* said(server, parent, tags.parent)
-    // The child's cell waits just under the kernel's waiting bound, so the restart comes while its turn runs: the
-    // server resumes it, the child ends, and its parent hears of it.
-    const task = `${kernelCall("await new Promise((done) => setTimeout(done, 3800)); console.log('SLEPT=1')")}\nverify: say ${tags.child}_DONE`
+    // The child's cell blocks reading a FIFO nobody writes, so the restart, which the run sends as soon as the child's
+    // first request is seen, comes while its turn runs (well inside the kernel's waiting bound): the cut turn is not
+    // resumed, and the child and its parent each get a word after.
+    const task = `${kernelCall(`await Bun.file(${quote(fifo)}).text(); console.log('SLEPT=1')`)}\nverify: say ${tags.child}_DONE`
     const child = Option.getOrElse(yield* cell(server, parent, printed("CHILD", `tools.subagent({ agent: "worker", model: "sim/sim-model", description: "Busy child", prompt: ${quote(task)} }).then((h) => h.sessionID)`), "CHILD"), () => "")
     // The child is mid-run: its first request was made, and its cell waits.
     yield* until(server.requests, (bodies) => bodies.some((body) => body.includes(tags.child) && !body.includes(tags.parent)), 30_000)
@@ -105,16 +97,18 @@ const across = (server: Server, set: Set, knobs: typeof DEFAULT_KNOBS) =>
     yield* server.restart(knobs)
     const fresh = Effect.map(server.requests, (bodies) => bodies.slice(from))
     const own = owners(set.tags)
-    // Quiet: no new request for 6 s (whatever the restart left running goes on and ends).
-    yield* quiet(fresh, 5000, 90_000)
+    // Settled: no session runs (whatever the restart left running went on and ended): the event, not a quiet spell.
+    yield* settled(server, 90_000)
     const idleBefore = (yield* fresh).filter(own.idle).length
     // This server does not resume a turn a restart cut: the child, cut mid-cell, and its parent, waiting on it, each
     // get a word, as their next input after the restart.
-    yield* said(server, set.child, `${set.tags.child}_AFTER`)
-    yield* said(server, set.parent, `${set.tags.parent}_AFTER`)
-    yield* said(server, set.root, `${set.tags.root}_AFTER`)
-    yield* said(server, set.idle, `${set.tags.idle}_AFTER`)
-    yield* quiet(fresh, 4000, 30_000)
+    // Each word once the last one's turns are over (settled): the child's end, which wakes its parent, is over before the
+    // parent is prompted, so both runs order the parent's turns alike.
+    yield* Effect.forEach(
+      [[set.child, `${set.tags.child}_AFTER`], [set.parent, `${set.tags.parent}_AFTER`], [set.root, `${set.tags.root}_AFTER`], [set.idle, `${set.tags.idle}_AFTER`]] as const,
+      ([id, word]) => Effect.andThen(said(server, id, word), settled(server, 30_000)),
+      { discard: true },
+    )
     const bodies = yield* fresh
     const texts = yield* Effect.forEach([set.root, set.idle, set.parent, set.child], (id) => context(server, id))
     const answered = texts.some((text) => text.includes("no directive; you said - " + NOTICE.slice(0, 20)) || /you said - (- )?tools\./.test(text))

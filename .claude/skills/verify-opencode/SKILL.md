@@ -21,6 +21,23 @@ With no `say`, the turn ends `verify: <n> call(s) done; the last answered: <its 
 
 Run every command from `opencode/`, with `OPENCODE_DEV=$HOME/Developer/personal/.rifts/opencode/prime-look` (write `$HOME`, not `~`). Read `features/README.md` before the first drive.
 
+## First: the mechanical round
+
+A verifier round runs this first, from a checkout of the candidate; it needs no agent:
+
+```sh
+bun scenarios/verify.ts --candidate <mods commit> --fork <fork commit> --changed <base>..<head> [--jobs N]
+```
+
+It takes the pair (the fork's compiled build of `--fork`, the plugin tree of `--candidate`, made as the update delivers one) from the host's cache (`scenarios/runner/cache.ts`: `MODS_SCENARIOS_CACHE`, else `$XDG_CACHE_HOME/mods-scenarios`, else `~/.cache/mods-scenarios`), runs the specs stage (`scripts/spec.ts`, given `ORCHESTRATE_BIN`) beside the kept scenarios the diff can touch (the merge check's impact data; `--only a,b` names them, neither runs all), each on a server of its own (own HOME, ports and store, a refusing proxy that logs any provider request), `--jobs` at a time (default: min(cores/4, 3) on macOS, where every server is a full OpenCode beside the owner's work; every core on Linux), and prints a verdict table, one line per stage and per scenario. Exit 0 only when every line passed. The fork checkout is `--fork-repo`, else `OPENCODE_DEV`; `--fork` defaults to its HEAD and `--candidate` to this checkout's.
+
+- A failed scenario's evidence is under `<run>/scenarios/evidence/<name>.txt` and `<name>-kept/`; rerun the failed ones alone with `bun scenarios/run.ts --fork <checkout> --rerun-failed <run>/scenarios`.
+- `bun scenarios/verify.ts --prewarm` makes (or finds) the pair and runs nothing: what a land or a timer runs when the fork or main moves, so no round waits on a compile.
+- A warm run makes no new executable: every start runs the cached build by a link, its native libraries unpacked once beside it (`BUN_TMPDIR`), since macOS checks each new executable (Gatekeeper, a dialog on the owner's screen). The run lists any Mach-O or ELF file under its scratch in `<run>/executables.json` and fails on one.
+- The scenarios wait on events (`scenarios/runner/drive.ts` `until`), never on a timer; `bun scripts/no-wait.ts --check` holds scenarios/ and tests/ to that.
+
+What the table cannot show (the TUI's frames, a behaviour the feature file marks as real, a judgement) is what the round drives next, below.
+
 ## Launch
 
 **The world** needs no launch: the fork linked (`bun run link-fork`, which `bun run typecheck` and the gate run) is all. `bun run verify:doctor` says so.

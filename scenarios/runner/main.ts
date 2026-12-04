@@ -1,16 +1,23 @@
-// `bun scenarios/run.ts --fork <fork checkout> [--only a,b] [--changed <base>..<head>] [--resume-compiled <dir>] [--run <dir>]`:
-// builds the pair once (scenarios/runner/pair.ts) or takes a compiled one, starts the scratch server on the first
-// scenario that asks for it (scenarios/runner/server.ts), runs the kept scenarios (those touching the diff with
-// `--changed`, and the always ones), one line each, and ends with `scenarios: <n> pass, <m> fail`; exit 0 only when
-// none failed. Evidence goes under `<run>/evidence`, the compiled pair under `<run>/compiled` (kept for
-// `--resume-compiled`). On any end, a fail or SIGINT included, the server stops, every process the run started
-// (every descendant sampled while it ran, scripts/leaks.ts) is stopped, and the scratch `<run>/s` is removed. A
-// failing scenario's scratch is kept first, under `<run>/evidence/<name>-kept` (`keep`), its FAIL line naming it.
-import { Array as Arr, Cause, Clock, Config, Console, Data, Duration, Effect, Exit, FileSystem, Match, Option, Path, Ref, Schema, Scope, SynchronizedRef } from "effect"
+// `bun scenarios/run.ts --fork <fork checkout> [--only a,b] [--changed <base>..<head>] [--rerun-failed <run>] [--jobs N]
+// [--candidate <mods commit>] [--resume-compiled <dir>] [--run <dir>]`: takes the pair from the host's pair cache
+// (scenarios/runner/cache.ts; made there once per fork and mods commit) or from a compiled folder, then runs the kept
+// scenarios (those a diff can touch with `--changed`, and the always ones) `--jobs` at a time, the longest known first.
+// Each scenario has a scratch of its own: its folder, and on its first ask a server of its own (scenarios/runner/server.ts)
+// with its own home, store, ports, scripted model and refusing proxy; the run checks that no two scenarios shared a home,
+// a store or a port (`<run>/isolation.json`). One line each, and `scenarios: <n> pass, <m> fail`; exit 0 only when none
+// failed. Evidence goes under `<run>/evidence` (a scenario's server logs under `<run>/evidence/<name>/`), the verdicts
+// under `<run>/verdicts.json` (`--rerun-failed <run>` runs that run's failed ones alone). On any end, a fail or SIGINT
+// included, every server stops, every process the run started (every descendant sampled while it ran,
+// scripts/leaks.ts) is stopped, and the scratch `<run>/s` is removed. A failing scenario's scratch is kept first,
+// under `<run>/evidence/<name>-kept` (`keep`), its FAIL line naming it.
+import { Array as Arr, Boolean as Bool, Cause, Clock, Config, Console, Data, Duration, Effect, Exit, FileSystem, Match, Option, Order, Path, PubSub, Ref, Schema, Scope, Stream, SynchronizedRef } from "effect"
 import { Command, Flag } from "effect/cli"
 import { stop as stopProcs, watch } from "../../scripts/leaks.ts"
-import { build, checkDisk, resume, type Built } from "./pair.ts"
+import { cacheRoot } from "./cache.ts"
+import { isolationClashes, type Isolation } from "./isolation.ts"
+import { cachedPair, checkDisk, resume } from "./pair.ts"
 import { type Outcome, pick, type Scenario, ScenarioFailed, Scratch, unknownNames } from "./scenario.ts"
+import { scenarioFiles } from "./impact.ts"
 import { exec, placesOf, type Server, startServer } from "./server.ts"
 
 /** How long one scenario may take. */
@@ -54,7 +61,12 @@ const limitOf = (scenario: Scenario) => Option.match(Option.fromNullishOr(scenar
 const outcomeOf = (scenario: Scenario) =>
   scenario.run.pipe(
     Effect.timeoutOrElse({ duration: limitOf(scenario), orElse: () => Effect.succeed<Outcome>({ pass: false, evidence: [`FAIL ran past ${Duration.format(limitOf(scenario))}`] }) }),
-    Effect.catchCause((cause) => Effect.succeed<Outcome>({ pass: false, evidence: [`FAIL could not run: ${Cause.pretty(cause).slice(0, 1500)}`] })),
+    Effect.catchCause((cause) =>
+      Effect.succeed<Outcome>({
+        pass: false,
+        evidence: [`FAIL could not run: ${Option.match(Option.filter(Cause.findErrorOption(cause), (error) => error instanceof ScenarioFailed), { onNone: () => Cause.pretty(cause).slice(0, 1500), onSome: (error) => `${error.step}: ${error.reason}`.slice(0, 1500) })}`],
+      }),
+    ),
   )
 
 interface RunInput {
@@ -64,21 +76,26 @@ interface RunInput {
   readonly bun: string
   readonly home: string
   readonly resumeFrom: Option.Option<string>
+  /** How many scenarios run at once. */
+  readonly jobs: number
+  /** The host's pair cache. */
+  readonly cache: string
+  /** The mods commit the tree is made of: absent, the repository's HEAD. */
+  readonly candidate: Option.Option<string>
+  /** The fork commit the build is made of: absent, the fork checkout's HEAD. */
+  readonly forkCommit: Option.Option<string>
 }
 
 /** The pair, built or resumed; the time it took goes to `spent`. */
-const pairOf = (input: RunInput, scratch: string, spent: Ref.Ref<Option.Option<string>>) =>
+const pairOf = (input: RunInput, scratch: string) =>
   Effect.gen(function* () {
     const started = yield* Clock.currentTimeMillis
-    const built: Built = yield* Option.match(input.resumeFrom, {
-      onNone: () => build({ fork: input.fork, repo: input.repo, run: input.run, scratch, bun: input.bun, home: input.home }),
-      onSome: (dir) => Effect.catch(resume(dir), () => resume(`${dir}/compiled`)),
+    const had = yield* Option.match(input.resumeFrom, {
+      onNone: () => cachedPair({ fork: input.fork, repo: input.repo, run: input.run, scratch, bun: input.bun, home: input.home }, input.cache, input.candidate, input.forkCommit),
+      onSome: (dir) => Effect.map(Effect.catch(resume(dir), () => resume(`${dir}/compiled`)), (built) => ({ built, how: `reused ${dir}` })),
     })
-    const took = (yield* Clock.currentTimeMillis) - started
-    const how = Option.match(input.resumeFrom, { onNone: () => `built in ${seconds(took)}`, onSome: (dir) => `reused ${dir} (${seconds(took)})` })
-    yield* Ref.set(spent, Option.some(how))
-    yield* Console.log(`build: ${how}`)
-    return built
+    yield* Console.log(`build: ${had.how} (${seconds((yield* Clock.currentTimeMillis) - started)}; fork ${had.built.forkHead.slice(0, 12)}, mods ${had.built.modsHead.slice(0, 12)})`)
+    return had.built
   })
 
 /** The server's scratch a kept copy leaves out: its binaries and caches, the made-up logins, and the database files. */
@@ -128,59 +145,139 @@ const runAll = Effect.fn("scenarios.runAll")(function* (input: RunInput, chosen:
   const path = yield* Path.Path
   const scratch = path.join(input.run, "s")
   const evidence = path.join(input.run, "evidence")
-  const outer = yield* Effect.scope
-  const spent = yield* Ref.make(Option.none<string>())
   const work = yield* exec("work", "/usr/bin/which", ["work"], { cwd: input.run, env: { PATH: `${input.home}/.local/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin` } }).pipe(
     Effect.map((said) => Option.some(said.trim())),
     Effect.orElseSucceed(() => Option.none<string>()),
   )
-  const start = Effect.exit(
-    Effect.gen(function* () {
-      const built = yield* pairOf(input, scratch, spent)
-      const started = yield* Clock.currentTimeMillis
-      const skills = { owner: input.home, names: [...new Set(chosen.flatMap((scenario) => scenario.skills ?? []))] }
-      const up = yield* startServer(built, placesOf(path, path.join(scratch, "server"), evidence), work, skills)
-      yield* Console.log(`server: up in ${seconds((yield* Clock.currentTimeMillis) - started)} (${up.entries} plugin entries)`)
-      return up
-    }).pipe(Scope.provide(outer), Effect.mapError(asFailed)),
-  )
-  // The server is started once, by the first scenario that asks; a failed start answers every later ask the same.
-  const held = yield* SynchronizedRef.make(Option.none<Exit.Exit<Server, ScenarioFailed>>())
-  const server = SynchronizedRef.modifyEffect(held, (current) =>
-    Option.match(current, {
-      onSome: (exit) => Effect.succeed([exit, current] as const),
-      onNone: () => Effect.map(start, (exit) => [exit, Option.some(exit)] as const),
-    }),
-  ).pipe(Effect.flatMap((exit) => exit))
+  // The pair is had once, by the first scenario that needs a server; a failure answers every later ask the same.
+  const pair = yield* onceOf(Effect.exit(pairOf(input, scratch)))
+  const ports = yield* Ref.make<ReadonlySet<number>>(new Set())
+  const isolation = yield* Ref.make<ReadonlyArray<Isolation>>([])
   const one = (scenario: Scenario) =>
     Effect.gen(function* () {
       const dir = path.join(scratch, scenario.name)
-      yield* fs.makeDirectory(dir, { recursive: true })
+      const logs = path.join(evidence, scenario.name)
+      yield* Effect.all([fs.makeDirectory(dir, { recursive: true }), fs.makeDirectory(logs, { recursive: true })], { concurrency: 2 })
+      // Every change the scenario could wait on is a signal: its server's events, and any file written under its
+      // scratch or its server's log folder (a store row, a log line, a marker). `until` (drive.ts) reads again on each.
+      const changes = yield* PubSub.sliding<true>(1)
+      const signal = PubSub.publish(changes, true).pipe(Effect.asVoid)
+      yield* Effect.forEach([dir, logs], (folder) => fs.watch(folder, { recursive: true }).pipe(Stream.runForEach(() => signal), Effect.ignore, Effect.forkScoped), { discard: true })
+      const scope = yield* Effect.scope
+      const live = yield* Ref.make(Option.none<Server>())
+      const startOne = Effect.gen(function* () {
+        const built = yield* Effect.flatten(pair)
+        const started = yield* Clock.currentTimeMillis
+        const skills = { owner: input.home, names: scenario.skills ?? [] }
+        const up = yield* startServer(built, placesOf(path, path.join(dir, "server"), logs), work, skills, ports, signal)
+        yield* Ref.set(live, Option.some(up))
+        yield* Ref.update(isolation, (seen) => [...seen, { scenario: scenario.name, home: up.home, store: up.ledgerDir, ports: [up.ports.server, up.ports.model, up.ports.proxy] }])
+        yield* Console.log(`server: ${scenario.name} up in ${seconds((yield* Clock.currentTimeMillis) - started)} (${up.entries} plugin entries, port ${up.ports.server})`)
+        return up
+      }).pipe(Scope.provide(scope), Effect.mapError(asFailed))
+      const server = yield* onceOf(Effect.exit(startOne))
+      const seconds_ = yield* Ref.make(0)
+      const another = (store: string) =>
+        Effect.gen(function* () {
+          const built = yield* Effect.flatten(pair)
+          const n = yield* Ref.updateAndGet(seconds_, (count) => count + 1)
+          const up = yield* startServer(built, placesOf(path, path.join(dir, `another-${n}`), path.join(logs, `another-${n}`), store), work, { owner: input.home, names: scenario.skills ?? [] }, ports, signal)
+          yield* Ref.update(isolation, (seen) => [...seen, { scenario: scenario.name, home: up.home, store: up.ledgerDir, ports: [up.ports.server, up.ports.model, up.ports.proxy] }])
+          return up
+        }).pipe(Scope.provide(scope), Effect.mapError(asFailed))
       const started = yield* Clock.currentTimeMillis
-      const outcome = yield* outcomeOf(scenario).pipe(
-        Effect.provideService(Scratch, { dir, root: scratch, evidence, fork: input.fork, repo: input.repo, server }),
+      const ran = yield* outcomeOf(scenario).pipe(
+        Effect.provideService(Scratch, { dir, root: dir, evidence, fork: input.fork, repo: input.repo, server: Effect.flatten(server), changes, another }),
       )
-      const took = seconds((yield* Clock.currentTimeMillis) - started)
+      // A request that reached the refusing proxy would have left for a provider: a fail, whatever the checks said.
+      const asked = yield* Ref.get(live)
+      const proxied = yield* Option.match(asked, { onNone: () => Effect.succeed<ReadonlyArray<string>>([]), onSome: (each) => each.proxied })
+      const outcome: Outcome = Option.match(Arr.head(proxied), {
+        onNone: () => ran,
+        onSome: () => ({ pass: false, evidence: [...ran.evidence, `FAIL ${proxied.length} request(s) reached the refusing proxy: ${proxied.slice(0, 5).join(", ")}`] }),
+      })
+      const tookMs = (yield* Clock.currentTimeMillis) - started
+      const took = seconds(tookMs)
       yield* fs.writeFileString(path.join(evidence, `${scenario.name}.txt`), `${outcome.evidence.join("\n")}\n`)
       const first = Option.getOrElse(Arr.findFirst(outcome.evidence, (each) => each.startsWith("FAIL")), () => "")
       // A failing scenario's scratch stays, under its evidence; a passing one's goes with the run's scratch.
       const kept = path.join(evidence, `${scenario.name}-kept`)
-      const started_ = Option.flatMap(yield* SynchronizedRef.get(held), (exit) => Exit.getSuccess(exit))
-      if (!outcome.pass) yield* keep(dir, path.join(scratch, "server"), kept, Option.filter(started_, () => scenario.server))
+      if (!outcome.pass) yield* keep(dir, path.join(dir, "server"), kept, asked)
       yield* Console.log(Option.getOrElse(Option.map(Option.liftPredicate(first, () => !outcome.pass), (why) => `FAIL ${scenario.name} (${took}): ${why.slice(5, 400)} [evidence: ${path.join(evidence, `${scenario.name}.txt`)}] [kept: ${kept}]`), () => `PASS ${scenario.name} (${took})`))
-      return outcome.pass
-    })
+      return { name: scenario.name, pass: outcome.pass, ms: tookMs }
+    }).pipe(Effect.scoped)
+  const known = yield* readDurations(input.cache)
+  const ordered = Arr.sort(chosen, Order.mapInput(Order.flip(Order.Number), (scenario: Scenario) => known[scenario.name] ?? 60_000))
   const started = yield* Clock.currentTimeMillis
-  const [onServer, beside] = yield* Effect.all(
-    [Effect.forEach(chosen.filter((each) => each.server), one), Effect.forEach(chosen.filter((each) => !each.server), one, { concurrency: 2 })],
-    { concurrency: 2 },
-  )
-  const passes = [...onServer, ...beside]
-  const failed = passes.filter((pass) => !pass).length
-  yield* Console.log(`scenarios: wall ${seconds((yield* Clock.currentTimeMillis) - started)}; evidence ${evidence}`)
-  yield* Console.log(`scenarios: ${passes.length - failed} pass, ${failed} fail`)
+  const verdicts = yield* Effect.forEach(ordered, one, { concurrency: input.jobs })
+  // A warm run makes no new executable: a new Mach-O file is one macOS checks (Gatekeeper), with a dialog on the
+  // owner's screen. Every start runs the cached build by a link, its native libraries unpacked beside the build.
+  const made = yield* machOsUnder(scratch)
+  yield* fs.writeFileString(path.join(input.run, "executables.json"), `${Schema.encodeSync(Executables)(made)}\n`)
+  yield* Effect.forEach(made, (file) => Console.log(`FAIL executables: a new executable under the run: ${file}`), { discard: true })
+  const clashes = [...isolationClashes(yield* Ref.get(isolation)), ...made.map((file) => `new executable ${file}`)]
+  yield* fs.writeFileString(path.join(input.run, "isolation.json"), `${Schema.encodeSync(IsolationRecord)({ starts: yield* Ref.get(isolation), clashes })}\n`)
+  yield* Effect.forEach(clashes, (clash) => Console.log(`FAIL isolation: ${clash}`), { discard: true })
+  yield* fs.writeFileString(path.join(input.run, "verdicts.json"), `${Schema.encodeSync(Verdicts)(Object.fromEntries(verdicts.map((each) => [each.name, each.pass])))}\n`)
+  yield* fs.writeFileString(path.join(input.run, "seconds.json"), `${Schema.encodeSync(Seconds)(Object.fromEntries(verdicts.map((each) => [each.name, Math.round(each.ms / 100) / 10])))}\n`)
+  yield* writeDurations(input.cache, { ...known, ...Object.fromEntries(verdicts.map((each) => [each.name, each.ms])) })
+  const failed = verdicts.filter((each) => !each.pass).length + clashes.length
+  yield* Console.log(`scenarios: wall ${seconds((yield* Clock.currentTimeMillis) - started)} at --jobs ${input.jobs}; evidence ${evidence}`)
+  yield* Console.log(`scenarios: ${verdicts.length - verdicts.filter((each) => !each.pass).length} pass, ${verdicts.filter((each) => !each.pass).length} fail`)
   return failed
 })
+
+const Executables = Schema.fromJsonString(Schema.Array(Schema.String))
+
+/** The four bytes a Mach-O file (thin or fat, either order) or an ELF file (Linux) opens with. */
+const MACH_O = new Set([0xfeedface, 0xfeedfacf, 0xcefaedfe, 0xcffaedfe, 0xcafebabe, 0xbebafeca, 0x7f454c46])
+
+/** Every regular Mach-O or ELF file under `dir` (a link is not one: it adds no file to check), by its opening bytes. */
+export const machOsUnder = (dir: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const names = yield* fs.readDirectory(dir, { recursive: true }).pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []))
+    const isMachO = (file: string) =>
+      Effect.gen(function* () {
+        const link = yield* fs.readLink(file).pipe(Effect.as(true), Effect.orElseSucceed(() => false))
+        if (link) return false
+        const info = yield* fs.stat(file)
+        if (info.type !== "File" || (info.mode & 0o111) === 0 || Number(info.size) < 4) return false
+        const head = new Uint8Array(4)
+        yield* Effect.scoped(Effect.flatMap(fs.open(file, { flag: "r" }), (opened) => opened.read(head)))
+        return MACH_O.has(new DataView(head.buffer, head.byteOffset, 4).getUint32(0))
+      }).pipe(Effect.orElseSucceed(() => false))
+    return yield* Effect.filter(names.map((name) => path.join(dir, name)), isMachO, { concurrency: 8 })
+  })
+
+/** `effect` run on its first ask only; every later ask answers the first's exit. */
+const onceOf = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.map(SynchronizedRef.make(Option.none<A>()), (held) =>
+    SynchronizedRef.modifyEffect(held, (current) =>
+      Option.match(current, {
+        onSome: (value) => Effect.succeed([value, current] as const),
+        onNone: () => Effect.map(effect, (value) => [value, Option.some(value)] as const),
+      }),
+    ),
+  )
+
+const IsolationRecord = Schema.fromJsonString(
+  Schema.Struct({ starts: Schema.Array(Schema.Struct({ scenario: Schema.String, home: Schema.String, store: Schema.String, ports: Schema.Array(Schema.Number) })), clashes: Schema.Array(Schema.String) }),
+)
+
+const Durations = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Number))
+
+/** Each scenario's last time, ms, from the cache: the run starts the longest first, so the wall is the slowest one. */
+const readDurations = (cache: string) =>
+  Effect.flatMap(FileSystem.FileSystem, (fs: FileSystem.FileSystem) =>
+    fs.readFileString(`${cache}/durations.json`).pipe(Effect.flatMap(Schema.decodeUnknownEffect(Durations)), Effect.orElseSucceed((): Record<string, number> => ({}))),
+  )
+
+const writeDurations = (cache: string, durations: Record<string, number>) =>
+  Effect.flatMap(FileSystem.FileSystem, (fs: FileSystem.FileSystem) =>
+    fs.makeDirectory(cache, { recursive: true }).pipe(Effect.andThen(fs.writeFileString(`${cache}/durations.json`, `${Schema.encodeSync(Durations)(durations)}\n`)), Effect.ignore),
+  )
 
 /** The cleanup the run's scope ends with: the processes the run started, then the scratch. */
 const cleanup = (scratch: string) =>
@@ -210,7 +307,11 @@ export const runScenarios = Effect.fn("scenarios.run")(function* (all: ReadonlyA
     onNone: () => Effect.succeed(Option.none<ReadonlyArray<string>>()),
     onSome: (range) => Effect.map(changedFiles(repo, range), (files) => Option.some<ReadonlyArray<string>>(files)),
   })
-  const chosen = pick(all, named, changed)
+  const failedBefore = yield* Option.match(flags.rerunFailed, { onNone: () => Effect.succeed<ReadonlyArray<string>>([]), onSome: (dir) => failedIn(path.resolve(dir)) })
+  const asked = [...named, ...failedBefore]
+  if (Option.isSome(flags.rerunFailed) && failedBefore.length === 0) return yield* Console.log(`scenarios: ${flags.rerunFailed.value} has no failed scenario to run again`)
+  const reaches = yield* Option.match(changed, { onNone: () => Effect.succeed(new Map<string, ReadonlySet<string>>()), onSome: () => scenarioFiles(all.map((each) => each.name)) })
+  const chosen = pick(all, asked, changed, reaches)
   const run = yield* Option.match(flags.run, {
     onNone: () => fs.makeTempDirectory({ prefix: "scenarios-" }),
     onSome: (dir) => Effect.as(fs.makeDirectory(dir, { recursive: true }), path.resolve(dir)),
@@ -221,14 +322,43 @@ export const runScenarios = Effect.fn("scenarios.run")(function* (all: ReadonlyA
   yield* cleanup(scratch)
   yield* checkDisk(run)
   yield* Console.log(`scenarios: ${chosen.length} of ${all.length} (${chosen.map((each) => each.name).join(", ")}); run ${run}`)
-  const failed = yield* runAll(
-    { fork: path.resolve(flags.fork), repo, run, bun: process.execPath, home, resumeFrom: Option.map(flags.resumeCompiled, (dir) => path.resolve(dir)) },
-    chosen,
-  )
+  const cache = cacheRoot({ HOME: home, MODS_SCENARIOS_CACHE: Option.getOrUndefined(yield* Config.option(Config.String("MODS_SCENARIOS_CACHE"))), XDG_CACHE_HOME: Option.getOrUndefined(yield* Config.option(Config.String("XDG_CACHE_HOME"))) })
+  const jobs = Option.getOrElse(flags.jobs, () => defaultJobs())
+  const input: RunInput = { fork: path.resolve(flags.fork), repo, run, bun: process.execPath, home, resumeFrom: Option.map(flags.resumeCompiled, (dir) => path.resolve(dir)), jobs, cache, candidate: flags.candidate, forkCommit: flags.forkCommit }
+  // A prewarm makes (or finds) the pair in the cache and runs nothing: what a land or a timer runs when the fork or main moves.
+  if (flags.prewarm) return yield* pairOf(input, scratch).pipe(Effect.asVoid)
+  const failed = yield* runAll(input, chosen)
   if (failed > 0) return yield* new Exited({ code: 1 })
 }, Effect.scoped)
 
-interface Flags {
+/** The scenarios a run's `verdicts.json` holds as failed. */
+const failedIn = (run: string) =>
+  Effect.flatMap(FileSystem.FileSystem, (fs: FileSystem.FileSystem) =>
+    fs.readFileString(`${run}/verdicts.json`).pipe(
+      Effect.flatMap(Schema.decodeUnknownEffect(Verdicts)),
+      Effect.map((verdicts) => Object.entries(verdicts).filter(([, pass]) => !pass).map(([name]) => name)),
+      Effect.mapError(() => new Exited({ code: 2 })),
+      Effect.tapError(() => Console.error(`scenarios: ${run}/verdicts.json cannot be read`)),
+    ),
+  )
+const Verdicts = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Boolean))
+/** Each scenario's own time, seconds: `<run>/seconds.json`, the verify command's table. */
+export const Seconds = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Number))
+
+/** As many scenarios at once as the host has cores: each is mostly a server waiting on its own events. */
+/**
+ * Scenarios at once when `--jobs` is not given: on macOS a quarter of the cores, at most 3 (every server is a full
+ * OpenCode, and the owner works on that host); on Linux every core.
+ */
+export const defaultJobs = (platform: string = process.platform, cores: number = navigator.hardwareConcurrency): number =>
+  Math.max(1, Bool.match(platform === "darwin", { onTrue: () => Math.min(Math.floor(cores / 4), 3), onFalse: () => cores }))
+
+export interface Flags {
+  readonly jobs: Option.Option<number>
+  readonly forkCommit: Option.Option<string>
+  readonly prewarm: boolean
+  readonly rerunFailed: Option.Option<string>
+  readonly candidate: Option.Option<string>
   readonly fork: string
   readonly only: Option.Option<string>
   readonly changed: Option.Option<string>
@@ -243,6 +373,11 @@ export const scenariosCommand = (all: ReadonlyArray<Scenario>) =>
     "scenarios",
     {
       fork: Flag.String("fork").pipe(Flag.withDescription("The fork checkout to build (read only)")),
+      forkCommit: Flag.String("fork-commit").pipe(Flag.withDescription("The fork commit to build (default: the fork checkout's HEAD)"), Flag.optional),
+      prewarm: Flag.Boolean("prewarm").pipe(Flag.withDescription("Make or find the pair in the host's cache, run nothing"), Flag.withDefault(false)),
+      jobs: Flag.Int("jobs").pipe(Flag.withDescription("How many scenarios run at once (default: min(cores/4, 3) on macOS, the cores on Linux)"), Flag.optional),
+      rerunFailed: Flag.String("rerun-failed").pipe(Flag.withDescription("An earlier run's folder: run its failed scenarios alone"), Flag.optional),
+      candidate: Flag.String("candidate").pipe(Flag.withDescription("The mods commit the plugin tree is made of (default: the repository's HEAD)"), Flag.optional),
       only: Flag.String("only").pipe(Flag.withDescription("Comma-separated scenario names"), Flag.optional),
       changed: Flag.String("changed").pipe(Flag.withDescription("<base>..<head>: only the scenarios covering a changed path, and the always ones"), Flag.optional),
       resumeCompiled: Flag.String("resume-compiled").pipe(Flag.withDescription("An earlier run's folder or its compiled folder: skip the build"), Flag.optional),

@@ -84,12 +84,13 @@ export const recall: Scenario = {
     const server = yield* (yield* Scratch).server
     const root = yield* session(server)
     yield* prompt(server, root, `The word to keep is ${MARKER}.\nverify: say NOTED_SAID`)
-    const noted = yield* until(context(server, root), (text) => text.includes("NOTED_SAID"), 30_000)
+    // The prompt holds the word once; the model's reply makes it twice.
+    const noted = yield* until(context(server, root), (text) => count(text, "NOTED_SAID") >= 2, 30_000)
     yield* server.post(`/api/session/${root}/compact`, {})
     const compacted = yield* until(context(server, root), (text) => text.includes('"type":"compaction"'), 60_000)
     const read = yield* cell(server, root, printed("READ", "tools.sessions_read({}).then((r) => JSON.stringify(r))"), "READ")
     // The note is a steer that does not wake the session: it reaches the root with its next turn, the read above.
-    const told = plain(yield* context(server, root)).includes("one call away")
+    const told = (yield* until(Effect.map(context(server, root), plain), (text) => text.includes("one call away"), 30_000)).held
     const answer = Option.getOrElse(read, () => "")
     const ref = new RegExp(`"ref":"[^":/]+:${root}/msg_[A-Za-z0-9]+","messageID":"msg_[A-Za-z0-9]+","type":"user"[^}]*${MARKER}`)
 
@@ -103,14 +104,15 @@ export const recall: Scenario = {
     ].join("; ")
     const started = yield* cell(server, root, printed("KIDS", `(async () => { ${both} })()`), "KIDS")
     const [siblingID = "", askerID = ""] = Option.getOrElse(started, () => "").split(" ")
-    const peek = yield* until(context(server, askerID), (text) => text.includes("PEEK="), 60_000)
+    // The asker's cell has printed once the context holds PEEK=ERR or PEEK=READ (its prompt holds "PEEK=" too).
+    const peek = yield* until(context(server, askerID), (text) => /PEEK=(?:ERR|READ)/.test(plain(text)), 60_000)
     // A .env read in a shell turn: read withholds its output, and search never shows it nor finds the turn by it. The
     // words are joined only in the output, so no command or cell holds them whole. A plain shell turn is the control:
     // a version-2 index (tool calls and shell turns) finds its output; a version-1 index holds no shell output.
     const shellRoot = yield* session(server)
     const shells = ["printf 'APP_NAME=%s%s\\n' liveenv wordq > .env.scn && printf '%s%s\\n' liveplain wordq > plain.txt && echo WROTE_FILES", "cat .env.scn", "cat plain.txt"]
     yield* server.post(`/api/session/${shellRoot}/shell`, { command: shells[0] ?? "" })
-    yield* until(context(server, shellRoot), (text) => text.includes("WROTE_FILES"), 30_000)
+    yield* until(context(server, shellRoot), (text) => count(text, "WROTE_FILES") >= 2, 30_000)
     yield* server.post(`/api/session/${shellRoot}/shell`, { command: shells[1] ?? "" })
     yield* until(context(server, shellRoot), (text) => text.includes("cat .env.scn"), 30_000)
     yield* server.post(`/api/session/${shellRoot}/shell`, { command: shells[2] ?? "" })

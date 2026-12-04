@@ -1,7 +1,7 @@
 // A subagent's hand-back reaches its parent once and wakes it: the parent's cell starts a worker on the scripted
 // model, the worker answers, and the parent's session holds exactly one report of it, with a turn of the parent after.
 import { Effect, Option } from "effect"
-import { cell, context, holdsFor, plain, printed, session, until } from "../runner/drive.ts"
+import { cell, context, onceSettled, plain, printed, session, until } from "../runner/drive.ts"
 import { outcomeOf, type Scenario, Scratch } from "../runner/scenario.ts"
 
 const WORD = "HANDBACK_OK_7"
@@ -26,8 +26,8 @@ export const handbackOnce: Scenario = {
     )
     const child = Option.getOrElse(started, () => "")
     const heard = yield* until(context(server, parent), (text) => reportsOf(text, child) > 0 && text.includes(WORD), 90_000)
-    // A second report would come within seconds of the first.
-    const watched = yield* holdsFor(context(server, parent), (text) => reportsOf(text, child) <= 1, 6000)
+    // A second report would come with the turns the first began (the parent's wake): by the time the server settled.
+    const watched = yield* onceSettled(server, context(server, parent), (text) => reportsOf(text, child) <= 1)
     const after = watched.value
     const reports = reportsOf(after, child)
     const woke = after.lastIndexOf('"type":"assistant"') > after.lastIndexOf("<background-result")

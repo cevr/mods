@@ -7,7 +7,7 @@
 // owner review) and what to do instead (hand the plan to its orchestrator); nothing reaches the spool.
 import { Effect, FileSystem, Option, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import { answerOf, cell, context, holdsFor, kernelCall, plain, printed, quote, session, until } from "../runner/drive.ts"
+import { answerOf, cell, context, onceSettled, kernelCall, plain, printed, quote, session, until } from "../runner/drive.ts"
 import { outcomeOf, type Scenario, ScenarioFailed, Scratch } from "../runner/scenario.ts"
 
 /** The fake Leaf's notes (tests/leaf-review/fake-leaf.sh), as the letter must carry them. */
@@ -73,8 +73,8 @@ export const leafReview: Scenario = {
     yield* fs.writeFileString(`${out}/launcher.log`, said)
 
     const heard = yield* until(context(server, parent), (text) => lettersOf(text, id) > 0 && plain(text).includes(`you said ${LAST}`), 60_000)
-    // A second letter would come within a few reconciler intervals of the first.
-    const watched = yield* holdsFor(context(server, parent), (text) => lettersOf(text, id) <= 1, 5000)
+    // A second letter of the same verdict would wake the session again: read once the server settled after the first.
+    const watched = yield* onceSettled(server, context(server, parent), (text) => lettersOf(text, id) <= 1)
     const after = plain(watched.value)
     const letterAt = after.indexOf(`Leaf review ${id} · approved with notes`)
     const replyAt = after.indexOf(`you said ${LAST}`)
