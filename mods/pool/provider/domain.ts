@@ -334,6 +334,15 @@ export const Models = Schema.Struct({
    */
   kinds: Schema.optionalKey(Schema.NonEmptyArray(TokenKind)),
   /**
+   * Its quota groups: for a window whose `model` is a group of several models
+   * and no family's name, a pattern over a family's name (any case) that says
+   * which families' spends the window counts. A family is how a model weighs;
+   * a group is what a meter limits; a provider whose meters are by group says
+   * here how the two meet. A window whose model no group names counts the
+   * family of that very name, as it always did.
+   */
+  groups: Schema.optionalKey(Schema.Record(Schema.String, Schema.NonEmptyString)),
+  /**
    * Its declared allowance per account and window, in millions of input-equivalent
    * tokens (each kind weighed by its price over the input price): the rate
    * before any row was learned, and the whole of it for a window the provider
@@ -425,6 +434,25 @@ export const modelId = (model: string): string => model.replace(/^[\w-]+\//, "")
 
 const patternOf = Option.liftThrowable((pattern: string) => new RegExp(pattern))
 
+const groupPattern = Option.liftThrowable((pattern: string) => new RegExp(pattern, "i"))
+
+/**
+ * Whether a window of `provider` counts a spend of a family: every family for
+ * a window of the whole account; for a window on one model, the families its
+ * provider's data puts in that group (`Models.groups`), else the family of the
+ * window's own name, spelled as it is. The one rule of which spends a window
+ * counts: nothing else compares a family with a window.
+ */
+export const countedBy = (provider: Option.Option<Provider>, window: string): ((family: string) => boolean) =>
+  Option.match(Option.flatMap(windowOfKey(window), (found) => found.model), {
+    onNone: () => () => true,
+    onSome: (model) =>
+      Option.match(Option.flatMap(provider, (data) => Option.flatMap(Option.fromUndefinedOr(data.models), (models) => Option.flatMap(Option.fromUndefinedOr(models.groups), (groups) => Option.fromUndefinedOr(groups[model])))), {
+        onNone: () => (family: string) => family === model,
+        onSome: (pattern) => (family: string) => Option.exists(groupPattern(pattern), (found) => found.test(family)),
+      }),
+  })
+
 const familyIn = (models: Models, id: string): Option.Option<string> =>
   Option.map(
     Option.flatMap(patternOf(models.family.pattern), (pattern) => Option.flatMap(Option.fromNullishOr(pattern.exec(id)), (found) => Option.fromUndefinedOr(found[1]))),
@@ -497,7 +525,11 @@ const doubled = (names: ReadonlyArray<string>): ReadonlyArray<string> => Arr.ded
  * Resets: a policy exactly where `resets` is true; no two providers store
  * resets under one key or give a kind of one name (a kind is read by its name
  * alone); a rule gives only declared kinds; a kind's period and every named
- * window is a window key. Models: a family pattern is a pattern with a group.
+ * window is a window key. Models: a family pattern is a pattern with a group;
+ * a quota group is the model of one of the provider's windows and its pattern
+ * is a pattern; a provider's own price rows are named by its own pattern, not
+ * by an earlier provider's; and every family its price rows name is counted by
+ * one of its windows (else its spends would move no window it paces by).
  */
 export const flaws = (providers: ReadonlyArray<Provider>): ReadonlyArray<string> => {
   const policies = providers.flatMap((provider) => Option.toArray(Option.fromUndefinedOr(provider.reset)))
@@ -518,6 +550,19 @@ export const flaws = (providers: ReadonlyArray<Provider>): ReadonlyArray<string>
       Option.toArray(Option.fromUndefinedOr(provider.models)).flatMap((models) =>
         Option.toArray(Option.liftPredicate(`${provider.id}: its family pattern is no pattern with a group`, () => !Option.exists(patternOf(`${models.family.pattern}|`), (pattern) => Option.exists(Option.fromNullishOr(pattern.exec("")), (found) => found.length > 1)))),
       ),
+    ),
+    ...providers.flatMap((provider) =>
+      Option.toArray(Option.fromUndefinedOr(provider.models)).flatMap((models) => {
+        const groups = Object.entries(Option.getOrElse(Option.fromUndefinedOr(models.groups), () => ({})))
+        const ids = Object.keys(models.prices)
+        const families = Arr.dedupe(ids.map((id) => familyOf(providers, id)))
+        return [
+          ...groups.flatMap(([group]) => Option.toArray(Option.liftPredicate(`${provider.id}: its quota group ${group} is the model of none of its windows`, () => !provider.windows.some((key) => Option.exists(windowOfKey(key), (found) => Option.contains(found.model, group)))))),
+          ...groups.flatMap(([group, pattern]) => Option.toArray(Option.liftPredicate(`${provider.id}: the pattern of its quota group ${group} is no pattern`, () => Option.isNone(groupPattern(pattern))))),
+          ...ids.flatMap((id) => Option.toArray(Option.liftPredicate(`${provider.id}: its price row ${id} is named by another provider's pattern`, () => familyOf(providers, id) !== Option.getOrElse(familyIn(models, modelId(id).toLowerCase()), () => modelId(id).toLowerCase())))),
+          ...families.flatMap((family) => Option.toArray(Option.liftPredicate(`${provider.id}: none of its windows counts its family ${family}`, () => !provider.windows.some((key) => countedBy(Option.some(provider), key)(family))))),
+        ]
+      }),
     ),
   ]
 }

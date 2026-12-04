@@ -159,7 +159,7 @@ describe("the import fence", () => {
 
 describe("what the core still holds of the time before the seam", () => {
   test("each is found where it stands, with the row that removes it; the same word elsewhere is none", () => {
-    expect(RETIRED.map((each) => each.row)).toEqual(["7b", "8a", "8a", "8a", "9a", "9a", "9a", "9a", "9b", "9b"])
+    expect(RETIRED.map((each) => each.row)).toEqual(["7b", "WB", "8a", "8a", "8a", "9a", "9a", "9a", "9a", "9b", "9b"])
     expect(retiredIn("mods/pool/service.ts", "    readonly sources: (pool: PoolId) => Effect\n    readonly refreshes: (pool: PoolId) => Effect\n    readonly markSignIn: (id: string) => Effect").map((each) => [each.line, each.row])).toEqual([[3, "7b"]])
     expect(retiredIn("mods/pool/provider/service.ts", "  readonly sources: Effect.Effect<ReadonlyArray<SourceStatus>>\n  readonly refreshes: Effect.Effect<ReadonlyArray<StoreRefreshes>>")).toEqual([])
     expect(retiredIn("mods/pool/lease.ts", "  provider: ResetProvider,\n  key: ResetKey,").map((each) => each.line)).toEqual([1])
@@ -236,5 +236,11 @@ describe("a rule no row may undo", () => {
     const rule = OWED.filter((each) => each.row === "rule")
     expect(rule.map((each) => [each.file, each.needle])).toEqual([["mods/pool/worth-pace.test.ts", "a login whose last usage read failed sends on its last reported limits as it did, however old its reading"]])
     expect(owedIn((file) => Option.some(OWED.filter((each) => each.file === file && each.row !== "rule").map((each) => each.needle).join("\n"))).map((each) => each.row)).toEqual(["rule"])
+  })
+})
+
+describe("which spends a window counts is said once", () => {
+  test("a file that compares a spend's family with a window's model itself is held until row WB; one that asks countedBy is not", () => {
+    expect(retiredIn("cmd/pool/worth-backfill.ts", "onSome: (model) => spends.filter((spend) => spend.family === model),\nconst counts = countedBy(provider, window)").map((each) => [each.line, each.row])).toEqual([[1, "WB"]])
   })
 })

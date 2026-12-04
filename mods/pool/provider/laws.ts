@@ -1095,6 +1095,30 @@ export const worthLaws = (name: string, make: WorthProbe) => {
         expect(Option.isSome(usedOf(before.standing)) && before.learned.rates.every((rate) => rate.rows < Option.getOrElse(Option.map(Arr.head(all.learned.rates), (each) => each.rows), () => 0))).toBe(true)
       }))
 
+    it.effect("a window on a quota group counts the spends of the families its provider's data puts in the group, however they are spelled, and no other's; with no group said, the family of the window's own name alone", () => {
+      const window = (model: string) => keyOf(WORTH_SPAN, Option.some(model))
+      const models = { family: { pattern: "^law-([a-z]+)", capital: true }, prices: { [WORTH_MODEL]: [4, 5, 0.4, 20] } } as const
+      const grouped: Provider = { ...WORTH_PROVIDER, windows: [window("grp")], models: { ...models, groups: { grp: "^big" } } }
+      const named: Provider = { ...WORTH_PROVIDER, windows: [window("Big")], models }
+      /** The families the account's window is held for want of a rate of: the families it counted a spend of. */
+      const countedOf = (provider: Provider, families: ReadonlyArray<string>) =>
+        Effect.provide(
+          Effect.gen(function* () {
+            const key = { provider: P1, account: A, window: Option.getOrThrow(Arr.head(provider.windows)) }
+            yield* UsageStore.use((usage) => usage.record([{ ...key, reading: { used: 0.1, resetsAt: T0 + PERIOD }, at: T0 }]))
+            yield* SpendStore.use((spends) => spends.record(families.map((family, index) => ({ id: `law-group-${index}`, provider: P1, account: A, family, at: T0 + 1, tokens: tokens(1_000_000) }))))
+            const stands = yield* Worth.use((worth) => worth.standing(key, T0 + 2))
+            return Option.match(Option.liftPredicate(stands, (each) => each._tag === "Held"), { onNone: (): ReadonlyArray<string> => [], onSome: (held) => families.filter((family) => held.way.includes(` ${family}`)) })
+          }),
+          make([provider]),
+        )
+      return Effect.gen(function* () {
+        expect(yield* countedOf(grouped, ["Big", "big-old", "Small"])).toEqual(["Big", "big-old"])
+        expect(yield* countedOf(grouped, ["Small"])).toEqual([])
+        expect(yield* countedOf(named, ["Big", "BIG", "big-old", "Small"])).toEqual(["Big"])
+      })
+    })
+
     it.effect("how many starts a window admits is asked of Worth: as many as fit under the pace line above where it stands, none for a held window, and no count is given it", () =>
       Effect.provide(
         Effect.gen(function* () {
