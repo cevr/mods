@@ -137,9 +137,9 @@ export const orchestrate = (doubles: OrchestrateDoubles = {}, record?: RecordLay
   // The host's ledger, one for the plugin's life, its restarts too, as the host's one file is.
   const memory = doubles.ledger ?? MemoryLedgerStore.empty()
   const ledger: LedgerLayer = () => Layer.merge(MemoryLedgerStore.layerOn(memory), Layer.succeed(LedgerPlace, LedgerPlace.of({ repo: "world", host: "sim" })))
-  return makeOrchestrate((ctx, options, start, background) =>
+  return makeOrchestrate((ctx, options, start) =>
     Layer.mergeAll(
-      hosted(ctx, start, background),
+      hosted(ctx, start),
       // No unit's log.md is found by default: the world runs no log.ts.
       Layer.succeed(UnitLogs, UnitLogs.of(doubles.unitLogs ?? { find: () => Effect.succeed(void 0), append: () => Effect.void })),
       teedCallLog(lines),
