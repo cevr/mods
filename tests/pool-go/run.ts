@@ -78,7 +78,7 @@ const run = (base: string, pool: string, host: Sdk) => Effect.gen(function* () {
     if (request.url.startsWith(USAGE_PATH)) {
       go.accounts.set(KEY, meters(now))
       const authorization = Option.getOrElse(Option.fromUndefinedOr(request.headers["authorization"]), () => "")
-      return HttpServerResponse.fromWeb(go.respond({ path: USAGE_PATH, method: request.method, authorization }, now))
+      return HttpServerResponse.fromWeb(yield* go.serve({ path: USAGE_PATH, method: request.method, authorization }, now))
     }
     if (!request.url.endsWith("/chat/completions")) return HttpServerResponse.text("not found", { status: 404 })
     sent.push(now)

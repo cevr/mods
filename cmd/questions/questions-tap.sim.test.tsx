@@ -77,6 +77,43 @@ seeded("a click on the tray's start opens the host's form for the session's ques
   }),
 )
 
+const SECOND = "Should the old /v1 endpoint stay for a release?"
+/** The stand-in with two questions, so the form's dismiss (ctrl+x) on the first moves on to the second and sends nothing. */
+const twoQuestions: Rpc = (call) =>
+  Schema.decodeUnknownOption(Asked)(call.input).pipe(
+    Option.filter(() => call.rpcID === QUESTIONS.id && call.method === "open"),
+    Option.map(
+      (input) =>
+        ({
+          questions: [
+            { id: "q1", sessionID: input.sessionIDs[0], question: QUESTION, assume: ASSUME, askedAt: 0 },
+            { id: "q2", sessionID: input.sessionIDs[0], question: SECOND, assume: "Keep it", askedAt: 0 },
+          ],
+        }) satisfies Open,
+    ),
+  )
+
+/** The row of the tray that counts the two. */
+const twoAt = (shown: ReadonlyArray<string>) => shown.findIndex((line) => line.trimStart().startsWith(`${GLYPH} 2 open questions`))
+
+// ctrl+x is the form's dismiss action and the host's leader key: a plugin's leader binding (Prime's <leader>o) held
+// in every mode would make it a prefix and swallow it while the form is open.
+seeded("ctrl+x on the open form reaches its dismiss action, whatever leader bindings Prime holds", ({ seed, expect }) =>
+  Effect.gen(function* () {
+    const seen = yield* App.seed(BOOT, { key: "questions-tap-dismiss", seed, model, rpc: twoQuestions }, (tui) =>
+      Effect.gen(function* () {
+        yield* tui.until("the tray", (shown) => twoAt(shown) >= 0)
+        yield* click(tui, COLUMNS.start(), twoAt(tui.text()))
+        yield* tui.until("the form", (shown) => shown.some((line) => line.includes(QUESTION) && !line.trimStart().startsWith(GLYPH)))
+        yield* tui.press({ name: "x", ctrl: true })
+        yield* tui.advance(500)
+        return tui.text().join("\n")
+      }),
+    )
+    expect(seen).toContain(SECOND)
+    expect(seen).not.toContain("1. 8080 (assumed)")
+  }),
+)
 /** OpenTUI's underline attribute (TextAttributes.UNDERLINE). */
 const UNDERLINE = 1 << 3
 

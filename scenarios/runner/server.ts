@@ -10,7 +10,7 @@ import { Base64 } from "effect/encoding"
 import { HttpClient, HttpClientRequest, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { chatResponse } from "../../sim/verify-model.ts"
-import { make as fakeGo, SYNTHETIC_KEY, USAGE_PATH, type FakeGoAccount } from "../../tests/fake-go.ts"
+import { make as fakeGo, SYNTHETIC_KEY, USAGE_PATH, type FakeGoAccount, type FakeGoMode } from "../../tests/fake-go.ts"
 import type { Built } from "./pair.ts"
 import { ScenarioFailed } from "./scenario.ts"
 import { LEDGER_BINARY, ledgerOptions, OLD_LEDGER_BINARY } from "../../tests/ledger.ts"
@@ -129,6 +129,14 @@ export interface Server {
     readonly set: (account: FakeGoAccount) => Effect.Effect<void>
     /** When it answered each read, oldest first. */
     readonly reads: Effect.Effect<ReadonlyArray<number>>
+    /** How the endpoint answers the synthetic key from now on: as the docs show, a 500, junk, or never. */
+    readonly mode: (mode: FakeGoMode) => Effect.Effect<void>
+    /** How many reads came with a key it does not know. */
+    readonly unknown: Effect.Effect<number>
+    /** The Flash model's turns, oldest first (the newest KEPT_REQUESTS): when, what it answered, the request's body. */
+    readonly turns: Effect.Effect<ReadonlyArray<GoTurn>>
+    /** The next Flash turn whose body `when` holds is refused once with a 429, as Go refuses past a limit. */
+    readonly refuseOnce: (when: (body: string) => boolean) => Effect.Effect<void>
   }
 }
 
@@ -302,20 +310,43 @@ const serverEnv = (places: Places, password: string, knobs: Knobs, proxy: number
   FAKE_AGY_LOG: `${places.home}/fake-agy.log`,
 })
 
+/** One request to the Flash model: when, the status it was answered with, its body. */
+export interface GoTurn {
+  readonly at: number
+  readonly status: number
+  readonly body: string
+}
+
+/** The fake OpenCode Go beside the scripted model: its usage endpoint, its Flash turns, and the refusals asked of it. */
+interface GoSide {
+  readonly usage: ReturnType<typeof fakeGo>
+  readonly turns: Ref.Ref<ReadonlyArray<GoTurn>>
+  readonly refusals: Ref.Ref<ReadonlyArray<(body: string) => boolean>>
+}
+
 /** How many of the model's latest request bodies a run keeps for its scenarios to read (`Server.requests`). */
 const KEPT_REQUESTS = 400
 
 /** The scripted model's answer to one chat request; its body is kept, the newest KEPT_REQUESTS of them. A usage read goes to the fake Go endpoint. */
-const model = (served: Ref.Ref<number>, bodies: Ref.Ref<ReadonlyArray<string>>, go: ReturnType<typeof fakeGo>) =>
+const model = (served: Ref.Ref<number>, bodies: Ref.Ref<ReadonlyArray<string>>, go: GoSide) =>
   Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest
     if (request.url.startsWith(USAGE_PATH)) {
       const authorization = Option.getOrElse(Option.fromUndefinedOr(request.headers["authorization"]), () => "")
-      return HttpServerResponse.fromWeb(go.respond({ path: USAGE_PATH, method: request.method, authorization }, yield* Clock.currentTimeMillis))
+      return HttpServerResponse.fromWeb(yield* go.usage.serve({ path: USAGE_PATH, method: request.method, authorization }, yield* Clock.currentTimeMillis))
     }
     if (!request.url.endsWith("/chat/completions")) return HttpServerResponse.text("not found", { status: 404 })
     const body = yield* request.text
     yield* Ref.update(bodies, (kept) => [...kept, body].slice(-KEPT_REQUESTS))
+    const flash = body.includes(`"model":"${GO_FLASH}"`)
+    const refusal = yield* Ref.modify(go.refusals, (asked) => Match.value(Arr.findFirstIndex(asked, (when) => flash && when(body))).pipe(
+      Match.tag("Some", ({ value }) => [true, Arr.remove(asked, value)] as const),
+      Match.orElse(() => [false, asked] as const),
+    ))
+    const at = yield* Clock.currentTimeMillis
+    if (flash) yield* Ref.update(go.turns, (kept) => [...kept, { at, status: Match.value(refusal).pipe(Match.when(true, () => 429), Match.orElse(() => 200)), body }].slice(-KEPT_REQUESTS))
+    if (refusal)
+      return yield* HttpServerResponse.json({ error: { message: "Rate limit exceeded", type: "rate_limit_error", code: "rate_limited" } }, { status: 429, headers: { "retry-after": "5" } })
     const count = yield* Ref.updateAndGet(served, (n) => n + 1)
     return HttpServerResponse.text(chatResponse(body, `scn${count}`).join(""), { contentType: "text/event-stream" })
   }).pipe(Effect.orDie)
@@ -329,7 +360,7 @@ export const portOf = (server: { readonly address: Parameters<typeof HttpServer.
 export const modelServer = Effect.gen(function* () {
   const served = yield* Ref.make(0)
   const bodies = yield* Ref.make<ReadonlyArray<string>>([])
-  const go = fakeGo()
+  const go: GoSide = { usage: fakeGo(), turns: yield* Ref.make<ReadonlyArray<GoTurn>>([]), refusals: yield* Ref.make<ReadonlyArray<(body: string) => boolean>>([]) }
   const services = yield* listener
   yield* HttpServer.serveEffect(model(served, bodies, go)).pipe(Effect.provideContext(services))
   const port = portOf(Context.get(services, HttpServer.HttpServer))
@@ -338,8 +369,12 @@ export const modelServer = Effect.gen(function* () {
     requests: Ref.get(bodies),
     go: {
       url: `http://127.0.0.1:${port}${USAGE_PATH}`,
-      set: (account: FakeGoAccount) => Effect.sync(() => { go.accounts.set(SYNTHETIC_KEY, account) }),
-      reads: Effect.sync(() => [...go.reads]),
+      set: (account: FakeGoAccount) => Effect.sync(() => { go.usage.accounts.set(SYNTHETIC_KEY, account) }),
+      reads: Effect.sync(() => [...go.usage.reads]),
+      mode: (mode: FakeGoMode) => Effect.sync(() => { go.usage.meter.mode = mode }),
+      unknown: Effect.sync(() => go.usage.unknown.length),
+      turns: Ref.get(go.turns),
+      refuseOnce: (when: (body: string) => boolean) => Ref.update(go.refusals, (asked) => [...asked, when]),
     },
   }
 })

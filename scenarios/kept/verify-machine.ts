@@ -11,7 +11,7 @@
 //   host's client loads on open (`REOPENED_PAGE`), the open one every message since the root began.
 // The lanes' work is committed by the scenario itself; each agent runs the scripted model, held working on a shell
 // that waits for the scenario's release file, then says its hand-back line.
-import { Array as Arr, Boolean as Bool, Clock, Effect, FileSystem, Match, Option, Schema } from "effect"
+import { Array as Arr, Boolean as Bool, Clock, Effect, FileSystem, Match, Option, Random, Schema } from "effect"
 import { batchUnitsOf, headMatches, laneNote, lanePathOf } from "../../mods/orchestrate/tools.ts"
 import { numberAt } from "../../mods/orchestrate/ledger-store.ts"
 import { decodeDockUnits, DOCK, type DockUnits, landsOf, recordOf, unavailableOf } from "../../decider/dock-record.ts"
@@ -341,6 +341,10 @@ export const verifyDock: Scenario = {
         notes.push(shown)
         yield* fs.writeFileString(progress, `${shown}\n`, { flag: "a" }).pipe(Effect.orDie)
         checks.push([seen.held && batchRows(lines).length === 0, `${label}: ${units.map((unit) => rowOf(lines, unit)).join(" | ")}; rows named for a batch: ${batchRows(lines).length}`])
+        // Every row of the frame, live and all, draws exactly three marks: no fourth (landing is no stage).
+        const marksOf = (row: string) => (row.match(/[●◆○]/gu) ?? []).length
+        const wrong = [...seen.value.live, ...seen.value.all].filter((row) => marksOf(row) !== 3)
+        checks.push([wrong.length === 0, `${label}: every row has three marks (${wrong.join(" / ") || "all three"})`])
       })
     const u = yield* lane(m, "u")
     // Round 1: implement, then verify with a changes verdict.
@@ -384,6 +388,9 @@ export const verifyDock: Scenario = {
     const pushed = yield* originMain(m)
     checks.push([pushed === b2.head, `land pushes exactly the batch's Head: (origin main ${pushed.slice(0, 10)}, Head: ${b2.head.slice(0, 10)}; ${landed.slice(0, 160)})`])
     yield* frame("after the cut land ends (all units)", ["u"], "landed", true)
+    // A landed unit hides from the live dock (only ctrl+o's all-units view shows it).
+    const liveAfter = (yield* dockOf(m)).live
+    checks.push([rowOf(liveAfter, "u") === "(no row)", `after landing u has no live row (live: ${liveAfter.join(" / ") || "(no rows)"})`])
     checks.push(yield* reopenedCheck(m, "after a cut land"))
     checks.push(yield* ledgerLanded(m, Option.getOrElse(Option.map(Option.fromUndefinedOr(b2.units.find((each) => each.unit === "u")), (each) => each.head), () => b2.head), pushed))
     // A batch of two units: both rows read verify while its verifier works, and no row is named for the batch.
@@ -936,5 +943,145 @@ export const ledgerLostOnce: Scenario = {
     })
     const lines = yield* said.pipe(Effect.ensuring(Effect.ignore(m.server.restart(knobs))))
     return outcomeOf([[lines.join(",") === "1,0,0,0,0", `five status calls of one root with the ledger missing say "Lost work: not read" once ([${lines.join(",")}])`]])
+  }),
+}
+
+
+// ── verify-1203p attacks on retention-ledger-protection (8d2b53ef) ──
+
+/**
+ * (a) Twenty times: a step starts (its start's call returns), the server is SIGKILLed 50–300 ms after the cell printed
+ * the step's id (before the child or root went idle), the tree is aged 40 days while it is down, and a cold start with
+ * the ledger binary MISSING and retention on runs ten passes: the step's root and child are never removed.
+ */
+export const retentionKillMissing: Scenario = {
+  name: "retention-kill-missing",
+  covers: ["mods/orchestrate/retention-index.ts", "mods/orchestrate/process/ledger-store.ts", "cmd/orchestrate/server.ts", "mods/memory/"],
+  always: false,
+  server: true,
+  skills: [ORCHESTRATE_SKILL],
+  limitMinutes: 20,
+  run: Effect.gen(function* () {
+    const m = yield* machineOf("killmissing")
+    const knobs = yield* m.server.knobs
+    const store = yield* storeOf(m.server.home)
+    const kept: Array<string> = []
+    const delays: Array<number> = []
+    const rounds = Effect.gen(function* () {
+      for (const n of Arr.range(1, 20)) {
+        const root = yield* session(m.server)
+        const spec = { agent: "implementor", model: "sim/sim-model", description: `implementor km${n} r1`, prompt: `verify: say implementor km${n} r1: ready`, background: true }
+        m.marks.n += 1
+        const mark = `KM${m.marks.n}`
+        const child = Option.getOrElse(yield* cell(m.server, root, printed(mark, `tools.subagent(${quote(spec)}).then((h) => h.sessionID)`), mark, 120_000), () => "")
+        const seen = yield* Clock.currentTimeMillis
+        const wait = yield* Random.nextIntBetween(50, 300)
+        yield* until(Clock.currentTimeMillis, (now) => now >= seen + wait, wait + 1_000)
+        yield* m.server.kill("KILL")
+        delays.push((yield* Clock.currentTimeMillis) - seen)
+        const before = yield* passCount(m)
+        const old = (yield* Clock.currentTimeMillis) - 40 * DAY_MS
+        yield* m.server.restart({ ...retentionOn(knobs), cold: true, ledger: "missing" }, Effect.asVoid(age(store, [root, child], old)))
+        const passed = yield* passesAfter(m, before, 10)
+        const there = yield* Effect.all([exists(m.server, root), exists(m.server, child)])
+        const whole = Match.value(child.startsWith("ses_") && there.every(Boolean)).pipe(Match.when(true, () => "kept"), Match.orElse(() => "LOST"))
+        const passes = Match.value(passed.held).pipe(Match.when(true, () => "10 passes"), Match.orElse(() => `passes ${passed.value - before}`))
+        kept.push(`${whole}(${passes})`)
+        yield* m.server.restart(knobs)
+      }
+    })
+    yield* rounds.pipe(Effect.ensuring(Effect.ignore(m.server.restart(knobs))))
+    return outcomeOf([
+      [kept.length === 20 && kept.every((k) => k.startsWith("kept(10")), `a step tree killed 50–300 ms after its start and passed over ten times with the ledger binary missing stayed every round: ${kept.join(" ")} (cell seen to kill: ${Math.min(...delays)}–${Math.max(...delays)} ms)`],
+    ])
+  }),
+}
+
+/**
+ * (b) The journal at its cap (10 000 kept writes seeded) with the store refusing writes, then 12 step starts arriving
+ * at once: no step start is dropped (none of their journal ids is marked dropped; each lands once the store takes
+ * writes), the drops are only seeds, and the root's status says the oldest kept writes are dropped past the cap.
+ */
+export const journalCapSteps: Scenario = {
+  name: "journal-cap-steps",
+  covers: ["mods/orchestrate/process/ledger-store.ts", "mods/orchestrate/process/ledger-journal.ts", "mods/orchestrate/ledger-notice.ts", "cmd/orchestrate/server.ts"],
+  always: false,
+  server: true,
+  skills: [ORCHESTRATE_SKILL],
+  limitMinutes: 8,
+  run: Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const m = yield* machineOf("journalsteps")
+    const knobs = yield* m.server.knobs
+    const checks: Array<readonly [boolean, string]> = []
+    const logLines = (pattern: RegExp) => Effect.map(m.server.logs, (text) => text.split("\n").filter((line) => pattern.test(line)))
+    const notesOut: Array<string> = []
+    const body = Effect.gen(function* () {
+      const seeds = 10_000
+      const journal = `${m.server.ledgerDir}/journal-steps.jsonl`
+      yield* Effect.orDie(fs.writeFileString(journal, `${Array.from({ length: seeds }, (_, n) => keptLine(`session:ses_cap_${n}:1:seed`, `ses_cap_${n}`, m.server.project)).join("\n")}\n`))
+      const countBefore = (yield* logLines(/kept ledger writes were dropped, the oldest past/)).length
+      yield* storeMode(m, 0o444)
+      yield* m.server.restart({ ...knobs, ledgerJournal: journal })
+      yield* startManyHeld(m, 12, releaseFile(m, "capsteps"))
+      const first = yield* orch(m, { action: "status" })
+      const text = yield* fs.readFileString(journal).pipe(Effect.orElseSucceed(() => ""))
+      const keptRows = text.split("\n").filter((line) => line.includes('"k":"kept"'))
+      const stepIds = new Set(keptRows.filter((line) => line.includes('"parent"') && line.includes('"unit"')).flatMap((line) => (/"id":"([^"]+)"/.exec(line) ?? []).slice(1)))
+      yield* storeMode(m, 0o644)
+      yield* release(m, "capsteps")
+      const counted = yield* until(logLines(/kept ledger writes were dropped, the oldest past/), (found) => found.length > countBefore, 120_000)
+      // The journal drains in order (seeds first): wait until each step start's id is landed or gone, at most 240 s.
+      const stepList = [...stepIds]
+      const drained = yield* until(fs.readFileString(journal).pipe(Effect.orElseSucceed(() => "")), (text) => stepList.every((id) => !text.includes(id) || text.includes(`"k":"landed","id":"${id}"}`)), 240_000)
+      const after = drained.value
+      const dropped = new Set([...after.matchAll(/"k":"landed","id":"([^"]+)","dropped":true/g)].flatMap((found) => found.slice(1)))
+      const stepDropped = [...stepIds].filter((id) => dropped.has(id))
+      const nonSeed = [...dropped].filter((id) => !id.includes("ses_cap_"))
+      const landed = new Set([...after.matchAll(/"k":"landed","id":"([^"]+)"(?!,"dropped")/g)].flatMap((found) => found.slice(1)))
+      const stepLanded = [...stepIds].filter((id) => landed.has(id) || !after.includes(id)).length
+      const total = counted.value.slice(countBefore).map((line) => /(\d+) kept ledger writes were dropped/.exec(line)?.[1] ?? "?")
+      checks.push([stepIds.size >= 12, `the 12 step starts were journaled while the store refused writes (${stepIds.size} step-start ids)`])
+      checks.push([stepDropped.length === 0 && nonSeed.length === 0, `no step start is dropped past the cap (step ids dropped: ${stepDropped.length}; dropped ids that are not seeds: ${nonSeed.length}; seeds dropped: ${dropped.size})`])
+      // Landing is not judged: the journal replays in order (seeds first, about 28 writes a second in verify-1203p's run), so 10 000 seeds take minutes.
+      const notes = [`note: step starts landed within 240 s of the store taking writes: ${stepLanded}/${stepIds.size}; journal lines landed: ${(after.match(/"k":"landed"/g) ?? []).length}`]
+      notesOut.push(...notes)
+      checks.push([counted.held && total.length === 1 && Number(total[0]) === dropped.size, `the log counts the drops once, exactly (${total.join(",")} vs ${dropped.size} marked)`])
+      checks.push([saidLedger(first, "dropped past the journal's cap") === 1, `the root's status says what was dropped: ${ledgerLines(first).slice(0, 300)}`])
+    })
+    yield* body.pipe(Effect.ensuring(Effect.ignore(storeMode(m, 0o644).pipe(Effect.andThen(m.server.restart(knobs))))))
+    return outcomeOf(checks, notesOut)
+  }),
+}
+
+/**
+ * Retention OFF, as it ships: an old (40 days) plain tree and an old step tree stay through 60 s of a server started
+ * with the shipped retention setting (no knob), and no retention pass line is logged.
+ */
+export const retentionOffNothing: Scenario = {
+  name: "retention-off-nothing",
+  covers: ["mods/memory/", "cmd/memory/"],
+  always: false,
+  server: true,
+  skills: [ORCHESTRATE_SKILL],
+  limitMinutes: 6,
+  run: Effect.gen(function* () {
+    const m = yield* machineOf("retoff")
+    const knobs = yield* m.server.knobs
+    const store = yield* storeOf(m.server.home)
+    const tree = yield* stepTree(m, "retoff")
+    const plainTree = yield* session(m.server)
+    yield* prompt(m.server, plainTree, "verify: say PLAIN_OFF_SAID")
+    yield* until(context(m.server, plainTree), (text) => text.includes("PLAIN_OFF_SAID"), 60_000)
+    const before = yield* passCount(m)
+    const old = (yield* Clock.currentTimeMillis) - 40 * DAY_MS
+    const { retention: _on, ...off } = knobs
+    yield* m.server.restart({ ...off, cold: true }, Effect.asVoid(age(store, [tree.root, tree.child, plainTree], old)))
+    const restarted = yield* Clock.currentTimeMillis
+    yield* until(Clock.currentTimeMillis, (now) => now >= restarted + 60_000, 61_000)
+    const there = yield* Effect.all([exists(m.server, tree.root), exists(m.server, tree.child), exists(m.server, plainTree)])
+    const passes = (yield* passCount(m)) - before
+    yield* m.server.restart(knobs)
+    return outcomeOf([[there.every(Boolean) && passes === 0, `retention off: after 60 s the old trees stay (step root, child, plain: ${there.join(", ")}) and no pass ran (${passes} pass lines)`]])
   }),
 }

@@ -15,7 +15,7 @@ const { seeded } = simulationRunner("cmd/pool/pool-go.sim.test.ts")
 const decode = Schema.decodeUnknownSync(Pace)
 /** A held send's state; none when the pool holds nothing for the session. */
 const decodeHeld = Schema.decodeUnknownSync(Schema.Struct({ state: Schema.optionalKey(Schema.String) }))
-const decodePlan = Schema.decodeUnknownSync(Schema.Struct({ text: Schema.String }))
+const decodePlan = Schema.decodeUnknownSync(Schema.Struct({ text: Schema.String, ok: Schema.optionalKey(Schema.Boolean) }))
 /** A value as JSON text, to look for the key in it. */
 const printed = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))
 /** When a held launch asks again; an admitted one never does. */
@@ -57,7 +57,9 @@ const goWorld = (seed: number) => Effect.gen(function* () {
   const parent = yield* world.session(DIRECTORY, { title: "orchestrator" })
   let launches = 0
   const launch = () => world.rpc(POOL, "reserveLaunch", { ...MODEL, model: MODEL.id, sessionID: parent, launchID: `launch-${(launches += 1)}` }).pipe(Effect.map(decode))
-  return { backend, world, launch, sent, refuse, parent }
+  /** A start's own pace, as orchestrate asks it before it reserves the launch: the model named, not a dispatch. */
+  const startPace = () => world.rpc(POOL, "pace", { providerID: MODEL.providerID, model: MODEL.id, sessionID: parent }).pipe(Effect.map(decode))
+  return { backend, world, launch, startPace, sent, refuse, parent }
 })
 
 seeded("a hundred launches at 99% of the rolling window all hold, then all go once it reopens, a second apart, on one read a minute", ({ seed, expect }) =>
@@ -91,6 +93,71 @@ seeded("a hundred launches at 99% of the rolling window all hold, then all go on
     // One read serves every ask: never two within a minute.
     expect(backend.reads.slice(1).every((at, i) => at - backend.reads[i] >= MINUTE)).toBe(true)
     expect(backend.reads.length).toBeLessThanOrEqual(2 + Math.ceil((world.now() - World.START) / MINUTE))
+  }))
+
+seeded("thirty starts their own pace holds at the rolling limit wake one by one at the reopening: each admitted once, never two within half a second", ({ seed, expect }) =>
+  Effect.gen(function* () {
+    const { backend, world, launch, startPace } = yield* goWorld(seed)
+    backend.accounts.set(KEY, {
+      rolling: { status: "rate-limited", percent: 100, resetsAt: World.START + 20 * MINUTE },
+      weekly: Go.meter(10, World.START + 4 * DAY), monthly: Go.meter(5, World.START + 25 * DAY),
+    })
+    let state = Math.max((seed * 2654435761) >>> 0, 1)
+    const random = () => {
+      state ^= state << 13
+      state ^= state >>> 17
+      state ^= state << 5
+      return (state >>> 0) / 4294967296
+    }
+    // Each start is held by its pace and latched until the time it was given; its latch wakes a little late or early.
+    const first = yield* Effect.forEach(Arr.range(0, 29), () => startPace(), { concurrency: 30 })
+    expect(first.every((pace) => !pace.ok)).toBe(true)
+    const reopen = World.START + 20 * MINUTE
+    backend.accounts.set(KEY, { rolling: Go.meter(0, reopen + 5 * HOUR), weekly: Go.meter(10, World.START + 4 * DAY), monthly: Go.meter(5, World.START + 25 * DAY) })
+    const jitter = () => Math.floor(random() * 400) - 100
+    let waiting = first.flatMap((pace, start) => Option.toArray(Option.map(retryOf(pace), (at) => ({ start, at: at + jitter() }))))
+    const admitted: Array<{ readonly start: number; readonly at: number }> = []
+    while (waiting.length > 0) {
+      const [next, ...rest] = waiting.toSorted((a, b) => a.at - b.at)
+      if (next.at > world.now()) yield* world.advance(next.at - world.now())
+      // As a latch opens: the start's pace first, then its launch.
+      const paced = yield* startPace()
+      const reserved = yield* Match.value(paced).pipe(Match.when({ ok: true }, () => launch()), Match.orElse((held) => Effect.succeed(held)))
+      for (const retryAt of Option.toArray(retryOf(reserved))) rest.push({ start: next.start, at: retryAt + jitter() })
+      if (reserved.ok) admitted.push({ start: next.start, at: world.now() })
+      waiting = rest
+      expect(world.now() - reopen).toBeLessThan(10 * MINUTE)
+    }
+    expect(admitted.map((each) => each.start).toSorted((a, b) => a - b)).toEqual(Arr.range(0, 29))
+    const gaps = admitted.slice(1).map((each, i) => each.at - admitted[i].at)
+    expect(gaps.every((gap) => gap >= LAUNCH_SPACING_MS / 2), `gaps ${gaps.join(",")}`).toBe(true)
+    expect(admitted.every((each) => each.at >= reopen - 100)).toBe(true)
+  }))
+
+seeded("an unreadable meter lets starts go on a reading under ten minutes old, then holds them until a good read, never erring", ({ seed, expect }) =>
+  Effect.gen(function* () {
+    const { backend, world, startPace, launch } = yield* goWorld(seed)
+    backend.accounts.set(KEY, { rolling: Go.meter(10, World.START + 5 * HOUR), weekly: Go.meter(10, World.START + 4 * DAY), monthly: Go.meter(5, World.START + 25 * DAY) })
+    /** A start as orchestrate makes it: its pace, then its launch when the pace admits it. */
+    const start = () => Effect.flatMap(startPace(), (paced) => Match.value(paced).pipe(Match.when({ ok: true }, () => launch()), Match.orElse((held) => Effect.succeed(held))))
+    expect((yield* start()).ok).toBe(true)
+    backend.meter.mode = "500"
+    yield* world.advance(5 * MINUTE)
+    expect((yield* start()).ok).toBe(true)
+    const readsAt5 = backend.reads.length
+    yield* world.advance(6 * MINUTE)
+    const held = yield* start()
+    expect(held.ok).toBe(false)
+    expect(backend.reads.length - readsAt5).toBeLessThanOrEqual(2)
+    // Held to the recheck, then held again while the meter still cannot be read.
+    const recheck = Option.getOrThrow(retryOf(held))
+    expect(recheck - world.now()).toBeLessThanOrEqual(2 * MINUTE)
+    yield* world.advance(recheck - world.now())
+    const still = yield* start()
+    expect(still.ok).toBe(false)
+    backend.meter.mode = "ok"
+    yield* world.advance(Option.getOrThrow(retryOf(still)) - world.now())
+    expect((yield* start()).ok).toBe(true)
   }))
 
 seeded("random readings, launches, refusals and clock moves: no launch while a window is limited or at its hold line, none woken early, nothing errors", ({ seed, expect }) =>
@@ -152,5 +219,28 @@ seeded("the pool's status, its push plan and its log show OpenCode Go's three me
     expect(plan.text).toContain("Pool opencode-go: 5h 99%")
     expect(plan.text).toContain("It has no resets to claim: a push lifts only its weekly spend-evenly line there")
     const alerts = yield* world.rpc(POOL, "alerts", {})
-    expect(printed([status, plan, alerts, world.logs()])).not.toContain(KEY)
+    // With no push active, its status names the pool with its meters, each with its reset.
+    const idle = decodePlan(yield* world.rpc(POOL, "push", { action: "status" }))
+    expect(idle.text).toContain("No push is active")
+    expect(idle.text).toMatch(/Pool opencode-go: 5h 99%[^·]*, reset .* · 7d 10%[^·]*, reset .* · 1mo 5%[^·]*, reset /u)
+    // Resets asked on OpenCode Go alone are refused with its no-resets sentence; a push without resets starts.
+    const goOnly = decodePlan(yield* world.rpc(POOL, "push", { action: "start", goal: "go resets", hours: 1, resets: 2, accounts: ["opencode-go"] }))
+    expect(goOnly).toMatchObject({ ok: false })
+    expect(goOnly.text).toContain("It has no resets to claim")
+    expect(goOnly.text).toContain("Nothing started")
+    const plain = decodePlan(yield* world.rpc(POOL, "push", { action: "start", goal: "go work", hours: 1 }))
+    expect(plain).toMatchObject({ ok: true })
+    expect(printed([status, plan, alerts, idle, goOnly, plain, world.logs()])).not.toContain(KEY)
+  }))
+
+seeded("a meter that cannot be read says so in the pool's status: the cause, the last good reading's age and the recheck", ({ seed, expect }) =>
+  Effect.gen(function* () {
+    const { backend, world, launch } = yield* goWorld(seed)
+    yield* launch()
+    backend.meter.mode = "junk"
+    yield* world.advance(2 * MINUTE)
+    yield* launch()
+    const status = printed(yield* world.rpc(POOL, "status", {}))
+    expect(status).toContain("meter cannot be read (the usage answer did not read): the last good reading, 2 min old, decides starts until it is 10 min old; rechecks ")
+    expect(status).not.toContain(KEY)
   }))
