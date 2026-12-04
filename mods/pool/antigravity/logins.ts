@@ -164,7 +164,11 @@ export const loginWidth = (input: {
     const width = widthOf(kept, line, startOf(rates, start), Option.some(PROVIDER))
     const said = Standing.match(kept, {
       // A hold that still admits is the provider's count while a start's worth is unknown (q341): say that, not "held".
-      Held: ({ way }) => width > 0 ? `${window} admits up to ${width} until a usage read gives a rate (${way})` : `${window} held: ${way}`,
+      Held: ({ way }) =>
+        Option.match(Option.liftPredicate(width, (admits) => admits > 0), {
+          onNone: () => `${window} held: ${way}`,
+          onSome: (admits) => `${window} admits up to ${admits} until a usage read gives a rate (${way})`,
+        }),
       Paced: ({ high }) => `${window} ${pct(high)} (line ${pct(line)})`,
     })
     return { width, said }
