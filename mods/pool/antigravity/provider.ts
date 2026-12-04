@@ -1,10 +1,11 @@
 // Antigravity as a pool provider: its data, its limit reader and its own start
-// gate, over the read authority each of the host's signed-in accounts has
-// (source.ts) as it is. Its usage is the authority's report (a read first, which
-// keeps its own floor); its gate is the authority's start gate; a pane's limit
-// line is its limit answer; its accounts are the authority's, with the sign-in
-// mark it keeps from the usages it reads. Nothing reads this Layer yet.
-import { Context, Effect, Layer, Match, Option, Ref, Stream } from "effect"
+// gate. Its accounts are the agy logins; a login's usage is its `agy usage
+// --json` (logins.ts), and an account given with no such read is read through
+// the older read authority's report (source.ts). Its gate is the source's start
+// gate; a pane's limit line is its limit answer; its accounts carry the sign-in
+// mark it keeps from the usages it reads. Nothing live reads this Layer yet: the
+// host gives it no account (cmd/pool/antigravity/host.ts `layerOf`).
+import { Clock, Context, Effect, Layer, Match, Option, Ref, Stream } from "effect"
 import type { HostReading, WireWhy } from "./report.ts"
 import type { UnreadCause } from "../quota.ts"
 import { spentLimit } from "../provider/adapt.ts"
@@ -28,6 +29,7 @@ import { PROVIDER as provider } from "./data.ts"
 import { resolveGroup } from "./fleet.ts"
 import { parseLimit } from "./limit.ts"
 import type { Window as GroupWindow } from "./quota.ts"
+import { LoginRead } from "./logins.ts"
 import type { Source } from "./source.ts"
 
 const FIVE_HOURS = rolling(300)
@@ -35,11 +37,16 @@ const WEEK = rolling(10_080)
 
 export { provider }
 
-/** One signed-in account of the host and the read authority over its sign-in. */
+/**
+ * One account of the host: an agy login, whose usage is its `agy usage --json`
+ * (`usage`, logins.ts), and the source whose start gate it is under. One with
+ * no `usage` is read through `source`'s report (the older read authority).
+ */
 export interface Signed {
   readonly account: AccountId
   readonly label?: string
   readonly source: Pick<Source, "read" | "report" | "gate">
+  readonly usage?: Effect.Effect<LoginRead>
 }
 
 /** The host's signed-in Antigravity accounts, and the readings other hosts' reports carried of them. */
@@ -165,6 +172,15 @@ export const layer = Layer.effect(
           return yield* Effect.fail(unread(account, "signed-out"))
         }
         yield* remember(account, Option.fromUndefinedOr(found.value.label))
+        const own = Option.fromUndefinedOr(found.value.usage)
+        if (Option.isSome(own)) {
+          const at = yield* Clock.currentTimeMillis
+          return yield* LoginRead.match(yield* own.value, {
+            Read: ({ windows }) => Effect.map(mark(account, false), () => usageOf({ at, host: "", windows })),
+            SignedOut: () => Effect.flatMap(mark(account, true), () => Effect.fail(unread(account, "signed-out"))),
+            NotRead: () => Effect.fail(unread(account, "unknown")),
+          })
+        }
         yield* found.value.source.read(false)
         const report = yield* found.value.source.report
         const reading = Option.fromUndefinedOr(report.reading)

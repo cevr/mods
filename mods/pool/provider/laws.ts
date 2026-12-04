@@ -501,6 +501,10 @@ export const STORED = {
     ["gpt-6-luna", [0.1, 0.125, 0.01, 0.5]],
     ["gpt-6-astra", [10, 12.5, 1, 50]],
     ["gpt-5.6-luna", [0.2, 0.25, 0.02, 1.2]],
+    ["gemini-4-neon", [2, 2, 0.2, 12]],
+    ["gemini-4-carbon", [2, 2, 0.2, 12]],
+    ["gemini-4-hydrogen", [2, 2, 0.2, 12]],
+    ["gemini-4-argon", [2, 2, 0.2, 12]],
   ],
   /** A model id, the family the limit tally (a stored key) names it by, and the row it weighs as. */
   models: [

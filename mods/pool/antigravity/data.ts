@@ -23,6 +23,21 @@ export const PROVIDER: Provider = {
   reports: true,
   signIn: { prefix: "agy" },
   admission: { placement: "client", gated: true },
+  // Its Gemini group's quota is "consumed proportionally to the cost of the tokens" (agy usage --json): the group is one
+  // family, `Gemini` (agy's Gemini 4 models; written with a capital so an older id such as `gemini-3-pro`, cut to
+  // `gemini`, weighs as no row, as the price table pins), priced by its models' rows. The rows are
+  // a prior only (their ratios; the scale is learned): Google's Gemini API ratios, input 1, cached input 0.1, output 6
+  // (a guess for agy's Gemini 4 models, which publish no price). agy reports three kinds; it stores no cache writes.
+  models: {
+    family: { pattern: "^(gemini)-4-", capital: true },
+    prices: {
+      "gemini-4-neon": [2, 2, 0.2, 12],
+      "gemini-4-carbon": [2, 2, 0.2, 12],
+      "gemini-4-hydrogen": [2, 2, 0.2, 12],
+      "gemini-4-argon": [2, 2, 0.2, 12],
+    },
+    kinds: ["input", "cacheRead", "output"],
+  },
 }
 
 /** The status method and the fleet report's field its hosts answer under: its id. */
@@ -41,7 +56,10 @@ export const PoolOption = Schema.Union([
     stateFile: Schema.optionalKey(Schema.String),
     /** `personal` (the daily host first, the default) or `business` (production first). */
     auth: Schema.optionalKey(Schema.Literals(["personal", "business"])),
-    /** Concurrent Gemini agent cap: default 16 per agent and 24 fleet total across hosts. */
+    /**
+     * Read and ignored (an owner's configuration that sets it stays valid; the status says so once): how many
+     * Gemini agents start is each agy login's width under its pace line (worth), never a count.
+     */
     geminiCap: Schema.optionalKey(
       Schema.Struct({
         perAgent: Schema.optionalKey(PositiveInt),

@@ -1,0 +1,115 @@
+// What an agy login admits now, from its `agy usage --json` readings and the
+// tokens it spent: one start at a time under its pace line while a start's
+// worth is unknown, as many as fit once the rows tell it, none when held.
+import { describe, expect, test } from "bun:test"
+import { it } from "effect-bun-test"
+import { Effect, Option, Ref } from "effect"
+import { AccountId, type Spend, type Tokens } from "../provider/domain.ts"
+import { PROVIDER } from "./data.ts"
+import { afterRead, GEMINI_FAMILY, LoginRead, type LoginSeen, loginWidth, READ_EVERY_MS, readings, windowsOf } from "./logins.ts"
+
+const MINUTE = 60_000
+const HOUR = 60 * MINUTE
+const DAY = 24 * HOUR
+const T0 = Date.parse("2026-12-02T12:00:00Z")
+/** Mid-week: the even line stands near 62% of the week. */
+const WEEK_RESET = T0 + 3.5 * DAY
+/** The tokens of one turn of the fake agy (scenarios/fake-agy.ts): 2000 in, 1500 cached, 100 out and 40 thought. */
+const TURN: Tokens = { input: 2000, cacheWrite: 0, cacheRead: 1500, output: 140 }
+const SESSION = { [GEMINI_FAMILY]: { input: TURN.input * 10, cacheWrite: 0, cacheRead: TURN.cacheRead * 10, output: TURN.output * 10 } }
+
+const fresh = (label = "main"): LoginSeen => ({ label, history: [], last: Option.none(), failedSince: Option.none() })
+const readAt = (seen: LoginSeen, at: number, used7: number, used5: number) =>
+  afterRead(seen, at, LoginRead.cases.Read.make({ windows: [
+    { group: "gemini", label: "Gemini Models", span: "7d", used: used7 / 100, resetAt: WEEK_RESET },
+    { group: "gemini", label: "Gemini Models", span: "5h", used: used5 / 100, resetAt: at + 4 * HOUR },
+  ] }))
+
+/** `turns` completed turns, one per read, each moving the week `per7` and the five hours `per5` points; the login after them. */
+const afterTurns = (turns: number, per7: number, per5: number) => {
+  let seen = readAt(fresh(), T0, 30, 10)
+  const spends: Array<Spend> = []
+  for (let n = 1; n <= turns; n++) {
+    const at = T0 + n * READ_EVERY_MS
+    spends.push({ id: `turn-${n}`, provider: PROVIDER.id, account: AccountId.make("main"), family: GEMINI_FAMILY, at: at - MINUTE, tokens: TURN })
+    seen = readAt(seen, at, 30 + n * per7, 10 + n * per5)
+  }
+  return { seen, spends, now: T0 + turns * READ_EVERY_MS }
+}
+
+describe("agy usage --json as the pool's group windows", () => {
+  test("agy's groups are the pool's: Gemini Models is gemini, Claude and GPT models claude-gpt, weekly is 7d", () => {
+    expect(windowsOf([
+      { group: "Gemini Models", span: "weekly", used: 0.03, resetAt: T0 },
+      { group: "Gemini Models", span: "5h", used: 0.08 },
+      { group: "Claude and GPT models", span: "weekly", used: 1, resetAt: T0 },
+    ])).toEqual([
+      { group: "gemini", label: "Gemini Models", span: "7d", used: 0.03, resetAt: T0 },
+      { group: "gemini", label: "Gemini Models", span: "5h", used: 0.08 },
+      { group: "claude-gpt", label: "Claude and GPT models", span: "7d", used: 1, resetAt: T0 },
+    ])
+  })
+})
+
+describe("what an agy login admits", () => {
+  test("never read: none, and it says the next read is the way out", () => {
+    const width = loginWidth({ seen: fresh(), spends: [], start: {}, now: T0 })
+    expect(width.width).toBe(0)
+    expect(width.text).toContain("its usage was never read")
+  })
+
+  test("signed out: none, and it names the sign-in", () => {
+    const width = loginWidth({ seen: afterRead(fresh(), T0, LoginRead.cases.SignedOut.make({})), spends: [], start: {}, now: T0 })
+    expect(width).toEqual({ label: "main", width: 0, text: "main needs a sign-in: bun cmd/pool/signin.ts agy:main" })
+  })
+
+  test("read, under its line, a start's worth unknown: one at a time", () => {
+    expect(loginWidth({ seen: readAt(fresh(), T0, 30, 10), spends: [], start: {}, now: T0 }).width).toBe(1)
+  })
+
+  test("over its weekly line: none", () => {
+    expect(loginWidth({ seen: readAt(fresh(), T0, 70, 10), spends: [], start: SESSION, now: T0 }).width).toBe(0)
+  })
+
+  test("a reading older than its window allows, with no failed read since: held stale, none", () => {
+    expect(loginWidth({ seen: readAt(fresh(), T0, 30, 10), spends: [], start: {}, now: T0 + 2 * HOUR }).width).toBe(0)
+  })
+
+  test("q339: a login whose last read failed keeps sending on its last reading, however old", () => {
+    const failed = afterRead(readAt(fresh(), T0, 30, 10), T0 + MINUTE, LoginRead.cases.NotRead.make({ why: "fetch failed" }))
+    for (const age of [40 * MINUTE, 2 * HOUR, 3 * DAY - 4 * HOUR]) {
+      const width = loginWidth({ seen: failed, spends: [], start: {}, now: T0 + age })
+      expect(width.width).toBe(1)
+      expect(width.text).toContain("its last read failed: on its last reading")
+    }
+  })
+
+  test("the turns it spent tell what a start is worth: it widens to what fits under the line", () => {
+    // A fake-agy turn worth 0.05 points of the week and 0.4 of the five hours; a start is ten turns.
+    const widths = [0, 1, 2, 10].map((turns) => {
+      const after = afterTurns(turns, 0.05, 0.4)
+      return loginWidth({ ...after, start: SESSION }).width
+    })
+    expect(widths).toEqual([1, 1, 22, 21])
+    // A turn ten times dearer: the five hours bind, at four starts.
+    const dear = afterTurns(3, 0.2, 2)
+    expect(loginWidth({ ...dear, start: SESSION }).width).toBe(4)
+  })
+
+  test("with no start's tokens known, the turns move where it stands but it stays one at a time", () => {
+    expect(loginWidth({ ...afterTurns(10, 0.05, 0.4), start: {} }).width).toBe(1)
+  })
+
+  it.effect("the readings read each login at most once each READ_EVERY_MS and drop a login that is gone", () =>
+    Effect.gen(function* () {
+      const reads = yield* Ref.make<ReadonlyArray<string>>([])
+      const labels = yield* Ref.make<ReadonlyArray<string>>(["a", "b"])
+      const kept = yield* readings({ labels: Ref.get(labels), read: (label) => Effect.as(Ref.update(reads, (all) => [...all, label]), LoginRead.cases.NotRead.make({ why: "test" })) })
+      yield* kept.refresh
+      yield* kept.refresh
+      expect(yield* Ref.get(reads)).toEqual(["a", "b"])
+      yield* Ref.set(labels, ["b"])
+      yield* kept.refresh
+      expect((yield* kept.seen).map((each) => each.label)).toEqual(["b"])
+    }))
+})

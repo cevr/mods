@@ -5,10 +5,11 @@
 import { describe, expect, test } from "bun:test"
 import { it } from "effect-bun-test"
 import { Clock, Effect, Layer, Option, Queue, Schema, Stream } from "effect"
-import { AccountId, Answer, windowOfKey } from "../provider/domain.ts"
+import { AccountId, Answer, familyOf, kindsOf, priceOf, rolling, windowOfKey } from "../provider/domain.ts"
 import { gateLaws, type GateProbe, providerLaws, type ProbeWindow, reportLaws, type ReportProbe, signInLaws, T0 } from "../provider/laws.ts"
 import { type PeerReport, PoolProvider } from "../provider/service.ts"
 import { GateDecision } from "./gate.ts"
+import { LoginRead } from "./logins.ts"
 import * as Antigravity from "./provider.ts"
 import { type AntigravityReport, type HostReading, peerReport, Span as GroupSpan, WireWhy } from "./report.ts"
 import { Answer as GroupAnswer } from "./state.ts"
@@ -157,5 +158,37 @@ describe("the Antigravity provider's pane limit line", () => {
   test("is the account's when the model names no group, and none for an ordinary answer", () => {
     expect(Antigravity.limitOf(Answer.Line({ text: "quota exceeded", model: Option.some("law-model") }), T0)).toEqual(Option.some({ kind: "usage-limit", scope: "account" }))
     expect(Antigravity.limitOf(Answer.Line({ text: "Working on it", model: Option.some("gemini-3-pro") }), T0)).toEqual(Option.none())
+  })
+})
+
+describe("the Antigravity provider's usage is each agy login's agy usage --json", () => {
+  const A = AccountId.make("law-login-a")
+  const answers: Array<LoginRead> = []
+  const source: Antigravity.Signed["source"] = {
+    read: () => Effect.die("the read authority is not read for a login"),
+    report: Effect.die("the read authority is not read for a login"),
+    gate: () => Effect.succeed(admitted),
+  }
+  const layer = Antigravity.layer.pipe(
+    Layer.provide(Layer.succeed(Antigravity.Sources, Antigravity.Sources.of({ signedIn: Effect.succeed([{ account: A, source, usage: Effect.sync(() => answers.shift() ?? LoginRead.cases.NotRead.make({ why: "none" })) }]), carried: Stream.empty }))),
+  )
+  it.effect.layer(layer)("a read is its windows; a home with no sign-in is marked; no reading is unread", () =>
+    PoolProvider.use((provider) =>
+      Effect.gen(function* () {
+        answers.push(LoginRead.cases.Read.make({ windows: [{ group: "gemini", label: "Gemini Models", span: "7d", used: 0.25, resetAt: T0 + 1000 }] }))
+        const usage = yield* provider.usage(A)
+        expect(usage.windows).toEqual([{ span: rolling(10_080), model: "gemini", used: 0.25, resetsAt: T0 + 1000 }])
+        answers.push(LoginRead.cases.SignedOut.make({}))
+        expect((yield* Effect.flip(provider.usage(A))).cause).toBe("signed-out")
+        expect((yield* provider.accounts(true)).map((account) => account.signIn === true)).toEqual([true])
+        answers.push(LoginRead.cases.NotRead.make({ why: "fetch failed" }))
+        expect((yield* Effect.flip(provider.usage(A))).cause).toBe("unknown")
+      })))
+
+  test("its data weighs agy's Gemini models as one family, three kinds, priced by their rows", () => {
+    expect(familyOf([Antigravity.provider], "gemini-4-neon-high")).toBe("Gemini")
+    expect(familyOf([Antigravity.provider], "gemini-3-pro")).toBe("gemini-3-pro")
+    expect(kindsOf(Antigravity.provider)).toEqual(["input", "cacheRead", "output"])
+    expect(priceOf([Antigravity.provider], "gemini-4-carbon")).toEqual(Option.some([2, 2, 0.2, 12]))
   })
 })

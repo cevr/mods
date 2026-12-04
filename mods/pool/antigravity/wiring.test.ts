@@ -19,6 +19,7 @@ const RESET = Date.parse("2026-11-25T03:00:00Z")
 const present: Source = {
   lines: Effect.succeed(ROWS),
   report: Effect.succeed({ host: "mac", at: RESET - 60_000, readableSignIn: true, limits: [] }),
+  widths: Effect.succeed([]),
   open: (target) =>
     Effect.succeed(
       Match.value(Option.contains(target, "claude-opus-4-6")).pipe(
@@ -52,6 +53,7 @@ const present: Source = {
 const dying: Source = {
   lines: Effect.die(new TypeError("lines threw")),
   report: Effect.die(new TypeError("report threw")),
+  widths: Effect.die(new TypeError("widths threw")),
   open: () => Effect.die(new TypeError("open threw")),
   record: () => Effect.die(new TypeError("record threw")),
   clear: () => Effect.die(new TypeError("clear threw")),

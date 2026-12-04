@@ -1,0 +1,220 @@
+// Antigravity's usage, as each agy login reads it: `agy usage --json` in the
+// login's home (the host side runs it: cmd/pool/antigravity/host.ts), the one
+// source the pane gate, the agy workers' start and the status's width rows
+// read. What a login admits now is its width (provider/worth.ts `widthOf`):
+// where its Gemini windows stand (the last reading plus what the tokens since
+// are worth) under the pace line, over what one start is worth. No count is
+// written anywhere: while a start's worth is unknown a login admits one start
+// at a time under its line, which is what the first rows are learned from.
+//
+// The readings are kept here, in memory, per login: at most one read of a
+// login each READ_EVERY_MS. A reading holds the windows agy showed and no
+// token. A login whose last read failed keeps its last reading at any age
+// (the owner's rule q339: Worth never holds it).
+import { Array as Arr, Clock, Effect, Option, Order, Ref, Schema } from "effect"
+import { AccountId, familyOf, keyOf, rolling, type Span, type Spend, type Tokens, USAGE_RETAIN_MS, type UsageRecord, type WindowKey, windowOfKey } from "../provider/domain.ts"
+import { intervalsOf, learn, pointsOf, priorOf, ratesOf, standing, Standing, startOf, widthOf } from "../provider/worth.ts"
+import { lineOf } from "../weekly-pace.ts"
+import { PROVIDER } from "./data.ts"
+import { resolveGroup } from "./fleet.ts"
+import { GEMINI } from "./quota.ts"
+import { Window } from "./report.ts"
+import { READ_EVERY_MS } from "./state.ts"
+
+export { READ_EVERY_MS }
+
+const PROVIDERS = [PROVIDER]
+
+/** The family agy's Gemini models are counted under (data.ts), the family the Gemini group's windows count. */
+export const GEMINI_FAMILY = familyOf(PROVIDERS, "gemini-4-neon")
+
+/** The Gemini group's windows, as the provider's data keys them: they decide a start. */
+export const GEMINI_WINDOWS: ReadonlyArray<WindowKey> = [keyOf(rolling(300), Option.some(GEMINI)), keyOf(rolling(10_080), Option.some(GEMINI))]
+
+/** One read of a login's `agy usage --json`: its windows, a home with no sign-in, or no reading (why). */
+export const LoginRead = Schema.TaggedUnion({
+  Read: { windows: Schema.Array(Window) },
+  SignedOut: {},
+  NotRead: { why: Schema.String },
+})
+export type LoginRead = typeof LoginRead.Type
+
+/** One window as `agy usage --json` says it (the agent's reader, mods/acp-agent/logins.ts `readUsage`): agy's group name, `weekly` or `5h`. */
+export interface AgyWindow {
+  readonly group: string
+  readonly span: "weekly" | "5h"
+  readonly used: number
+  readonly resetAt?: number
+}
+
+const AGY_SPAN = { weekly: "7d", "5h": "5h" } as const
+
+/** agy's windows as the pool's group windows: "Gemini Models" is `gemini`, "Claude and GPT models" `claude-gpt`; a group the pool does not know is left out. */
+export const windowsOf = (windows: ReadonlyArray<AgyWindow>): ReadonlyArray<Window> =>
+  windows.flatMap((window) =>
+    Option.toArray(
+      Option.map(resolveGroup(window.group), (group): Window => ({
+        group,
+        label: window.group,
+        span: AGY_SPAN[window.span],
+        used: window.used,
+        ...Option.match(Option.fromUndefinedOr(window.resetAt), { onNone: () => ({}), onSome: (resetAt) => ({ resetAt }) }),
+      })),
+    ),
+  )
+
+/** The agy logins as the host reaches them: their labels, and one read of a login's usage. */
+export interface AgyLogins {
+  readonly labels: Effect.Effect<ReadonlyArray<string>>
+  readonly read: (label: string) => Effect.Effect<LoginRead>
+}
+
+/** What is known of one login: its readings as usage records (kept 35 days), its last read, and since when its reads fail. */
+export interface LoginSeen {
+  readonly label: string
+  readonly history: ReadonlyArray<UsageRecord>
+  readonly last: Option.Option<{ readonly at: number; readonly read: LoginRead }>
+  /** Its last read failed after it had read: since then. */
+  readonly failedSince: Option.Option<number>
+}
+
+const SPAN_KEY: Readonly<Record<Window["span"], Option.Option<Span>>> = { "5h": Option.some(rolling(300)), "7d": Option.some(rolling(10_080)), quota: Option.none() }
+
+/** A read's windows as the usage records Worth reads: one per group and span, at the read's time. */
+export const recordsOf = (label: string, at: number, windows: ReadonlyArray<Window>): ReadonlyArray<UsageRecord> =>
+  windows.flatMap((window) =>
+    Option.toArray(
+      Option.map(SPAN_KEY[window.span], (span): UsageRecord => ({
+        provider: PROVIDER.id,
+        account: AccountId.make(label),
+        window: keyOf(span, Option.some(window.group)),
+        reading: { used: Math.max(window.used, 0), ...Option.match(Option.fromUndefinedOr(window.resetAt), { onNone: () => ({}), onSome: (resetsAt) => ({ resetsAt }) }) },
+        at,
+      })),
+    ),
+  )
+
+/** A login after one read at `at`. */
+export const afterRead = (seen: LoginSeen, at: number, read: LoginRead): LoginSeen => {
+  const kept = (history: ReadonlyArray<UsageRecord>) => history.filter((record) => record.at >= at - USAGE_RETAIN_MS)
+  return LoginRead.match(read, {
+    Read: ({ windows }) => ({ ...seen, history: kept([...seen.history, ...recordsOf(seen.label, at, windows)]), last: Option.some({ at, read }), failedSince: Option.none() }),
+    SignedOut: () => ({ ...seen, last: Option.some({ at, read }), failedSince: Option.none() }),
+    NotRead: () => ({
+      ...seen,
+      last: Option.some({ at, read }),
+      failedSince: Option.orElse(seen.failedSince, () => Option.liftPredicate(at, () => seen.history.length > 0)),
+    }),
+  })
+}
+
+/** What one login admits now, and the words the gate and the status say of it. */
+export interface LoginWidth {
+  readonly label: string
+  readonly width: number
+  readonly text: string
+}
+
+/** The pace line of a window, in points: the even weekly line for the week, the whole window for the five hours. */
+const lineAt = (window: WindowKey, last: Option.Option<UsageRecord>, now: number): number => {
+  const weekly = Option.exists(windowOfKey(window), (found) => found.span._tag === "Rolling" && found.span.minutes === 10_080)
+  const resetsAt = Option.flatMap(last, (record) => Option.fromUndefinedOr(record.reading.resetsAt))
+  return Option.match(Option.filter(resetsAt, () => weekly), { onNone: () => 100, onSome: (at) => lineOf(at, now) * 100 })
+}
+
+const pct = (points: number) => `${Math.round(points)}%`
+
+/**
+ * What one login admits now (`widthOf` over each Gemini window, the least of
+ * them), from its readings, the tokens it spent (`spends`: any login's, any
+ * family; those of other logins and families are left out), and what one start
+ * spends by family (`start`; none known: one at a time under the line).
+ */
+export const loginWidth = (input: {
+  readonly seen: LoginSeen
+  readonly spends: ReadonlyArray<Spend>
+  readonly start: Readonly<Record<string, Tokens>>
+  readonly now: number
+}): LoginWidth => {
+  const { seen, now } = input
+  const named = (width: number, text: string): LoginWidth => ({ label: seen.label, width, text: `${seen.label} ${text}` })
+  if (Option.exists(seen.last, (last) => last.read._tag === "SignedOut")) return named(0, `needs a sign-in: bun cmd/pool/signin.ts agy:${seen.label}`)
+  const account = AccountId.make(seen.label)
+  const spends = input.spends.filter((spend) => spend.account === account && spend.family === GEMINI_FAMILY)
+  // The one place the Gemini group's windows are mapped to the family they count (spec question 1: the generic
+  // Worth layer matches a window's model to a family by name, `gemini` against `Gemini`); drop it once it counts these.
+  const start = Object.fromEntries(Object.entries(input.start).filter(([family]) => family === GEMINI_FAMILY))
+  const windows = GEMINI_WINDOWS.map((window) => {
+    const readings = seen.history.filter((record) => record.window === window).toSorted((a, b) => a.at - b.at)
+    const last = Arr.last(readings)
+    const learned = learn(intervalsOf(readings, spends), (family) => priorOf(PROVIDERS, family))
+    const rates = ratesOf(PROVIDERS, PROVIDER, window, learned, [GEMINI_FAMILY])
+    const span = Option.getOrElse(Option.map(windowOfKey(window), (found) => found.span), () => rolling(300))
+    const stood = standing({ span, metered: true, last, spends, rates, now })
+    // q339: a login whose last read failed keeps sending on its last reading, however old: never held as stale.
+    const kept = Option.getOrElse(
+      Option.map(
+        Option.filter(Option.some(stood), (held) => Option.isSome(seen.failedSince) && held._tag === "Held" && held.why === "stale"),
+        (held) => {
+          const floor = Option.getOrElse(Option.orElse(Standing.match(held, { Held: ({ low }) => Option.fromUndefinedOr(low), Paced: () => Option.none<number>() }), () => Option.map(last, pointsOf)), () => 0)
+          return Standing.cases.Paced.make({ used: floor, low: floor, high: floor, age: 0, tokens: 0, regime: "measured" })
+        },
+      ),
+      () => stood,
+    )
+    const line = lineAt(window, last, now)
+    const width = widthOf(kept, line, startOf(rates, start))
+    const said = Standing.match(kept, {
+      Held: ({ way }) => `${window} held: ${way}`,
+      Paced: ({ high }) => `${window} ${pct(high)} (line ${pct(line)})`,
+    })
+    return { width, said }
+  })
+  const width = Math.min(...windows.map((each) => each.width))
+  const failing = Option.match(seen.failedSince, { onNone: () => "", onSome: () => "; its last read failed: on its last reading" })
+  return named(width, `${width}: ${windows.map((each) => each.said).join(", ")}${failing}`)
+}
+
+/** What the gate's width is of: the logins as known now, their kept spends since a time, and what one start spends by family (none known: `{}`). */
+export interface LoginsView {
+  readonly seen: Effect.Effect<ReadonlyArray<LoginSeen>>
+  readonly spends: (since: number) => Effect.Effect<ReadonlyArray<Spend>>
+  readonly start: Effect.Effect<Readonly<Record<string, Tokens>>>
+}
+
+/** What each login admits at `now`; none without a view (no login is read here). */
+export const widthsOf = (view: Option.Option<LoginsView>, now: number): Effect.Effect<ReadonlyArray<LoginWidth>> =>
+  Option.match(view, {
+    onNone: () => Effect.succeed([]),
+    onSome: (logins) =>
+      Effect.gen(function* () {
+        const [seen, spends, start] = yield* Effect.all([logins.seen, logins.spends(now - USAGE_RETAIN_MS), logins.start])
+        return Arr.sort(seen, Order.mapInput(Order.String, (each: LoginSeen) => each.label)).map((each) => loginWidth({ seen: each, spends, start, now }))
+      }),
+  })
+
+/** The logins' readings, kept in memory: `refresh` reads each login due a read (one at a time); `seen` is what is known now. */
+export const readings = (logins: AgyLogins) =>
+  Effect.gen(function* () {
+    const known = yield* Ref.make<ReadonlyMap<string, LoginSeen & { readonly attemptAt: number }>>(new Map())
+    const refresh = Effect.gen(function* () {
+      const labels = yield* logins.labels
+      yield* Ref.update(known, (prior) => new Map([...prior].filter(([label]) => labels.includes(label))))
+      for (const label of labels) {
+        const now = yield* Clock.currentTimeMillis
+        const prior = Option.fromUndefinedOr((yield* Ref.get(known)).get(label))
+        if (Option.exists(prior, (seen) => now - seen.attemptAt < READ_EVERY_MS)) continue
+        const read = yield* logins.read(label)
+        const base: LoginSeen = Option.getOrElse(prior, () => ({ label, history: [], last: Option.none(), failedSince: Option.none() }))
+        yield* Ref.update(known, (map) => new Map([...map, [label, { ...afterRead(base, now, read), attemptAt: now }]]))
+      }
+    })
+    const seen: Effect.Effect<ReadonlyArray<LoginSeen>> = Effect.map(Ref.get(known), (map) => [...map.values()])
+    // One refresh at a time, started by whoever asks while none runs: what is known now is answered at once.
+    const running = yield* Ref.make(false)
+    const kick = Effect.flatMap(Ref.getAndSet(running, true), (already) =>
+      Effect.when(Effect.asVoid(Effect.forkDetach(Effect.ensuring(refresh, Ref.set(running, false)))), Effect.succeed(!already)),
+    )
+    return { refresh, seen, kick }
+  })
+export type Readings = Effect.Success<ReturnType<typeof readings>>

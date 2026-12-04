@@ -7,11 +7,16 @@
 // The option `antigravity`: Antigravity's quota (`@dotfiles/opencode-pool/antigravity/live`),
 // `false` turns it off; default on, with the managed profile and the state
 // file beside the pool's other state.
-import { Effect, Layer, Option, Schema, Stream, type FileSystem, type Path, type Scope } from "effect"
+import { Context, Effect, Layer, Match, Option, Schema, Stream, type FileSystem, type Path, type Scope } from "effect"
+import { ChildProcessSpawner } from "effect/process"
 import { FetchHttpClient } from "effect/http"
 import { OPTION_FIELDS } from "@dotfiles/opencode-pool/provider/catalog"
 import { ACP_AGENT, Accounts as AcpAgentAccounts, Lines as AcpAgentLines } from "@dotfiles/opencode-acp-agent/rpc"
+import * as FilesystemLogins from "@dotfiles/opencode-acp-agent/filesystem/logins"
+import * as ProcessCli from "@dotfiles/opencode-acp-agent/process/cli"
+import { AgyCli, LoginHomes, type UsageRead } from "@dotfiles/opencode-acp-agent/service"
 import * as AgyLive from "@dotfiles/opencode-pool/antigravity/live"
+import * as AgyLogins from "@dotfiles/opencode-pool/antigravity/logins"
 import * as AgyProvider from "@dotfiles/opencode-pool/antigravity/provider"
 import * as AgyReport from "@dotfiles/opencode-pool/antigravity/report"
 import type * as AgySource from "@dotfiles/opencode-pool/antigravity/source"
@@ -30,12 +35,82 @@ import { flags, signIn } from "./signin.ts"
 export type AntigravityRoot<R = never> = (option: AgyLive.PoolOption, fleet?: AgySource.FleetContext) => Effect.Effect<Option.Option<AgySource.Source>, never, Scope.Scope | R>
 export const NO_ANTIGRAVITY: AntigravityRoot = () => Effect.succeed(Option.none())
 
-/** What the live Antigravity root needs of the host: its files and paths, as the fork's plugin host provides them. */
+/**
+ * What the live Antigravity root needs of the host: its files and paths, as the fork's plugin host provides them.
+ * Its processes (agy usage --json) are read when the host gives them (the fork's plugin host does): where it gives
+ * none, no agy login is read here, and a Gemini start is held saying so.
+ */
 export type AntigravityHost = FileSystem.FileSystem | Path.Path
 
-/** The live root: one authority per state file in the process (`AgyLive.poolSource`), Google over fetch. */
+/** One `agy usage --json` answer as the pool's login read. */
+const loginReadOf = (read: UsageRead): AgyLogins.LoginRead =>
+  Match.valueTags(read, {
+    Read: ({ windows }) => AgyLogins.LoginRead.cases.Read.make({ windows: AgyLogins.windowsOf(windows) }),
+    SignedOut: () => AgyLogins.LoginRead.cases.SignedOut.make({}),
+    NotRead: ({ why }) => AgyLogins.LoginRead.cases.NotRead.make({ why }),
+    Unavailable: ({ why }) => AgyLogins.LoginRead.cases.NotRead.make({ why }),
+  })
+
+/**
+ * The agy logins of this host (the agent's homes under `parent`) as the pool reads them: `agy usage --json` run
+ * by `command` in each login's home (the agent's own reader, mods/acp-agent/process/cli.ts). Nothing reads a token.
+ */
+export const agyLogins = (parent: string, command: ReadonlyArray<string>, spawner: ChildProcessSpawner.ChildProcessSpawner["Service"]) =>
+  Effect.gen(function* () {
+    const services = yield* Layer.build(
+      Layer.merge(FilesystemLogins.layer(parent), ProcessCli.layer(command).pipe(Layer.provide(Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner)))),
+    )
+    const homes = Context.get(services, LoginHomes)
+    const cli = Context.get(services, AgyCli)
+    return {
+      labels: homes.labels.pipe(Effect.orElseSucceed((): ReadonlyArray<string> => [])),
+      read: (label: string) => Effect.map(cli.usage(homes.home(label)), loginReadOf),
+    } satisfies AgyLogins.AgyLogins
+  })
+
+/**
+ * The logins' readings as the gate's width is of: what is known now (asking starts a read of each login due one),
+ * no spends kept for agy yet (the agent's turns are recorded by row W5), and no start's tokens known: so each
+ * login admits one start at a time under its pace line.
+ */
+export const loginsView = (kept: AgyLogins.Readings): AgyLogins.LoginsView => ({
+  seen: Effect.andThen(kept.kick, kept.seen),
+  spends: () => Effect.succeed([]),
+  start: Effect.succeed({}),
+})
+
+const LOGINS = Symbol.for("dotfiles.opencode-pool.antigravity.logins.v1")
+const readingsByParent: { [key: symbol]: Map<string, AgyLogins.Readings> } = globalThis
+readingsByParent[LOGINS] ??= new Map()
+
+/** The agy logins' readings for `option`: one per logins folder in the process; none when the option is off or the host gives no processes. */
+const viewOf = (option: AgyLive.PoolOption) =>
+  Effect.gen(function* () {
+    if (option === false) return Option.none<AgyLogins.LoginsView>()
+    const parent = yield* FilesystemLogins.defaultParent
+    const known = Option.getOrElse(Option.fromUndefinedOr(readingsByParent[LOGINS]), () => new Map<string, AgyLogins.Readings>())
+    const kept = yield* Option.match(Option.fromUndefinedOr(known.get(parent)), {
+      onSome: (found) => Effect.succeed(Option.some(found)),
+      onNone: () =>
+        Effect.flatMap(Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner), (spawner) =>
+          Option.match(spawner, {
+            onNone: () => Effect.succeed(Option.none<AgyLogins.Readings>()),
+            onSome: (given) =>
+              agyLogins(parent, ["agy"], given).pipe(
+                Effect.flatMap(AgyLogins.readings),
+                Effect.tap((made) => Effect.sync(() => void known.set(parent, made))),
+                Effect.map(Option.some),
+              ),
+          }),
+        ),
+    })
+    readingsByParent[LOGINS] = known
+    return Option.map(kept, loginsView)
+  })
+
+/** The live root: one authority per state file in the process (`AgyLive.poolSource`), Google over fetch, and the agy logins' readings, one per logins folder in the process. */
 export const liveAntigravity: AntigravityRoot<AntigravityHost> = (option, fleet) =>
-  AgyLive.poolSource(option, fleet).pipe(Effect.provide(FetchHttpClient.layer))
+  Effect.flatMap(viewOf(option), (view) => AgyLive.poolSource(option, fleet, Option.getOrUndefined(view))).pipe(Effect.provide(FetchHttpClient.layer))
 
 const decodeAgyRpc = Schema.decodeUnknownOption(AgyWiring.RpcInput)
 const decodeAgyLines = Schema.decodeUnknownOption(AcpAgentLines)

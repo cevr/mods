@@ -15,7 +15,7 @@
 // until a new consent. Nothing here runs on its own: building it does no I/O.
 // Every failure in it, typed or a defect, is contained at its methods: it
 // answers a typed unknown and never fails its caller.
-import { Cause, Clock, Effect, Match, Option, Predicate, Random, Redacted, Ref, Result, Schema, Semaphore } from "effect"
+import { Array as Arr, Cause, Clock, Effect, Match, Option, Predicate, Random, Redacted, Ref, Result, Schema, Semaphore } from "effect"
 import { formatNotificationTime } from "@dotfiles/decider/notification-time"
 import { HttpClient } from "effect/http"
 import {
@@ -34,7 +34,8 @@ import {
   resolveGroup,
   WireWhy,
 } from "./fleet.ts"
-import { checkStartGate, DEFAULT_GEMINI_CAP, GateDecision, type GateQuery, type GeminiCap, geminiStartProvider, type PeerBusy } from "./gate.ts"
+import { checkStartGate, GateDecision, type GateQuery, geminiStartProvider, type PeerBusy } from "./gate.ts"
+import { type LoginsView, type LoginWidth, widthsOf } from "./logins.ts"
 import { type PaneLimit, parsePaneLimits, validateRecordAt } from "./limit.ts"
 import { type Access, type AuthMethod, accessOf, EXPIRY_MARGIN_MS, endpointOrder, type Endpoints, ReadFailed, readQuota } from "./reader.ts"
 import { fromFiles, fromKeychain, Lookup, type Places, SignIn as SignInSchema, type SignIn } from "./signin.ts"
@@ -85,8 +86,10 @@ export interface Options {
   readonly host?: string
   /** Optional fleet context: enables cross-host merge, single reading host and fleet Gemini concurrency cap. */
   readonly fleet?: FleetContext
-  /** Concurrent Gemini agent cap: default 16 per agent and 24 fleet total across hosts. */
-  readonly geminiCap?: GeminiCap
+  /** The agy logins' readings (agy usage --json), spends and a start's tokens: what the gate's width is of; none: no login is read here. */
+  readonly logins?: LoginsView
+  /** The owner's option keys read and ignored, said once in the rows. */
+  readonly ignored?: ReadonlyArray<string>
 }
 
 /** A group's answer at a time, for the tool and RPC: always carries OpenStatus with finite time when not now. */
@@ -122,6 +125,8 @@ export interface Source {
   readonly read: (consent: boolean) => Effect.Effect<ReadAnswer>
   /** This host's own Antigravity report (never carries a token or peer data), for the fleet Report. */
   readonly report: Effect.Effect<AntigravityReport>
+  /** What each agy login admits now (logins.ts `loginWidth`): the gate's width, and what an agy worker's start asks. */
+  readonly widths?: Effect.Effect<ReadonlyArray<LoginWidth>>
   /** Start gate before starting or resuming an agy pane/worker; with `recordStart`, records a Gemini pane busy when admitted. */
   readonly gate: (query: GateQuery & { readonly recordStart?: boolean }) => Effect.Effect<GateDecision>
   /** Refresh a running Gemini pane's live busy entry so long-running panes (> 60m) never drop out of the concurrency count. */
@@ -377,16 +382,36 @@ export const make = Effect.fn("Antigravity.make")(function* (options: Options) {
       }),
     ).pipe(Effect.catchCause((cause) => Effect.succeed({ note: `Not read: ${reasonOf(cause)}.`, lines: unknownLines(cause) })))
 
-  const geminiCap = Option.getOrElse(Option.fromUndefinedOr(options.geminiCap), () => DEFAULT_GEMINI_CAP)
+  const widths: Effect.Effect<ReadonlyArray<LoginWidth>> = Effect.flatMap(now, (at) => widthsOf(Option.fromUndefinedOr(options.logins), at))
+
+  /**
+   * The merged record the gate reads: the pane limits of every host, and no Google reading (this host's or a
+   * peer's): the logins' `agy usage --json` readings decide, through their width.
+   */
+  const gateView = Effect.gen(function* () {
+    const state = yield* options.store.load
+    const at = yield* now
+    const view = yield* fleetView
+    const { reading: _reading, failure: _failure, attempt: _attempt, ...unread } = state
+    const own = fromLocalState(view.host, unread, at, false)
+    const peers = Object.fromEntries(Object.entries(view.peers).map(([host, record]) => [host, withoutReading(record)]))
+    const hasPeers = view.peerNames.length > 0 || Object.keys(peers).length > 0
+    const merged: MergedRecord = Match.value(hasPeers).pipe(
+      Match.when(true, () => mergeFleet(own, peers, view.peerNames, at)),
+      Match.orElse(() => fromReport(own, at)),
+    )
+    return { merged, at, view }
+  })
 
   const gate = (query: GateQuery & { readonly recordStart?: boolean }): Effect.Effect<GateDecision> =>
-    mergedView.pipe(
-      Effect.flatMap(({ merged, at, view }) => {
+    gateView.pipe(
+      Effect.flatMap(({ merged, at, view }) => Effect.map(widths, (logins) => ({ merged, at, view, logins }))),
+      Effect.flatMap(({ merged, at, view, logins }) => {
         const decision = checkStartGate({
           merged,
           ownBusy: view.ownBusy,
           peerBusy: view.peerBusy,
-          cap: geminiCap,
+          logins,
           now: at,
           query,
         })
@@ -422,8 +447,9 @@ export const make = Effect.fn("Antigravity.make")(function* (options: Options) {
     )
 
   return {
-    lines,
+    lines: Effect.map(Effect.all([lines, widths]), ([rows, logins]) => [...rows, ...loginRows(logins, Option.fromUndefinedOr(options.logins), Option.getOrElse(Option.fromUndefinedOr(options.ignored), () => []))]),
     report,
+    widths,
     gate,
     open: (groupOrModel) =>
       mergedView.pipe(
@@ -503,3 +529,32 @@ export const make = Effect.fn("Antigravity.make")(function* (options: Options) {
     read,
   } satisfies Source
 })
+
+const decodeFields = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Unknown))
+/** The parts of a host's Antigravity report that say what Google read: none of them reaches the gate. */
+const READ_PARTS: ReadonlySet<string> = new Set(["reading", "failure", "attempt"])
+
+/** A peer's record without what Google read: only its pane limits and busy set reach the gate. */
+const withoutReading = (record: PeerRecord): PeerRecord =>
+  Option.getOrElse(
+    Option.flatMap(Option.fromUndefinedOr(record.report), (report) =>
+      Option.map(decodeFields(report.antigravity), (fields) => ({
+        ...record,
+        report: { ...report, antigravity: Object.fromEntries(Object.entries(fields).filter(([key]) => !READ_PARTS.has(key))) },
+      })),
+    ),
+    () => record,
+  )
+
+/** The rows the logins add to the status: what each admits now, and the option keys read and ignored. */
+export const loginRows = (logins: ReadonlyArray<LoginWidth>, view: Option.Option<LoginsView>, ignored: ReadonlyArray<string>): ReadonlyArray<string> => [
+  ...Option.match(view, {
+    onNone: () => [],
+    onSome: () =>
+      Arr.match(logins, {
+        onEmpty: () => ["antigravity · width: no agy login read yet (bun cmd/pool/signin.ts agy:<label> adds one)"],
+        onNonEmpty: (some) => [`antigravity · width ${some.reduce((sum, login) => sum + login.width, 0)} (agy usage --json, under the pace line): ${some.map((login) => login.text).join("; ")}`],
+      }),
+  }),
+  ...ignored.map((key) => `antigravity · option ${key} is ignored: how many Gemini agents start is each agy login's width under its pace line, not a count`),
+]

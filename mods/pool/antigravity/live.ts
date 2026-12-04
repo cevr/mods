@@ -11,7 +11,7 @@ import { readableStreamToText, spawn } from "bun"
 import { Clock, Effect, FileSystem, Match, Option, Path, Random, Redacted, Schedule, Schema } from "effect"
 import * as TuiDirs from "@dotfiles/decider/tui-dirs"
 import { PoolOption } from "./data.ts"
-import { DEFAULT_GEMINI_CAP, type GeminiCap } from "./gate.ts"
+import type { LoginsView } from "./logins.ts"
 import { envFileText, type ManagedProfile, signInLine, type UserLink } from "./profile.ts"
 import { type AuthMethod, GOOGLE, userAgent } from "./reader.ts"
 import { KeychainRead, type Places } from "./signin.ts"
@@ -314,7 +314,10 @@ export interface LiveConfig {
   readonly stateFile: string
   readonly auth: AuthMethod
   readonly fleet?: FleetContext
-  readonly geminiCap?: GeminiCap
+  /** The agy logins the gate's width is of (none: no login is read here). */
+  readonly logins?: LoginsView
+  /** The owner's option keys read and ignored. */
+  readonly ignored?: ReadonlyArray<string>
 }
 
 export { PoolOption }
@@ -339,7 +342,8 @@ export const liveSource = Effect.fn("Antigravity.liveSource")(function* (config:
     endpoints: GOOGLE,
     agent: Effect.map(host, (kind) => userAgent(kind.platform, kind.arch)),
     ...Option.match(Option.fromUndefinedOr(config.fleet), { onNone: () => ({}), onSome: (fleet) => ({ fleet }) }),
-    ...Option.match(Option.fromUndefinedOr(config.geminiCap), { onNone: () => ({}), onSome: (geminiCap) => ({ geminiCap }) }),
+    ...Option.match(Option.fromUndefinedOr(config.logins), { onNone: () => ({}), onSome: (logins) => ({ logins }) }),
+    ...Option.match(Option.fromUndefinedOr(config.ignored), { onNone: () => ({}), onSome: (ignored) => ({ ignored }) }),
   })
 })
 
@@ -354,21 +358,19 @@ registry[KEY] ??= new Map()
  * tui-dirs): one per state file in the process, whatever builds it; none when
  * the option is `false`. It does no I/O and starts nothing.
  */
-export const poolSource = Effect.fn("Antigravity.poolSource")(function* (option: PoolOption, fleet?: FleetContext) {
+export const poolSource = Effect.fn("Antigravity.poolSource")(function* (option: PoolOption, fleet?: FleetContext, logins?: LoginsView) {
   if (option === false) return Option.none<Source>()
   const stateFile = Option.getOrElse(Option.fromUndefinedOr(option.stateFile), defaultStateFile)
   const authorities = Option.getOrElse(Option.fromUndefinedOr(registry[KEY]), () => new Map<string, Source>())
   const existing = Option.fromUndefinedOr(authorities.get(stateFile))
   if (Option.isSome(existing)) return existing
-  const cap: GeminiCap = {
-    perAgent: Option.getOrElse(Option.flatMap(Option.fromUndefinedOr(option.geminiCap), (c) => Option.fromUndefinedOr(c.perAgent)), () => DEFAULT_GEMINI_CAP.perAgent),
-    fleet: Option.getOrElse(Option.flatMap(Option.fromUndefinedOr(option.geminiCap), (c) => Option.fromUndefinedOr(c.fleet)), () => DEFAULT_GEMINI_CAP.fleet),
-  }
   const source = yield* liveSource({
     profile: Option.getOrElse(Option.fromUndefinedOr(option.profile), () => defaultProfile(TuiDirs.dirs().state)),
     stateFile,
     auth: Option.getOrElse(Option.fromUndefinedOr(option.auth), (): AuthMethod => "personal"),
-    geminiCap: cap,
+    // `geminiCap` still decodes (the owner's configuration stays valid) and decides nothing: the status says so once.
+    ignored: Option.match(Option.fromUndefinedOr(option.geminiCap), { onNone: () => [], onSome: () => ["geminiCap"] }),
+    ...Option.match(Option.fromUndefinedOr(logins), { onNone: () => ({}), onSome: (view) => ({ logins: view }) }),
     ...Option.match(Option.fromUndefinedOr(fleet), { onNone: () => ({}), onSome: (ctx) => ({ fleet: ctx }) }),
   })
   authorities.set(stateFile, source)

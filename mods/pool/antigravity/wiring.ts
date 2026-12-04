@@ -4,12 +4,15 @@
 // every one of them is contained: whatever the Antigravity code does (a typed
 // failure, a defect, a rejected promise in a double or the real thing), the
 // pool's answer still comes, with a typed "unknown: <reason>" row in place of
-// the rows. Nothing here runs at plugin start.
+// the rows. Nothing here runs at plugin start. An agy worker's start reads
+// the logins' widths (`LoginWidth`) from the gate's answer.
 import { Array as Arr, Clock, Data, Effect, Match, Option, Schema } from "effect"
 import { type AntigravityReport, OpenStatus } from "./fleet.ts"
 import { GateDecision, gateText } from "./gate.ts"
+import type { LoginWidth } from "./logins.ts"
 import { type RecordRefusal, validateRecordAt } from "./limit.ts"
 import { type GroupAnswer, reasonOf, type Source } from "./source.ts"
+export type { LoginWidth } from "./logins.ts"
 import { openDecisionText } from "./text.ts"
 import { ANTIGRAVITY_DESCRIPTION, AntigravityToolInput, answer } from "./tool.ts"
 
@@ -74,12 +77,14 @@ export interface RpcGateAnswer {
   readonly allowed: boolean
   readonly group: string
   readonly measured?: boolean
-  readonly why?: "limited" | "gemini-cap-fleet" | "gemini-cap-agent"
+  readonly why?: Extract<GateDecision, { readonly _tag: "Held" }>["why"]
   readonly retryAt?: number
   readonly reason?: string
   readonly geminiFleetCount: number
   readonly geminiAgentCount: number
   readonly text: string
+  /** What each agy login admits now (its width under its pace line), when this host reads agy logins: what an agy worker's start asks of the pool. */
+  readonly logins?: ReadonlyArray<LoginWidth>
 }
 
 const rpcGroupOf = (entry: GroupAnswer): RpcGroupOpen =>
@@ -179,7 +184,9 @@ export const wire = (agy: Availability, workers: Effect.Effect<ReadonlyArray<str
             ...Option.match(Option.fromUndefinedOr(parsed.resume), { onNone: () => ({}), onSome: (resume) => ({ resume }) }),
             ...Option.match(Option.fromUndefinedOr(parsed.recordStart), { onNone: () => ({}), onSome: (recordStart) => ({ recordStart }) }),
           })
-          return { gate: rpcGateOf(decision), lines: yield* source.lines }
+          const logins = yield* Option.getOrElse(Option.fromUndefinedOr(source.widths), () => Effect.succeed<ReadonlyArray<LoginWidth>>([]))
+          const answer = rpcGateOf(decision)
+          return { gate: Arr.match(logins, { onEmpty: () => answer, onNonEmpty: (some) => ({ ...answer, logins: some }) }), lines: yield* source.lines }
         }),
       Off: () =>
         Effect.succeed({
