@@ -69,6 +69,16 @@ describe("Rex over its tool", () => {
   )
 
   effectTest(
+    "reads a split's answer printed over several lines (Rex 1.0's tool, run on bite-cristian-hel 2026-12-04) as one JSON value",
+    Effect.gen(function* () {
+      const rex = yield* Rex
+      expect(yield* rex.split({ session: "block:1", beside: "block:1", label: "leaf", command: ["leaf", "open", "/w/a.md"], cwd: "/w" })).toBe("block:new")
+      expect(yield* called).toEqual(["split -s block:1 -b block:1 --split=right --ratio=40 --label=leaf --focus=false -c /w --json -- leaf open /w/a.md"])
+    }).pipe(Effect.provide(fake("pretty"))),
+    hangGuard("in-memory"),
+  )
+
+  effectTest(
     "with no tool anywhere, each call fails saying where it looked",
     Effect.gen(function* () {
       const rex = yield* Rex

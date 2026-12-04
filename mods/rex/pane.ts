@@ -25,6 +25,17 @@ const present = (env: Environment, name: string): Option.Option<string> => Optio
 /** The pane `env` names, when it names both its session and its block. */
 export const paneOf = (env: Environment): Option.Option<Pane> => Option.all({ session: present(env, "REX_SESSION"), block: present(env, "REX_BLOCK") })
 
+/**
+ * How the pane `env` names is told to Rex's tool (`-s <session> -b <block>`),
+ * when it names its block: the session when Rex gave one, else the block's own
+ * full id, which Rex 1.0 takes wherever a session is named (it uses the session
+ * that holds the block) and which is all Rex 1.0 gives a terminal. It is not a
+ * session's identity: two blocks of one session give two values. `paneOf`
+ * stays as it is because rex-show's spool is keyed by the real session.
+ */
+export const targetOf = (env: Environment): Option.Option<Pane> =>
+  Option.map(present(env, "REX_BLOCK"), (block) => ({ session: Option.getOrElse(present(env, "REX_SESSION"), () => block), block }))
+
 /** The names in `env` that name a pane, to take out of an environment that belongs to no pane. */
 export const paneVariablesIn = (env: Environment): ReadonlyArray<string> => PANE_VARIABLES.filter((name) => Record.has(env, name))
 
