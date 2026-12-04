@@ -17,43 +17,41 @@
  * assistant message), which the cache mod reads to name a step the pool moved.
  *
  * Options (all optional; an absent one takes its default, a malformed one stops the plugin):
- * - `providers`: provider id to integration id, default `{ anthropic: "anthropic" }`.
- *   Only `anthropic` has an auth plugin that signs and confirms a placement.
- *   Other keys track the host's OAuth login; they cannot switch its credential.
+ * - `providers`: provider id to integration id, default the catalog's default integration to itself.
+ *   Only a provider whose data places its requests in the pool (`admission.placement`) has an auth
+ *   plugin that signs and confirms a placement. Other keys track the host's OAuth login; they cannot
+ *   switch its credential.
  * - `sweepMinutes`: how often to read each login's usage; 0 turns it off. Default 10.
  * - `cacheLifeMs`: how long a session's prompt cache lives on the login it last
  *   used, in ms: the provider's cache lifetime (`settings.cache.ttl`). While it
- *   lives the session stays on that login unless the login is held. Default 5 minutes, Anthropic's default; `bun run daily` sets it from
- *   the lifetime it gives Claude. A request whose agent sets its own lifetime
+ *   lives the session stays on that login unless the login is held. Default 5 minutes, the default provider's default; `bun run daily` sets it from
+ *   the lifetime it gives that provider. A request whose agent sets its own lifetime
  *   (`request.settings.cacheTTL`, read through `ctx.agent.get`) keeps the
  *   session there for that lifetime instead, until the session comes back
  *   after that lifetime but within this one: its requests from that one on ask for
  *   this lifetime (`CACHE_TTL_HEADER`, which the auth plugin writes on the
  *   request's cache breakpoints) while each follows the last within it.
  * - `sources`: other stores whose logins join a pool beside OpenCode's own, read
- *   in place, never copied. Default none. `[{ kind: "store", dir: "~/.local/share/opencode-prime/pool-auth" }]`
- *   adds the Claude accounts signed in to that login store (`@dotfiles/opencode-pool/anthropic/store/store`) to the
- *   `anthropic` pool as `store:<label>`; the pool refreshes their tokens under
- *   the store's lock and the auth plugin takes them from it (`registerCredentialSource`).
- *   `tokenURL` points a source's refresh elsewhere, for tests. The `anthropic`
- *   provider is then available without a login of OpenCode's own, as a
- *   configured provider is (unless the config disables it).
+ *   in place, never copied. Default none. Each is a login store of the provider
+ *   whose host side has them (hosts.ts, its `stores`): its accounts join that
+ *   provider's pool as `store:<label>`, the pool refreshes their tokens under
+ *   the store's lock and the auth plugin takes them from it. `tokenURL` points a
+ *   source's refresh elsewhere, for tests. That provider is then available
+ *   without a login of OpenCode's own, as a configured provider is (unless the
+ *   config disables it).
  * - `refreshOutageMinutes`: how long every refresh from a source must fail
  *   (a 429, a 5xx, no answer) before the `alerts` method names it as an
  *   outage. Default 10.
  *
  * - `paced`: providers whose active login the pool admits at the final send hook, provider
- *   id to integration id, default none. `{ openai: "openai" }` paces OpenAI's
- *   agents on the ChatGPT account's Codex quota, as the provider measures it
- *   across every place the account is used (`@dotfiles/opencode-pool/chatgpt/usage`):
- *   the usage endpoint Codex CLI's /status reads, and the `x-codex-*` headers
- *   and `codex.rate_limits` frames on its responses. A paced pool that is not
- *   also placed reads its quota there, not from an auth plugin's RPC.
- *   `usageURL` points it elsewhere, for tests. `{ "opencode-go": "opencode-go" }` paces
- *   OpenCode Go's agents on its key's own limits (`@dotfiles/opencode-pool/go/usage`):
- *   its usage endpoint's `rolling`, `weekly` and `monthly` meters as the `5h`,
- *   `7d` and `1mo` windows; its logins are the integration's API keys, and it
- *   holds no resets. `usageURLs` points one pool's usage read elsewhere, for tests.
+ *   id to integration id, default none. A paced pool that is not also placed
+ *   reads its quota from its provider's own meter (its host side's `meter`,
+ *   cmd/pool/<id>/host.ts says what it reads), not from an auth plugin's RPC,
+ *   and the readings its responses' headers and frames carry.
+ *   `usageURL` points the meter that takes it elsewhere and `usageURLs` one
+ *   pool's usage read, for tests.
+ * - A provider's own options stand under its id, each decoded by its host side
+ *   (`options`; its host.ts says what they are): a malformed one stops the plugin.
  * - `fleet`: this host among the owner's others. `host` names it in its
  *   reports (default the machine's host name); `peers` are the other hosts,
  *   each `{ name, ssh }` with `ssh` the destination (`bite-workbox`,
@@ -75,14 +73,15 @@
  *   a reading taken less than 5 minutes after a claim it sent or was told of.
  * - `resets`: work the accounts' rate-limit resets (`@dotfiles/opencode-pool/resets`).
  *   Default true. The owner approved every reset in hand ahead of time: the
- *   pool spends them on its own, Claude's and Codex's alike, and never asks
+ *   pool spends them on its own, every provider's alike, and never asks
  *   (`@dotfiles/opencode-pool/claim-rule`): first a reset about to expire
  *   unused (one expiring within a day goes on exhaustion or at its six-hour
  *   last call), then an exhausted account with running/held work, provided the
- *   reset frees it. Anthropic preserves the weekly cadence; Codex waits for
- *   weekly exhaustion, then redeems promptly and restarts the weekly cadence.
+ *   reset frees it. A policy that keeps the deadline preserves the weekly cadence;
+ *   one that restarts it waits for weekly exhaustion, then redeems promptly and
+ *   restarts the weekly cadence.
  *   Every claim waits 30 minutes from its natural reset. Fresh stock schedules
- *   existing Anthropic quota faster, without bypassing a hard limit. Refunds
+ *   existing quota faster, without bypassing a hard limit. Refunds
  *   rebase the line only after a successful claim's fresh observed recovery.
  *   A later claim in the same cadence needs a fresh credit-count generation.
  *   The owner is notified once in the latest waiting session's tray.
@@ -135,8 +134,7 @@
  */
 import { hostname } from "node:os"
 import { Agent, Integration, Plugin, Tool } from "@opencode/plugin/effect"
-import { Array as Arr, Cause, Clock, Context, DateTime, Deferred, Duration, Effect, Exit, type FileSystem, Layer, Match, Option, type Path, Queue, Result, Schedule, Schema, type Scope, Stream } from "effect"
-import { FetchHttpClient } from "effect/http"
+import { Array as Arr, Cause, Clock, Context, DateTime, Deferred, Duration, Effect, Exit, Layer, Match, Option, Queue, Record as Rec, Result, Schedule, Schema, Stream } from "effect"
 import { type AccountsHeld, heldMessage, PoolId } from "@dotfiles/opencode-pool/account-pool"
 import * as HoldWake from "@dotfiles/opencode-pool/hold-wake"
 import { type HoldReason, type Pace, RequestHeld, requestHeldMessage, storeHeld, nextRetryAt } from "@dotfiles/opencode-pool/pace"
@@ -144,22 +142,13 @@ import { deferRoute, HeldSend, refuseSend, type SendHold, sendHoldMessage, signI
 import { HANDOFF_HEADER, HOLD_STORE_RETRY_MS, Handoff, HandoffInput, sentPlacementOf } from "@dotfiles/opencode-pool/handoff"
 import { CACHE_LIFE_MS, ttlMs, ttlOf } from "@dotfiles/opencode-pool/accounts"
 import { OUTAGE_AFTER_MS } from "@dotfiles/opencode-pool/alerts"
-import { ACP_AGENT, Accounts as AcpAgentAccounts, Lines as AcpAgentLines } from "@dotfiles/opencode-acp-agent/rpc"
-import * as AgyLive from "@dotfiles/opencode-pool/antigravity/live"
-import type * as AgySource from "@dotfiles/opencode-pool/antigravity/source"
-import * as AgyReport from "@dotfiles/opencode-pool/antigravity/report"
-import * as AgyProvider from "@dotfiles/opencode-pool/antigravity/provider"
-import * as AgyWiring from "@dotfiles/opencode-pool/antigravity/wiring"
-import * as ChatGPT from "@dotfiles/opencode-pool/chatgpt/usage"
-import * as Go from "@dotfiles/opencode-pool/go/usage"
-import { DEFAULTS } from "@dotfiles/opencode-pool/provider/catalog"
-import { layer as providersLayer, loginMethodOf, pacedProviderOf, signInOf, PROVIDERS, providerOf as registryProviderOf } from "@dotfiles/opencode-pool/provider/registry"
+import { DEFAULTS, REPORT_METHODS } from "@dotfiles/opencode-pool/provider/catalog"
+import { layerOf as providersOf, loginMethodOf, pacedProviderOf, signInOf, PROVIDERS, providerOf as registryProviderOf } from "@dotfiles/opencode-pool/provider/registry"
 import { toUsage } from "@dotfiles/opencode-pool/provider/adapt"
 import { AccountId, type Provider, type ProviderId, recordsOf, type ResetKey } from "@dotfiles/opencode-pool/provider/domain"
 import { UsageStore } from "@dotfiles/opencode-pool/provider/service"
 import * as UsageStoreLive from "@dotfiles/opencode-pool/opencode/usage-store"
 import type { RefusedTokens, Source as UsageSource } from "@dotfiles/opencode-pool/provider/source"
-import { StoreSource, type StoreSourceOptions, registerCredentialSource } from "@dotfiles/opencode-pool/anthropic/store/store"
 import * as Model from "@dotfiles/opencode-pool/model"
 import * as FleetStoreLive from "@dotfiles/opencode-pool/opencode/fleet"
 import * as LedgerLive from "@dotfiles/opencode-pool/opencode/ledger"
@@ -172,8 +161,7 @@ import { PUSH_DESCRIPTION, PushRequest, PushToolInput } from "@dotfiles/opencode
 import * as QuotaLive from "@dotfiles/opencode-pool/opencode/quota"
 import * as ResetsStoreLive from "@dotfiles/opencode-pool/opencode/resets"
 import * as Records from "@dotfiles/opencode-pool/opencode/records"
-import { quotaProtocol, type QuotaReading, rateLimitHeaderNames } from "@dotfiles/opencode-pool/quota"
-import { refusalScope } from "@dotfiles/opencode-pool/anthropic/limit"
+import { quotaProtocol, type QuotaReading, rateLimitHeaderNames, type RefusalScope } from "@dotfiles/opencode-pool/quota"
 import { ResetProvider } from "@dotfiles/opencode-pool/resets"
 import { LeaseMessage } from "@dotfiles/opencode-pool/lease"
 import type { Tokens } from "@dotfiles/opencode-pool/limits"
@@ -182,6 +170,8 @@ import { FleetStore, type Ledger, type Limits, type Logins, type Owner, type Pee
 import * as PeersLive from "@dotfiles/opencode-pool/ssh/peers"
 import { LaunchRequest, LoginsQuery, type MoveAnswer, POOL_STATUS, SessionQuery, StartedQuery } from "@dotfiles/opencode-pool/status"
 import { QUESTIONS } from "@dotfiles/opencode-questions/question"
+import type { Fleet, Meter, Started, Stores } from "./host.ts"
+import { HOSTS, NO_ROOT, registerCredentialSource, type Root, type RootHost, liveRoot, StoreSource, type StoreReach } from "./hosts.ts"
 import { STATUS } from "@dotfiles/opencode-status/status"
 
 export { POOL_STATUS } from "@dotfiles/opencode-pool/status"
@@ -238,7 +228,7 @@ const FleetOption = Schema.Struct({
 
 export const Options = Schema.Struct({
   providers: Schema.Record(Schema.String, PoolId).pipe(
-    withDefault<Readonly<Record<string, PoolId>>>({ anthropic: PoolId.make("anthropic") }),
+    withDefault<Readonly<Record<string, PoolId>>>({ [DEFAULTS.integration]: PoolId.make(DEFAULTS.integration) }),
   ),
   sweepMinutes: Schema.Finite.pipe(withDefault(10)),
   cacheLifeMs: Schema.Finite.check(Schema.isGreaterThan(0)).pipe(withDefault(CACHE_LIFE_MS)),
@@ -253,12 +243,14 @@ export const Options = Schema.Struct({
   ),
   limitsFile: Schema.optional(Schema.String),
   unitCost: Schema.optional(Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 1 }))),
-  antigravity: AgyLive.PoolOption.pipe(withDefault<AgyLive.PoolOption>({})),
 })
 export type Options = typeof Options.Type
 
+/** Each provider's own options, under its id, as its host side decodes them (its `options`). */
+const hostOptions = () => Schema.Struct(Object.fromEntries(SIDES.options))
+
 const SEND_HOLD_PREFIX = "held-send/"
-/** A refusal's body as Anthropic writes it, read for its error type alone. */
+/** A refusal's body as the provider's error envelope writes it, read for its error type alone. */
 const readErrorType = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ error: Schema.Struct({ type: Schema.String }) })))
 const SEND_HOLD_RETENTION_MS = 24 * 60 * 60 * 1000
 const sendHoldKey = (sessionID: string) => `${SEND_HOLD_PREFIX}${sessionID}`
@@ -373,40 +365,32 @@ const pacedPools = (options: Options): ReadonlyArray<PoolId> => {
   return [...new Set(Object.values(options.paced))].filter((pool) => !placed.has(pool))
 }
 
-/**
- * A ChatGPT login of the pool's integration, as its access token and account,
- * refreshed by the host when it is about to expire. Another kind of login, or
- * one the integration does not list, is none.
- */
-const chatgptLogin = (ctx: Plugin.Context, pool: PoolId) => (credentialID: string) =>
-  ctx.integration.get({ integrationID: Integration.ID.make(pool) }).pipe(
-    Effect.flatMap((integration) => {
-      const connection = integration.data.connections.find((found) => found.type === "credential" && found.id === credentialID)
-      return connection === undefined ? Effect.succeed(undefined) : ctx.integration.connection.resolve(connection)
-    }),
-    Effect.map((credential): ChatGPT.Login | undefined => {
-      if (credential?.type !== "oauth") return undefined
-      const accountID = credential.metadata?.["accountID"]
-      return { access: credential.access, ...(typeof accountID === "string" ? { accountID } : {}) }
-    }),
-  )
-
-/** An OpenCode Go key of the pool's integration; another kind of login, or one the integration does not list, is none. */
-const goLogin = (ctx: Plugin.Context, pool: PoolId) => (credentialID: string) =>
-  ctx.integration.get({ integrationID: Integration.ID.make(pool) }).pipe(
-    Effect.map((integration) => Arr.findFirst(integration.data.connections, (found) => found.type === "credential" && found.id === credentialID)),
-    Effect.flatMap(Option.match({
-      onNone: () => Effect.succeedNone,
-      onSome: (connection) => ctx.integration.connection.resolve(connection).pipe(Effect.map(Option.fromNullishOr)),
-    })),
-    Effect.map(Option.flatMap((credential) =>
-      Match.value(credential).pipe(Match.when({ type: "key" }, (key) => Option.some<Go.Login>({ key: key.key })), Match.orElse(() => Option.none<Go.Login>())))),
-  )
-
 /** A paced login's refused token as the host's storage keeps it, for every copy: its digest, and the row's rev. */
 const RefusedToken = Schema.Struct({ token: Schema.Finite, rev: Schema.Finite })
 const readRefusedToken = Schema.decodeUnknownOption(RefusedToken)
-const REFUSED_TOKEN_PREFIX = "codex-refused/"
+
+/** The parts of the host sides that are a provider's own, each with its provider's id, in the list's order. */
+const sidesOf = () => {
+  const meters: Array<{ readonly id: string; readonly meter: Meter }> = []
+  const scopes: Array<{ readonly id: string; readonly scope: (status: number, header: (name: string) => Option.Option<string>) => RefusalScope }> = []
+  const options: Array<readonly [string, Schema.Codec<unknown, unknown, never, never>]> = []
+  const stores: Array<{ readonly stores: Stores<StoreSource, StoreReach>; readonly integration: string }> = []
+  for (const side of HOSTS) {
+    if ("stores" in side) stores.push({ stores: side.stores, integration: side.provider.integrations[0] })
+    if ("meter" in side) meters.push({ id: side.provider.id, meter: side.meter })
+    if ("refusalScope" in side) scopes.push({ id: side.provider.id, scope: side.refusalScope })
+    if ("options" in side) options.push([side.provider.id, side.options])
+  }
+  return { meters, scopes, options, stores }
+}
+const SIDES = sidesOf()
+/** The meters of the host sides that have one. */
+const METERS = SIDES.meters
+/** The refusal readers of the host sides that have one. */
+const SCOPES = SIDES.scopes
+
+/** Where the host's storage keeps a refused token: under the first meter's key, which every meter shares (stored: never renamed). */
+const REFUSED_TOKEN_PREFIX = Option.getOrElse(Option.map(Arr.head(METERS), (first) => first.meter.refusedKey), () => "refused/")
 
 /** The refused tokens in the host's storage: one record for every copy of the plugin, written once (`setIf`). */
 const sharedRefusedTokens = (storage: Plugin.Context["storage"]): RefusedTokens => {
@@ -427,48 +411,64 @@ const sharedRefusedTokens = (storage: Plugin.Context["storage"]): RefusedTokens 
   }
 }
 
-/** Which provider's meter a paced pool reads (`pacedProviderOf`), by its id. */
-const usageKindOf = (pool: string): string => pacedProviderOf(pool).id
+/** An RPC's input as the host hands it over, before any decode. */
+type Unread = Parameters<ReturnType<typeof Schema.decodeUnknownOption<typeof Schema.Json>>>[0]
 
-/** The usage sources of the paced pools, by pool: each its provider's meter (`usageKindOf`). */
+/** The first reading one of the meters' readers finds, if any: a response or frame carries one meter's readings at most. */
+const firstReading = <F,>(readers: ReadonlyArray<Option.Option<F>>, read: (reader: F) => Option.Option<QuotaReading>): QuotaReading | undefined =>
+  Option.getOrUndefined(Arr.findFirst(readers, (reader) => Option.flatMap(reader, read)))
+
+/**
+ * How far a refusal of the provider's request reaches, as its host side reads the response (a route the catalog
+ * does not know, as the first side that reads one): a refusal of a provider whose side tells nothing reaches its
+ * whole account unless it is a 429, which holds the model alone.
+ */
+const refusalScopeOf = (providerID: string) =>
+  Option.getOrElse(
+    Option.match(registryProviderOf(PROVIDERS, providerID), {
+      onSome: (provider) => Arr.findFirst(SCOPES, (each) => each.id === provider.id),
+      onNone: () => Arr.head(SCOPES),
+    }).pipe(Option.map((each) => each.scope)),
+    () => (status: number): RefusalScope => Match.value(status).pipe(Match.when(429, (): RefusalScope => "model"), Match.orElse((): RefusalScope => "account")),
+  )
+
+/** The meter a paced pool reads: its provider's (`pacedProviderOf`). */
+const meterOf = (pool: string) => Arr.findFirst(METERS, (each) => each.id === pacedProviderOf(pool).id)
+
+/** The usage sources of the paced pools, by pool: each its provider's meter (`meterOf`). */
 const usageSources = (ctx: Plugin.Context, options: Options, host: StoreHost) =>
   Effect.gen(function* () {
     const sources = new Map<PoolId, UsageSource>()
     const refused = sharedRefusedTokens(ctx.storage)
-    const network = Option.fromNullishOr(host.source.fetch)
-    const fetchOf = Option.match(network, { onNone: () => ({}), onSome: (send) => ({ fetch: send }) })
-    const clientOf = Option.match(network, { onNone: () => ({}), onSome: (send) => ({ client: Go.clientOf(send) }) })
+    const fetch = Option.fromNullishOr(host.source.fetch)
     for (const pool of pacedPools(options)) {
-      const url = Option.orElse(Option.map(Arr.findFirst(Object.entries(options.usageURLs), ([name]) => name === pool), ([, named]) => named),
-        () => Option.filter(Option.fromUndefinedOr(options.usageURL), () => usageKindOf(pool) === "chatgpt"))
-      const shared = { host: options.fleet.host, refused, ...Option.match(url, { onNone: () => ({}), onSome: (url) => ({ url }) }) }
-      sources.set(pool, yield* Match.value(usageKindOf(pool)).pipe(
-        Match.when("go", (): Effect.Effect<UsageSource> => Go.make({ login: goLogin(ctx, pool), ...shared, ...clientOf })),
-        Match.orElse((): Effect.Effect<UsageSource> => ChatGPT.make({ login: chatgptLogin(ctx, pool), ...shared, ...fetchOf })),
-      ))
+      for (const { meter } of Option.toArray(meterOf(pool))) {
+        const url = Option.orElse(Option.map(Arr.findFirst(Object.entries(options.usageURLs), ([name]) => name === pool), ([, named]) => named),
+          () => Option.filter(Option.fromUndefinedOr(options.usageURL), () => meter.takesUsageURL))
+        sources.set(pool, yield* meter.make({ plugin: ctx, pool, host: options.fleet.host, refused, url, fetch }))
+      }
     }
     return sources
   })
 
-/** A login store keeps Claude accounts: they join the pool of the `anthropic` provider. */
-const storePool = (options: Options): PoolId | undefined => options.providers.anthropic
+/** The host side whose login stores the `sources` option names, with its pool: the one its provider's first integration is placed on. */
+const storeSide = (options: Options) =>
+  Arr.head(SIDES.stores).pipe(
+    Option.flatMap((side) => Option.map(Option.filter(Option.fromUndefinedOr(options.providers[side.integration]), () => Object.hasOwn(options.providers, side.integration)), (pool) => ({ ...side, pool }))),
+  )
+
+/** The pool a login store's accounts join: none when its provider is not placed. */
+const storePool = (options: Options): PoolId | undefined => Option.getOrUndefined(Option.map(storeSide(options), (side) => side.pool))
 
 /**
  * The login stores the options name, each read in place. One per directory per
  * process. Each logs its refreshes to the host's log through `context`.
  */
-const storeSources = (options: Options, context: Context.Context<never>, host: StoreHost) =>
-  storePool(options) === undefined
-    ? []
-    : options.sources.map(
-        (source) =>
-          new StoreSource({
-            dir: source.dir,
-            context,
-            ...(source.tokenURL === undefined ? {} : { tokenURL: source.tokenURL }),
-            ...host.source,
-          }),
-      )
+const storeSources = (options: Options, context: Context.Context<never>, host: StoreHost): ReadonlyArray<StoreSource> =>
+  Option.match(storeSide(options), {
+    onNone: () => [],
+    onSome: (side) => options.sources.map((source) => side.stores.make({ dir: source.dir, tokenURL: Option.fromUndefinedOr(source.tokenURL), context, reach: host.source })),
+  })
 
 /**
  * What the login stores reach outside the plugin: in OpenCode the disk, this
@@ -476,31 +476,16 @@ const storeSources = (options: Options, context: Context.Context<never>, host: S
  * (`LIVE_STORE_HOST`); on the simulated world, the world's.
  */
 export interface StoreHost {
-  /** What each source reaches: its files and lock, its process, its fetch (the ChatGPT usage endpoint's too). */
-  readonly source: Pick<StoreSourceOptions, "files" | "process" | "fetch">
+  /** What each source reaches: its files and lock, its process, its fetch (a meter's usage endpoint's too). */
+  readonly source: StoreReach
   /** Registers a source with the auth plugin for an integration; the returned function removes it. */
   readonly register: (integrationID: string, source: StoreSource) => () => void
 }
 
 export const LIVE_STORE_HOST: StoreHost = { source: {}, register: registerCredentialSource }
 
-/**
- * Antigravity's quota source for the `antigravity` option (`@dotfiles/opencode-pool/antigravity/live`):
- * in OpenCode, one authority per state file in the process, built with no I/O, which reads only when asked
- * (the keychain only with a consent, once); none in a
- * test's pool, so no test reads a real profile or keychain. Its files and paths are the host's: the fork's plugin
- * host gives a server plugin FileSystem and Path (`@opencode/plugin/effect` `Plugin.Environment`), so the pool
- * imports no platform implementation.
- */
-export type AntigravityRoot<R = never> = (option: AgyLive.PoolOption, fleet?: AgySource.FleetContext) => Effect.Effect<Option.Option<AgySource.Source>, never, Scope.Scope | R>
-export const NO_ANTIGRAVITY: AntigravityRoot = () => Effect.succeed(Option.none())
-
-/** What the live Antigravity root needs of the host: its files and paths, as the fork's plugin host provides them. */
-export type AntigravityHost = FileSystem.FileSystem | Path.Path
-
-/** The live root: one authority per state file in the process (`AgyLive.poolSource`), Google over fetch. */
-export const liveAntigravity: AntigravityRoot<AntigravityHost> = (option, fleet) =>
-  AgyLive.poolSource(option, fleet).pipe(Effect.provide(FetchHttpClient.layer))
+/** The outside reader the root is made with (hosts.ts `Root`): what the live one needs of the host, its files and paths. */
+export type { Root, RootHost }
 
 /**
  * The outside systems as OpenCode provides them: its integrations, the auth plugins' quota RPC, the plugin's
@@ -617,19 +602,21 @@ export const make = <R = never,>(
   ) => Layer.Layer<Externals>,
   storeHost: StoreHost = LIVE_STORE_HOST,
   sendRecords = LedgerLive.holdAuthority().lock,
-  antigravity: AntigravityRoot<R> = NO_ANTIGRAVITY,
+  root: Root<R> = NO_ROOT,
 ) =>
   Plugin.define({
     id: "dotfiles-opencode.pool",
     effect: Effect.fn("Pool.plugin")(function* (ctx) {
-      // A malformed option is a mistake in the config: the plugin does not start, and says which.
-      const options = yield* Schema.decodeUnknownEffect(Options)(ctx.options).pipe(
+      // A malformed option is a mistake in the config: the plugin does not start, and says which. Each provider's own
+      // options stand under its id, as its host side reads them.
+      const [options, own] = yield* Effect.all([Schema.decodeUnknownEffect(Options)(ctx.options), Schema.decodeUnknownEffect(hostOptions())(ctx.options)]).pipe(
         Effect.mapError((error) => new Error(`dotfiles-opencode.pool: invalid options: ${error.message}`)),
         Effect.orDie,
       )
-      // The established Anthropic signing path supplies its own final decision.
-      // Every other tracked route (including aliases) uses the host hooks.
-      const signed = (providerID: string) => providerID === "anthropic" && Object.hasOwn(options.providers, providerID)
+      // The established signing path of a provider whose data places its requests in the pool supplies its own final
+      // decision. Every other tracked route (including aliases) uses the host hooks.
+      const signed = (providerID: string) =>
+        Option.exists(registryProviderOf(PROVIDERS, providerID), (provider) => provider.admission.placement === "pool") && Object.hasOwn(options.providers, providerID)
       const tracked = (providerID: string) => Option.orElse(
         Option.filter(Option.fromUndefinedOr(options.providers[providerID]), () => Object.hasOwn(options.providers, providerID)),
         () => Option.filter(Option.fromUndefinedOr(options.paced[providerID]), () => Object.hasOwn(options.paced, providerID)),
@@ -658,18 +645,16 @@ export const make = <R = never,>(
       // RPCs are in place at once and each waits for the model, a request's placement too. A model that cannot be
       // built fails every one of them.
       const ready = yield* Deferred.make<Model.Pool["Service"]>()
-      // One FleetStore shared between the pool model and Antigravity's merged fleet view: resolves as soon as
-      // `externals` builds, before the ledger scan finishes, so Antigravity reads do not wait on the ledger.
+      // One FleetStore shared between the pool model and the host sides' fleet view: resolves as soon as
+      // `externals` builds, before the ledger scan finishes, so their reads do not wait on the ledger.
       const fleetReady = yield* Deferred.make<FleetStore["Service"]>()
       let active = true
       yield* Effect.addFinalizer(() => Effect.sync(() => { active = false }))
       const withPool = <A, E, R>(use: (pool: Model.Pool["Service"]) => Effect.Effect<A, E, R>) =>
         Deferred.await(ready).pipe(Effect.flatMap(use))
 
-      // Antigravity's quota: built with no I/O, read only when asked; its rows come from the merged fleet record, and no
-      // failure of its code reaches the pool (AgyWiring is the one boundary). What the root needs of the host (the live
-      // one: its files and paths) is this plugin's requirement, so a host that does not give it is a compile error.
-      const agyFleet: AgySource.FleetContext = {
+      // The fleet as a host side sees it: read without waiting on the ledger's scan, its busy sessions told to the pool.
+      const fleet: Fleet = {
         host: options.fleet.host,
         read: Effect.gen(function* () {
           const fleetStore = yield* Deferred.await(fleetReady)
@@ -703,24 +688,11 @@ export const make = <R = never,>(
         recordBusy: (paneId, providerID) => withPool((pool) => pool.stepStarted(paneId, providerID)).pipe(Effect.ignoreCause),
         releaseBusy: (paneId) => withPool((pool) => pool.release(paneId)).pipe(Effect.ignoreCause),
       }
-      // The agy workers' own row (the acp-agent plugin's counted usage), read at most for 500 ms; none when that plugin is off.
-      const agyWorkers = Effect.suspend(() => ctx.rpc(ACP_AGENT).lines({})).pipe(
-        Effect.timeoutOption("500 millis"),
-        Effect.map((answer) => Option.match(Option.flatMap(answer, decodeAgyLines), { onNone: (): ReadonlyArray<string> => [], onSome: (said) => said.lines })),
-        Effect.catchCause(() => Effect.succeed<ReadonlyArray<string>>([])),
-      )
-      // The agy logins as the panel's accounts (the acp-agent plugin's), read at most for 500 ms; none when that plugin is off.
-      const agyAccounts = Effect.suspend(() => ctx.rpc(ACP_AGENT).accounts({})).pipe(
-        Effect.timeoutOption("500 millis"),
-        Effect.map((answer) => Option.map(Option.flatMap(answer, decodeAgyAccounts), (said) => said.accounts)),
-        Effect.catchCause(() => Effect.succeed(Option.none())),
-      )
-      const agy = AgyWiring.wire(yield* AgyWiring.availability(antigravity(options.antigravity, agyFleet)), agyWorkers)
-      // The provider's peer report over this host's read authority (antigravity/report.ts): the record it sends its peers, the reader for theirs, and the status method of its id, passed through unread.
-      const agyReport = AgyReport.peerReport({
-        report: agy.report,
-        status: (input) => Effect.map(agy.rpc(Option.getOrUndefined(decodeAgyRpc(input))), (answer) => Schema.decodeUnknownSync(Schema.Json)(answer)),
-      })
+      // What each host side runs while the plugin runs (its peer report, tools, rows), from its own options and the fleet.
+      const started = new Map<string, Started>()
+      for (const side of HOSTS)
+        if ("start" in side) started.set(side.provider.id, yield* side.start({ plugin: ctx, option: own[side.provider.id], fleet, root }))
+      const startedOf = (id: string): Started => Option.getOrElse(Option.fromUndefinedOr(started.get(id)), () => ({}))
       const routeTracking = (integration: string, input: Model.PlaceInput) => Effect.gen(function* () {
         const login = yield* loginOf(integration)
         if (login.active) return Option.none<Pace>()
@@ -747,7 +719,7 @@ export const make = <R = never,>(
           Effect.orElseSucceed(() => false),
         )
       }
-      // The gate a request of a provider whose credential the host selects meets (OpenAI's): its active login's holds,
+      // The gate a request of a provider whose credential the host selects meets (a paced one's): its active login's holds,
       // at the known-hold check and again at the send. `admitted` runs once it is let through.
       const activeGate = (input: Model.PlaceInput, phase: "known-hold" | "send", admitted: Effect.Effect<void>) =>
         Effect.gen(function* () {
@@ -1107,8 +1079,8 @@ export const make = <R = never,>(
               ...(options.unitCost === undefined ? {} : { unitCost: options.unitCost }),
             }).pipe(
               Layer.merge(captureFleet),
-              // The providers the model reads its peer reports by: this host's agy report, and no account read through them yet.
-              Layer.provideMerge(providersLayer().pipe(Layer.provide(Layer.succeed(AgyProvider.Sources, AgyProvider.Sources.of({ signedIn: Effect.succeed([]), carried: Stream.empty, report: agyReport }))))),
+              // The providers the model reads its peer reports by: each host side's Layer over its integrations, from what it started.
+              Layer.provideMerge(providersOf(HOSTS.map((side) => ({ provider: side.provider, layerOf: (integration: string) => side.layerOf(integration, { plugin: ctx, own: startedOf(side.provider.id) }) })))),
               Layer.provideMerge(externals(ctx, options, sources, meters)),
             ),
           )
@@ -1152,23 +1124,24 @@ export const make = <R = never,>(
       )
 
       // The auth plugin takes a store account's token from its source.
-      const anthropic = storePool(options)
-      if (anthropic !== undefined)
+      const stored = storeSide(options)
+      for (const side of Option.toArray(stored))
         for (const source of sources)
           yield* Effect.acquireRelease(
-            Effect.sync(() => storeHost.register(anthropic, source)),
+            Effect.sync(() => storeHost.register(side.pool, source)),
             (unregister) => Effect.sync(unregister),
           )
 
       // OpenCode offers a provider only when it holds a login for it or the config
       // names it: a store's accounts are logins it cannot see, so the pool names it.
-      if (sources.length > 0)
-        yield* ctx.provider.transform((editor) => {
-          if (editor.get("anthropic")?.provider.activation === "auto")
-            editor.update("anthropic", (provider) => {
-              provider.activation = "enabled"
-            })
-        })
+      for (const side of Option.toArray(stored))
+        if (sources.length > 0)
+          yield* ctx.provider.transform((editor) => {
+            if (editor.get(side.integration)?.provider.activation === "auto")
+              editor.update(side.integration, (provider) => {
+                provider.activation = "enabled"
+              })
+          })
 
       // An agent that keeps its own cache lifetime (an orchestration role's 5 minutes, set as its
       // `request.settings.cacheTTL`) holds its session on a login only that long, until the session
@@ -1345,7 +1318,7 @@ export const make = <R = never,>(
             credentialID: Option.getOrUndefined(Option.map(sentPlacementOf(event.request), (sent) => sent.credentialID)),
             // A refusal of the request's model alone holds that model on the login, as long as the provider said.
             model: event.model.id,
-            scope: refusalScope(event.response.status, (name) => Option.fromNullishOr(event.response.headers.get(name))),
+            scope: refusalScopeOf(event.model.providerID)(event.response.status, (name) => Option.fromNullishOr(event.response.headers.get(name))),
             ...Option.match(Option.fromNullishOr(event.response.headers.get("retry-after")), {
               onNone: () => ({}), onSome: (retryAfter) => ({ retryAfter }),
             }),
@@ -1355,14 +1328,14 @@ export const make = <R = never,>(
         )).pipe(
             Effect.flatMap(Option.match({ onNone: () => Effect.void, onSome: (held) => answerHeld(event, held) })),
             Effect.andThen(
-              observe(event.model.providerID, (now) => ChatGPT.fromHeaders((name) => event.response.headers.get(name), now)),
+              observe(event.model.providerID, (now) => firstReading(METERS.map(({ meter }) => Option.fromUndefinedOr(meter.fromHeaders)), (read) => read((name) => Option.fromNullishOr(event.response.headers.get(name)), now))),
             ),
           ),
       )
 
       if (meters.size > 0)
         yield* ctx.session.hook("experimental.ws.receive", (event) =>
-          observe(event.model.providerID, (now) => ChatGPT.fromFrame(event.frame, now)),
+          observe(event.model.providerID, (now) => firstReading(METERS.map(({ meter }) => Option.fromUndefinedOr(meter.fromFrame)), (read) => read(event.frame, now))),
         )
 
       yield* ctx.session.hook("retry", (event) =>
@@ -1433,8 +1406,13 @@ export const make = <R = never,>(
           options: { codemode: false },
           execute: (input, context) =>
             withPool((pool) => pool.push({ ...input, sessionID: context.sessionID })).pipe(
-              // A status names Antigravity's quota too, as last read.
-              Effect.flatMap((answer) => Effect.map(agy.pushText(input.action, answer.text), (text) => ({ ...answer, text }))),
+              // A status names each host side's own rows too, as last read.
+              Effect.flatMap((answer) =>
+                Effect.map(
+                  Effect.reduce([...started.values()], () => answer.text, (text, side) => Option.match(Option.fromUndefinedOr(side.pushText), { onNone: () => Effect.succeed(text), onSome: (more) => more(input.action, text) })),
+                  (text) => ({ ...answer, text }),
+                ),
+              ),
               Effect.flatMap((answer) =>
                 answer.ok
                   ? Effect.succeed({ content: [{ type: "text" as const, text: answer.text }] })
@@ -1442,7 +1420,8 @@ export const make = <R = never,>(
               ),
             ),
         })
-        editor.add({ ...agy.tool, name: AgyWiring.TOOL_NAME })
+        for (const side of HOSTS)
+          if ("tools" in side) for (const [name, tool] of Object.entries(side.tools({ plugin: ctx, own: startedOf(side.provider.id) }))) editor.add({ ...tool, name })
       })
 
       // The pool's own RPC has no error to answer with: a pool whose logins
@@ -1522,8 +1501,8 @@ export const make = <R = never,>(
               if (Option.exists(tracking, (answer) => answer.tracking === noLogin.tracking))
                 status[id.value] = { ...entry.value, untrackedRoutes: { ...entry.value.untrackedRoutes, [providerID]: noLogin.tracking } }
             }
-            // The agy logins, in the same rows as the pools' accounts.
-            for (const accounts of Option.toArray(yield* agyAccounts)) if (accounts.length > 0) status[AGY_POOL] = { accounts }
+            // The host sides' own rows, in the same rows as the pools' accounts.
+            for (const side of started.values()) for (const rows of Option.toArray(Option.fromUndefinedOr(side.status))) Object.assign(status, yield* rows)
             return status
           }).pipe(Effect.orDie),
           // A malformed question names no session: it has no account to name.
@@ -1567,7 +1546,12 @@ export const make = <R = never,>(
               onNone: () => Effect.succeed({ ok: false, text: "not a push request", pushes: [] }),
               onSome: (request) => withPool((pool) => pool.push(request)),
             }),
-          antigravity: (input) => agyReport.status(Option.getOrElse(Schema.decodeUnknownOption(Schema.Json)(input), () => ({}))),
+          // Each reporting provider's status method, under its id: its peer report's answer, passed through unread.
+          ...Rec.map(REPORT_METHODS, (_, id) => (input: Unread) =>
+            Option.match(Option.fromUndefinedOr(startedOf(id).report), {
+              onNone: () => Effect.succeed<Schema.Json>({}),
+              onSome: (report) => report.status(Option.getOrElse(Schema.decodeUnknownOption(Schema.Json)(input), () => ({}))),
+            })),
           // Asked as the session wakes (idle compaction's `experimental.wake`), before its turn builds a request: the
           // placement its next primary request would get now, with its agent's lifetime, its fork's source and its
           // priority, recorded nowhere. A pool that cannot answer says it stays.
@@ -1603,11 +1587,6 @@ const decodeLoginsQuery = Schema.decodeUnknownOption(LoginsQuery)
 const decodeStartedQuery = Schema.decodeUnknownOption(StartedQuery)
 const decodeLease = Schema.decodeUnknownOption(LeaseMessage)
 const decodePush = Schema.decodeUnknownOption(PushRequest)
-const decodeAgyRpc = Schema.decodeUnknownOption(AgyWiring.RpcInput)
-const decodeAgyLines = Schema.decodeUnknownOption(AcpAgentLines)
-const decodeAgyAccounts = Schema.decodeUnknownOption(AcpAgentAccounts)
-/** The status answer's key for the agy logins (the panel names the pool by it). */
-const AGY_POOL = "agy"
 
 const providerOf = (input: unknown) =>
   typeof input === "object" && input !== null && "providerID" in input ? String(input.providerID) : ""
@@ -1625,4 +1604,4 @@ const sessionOf = (input: unknown) =>
     ? input.sessionID
     : undefined
 
-export default make(live, LIVE_STORE_HOST, LedgerLive.processHoldAuthority().lock, liveAntigravity)
+export default make(live, LIVE_STORE_HOST, LedgerLive.processHoldAuthority().lock, liveRoot)

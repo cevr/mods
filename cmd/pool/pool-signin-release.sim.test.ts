@@ -16,7 +16,7 @@ import * as Provider from "../../sim/provider.ts"
 import { line } from "../../sim/runtime.ts"
 import { simulationRunner } from "../../sim/seed.ts"
 import * as World from "../../sim/world.ts"
-import { type Prompter, run } from "./signin.ts"
+import { type Prompter, run } from "./anthropic/signin.ts"
 
 const { seeded } = simulationRunner("cmd/pool/pool-signin-release.sim.test.ts")
 

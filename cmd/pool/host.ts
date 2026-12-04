@@ -1,0 +1,134 @@
+// What the pool's composition root gives a provider's host side, and what it
+// takes of one beside its data (provider/service.ts `Host`): the plugin's
+// context, the fleet as this host sees it, and the owner's sign-in command's
+// line and terminal. The root reads one list of host sides (hosts.ts) and names
+// no provider; each provider's folder under cmd/pool holds its own.
+import type { Plugin } from "@opencode/plugin/effect"
+import type { Context, Effect, Option, Schema, Scope } from "effect"
+import type { PoolId } from "@dotfiles/opencode-pool/account-pool"
+import type { FleetState } from "@dotfiles/opencode-pool/fleet"
+import type { Host, PeerReport } from "@dotfiles/opencode-pool/provider/service"
+import type { RefusedTokens, Source } from "@dotfiles/opencode-pool/provider/source"
+import type { QuotaReading, RefusalScope } from "@dotfiles/opencode-pool/quota"
+
+type Editor = Parameters<Parameters<Plugin.Context["tool"]["transform"]>[0]>[0]
+/** A tool a host side adds, as the host's tool editor takes it, but its name: the name is its key. */
+export type ToolSpec = Omit<Parameters<Editor["add"]>[0], "name">
+
+/** The owner's sign-in command line as a provider reads it: every word after the command's path. */
+export type Line = ReadonlyArray<string>
+
+/** Where the owner answers: a line read for a prompt (none when skipped: Ctrl+C or the end of input), and a line said. */
+export interface Prompter {
+  readonly ask: (prompt: string) => Effect.Effect<Option.Option<string>>
+  readonly say: (line: string) => Effect.Effect<void>
+}
+
+/** A peer of this host as the fleet last heard from it: its busy sessions and when its report was seen. */
+export interface PeerBusy {
+  readonly host: string
+  readonly busy: ReadonlyArray<string>
+  readonly seenAt: number
+}
+
+/** The fleet as this host sees it now: its own busy sessions' providers, and each peer's last report and busy set. */
+export interface FleetSeen {
+  readonly host: string
+  readonly peers: FleetState["peers"]
+  readonly peerNames: ReadonlyArray<string>
+  readonly ownBusy: ReadonlyArray<string>
+  readonly peerBusy: ReadonlyArray<PeerBusy>
+}
+
+/** The fleet's bridge for a host side: read without blocking the plugin's start, and a pane's busy session told to the pool. */
+export interface Fleet {
+  readonly host: string
+  readonly read: Effect.Effect<FleetSeen>
+  readonly recordBusy: (paneId: string, providerID: string) => Effect.Effect<void>
+  readonly releaseBusy: (paneId: string) => Effect.Effect<void>
+}
+
+/** What the root gives a host side as the plugin starts: its context, the owner's options of its own (under its id), and the fleet. */
+export interface Start<Root> {
+  readonly plugin: Plugin.Context
+  /** The owner's options of its own, as the plugin's options carry them under its id: none when absent. */
+  readonly option: unknown
+  readonly fleet: Fleet
+  /** The outside reader the root was made with: the live one in OpenCode, a test's elsewhere. */
+  readonly root: Root
+}
+
+/** A status row of the pool's `status` answer that a host side adds: its accounts, under the key it names. */
+export interface StatusAccounts {
+  readonly accounts: ReadonlyArray<unknown>
+}
+
+/** What a host side runs while the plugin runs. Never fails: a part it cannot make is absent. */
+export interface Started {
+  /** Its peer report: the record it sends its peers, the reader for theirs, its status method. */
+  readonly report?: PeerReport
+  /** A push answer's text with its own rows after it. */
+  readonly pushText?: (action: string, text: string) => Effect.Effect<string>
+  /** The tools it adds, by name. */
+  readonly tools?: Readonly<Record<string, ToolSpec>>
+  /** The rows it adds to the `status` answer, each under its key, read now. */
+  readonly status?: Effect.Effect<Readonly<Record<string, StatusAccounts>>>
+}
+
+/** What every host side's Layer is made from: the plugin's context, and what its side started. */
+export interface Ctx {
+  readonly plugin: Plugin.Context
+  readonly own: Started
+}
+
+/** What a meter reaches: the host's network (a test's fake), the refused tokens of every copy, and where it reads. */
+export interface MeterInput {
+  readonly plugin: Plugin.Context
+  readonly pool: PoolId
+  readonly host: string
+  readonly refused: RefusedTokens
+  readonly url: Option.Option<string>
+  readonly fetch: Option.Option<(url: string, init: RequestInit) => Promise<Response>>
+}
+
+/** A provider's own meter, which a pool paced on its quota reads instead of an auth plugin's RPC (provider/source.ts). */
+export interface Meter {
+  readonly make: (input: MeterInput) => Effect.Effect<Source>
+  /** Where the host's storage keeps a refused token, by login: every meter's refused tokens stand under the first meter's (stored: never renamed). */
+  readonly refusedKey: string
+  /** Whether the plugin's one `usageURL` option points it elsewhere (the first meter's, for tests). */
+  readonly takesUsageURL: boolean
+  /** The reading a response's headers carry, if any. */
+  readonly fromHeaders?: (header: (name: string) => Option.Option<string>, now: number) => Option.Option<QuotaReading>
+  /** The reading a socket frame carries, if any. */
+  readonly fromFrame?: (frame: string, now: number) => Option.Option<QuotaReading>
+}
+
+/** The login stores a provider's accounts may also come from, read in place: the `sources` option's. */
+export interface Stores<Store, Reach> {
+  readonly make: (input: { readonly dir: string; readonly tokenURL: Option.Option<string>; readonly context: Context.Context<never>; readonly reach: Reach }) => Store
+}
+
+/** The sign-in command's flags a provider reads, and whether a line's are its to read. */
+export interface Flags {
+  /** Its flags that take a value. */
+  readonly valued: ReadonlyArray<string>
+  /** Whether the line reads as its flags say, with the label the line names, if any. */
+  readonly reads: (line: Line, label: Option.Option<string>) => boolean
+}
+
+/** A provider's host side as this root takes it: `Host` and the parts of the root that are a provider's own. */
+export interface Side<Root, Store, Reach, R = never> extends Host<Ctx, ToolSpec, Line, Prompter, never, R> {
+  /** What it runs while the plugin runs. */
+  readonly start?: (start: Start<Root>) => Effect.Effect<Started, never, Scope.Scope | R>
+  /** Its meter, for a pool paced on its quota. */
+  readonly meter?: Meter
+  /** Its login stores. */
+  readonly stores?: Stores<Store, Reach>
+  /** How far its refusal of a request reaches, from the response's status and headers. */
+  readonly refusalScope?: (status: number, header: (name: string) => Option.Option<string>) => RefusalScope
+  /** Its sign-in's flags. */
+  readonly flags?: Flags
+  /** The plugin's options of its own, decoded on their own: a malformed one stops the plugin. */
+  readonly options?: Schema.Codec<unknown, unknown>
+}
