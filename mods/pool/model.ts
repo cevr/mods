@@ -1706,6 +1706,24 @@ export const layer = (config: Config) =>
         return (yield* paceAnswered(yield* paceAsked(question), question)).answer
       })
 
+      /** Each pool's launch queue (launch-queue.ts): held starts' slots and the last admission. */
+      const launchQueues = new Map<PoolId, LaunchQueue.LaunchQueue>()
+
+      /**
+       * A start's pace (a new agent's, asked with its model and not as a dispatch: orchestrate's question before it
+       * reserves the launch) held on a pool takes that pool's next launch slot, so the starts held at one reopening
+       * wake one by one (launch-queue.ts). Any other question's answer is as the pace gave it.
+       */
+      const slotted = (providerID: string, answer: Pace, start: boolean) =>
+        Effect.gen(function* () {
+          const where = Option.filter(Option.fromUndefinedOr(poolOf(measuredBy(config, providerID))), () => start && !answer.ok)
+          if (Option.isNone(where)) return answer
+          const now = yield* Clock.currentTimeMillis
+          const [held, queued] = LaunchQueue.hold(launchQueues.get(where.value.id) ?? LaunchQueue.EMPTY, answer, now)
+          launchQueues.set(where.value.id, queued)
+          return held
+        })
+
       const pace = Effect.fn("Pool.pace")(function* (
         providerID: string, model?: string, sessionID?: string, dispatch?: boolean, policy: DispatchPolicy = {},
         work: "new-work" | "existing-request" = "new-work",
@@ -1714,7 +1732,10 @@ export const layer = (config: Config) =>
         const question = { providerID, model, sessionID, dispatch, policy, work, authority }
         const asked = yield* paceAsked(question)
         if (Option.isSome(asked.asker)) askers.set(asked.asker.value.pool, { at: asked.asker.value.at, sessionID: asked.asker.value.sessionID })
-        const { answer, wait } = yield* paceAnswered(asked, question)
+        const start = work === "new-work" && dispatch !== true && Option.isSome(Option.fromUndefinedOr(model))
+        const paced = yield* paceAnswered(asked, question)
+        const answer = yield* slotted(providerID, paced.answer, start)
+        const wait = paced.wait
         if (Option.isNone(wait)) return answer
         yield* sendResets(wait.value)
         yield* Effect.forkIn(reviewResets, scope)
@@ -1846,8 +1867,6 @@ export const layer = (config: Config) =>
         if (Option.isSome(binding)) yield* sendFleet(FleetModel.BindStart.make(binding.value))
       })
 
-      /** Each pool's launch queue (launch-queue.ts), decided under the provider's launch lock. */
-      const launchQueues = new Map<PoolId, LaunchQueue.LaunchQueue>()
       const reserveLaunch = Effect.fn("Pool.reserveLaunch")(function* (input: LaunchRequest) {
         const id = launchKey(input.launchID)
         const held = (reason: string, reasonCode: "fleet-busy" | "fleet-unavailable" = "fleet-busy") =>

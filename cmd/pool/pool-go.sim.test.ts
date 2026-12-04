@@ -57,7 +57,9 @@ const goWorld = (seed: number) => Effect.gen(function* () {
   const parent = yield* world.session(DIRECTORY, { title: "orchestrator" })
   let launches = 0
   const launch = () => world.rpc(POOL, "reserveLaunch", { ...MODEL, model: MODEL.id, sessionID: parent, launchID: `launch-${(launches += 1)}` }).pipe(Effect.map(decode))
-  return { backend, world, launch, sent, refuse, parent }
+  /** A start's own pace, as orchestrate asks it before it reserves the launch: the model named, not a dispatch. */
+  const startPace = () => world.rpc(POOL, "pace", { providerID: MODEL.providerID, model: MODEL.id, sessionID: parent }).pipe(Effect.map(decode))
+  return { backend, world, launch, startPace, sent, refuse, parent }
 })
 
 seeded("a hundred launches at 99% of the rolling window all hold, then all go once it reopens, a second apart, on one read a minute", ({ seed, expect }) =>
@@ -91,6 +93,45 @@ seeded("a hundred launches at 99% of the rolling window all hold, then all go on
     // One read serves every ask: never two within a minute.
     expect(backend.reads.slice(1).every((at, i) => at - backend.reads[i] >= MINUTE)).toBe(true)
     expect(backend.reads.length).toBeLessThanOrEqual(2 + Math.ceil((world.now() - World.START) / MINUTE))
+  }))
+
+seeded("thirty starts their own pace holds at the rolling limit wake one by one at the reopening: each admitted once, never two within half a second", ({ seed, expect }) =>
+  Effect.gen(function* () {
+    const { backend, world, launch, startPace } = yield* goWorld(seed)
+    backend.accounts.set(KEY, {
+      rolling: { status: "rate-limited", percent: 100, resetsAt: World.START + 20 * MINUTE },
+      weekly: Go.meter(10, World.START + 4 * DAY), monthly: Go.meter(5, World.START + 25 * DAY),
+    })
+    let state = Math.max((seed * 2654435761) >>> 0, 1)
+    const random = () => {
+      state ^= state << 13
+      state ^= state >>> 17
+      state ^= state << 5
+      return (state >>> 0) / 4294967296
+    }
+    // Each start is held by its pace and latched until the time it was given; its latch wakes a little late or early.
+    const first = yield* Effect.forEach(Arr.range(0, 29), () => startPace(), { concurrency: 30 })
+    expect(first.every((pace) => !pace.ok)).toBe(true)
+    const reopen = World.START + 20 * MINUTE
+    backend.accounts.set(KEY, { rolling: Go.meter(0, reopen + 5 * HOUR), weekly: Go.meter(10, World.START + 4 * DAY), monthly: Go.meter(5, World.START + 25 * DAY) })
+    const jitter = () => Math.floor(random() * 400) - 100
+    let waiting = first.flatMap((pace, start) => Option.toArray(Option.map(retryOf(pace), (at) => ({ start, at: at + jitter() }))))
+    const admitted: Array<{ readonly start: number; readonly at: number }> = []
+    while (waiting.length > 0) {
+      const [next, ...rest] = waiting.toSorted((a, b) => a.at - b.at)
+      if (next.at > world.now()) yield* world.advance(next.at - world.now())
+      // As a latch opens: the start's pace first, then its launch.
+      const paced = yield* startPace()
+      const reserved = yield* Match.value(paced).pipe(Match.when({ ok: true }, () => launch()), Match.orElse((held) => Effect.succeed(held)))
+      for (const retryAt of Option.toArray(retryOf(reserved))) rest.push({ start: next.start, at: retryAt + jitter() })
+      if (reserved.ok) admitted.push({ start: next.start, at: world.now() })
+      waiting = rest
+      expect(world.now() - reopen).toBeLessThan(10 * MINUTE)
+    }
+    expect(admitted.map((each) => each.start).toSorted((a, b) => a - b)).toEqual(Arr.range(0, 29))
+    const gaps = admitted.slice(1).map((each, i) => each.at - admitted[i].at)
+    expect(gaps.every((gap) => gap >= LAUNCH_SPACING_MS / 2), `gaps ${gaps.join(",")}`).toBe(true)
+    expect(admitted.every((each) => each.at >= reopen - 100)).toBe(true)
   }))
 
 seeded("random readings, launches, refusals and clock moves: no launch while a window is limited or at its hold line, none woken early, nothing errors", ({ seed, expect }) =>
