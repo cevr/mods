@@ -3,12 +3,13 @@
 // served as a quota RPC, go/usage.ts). It gives no resets, and its own client
 // places its requests. The Layer keeps the sign-in mark via `provider/sign-in.ts`,
 // from the usages it reads (service.ts `PoolProvider.accounts`); the pool marks nothing.
-import { Effect, Layer, Option } from "effect"
+import { Effect, Layer, Option, Schema } from "effect"
 import { retryAfterMs } from "../quota.ts"
 import { poolLayer } from "../provider/adapt.ts"
-import { type Answer, type Limit } from "../provider/domain.ts"
+import { AccountId, type Answer, type Limit } from "../provider/domain.ts"
 import { PoolProvider } from "../provider/service.ts"
 import { marking } from "../provider/sign-in.ts"
+import type { StoredMessage } from "../provider/worth.ts"
 import { PROVIDER as provider } from "./data.ts"
 
 export { provider }
@@ -25,10 +26,19 @@ export const limitOf = (answer: Answer, now: number): Option.Option<Limit> => {
   })
 }
 
+const decodeAccountId = Schema.decodeUnknownOption(AccountId)
+
+/** Which OpenCode Go account a stored session message went out on: none when it records none. */
+export const accountOf = (message: StoredMessage): Option.Option<AccountId> =>
+  Option.flatMap(message.login, decodeAccountId)
+
+const withAccountOf = <E, R>(inner: Layer.Layer<PoolProvider, E, R>): Layer.Layer<PoolProvider, E, R> =>
+  Layer.provide(Layer.effect(PoolProvider, Effect.map(PoolProvider, (service) => PoolProvider.of({ ...service, accountOf }))), inner)
+
 /** `inner` with the shared sign-in mark laid outermost over its service. */
 const marked = <E, R>(inner: Layer.Layer<PoolProvider, E, R>): Layer.Layer<PoolProvider, E, R> =>
   Layer.provide(Layer.effect(PoolProvider, Effect.flatMap(PoolProvider, marking)), inner)
 
-/** The provider over the pool of its integration, the sign-in mark kept in its Layer. */
-export const layer = marked(poolLayer({ provider, limitOf }))
-export const layerOf = (pool: Parameters<typeof poolLayer>[1]) => marked(poolLayer({ provider, limitOf }, pool))
+/** The provider over the pool of its integration, the sign-in mark and backfill attribution kept in its Layer. */
+export const layer = marked(withAccountOf(poolLayer({ provider, limitOf })))
+export const layerOf = (pool: Parameters<typeof poolLayer>[1]) => marked(withAccountOf(poolLayer({ provider, limitOf }, pool)))
