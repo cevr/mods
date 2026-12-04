@@ -501,6 +501,27 @@ export const STORED = {
     ["gpt-6-luna", [0.1, 0.125, 0.01, 0.5]],
     ["gpt-6-astra", [10, 12.5, 1, 50]],
     ["gpt-5.6-luna", [0.2, 0.25, 0.02, 1.2]],
+    ["deepseek-v4.1-flash", [0.15, 0, 0.003, 0.6]],
+    ["deepseek-v4-pro", [0.66, 0, 0.022, 1.98]],
+    ["glm-5.3", [1.4, 0, 0.26, 4.4]],
+    ["glm-5.2", [1.4, 0, 0.26, 4.4]],
+    ["glm-5.3-flash", [0.15, 0, 0.03, 0.5]],
+    ["kimi-k3", [3, 3, 0.3, 15]],
+    ["kimi-k3.1-pro", [2, 2, 0.2, 10]],
+    ["kimi-k2.7-code", [0.95, 0, 0.19, 4]],
+    ["minimax-m3", [0.3, 0, 0.06, 1.2]],
+    ["minimax-m3.1-flash", [0.15, 0, 0.015, 0.6]],
+    ["minimax-m2.7", [0.3, 0.375, 0.06, 1.2]],
+    ["qwen3.8-max", [2, 2.5, 0.25, 6]],
+    ["qwen4-max", [1.5, 1.875, 0.075, 4.5]],
+    ["qwen3.8-flash", [0.15, 0.2, 0.016, 0.47]],
+    ["qwen3.7-plus", [0.4, 0.5, 0.04, 1.6]],
+    ["mimo-v2.6-pro", [0.435, 0, 0.003625, 0.87]],
+    ["mimo-v2.6-flash", [0.14, 0, 0.0028, 0.28]],
+    ["step-5-preview", [1, 0, 0.1, 2.7]],
+    ["longcat-2.5", [0.3, 0, 0.006, 1.2]],
+    ["hy4", [0.834, 0, 0.042, 2.501]],
+    ["hy3", [0.14, 0, 0.035, 0.58]],
   ],
   /** A model id, the family the limit tally (a stored key) names it by, and the row it weighs as. */
   models: [
@@ -1094,6 +1115,30 @@ export const worthLaws = (name: string, make: WorthProbe) => {
         const before = yield* fed(arrivalsOf(whole, live), whole.now)
         expect(Option.isSome(usedOf(before.standing)) && before.learned.rates.every((rate) => rate.rows < Option.getOrElse(Option.map(Arr.head(all.learned.rates), (each) => each.rows), () => 0))).toBe(true)
       }))
+
+    it.effect("a window on a quota group counts the spends of the families its provider's data puts in the group, however they are spelled, and no other's; with no group said, the family of the window's own name alone", () => {
+      const window = (model: string) => keyOf(WORTH_SPAN, Option.some(model))
+      const models = { family: { pattern: "^law-([a-z]+)", capital: true }, prices: { [WORTH_MODEL]: [4, 5, 0.4, 20] } } as const
+      const grouped: Provider = { ...WORTH_PROVIDER, windows: [window("grp")], models: { ...models, groups: { grp: "^big" } } }
+      const named: Provider = { ...WORTH_PROVIDER, windows: [window("Big")], models }
+      /** The families the account's window is held for want of a rate of: the families it counted a spend of. */
+      const countedOf = (provider: Provider, families: ReadonlyArray<string>) =>
+        Effect.provide(
+          Effect.gen(function* () {
+            const key = { provider: P1, account: A, window: Option.getOrThrow(Arr.head(provider.windows)) }
+            yield* UsageStore.use((usage) => usage.record([{ ...key, reading: { used: 0.1, resetsAt: T0 + PERIOD }, at: T0 }]))
+            yield* SpendStore.use((spends) => spends.record(families.map((family, index) => ({ id: `law-group-${index}`, provider: P1, account: A, family, at: T0 + 1, tokens: tokens(1_000_000) }))))
+            const stands = yield* Worth.use((worth) => worth.standing(key, T0 + 2))
+            return Option.match(Option.liftPredicate(stands, (each) => each._tag === "Held"), { onNone: (): ReadonlyArray<string> => [], onSome: (held) => families.filter((family) => held.way.includes(` ${family}`)) })
+          }),
+          make([provider]),
+        )
+      return Effect.gen(function* () {
+        expect(yield* countedOf(grouped, ["Big", "big-old", "Small"])).toEqual(["Big", "big-old"])
+        expect(yield* countedOf(grouped, ["Small"])).toEqual([])
+        expect(yield* countedOf(named, ["Big", "BIG", "big-old", "Small"])).toEqual(["Big"])
+      })
+    })
 
     it.effect("how many starts a window admits is asked of Worth: as many as fit under the pace line above where it stands, none for a held window, and no count is given it", () =>
       Effect.provide(

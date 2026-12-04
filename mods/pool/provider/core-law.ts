@@ -226,6 +226,8 @@ export const fenceFlaws = (file: string, text: string): ReadonlyArray<Violation>
  */
 export const RETIRED: ReadonlyArray<{ readonly what: string; readonly row: string; readonly file: Option.Option<string>; readonly pattern: RegExp }> = [
   { what: "the pool marks a sign-in (markSignIn): the pool tells the host by one rule (signInTeller)", row: "7b", file: Option.none(), pattern: /\bmarkSignIn\b/ },
+  { what: "which spends a window counts is domain.ts countedBy, once: nothing else compares a spend's family with a window's model", row: "WB", file: Option.none(), pattern: /\.family === model\b/ },
+  { what: "a provider maps none of its windows to a family itself: its data declares its quota groups (Models.groups) and Worth counts by them", row: "W4", file: Option.none(), pattern: /\bGEMINI_FAMILY\b/ },
   { what: "ResetProvider: a reset policy's stored key is ResetKey, and no provider's id", row: "8a", file: Option.none(), pattern: /\bResetProvider\b/ },
   { what: "Side.flags: a sign-in's flags are its `SignIn.flags`", row: "8a", file: Option.some("cmd/pool/host.ts"), pattern: /^\s*readonly flags\?:/ },
   { what: "Side.options: a provider's option schema is the catalog's, under its id", row: "8a", file: Option.some("cmd/pool/host.ts"), pattern: /^\s*readonly options\?:/ },
