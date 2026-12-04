@@ -556,11 +556,17 @@ export const liveWith = (
         }
       }), usage))),
       // What a token is worth, over both stores: shown in the limits' answer, decided by nothing yet.
-      WorthLive.layer(PROVIDERS).pipe(Layer.provideMerge(Layer.merge(usage, spends))),
+      // A span in which a peer sent on an account without telling its tokens by kind is blind: its intervals are marked, never fitted.
+      WorthLive.layer(PROVIDERS, (provider) =>
+        Effect.map(FleetStoreLive.blind(ctx.storage), (spans) =>
+          spans.filter(({ pool }) => Option.contains(providerOfPool(options)(PoolId.make(pool)), provider)).map(({ account, from, to }) => ({ account, from, to })),
+        ),
+      ).pipe(Layer.provideMerge(Layer.merge(usage, spends))),
       LedgerLive.layer(storage, stores.steps, holds),
       peers(options.fleet.peers),
       // The plugin's storage is the host's: every instance of the plugin reads the same fleet.
-      FleetStoreLive.layer(ctx.storage, fleetAuthority),
+      // It keeps a peer's tokens by kind in the host's SpendStore, and tells its own from there.
+      FleetStoreLive.layer(ctx.storage, fleetAuthority, { host: options.fleet.host, providers: PROVIDERS.map((provider) => provider.id) }).pipe(Layer.provide(spends)),
       // And the same resets, so a hold is worked once on the host.
       ResetsStoreLive.layer(ctx.storage),
       OwnerLive.layer(questionsHost(ctx)),
