@@ -94,7 +94,7 @@ const underlined = (frame: App.Frame, needle: string) => {
  * Plays the reply, then clicks each of `clicks` in turn, reading what Rex and Leaf were asked each time; with
  * `goneAtPress`, docs/plan.md is gone once the reply has drawn (the press asks again).
  */
-const play = (seed: number, pane: boolean, clicks: ReadonlyArray<string>, goneAtPress: boolean) =>
+const play = (seed: number, pane: boolean, clicks: ReadonlyArray<string>, goneAtPress: boolean, leader = false) =>
   Effect.gen(function* () {
     const path = yield* Path.Path
     const fs = yield* FileSystem.FileSystem
@@ -122,6 +122,18 @@ const play = (seed: number, pane: boolean, clicks: ReadonlyArray<string>, goneAt
           const missing = cellOf(drawn.text, "docs/missing.md")
           const links = { plan: tui.linkAt(plan.x, plan.y), missing: tui.linkAt(missing.x, missing.y) }
           state.gone = Arr.filter(["docs/plan.md"], () => goneAtPress)
+          // With `leader`, <leader>o (ctrl+x, then o) from the prompt: the open-link list.
+          const picker = leader
+            ? yield* Effect.gen(function* () {
+                yield* tui.press({ name: "x", ctrl: true })
+                yield* tui.press({ name: "o" })
+                yield* tui.until("the list", (shown) => shown.join("\n").includes("Open in Leaf"), 3000)
+                const shown = tui.text().join("\n")
+                yield* tui.press({ name: "escape" })
+                yield* tui.until("the list closed", (frame) => !frame.join("\n").includes("Open in Leaf"), 3000)
+                return Option.some(shown)
+              })
+            : Option.none<string>()
           const pressed: Array<{ readonly rex: string; readonly leaf: string; readonly shown: string }> = []
           yield* Effect.forEach(clicks, (needle) =>
             Effect.gen(function* () {
@@ -136,7 +148,7 @@ const play = (seed: number, pane: boolean, clicks: ReadonlyArray<string>, goneAt
               yield* tui.advance(6000)
             }),
           )
-          return { drawn, links, pressed, directory: directory.seen }
+          return { drawn, links, picker, pressed, directory: directory.seen }
         }),
       ),
     )
@@ -151,6 +163,18 @@ seeded("the four real targets draw as tokens as wide as their source, the missin
     expect(underlined(run.drawn.frame, "docs/missing.md")).toBe(false)
     expect(run.links.plan).toEqual(Option.some(`file://${HOST}${run.directory}/docs/plan.md`))
     expect(run.links.missing).toEqual(Option.none())
+  }).pipe(Effect.provide(hostServices)),
+)
+
+seeded("<leader>o from the prompt lists the reply's links to open in Leaf", ({ seed, expect }) =>
+  Effect.gen(function* () {
+    const run = yield* play(seed, true, [], false, true)
+    const shown = Option.getOrElse(run.picker, () => "")
+    expect(shown).toContain("Open in Leaf")
+    // Each real target a row of the list: its source, then its label.
+    expect(shown).toContain(`docs/plan.md ${run.directory}/docs/plan.md`)
+    expect(shown).toContain(`${PULL} https://`)
+    ;[LANDED, LANE].forEach((sha) => expect(shown).toContain(`${sha.slice(0, 8)} ${sha.slice(0, 12)} · `))
   }).pipe(Effect.provide(hostServices)),
 )
 
