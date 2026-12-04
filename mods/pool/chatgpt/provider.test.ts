@@ -225,6 +225,22 @@ describe("ChatGPT's own observer and reset credits", () => {
         expect(yield* signIn).toBe(false)
       })))
 
+  const carrying = probe()
+  it.effect.layer(carrying.layer)("a usage observed for a marked account counts: one that is not a sign-in clears the mark", () =>
+    PoolProvider.use((provider) =>
+      Effect.gen(function* () {
+        const signIn = Effect.map(provider.accounts(true), (listed) => listed.find((account) => account.id === A)?.signIn === true)
+        yield* carrying.signIn(A, scripted(provider.provider))
+        yield* carrying.hold(A, true)
+        yield* provider.usage(A)
+        expect(yield* signIn).toBe(true)
+        const seen = yield* Effect.forkChild(Stream.runHead(provider.observed))
+        yield* Effect.yieldNow
+        yield* carrying.carry(A, scripted(provider.provider))
+        expect(Option.map(yield* Fiber.join(seen), (each) => each.account)).toEqual(Option.some(A))
+        expect(yield* signIn).toBe(false)
+      })))
+
   const credited = probe()
   it.effect.layer(credited.layer)("a usage carries the account's reset credits, and a claim redeems one", () =>
     PoolProvider.use((provider) =>
