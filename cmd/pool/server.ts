@@ -172,6 +172,7 @@ import * as ResetsStoreLive from "@dotfiles/opencode-pool/opencode/resets"
 import * as Records from "@dotfiles/opencode-pool/opencode/records"
 import { quotaProtocol, type QuotaReading, rateLimitHeaderNames } from "@dotfiles/opencode-pool/quota"
 import { refusalScope } from "@dotfiles/opencode-pool/anthropic/limit"
+import { ResetProvider } from "@dotfiles/opencode-pool/resets"
 import { LeaseMessage } from "@dotfiles/opencode-pool/lease"
 import type { Tokens } from "@dotfiles/opencode-pool/limits"
 import * as LimitsLive from "@dotfiles/opencode-pool/opencode/limits"
@@ -1098,7 +1099,7 @@ export const make = <R = never,>(
                 startCost: options.fleet.startCost,
                 pollMs: options.fleet.pollSeconds * 1000,
               },
-              resets: resetsOf(options) as Parameters<typeof Model.layer>[0]["resets"],
+              resets: Schema.decodeUnknownSync(Schema.Record(Schema.String, ResetProvider))(resetsOf(options)),
               autoClaims: autoClaimsOf(options),
               ...(options.unitCost === undefined ? {} : { unitCost: options.unitCost }),
             }).pipe(
