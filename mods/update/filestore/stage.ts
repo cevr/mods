@@ -127,10 +127,14 @@ export const writeLauncher = (path: string, resident: string, record: Record, pi
   chmodSync(next, 0o755)
   renameSync(next, path)
   writeCurrentTree(record.command[0], pid)
+  writeHostAdmit(dirname(path), record.command[0], pid)
 }
 
 /** The link beside the builds that names the installed build's tree (`currentTree`). */
 export const CURRENT_TREE = "current.plugins"
+
+/** The host-admit entry inside an installed plugin tree (`current.plugins/<path>`). */
+export const HOST_ADMIT_TARGET = join("opencode", "cmd", "host-admit", "host-admit.ts")
 
 /**
  * Points `<share>/current.plugins` at the tree of `binary`, the build the record installs, written with
@@ -149,4 +153,22 @@ export const writeCurrentTree = (binary: string, pid: number): void => {
   rmSync(`${link}.${pid}`, { force: true })
   symlinkSync(basename(tree), `${link}.${pid}`)
   renameSync(`${link}.${pid}`, link)
+}
+
+/**
+ * Points `<bin>/host-admit` at `<share>/current.plugins/opencode/cmd/host-admit/host-admit.ts`
+ * whenever the installed build's tree holds it: symlinked to a temp name beside its path and
+ * renamed over it at each record write (`writeLauncher`), so an install never leaves a missing or
+ * dangling link.
+ */
+export const writeHostAdmit = (binDir: string, binary: string, pid: number): void => {
+  const tree = `${binary}${TREE_SUFFIX}`
+  const target = join(dirname(binary), CURRENT_TREE, HOST_ADMIT_TARGET)
+  if (!existsSync(join(tree, HOST_ADMIT_TARGET)) || !existsSync(target)) return
+  const link = join(binDir, "host-admit")
+  const next = `${link}.${pid}`
+  mkdirSync(binDir, { recursive: true })
+  rmSync(next, { force: true })
+  symlinkSync(target, next)
+  renameSync(next, link)
 }
