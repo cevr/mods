@@ -49,10 +49,21 @@ describe("worth pace", () => {
     expect(decide([unreadAccount("a")])[1]).toEqual({ ok: true, measured: false, reason: "weekly pace unmeasured" })
   })
 
-  test("a stale login is held with its way out, a failed read since or not", () => {
-    for (const failed of [Option.none<number>(), Option.some(now - minute)])
-      for (const answer of decide([account("a", now - 2 * hour, 0.2, failed)], Option.some({ a: both(stale, paced(20, 2 * hour)) })))
-        expect(answer).toMatchObject({ ok: false, admission: "held", reasonCode: "usage-unread", reason: `no account of the pool has usage it may be paced on: a 5h: ${STALE_WAY}` })
+  test("a stale login is held with its way out when no read has failed since", () => {
+    for (const answer of decide([account("a", now - 2 * hour)], Option.some({ a: both(stale, paced(20, 2 * hour)) })))
+      expect(answer).toMatchObject({ ok: false, admission: "held", reasonCode: "usage-unread", reason: `no account of the pool has usage it may be paced on: a 5h: ${STALE_WAY}` })
+  })
+
+  test("a held login whose usage reads are failing says so, with how long ago the last one failed, beside its way out", () => {
+    for (const answer of decide([account("a", now - 2 * hour, 0.2, Option.some(now - 3 * minute))], Option.some({ a: both(stale, paced(20, 2 * hour)) })))
+      expect(answer).toMatchObject({ ok: false, admission: "held", reasonCode: "usage-unread", reason: `no account of the pool has usage it may be paced on: a 5h: ${STALE_WAY}; a's usage reads are failing: the last failed 3 min ago` })
+    const never = { ...unreadAccount("a"), usageReadFailure: { failedAt: now - 7 * minute, nextTryAt: now + minute } }
+    for (const answer of decide([never], Option.some({ a: both(unread, unread) })))
+      expect(answer).toMatchObject({ ok: false, reason: `no account of the pool has usage it may be paced on: a 5h: ${UNREAD_WAY}; a 7d: ${UNREAD_WAY}; a's usage reads are failing: the last failed 7 min ago` })
+    // A read that succeeded after the failure ends it: the login only waits for its next read.
+    const mended = account("a", now - 2 * hour, 0.2, Option.some(now - 3 * hour))
+    for (const answer of decide([mended], Option.some({ a: both(stale, paced(20, 2 * hour)) })))
+      expect(answer).toMatchObject({ ok: false, reason: `no account of the pool has usage it may be paced on: a 5h: ${STALE_WAY}` })
   })
 
   test("a login read fresh decides as the reading does, whatever is said of another", () => {

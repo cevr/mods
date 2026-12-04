@@ -738,15 +738,26 @@ export type Standings = Readonly<Record<string, ReadonlyArray<{ readonly window:
  */
 const worthHold = (accounts: ReadonlyArray<AccountStatus>, now: number, required: ReadonlyArray<string>, standings: Option.Option<Standings>): Option.Option<HeldPace> =>
   Option.flatMap(Option.filter(standings, () => noFreshEvidence(accounts, now, required)), (stands) => {
-    const ways = openAccounts(accounts, now).map((a) =>
-      Option.getOrElse(Option.fromUndefinedOr(stands[a.credentialID]), () => []).flatMap(({ window, standing }) =>
-        Match.valueTags(standing, { Held: ({ way }) => [`${a.credentialID} ${window}: ${way}`], Paced: () => [] })))
+    const held = openAccounts(accounts, now).map((a) => ({
+      account: a,
+      ways: Option.getOrElse(Option.fromUndefinedOr(stands[a.credentialID]), () => []).flatMap(({ window, standing }) =>
+        Match.valueTags(standing, { Held: ({ way }) => [`${a.credentialID} ${window}: ${way}`], Paced: () => [] })),
+    }))
+    const ways = held.map((each) => each.ways)
+    // A held login whose reads are failing says so, so waiting for the next read reads apart from reads that fail.
+    const failing = held.flatMap(({ account, ways }) =>
+      Option.toArray(Option.map(Option.filter(failingSince(account), () => ways.length > 0), (failedAt) => `${account.credentialID}'s usage reads are failing: the last failed ${Math.round((now - failedAt) / 60_000)} min ago`)))
     return Option.liftPredicate({
       ok: false, measured: false, admission: "held", eligible: [], reasonCode: "usage-unread",
-      reason: `no account of the pool has usage it may be paced on: ${ways.flat().join("; ")}`,
+      reason: `no account of the pool has usage it may be paced on: ${[...ways.flat(), ...failing].join("; ")}`,
       retryAt: nextRetryAt(now, [now + UNREAD_RETRY_MS]),
     } satisfies HeldPace, () => ways.every((each) => each.length > 0))
   })
+
+/** When the login's last usage read failed, unless a read succeeded after it. */
+const failingSince = (account: AccountStatus): Option.Option<number> =>
+  Option.filter(Option.map(Option.fromUndefinedOr(account.usageReadFailure), (failure) => failure.failedAt), (failedAt) =>
+    !Option.exists(Option.flatMap(Option.fromUndefinedOr(account.reading), (reading) => Option.fromUndefinedOr(reading.usage)), (usage) => usage.at >= failedAt))
 
 /** The accounts a start could go out on but for their readings: signed in, no damaged record, no live hold. */
 const openAccounts = (accounts: ReadonlyArray<AccountStatus>, now: number) =>
