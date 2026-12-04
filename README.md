@@ -1544,7 +1544,7 @@ without the seam it starts none.
   and "out until <time>" when exhausted. ACP gives no share used, so the line
   says "share not reported by ACP" and never a percent.
 - **Pace.** A start is held, never refused, during the Sabbath, while agy is
-  out of quota, and past four running workers; it starts when the hold
+  out of quota, and past sixteen running workers; it starts when the hold
   clears. A worker goes to a login whose usage was read fresh and has room,
   the one furthest under the pool's even weekly line first; to a login whose
   usage is not known (never read, or its last read failed) only when no read
@@ -1923,8 +1923,8 @@ merged floor converges.
 Before starting or resuming an agy pane or worker, the start gate (`gate`) holds
 any limited group until its finite reset time (leaving unknown/absent windows
 and stale peers without limits unblocked) and enforces a cross-host Gemini
-concurrency cap counted from the fleet's live busy set (default 4 per agent and
-8 across the fleet, configurable via `antigravity.geminiCap`; a stale peer's
+concurrency cap counted from the fleet's live busy set (default 16 per agent and
+24 across the fleet, configurable via `antigravity.geminiCap`; a stale peer's
 last reported running agents count until its report ages past `BUSY_FRESH_MS`).
 A running external agy pane refreshes its busy slot with `heartbeat` (keeping it
 counted past `BUSY_MS` = 60 min while still running) and frees it on exit with
