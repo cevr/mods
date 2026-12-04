@@ -405,7 +405,7 @@
     "mods/anthropic-auth/opencode/quota.ts": {"effect/noNullish":3,"effect/noTernary":1,"effect/preferServiceOf":1},
     "mods/anthropic-auth/pkce.test.ts": {"effect/noAsyncFunction":30,"effect/noGlobals":6},
     "mods/anthropic-auth/quota.test.ts": {"effect/noGlobals":1,"effect/noNullish":22,"effect/noUnsafeDictionaryType":2},
-    "mods/anthropic-auth/quota.ts": {"complexity":1,"effect/maxCognitiveComplexity":2,"effect/noConditionalEmptyObjectSpread":12,"effect/noGlobals":2,"effect/noKnownValueWidening":5,"effect/noNullish":75,"effect/noRuntimeTypeof":15,"effect/noTernary":38,"effect/noUnknownParameters":8,"effect/noUnsafeDictionaryType":1},
+    "mods/anthropic-auth/quota.ts": {"complexity":1,"effect/maxCognitiveComplexity":2,"effect/noConditionalEmptyObjectSpread":12,"effect/noGlobals":2,"effect/noKnownValueWidening":5,"effect/noNullish":72,"effect/noRuntimeTypeof":15,"effect/noTernary":38,"effect/noUnknownParameters":8,"effect/noUnsafeDictionaryType":1},
     "mods/anthropic-auth/rate-limit.ts": {"effect/noConditionalEmptyObjectSpread":1,"effect/noGlobals":2,"effect/noNullish":16,"effect/noRuntimeTypeof":4,"effect/noTernary":9,"effect/noUnknownParameters":2},
     "mods/anthropic-auth/refresh.ts": {"effect/noNullish":8},
     "mods/anthropic-auth/registry/credential-sources.test.ts": {"effect/noGlobals":1},

@@ -13,7 +13,7 @@
 import type { ClaimAnswer, QuotaReading, QuotaRefusal, QuotaResets, QuotaStatus, QuotaWindow, ResetCredit } from "@dotfiles/opencode-pool/quota"
 import { Absent, Reported, Unknown, type WindowReading } from "@dotfiles/opencode-pool/quota"
 import { grantKind } from "@dotfiles/opencode-pool/anthropic/grant"
-import { refusalScope } from "@dotfiles/opencode-pool/anthropic/limit"
+import { refusalScope, untilOf } from "@dotfiles/opencode-pool/anthropic/limit"
 import { Array as Arr, Match, Option, Schema } from "effect"
 import { isRecord } from "./json.ts"
 import type { RateLimitCategory } from "./rate-limit.ts"
@@ -138,24 +138,16 @@ export function readUnifiedQuota(headers: Headers, now: number): QuotaReading | 
   return { at: now, ...(status ? { status } : {}), windows }
 }
 
-/** When a rejected account takes requests again: the claimed window's reset, else the overall one. */
-export function rejectedUntil(headers: Headers, reading: QuotaReading | undefined): number | undefined {
-  if (reading?.status !== "rejected") return undefined
-  const claim = headers.get(`${UNIFIED}representative-claim`)
-  const claimed = claim === null ? undefined : WINDOW_OF_CLAIM[claim]
-  const window = reading.windows.find((entry) => entry.name === claimed)
-  return window?.resetAt ?? epochSecondsToMs(headers.get(`${UNIFIED}reset`))
-}
+/** A response's header by name, none when it carried none. */
+const headerOf = (headers: Headers) => (name: string) => Option.fromNullishOr(headers.get(name))
 
-/** `retry-after` as an epoch ms deadline: seconds, or an HTTP date. */
-export function retryAfterUntil(headers: Headers, now: number): number | undefined {
-  const raw = headers.get("retry-after")?.trim()
-  if (!raw) return undefined
-  const seconds = Number(raw)
-  if (Number.isFinite(seconds) && seconds >= 0) return now + Math.ceil(seconds * 1000)
-  const date = Date.parse(raw)
-  return Number.isFinite(date) ? date : undefined
-}
+/** When a rejected account takes requests again: the claimed window's reset, else the overall one, read by the pool's `untilOf`. */
+export const rejectedUntil = (headers: Headers, reading: QuotaReading | undefined): number | undefined =>
+  reading?.status !== "rejected" ? undefined : Option.getOrUndefined(untilOf(headerOf(headers), reading.at).reset)
+
+/** `retry-after` as an epoch ms deadline: seconds, or an HTTP date, read by the pool's `untilOf`. */
+export const retryAfterUntil = (headers: Headers, now: number): number | undefined =>
+  Option.getOrUndefined(untilOf(headerOf(headers), now).retryAfter)
 
 const USAGE_WINDOWS: Readonly<Record<string, string>> = {
   five_hour: "5h",
@@ -370,9 +362,11 @@ export function refusalOf(input: {
   if (input.status !== 429) return undefined
   // A 429 that does not report the account's own window rejected refuses the request's model, not the login: the
   // pool holds that model on the login alone (its `refusalScope`), and the login serves its other models.
-  if (input.category !== "subscription-usage" && refusalScope(429, (name) => Option.fromNullishOr(input.headers.get(name))) === "model") return undefined
-  const rejected = rejectedUntil(input.headers, input.quota)
-  const retryAfter = retryAfterUntil(input.headers, input.now)
+  if (input.category !== "subscription-usage" && refusalScope(429, headerOf(input.headers)) === "model") return undefined
+  const ends = untilOf(headerOf(input.headers), input.now)
+  // The account's own window names its end only while it is rejected; the retry-after always does.
+  const rejected = input.quota?.status === "rejected" ? Option.getOrUndefined(ends.reset) : undefined
+  const retryAfter = Option.getOrUndefined(ends.retryAfter)
   // A refusal that names no end lasts the default time, never for good: a usage read keeps a live refusal, and one
   // with no end would hold the login at every reading after it (workbox, 2026-11-28).
   const undated = input.now + UNDATED_REFUSAL_MS
