@@ -11,7 +11,7 @@ import { rest, type Place } from "@dotfiles/decider/sabbath"
 import { type Login, type Pace, place, Placement } from "./logins.ts"
 
 /** At most this many agy workers run at once, across every agy login. */
-export const CAP = 4
+export const CAP = 16
 
 /** A hold whose end is unknown is decided again this long after it was seen. */
 export const QUOTA_RECHECK_MS = 15 * 60e3

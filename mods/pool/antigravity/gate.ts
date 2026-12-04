@@ -9,8 +9,8 @@
 // - For Gemini, concurrent agents currently RUNNING are counted ACROSS hosts
 //   from the fleet's busy set (this host's busy sessions/panes plus each peer's
 //   last reported busy set while its report is within BUSY_FRESH_MS = 10 min,
-//   the fleet's own staleness rule). Default cap: 4 per agent and 8 fleet total
-//   across hosts (so perAgent 4 can bind on a multi-host fleet; the owner can
+//   the fleet's own staleness rule). Default cap: 16 per agent and 24 fleet total
+//   across hosts (so perAgent 16 can bind on a multi-host fleet; the owner can
 //   adjust either cap in the pool's `antigravity.geminiCap` option).
 // - The gate always answers Admitted ("start") or Held ("hold until <finite time>").
 // Pure: no clock, no I/O.
@@ -36,11 +36,11 @@ export const GeminiCap = Schema.Struct({
 export type GeminiCap = typeof GeminiCap.Type
 
 /**
- * Default concurrency cap: 4 concurrent Gemini agents per agent/role and 8
+ * Default concurrency cap: 16 concurrent Gemini agents per agent/role and 24
  * across the fleet (coherent so per-agent cap binds before the fleet total on a
  * two-host fleet, while still configurable by the owner in pool options).
  */
-export const DEFAULT_GEMINI_CAP: GeminiCap = { perAgent: 4, fleet: 8 }
+export const DEFAULT_GEMINI_CAP: GeminiCap = { perAgent: 16, fleet: 24 }
 
 /** Provider string recorded in the fleet's busy set for one running Gemini agent. */
 export const geminiStartProvider = (agent?: string): string =>
