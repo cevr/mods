@@ -5,12 +5,15 @@
 // observed for its account.
 import { Clock, Effect, Fiber, Layer, Option, Queue, Result, Schema, Stream } from "effect"
 import { describe, expect, it } from "effect-bun-test"
+import { PoolId } from "../account-pool.ts"
+import * as MemoryLogins from "../memory/logins.ts"
+import type { Connection } from "../opencode/logins.ts"
 import type { ClaimAnswer, QuotaReading, UsageRead } from "../quota.ts"
 import { unreadAnswer, UsageUnread } from "../quota.ts"
 import { AccountId, Answer, type Provider, type WindowKey, windowKey } from "../provider/domain.ts"
-import { observeLaws, type ObserveProbe, type ProbeWindow, providerLaws, signInLaws, T0 } from "../provider/laws.ts"
+import { observeLaws, type ObserveProbe, type ProbeWindow, providerLaws, type RefusingProbe, signInLaws, signInLimitLaws, T0 } from "../provider/laws.ts"
 import { PoolProvider } from "../provider/service.ts"
-import { Logins, type PublishedReading, Quota } from "../service.ts"
+import { type PublishedReading, Quota } from "../service.ts"
 import * as ChatGPT from "./provider.ts"
 
 const SECRET = "chatgpt-law-secret-0001"
@@ -83,7 +86,7 @@ interface Slot {
 }
 
 /** A probe of ChatGPT's Layer over its own stand-in backend. */
-interface Probe extends ObserveProbe {
+interface Probe extends ObserveProbe, RefusingProbe {
   /** Give the account these reset credits to list and redeem. */
   readonly grant: (account: AccountId, credits: ReadonlyArray<string>) => Effect.Effect<void>
   /** The meter holds the account for a sign-in (or, `false`, lets it go): its reads answer a reading refused for one. */
@@ -91,15 +94,11 @@ interface Probe extends ObserveProbe {
 }
 
 const probe = (): Probe => {
+  const pool = PoolId.make(ChatGPT.provider.integrations[0])
+  const connections: Array<Connection> = []
+  const integration: MemoryLogins.Integration = { connections: new Map([[pool, connections]]), marks: [] }
   const made: World = { accounts: new Map(), readings: new Map(), failing: false }
   const slot: Slot = {}
-  const logins: Logins["Service"] = {
-    list: () => Effect.sync(() => [...made.accounts.keys()]),
-    markSignIn: () => Effect.void,
-    sources: () => Effect.succeed([]),
-    label: (_pool, credentialID) => Effect.succeed(credentialID + "@example.test"),
-    refreshes: () => Effect.succeed([]),
-  }
   // The pool's quota answers as the Codex backend does, and publishes the
   // readings another host or a response carried; its claim consumes a credit.
   const quota = (queue: Queue.Queue<PublishedReading>): Quota["Service"] => ({
@@ -128,14 +127,19 @@ const probe = (): Probe => {
     Effect.gen(function* () {
       const queue = yield* Queue.unbounded<PublishedReading>()
       slot.queue = queue
-      return ChatGPT.layer.pipe(Layer.provide(Layer.merge(Layer.succeed(Logins, logins), Layer.succeed(Quota, quota(queue)))))
+      return ChatGPT.layer.pipe(Layer.provide(Layer.merge(MemoryLogins.layer(integration), Layer.succeed(Quota, quota(queue)))))
     }),
   )
+  const hold = (account: AccountId, held: boolean) =>
+    Effect.sync(() => {
+      for (const entry of Option.toArray(Option.fromUndefinedOr(made.accounts.get(account)))) entry.held = held
+    })
   return {
     layer,
     secret: SECRET,
     signIn: (account, windows) =>
       Effect.sync(() => {
+        if (!made.accounts.has(account)) connections.push({ type: "credential", method: "oauth", id: account, label: `${account}@example.test` })
         const before = made.accounts.get(account)
         made.accounts.set(account, { windows: [...windows], refused: false, credits: before?.credits ?? new Set() })
       }),
@@ -149,10 +153,9 @@ const probe = (): Probe => {
     mend: Effect.sync(() => {
       made.failing = false
     }),
-    hold: (account, held) =>
-      Effect.sync(() => {
-        for (const entry of Option.toArray(Option.fromUndefinedOr(made.accounts.get(account)))) entry.held = held
-      }),
+    hold,
+    refuses: (account) => hold(account, true),
+    accepts: (account) => hold(account, false),
     grant: (account, credits) =>
       Effect.sync(() => {
         for (const entry of Option.toArray(Option.fromUndefinedOr(made.accounts.get(account)))) for (const credit of credits) entry.credits.add(credit)
@@ -188,6 +191,7 @@ const chatgpt = (): Probe => probe()
 
 providerLaws("ChatGPT (Codex) paced by its client", chatgpt)
 signInLaws("ChatGPT (Codex) paced by its client", chatgpt)
+signInLimitLaws("ChatGPT (Codex) paced by its client", chatgpt)
 observeLaws("ChatGPT (Codex) paced by its client", chatgpt)
 
 describe("ChatGPT's own observer and reset credits", () => {

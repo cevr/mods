@@ -4,13 +4,14 @@
 // Codex response's `x-codex-*` headers or a `codex.rate_limits` frame says of
 // the account, read as the same windows the meter serves. Reset credits are the
 // meter's (`usage.ts` reads them with a usage, claims them under the pool's
-// request id); the Layer keeps its sign-in mark itself, from the usages it reads.
+// request id); the Layer keeps its sign-in mark via `provider/sign-in.ts`.
 import { Effect, Layer, Match, Option, Queue, Stream } from "effect"
 import type { QuotaReading } from "../quota.ts"
 import { retryAfterMs } from "../quota.ts"
-import { type Answer, type Account, AccountId, type Limit, type Usage } from "../provider/domain.ts"
+import { type Answer, AccountId, type Limit } from "../provider/domain.ts"
 import { usageOf, poolLayer } from "../provider/adapt.ts"
 import { type Observed, PoolProvider } from "../provider/service.ts"
+import { marking } from "../provider/sign-in.ts"
 import type { Logins, Quota } from "../service.ts"
 import { PROVIDER as provider } from "./data.ts"
 import { fromFrame, fromHeaders } from "./usage.ts"
@@ -48,11 +49,9 @@ const readingOf = (answer: Answer, now: number): Option.Option<QuotaReading> =>
   })
 
 /**
- * A provider's Layer with its observer over it: an answer the pool shows it
- * that carries a usage comes out of `observed` for its account; an answer that
- * carries none is nothing. The sign-in mark is kept here, from the usages it
- * asks and the ones it observes: an account is held for a sign-in while its
- * newest usage's limit is a sign-in (or its read was refused as signed out).
+ * A provider's Layer with its observer and the shared sign-in mark over it: an
+ * answer the pool shows it that carries a usage comes out of `observed` for
+ * its account; an answer that carries none is nothing.
  */
 const observedLayer = (base: Layer.Layer<PoolProvider, never, Logins | Quota>): Layer.Layer<PoolProvider, never, Logins | Quota> =>
   Layer.provide(
@@ -61,51 +60,22 @@ const observedLayer = (base: Layer.Layer<PoolProvider, never, Logins | Quota>): 
       Effect.gen(function* () {
         const inner = yield* PoolProvider
         const carried = yield* Queue.unbounded<Observed>()
-        const held = new Set<AccountId>()
-        /** Mark or clear an account from what a usage of it says: held exactly when its limit is a sign-in. */
-        const note = (account: AccountId, usage: Usage): void => {
-          if (Option.exists(Option.fromUndefinedOr(usage.limit), (limit) => limit.kind === "signin")) held.add(account)
-          else held.delete(account)
-        }
         const observe = (seen: { readonly answer: Answer; readonly account: Option.Option<AccountId>; readonly now: number }) =>
           Option.match(seen.account, {
             onNone: () => Effect.void,
             onSome: (account) =>
               Option.match(readingOf(seen.answer, seen.now), {
                 onNone: () => Effect.void,
-                onSome: (reading) => {
-                  const usage = usageOf(reading)
-                  return Effect.andThen(
-                    Effect.sync(() => note(account, usage)),
-                    Queue.offer(carried, { account, usage }),
-                  )
-                },
+                onSome: (reading) => Queue.offer(carried, { account, usage: usageOf(reading) }),
               }),
           })
-        return PoolProvider.of({
-          provider: inner.provider,
-          accounts: (force) =>
-            Effect.map(inner.accounts(force), (listed) =>
-              listed.map((account): Account => {
-                if (held.has(account.id)) return { ...account, signIn: true }
-                return account
-              }),
-            ),
-          usage: (account) =>
-            inner.usage(account).pipe(
-              Effect.tap((usage) => Effect.sync(() => note(account, usage))),
-              Effect.tapError((error) =>
-                Effect.sync(() => {
-                  if (error.cause === "signed-out") held.add(account)
-                }),
-              ),
-            ),
-          observed: Stream.tap(Stream.merge(inner.observed, Stream.fromQueue(carried)), (seen) => Effect.sync(() => note(seen.account, seen.usage))),
-          limitOf: inner.limitOf,
-          claim: inner.claim,
-          gate: inner.gate,
-          observe,
-        })
+        return yield* marking(
+          PoolProvider.of({
+            ...inner,
+            observed: Stream.merge(inner.observed, Stream.fromQueue(carried)),
+            observe,
+          }),
+        )
       }),
     ),
     base,
