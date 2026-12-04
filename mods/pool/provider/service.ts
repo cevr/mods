@@ -3,7 +3,7 @@
 // states what each owes. `Providers` is every provider of this host by id, built
 // from those Layers in one place (registry.ts), and the only thing the core reads
 // a provider through.
-import { Context, type Effect, type Layer, Option, Schema, type Stream } from "effect"
+import { Context, Effect, type Layer, Option, Schema, Semaphore, type Stream } from "effect"
 import type { StoreRefreshes } from "../alerts.ts"
 import type { SourceStatus } from "../status.ts"
 import type { Learned, Standing, StoredMessage } from "./worth.ts"
@@ -58,13 +58,20 @@ export class PoolProvider extends Context.Service<
      * Its signed-in accounts on this host, in its own order, each once. Read
      * again at most every so often unless `force`. The Layer keeps the sign-in
      * mark itself: an account whose usage (asked or observed) says it must sign
-     * in is listed with `signIn` from then on, on the host too where the host
-     * shows one, until a usage of it says otherwise. The pool marks nothing.
+     * in, by a limit that is a sign-in or by not being read because the login
+     * is signed out, is listed with `signIn` from then on, until a usage of it
+     * says otherwise (sign-in.ts `marking` is that rule, once). The pool
+     * decides no mark: it carries what is listed here to the host
+     * (`signInCarrier`), which is where a person sees it.
      */
     readonly accounts: (force: boolean) => Effect.Effect<ReadonlyArray<Account>, AccountsUnavailable>
     /** One account's usage, asked of the provider now (or a held answer young enough): every window as a list. */
     readonly usage: (account: AccountId) => Effect.Effect<Usage, UsageUnread>
     /**
+     * ONE follower: the pool (provider/quota.ts `readings`). A Layer need not
+     * serve a second, and whatever else wants these usages reads them where the
+     * pool keeps them (its Quota's readings, the UsageStore).
+     *
      * The usages that reached it unasked, as they arrive: what its responses and
      * frames carried, or, for a provider whose responses carry none, what other
      * hosts reported of its accounts. It may repeat an asked usage (the store
@@ -85,6 +92,16 @@ export class PoolProvider extends Context.Service<
      * whose answers carry usage; never fails.
      */
     readonly observe?: (seen: { readonly answer: Answer; readonly account: Option.Option<AccountId>; readonly now: number }) => Effect.Effect<void>
+    /**
+     * The accounts whose usage it could not read when the pool last asked and
+     * still cannot, each with what a status says of it in the provider's own
+     * words (the cause, what decides starts meanwhile, when it looks again).
+     * For a provider that has words of its own for it; the pool shows them as
+     * given. An account that reads again is listed no longer; one whose login
+     * is signed out is the sign-in mark's and not listed here. No words carry
+     * a token or a key.
+     */
+    readonly unreadable?: Effect.Effect<ReadonlyArray<{ readonly account: AccountId; readonly text: string }>>
     /** Its word to its other hosts: there exactly when its data says `reports`. */
     readonly report?: PeerReport
     /** The outside stores its accounts come from, for a provider that has any. */
@@ -245,3 +262,50 @@ export class Worth extends Context.Service<
     readonly width: (key: UsageKey, now: number, line: number, start: Readonly<Record<string, Tokens>>) => Effect.Effect<number, UsageStoreUnavailable>
   }
 >()("dotfiles-opencode/pool/provider/Worth") {}
+
+/**
+ * Where the host shows that a login needs a sign-in: its own status on the
+ * login (in OpenCode, the integration's connection reads "needs sign-in"). The
+ * pool tells it the whole of an integration's logins that need one, each time:
+ * the host sets its status on those it lists and clears it on every other it
+ * had set. The same list again reaches the host as nothing; a login the host
+ * does not list is skipped. Never fails: a status it cannot write is tried
+ * again with the next list.
+ */
+export class SignInStatus extends Context.Service<
+  SignInStatus,
+  {
+    readonly show: (integrationID: string, needing: ReadonlyArray<AccountId>) => Effect.Effect<void>
+  }
+>()("dotfiles-opencode/pool/provider/SignInStatus") {}
+
+/**
+ * The carrier of the sign-in marks to the host, made once by the pool: run for
+ * an integration, it shows the host what the integration's provider lists with
+ * `signIn` now. The pool runs it after every usage it takes of the
+ * integration and after every usage it could not read, so the host's status
+ * follows the Layer's mark and nothing else decides it. Accounts that cannot
+ * be listed change nothing. It shows what the Layer marked, so the pool's
+ * usages must be asked of the Layer (provider/quota.ts over `Providers`): a
+ * usage read past the Layer marks nothing and the host is shown nothing.
+ *
+ * One run at a time: reading the marks and showing them is one step, so two
+ * usages taken at once cannot leave the older marks on the host. Every change
+ * of a mark is followed by a run that begins after it, the runs are in a row,
+ * and so the last run shows the last marks.
+ */
+export const signInCarrier: Effect.Effect<(integrationID: string) => Effect.Effect<void>, never, Providers | SignInStatus> = Effect.gen(function* () {
+  const providers = yield* Providers
+  const status = yield* SignInStatus
+  const one = yield* Semaphore.make(1)
+  return (integrationID: string) =>
+    one.withPermits(1)(Effect.forEach(
+      Option.toArray(providers.ofIntegration(integrationID)),
+      (provider) =>
+        provider.accounts(false).pipe(
+          Effect.flatMap((accounts) => status.show(integrationID, accounts.flatMap((account) => Option.toArray(Option.map(Option.liftPredicate(account, (each) => each.signIn === true), (each) => each.id))))),
+          Effect.catchTag("AccountsUnavailable", () => Effect.void),
+        ),
+      { discard: true },
+    ))
+})

@@ -3,7 +3,7 @@
 // Layer runs `providerLaws` over a probe of its own fake backend; adding a
 // provider is that folder, that Layer and these laws green on it.
 import { expect } from "bun:test"
-import { Array as Arr, Effect, Exit, Fiber, Layer, Option, Order, Predicate, Result, Schema, Stream } from "effect"
+import { Array as Arr, Effect, Exit, Fiber, Layer, Option, Order, Predicate, Result, Schema, type Scope, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { describe, it } from "effect-bun-test"
 import { type TokenKind, type Tokens, MONTH, TOKEN_KINDS, AccountId, ADMITTED, type Answer, type Bindings, bind, clearedBy, declaredModelWindows, type Defaults, defaultsFlaws, familyOf, flaws, keyOf, kindLabel, kindOf, type Limit, NO_RESETS, policyOf, priceOf, pricesOf, Provider, ProviderId, type ProvidersClash, recordsOf, reportKeys, ResetKey, ResetKind, resetHolds, resetKinds, rolling, signInFor, spillsFrom, USAGE_RETAIN_MS, UsageRecord, type UsageRecord as Record, UsageUnread, WindowKey, windowKey, windowOfKey } from "./domain.ts"
@@ -365,6 +365,126 @@ export const signInLaws = (name: string, make: () => ProviderProbe) => {
           yield* provider.usage(A)
           expect(yield* marks).toEqual([[A, false], [B, false]])
         })))
+  })
+}
+
+/** For a provider with words of its own for a usage it cannot read (`unreadable`). */
+export const unreadableLaws = (name: string, make: () => ProviderProbe) => {
+  describe(`${name} keeps the unreadable laws`, () => {
+    const probe = make()
+    it.effect.layer(probe.layer)("an account whose usage cannot be read is listed with words for the status, which carry no secret, until it reads again; an account that reads and a signed-out one are not listed", () =>
+      PoolProvider.use((provider) =>
+        Effect.gen(function* () {
+          const unreadable = Option.getOrThrow(Option.fromUndefinedOr(provider.unreadable))
+          yield* probe.signIn(A, scripted(provider.provider))
+          yield* probe.signIn(B, scripted(provider.provider))
+          yield* provider.usage(A)
+          yield* provider.usage(B)
+          expect(yield* unreadable).toEqual([])
+          yield* probe.fail
+          yield* Effect.flip(provider.usage(A))
+          const listed = yield* unreadable
+          expect(listed.map((each) => each.account)).toEqual([A])
+          expect(listed.every((each) => each.text.trim() !== "" && !each.text.includes(probe.secret))).toBe(true)
+          yield* probe.mend
+          yield* provider.usage(A)
+          yield* probe.signOut(B)
+          yield* Effect.flip(provider.usage(B))
+          expect(yield* unreadable).toEqual([])
+        })))
+  })
+}
+
+/** A provider whose usage can say, while it still reads, that the login must sign in again. */
+export interface RefusingProbe extends ProviderProbe {
+  /** The backend's usage of the account still answers, and says its login must sign in again (a limit of kind `signin`), from now on. */
+  readonly refuses: (account: AccountId) => Effect.Effect<void>
+  /** The backend's usage of the account reads ordinarily again. */
+  readonly accepts: (account: AccountId) => Effect.Effect<void>
+}
+
+/** The other way a usage says a sign-in: by its limit. Beside `signInLaws`, for a provider whose usage can say so. */
+export const signInLimitLaws = (name: string, make: () => RefusingProbe) => {
+  describe(`${name} keeps the sign-in laws of a usage that says so`, () => {
+    const probe = make()
+    it.effect.layer(probe.layer)("an account whose usage reads and says its login must sign in again is listed as needing a sign-in, until a usage of it says otherwise; another account's is untouched", () =>
+      PoolProvider.use((provider) =>
+        Effect.gen(function* () {
+          const marks = Effect.map(provider.accounts(true), (accounts) => accounts.map((account) => [account.id, account.signIn === true]))
+          yield* probe.signIn(A, scripted(provider.provider))
+          yield* probe.signIn(B, scripted(provider.provider))
+          yield* probe.refuses(A)
+          expect(yield* marks).toEqual([[A, false], [B, false]])
+          expect(Option.map(Option.fromUndefinedOr((yield* provider.usage(A)).limit), (limit) => limit.kind)).toEqual(Option.some("signin"))
+          yield* provider.usage(B)
+          expect(yield* marks).toEqual([[A, true], [B, false]])
+          yield* probe.fail
+          yield* Effect.flip(provider.usage(A))
+          expect(yield* marks).toEqual([[A, true], [B, false]])
+          yield* probe.mend
+          yield* probe.accepts(A)
+          yield* provider.usage(A)
+          expect(yield* marks).toEqual([[A, false], [B, false]])
+        })))
+  })
+}
+
+/** What the pool takes of account `CARRY_ACCOUNT`'s usage, as a carrier's probe makes it happen. */
+export type Said = "signin" | "signed-out" | "ordinary" | "unreadable"
+export const CARRY_ACCOUNT = A
+
+/** The pool over a provider and a host whose sign-in status is recorded, under test. */
+export interface CarryProbe {
+  /** The pool asks the account's usage and the provider answers this: a usage whose limit is a sign-in, no usage because the login is signed out, an ordinary usage, or no usage for another reason. */
+  readonly takes: (said: Said) => Effect.Effect<void>
+  /** The logins the host shows as needing a sign-in now. */
+  readonly shown: Effect.Effect<ReadonlyArray<string>>
+  /** How often the host's status was written. */
+  readonly writes: Effect.Effect<number>
+}
+
+/**
+ * The host shows what the provider's Layer marks: a person sees on the host
+ * that a login needs a sign-in, whichever way the provider said it, and sees
+ * it gone when the login reads again. What the pool owes once it marks nothing
+ * itself: run over the pool's own model and its host's status.
+ */
+export const signInCarryLaws = (name: string, make: () => Effect.Effect<CarryProbe, never, Scope.Scope>) => {
+  describe(`${name} keeps the sign-in carry laws`, () => {
+    it.scoped("a usage that says the login must sign in again is shown on the host, and a usage that reads after it clears it", () =>
+      Effect.gen(function* () {
+        const probe = yield* make()
+        yield* probe.takes("ordinary")
+        expect(yield* probe.shown).toEqual([])
+        yield* probe.takes("signin")
+        expect(yield* probe.shown).toEqual([CARRY_ACCOUNT])
+        yield* probe.takes("ordinary")
+        expect(yield* probe.shown).toEqual([])
+      }))
+
+    it.scoped("a usage that could not be read because the login is signed out is shown too; one that could not be read for another reason changes nothing", () =>
+      Effect.gen(function* () {
+        const probe = yield* make()
+        yield* probe.takes("ordinary")
+        yield* probe.takes("unreadable")
+        expect(yield* probe.shown).toEqual([])
+        yield* probe.takes("signed-out")
+        expect(yield* probe.shown).toEqual([CARRY_ACCOUNT])
+        yield* probe.takes("unreadable")
+        expect(yield* probe.shown).toEqual([CARRY_ACCOUNT])
+        yield* probe.takes("ordinary")
+        expect(yield* probe.shown).toEqual([])
+      }))
+
+    it.scoped("the host hears a change once, however often the same is said", () =>
+      Effect.gen(function* () {
+        const probe = yield* make()
+        yield* probe.takes("signin")
+        const once = yield* probe.writes
+        yield* probe.takes("signin")
+        yield* probe.takes("signin")
+        expect([yield* probe.writes, once]).toEqual([once, 1])
+      }))
   })
 }
 

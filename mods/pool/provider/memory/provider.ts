@@ -26,6 +26,10 @@ export interface World {
   full: boolean
   /** The usages its responses carried. */
   readonly carried: Queue.Queue<Observed>
+  /** The accounts whose usage could not be read when last asked, with why. */
+  readonly unread: Map<AccountId, UnreadCause>
+  /** The accounts whose usage still reads, and says the login must sign in again. */
+  readonly refusing: Set<AccountId>
   /** Its word to its other hosts, for a world whose provider's data says it reports. */
   report: Option.Option<PeerReport>
   /** The outside stores its accounts come from: each one's accounts are listed after the signed-in ones. */
@@ -52,6 +56,8 @@ export const world = (provider: Provider, cap = 2): Effect.Effect<World> =>
     cap,
     full: false,
     carried,
+    refusing: new Set(),
+    unread: new Map(),
     report: Option.none(),
     stores: [],
   }))
@@ -98,10 +104,15 @@ export const layer = (held: World) => {
   const usage = (account: AccountId): Effect.Effect<Usage, UsageUnread> =>
     Effect.gen(function* () {
       if (Option.isNone(signedIn(account))) return yield* unread(account, "signed-out")
-      if (Option.isSome(held.failing)) return yield* unread(account, held.failing.value)
+      if (Option.isSome(held.failing)) {
+        held.unread.set(account, held.failing.value)
+        return yield* unread(account, held.failing.value)
+      }
+      held.unread.delete(account)
       const windows = Option.fromUndefinedOr(held.windows.get(account))
       if (Option.isNone(windows)) return yield* unread(account, "unknown")
-      return usageOf(windows.value, yield* Clock.currentTimeMillis)
+      const read = usageOf(windows.value, yield* Clock.currentTimeMillis)
+      return Option.match(Option.liftPredicate(read, () => held.refusing.has(account)), { onNone: () => read, onSome: (refused): Usage => ({ ...refused, limit: { kind: "signin", scope: "account" } }) })
     })
 
   const claim = (input: { readonly account: AccountId; readonly creditID: string; readonly requestID: string }): ClaimAnswer => {
@@ -131,6 +142,7 @@ export const layer = (held: World) => {
     provider: held.provider,
     accounts: () => Effect.sync(() => [...held.accounts.values()]),
     observe,
+    unreadable: Effect.sync(() => [...held.unread].map(([account, cause]) => ({ account, text: `usage cannot be read (${cause})` }))),
     stores: { sources: Effect.sync(() => [...held.stores]), refreshes: Effect.succeed([]) },
     ...Option.match(held.report, { onNone: () => ({}), onSome: (report) => ({ report }) }),
     usage,

@@ -49,6 +49,10 @@
  * seam, each with the row that removes it (RETIRED). Exit 0 when none is
  * left, 1 with each by file and line.
  *
+ * `--owed`: the laws a row still owes (OWED): a suite of laws.ts that the
+ * live code's own test must run before its row is done. Exit 0 when every
+ * one runs, 1 with each by file and row.
+ *
  * `--caps`: nothing writes how many may run. How many starts an account
  * admits is a function of where its window stands and its pace line
  * (worth.ts `widthOf`), for every provider, so no source file under CAP_ROOTS
@@ -215,14 +219,16 @@ export const fenceFlaws = (file: string, text: string): ReadonlyArray<Violation>
 /** What the core still holds of the time before the provider seam: where it stands, how it is spelled, and the row that removes it. */
 export const RETIRED: ReadonlyArray<{ readonly what: string; readonly row: string; readonly file: Option.Option<string>; readonly pattern: RegExp }> = [
   { what: "the pool marks a sign-in (markSignIn): the provider's Layer keeps the mark", row: "7", file: Option.none(), pattern: /\bmarkSignIn\b/ },
-  { what: "Logins.sources: a provider's stores are its Layer's `stores`", row: "7", file: Option.some("mods/pool/service.ts"), pattern: /^\s*readonly sources:/ },
-  { what: "Logins.refreshes: a provider's stores are its Layer's `stores`", row: "7", file: Option.some("mods/pool/service.ts"), pattern: /^\s*readonly refreshes:/ },
-  { what: "ResetProvider: a reset policy's stored key is ResetKey, and no provider's id", row: "7", file: Option.none(), pattern: /\bResetProvider\b/ },
-  { what: "Side.meter: a provider's usage is its Layer's `usage`, `observe` and `observed`", row: "8", file: Option.some("cmd/pool/host.ts"), pattern: /^\s*readonly meter\?:/ },
-  { what: "Side.stores: a provider's stores are made inside its Layer", row: "8", file: Option.some("cmd/pool/host.ts"), pattern: /^\s*readonly stores\?:/ },
-  { what: "Side.refusalScope: what an answer says of a limit is its Layer's `limitOf`", row: "8", file: Option.some("cmd/pool/host.ts"), pattern: /^\s*readonly refusalScope\?:/ },
-  { what: "Side.flags: a sign-in's flags are its `SignIn.flags`", row: "8", file: Option.some("cmd/pool/host.ts"), pattern: /^\s*readonly flags\?:/ },
-  { what: "Side.options: a provider's option schema is the catalog's, under its id", row: "8", file: Option.some("cmd/pool/host.ts"), pattern: /^\s*readonly options\?:/ },
+  { what: "Logins.sources: a provider's stores are its Layer's `stores`", row: "8b", file: Option.some("mods/pool/service.ts"), pattern: /^\s*readonly sources:/ },
+  { what: "Logins.refreshes: a provider's stores are its Layer's `stores`", row: "8b", file: Option.some("mods/pool/service.ts"), pattern: /^\s*readonly refreshes:/ },
+  { what: "ResetProvider: a reset policy's stored key is ResetKey, and no provider's id", row: "8a", file: Option.none(), pattern: /\bResetProvider\b/ },
+  { what: "Side.meter: a provider's usage is its Layer's `usage`, `observe` and `observed`", row: "8c", file: Option.some("cmd/pool/host.ts"), pattern: /^\s*readonly meter\?:/ },
+  { what: "a response's usage reaches the pool one way, its Layer's `observe`: the root tells no meter", row: "8c", file: Option.some("cmd/pool/server.ts"), pattern: /\bsource\.observe\(/ },
+  { what: "a Layer's `observed` is one stream of its own, for its one follower: it merges nothing of the pool's Quota", row: "8c", file: Option.none(), pattern: /Stream\.merge\(inner\.observed\b/ },
+  { what: "Side.stores: a provider's stores are made inside its Layer", row: "8b", file: Option.some("cmd/pool/host.ts"), pattern: /^\s*readonly stores\?:/ },
+  { what: "Side.refusalScope: what an answer says of a limit is its Layer's `limitOf`", row: "8b", file: Option.some("cmd/pool/host.ts"), pattern: /^\s*readonly refusalScope\?:/ },
+  { what: "Side.flags: a sign-in's flags are its `SignIn.flags`", row: "8a", file: Option.some("cmd/pool/host.ts"), pattern: /^\s*readonly flags\?:/ },
+  { what: "Side.options: a provider's option schema is the catalog's, under its id", row: "8a", file: Option.some("cmd/pool/host.ts"), pattern: /^\s*readonly options\?:/ },
 ]
 
 /** What a file's text still holds of RETIRED, by line. */
@@ -230,6 +236,31 @@ export const retiredIn = (file: string, text: string): ReadonlyArray<Violation &
   text.split("\n").flatMap((line, index) =>
     RETIRED.flatMap((each) => Option.toArray(Option.liftPredicate({ line: index + 1, name: each.what, row: each.row }, () => Option.match(each.file, { onNone: () => true, onSome: (only) => only === file }) && each.pattern.test(line)))),
   )
+
+/**
+ * The laws a row owes: a suite of laws.ts that must run over the live code,
+ * in the test file named, before its row is done. `needle` is how the file
+ * shows it runs the suite (the call, or the probe member only a live probe has).
+ */
+export const OWED: ReadonlyArray<{ readonly law: string; readonly row: string; readonly file: string; readonly needle: string }> = [
+  { law: "signInCarryLaws over the pool's own model and its host's status: the host shows a login that needs a sign-in", row: "7b", file: "mods/pool/memory/sign-in.test.ts", needle: "signInCarryLaws(" },
+  { law: "the host's sign-in status is OpenCode's connection status (SignInStatus over it)", row: "7b", file: "mods/pool/opencode/sign-in-status.ts", needle: "SignInStatus" },
+  { law: "signInLimitLaws on the Claude Layer", row: "7a", file: "mods/pool/anthropic/provider.test.ts", needle: "signInLimitLaws(" },
+  { law: "signInLimitLaws on the ChatGPT Layer", row: "7a", file: "mods/pool/chatgpt/provider.test.ts", needle: "signInLimitLaws(" },
+  { law: "signInLimitLaws on the OpenCode Go Layer", row: "7a", file: "mods/pool/go/provider.test.ts", needle: "signInLimitLaws(" },
+  { law: "the shared mark is the Claude Layer's (sign-in.ts marking)", row: "7a", file: "mods/pool/anthropic/provider.ts", needle: "provider/sign-in.ts" },
+  { law: "the shared mark is the ChatGPT Layer's (sign-in.ts marking)", row: "7a", file: "mods/pool/chatgpt/provider.ts", needle: "provider/sign-in.ts" },
+  { law: "the shared mark is the OpenCode Go Layer's (sign-in.ts marking)", row: "7a", file: "mods/pool/go/provider.ts", needle: "provider/sign-in.ts" },
+  { law: "optionLaws over the catalog's option table", row: "8a", file: "mods/pool/provider/catalog.test.ts", needle: "optionLaws(" },
+  { law: "unreadableLaws on the OpenCode Go Layer: the status's words for a meter that cannot be read are its Layer's `unreadable`", row: "8c", file: "mods/pool/go/provider.test.ts", needle: "unreadableLaws(" },
+  { law: "one reader of when a Claude limit ends (limit.ts untilOf), read by the auth plugin too", row: "8d", file: "mods/anthropic-auth/quota.ts", needle: "untilOf" },
+]
+
+/** The owed laws a tree does not run yet: `text` gives a file's text, none when it is not there. */
+export const owedIn = (text: (file: string) => Option.Option<string>): ReadonlyArray<{ readonly law: string; readonly row: string; readonly file: string }> =>
+  OWED.flatMap((each) => Option.toArray(Option.liftPredicate({ law: each.law, row: each.row, file: each.file }, () => !Option.exists(text(each.file), (found) => found.includes(each.needle)))))
+
+class CoreOwesLaws extends Data.TaggedError("CoreOwesLaws")<{ readonly count: number }> {}
 
 class CoreHoldsRetired extends Data.TaggedError("CoreHoldsRetired")<{ readonly count: number }> {}
 
@@ -327,6 +358,19 @@ export const retiredProgram = (root: string) =>
     if (found.length > 0) return yield* new CoreHoldsRetired({ count: found.length })
   })
 
+export const owedProgram = (root: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const texts = yield* Effect.forEach(Arr.dedupe(OWED.map((each) => each.file)), (file) =>
+      Effect.map(Effect.option(fs.readFileString(path.join(root, file))), (text) => ({ file, text })),
+    )
+    const found = owedIn((file) => Option.flatMap(Arr.findFirst(texts, (each) => each.file === file), (each) => each.text))
+    for (const each of found) yield* Console.log(`  ${each.file}  row ${each.row}: ${each.law}`)
+    yield* Console.log(`core-law: ${found.length} of ${OWED.length} owed laws not run yet`)
+    if (found.length > 0) return yield* new CoreOwesLaws({ count: found.length })
+  })
+
 export const capsProgram = (root: string, args: ReadonlyArray<string>) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
@@ -348,6 +392,7 @@ if (import.meta.main)
       const root = path.resolve(path.dirname(yield* path.fromFileUrl(new URL(import.meta.url))), "../../..")
       const args = Bun.argv.slice(2)
       if (args.includes("--retired")) return yield* retiredProgram(root)
+      if (args.includes("--owed")) return yield* owedProgram(root)
       return yield* Option.match(Option.liftPredicate(args, (given) => given.includes("--caps")), { onNone: () => program(root, args), onSome: (given) => capsProgram(root, given) })
     }).pipe(Effect.provide(BunServices.layer)),
     { disableErrorReporting: true, teardown: (exit, onExit) => onExit(Exit.match(exit, { onSuccess: () => 0, onFailure: () => 1 })) },

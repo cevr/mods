@@ -3,9 +3,9 @@
 // core's source files. The count it must reach is zero; core-law.ts prints it.
 import { describe, expect, test } from "bun:test"
 import * as BunServices from "@effect/platform-bun/BunServices"
-import { Effect, Exit, FileSystem, Path } from "effect"
+import { Effect, Exit, FileSystem, Option, Path } from "effect"
 import { it } from "effect-bun-test"
-import { CATALOG, capScope, capsIn, capsProgram, fenced, fenceFlaws, HOSTS, importFlaws, importsOf, inScope, namesIn, OUTSIDE, program, RETIRED, retiredIn, retiredProgram, ROOT_IMPORTS, ruled, violationsOf } from "./core-law.ts"
+import { CATALOG, capScope, capsIn, capsProgram, fenced, fenceFlaws, HOSTS, importFlaws, importsOf, inScope, namesIn, OUTSIDE, OWED, owedIn, owedProgram, program, RETIRED, retiredIn, retiredProgram, ROOT_IMPORTS, ruled, violationsOf } from "./core-law.ts"
 
 describe("the core law's reader", () => {
   test("finds a provider, a product or a model family in any case or joint", () => {
@@ -159,8 +159,8 @@ describe("the import fence", () => {
 
 describe("what the core still holds of the time before the seam", () => {
   test("each is found where it stands, with the row that removes it; the same word elsewhere is none", () => {
-    expect(RETIRED.map((each) => each.row)).toEqual(["7", "7", "7", "7", "8", "8", "8", "8", "8"])
-    expect(retiredIn("mods/pool/service.ts", "    readonly sources: (pool: PoolId) => Effect\n    readonly refreshes: (pool: PoolId) => Effect\n    readonly markSignIn: (id: string) => Effect").map((each) => [each.line, each.row])).toEqual([[1, "7"], [2, "7"], [3, "7"]])
+    expect(RETIRED.map((each) => each.row)).toEqual(["7", "8b", "8b", "8a", "8c", "8c", "8c", "8b", "8b", "8a", "8a"])
+    expect(retiredIn("mods/pool/service.ts", "    readonly sources: (pool: PoolId) => Effect\n    readonly refreshes: (pool: PoolId) => Effect\n    readonly markSignIn: (id: string) => Effect").map((each) => [each.line, each.row])).toEqual([[1, "8b"], [2, "8b"], [3, "7"]])
     expect(retiredIn("mods/pool/provider/service.ts", "  readonly sources: Effect.Effect<ReadonlyArray<SourceStatus>>\n  readonly refreshes: Effect.Effect<ReadonlyArray<StoreRefreshes>>")).toEqual([])
     expect(retiredIn("mods/pool/lease.ts", "  provider: ResetProvider,\n  key: ResetKey,").map((each) => each.line)).toEqual([1])
     expect(retiredIn("cmd/pool/host.ts", "  readonly start?: (start: Start<Root>) => Effect\n  readonly meter?: Meter\n  readonly stores?: Stores<Store, Reach>\n  readonly refusalScope?: (status: number) => RefusalScope\n  readonly flags?: Flags\n  readonly options?: Schema.Codec<unknown, unknown>\n  readonly signIn?: SignIn").map((each) => each.line)).toEqual([2, 3, 4, 5, 6])
@@ -180,4 +180,34 @@ describe("what the core still holds of the time before the seam", () => {
       const green = yield* Effect.exit(retiredProgram(root))
       expect([red, green].map(Exit.isSuccess)).toEqual([false, true])
     }).pipe(Effect.provide(BunServices.layer)))
+})
+
+describe("the laws a row owes", () => {
+  test("a law is owed until the file named runs it: a file that is not there, or does not call the suite, owes it", () => {
+    const first = OWED[0]
+    expect(owedIn(() => Option.none()).length).toBe(OWED.length)
+    expect(owedIn((file) => Option.some(OWED.filter((each) => each.file === file).map((each) => each.needle).join("\n")))).toEqual([])
+    expect(owedIn((file) => Option.liftPredicate("signInCarryLaws(name, probe)", () => file === first?.file)).length).toBe(OWED.length - 1)
+    expect(owedIn((file) => Option.liftPredicate("// signInCarry is owed", () => file === first?.file)).length).toBe(OWED.length)
+  })
+
+  it.scoped("is red while one is owed and green when each file runs its law", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const root = yield* fs.makeTempDirectoryScoped()
+      const write = (file: string, text: string) => Effect.andThen(fs.makeDirectory(path.dirname(path.join(root, file)), { recursive: true }), fs.writeFileString(path.join(root, file), text))
+      const red = yield* Effect.exit(owedProgram(root))
+      yield* Effect.forEach(OWED, (each) => write(each.file, OWED.filter((other) => other.file === each.file).map((other) => other.needle).join("\n")), { discard: true })
+      const green = yield* Effect.exit(owedProgram(root))
+      expect([red, green].map(Exit.isSuccess)).toEqual([false, true])
+    }).pipe(Effect.provide(BunServices.layer)))
+})
+
+describe("one way for a response's usage", () => {
+  test("the root telling a meter, and a Layer merging the pool's readings into its own, are both held until row 8c", () => {
+    expect(retiredIn("cmd/pool/server.ts", "  source.observe(connection.id, reading)\n  provider.observe(answer)").map((each) => [each.line, each.row])).toEqual([[1, "8c"]])
+    expect(retiredIn("mods/pool/chatgpt/provider.ts", "observed: Stream.merge(inner.observed, Stream.fromQueue(carried))\nobserved: Stream.fromQueue(carried)").map((each) => [each.line, each.row])).toEqual([[1, "8c"]])
+    expect(retiredIn("mods/pool/chatgpt/provider.ts", "source.observe(id, reading)")).toEqual([])
+  })
 })
