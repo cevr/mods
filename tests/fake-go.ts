@@ -43,6 +43,9 @@ export const answer = (account: FakeGoAccount) => {
   return { usage: { rolling: one(account.rolling), weekly: one(account.weekly), monthly: one(account.monthly) } }
 }
 
+/** How long a hanging read goes unanswered: past the pool's read timeout (10 s) and a scenario's checks of it. */
+export const HANG_MS = 30_000
+
 /** How the usage endpoint answers a known key: as the docs show, a 500, a body that is no JSON, or never. */
 export type FakeGoMode = "ok" | "500" | "junk" | "hang"
 const modeOf = (mode: FakeGoMode): FakeGoMode => mode
@@ -80,9 +83,15 @@ export const make = () => {
       },
     })
   }
-  /** One call's answer; one that hangs never answers. */
+  /**
+   * One call's answer; one that hangs answers no sooner than HANG_MS, long past any reader's timeout, so a server that
+   * serves it can still close.
+   */
   const serve = (call: { readonly path: string; readonly method: string; readonly authorization: string }, now: number): Effect.Effect<Response> =>
-    Option.match(respond(call, now), { onNone: () => Effect.never, onSome: Effect.succeed })
+    Option.match(respond(call, now), {
+      onNone: () => Effect.never.pipe(Effect.timeoutOrElse({ duration: HANG_MS, orElse: () => Effect.succeed(new Response("late", { status: 504 })) })),
+      onSome: Effect.succeed,
+    })
   const callOf = (request: Request) => ({ path: new URL(request.url).pathname, method: request.method, authorization: request.headers.get("authorization") ?? "" })
   /** A request's answer; one that hangs never answers. */
   const handle = (request: Request, now: number): Effect.Effect<Response> => serve(callOf(request), now)
