@@ -41,6 +41,6 @@ In Rex, an agent shows its work in a pane beside the user's: `rex-show image FIL
 
 ## Gotchas
 
-- A pane is named by `REX_SESSION` and `REX_BLOCK` together: one alone is no pane.
+- rex-show names a pane by `REX_SESSION` and `REX_BLOCK` together: one alone is no pane. A reply link's Leaf needs only `REX_BLOCK` (Rex 1.0 sets no `REX_SESSION`; its tool takes the block's id as the session).
 - A TUI attached to another machine's server (`--server`) hands no pane: its pane means nothing there.
 - In Rex, OpenCode's own tab strip stays off with `tabs.mode` `"auto"` (a pane already holds one session).

@@ -29,6 +29,9 @@ export function visibleMessages(rows: ReadonlyArray<Row>, height: number): Reado
 /** The words a press says when it opens nothing for want of a Rex pane: the command to run by hand. */
 export const noPaneLine = (target: Target) => `No Rex pane here, so nothing opened: run \`leaf ${target.argv.join(" ")}\` in ${target.cwd}`
 
+/** The words a press says when this host has no Leaf to run. */
+export const noLeafLine = (target: Target) => `Leaf is not installed on this host (no leaf on its PATH), so nothing opened: ${target.label}`
+
 /**
  * The reply links over `context`: each message's LinkHost, the open-link list, and the overlay's rows. `pane` is the
  * LeafPane a press opens through, built at the press (the live one reads the TUI's Rex variables then).
@@ -54,6 +57,7 @@ export function replyLinks(context: Plugin.Context, pane: () => Layer.Layer<Leaf
       Effect.flatMap(() => say(`Leaf: ${fresh.value.label}`, "info")),
       Effect.catchTags({
         NoPane: () => say(noPaneLine(fresh.value), "info"),
+        NoLeaf: () => say(noLeafLine(fresh.value), "error"),
         OpenFailed: (failed) => say(`Leaf did not open: ${failed.message}`, "error"),
       }),
     )
