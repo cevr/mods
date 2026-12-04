@@ -395,27 +395,12 @@ export const fleetSpans = (fleet: PaneFleet): Line => [
   ]),
 ]
 
-const ANTIGRAVITY_PREFIX = "antigravity / "
-const ANTIGRAVITY_SEP = " · "
-
-const isWhitespaceChar = (ch: string): boolean => ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f" || ch === "\v"
-
-const parseAntigravityLine = (line: string): Option.Option<{ readonly group: string; readonly state: string }> => {
-  if (!line.startsWith(ANTIGRAVITY_PREFIX)) return Option.none()
-  const rest = line.slice(ANTIGRAVITY_PREFIX.length)
-  const sep = rest.indexOf(ANTIGRAVITY_SEP)
-  if (sep <= 0) return Option.none()
-  const group = rest.slice(0, sep)
-  const after = rest.slice(sep + ANTIGRAVITY_SEP.length)
-  let end = 0
-  while (end < after.length && !isWhitespaceChar(after.charAt(end))) end += 1
-  if (end === 0) return Option.none()
-  return Option.some({ group, state: after.slice(0, end) })
-}
-
 /** Antigravity's groups and whether each is limited: `Gemini limited · Claude & GPT open`; none with no group read. */
 const antigravitySpans = (read: PaneAntigravity): Option.Option<Line> => {
-  const groups = read.lines.flatMap((line) => Option.toArray(parseAntigravityLine(line)))
+  const groups = read.lines.flatMap((line) => {
+    const match = /^antigravity \/ (.+?) · (\S+)/.exec(line)
+    return match === null ? [] : [{ group: match[1] ?? "", state: match[2] ?? "" }]
+  })
   return Option.liftPredicate(
     groups.flatMap(({ group, state }, at): Line => [
       ...(at === 0 ? [] : [{ text: " · ", tone: "muted" as const }]),
