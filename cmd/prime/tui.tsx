@@ -174,6 +174,12 @@ export default Plugin.define({
             setDetail(nextDetail)
           },
         },
+      ],
+    }))
+    // In the base mode, as the host's own leader commands are: a global <leader>o would make the leader (ctrl+x) a
+    // prefix in every mode, so the question form's ctrl+x (dismiss) and any other mode's own ctrl+x never fire.
+    context.keymap.layer(() => ({
+      commands: [
         {
           id: OPEN_COMMAND,
           title: "Open a reply link in Leaf",

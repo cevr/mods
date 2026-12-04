@@ -692,7 +692,7 @@ export const ledgerRetention: Scenario = {
       yield* until(context(m.server, plain), (text) => text.split("PLAIN_SAID").length > 2, 60_000)
       const store = yield* storeOf(m.server.home)
       const old = (yield* Clock.currentTimeMillis) - 40 * DAY_MS
-      // Retention on, as the retention scenarios force it, its timers held off: after each start the scenario writes the
+      // Retention on with timers held off: after each start the scenario writes the
       // start's own index entry (`publishIndex`), then fires the pass (`firePass`), so the pass reads the entry this start
       // wrote, never the one the last run left, with no quiet spell to wait out.
       // A ledger that failed is tried again at the next call (`ledgerRetryMs`), not after the shipped 30 s: the store's
@@ -795,7 +795,7 @@ export const retentionStepKill: Scenario = {
         const there = yield* Effect.all([exists(m.server, tree.root), exists(m.server, tree.child)])
         kept.push(there.every(Boolean))
         // The project open again, retention off, for the next step.
-        yield* m.server.restart(knobs)
+        yield* m.server.restart({ ...knobs, retention: false })
       }
     })
     yield* rounds.pipe(Effect.ensuring(Effect.ignore(m.server.restart(knobs))))
@@ -842,7 +842,7 @@ const retentionFault = (kind: "missing" | "old" | "unreadable"): Scenario => ({
       yield* prompt(m.server, plain, "verify: say PLAIN_SAID")
       yield* until(context(m.server, plain), (text) => text.includes("PLAIN_SAID"), 60_000)
       const old = (yield* Clock.currentTimeMillis) - 40 * DAY_MS
-      yield* m.server.restart(knobs, Effect.asVoid(age(store, [tree.root, tree.child, plain], old)))
+      yield* m.server.restart({ ...knobs, retention: false }, Effect.asVoid(age(store, [tree.root, tree.child, plain], old)))
       for (const n of Arr.range(1, 10)) {
         // A healthy run first, retention off: its entry vouches for the plain tree (the dry run would remove it).
         const asker = yield* session(m.server)
@@ -864,7 +864,7 @@ const retentionFault = (kind: "missing" | "old" | "unreadable"): Scenario => ({
         const rows = linesOf(yield* m.server.logs).slice(before)
         rounds.push(`${n}: healthy entry ${healthy.held}, present ${there.join("/")}, removed ${rows.map((row) => row[0]).join(",")}`)
         yield* storeTo(0o644)
-        yield* m.server.restart(knobs)
+        yield* m.server.restart({ ...knobs, retention: false })
         // A tree gone ends the rounds: no later healthy entry can vouch for a tree that is not there.
         if (!there.every(Boolean)) return
       }
@@ -987,7 +987,7 @@ export const retentionKillMissing: Scenario = {
         const whole = Match.value(child.startsWith("ses_") && there.every(Boolean)).pipe(Match.when(true, () => "kept"), Match.orElse(() => "LOST"))
         const passes = Match.value(passed.held).pipe(Match.when(true, () => "10 passes"), Match.orElse(() => `passes ${passed.value - before}`))
         kept.push(`${whole}(${passes})`)
-        yield* m.server.restart(knobs)
+        yield* m.server.restart({ ...knobs, retention: false })
       }
     })
     yield* rounds.pipe(Effect.ensuring(Effect.ignore(m.server.restart(knobs))))
@@ -1055,8 +1055,8 @@ export const journalCapSteps: Scenario = {
 }
 
 /**
- * Retention OFF, as it ships: an old (40 days) plain tree and an old step tree stay through 60 s of a server started
- * with the shipped retention setting (no knob), and no retention pass line is logged.
+ * Retention OFF, through the `retention: false` option: an old (40 days) plain tree and an old step tree stay through
+ * 60 s of a server started with `retention: false`, and no retention pass line is logged.
  */
 export const retentionOffNothing: Scenario = {
   name: "retention-off-nothing",
@@ -1075,8 +1075,7 @@ export const retentionOffNothing: Scenario = {
     yield* until(context(m.server, plainTree), (text) => text.includes("PLAIN_OFF_SAID"), 60_000)
     const before = yield* passCount(m)
     const old = (yield* Clock.currentTimeMillis) - 40 * DAY_MS
-    const { retention: _on, ...off } = knobs
-    yield* m.server.restart({ ...off, cold: true }, Effect.asVoid(age(store, [tree.root, tree.child, plainTree], old)))
+    yield* m.server.restart({ ...knobs, retention: false, cold: true }, Effect.asVoid(age(store, [tree.root, tree.child, plainTree], old)))
     const restarted = yield* Clock.currentTimeMillis
     yield* until(Clock.currentTimeMillis, (now) => now >= restarted + 60_000, 61_000)
     const there = yield* Effect.all([exists(m.server, tree.root), exists(m.server, tree.child), exists(m.server, plainTree)])

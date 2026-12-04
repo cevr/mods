@@ -148,8 +148,8 @@ describe.skipIf(!forkRuns)("a build's plugin tree, loaded by real OpenCode", () 
             Effect.retry({ schedule: Schedule.spaced("250 millis"), times: 240 }),
             Effect.orDie,
           )
-        // The home screen's status bar names the service once the TUI is connected.
-        yield* until((seen) => seen.some((row) => row.includes("✓ Server")), "the TUI never connected")
+        // The status bar renders before plugins finish loading; wait for the home composer too so typed keys land in it.
+        yield* until((seen) => seen.some((row) => row.includes("✓ Server")) && seen.some((row) => row.includes("Ask anything")), "the TUI never connected with its composer ready")
         yield* Effect.promise(() => hostCall(socket, { op: "type", text: "/plugins" }))
         // Enter only once the composer's command list has caught up with the text: under load an earlier one is swallowed.
         yield* until((seen) => seen.filter((row) => row.includes("/plugins")).length >= 2 && !seen.some((row) => row.includes("No results found")), "the composer never listed /plugins")

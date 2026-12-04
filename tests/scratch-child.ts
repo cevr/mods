@@ -1,4 +1,5 @@
 import { gunzipSync, spawn, spawnSync } from "bun"
+import { dlopen, FFIType, ptr } from "bun:ffi"
 import { Data, Option, Predicate } from "effect"
 import { ChildProcess } from "effect/process"
 import { testHostEnv } from "../scripts/test-host.ts"
@@ -136,6 +137,8 @@ export const checkoutTests = (input: CheckoutTestInputs, ...entries: ReadonlyArr
       scratch: {
         HOME: state, TMPDIR: temp, XDG_CONFIG_HOME: resolve(state, "config"), XDG_CACHE_HOME: resolve(state, "cache"),
         XDG_STATE_HOME: resolve(state, "state"), XDG_DATA_HOME: resolve(state, "data"),
+        // Keep the shared reaper's lock and socket out of the caller's TMPDIR leak detector.
+        REAPER_DIR: state,
       },
       external: Object.fromEntries(external),
       checkout: input.checkout, values: {},
@@ -172,13 +175,15 @@ export const reaperEnvironment = (pid: number) => {
 }
 
 /** Real child lifecycles for the reaper: background, own group, and a child that replaces itself. */
-export const reaperChild = (kind: "daemon" | "child" | "respawner", seen: string) => {
+export const reaperChild = (kind: "daemon" | "fastdaemon" | "child" | "respawner", seen: string) => {
   const file = scratchInput(seen)
   const cwd = resolve(file, "..")
   const options = { cwd, env: { ...scratchPtyEnv(cwd), REAPER_SEEN: file }, extendEnv: false, stdin: "ignore", stderr: "ignore", forceKillAfter: "1 second" } as const
   switch (kind) {
     case "daemon":
       return ChildProcess.make("/bin/sh", ["-c", "sleep 120 >/dev/null 2>&1 & echo $!; sleep 1"], options)
+    case "fastdaemon":
+      return ChildProcess.make("/bin/sh", ["-c", "sleep 123 >/dev/null 2>&1 & echo $!"], options)
     case "child":
       return ChildProcess.make("/bin/sleep", ["121"], { ...options, detached: true, stdout: "ignore" })
     case "respawner":
@@ -186,7 +191,63 @@ export const reaperChild = (kind: "daemon" | "child" | "respawner", seen: string
   }
 }
 
-/** Launch a named checkout entry behind a short-lived shim; the child gets the shim's parent PID. */
+const LIBC_PATH = (() => {
+  if (localTestProcess.platform() === "darwin") return "/usr/lib/libSystem.B.dylib"
+  return "libc.so.6"
+})()
+
+const libc = dlopen(LIBC_PATH, {
+  flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
+  pipe: { args: [FFIType.ptr], returns: FFIType.i32 },
+}).symbols
+
+const LOCK_EX = 2
+const LOCK_EX_NB = 6
+
+/** Current process PID for scratch child ownership registration. */
+export const currentPid = () => localTestProcess.pid
+
+/** Acquire a blocking exclusive advisory flock on a scratch lock file (woken by the kernel when released). */
+export const acquireBlockingScratchLock = (lockFile: string): (() => void) => {
+  const safeLock = scratchInput(lockFile)
+  const fd = localTestPaths.openSync(safeLock, "a+")
+  while (libc.flock(fd, LOCK_EX) !== 0) {
+    // Retry only if interrupted by a signal (EINTR).
+  }
+  return () => {
+    localTestPaths.closeSync(fd)
+  }
+}
+
+/** Try to acquire a non-blocking exclusive advisory flock on a scratch lock file. */
+export const tryAcquireScratchLock = (lockFile: string): Option.Option<() => void> => {
+  const safeLock = scratchInput(lockFile)
+  const fd = localTestPaths.openSync(safeLock, "a+")
+  if (libc.flock(fd, LOCK_EX_NB) === 0) {
+    return Option.some(() => {
+      localTestPaths.closeSync(fd)
+    })
+  }
+  localTestPaths.closeSync(fd)
+  return Option.none()
+}
+
+const openPipeFds = (): readonly [number, number] => {
+  const pair = new Int32Array(2)
+  if (libc.pipe(ptr(pair)) !== 0) return reject("failed to allocate readiness pipe")
+  return [pair[0] || 0, pair[1] || 0]
+}
+
+const readFdTextSync = (fd: number): string => {
+  const buf = new Uint8Array(512)
+  const decoder = new TextDecoder()
+  let out = ""
+  for (let n = localTestPaths.readSync(fd, buf); n > 0; n = localTestPaths.readSync(fd, buf))
+    out += decoder.decode(buf.subarray(0, n), { stream: true })
+  return out + decoder.decode()
+}
+
+/** Launch a named checkout entry detached with piped stdin/stdout for readiness and startup liveness. */
 export const detachedCheckoutBun = (
   entry: string, parentVariable: string, pathVariables: ReadonlyArray<readonly [string, string]> = [],
 ) => {
@@ -203,10 +264,34 @@ export const detachedCheckoutBun = (
       return reject(`redirecting Bun fixture environment: ${name}`)
     scratchInput(value)
   }
-  return ChildProcess.make("/bin/sh", ["-c", `${parentVariable}=$PPID "$1" --no-env-file "$0" </dev/null >/dev/null 2>&1 &`, program, localTestProcess.execPath], {
-    cwd: ROOT, env: { ...Object.fromEntries(pathVariables), ...base }, extendEnv: false,
-    detached: true, stdin: "ignore", stdout: "ignore", stderr: "ignore", forceKillAfter: "1 second",
+  const [outR, outW] = openPipeFds()
+  const [errR, errW] = openPipeFds()
+  const proc = spawn([localTestProcess.execPath, "--no-env-file", program], {
+    cwd: ROOT, env: { ...Object.fromEntries(pathVariables), ...base, [parentVariable]: String(localTestProcess.pid) },
+    detached: true, stdin: "pipe", stdout: outW, stderr: errW,
   })
+  localTestPaths.closeSync(outW)
+  localTestPaths.closeSync(errW)
+  const readReadySync = (): { readonly ok: true } | { readonly ok: false; readonly error: string } => {
+    const buf = new Uint8Array(256)
+    const decoder = new TextDecoder()
+    let text = ""
+    while (!text.includes("ready\n")) {
+      const n = localTestPaths.readSync(outR, buf)
+      if (n === 0) break
+      text += decoder.decode(buf.subarray(0, n), { stream: true })
+    }
+    text += decoder.decode()
+    localTestPaths.closeSync(outR)
+    if (text.includes("ready\n")) {
+      localTestPaths.closeSync(errR)
+      return { ok: true }
+    }
+    const errText = readFdTextSync(errR).trim()
+    localTestPaths.closeSync(errR)
+    return { ok: false, error: errText || "reaper exited before ready" }
+  }
+  return { proc, readReadySync }
 }
 
 const servicePathVariables = new Set([

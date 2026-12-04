@@ -199,7 +199,8 @@ export const digestName = (host: string): string => Option.match(memberOf(host),
 /**
  * The pool's plugin entry: Claude's cache lifetime, and the login store as a source of logins when
  * `store` (its directory) exists. On one of the owner's hosts (`fleet`) it also paces OpenAI's
- * agents on the ChatGPT account's own measure and reads the host's peers. A member that reads no peer claims no
+ * agents on the ChatGPT account's own measure, and OpenCode Go's (DeepSeek, GLM) on its key's own limits, a pool like
+ * any other (a host with no Go key signed in has it with no account), and reads the host's peers. A member that reads no peer claims no
  * reset on its own (`resets.auto` false; a push's approved resets still go): it could ask no other host for the
  * provider's lease, and a carried login may be the same account another member claims on.
  */
@@ -208,7 +209,7 @@ export const poolEntry = (pool: string, store: string | undefined, fleet?: { rea
   options: {
     cacheLifeMs: CLAUDE_CACHE_LIFE_MS,
     ...(store === undefined ? {} : { sources: [{ kind: "store", dir: store }] }),
-    ...(fleet === undefined ? {} : { paced: { openai: "openai" }, fleet: { host: hostLabel(fleet.host), peers: peersOf(fleet.host) } }),
+    ...(fleet === undefined ? {} : { paced: { openai: "openai", "opencode-go": "opencode-go" }, fleet: { host: hostLabel(fleet.host), peers: peersOf(fleet.host) } }),
     ...Option.match(Option.filter(Option.fromUndefinedOr(fleet), (each) => Option.isSome(memberOf(each.host)) && peersOf(each.host).length === 0), {
       onNone: () => ({}),
       onSome: () => ({ resets: { auto: false } }),

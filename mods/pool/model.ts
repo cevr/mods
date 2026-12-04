@@ -6,7 +6,7 @@
 // plugin on the host shares.
 // The aggregate is the one decision entry point, so the stories run exactly
 // what these do. The plugin calls these and nothing else.
-import { Array as Arr, Clock, Context, DateTime, Effect, Layer, Match, Option, Predicate, Ref, Result, Schema, Scope, Semaphore, Stream, SynchronizedRef } from "effect"
+import { Array as Arr, Clock, Context, DateTime, Effect, Layer, Match, Option, Order, Predicate, Ref, Result, Schema, Scope, Semaphore, Stream, SynchronizedRef } from "effect"
 import { fold } from "@dotfiles/decider/decider"
 import { formatNotificationTime } from "@dotfiles/decider/notification-time"
 import {
@@ -299,8 +299,11 @@ export class Pool extends Context.Service<
     /** Negotiate and durably reserve one new worker before its tool executes. */
     readonly reserveLaunch: (input: LaunchRequest) => Effect.Effect<Pace>
     readonly bindLaunch: (launchID: string, sessionID: string) => Effect.Effect<void>
-    /** A step of a session started on the provider: the session is busy, an agent running, until it goes idle (`release`). */
-    readonly stepStarted: (sessionID: string, providerID: string) => Effect.Effect<void>
+    /**
+     * A step of a session started on the provider: the session is busy, an agent running, until it goes idle (`release`).
+     * `from` "session" when a session's own step did (not a gated provider's start): one on a provider no pool paces is named in a push's status.
+     */
+    readonly stepStarted: (sessionID: string, providerID: string, from?: "session") => Effect.Effect<void>
     /** Providers of sessions currently busy on this host (used by fleet reports and a gated provider's concurrency gate). */
     readonly busy: Effect.Effect<ReadonlyArray<string>>
     /** What this host tells a peer: its starts that still count, its busy sessions' providers and its readings. */
@@ -913,10 +916,29 @@ export const layer = (config: Config) =>
        */
       const busySessions = new Map<string, { readonly providerID: string; readonly at: number }>()
 
-      const stepStarted = (sessionID: string, providerID: string) =>
+      /**
+       * The sessions whose newest step in the last BUSY_MS went out on a provider no pool here paces (neither `providers`
+       * nor `paced` names it; only a session's own step counts, a gated provider's start is its own row's), by id: a push's status names each such provider, so
+       * a model in use with no pool to hold it at its limits is said in words, not left out.
+       */
+      const unpacedSteps = new Map<string, { readonly providerID: string; readonly at: number }>()
+
+      const stepStarted = (sessionID: string, providerID: string, from?: "session") =>
         Effect.map(Clock.currentTimeMillis, (at) => {
           busySessions.set(sessionID, { providerID, at })
+          if (from === "session" && Option.isNone(Option.fromUndefinedOr(measuredBy(config, providerID)))) unpacedSteps.set(sessionID, { providerID, at })
+          else unpacedSteps.delete(sessionID)
         })
+
+      /** Each provider no pool here paces, with the sessions that ran on it in the last BUSY_MS. */
+      const unpacedNow = (now: number): ReadonlyArray<PushModel.UnpacedProvider> => {
+        const sessions = new Map<string, number>()
+        for (const [sessionID, entry] of unpacedSteps) {
+          if (entry.at <= now - BUSY_MS) unpacedSteps.delete(sessionID)
+          else sessions.set(entry.providerID, Option.getOrElse(Option.fromUndefinedOr(sessions.get(entry.providerID)), () => 0) + 1)
+        }
+        return Arr.sortWith([...sessions], ([providerID]) => providerID, Order.String).map(([providerID, count]) => ({ providerID, sessions: count }))
+      }
 
       /** The provider of each session busy on this host now. */
       const busyNow = (now: number): ReadonlyArray<string> => {
@@ -1516,9 +1538,11 @@ export const layer = (config: Config) =>
           switch (request.action) {
             case "status": {
               // The pools with no reset are named all the same: their meters, and what a push would do there.
-              if (active.length === 0) return yield* answered(true, [`No push is active on ${host}.`, ...(yield* unresetViews).map(PushModel.unresetText)].join("\n"))
+              // So is a provider in use that no pool paces: nothing here holds it at its limits.
+              const unpaced = unpacedNow(now).map((provider) => PushModel.unpacedText(provider, host))
+              if (active.length === 0) return yield* answered(true, [`No push is active on ${host}.`, ...(yield* unresetViews).map(PushModel.unresetText), ...unpaced].join("\n"))
               const texts = yield* Effect.forEach(active, describe)
-              return yield* answered(true, texts.join("\n\n"))
+              return yield* answered(true, [texts.join("\n\n"), ...unpaced].join("\n"))
             }
             case "end": {
               const ending = request.id === undefined ? active : active.filter((item) => item.id === request.id)

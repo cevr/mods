@@ -5,8 +5,8 @@
 // that could not be read. A tree goes whole or not at all, by the host's own remove call on its root (sweep.ts).
 import { Array as Arr, Boolean as Bool, Data, DateTime, Option, Order } from "effect"
 
-/** The switch: off, the plugin removes nothing (cmd/memory/server.ts `retention` option). */
-export const RETENTION_ON: boolean = false
+/** The switch: on as it ships; off removes nothing (cmd/memory/server.ts `retention` option). */
+export const RETENTION_ON: boolean = true
 
 /** How many days of sessions a host keeps. */
 export const RETENTION_DAYS = 30

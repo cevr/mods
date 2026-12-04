@@ -7,10 +7,13 @@
 // scripted model.
 import { describe, expect, test } from "bun:test"
 import { Effect, Exit, Layer, Option, type Scope, Stream } from "effect"
+import { it } from "effect-bun-test"
+import { TestClock } from "effect/testing"
 import { HEADING } from "@dotfiles/opencode-memory/digest"
 import { MAX_TEXT } from "@dotfiles/opencode-memory/note"
 import * as MemoryRetention from "@dotfiles/opencode-memory/memory/retention"
 import * as OpenCodeSessions from "@dotfiles/opencode-memory/opencode/sessions"
+import * as Retention from "@dotfiles/opencode-memory/retention"
 import * as SqliteStore from "@dotfiles/opencode-memory/sqlite/store"
 import Memory, { make } from "./server.ts"
 
@@ -41,7 +44,7 @@ const RETAINED = MemoryRetention.world([
   { id: "ses_new", parentID: Option.none(), activity: Number.MAX_SAFE_INTEGER, running: false, archived: false },
 ])
 
-const start = (options: Record<string, unknown> = {}) =>
+const start = (options: Record<string, unknown> = {}, retained: MemoryRetention.World = RETAINED) =>
   Effect.gen(function* () {
     const tools = new Map<string, ToolDef>()
     const hooks = new Map<string, Array<(event: ContextEvent) => Effect.Effect<void>>>()
@@ -56,7 +59,7 @@ const start = (options: Record<string, unknown> = {}) =>
           }),
         list: () => Effect.succeed([...tools.values()]),
       },
-      event: { subscribe: () => Stream.empty },
+      event: { subscribe: () => Stream.never },
       session: {
         get: (input: { readonly sessionID: string }) =>
           Option.match(Option.fromNullishOr(SESSIONS[input.sessionID]), { onNone: () => Effect.fail(`no session ${input.sessionID}`), onSome: Effect.succeed }),
@@ -74,7 +77,7 @@ const start = (options: Record<string, unknown> = {}) =>
           (id) => (SESSIONS[id] === undefined ? Effect.fail(new Error(`no session ${id}`)) : Effect.succeed(SESSIONS[id]!)),
           () => Effect.void,
         ),
-        MemoryRetention.layer(RETAINED),
+        MemoryRetention.layer(retained),
       )
     yield* make(externals).effect(host)
 
@@ -225,12 +228,55 @@ describe("the memory plugin", () => {
       Effect.gen(function* () {
         const plugin = yield* start()
         const said = yield* plugin.call("sessions_retention", "a", {})
-        expect(said.text).toContain("Retention: 30 days, off")
+        expect(said.text).toContain("Retention: 30 days, on.")
         expect(said.text).toContain("Would remove now: 1 trees, 2 sessions, last active between 1970-01-01 and 1970-01-01.")
         expect(RETAINED.removes).toEqual([])
+        const offPlugin = yield* start({ retention: false })
+        const offSaid = yield* offPlugin.call("sessions_retention", "a", {})
+        expect(offSaid.text).toContain("Retention: 30 days, off")
         expect(yield* plugin.call("sessions_retention", "child", {})).toEqual({ ok: false, text: "Only a root session runs the retention dry run; ask your orchestrator." })
       }),
     ))
+
+  it.effect("retention defaults to on, and the first pass after start removes only an unprotected tree older than 30 days and never a protected one", () => {
+    const now = 100 * Retention.DAY_MS
+    const w = MemoryRetention.world([
+      { id: "ses_old", parentID: Option.none(), activity: now - 40 * Retention.DAY_MS, running: false, archived: false },
+      { id: "ses_old_kid", parentID: Option.some("ses_old"), activity: now - 40 * Retention.DAY_MS, running: false, archived: false },
+      { id: "ses_asked", parentID: Option.none(), activity: now - 40 * Retention.DAY_MS, running: false, archived: false },
+      { id: "ses_asked_kid", parentID: Option.some("ses_asked"), activity: now - 40 * Retention.DAY_MS, running: false, archived: false },
+      { id: "ses_fresh", parentID: Option.none(), activity: now - 10 * Retention.DAY_MS, running: false, archived: false },
+    ])
+    w.guards.set("ses_asked_kid", ["question"])
+    return Effect.scoped(
+      Effect.gen(function* () {
+        expect(Retention.RETENTION_ON).toBe(true)
+        yield* TestClock.setTime(now)
+        yield* start({}, w)
+        yield* TestClock.adjust(Retention.START_QUIET_MS)
+        expect(w.removes).toEqual([])
+        yield* TestClock.adjust(Retention.PASS_EVERY_MS)
+        expect(w.removes).toEqual(["ses_old"])
+        expect([...w.sessions.keys()].sort()).toEqual(["ses_asked", "ses_asked_kid", "ses_fresh"])
+      }),
+    )
+  })
+
+  it.effect("when retention is explicitly false, no pass runs after start", () => {
+    const now = 100 * Retention.DAY_MS
+    const w = MemoryRetention.world([
+      { id: "ses_old", parentID: Option.none(), activity: now - 40 * Retention.DAY_MS, running: false, archived: false },
+    ])
+    return Effect.scoped(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(now)
+        yield* start({ retention: false }, w)
+        yield* TestClock.adjust(Retention.START_QUIET_MS + Retention.PASS_EVERY_MS)
+        expect(w.removes).toEqual([])
+        expect([...w.sessions.keys()]).toEqual(["ses_old"])
+      }),
+    )
+  })
 
   test("a malformed option stops the plugin, naming it", async () => {
     const exit = await Effect.runPromiseExit(Effect.scoped(start({ digestChars: "lots" })))
