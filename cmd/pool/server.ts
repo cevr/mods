@@ -393,7 +393,8 @@ const usageSources = (ctx: Plugin.Context, options: Options, host: StoreHost) =>
         () => Option.filter(Option.fromUndefinedOr(options.usageURL), () => usageKindOf(pool) === "chatgpt"))
       const shared = { host: options.fleet.host, refused, ...Option.match(url, { onNone: () => ({}), onSome: (url) => ({ url }) }) }
       sources.set(pool, yield* Match.value(usageKindOf(pool)).pipe(
-        Match.when("go", (): Effect.Effect<UsageSource> => Go.make({ login: goLogin(ctx, pool), ...shared, ...clientOf })),
+        // Every copy of the plugin in the process reads the Go meter through one record; a simulated world's network is its own.
+        Match.when("go", (): Effect.Effect<UsageSource> => Go.make({ login: goLogin(ctx, pool), ...shared, ...clientOf, meters: Option.match(network, { onNone: Go.processMeters, onSome: () => Go.ownMeters() }) })),
         Match.orElse((): Effect.Effect<UsageSource> => ChatGPT.make({ login: chatgptLogin(ctx, pool), ...shared, ...fetchOf })),
       ))
     }

@@ -22,7 +22,7 @@
 // good reading was taken and when the meter is read again. The key is never
 // kept, logged or put in a reading, an error or a log line: only a digest of a
 // refused one, to see it change.
-import { Clock, Deferred, Effect, Match, Option, PubSub, Result, Stream } from "effect"
+import { Clock, Deferred, Effect, Match, Option, Predicate, PubSub, Result, Stream } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { formatNotificationTime } from "@dotfiles/decider/notification-time"
 import type { QuotaRpc } from "../opencode/quota.ts"
@@ -84,7 +84,37 @@ export interface Login {
   readonly key: string
 }
 
+/** What every copy of the source in a process shares for each key: its good read, its failed read, its read in flight. */
+export interface Meters {
+  readonly good: Map<string, QuotaReading>
+  readonly failed: Map<string, { readonly unread: UnreadAnswer; readonly recheckAt: number }>
+  readonly inflight: Map<string, Deferred.Deferred<Result.Result<QuotaReading, UnreadAnswer>>>
+}
+
+/** A record one copy keeps alone: a test's, or a simulated world's. */
+export const ownMeters = (): Meters => ({ good: new Map(), failed: new Map(), inflight: new Map() })
+
+const METERS = Symbol.for("dotfiles-opencode.pool/go-meters")
+const isMeters = (value: unknown): value is Meters =>
+  Predicate.hasProperty(value, "good") && Predicate.hasProperty(value, "failed") && Predicate.hasProperty(value, "inflight")
+
+/**
+ * The process's record: every copy of the plugin (one per location, and those the plugin loader evaluates again)
+ * reads the meter through it, so the process reads it once per FRESH_MS, not once per copy.
+ */
+export const processMeters = (): Meters =>
+  Option.getOrElse(
+    Option.flatMap(Option.fromUndefinedOr(Object.getOwnPropertyDescriptor(globalThis, METERS)), (property) => Option.liftPredicate(property.value, isMeters)),
+    () => {
+      const fresh = ownMeters()
+      Object.defineProperty(globalThis, METERS, { value: fresh })
+      return fresh
+    },
+  )
+
 export interface Options {
+  /** What the copies of the source share, by key (`processMeters`); default this copy's own. */
+  readonly meters?: Meters
   /** Where refused keys are kept: shared by every copy of the plugin on the host; default this copy's own. */
   readonly refused?: RefusedTokens
   /** The key a credential id names; none when it is not an OpenCode Go key. */
@@ -112,11 +142,21 @@ export const make = (options: Options) =>
       onSome: Effect.succeed,
     })
     const held = new Map<string, QuotaReading>()
+    const url = Option.getOrElse(Option.fromUndefinedOr(options.url), () => USAGE_URL)
+    const meters = Option.getOrElse(Option.fromUndefinedOr(options.meters), ownMeters)
+    /** A credential's entry in the shared record: the endpoint and the credential, as every copy names them. */
+    const keyed = <A>(map: Map<string, A>) => ({
+      get: (credentialID: string) => map.get(`${url} ${credentialID}`),
+      set: (credentialID: string, value: A) => void map.set(`${url} ${credentialID}`, value),
+      delete: (credentialID: string) => map.delete(`${url} ${credentialID}`),
+      /** Each credential's entry on this endpoint. */
+      all: () => Array.from(map).filter(([key]) => key.startsWith(`${url} `)).map(([key, value]) => ({ credentialID: key.slice(url.length + 1), value })),
+    })
     /** Each key's last good read of the endpoint. */
-    const good = new Map<string, QuotaReading>()
+    const good = keyed(meters.good)
     /** Each key's failed read, which answers until its recheck. */
-    const failed = new Map<string, { readonly unread: UnreadAnswer; readonly recheckAt: number }>()
-    const inflight = new Map<string, Deferred.Deferred<Result.Result<QuotaReading, UnreadAnswer>>>()
+    const failed = keyed(meters.failed)
+    const inflight = keyed(meters.inflight)
     const published = yield* PubSub.unbounded<{ readonly credentialID: string; readonly reading: QuotaReading }>()
     const refused = options.refused ?? ownRefusedTokens()
 
@@ -130,7 +170,7 @@ export const make = (options: Options) =>
     /** The endpoint's answer: its body, or why there is none. Neither carries the key. */
     const get = (login: Login): Effect.Effect<Result.Result<string, UnreadAnswer>> =>
       Effect.gen(function* () {
-        const request = HttpClientRequest.get(Option.getOrElse(Option.fromUndefinedOr(options.url), () => USAGE_URL)).pipe(HttpClientRequest.bearerToken(login.key))
+        const request = HttpClientRequest.get(url).pipe(HttpClientRequest.bearerToken(login.key))
         const response = yield* client.execute(request).pipe(
           Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual", credentials: "omit" }),
           Effect.provideService(HttpClient.TracerPropagationEnabled, false),
@@ -246,7 +286,7 @@ export const make = (options: Options) =>
 
     /** Each key whose last read failed (a refused one aside: its sign-in says it): why, its last good reading's time and the recheck. */
     const unreadable: Effect.Effect<ReadonlyArray<Unreadable>> = Effect.sync(() =>
-      Array.from(failed, ([credentialID, failure]) => ({ credentialID, failure })).filter(({ failure }) => failure.unread.cause !== "signed-out").map(({ credentialID, failure }) => ({
+      failed.all().map(({ credentialID, value }) => ({ credentialID, failure: value })).filter(({ failure }) => failure.unread.cause !== "signed-out").map(({ credentialID, failure }) => ({
         credentialID,
         cause: causeText(failure.unread),
         lastGoodAt: Option.map(Option.fromUndefinedOr(good.get(credentialID)), (reading) => reading.at),
