@@ -12,6 +12,9 @@ import type { RefusedTokens, Source } from "@dotfiles/opencode-pool/provider/sou
 import type { QuotaReading, RefusalScope } from "@dotfiles/opencode-pool/quota"
 
 type Editor = Parameters<Parameters<Plugin.Context["tool"]["transform"]>[0]>[0]
+/** A login as the host resolves it: an OAuth login's tokens and metadata, an API key, and the rest. */
+export type Credential = NonNullable<Effect.Success<ReturnType<Plugin.Context["integration"]["connection"]["resolve"]>>>
+
 /** A tool a host side adds, as the host's tool editor takes it, but its name: the name is its key. */
 export type ToolSpec = Omit<Parameters<Editor["add"]>[0], "name">
 
@@ -83,7 +86,8 @@ export interface Ctx {
 
 /** What a meter reaches: the host's network (a test's fake), the refused tokens of every copy, and where it reads. */
 export interface MeterInput {
-  readonly plugin: Plugin.Context
+  /** A login of the pool's integration, resolved by the host (refreshed when about to expire): none when the integration lists no such credential. */
+  readonly credential: (credentialID: string) => Effect.Effect<Option.Option<Credential>, unknown>
   readonly pool: PoolId
   readonly host: string
   readonly refused: RefusedTokens

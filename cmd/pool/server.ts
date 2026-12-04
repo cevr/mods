@@ -435,6 +435,19 @@ const refusalScopeOf = (providerID: string) =>
 /** The meter a paced pool reads: its provider's (`pacedProviderOf`). */
 const meterOf = (pool: string) => Arr.findFirst(METERS, (each) => each.id === pacedProviderOf(pool).id)
 
+/**
+ * A login of the pool's integration as the host resolves it, refreshed when it is about to expire: none when the
+ * integration lists no such credential.
+ */
+const credentialOf = (ctx: Plugin.Context, pool: PoolId) => (credentialID: string) =>
+  ctx.integration.get({ integrationID: Integration.ID.make(pool) }).pipe(
+    Effect.map((integration) => Arr.findFirst(integration.data.connections, (found) => found.type === "credential" && found.id === credentialID)),
+    Effect.flatMap(Option.match({
+      onNone: () => Effect.succeedNone,
+      onSome: (connection) => ctx.integration.connection.resolve(connection).pipe(Effect.map(Option.fromNullishOr)),
+    })),
+  )
+
 /** The usage sources of the paced pools, by pool: each its provider's meter (`meterOf`). */
 const usageSources = (ctx: Plugin.Context, options: Options, host: StoreHost) =>
   Effect.gen(function* () {
@@ -445,7 +458,7 @@ const usageSources = (ctx: Plugin.Context, options: Options, host: StoreHost) =>
       for (const { meter } of Option.toArray(meterOf(pool))) {
         const url = Option.orElse(Option.map(Arr.findFirst(Object.entries(options.usageURLs), ([name]) => name === pool), ([, named]) => named),
           () => Option.filter(Option.fromUndefinedOr(options.usageURL), () => meter.takesUsageURL))
-        sources.set(pool, yield* meter.make({ plugin: ctx, pool, host: options.fleet.host, refused, url, fetch }))
+        sources.set(pool, yield* meter.make({ credential: credentialOf(ctx, pool), pool, host: options.fleet.host, refused, url, fetch }))
       }
     }
     return sources
