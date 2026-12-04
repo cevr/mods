@@ -15,7 +15,8 @@ interface Kept {
   readonly firstStart: Option.Option<string>
 }
 
-interface Unit extends UnitRow {
+interface Unit {
+  readonly row: UnitRow
   readonly requires: ReadonlyArray<string>
 }
 
@@ -100,7 +101,7 @@ const withUnit = (state: State, write: { readonly repo: string; readonly run: st
 /** Whether every kind a unit requires has its latest receipt at `head` passing. */
 const verified = (state: State, unit: Unit, head: string) =>
   unit.requires.every((kind) => {
-    const latest = Arr.findLast(state.receipts, (receipt) => receipt.key === unitKey({ repo: unit.repo, run: unit.run, unit: unit.id }) && receipt.kind === kind && receipt.head === head)
+    const latest = Arr.findLast(state.receipts, (receipt) => receipt.key === unitKey({ repo: unit.row.repo, run: unit.row.run, unit: unit.row.id }) && receipt.kind === kind && receipt.head === head)
     return Option.exists(latest, (receipt) => receipt.exitCode === 0)
   })
 
@@ -118,11 +119,11 @@ const apply = (state: State, write: LedgerWrite, now: string): Applied =>
       UnitOpen: (open): Applied => {
         if (open.requires.length === 0) return refused("InvalidInput", { field: "requires", why: "a unit requires at least one receipt kind" })
         if (state.units.has(unitKey(open))) return refused("AlreadyExists", { kind: "unit", id: unitKey(open) })
-        const unit: Unit = { repo: open.repo, run: open.run, id: open.unit, status: "open", phase: "new", round: 0, head: Option.none(), landed: Option.none(), lane: open.lane, branch: open.branch, updatedAt: now, requires: open.requires }
+        const unit: Unit = { row: { repo: open.repo, run: open.run, id: open.unit, status: "open", phase: "new", round: 0, head: Option.none(), landed: Option.none(), lane: open.lane, branch: open.branch, updatedAt: now }, requires: open.requires }
         return { ...state, units: new Map(state.units).set(unitKey(open), unit) }
       },
       UnitPlan: (plan): Applied =>
-        withUnit(state, plan, (unit) => ({ ...unit, phase: Option.getOrElse(plan.phase, () => unit.phase), round: Option.getOrElse(plan.round, () => unit.round), updatedAt: now })),
+        withUnit(state, plan, (unit) => ({ ...unit, row: { ...unit.row, phase: Option.getOrElse(plan.phase, () => unit.row.phase), round: Option.getOrElse(plan.round, () => unit.row.round), updatedAt: now } })),
       ReceiptRecord: (receipt): Applied => {
         if (!state.units.has(unitKey(receipt))) return refused("NotFound", { kind: "unit", id: unitKey(receipt) })
         return { ...state, receipts: [...state.receipts, { key: unitKey(receipt), kind: receipt.kind, head: receipt.head, exitCode: receipt.exitCode }] }
@@ -130,10 +131,10 @@ const apply = (state: State, write: LedgerWrite, now: string): Applied =>
       UnitAccept: (accept): Applied =>
         withUnit(state, accept, (unit) => {
           if (!verified(state, unit, accept.head)) return refused("Unverified", { id: unitKey(accept) })
-          return { ...unit, status: "accepted", head: Option.some(accept.head), updatedAt: now }
+          return { ...unit, row: { ...unit.row, status: "accepted", head: Option.some(accept.head), updatedAt: now } }
         }),
       UnitLandedObserved: (landed): Applied =>
-        withUnit(state, landed, (unit) => ({ ...unit, status: "landed", head: Option.some(landed.head), landed: Option.some(Option.getOrElse(landed.commit, () => landed.head)), updatedAt: now })),
+        withUnit(state, landed, (unit) => ({ ...unit, row: { ...unit.row, status: "landed", head: Option.some(landed.head), landed: Option.some(Option.getOrElse(landed.commit, () => landed.head)), updatedAt: now } })),
     }),
   )
 
@@ -173,7 +174,7 @@ const storeOn = (state: Memory) => {
     write,
     settled: Effect.void,
     sessions: (filter) => Effect.map(Ref.get(state), (now) => [...now.sessions].flatMap(([id, kept]) => Option.toArray(Option.liftPredicate(rowOf(id, kept), (row) => passes(filter, row)))).toSorted(byStart)),
-    units: (repo) => Effect.map(Ref.get(state), (now) => [...now.units.values()].flatMap(({ requires: _, ...row }) => Option.toArray(Option.liftPredicate(row, (unit) => unit.repo === repo)))),
+    units: (repo) => Effect.map(Ref.get(state), (now) => [...now.units.values()].flatMap((unit) => Option.toArray(Option.liftPredicate(unit.row, (row) => row.repo === repo)))),
     down: Effect.succeedNone,
     costs: Effect.succeed(""),
     hostSessions: (filter) => Effect.map(Ref.get(state), (now) => [...now.sessions].flatMap(([id, kept]) => Option.toArray(Option.liftPredicate(rowOf(id, kept), (row) => passes(filter, row)))).toSorted(byStart)),
