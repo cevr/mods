@@ -1,11 +1,13 @@
 // OpenCode Go as a pool provider: its data and its limit reader, over the pool
 // the host paces for its integration (its API keys, and the key's three meters
-// served as a quota RPC, go/usage.ts). It gives no resets. Today's modules answer
-// as they are (provider/adapt.ts); nothing reads this Layer yet.
-import { Option } from "effect"
+// served as a quota RPC, go/usage.ts). It gives no resets, and its own client
+// places its requests. The Layer keeps the sign-in mark itself, from the usages
+// it reads (service.ts `PoolProvider.accounts`); the pool marks nothing.
+import { Effect, Layer, Option, Ref, Stream } from "effect"
 import { retryAfterMs } from "../quota.ts"
 import { poolLayer } from "../provider/adapt.ts"
-import { type Answer, type Limit } from "../provider/domain.ts"
+import { type AccountId, type Answer, type Limit, type Usage } from "../provider/domain.ts"
+import { PoolProvider } from "../provider/service.ts"
 import { PROVIDER as provider } from "./data.ts"
 
 export { provider }
@@ -22,6 +24,53 @@ export const limitOf = (answer: Answer, now: number): Option.Option<Limit> => {
   })
 }
 
-/** The provider over the pool of its integration (`layerOf` names another pool than its own). */
-export const layer = poolLayer({ provider, limitOf })
-export const layerOf = (pool: Parameters<typeof poolLayer>[1]) => poolLayer({ provider, limitOf }, pool)
+/** Whether a usage of an account says its login must be renewed. */
+const needsSignIn = (usage: Usage): boolean => Option.exists(Option.fromUndefinedOr(usage.limit), (limit) => limit.kind === "signin")
+
+/**
+ * A provider whose Layer keeps the sign-in mark itself: an account whose usage,
+ * asked or observed, says its login must be renewed is listed with `signIn`
+ * from then on, until a usage of it says otherwise. Nothing else of the inner
+ * Layer changes.
+ */
+const marking = <E, R>(inner: Layer.Layer<PoolProvider, E, R>): Layer.Layer<PoolProvider, E, R> =>
+  Layer.effect(
+    PoolProvider,
+    Effect.gen(function* () {
+      const provider = yield* PoolProvider
+      const marked = yield* Ref.make(new Set<AccountId>())
+      const note = (account: AccountId, needs: boolean) =>
+        Ref.update(marked, (held) => {
+          const next = new Set(held)
+          if (needs) next.add(account)
+          else next.delete(account)
+          return next
+        })
+      return PoolProvider.of({
+        ...provider,
+        accounts: (force) =>
+          Effect.flatMap(Ref.get(marked), (held) =>
+            Effect.map(provider.accounts(force), (all) =>
+              all.map((account) =>
+                Option.match(Option.liftPredicate(account, (each) => held.has(each.id)), {
+                  onNone: () => account,
+                  onSome: (needing): typeof account => ({ ...needing, signIn: true }),
+                }),
+              ),
+            ),
+          ),
+        usage: (account) =>
+          provider.usage(account).pipe(
+            Effect.tap((usage) => note(account, needsSignIn(usage))),
+            Effect.tapError((unread) =>
+              Option.match(Option.liftPredicate(unread.cause, (cause) => cause === "signed-out"), { onNone: () => Effect.void, onSome: () => note(account, true) }),
+            ),
+          ),
+        observed: Stream.tap(provider.observed, (seen) => note(seen.account, needsSignIn(seen.usage))),
+      })
+    }),
+  ).pipe(Layer.provide(inner))
+
+/** The provider over the pool of its integration, the sign-in mark kept in its Layer. */
+export const layer = marking(poolLayer({ provider, limitOf }))
+export const layerOf = (pool: Parameters<typeof poolLayer>[1]) => marking(poolLayer({ provider, limitOf }, pool))
