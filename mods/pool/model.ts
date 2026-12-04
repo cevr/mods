@@ -373,7 +373,7 @@ export const layer = (config: Config) =>
       const owner = yield* Owner
       // The bound providers, when the host has built them: their reports and outside stores.
       const providers = Option.getOrUndefined(yield* Effect.serviceOption(Providers))
-      const providerServices = providers === undefined ? [] : providers.all
+      const providerServices = Option.match(Option.fromUndefinedOr(providers), { onNone: () => [], onSome: (built) => built.all })
       // The limit tally is optional: a pool built without it tallies nothing.
       const limits = Option.getOrUndefined(yield* Effect.serviceOption(Limits))
       const scope = yield* Scope.Scope
@@ -529,10 +529,8 @@ export const layer = (config: Config) =>
         Option.flatMap(Option.fromUndefinedOr(config.resets), (pools) => Option.fromUndefinedOr(pools[pool]))
 
       /** The key an integration's resets are stored under, from the catalog: none for an integration with no policy. */
-      const resetKeyOf = (integration: string): ResetKey | undefined =>
-        Option.getOrUndefined(
-          Option.flatMap(Option.fromUndefinedOr(PROVIDERS.find((provider) => provider.integrations.includes(integration))), (provider) => Option.map(Option.fromUndefinedOr(provider.reset), (policy) => policy.key)),
-        )
+      const resetKeyOf = (integration: string): Option.Option<ResetKey> =>
+        Option.flatMap(Option.fromUndefinedOr(PROVIDERS.find((provider) => provider.integrations.includes(integration))), (provider) => Option.map(Option.fromUndefinedOr(provider.reset), (policy) => policy.key))
 
       /** The outside stores of the provider a pool is bound to, when the host has built its Layer. */
       const storesOf = (pool: PoolId) =>
@@ -1892,7 +1890,7 @@ export const layer = (config: Config) =>
             Effect.catchTag("LaunchStoreUnavailable", (error) => held(error.message, "fleet-unavailable")),
           )
         }
-        const provider = Option.getOrElse(resetProvider(poolID.value), () => Option.getOrElse(Option.fromUndefinedOr(resetKeyOf(input.providerID)), () => input.providerID))
+        const provider = Option.getOrElse(resetProvider(poolID.value), () => Option.getOrElse(resetKeyOf(input.providerID), () => input.providerID))
         const admission = Effect.gen(function* () {
           const prior = Option.fromUndefinedOr((yield* fleetStore.starts).find((start) => start.id === id))
           const now = yield* Clock.currentTimeMillis
@@ -1982,8 +1980,10 @@ export const layer = (config: Config) =>
         // Each reporting provider's own record, under the field of its id: a failure leaves that field out.
         const records: Record<string, Schema.Json> = {}
         for (const service of providerServices) {
-          if (service.report === undefined) continue
-          const record = yield* service.report.report.pipe(Effect.catchCause(() => Effect.succeed(Option.none<Schema.Json>())))
+          const record = yield* Option.match(Option.fromUndefinedOr(service.report), {
+            onNone: () => Effect.succeed(Option.none<Schema.Json>()),
+            onSome: (report) => report.report.pipe(Effect.catchCause(() => Effect.succeed(Option.none<Schema.Json>()))),
+          })
           if (Option.isSome(record)) records[service.provider.id] = record.value
         }
         const answer = { ...FleetModel.report(
@@ -2040,14 +2040,18 @@ export const layer = (config: Config) =>
                 // Normalize each reporting provider's record onto this host's clock ONCE at arrival (Rule A),
                 // leaving a record it cannot read untouched so the peer's pool data is never dropped (B5).
                 const receivedAt = yield* Clock.currentTimeMillis
-                let normalizedReport = answer
-                for (const service of providerServices) {
-                  if (service.report === undefined) continue
-                  const key = service.provider.id
-                  const raw = Reflect.get(answer, key)
-                  if (raw === undefined) continue
-                  const normalized = Option.getOrUndefined(service.report.normalize(raw, receivedAt))
-                  if (normalized !== undefined) normalizedReport = { ...normalizedReport, [key]: normalized }
+                const reporters = new Map(providerServices.flatMap((service) => Option.toArray(Option.map(Option.fromUndefinedOr(service.report), (report) => [String(service.provider.id), report] as const))))
+                const normalizedReport: Report = {
+                  ...answer,
+                  ...Object.fromEntries(
+                    Object.entries(answer).map(([field, value]) => [
+                      field,
+                      Option.match(Option.fromUndefinedOr(reporters.get(field)), {
+                        onNone: () => value,
+                        onSome: (report) => Option.getOrElse(report.normalize(value, receivedAt), () => value),
+                      }),
+                    ]),
+                  ),
                 }
                 yield* sendFleet(FleetModel.TakeReport.make({ peer, report: normalizedReport }))
                 if (missed !== undefined) yield* Effect.logInfo(`pool fleet: ${peer} answers again`)

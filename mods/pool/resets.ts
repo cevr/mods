@@ -529,7 +529,7 @@ export const buysOf = (gives: ReadonlyArray<Giveback>): string =>
         .map((give) =>
           give.share === undefined
             ? `${windowLabel(give.window)} ${used(give.from)} → ${percent(give.to)} used${resetsText(give)}`
-            : `${windowLabel(give.window)} ${used(give.from)} → ~${percent(give.to)} used${resetsText(give)} (${shareText(give.share, scopeOf(give.window) ?? "its")})`,
+            : `${windowLabel(give.window)} ${used(give.from)} → ~${percent(give.to)} used${resetsText(give)} (${shareText(give.share, Option.getOrElse(Option.fromUndefinedOr(gives.flatMap((each) => Option.toArray(Option.fromUndefinedOr(scopeOf(each.window))))[0]), () => "its"))})`,
         )
         .join(", ")
 
