@@ -27,6 +27,8 @@
 //   input-equivalent at the model's list price (cost ÷ input price), so cache
 //   reads do not dominate. The headline rate is per weighted Mtok.
 import { Array as Arr, Option } from "effect"
+import { familyOf as familyOfModel, priceOf as priceOfRow, pricesOf } from "./provider/domain.ts"
+import { PROVIDERS } from "./provider/catalog.ts"
 import { limitsModel, scopeOf, type QuotaReading } from "./quota.ts"
 
 const MINUTE = 60_000
@@ -65,70 +67,35 @@ export interface Use {
 
 /**
  * $ per million tokens: input, cache write (shortest lifetime), cache read,
- * output. The rows of skills/orchestrate/scripts/models/prices.ts (claude-api
- * skill's table and models.dev, read 2026-11-09; OpenAI's Standard row, read
- * 2026-10-30). A model with no row weighs as its family's row, else raw.
+ * output, from each provider's data (its models' price rows), in the
+ * providers' order. A model with no row weighs as its family's row, else raw.
  */
-export const PRICE: Readonly<Record<string, readonly [number, number, number, number]>> = {
-  "claude-opus-5-5": [4, 5, 0.2, 20],
-  "claude-sonnet-5-5": [2, 2.5, 0.2, 10],
-  "claude-haiku-5-5": [0.1, 0.125, 0.01, 0.5],
-  "claude-fable-5-1": [10, 12.5, 0.25, 50],
-  "claude-fable-5-2": [8, 10, 0.2, 40],
-  "gpt-6.1-sol": [2, 2.5, 0.1, 10],
-  "gpt-6-luna": [0.1, 0.125, 0.01, 0.5],
-  "gpt-6-astra": [10, 12.5, 1, 50],
-  "gpt-5.6-luna": [0.2, 0.25, 0.02, 1.2],
-}
+export const PRICE: Readonly<Record<string, readonly [number, number, number, number]>> = Object.fromEntries(pricesOf(PROVIDERS))
 
 /** Each model id's family and price row, worked out once: every request of a model asks again. */
 const families = new Map<string, string>()
 const prices = new Map<string, Option.Option<readonly [number, number, number, number]>>()
 
 /**
- * A model's family, as the tally names it: a Claude model by its name
- * (`claude-opus-5-5` → `Opus`), a GPT model by what follows its version
- * (`gpt-6.1-sol` → `sol`, `gpt-6.1-sol-ultrafast` → `sol-ultrafast`), any
- * other by its id.
+ * A model's family, as the tally names it: by the first provider data whose
+ * family pattern matches its id, else its id (provider/domain.ts `familyOf`).
  */
 export const familyOf = (model: string): string =>
   Option.getOrElse(Option.fromUndefinedOr(families.get(model)), () => {
-    const family = findFamily(model)
+    const family = familyOfModel(PROVIDERS, model)
     families.set(model, family)
     return family
   })
-
-const findFamily = (model: string): string => {
-  const id = model.replace(/^[\w-]+\//, "").toLowerCase()
-  const claude = /^claude-([a-z]+)/.exec(id)
-  if (claude?.[1] !== undefined) return claude[1].charAt(0).toUpperCase() + claude[1].slice(1)
-  const gpt = /^gpt-[\d.]+-(.+)$/.exec(id)
-  if (gpt?.[1] !== undefined) return gpt[1]
-  return id
-}
 
 /** The model's price row: its own, else a row of its family or of the family it extends (`sol-ultrafast` → `sol`). */
 const priceOf = (model: string): readonly [number, number, number, number] | undefined =>
   Option.getOrUndefined(
     Option.getOrElse(Option.fromUndefinedOr(prices.get(model)), () => {
-      const found = findPrice(model)
+      const found = priceOfRow(PROVIDERS, model)
       prices.set(model, found)
       return found
     }),
   )
-
-const findPrice = (model: string): Option.Option<readonly [number, number, number, number]> => {
-  const own = PRICE[model.replace(/^[\w-]+\//, "")]
-  if (own !== undefined) return Option.some(own)
-  let family = familyOf(model)
-  for (;;) {
-    const row = Object.entries(PRICE).find(([id]) => familyOf(id) === family)?.[1]
-    if (row !== undefined) return Option.some(row)
-    const cut = family.lastIndexOf("-")
-    if (cut <= 0) return Option.none()
-    family = family.slice(0, cut)
-  }
-}
 
 /** Every token, cache reads included. */
 export const rawOf = (tokens: Tokens): number => tokens.input + tokens.output + tokens.cacheRead + tokens.cacheWrite

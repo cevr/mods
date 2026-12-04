@@ -196,11 +196,10 @@
                   "!./*.ts",
                   "!./provider/catalog.ts",
                   "!./provider/domain.ts",
-                  "!./anthropic/limit.ts",
-                  "!./anthropic/grant.ts",
+                  "!./provider/service.ts",
                   "!bun:test"
                 ],
-                "message": "The pool domain fence: the pool's domain files import effect, @dotfiles/decider/*, the pool's own root files, the provider catalog and its pure data helpers (./provider/{catalog,domain}.ts), the provider's own refusal and grant readers (./anthropic/{limit,grant}.ts, interim until rows 2c and 3 read the provider's data) and bun:test only; never @opencode/*, node:*, bun, a vendor package or one of the pool's provider folders."
+                "message": "The pool domain fence: the pool's domain files import effect, @dotfiles/decider/*, the pool's own root files, the provider catalog, its pure data helpers and the Providers contract (./provider/{catalog,domain,service}.ts) and bun:test only; never @opencode/*, node:*, bun, a vendor package or one of the pool's provider folders."
               }
             ]
           }
