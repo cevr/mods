@@ -10,7 +10,7 @@
 // trackReaperChild / registerReaperChild so background services and detached TUIs are reaped when the test dies.
 import * as BunServices from "@effect/platform-bun/BunServices"
 import { connect, type Socket } from "bun"
-import { Cause, Config, Console, Deferred, Effect, FileSystem, Match, Option, Path, Schema } from "effect"
+import { Cause, Config, Console, Deferred, Effect, FileSystem, Match, Option, Path, Predicate, Schema } from "effect"
 import { acquireBlockingScratchLock, currentPid, detachedCheckoutBun, tryAcquireScratchLock } from "../../tests/scratch-child.ts"
 
 const encodeHello = Schema.encodeSync(
@@ -57,7 +57,7 @@ const singleLine = (cause: string) => cause.replace(/\s+/g, " ").trim()
 
 const messageOf = (cause: unknown): string =>
   Match.value(cause).pipe(
-    Match.when((value): value is Error => value instanceof Error, (error) => error.message),
+    Match.when(Predicate.isError, (error) => error.message),
     Match.orElse((other) => String(other)),
   )
 
