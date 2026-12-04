@@ -264,10 +264,11 @@ export class Pool extends Context.Service<
       readonly errorType?: string
     }) => Effect.Effect<Option.Option<AccountsHeld>>
     /**
-     * A primary request failed: whether it should go again at once, on another login. `error` is the failure's type
-     * as OpenCode names it (`Authentication`, `RateLimit`, `QuotaExceeded`, ...); `model`, the request's model.
+     * A request of `kind` (a primary's when unnamed) failed: whether it should go again at once, on another login: the
+     * one it went out on is now held for its model. `error` is the failure's type as OpenCode names it
+     * (`Authentication`, `RateLimit`, `QuotaExceeded`, ...); `model`, the request's model.
      */
-    readonly retry: (input: { readonly providerID: string; readonly sessionID: string; readonly error?: string; readonly model?: string }) => Effect.Effect<boolean>
+    readonly retry: (input: { readonly providerID: string; readonly sessionID: string; readonly error?: string; readonly model?: string; readonly kind?: RequestKind }) => Effect.Effect<boolean>
     /** A session went idle: its run ends in every pool. */
     readonly release: (sessionID: string) => Effect.Effect<void>
     /**
@@ -873,11 +874,13 @@ export const layer = (config: Config) =>
         return everyHeld(yield* SynchronizedRef.get(where.pool), input.sessionID, input.kind, yield* Clock.currentTimeMillis, Option.fromUndefinedOr(input.model))
       })
 
-      const retry = Effect.fn("Pool.retry")(function* (input: { readonly providerID: string; readonly sessionID: string; readonly error?: string; readonly model?: string }) {
+      const retry = Effect.fn("Pool.retry")(function* (input: { readonly providerID: string; readonly sessionID: string; readonly error?: string; readonly model?: string; readonly kind?: RequestKind }) {
         const where = pooled(input.providerID)
         if (where === undefined) return false
-        // A request placed before a restart is answered after it: the ledger's mark names its account.
-        const answered = yield* answeredHere(where, input.sessionID, "primary")
+        // The login the failed request went out on: a compaction's own, which need not be where the session's last
+        // turn went (fleet host, 2026-12-04: asked of the turn's login, a refused summary slept its retry-after). A
+        // request placed before a restart is answered after it: the ledger's mark names its account.
+        const answered = yield* answeredHere(where, input.sessionID, Option.getOrElse(Option.fromUndefinedOr(input.kind), (): RequestKind => "primary"))
         // A refused sign-in (401) on a login this copy cannot name (placed before a restart, its mark since pruned)
         // goes again, placed afresh: on a login not held, or else the pool refuses it in its own words (a sign-in to
         // make, when the first opens), never the provider's. Another refusal (429) stays the host's to retry: placed
