@@ -240,10 +240,28 @@ describe("how many starts a window admits before a start's worth is known (the o
     expect([0, 3, 4, 7].map((running) => Math.max(width - running, 0))).toEqual([4, 1, 0, 0])
   })
 
-  test("it opens no hold: a window never read, stale, or sent on with no rate admits none, whatever the data says and whether a start's worth is known or not", () => {
-    const holds = [stands({ last: Option.none() }), stands({ now: exact.now + PERIOD }), stands({ rates: [] })]
-    expect(holds.map((each) => Option.getOrElse(Option.map(Option.liftPredicate(each, (found) => found._tag === "Held"), (found) => found.why), () => "paced"))).toEqual(["unread", "stale", "no-rate"])
+  const unbounded = sure(PRICED).map((rate): FamilyRate => ({ ...rate, rates: { ...rate.rates, cacheRead: { rate: 0.05, low: 0, high: Number.POSITIVE_INFINITY } } }))
+  const whyOf = (each: ReturnType<typeof stands>) => Option.getOrElse(Option.map(Option.liftPredicate(each, (found) => found._tag === "Held"), (found) => found.why), () => "paced")
+
+  test("between reads it stays open: a window the first starts' tokens have held for want of a rate, or for a range too wide to pace by, still admits that many while its floor is under the line, less what runs", () => {
+    const [noRate, wide] = [held({ rates: [] }), held({ rates: unbounded })]
+    const floorOf = (each: typeof noRate) => Option.getOrThrow(Option.fromUndefinedOr(each.low))
+    expect([noRate.why, wide.why, startOf([], { [WORTH_FAMILY]: { ...NO_TOKENS, input: 1 } }), startOf(unbounded, { [WORTH_FAMILY]: { ...NO_TOKENS, cacheRead: 1 } })]).toEqual(["no-rate", "wide", Option.none(), Option.none()])
+    expect([noRate, wide].map((each) => widthOf(each, floorOf(each) + 0.5, Option.none(), four))).toEqual([4, 4])
+    expect([0, 3, 4].map((running) => Math.max(widthOf(noRate, floorOf(noRate) + 0.5, Option.none(), four) - running, 0))).toEqual([4, 1, 0])
+    expect([noRate, wide].flatMap((each) => [widthOf(each, floorOf(each), Option.none(), four), widthOf(each, floorOf(each) - 1, Option.none(), four)])).toEqual([0, 0, 0, 0])
+  })
+
+  test("every other hold stays a hold: a window never read or stale admits none, whatever the data says; and one held with a start's worth known admits none, as it did", () => {
+    const holds = [stands({ last: Option.none() }), stands({ now: exact.now + PERIOD }), stands({ now: exact.now + PERIOD, rates: [] })]
+    expect(holds.map(whyOf)).toEqual(["unread", "stale", "stale"])
     expect(holds.flatMap((each) => [widthOf(each, 100, Option.none(), four), widthOf(each, 100, cost, four)])).toEqual([0, 0, 0, 0, 0, 0])
+    expect([held({ rates: [] }), held({ rates: unbounded })].map((each) => widthOf(each, 100, cost, four))).toEqual([0, 0])
+  })
+
+  test("a provider that says nothing is as it was: one at a time when paced, none on any hold", () => {
+    const holds = [stands({ last: Option.none() }), stands({ now: exact.now + PERIOD }), held({ rates: [] }), held({ rates: unbounded })]
+    expect(holds.flatMap((each) => [widthOf(each, 100, Option.none(), Option.some(WORTH_PROVIDER)), widthOf(each, 100, Option.none()), widthOf(each, 100, cost, Option.some(WORTH_PROVIDER))])).toEqual(holds.flatMap(() => [0, 0, 0]))
   })
 
   test("it bounds nothing once a start's worth is known: what fits, the same with and without it", () => {

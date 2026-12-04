@@ -100,7 +100,7 @@ describe("nothing writes how many may run", () => {
     expect(unratedReadsIn("mods/pool/antigravity/data.ts", 'admission: { placement: "client", gated: true, unrated: 4 },\nconst unrated = families.filter(none)')).toEqual([])
     expect([UNRATED_READER, unratedReadsIn(UNRATED_READER, read)]).toEqual(["mods/pool/provider/worth.ts", []])
     expect(retiredIn("mods/pool/antigravity/logins.ts", "const width = widthOf(kept, line, startOf(rates, start))\nconst width = widthOf(kept, line, startOf(rates, start), Option.some(PROVIDER))").map((each) => [each.line, each.row])).toEqual([[1, "WC"]])
-    expect(OWED.filter((each) => each.row === "WC").map((each) => each.file)).toEqual(["mods/pool/antigravity/logins.test.ts"])
+    expect(OWED.filter((each) => each.row === "WC").map((each) => [each.file, each.needle])).toEqual([["mods/pool/antigravity/logins.test.ts", "q341: before a start's worth is known a login under its line admits four starts, between reads too, and none on any other hold"]])
   })
 
   it.effect("--caps fails on a tree where a file other than widthOf's reads that number, and passes when it asks widthOf", () =>

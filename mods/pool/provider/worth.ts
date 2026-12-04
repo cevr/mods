@@ -405,28 +405,39 @@ export const startOf = (rates: ReadonlyArray<FamilyRate>, tokens: Readonly<Recor
  * How many starts an account's window admits now: a function of where it
  * stands, the pace line (the points it may have used by now) and what one
  * start is worth (`startOf`). A held window admits none; a paced one as many
- * as fit under the line above the estimate's upper bound. While a start's
- * worth is not known there is nothing to divide by: under the line it admits
- * what its provider's data says for that case (`Admission.unrated`, the
- * owner's ruling q341), and one at a time where the data says nothing or no
- * provider is given; at or over the line, none. The first rows are learned
- * from those starts. That number is read here and nowhere else, and it never
- * reaches the other two cases: a hold stays a hold, and a known worth gives
- * what fits.
+ * as fit under the line above the estimate's upper bound.
+ *
+ * While a start's worth is not known there is nothing to divide by. The
+ * owner's ruling for that whole time (q341: "allows up to 4 before we have
+ * the rate") is a count, declared in the provider's data
+ * (`Admission.unrated`) and read here and nowhere else: under its line the
+ * window admits that many at once, and it goes on admitting them between
+ * reads, when the tokens of the first starts have it held for want of a rate
+ * or for a range too wide to pace by, as long as its floor (what it is known
+ * to have used at least) is under the line. That overrides "no pace with no
+ * bound" for that time alone, and the bound is the count: at most that many
+ * run at once, and only until the first rate gives a start a worth. Where the
+ * data says nothing, or no provider is given: one at a time when paced, none
+ * when held, as it was.
+ *
+ * The count reaches nothing else: a window never read or stale admits none,
+ * so does one at or over its line, and a known worth gives what fits.
  */
-export const widthOf = (stands: Standing, line: number, start: Option.Option<number>, provider: Option.Option<Provider> = Option.none()): number =>
-  Match.valueTags(stands, {
-    Held: () => 0,
+export const widthOf = (stands: Standing, line: number, start: Option.Option<number>, provider: Option.Option<Provider> = Option.none()): number => {
+  const unrated = Option.flatMap(provider, (data) => Option.fromUndefinedOr(data.admission.unrated))
+  return Match.valueTags(stands, {
+    Held: ({ why, low }) =>
+      Option.getOrElse(
+        Option.filter(unrated, () => Option.isNone(start) && (why === "no-rate" || why === "wide") && Option.exists(Option.fromUndefinedOr(low), (floor) => floor < line)),
+        () => 0,
+      ),
     Paced: ({ high }) =>
       Option.match(start, {
-        onNone: () =>
-          Option.match(Option.liftPredicate(high, (used) => used < line), {
-            onNone: () => 0,
-            onSome: () => Option.getOrElse(Option.flatMap(provider, (data) => Option.fromUndefinedOr(data.admission.unrated)), () => 1),
-          }),
+        onNone: () => Option.match(Option.liftPredicate(high, (used) => used < line), { onNone: () => 0, onSome: () => Option.getOrElse(unrated, () => 1) }),
         onSome: (cost) => Math.max(Math.floor((line - high) / cost), 0),
       }),
   })
+}
 
 // ── One account's window from the two stores ──
 

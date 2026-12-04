@@ -239,9 +239,13 @@ export const Admission = Schema.Struct({
    * How many starts one of its accounts admits at once while what one start is
    * worth is not known (no rate learned yet) and the account stands under its
    * pace line; none said: one at a time. The owner's ruling for a provider
-   * (q341: "allows up to 4 before we have the rate"). It is no cap: it bounds
-   * nothing once a start's worth is known, and it opens no hold. worth.ts
-   * `widthOf` is its one reader (core-law.ts `--caps`).
+   * (q341: "allows up to 4 before we have the rate"), for the whole time no
+   * rate gives a start a worth, the minutes between usage reads included: a
+   * window held then for want of a rate, or for a range too wide to pace by,
+   * still admits this many while its floor is under the line. It is no cap:
+   * it bounds nothing once a start's worth is known, and a window never read,
+   * stale, or at its line admits none. worth.ts `widthOf` is its one reader
+   * (core-law.ts `--caps`).
    */
   unrated: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
 })

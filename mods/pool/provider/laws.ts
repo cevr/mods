@@ -1152,7 +1152,7 @@ export const worthLaws = (name: string, make: WorthProbe) => {
       })
     })
 
-    it.effect("while what a start is worth is not known, an account under its line admits as many starts as its provider's data says for that case and one where it says nothing; none at its line or on a hold; and a known worth gives what fits, whatever the data says", () => {
+    it.effect("while what a start is worth is not known, an account under its line admits as many starts as its provider's data says for that case and one where it says nothing, and goes on admitting them between reads, held for want of a rate, where the data says a number; none at its line, never read or stale; and a known worth gives what fits, whatever the data says", () => {
       const widths = (provider: Provider) =>
         Effect.provide(
           Effect.gen(function* () {
@@ -1166,14 +1166,23 @@ export const worthLaws = (name: string, make: WorthProbe) => {
               unrated: yield* Effect.forEach(lines, (line) => worth.width(key, exact.now, line, { "law-family-with-no-rate": tokens(1) })),
               held: [yield* worth.width({ ...key, account: B }, exact.now, 100, {}), yield* worth.width(key, exact.now + 3 * HOUR, 100, {})],
               known: yield* Effect.forEach(lines, (line) => worth.width(key, exact.now, line, { [WORTH_FAMILY]: tokens(40_000_000) })),
+              between: yield* Effect.andThen(
+                SpendStore.use((spends) => spends.record([{ id: "law-first-start", provider: P1, account: A, family: "law-family-with-no-rate", at: exact.now - 1, tokens: tokens(1_000_000) }])),
+                Effect.all({
+                  why: Effect.map(worth.standing(key, exact.now), (stands) => Option.getOrElse(Option.map(Option.liftPredicate(stands, (each) => each._tag === "Held"), (each) => each.why), () => "paced")),
+                  unknown: Effect.forEach([100, exact.meter - 5], (line) => worth.width(key, exact.now, line, { "law-family-with-no-rate": tokens(1) })),
+                  known: worth.width(key, exact.now, 100, { [WORTH_FAMILY]: tokens(40_000_000) }),
+                  stale: worth.width(key, exact.now + 3 * HOUR, 100, { "law-family-with-no-rate": tokens(1) }),
+                }),
+              ),
             }
           }),
           make([provider]),
         )
       return Effect.gen(function* () {
         const four = yield* widths({ ...WORTH_PROVIDER, admission: { ...WORTH_PROVIDER.admission, unrated: 4 } })
-        expect(four).toEqual({ unknown: [4, 4, 0], unrated: [4, 4, 0], held: [0, 0], known: [5, 0, 0] })
-        expect(yield* widths(WORTH_PROVIDER)).toEqual({ ...four, unknown: [1, 1, 0], unrated: [1, 1, 0] })
+        expect(four).toEqual({ unknown: [4, 4, 0], unrated: [4, 4, 0], held: [0, 0], known: [5, 0, 0], between: { why: "no-rate", unknown: [4, 0], known: 0, stale: 0 } })
+        expect(yield* widths(WORTH_PROVIDER)).toEqual({ ...four, unknown: [1, 1, 0], unrated: [1, 1, 0], between: { why: "no-rate", unknown: [0, 0], known: 0, stale: 0 } })
       })
     })
 

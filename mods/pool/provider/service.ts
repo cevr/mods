@@ -232,7 +232,8 @@ export class Worth extends Context.Service<
      * rates' upper bound). A held window admits none. While a start's worth is
      * not known (`start` is empty, or a family of it has no rate yet), an
      * account under its line admits what its provider's data says for that
-     * case (`Admission.unrated`), else one at a time. A file at the pool's root
+     * case (`Admission.unrated`), also while those starts' tokens have it held
+     * for want of a rate; else one at a time. A file at the pool's root
      * asks here: it reads no rate and no count of its own.
      */
     readonly width: (key: UsageKey, now: number, line: number, start: Readonly<Record<string, Tokens>>) => Effect.Effect<number, UsageStoreUnavailable>
