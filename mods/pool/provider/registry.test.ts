@@ -8,7 +8,7 @@ import { expect, test } from "bun:test"
 import { Cause, Clock, Effect, Exit, Layer, Match, Option, Queue, Result, Schema, Stream } from "effect"
 import { describe, it } from "effect-bun-test"
 import { PoolId } from "../account-pool.ts"
-import { type HostReading, Span as GroupSpan, WireWhy } from "../antigravity-report.ts"
+import { type HostReading, Span as GroupSpan, WireWhy } from "../antigravity/report.ts"
 import * as Antigravity from "../antigravity/provider.ts"
 import { GateDecision } from "../antigravity/gate.ts"
 import { Answer as GroupAnswer } from "../antigravity/state.ts"
@@ -21,6 +21,7 @@ import type { Connection } from "../opencode/logins.ts"
 import { type QuotaReading, unread, type UsageRead } from "../quota.ts"
 import type { Logins, PublishedReading, Quota } from "../service.ts"
 import { AccountId, ADMITTED, Answer, bind, LaunchAnswer, NO_RESETS, type Provider, ProviderId, UsageUnread, windowOfKey } from "./domain.ts"
+import { PROVIDERS as CATALOG } from "./catalog.ts"
 import { type ProbeWindow, type ProviderProbe, providerLaws, providersLaws, T0 } from "./laws.ts"
 import { layerOf, PROVIDERS, providerOf } from "./registry.ts"
 import { type Folder, PoolProvider, Providers } from "./service.ts"
@@ -31,6 +32,10 @@ describe("the registry", () => {
   test("lists each provider once, by its folder's name", () => {
     expect(PROVIDERS.map((provider) => provider.id)).toEqual(["anthropic", "chatgpt", "antigravity", "go"].map((id) => ProviderId.make(id)))
     expect(Result.isSuccess(bind(PROVIDERS, {}))).toBe(true)
+  })
+
+  test("is the catalog's providers, each once and in its order", () => {
+    expect(PROVIDERS).toEqual(CATALOG)
   })
 
   test("each configured integration has exactly one provider", () => {

@@ -192,7 +192,8 @@ export const poolLayer = (side: PoolSide, pool: PoolId = PoolId.make(side.provid
                 ),
             })
           }),
-        observed: Stream.flatMap(quota.readings(pool), (published) =>
+        // Opened only when read: a provider's service touches no pool's quota until something follows it.
+        observed: Stream.flatMap(Stream.suspend(() => quota.readings(pool)), (published) =>
           Stream.fromIterable(Option.toArray(Option.map(accountOf(published.credentialID), (account) => ({ account, usage: usageOf(published.reading) })))),
         ),
         limitOf: side.limitOf,

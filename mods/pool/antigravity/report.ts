@@ -3,7 +3,8 @@
 // Lives at the root of mods/pool/ so the pool's domain files stay inside the
 // pool domain fence; mods/pool/antigravity/* re-exports these.
 // Never carries a token, secret, profile path, home directory, or user name.
-import { Array as Arr, Match, Option, Schema, SchemaGetter } from "effect"
+import { Array as Arr, Effect, Match, Option, Schema, SchemaGetter } from "effect"
+import type { PeerReport } from "../provider/service.ts"
 
 /** A window's length: the 5-hour window, the weekly one, or a model's quota of unstated length. */
 export const Span = Schema.Literals(["5h", "7d", "quota"])
@@ -442,3 +443,19 @@ export const normalizeAntigravityReport = (report: AntigravityReport, receivedAt
 
 /** Tolerantly decode a peer's `antigravity` field on its own; none when absent or completely undecodable. */
 export const decodeAntigravityReport = Schema.decodeUnknownOption(TolerantAntigravityReport)
+
+/**
+ * The provider's peer report over a host's read authority: the record this host
+ * sends its peers, the reader for another host's, and the status method of its
+ * id, which the pool passes through unread. `status` is the host's own RPC over
+ * the read authority (wiring.ts `rpc`), given here decoded and answered as JSON.
+ */
+export const peerReport = (held: {
+  readonly report: Effect.Effect<Option.Option<AntigravityReport>>
+  readonly status: (input: Schema.Json) => Effect.Effect<Schema.Json>
+}): PeerReport => ({
+  report: Effect.map(held.report, Option.map((record): Schema.Json => record)),
+  normalize: (raw, receivedAt) =>
+    Option.map(Option.flatMap(decodeAntigravityReport(raw), (record) => Option.some(record)), (record): Schema.Json => normalizeAntigravityReport(record, receivedAt)),
+  status: held.status,
+})

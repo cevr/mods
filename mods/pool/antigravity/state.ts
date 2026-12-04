@@ -7,9 +7,9 @@
 // An unknown window is never unlimited and never a hold by itself: with one
 // unknown, "is it open" answers a typed unknown. Pure: no clock, no I/O.
 import { Array as Arr, Match, Option, Schema } from "effect"
-import { Why } from "../antigravity-report.ts"
+import { Why } from "./report.ts"
 import { keyOf, Span, Window } from "./quota.ts"
-export { fromWireWhy, RequestWhy, toWireWhy, Why, WireWhy } from "../antigravity-report.ts"
+export { fromWireWhy, RequestWhy, toWireWhy, Why, WireWhy } from "./report.ts"
 
 const MINUTE = 60_000
 /** At most one read of Google per sign-in in this long. */

@@ -44,7 +44,7 @@ import { asReading, ClaimAnswer, QuotaWindow, renewLine, type SignInProvider, US
 import * as Lease from "./lease.ts"
 import type { LeaseAnswer, LeaseMessage } from "./lease.ts"
 import * as ResetsModel from "./resets.ts"
-import { PROVIDERS } from "./provider/catalog.ts"
+import { DEFAULTS, PROVIDERS } from "./provider/catalog.ts"
 import type { ResetKey } from "./provider/domain.ts"
 import { Providers } from "./provider/service.ts"
 import { FleetStore, Ledger, Limits, Logins, Owner, Peers, PeerUnreachable, PushStore, Quota, ResetsStore, Workload, LoginsUnavailable } from "./service.ts"
@@ -663,16 +663,15 @@ export const layer = (config: Config) =>
         })
       })
 
-      /** The name of the provider an integration's logins are, from the bound providers, else the catalog, else the pool's own id. */
-      const providerName = (pool: PoolId): SignInProvider =>
-        Option.getOrElse(
-          Option.flatMap(Option.fromUndefinedOr(providers), (built) => Option.map(built.ofIntegration(pool), (service) => service.provider.name)),
-          () => Option.getOrElse(Option.map(Option.fromUndefinedOr(PROVIDERS.find((provider) => provider.integrations.includes(pool))), (provider) => provider.name), () => pool),
-        )
+      /** The name of the provider of the catalog's default integration: whose sign-in renews every placed pool. */
+      const placedName: SignInProvider = Option.getOrElse(
+        Option.map(Option.fromUndefinedOr(PROVIDERS.find((provider) => provider.integrations.includes(DEFAULTS.integration))), (provider) => provider.name),
+        () => DEFAULTS.integration,
+      )
 
-      /** The renew line of a pool on this host: the bound provider's name for a placed pool, its meter's for one it only paces. */
+      /** The renew line of a pool on this host: the default provider's sign-in for a placed pool, its meter's for one it only paces. */
       const renewOf = (pool: PoolId) => renewLine(
-        Option.match(Option.liftPredicate(pool, (id) => placedPools.has(id)), { onSome: (): SignInProvider => providerName(pool), onNone: (): SignInProvider => Option.getOrElse(Option.map(Option.fromUndefinedOr(config.signInOf), (named) => named(pool)), () => pool) }),
+        Option.match(Option.liftPredicate(pool, (id) => placedPools.has(id)), { onSome: (): SignInProvider => placedName, onNone: (): SignInProvider => Option.getOrElse(Option.map(Option.fromUndefinedOr(config.signInOf), (named) => named(pool)), () => pool) }),
         fleetConfig.host,
       )
 
@@ -1890,7 +1889,7 @@ export const layer = (config: Config) =>
             Effect.catchTag("LaunchStoreUnavailable", (error) => held(error.message, "fleet-unavailable")),
           )
         }
-        const provider = Option.getOrElse(resetProvider(poolID.value), () => Option.getOrElse(resetKeyOf(input.providerID), () => input.providerID))
+        const provider = Option.getOrElse(resetProvider(poolID.value), () => Option.getOrElse(Option.orElse(resetKeyOf(input.providerID), () => resetKeyOf(DEFAULTS.integration)), () => input.providerID))
         const admission = Effect.gen(function* () {
           const prior = Option.fromUndefinedOr((yield* fleetStore.starts).find((start) => start.id === id))
           const now = yield* Clock.currentTimeMillis
@@ -1993,7 +1992,8 @@ export const layer = (config: Config) =>
           fleetConfig.settleMs,
           readings,
           busyNow(now),
-        ), ...records, launchProtocol: 1 as const, plans: yield* ownPlanRecords }
+          records,
+        ), launchProtocol: 1 as const, plans: yield* ownPlanRecords }
         // The tokens this host sent count in a peer's tally of the same accounts.
         return limits === undefined ? answer : { ...answer, limits: yield* limits.report }
       }).pipe(Effect.withSpan("Pool.report"))

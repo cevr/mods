@@ -147,12 +147,15 @@ import { OUTAGE_AFTER_MS } from "@dotfiles/opencode-pool/alerts"
 import { ACP_AGENT, Accounts as AcpAgentAccounts, Lines as AcpAgentLines } from "@dotfiles/opencode-acp-agent/rpc"
 import * as AgyLive from "@dotfiles/opencode-pool/antigravity/live"
 import type * as AgySource from "@dotfiles/opencode-pool/antigravity/source"
+import * as AgyReport from "@dotfiles/opencode-pool/antigravity/report"
+import * as AgyProvider from "@dotfiles/opencode-pool/antigravity/provider"
 import * as AgyWiring from "@dotfiles/opencode-pool/antigravity/wiring"
 import * as ChatGPT from "@dotfiles/opencode-pool/chatgpt/usage"
 import * as Go from "@dotfiles/opencode-pool/go/usage"
-import { holdsResets, loginMethodOf, pacedProviderOf, signInOf, PROVIDERS, providerOf as registryProviderOf } from "@dotfiles/opencode-pool/provider/registry"
+import { DEFAULTS } from "@dotfiles/opencode-pool/provider/catalog"
+import { layer as providersLayer, loginMethodOf, pacedProviderOf, signInOf, PROVIDERS, providerOf as registryProviderOf } from "@dotfiles/opencode-pool/provider/registry"
 import { toUsage } from "@dotfiles/opencode-pool/provider/adapt"
-import { AccountId, type ProviderId, recordsOf } from "@dotfiles/opencode-pool/provider/domain"
+import { AccountId, type Provider, type ProviderId, recordsOf, type ResetKey } from "@dotfiles/opencode-pool/provider/domain"
 import { UsageStore } from "@dotfiles/opencode-pool/provider/service"
 import * as UsageStoreLive from "@dotfiles/opencode-pool/opencode/usage-store"
 import type { RefusedTokens, Source as UsageSource } from "@dotfiles/opencode-pool/provider/source"
@@ -171,11 +174,11 @@ import * as ResetsStoreLive from "@dotfiles/opencode-pool/opencode/resets"
 import * as Records from "@dotfiles/opencode-pool/opencode/records"
 import { quotaProtocol, type QuotaReading, rateLimitHeaderNames } from "@dotfiles/opencode-pool/quota"
 import { refusalScope } from "@dotfiles/opencode-pool/anthropic/limit"
-import type { ResetProvider } from "@dotfiles/opencode-pool/resets"
+import { ResetProvider } from "@dotfiles/opencode-pool/resets"
 import { LeaseMessage } from "@dotfiles/opencode-pool/lease"
 import type { Tokens } from "@dotfiles/opencode-pool/limits"
 import * as LimitsLive from "@dotfiles/opencode-pool/opencode/limits"
-import { AntigravityReporter, FleetStore, type Ledger, type Limits, type Logins, type Owner, type Peers, type PushStore, Quota, type ResetsStore, type Workload } from "@dotfiles/opencode-pool/service"
+import { FleetStore, type Ledger, type Limits, type Logins, type Owner, type Peers, type PushStore, Quota, type ResetsStore, type Workload } from "@dotfiles/opencode-pool/service"
 import * as PeersLive from "@dotfiles/opencode-pool/ssh/peers"
 import { LaunchRequest, LoginsQuery, type MoveAnswer, POOL_STATUS, SessionQuery, StartedQuery } from "@dotfiles/opencode-pool/status"
 import { QUESTIONS } from "@dotfiles/opencode-questions/question"
@@ -310,15 +313,21 @@ const wakeBells = (): Set<() => void> =>
 export type Externals = Logins | Quota | Ledger | Peers | FleetStore | ResetsStore | Owner
 
 /**
- * Whose rate-limit resets each pool holds, when `resets` is on: the pool of
- * the `anthropic` provider holds Claude grants; a ChatGPT pool holds Codex
- * credits. The pool claims both on its own.
+ * Whose rate-limit resets each pool holds, when `resets` is on, under the
+ * name its provider's data says they are stored by (`ResetPolicy.key`): the
+ * pool the catalog's default integration is placed on, and each pool paced by
+ * a meter whose provider gives resets. Another placed pool, and a pool whose
+ * provider gives none, is absent, so the pool claims none. No provider is
+ * named here: the key is the provider's data.
  */
-export const resetsOf = (options: Options): Readonly<Record<string, ResetProvider>> => {
+export const resetsOf = (options: Options): Readonly<Record<string, ResetKey>> => {
   if (!options.resets) return {}
-  const resets: Record<string, ResetProvider> = {}
-  if (options.providers.anthropic !== undefined) resets[options.providers.anthropic] = "claude"
-  for (const pool of pacedPools(options).filter(holdsResets)) resets[pool] = "codex"
+  const resets: Record<string, ResetKey> = {}
+  const hold = (pool: string, provider: Option.Option<Provider>) => {
+    for (const policy of Option.toArray(Option.flatMap(provider, (each) => Option.fromUndefinedOr(each.reset)))) resets[pool] = policy.key
+  }
+  for (const [integration, pool] of Object.entries(options.providers).filter(([placed]) => placed === DEFAULTS.integration)) hold(pool, registryProviderOf(PROVIDERS, integration))
+  for (const pool of pacedPools(options)) hold(pool, Option.some(pacedProviderOf(pool)))
   return resets
 }
 
@@ -707,6 +716,11 @@ export const make = <R = never,>(
         Effect.catchCause(() => Effect.succeed(Option.none())),
       )
       const agy = AgyWiring.wire(yield* AgyWiring.availability(antigravity(options.antigravity, agyFleet)), agyWorkers)
+      // The provider's peer report over this host's read authority (antigravity/report.ts): the record it sends its peers, the reader for theirs, and the status method of its id, passed through unread.
+      const agyReport = AgyReport.peerReport({
+        report: agy.report,
+        status: (input) => Effect.map(agy.rpc(Option.getOrUndefined(decodeAgyRpc(input))), (answer) => Schema.decodeUnknownSync(Schema.Json)(answer)),
+      })
       const routeTracking = (integration: string, input: Model.PlaceInput) => Effect.gen(function* () {
         const login = yield* loginOf(integration)
         if (login.active) return Option.none<Pace>()
@@ -1088,13 +1102,14 @@ export const make = <R = never,>(
                 startCost: options.fleet.startCost,
                 pollMs: options.fleet.pollSeconds * 1000,
               },
-              resets: resetsOf(options),
+              resets: Schema.decodeUnknownSync(Schema.Record(Schema.String, ResetProvider))(resetsOf(options)),
               autoClaims: autoClaimsOf(options),
               ...(options.unitCost === undefined ? {} : { unitCost: options.unitCost }),
             }).pipe(
               Layer.merge(captureFleet),
+              // The providers the model reads its peer reports by: this host's agy report, and no account read through them yet.
+              Layer.provideMerge(providersLayer().pipe(Layer.provide(Layer.succeed(AgyProvider.Sources, AgyProvider.Sources.of({ signedIn: Effect.succeed([]), carried: Stream.empty, report: agyReport }))))),
               Layer.provideMerge(externals(ctx, options, sources, meters)),
-              Layer.provideMerge(Layer.succeed(AntigravityReporter, AntigravityReporter.of({ report: agy.report }))),
             ),
           )
           const pool = Context.get(services, Model.Pool)
@@ -1552,7 +1567,7 @@ export const make = <R = never,>(
               onNone: () => Effect.succeed({ ok: false, text: "not a push request", pushes: [] }),
               onSome: (request) => withPool((pool) => pool.push(request)),
             }),
-          antigravity: (input) => agy.rpc(Option.getOrUndefined(decodeAgyRpc(input))),
+          antigravity: (input) => agyReport.status(Option.getOrElse(Schema.decodeUnknownOption(Schema.Json)(input), () => ({}))),
           // Asked as the session wakes (idle compaction's `experimental.wake`), before its turn builds a request: the
           // placement its next primary request would get now, with its agent's lifetime, its fork's source and its
           // priority, recorded nowhere. A pool that cannot answer says it stays.
