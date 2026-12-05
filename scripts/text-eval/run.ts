@@ -2,12 +2,15 @@
 // only from the condition's tree, the fork's server from source with the given plugins, ONE prompt bounded by wall
 // time and turns; then the first request's system text, the exported sessions, the diff against the base, and the
 // acceptance command's exit and output in a clean checkout of base + diff, all in the replicate's folder.
-import { Array as Arr, Config, Context, Data, Duration, Effect, Fiber, FileSystem, Layer, Match, Option, Order, Path, Predicate, Random, Schedule, Schema, Stream } from "effect"
+import { Array as Arr, Clock, Config, Context, Data, Duration, Effect, Fiber, FileSystem, Layer, Match, Option, Order, Path, Predicate, Random, Schedule, Schema, Stream } from "effect"
 import * as BunHttpServer from "@effect/platform-bun/BunHttpServer"
 import { Base64 } from "effect/encoding"
-import { HttpClient, HttpClientRequest, HttpServer } from "effect/http"
+import { HttpBody, HttpClient, HttpClientRequest, HttpServer } from "effect/http"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { forkLaunch, PROXY_VARIABLES, TERMINAL_VARIABLES } from "../../testbeds/gamut/gamut.ts"
+import { anthropicAuthPlugin } from "../../testbeds/anthropic-auth.ts"
+import { METHOD_ID } from "../../mods/anthropic-auth/oauth.ts"
+import { LENT_PROVIDER, place, type Placed } from "./lend.ts"
 import { startRelay } from "./relay.ts"
 import { type Input, type PluginEntry, Record, type Task } from "./spec.ts"
 
@@ -88,14 +91,22 @@ const relayedProvider = (entry: Option.Option<Json>, url: string): Json => {
   return { ...object, settings: { ...settings, baseURL: url } }
 }
 
-/** The run's whole OpenCode config, as `OPENCODE_CONFIG_CONTENT`: nothing of it lands in the clone. */
-export const configOf = (input: Input, home: string, relay: string): Json => {
+/** Whether a plugin entry is the one at `dir` (a path, or an object's package). */
+export const isPlugin = (entry: PluginEntry, dir: string): boolean =>
+  Match.value(entry).pipe(Match.when(Predicate.isString, (path) => path), Match.orElse((object) => object.package)).replace(/\/+$/, "") === dir
+
+/**
+ * The run's whole OpenCode config, as `OPENCODE_CONFIG_CONTENT`: nothing of it lands in the clone. With a lent login
+ * (`lent`) the Anthropic auth plugin is loaded too, as every condition's server loads it: it alone sends an OAuth token.
+ */
+export const configOf = (input: Input, home: string, relay: string, lent = false): Json => {
   const providers: Readonly<globalThis.Record<string, Json>> = Option.getOrElse(Option.fromUndefinedOr(input.providers), () => ({}))
+  const auth = Arr.filter([anthropicAuthPlugin], () => lent && !input.plugins.some((entry) => isPlugin(entry, anthropicAuthPlugin)))
   return {
     model: input.model.split("#")[0] ?? input.model,
     autoupdate: false,
     share: "disabled",
-    plugins: input.plugins.map((entry) => withHome(entry, home)),
+    plugins: [...input.plugins.map((entry) => withHome(entry, home)), ...auth],
     providers: { ...providers, [input.relay.provider]: relayedProvider(Option.fromUndefinedOr(providers[input.relay.provider]), relay) },
   }
 }
@@ -139,6 +150,30 @@ const seedHome = Effect.fn("textEval.seedHome")(function* (task: Task, work: str
   return yield* Effect.map(Effect.forEach(seeded.flat(), filesUnder), (lists) => lists.flat().map((name) => `~/${name}`))
 })
 
+const CredentialInput = Schema.fromJsonString(
+  Schema.Struct({
+    integrationID: Schema.String,
+    label: Schema.String,
+    activate: Schema.Boolean,
+    value: Schema.Struct({ type: Schema.Literal("oauth"), methodID: Schema.String, refresh: Schema.String, access: Schema.String, expires: Schema.Int }),
+  }),
+)
+
+/**
+ * Hands the lent login to a replicate's server through its own API, in its body (never a command line): the Anthropic
+ * auth plugin's own sign-in (`claude-max`), so the plugin sends it as Claude Code does, with no refresh token, so
+ * neither the server nor the plugin can refresh it.
+ */
+const handOver = (url: string, authorization: string, lent: Placed) =>
+  Effect.gen(function* () {
+    const client = yield* HttpClient.HttpClient
+    const body = Schema.encodeSync(CredentialInput)({ integrationID: LENT_PROVIDER, label: "lent", activate: true, value: { type: "oauth", methodID: METHOD_ID, refresh: "", access: lent.access, expires: lent.expires } })
+    const response = yield* client
+      .execute(HttpClientRequest.post(`${url}/api/credential`, { headers: { authorization }, body: HttpBody.text(body, "application/json") }))
+      .pipe(Effect.mapError(() => new RunFailed({ step: "lend", message: "the scratch server did not answer the lent login's hand-over" })))
+    return yield* Effect.filterOrFail(Effect.succeed(response.status), (status) => status === 200, (status) => new RunFailed({ step: "lend", message: `the scratch server refused the lent login (${status})` }))
+  })
+
 /** Waits until the server's info route answers with the run's secret. */
 const ready = (url: string, authorization: string) =>
   Effect.gen(function* () {
@@ -173,7 +208,7 @@ const serverLogs = Effect.fn("textEval.serverLogs")(function* (home: string) {
 export const runDir = (out: string, job: Pick<Job, "task" | "condition" | "replicate">) => `${out}/runs/${job.task.id}/${job.condition}/${job.replicate}`
 
 /** One replicate, start to record. */
-export const runOne = Effect.fn("textEval.runOne")(function* (input: Input, job: Job, scratch: string, keep: boolean) {
+export const runOne = Effect.fn("textEval.runOne")(function* (input: Input, job: Job, scratch: string, keep: boolean, lent: boolean) {
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
   const dir = runDir(input.out, job)
@@ -194,7 +229,8 @@ export const runOne = Effect.fn("textEval.runOne")(function* (input: Input, job:
     onSome: (command) => exec([...wrapper, "/bin/sh", "-c", command], work, env, wall),
   })
   yield* fs.writeFileString(`${dir}/setup.txt`, setup.output)
-  const session = yield* Effect.scoped(sessionOf(input, job, { dir, work, home, env, wrapper, wall }))
+  const lease = yield* Effect.when(Effect.flatMap(Clock.currentTimeMillis, (now) => place(input.out, now, Duration.toMillis(wall))), Effect.succeed(lent)).pipe(Effect.map(Option.flatten), Effect.mapError(failed("lend")))
+  const session = yield* Effect.scoped(sessionOf(input, job, { dir, work, home, env, wrapper, wall, lease }))
   const logs = yield* serverLogs(home)
   yield* fs.writeFileString(`${dir}/opencode.log`, logs)
   yield* git(work, ["add", "-A"], env)
@@ -238,13 +274,16 @@ interface Places {
   readonly env: Readonly<globalThis.Record<string, string>>
   readonly wrapper: ReadonlyArray<string>
   readonly wall: Duration.Duration
+  /** The lent login this replicate's server gets, if any. */
+  readonly lease: Option.Option<Placed>
 }
 
 /** The server, the one prompt, and the exported sessions; the server stops when the scope closes. */
 const sessionOf = Effect.fn("textEval.sessionOf")(function* (input: Input, job: Job, places: Places) {
   const fs = yield* FileSystem.FileSystem
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-  const relay = yield* startRelay(input.relay.upstream, places.dir, job.task.turns)
+  const relay = yield* startRelay(input.relay.upstream, places.dir, job.task.turns, Option.map(places.lease, (lent) => lent.lease.until))
+  const lent = Option.isSome(places.lease)
   const port = yield* freePort
   const password = yield* hex(32)
   const launch = forkLaunch(input.fork, "bun")
@@ -254,7 +293,9 @@ const sessionOf = Effect.fn("textEval.sessionOf")(function* (input: Input, job: 
     ...launch.env,
     OPENCODE_DB: `${places.home}/.local/share/opencode/opencode.db`,
     OPENCODE_CONFIG_DIR: `${places.home}/.config/opencode`,
-    OPENCODE_CONFIG_CONTENT: encodeJson(configOf(input, places.home, relay.url)),
+    OPENCODE_CONFIG_CONTENT: encodeJson(configOf(input, places.home, relay.url, lent)),
+    // The auth plugin sends an OAuth request only to Anthropic's origin or this one, keeping its path: the relay's.
+    ...Object.fromEntries(Arr.filter([["ANTHROPIC_BASE_URL", relay.origin] as const], () => lent)),
     OPENCODE_DISABLE_MODELS_FETCH: "1",
     OPENCODE_SERVER_PASSWORD: password,
     OPENCODE_PASSWORD: password,
@@ -262,7 +303,9 @@ const sessionOf = Effect.fn("textEval.sessionOf")(function* (input: Input, job: 
   const [command = "bun", ...args] = [...places.wrapper, ...launch.base, "serve", "--hostname", "127.0.0.1", "--port", String(port)]
   const server = yield* spawner.spawn(ChildProcess.make(command, args, { cwd: places.work, env, extendEnv: false, stdin: "ignore", forceKillAfter: "5 seconds" }))
   yield* server.all.pipe(Stream.run(fs.sink(`${places.dir}/server.log`)), Effect.ignore, Effect.forkScoped)
-  yield* ready(url, `Basic ${Base64.encode(`opencode:${password}`)}`)
+  const authorization = `Basic ${Base64.encode(`opencode:${password}`)}`
+  yield* ready(url, authorization)
+  yield* Effect.forEach(Option.toArray(places.lease), (lent) => handOver(url, authorization, lent), { discard: true })
   const cli = (args: ReadonlyArray<string>, within: Duration.Duration) => exec([...launch.base, ...args], places.work, env, within)
   const run = yield* cli(["run", "--server", url, "--auto", "--format", "json", "--model", input.model, ...Option.match(Option.fromUndefinedOr(input.agent), { onNone: () => [], onSome: (agent) => ["--agent", agent] }), job.task.prompt], places.wall)
   yield* fs.writeFileString(`${places.dir}/run.jsonl`, run.output)
