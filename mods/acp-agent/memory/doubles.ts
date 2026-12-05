@@ -40,6 +40,8 @@ export interface Seen {
   readonly usageTakes: Ref.Ref<ReadonlyMap<string, Duration.Duration>>
   /** The pool's answer for an agy start: none (the pool tracks no agy login here) until a test sets one. */
   readonly widths: Ref.Ref<Option.Option<PoolWidth>>
+  /** Each hold's end marked on a session (decider/child-hold.ts), in order: the session and when. */
+  readonly holdEnds: Ref.Ref<ReadonlyArray<readonly [string, number]>>
 }
 
 export const makeSeen = Effect.gen(function* () {
@@ -61,6 +63,7 @@ export const makeSeen = Effect.gen(function* () {
     notes: yield* Ref.make<ReadonlyMap<string, string>>(new Map()),
     usageTakes: yield* Ref.make<ReadonlyMap<string, Duration.Duration>>(new Map()),
     widths: yield* Ref.make(Option.none<PoolWidth>()),
+    holdEnds: yield* Ref.make<ReadonlyArray<readonly [string, number]>>([]),
   }
   return seen
 })
@@ -136,6 +139,7 @@ export const around = (seen: Seen) => {
           Option.match(note, { onNone: () => next.delete(sessionID), onSome: (line) => next.set(sessionID, line) })
           return [all.get(sessionID) !== next.get(sessionID), next]
         }),
+      holdEnded: (sessionID, at) => Ref.update(seen.holdEnds, (all) => [...all, [sessionID, at] as const]),
     }),
   )
   const pool = Layer.succeed(

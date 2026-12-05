@@ -177,26 +177,45 @@ describe.skipIf(!real)("a binary this client cannot use fails no call", () => {
     hangGuard("local-pair"),
   )
 
-  platformTest(
-    "newer (a store at a schema past 11): ledger unavailable, newer than this client understands",
+  /** The real binary, its schema answer read as `version`: a binary of a later schema. */
+  const answering = (dir: string, version: number) =>
     Effect.gen(function* () {
-      const at = yield* host
       const fs = yield* FileSystem.FileSystem
-      // A binary of a later schema: the real one, its schema answer read as 12.
-      const newer = `${at.dir}/orchestrate-v12`
+      const newer = `${dir}/orchestrate-v${version}`
       yield* fs.writeFileString(
         newer,
         [
           "#!/usr/bin/env bun",
           `const child = Bun.spawn(["${LEDGER_BINARY}", ...Bun.argv.slice(2)], { stdin: "inherit", stdout: "pipe", stderr: "inherit" })`,
           "const lines = child.stdout.pipeThrough(new TextDecoderStream())",
-          "for await (const chunk of lines) process.stdout.write(chunk.replaceAll('{\\\\\"_tag\\\\\":\\\\\"CellInt\\\\\",\\\\\"value\\\\\":11}', '{\\\\\"_tag\\\\\":\\\\\"CellInt\\\\\",\\\\\"value\\\\\":12}'))",
+          `for await (const chunk of lines) process.stdout.write(chunk.replaceAll('{\\\\"_tag\\\\":\\\\"CellInt\\\\",\\\\"value\\\\":11}', '{\\\\"_tag\\\\":\\\\"CellInt\\\\",\\\\"value\\\\":${version}}'))`,
           "process.exit(await child.exited)",
         ].join("\n"),
       )
       yield* fs.chmod(newer, 0o755)
-      const [line, homeless] = yield* through(newer, at.store, at.alpha)
-      expect([line, homeless]).toEqual(["ledger unavailable: the ledger's store is at schema 12, newer than this client understands (11)", false])
+      return newer
+    })
+
+  platformTest(
+    "the next schema (a store at 12, Ergo's changes additive): taken, its rows read",
+    Effect.gen(function* () {
+      const at = yield* host
+      const scope = yield* Scope.make()
+      const ledger = yield* ledgerAt(scope, yield* answering(at.dir, 12), at.store, at.alpha)
+      yield* written(ledger, [start("ses_next")])
+      const read = yield* ledger.sessions(Ledger.sessionsWhere({}))
+      yield* Scope.close(scope, Exit.void)
+      expect(read.map((row) => row.id)).toEqual(["ses_next"])
+    }),
+    hangGuard("local-pair"),
+  )
+
+  platformTest(
+    "two schemas on (a store at 13): ledger unavailable, newer than this client takes",
+    Effect.gen(function* () {
+      const at = yield* host
+      const [line, homeless] = yield* through(yield* answering(at.dir, 13), at.store, at.alpha)
+      expect([line, homeless]).toEqual(["ledger unavailable: the ledger's store is at schema 13, newer than this client takes (11 to 12)", false])
     }),
     hangGuard("local-pair"),
   )
