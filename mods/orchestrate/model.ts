@@ -354,10 +354,10 @@ export const layer = (config: Config) =>
               event._tag === "SubagentLatched" ? Effect.void : Effect.flatMap(at, (time) => log.append(lineOf(event, time, asked))),
             ),
           ),
-          Effect.tapError((rejection) => deny(command.call, tool, whyOf(rejection))),
+          Effect.tapError((rejection) => deny(command.call, tool, whyOf(rejection), startAgentOf(command))),
         )
 
-      const deny = (call: ToolCallId, tool: string, why: string) => Effect.flatMap(at, (time) => log.append(CallLine.denied(call, tool, why, time)))
+      const deny = (call: ToolCallId, tool: string, why: string, agent?: string) => Effect.flatMap(at, (time) => log.append(CallLine.denied(call, tool, why, time, agent)))
 
       /**
        * Whether a start asks fast (owner, 2026-11-24: per worker, "if the owner says … do this in fast mode"): its
@@ -575,7 +575,7 @@ export const layer = (config: Config) =>
           let prior = Option.none<string>()
           if (child) prior = Option.map(yield* models.current(child), formatRef)
           model = yield* verifierModelOf(call.sessionID, policy, prior, Option.fromUndefinedOr(asks)).pipe(
-            Effect.tapError((rejection) => deny(call, SUBAGENT, verificationRefusal(rejection))),
+            Effect.tapError((rejection) => deny(call, SUBAGENT, verificationRefusal(rejection), routed.agent)),
           )
         }
         if (child === undefined && level !== undefined && level !== "" && model === undefined) {
@@ -645,7 +645,7 @@ export const layer = (config: Config) =>
           // The host checks ownership before prompting an existing child; check it here too before marking a latch.
           if (child && (yield* sessions.parentOf(child)) !== call.sessionID) {
             const rejection = refusalOf(latched, config.place, `subagent ${child} is not this session's to continue`)
-            yield* deny(call, SUBAGENT, whyOf(rejection))
+            yield* deny(call, SUBAGENT, whyOf(rejection), latched.agent)
             return yield* rejection
           }
           // The child is made on the model it latched on, and opened on it.
@@ -680,7 +680,7 @@ export const layer = (config: Config) =>
                 Effect.gen(function* () {
                   yield* Effect.logWarning("orchestrate: a held start could not latch; the call is refused", { reason: refused.reason })
                   const rejection = refusalOf(latched, config.place, refused.reason)
-                  yield* deny(call, SUBAGENT, whyOf(rejection))
+                  yield* deny(call, SUBAGENT, whyOf(rejection), latched.agent)
                   return yield* rejection
                 }),
               ),
@@ -1131,6 +1131,13 @@ export const driftLayer = (config: Pick<Config, "place" | "now">) =>
       return { idle }
     }),
   )
+
+/** A refused command's agent when it is a start: the agent it asked for, else its child's; none for any other command. */
+const startAgentOf = (command: Command): string | undefined => {
+  if (command._tag !== "StartSubagent") return undefined
+  if (typeof command.asked === "string" && command.asked !== "") return command.asked
+  return command.childAgent ?? "unknown"
+}
 
 /** What the log says about a refusal: the Sabbath's sentence, the pace's reason, or the latch the child waits on. */
 const whyOf = (rejection: Rejection | PaceHeld): string =>

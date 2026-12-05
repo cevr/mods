@@ -3,6 +3,8 @@
 // child's id; a start whose child the host names only as it answers is reported with that answer (`done`), the start's
 // fields remembered until then (`Started`). Each start, latch and refusal is also an event row with its routing facts
 // (agent, model, reason, the paces' answers, a hold and when it opens, the refused tool): one line of codes, no prompt.
+// Each start's decision is a start row too (`startRecordOf`, the binary's `start-record`): started, lowered, held with
+// why and until when, or denied with why; a later decision of the same start replaces its row.
 import { DateTime, Option } from "effect"
 import type { Admission, CallLine } from "./call-line.ts"
 import { described } from "./described.ts"
@@ -135,6 +137,47 @@ export const writesOf = (where: Where, line: CallLine, waiting: Option.Option<St
     case "denied":
       return { writes: [event(where, line, "denied", Option.none(), `tool=${line.tool} why=${line.why.split("\n")[0]?.slice(0, 160) ?? ""}`)], waits: Option.none() }
   }
+}
+
+/** What became of a start, as the ledger's start row keeps it. */
+export type StartOutcome = "started" | "lowered" | "held" | "denied"
+
+/** One `start-record` call of the binary's: the command id that makes its retry a no-op, and its arguments but the actor's. */
+export interface StartRecord {
+  readonly id: string
+  readonly tool: "start-record"
+  readonly args: Readonly<Record<string, string>>
+}
+
+const optional = (name: string, value: string | undefined): Readonly<Record<string, string>> => (value === undefined ? {} : { [name]: value })
+
+/**
+ * The start a line decides, as its row: none for an end, or for a refused call that is no start (no agent). A row is
+ * keyed by its call and its child when the line names one, else by its call and its time: a kernel cell's starts share
+ * one call id, and a held start's opening names the child its latch made, so it replaces the held row.
+ */
+export const startRecordOf = (line: CallLine): Option.Option<StartRecord> => {
+  if (line.kind === "done") return Option.none()
+  const agent = line.agent
+  if (agent === undefined) return Option.none()
+  const child = line.kind === "denied" ? undefined : line.child
+  const outcome: StartOutcome = line.kind === "latched" ? "held" : line.kind === "denied" ? "denied" : line.lowered === undefined ? "started" : "lowered"
+  const why = line.kind === "latched" ? line.why : line.kind === "denied" ? (line.why.split("\n")[0] ?? "") : line.lowered
+  const key = child === undefined ? `${line.callID}@${line.at}` : `${line.callID}/${child}`
+  return Option.some({
+    id: `start:${line.sessionID}/${key}@${line.at}:${outcome}`,
+    tool: "start-record",
+    args: {
+      callID: key,
+      session: line.sessionID,
+      agent,
+      outcome,
+      ...optional("child", child),
+      ...(line.kind === "denied" ? {} : { ...optional("asked", line.asked), ...optional("model", line.model) }),
+      ...optional("why", why),
+      ...optional("until", line.kind === "latched" ? line.opens : undefined),
+    },
+  })
 }
 
 /** A role's hand-back on its session: its verdict, the round and unit it names, and its turn ended. */
