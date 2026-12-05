@@ -138,7 +138,7 @@ export const CommitmentsInput = exactInput(
     source_ref: Schema.optional(Schema.String).annotate({ description: "add: a pointer to the source: `<session>:<question id>`, `plan.md:12`, a spec's path." }),
     quote: Schema.optional(Schema.String).annotate({ description: "add: the owner's words, one line of at most 200 characters (owner-answer, owner-ask only). Where this host reads the session's turns, the words are read from his turn (ref) or his answer (source_ref a question) and this field is not used." }),
     ref: Schema.optional(Schema.String).annotate({
-      description: "add (owner-ask, owner-answer): his turn the words are from, `<session>/<message>`; default your newest user turn. decide of an owner's commitment: his later turn that drops it.",
+      description: "add (owner-ask, owner-answer): his turn the words are from, `<session>/<message>`; default your newest user turn. decide of an owner's commitment: his later word that drops it, a user turn `<session>/<message>` or a question he answered (q<n> or `<session>:q<n>`).",
     }),
     plan: Schema.optional(Schema.String).annotate({ description: "add: the plan or placeholder commitment the parts split." }),
     parts: Schema.optional(Schema.Array(Part)).annotate({
@@ -794,15 +794,45 @@ export interface Words {
 export const withWords = (add: Add, words: Option.Option<Words>): Add =>
   Option.match(words, { onNone: () => add, onSome: (each) => Command.cases.add.make({ ...add, sourceRef: each.ref, quote: Option.some(quoteOf(each.text)) }) })
 
+/** His word a drop rests on: a user turn of his, or his answer to a question (`ref` the question's). */
+export type Word = ({ readonly kind: "turn" } & Turn) | { readonly kind: "answer"; readonly ref: string; readonly text: string; readonly at: number }
+
 /**
- * The why a drop of the owner's commitment `row` keeps: the call's, naming his turn that drops it. Refused with no such
- * turn, or one not later than the turn the row cites (else than the row's making).
+ * The why a drop of the owner's commitment `row` keeps: the call's, naming his word that drops it (a turn by its ref,
+ * an answer by its question and its words, quoteOf). Refused with no such word, or one not later than the word the row
+ * rests on (`cited`, ms), else than the row's making.
  */
-export const dropOf = (why: string, row: Commitment, turn: Option.Option<Turn>, cited: Option.Option<Turn>): Result.Result<string, Printable> => {
-  if (Option.isNone(turn)) return Result.fail(printed`${TOOL}: ${printable(row.id)} is the owner's: dropping it cites his later turn that says so (ref, one of this session's user turns)`)
-  const since = Option.match(cited, { onNone: () => msOf(row.createdAt), onSome: (each) => each.at })
-  if (turn.value.at <= since) return Result.fail(printed`${TOOL}: the turn ref names is not later than ${printable(row.id)}'s own: a drop cites his later word`)
-  return Result.succeed(`${why} (his turn ${turn.value.ref})`)
+export const dropOf = (why: string, row: Commitment, word: Option.Option<Word>, cited: Option.Option<number>): Result.Result<string, Printable> => {
+  if (Option.isNone(word)) return Result.fail(printed`${TOOL}: ${printable(row.id)} is the owner's: dropping it cites his later word (ref: one of this session's user turns, or a question he answered)`)
+  const since = Option.getOrElse(cited, () => msOf(row.createdAt))
+  if (word.value.at <= since) return Result.fail(printed`${TOOL}: the word ref names is not later than ${printable(row.id)}'s own: a drop cites his later word`)
+  return Result.succeed(
+    Match.value(word.value).pipe(
+      Match.when({ kind: "turn" }, (turn) => `${why} (his turn ${turn.ref})`),
+      Match.orElse((answer) => `${why} (his answer ${answer.ref}: ${quoteOf(answer.text)})`),
+    ),
+  )
+}
+
+/** A session's message as a turn reader sees it: its id, its type (`user`, `assistant`, `synthetic`, …), text and time (ms). */
+export interface MessageSeen {
+  readonly id: string
+  readonly type: string
+  readonly text: string
+  readonly at: number
+}
+
+/**
+ * The user turn `ref` (`<session>/<message>`, a `<host>:` prefix read past) of session `sessionID` among `messages`, or its
+ * newest user turn when none is named. Only a `user` message is his: a synthetic one (a harness note, a wake, a
+ * subagent's result, even a delivered answer, which counts only through its question) never is.
+ */
+export const userTurnOf = (messages: ReadonlyArray<MessageSeen>, sessionID: string, ref: Option.Option<string>): Option.Option<Turn> => {
+  const turns = Arr.filterMap(messages, (message) => Result.fromOption(Option.as(Option.liftPredicate(message, (each) => each.type === "user"), { ref: `${sessionID}/${message.id}`, text: message.text, at: message.at }), () => message.id))
+  return Option.match(ref, {
+    onNone: () => Arr.last(turns),
+    onSome: (named) => Arr.findFirst(turns, (turn) => turn.ref === named.replace(/^[^:/\s]+:/, "")),
+  })
 }
 
 const turnIn = (read: TurnRead, ref: Option.Option<string>): Effect.Effect<Option.Option<Turn>, Printable> => Effect.mapError(read(ref), (why) => printed`${TOOL}: ${why}`)
@@ -829,13 +859,25 @@ const wordsOf = (input: CommitmentsInput, add: Add, actor: Actor, reads: Reads, 
       ),
   })
 
-/** A drop of the owner's commitment where the host reads turns: the why naming his later turn, or why it is refused. */
-const ownerDropOf = (input: CommitmentsInput, row: Commitment, read: TurnRead) =>
+/** His answer to question `ref` as the questions plugin holds it: none when unanswered or unknown. */
+const answeredWord = (reads: Reads, ref: string): Effect.Effect<Option.Option<Word>, Printable> =>
+  Effect.map(Effect.mapError(reads.question(ref), (why) => printed`${TOOL}: ${why}`), (seen) =>
+    Option.map(Option.flatMap(seen, (each) => each.answered), (answered): Word => ({ kind: "answer", ref, text: answered.answer, at: answered.at })),
+  )
+
+/** His word `ref` names: his answer when it names a question, else his user turn. */
+const wordOf = (reads: Reads, read: TurnRead, ref: string, session: string): Effect.Effect<Option.Option<Word>, Printable> =>
+  Option.match(questionRefOf(ref, session), {
+    onSome: (question) => answeredWord(reads, question),
+    onNone: () => Effect.map(turnIn(read, Option.some(ref)), Option.map((turn): Word => ({ kind: "turn", ...turn }))),
+  })
+
+/** A drop of the owner's commitment where the host reads turns: the why naming his later turn or answer, or why it is refused. */
+const ownerDropOf = (input: CommitmentsInput, row: Commitment, actor: Actor, reads: Reads, read: TurnRead) =>
   Effect.gen(function* () {
-    const named = Option.fromUndefinedOr(input.ref)
-    const turn = yield* Option.match(named, { onNone: () => Effect.succeedNone, onSome: () => turnIn(read, named) })
-    const cited = yield* Effect.orElseSucceed(read(Option.some(row.sourceRef)), () => Option.none<Turn>())
-    return yield* Result.match(dropOf(input.why ?? "", row, turn, cited), { onFailure: (why) => Effect.fail(why), onSuccess: (why) => Effect.succeed(why) })
+    const word = yield* Option.match(Option.fromUndefinedOr(input.ref), { onNone: () => Effect.succeedNone, onSome: (ref) => wordOf(reads, read, ref, actor.id) })
+    const cited = yield* Effect.orElseSucceed(wordOf(reads, read, row.sourceRef, actor.id), () => Option.none<Word>())
+    return yield* Result.match(dropOf(input.why ?? "", row, word, Option.map(cited, (each) => each.at)), { onFailure: (why) => Effect.fail(why), onSuccess: (why) => Effect.succeed(why) })
   })
 
 /** Why a record call failed, in its words. */
@@ -890,7 +932,7 @@ export const answerOf = (input: CommitmentsInput, actor: Actor, now: number, rea
             const row = Option.filter(Option.fromUndefinedOr((yield* record.read).commitments.get(id)), isOwnerSourced)
             const why = yield* Option.match(Option.zipWith(row, Option.fromUndefinedOr(reads.turn), (owned, read) => ({ owned, read })), {
               onNone: () => Effect.succeed(input.why ?? ""),
-              onSome: ({ owned, read }) => ownerDropOf(input, owned, read),
+              onSome: ({ owned, read }) => ownerDropOf(input, owned, actor, reads, read),
             })
             return Command.cases.decide.make({ id, why, reason: dataOf(reason), asked })
           }),

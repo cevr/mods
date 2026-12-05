@@ -7,9 +7,12 @@ import { Array as Arr, Hash, Match, Option, Result, Schema, SchemaAST } from "ef
 import {
   CUT,
   dropOf,
+  type MessageSeen,
+  userTurnOf,
   questionRefOf,
   quoteOf,
   type Turn,
+  type Word,
   withWords,
   beforeStart,
   type CommitmentsInput,
@@ -373,16 +376,36 @@ describe("an owner's commitment quotes his words, never the model's", () => {
     expect(questionRefOf("said in chat", "ses_root")).toEqual(Option.none())
   })
 
-  test("a drop of his commitment with no user turn, or with one not later than the turn it cites, is refused; his later turn is kept in the why", () => {
+  test("a drop of his commitment with no word of his, or with one not later than the word it rests on, is refused; his later turn or answer is kept in the why", () => {
     const turns = turnsOf(["do the ledger row", "something else", "drop the ledger row"])
     const row = ownerRow(turns)
     expect(row.sourceRef).toBe(turns[0]!.ref)
-    const cited = Option.some(turns[0]!)
+    const cited = Option.some(turns[0]!.at)
+    const turn = (each: Turn): Word => ({ kind: "turn", ...each })
+    const answer = (at: number): Word => ({ kind: "answer", ref: "ses_root:q5", text: "yes, drop it\nfor good", at })
     expect(Result.isFailure(dropOf("he dropped it", row, Option.none(), cited))).toBe(true)
-    expect(Result.isFailure(dropOf("he dropped it", row, Option.some(turns[0]!), cited))).toBe(true)
-    expect(dropOf("he dropped it", row, Option.some(turns[2]!), cited)).toEqual(Result.succeed(`he dropped it (his turn ${turns[2]!.ref})`))
-    // A row whose cited turn cannot be read: later than the row's making (T0 + 10 min).
-    expect(Result.isFailure(dropOf("he dropped it", row, Option.some(turns[2]!), Option.none()))).toBe(true)
-    expect(Result.isSuccess(dropOf("he dropped it", row, Option.some({ ...turns[2]!, at: T0 + 700_000 }), Option.none()))).toBe(true)
+    expect(Result.isFailure(dropOf("he dropped it", row, Option.some(turn(turns[0]!)), cited))).toBe(true)
+    expect(dropOf("he dropped it", row, Option.some(turn(turns[2]!)), cited)).toEqual(Result.succeed(`he dropped it (his turn ${turns[2]!.ref})`))
+    expect(dropOf("he dropped it", row, Option.some(answer(T0 + 120_000)), cited)).toEqual(Result.succeed(`he dropped it (his answer ses_root:q5: ${quoteOf("yes, drop it\nfor good")})`))
+    expect(Result.isFailure(dropOf("he dropped it", row, Option.some(answer(T0)), cited))).toBe(true)
+    // A row whose cited word cannot be read: later than the row's making (T0 + 10 min).
+    expect(Result.isFailure(dropOf("he dropped it", row, Option.some(turn(turns[2]!)), Option.none()))).toBe(true)
+    expect(Result.isSuccess(dropOf("he dropped it", row, Option.some(answer(T0 + 700_000)), Option.none()))).toBe(true)
+  })
+
+  test("over generated sessions, a message cited by its ref is his word only when it is a user turn: a synthetic one (a harness note, a wake, a subagent's result, a delivered answer) or an assistant's never is", () => {
+    const KINDS = ["user", "assistant", "synthetic", "compaction"] as const
+    for (let seed = 1; seed <= 80; seed++) {
+      const pick = randomOf(seed)
+      const messages: ReadonlyArray<MessageSeen> = Arr.makeBy(1 + pick(12), (at) => ({ id: `msg_${at + 1}`, type: KINDS[pick(KINDS.length)]!, text: wordsOf(pick, 1 + pick(8), false), at: T0 + at * 1000 }))
+      for (const message of messages) {
+        const seen = userTurnOf(messages, "ses_root", Option.some(`ses_root/${message.id}`))
+        expect(Option.isSome(seen)).toBe(message.type === "user")
+        expect(Option.isSome(userTurnOf(messages, "ses_root", Option.some(`host:ses_root/${message.id}`)))).toBe(message.type === "user")
+        expect(Option.isNone(userTurnOf(messages, "ses_root", Option.some(`ses_other/${message.id}`)))).toBe(true)
+      }
+      const newest = Arr.findLast(messages, (message) => message.type === "user")
+      expect(Option.map(userTurnOf(messages, "ses_root", Option.none()), (each) => each.ref)).toEqual(Option.map(newest, (each) => `ses_root/${each.id}`))
+    }
   })
 })
