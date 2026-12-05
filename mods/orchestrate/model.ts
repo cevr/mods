@@ -16,9 +16,9 @@
 // admitted, starts it. With no wakes to keep it, the call is refused with the
 // hold's reason and time and why no latch was kept.
 //
-// A role's start, and its hand-back when it goes idle, move its unit in the
-// run's log (unit-log.ts, through UnitLogs): the orchestrator need not log
-// them, and a run with no unit dir found writes nothing.
+// A role's start, and its hand-back when it goes idle, move its unit on the
+// host's ledger (unit-log.ts, unit-moves.ts): the orchestrator need not record
+// them, and a unit the ledger holds in no run moves nowhere.
 //
 // The wakes keep the system's time. With a fixed `now`, every time the rules
 // read or write (the Sabbath's, a pace's) is on that fixed clock, so the
@@ -53,20 +53,19 @@ import {
   Remind,
   PoolPace,
   RootHolds,
-  RunFiles,
-  RunRecords,
+  RunDocs,
   Runs,
   Sessions,
   Skill,
   Steer,
   StepLog,
   Tell,
-  UnitLogs,
 } from "./service.ts"
-import { descriptionOf, type Drift, noteOf, stepOf } from "./skill-drift.ts"
+import { departuresOf, descriptionOf, type Drift, noteOf, stepOf } from "./skill-drift.ts"
 import { batchUnitsOf, findingsRowsOf } from "./tools.ts"
-import { FLEET_DESCRIPTION, findingsOf, type FleetOutcome, fleetLineOf } from "./fleet.ts"
-import { handBackOf, startOf, type Transition, unitDirsIn } from "./unit-log.ts"
+import { FLEET_DESCRIPTION, type FleetOutcome, fleetLineOf } from "./fleet.ts"
+import { handBackOf, startOf, type Transition } from "./unit-log.ts"
+import { batchFindingsName, findingsName, SKILL_SEEN, SPEC, PLAN } from "./ledger/run-docs.ts"
 import { lawOf, moveWrites, verdictWrites } from "./unit-moves.ts"
 import { handedBack } from "./session-reports.ts"
 import { AGY, isStep } from "./described.ts"
@@ -223,8 +222,7 @@ export const layer = (config: Config) =>
       })
       const codex = yield* CodexAdmission
       const latches = yield* Latches
-      const units = yield* UnitLogs
-      const runFiles = yield* RunFiles
+      const docs = yield* RunDocs
       // The host's ledger (ledger-store.ts): each unit move and verdict as its unit's rows, each hand-back as its session's.
       const ledger = yield* LedgerStore
       const where = yield* LedgerPlace
@@ -233,85 +231,61 @@ export const layer = (config: Config) =>
       /** The providers a model counts as Codex's on, beside role.ts `CODEX_PROVIDERS`: the `codex` option's. */
       const codexProviders = config.codex?.providers ?? []
 
-      /** Move `unit` in the first of `directories` (or a path `named`) that has it; none found writes nothing. */
-      const move = Effect.fnUntraced(function* (transition: Transition, named: ReadonlyArray<string>, directories: ReadonlyArray<string | undefined>) {
-        for (const directory of [...new Set(directories)]) {
-          const dir = yield* units.find({ unit: transition.unit, named, ...(directory === undefined ? {} : { directory }) })
-          if (dir === undefined) continue
-          yield* units.append(dir, transition)
-          // An implement move plans the unit with the law its spec states.
-          const spec = yield* Option.match(Option.liftPredicate(dir, () => transition.to === "implement"), { onNone: () => Effect.succeedNone, onSome: (unitDir) => runFiles.read(`${unitDir}/spec.md`) })
-          return yield* ledger.write(moveWrites(where, dir, transition, Option.flatMap(spec, lawOf)))
-        }
+      /**
+       * The run the ledger holds `unit` in: its open row's (the newest), else its newest row's; none when the ledger holds
+       * no such unit, or does not answer (a move is then not written: its run is not known).
+       */
+      const runOfUnit = (unit: string) =>
+        ledger.units(where.repo).pipe(
+          Effect.map((rows) => {
+            const ours = rows.filter((row) => row.id === unit).toSorted((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0))
+            return Option.map(Option.orElse(Arr.findFirst(ours, (row) => row.status === "open"), () => Arr.head(ours)), (row) => row.run)
+          }),
+          Effect.catchTag("LedgerUnavailable", (down) => Effect.as(Effect.logWarning("orchestrate: a unit's move is not written: the ledger does not answer").pipe(Effect.annotateLogs({ unit, reason: down.reason })), Option.none<string>())),
+        )
+
+      /** Move `unit` in `run` (default: the one the ledger holds it in): an implement move plans it with the law its spec states. */
+      const move = Effect.fnUntraced(function* (transition: Transition, run: Option.Option<string> = Option.none()) {
+        const found = Option.isSome(run) ? run : yield* runOfUnit(transition.unit)
+        if (Option.isNone(found)) return
+        const spec = transition.to === "implement" ? yield* docs.get({ run: found.value, unit: Option.some(transition.unit), name: SPEC }).pipe(Effect.orElseSucceed(() => Option.none<string>())) : Option.none<string>()
+        yield* ledger.write(moveWrites(where, found.value, transition, Option.flatMap(spec, lawOf)))
       })
 
-      /** A role's start moves its unit, found from the paths its prompt names or under its parent's checkout. */
-      const moveOnStart = Effect.fnUntraced(function* (started: SubagentStarted, prompt: unknown) {
+      /** A role's start moves its unit in the run the ledger holds it in. */
+      const moveOnStart = Effect.fnUntraced(function* (started: SubagentStarted) {
         const transition = startOf(started.agent, started.description)
         if (transition === undefined) return
-        const text = typeof prompt === "string" ? prompt : undefined
-        yield* move(transition, unitDirsIn(text, transition.unit), [yield* sessions.directoryOf(started.call.sessionID)])
+        yield* move(transition)
       })
 
-      /** Candidate run directories inferred from a findings file path (`<runDir>/verify-<batch>/batch-<k>-findings.md` or `<runDir>/batch-<k>-findings.md`). */
-      const runDirsOfFindings = (path: string): ReadonlyArray<string> => {
-        const parts = path.split("/")
-        if (parts.length < 2) return []
-        const parent = parts.slice(0, -1).join("/")
-        const parentName = Option.getOrElse(Arr.get(parts, parts.length - 2), () => "")
-        if (parentName.startsWith("verify-") && parts.length >= 3) return [parts.slice(0, -2).join("/"), parent]
-        return [parent]
-      }
-
-
-
-      /** The units a verifier's `changes` hand-back sends back to `implement`, read from its findings table, else its batch file, else a single-unit line. */
-      const changesTargets = Effect.fnUntraced(function* (
-        said: { readonly unit: string; readonly verdict: string },
-        words: string,
-        report: Option.Option<string>,
-      ): Effect.fn.Return<ReadonlyArray<{ readonly unit: string; readonly round: number }>> {
-        const findingsText = yield* Option.match(report, { onNone: () => Effect.succeedNone, onSome: runFiles.read })
-        const rows = Option.getOrElse(Option.map(findingsText, findingsRowsOf), () => [])
-        if (rows.length > 0) return rows.filter((row) => row.verdict === "changes").map((row) => ({ unit: row.unit, round: row.round }))
-        if (said.verdict !== "changes") return []
-        const batchPath = Option.filter(report, (path) => path.endsWith("-findings.md")).pipe(Option.map((path) => path.replace(/-findings\.md$/, ".md")))
-        const batchText = yield* Option.match(batchPath, { onNone: () => Effect.succeedNone, onSome: runFiles.read })
-        const listed = Option.getOrElse(Option.map(batchText, batchUnitsOf), () => [])
-        if (listed.length > 0) return listed
-        if (said.unit.startsWith("batch-")) return []
-        const round = Option.getOrElse(
-          Option.flatMap(Option.fromNullishOr(/^[`*\s]*\w+ [a-z0-9][a-z0-9._-]* r(\d+)/i.exec(words.trimStart())), (match) => Option.map(Arr.get(match, 1), Number)),
-          () => 1,
-        )
-        return [{ unit: said.unit, round }]
-      })
-
-      /** Applies a verifier's hand-back: `changes` moves each unit back to `implement` at the next round; `accepted` leaves it at `verify`. */
-      const verifierHandBack = Effect.fnUntraced(function* (
-        sessionID: string,
-        said: { readonly unit: string; readonly verdict: string; readonly file: string | undefined },
-        words: string,
-        directories: ReadonlyArray<string | undefined>,
-      ) {
+      /**
+       * A verifier's hand-back. On a batch (`said.unit` its id): its verdict and findings (the run's document
+       * `findings-<batch>`) recorded on the batch, each unit's verdict a verify receipt at the head the batch's brief
+       * lists, and each unit the findings send back (`changes`; on a batch with no findings table, every unit when the
+       * verdict is changes) moved to `implement` at the next round. On one unit: that unit moved back on `changes`.
+       */
+      const verifierHandBack = Effect.fnUntraced(function* (sessionID: string, said: { readonly unit: string; readonly round: number; readonly verdict: string }, words: string) {
         const key = `${sessionID}\n${words}`
         if (seenVerifiers.has(key)) return
         seenVerifiers.add(key)
-        const report = Option.orElse(findingsOf(words), () => Option.fromUndefinedOr(said.file))
-        const fileName = Option.getOrElse(Option.flatMap(report, (path) => Arr.last(path.split("/"))), () => "findings")
-        const runDirs = Option.match(report, { onNone: () => [], onSome: runDirsOfFindings })
-        // The verdict on each unit of its batch, as a verify receipt at the head the batch file lists.
-        const batchFile = Option.map(Option.filter(report, (path) => path.endsWith("-findings.md")), (path) => path.replace(/-findings\.md$/, ".md"))
-        const batchText = yield* Option.match(batchFile, { onNone: () => Effect.succeedNone, onSome: runFiles.read })
-        const findingsText = yield* Option.match(report, { onNone: () => Effect.succeedNone, onSome: runFiles.read })
-        yield* Effect.forEach(Option.toArray(Option.all({ file: batchFile, text: batchText })), ({ file, text }) =>
-          ledger.write(verdictWrites(where, file, text, Option.getOrElse(findingsText, () => ""), said.verdict)),
-        )
-        const targets = yield* changesTargets(said, words, report)
-        for (const each of targets) {
-          const named = [...unitDirsIn(said.file, each.unit), ...runDirs.map((dir) => `${dir}/${each.unit}`)]
-          yield* move({ unit: each.unit, to: "implement", round: each.round + 1, note: `${fileName} changes` }, named, directories)
+        // A ledger that does not answer leaves the hand-back unapplied, so the next idle event tries it again.
+        const batch = yield* docs.batch(said.unit).pipe(Effect.tapError(() => Effect.sync(() => seenVerifiers.delete(key))))
+        if (Option.isNone(batch)) {
+          if (said.verdict !== "changes") return
+          return yield* move({ unit: said.unit, to: "implement", round: said.round + 1, note: `${findingsName(said.round)} changes` })
         }
+        const { run, id } = batch.value
+        const read = yield* Effect.all({ brief: docs.get({ run, unit: Option.none(), name: id }), findings: docs.get({ run, unit: Option.none(), name: batchFindingsName(id) }) }).pipe(
+          Effect.tap(({ findings }) => docs.decide({ run, id, verdict: said.verdict, findings: Option.getOrElse(findings, () => "") })),
+          Effect.tapError(() => Effect.sync(() => seenVerifiers.delete(key))),
+        )
+        const brief = Option.getOrElse(read.brief, () => batch.value.text)
+        const findings = Option.getOrElse(read.findings, () => "")
+        yield* ledger.write(verdictWrites(where, run, id, brief, findings, said.verdict))
+        const rows = findingsRowsOf(findings)
+        const targets = rows.length > 0 ? rows.filter((row) => row.verdict === "changes") : said.verdict === "changes" ? batchUnitsOf(brief) : []
+        yield* Effect.forEach(targets, (each) => move({ unit: each.unit, to: "implement", round: each.round + 1, note: `${batchFindingsName(id)} changes` }, Option.some(run)), { discard: true })
       })
 
       const handBack = Effect.fn("Orchestrate.handBack")(function* ({ sessionID }: { readonly sessionID: string }) {
@@ -323,13 +297,15 @@ export const layer = (config: Config) =>
         const words = yield* sessions.lastWordsOf(sessionID)
         const said = Option.fromUndefinedOr(handBackOf(agent.value, words))
         if (Option.isNone(said)) return
-        const directories = [yield* sessions.directoryOf(sessionID), yield* sessions.directoryOf(parent.value)]
         // The child's session row ends with its verdict.
-        yield* ledger.write([handedBack(where, sessionID, yield* Clock.currentTimeMillis, { ...said.value, file: Option.fromUndefinedOr(said.value.file) })])
-        if (said.value.role === "verifier") return yield* verifierHandBack(sessionID, said.value, Option.getOrElse(Option.fromUndefinedOr(words), () => ""), directories)
+        yield* ledger.write([handedBack(where, sessionID, yield* Clock.currentTimeMillis, { ...said.value, file: Option.fromUndefinedOr(said.value.document) })])
+        if (said.value.role === "verifier")
+          return yield* verifierHandBack(sessionID, said.value, Option.getOrElse(Option.fromUndefinedOr(words), () => "")).pipe(
+            Effect.catchTag("LedgerUnavailable", (down) => Effect.logWarning("orchestrate: a verifier's verdict is not recorded: the ledger does not answer").pipe(Effect.annotateLogs({ sessionID, reason: down.reason }))),
+          )
         const transition = Option.fromUndefinedOr(said.value.transition)
         if (Option.isNone(transition)) return
-        yield* move(transition.value, unitDirsIn(said.value.file, transition.value.unit), directories)
+        yield* move(transition.value)
       })
 
       /** The Sabbath clock, which also times a held agent's retry. */
@@ -691,7 +667,7 @@ export const layer = (config: Config) =>
         }
         const started = events.find((event) => event._tag === "SubagentStarted")
         // A new agent counts on the pace of the provider it started on, here and on the owner's other hosts, until its spend shows.
-        if (started !== undefined) yield* moveOnStart(started, fields.prompt)
+        if (started !== undefined) yield* moveOnStart(started)
         return Option.fromNullishOr(started)
       })
 
@@ -809,7 +785,7 @@ export const layer = (config: Config) =>
             Effect.catchTag("StartFailed", (failed) => Effect.succeed(failed)),
           )
         yield* finish({ call, child: latch.child, status: failed === undefined ? "running" : "error" })
-        if (failed === undefined) yield* moveOnStart(started, latch.prompt)
+        if (failed === undefined) yield* moveOnStart(started)
         return failed === undefined ? { outcome: "opened" } : { outcome: "failed", message: failed.message }
       })
 
@@ -1006,11 +982,14 @@ export class Verdicts extends Context.Service<
     readonly handBack: (sessionID: string) => Effect.Effect<void>
     /**
      * Records the fleet target after `orchestrate land` pushes a verified commit to origin, once per (batch, pushed
-     * commit). What that did is logged, and a refusal goes to the run's log.md and to the root's context.
+     * commit), from the batch's brief on the ledger (its `run`'s document named for it), else the batch file beside
+     * `report` (a batch an orchestrator wrote as a file). What that did is logged, and a refusal goes to the run's event
+     * log and to the root's context.
      */
     readonly publish: (input: {
       readonly root: Option.Option<string>
       readonly batch: string
+      readonly run: Option.Option<string>
       readonly report: Option.Option<string>
       readonly checkout: string
       readonly dotfiles: string
@@ -1023,18 +1002,18 @@ export const verdictLayer = Layer.effect(
   Verdicts,
   Effect.gen(function* () {
     const fleet = yield* Fleet
-    const records = yield* RunRecords
+    const docs = yield* RunDocs
     const remind = yield* Remind
     const published = new Set<string>()
     const one = yield* Semaphore.make(1)
 
-    /** Says what recording the fleet target did where the orchestrator reads it: the run's log.md, the server's log, and, when nothing was published, the root's context. */
-    const told = Effect.fn("Verdicts.told")(function* (root: Option.Option<string>, batch: string, report: Option.Option<string>, directory: Option.Option<string>, outcome: FleetOutcome) {
+    /** Says what recording the fleet target did where the orchestrator reads it: the run's event log, the server's log, and, when nothing was published, the root's context. */
+    const told = Effect.fn("Verdicts.told")(function* (root: Option.Option<string>, batch: string, run: Option.Option<string>, outcome: FleetOutcome) {
       for (const line of fleetLineOf(batch, outcome, yield* Clock.currentTimeMillis)) {
         if (outcome._tag === "Refused") yield* Effect.logWarning(line)
         else yield* Effect.logInfo(line)
-        const entries = Option.toArray(report).map((near) => Option.match(directory, { onNone: () => ({ near, line }), onSome: (dir) => ({ near, line, directory: dir }) }))
-        yield* Effect.forEach(entries, (entry) => records.log(entry), { discard: true })
+        // A lost line costs the run one fleet reading, never the land.
+        yield* Effect.forEach(Option.toArray(run), (name) => docs.note(name, line).pipe(Effect.ignore), { discard: true })
         if (outcome._tag === "Refused") yield* Effect.forEach(Option.toArray(root), (id) => remind.remind(id, { text: line, description: FLEET_DESCRIPTION }).pipe(Effect.ignore), { discard: true })
       }
     })
@@ -1051,8 +1030,12 @@ export const verdictLayer = Layer.effect(
       published.add(key)
       const covered = yield* fleet.covers(input.checkout)
       if (!Option.getOrElse(covered, () => false)) return
-      const outcome = yield* fleet.record({ report: input.report, batch: input.batch, dotfiles: Option.some(input.dotfiles) })
-      yield* told(input.root, input.batch, input.report, Option.some(input.checkout), outcome)
+      const text = yield* Option.match(input.run, {
+        onNone: () => Effect.succeedNone,
+        onSome: (run) => docs.get({ run, unit: Option.none(), name: input.batch }).pipe(Effect.orElseSucceed(() => Option.none<string>())),
+      })
+      const outcome = yield* fleet.record({ report: input.report, batch: input.batch, text, dotfiles: Option.some(input.dotfiles) })
+      yield* told(input.root, input.batch, input.run, outcome)
     }, one.withPermits(1))
 
     return { handBack: () => Effect.void, publish }
@@ -1072,7 +1055,7 @@ export class SkillDrifts extends Context.Service<
   {
     /**
      * The session ended its turn. When it is a root that owns runs (it started
-     * a step of one), each run with a dir is checked against the installed
+     * a step of one), each run is checked against the installed
      * skill: a run never seen records the version; a run that saw an older one
      * goes into one note to the root, and records the new one once told.
      */
@@ -1089,7 +1072,7 @@ export const driftLayer = (config: Pick<Config, "place" | "now">) =>
       const steps = yield* StepLog
       const runs = yield* Runs
       const skill = yield* Skill
-      const records = yield* RunRecords
+      const docs = yield* RunDocs
       const tell = yield* Tell
       const one = yield* Semaphore.make(1)
       const sabbathNow = config.now === undefined ? Clock.currentTimeMillis : Effect.succeed(config.now)
@@ -1103,24 +1086,29 @@ export const driftLayer = (config: Pick<Config, "place" | "now">) =>
           const read = yield* Effect.result(steps.units(sessionID))
           const started = Result.getOrElse(read, (): ReadonlyArray<string> => [])
           if (started.length === 0) return { _tag: "Quiet", why: Result.match(read, { onSuccess: () => "owns no run", onFailure: (unread) => `the ledger could not be read: ${unread.reason}` }) } as const
-          const owned = (yield* runs.list).flatMap((run) =>
-            run.dir !== undefined && run.units.some((unit) => started.includes(unit.unit)) ? [{ name: run.name, dir: run.dir }] : [],
-          )
-          if (owned.length === 0) return { _tag: "Quiet", why: "owns no run with a dir" } as const
+          const owned = (yield* runs.list).flatMap((run) => (run.units.some((unit) => started.includes(unit.unit)) ? [run.name] : []))
+          if (owned.length === 0) return { _tag: "Quiet", why: "owns no run" } as const
           const installed = yield* skill.version
           if (installed === undefined) return { _tag: "Quiet", why: "the skill's version cannot be read" } as const
-          const drifts: Array<Drift & { readonly dir: string }> = []
-          for (const { name, dir } of owned) {
-            const seen = yield* records.seen(dir)
-            const relation = seen === undefined || seen === installed ? undefined : yield* skill.relation(seen, installed)
-            const step = stepOf(seen, installed, relation)
-            if (step._tag === "Record") yield* records.see(dir, installed)
-            if (step._tag === "Tell" && seen !== undefined)
-              drifts.push({ run: name, dir, seen, installed, subjects: step.subjects, unrelated: step.unrelated, departures: yield* records.departures(dir) })
-          }
+          const seenKey = (run: string) => ({ run, unit: Option.none<string>(), name: SKILL_SEEN })
+          const checked = yield* Effect.result(
+            Effect.forEach(owned, (run) =>
+              Effect.gen(function* () {
+                const seen = Option.getOrUndefined(Option.map(yield* docs.get(seenKey(run)), (text) => text.trim()))
+                const relation = seen === undefined || seen === installed ? undefined : yield* skill.relation(seen, installed)
+                const step = stepOf(seen, installed, relation)
+                if (step._tag === "Record") yield* docs.put(seenKey(run), installed)
+                if (step._tag !== "Tell" || seen === undefined) return Option.none<Drift>()
+                const plan = Option.getOrElse(yield* docs.get({ run, unit: Option.none(), name: PLAN }), () => "")
+                return Option.some<Drift>({ run, seen, installed, subjects: step.subjects, unrelated: step.unrelated, departures: departuresOf(PLAN, plan) })
+              }),
+            ),
+          )
+          if (Result.isFailure(checked)) return { _tag: "Quiet", why: `the ledger could not be read: ${checked.failure.reason}` } as const
+          const drifts = Arr.getSomes(checked.success)
           if (drifts.length === 0) return { _tag: "Quiet", why: "every run saw this skill" } as const
           return yield* tell.tell(sessionID, { text: noteOf(drifts), description: descriptionOf(drifts) }).pipe(
-            Effect.andThen(Effect.forEach(drifts, (drift) => records.see(drift.dir, installed), { discard: true })),
+            Effect.andThen(Effect.forEach(drifts, (drift) => docs.put(seenKey(drift.run), installed).pipe(Effect.ignore), { discard: true })),
             Effect.as<DriftOutcome>({ _tag: "Told", runs: drifts.map((drift) => drift.run) }),
             Effect.catchTag("NudgeRefused", (refused) => Effect.succeed<DriftOutcome>({ _tag: "Refused", message: refused.message })),
           )

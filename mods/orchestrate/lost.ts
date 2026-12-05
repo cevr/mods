@@ -1,6 +1,6 @@
 // Finished work that never reached the default branch, as `orchestrate status` and the queue check say it. Pure: the
 // plugin gathers the facts at each call (git in the base with the lanes' objects borrowed read-only, the lanes' own
-// files, the processes' working directories, the sessions, the run dirs' request files) and nothing here is kept, so
+// files, the processes' working directories, the sessions, the units' requests on the ledger) and nothing here is kept, so
 // the answer survives a compaction and a restart. Two sources, one rule of time:
 // - lane-first (the primary one): a lane holding commits not on the default branch (none patch-equivalent there)
 //   that nobody is on: its last activity past the threshold, no process working in it, every session on it ended,
@@ -174,10 +174,11 @@ export const Verifier = Schema.TaggedUnion({
 })
 export type Verifier = typeof Verifier.Type
 
-/** A unit the run tables show ready (or in verify) with its newest request and what git and the run dir say of it. */
+/** A unit the run tables show ready (or in verify) with its newest request and what git and the ledger say of it. */
 export interface UnitSeen {
   readonly unit: string
-  readonly dir: string
+  /** The run the unit is in. */
+  readonly run: string
   readonly round: number
   readonly head: string
   /** When its newest request was written (epoch ms). */
@@ -266,7 +267,7 @@ export const hashReasons = (seen: ReadonlyMap<string, HeadSeen>, lands: Readonly
 
 /** What to do with a lost hand-back or lane: land it, or end it where status reads it. */
 export const LOST_FIX =
-  "Land each (orchestrate land), or end it: a unit's with `bun ~/.claude/skills/orchestrate/scripts/log.ts --current <unit dir> dropped r<N> superseded-by <hash>` (or `dropped r<N> <reason>`); push or drop a lane's work before you remove the lane."
+  "Land each (orchestrate land), or end it: a unit's with `orchestrate unit-close -run <run> -id <unit> -reason 'superseded by <hash>'` (or `-reason <why>`); push or drop a lane's work before you remove the lane."
 
 /** Both lists, the unit-first first (it names the unit and its request), then the lane-first, then what to do; none when nothing is lost. */
 export const lostText = (units: ReadonlyArray<UnitSeen>, lanes: ReadonlyArray<LaneSeen>, lands: ReadonlyArray<number>, now: number): ReadonlyArray<string> => {

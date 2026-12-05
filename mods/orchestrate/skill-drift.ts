@@ -1,18 +1,15 @@
 // A run's skill drift: the orchestrate skill moved on after a run started.
-// Each run dir records the skill version the run last saw (`SEEN_FILE`): the
+// Each run keeps the skill version it last saw (the run's document `SKILL_SEEN`, ledger/run-docs.ts): the
 // newest commit that touched the skill in the dotfiles checkout it is
 // installed from. When a root that owns the run goes idle and the installed
 // skill is newer than that, the root is told once, in one message: the commit
-// subjects since its version, the "Departs from" lines in the run's own rules
-// files, and to reconcile those files with the skill (`noteOf`). The run then
+// subjects since its version, the "Departs from" lines in the run's plan, and
+// to reconcile the plan with the skill (`noteOf`). The run then
 // records the new version, so each version reaches each run once.
 //
 // A run seen for the first time records the version silently: that is the
 // version it started on. An older installed skill (a checkout moved back)
 // says nothing and records nothing.
-
-/** The file in a run dir that holds the skill version the run last saw. */
-export const SEEN_FILE = "skill-version"
 
 /** The words that open a run's departure from a skill default: `Departs from <rule>: <why>`. */
 export const DEPARTS = "Departs from"

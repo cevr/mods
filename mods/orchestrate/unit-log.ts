@@ -1,26 +1,18 @@
-// A unit's transitions, as the plugin writes them to the unit's log.md
-// (the orchestrate skill's log.ts, `--current`): a role's start, read from its
-// call's description (`<role> <unit> r<N>`, described.ts), and its hand-back,
-// read from the first line of its last answer (`<role> <unit> r<N>: <verdict>
-// <path>`, protocol.md, Ending a step). The moves are the skill's one machine
-// (log.ts STATES):
+// A unit's moves, as the plugin writes them to the host's ledger (unit-moves.ts): a role's start, read from its call's
+// description (`<role> <unit> r<N>`, described.ts), and its hand-back, read from the first line of its last answer
+// (`<role> <unit> r<N>: <verdict> <document>`, protocol.md, Ending a step). The moves are the skill's one machine:
 //
-//   implementor starts                 → implement  r<N>   spec.md, or the last round's findings
+//   implementor starts                 → implement  r<N>   its spec, or the last round's findings
 //   implementor ready / done / verify  → verify     r<N>   (awaits candidate verify)
 //   implementor blocked                → blocked    r<N>
-//   verifier changes (per unit)        → implement  r<N+1> (logged by model.ts from findings)
-//   verifier accepted                  → stays in verify   (verdict file records accepted head)
-//   land pushed                        → merged     r<N>   <pushed commit>
+//   verifier changes (per unit)        → implement  r<N+1> (moved by model.ts from the batch's findings)
+//   verifier accepted                  → stays in verify   (its batch on the ledger records the accepted head)
 //
-// Where the unit dir is comes from the paths the prompt or the hand-back
-// names (`<unit dir>/spec.md`, `<unit dir>/round-1-request.md`): the prefix up
-// to the segment that is the unit's name. The store also looks under the
-// session's checkout (service.ts UnitLogs). Only a unit dir counts (it holds
-// spec.md or log.md, or its run dir holds plan.md), so a Rift that shares the
-// unit's name gets no log.md; when none is found, nothing is written.
+// The run a unit is in is the one the ledger holds it in (model.ts); a unit the ledger holds in no run moves nowhere.
 import { Option } from "effect"
 import { described, type Step } from "./described.ts"
 import { stepOf } from "./step.ts"
+import { findingsName, SPEC } from "./ledger/run-docs.ts"
 
 /** Legacy run folders that still say `ready` are read as `verify` without rewriting stored files. */
 export const normalizeState = (state: string): string => {
@@ -31,8 +23,7 @@ export const normalizeState = (state: string): string => {
 /** One move of a unit, as log.ts takes it: the state it moves to, the round, and the note (its cause first). */
 export interface Transition {
   readonly unit: string
-  /** `merged` is the land's move (its note the pushed commit first); a role's start and hand-back move to the others. */
-  readonly to: "implement" | "verify" | "blocked" | "merged"
+  readonly to: "implement" | "verify" | "blocked"
   readonly round: number
   readonly note: string
 }
@@ -44,8 +35,8 @@ const STARTS: Readonly<Record<Step, Transition["to"] | undefined>> = { implement
 const UNIT = /^[a-z0-9][a-z0-9._-]*$/
 const ROUND = /^r(\d+)$/i
 
-/** The cause a start's line names: the file the role starts from. */
-const startCause = (round: number) => (round > 1 ? `round-${round - 1}-findings.md` : "spec.md")
+/** The cause a start's move names: the document the role starts from. */
+const startCause = (round: number) => (round > 1 ? findingsName(round - 1) : SPEC)
 
 /**
  * The move a role's start makes, from its call's description; none for an
@@ -64,7 +55,7 @@ export const startOf = (agent: string, description: string | undefined): Transit
   return { unit, to, round: Number(round), note: startCause(Number(round)) }
 }
 
-/** The hand-back line: `<role> <unit> r<N>: <verdict> <path>`, maybe in backticks or bold. */
+/** The hand-back line: `<role> <unit> r<N>: <verdict> <document>`, maybe in backticks or bold. */
 const HAND_BACK = /^[`*\s]*(implementor|verifier) ([a-z0-9][a-z0-9._-]*) r(\d+):\s*(ready|done|verify|blocked|pass|issues|accepted|changes|stuck)\b[`*]*\s*([^\s`*]*)/i
 
 /** The skill's verifier words as the record's verdicts: `pass` is `accepted`, `issues` is `changes`. */
@@ -73,7 +64,7 @@ const VERDICT_OF: Readonly<Record<string, string>> = Object.freeze({ pass: "acce
 /** Implementor completion words that move the unit to `verify` (`ready` accepted during rollout). */
 const IMPLEMENTOR_DONE: ReadonlySet<string> = new Set(["ready", "done", "verify"])
 
-/** A role's hand-back: the unit (a verifier's batch) and verdict it names, its move, and the file it names (as written, maybe relative). */
+/** A role's hand-back: the unit (a verifier's batch) and verdict it names, its move, and the document it names (as written). */
 export interface HandBack {
   /** The step whose hand-back it is: the agent's, or for an agy worker the one its line names. */
   readonly role: Step
@@ -82,7 +73,7 @@ export interface HandBack {
   readonly round: number
   readonly verdict: string
   readonly transition: Transition | undefined
-  readonly file: string | undefined
+  readonly document: string | undefined
 }
 
 /**
@@ -102,8 +93,8 @@ export const handBackOf = (agent: string, text: string | undefined): HandBack | 
     Option.map(named, (step): HandBack => {
       const verdict = VERDICT_OF[said.toLowerCase()] ?? said.toLowerCase()
       const round = Number(n)
-      const file = path === undefined || path === "" ? undefined : path
-      const name = file?.split("/").pop()
+      const document = path === undefined || path === "" ? undefined : path
+      const name = document?.split("/").pop()
       const note = name === undefined ? verdict : `${name} ${verdict}`
       const move = (to: Transition["to"], at = round): Transition => ({ unit, to, round: at, note })
       const transition =
@@ -114,27 +105,7 @@ export const handBackOf = (agent: string, text: string | undefined): HandBack | 
             : step === "implementor" && IMPLEMENTOR_DONE.has(verdict)
               ? move("verify")
               : undefined
-      return { role: step, unit, round, verdict, transition, file }
+      return { role: step, unit, round, verdict, transition, document }
     }),
   )
-}
-
-/** A path in prose: a word with a slash in it (absolute, `~/` or relative), up to a space, quote, backtick or bracket. */
-const PATH = /(?:^|[\s`'"(<[])([^\s`'"()<>[\]]*\/[^\s`'"()<>[\]]*)/g
-
-/**
- * The unit dirs the text names: for each path in it with a segment that is
- * `unit`, the path up to that segment, in the order they appear.
- */
-export const unitDirsIn = (text: string | undefined, unit: string): ReadonlyArray<string> => {
-  const found: Array<string> = []
-  for (const match of (text ?? "").matchAll(PATH)) {
-    const segments = (match[1] ?? "").replace(/[.,:;]+$/, "").split("/")
-    // The last such segment: a run may share its unit's name.
-    const at = segments.lastIndexOf(unit)
-    if (at < 0) continue
-    const dir = segments.slice(0, at + 1).join("/")
-    if (!found.includes(dir)) found.push(dir)
-  }
-  return found
 }

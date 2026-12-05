@@ -12,10 +12,9 @@ import type { ModelRef, PaceReply } from "./pace.ts"
 import type { Relation } from "./skill-drift.ts"
 import type { Hold } from "./tool-call.ts"
 import type { HeadSeen, LaneStatus } from "./lost.ts"
-import type { AcceptedVerdict, Merge, UnitFiles, Verified } from "./tools.ts"
+import type { AcceptedVerdict, Merge, UnitDocs, Verified } from "./tools.ts"
 import type { Command, Context as RecordContext, RecordEvent, RecordRefused, Snapshot, StoredEvent, SubjectKind } from "./record.ts"
 import type { DocumentSeen, ReceiptSeen } from "./reasons.ts"
-import type { Transition } from "./unit-log.ts"
 import type { LedgerWrite, SessionFilter, SessionRow, StepRoot, UnitRow } from "./ledger-store.ts"
 import type { Where } from "./session-reports.ts"
 
@@ -64,24 +63,6 @@ export class CallLog extends Context.Service<
   CallLog,
   { readonly append: (line: CallLine) => Effect.Effect<void> }
 >()("dotfiles-opencode/orchestrate/CallLog") {}
-
-/**
- * The units' logs (each `<run dir>/<unit>/log.md`), written through the orchestrate skill's log.ts.
- * - `find`: the unit's dir: the first of `named` (paths the prompt or the hand-back named, maybe relative to
- *   `directory` or `~/`) that is a unit dir, else the one `<directory>/tmp/orchestrate/<run>/<unit>` unit dir
- *   there is. A unit dir is a directory that holds a `spec.md` or a `log.md`, or whose parent (its run dir)
- *   holds a `plan.md`; any other directory named for the unit (a Rift or a checkout called like it) is none,
- *   so no log.md lands in it. None when neither finds exactly one.
- * - `append`: move the unit as the transition says, from its current state; a move already logged, or one
- *   log.ts refuses, writes nothing. Never fails: a lost line costs the timing a row, not the call.
- */
-export class UnitLogs extends Context.Service<
-  UnitLogs,
-  {
-    readonly find: (input: { readonly unit: string; readonly named: ReadonlyArray<string>; readonly directory?: string }) => Effect.Effect<string | undefined>
-    readonly append: (unitDir: string, transition: Transition) => Effect.Effect<void>
-  }
->()("dotfiles-opencode/orchestrate/UnitLogs") {}
 
 /** What the host knows about a session. A session it cannot read answers undefined. */
 export class Sessions extends Context.Service<
@@ -332,31 +313,57 @@ export class MainLine extends Context.Service<
   }
 >()("dotfiles-opencode/orchestrate/MainLine") {}
 
-/** A file the run dirs could not take. */
-export class RunFileUnwritten extends Schema.TaggedError<RunFileUnwritten>()("RunFileUnwritten", { path: Schema.String, message: Schema.String }) {}
+/** A run's document: a unit's (`unit` some) or the run's own (none), by its name (ledger/run-docs.ts names them). */
+export interface DocKey {
+  readonly run: string
+  readonly unit: Option.Option<string>
+  readonly name: string
+}
+
+/** A verify batch as the plugin opens it: its run, its id (the batch's name), its round, each unit at its verified head, and its brief. */
+export interface BatchOpen {
+  readonly run: string
+  readonly id: string
+  readonly round: number
+  readonly heads: ReadonlyArray<{ readonly unit: string; readonly head: string }>
+  /** The batch's brief (tools.ts `candidateBatchText`): kept as the run's document named for the batch. */
+  readonly text: string
+}
+
+/** A verify batch as the ledger holds it: what it was opened with, and its verdict and findings once it has them. */
+export interface BatchSeen extends BatchOpen {
+  readonly verdict: Option.Option<string>
+  readonly findings: Option.Option<string>
+  /** When its verdict was recorded, else when it was opened (epoch ms, whole seconds). */
+  readonly at: number
+}
 
 /**
- * The runs' files, read on every call and never kept (tools.ts reads them):
- * - `verified`: the newest `<run dir>/verify-*\/batch-*.md` of `runDirs` whose findings beside it
- *   (`batch-*-findings.md`) hold a verdict line, by when that verdict was written: the head its `Head:` names.
- * - `units`: each unit dir of a run dir (one holding log.md), with its newest request and findings.
- * - `unit`: one unit dir's newest request and findings.
- * - `write`: the one file the plugin writes, a verify's batch file, its directory made.
+ * The runs' documents and verifications of the repository the plugin serves, on the host's ledger: read on every call,
+ * never kept. Every read and write fails with `LedgerUnavailable` when the ledger does not answer: unread is never "none".
+ * - `put`: the document's next revision; the same body as its newest again puts nothing. `get`: its newest body.
+ * - `unit`: a unit's newest request and findings: its highest round's `request-<N>` and `findings-<N>`.
+ * - `open`: a verify batch opened (its heads and units), its brief kept; `batch`: one by its id, in any run.
+ * - `decide`: a batch's verdict and findings recorded; a batch already decided keeps its first verdict.
+ * - `verified`: the newest batch with a verdict, by when that verdict was recorded.
+ * - `verdictAt`: the newest accepted verdict on `unit` at exactly `head` (or at its batch's candidate), unless a
+ *   newer verdict on the unit says changes or stuck.
+ * - `note`: one line on the run's event log.
  */
-export class RunFiles extends Context.Service<
-  RunFiles,
+export class RunDocs extends Context.Service<
+  RunDocs,
   {
-    readonly verified: (runDirs: ReadonlyArray<string>) => Effect.Effect<Option.Option<Verified>>
-    readonly units: (runDir: string) => Effect.Effect<ReadonlyArray<UnitFiles>>
-    readonly unit: (unitDir: string) => Effect.Effect<UnitFiles>
-    readonly verdictAt: (runDirs: ReadonlyArray<string>, unit: string, head: string) => Effect.Effect<Option.Option<AcceptedVerdict>>
-    readonly read: (path: string) => Effect.Effect<Option.Option<string>>
-    readonly write: (path: string, text: string) => Effect.Effect<void, RunFileUnwritten>
-    /** When the file at `path` was last written (epoch ms); none when it is not there. */
-    readonly writtenAt: (path: string) => Effect.Effect<Option.Option<number>>
+    readonly put: (key: DocKey, body: string) => Effect.Effect<void, LedgerUnavailable>
+    readonly get: (key: DocKey) => Effect.Effect<Option.Option<string>, LedgerUnavailable>
+    readonly unit: (run: string, unit: string) => Effect.Effect<UnitDocs, LedgerUnavailable>
+    readonly open: (batch: BatchOpen) => Effect.Effect<void, LedgerUnavailable>
+    readonly batch: (id: string) => Effect.Effect<Option.Option<BatchSeen>, LedgerUnavailable>
+    readonly decide: (batch: { readonly run: string; readonly id: string; readonly verdict: string; readonly findings: string }) => Effect.Effect<void, LedgerUnavailable>
+    readonly verified: Effect.Effect<Option.Option<Verified>, LedgerUnavailable>
+    readonly verdictAt: (unit: string, head: string) => Effect.Effect<Option.Option<AcceptedVerdict>, LedgerUnavailable>
+    readonly note: (run: string, line: string) => Effect.Effect<void, LedgerUnavailable>
   }
->()("dotfiles-opencode/orchestrate/RunFiles") {}
-
+>()("dotfiles-opencode/orchestrate/RunDocs") {}
 /**
  * Committed work and who is on it, as git, the files and the processes say at the call (lost.ts reads it). Never
  * fails, never fetches, never writes in a lane: what cannot be read is none, or nothing.
@@ -435,29 +442,10 @@ export class Skill extends Context.Service<
 >()("dotfiles-opencode/orchestrate/Skill") {}
 
 /**
- * What a run dir keeps about the skill.
- * - `seen`: the skill version the run last saw (`SEEN_FILE`); none when never recorded.
- * - `see`: record it. Never fails: a lost record costs one repeated note.
- * - `departures`: the "Departs from" lines in the run's own top-level Markdown files, `<file>:<line>: <text>`.
- * - `log`: append one line to the run's own log.md, the run being the one holding `near` (a verifier's report:
- *   `<run dir>/batch-<k>-findings.md`, or a unit's `<run dir>/<unit>/round-N-findings.md`, a unit dir being one
- *   that holds spec.md), relative to `directory` when not absolute (`~/` is home). Never fails: a path that
- *   names no directory writes nothing, and a lost line costs the run one drift reading.
- */
-export class RunRecords extends Context.Service<
-  RunRecords,
-  {
-    readonly seen: (runDir: string) => Effect.Effect<string | undefined>
-    readonly see: (runDir: string, version: string) => Effect.Effect<void>
-    readonly departures: (runDir: string) => Effect.Effect<ReadonlyArray<string>>
-    readonly log: (input: { readonly near: string; readonly line: string; readonly directory?: string }) => Effect.Effect<void>
-  }
->()("dotfiles-opencode/orchestrate/RunRecords") {}
-
-/**
  * The fleet's verified target (mods/update/target.ts): what every host's update plugin installs.
- * - `record`: a batch was accepted, its verifier's `report` in the run dir: record the dotfiles and
- *   fork heads the batch file beside it (`<run dir>/<batch>.md`) names as verified at, both required,
+ * - `record`: a batch was accepted: record the dotfiles and fork heads its brief names as verified at, both
+ *   required: `text`, the brief as the ledger keeps it, else the batch file beside the verifier's `report`
+ *   (`<run dir>/<batch>.md`, as a host whose orchestrator still writes batch files has it),
  *   as the verified target. Never a checkout's HEAD, never a kept commit. Never fails: it answers
  *   the outcome (`fleet.ts`), and `Refused` with why when it records nothing (a batch file that does
  *   not name both heads, a commit the checkouts or origin lack, a head behind the current target, a
@@ -470,7 +458,7 @@ export class RunRecords extends Context.Service<
 export class Fleet extends Context.Service<
   Fleet,
   {
-    readonly record: (input: { readonly report: Option.Option<string>; readonly batch: string; readonly dotfiles?: Option.Option<string> }) => Effect.Effect<FleetOutcome>
+    readonly record: (input: { readonly report: Option.Option<string>; readonly batch: string; readonly text?: Option.Option<string>; readonly dotfiles?: Option.Option<string> }) => Effect.Effect<FleetOutcome>
     readonly covers: (directory: string) => Effect.Effect<Option.Option<boolean>>
   }
 >()("dotfiles-opencode/orchestrate/Fleet") {}

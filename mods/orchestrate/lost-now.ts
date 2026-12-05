@@ -7,7 +7,7 @@ import type { Run } from "./idle.ts"
 import type { Held } from "./ledger.ts"
 import type { Printable } from "./printable.ts"
 import { hashReasons, type HeadSeen, IDLE_MS, type LaneSeen, type LaneStatus, lostReport, lostText, OnMain, sameCommit, type SessionSeen, type UnitSeen, Verifier } from "./lost.ts"
-import { MainLine, RootHolds, RunFiles, Sessions, StepLog, WorkGit } from "./service.ts"
+import { MainLine, RootHolds, RunDocs, Sessions, StepLog, WorkGit } from "./service.ts"
 import { isInternal, type Lane, lanesOf } from "./tools.ts"
 import { normalizeState } from "./unit-log.ts"
 
@@ -65,43 +65,32 @@ const sessionSeen = (id: string) =>
 /** The units the tables show in `verify` (including legacy `ready`), with their newest request's head; a unit with no head is left out. */
 const unitsSeen = (runs: ReadonlyArray<Run>, listed: Listed) =>
   Effect.gen(function* () {
-    const files = yield* RunFiles
-    const runDirs = Arr.dedupe(runs.flatMap((run) => Option.toArray(Option.fromUndefinedOr(run.dir))))
-    const rows = runs.flatMap((run) =>
-      Option.toArray(Option.fromUndefinedOr(run.dir)).flatMap((dir) =>
-        run.units.flatMap((unit) =>
-          Option.toArray(Option.liftPredicate({ dir: `${dir}/${unit.unit}`, row: unit }, () => /^verify\b/.test(normalizeState(unit.state)))),
-        ),
-      ),
-    )
+    const docs = yield* RunDocs
+    const rows = runs.flatMap((run) => run.units.flatMap((unit) => Option.toArray(Option.liftPredicate({ run: run.name, row: unit }, () => /^verify\b/.test(normalizeState(unit.state))))))
     return yield* Effect.forEach(
       rows,
-      ({ dir, row }) =>
+      ({ run, row }) =>
         Effect.gen(function* () {
-          const unit = yield* files.unit(dir)
+          const unit = yield* docs.unit(run, row.unit)
           if (Option.isNone(unit.request)) return Option.none()
           const request = unit.request.value
           if (Option.isNone(request.head)) return Option.none()
-          const requestAt = Option.getOrElse(yield* files.writtenAt(request.path), () => 0)
-          const accepted = yield* files.verdictAt(runDirs, row.unit, request.head.value)
+          const accepted = yield* docs.verdictAt(row.unit, request.head.value)
           const answered = Option.filter(unit.findings, (findings) => findings.round === request.round && Option.isSome(findings.verdict))
-          const verifier = yield* Option.match(accepted, {
-            onSome: (found) => Effect.succeed<Verifier>(Verifier.cases.Answered.make({ verdict: "accepted", at: found.at })),
+          const verifier = Option.match(accepted, {
+            onSome: (found): Verifier => Verifier.cases.Answered.make({ verdict: "accepted", at: found.at }),
             onNone: () =>
               Option.match(answered, {
-                onNone: () => Effect.succeed<Verifier>(Verifier.cases.None.make({})),
-                onSome: (findings) =>
-                  Effect.map(files.writtenAt(findings.path), (at) =>
-                    Verifier.cases.Answered.make({ verdict: Option.getOrElse(findings.verdict, () => ""), at: Option.getOrElse(at, () => requestAt) }),
-                  ),
+                onNone: (): Verifier => Verifier.cases.None.make({}),
+                onSome: (findings): Verifier => Verifier.cases.Answered.make({ verdict: Option.getOrElse(findings.verdict, () => ""), at: findings.at }),
               }),
           })
           return Option.some({
             unit: row.unit,
-            dir,
+            run,
             round: request.round,
             head: request.head.value,
-            requestAt,
+            requestAt: request.at,
             lane: Option.map(Arr.head(lanesOf(row.unit, listed.rifts, listed.workrift)), (lane) => lane.path),
             verifier,
           })

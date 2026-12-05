@@ -41,8 +41,15 @@ const recorded = (root: string) => targetOfTag(sh(root, ["git", "--git-dir", `${
 const record = (root: string, batch: string, header: string, program = "git") =>
   Effect.gen(function* () {
     yield* Effect.promise(() => write(`${root}/run/${batch}.md`, `# ${batch}\n\n${header}\n\nVerify the units below.\n`, { createPath: true }))
-    return yield* recordOnce({ dotfiles: `${root}/dotfiles`, fork: `${root}/fork` }, `${root}/run/${batch}-findings.md`, batch, program)
+    return yield* recordOnce({ dotfiles: `${root}/dotfiles`, fork: `${root}/fork` }, Option.some(`${root}/run/${batch}-findings.md`), batch, program)
   })
+
+/** The record of a batch whose brief is the ledger's document (`text`), no file beside any report. */
+const recordText = (root: string, batch: string, header: string) =>
+  recordOnce({ dotfiles: `${root}/dotfiles`, fork: `${root}/fork` }, Option.none(), batch, "git", Option.none(), Option.some(`# ${batch}\n\n${header}\n\nVerify the units below.\n`))
+
+/** The message of the tag object the dotfiles origin's verified ref names: what every host reads. */
+const tagBody = (root: string) => sh(root, ["git", "--git-dir", `${root}/dotfiles.git`, "cat-file", "tag", VERIFIED_REF]).split("\n\n").slice(1).join("\n\n")
 
 /** A batch header as the orchestrator writes it: prose naming other commits, then the one heads line with both full commits. */
 const both = (dotfiles: string, fork: string) => `Dotfiles: base 1111111a, head 2222222b; Rift detached at it. Fork: 3333333c → origin/main.\n\nHeads: dotfiles=${dotfiles} fork=${fork}`
@@ -187,6 +194,37 @@ const otherHostPublishesNow = (root: string, target: { readonly dotfiles: string
     const oid = sh(`${root}/other`, ["git", "hash-object", "-t", "tag", "-w", yield* tagFile(root, "now", target)])
     sh(`${root}/other`, ["git", "push", "--quiet", "origin", `+${oid}:${VERIFIED_REF}`])
   })
+
+describe("a batch whose brief is on the ledger", () => {
+  test(
+    "publishes the very tag body the same brief as a batch file does; no heads line or two are refused as from a file",
+    () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const fromFile = yield* Effect.promise(() =>
+            onRepositories(2, (root, [, d2], [, f2]) => Effect.map(record(root, "batch-7", both(d2, f2)), (outcome) => ({ outcome, body: tagBody(root), d2, f2 }))),
+          )
+          const fromText = yield* Effect.promise(() =>
+            onRepositories(2, (root, [, d2], [, f2]) => Effect.map(recordText(root, "batch-7", both(d2, f2)), (outcome) => ({ outcome, body: tagBody(root), d2, f2 }))),
+          )
+          // Both scratch roots are made alike, so their commits differ only by time: the bodies name each its own.
+          expect(fromText.outcome).toEqual(FleetOutcome.Recorded({ target: { dotfiles: fromText.d2, fork: fromText.f2, batch: "batch-7" } }))
+          expect(fromText.body.replaceAll(fromText.d2, "D").replaceAll(fromText.f2, "F")).toBe(fromFile.body.replaceAll(fromFile.d2, "D").replaceAll(fromFile.f2, "F"))
+          expect(fromText.body).toContain(fromText.d2)
+          yield* Effect.promise(() =>
+            onRepositories(2, (root, [, d2], [, f2]) =>
+              Effect.gen(function* () {
+                expect(refused(yield* recordText(root, "batch-1", "Dotfiles: head 1111111a."))).toContain("has no heads line")
+                expect(refused(yield* recordText(root, "batch-2", `${both(d2, f2)}\n${both(d2, f2)}`))).toContain("has 2 heads lines")
+                expect(recorded(root)).toEqual(Option.none())
+              }),
+            ),
+          )
+        }),
+      ),
+    hangGuard("process-fixture"),
+  )
+})
 
 describe("the tag object a record pushes", () => {
   test(

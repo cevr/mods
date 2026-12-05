@@ -1,8 +1,8 @@
-// A unit's moves as the host's ledger keeps them (ledger-store.ts): what the plugin writes beside each unit log line
-// (unit-log.ts) and each verifier's verdict. A move opens its unit once (by its run: the unit dir's parent) and plans
-// it at the move's phase and round, the law its spec states with it; a verifier's verdict on a batch is a verify
-// receipt per unit at the head the batch file lists, and an accepted one accepts the unit there. A land is the lane
-// seen landed (`landedWrites`).
+// A unit's moves as the host's ledger keeps them (ledger-store.ts): what the plugin writes for each move a role's start
+// or hand-back makes (unit-log.ts) and each verifier's verdict. A move opens its unit once (in its run, as the ledger
+// holds it) and plans it at the move's phase and round, the law its spec states with it; a verifier's verdict on a
+// batch is a verify receipt per unit at the head the batch's brief lists, and an accepted one accepts the unit there. A
+// land is the lane seen landed (`landedWrites`).
 import { Option } from "effect"
 import { type LedgerWrite, type Phase, type UnitRow, unitAccept, unitLanded, unitOpen, unitPlan, verifyReceipt } from "./ledger-store.ts"
 import { REPOSITORY_RUN } from "./record.ts"
@@ -10,19 +10,14 @@ import type { Where } from "./session-reports.ts"
 import { batchUnitsOf, findingsRowsOf } from "./tools.ts"
 import type { Transition } from "./unit-log.ts"
 
-/** The phase a unit log move is in the ledger: `blocked` is `stuck`; a land (`merged`) is no plan but a landing. */
-const PHASE_OF: Readonly<Record<Transition["to"], Option.Option<Phase>>> = {
-  implement: Option.some("implement"),
-  verify: Option.some("verify"),
-  blocked: Option.some("stuck"),
-  merged: Option.none(),
+/** The phase a move is in the ledger: `blocked` is `stuck`. */
+const PHASE_OF: Readonly<Record<Transition["to"], Phase>> = {
+  implement: "implement",
+  verify: "verify",
+  blocked: "stuck",
 }
 
 const lastSegment = (path: string): string => path.replace(/\/+$/, "").split("/").at(-1) ?? ""
-const parentOf = (path: string): string => path.replace(/\/+$/, "").split("/").slice(0, -1).join("/")
-
-/** The run a unit dir is in: its parent's name (`<run dir>/<unit>`). */
-export const runOfUnitDir = (unitDir: string): string => lastSegment(parentOf(unitDir))
 
 /** The law a spec states: the first line of its `## Acceptance law` section, when it has one that says something. */
 export const lawOf = (spec: string): Option.Option<string> => {
@@ -35,27 +30,18 @@ export const lawOf = (spec: string): Option.Option<string> => {
   return Option.liftPredicate(body.join(" ").slice(0, 500), (text) => text !== "")
 }
 
-/** The writes of a unit log move in `unitDir`: the unit opened, then planned at the move's phase and round. */
-export const moveWrites = (where: Where, unitDir: string, transition: Transition, law: Option.Option<string>): ReadonlyArray<LedgerWrite> => {
-  const key = { repo: where.repo, run: runOfUnitDir(unitDir), unit: transition.unit }
-  return [unitOpen(key, Option.none(), Option.none()), ...Option.toArray(Option.map(PHASE_OF[transition.to], (phase) => unitPlan(key, phase, transition.round, law)))]
-}
-
-/** The run a batch file is in: `<run dir>/verify-<slug>/batch-<k>.md` or `<run dir>/batch-<k>.md`. */
-export const runOfBatchFile = (batchFile: string): string => {
-  const dir = parentOf(batchFile)
-  if (lastSegment(dir).startsWith("verify-")) return lastSegment(parentOf(dir))
-  return lastSegment(dir)
+/** The writes of a move of a unit in `run`: the unit opened, then planned at the move's phase and round. */
+export const moveWrites = (where: Where, run: string, transition: Transition, law: Option.Option<string>): ReadonlyArray<LedgerWrite> => {
+  const key = { repo: where.repo, run, unit: transition.unit }
+  return [unitOpen(key, Option.none(), Option.none()), unitPlan(key, PHASE_OF[transition.to], transition.round, law)]
 }
 
 /**
- * The writes of a verifier's verdict on the batch in `batchFile`: for each unit it lists at a head, the verdict its
+ * The writes of a verifier's verdict on batch `batch` of `run`: for each unit its brief lists at a head, the verdict its
  * findings row gives it (else `said`, the hand-back's own) as a verify receipt at that head, and an accepted one
  * accepted there. A verdict that is neither accepted nor changes (stuck) is a failing receipt too.
  */
-export const verdictWrites = (where: Where, batchFile: string, batchText: string, findingsText: string, said: string): ReadonlyArray<LedgerWrite> => {
-  const run = runOfBatchFile(batchFile)
-  const batch = lastSegment(batchFile).replace(/\.md$/, "")
+export const verdictWrites = (where: Where, run: string, batch: string, batchText: string, findingsText: string, said: string): ReadonlyArray<LedgerWrite> => {
   const rows = findingsRowsOf(findingsText)
   return batchUnitsOf(batchText).flatMap((entry) => {
     const key = { repo: where.repo, run, unit: entry.unit }
@@ -66,9 +52,8 @@ export const verdictWrites = (where: Where, batchFile: string, batchText: string
   })
 }
 
-/** The run a lane's unit is in: its unit dir's run when the run tables name one, else the run the call named, else the repository's. */
-export const laneRun = (unitDir: Option.Option<string>, named: Option.Option<string>): string =>
-  Option.getOrElse(Option.orElse(Option.map(unitDir, runOfUnitDir), () => named), () => REPOSITORY_RUN)
+/** The run a lane's unit is in: the run the run tables put it in, else the run the call named, else the repository's. */
+export const laneRun = (tabled: Option.Option<string>, named: Option.Option<string>): string => Option.getOrElse(Option.orElse(tabled, () => named), () => REPOSITORY_RUN)
 
 /** A lane made or answered for a unit: the unit opened with its lane and branch. */
 export const laneWrites = (where: Where, run: string, unit: string, lane: { readonly path: string; readonly branch?: string }): ReadonlyArray<LedgerWrite> => [

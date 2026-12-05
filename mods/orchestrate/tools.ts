@@ -11,6 +11,7 @@ import { headsOf } from "./fleet.ts"
 import { CLOSING } from "./heavy.ts"
 import type { Run, RunUnit } from "./idle.ts"
 import { normalizeState } from "./unit-log.ts"
+import { batchFindingsName, roundOf } from "./ledger/run-docs.ts"
 
 /** The tool's name: a direct tool, its policy in the plugin's hooks. */
 export const ORCHESTRATE = "orchestrate"
@@ -734,10 +735,11 @@ export const cellTimeLines = (times: Option.Option<ReadonlyArray<CellTimeReading
 
 // ── Main since the last verify ──
 
-/** A verify the run dirs record: its batch file, the head it names, and when its findings' verdict was written. */
+/** A verify batch with a verdict, as the ledger holds it: its run and id, each unit's verified head, and when its verdict was recorded. */
 export interface Verified {
-  readonly file: string
-  readonly head: string
+  readonly run: string
+  readonly batch: string
+  readonly heads: ReadonlyArray<{ readonly unit: string; readonly head: string }>
   readonly at: number
 }
 
@@ -751,14 +753,14 @@ export interface Merge {
 /** `count` and its noun, singular for one. */
 const counted = (count: number, noun: string): string => `${count} ${noun}${"s".repeat(Number(count !== 1))}`
 
-// ── A unit's files ──
+// ── A unit's documents ──
 
-/** A unit's newest request and findings, as its dir holds them. */
-export interface UnitFiles {
+/** A unit's newest request and findings (its highest round's), with the head the request names, the findings' verdict, and when each was put (epoch ms). */
+export interface UnitDocs {
+  readonly run: string
   readonly unit: string
-  readonly dir: string
-  readonly request: Option.Option<{ readonly round: number; readonly path: string; readonly head: Option.Option<string> }>
-  readonly findings: Option.Option<{ readonly round: number; readonly path: string; readonly verdict: Option.Option<string> }>
+  readonly request: Option.Option<{ readonly round: number; readonly name: string; readonly head: Option.Option<string>; readonly at: number }>
+  readonly findings: Option.Option<{ readonly round: number; readonly name: string; readonly verdict: Option.Option<string>; readonly at: number }>
 }
 
 /** The head commit a request names: `Head: <sha>`, or the right side of `<base>..<head>` (the skill's request.ts `headOf`). */
@@ -781,34 +783,7 @@ export const holdsVerdict = (text: string): boolean => /^[\s>*#`_-]*(?:verifier\
 export const batchHeadOf = (text: string): Option.Option<string> =>
   Option.orElse(Option.fromNullishOr(/\bHead: ([0-9a-f]{7,40})\b/.exec(text)?.[1]), () => Option.map(Result.getSuccess(headsOf(text)), (heads) => heads.dotfiles))
 
-/** The newest `round-N-<kind>.md` among a unit dir's file names: its round and name. */
-export const newestRound = (names: ReadonlyArray<string>, kind: "request" | "findings"): Option.Option<{ readonly round: number; readonly name: string }> => {
-  const pattern = new RegExp(`^round-(\\d+)-${kind}\\.md$`)
-  return Arr.reduce(names, Option.none<{ readonly round: number; readonly name: string }>(), (found, name) =>
-    Option.match(Option.fromNullishOr(pattern.exec(name)?.[1]), {
-      onNone: () => found,
-      onSome: (round) => Option.orElse(Option.filter(found, (each) => each.round >= Number(round)), () => Option.some({ round: Number(round), name })),
-    }),
-  )
-}
-
-/** Whether a file name is a batch file: `batch-*.md`, not its findings. */
-export const isBatchFile = (name: string): boolean => /^batch-.+\.md$/.test(name) && !name.endsWith("-findings.md")
-
-/**
- * Whether a path under a run dir (relative, `/`-separated) is where a batch file is written: `verify-*\/batch-*.md`, as a
- * verify of main writes it, or `batch-<k>.md` in the run dir itself, as the skill's batch mode writes it.
- */
-export const isBatchPlace = (relative: string): boolean => {
-  const parts = relative.split("/")
-  const name = Option.getOrElse(Arr.last(parts), () => "")
-  return isBatchFile(name) && (parts.length === 1 || (parts.length === 2 && Option.exists(Arr.head(parts), (dir) => dir.startsWith("verify-"))))
-}
-
-/** The findings file beside a batch file. */
-export const findingsBeside = (batch: string): string => batch.replace(/\.md$/, "-findings.md")
-
-/** The newest of the verifies, by when their verdict was written. */
+/** The newest of the verifies, by when their verdict was recorded. */
 export const newestVerified = (verifies: ReadonlyArray<Verified>): Option.Option<Verified> =>
   Arr.reduce(verifies, Option.none<Verified>(), (found, each) => Option.orElse(Option.filter(found, (best) => best.at >= each.at), () => Option.some(each)))
 
@@ -862,11 +837,10 @@ export const headMatches = (recorded: string, current: string): boolean => {
   return a === b || a.startsWith(b) || b.startsWith(a)
 }
 
-/** An accepted verdict for one unit at its lane head, as recorded by a batch file and its findings. */
+/** An accepted verdict for one unit at its lane head, as its verify batch on the ledger recorded it. */
 export interface AcceptedVerdict {
   readonly batch: string
-  readonly batchFile: string
-  readonly findingsFile: string
+  readonly run: string
   readonly unit: string
   readonly head: string
   readonly at: number
@@ -880,11 +854,10 @@ export interface Candidate {
   readonly base: string
 }
 
-/** One verdict observation for a unit (from a batch's findings or a unit's own findings file). */
+/** One verdict on a unit: a verify batch's (at the head it verified) or the unit's own findings' (no head). */
 export interface UnitVerdictSeen {
   readonly batch: string
-  readonly batchFile: string
-  readonly findingsFile: string
+  readonly run: string
   readonly unit: string
   readonly head: Option.Option<string>
   readonly verdict: string
@@ -894,34 +867,58 @@ export interface UnitVerdictSeen {
 }
 
 /** A candidate batch's `Base:` and `Head:` lines, when it has both. */
-const candidateOf = (batchText: string): Option.Option<Candidate> =>
+export const candidateOf = (batchText: string): Option.Option<Candidate> =>
   Option.all({
     base: Option.fromNullishOr(/^Base: ([0-9a-f]{7,40})$/m.exec(batchText)?.[1]),
     head: Option.fromNullishOr(/^Head: ([0-9a-f]{7,40})$/m.exec(batchText)?.[1]),
   })
 
-/** Extracts each unit's verdict observation from one (batch file, findings file) pair. */
-export const verdictsInBatch = (batchFile: string, batchText: string, findingsFile: string, findingsText: string, at: number): ReadonlyArray<UnitVerdictSeen> => {
-  const listed = batchUnitsOf(batchText)
-  if (listed.length === 0) return []
-  const batch = baseOf(batchFile).replace(/\.md$/, "")
-  const rows = findingsRowsOf(findingsText)
-  const candidate = Option.match(candidateOf(batchText), { onNone: () => ({}), onSome: (found) => ({ candidate: found }) })
-  if (rows.length > 0) {
-    return listed.flatMap((entry) =>
-      Option.toArray(
-        Option.map(
-          Arr.findFirst(rows, (row) => row.unit === entry.unit),
-          (row): UnitVerdictSeen => ({ batch, batchFile, findingsFile, unit: entry.unit, head: Option.some(entry.head), verdict: row.verdict, at, ...candidate }),
-        ),
-      ),
-    )
-  }
-  return Option.match(findingsVerdictOf(findingsText), {
-    onNone: (): ReadonlyArray<UnitVerdictSeen> => [],
-    onSome: (verdict) => listed.map((entry): UnitVerdictSeen => ({ batch, batchFile, findingsFile, unit: entry.unit, head: Option.some(entry.head), verdict, at, ...candidate })),
+/**
+ * Each unit's verdict in a decided batch: its findings table's row for the unit, else the findings' own verdict line,
+ * else the batch's verdict; at the head the batch verified the unit at. An undecided batch gives none.
+ */
+export const verdictsInBatch = (batch: { readonly run: string; readonly id: string; readonly heads: ReadonlyArray<{ readonly unit: string; readonly head: string }>; readonly text: string; readonly verdict: Option.Option<string>; readonly findings: Option.Option<string>; readonly at: number }): ReadonlyArray<UnitVerdictSeen> => {
+  if (Option.isNone(batch.verdict)) return []
+  const findings = Option.getOrElse(batch.findings, () => "")
+  const rows = findingsRowsOf(findings)
+  const overall = Option.getOrElse(findingsVerdictOf(findings), () => batch.verdict.pipe(Option.getOrElse(() => "")))
+  const candidate = Option.match(candidateOf(batch.text), { onNone: () => ({}), onSome: (found) => ({ candidate: found }) })
+  return batch.heads.flatMap((entry) => {
+    const verdict = Option.getOrElse(Option.map(Arr.findFirst(rows, (row) => row.unit === entry.unit), (row) => row.verdict), () => (rows.length > 0 ? "" : overall))
+    if (verdict === "") return []
+    return [{ batch: batch.id, run: batch.run, unit: entry.unit, head: Option.some(entry.head), verdict, at: batch.at, ...candidate } satisfies UnitVerdictSeen]
   })
 }
+
+/** A unit's document as a read gives it: its name, newest body, and when that was put (epoch ms). */
+export interface DocSeen {
+  readonly name: string
+  readonly body: string
+  readonly at: number
+}
+
+/** The newest of a unit's documents of `kind`: its highest round's. */
+const newestOf = (docs: ReadonlyArray<DocSeen>, kind: "request" | "findings") =>
+  Arr.reduce(docs, Option.none<DocSeen & { readonly round: number }>(), (found, doc) =>
+    Option.match(Option.fromUndefinedOr(roundOf(doc.name, kind)), {
+      onNone: () => found,
+      onSome: (round) => Option.orElse(Option.filter(found, (each) => each.round >= round), () => Option.some({ ...doc, round })),
+    }),
+  )
+
+/** A unit's newest request and findings among its documents. */
+export const unitDocsOf = (run: string, unit: string, docs: ReadonlyArray<DocSeen>): UnitDocs => ({
+  run,
+  unit,
+  request: Option.map(newestOf(docs, "request"), (doc) => ({ round: doc.round, name: doc.name, head: requestHeadOf(doc.body), at: doc.at })),
+  findings: Option.map(newestOf(docs, "findings"), (doc) => ({ round: doc.round, name: doc.name, verdict: findingsVerdictOf(doc.body), at: doc.at })),
+})
+
+/** The verdicts a unit's own findings documents state (no head: a verdict that is not a batch's only supersedes). */
+export const ownVerdictsOf = (run: string, unit: string, docs: ReadonlyArray<DocSeen>): ReadonlyArray<UnitVerdictSeen> =>
+  docs.flatMap((doc) =>
+    roundOf(doc.name, "findings") === undefined ? [] : Option.toArray(Option.map(findingsVerdictOf(doc.body), (verdict): UnitVerdictSeen => ({ batch: "", run, unit, head: Option.none(), verdict, at: doc.at }))),
+  )
 
 /**
  * The newest accepted verdict for `unit` matching `head`, when no newer `changes` or `stuck` verdict supersedes it.
@@ -944,8 +941,7 @@ export const acceptedVerdictAt = (verdicts: ReadonlyArray<UnitVerdictSeen>, unit
     if (superseded) return Option.none()
     return Option.map(found.head, (recorded): AcceptedVerdict => ({
       batch: found.batch,
-      batchFile: found.batchFile,
-      findingsFile: found.findingsFile,
+      run: found.run,
       unit: found.unit,
       head: Option.getOrElse(Option.liftPredicate(head, () => atCandidate(found)), () => recorded),
       at: found.at,
@@ -960,13 +956,12 @@ export interface VerifyUnit {
   readonly lane: Lane
 }
 
-/** A unit in a candidate batch file: its round, lane head, and optional run files. */
+/** A unit in a candidate batch: its run (none when the ledger has no row of it), round, lane head, and its newest request's name. */
 export interface CandidateBatchUnit {
   readonly unit: string
+  readonly run: Option.Option<string>
   readonly round: number
   readonly head: string
-  readonly dir: Option.Option<string>
-  readonly spec: Option.Option<string>
   readonly request: Option.Option<string>
 }
 
@@ -994,20 +989,7 @@ export const candidateBatchName = (units: ReadonlyArray<{ readonly unit: string;
   return `batch-cand-${shortDigest(key)}`
 }
 
-/** Normalized batch file name: always starts with `batch-` so `isBatchFile` / `isBatchPlace` always find it. */
-const batchFileName = (name: string): string => {
-  if (name.startsWith("batch-")) return name
-  return `batch-${name}`
-}
-
-/** The candidate batch file path under `runDir`: `<runDir>/verify-<slug>/<batchFileName>.md`. */
-export const candidateBatchPathOf = (runDir: string, name: string): string =>
-  `${runDir.replace(/\/+$/, "")}/verify-${name.replace(/^batch-/, "")}/${batchFileName(name)}.md`
-
-/** The findings file beside a candidate batch file. */
-export const candidateFindingsPathOf = (batchFile: string): string => findingsBeside(batchFile)
-
-/** The candidate batch file's markdown text: Base, Head, optional Heads, and each unit's verified lane head. */
+/** The candidate batch's brief: Base, Head, optional Heads, and each unit's verified lane head. */
 export const candidateBatchText = (batch: CandidateBatch): string =>
   [
     `# ${batch.name}`,
@@ -1021,8 +1003,7 @@ export const candidateBatchText = (batch: CandidateBatch): string =>
     ...batch.units.map((unit) => {
       const parts = [
         `head ${unit.head}`,
-        ...Option.toArray(Option.map(unit.dir, (dir) => `unit dir ${dir}`)),
-        ...Option.toArray(Option.map(unit.spec, (spec) => `spec ${spec}`)),
+        ...Option.toArray(Option.map(unit.run, (run) => `run ${run}`)),
         ...Option.toArray(Option.map(unit.request, (request) => `request ${request}`)),
       ]
       return `- ${unit.unit} r${unit.round}: ${parts.join(", ")}`
@@ -1030,24 +1011,16 @@ export const candidateBatchText = (batch: CandidateBatch): string =>
     "",
   ].join("\n")
 
-/** The run dir a candidate batch writes into: the one holding its units, else the first run dir outside tmp/orchestrate, else the first. */
-export const candidateRunDirOf = (runDirs: ReadonlyArray<string>, units: ReadonlyArray<CandidateBatchUnit>): Option.Option<string> => {
-  const unitDirs = Arr.getSomes(units.map((unit) => unit.dir))
-  const holding = runDirs.filter((dir) => unitDirs.some((unitDir) => unitDir.startsWith(`${dir.replace(/\/+$/, "")}/`)))
-  if (holding.length === 1) return Arr.head(holding)
-  return Option.orElse(
-    Arr.findFirst(runDirs, (dir) => !dir.includes("/tmp/orchestrate/")),
-    () => Arr.head(runDirs),
-  )
-}
+/** The run a candidate batch is opened in: its first unit's that has one. */
+export const candidateRunOf = (units: ReadonlyArray<CandidateBatchUnit>): Option.Option<string> => Arr.findFirst(units, (unit) => Option.isSome(unit.run)).pipe(Option.flatMap((unit) => unit.run))
 
-/** A candidate verify's answer: base, units, candidate head, batch file, checkout, and verifier subagent call. */
-export const candidateVerifyAnswer = (batch: CandidateBatch, file: Option.Option<string>, lane: Lane, made: boolean, chosen: HeadChosen): string =>
+/** A candidate verify's answer: base, units, candidate head, the batch on the ledger (its run), checkout, and verifier subagent call. */
+export const candidateVerifyAnswer = (batch: CandidateBatch, run: Option.Option<string>, lane: Lane, made: boolean, chosen: HeadChosen): string =>
   [
     `orchestrate: verify ${batch.name}: candidate ${batch.base.slice(0, 7)} + ${counted(batch.units.length, "unit")} (${batch.units.map((u) => u.unit).join(", ")}) → ${batch.head.slice(0, 7)}.`,
-    Option.match(file, {
-      onSome: (path) => `Batch file written: ${path}.`,
-      onNone: () => "No run dir is known, so no batch file was written; the verifier reads the candidate above.",
+    Option.match(run, {
+      onSome: (name) => `Batch opened on the ledger: run ${name}, batch ${batch.name}.`,
+      onNone: () => "No unit of it is in a run on the ledger, so no batch was opened; the verifier reads the candidate above.",
     }),
     `Its checkout: ${lane.path}, detached at ${lane.head} (${Match.value(chosen).pipe(
       Match.when("given", () => "base from the head you gave"),
@@ -1057,8 +1030,9 @@ export const candidateVerifyAnswer = (batch: CandidateBatch, file: Option.Option
       Match.orElse(() => "; it existed, so nothing was made."),
     )}`,
     `Start its verifier, in that checkout: subagent({ agent: "verifier", description: "verifier ${batch.name} r1", prompt: ${quote(
-      Option.match(file, {
-        onSome: (path) => `Verify ${batch.name}: the batch file ${path}. Write your findings beside it, ${candidateFindingsPathOf(path)}. ${CLOSING}`,
+      Option.match(run, {
+        onSome: (name) =>
+          `Verify ${batch.name}: its brief is the ledger's document \`orchestrate doc-get -run ${name} -name ${batch.name}\`. Put your findings as the document ${batchFindingsName(batch.name)} of run ${name} (\`orchestrate doc-put -run ${name} -name ${batchFindingsName(batch.name)}\`, the body on stdin). ${CLOSING}`,
         onNone: () => `Verify ${batch.name}: candidate ${batch.head} (${batch.units.map((u) => `${u.unit} ${u.head.slice(0, 7)}`).join(", ")}). ${CLOSING}`,
       }),
     )}, background: true }).`,
