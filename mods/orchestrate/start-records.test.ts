@@ -40,7 +40,7 @@ describe("a start's row", () => {
     ))
 
   test("a start that runs is started; one that runs at a lower variant is lowered, with why", () => {
-    expect(Option.map(args(call({ asked: "worker" })), (each) => [each.outcome, each.asked, each.why, each.until])).toEqual(Option.some(["started", "worker", undefined, undefined]))
+    expect(Option.map(args(call({ asked: "worker" })), (each) => [each.outcome, each.asked, "why" in each, "until" in each])).toEqual(Option.some(["started", "worker", false, false]))
     expect(Option.map(args(call({ lowered: "max" })), (each) => [each.outcome, each.why])).toEqual(Option.some(["lowered", "max"]))
   })
 
