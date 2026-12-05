@@ -5,15 +5,24 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { initScratchGit, spawnScratchGitSync } from "../tests/scratch-child.ts"
-import { dropMarkers, type ForkWorkInput, forkWorkUsing, forkWorkText, linkedIssues, type Lookup } from "./fork-work.ts"
+import { Schema } from "effect"
+import { dropMarkers, ForkLinks, forkLinks, type ForkWorkInput, forkWorkUsing, forkWorkText, linkedIssues, type Lookup } from "./fork-work.ts"
 import { hangGuard } from "../tests/hang-guard.ts"
 
-const AGENTS = [
-  "# OpenCode mods",
-  "",
-  "- Each fork change has an upstream issue (anomalyco/opencode). Upstream issues for the fork's changes now: `ui.composerTab` #59650; `rowGap` `messageID`, the layout `gutter` #61697 (PR #61699 does not carry them yet); shell `action` and handles #63364 and #62363 (auto-backgrounding: PR #60707); form actions #63363. Upstream PR #63209 (merged 2026-11-11) does what fork commit FORKWAIT (a subagent waiting on its own background work) does: drop ours at the next merge.",
-  "",
-].join("\n")
+/** The fork's links as scripts/fork-links.json holds them: issues and PRs filed for fork changes, and no drop yet. */
+const LINKS: ForkLinks = {
+  issues: [
+    { what: "`ui.composerTab`", number: 59650, pr: false },
+    { what: "`rowGap` `messageID`, the layout `gutter`", number: 61697, pr: false },
+    { what: "`rowGap` `messageID`, the layout `gutter`", number: 61699, pr: true },
+    { what: "shell `action` and handles", number: 63364, pr: false },
+    { what: "shell `action` and handles", number: 62363, pr: false },
+    { what: "shell `action` and handles", number: 60707, pr: true },
+    { what: "form actions", number: 63363, pr: false },
+  ],
+  drops: [],
+}
+const NONE: ForkLinks = { issues: [], drops: [] }
 
 const scratch = mkdtempSync(join(tmpdir(), "fork-work-"))
 afterAll(() => rmSync(scratch, { recursive: true, force: true }))
@@ -62,7 +71,7 @@ const fixture = () => {
   const forms = commit(dir, "feat(tui): form actions\n\nCloses #63363.", { "src/form.ts": "export const formActions = ['submit', 'cancel', 'retry']\n" })
   commit(dir, "chore: unrelated", { "README.md": "hello upstream readers\n" })
   sh(dir, "checkout", "-q", "prime-look")
-  return { dir, wait, theme, before, theirs, forms, agents: AGENTS.replace("FORKWAIT", wait.slice(0, 10)) }
+  return { dir, wait, theme, before, theirs, forms, links: { ...LINKS, drops: [{ commit: wait.slice(0, 10), pr: 63209, what: "a subagent waiting on its own background work" }] } }
 }
 
 const lookup =
@@ -70,24 +79,19 @@ const lookup =
   async (number) =>
     states[number] === undefined ? undefined : { state: states[number], title: `title ${number}` }
 
-describe("AGENTS.md's links", () => {
-  test("linkedIssues reads each issue and PR with the change it is filed for", () => {
-    expect(linkedIssues(AGENTS)).toEqual([
-      { number: 59650, pr: false, what: "`ui.composerTab`" },
-      { number: 61697, pr: false, what: "`rowGap` `messageID`, the layout `gutter`" },
-      { number: 61699, pr: true, what: "`rowGap` `messageID`, the layout `gutter`" },
-      { number: 63364, pr: false, what: "shell `action` and handles" },
-      { number: 62363, pr: false, what: "shell `action` and handles" },
-      { number: 60707, pr: true, what: "shell `action` and handles" },
-      { number: 63363, pr: false, what: "form actions" },
-    ])
-    expect(linkedIssues("# no list here")).toEqual([])
+describe("scripts/fork-links.json", () => {
+  test("decodes, and linkedIssues and dropMarkers read it as it is", () => {
+    expect(forkLinks.issues.length).toBeGreaterThan(0)
+    expect(linkedIssues(forkLinks)).toEqual(forkLinks.issues)
+    expect(dropMarkers(forkLinks)).toEqual(forkLinks.drops)
+    expect(linkedIssues(NONE)).toEqual([])
   })
 
-  test("dropMarkers reads the fork commit, the upstream PR and what it does", () => {
-    // A marker naming no commit hash is none.
-    expect(dropMarkers(AGENTS)).toEqual([])
-    expect(dropMarkers(AGENTS.replace("FORKWAIT", "80da76e442"))).toEqual([{ commit: "80da76e442", pr: 63209, what: "a subagent waiting on its own background work" }])
+  test("its schema refuses a drop with no commit hash and a number that is not a positive integer", () => {
+    const decode = Schema.decodeUnknownExit(ForkLinks)
+    expect(decode({ issues: [], drops: [{ commit: "FORKWAIT", pr: 63209, what: "a wait" }] })._tag).toBe("Failure")
+    expect(decode({ issues: [{ what: "a slot", number: 1.5, pr: false }], drops: [] })._tag).toBe("Failure")
+    expect(decode({ issues: [{ what: "a slot", number: 61729, pr: false }], drops: [{ commit: "80da76e442", pr: 63209, what: "a wait" }] })._tag).toBe("Success")
   })
 })
 
@@ -100,7 +104,7 @@ describe("forkWork on a fixture fork", () => {
       branch: "prime-look",
       upstream: "dev",
       before: made.before,
-      agents: made.agents,
+      links: made.links,
       lookup: lookup({ 59650: "open", 61697: "open", 61699: "merged", 63364: "open", 62363: "open", 60707: "open", 63363: "closed" }),
     })
     expect(work.candidates).toEqual([
@@ -125,7 +129,7 @@ describe("forkWork on a fixture fork", () => {
 
   test("after a conflict (nothing merged): the same candidates against the commits tried, the marked commit droppable once the merge lands; a lookup that fails is counted, not fatal", async () => {
     const made = fixture()
-    const work = await forkWork({ fork: made.dir, branch: "prime-look", upstream: "dev", before: made.before, agents: made.agents, lookup: async () => undefined })
+    const work = await forkWork({ fork: made.dir, branch: "prime-look", upstream: "dev", before: made.before, links: made.links, lookup: async () => undefined })
     expect(work.candidates.map((candidate) => candidate.upstream.hash)).toEqual([made.theirs, made.forms])
     expect(work.droppable).toEqual([expect.objectContaining({ by: made.theirs, merged: false })])
     expect(work.closed).toEqual([])
@@ -157,14 +161,14 @@ describe("forkWork on a fixture fork", () => {
       "src/mcp.ts": "export const publishOnBus = (event: McpEvent) => bus.publish(event)\n",
     })
     sh(dir, "checkout", "-q", "prime-look")
-    return expect(forkWork({ fork: dir, branch: "prime-look", upstream: "dev", before, agents: "# nothing linked", lookup: lookup({}) })).resolves.toMatchObject({ candidates: [] })
+    return expect(forkWork({ fork: dir, branch: "prime-look", upstream: "dev", before, links: NONE, lookup: lookup({}) })).resolves.toMatchObject({ candidates: [] })
   }, hangGuard("local-fixture"))
 
   test("nothing new upstream and no marker: no fork work", async () => {
     const made = fixture()
     sh(made.dir, "merge", "-q", "--no-edit", "-X", "theirs", "dev")
     const after = sh(made.dir, "rev-parse", "HEAD")
-    const work = await forkWork({ fork: made.dir, branch: "prime-look", upstream: "dev", before: after, agents: "# nothing linked", lookup: lookup({}) })
+    const work = await forkWork({ fork: made.dir, branch: "prime-look", upstream: "dev", before: after, links: NONE, lookup: lookup({}) })
     expect(work).toEqual({ candidates: [], closed: [], unread: 0, droppable: [] })
     expect(forkWorkText(work)).toEqual([])
   }, hangGuard("local-fixture"))

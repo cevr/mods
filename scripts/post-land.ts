@@ -26,7 +26,7 @@ import { upstreamFile } from "../mods/prime/update.ts"
 import { exclusively, exclusivelySync } from "../mods/work/process/flock.ts"
 import { landLogs, scriptReceipt } from "../mods/work/process/landing.ts"
 import { type Fork, readyFork } from "./fork.ts"
-import { type ForkWork, droppable, forkWork, forkWorkText, ghLookup, readAgents } from "./fork-work.ts"
+import { type ForkWork, droppable, forkWork, forkLinks, forkWorkText, ghLookup } from "./fork-work.ts"
 import { BRANCH, forkChecks, mergeUpstream, type Outcome, ownsFork, syncFork, UPSTREAM_BRANCH, UPSTREAM_REMOTE, upstreamReading, withUpstreamLock } from "./upstream.ts"
 
 /** What the step reaches, so a test runs it with no fork, no network and no push. */
@@ -240,7 +240,6 @@ if (import.meta.main) {
   /** A command run to its end, its output piped. */
   const run = (argv: ReadonlyArray<string>) => Bun.spawnSync([...argv], { cwd: opencode, stdout: "pipe", stderr: "pipe" })
   const git = (...args: ReadonlyArray<string>) => run(["git", "-C", fork, ...args]).stdout.toString().trim()
-  const agents = readAgents(join(opencode, "AGENTS.md"))
   // A fork move holds the checks lock and the fork lock, as `bun run daily`'s does (mods/work/process/landing.ts's `hostLocks`).
   const checksOnly = exclusivelySync(env.RIFT_LAND_CHECKS_LOCK || "")
   const forkLock = exclusivelySync(env.RIFT_LAND_FORK_LOCK || "")
@@ -309,7 +308,7 @@ if (import.meta.main) {
     },
     work: async (before, full) => {
       const upstream = `refs/remotes/${UPSTREAM_REMOTE}/${UPSTREAM_BRANCH}`
-      const input = { fork, branch: `refs/heads/${BRANCH}`, upstream, before, agents, lookup: ghLookup() }
+      const input = { fork, branch: `refs/heads/${BRANCH}`, upstream, before, links: forkLinks, lookup: ghLookup() }
       return full ? forkWork(input) : { candidates: [], closed: [], unread: 0, droppable: droppable(input) }
     },
     report,
