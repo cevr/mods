@@ -1,0 +1,304 @@
+// `run`: one replicate a session. A fresh clone at the condition's commit in a scratch root, a scratch home seeded
+// only from the condition's tree, the fork's server from source with the given plugins, ONE prompt bounded by wall
+// time and turns; then the first request's system text, the exported sessions, the diff against the base, and the
+// acceptance command's exit and output in a clean checkout of base + diff, all in the replicate's folder.
+import { Array as Arr, Config, Context, Data, Duration, Effect, Fiber, FileSystem, Layer, Match, Option, Order, Path, Predicate, Random, Schedule, Schema, Stream } from "effect"
+import * as BunHttpServer from "@effect/platform-bun/BunHttpServer"
+import { Base64 } from "effect/encoding"
+import { HttpClient, HttpClientRequest, HttpServer } from "effect/http"
+import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import { forkLaunch, PROXY_VARIABLES, TERMINAL_VARIABLES } from "../../testbeds/gamut/gamut.ts"
+import { startRelay } from "./relay.ts"
+import { type Input, type PluginEntry, Record, type Task } from "./spec.ts"
+
+type Json = typeof Schema.Json.Type
+
+/** A step of a replicate failed before its record could be written. */
+export class RunFailed extends Data.TaggedError("RunFailed")<{ readonly step: string; readonly message: string }> {}
+
+const failed = (step: string) => (cause: { readonly message?: string }) => new RunFailed({ step, message: Option.getOrElse(Option.fromUndefinedOr(cause.message), () => step) })
+
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Json))
+const encodeRecord = Schema.encodeSync(Schema.fromJsonString(Record))
+
+/** One replicate to run. */
+export interface Job {
+  readonly task: Task
+  readonly condition: string
+  readonly commit: string
+  readonly replicate: number
+}
+
+/** Every replicate of the input, task by task, condition by condition. */
+export const jobsOf = (input: Input): ReadonlyArray<Job> =>
+  input.tasks.flatMap((task) =>
+    Object.entries(task.conditions).flatMap(([condition, commit]) => Arr.range(1, input.replicates).map((replicate) => ({ task, condition, commit, replicate }))),
+  )
+
+/** A command's exit and its whole output (stdout and stderr), bounded by `within`; past it the process group is killed and the exit is 124. */
+export const exec = Effect.fn("textEval.exec")(function* (argv: ReadonlyArray<string>, cwd: string, env: Readonly<globalThis.Record<string, string>>, within: Duration.Duration) {
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+  const [command = "true", ...args] = argv
+  const handle = yield* spawner.spawn(ChildProcess.make(command, args, { cwd, env, extendEnv: false, stdin: "ignore", forceKillAfter: "5 seconds" }))
+  const output = yield* handle.all.pipe(Stream.decodeText(), Stream.mkString, Effect.forkScoped)
+  const exit = yield* handle.exitCode.pipe(Effect.timeoutOption(within))
+  return yield* Option.match(exit, {
+    onNone: () => handle.kill({ killSignal: "SIGKILL" }).pipe(Effect.ignore, Effect.as({ exit: 124, output: "" })),
+    onSome: (code) => Effect.map(Fiber.join(output), (text) => ({ exit: Number(code), output: text })),
+  })
+}, Effect.scoped)
+
+/** A git command that must succeed: its output, trimmed. */
+const git = (cwd: string, args: ReadonlyArray<string>, env: Readonly<globalThis.Record<string, string>>) =>
+  exec(["git", ...args], cwd, env, Duration.minutes(10)).pipe(
+    Effect.mapError(failed(`git ${args[0] ?? ""}`)),
+    Effect.filterOrFail(
+      (done) => done.exit === 0,
+      (done) => new RunFailed({ step: `git ${args.join(" ")}`, message: done.output.trim() }),
+    ),
+    Effect.map((done) => done.output.trim()),
+  )
+
+/** The caller's terminal basics and proxy settings: the only caller variables a replicate sees. */
+const callerEnv = Effect.forEach([...TERMINAL_VARIABLES, ...PROXY_VARIABLES], (name) =>
+  Config.option(Config.String(name)).pipe(Effect.map((value) => Option.toArray(Option.map(Option.filter(value, (text) => text !== ""), (text) => [name, text] as const)))),
+).pipe(Effect.map((pairs) => Object.fromEntries(pairs.flat())))
+
+/** A scratch home's own parts: the XDG folders and a git identity, nothing else. */
+const homeEnv = (home: string) => ({
+  HOME: home,
+  XDG_CONFIG_HOME: `${home}/.config`,
+  XDG_DATA_HOME: `${home}/.local/share`,
+  XDG_STATE_HOME: `${home}/.local/state`,
+  XDG_CACHE_HOME: `${home}/.cache`,
+  GIT_CONFIG_NOSYSTEM: "1",
+})
+
+/** A plugin entry with `{home}` in its option texts made the replicate's home. */
+const withHome = (entry: PluginEntry, home: string): Json =>
+  Match.value(entry).pipe(
+    Match.when(Predicate.isString, (path) => path),
+    Match.orElse((object) => ({ package: object.package, options: Schema.decodeSync(Schema.fromJsonString(Schema.Json))(encodeJson(object.options).replaceAll("{home}", home)) })),
+  )
+
+/** The provider's entry with its base URL on the relay. */
+const relayedProvider = (entry: Option.Option<Json>, url: string): Json => {
+  const object = Option.getOrElse(Option.filter(entry, Predicate.isObject), () => ({}))
+  const settings = Option.getOrElse(Option.filter(Option.fromUndefinedOr(Object.entries(object).find(([name]) => name === "settings")?.[1]), Predicate.isObject), () => ({}))
+  return { ...object, settings: { ...settings, baseURL: url } }
+}
+
+/** The run's whole OpenCode config, as `OPENCODE_CONFIG_CONTENT`: nothing of it lands in the clone. */
+export const configOf = (input: Input, home: string, relay: string): Json => {
+  const providers: Readonly<globalThis.Record<string, Json>> = Option.getOrElse(Option.fromUndefinedOr(input.providers), () => ({}))
+  return {
+    model: input.model.split("#")[0] ?? input.model,
+    autoupdate: false,
+    share: "disabled",
+    plugins: input.plugins.map((entry) => withHome(entry, home)),
+    providers: { ...providers, [input.relay.provider]: relayedProvider(Option.fromUndefinedOr(providers[input.relay.provider]), relay) },
+  }
+}
+
+/** A free loopback port: the system's pick for a listener opened and closed at once. */
+const freePort = Effect.scoped(
+  Effect.map(Layer.build(BunHttpServer.layer({ hostname: "127.0.0.1", port: 0 })), (services) => Number(HttpServer.formatAddress(Context.get(services, HttpServer.HttpServer).address).split(":").at(-1))),
+)
+
+const hex = (count: number) => Effect.map(Effect.forEach(Arr.range(1, count), () => Random.nextIntBetween(0, 16)), (digits) => digits.map((digit) => (digit % 16).toString(16)).join(""))
+
+/** A fresh clone at `commit` with no remote, no other ref and no record of where it came from; answers the base's and the commit's hashes. */
+const cloneAt = Effect.fn("textEval.cloneAt")(function* (repository: string, base: string, commit: string, work: string, env: Readonly<globalThis.Record<string, string>>) {
+  const fs = yield* FileSystem.FileSystem
+  yield* fs.makeDirectory(work, { recursive: true })
+  yield* git(work, ["init", "-q", "-b", "work"], env)
+  const fetched = (ref: string) => git(work, ["fetch", "-q", "--no-tags", repository, ref], env).pipe(Effect.andThen(git(work, ["rev-parse", "FETCH_HEAD"], env)))
+  const baseSha = yield* fetched(base)
+  const commitSha = yield* fetched(commit)
+  yield* git(work, ["checkout", "-q", "-B", "work", commitSha], env)
+  yield* fs.remove(`${work}/.git/FETCH_HEAD`, { force: true })
+  return { baseSha, commitSha }
+})
+
+/** Every file under `dir`, relative to it. */
+const filesUnder = Effect.fn("textEval.filesUnder")(function* (dir: string) {
+  const fs = yield* FileSystem.FileSystem
+  const names = yield* fs.readDirectory(dir, { recursive: true })
+  const kinds = yield* Effect.forEach(names, (name) => Effect.map(fs.stat(`${dir}/${name}`), (info) => ({ name, file: info.type === "File" })), { concurrency: 8 })
+  return Arr.sort(kinds.flatMap((each) => Arr.filter([each.name], () => each.file)), Order.String)
+})
+
+/** The scratch home: XDG folders, a git identity, and the condition's home folder (when its tree has one) copied in. */
+const seedHome = Effect.fn("textEval.seedHome")(function* (task: Task, work: string, home: string) {
+  const fs = yield* FileSystem.FileSystem
+  yield* Effect.forEach([".config/opencode", ".local/share", ".local/state", ".cache"], (dir) => fs.makeDirectory(`${home}/${dir}`, { recursive: true }), { discard: true })
+  yield* fs.writeFileString(`${home}/.gitconfig`, "[user]\n\tname = eval\n\temail = eval@localhost\n[init]\n\tdefaultBranch = main\n")
+  const folder = Option.map(Option.fromUndefinedOr(task.home), (name) => `${work}/${name}`)
+  yield* Effect.forEach(Option.toArray(folder), (from) => Effect.when(fs.copy(from, home, { overwrite: true }), fs.exists(from)), { discard: true })
+  const seeded = yield* Effect.forEach(Option.toArray(folder), (from) => Effect.map(fs.exists(from), (there) => Arr.filter([from], () => there)))
+  return yield* Effect.map(Effect.forEach(seeded.flat(), filesUnder), (lists) => lists.flat().map((name) => `~/${name}`))
+})
+
+/** Waits until the server's info route answers with the run's secret. */
+const ready = (url: string, authorization: string) =>
+  Effect.gen(function* () {
+    const client = yield* HttpClient.HttpClient
+    return yield* client.execute(HttpClientRequest.get(`${url}/api/info`, { headers: { authorization } })).pipe(
+      Effect.filterOrFail((response) => response.status === 200, () => new RunFailed({ step: "ready", message: "not yet" })),
+      Effect.timeout("2 seconds"),
+      Effect.retry({ schedule: Schedule.spaced("250 millis"), times: 480 }),
+      Effect.mapError(() => new RunFailed({ step: "ready", message: `the server at ${url} did not answer within 2 minutes` })),
+    )
+  })
+
+const SessionList = Schema.fromJsonString(Schema.Struct({ data: Schema.Array(Schema.Struct({ id: Schema.String })) }))
+const Exported = Schema.Struct({ info: Schema.Struct({ tokens: Schema.optional(Schema.Struct({ input: Schema.Number, output: Schema.Number })) }) })
+
+/** Input and output tokens over every exported session. */
+const tokensOf = (transcripts: ReadonlyArray<Json>) => {
+  const each = Arr.getSomes(transcripts.map((transcript) => Option.flatMap(Schema.decodeUnknownOption(Exported)(transcript), (exported) => Option.fromUndefinedOr(exported.info.tokens))))
+  return { input: Arr.reduce(each, 0, (sum, tokens) => sum + tokens.input), output: Arr.reduce(each, 0, (sum, tokens) => sum + tokens.output) }
+}
+
+/** The server's own log files under the scratch home, joined. */
+const serverLogs = Effect.fn("textEval.serverLogs")(function* (home: string) {
+  const fs = yield* FileSystem.FileSystem
+  const folder = `${home}/.local/share/opencode/log`
+  const names = yield* fs.readDirectory(folder).pipe(Effect.orElseSucceed(() => []))
+  const texts = yield* Effect.forEach(Arr.sort(names.filter((name) => name.endsWith(".log")), Order.String), (name) => fs.readFileString(`${folder}/${name}`).pipe(Effect.orElseSucceed(() => "")))
+  return texts.join("\n")
+})
+
+/** The replicate's folder under the run's output. */
+export const runDir = (out: string, job: Pick<Job, "task" | "condition" | "replicate">) => `${out}/runs/${job.task.id}/${job.condition}/${job.replicate}`
+
+/** One replicate, start to record. */
+export const runOne = Effect.fn("textEval.runOne")(function* (input: Input, job: Job, scratch: string, keep: boolean) {
+  const fs = yield* FileSystem.FileSystem
+  const path = yield* Path.Path
+  const dir = runDir(input.out, job)
+  yield* fs.makeDirectory(dir, { recursive: true })
+  const root = path.join(scratch, yield* hex(12))
+  const work = `${root}/work`
+  const home = `${root}/home`
+  const caller = yield* callerEnv
+  const env = { ...caller, ...homeEnv(home), ...Option.getOrElse(Option.fromUndefinedOr(job.task.env), () => ({})) }
+  const { baseSha, commitSha } = yield* cloneAt(input.repository, job.task.base, job.commit, work, env)
+  const files = yield* git(work, ["ls-tree", "-r", "--name-only", commitSha], env)
+  const text = yield* git(work, ["diff", "--name-only", baseSha, commitSha], env)
+  const homeFiles = yield* seedHome(job.task, work, home)
+  const wrapper = Option.getOrElse(Option.fromUndefinedOr(job.task.wrapper), () => [])
+  const wall = Duration.minutes(job.task.wallMinutes)
+  const setup = yield* Option.match(Option.fromUndefinedOr(job.task.setup), {
+    onNone: () => Effect.succeed({ exit: 0, output: "" }),
+    onSome: (command) => exec([...wrapper, "/bin/sh", "-c", command], work, env, wall),
+  })
+  yield* fs.writeFileString(`${dir}/setup.txt`, setup.output)
+  const session = yield* Effect.scoped(sessionOf(input, job, { dir, work, home, env, wrapper, wall }))
+  const logs = yield* serverLogs(home)
+  yield* fs.writeFileString(`${dir}/opencode.log`, logs)
+  yield* git(work, ["add", "-A"], env)
+  const patch = yield* exec(["git", "diff", "--cached", "--binary", baseSha], work, env, Duration.minutes(5))
+  yield* fs.writeFileString(`${dir}/diff.patch`, patch.output)
+  yield* fs.writeFileString(`${dir}/commits.txt`, yield* git(work, ["log", "--format=%s", `${commitSha}..HEAD`], env))
+  const accepted = yield* acceptance(input, job, { dir, root, env, wrapper, wall, baseSha })
+  const record: Record = {
+    task: job.task.id,
+    condition: job.condition,
+    replicate: job.replicate,
+    base: baseSha,
+    commit: commitSha,
+    refs: [job.task.base, job.commit],
+    work,
+    home,
+    files: [...files.split("\n").filter((line) => line !== ""), ...homeFiles],
+    text: text.split("\n").filter((line) => line !== ""),
+    sessions: session.sessions,
+    requests: session.seen.requests,
+    turns: session.seen.turns,
+    capped: session.seen.capped,
+    timedOut: session.exit === 124,
+    runExit: session.exit,
+    setupExit: setup.exit,
+    acceptanceExit: accepted.exit,
+    applied: accepted.applied,
+    pluginErrors: logs.split("\n").filter((line) => line.includes('message="failed to load plugin"')).length,
+    inputTokens: session.tokens.input,
+    outputTokens: session.tokens.output,
+  }
+  yield* fs.writeFileString(`${dir}/record.json`, `${encodeRecord(record)}\n`)
+  yield* Effect.when(fs.remove(root, { recursive: true, force: true }), Effect.succeed(!keep))
+  return record
+})
+
+interface Places {
+  readonly dir: string
+  readonly work: string
+  readonly home: string
+  readonly env: Readonly<globalThis.Record<string, string>>
+  readonly wrapper: ReadonlyArray<string>
+  readonly wall: Duration.Duration
+}
+
+/** The server, the one prompt, and the exported sessions; the server stops when the scope closes. */
+const sessionOf = Effect.fn("textEval.sessionOf")(function* (input: Input, job: Job, places: Places) {
+  const fs = yield* FileSystem.FileSystem
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+  const relay = yield* startRelay(input.relay.upstream, places.dir, job.task.turns)
+  const port = yield* freePort
+  const password = yield* hex(32)
+  const launch = forkLaunch(input.fork, "bun")
+  const url = `http://127.0.0.1:${port}`
+  const env = {
+    ...places.env,
+    ...launch.env,
+    OPENCODE_DB: `${places.home}/.local/share/opencode/opencode.db`,
+    OPENCODE_CONFIG_DIR: `${places.home}/.config/opencode`,
+    OPENCODE_CONFIG_CONTENT: encodeJson(configOf(input, places.home, relay.url)),
+    OPENCODE_DISABLE_MODELS_FETCH: "1",
+    OPENCODE_SERVER_PASSWORD: password,
+    OPENCODE_PASSWORD: password,
+  }
+  const [command = "bun", ...args] = [...places.wrapper, ...launch.base, "serve", "--hostname", "127.0.0.1", "--port", String(port)]
+  const server = yield* spawner.spawn(ChildProcess.make(command, args, { cwd: places.work, env, extendEnv: false, stdin: "ignore", forceKillAfter: "5 seconds" }))
+  yield* server.all.pipe(Stream.run(fs.sink(`${places.dir}/server.log`)), Effect.ignore, Effect.forkScoped)
+  yield* ready(url, `Basic ${Base64.encode(`opencode:${password}`)}`)
+  const cli = (args: ReadonlyArray<string>, within: Duration.Duration) => exec([...launch.base, ...args], places.work, env, within)
+  const run = yield* cli(["run", "--server", url, "--auto", "--format", "json", "--model", input.model, ...Option.match(Option.fromUndefinedOr(input.agent), { onNone: () => [], onSome: (agent) => ["--agent", agent] }), job.task.prompt], places.wall)
+  yield* fs.writeFileString(`${places.dir}/run.jsonl`, run.output)
+  const listed = yield* cli(["api", "GET", "/api/session", "--server", url], Duration.minutes(1))
+  const sessions = Option.match(Schema.decodeUnknownOption(SessionList)(listed.output), { onNone: () => [], onSome: (list) => list.data.map((each) => each.id) })
+  const transcripts = yield* Effect.forEach(sessions, (id) =>
+    Effect.map(cli(["session", "export", id, "--server", url], Duration.minutes(2)), (exported) => Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Json))(exported.output)),
+  )
+  const kept = Arr.getSomes(transcripts)
+  yield* fs.writeFileString(`${places.dir}/transcript.json`, `${encodeJson(kept)}\n`)
+  return { exit: run.exit, sessions, seen: yield* relay.seen, tokens: tokensOf(kept) }
+})
+
+/** The acceptance command in a clean checkout of base + the replicate's diff. */
+const acceptance = Effect.fn("textEval.acceptance")(function* (
+  input: Input,
+  job: Job,
+  places: { readonly dir: string; readonly root: string; readonly env: Readonly<globalThis.Record<string, string>>; readonly wrapper: ReadonlyArray<string>; readonly wall: Duration.Duration; readonly baseSha: string },
+) {
+  const fs = yield* FileSystem.FileSystem
+  const checkout = `${places.root}/accept`
+  yield* cloneAt(input.repository, places.baseSha, places.baseSha, checkout, places.env)
+  const patch = `${places.dir}/diff.patch`
+  const empty = (yield* fs.readFileString(patch)).trim() === ""
+  const apply = yield* Match.value(empty).pipe(
+    Match.when(true, () => Effect.succeed({ exit: 0, output: "" })),
+    Match.orElse(() => exec(["git", "apply", "--index", "--binary", patch], checkout, places.env, Duration.minutes(5))),
+  )
+  const setup = yield* Option.match(Option.fromUndefinedOr(job.task.setup), {
+    onNone: () => Effect.succeed({ exit: 0, output: "" }),
+    onSome: (command) => exec([...places.wrapper, "/bin/sh", "-c", command], checkout, places.env, places.wall),
+  })
+  const accepted = yield* Match.value(apply.exit).pipe(
+    Match.when(0, () => exec([...places.wrapper, "/bin/sh", "-c", job.task.acceptance], checkout, places.env, places.wall)),
+    Match.orElse(() => Effect.succeed({ exit: 125, output: `the diff did not apply:\n${apply.output}` })),
+  )
+  yield* fs.writeFileString(`${places.dir}/acceptance.txt`, `${setup.output}${accepted.output}`)
+  return { exit: accepted.exit, applied: apply.exit === 0 }
+})
