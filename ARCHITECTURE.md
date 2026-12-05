@@ -118,4 +118,4 @@ Behaviour stays the same; only the shape changes. In order:
 2. Write the domain files and their stories first, moving the pure logic that exists today. Declare the contracts and their laws.
 3. Move I/O into folders named after their dependency, each running the laws.
 4. Write the entry as `cmd/<plugin>/server.ts` (and `tui.tsx`) in its own package, and point `scripts/daily.ts`, the testbeds and the acceptance tests at `cmd/<plugin>`. Delete what it replaced.
-5. Add the context's override to `.oxlintrc.json`, break it once to watch it fail, and run the full gate (`AGENTS.md`, Checks).
+5. Add the context's override to `.oxlintrc.json`, break it once to watch it fail, and run the full gate (`bun run gate`; `scripts/gate.ts`'s header says what it runs).

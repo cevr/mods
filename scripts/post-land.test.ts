@@ -237,6 +237,7 @@ describe("the post-land step", () => {
     const { steps, calls } = stand({ kind: "conflict", files: ["packages/tui/a.tsx", "bun.lock"], upstream: "u" })
     const lines = afterGreen(await postLand(steps))
     expect(lines[0]).toBe(`upstream: the merge conflicts in 2 files (packages/tui/a.tsx, bun.lock); prime-look unchanged. Report: ${REPORT}`)
+    expect(lines[3]).toContain("preferring upstream (the mods repository's AGENTS.md, The fork)")
     expect(lines[3]).toStartWith("- resolve the conflicts as a fork unit: a lane of the fork on a branch off prime-look, `git merge upstream/dev`, resolve packages/tui/a.tsx, bun.lock")
     expect(lines[3]).toContain("the merge joins the next batch and its verifier")
     expect(calls.at(-2)).toBe("work before0000 true")

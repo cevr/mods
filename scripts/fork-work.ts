@@ -4,13 +4,14 @@
 //
 // - Prefer-upstream candidates: fork commits (`upstream..prime-look`, merges left out) whose added
 //   lines upstream's new commits (`merge-base..upstream`, the commits this merge brings) also add in
-//   the same file (files the fork's .gitattributes marks linguist-generated left out), and upstream's new commits that name an issue or PR `opencode/AGENTS.md` links to
-//   a fork change. Each is one to ask the owner about before dropping ours.
-// - Linked issues and PRs (AGENTS.md's "Upstream issues for the fork's changes now") that upstream
-//   has closed or merged since, read through `lookup` (gh in production).
-// - Drop markers: an AGENTS.md sentence naming a fork commit, an upstream PR and "drop ours"; the
+//   the same file (files the fork's .gitattributes marks linguist-generated left out), and upstream's new commits that name an issue or PR
+//   scripts/fork-links.json links to a fork change. Each is one to ask the owner about before dropping ours.
+// - Linked issues and PRs (scripts/fork-links.json's `issues`) that upstream has closed or merged since,
+//   read through `lookup` (gh in production).
+// - Drop markers (scripts/fork-links.json's `drops`): a fork commit and the upstream PR that does what it does; the
 //   fork commit is droppable once upstream holds the PR's commit (its subject or body names `#N`).
-import { existsSync, readFileSync } from "node:fs"
+import { Schema } from "effect"
+import declared from "./fork-links.json" with { type: "json" }
 
 const decoder = new TextDecoder()
 /** Runs git with `stdin` as its input (empty for the commands that read none). */
@@ -26,48 +27,37 @@ const gitWith = (stdin: string, dir: string, ...args: ReadonlyArray<string>) => 
 /** The Git operations consumed by the analysis, on the given checkout. */
 type ReadGit = typeof gitWith
 
-/** An upstream issue or PR AGENTS.md links to a fork change. */
-export interface Linked {
-  readonly number: number
-  readonly pr: boolean
-  /** The fork change it is filed for, as AGENTS.md words it. */
-  readonly what: string
-}
+/** An upstream issue or PR filed for a fork change. */
+const Linked = Schema.Struct({
+  /** The fork change it is filed for. */
+  what: Schema.String,
+  number: Schema.Int.check(Schema.isGreaterThan(0)),
+  pr: Schema.Boolean,
+  /** What would let the fork change move out (the fork rule's note), where one is known. */
+  exit: Schema.optionalKey(Schema.String),
+})
+export type Linked = typeof Linked.Type
 
-/** A fork commit AGENTS.md marks to drop once an upstream PR merges. */
-export interface DropMarker {
-  readonly commit: string
-  readonly pr: number
-  readonly what: string
-}
+/** A fork commit to drop once an upstream PR merges. */
+const DropMarker = Schema.Struct({
+  commit: Schema.String.check(Schema.isPattern(/^[0-9a-f]{7,40}$/)),
+  pr: Schema.Int.check(Schema.isGreaterThan(0)),
+  what: Schema.String,
+})
+export type DropMarker = typeof DropMarker.Type
 
-/** The issues and PRs of AGENTS.md's "Upstream issues for the fork's changes now: a #1; b #2 and #3 (PR #4)." */
-export const linkedIssues = (agents: string): ReadonlyArray<Linked> => {
-  const start = agents.indexOf("Upstream issues for the fork's changes now:")
-  if (start < 0) return []
-  const rest = agents.slice(start).split(":").slice(1).join(":")
-  const sentence = rest.split(/\.(?:\s|$)/)[0] ?? ""
-  return sentence.split(/;\s*/).flatMap((segment) => {
-    const what = segment
-      .replace(/\s*\([^)]*\)/g, "")
-      .replace(/\s*(?:and\s+)?(?:PR\s+)?#\d+/g, "")
-      .trim()
-    return [...segment.matchAll(/(PR\s+)?#(\d+)/g)].map((match) => ({ number: Number(match[2]), pr: match[1] !== undefined, what }))
-  })
-}
+/** scripts/fork-links.json: the upstream issues and PRs filed for the fork's changes, and the fork commits marked to drop. */
+export const ForkLinks = Schema.Struct({ issues: Schema.Array(Linked), drops: Schema.Array(DropMarker) })
+export type ForkLinks = typeof ForkLinks.Type
 
-/** Each sentence naming a fork commit, an upstream PR and "drop ours". */
-export const dropMarkers = (agents: string): ReadonlyArray<DropMarker> =>
-  agents
-    .split(/(?<=\.)\s+/)
-    .filter((sentence) => /drop ours/i.test(sentence))
-    .flatMap((sentence) => {
-      const commit = /fork commit ([0-9a-f]{7,40})/.exec(sentence)
-      const pr = /PR #(\d+)/.exec(sentence)
-      if (commit?.[1] === undefined || pr?.[1] === undefined) return []
-      const what = /fork commit [0-9a-f]{7,40} \(([^)]*)\)/.exec(sentence)?.[1] ?? ""
-      return [{ commit: commit[1], pr: Number(pr[1]), what }]
-    })
+/** scripts/fork-links.json, decoded; a malformed file throws at load. */
+export const forkLinks: ForkLinks = Schema.decodeUnknownSync(ForkLinks)(declared)
+
+/** The issues and PRs linked to fork changes. */
+export const linkedIssues = (links: ForkLinks): ReadonlyArray<Linked> => links.issues
+
+/** The fork commits marked to drop, each with its upstream PR. */
+export const dropMarkers = (links: ForkLinks): ReadonlyArray<DropMarker> => links.drops
 
 /** One commit of a `git log -p`: its subject, message and the lines it adds, per file. */
 interface Commit {
@@ -160,8 +150,8 @@ export interface ForkWorkInput {
   readonly upstream: string
   /** The fork's branch before the merge: upstream's new commits are those it lacked. */
   readonly before: string
-  /** The text of opencode/AGENTS.md. */
-  readonly agents: string
+  /** The fork's upstream links (`forkLinks`). */
+  readonly links: ForkLinks
   readonly lookup: Lookup
 }
 
@@ -176,8 +166,8 @@ export interface ForkWork {
 }
 
 /** Drop-marked fork commits still on the branch whose upstream PR is in `upstream`. Git only, no lookup. */
-const droppableUsing = (input: Pick<ForkWorkInput, "fork" | "branch" | "upstream" | "agents">, read: ReadGit): ForkWork["droppable"] =>
-  dropMarkers(input.agents).flatMap((marker) => {
+const droppableUsing = (input: Pick<ForkWorkInput, "fork" | "branch" | "upstream" | "links">, read: ReadGit): ForkWork["droppable"] =>
+  dropMarkers(input.links).flatMap((marker) => {
     if (!read("", input.fork, "merge-base", "--is-ancestor", marker.commit, input.branch).ok) return []
     const found = read("", input.fork, "log", "--format=%H%x02%B%x01", "--fixed-strings", `--grep=#${marker.pr}`, input.upstream)
     const by = found.out
@@ -197,7 +187,7 @@ export const forkWorkUsing = async (input: ForkWorkInput, read: ReadGit): Promis
   const skip = generated(read, input.fork, input.branch, [...new Set(mine.flatMap((commit) => [...commit.added.keys()]))])
   const fresh = theirs.map((commit) => authored(commit, skip))
   const ours = mine.map((commit) => authored(commit, skip))
-  const linked = linkedIssues(input.agents)
+  const linked = linkedIssues(input.links)
   const candidates: Array<Candidate> = []
   for (const fork of ours) {
     const lines = [...fork.added.values()].reduce((sum, set) => sum + set.size, 0)
@@ -222,7 +212,7 @@ export const forkWorkUsing = async (input: ForkWorkInput, read: ReadGit): Promis
         why: `${best.shared} of its ${lines} added lines in ${best.files.join(", ")}`,
       })
   }
-  const markers = dropMarkers(input.agents)
+  const markers = dropMarkers(input.links)
   for (const commit of fresh)
     for (const link of linked)
       if (names(commit.message, link.number) && !markers.some((marker) => marker.pr === link.number))
@@ -247,8 +237,8 @@ const short = (hash: string) => hash.slice(0, 10)
 export const forkWorkText = (work: ForkWork): ReadonlyArray<string> => [
   ...work.droppable.map((drop) =>
     drop.merged
-      ? `- drop fork commit ${short(drop.commit)} (${drop.what || "marked in AGENTS.md"}): upstream PR #${drop.pr} is merged into the fork (${short(drop.by)}). Revert ours in a fork Rift unit, and take its line out of AGENTS.md.`
-      : `- fork commit ${short(drop.commit)} (${drop.what || "marked in AGENTS.md"}) is droppable once upstream PR #${drop.pr} (${short(drop.by)}) is merged in: drop ours in the merge.`,
+      ? `- drop fork commit ${short(drop.commit)} (${drop.what || "marked in scripts/fork-links.json"}): upstream PR #${drop.pr} is merged into the fork (${short(drop.by)}). Revert ours in a fork Rift unit, and take its entry out of scripts/fork-links.json.`
+      : `- fork commit ${short(drop.commit)} (${drop.what || "marked in scripts/fork-links.json"}) is droppable once upstream PR #${drop.pr} (${short(drop.by)}) is merged in: drop ours in the merge.`,
   ),
   ...work.candidates.map((candidate) =>
     candidate.fork.hash === ""
@@ -257,7 +247,7 @@ export const forkWorkText = (work: ForkWork): ReadonlyArray<string> => [
   ),
   ...work.closed.map(
     (link) =>
-      `- prefer upstream? upstream ${link.pr ? "PR" : "issue"} #${link.number} ("${link.title}"), filed for ${link.what}, is ${link.state}. Ask the owner (ask_user_async) before dropping ours, and update its AGENTS.md entry.`,
+      `- prefer upstream? upstream ${link.pr ? "PR" : "issue"} #${link.number} ("${link.title}"), filed for ${link.what}, is ${link.state}. Ask the owner (ask_user_async) before dropping ours, and update its entry in scripts/fork-links.json.`,
   ),
   ...(work.unread > 0 ? [`- ${work.unread} linked upstream issues or PRs could not be read (gh); their state is unchecked.`] : []),
 ]
@@ -277,5 +267,3 @@ export const ghLookup =
     return { state: merged !== "" ? "merged" : state, title }
   }
 
-/** AGENTS.md's text, or none. */
-export const readAgents = (path: string): string => (existsSync(path) ? readFileSync(path, "utf8") : "")

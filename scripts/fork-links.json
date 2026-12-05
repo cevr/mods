@@ -1,0 +1,194 @@
+{
+  "issues": [
+    {
+      "what": "`ui.composerTab`",
+      "number": 59650,
+      "pr": false,
+      "exit": "the tabs move to a plain plugin API once OpenCode has one"
+    },
+    {
+      "what": "`rowGap` `messageID`, the layout `gutter`, `rowGap` inside an unfolded activity group and the removed `ui.tool`/band composer",
+      "number": 61697,
+      "pr": false,
+      "exit": "it moves out once OpenCode's layout rule names the row's message or skips the gap of a row that draws nothing"
+    },
+    {
+      "what": "`rowGap` `messageID`, the layout `gutter`, `rowGap` inside an unfolded activity group and the removed `ui.tool`/band composer",
+      "number": 61699,
+      "pr": true,
+      "exit": "it moves out once OpenCode's layout rule names the row's message or skips the gap of a row that draws nothing"
+    },
+    {
+      "what": "`session.composer.queued`",
+      "number": 63362,
+      "pr": false,
+      "exit": "it moves out once OpenCode publishes a slot for that box"
+    },
+    {
+      "what": "the `session.transcript.end` slot",
+      "number": 61729,
+      "pr": false
+    },
+    {
+      "what": "`ui.Code`",
+      "number": 61730,
+      "pr": false
+    },
+    {
+      "what": "the composer's `chrome: \"rail\"`",
+      "number": 61731,
+      "pr": false
+    },
+    {
+      "what": "the `notice` row kind and the `session.message.completion` slot",
+      "number": 61732,
+      "pr": false
+    },
+    {
+      "what": "`ui.sidebar.visible`",
+      "number": 61877,
+      "pr": false
+    },
+    {
+      "what": "the `session.transcript.overlay` slot",
+      "number": 62359,
+      "pr": false
+    },
+    {
+      "what": "the `session.message.compaction` slot",
+      "number": 62360,
+      "pr": false
+    },
+    {
+      "what": "`ui.autocomplete`",
+      "number": 62368,
+      "pr": false
+    },
+    {
+      "what": "the tool `options.runtime` and runtime `direct` tools",
+      "number": 61755,
+      "pr": false
+    },
+    {
+      "what": "the per-agent compaction window",
+      "number": 61696,
+      "pr": false
+    },
+    {
+      "what": "the per-agent compaction window",
+      "number": 61698,
+      "pr": true
+    },
+    {
+      "what": "a plugin-named notice icon, for the mail notice's envelope",
+      "number": 63583,
+      "pr": false
+    },
+    {
+      "what": "the Subagents panel listing a subagent waiting on its own shell as active",
+      "number": 62365,
+      "pr": false
+    },
+    {
+      "what": "assistant prose in the theme's `markdown.text`",
+      "number": 61705,
+      "pr": false
+    },
+    {
+      "what": "hot reload following workspace imports",
+      "number": 62364,
+      "pr": false
+    },
+    {
+      "what": "the goal's `status`, `cancel` and `stop` words",
+      "number": 62366,
+      "pr": false
+    },
+    {
+      "what": "shell `action` and handles",
+      "number": 63364,
+      "pr": false
+    },
+    {
+      "what": "shell `action` and handles",
+      "number": 62363,
+      "pr": false
+    },
+    {
+      "what": "a shell call that ends as its limit passes kept in the foreground",
+      "number": 63747,
+      "pr": false
+    },
+    {
+      "what": "the background-after setting and `timeout: 0` waiting until the command ends",
+      "number": 63748,
+      "pr": false
+    },
+    {
+      "what": "transcript rebuild on writes that change nothing",
+      "number": 63358,
+      "pr": false
+    },
+    {
+      "what": "waiting through a service restart and stale running turns",
+      "number": 63359,
+      "pr": false
+    },
+    {
+      "what": "dropping idle subagents' transcripts",
+      "number": 63360,
+      "pr": false
+    },
+    {
+      "what": "caching TUI plugins' Solid compile",
+      "number": 63361,
+      "pr": false
+    },
+    {
+      "what": "form actions",
+      "number": 63363,
+      "pr": false
+    },
+    {
+      "what": "a compaction that says it is automatic",
+      "number": 63365,
+      "pr": false
+    },
+    {
+      "what": "one read for a session family",
+      "number": 57641,
+      "pr": false
+    },
+    {
+      "what": "one read for a session family",
+      "number": 60925,
+      "pr": true
+    },
+    {
+      "what": "plugins per location and scoped events",
+      "number": 56290,
+      "pr": false
+    },
+    {
+      "what": "a question taller than the terminal",
+      "number": 56944,
+      "pr": false
+    },
+    {
+      "what": "prompting a subagent from its own view, and the layout's `composer.subagentPicker` that opens it on its prompt",
+      "number": 42670,
+      "pr": false
+    },
+    {
+      "what": "the window tab scope, its row hidden while a window holds only the session it shows, and `tabs.mode` `\"auto\"` off in a multiplexer pane,",
+      "number": 61063,
+      "pr": false
+    },
+    {
+      "what": "a tab switch muting the unread glow at once",
+      "number": 64014,
+      "pr": false
+    }
+  ],
+  "drops": []
+}

@@ -31,9 +31,10 @@
  *   user's instructions word for word.
  * - Sabbath: from Friday sunset to 30 minutes after Saturday's at the owner's
  *   place, no subagent starts and a running subagent's next tool call is
- *   refused so it ends its turn. The main session answers as always. A turn
- *   the server resumed after a restart in the rest makes no model request
- *   until the rest ends (restart-hold.ts).
+ *   refused so it ends its turn. The main session answers as always. A
+ *   subagent's turn (a pool's wake, say) and a root's turn the server resumed
+ *   after a restart make no model request in the rest until it ends
+ *   (restart-hold.ts); a root's other requests go, as the owner may speak to it.
  *
  * Options (all optional; an absent one takes its default, a malformed one stops the plugin):
  * - `ledgerStore`: the host's ledger store (mods/orchestrate/ledger-store.ts), where every subagent's session and every
@@ -209,7 +210,7 @@ import { samePlace } from "@dotfiles/opencode-orchestrate/opencode/sessions"
 import { definitions, ORCHESTRATOR, orchestrator, ROLE_CACHE_TTL, ROLES, withSection } from "@dotfiles/opencode-orchestrate/role"
 import { AGY, type Step } from "@dotfiles/opencode-orchestrate/described"
 import { stepOf } from "@dotfiles/opencode-orchestrate/step"
-import { heldUntil } from "@dotfiles/opencode-orchestrate/restart-hold"
+import { requestHeldUntil } from "@dotfiles/opencode-orchestrate/restart-hold"
 import { KNOWLTON, local, Place, rest } from "@dotfiles/opencode-orchestrate/sabbath"
 import {
   type CallLog,
@@ -1514,18 +1515,20 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never>(
         )
       }
 
-      // A turn the server resumed after a restart inside the Sabbath rest (a crash, a restart by hand) makes no
-      // model request until the rest ends (restart-hold.ts); any other request, and every one outside it, goes at once.
+      // Inside the Sabbath rest a subagent's turn (a session with a parent), and a root's turn the server resumed after
+      // a restart (a crash, a restart by hand), make no model request until the rest ends (restart-hold.ts); a root's
+      // other request, and every one outside the rest, goes at once.
       const sabbathClock = Option.match(Option.fromNullishOr(options.now), { onNone: () => Clock.currentTimeMillis, onSome: Effect.succeed })
       yield* ctx.session.hook("model.request", (event) =>
         Effect.gen(function* () {
           const at = yield* sabbathClock
           if (!rest(at, options.place).on) return
+          const subagent = Predicate.isNotUndefined(yield* sessions.parentOf(event.sessionID))
           const messages: ReadonlyArray<unknown> = yield* ctx.session.context({ sessionID: event.sessionID }).pipe(Effect.orElseSucceed(() => []))
-          const until = heldUntil(messages, at, options.place)
-          if (Option.isNone(until)) return
-          yield* Effect.logInfo(`orchestrate: ${event.sessionID}'s turn, resumed after a restart in the Sabbath, waits until ${local(until.value, options.place)}`)
-          yield* Effect.sleep(until.value - at)
+          const held = requestHeldUntil(subagent, messages, at, options.place)
+          if (Option.isNone(held)) return
+          yield* Effect.logInfo(`orchestrate: ${event.sessionID}'s turn, ${held.value.by} in the Sabbath, waits until ${local(held.value.until, options.place)}`)
+          yield* Effect.sleep(held.value.until - at)
         }),
       )
 
