@@ -443,6 +443,7 @@
       "dependencies": {
         "@dotfiles/decider": "workspace:*",
         "@dotfiles/opencode-digest": "workspace:*",
+        "@dotfiles/opencode-orchestrate": "workspace:*",
       },
     },
     "mods/queue": {
