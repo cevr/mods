@@ -16,6 +16,7 @@ import { CacheClock, CallHandles, CellTimes, Children, Files, HANDLE_ACTIONS, No
 import type { CutMark } from "./operations.ts"
 import { type CacheTime, type Running, STATUS_DESCRIPTION, statusDue, statusLines, warm } from "./status.ts"
 import { CallFailed } from "./tools.ts"
+import { clampShell, holdOf, type Role } from "./hold.ts"
 
 /** What a kept call ran, as its handle's letter names it: a shell's command, else the call's description, else its input. */
 const noteOf = (input: Json): string =>
@@ -44,6 +45,26 @@ const HANDLE_WORDS: Record<CellHandleAction, string> = {
   list: "tools.handles.list(): this session's handles, each { id, kind, state, tool }.",
   cancel: "tools.handles.cancel(id) or tools.handles.cancel({ id }): stops an open handle's work; no letter follows.",
   wait: "tools.handles.wait(id) or tools.handles.wait({ id, ms }): waits for a handle's end, at most `ms` (left out: no limit of its own) and never past this cell's bound, then reads it as get does.",
+}
+
+/** The shell tool's name, whose own limits hold a cell (hold.ts `clampShell`). */
+const SHELL = "shell"
+
+/** The shell's input as a cell of `role` may hold it: its limit clamped to the hold, which ends `WAIT_MARGIN_MS` before the cell's bound. */
+const heldShell = (id: string, role: Role, input: Json, how: Option.Option<How>): Json =>
+  Option.match(
+    Option.flatMap(
+      Option.filter(how, () => id === SHELL),
+      (told) => holdOf(role, told.remainingMs - WAIT_MARGIN_MS),
+    ),
+    { onNone: () => input, onSome: (hold) => clampShell(input, hold) },
+  )
+
+/** Who a call's cell runs for: an automation's, else a root session's, else a subagent's. */
+const roleOf = (automation: boolean, root: boolean): Role => {
+  if (automation) return "automation"
+  if (root) return "root"
+  return "subagent"
 }
 
 /** A handle action's input: the id alone stands for `{ id }`. */
@@ -351,8 +372,8 @@ export const layer = (config: Config) =>
           return note
         })
 
-      /** A cell's tools, and `tools.handles.get/list/cancel`, which read the session's handles at once. */
-      const withHandles = (session: KernelSessionId, tools: CellTools): CellTools => {
+      /** A cell's tools, and `tools.handles.get/list/cancel`, which read the session's handles at once. The shell is held to the role's hold. */
+      const withHandles = (session: KernelSessionId, role: Role, tools: CellTools): CellTools => {
         const own = new Set(tools.listing.map((tool) => tool.id))
         // A tool of the agent's own by the same name stays its own.
         const added = CELL_HANDLE_ACTIONS.filter((action) => !own.has(`handles.${action}`))
@@ -363,7 +384,7 @@ export const layer = (config: Config) =>
             Option.match(
               Arr.findFirst(added, (action) => `handles.${action}` === id),
               {
-                onNone: () => tools.call(id, input, how),
+                onNone: () => tools.call(id, heldShell(id, role, input, Option.fromUndefinedOr(how)), how),
                 onSome: (action) => {
                   if (action === "wait") return wait(session, askOf(input), Option.fromUndefinedOr(how))
                   return handles.read(session, action, askOf(input))
@@ -432,7 +453,7 @@ export const layer = (config: Config) =>
                 const restored = stored.length === 0 ? [] : yield* workers.restore(session, stored)
                 yield* record(StartKernel.make({ session, stored: stored.length, restored, lost: lostOf(stored, restored) }))
               }
-              const reached = withHandles(session, tools)
+              const reached = withHandles(session, roleOf(call.automation === true, scope.root), tools)
               // The last cut's record is the next cell's alone.
               const lastCut = entry.lastCut
               entry.lastCut = Option.none()

@@ -160,13 +160,15 @@ export class SessionUnreadable extends Schema.TaggedError<SessionUnreadable>()("
 export interface Scope {
   readonly directory: string
   readonly rules: ReadonlyArray<Rule>
+  /** Whether the session is a root (it has no parent): the owner's turn, which no await of a call holds past the hold (hold.ts). */
+  readonly root: boolean
 }
 
 /** OpenCode's sessions and agents, as the kernel reads them. */
 export class Sessions extends Context.Service<
   Sessions,
   {
-    /** The session's working directory, and its agent's rules then its own. An agent that cannot be read has no rules. */
+    /** The session's working directory, its agent's rules then its own, and whether it is a root. An agent that cannot be read has no rules. */
     readonly scope: (session: KernelSessionId, agent: string) => Effect.Effect<Scope, SessionUnreadable>
   }
 >()("dotfiles-opencode/kernel/Sessions") {}

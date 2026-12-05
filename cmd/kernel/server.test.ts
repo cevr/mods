@@ -918,3 +918,51 @@ describe("a session's frozen description", () => {
       }),
     ))
 })
+
+// ── kernel-never-stalls: every call of a root's cell is a live handle, and no await of one holds the cell past the hold ──
+
+/** The most one await of a tool call holds a root's cell: the owner's "about 10 seconds". */
+const HOLD_CAP_MS = 10_000
+
+describe("a root's cell and its tool calls (kernel-never-stalls)", () => {
+  test("law K1: a root's foreground shell, and a wait on one, never ask the shell tool for longer than the hold; a background start and an automation's command pass as written", () =>
+    scenario(
+      Effect.gen(function* () {
+        const seen: Array<{ readonly timeout?: number; readonly ms?: number; readonly background?: boolean; readonly action?: string }> = []
+        const runtime: Runtime = {
+          tools: [{ name: "shell", description: "Run a command", input: {} }],
+          call: (_name, input) =>
+            Effect.sync(() => {
+              seen.push(Schema.decodeUnknownSync(Schema.Struct({ timeout: Schema.optionalKey(Schema.Finite), ms: Schema.optionalKey(Schema.Finite), background: Schema.optionalKey(Schema.Boolean), action: Schema.optionalKey(Schema.String) }))(input))
+              // The shell tool's answer for a command still running at its limit: its handle, moved to the background.
+              return { output: { id: "sh_1", state: "running", runtimeMs: 0, output: "", next: 0, truncated: false, backgrounded: "limit" } }
+            }),
+        }
+        const { call } = yield* start()
+        const code = [
+          "const first = await tools.shell({ command: 'sleep 600' })",
+          "await tools.shell({ command: 'sleep 600', timeout: 600_000 })",
+          "await tools.shell({ command: 'sleep 600', timeout: 0 })",
+          "await tools.shell({ command: 'true', timeout: 2_000 })",
+          "await first.wait()",
+          "await first.wait(600_000)",
+          "await tools.shell({ command: 'sleep 600', background: true })",
+          "first.state",
+        ].join("; ")
+        expect(yield* call(code, { runtime })).toBe("running")
+        const limits = seen.map((input) => input.timeout ?? input.ms)
+        // No limit, a long one and "0: wait until it ends" are each the hold's; a shorter one is the cell's own.
+        for (const limit of [limits[0], limits[1], limits[2], limits[4], limits[5]]) {
+          expect(limit).toBeGreaterThan(0)
+          expect(limit).toBeLessThanOrEqual(HOLD_CAP_MS)
+        }
+        expect(limits[3]).toBe(2_000)
+        // A background start has no limit to clamp: one would kill it (the fork's shell tool).
+        expect(seen[6]).toEqual({ background: true })
+        // An automation's cell has no session to wake: its command runs as written.
+        seen.length = 0
+        yield* call("await tools.shell({ command: 'sleep 600' }); 1", { runtime, automation: true })
+        expect(seen[0]?.timeout).toBeUndefined()
+      }),
+    ), hangGuard("process-fixture"))
+})
