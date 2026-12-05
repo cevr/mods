@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite"
 import { expect, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -5,7 +6,7 @@ import { join } from "node:path"
 import { Effect } from "effect"
 import { noteStoreLaws, retentionLedgerLaws } from "../laws.ts"
 import { NoteStore } from "../service.ts"
-import { defaultPath, layer } from "./store.ts"
+import { defaultPath, layer, prepared } from "./store.ts"
 
 noteStoreLaws("the SQLite store", () => layer(":memory:"))
 retentionLedgerLaws("the SQLite store", () => layer(":memory:"))
@@ -41,4 +42,15 @@ test("two stores on one file see each other's notes and digests, as two servers 
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test("a file made before notes kept their turn gets the column once, its notes reading with none", () => {
+  const db = new Database(":memory:", { strict: true })
+  // The notes table as files made before the column hold it, with one note in it.
+  db.run(`CREATE TABLE notes (id INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL CHECK (scope IN ('global', 'project')), project TEXT NOT NULL, text TEXT NOT NULL, tags TEXT NOT NULL DEFAULT '[]', created INTEGER NOT NULL, updated INTEGER NOT NULL, uses INTEGER NOT NULL DEFAULT 0, shown INTEGER NOT NULL DEFAULT 0, used INTEGER NOT NULL DEFAULT 0, session TEXT NOT NULL, place TEXT NOT NULL DEFAULT '')`)
+  db.run("INSERT INTO notes (scope, project, text, created, updated, session) VALUES ('global', '', 'from before', 1, 1, 'ses_old')")
+  prepared(prepared(db))
+  expect(db.query<{ text: string; ref: string }, []>("SELECT text, ref FROM notes").all()).toEqual([{ text: "from before", ref: "" }])
+  expect(db.query<{ name: string }, []>("PRAGMA table_info(notes)").all().filter((column) => column.name === "ref")).toHaveLength(1)
+  db.close()
 })
