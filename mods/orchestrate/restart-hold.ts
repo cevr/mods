@@ -6,6 +6,8 @@
 // the plugin holds each model request of such a turn until `rest(now).end`,
 // the window the update's gate and the subagent latch use (sabbath.ts). A
 // turn resumed before the rest, or one a prompt started, runs as always.
+// A subagent's turn (a session with a parent) makes no model request in the rest at all, however it started (a
+// pool's wake, a restart, a message): no agent works over the Sabbath. A root's goes, as the owner may speak to it.
 import { DateTime, Option, Predicate, Schema } from "effect"
 import { type Place, rest } from "./sabbath.ts"
 
@@ -51,4 +53,22 @@ export const heldUntil = (messages: ReadonlyArray<unknown>, now: number, place: 
     ),
   )
   return Option.liftPredicate(window.end, () => resumedInRest)
+}
+
+/** Why a held request waits: a subagent's turn, or a turn resumed by a restart. */
+export type HeldBy = "a subagent's turn" | "resumed after a restart"
+
+/**
+ * When a session's next model request may go, and why it waits: a subagent's (`subagent`, a session with a parent)
+ * at the rest's end whenever `now` falls in the rest; any other session's by `heldUntil`. None: it goes at once.
+ */
+export const requestHeldUntil = (
+  subagent: boolean,
+  messages: ReadonlyArray<unknown>,
+  now: number,
+  place: Place,
+): Option.Option<{ readonly until: number; readonly by: HeldBy }> => {
+  const window = rest(now, place)
+  if (window.on && subagent) return Option.some({ until: window.end, by: "a subagent's turn" })
+  return Option.map(heldUntil(messages, now, place), (until) => ({ until, by: "resumed after a restart" }))
 }

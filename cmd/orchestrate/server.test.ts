@@ -1913,6 +1913,58 @@ describe("a turn resumed after a restart", () => {
     ))
 })
 
+// sabbath-latch r2: no subagent works over the Sabbath. A subagent's turn the pool wakes inside the rest (its held
+// send's wake) makes no model request until the rest ends; a root's goes at once (the owner may be speaking to it).
+describe("a subagent's model request in the rest", () => {
+  const WOKEN = Date.parse("2026-12-05T15:04:00Z")
+  const END = rest(WOKEN, KNOWLTON).end
+  const sessions = { root: {}, kid: { parentID: "root", agent: "worker" } }
+  const woken = (now: number) =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(now)
+      const plugin = yield* start({}, { sessions })
+      plugin.contexts.set("kid", [{ type: "synthetic", text: "The pool hold that ended your last turn has opened.", time: { created: now } }])
+      return plugin
+    })
+
+  test("waits until the rest ends and is sent once then; a root's at the same clock is sent at once", () =>
+    scenario(
+      Effect.gen(function* () {
+        const plugin = yield* woken(WOKEN)
+        yield* plugin.modelRequest("root")
+        expect(yield* Clock.currentTimeMillis).toBe(WOKEN)
+        const held = yield* Effect.forkChild(plugin.modelRequest("kid"))
+        yield* TestClock.adjust(END - WOKEN - 60_000)
+        expect(held.pollUnsafe()).toBeUndefined()
+        expect(plugin.ran).toEqual([])
+        yield* TestClock.adjust(60_000)
+        yield* Fiber.join(held)
+        expect(yield* Clock.currentTimeMillis).toBe(END)
+      }).pipe(Effect.provide(TestClock.layer())),
+    ))
+
+  test("outside the rest it is sent at once", () =>
+    scenario(
+      Effect.gen(function* () {
+        const plugin = yield* woken(Date.parse(WEDNESDAY))
+        yield* plugin.modelRequest("kid")
+        expect(yield* Clock.currentTimeMillis).toBe(Date.parse(WEDNESDAY))
+      }).pipe(Effect.provide(TestClock.layer())),
+    ))
+
+  test("a shutdown ends the wait at once", () =>
+    scenario(
+      Effect.gen(function* () {
+        const plugin = yield* woken(WOKEN)
+        const held = yield* Effect.forkChild(plugin.modelRequest("kid"))
+        yield* TestClock.adjust(1_000)
+        expect(held.pollUnsafe()).toBeUndefined()
+        yield* Fiber.interrupt(held)
+        expect(yield* Clock.currentTimeMillis).toBe(WOKEN + 1_000)
+      }).pipe(Effect.provide(TestClock.layer())),
+    ))
+})
+
 describe("the options", () => {
   const decode = Schema.decodeUnknownSync(Options)
   const defaults = {
