@@ -890,6 +890,45 @@ describe("a latch", () => {
       }),
     ))
 
+  test("a pace latch that comes due inside the Sabbath latches again as sabbath until work resumes; opened after, it starts", () =>
+    scenario(
+      Effect.gen(function* () {
+        // Friday 4 December 2026, 14:00 in Knowlton: before sunset, the pace holds. Its latch comes due Saturday 10:04.
+        const FRIDAY_AFTERNOON = "2026-12-04T19:00:00Z"
+        const SATURDAY_MORNING = "2026-12-05T15:04:00Z"
+        const SATURDAY_NIGHT = "2026-12-05T23:00:00Z"
+        const friday = Date.parse(FRIDAY_AFTERNOON)
+        const due = Date.parse(SATURDAY_MORNING)
+        const resumes = rest(due, KNOWLTON)
+        expect(resumes.on).toBe(true)
+        const paced = { anthropic: { ok: false, measured: true, reason: "all pool accounts are held", retryAt: due } }
+        const fresh: Array<LatchAsk & { readonly child: string }> = []
+        const sessions = { kid: { parentID: "root", agent: "worker", started: true } }
+        const before = yield* start({ now: FRIDAY_AFTERNOON }, { model, pool: paced, kept: fresh, sessions })
+        yield* before.call("subagent", "root", { agent: "explore", description: "look", prompt: "find it" })
+        yield* before.call("subagent", "root", { sessionID: "kid", prompt: "go on" })
+        expect(fresh.map((each) => [each.hold, each.context.continuation === true])).toEqual([["pace", false], ["pace", true]])
+        const opening = (ask: LatchAsk & { readonly child: string }): Latch => {
+          const { child, ...kept } = ask
+          return { kind: "latch", id: "w000001", directory: "/work", setAt: friday, child, ...kept }
+        }
+        for (const ask of fresh) {
+          // The pace opens inside the rest: decided again, it is held by the Sabbath until work resumes, and nothing runs.
+          const inside = yield* start({ now: SATURDAY_MORNING }, { model, sessions: { kid: sessions.kid, [ask.child]: { parentID: "root" } } })
+          const reopened = Schema.decodeUnknownSync(Opened)(yield* inside.open(opening(ask)))
+          expect(reopened).toMatchObject({ outcome: "held", hold: "sabbath", reason: expect.stringMatching(/^It is the Sabbath; agent work resumes at Dec 5, 2026, /) })
+          const held = Option.getOrThrow(Option.liftPredicate(reopened, (each): each is Extract<Opened, { readonly outcome: "held" }> => each.outcome === "held"))
+          expect(held.recheckAt).toBe(held.opensAt)
+          expect(held.opensAt).toBeGreaterThanOrEqual(resumes.end)
+          expect(inside.ran).toEqual([])
+          // Opened after the rest, it starts.
+          const after = yield* start({ now: SATURDAY_NIGHT }, { model, sessions: { kid: sessions.kid, [ask.child]: { parentID: "root" } } })
+          expect(yield* after.open(opening(ask))).toEqual({ outcome: "opened" })
+          expect(after.ran).toMatchObject([{ input: { sessionID: ask.child, prompt: expect.stringContaining(ask.subagent.prompt) } }])
+        }
+      }),
+    ))
+
   test("opened while still held, it latches again with the hold's new time", () =>
     scenario(
       Effect.gen(function* () {
