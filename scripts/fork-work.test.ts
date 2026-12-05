@@ -93,6 +93,14 @@ describe("scripts/fork-links.json", () => {
     expect(decode({ issues: [{ what: "a slot", number: 1.5, pr: false }], drops: [] })._tag).toBe("Failure")
     expect(decode({ issues: [{ what: "a slot", number: 61729, pr: false }], drops: [{ commit: "80da76e442", pr: 63209, what: "a wait" }] })._tag).toBe("Success")
   })
+
+  test("an issue's exit, what would let its fork change move out, decodes; a non-string one is refused", () => {
+    const decode = Schema.decodeUnknownSync(ForkLinks)
+    const exit = "it moves out once OpenCode publishes a slot for that box"
+    expect(decode({ issues: [{ what: "a slot", number: 63362, pr: false, exit }], drops: [] }).issues[0]?.exit).toBe(exit)
+    expect(Schema.decodeUnknownExit(ForkLinks)({ issues: [{ what: "a slot", number: 63362, pr: false, exit: 1 }], drops: [] })._tag).toBe("Failure")
+    expect(forkLinks.issues.find((link) => link.number === 63362)?.exit).toBe(exit)
+  })
 })
 
 describe("forkWork on a fixture fork", () => {

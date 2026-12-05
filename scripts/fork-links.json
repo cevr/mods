@@ -3,22 +3,26 @@
     {
       "what": "`ui.composerTab`",
       "number": 59650,
-      "pr": false
+      "pr": false,
+      "exit": "the tabs move to a plain plugin API once OpenCode has one"
     },
     {
       "what": "`rowGap` `messageID`, the layout `gutter`, `rowGap` inside an unfolded activity group and the removed `ui.tool`/band composer",
       "number": 61697,
-      "pr": false
+      "pr": false,
+      "exit": "it moves out once OpenCode's layout rule names the row's message or skips the gap of a row that draws nothing"
     },
     {
       "what": "`rowGap` `messageID`, the layout `gutter`, `rowGap` inside an unfolded activity group and the removed `ui.tool`/band composer",
       "number": 61699,
-      "pr": true
+      "pr": true,
+      "exit": "it moves out once OpenCode's layout rule names the row's message or skips the gap of a row that draws nothing"
     },
     {
       "what": "`session.composer.queued`",
       "number": 63362,
-      "pr": false
+      "pr": false,
+      "exit": "it moves out once OpenCode publishes a slot for that box"
     },
     {
       "what": "the `session.transcript.end` slot",

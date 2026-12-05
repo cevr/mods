@@ -33,6 +33,8 @@ const Linked = Schema.Struct({
   what: Schema.String,
   number: Schema.Int.check(Schema.isGreaterThan(0)),
   pr: Schema.Boolean,
+  /** What would let the fork change move out (the fork rule's note), where one is known. */
+  exit: Schema.optionalKey(Schema.String),
 })
 export type Linked = typeof Linked.Type
 
