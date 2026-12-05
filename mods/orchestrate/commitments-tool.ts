@@ -5,7 +5,7 @@
 // is kept between calls. Nothing here reads prose: every field is the call's own.
 import { Array as Arr, Effect, flow, Match, Option, Order, Predicate, Result, Schema, SchemaIssue, SchemaParser, SchemaTransformation } from "effect"
 import { toolInput } from "@dotfiles/decider/tool-input"
-import { joined, prefixOf, printed, type Printable, printable, printableJson } from "./printable.ts"
+import { joined, prefixOf, printed, type Printable, printable, printableJson, secretFree } from "./printable.ts"
 import {
   AfterItem,
   Command,
@@ -25,6 +25,7 @@ import {
   type Snapshot,
   SOURCE_KINDS,
   type StoredEvent,
+  TEXT_MAX,
 } from "./record.ts"
 import { CommitmentRecord, Evidence, type EvidenceRefused, type MainLine, type RecordFailed } from "./service.ts"
 import { dataOf, EVIDENCE_ROOT, lineOf, type QuestionSeen, type Reason, REASON_CLASSES, type ReasonData, type ReceiptSeen, ReferentInput, reasonFrom } from "./reasons.ts"
@@ -135,7 +136,10 @@ export const CommitmentsInput = exactInput(
     run: Schema.optional(Schema.String).annotate({ description: `add, word, list: the run (default "${DEFAULT_RUN}").` }),
     source_kind: Schema.optional(Schema.Literals(SOURCE_KINDS)).annotate({ description: "add: where the commitments come from. owner-answer and owner-ask are the owner's: closing one by decision tells the owner." }),
     source_ref: Schema.optional(Schema.String).annotate({ description: "add: a pointer to the source: `<session>:<question id>`, `plan.md:12`, a spec's path." }),
-    quote: Schema.optional(Schema.String).annotate({ description: "add: the owner's words, one line of at most 200 characters (owner-answer, owner-ask only)." }),
+    quote: Schema.optional(Schema.String).annotate({ description: "add: the owner's words, one line of at most 200 characters (owner-answer, owner-ask only). Where this host reads the session's turns, the words are read from his turn (ref) or his answer (source_ref a question) and this field is not used." }),
+    ref: Schema.optional(Schema.String).annotate({
+      description: "add (owner-ask, owner-answer): his turn the words are from, `<session>/<message>`; default your newest user turn. decide of an owner's commitment: his later turn that drops it.",
+    }),
     plan: Schema.optional(Schema.String).annotate({ description: "add: the plan or placeholder commitment the parts split." }),
     parts: Schema.optional(Schema.Array(Part)).annotate({
       description: "add: the parts, one commitment each: { id (a slug), title (one line), part?, rank? (A-D), owner_lane?, after? [{ kind, ref }], review_by? (ISO time) }.",
@@ -174,11 +178,11 @@ type Field = Exclude<keyof CommitmentsInput, "action">
 
 /** The fields each action takes, and the ones it needs. */
 export const FIELDS = {
-  add: ["run", "source_kind", "source_ref", "quote", "plan", "parts"],
+  add: ["run", "source_kind", "source_ref", "quote", "ref", "plan", "parts"],
   assign: ["id", "owner_lane", "owner_session", "after", "review_by"],
   order: ["owner_lane", "ids"],
   release: ["id"],
-  decide: ["id", "why", "reason_class", "referent"],
+  decide: ["id", "why", "reason_class", "referent", "ref"],
   defer: ["id", "reason_class", "referent"],
   reopen: ["id"],
   word: ["run", "word"],
@@ -738,7 +742,101 @@ export interface Reads {
    * open, or none when it holds no such question; why not when this host cannot ask (the CLI).
    */
   readonly question: (ref: string) => Effect.Effect<Option.Option<QuestionSeen>, Printable>
+  /**
+   * The calling session's user turn `ref` (`<session>/<message>`), or its newest when none is named: never a
+   * synthetic message. A host that supplies none keeps the model's quote and source_ref, and its decide needs no turn.
+   */
+  readonly turn?: (ref: Option.Option<string>) => Effect.Effect<Option.Option<Turn>, Printable>
 }
+
+/** One user turn as the host's session store holds it: its reference, its text and when it was written (epoch ms). */
+export interface Turn {
+  readonly ref: string
+  readonly text: string
+  readonly at: number
+}
+
+/** The cut mark a quote that is not the whole of his words ends in. */
+export const CUT = "…"
+
+/**
+ * The words a row quotes of a turn: the text itself when it is one line of at most TEXT_MAX, else its words on one
+ * line, secrets redacted, cut to end in CUT within TEXT_MAX, so a cut quote never passes for the whole; the whole is
+ * one read of its ref.
+ */
+export const quoteOf = (text: string): string => {
+  if (text.length <= TEXT_MAX && !/[\n\r]/.test(text)) return text
+  // Redacted before the cut, so a cut never leaves a fragment of a secret too short for the record's redaction to know.
+  const line = secretFree(text.replace(/\s+/g, " ").trim())
+  return line.slice(0, TEXT_MAX - CUT.length) + CUT
+}
+
+/** A question's ref as the add names it: `<session>:q<n>`, or `q<n>` for one this session asked; none for a turn. */
+export const questionRefOf = (sourceRef: string, session: string): Option.Option<string> =>
+  Option.orElse(
+    Option.map(Option.liftPredicate(sourceRef, (ref) => /^q\d+$/.test(ref)), (id) => `${session}:${id}`),
+    () => Option.liftPredicate(sourceRef, (ref) => /^[A-Za-z0-9._-]+:q\d+$/.test(ref)),
+  )
+
+type Add = Extract<Command, { _tag: "add" }>
+type TurnRead = NonNullable<Reads["turn"]>
+
+/** An add of the owner's: one an owner-ask or owner-answer files. */
+const isOwnerAdd = (command: Command): command is Add => command._tag === "add" && OWNER_KINDS.includes(command.sourceKind)
+
+/** The owner's words as the host read them: where they are (his turn, or the question he answered) and their text. */
+export interface Words {
+  readonly ref: string
+  readonly text: string
+}
+
+/** An owner's add with his words in place of the call's: it cites them and quotes them (quoteOf); none keeps the add as the call made it. */
+export const withWords = (add: Add, words: Option.Option<Words>): Add =>
+  Option.match(words, { onNone: () => add, onSome: (each) => Command.cases.add.make({ ...add, sourceRef: each.ref, quote: Option.some(quoteOf(each.text)) }) })
+
+/**
+ * The why a drop of the owner's commitment `row` keeps: the call's, naming his turn that drops it. Refused with no such
+ * turn, or one not later than the turn the row cites (else than the row's making).
+ */
+export const dropOf = (why: string, row: Commitment, turn: Option.Option<Turn>, cited: Option.Option<Turn>): Result.Result<string, Printable> => {
+  if (Option.isNone(turn)) return Result.fail(printed`${TOOL}: ${printable(row.id)} is the owner's: dropping it cites his later turn that says so (ref, one of this session's user turns)`)
+  const since = Option.match(cited, { onNone: () => msOf(row.createdAt), onSome: (each) => each.at })
+  if (turn.value.at <= since) return Result.fail(printed`${TOOL}: the turn ref names is not later than ${printable(row.id)}'s own: a drop cites his later word`)
+  return Result.succeed(`${why} (his turn ${turn.value.ref})`)
+}
+
+const turnIn = (read: TurnRead, ref: Option.Option<string>): Effect.Effect<Option.Option<Turn>, Printable> => Effect.mapError(read(ref), (why) => printed`${TOOL}: ${why}`)
+
+/**
+ * The owner's words an add of his quotes, read here, never the call's: an owner-answer whose source_ref names a question
+ * quotes his answer to it; every other owner add quotes his turn (ref, else the newest).
+ */
+const wordsOf = (input: CommitmentsInput, add: Add, actor: Actor, reads: Reads, read: TurnRead): Effect.Effect<Words, Printable> =>
+  Option.match(Option.flatMap(Option.liftPredicate(add, (each) => each.sourceKind === "owner-answer"), (each) => questionRefOf(each.sourceRef, actor.id)), {
+    onSome: (question) =>
+      Effect.flatMap(Effect.mapError(reads.question(question), (why) => printed`${TOOL}: ${why}`), (seen) =>
+        Option.match(Option.flatMap(seen, (each) => each.answered), {
+          onNone: () => Effect.fail(printed`${TOOL}: the owner has not answered ${printable(question)}: an owner-answer quotes his answer`),
+          onSome: (answered) => Effect.succeed({ ref: question, text: answered.answer }),
+        }),
+      ),
+    onNone: () =>
+      Effect.flatMap(turnIn(read, Option.fromUndefinedOr(input.ref)), (turn) =>
+        Option.match(turn, {
+          onNone: () => Effect.fail(printed`${TOOL}: ref names no user turn of this session (or it has none); the value is not repeated`),
+          onSome: (each) => Effect.succeed({ ref: each.ref, text: each.text }),
+        }),
+      ),
+  })
+
+/** A drop of the owner's commitment where the host reads turns: the why naming his later turn, or why it is refused. */
+const ownerDropOf = (input: CommitmentsInput, row: Commitment, read: TurnRead) =>
+  Effect.gen(function* () {
+    const named = Option.fromUndefinedOr(input.ref)
+    const turn = yield* Option.match(named, { onNone: () => Effect.succeedNone, onSome: () => turnIn(read, named) })
+    const cited = yield* Effect.orElseSucceed(read(Option.some(row.sourceRef)), () => Option.none<Turn>())
+    return yield* Result.match(dropOf(input.why ?? "", row, turn, cited), { onFailure: (why) => Effect.fail(why), onSuccess: (why) => Effect.succeed(why) })
+  })
 
 /** Why a record call failed, in its words. */
 export const whyOf = (failed: RecordRefused | RecordFailed | string): Printable =>
@@ -787,7 +885,16 @@ export const answerOf = (input: CommitmentsInput, actor: Actor, now: number, rea
       const reason = yield* Result.match(reasonOfInput(COMMITMENTS, input, Option.some(actor.id)), { onFailure: (why) => Effect.fail(printable(why)), onSuccess: (each) => Effect.succeed(each) })
       const asked = yield* askedOf(reason, reads)
       const command: Command = yield* Match.value(action).pipe(
-        Match.when("decide", () => Effect.succeed(Command.cases.decide.make({ id, why: input.why ?? "", reason: dataOf(reason), asked }))),
+        Match.when("decide", () =>
+          Effect.gen(function* () {
+            const row = Option.filter(Option.fromUndefinedOr((yield* record.read).commitments.get(id)), isOwnerSourced)
+            const why = yield* Option.match(Option.zipWith(row, Option.fromUndefinedOr(reads.turn), (owned, read) => ({ owned, read })), {
+              onNone: () => Effect.succeed(input.why ?? ""),
+              onSome: ({ owned, read }) => ownerDropOf(input, owned, read),
+            })
+            return Command.cases.decide.make({ id, why, reason: dataOf(reason), asked })
+          }),
+        ),
         Match.orElse(() => Effect.map(observedReason(COMMITMENTS, reason, reads.checkout), (seen) => Command.cases.defer.make({ id, reason: seen.reason, observed: seen.observed, asked }))),
       )
       const done = yield* record.run(command, { actor, now })
@@ -801,7 +908,11 @@ export const answerOf = (input: CommitmentsInput, actor: Actor, now: number, rea
       const done = yield* record.run(command, { actor, now })
       return doneAnswer(command, done.events, done.snapshot)
     }
-    const command = yield* Result.match(commandOf(input, action), { onFailure: (why) => Effect.fail(printable(why)), onSuccess: (each) => Effect.succeed(each) })
+    const made = yield* Result.match(commandOf(input, action), { onFailure: (why) => Effect.fail(printable(why)), onSuccess: (each) => Effect.succeed(each) })
+    const command: Command = yield* Option.match(Option.zipWith(Option.liftPredicate(made, isOwnerAdd), Option.fromUndefinedOr(reads.turn), (add, read) => ({ add, read })), {
+      onNone: () => Effect.succeed(made),
+      onSome: ({ add, read }) => Effect.map(wordsOf(input, add, actor, reads, read), (words) => withWords(add, Option.some(words))),
+    })
     const done = yield* record.run(command, { actor, now })
     return doneAnswer(command, done.events, done.snapshot)
   }).pipe(Effect.mapError(displayFailure))
