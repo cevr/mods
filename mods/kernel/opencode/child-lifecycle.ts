@@ -1,9 +1,10 @@
 import type { Plugin } from "@opencode/plugin/effect"
 import { Array as Arr, DateTime, Effect, Match, Option, Order, Predicate, Ref, Result, Schema, Semaphore, Stream, type Types } from "effect"
-import { Diagnostic, Fact, Hold, Phase, Terminal, Undetermined, decide, evolve, executionActive, forIncarnation, initial, endsHold, needsPositions, present, Projection, workEvidence, type Cause, type Snapshot, type WorkEvidence } from "../child-lifecycle.ts"
+import { Diagnostic, Fact, Hold, Phase, Terminal, Undetermined, decide, evolve, executionActive, forIncarnation, initial, endsHold, markEndsHold, needsPositions, present, Projection, workEvidence, type Cause, type Snapshot, type WorkEvidence } from "../child-lifecycle.ts"
 import { RowFact } from "../child-row.ts"
 import { Observation } from "../child-lifecycle.ts"
 import { readMark, MarkRead } from "../../wake/latch.ts"
+import { HOLD_ENDED_KEY, holdEndedOf } from "@dotfiles/decider/child-hold"
 import { noteOf } from "@dotfiles/decider/child-note"
 import { CHILD_ROWS } from "./child-row.ts"
 import { lifecycleEventTypes } from "../lifecycle-event-types.ts"
@@ -83,7 +84,7 @@ const Known = new Set<string>(lifecycleEventTypes)
 const PublicPosition = Schema.Struct({
   ...Position, type: Schema.String,
   durable: Schema.Struct({ aggregateID: Schema.String, seq: Schema.Int, version: Schema.Int }),
-  data: Schema.Struct(Session),
+  data: Schema.Struct({ ...Session, metadata: Schema.optionalKey(Schema.Struct({ [HOLD_ENDED_KEY]: Schema.optionalKey(Schema.Json) })) }),
 })
 const readPosition = Schema.decodeUnknownOption(PublicPosition)
 const shellPayload = Schema.decodeUnknownOption(Schema.Struct({
@@ -452,6 +453,9 @@ export const make = Effect.fn("ChildLifecycle.make")(function* (ctx: Plugin.Cont
     const { child, parent } = prior.value
     // The host started a Step after one it held: the hold is over, and the rows say so (`record` announces it).
     if (type === "session.step.started" && endsHold(prior.value, durable.seq)) return yield* record(child, parent, Fact.cases.Stepped.make({ child, parent, seq: durable.seq }))
+    // The plugin that held the child's turn itself (an external agent) marked its hold over: no next Step comes.
+    const ended = Option.filter(holdEndedOf(data.metadata), () => type === "session.metadata.updated")
+    if (Option.exists(ended, (at) => markEndsHold(prior.value, durable.seq, at))) return yield* record(child, parent, Fact.cases.Stepped.make({ child, parent, seq: durable.seq }))
     if (!needsPositions(prior.value)) return
     const next = evolve(prior.value, Fact.cases.Position.make({ child, parent, seq: durable.seq }))
     if (next !== prior.value) yield* save(prior.value, next)

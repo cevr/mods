@@ -232,6 +232,39 @@ describe("a child's Step the host holds on the pool's word", () => {
     })),
   )
 
+  // An external agent's turn (an agy worker held on its logins' width) has no next Step: its plugin marks its hold over.
+  const external = (marks: ReadonlyArray<Readonly<Record<string, Schema.Json>>>) =>
+    Effect.gen(function* () {
+      const world = host()
+      world.sessions.set(ROOT, { id: ROOT, parentID: "", created: 1, busy: Option.none(), idle: Option.none() })
+      world.add("ses_held", ROOT, "running", 5)
+      const { fold, row } = yield* start(world)
+      yield* fold(event("evt_step", 2, "session.step.started", {}))
+      yield* fold(event("evt_hold", 3, "session.retry.scheduled", { attempt: 1, at: 9_000, error: { type: "route.deferred", message: WIDTH } }))
+      yield* Effect.forEach(marks, (metadata, n) => fold(event(`evt_meta_${n}`, 4 + n, "session.metadata.updated", { metadata })), { discard: true })
+      return (yield* row("ses_held")).phase
+    })
+  const WIDTH = "agy: 4 running here, as many as the logins admit now (main 4); this one starts when one ends or a login widens."
+
+  it.effect("an external agent's hold its plugin ends early, on the end that admits it, reads running on that mark", () =>
+    Effect.scoped(Effect.gen(function* () {
+      // The hold's note was seen at 43 (its until 9_000); a worker ended and the start was admitted at 44.
+      expect(yield* external([{ agy: true, childHoldEnded: 44 }])).toEqual(Phase.cases.Running.make({}))
+    })),
+  )
+
+  it.effect("an external agent's hold that ends at its until reads running on its plugin's mark", () =>
+    Effect.scoped(Effect.gen(function* () {
+      expect(yield* external([{ agy: true, childHoldEnded: 9_000 }])).toEqual(Phase.cases.Running.make({}))
+    })),
+  )
+
+  it.effect("a child still held stays held: another metadata change, or a mark of an earlier hold, ends nothing", () =>
+    Effect.scoped(Effect.gen(function* () {
+      expect(yield* external([{ agy: true, childNote: "agy: started unpaced" }, { agy: true, childHoldEnded: 30 }])).toEqual(Phase.cases.Held.make({ reason: WIDTH, until: 9_000 }))
+    })),
+  )
+
   it.effect("a retry of a failed request stays a retry, not a hold", () =>
     Effect.scoped(Effect.gen(function* () {
       const world = host()
