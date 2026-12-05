@@ -112,4 +112,22 @@ describe("a root's turn is never held by one tool call", () => {
     }),
     simulationBudget(60_000),
   )
+
+  simulationTest(
+    "law K4: an owner's prompt sent while a root's cell waits on a call gives the cell back at once: the model reads it within a second",
+    Effect.gen(function* () {
+      const world = World.make({ seed: 1, script })
+      yield* world.load(Plugins.wake(world), { directory: WORK, options: { backstop: "off" } })
+      yield* world.load(kernelWithSlowTool, { directory: WORK, options: { codeOnly: false } })
+      const session = yield* world.session(WORK)
+      yield* world.prompt(session, `Run slow ${SLOW_SECONDS}`)
+      // Well inside the hold: the prompt itself, not the hold, is what gives the cell back.
+      yield* world.advance(2 * SECOND)
+      const sent = world.now()
+      yield* world.prompt(session, "owner: stop that")
+      yield* world.until(() => world.asked().some((request) => request.sessionID === session && request.text.includes("owner: stop that")), 2 * SLOW_SECONDS * SECOND, 100)
+      expect(world.now() - sent).toBeLessThanOrEqual(SECOND)
+    }),
+    simulationBudget(60_000),
+  )
 })
