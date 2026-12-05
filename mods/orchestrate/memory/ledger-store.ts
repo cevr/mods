@@ -3,7 +3,7 @@
 // session's fields merged by rev, a unit opened once, planned, receipted, accepted only on a passing receipt of each
 // kind it requires at the head, and seen landed. A refused write is logged and dropped, as the process's is.
 import { Array as Arr, Clock, DateTime, Effect, Layer, Match, Option, Order, Ref, Schema } from "effect"
-import { ALREADY, callOf, type LedgerWrite, passes, Refusal, refusalLine, type SessionFields, type SessionRow, stepRootsIn, type UnitRow } from "../ledger-store.ts"
+import { ALREADY, callOf, commandOf, type LedgerWrite, passes, Refusal, refusalLine, type SessionFields, type SessionRow, stepRootsIn, type UnitRow } from "../ledger-store.ts"
 import { LedgerStore } from "../service.ts"
 
 type Field = Exclude<keyof SessionFields, "harness">
@@ -135,18 +135,21 @@ const apply = (state: State, write: LedgerWrite, now: string): Applied =>
         }),
       UnitLandedObserved: (landed): Applied =>
         withUnit(state, landed, (unit) => ({ ...unit, row: { ...unit.row, status: "landed", head: Option.some(landed.head), landed: Option.some(Option.getOrElse(landed.commit, () => landed.head)), updatedAt: now } })),
+      // Another command of the binary's: none of the rows this double reads, so only its command id is kept (`once`).
+      Call: (): Applied => state,
     }),
   )
 
 /** A write applied once by its command id: the same payload again is a no-op, another payload is refused. */
 const once = (state: State, write: LedgerWrite, now: string): Applied => {
   const payload = `${write._tag} ${encodeJson({ ...callOf(write).args, commandID: "" })}`
-  const seen = Option.fromUndefinedOr(state.commands.get(write.commandId))
+  const id = commandOf(write)
+  const seen = Option.fromUndefinedOr(state.commands.get(id))
   if (Option.contains(seen, payload)) return state
-  if (Option.isSome(seen)) return refused("CommandReused", { id: write.commandId })
+  if (Option.isSome(seen)) return refused("CommandReused", { id })
   const next = apply(state, write, now)
   if ("refused" in next) return next
-  return { ...next, commands: new Map(next.commands).set(write.commandId, payload) }
+  return { ...next, commands: new Map(next.commands).set(id, payload) }
 }
 
 /** A ledger's memory, to keep across a plugin's restarts as the host's one file is (`layerOn`). */
@@ -166,7 +169,7 @@ const storeOn = (state: Memory) => {
         return [Option.none(), next]
       })
       yield* Effect.forEach(Option.toArray(Option.filter(outcome, (refusal) => !ALREADY.includes(refusal._tag))), (refusal) =>
-        Effect.logWarning("orchestrate: the ledger refused a write").pipe(Effect.annotateLogs({ command: each.commandId, refusal: refusalLine(refusal) })),
+        Effect.logWarning("orchestrate: the ledger refused a write").pipe(Effect.annotateLogs({ command: commandOf(each), refusal: refusalLine(refusal) })),
       )
     }
   })
