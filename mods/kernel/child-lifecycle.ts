@@ -508,6 +508,14 @@ const heldNote = (state: Projection) =>
 /** Whether the host starting a Step at `seq` ends a hold the child's Step is under. */
 export const endsHold = (state: Projection, seq: number) => Option.exists(heldNote(state), (held) => seq > held.point.seq)
 
+/**
+ * Whether a plugin's mark that its hold of the child ended at `endedAt` (decider/child-hold.ts), seen at `seq`, ends the
+ * hold the child's Step is under: the mark comes after the hold's note, in order and in time (an older mark is an
+ * earlier hold's).
+ */
+export const markEndsHold = (state: Projection, seq: number, endedAt: number) =>
+  Option.exists(heldNote(state), (held) => seq > held.point.seq && endedAt >= held.point.at)
+
 /** A running child whose Step is held reads as held, with the hold's reason and end, witnessed by the note too. */
 const heldIn = (state: Projection, claimed: ReturnType<typeof claim>, applicable: boolean) =>
   Option.match(Option.filter(heldNote(state), () => applicable && claimed.phase._tag === "Running"), {
