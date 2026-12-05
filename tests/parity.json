@@ -77,7 +77,7 @@
       ]
     },
     "tests/pool-resets.test.ts": {
-      "simulated": "cmd/pool/pool-resets.sim.test.ts",
+      "simulated": "cmd/pool/pool-resets-refill.sim.test.ts",
       "tests": [
         {
           "name": "one spent week with two weekly resets about to expire spends one: the reading after it shows the week back, so the second is kept",

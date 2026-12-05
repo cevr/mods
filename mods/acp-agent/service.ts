@@ -167,6 +167,11 @@ export class Sessions extends Context.Service<
      * its handle), or clears it with none; whether it changed.
      */
     readonly note: (sessionID: string, note: Option.Option<string>) => Effect.Effect<boolean>
+    /**
+     * Marks that a hold of the worker's turn ended at `at` (decider/child-hold.ts): the host shows a held Step until its
+     * next one, and an external agent's turn has none, so the child's observation reads the hold as over on this mark.
+     */
+    readonly holdEnded: (sessionID: string, at: number) => Effect.Effect<void>
   }
 >()("@dotfiles/opencode-acp-agent/Sessions") {}
 

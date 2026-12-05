@@ -20,8 +20,26 @@ export const PHASES = ["new", "implement", "verify", "waiting", "stuck"] as cons
 export type Phase = (typeof PHASES)[number]
 /** The tools a binary must offer for the plugin to use it: schema 11's (`project-resolve` is new there). */
 export const NEEDED_TOOLS = ["session-report", "event-record", "unit-open", "unit-plan", "receipt-record", "unit-accept", "unit-landed-observed", "query", "project-resolve"] as const
-/** The schema the plugin reads and writes: an older store (a host not yet upgraded) or a newer one is unavailable, never guessed at. */
+/** The schema the plugin reads and writes. */
 export const SCHEMA = 11
+/**
+ * The newest schema the plugin takes: Ergo's schema changes are additive, so a store one schema on still holds every
+ * row and command the plugin uses, and a host whose binary moved first keeps its ledger until its plugins follow.
+ */
+export const SCHEMA_NEWEST = SCHEMA + 1
+
+/**
+ * Whether the plugin takes a store at `version`: none when it does, else why not, naming the store's schema and the
+ * range taken. An older store (a host not yet upgraded) or one further on is unavailable, never guessed at.
+ */
+export const schemaTaken = (version: number): Option.Option<string> => {
+  const why = (side: string) => Option.some(`the ledger's store is at schema ${version}, ${side} than this client takes (${SCHEMA} to ${SCHEMA_NEWEST})`)
+  return Match.value(version).pipe(
+    Match.when((at) => at < SCHEMA, () => why("older")),
+    Match.when((at) => at > SCHEMA_NEWEST, () => why("newer")),
+    Match.orElse(() => Option.none<string>()),
+  )
+}
 
 /** What a session report says; an absent field says nothing of it. */
 export const SessionFields = Schema.Struct({
@@ -55,6 +73,11 @@ export const LedgerWrite = Schema.TaggedUnion({
   ReceiptRecord: { commandId: Schema.String, ...UnitKey, kind: Schema.String, command: Schema.String, head: Schema.String, exitCode: Schema.Number, exitLines: Schema.String },
   UnitAccept: { commandId: Schema.String, ...UnitKey, head: Schema.String },
   UnitLandedObserved: { commandId: Schema.String, ...UnitKey, head: Schema.String, commit: Schema.Option(Schema.String) },
+  /**
+   * Any other command of the binary's, made as the checkout that wrote it (its `cwd`): `id` its command id, `args`
+   * the tool's arguments but the actor and the command id. Made in whatever project the binary resolves, or none.
+   */
+  Call: { id: Schema.String, tool: Schema.String, args: Schema.Record(Schema.String, Schema.Json) },
 })
 export type LedgerWrite = typeof LedgerWrite.Type
 
@@ -113,7 +136,16 @@ export interface ToolCall {
 }
 
 const some = <A extends Schema.Json>(name: string, value: Option.Option<A>): Readonly<Record<string, Schema.Json>> => Option.match(value, { onNone: () => ({}), onSome: (each) => ({ [name]: each }) })
-const base = (write: LedgerWrite) => ({ actor: ACTOR, commandID: write.commandId })
+/** A write's command id: the same id again is the same write. */
+export const commandOf: (write: LedgerWrite) => string = Match.type<LedgerWrite>().pipe(
+  Match.tag("Call", (write) => write.id),
+  Match.orElse((write) => write.commandId),
+)
+
+/** A generic command of the binary's (`Call`), its id the command id: `args` the tool's own arguments. */
+export const call = (id: string, tool: string, args: Readonly<Record<string, Schema.Json>>): LedgerWrite => LedgerWrite.cases.Call.make({ id, tool, args: { ...args } })
+
+const base = (write: LedgerWrite) => ({ actor: ACTOR, commandID: commandOf(write) })
 const unitArgs = (write: { readonly repo: string; readonly run: string; readonly unit: string }) => ({ repo: write.repo, run: write.run, id: write.unit })
 
 /** The binary's tool for a write, and its arguments. */
@@ -126,6 +158,7 @@ export const callOf: (write: LedgerWrite) => ToolCall = Match.type<LedgerWrite>(
     ReceiptRecord: (write): ToolCall => ({ tool: "receipt-record", args: { ...base(write), ...unitArgs(write), kind: write.kind, command: write.command, head: write.head, exitCode: write.exitCode, exitLines: write.exitLines } }),
     UnitAccept: (write): ToolCall => ({ tool: "unit-accept", args: { ...base(write), ...unitArgs(write), head: write.head } }),
     UnitLandedObserved: (write): ToolCall => ({ tool: "unit-landed-observed", args: { ...base(write), ...unitArgs(write), head: write.head, ...some("commit", write.commit) } }),
+    Call: (write): ToolCall => ({ tool: write.tool, args: { ...write.args, ...base(write) } }),
   }),
 )
 
@@ -171,6 +204,9 @@ export const REFUSALS = {
 
 /** Whether a refusal is a fault of the store or the host (`REFUSALS`): a kind the table does not name is the command's. */
 export const isFault = (refusal: Refusal): boolean => Object.entries(REFUSALS).some(([kind, does]) => kind === refusal._tag && does === "retry")
+
+/** A command the binary refused (its `refusal._tag` the kind): no retry changes it. */
+export class LedgerRefused extends Schema.TaggedError<LedgerRefused>()("LedgerRefused", { refusal: Refusal }) {}
 
 /** Refusals that say the write is already in: the same command or the same row again. */
 export const ALREADY = ["AlreadyExists", "CommandReused"]

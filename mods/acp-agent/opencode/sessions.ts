@@ -3,6 +3,7 @@
 // the plugin reads its folder and title, and marks it as agy's.
 import type { Plugin } from "@opencode/plugin/effect"
 import { Effect, Equal, Layer, Option, Schema } from "effect"
+import { HOLD_ENDED_KEY } from "@dotfiles/decider/child-hold"
 import { NOTE_KEY, noteOf } from "@dotfiles/decider/child-note"
 import { SessionFailed, Sessions } from "../service.ts"
 
@@ -32,4 +33,8 @@ export const layer = (ctx: Plugin.Context) =>
       yield* ctx.session.update({ sessionID: SessionID.make(sessionID), metadata: Option.match(note, { onNone: () => rest, onSome: (line) => ({ ...rest, [NOTE_KEY]: line }) }) })
       return true
     }, (effect) => effect.pipe(Effect.tapCause((cause) => Effect.logWarning("acp-agent: the worker's note did not reach its session", cause)), Effect.orElseSucceed(() => false))),
+    holdEnded: Effect.fn("AcpSessions.holdEnded")(function* (sessionID: string, at: number) {
+      const session = yield* ctx.session.get({ sessionID: SessionID.make(sessionID) })
+      yield* ctx.session.update({ sessionID: SessionID.make(sessionID), metadata: { ...session.metadata, [HOLD_ENDED_KEY]: at } })
+    }, (effect) => effect.pipe(Effect.tapCause((cause) => Effect.logWarning("acp-agent: the end of the worker's hold did not reach its session", cause)), Effect.ignore)),
   }))
