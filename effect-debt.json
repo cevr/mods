@@ -826,8 +826,6 @@
     "mods/status/memory/run-tables.ts": {"effect/noNullish":1,"effect/preferServiceOf":1},
     "mods/status/model.ts": {"effect/noConditionalEmptyObjectSpread":1,"effect/noNullish":1,"effect/noTernary":2,"effect/preferServiceOf":1},
     "mods/status/pane.ts": {"effect/noGlobals":1,"effect/noKnownValueWidening":4,"effect/noNullish":11,"effect/noTernary":25},
-    "mods/status/process/run-tables.test.ts": {"effect/noEffectRunInTests":1,"effect/noInlineProvide":1},
-    "mods/status/process/run-tables.ts": {"effect/noGlobals":1,"effect/noNewPromise":1,"effect/noNodeBuiltinImport":2,"effect/noNullish":1,"effect/noRuntimeTypeof":1,"effect/noTernary":3,"effect/noUnboundedConcurrency":1,"effect/noUnsafeDictionaryType":1,"effect/preferServiceOf":1},
     "mods/status/sidebar.ts": {"effect/noGlobals":1,"effect/noNullish":10,"effect/noTernary":12},
     "mods/status/tui/alerts.tsx": {"effect/noGlobals":3,"effect/noNullish":1},
     "mods/status/tui/pane.tsx": {"effect/noAsyncFunction":2,"effect/noGlobals":2,"effect/noNewPromise":1,"effect/noTernary":2,"effect/noUnknownParameters":1},
