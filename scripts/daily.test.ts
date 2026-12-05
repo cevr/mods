@@ -636,6 +636,7 @@ describe("the upstream merge", () => {
     expect(f.calls).toEqual([])
     expect(lines).toContain("  a.txt")
     expect(readFileSync(f.options().report, "utf8")).toContain("- a.txt")
+    expect(readFileSync(f.options().report, "utf8")).toContain("Prefer upstream (the mods repository's AGENTS.md, The fork): ")
     // No merge left half-done in the worktree, and the fork's own tree untouched.
     expect(existsSync(join(f.options().worktree, ".git"))).toBe(true)
     expect(Bun.spawnSync(["git", "-C", f.options().worktree, "rev-parse", "-q", "--verify", "MERGE_HEAD"], { env }).exitCode).not.toBe(0)
