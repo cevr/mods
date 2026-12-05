@@ -181,5 +181,5 @@ export const denied = (call: ToolCallId, tool: string, why: string, at: string, 
   callID: call.callID,
   tool,
   why,
-  ...(agent === undefined ? {} : { agent }),
+  ...Option.match(Option.fromUndefinedOr(agent), { onNone: () => ({}), onSome: (each) => ({ agent: each }) }),
 })

@@ -5,7 +5,7 @@
 // (agent, model, reason, the paces' answers, a hold and when it opens, the refused tool): one line of codes, no prompt.
 // Each start's decision is a start row too (`startRecordOf`, the binary's `start-record`): started, lowered, held with
 // why and until when, or denied with why; a later decision of the same start replaces its row.
-import { DateTime, Option } from "effect"
+import { Array as Arr, DateTime, Option } from "effect"
 import type { Admission, CallLine } from "./call-line.ts"
 import { described } from "./described.ts"
 import { eventRecord, type LedgerWrite, type SessionFields, sessionReport } from "./ledger-store.ts"
@@ -149,7 +149,33 @@ export interface StartRecord {
   readonly args: Readonly<Record<string, string>>
 }
 
-const optional = (name: string, value: string | undefined): Readonly<Record<string, string>> => (value === undefined ? {} : { [name]: value })
+const optional = (name: string, value: Option.Option<string>): Readonly<Record<string, string>> =>
+  Option.match(value, { onNone: () => ({}), onSome: (each) => ({ [name]: each }) })
+
+/** What a line decides of its start, each field only when the line says it. */
+interface Decision {
+  readonly outcome: StartOutcome
+  readonly agent: Option.Option<string>
+  readonly child: Option.Option<string>
+  readonly asked: Option.Option<string>
+  readonly model: Option.Option<string>
+  readonly why: Option.Option<string>
+  readonly until: Option.Option<string>
+}
+
+const decisionOf = (line: Exclude<CallLine, { readonly kind: "done" }>): Decision => {
+  switch (line.kind) {
+    case "call": {
+      const lowered = Option.fromUndefinedOr(line.lowered)
+      const outcome: StartOutcome = Option.match(lowered, { onNone: () => "started", onSome: () => "lowered" })
+      return { outcome, agent: Option.some(line.agent), child: Option.fromUndefinedOr(line.child), asked: Option.fromUndefinedOr(line.asked), model: Option.fromUndefinedOr(line.model), why: lowered, until: Option.none() }
+    }
+    case "latched":
+      return { outcome: "held", agent: Option.some(line.agent), child: Option.fromUndefinedOr(line.child), asked: Option.fromUndefinedOr(line.asked), model: Option.fromUndefinedOr(line.model), why: Option.some(line.why), until: Option.some(line.opens) }
+    case "denied":
+      return { outcome: "denied", agent: Option.fromUndefinedOr(line.agent), child: Option.none(), asked: Option.none(), model: Option.none(), why: Option.some(Option.getOrElse(Arr.head(line.why.split("\n")), () => "")), until: Option.none() }
+  }
+}
 
 /**
  * The start a line decides, as its row: none for an end, or for a refused call that is no start (no agent). A row is
@@ -158,26 +184,23 @@ const optional = (name: string, value: string | undefined): Readonly<Record<stri
  */
 export const startRecordOf = (line: CallLine): Option.Option<StartRecord> => {
   if (line.kind === "done") return Option.none()
-  const agent = line.agent
-  if (agent === undefined) return Option.none()
-  const child = line.kind === "denied" ? undefined : line.child
-  const outcome: StartOutcome = line.kind === "latched" ? "held" : line.kind === "denied" ? "denied" : line.lowered === undefined ? "started" : "lowered"
-  const why = line.kind === "latched" ? line.why : line.kind === "denied" ? (line.why.split("\n")[0] ?? "") : line.lowered
-  const key = child === undefined ? `${line.callID}@${line.at}` : `${line.callID}/${child}`
-  return Option.some({
-    id: `start:${line.sessionID}/${key}@${line.at}:${outcome}`,
-    tool: "start-record",
+  const decided = decisionOf(line)
+  const key = Option.match(decided.child, { onNone: () => `${line.callID}@${line.at}`, onSome: (child) => `${line.callID}/${child}` })
+  return Option.map(decided.agent, (agent) => ({
+    id: `start:${line.sessionID}/${key}@${line.at}:${decided.outcome}`,
+    tool: "start-record" as const,
     args: {
       callID: key,
       session: line.sessionID,
       agent,
-      outcome,
-      ...optional("child", child),
-      ...(line.kind === "denied" ? {} : { ...optional("asked", line.asked), ...optional("model", line.model) }),
-      ...optional("why", why),
-      ...optional("until", line.kind === "latched" ? line.opens : undefined),
+      outcome: decided.outcome,
+      ...optional("child", decided.child),
+      ...optional("asked", decided.asked),
+      ...optional("model", decided.model),
+      ...optional("why", decided.why),
+      ...optional("until", decided.until),
     },
-  })
+  }))
 }
 
 /** A role's hand-back on its session: its verdict, the round and unit it names, and its turn ended. */

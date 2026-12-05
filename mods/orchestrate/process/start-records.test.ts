@@ -3,7 +3,7 @@
 // replaces its row. Over the real binary on a scratch store, every call naming it (--store).
 import { describe, expect, test } from "bun:test"
 import * as BunServices from "@effect/platform-bun/BunServices"
-import { Effect, FileSystem, Layer, Option } from "effect"
+import { Context, Effect, FileSystem, Layer, Option } from "effect"
 import { platformTest } from "../../../sim-tui/effect-test.ts"
 import { hangGuard } from "../../../tests/hang-guard.ts"
 import { checkoutAt, LEDGER_BINARY, ledgerKnowsProjects, ledgerProject, ledgerQuery, projectRemote } from "../../../tests/ledger.ts"
@@ -16,6 +16,11 @@ import * as ProcessLedgerStore from "./ledger-store.ts"
 const real = ledgerKnowsProjects(LEDGER_BINARY)
 const OPENS = "2026-12-05T18:00:00.000Z"
 const config = (store: string) => ({ binary: LEDGER_BINARY, store: Option.some(store), retryMs: 300, callMs: 10_000, journal: Option.none<string>() })
+/** The call log over the binary's client at `checkout`, on the scratch `store`. */
+const logOn = (store: string, checkout: string) =>
+  LedgerCallLog.layer.pipe(
+    Layer.provideMerge(Layer.merge(ProcessLedgerStore.layer(config(store), checkout).pipe(Layer.provide(BunServices.layer)), Layer.succeed(LedgerPlace, LedgerPlace.of({ repo: "starts", host: "mac" })))),
+  )
 const routed = { sessionID: "root", from: "orchestrator", reason: "described", model: "anthropic/claude-opus" } as const
 
 const LINES: ReadonlyArray<CallLine> = [
@@ -41,21 +46,18 @@ describe.skipIf(!real)("a start's row on the host's ledger", () => {
       const failed = ledgerProject(store, "starts")
       if (Option.isSome(failed)) return yield* Effect.die(failed.value)
       const checkout = checkoutAt(`${dir}/starts`, projectRemote("starts"))
-      yield* Effect.gen(function* () {
-        const log = yield* CallLog
-        yield* Effect.forEach(LINES, log.append, { discard: true })
-        yield* (yield* LedgerStore).settled
-      }).pipe(
-        Effect.provide(LedgerCallLog.layer.pipe(Layer.provideMerge(Layer.merge(ProcessLedgerStore.layer(config(store), checkout).pipe(Layer.provide(BunServices.layer)), Layer.succeed(LedgerPlace, { repo: "starts", host: "mac" }))))),
-      )
+      const built = yield* Layer.build(logOn(store, checkout))
+      yield* Effect.forEach(LINES, Context.get(built, CallLog).append, { discard: true })
+      yield* Context.get(built, LedgerStore).settled
       const rows = ledgerQuery(dir, "SELECT call_id, agent, outcome, child, why, until FROM starts ORDER BY call_id").rows.map((row) =>
-        [0, 1, 2, 3, 4, 5].map((at) => Option.getOrNull(textAt(row, at))),
+        [0, 1, 2, 3, 4, 5].map((at) => textAt(row, at)),
       )
+      const some = (...cells: ReadonlyArray<string | 0>) => cells.map((cell) => Option.liftPredicate(cell, (each): each is string => each !== 0))
       expect(rows).toEqual([
-        ["c1/ses_a", "implementor", "started", "ses_a", null, null],
-        ["c2/ses_b", "verifier", "held", "ses_b", "the Sabbath rest", OPENS],
-        ["c3@2026-12-05T15:00:03.000Z", "worker", "lowered", null, "max", null],
-        ["c4@2026-12-05T15:00:04.000Z", "implementor", "denied", null, "the Sabbath rest", null],
+        some("c1/ses_a", "implementor", "started", "ses_a", 0, 0),
+        some("c2/ses_b", "verifier", "held", "ses_b", "the Sabbath rest", OPENS),
+        some("c3@2026-12-05T15:00:03.000Z", "worker", "lowered", 0, "max", 0),
+        some("c4@2026-12-05T15:00:04.000Z", "implementor", "denied", 0, "the Sabbath rest", 0),
       ])
     }),
     hangGuard("local-pair"),
