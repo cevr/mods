@@ -23,7 +23,7 @@ Every reason in the commitment record is data the plugin checks, never prose. A 
 
 - **Preconditions:** orchestrate loaded on a scratch record file; a root session and its child.
 - **States:** default (a reason taken), refused (no reason, a kind not shipped, a closed or missing dependency, a receipt not found, a worker's decide, a measured close), open (a deferral), error `n/a` (the simulated host reads no files: receipts and declarations are refused there and proved on real files by `cmd/orchestrate/record-cli.test.ts`), loading and empty `n/a`.
-- **World suites:** `cmd/orchestrate/commitments.sim.test.ts`, `cmd/orchestrate/record-model.sim.test.ts`, `cmd/orchestrate/canary.sim.test.ts`, `cmd/orchestrate/canary-follow-up.sim.test.ts`, `cmd/orchestrate/secrets.sim.test.ts`, `cmd/orchestrate/secrets-follow-up.sim.test.ts`
+- **World suites:** `cmd/orchestrate/commitments.sim.test.ts`, `cmd/orchestrate/commitments-callers.sim.test.ts`, `cmd/orchestrate/record-model.sim.test.ts`, `cmd/orchestrate/canary.sim.test.ts`, `cmd/orchestrate/canary-follow-up.sim.test.ts`, `cmd/orchestrate/secrets.sim.test.ts`, `cmd/orchestrate/secrets-follow-up.sim.test.ts`
 - **Code:** `mods/orchestrate/reasons.ts`, `mods/orchestrate/record.ts`, `mods/orchestrate/sqlite/`, `mods/orchestrate/commitments-tool.ts`, `cmd/orchestrate/record.ts`, `cmd/orchestrate/record-model.ts`, `cmd/orchestrate/record-subject.ts`
 
 1. **No reason.** The child calls `follow_up` with `{ "id": "spare", "title": "Retain status" }`. The answer is an error naming the reason it needs; nothing is filed.
