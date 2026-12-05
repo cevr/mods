@@ -6,7 +6,7 @@
 // the same but for the condition's own line (what the auth plugin adds is byte-identical across them); and no file
 // under the out folder holds the access or the refresh token after, by their digests. It needs OPENCODE_DEV.
 import { describe, expect } from "bun:test"
-import { Duration, Effect, FileSystem, Option, Path, Schema } from "effect"
+import { Duration, Effect, FileSystem, Option, Path, Predicate, Schema } from "effect"
 import { platformTest } from "../sim-tui/effect-test.ts"
 import { holding, rollOf } from "../scripts/text-eval/lend.ts"
 import { exec } from "../scripts/text-eval/run.ts"
@@ -93,7 +93,7 @@ describe.skipIf(Option.isNone(fork))("a lent login through the text eval's run (
       expect(messages.map((request) => request.account)).toEqual(messages.map(() => "alpha"))
       expect(fake.received.filter((request) => request.path.includes("oauth/token"))).toEqual([])
       // …as Claude Code sends it, through the auth plugin: its OAuth beta and its session header.
-      expect(messages.every((request) => request.betas.includes(OAUTH_BETA) && request.sessionHeader !== undefined)).toBe(true)
+      expect(messages.every((request) => request.betas.includes(OAUTH_BETA) && Predicate.isString(request.sessionHeader))).toBe(true)
 
       // What the auth plugin adds to the system text is the same in both conditions: they differ by their own line only.
       const records = yield* Effect.forEach(["A", "B"], (name) => Effect.flatMap(fs.readFileString(`${out}/runs/fix/${name}/1/record.json`), Schema.decodeUnknownEffect(Schema.fromJsonString(Record))))
