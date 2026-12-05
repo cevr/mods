@@ -1,6 +1,6 @@
 // @reads all
 // @reads-reason subprocess reads at mods/pool/antigravity/live.ts: spawn(["/usr/bin/security", "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"], {
-// Split with pool-reset-backed-pace-readings.sim.test.ts so each file keeps its CPU budget.
+// Split with pool-reset-backed-pace-readings.sim.test.ts and pool-reset-backed-pace-unchanged.sim.test.ts so each file keeps its CPU budget.
 import { Effect, Option } from "effect"
 import { claimEffect } from "../../tests/fake-anthropic.ts"
 import { boot, DAY, fable, fleet, fixture, HOUR, quota, readOf } from "./pool-reset-backed-pace.fixture.ts"

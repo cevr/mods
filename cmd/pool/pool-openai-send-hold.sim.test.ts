@@ -1,6 +1,6 @@
 // @reads all
 // @reads-reason subprocess reads at mods/pool/antigravity/live.ts: spawn(["/usr/bin/security", "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"], {
-// Split with pool-openai-send-hold-accounts.sim.test.ts so each file keeps its CPU budget (their shared setup: pool-openai-send-hold.fixture.ts).
+// Split with pool-openai-send-hold-accounts.sim.test.ts and pool-openai-send-hold-retries.sim.test.ts so each file keeps its CPU budget (their shared setup: pool-openai-send-hold.fixture.ts).
 import { Effect, Match, Option } from "effect"
 import { FIRST_USAGE_RETRY_MS, FIRST_USAGE_WAIT_MS } from "@dotfiles/opencode-pool/quota"
 import * as ChatGPT from "../../sim/chatgpt.ts"

@@ -6,7 +6,7 @@
 // woken the same way only when it orchestrates (a subagent of its own runs, is
 // pool-held or latched at the hold); a person's chat is never woken.
 // Deleted by the pool-hold-latch unit, whose host holds the Step.
-// Split with pool-hold-wake-roots.sim.test.ts so each file keeps its CPU budget (their shared setup: pool-hold-wake.fixture.ts).
+// Split with pool-hold-wake-roots.sim.test.ts, pool-hold-wake-running.sim.test.ts and pool-hold-wake-chats.sim.test.ts so each file keeps its CPU budget (their shared setup: pool-hold-wake.fixture.ts).
 import { Array as Arr, Effect, Option } from "effect"
 import * as Plugins from "../../sim/plugins.ts"
 import * as Provider from "../../sim/provider.ts"
