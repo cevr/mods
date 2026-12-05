@@ -918,3 +918,91 @@ describe("a session's frozen description", () => {
       }),
     ))
 })
+
+// ── kernel-never-stalls: every call of a root's cell is a live handle, and no await of one holds the cell past the hold ──
+
+/** The most one await of a tool call holds a root's cell: the owner's "about 10 seconds". */
+const HOLD_CAP_MS = 10_000
+/** What a root calls from a cell, by name: each is held to the hold whatever it is (an MCP tool included). */
+const ROOT_TOOLS = ["webfetch", "websearch", "read", "grep", "glob", "browse_open", "subagents", "job", "monitor", "message", "ask_user_async", "work", "rift", "pr", "image", "orchestrate", "linear_list_issues"]
+/** The answer when the kernel did not give the cell back in real time after the world's clock passed the hold. */
+const HELD = "held past the hold"
+/** `answering`, or `HELD` when it has not answered 4 s of real time from now (the test clock stands still meanwhile). */
+const withinRealTime = (answering: Fiber.Fiber<string, unknown>) =>
+  Fiber.join(answering).pipe(Effect.raceFirst(Effect.promise(() => Bun.sleep(4_000)).pipe(Effect.as(HELD))))
+
+describe("a root's cell and its tool calls (kernel-never-stalls)", () => {
+  test("law K1: a root's foreground shell, and a wait on one, never ask the shell tool for longer than the hold; a background start and an automation's command pass as written", () =>
+    scenario(
+      Effect.gen(function* () {
+        const seen: Array<{ readonly timeout?: number; readonly ms?: number; readonly background?: boolean; readonly action?: string }> = []
+        const runtime: Runtime = {
+          tools: [{ name: "shell", description: "Run a command", input: {} }],
+          call: (_name, input) =>
+            Effect.sync(() => {
+              seen.push(Schema.decodeUnknownSync(Schema.Struct({ timeout: Schema.optionalKey(Schema.Finite), ms: Schema.optionalKey(Schema.Finite), background: Schema.optionalKey(Schema.Boolean), action: Schema.optionalKey(Schema.String) }))(input))
+              // The shell tool's answer for a command still running at its limit: its handle, moved to the background.
+              return { output: { id: "sh_1", state: "running", runtimeMs: 0, output: "", next: 0, truncated: false, backgrounded: "limit" } }
+            }),
+        }
+        const { call } = yield* start()
+        const code = [
+          "const first = await tools.shell({ command: 'sleep 600' })",
+          "await tools.shell({ command: 'sleep 600', timeout: 600_000 })",
+          "await tools.shell({ command: 'sleep 600', timeout: 0 })",
+          "await tools.shell({ command: 'true', timeout: 2_000 })",
+          "await first.wait()",
+          "await first.wait(600_000)",
+          "await tools.shell({ command: 'sleep 600', background: true })",
+          "first.state",
+        ].join("; ")
+        expect(yield* call(code, { runtime })).toBe("running")
+        const limits = seen.map((input) => input.timeout ?? input.ms)
+        // No limit, a long one and "0: wait until it ends" are each the hold's; a shorter one is the cell's own.
+        for (const limit of [limits[0], limits[1], limits[2], limits[4], limits[5]]) {
+          expect(limit).toBeGreaterThan(0)
+          expect(limit).toBeLessThanOrEqual(HOLD_CAP_MS)
+        }
+        expect(limits[3]).toBe(2_000)
+        // A background start has no limit to clamp: one would kill it (the fork's shell tool).
+        expect(seen[6]).toEqual({ background: true })
+        // An automation's cell has no session to wake: its command runs as written.
+        seen.length = 0
+        yield* call("await tools.shell({ command: 'sleep 600' }); 1", { runtime, automation: true })
+        expect(seen[0]?.timeout).toBeUndefined()
+      }),
+    ), hangGuard("process-fixture"))
+
+  test("law K2: for every tool a root calls, an await of a call that never answers gives the cell back within the hold with its live handle, uncut, and the kernel is kept", () =>
+    scenario(
+      Effect.gen(function* () {
+        const reached = yield* Deferred.make<void>()
+        let started = 0
+        const runtime: Runtime = {
+          tools: ROOT_TOOLS.map((name) => ({ name, description: `${name}: never answers`, input: {} })),
+          call: () => Effect.suspend(() => (++started === ROOT_TOOLS.length ? Deferred.succeed(reached, undefined) : Effect.void)).pipe(Effect.andThen(Effect.never)),
+        }
+        const { call } = yield* start({}, { registry: yield* standInRegistry })
+        yield* call("const keep = () => 'closure kept'", { runtime })
+        const code = [
+          `const names = ${JSON.stringify(ROOT_TOOLS)}`,
+          "const settled = await Promise.allSettled(names.map((name) => tools[name]({})))",
+          "settled.map((each, index) => each.status === 'fulfilled' ? names[index] + ' answered' : [each.reason?.name, each.reason?.handle?.tool, each.reason?.handle?.state, /^h_/.test(String(each.reason?.handle?.id)), typeof each.reason?.handle?.wait, typeof each.reason?.handle?.stop].join(' ')).join('\\n')",
+        ].join("; ")
+        const answering = yield* Effect.forkChild(call(code, { runtime }))
+        yield* Deferred.await(reached)
+        yield* TestClock.adjust(HOLD_CAP_MS)
+        const answer = yield* withinRealTime(answering)
+        expect(answer).not.toBe(HELD)
+        expect(answer).not.toContain("[cut:")
+        for (const name of ROOT_TOOLS) expect(answer).toContain(`StillRunning ${name} running true function function`)
+        // Each is named in the answer whether or not the cell caught it, as a cut's calls are.
+        for (const name of ROOT_TOOLS) expect(answer).toMatch(new RegExp(`${name} → h_\\w+`))
+        // The kernel was not retired: a closure a snapshot cannot store is still there.
+        expect(yield* call("keep()", { runtime })).toBe("closure kept")
+        // The handle is the caller's choice: a call the cell does not await holds it for no time at all.
+        const chosen = yield* withinRealTime(yield* Effect.forkChild(call("const fetching = await tools.webfetch({}).handle; [fetching.state, typeof fetching.refresh].join(' ')", { runtime })))
+        expect(chosen).toBe("running function")
+      }).pipe(Effect.provide(TestClock.layer())),
+    ), hangGuard("process-fixture"))
+})
