@@ -32,7 +32,7 @@ export interface CallHandleData {
 }
 
 /** Calls a `tools.handles` action and resolves to its result. */
-export type CallHandles = (action: "wait" | "get" | "cancel", input: Json) => Promise<Json>
+export type CallHandles = (action: "wait" | "get" | "cancel" | "list", input: Json) => Promise<Json>
 
 /** The host's reply for a call still running past its hold: the handle it is kept as, and what it answered then. */
 export class HeldReply extends Error {
@@ -155,3 +155,43 @@ export const valueOf = (handle: CallHandle): Promise<Json> => {
   if (handle.state === "running") return Effect.runPromise(Effect.fail(new StillRunning(handle)))
   return Effect.runPromise(Effect.fail(new CallEnded(handle)))
 }
+
+/** What `tools.handles.handle(id)` throws for an id that names no handle of the session. */
+export class NoHandle extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = "TypeError"
+  }
+}
+
+/** The registry's list, as `tools.handles.list` answers it: each handle's id, kind, tool and start. */
+const Listed = Schema.Struct({
+  handles: Schema.Array(Schema.Struct({ id: Schema.String, kind: Schema.optionalKey(Schema.String), tool: Schema.optionalKey(Schema.String), startedAt: Schema.optionalKey(Schema.Finite) })),
+})
+const decodeListed = Schema.decodeUnknownOption(Listed)
+type ListedCall = (typeof Listed.Type)["handles"][number]
+
+/** A live handle of a listed one, read now: its tool, else its kind, else "call". */
+const readListed = (entry: ListedCall, handles: CallHandles): Promise<CallHandle> => {
+  const startedAt = Option.fromUndefinedOr(entry.startedAt)
+  const runtimeMs = Option.getOrElse(Option.map(startedAt, (at) => now() - at), () => 0)
+  const tool = Option.getOrElse(Option.orElse(Option.fromUndefinedOr(entry.tool), () => Option.fromUndefinedOr(entry.kind)), () => "call")
+  return liveCall({ id: entry.id, tool, state: "running", runtimeMs }, handles).refresh()
+}
+
+/** The handles the registry lists for the session, as it lists them. */
+const listed = (handles: CallHandles): Promise<ReadonlyArray<ListedCall>> =>
+  handles("list", {}).then((answer) => Option.match(decodeListed(answer), { onNone: () => [], onSome: (read) => read.handles }))
+
+/** `tools.handles.list()`'s calls: a live handle for each the registry lists, each read now. */
+export const listCalls = (handles: CallHandles): Promise<ReadonlyArray<CallHandle>> =>
+  listed(handles).then((entries) => Effect.runPromise(Effect.forEach(entries, (entry) => Effect.promise(() => readListed(entry, handles)))))
+
+/** `tools.handles.handle(id)` of a call: its live handle again, read now; an id the registry does not list throws. */
+export const callHandleOf = (id: string, handles: CallHandles): Promise<CallHandle> =>
+  listed(handles).then((entries) =>
+    Option.match(Option.fromUndefinedOr(entries.find((entry) => entry.id === id)), {
+      onNone: () => Effect.runPromise(Effect.fail(new NoHandle(`tools.handles.handle: no handle ${id} in this session; tools.handles.list() lists them`))),
+      onSome: (entry) => readListed(entry, handles),
+    }),
+  )

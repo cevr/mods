@@ -25,8 +25,8 @@ import { existsSync, readFileSync } from "node:fs"
 import path from "node:path"
 import { $ } from "bun"
 import * as BunServices from "@effect/platform-bun/BunServices"
-import { Effect, Option } from "effect"
-import { hostLocks, landLogs, scriptReceipt } from "../mods/work/process/landing.ts"
+import { Effect, Layer, Option } from "effect"
+import { hostLocks, ledgerLayer, scriptReceipt } from "../mods/work/process/landing.ts"
 import bunfig from "../bunfig.toml"
 import { landRuns, mergeLegs, ROOTS, type LegSpec, type Repo } from "./merge-check.ts"
 import * as Reach from "./reach.ts"
@@ -186,7 +186,7 @@ const mergeCheck = (base: string, runner: Runner) =>
 const fullGate = () =>
   Option.match(Option.fromUndefinedOr(ENV.RIFT_LAND_CHECK), {
     onSome: gate,
-    onNone: () => scriptReceipt(landLogs(ENV), ROOT, "round", "bun run gate", gate, (code) => code),
+    onNone: () => scriptReceipt(ROOT, "round", "bun run gate", gate, (code) => code, { callsLayer: ledgerLayer(ENV).pipe(Layer.provide(BunServices.layer)) }),
   })
 
 /** The word after `flag`, else the default. */

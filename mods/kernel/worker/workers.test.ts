@@ -8,7 +8,7 @@ import { describe, expect, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { Context, Deferred, Effect, Fiber, Layer, Predicate, Schema, type Scope } from "effect"
+import { Clock, Context, Deferred, Effect, Exit, Fiber, Layer, Option, Predicate, Schema, Scope } from "effect"
 import type { Json, Listing, Omission } from "../frame.ts"
 import { workersLaws } from "../laws.ts"
 import * as Operations from "../operations.ts"
@@ -324,6 +324,75 @@ const peak = (source: string, expected: number, wrap: (call: Cell["call"]) => Ce
     const display = yield* Fiber.join(fiber)
     return { display, atOnce, most: tool.most() }
   })
+
+/** A call that ignores interruption: it never ends, and no stop reaches it (kernel-never-stalls 1b, the probe's rows 3 and 4). */
+const stuck: Cell["call"] = () => Effect.uninterruptible(Effect.never)
+/** The grace of the laws below, short so their bounds read in ms; the slack is the process's own time. */
+const GRACE = 200
+const SLACK = 1_500
+
+/** How long `effect` took, in ms, run apart so a hang shows as none past `deadline` instead of holding the test. */
+const timed = (effect: Effect.Effect<unknown>, deadline = 5_000) =>
+  Effect.gen(function* () {
+    const began = yield* Clock.currentTimeMillis
+    const running = yield* Effect.forkDetach(effect)
+    const ended = yield* Fiber.await(running).pipe(Effect.timeoutOption(deadline))
+    const now = yield* Clock.currentTimeMillis
+    return Option.map(ended, () => now - began)
+  })
+
+describe("a call that ignores interruption (kernel-never-stalls row 5)", () => {
+  for (const atBound of ["interrupt", "detach"] as const)
+    test(`holds neither the worker's stop nor the plugin's close past the grace (${atBound})`, () =>
+      scenario(
+        Effect.gen(function* () {
+          const scope = yield* Scope.make()
+          const built = yield* Layer.buildWithScope(ProcessWorkers.layer({ timeoutMs: 5_000, waitMs: 300, graceMs: GRACE, atBound }), scope)
+          const workers = Context.get(built, Workers)
+          yield* workers.start(first, yield* Work)
+          const result = yield* workers.evaluate(first, cell("await tools.stuck({}); 'after'", [{ id: "stuck", description: "Never ends" }], stuck))
+          expect(Option.map(Option.fromUndefinedOr(result.cut), (cut) => cut.reason)).toEqual(Option.some("waiting"))
+          const stopped = yield* timed(workers.stop(first))
+          const closed = yield* timed(Scope.close(scope, Exit.void))
+          expect({ stopped: Option.exists(stopped, (ms) => ms <= GRACE + SLACK), closed: Option.exists(closed, (ms) => ms <= GRACE + SLACK) }).toEqual({ stopped: true, closed: true })
+        }),
+      ), hangGuard("process-fixture"))
+})
+
+describe("one shape across kinds (kernel-never-stalls row 6)", () => {
+  /** A host's `action` field, or "" for an input that names none. */
+  const actionOf = (input: Json) => {
+    if (Predicate.isObject(input) && Predicate.hasProperty(input, "action")) return String(input.action)
+    return ""
+  }
+  /** A host with one handle of each kind: a call the registry keeps, a shell and a subagent, each running. */
+  const host: Cell["call"] = (name, input) =>
+    Effect.sync((): Json => {
+      if (name === "handles.list") return { handles: [{ id: "h_1", kind: "call", state: "Open", tool: "webfetch", startedAt: 1 }] }
+      if (name === "handles.get") return { state: "open", kind: "call" }
+      if (name === "shell" && actionOf(input) === "list")
+        return { shells: [{ id: "sh_1", state: "running", runtimeMs: 5, size: 0, description: "Make", command: "make", started: 1, background: true }] }
+      if (name === "shell") return { id: "sh_1", state: "running", runtimeMs: 5, output: "", next: 0, truncated: false }
+      return { subagents: [{ sessionID: "ses_c", description: "probe", agent: "worker", state: "running", message: "", note: "" }] }
+    })
+  const offered = ["shell", "subagents", "handles.list", "handles.get", "handles.cancel", "handles.wait"].map((id) => ({ id, description: id }))
+  const read = "JSON.stringify(handles.map((h) => [h.id, h.state, typeof h.refresh, typeof h.stop, Object.keys(h).includes('stop')]))"
+  const each = (id: string) => [id, "running", "function", "function", false]
+  const parsed = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown))
+
+  test("tools.handles.list() gives a live handle of every kind, and tools.handles.handle(id) builds each again", () =>
+    scenario(
+      Effect.gen(function* () {
+        const workers = yield* started()
+        const run = (source: string) => workers.evaluate(first, cell(source, offered, host))
+        const listed = yield* run(`const handles = await tools.handles.list(); ${read}`)
+        expect(parsed(listed.display)).toEqual([each("h_1"), each("sh_1"), each("ses_c")])
+        const rebuilt = yield* run(`const handles = []; for (const id of ["h_1", "sh_1", "ses_c"]) handles.push(await tools.handles.handle(id)); ${read}`)
+        expect(parsed(rebuilt.display)).toEqual([each("h_1"), each("sh_1"), each("ses_c")])
+        expect((yield* run('await tools.handles.handle("h_nope")')).display).toBe("TypeError: tools.handles.handle: no handle h_nope in this session; tools.handles.list() lists them")
+      }),
+    ), hangGuard("process-fixture"))
+})
 
 describe("calls in parallel", () => {
   test("a call past the in-flight limit waits for a free slot: Promise.all over 100 calls resolves, 32 in flight and no more", () =>

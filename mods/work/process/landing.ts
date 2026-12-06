@@ -7,18 +7,39 @@
 // (`checkArgv`), no nice and no scope. A lock file is installed again with its package
 // manager (frozen first, then free, as a merged lock file may need) and
 // committed when the install rewrote it. `rift.regenerate` runs after every
-// batch's merges, and what it rewrote is committed. Receipts (`receipts`) are read and written here: a
-// checkout's in its Git dir, every one in the host's receipts folder beside the logs; `scriptReceipt` and
-// `scriptReceipts` give them to scripts outside Effect (scripts/gate.ts, post-land.ts, receipt.ts).
+// batch's merges, and what it rewrote is committed. Receipts (`receipts`) are read and written here via the
+// host's ledger (`LedgerCalls`: `run-receipt`, `query`, `project-resolve`), while raw check logs stay files
+// under `logs`; `scriptReceipt` and `scriptReceipts` give them to scripts outside Effect (scripts/gate.ts,
+// post-land.ts, receipt.ts).
 import { closeSync, constants, copyFileSync, existsSync, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, type Stats, writeFileSync } from "node:fs"
 import { availableParallelism, loadavg } from "node:os"
 import * as TuiDirs from "@dotfiles/decider/tui-dirs"
+import { LedgerCalls, type LedgerRefused } from "@dotfiles/opencode-orchestrate/ledger-calls"
+import { refusalLine } from "@dotfiles/opencode-orchestrate/ledger-store"
+import * as ProcessLedgerStore from "@dotfiles/opencode-orchestrate/process/ledger-store"
+import { type LedgerUnavailable } from "@dotfiles/opencode-orchestrate/service"
 import { basename, dirname, join } from "node:path"
-import { getegid, geteuid } from "node:process"
-import { Clock, Console, DateTime, Effect, Layer, Match, Option, Predicate, Random, Result, Schema } from "effect"
+import { getegid, geteuid, pid } from "node:process"
+import { Clock, Console, Context, DateTime, Effect, FileSystem, Layer, Match, Option, Path, Predicate, Random, Result, Schema, Scope } from "effect"
+import { ChildProcessSpawner } from "effect/process"
 import { type HostLoad, type LandConfig, type Merged, type PostLanded, type Ran, type Started, type Unit } from "../land.ts"
 import { receiptCommand } from "../owed.ts"
-import { type LandRecord, LandRecordJson, type Receipt, ReceiptJson, type Snapshot, standing as standingOf } from "../receipt.ts"
+import {
+  type LandRecord,
+  LandRecordJson,
+  ProjectKey,
+  QueryAnswer,
+  type Receipt,
+  RECEIPT_TOOLS,
+  receiptBatchId,
+  receiptBatches,
+  receiptRowsOf,
+  roundAtSql,
+  roundRecentSql,
+  runReceiptArgs,
+  type Snapshot,
+  standing as standingOf,
+} from "../receipt.ts"
 import { Landing, RiftFailed } from "../service.ts"
 import { commands, lines } from "./command.ts"
 import { exclusively, exclusivelySync, holding, type LockMode, oneGate } from "./flock.ts"
@@ -28,6 +49,8 @@ export interface Options {
   readonly logs: string
   /** Variables added to every command's environment (a test's scratch HOME). */
   readonly env?: Readonly<Record<string, string>>
+  /** An explicit ledger client (tests); absent, `LedgerCalls` is read from the Effect context. */
+  readonly ledger?: typeof LedgerCalls.Service
 }
 
 /** The wrapper a check runs in: the command as written, both streams into the log (`$2`) in the order they were written. */
@@ -146,8 +169,6 @@ const same = (left: string, right: string): boolean => {
   }
 }
 
-/** The receipt file a kind of run writes for `head` in the host's receipts folder. */
-const hostReceipt = (logs: string, receipt: Receipt): string => join(receiptsDir(logs), `${receipt.head}.${receipt.kind}.json`)
 const reviewInputLock = (logs: string): string => join(logs, "locks", "review-input.lock")
 /** A publisher without an existing lock directory shares this sibling lock with its other writers. */
 export const siblingReviewInputLock = (file: string): string => join(dirname(file), ".review-input.lock")
@@ -255,26 +276,98 @@ export const changeReviewInput = Effect.fn("ReviewInput.publish")(function* <A>(
 export const publishReviewInput = (operation: string, file: string, lock: string, access: ReviewInputAccess, text: string) =>
   changeReviewInput(operation, file, lock, access, () => ({ text, answer: Option.none() })).pipe(Effect.asVoid)
 
+const mapLedgerError = <A, R>(effect: Effect.Effect<A, LedgerRefused | LedgerUnavailable, R>): Effect.Effect<A, RiftFailed, R> =>
+  effect.pipe(
+    Effect.catchTags({
+      LedgerUnavailable: (error) => Effect.fail(new RiftFailed({ operation: "ledger", message: error.reason })),
+      LedgerRefused: (error) => Effect.fail(new RiftFailed({ operation: "ledger", message: refusalLine(error.refusal) })),
+    }),
+  )
+
 /**
- * Receipts on disk (receipt.ts), for the land and for a script that writes one (scripts/gate.ts,
- * scripts/post-land.ts): `snapshot` reads a checkout's head and the tree of its tracked files as they are on
- * disk (through a scratch copy of its index, so its own index is untouched); `write` keeps a receipt in the
- * host's receipts folder under `logs` by head and kind, and a `round` one in its checkout too (its Git dir's
- * `rift-receipt.json`), where `newest` reads it back.
+ * The host's ledger as work's receipts call it: the binary at `ORCHESTRATE_BIN` (else ~/.local/bin/orchestrate) on the
+ * store at `ORCHESTRATE_STORE` (else the host's one ledger), the process's one shared client, with NO journal: a
+ * receipt the ledger cannot take now is not kept anywhere (a land runs that check again), so the receipt path leaves
+ * nothing on disk while the ledger cannot answer.
  */
-export const receipts = (logs: string, env: Readonly<Record<string, string>> = {}) => {
-  const { run } = commands(env)
+export const ledgerLayer = (env: Readonly<NodeJS.ProcessEnv>) =>
+  Layer.effect(
+    LedgerCalls,
+    Effect.gen(function* () {
+      const binary = Option.getOrElse(Option.fromUndefinedOr(env["ORCHESTRATE_BIN"]), () => join(Option.getOrElse(Option.fromUndefinedOr(env["HOME"]), () => TuiDirs.dirs().home), ".local", "bin", "orchestrate"))
+      const shared = yield* ProcessLedgerStore.sharedClient({ binary, store: Option.fromUndefinedOr(env["ORCHESTRATE_STORE"]), journal: Option.none(), ...ProcessLedgerStore.DEFAULTS })
+      return ProcessLedgerStore.callsAt(shared, "/")
+    }),
+  )
+
+/** `ledgerLayer`'s client, when the context holds what a child process needs (a server, a script); else none. */
+const defaultLedgerCalls = (env: Readonly<Record<string, string>>) =>
+  Effect.gen(function* () {
+    const spawner = yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner)
+    const fs = yield* Effect.serviceOption(FileSystem.FileSystem)
+    const path = yield* Effect.serviceOption(Path.Path)
+    const scope = yield* Effect.serviceOption(Scope.Scope)
+    if (Option.isNone(spawner) || Option.isNone(fs) || Option.isNone(path) || Option.isNone(scope)) return Option.none<typeof LedgerCalls.Service>()
+    const context = yield* Layer.buildWithScope(ledgerLayer(env), scope.value).pipe(
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner.value),
+      Effect.provideService(FileSystem.FileSystem, fs.value),
+      Effect.provideService(Path.Path, path.value),
+    )
+    return Option.some(Context.get(context, LedgerCalls))
+  })
+
+/**
+ * Receipts on the host's ledger (receipt.ts), for the land and for a script that writes one (scripts/gate.ts,
+ * scripts/post-land.ts, scripts/receipt.ts): `snapshot` reads a checkout's head and the tree of its tracked
+ * files as they are on disk (through a scratch copy of its index of its own, so its own index is untouched and two
+ * sessions snapshotting one checkout never share one); `write` records one `run-receipt` per check through
+ * `LedgerCalls`; `newest` reads the newest round receipt batch back from the ledger's `receipts` table. The land's
+ * own reads and writes never depend on the ledger: `standing` is `Missing` (no receipt known) while it cannot
+ * answer (down, absent, refusing, the checkout in no project), and `record` says why a receipt was not written.
+ */
+export const receipts = (_logs: string, env: Readonly<Record<string, string>> = {}, ledger?: typeof LedgerCalls.Service) => {
+  const { spawn, run } = commands(env)
   const trimmed = (path: string, ...args: ReadonlyArray<string>) => run(["git", "-C", path, ...args], path).pipe(Effect.map((out) => out.trim()))
   const gitPath = (path: string, name: string) => trimmed(path, "rev-parse", "--path-format=absolute", "--git-path", name)
-  // --git-path with an absolute format follows a symlink at the leaf. Resolve only the Git directory.
-  const mirror = (path: string) => trimmed(path, "rev-parse", "--absolute-git-dir").pipe(Effect.map((dir) => join(dir, "rift-receipt.json")))
   const io = <A>(operation: string, step: () => A) => Effect.try({ try: step, catch: (cause) => new RiftFailed({ operation, message: String(cause) }) })
-  const encode = (receipt: Receipt) => Schema.encodeEffect(ReceiptJson)(receipt).pipe(Effect.mapError((error) => new RiftFailed({ operation: "receipt", message: error.message })))
+
+  /** The last `at` a receipt here was made with: each one later, so a receipt's command ids are its own. */
+  let lastAtMs = 0
+  /** Why the ledger could not answer, each reason said once by this kit (a land's, a script's): it goes on without receipts. */
+  const told = new Set<string>()
+  const sayOnce = (what: string, failure: RiftFailed) =>
+    Effect.suspend(() => {
+      const key = `${what}\u0000${failure.message}`
+      if (told.has(key)) return Effect.void
+      told.add(key)
+      return Effect.logWarning(`work: ${what}: ${failure.message}`)
+    })
+
+  const callsOf = Effect.fn("Receipts.calls")(function* () {
+    const found = yield* Option.match(Option.fromUndefinedOr(ledger), {
+      onNone: () => Effect.serviceOption(LedgerCalls),
+      onSome: (given) => Effect.succeed(Option.some(given)),
+    })
+    return yield* Option.match(found, {
+      onNone: () => Effect.fail(new RiftFailed({ operation: "ledger", message: "ledger is unavailable: no LedgerCalls service" })),
+      onSome: Effect.succeed,
+    })
+  })
+
+  const projectOf = Effect.fn("Receipts.projectOf")(function* (calls: typeof LedgerCalls.Service, path: string) {
+    yield* mapLedgerError(calls.needs(RECEIPT_TOOLS))
+    const raw = yield* mapLedgerError(calls.call("project-resolve", { cwd: path }))
+    return yield* Option.match(Schema.decodeUnknownOption(ProjectKey)(raw), {
+      onNone: () => Effect.fail(new RiftFailed({ operation: "project-resolve", message: `ledger returned no project key for ${path}` })),
+      onSome: Effect.succeed,
+    })
+  })
 
   const snapshot = Effect.fn("Receipts.snapshot")(function* (path: string) {
     const head = yield* trimmed(path, "rev-parse", "HEAD")
     const index = yield* gitPath(path, "index")
-    const scratch = `${index}.rift-receipt`
+    const nonce = yield* Random.nextIntBetween(0, 2 ** 31)
+    const scratch = `${index}.rift-receipt-${pid}-${nonce}`
     const tree = yield* Effect.acquireUseRelease(
       io("copy index", () => copyFileSync(index, scratch)),
       () =>
@@ -287,30 +380,85 @@ export const receipts = (logs: string, env: Readonly<Record<string, string>> = {
     return { head, tree } satisfies Snapshot
   })
 
+  /** Writes `receipt`, one `run-receipt` per check; fails when the ledger cannot take it. */
   const write = Effect.fn("Receipts.write")(function* (receipt: Receipt) {
-    const text = yield* encode(receipt)
-    const file = hostReceipt(logs, receipt)
-    const mirrorPath = yield* Effect.when(mirror(receipt.repo), Effect.succeed(receipt.kind === "round"))
-    // Reject an already-unsafe mirror before writing or taking the host receipt lock.
-    if (Option.isSome(mirrorPath)) yield* checkReviewInput("write receipt", mirrorPath.value)
-    yield* publishReviewInput("write receipt", file, reviewInputLock(logs), "owner-only", `${text}\n`)
-    if (Option.isNone(mirrorPath)) return file
-    const kept = mirrorPath.value
-    yield* publishReviewInput("write receipt", kept, join(dirname(kept), "rift-receipt.lock"), "owner-only", `${text}\n`)
-    return file
+    const calls = yield* callsOf()
+    const repoKey = yield* projectOf(calls, receipt.repo)
+    for (const [index, check] of receipt.checks.entries()) {
+      yield* mapLedgerError(calls.call("run-receipt", { ...runReceiptArgs(repoKey, receipt, check, index), cwd: receipt.repo }))
+    }
+    return receiptBatchId(receipt.head, receipt.kind, receipt.at)
+  })
+
+  /** Writes `receipt`, or says once why the ledger did not take it: its batch id, or why it is not recorded. */
+  const record = (receipt: Receipt): Effect.Effect<Result.Result<string, RiftFailed>> =>
+    Effect.result(write(receipt)).pipe(
+      Effect.tap((written) => Result.match(written, { onSuccess: () => Effect.void, onFailure: (failure) => sayOnce(`a ${receipt.kind} receipt was not recorded (nothing is kept; a land runs its check again)`, failure) })),
+    )
+
+  const queryBatches = Effect.fn("Receipts.query")(function* (calls: typeof LedgerCalls.Service, path: string, sql: string) {
+    const raw = yield* mapLedgerError(calls.call("query", { sql, limit: 50, cwd: path }))
+    const parsed = yield* Option.match(Schema.decodeUnknownOption(QueryAnswer)(raw), {
+      onNone: () => Effect.fail(new RiftFailed({ operation: "query", message: "ledger returned malformed receipt query answer" })),
+      onSome: Effect.succeed,
+    })
+    return receiptBatches(path, receiptRowsOf(parsed))
+  })
+
+  /**
+   * The newest round receipt for the checkout at `path` standing at `now`: the newest batch at its head and tree (a red
+   * newer than a green wins), else the newest at its head, else the newest at an ancestor (both read as Moved).
+   */
+  const newestAt = Effect.fn("Receipts.newestAt")(function* (path: string, now: Snapshot) {
+    const calls = yield* callsOf()
+    const repoKey = yield* projectOf(calls, path)
+    const exact = yield* queryBatches(calls, path, roundAtSql(repoKey, now))
+    if (exact.length > 0) return Option.some(exact[0]!)
+    const recent = yield* queryBatches(calls, path, roundRecentSql(repoKey))
+    const ancestors = new Map<string, boolean>()
+    for (const batch of recent) {
+      if (batch.head === now.head) return Option.some(batch)
+    }
+    for (const batch of recent) {
+      const seen = Option.fromUndefinedOr(ancestors.get(batch.head))
+      const isAnc = yield* Option.match(seen, {
+        onSome: Effect.succeed,
+        onNone: () =>
+          spawn(["git", "-C", path, "merge-base", "--is-ancestor", batch.head, "HEAD"], path).pipe(
+            Effect.map((ran) => ran.code === 0),
+            Effect.tap((ok) => Effect.sync(() => void ancestors.set(batch.head, ok))),
+          ),
+      })
+      if (isAnc) return Option.some(batch)
+    }
+    return Option.none<Receipt>()
   })
 
   const newest = Effect.fn("Receipts.newest")(function* (path: string) {
-    const kept = yield* mirror(path)
-    const text = yield* readReviewInput("read receipt", kept)
-    return Option.flatMap(text, Schema.decodeUnknownOption(ReceiptJson))
+    return yield* newestAt(path, yield* snapshot(path))
   })
 
-  /** A receipt of `kind` for `path` at `at`, its checks as they ran, ended now. */
-  const made = (path: string, at: Snapshot, kind: Receipt["kind"], checks: Receipt["checks"]) =>
-    Effect.map(DateTime.now, (now): Receipt => ({ repo: path, head: at.head, tree: at.tree, kind, checks, at: DateTime.formatIso(now) }))
+  /**
+   * Where the checkout at `path` stands against its newest round receipt. A ledger that cannot answer is no receipt
+   * known (`Missing`, said once): the land runs the round check again, as for a checkout that never had one.
+   */
+  const standing = Effect.fn("Receipts.standing")(function* (path: string) {
+    const now = yield* snapshot(path)
+    const newestNow = yield* newestAt(path, now).pipe(
+      Effect.catch((failure: RiftFailed) => sayOnce("the ledger did not answer for receipts, so none is known (the land runs the check)", failure).pipe(Effect.as(Option.none<Receipt>()))),
+    )
+    return standingOf(newestNow, now)
+  })
 
-  return { snapshot, write, newest, made }
+  /** A receipt of `kind` for `path` at `at`, its checks as they ran, ended now: at a later ms than any this kit made before. */
+  const made = Effect.fn("Receipts.made")(function* (path: string, at: Snapshot, kind: Receipt["kind"], checks: Receipt["checks"]) {
+    const now = yield* Clock.currentTimeMillis
+    const ms = Math.max(now, lastAtMs + 1)
+    lastAtMs = ms
+    return { repo: path, head: at.head, tree: at.tree, kind, checks, at: DateTime.formatIso(DateTime.makeUnsafe(ms)) } satisfies Receipt
+  })
+
+  return { snapshot, write, record, newest, standing, made }
 }
 
 /** A check run for a receipt: its command line as the receipt names it, its run, and the exit its answer means. */
@@ -321,17 +469,24 @@ export interface ReceiptStep<A, E, R> {
 }
 
 /**
- * Runs `steps` in turn for the checkout at `path` and writes their one receipt of `kind`, from where the
- * checkout stood before the first (its head and tracked files) and with each step's exit and seconds; answers
- * the steps' answers and the receipt's file in the host's receipts folder.
+ * Runs `steps` in turn for the checkout at `path` and records their one receipt of `kind`, from where the
+ * checkout stood before the first (its head and tracked files) and with each step's exit and duration;
+ * answers the steps' answers and the batch id in the ledger, or why the ledger did not take it. The steps run
+ * whatever the ledger does.
  */
-export const receiptedSteps = <A, E, R>(logs: string, path: string, kind: Receipt["kind"], steps: ReadonlyArray<ReceiptStep<A, E, R>>) =>
+export const receiptedSteps = <A, E, R>(
+  path: string,
+  kind: Receipt["kind"],
+  steps: ReadonlyArray<ReceiptStep<A, E, R>>,
+  env: Readonly<Record<string, string>> = {},
+  ledger?: typeof LedgerCalls.Service,
+) =>
   Effect.gen(function* () {
-    const kit = receipts(logs)
+    const kit = receipts("", env, ledger)
     const at = yield* kit.snapshot(path)
     const ran = yield* Effect.forEach(steps, timed)
-    const file = yield* Effect.flatMap(kit.made(path, at, kind, ran.map((each) => each.check)), kit.write)
-    return { answers: ran.map((each) => each.answer), checks: ran.map((each) => each.check), file }
+    const id = yield* Effect.flatMap(kit.made(path, at, kind, ran.map((each) => each.check)), kit.record)
+    return { answers: ran.map((each) => each.answer), checks: ran.map((each) => each.check), id: Result.mapError(id, (failure) => failure.message) }
   })
 
 /** A step run, its answer and its check as a receipt names it. */
@@ -340,23 +495,34 @@ const timed = <A, E, R>(step: ReceiptStep<A, E, R>) =>
     const from = yield* Clock.currentTimeMillis
     const answer = yield* step.run
     const to = yield* Clock.currentTimeMillis
-    return { answer, check: { command: step.command, code: step.code(answer), seconds: Math.round((to - from) / 1000) } }
+    const durationMs = Math.max(0, to - from)
+    return { answer, check: { command: step.command, code: step.code(answer), seconds: Math.round(durationMs / 1000), durationMs } }
   })
 
 /**
  * A script's receipt of `kind` for the checkout at `path`, outside Effect (scripts/receipt.ts): each step's
- * `exit` is its run to an exit code, run in turn, or the exit of a proof already made, not run here; answers
- * the checks as written and the receipt's file in the host's receipts folder.
+ * command run in turn, or the exit of a proof already made, not run here; answers the checks as written and
+ * the receipt batch id in the ledger, or why it is not recorded. `callsLayer`: the ledger (`ledgerLayer`).
  */
+export interface ScriptReceiptOptions {
+  readonly env?: Readonly<Record<string, string>>
+  readonly ledger?: typeof LedgerCalls.Service
+  readonly callsLayer?: Layer.Layer<LedgerCalls>
+}
+
+const withLedger = <A, E>(program: Effect.Effect<A, E, Scope.Scope>, options: ScriptReceiptOptions) =>
+  Effect.runPromise(
+    Effect.scoped(Option.match(Option.fromUndefinedOr(options.callsLayer), { onNone: () => program, onSome: (layer) => program.pipe(Effect.provide(layer)) })),
+  )
+
 export const scriptReceipts = (
-  logs: string,
   path: string,
   kind: Receipt["kind"],
   steps: ReadonlyArray<{ readonly command: string; readonly exit: number | (() => Promise<number>) }>,
-): Promise<{ readonly checks: Receipt["checks"]; readonly file: string }> =>
-  Effect.runPromise(
+  options: ScriptReceiptOptions = {},
+): Promise<{ readonly checks: Receipt["checks"]; readonly id: Result.Result<string, string> }> =>
+  withLedger(
     receiptedSteps(
-      logs,
       path,
       kind,
       steps.map((step) => ({
@@ -367,7 +533,10 @@ export const scriptReceipts = (
         ),
         code: (answer: number) => answer,
       })),
+      options.env,
+      options.ledger,
     ),
+    options,
   )
 
 /**
@@ -376,25 +545,44 @@ export const scriptReceipts = (
  * written from there with the exit `code` reads off its answer. The step runs even when the receipt cannot be
  * read or written, which is said on stderr; its answer stands.
  */
-export const scriptReceipt = <A>(logs: string, path: string, kind: Receipt["kind"], command: string, step: () => Promise<A>, code: (answer: A) => number): Promise<A> => {
-  const kit = receipts(logs)
-  const unwritten = (failure: RiftFailed) => Console.error(`${command}: its receipt was not written: ${failure.message}`)
-  return Effect.runPromise(
-    Effect.gen(function* () {
-      const at = yield* Effect.result(kit.snapshot(path))
-      const ran = yield* timed({ command, run: Effect.promise(step), code })
-      yield* Result.match(at, {
-        onFailure: unwritten,
-        onSuccess: (from) => Effect.flatMap(kit.made(path, from, kind, [ran.check]), kit.write).pipe(Effect.asVoid, Effect.catch(unwritten)),
-      })
-      return ran.answer
-    }),
-  )
+export const scriptReceipt = <A>(
+  path: string,
+  kind: Receipt["kind"],
+  command: string,
+  step: () => Promise<A>,
+  code: (answer: A) => number,
+  options: ScriptReceiptOptions = {},
+): Promise<A> => {
+  const kit = receipts("", options.env, options.ledger)
+  const unwritten = (why: string) => Console.error(`${command}: its receipt was not recorded (nothing is kept; a land runs its check again): ${why}`)
+  const program = Effect.gen(function* () {
+    const at = yield* Effect.result(kit.snapshot(path))
+    const ran = yield* timed({ command, run: Effect.promise(step), code })
+    yield* Result.match(at, {
+      onFailure: (failure) => unwritten(failure.message),
+      onSuccess: (from) =>
+        Effect.flatMap(kit.made(path, from, kind, [ran.check]), kit.write).pipe(
+          Effect.asVoid,
+          Effect.catch((failure: RiftFailed) => unwritten(failure.message)),
+        ),
+    })
+    return ran.answer
+  })
+  return withLedger(program, options)
 }
 
-export const layer = (options: Options) => {
-  const { spawn, run } = commands(options.env)
-  const kept = receipts(options.logs, options.env)
+export const layer = (options: Options): Layer.Layer<Landing> =>
+  Layer.effect(
+    Landing,
+    Effect.gen(function* () {
+      const env = Option.getOrElse(Option.fromUndefinedOr(options.env), () => ({}))
+      const fromContext = yield* Effect.serviceOption(LedgerCalls)
+      const resolved = yield* Option.match(Option.orElse(Option.fromUndefinedOr(options.ledger), () => fromContext), {
+        onSome: (given) => Effect.succeed(Option.some(given)),
+        onNone: () => defaultLedgerCalls(env),
+      })
+      const { spawn, run } = commands(options.env)
+      const kept = receipts(options.logs, options.env, Option.getOrUndefined(resolved))
   const git = (path: string, ...args: ReadonlyArray<string>) => run(["git", "-C", path, ...args], path)
   const trimmed = (path: string, ...args: ReadonlyArray<string>) => git(path, ...args).pipe(Effect.map((out) => out.trim()))
   /** A Git config value, or undefined when unset. */
@@ -535,17 +723,22 @@ export const layer = (options: Options) => {
   /** The check label (log name and locks) each kind of receipted run runs as. */
   const LABEL = { round: "focus", merge: "merge", accept: "accept" } as const
 
+  /**
+   * One check of `kind` run as `command` from where the checkout at `path` stands now, its receipt recorded from
+   * there. The check runs and its exit decides whatever the ledger does: a receipt the ledger cannot take is said
+   * once and not kept, so the next land runs that check again.
+   */
   const receipted = Effect.fn("Landing.receipted")(function* (path: string, kind: "round" | "merge" | "accept", command: string, env: Readonly<Record<string, string>>) {
     const at = yield* kept.snapshot(path)
+    const from = yield* Clock.currentTimeMillis
     const ran = yield* check(path, LABEL[kind], command, env)
-    const receipt = yield* kept.made(path, at, kind, [{ command: receiptCommand(command, env), code: ran.code, seconds: ran.seconds }])
-    yield* kept.write(receipt)
+    const to = yield* Clock.currentTimeMillis
+    const receipt = yield* kept.made(path, at, kind, [{ command: receiptCommand(command, env), code: ran.code, seconds: ran.seconds, durationMs: Math.max(0, to - from) }])
+    yield* kept.record(receipt)
     return { ran, receipt }
   })
 
-  const standing = Effect.fn("Landing.standing")(function* (path: string) {
-    return standingOf(yield* kept.newest(path), yield* kept.snapshot(path))
-  })
+  const standing = (path: string) => kept.standing(path)
 
   const changed = Effect.fn("Landing.changed")(function* (path: string, main: string) {
     const from = yield* trimmed(path, "merge-base", "HEAD", `origin/${main}`)
@@ -592,8 +785,6 @@ export const layer = (options: Options) => {
     yield* git(path, "fetch", "-q", "origin")
   })
 
-  return Layer.succeed(
-    Landing,
-    Landing.of({ config, ownChanges, start, merge, install, regenerate, check, postLand, hostLoad, push, pushBranch, sync, standing, changed, headOf, receipted, record }),
+      return Landing.of({ config, ownChanges, start, merge, install, regenerate, check, postLand, hostLoad, push, pushBranch, sync, standing, changed, headOf, receipted, record })
+    }),
   )
-}

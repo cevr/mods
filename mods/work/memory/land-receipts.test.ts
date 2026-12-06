@@ -290,6 +290,17 @@ describe("a land by receipts", () => {
     })
   })
 
+  test("when the ledger cannot answer, a Rift's held receipt is not read: its focused gate runs and decides, as with no receipt", () => {
+    const made = bench({ focus: "bun run gate --focused {paths}" })
+    receipted(made, X, "aaa111")
+    made.landing.ledgerDown = Option.some("ledger binary missing")
+    return landOnce(made, ["feat-x"], (answer) => {
+      expect(answer).toContain("feat/x: no receipt, so its focused gate ran in the land")
+      expect(made.landing.pushes).toBe(1)
+      expect(made.landing.steps.some((step) => step.startsWith(`focus ${X}`))).toBe(true)
+    })
+  })
+
   test("the accept check's Rift is no Rift to land", () => {
     const made = bench()
     made.rifts.rifts.set(ACCEPT, MemoryRifts.clean(ACCEPT, "land-accept"))

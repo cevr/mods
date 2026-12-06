@@ -44,6 +44,8 @@ export interface World {
   load: HostLoad | undefined
   /** Every load reading taken, with its time on the Effect clock. */
   readonly readings: Array<{ readonly at: number; readonly load: HostLoad }>
+  /** Why the ledger cannot answer, when it cannot: no receipt is read (standing is Missing) and none is recorded. */
+  ledgerDown: Option.Option<string>
   /** What Git says when the push fails. */
   pushFails: string | undefined
   /** The pushed commit's hash for each push, counted from 1; at first, `abc1234` for every one. */
@@ -116,6 +118,7 @@ export const world = (configs: Readonly<Record<string, LandConfig>> = {}): World
   acceptRuns: [],
   load: undefined,
   readings: [],
+  ledgerDown: Option.none(),
   pushFails: undefined,
   headOf: () => "abc1234",
   pushes: 0,
@@ -186,6 +189,8 @@ export const layer = (state: World) =>
       standing: (path) =>
         Effect.sync(() => {
           state.steps.push(`standing ${path}`)
+          // A ledger that cannot answer is no receipt known: the land runs the check again.
+          if (Option.isSome(state.ledgerDown)) return Standing.Missing()
           return Option.getOrElse(Option.fromUndefinedOr(state.standings.get(path)), () => Standing.Missing())
         }),
       changed: (path) => Effect.succeed([`${path}/changed.ts`]),
@@ -202,7 +207,8 @@ export const layer = (state: World) =>
           ))
           const scripted = Option.getOrElse(Option.fromUndefinedOr(state.checks.get(`${path} ${label}`)), () => ({ code: 0, output: "1 pass\n" }))
           const receipt = { ...receiptOf(path, headIn(state, path), kind), checks: [{ command: receiptCommand(command, env), code: scripted.code, seconds: 3 }] }
-          if (kind === "round") state.standings.set(path, standing(Option.some(receipt), { head: receipt.head, tree: receipt.tree }))
+          // A ledger that cannot answer records nothing: the check ran, its exit stands, no receipt is kept.
+          if (kind === "round" && Option.isNone(state.ledgerDown)) state.standings.set(path, standing(Option.some(receipt), { head: receipt.head, tree: receipt.tree }))
           return { ran: { ...scripted, seconds: 3, log: `/logs/${label}.log` }, receipt }
         }).pipe(Effect.tap(() => state.checkHold[HOLD[kind]])),
       record: (landed) =>

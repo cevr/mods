@@ -16,7 +16,8 @@ import { Workers, type Cell } from "../service.ts"
 import { KernelSessionId } from "../session.ts"
 import { CallFailed } from "../tools.ts"
 import * as ProcessWorkers from "./workers.ts"
-import { runSubagent } from "./subagent-handle.ts"
+import { makeSubagentHandle, runSubagent } from "./subagent-handle.ts"
+import { handleLaws } from "./handle-laws.ts"
 
 const scratch = Effect.acquireRelease(
   Effect.sync(() => mkdtempSync(join(tmpdir(), "kernel-subagent-"))),
@@ -171,7 +172,7 @@ describe("a cell's subagent handle", () => {
 
           // Data only: the methods are not enumerable.
           expect(yield* run('const h = await tools.subagent({ agent: "worker", description: "probe", prompt: "go" }); Object.keys(h).join()')).toBe(
-            "sessionID,description,agent,state,message,note",
+            "id,sessionID,description,agent,state,message,note",
           )
           expect(yield* run("[h.sessionID, h.description, h.agent, h.state, h.message, h.note]")).toBe('[ "ses_c", "probe", "worker", "running", "", "" ]')
           expect(yield* run("(await h.refresh()) === h && [h.state, h.note]")).toBe('[ "running", "" ]')
@@ -238,10 +239,19 @@ describe("a cell's subagent handle", () => {
           expect(yield* run("await v.read(); [v.state, v.note, v.model]")).toBe('[ "running", "", "openai/gpt-6.1-sol#medium" ]')
 
           expect(yield* run('const p = await tools.subagent({ agent: "worker", description: "probe", prompt: "go" }); Object.keys(p).join()')).toBe(
-            "sessionID,description,agent,state,message,note",
+            "id,sessionID,description,agent,state,message,note",
           )
           expect(yield* run("p.note")).toBe("")
         }),
       ).pipe(Effect.provide(ProcessWorkers.layer({ timeoutMs: 5_000 }))),
     ))
 })
+
+handleLaws("subagent", () => {
+  const inputs: Array<Json> = []
+  const call = (_tool: string, input: Json) => {
+    inputs.push(input)
+    return Effect.runPromise(Effect.succeed<Json>({ subagents: [view("running", "", "")] }))
+  }
+  return { handle: makeSubagentHandle({ sessionID: "ses_c", description: "probe", agent: "worker", state: "running", message: "", note: "" }, call), asked: () => inputs.length }
+}, false)

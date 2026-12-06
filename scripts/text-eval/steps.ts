@@ -1,7 +1,7 @@
 // The four steps over files, each one a caller can run alone: `run` writes a folder per replicate under
 // `<out>/runs`; `audit` reads those and writes `audit.json` beside each; `blind` writes the judge's packets and,
 // elsewhere, the key; `report` reads the key, the frozen scores and the audits.
-import { Array as Arr, Console, Data, Effect, FileSystem, Match, Option, Order, Path, Result, Schema } from "effect"
+import { Array as Arr, Console, Data, Effect, FileSystem, Match, Option, Order, Path, Predicate, Result, Schema } from "effect"
 import { audit, auditTable, parseInventory, voidedBy } from "./audit.ts"
 import { blind, type Replicate } from "./blind.ts"
 import { report, reportLines } from "./report.ts"
@@ -63,6 +63,13 @@ export const leaseRefusal = (input: Input, lent: boolean, out: string, scratchRo
     ].find(([refused]) => refused)?.[1],
   )
 
+/** The input's plugins given as a path (absolute or relative) that is not on this host. */
+export const missingPlugins = Effect.fn("textEval.missingPlugins")(function* (input: Input) {
+  const fs = yield* FileSystem.FileSystem
+  const paths = input.plugins.map((entry) => Match.value(entry).pipe(Match.when(Predicate.isString, (path) => path), Match.orElse((object) => object.package))).filter((path) => path.startsWith("/") || path.startsWith("."))
+  return yield* Effect.filter(paths, (path) => Effect.map(fs.exists(path).pipe(Effect.orElseSucceed(() => false)), (there) => !there))
+})
+
 /**
  * Runs every replicate the input names (or those `only` names: `task`, `task/condition`, `task/condition/n`) that has no
  * record yet. A real provider needs a lent login (lend.ts); with one, the run gives it back when it ends, however it ends
@@ -72,6 +79,8 @@ export const runStep = Effect.fn("textEval.runStep")(function* (inputFile: strin
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
   const input = yield* readAs("run", inputFile, Input)
+  const missing = yield* missingPlugins(input)
+  yield* Effect.when(Effect.fail(new StepFailed({ step: "run", message: `the input loads plugins that are not there (every replicate would run another set): ${missing.join(", ")}` })), Effect.succeed(missing.length > 0))
   yield* fs.makeDirectory(input.out, { recursive: true })
   const out = yield* fs.realPath(input.out).pipe(Effect.mapError(() => new StepFailed({ step: "run", message: `cannot open ${input.out}` })))
   const scratchRoot = path.resolve(Option.getOrElse(scratch, () => `${out}/scratch`))

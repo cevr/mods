@@ -443,7 +443,7 @@ export const make = (externals: (ctx: Plugin.Context, options: Options) => Layer
           list: (input) =>
             Schema.decodeUnknownEffect(Handles.SessionAsk)(input).pipe(
               Effect.flatMap(({ sessionID }) => registry.list(sessionID)),
-              Effect.map((listed) => ({ handles: listed.map(({ id, kind, phase, tool }) => ({ id, kind, state: phase._tag, tool })) })),
+              Effect.map((listed) => ({ handles: listed.map(({ id, kind, phase, tool, startedAt }) => ({ id, kind, state: phase._tag, tool, startedAt })) })),
               Effect.orElseSucceed(() => ({ handles: [] })),
             ),
           cancel: (input) =>

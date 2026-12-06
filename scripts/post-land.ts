@@ -20,11 +20,12 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { homedir, hostname, tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
-import { Array as Arr, Effect, Option } from "effect"
+import * as BunServices from "@effect/platform-bun/BunServices"
+import { Array as Arr, Effect, Layer, Option } from "effect"
 import { decodeDeepReport, type DeepReport } from "./accept-ledger.ts"
 import { upstreamFile } from "../mods/prime/update.ts"
 import { exclusively, exclusivelySync } from "../mods/work/process/flock.ts"
-import { landLogs, scriptReceipt } from "../mods/work/process/landing.ts"
+import { ledgerLayer, scriptReceipt } from "../mods/work/process/landing.ts"
 import { type Fork, readyFork } from "./fork.ts"
 import { type ForkWork, droppable, forkWork, forkLinks, forkWorkText, ghLookup } from "./fork-work.ts"
 import { BRANCH, forkChecks, mergeUpstream, type Outcome, ownsFork, PREFER_UPSTREAM_RULE, syncFork, UPSTREAM_BRANCH, UPSTREAM_REMOTE, upstreamReading, withUpstreamLock } from "./upstream.ts"
@@ -247,8 +248,7 @@ if (import.meta.main) {
   const acceptLock = exclusively(env.RIFT_LAND_ACCEPT_LOCK || "")
   const log = console.log
   const checkout = () => run(["git", "rev-parse", "HEAD"]).stdout.toString().trim()
-  // Each deep run's receipt, for the next batch's verifier: in the land's receipts folder, else this host's.
-  const logs = env.RIFT_LAND_LOGS || landLogs(env)
+  // Each deep run's receipt, for the next batch's verifier: in the host's ledger.
   const done = await reportOf({
     // The deep run takes the machine's accept lock itself and yields it to a land's run; it never holds the
     // land's accept flock (RIFT_LAND_ACCEPT_LOCK), which a land's check takes before its own run starts.
@@ -267,7 +267,8 @@ if (import.meta.main) {
         })
       // Red when it wrote no outcome, as the deep block reads it.
       const code = Option.match({ onNone: () => 1, onSome: (report: DeepReport) => Math.min(1, report.files.filter((file) => file.status === "failed").length) })
-      return scriptReceipt(logs, opencode, "deep", `bun ${argv.join(" ")}`, deepRun, code).then((read) => ({
+      const callsLayer = ledgerLayer(env).pipe(Layer.provide(BunServices.layer))
+      return scriptReceipt(opencode, "deep", `bun ${argv.join(" ")}`, deepRun, code, { callsLayer }).then((read) => ({
         report: read,
         log: join(env.ACCEPT_LOGS || join(home, ".cache/opencode-accept/logs"), checkout().slice(0, 12)),
       }))
