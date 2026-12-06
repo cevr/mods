@@ -28,6 +28,8 @@ export interface Knobs {
    * for the plugins' schema (`old`: `ORCHESTRATE_OLD_BIN`, a schema 9 one).
    */
   readonly ledger?: "present" | "missing" | "old"
+  /** The orchestrate plugin's `checkpoint` option, how each agent's compaction makes its checkpoint: absent, the plugin's default (the model's summary). */
+  readonly checkpoint?: Readonly<Record<string, "summary" | "derived">>
   /** The journal of the ledger's kept writes (`ledgerJournal`): absent, the plugins' default beside the scratch store. */
   readonly ledgerJournal?: string
   /** How soon the ledger's plugins try a ledger that failed again (`ledgerRetryMs`): absent, the shipped 30 s. */
@@ -212,7 +214,7 @@ const overrides = (name: string, places: Places, knobs: Knobs, tree: string, bun
     Match.when("leaf", () => ({ leaf: `${tree}/opencode/scenarios/fake-leaf-notes.sh`, bun, launcher: `${tree}/opencode/cmd/leaf/open.ts`, intervalMs: 500 })),
     // The ledger's plugins write and read a scratch store, never the host's: the binary's own, or none with `missing`.
     // The index trigger (mods/orchestrate/retention-index.ts `TRIGGER`): a scenario writes the entry it needs (kit.ts `publishIndex`).
-    Match.when("orchestrate", () => ({ ...ledgerOf(places, knobs), indexTrigger: true })),
+    Match.when("orchestrate", () => ({ ...ledgerOf(places, knobs), indexTrigger: true, ...Option.match(Option.fromUndefinedOr(knobs.checkpoint), { onNone: () => ({}), onSome: (checkpoint) => ({ checkpoint: { ...checkpoint } }) }) })),
     Match.when("status", () => ledgerOf(places, knobs)),
     Match.when("memory", () =>
       Option.match(Option.fromUndefinedOr(knobs.retention), {
