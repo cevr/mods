@@ -11,12 +11,12 @@ import * as MemoryRifts from "@dotfiles/opencode-work/memory/rifts"
 import { workspaceName } from "@dotfiles/opencode-work/rift"
 import { Array as Arr, Effect, Option } from "effect"
 import { simulationRunner } from "../../sim/seed.ts"
-import { boot, HAND_BACK, RUN_DIR, type Run, requestHeadFor, verifyAndAccept, WORK } from "./orch-tools-world.ts"
+import { boot, HAND_BACK, putDoc, type Run, requestHeadFor, verifyAndAccept, WORK } from "./orch-tools-world.ts"
+import { requestName } from "@dotfiles/opencode-orchestrate/run-docs"
 
 const { seeded } = simulationRunner("cmd/orchestrate/lanes.sim.test.ts")
 
 const ORCHESTRATE = "orchestrate"
-const READY = "/nonexistent/loop-probe-x/request.md"
 
 /** The Rift a lane of `unit` makes on the Mac, in the run's warm source. */
 const pathOf = (unit: string) => `/scratch/.work/work/${unit}`
@@ -29,8 +29,8 @@ const detachedAt = (path: string, head: string) => ({ ...MemoryRifts.clean(path,
 
 /** An implementor's start in `root` that hands back ready, waited out until its log reads ready in its round. */
 const implement = Effect.fn("Lanes.implement")(function* (run: Run, root: string, unit: string, round: number, description: string) {
-  run.files.set(`${RUN_DIR}/${unit}/round-${round}-request.md`, { text: `Head: ${requestHeadFor(unit, round)}\n`, at: run.world.now() })
-  const answer = yield* run.probe(root, "subagent", { agent: "implementor", description, prompt: `${HAND_BACK} implementor ${unit} r${round}: ready ${READY}`, background: true })
+  putDoc(run, unit, requestName(round), `Head: ${requestHeadFor(unit, round)}\n`)
+  const answer = yield* run.probe(root, "subagent", { agent: "implementor", description, prompt: `${HAND_BACK} implementor ${unit} r${round}: ready ${requestName(round)}`, background: true })
   yield* run.world.until(run.settled, 60_000)
   yield* run.world.until(() => Option.exists(Option.fromUndefinedOr(run.logs.get(unit)), (log) => log.state === "verify" && log.round === round), 30_000)
   return answer

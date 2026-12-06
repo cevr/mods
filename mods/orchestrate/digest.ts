@@ -6,7 +6,7 @@ import { Array as Arr, Option } from "effect"
 import { DigestEvent, digestLineOf, VERSION } from "@dotfiles/opencode-digest/event"
 import { findingsRowsOf, type Lane } from "./tools.ts"
 import { stepOf } from "./step.ts"
-import { handBackOf } from "./unit-log.ts"
+import { handBackOf } from "./unit-moves.ts"
 
 /** Where a run is: its host, its repository's name and, when the run tables know it, its run dir. */
 export interface Place {

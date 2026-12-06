@@ -2,11 +2,12 @@ import { Effect, Layer, Option } from "effect"
 import { FleetOutcome } from "../fleet.ts"
 import { Fleet } from "../service.ts"
 
-/** One record the plugin asked for: the verifier's report, when named, and the batch. */
+/** One record the plugin asked for: the verifier's report, when named, the batch, and its brief when the ledger holds it. */
 export interface Asked {
   readonly report: string
   readonly batch: string
   readonly dotfiles?: string
+  readonly text?: string
 }
 
 /**
@@ -25,10 +26,12 @@ export const layer = (
       record: (input) =>
         Effect.sync(() => {
           const dotfiles = Option.flatten(Option.fromUndefinedOr(input.dotfiles))
-          const each: Asked = Option.match(dotfiles, {
-            onNone: () => ({ report: Option.getOrElse(input.report, () => ""), batch: input.batch }),
-            onSome: (sha) => ({ report: Option.getOrElse(input.report, () => ""), batch: input.batch, dotfiles: sha }),
-          })
+          const each: Asked = {
+            report: Option.getOrElse(input.report, () => ""),
+            batch: input.batch,
+            ...Option.match(dotfiles, { onNone: () => ({}), onSome: (sha) => ({ dotfiles: sha }) }),
+            ...Option.match(Option.flatten(Option.fromUndefinedOr(input.text)), { onNone: () => ({}), onSome: (text) => ({ text }) }),
+          }
           asked.push(each)
           return outcome(each)
         }),

@@ -1,8 +1,8 @@
 // @reads all
 // @reads-reason subprocess reads at mods/pool/antigravity/live.ts: spawn(["/usr/bin/security", "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"], {
 // The `orchestrate` tool on the simulated host (orch-tools-world.ts): the real orchestrate, rift and status plugins
-// on their memory layers, at 20 seeds. The plugin keeps no state of a run: every answer is read from the units' logs
-// (the status script's tables) and the Rift list at the call.
+// on their memory layers, at 20 seeds. The plugin keeps no state of a run: every answer is read from the units on the
+// ledger (the status script's tables) and the Rift list at the call.
 //
 // - A1, model-based, is in orch-tools-model.sim.test.ts, and the verify-before-land law in
 //   verify-before-land.sim.test.ts: files of their own for their own CPU budgets.

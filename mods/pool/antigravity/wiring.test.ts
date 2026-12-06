@@ -4,6 +4,7 @@
 // fails or dies: the pool's own answer always comes, Antigravity's rows after
 // it, or one typed "unknown" row in their place.
 import { describe } from "bun:test"
+import { formatNotificationTime } from "@dotfiles/decider/notification-time"
 import { Effect, Match, Option } from "effect"
 import { expect, it } from "effect-bun-test"
 import { OpenStatus } from "./fleet.ts"
@@ -11,7 +12,7 @@ import { GateDecision } from "./gate.ts"
 import { RecordRefusal } from "./limit.ts"
 import type { Source } from "./source.ts"
 import { Answer } from "./state.ts"
-import { Availability, availability, availableLine, containedLine, failedLine, wire } from "./wiring.ts"
+import { AgyQuote, Availability, availability, availableLine, containedLine, failedLine, wire } from "./wiring.ts"
 
 const ROWS = ["antigravity / Gemini · open", "  read Nov 24, 2026, 8:00:00 PM EST (now) · next read possible Nov 24, 2026, 8:05:00 PM EST"]
 const RESET = Date.parse("2026-11-25T03:00:00Z")
@@ -142,17 +143,28 @@ describe("the pool's Antigravity wiring", () => {
 })
 
 describe("pool_available's agy line", () => {
+  // Planted in agy state: a login labelled by an email, one by an account id, and a third named in a reason only.
   const widths = [{ label: "owner.one@example.com", width: 2, text: "owner.one@example.com admits 2" }, { label: "acct-7f3e9c", width: 1, text: "acct-7f3e9c admits 1" }]
-  it.effect("says the gate's verdict and the starts its width still fits, never a login's label", () =>
+  const labels = ["owner.one@example.com", "acct-7f3e9c", "work"]
+  const room = Option.some({ decision: GateDecision.cases.Admitted.make({ group: "gemini", measured: true, answer: Answer.cases.Open.make({}), geminiFleetCount: 1, geminiAgentCount: 1 }), logins: Option.some(widths) })
+  it.effect("says the plugin's own decision for a new start, with the gate's room, never a login's label", () =>
     Effect.sync(() => {
-      const admitted = GateDecision.cases.Admitted.make({ group: "gemini", measured: true, answer: Answer.cases.Open.make({}), geminiFleetCount: 1, geminiAgentCount: 1 })
-      expect(availableLine(admitted, Option.some(widths))).toEqual(["agy (gemini): runs; 2 of 3 starts fit, 1 running"])
-      const held = GateDecision.cases.Held.make({
-        group: "gemini", why: "width", retryAt: RESET, reason: "owner.one@example.com and acct-7f3e9c are at their width",
-        answer: Answer.cases.Open.make({}), geminiFleetCount: 3, geminiAgentCount: 3,
-      })
-      const [line = ""] = availableLine(held, Option.some(widths))
-      expect(line).toMatch(/^agy \(gemini\): held until .*: a login and a login are at their width; 0 of 3 starts fit, 3 running$/u)
-      expect(availableLine(admitted, Option.none())).toEqual(["agy: runs (unpaced: no agy login here)"])
+      expect(availableLine(Option.some({ quote: AgyQuote.cases.Runs.make({}), labels }), room)).toEqual({ lines: ["agy (gemini): runs; 2 of 3 starts fit, 1 running"], ends: [] })
+      const reason = "agy: 3 running here, as many as the logins admit now (owner.one@example.com 2; acct-7f3e9c 1; work 0); this one starts when one ends or a login widens."
+      const held = availableLine(Option.some({ quote: AgyQuote.cases.Held.make({ reason, until: RESET }), labels }), room)
+      const [line = ""] = held.lines
+      expect(line).toBe(`agy (gemini): held until ${formatNotificationTime(RESET)}: agy: 3 running here, as many as the logins admit now (a login 2; a login 1; a login 0); this one starts when one ends or a login widens.; 2 of 3 starts fit, 1 running`)
+      expect(held.ends).toEqual([RESET])
+      for (const label of labels) expect(line).not.toContain(label)
+      const signIn = availableLine(Option.some({ quote: AgyQuote.cases.Held.make({ reason: "every agy login needs a sign-in (work, acct-7f3e9c): `bun cmd/pool/signin.ts`.", until: RESET }), labels }), Option.none())
+      expect(signIn.lines).toEqual([`agy (gemini): held until ${formatNotificationTime(RESET)}: every agy login needs a sign-in (a login, a login): \`bun cmd/pool/signin.ts\`.`])
+      expect(availableLine(Option.some({ quote: AgyQuote.cases.Runs.make({ untracked: "the pool tracks no agy login here" }), labels }), room).lines).toEqual(["agy: runs (unpaced: the pool tracks no agy login here)"])
+    }))
+  it.effect("is unknown, never open, when the plugin does not answer", () =>
+    Effect.gen(function* () {
+      expect(availableLine(Option.none(), room).lines).toEqual(["agy: unknown (the acp-agent plugin did not answer; its start decides)"])
+      expect((yield* wire(Availability.Present({ source: present })).available).lines).toEqual(["agy: unknown (the acp-agent plugin did not answer; its start decides)"])
+      const asked = yield* wire(Availability.Present({ source: present }), Effect.succeed([]), Effect.succeed(Option.some({ quote: AgyQuote.cases.Runs.make({}), labels }))).available
+      expect(asked.lines).toEqual(["agy (gemini): runs"])
     }))
 })

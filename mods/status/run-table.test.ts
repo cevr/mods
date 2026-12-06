@@ -1,4 +1,4 @@
-// The status script's table as units: its rows, never its header or rule, and
+// A run's table as units: its rows, never its header or rule, and
 // never a row with no unit or no state.
 import { describe, expect, test } from "bun:test"
 import { unitsOf } from "./run-table.ts"
@@ -8,7 +8,7 @@ describe("unitsOf", () => {
     const table = [
       "| Unit | State | Round | Since | Cause |",
       "| --- | --- | --- | --- | --- |",
-      "| wake | implement | 1 | 2026-11-04T15:00Z | spec.md |",
+      "| wake | implement | 1 | 2026-11-04T15:00Z | ledger |",
       "| closed | merged abcdef1 | 2 | 2026-11-04T15:01Z | accept.log |",
       "",
     ].join("\n")
@@ -22,7 +22,7 @@ describe("unitsOf", () => {
     const table = [
       "| Unit | State | Round | Since | Cause | Cadence |",
       "| ---- | ----- | ----- | ----- | ----- | ------- |",
-      "| lexer | ready | 1 | 2026-11-04T15:00Z | round-1-findings.md | 1 ready or 15 min |",
+      "| lexer | ready | 1 | 2026-11-04T15:00Z | request-1 | 1 ready or 15 min |",
     ].join("\n")
     expect(unitsOf(table)).toEqual([{ unit: "lexer", state: "ready", round: "1", since: "2026-11-04T15:00Z" }])
   })
@@ -31,8 +31,8 @@ describe("unitsOf", () => {
     const table = [
       "| Unit | State | Round | Since | Cause | Verdict |",
       "| ---- | ----- | ----- | ----- | ----- | ------- |",
-      "| lexer | verify | 1 | 2026-11-04T15:00Z | round-1-request.md | changes r1 |",
-      "| parser | implement | 2 | 2026-11-04T15:01Z | spec.md |  |",
+      "| lexer | verify | 1 | 2026-11-04T15:00Z | verifier | changes r1 |",
+      "| parser | implement | 2 | 2026-11-04T15:01Z | ledger |  |",
     ].join("\n")
     expect(unitsOf(table)).toEqual([
       { unit: "lexer", state: "verify", round: "1", since: "2026-11-04T15:00Z", verdict: "changes r1" },

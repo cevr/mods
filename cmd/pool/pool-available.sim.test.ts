@@ -41,7 +41,7 @@ export const generated = (seed: number): Record<string, FakeQuota> => {
 
 /** The verdict line of `model` in an answer. */
 export const verdictOf = (text: string, model: string) =>
-  Option.fromUndefinedOr(text.split("\n").find((line) => line.trim().startsWith(`anthropic/${model}:`)))
+  Option.fromUndefinedOr(text.split("\n").find((line) => line.startsWith("  ") && line.slice(2, line.indexOf(": ")).split(", ").includes(`anthropic/${model}`)))
 
 export const ask = (world: World.World, session: string) =>
   Effect.map(world.tool(session, "pool_available", { models: MODELS.map((model) => `anthropic/${model}`) }), (answer) => String(answer.output))

@@ -1,8 +1,8 @@
 // @reads all
 // @reads-reason subprocess reads at mods/pool/antigravity/live.ts: spawn(["/usr/bin/security", "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"], {
 // The `orchestrate` tool on the simulated host (orch-tools-world.ts): the real orchestrate, rift and status plugins
-// on their memory layers, at 20 seeds. The plugin keeps no state of a run: every answer is read from the units' logs
-// (the status script's tables) and the Rift list at the call.
+// on their memory layers, at 20 seeds. The plugin keeps no state of a run: every answer is read from the units on the
+// ledger (the status script's tables) and the Rift list at the call.
 //
 // - A1, model-based, is in orch-tools-model.sim.test.ts, and the verify-before-land law in
 //   verify-before-land.sim.test.ts: files of their own for their own CPU budgets.
@@ -11,10 +11,11 @@
 //   target is published at land, never at a verdict.
 // - The rift tool's description, and the tool's name against the registry's.
 // Split with orch-tools-surface.sim.test.ts so each file keeps its CPU budget.
+import { findingsName } from "@dotfiles/opencode-orchestrate/run-docs"
 import { laneNote } from "@dotfiles/opencode-orchestrate/tools"
 import { Effect } from "effect"
 import { simulationRunner } from "../../sim/seed.ts"
-import { boot, implement, mergedSince, ORCHESTRATE, RUN_DIR, stampOf, suffixOf, verifyAndAccept, WORK } from "./orch-tools-world.ts"
+import { boot, implement, mergedSince, ORCHESTRATE, putDoc, stampOf, suffixOf, verifyAndAccept, WORK } from "./orch-tools-world.ts"
 
 const { seeded } = simulationRunner("cmd/orchestrate/orch-tools.sim.test.ts")
 
@@ -27,8 +28,8 @@ seeded("B3: a land of a unit with an open changes verdict is refused; once round
     yield* run.probe(root, ORCHESTRATE, { action: "lane", unit: "a" })
     yield* implement(run, root, "a", 1, "implementor a r1", "ready")
     yield* verifyAndAccept(run, root, ["a"])
-    const findings = `${RUN_DIR}/a/round-1-findings.md`
-    run.files.set(findings, { text: `verifier batch-1 r1: changes ${findings}\n`, at: stampOf(run) })
+    // The unit's own changes findings, newer than the batch's accepted verdict.
+    putDoc(run, "a", findingsName(1), `verifier a r1: changes ${findingsName(1)}\n`, stampOf(run))
     const from = run.memory.landing.steps.length
     const refused = yield* run.probe(root, ORCHESTRATE, { action: "land", units: ["a"] })
     expect([refused.error, refused.text]).toEqual([true, expect.stringContaining("verify")])

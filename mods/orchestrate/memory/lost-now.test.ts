@@ -1,4 +1,4 @@
-// What status gathers for lost.ts (lost-now.ts), on the memory layers: a unit's verifier read from its run dir (in
+// What status gathers for lost.ts (lost-now.ts), on the memory layers: a unit's verifier read from its documents on the ledger (in
 // verify with no verdict, a `changes` verdict, an accepted one hours ago), and each leg that keeps a lane off the
 // lane-first list read from where it lives (a session in the lane's directory, a subagent whose description names the
 // lane, a unit of it blocked, a queue item waiting that names it). Commit hashes and paths are made up.
@@ -9,7 +9,7 @@ import { type Held, NO_CALLS, NOTHING_HELD } from "../ledger.ts"
 import { lostAnswer, lostNow } from "../lost-now.ts"
 import { type LaneStatus, OnMain } from "../lost.ts"
 import * as MemoryMainLine from "./main-line.ts"
-import * as MemoryRunFiles from "./run-files.ts"
+import * as MemoryRunDocs from "./run-docs.ts"
 import * as MemorySessions from "./sessions.ts"
 import * as MemoryStepLog from "./step-log.ts"
 import * as MemoryWorkGit from "./work-git.ts"
@@ -18,18 +18,18 @@ import type { Run } from "../idle.ts"
 import { RootHolds } from "../service.ts"
 import type { Lane } from "../tools.ts"
 import { hangGuard } from "../../../tests/hang-guard.ts"
+import { findingsName, requestName } from "../run-docs.ts"
 
 const NOW = Date.UTC(2026, 10, 21, 12)
 const HOUR = 3_600_000
 const ROOT = "ses_root"
 const CHECKOUT = "/code/app"
-const RUN = "/code/app/.orchestrate/run-1"
 const ORPHAN = "/code/.work/app/orphan"
 const ORPHAN_HEAD = "0fa0fa0fa0"
 
 interface Setup {
   readonly runs?: ReadonlyArray<Run>
-  readonly files?: MemoryRunFiles.Files
+  readonly docs?: MemoryRunDocs.Store
   readonly sessions?: Readonly<Record<string, MemorySessions.Session>>
   readonly children?: ReadonlyArray<{ readonly child: string; readonly description: string }>
   readonly held?: Held
@@ -57,7 +57,7 @@ const layerFor = (setup: Setup) => {
   ])
   return Layer.mergeAll(
     MemoryMainLine.layer((checkout) => Option.liftPredicate({ branch: "main", line: [{ sha: "e0e0e0e0e0", subject: "root", merged: [] }] }, () => checkout === CHECKOUT)),
-    MemoryRunFiles.layer(setup.files ?? new Map()),
+    MemoryRunDocs.layer(setup.docs ?? MemoryRunDocs.empty()),
     MemorySessions.layer(setup.sessions ?? {}),
     MemoryStepLog.layer({ [ROOT]: setup.steps ?? [] }, calls),
     MemoryWorkGit.layer(git),
@@ -77,15 +77,13 @@ const ORPHAN_LINE = `- ${ORPHAN} · 2 d · 2 commits · orphan work · no sessio
 
 /** A run whose unit `alpha` is in `state`, its request for round 1 at a1a1a1a1a1 written 8 h ago, and `findings` when given. */
 const alphaIn = (state: string, findings: Option.Option<readonly [string, number]>): Setup => {
-  const files: MemoryRunFiles.Files = new Map([
-    [`${RUN}/alpha/log.md`, { text: "", at: NOW - 8 * HOUR }],
-    [`${RUN}/alpha/round-1-request.md`, { text: "ready\nHead: a1a1a1a1a1\n", at: NOW - 8 * HOUR }],
-  ])
-  Option.map(findings, ([verdict, ago]) => files.set(`${RUN}/alpha/round-1-findings.md`, { text: `${verdict}\n`, at: NOW - ago }))
-  return { runs: [{ name: "run-1", dir: RUN, units: [{ unit: "alpha", state }] }], files, lanes: [] }
+  const docs = MemoryRunDocs.empty()
+  MemoryRunDocs.seed(docs, { run: "run-1", unit: Option.some("alpha"), name: requestName(1) }, "ready\nHead: a1a1a1a1a1\n", NOW - 8 * HOUR)
+  Option.map(findings, ([verdict, ago]) => MemoryRunDocs.seed(docs, { run: "run-1", unit: Option.some("alpha"), name: findingsName(1) }, `${verdict}\n`, NOW - ago))
+  return { runs: [{ name: "run-1", units: [{ unit: "alpha", state }] }], docs, lanes: [] }
 }
 
-describe("a unit's verifier, read from its run dir", () => {
+describe("a unit's verifier, read from its documents", () => {
   effectTest(
     "in verify with no verdict past threshold: flagged as awaiting verify",
     Effect.map(lostFor(alphaIn("verify", Option.none())), (lines) =>
@@ -104,8 +102,7 @@ describe("a unit's verifier, read from its run dir", () => {
       lostFor(
         (() => {
           const setup = alphaIn("ready", Option.some(["changes", 9 * HOUR]))
-          setup.files?.set(`${RUN}/alpha/round-2-request.md`, { text: "ready\nHead: a1a1a1a1a1\n", at: NOW - 8 * HOUR })
-          setup.files?.delete(`${RUN}/alpha/round-1-request.md`)
+          Option.map(Option.fromUndefinedOr(setup.docs), (docs) => MemoryRunDocs.seed(docs, { run: "run-1", unit: Option.some("alpha"), name: requestName(2) }, "ready\nHead: a1a1a1a1a1\n", NOW - 8 * HOUR))
           return setup
         })(),
       ),
@@ -150,7 +147,7 @@ describe("who is on a lane, read from where it lives", () => {
   )
   effectTest(
     "a unit of the lane blocked keeps it off",
-    Effect.map(lostFor({ runs: [{ name: "run-1", dir: RUN, units: [{ unit: "orphan", state: "blocked" }] }] }), (lines) => expect(lines).toEqual([])),
+    Effect.map(lostFor({ runs: [{ name: "run-1", units: [{ unit: "orphan", state: "blocked" }] }] }), (lines) => expect(lines).toEqual([])),
     hangGuard("in-memory"),
   )
   effectTest(

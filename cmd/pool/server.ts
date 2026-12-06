@@ -1530,8 +1530,8 @@ export const make = <R = never,>(
         const asked = [...named, ...recentModels].flatMap((name) => Option.toArray(Available.parseModel(name)))
         const pools = yield* withPool((pool) => pool.available(asked, new Set(unpaced), sessionID))
         const more = yield* Effect.forEach([...started.values()], (side) =>
-          Option.getOrElse(Option.fromUndefinedOr(side.available), () => Effect.succeed<ReadonlyArray<string>>([])))
-        const built = { builtAt: now, sabbath: Available.sabbathEnd(now), pools, unpaced, more: more.flat() }
+          Option.getOrElse(Option.fromUndefinedOr(side.available), () => Effect.succeed<Available.AvailableLines>({ lines: [], ends: [] })))
+        const built = { builtAt: now, sabbath: Available.sabbathEnd(now), pools, unpaced, more: more.flatMap((side) => side.lines), moreEnds: more.flatMap((side) => side.ends) }
         availableCache = Option.some({ key, changes, endsAt: Available.endsAt(built), built })
         return Available.availableText(built, now)
       }).pipe(

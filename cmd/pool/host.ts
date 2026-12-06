@@ -6,6 +6,7 @@
 import type { Plugin } from "@opencode/plugin/effect"
 import type { Context, Effect, Option, Scope } from "effect"
 import type { PoolId } from "@dotfiles/opencode-pool/account-pool"
+import type { AvailableLines } from "@dotfiles/opencode-pool/available"
 import type { FleetState } from "@dotfiles/opencode-pool/fleet"
 import type { Host, PeerReport } from "@dotfiles/opencode-pool/provider/service"
 import type { RefusedTokens, Source } from "@dotfiles/opencode-pool/provider/source"
@@ -76,7 +77,7 @@ export interface Started {
   /** A push answer's text with its own rows after it. */
   readonly pushText?: (action: string, text: string) => Effect.Effect<string>
   /** Its lines of the `pool_available` answer (available.ts): what a start on it would get now, counts only, nothing read. */
-  readonly available?: Effect.Effect<ReadonlyArray<string>>
+  readonly available?: Effect.Effect<AvailableLines>
   /** The tools it adds, by name. */
   readonly tools?: Readonly<Record<string, ToolSpec>>
   /** The rows it adds to the `status` answer, each under its key, read now. */

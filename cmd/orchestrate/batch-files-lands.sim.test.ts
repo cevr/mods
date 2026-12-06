@@ -1,8 +1,8 @@
 // @reads all
 // @reads-reason subprocess reads at mods/pool/antigravity/live.ts: spawn(["/usr/bin/security", "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"], {
 // Candidate verify batch files on the simulated host (orch-tools-world.ts): verify builds a candidate checkout from
-// main + awaiting-verify units' lane heads, writes the batch file recording Base, Head, Heads and each unit's lane
-// head, survives restarts, and land leaves no post-land verify prompt or cadence warning.
+// main + awaiting-verify units' lane heads, opens the batch on the ledger with its brief recording Base, Head, Heads and
+// each unit's lane head, survives restarts, and land leaves no post-land verify prompt or cadence warning.
 // Split with batch-files.sim.test.ts so each file keeps its CPU budget.
 import { Effect } from "effect"
 import { simulationRunner } from "../../sim/seed.ts"

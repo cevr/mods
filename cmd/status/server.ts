@@ -4,16 +4,15 @@
  * composition root: it decodes the options, builds the status model
  * (`@dotfiles/opencode-status/model`) on orchestrate's subagent calls as the
  * host's ledger holds them (its `ledger/` implementation, over orchestrate's
- * ledger client) and the runs (its `process/` implementation), and registers
- * the RPC.
+ * ledger client) and the runs as the host's ledger holds them (its `ledger/`
+ * implementation, over `LedgerCalls`), and registers the RPC.
  *
  * Options (all optional; an absent one takes its default, a malformed one stops the plugin):
  * - `ledgerStore`: the host's ledger store orchestrate's subagents are read from; absent, the `orchestrate` binary's default
  *   (one ledger per host). A test names a scratch store.
  * - `ledgerJournal`: the journal of the ledger's kept writes (orchestrate's `ledgerJournal`).
  * - `ledgerBinary`: the `orchestrate` binary, default `~/.local/bin/orchestrate`.
- * - `statusScript`: the orchestrate skill's status script, default
- *   `~/.claude/skills/orchestrate/scripts/status.ts`.
+ * An option the plugin no longer reads (the old status script's) is accepted and ignored.
  */
 import { Plugin } from "@opencode/plugin/effect"
 import * as TuiDirs from "@dotfiles/decider/tui-dirs"
@@ -22,8 +21,8 @@ import { Context, Effect, Layer, Option, Schema } from "effect"
 import * as ProcessLedgerStore from "@dotfiles/opencode-orchestrate/process/ledger-store"
 import * as SessionEnds from "@dotfiles/opencode-orchestrate/session-ends"
 import * as LedgerCallLog from "@dotfiles/opencode-status/ledger/call-log"
+import * as LedgerRunTables from "@dotfiles/opencode-status/ledger/run-tables"
 import * as Model from "@dotfiles/opencode-status/model"
-import * as RunScript from "@dotfiles/opencode-status/process/run-tables"
 import type { CallLog, RunTables } from "@dotfiles/opencode-status/service"
 import { STATUS } from "@dotfiles/opencode-status/status"
 
@@ -43,7 +42,6 @@ export const Options = Schema.Struct({
   /** Test only: how soon a ledger that failed is tried again (orchestrate's `ledgerRetryMs`). */
   ledgerRetryMs: Schema.optionalKey(Schema.Number),
   ledgerBinary: Schema.String.pipe(withDefault(join(TuiDirs.dirs().home, ".local/bin/orchestrate"))),
-  statusScript: Schema.String.pipe(withDefault(join(TuiDirs.dirs().home, ".claude/skills/orchestrate/scripts/status.ts"))),
 })
 export type Options = typeof Options.Type
 
@@ -56,10 +54,25 @@ export type Externals = CallLog | RunTables
 /**
  * The live systems: the host's ledger, as the checkout at `directory` sees it (its project's sessions only), each open
  * row held to the host's record of its session (`runs`: a child the host does not run is never listed running), and
- * the status script.
+ * the runs of that project as the ledger holds them.
  */
-export const live = (options: Options, directory: string, runs: LedgerCallLog.HostRuns) =>
-  Layer.merge(LedgerCallLog.layerWith(runs).pipe(Layer.provide(ProcessLedgerStore.fromOptions(Option.fromUndefinedOr(options.ledgerStore), options.ledgerBinary, directory, Option.fromUndefinedOr(options.ledgerJournal), Option.fromUndefinedOr(options.ledgerRetryMs)))), RunScript.layer(options.statusScript))
+export const live = (options: Options, directory: string, runs: LedgerCallLog.HostRuns) => {
+  const ledger = ProcessLedgerStore.fromOptions(
+    Option.fromUndefinedOr(options.ledgerStore),
+    options.ledgerBinary,
+    directory,
+    Option.fromUndefinedOr(options.ledgerJournal),
+    Option.fromUndefinedOr(options.ledgerRetryMs),
+  )
+  const calls = ProcessLedgerStore.callsLayer({
+    binary: options.ledgerBinary,
+    store: Option.fromUndefinedOr(options.ledgerStore),
+    directory,
+    journal: Option.fromUndefinedOr(options.ledgerJournal),
+    retryMs: Option.fromUndefinedOr(options.ledgerRetryMs),
+  })
+  return Layer.merge(LedgerCallLog.layerWith(runs).pipe(Layer.provide(ledger)), LedgerRunTables.layer.pipe(Layer.provide(calls)))
+}
 
 /** The plugin on `externals`: the live systems in OpenCode, test layers in the seam tests. */
 export const make = <R = never>(externals: (options: Options, directory: string, runs: LedgerCallLog.HostRuns) => Layer.Layer<Externals, never, R>) =>

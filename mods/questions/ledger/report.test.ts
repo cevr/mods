@@ -198,6 +198,7 @@ const makeMemoryLedger = (state: MemoryLedgerState) =>
       settled: drain,
       sessions: () => Effect.succeed([]),
       units: () => Effect.succeed([]),
+      plans: () => Effect.succeed([]),
       down: Effect.sync(() => Option.liftPredicate("ledger down", () => state.down)),
       costs: Effect.succeed(""),
       hostSessions: () => Effect.succeed([]),

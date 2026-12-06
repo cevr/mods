@@ -9,7 +9,7 @@
 import { Array as Arr, Clock, Data, Effect, Match, Option, Schema } from "effect"
 import { type AntigravityReport, OpenStatus } from "./fleet.ts"
 import { formatNotificationTime } from "@dotfiles/decider/notification-time"
-import { scrub } from "../available.ts"
+import { type AvailableLines, scrub } from "../available.ts"
 import { GateDecision, gateText } from "./gate.ts"
 import type { LoginWidth } from "./logins.ts"
 import { type RecordRefusal, validateRecordAt } from "./limit.ts"
@@ -61,6 +61,8 @@ export const RpcInput = Schema.Struct({
   paneId: Schema.optionalKey(Schema.String),
   resume: Schema.optionalKey(Schema.Boolean),
   recordStart: Schema.optionalKey(Schema.Boolean),
+  /** A `gate` asked as a quote (`Source.quote`): no login read begun, nothing recorded; `recordStart` is not read. */
+  quote: Schema.optionalKey(Schema.Boolean),
 })
 export type RpcRequest = typeof RpcInput.Type
 
@@ -123,10 +125,11 @@ export interface Wiring {
   /** This host's own Antigravity report for the fleet Report; none when off or failed. Never fails. */
   readonly report: Effect.Effect<Option.Option<AntigravityReport>>
   /**
-   * The `pool_available` line of the external agent "agy": the gate's decision for a Gemini start now (`Source.quote`:
-   * no read started, nothing recorded), with how many more starts its logins' width fits; counts only. Never fails.
+   * The `pool_available` line of the external agent "agy": the acp-agent plugin's own decision for a new start (its
+   * `admission`, asked and not taken), with the room the gate counts (`Source.quote`: no read begun, nothing recorded);
+   * counts only. Never fails.
    */
-  readonly available: Effect.Effect<ReadonlyArray<string>>
+  readonly available: Effect.Effect<AvailableLines>
   /** A pool_push answer's text, with Antigravity's rows after it for a `status`. Never fails. */
   readonly pushText: (action: string, text: string) => Effect.Effect<string>
   /**
@@ -154,16 +157,50 @@ export interface Wiring {
   }
 }
 
-/** A Gemini start's verdict as `pool_available` says it: counts, never a login's label. */
-export const availableLine = (decision: GateDecision, logins: Option.Option<ReadonlyArray<LoginWidth>>): ReadonlyArray<string> =>
-  Option.match(logins, {
-    onNone: () => ["agy: runs (unpaced: no agy login here)"],
-    onSome: (widths) => {
-      const width = widths.reduce((sum, login) => sum + login.width, 0)
-      const room = `${Math.max(0, width - decision.geminiFleetCount)} of ${width} starts fit, ${decision.geminiFleetCount} running`
-      return GateDecision.match(decision, {
-        Admitted: () => [`agy (gemini): runs; ${room}`],
-        Held: ({ reason, retryAt }) => [`agy (gemini): held until ${formatNotificationTime(retryAt)}: ${scrub(reason, widths.map((login) => login.label))}; ${room}`],
+/**
+ * What a new agy start would get now, as the acp-agent plugin's own start decides it (its `admission` RPC: the
+ * Sabbath, the logins a turn found signed out or out of quota, and the pool's widths, asked and not taken), and its
+ * logins' labels, which the answer leaves out. The pool keeps none of that decision: it asks it.
+ */
+export interface AgyAdmission {
+  readonly quote: AgyQuote
+  readonly labels: ReadonlyArray<string>
+}
+
+/** The decision itself: runs (unpaced, and why, where the pool tracks no agy login), or held, in its words, until then. */
+export const AgyQuote = Schema.TaggedUnion({
+  Runs: { untracked: Schema.optionalKey(Schema.String) },
+  Held: { reason: Schema.String, until: Schema.Finite },
+})
+export type AgyQuote = typeof AgyQuote.Type
+
+/** The gate's room in counts: how many more starts the logins' widths fit, and how many run; none when not tracked. */
+const roomText = (decision: GateDecision, logins: Option.Option<ReadonlyArray<LoginWidth>>): Option.Option<string> =>
+  Option.map(logins, (widths) => {
+    const width = widths.reduce((sum, login) => sum + login.width, 0)
+    return `${Math.max(0, width - decision.geminiFleetCount)} of ${width} starts fit, ${decision.geminiFleetCount} running`
+  })
+
+/**
+ * The external agent "agy" as `pool_available` says it: the plugin's own decision for a new start (`admission`; none:
+ * it did not answer, so unknown), with the room the pool's gate counts; counts only, never a login's label.
+ */
+export const availableLine = (
+  admission: Option.Option<AgyAdmission>,
+  room: Option.Option<{ readonly decision: GateDecision; readonly logins: Option.Option<ReadonlyArray<LoginWidth>> }>,
+): AvailableLines =>
+  Option.match(admission, {
+    onNone: () => ({ lines: ["agy: unknown (the acp-agent plugin did not answer; its start decides)"], ends: [] }),
+    onSome: ({ quote, labels }) => {
+      const names = [...labels, ...Option.getOrElse(Option.flatMap(room, (gate) => Option.map(gate.logins, (widths) => widths.map((login) => login.label))), (): ReadonlyArray<string> => [])]
+      const counts = Option.getOrElse(Option.map(Option.flatMap(room, (gate) => roomText(gate.decision, gate.logins)), (text) => `; ${text}`), () => "")
+      return Match.valueTags(quote, {
+        Runs: ({ untracked }) =>
+          Option.match(Option.fromUndefinedOr(untracked), {
+            onSome: (why) => ({ lines: [`agy: runs (unpaced: ${scrub(why, names)})`], ends: [] }),
+            onNone: () => ({ lines: [`agy (gemini): runs${counts}`], ends: [] }),
+          }),
+        Held: ({ reason, until }) => ({ lines: [`agy (gemini): held until ${formatNotificationTime(until)}: ${scrub(reason, names)}${counts}`], ends: [until] }),
       })
     },
   })
@@ -172,7 +209,11 @@ export const availableLine = (decision: GateDecision, logins: Option.Option<Read
  * Wire Antigravity's quota source. `workers` are the agy workers' own rows (the acp-agent plugin's counted usage),
  * shown after the quota's whether or not the source is on; they never fail.
  */
-export const wire = (agy: Availability, workers: Effect.Effect<ReadonlyArray<string>> = Effect.succeed([])): Wiring => {
+export const wire = (
+  agy: Availability,
+  workers: Effect.Effect<ReadonlyArray<string>> = Effect.succeed([]),
+  admission: Effect.Effect<Option.Option<AgyAdmission>> = Effect.succeed(Option.none()),
+): Wiring => {
   const quota = Availability.$match(agy, {
     Present: ({ source }) => source.lines,
     Off: () => Effect.succeed<ReadonlyArray<string>>([]),
@@ -193,10 +234,22 @@ export const wire = (agy: Availability, workers: Effect.Effect<ReadonlyArray<str
       Off: () => Effect.succeed({ groups: Arr.empty<RpcGroupOpen>(), lines: Arr.empty<string>() }),
       Failed: ({ reason }) => Effect.succeed({ groups: Arr.empty<RpcGroupOpen>(), lines: [failedLine(reason)] }),
     }).pipe(Effect.catchCause((cause) => Effect.succeed({ groups: Arr.empty<RpcGroupOpen>(), lines: [containedLine(reasonOf(cause))] })))
+  // A gate asked as a quote: the decision and widths `Source.quote` gives (no read begun, nothing recorded), no rows.
+  const quoteRpc = (source: Source) =>
+    Option.match(Option.fromUndefinedOr(source.quote), {
+      onNone: () => Effect.succeed(Option.none<{ readonly gate: RpcGateAnswer; readonly lines: ReadonlyArray<string> }>()),
+      onSome: (quote) => Effect.map(quote, ({ decision, logins }) => {
+        const answer = rpcGateOf(decision)
+        const widths = Option.getOrElse(logins, (): ReadonlyArray<LoginWidth> => [])
+        return Option.some({ gate: Arr.match(widths, { onEmpty: () => answer, onNonEmpty: (some) => ({ ...answer, logins: some }) }), lines: Arr.empty<string>() })
+      }),
+    })
   const gateRpc = (parsed: typeof RpcInput.Type) =>
     Availability.$match(agy, {
       Present: ({ source }) =>
         Effect.gen(function* () {
+          const quoted = yield* Effect.when(quoteRpc(source), Effect.succeed(parsed.quote === true)).pipe(Effect.map(Option.flatten))
+          if (Option.isSome(quoted)) return quoted.value
           const decision = yield* source.gate({
             ...Option.match(Option.fromUndefinedOr(parsed.group), { onNone: () => ({}), onSome: (group) => ({ group }) }),
             ...Option.match(Option.fromUndefinedOr(parsed.model), { onNone: () => ({}), onSome: (model) => ({ model }) }),
@@ -252,15 +305,18 @@ export const wire = (agy: Availability, workers: Effect.Effect<ReadonlyArray<str
       Off: () => Effect.succeed({ recorded: false, lines: Arr.empty<string>() }),
       Failed: ({ reason }) => Effect.succeed({ recorded: false, lines: [failedLine(reason)] }),
     }).pipe(Effect.catchCause((cause) => Effect.succeed({ recorded: false, lines: [containedLine(reasonOf(cause))] })))
+  const none: AvailableLines = { lines: [], ends: [] }
   const available = Availability.$match(agy, {
     Present: ({ source }) =>
-      Option.match(Option.fromUndefinedOr(source.quote), {
-        onNone: () => Effect.succeed<ReadonlyArray<string>>([]),
-        onSome: (quote) => Effect.map(quote, ({ decision, logins }) => availableLine(decision, logins)),
-      }),
-    Off: () => Effect.succeed<ReadonlyArray<string>>([]),
-    Failed: () => Effect.succeed(["agy: unknown (its quota source failed to start)"]),
-  }).pipe(Effect.catchCause(() => Effect.succeed(["agy: unknown (its quota source did not answer)"])))
+      Effect.zipWith(
+        admission,
+        Option.match(Option.fromUndefinedOr(source.quote), { onNone: () => Effect.succeedNone, onSome: (quote) => Effect.map(Effect.orElseSucceed(Effect.asSome(quote), () => Option.none()), (some) => some) }),
+        availableLine,
+        { concurrent: true },
+      ),
+    Off: () => Effect.succeed(none),
+    Failed: () => Effect.succeed<AvailableLines>({ lines: ["agy: unknown (its quota source failed to start)"], ends: [] }),
+  }).pipe(Effect.catchCause(() => Effect.succeed<AvailableLines>({ lines: ["agy: unknown (its quota source did not answer)"], ends: [] })))
   return {
     lines,
     report,

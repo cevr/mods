@@ -61,6 +61,7 @@ describe("the status's calls from the ledger", () => {
           settled: Effect.void,
           sessions: () => Effect.fail(new LedgerUnavailable({ reason: "no orchestrate binary runs at /nonexistent/loop-probe-x" })),
           units: () => Effect.succeed([]),
+          plans: () => Effect.succeed([]),
           down: Effect.succeedSome("no orchestrate binary runs at /nonexistent/loop-probe-x"),
           hostSessions: () => Effect.fail(new LedgerUnavailable({ reason: "no orchestrate binary runs at /nonexistent/loop-probe-x" })),
           stepRoots: Effect.fail(new LedgerUnavailable({ reason: "no orchestrate binary runs at /nonexistent/loop-probe-x" })),
