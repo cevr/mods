@@ -47,7 +47,7 @@ const IMPLEMENTOR = { agent: "implementor", description: "implementor alpha r1",
 /** How long the implementor works: a foreground shell that long. */
 const PLAN = "sleep 20"
 const DRAFT = "half a thought"
-const WAIT = { set: [{ id: "owner-review", text: "Owner review of alpha", state: "waiting", detail: "owner" }] }
+const WAIT = { set: [{ id: "owner-review", text: "Owner review of alpha", state: "waiting", at: "2099-01-01T09:00:00Z", detail: "owner" }] }
 
 const STARTED = "Started alpha's implementor."
 const PLANNED = "Alpha's plan is in."
