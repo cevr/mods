@@ -68,6 +68,25 @@ const callerEnv = Effect.forEach([...TERMINAL_VARIABLES, ...PROXY_VARIABLES], (n
   Config.option(Config.String(name)).pipe(Effect.map((value) => Option.toArray(Option.map(Option.filter(value, (text) => text !== ""), (text) => [name, text] as const)))),
 ).pipe(Effect.map((pairs) => Object.fromEntries(pairs.flat())))
 
+/** What a wrapper (systemd-run --user) needs of the caller to reach the user's service manager; the replicate never sees them. */
+export const WRAPPER_VARIABLES = ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"] as const
+
+/** The caller's `WRAPPER_VARIABLES` that are set. */
+const wrapperCallerEnv = Effect.forEach(WRAPPER_VARIABLES, (name) =>
+  Config.option(Config.String(name)).pipe(Effect.map((value) => Option.toArray(Option.map(Option.filter(value, (text) => text !== ""), (text) => [name, text] as const)))),
+).pipe(Effect.map((pairs) => Object.fromEntries(pairs.flat())))
+
+/**
+ * A task's wrapper as an argv prefix that works with the replicate's bare environment: the wrapper gets the caller's
+ * `WRAPPER_VARIABLES` (`systemd-run --user` fails at once without them), and the command it runs has them taken out
+ * again, so the replicate's environment is the same on every host. No wrapper, no prefix.
+ */
+export const wrapperArgv = (wrapper: ReadonlyArray<string>, caller: Readonly<globalThis.Record<string, string>>): ReadonlyArray<string> =>
+  Match.value(wrapper.length).pipe(
+    Match.when(0, (): ReadonlyArray<string> => []),
+    Match.orElse(() => ["env", ...Object.entries(caller).map(([name, value]) => `${name}=${value}`), ...wrapper, "env", ...WRAPPER_VARIABLES.flatMap((name) => ["-u", name])]),
+  )
+
 /** A scratch home's own parts: the XDG folders and a git identity, nothing else. */
 const homeEnv = (home: string) => ({
   HOME: home,
@@ -258,8 +277,40 @@ const ready = (url: string, authorization: string) =>
       Effect.timeout("2 seconds"),
       Effect.retry({ schedule: Schedule.spaced("250 millis"), times: 480 }),
       Effect.mapError(() => new RunFailed({ step: "ready", message: `the server at ${url} did not answer within 2 minutes` })),
+      Effect.asVoid,
     )
   })
+
+/** The last `count` non-empty lines of a text. */
+const lastLines = (text: string, count: number) => text.split("\n").filter((line) => line.trim() !== "").slice(-count).join("\n")
+
+/**
+ * The replicate's server, started from `argv` with its whole output in `log`, answering at `url`. A server that exits
+ * before it answers fails the replicate at once, and a failure either way quotes the log's last lines: the server's
+ * own error, never a bare timeout.
+ */
+export const startServer = Effect.fn("textEval.startServer")(function* (argv: ReadonlyArray<string>, cwd: string, env: Readonly<globalThis.Record<string, string>>, log: string, url: string, authorization: string) {
+  const fs = yield* FileSystem.FileSystem
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+  const [command = "bun", ...args] = argv
+  const server = yield* spawner.spawn(ChildProcess.make(command, args, { cwd, env, extendEnv: false, stdin: "ignore", forceKillAfter: "5 seconds" }))
+  const logging = yield* server.all.pipe(Stream.run(fs.sink(log)), Effect.ignore, Effect.forkScoped)
+  const logTail = Effect.map(fs.readFileString(log).pipe(Effect.orElseSucceed(() => "")), (text) => lastLines(text, 20))
+  const exited = server.exitCode.pipe(
+    Effect.orElseSucceed(() => -1),
+    Effect.flatMap((code) =>
+      Effect.flatMap(Fiber.join(logging).pipe(Effect.andThen(logTail)), (tail) => Effect.fail(new RunFailed({ step: "server", message: `the server exited with ${Number(code)} before it answered; its log ends:\n${tail}` }))),
+    ),
+  )
+  yield* Effect.raceFirst(ready(url, authorization), exited).pipe(
+    Effect.catchTag("RunFailed", (failure) =>
+      Match.value(failure.step).pipe(
+        Match.when("ready", () => Effect.flatMap(logTail, (tail) => Effect.fail(new RunFailed({ step: "ready", message: `${failure.message}; its log ends:\n${tail}` })))),
+        Match.orElse(() => Effect.fail(failure)),
+      ),
+    ),
+  )
+})
 
 const SessionList = Schema.fromJsonString(Schema.Struct({ data: Schema.Array(Schema.Struct({ id: Schema.String })) }))
 const Exported = Schema.Struct({ info: Schema.Struct({ tokens: Schema.optional(Schema.Struct({ input: Schema.Number, output: Schema.Number })) }) })
@@ -296,7 +347,7 @@ export const runOne = Effect.fn("textEval.runOne")(function* (input: Input, job:
   const env = { ...caller, ...homeEnv(home), ...Option.getOrElse(Option.fromUndefinedOr(job.task.env), () => ({})) }
   const { baseSha, commitSha, start, files, text } = yield* checkoutAt(input.repository, job.task.base, job.commit, root, env)
   const homeFiles = yield* seedHome(job.task, work, home)
-  const wrapper = Option.getOrElse(Option.fromUndefinedOr(job.task.wrapper), () => [])
+  const wrapper = wrapperArgv(Option.getOrElse(Option.fromUndefinedOr(job.task.wrapper), () => []), yield* wrapperCallerEnv)
   const wall = Duration.minutes(job.task.wallMinutes)
   const setup = yield* Option.match(Option.fromUndefinedOr(job.task.setup), {
     onNone: () => Effect.succeed({ exit: 0, output: "" }),
@@ -356,7 +407,6 @@ interface Places {
 /** The server, the one prompt, and the exported sessions; the server stops when the scope closes. */
 const sessionOf = Effect.fn("textEval.sessionOf")(function* (input: Input, job: Job, places: Places) {
   const fs = yield* FileSystem.FileSystem
-  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
   const relay = yield* startRelay(input.relay.upstream, places.dir, job.task.turns, Option.map(places.lease, (lent) => lent.lease.until))
   const lent = Option.isSome(places.lease)
   const port = yield* freePort
@@ -375,11 +425,8 @@ const sessionOf = Effect.fn("textEval.sessionOf")(function* (input: Input, job: 
     OPENCODE_SERVER_PASSWORD: password,
     OPENCODE_PASSWORD: password,
   }
-  const [command = "bun", ...args] = [...places.wrapper, ...launch.base, "serve", "--hostname", "127.0.0.1", "--port", String(port)]
-  const server = yield* spawner.spawn(ChildProcess.make(command, args, { cwd: places.work, env, extendEnv: false, stdin: "ignore", forceKillAfter: "5 seconds" }))
-  yield* server.all.pipe(Stream.run(fs.sink(`${places.dir}/server.log`)), Effect.ignore, Effect.forkScoped)
   const authorization = `Basic ${Base64.encode(`opencode:${password}`)}`
-  yield* ready(url, authorization)
+  yield* startServer([...places.wrapper, ...launch.base, "serve", "--hostname", "127.0.0.1", "--port", String(port)], places.work, env, `${places.dir}/server.log`, url, authorization)
   yield* Effect.forEach(Option.toArray(places.lease), (lent) => handOver(url, authorization, lent), { discard: true })
   const cli = (args: ReadonlyArray<string>, within: Duration.Duration) => exec([...launch.base, ...args], places.work, env, within)
   const run = yield* cli(["run", "--server", url, "--auto", "--format", "json", "--model", input.model, ...Option.match(Option.fromUndefinedOr(input.agent), { onNone: () => [], onSome: (agent) => ["--agent", agent] }), job.task.prompt], places.wall)
