@@ -33,7 +33,7 @@
  * - A deleted or archived session's questions go, its kept answers with them.
  */
 import { Plugin, Tool } from "@opencode/plugin/effect"
-import { Context, Effect, Layer, Match, Option, Ref, Schema, Stream } from "effect"
+import { Context, Effect, Layer, Match, Option, Ref, Schedule, Schema, Stream } from "effect"
 import { DIGEST } from "@dotfiles/opencode-digest/event"
 import * as Relay from "@dotfiles/opencode-digest/relay"
 import { AskedQuestion, AskInput, DESCRIPTION, explain, NAME, receipt } from "@dotfiles/opencode-questions/ask"
@@ -42,13 +42,20 @@ import * as Model from "@dotfiles/opencode-questions/model"
 import * as OpenCodeCourier from "@dotfiles/opencode-questions/opencode/courier"
 import * as OpenCodeFamily from "@dotfiles/opencode-questions/opencode/family"
 import * as OpenCodeStore from "@dotfiles/opencode-questions/opencode/store"
+import * as OpenCodeWaits from "@dotfiles/opencode-questions/opencode/waits"
 import { replyOf } from "@dotfiles/opencode-questions/form"
 import { AskFor, Choice, Given, Via, type Open, type OwnerQuestion, type PluginAsked, type Put, QUESTIONS, type Rejection, type Reply } from "@dotfiles/opencode-questions/question"
-import { Changes, type Courier, type DeliveryRefused, type Family, QuestionStore, type QuestionsUnreadable } from "@dotfiles/opencode-questions/service"
+import { Changes, type Courier, type DeliveryRefused, type Family, QuestionStore, type QuestionsUnreadable, type Waits } from "@dotfiles/opencode-questions/service"
 
 /** The live externals: the plugin's storage, the session inbox, and who each session is. */
-export const live = (ctx: Plugin.Context): Layer.Layer<QuestionStore | Courier | Family, OpenCodeStore.NoConditionalWrite> =>
-  Layer.mergeAll(OpenCodeStore.fromContext(ctx), OpenCodeCourier.fromContext(ctx), OpenCodeFamily.fromContext(ctx))
+export const live = (ctx: Plugin.Context): Layer.Layer<QuestionStore | Courier | Family | Waits, OpenCodeStore.NoConditionalWrite> =>
+  Layer.mergeAll(OpenCodeStore.fromContext(ctx), OpenCodeCourier.fromContext(ctx), OpenCodeFamily.fromContext(ctx), OpenCodeWaits.fromContext(ctx))
+
+/**
+ * How often the due pass looks for owed questions past due (REASK_MS after they were last put to the owner): one is
+ * put again at most this long after it is due, and a question due during the rest, once, this long after it ends.
+ */
+export const PASS_EVERY = "10 minutes"
 
 /** What the agent or the user reads when a call fails. */
 /** The questions one session's part of a form submit names: those answered, then those dismissed. */
@@ -260,6 +267,17 @@ export const make = (
 
       // Answers a stopped server recorded and never sent go now, without holding up the start.
       yield* Effect.forkScoped(questions.resend.pipe(Effect.ignoreCause))
+
+      // The due pass: an owed question past due is put to the owner again, at the start and every PASS_EVERY. When it
+      // was last put is kept on the question, so a restart neither asks early nor twice. A source of what waits that
+      // does not answer puts nothing again this pass, and says which in one debug line.
+      yield* Effect.forkScoped(
+        questions.reask.pipe(
+          Effect.catchTag("WaitsUnread", (unread) => Effect.logDebug("questions: the due pass put nothing again: " + unread.source + " did not answer")),
+          Effect.catchCause((cause) => Effect.logWarning("questions: the due pass failed", { cause })),
+          Effect.repeat(Schedule.spaced(PASS_EVERY)),
+        ),
+      )
     }),
   })
 

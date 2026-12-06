@@ -54,6 +54,9 @@ const rowJson = (row: Row): Schema.Json => {
   // A question put to a session keeps whom, and its letter.
   Option.map(Option.fromNullishOr(row.to), (to) => (json.to = to))
   Option.map(Option.fromNullishOr(row.letter), (letter) => (json.letter = { delivery: letter.delivery, sent: letter.sent, nudge: letter.nudge }))
+  // A question put to the owner again keeps when it last was and how many times: a restart neither asks early nor twice.
+  Option.map(Option.fromUndefinedOr(row.lastAskedAt), (at) => (json.lastAskedAt = at))
+  Option.map(Option.fromUndefinedOr(row.asks), (asks) => (json.asks = asks))
   return json
 }
 

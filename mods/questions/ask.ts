@@ -1,9 +1,13 @@
 // The `ask_user_async` tool as the agent sees it: its input, its description,
 // what it answers (the agent carries on, on its assumption) and what it reads
 // when a call is refused.
-import { Schema } from "effect"
+import { Match, Option, Schema } from "effect"
+import { REASK_MS } from "@dotfiles/decider/owed"
 import { toolInput } from "@dotfiles/decider/tool-input"
-import { Ask, Choice, MAX_ASKED, MAX_HEADER, MAX_OPEN, MAX_OPTIONS, type Question, type Reason, type Rejection } from "./question.ts"
+import { Ask, Choice, MAX_ASKED, MAX_HEADER, MAX_OPEN, MAX_OPTIONS, type Owed, type Question, type Reason, type Rejection } from "./question.ts"
+
+/** REASK_MS in hours, as the description says it. */
+const REASK_HOURS = REASK_MS / 3_600_000
 
 export const NAME = "ask_user_async"
 
@@ -19,6 +23,9 @@ export const AskInput = toolInput(Schema.Struct({
   withdraw: Schema.optional(Schema.Array(Schema.String)).annotate({
     description: "Ids of your open questions that no longer matter (q1, q2, …); they leave the user's tray",
   }),
+  why: Schema.optional(Schema.String).annotate({
+    description: "Why the withdrawn questions no longer matter. Required to withdraw a question that work waits on (a queue item or commitment names it)",
+  }),
 }))
 export type AskInput = typeof AskInput.Type
 
@@ -27,11 +34,15 @@ export const DESCRIPTION = [
   "The user sees the open questions in a tray above the prompt and answers them with /answer when they choose. An answer arrives later as a message in this session (it wakes you if you are idle), naming the question, your assumption and the answer, and saying whether they differ; when they differ, revise the work that rests on the assumption.",
   "Use it when you can go on with a reasonable assumption; when you cannot, ask in your reply and stop. While a question is open, state its assumption in your final answer. Asking the same question again replaces the open one. When the user answers an open question another way (in chat, in a file, by acting on it), or it no longer matters, withdraw it with withdraw: [id] so it leaves their tray. " +
     `At most ${MAX_OPEN} stay open; past that the oldest drops.`,
+  `A question that work waits on (a queue item's ask, or a commitment deferred on it) stays open until the user answers it: the cap, a dismissal and asking it again do not close it, a withdrawal needs why, and it is put to the user again every ${REASK_HOURS} hours (never during the Sabbath) until answered; you get one line each time.`,
 ].join("\n\n")
 
 /** The command a call asks for, in the calling session. */
 export const commandOf = (sessionID: string, input: AskInput): Ask =>
-  Ask.make({ sessionID, questions: input.questions ?? [], withdraw: input.withdraw ?? [] })
+  Ask.make({ sessionID, questions: input.questions ?? [], withdraw: input.withdraw ?? [], ...whyOf(input) })
+
+/** The call's reason for its withdrawals, when it gives one. */
+const whyOf = (input: AskInput): Pick<Ask, "why"> => Option.match(Option.fromUndefinedOr(input.why), { onNone: () => ({}), onSome: (why) => ({ why }) })
 
 /** What the call changed, as the tool reports it. */
 export interface Asked {
@@ -63,6 +74,13 @@ export const receipt = (asked: Asked): string => {
   return lines.join("\n")
 }
 
+/** Why a question work waits on did not close. */
+const owedText = (rejection: Owed): string =>
+  Match.value(rejection.how).pipe(
+    Match.when("withdrawn", () => `Work waits on ${rejection.ids.join(", ")} (${rejection.waits.join(", ")}): withdraw it only with why, or let the user answer it. Nothing was asked.`),
+    Match.orElse(() => `Work waits on ${rejection.ids.join(", ")} (${rejection.waits.join(", ")}), so it stays open until it is answered.`),
+  )
+
 /** What the agent reads when a call is refused. */
 export const explain = (rejection: Rejection): string => {
   switch (rejection._tag) {
@@ -78,5 +96,7 @@ export const explain = (rejection: Rejection): string => {
       return `The answer to ${rejection.id} is empty.`
     case "NotHeld":
       return `No open question ${rejection.ids.join(", ") || "named"} is put to you. Yours to answer: ${rejection.held.join(", ") || "none"}. Nothing was answered.`
+    case "Owed":
+      return owedText(rejection)
   }
 }

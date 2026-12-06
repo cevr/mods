@@ -15,7 +15,7 @@
 // is put to answers it in the owner's place (`reply`); the owner may still
 // answer any. A held question that closes unanswered is told to its session
 // in a notice that does not wake it.
-import { Array as Arr, Clock, Context, Effect, Layer, Option, Semaphore } from "effect"
+import { Array as Arr, Clock, Context, Effect, Layer, Option, Predicate, Record, Semaphore } from "effect"
 import { fold } from "@dotfiles/decider/decider"
 import { type Asked, type AskInput, commandOf } from "./ask.ts"
 import {
@@ -28,6 +28,7 @@ import {
   ownersOf,
   parseRef,
   type QuestionClosed,
+  type QuestionReasked,
   refOf,
   type Row,
   unsentOf,
@@ -58,12 +59,19 @@ import {
   type ReplyRejection,
   type Sheet,
   type Via,
+  decideReask,
+  lastAskedOf,
+  Reask,
+  UNREAD,
+  type Waiting,
 } from "./question.ts"
+import { rest } from "@dotfiles/decider/sabbath"
+import { REASK_MS } from "@dotfiles/decider/owed"
 import { DigestLog } from "@dotfiles/opencode-digest/event"
 import { askerOf } from "./asker.ts"
 import { linesOf } from "./digest.ts"
-import { type Answered, askedLetterOf, letterOf, noticeOf, withdrawnOf } from "./reply.ts"
-import { Changes, Courier, type DeliveryRefused, Family, QuestionStore, type QuestionsUnreadable } from "./service.ts"
+import { type Answered, askedLetterOf, letterOf, noticeOf, reaskedOf, withdrawnOf } from "./reply.ts"
+import { Changes, Courier, type DeliveryRefused, Family, type Named, QuestionStore, type QuestionsUnreadable, Waits, type WaitsUnread } from "./service.ts"
 
 export class QuestionsModel extends Context.Service<
   QuestionsModel,
@@ -123,6 +131,12 @@ export class QuestionsModel extends Context.Service<
     readonly withdrawFor: (from: From) => Effect.Effect<void>
     /** The owner question `id` of `sessionID`: answered (its kept answer), open, or unknown; a sheet that cannot be read, unknown. */
     readonly answered: (sessionID: string, id: string) => Effect.Effect<OwnerQuestion>
+    /**
+     * The due pass at the clock: every open owner question work waits on, last put to the owner REASK_MS ago or more,
+     * is put to him again (the tray and the digest show it afresh) and its asker gets one line; never during the rest.
+     * The questions put again. A source of what waits that does not answer fails the pass, which puts nothing again.
+     */
+    readonly reask: Effect.Effect<ReadonlyArray<Question>, WaitsUnread>
   }
 >()("dotfiles-opencode/questions/QuestionsModel") {}
 
@@ -138,6 +152,47 @@ export const layer = Layer.effect(
     const family = yield* Family
     const lock = yield* Semaphore.make(1)
     const digest = yield* DigestLog
+    const waits = yield* Effect.serviceOption(Waits)
+
+    /** The session and the sessions above it, itself first. A parent the host lost ends the walk there. */
+    const lineageOf = Effect.fn("QuestionsModel.lineageOf")(function* (sessionID: string) {
+      const lineage = [sessionID]
+      let parent = Option.flatMap(Option.fromUndefinedOr(yield* family.info(sessionID)), (info) => Option.fromUndefinedOr(info.parentID))
+      while (Option.isSome(parent) && !lineage.includes(parent.value)) {
+        lineage.push(parent.value)
+        parent = Option.flatMap(Option.fromUndefinedOr(yield* family.info(parent.value)), (info) => Option.fromUndefinedOr(info.parentID))
+      }
+      return lineage
+    })
+
+    /** What waits on the questions, from the queues of `sessionIDs` and the record; a host with no source, nothing. */
+    const namedFor = (sessionIDs: ReadonlyArray<string>): Effect.Effect<ReadonlyArray<Named>, WaitsUnread> =>
+      Option.match(waits, { onNone: () => Effect.succeed([]), onSome: (source) => source.named(sessionIDs) })
+
+    /** What waits on each of `sessionID`'s questions, by id, of `named`. */
+    const waitingIn = (sessionID: string, named: ReadonlyArray<Named>): Waiting =>
+      Record.map(
+        Arr.groupBy(
+          named.flatMap((each) => Option.toArray(Option.filter(parseRef(each.ask), (ref) => ref.sessionID === sessionID)).map((ref) => ({ id: ref.id, thing: each.thing }))),
+          (each) => each.id,
+        ),
+        (each) => Arr.dedupe(each.map((entry) => entry.thing)),
+      )
+
+    /**
+     * What waits on `sessionID`'s questions now, read from the queues of its tree and the record. A source that does not
+     * answer holds every question owed (`UNREAD`): a close waits for the next call, never closes wrongly.
+     */
+    const waitingOf = Effect.fn("QuestionsModel.waitingOf")(function* (sessionID: string) {
+      return yield* namedFor(yield* lineageOf(sessionID)).pipe(
+        Effect.map((named) => waitingIn(sessionID, named)),
+        Effect.catchTag("WaitsUnread", (unread) =>
+          Effect.as(Effect.logDebug("questions: a source of what waits did not answer; every question of the session is held owed", { sessionID, source: unread.source }), {
+            [UNREAD]: [`${unread.source} did not answer`],
+          }),
+        ),
+      )
+    })
 
     /**
      * The owner's questions that opened, were answered or closed, one digest line each, under the root of the
@@ -274,7 +329,8 @@ export const layer = Layer.effect(
         onNone: () => Effect.succeedNone,
         onSome: ({ to, nudge }) => Effect.map(courier.newDelivery, (letter) => Option.some({ to, nudge, letter })),
       })
-      const events = yield* apply(sessionID, (sheet, now) => decideAsk(sheet, { ...commandOf(sessionID, input), ...Option.getOrElse(Option.map(minted, (made) => ({ route: made })), () => ({})) }, now))
+      const waiting = yield* waitingOf(sessionID)
+      const events = yield* apply(sessionID, (sheet, now) => decideAsk(sheet, { ...commandOf(sessionID, input), ...Option.getOrElse(Option.map(minted, (made) => ({ route: made })), () => ({})), waiting }, now))
       yield* tellClosed(sessionID, events)
       if (Option.isSome(route))
         yield* sendLetters(sessionID).pipe(Effect.catchCause((cause) => Effect.logWarning("questions: a question letter was not sent; it goes again later", { sessionID, cause })))
@@ -319,6 +375,8 @@ export const layer = Layer.effect(
         delivery,
         ...Option.getOrElse(Option.map(by, (session) => ({ by: session })), () => ({})),
         ...Option.getOrElse(Option.map(Option.fromUndefinedOr(via), (where) => ({ via: where })), () => ({})),
+        // An answer closes a question whatever waits on it; a dismissal reads what does.
+        waiting: yield* waitingOf(sessionID),
       })
       const events = yield* apply(sessionID, (sheet, now) => decideAnswers(sheet, command, now))
       const answered = events.flatMap((event) => (event._tag === "QuestionAnswered" && event.dismissed !== true ? [event.id] : []))
@@ -330,6 +388,45 @@ export const layer = Layer.effect(
       const asked = [...answers.map((given) => given.id.trim()), ...dismissed.map((id) => id.trim())]
       const skipped = [...new Set(asked)].filter((id) => !answered.includes(id) && !gone.includes(id))
       return { answered, dismissed: gone, skipped }
+    })
+
+    /** Whether `row` is the owner's own open question, last put to him REASK_MS ago or more at `now`. */
+    const pastDue = (now: number) => (row: Row) => Predicate.isUndefined(row.answered) && lastAskedOf(row) + REASK_MS <= now
+
+    const reask = Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis
+      // Never during the rest: a question due in it is put again once, at the first pass after it.
+      if (rest(now).on) return []
+      const sheets = yield* Effect.forEach(yield* store.sessions, (sessionID) =>
+        store.read(sessionID).pipe(
+          Effect.map((sheet) => ({ sessionID, sheet })),
+          Effect.orElseSucceed(() => ({ sessionID, sheet: EMPTY })),
+        ),
+      )
+      // Only a sheet with a question past due reads the sources: most passes read nothing but the sheets.
+      const due = sheets.filter(({ sheet }) => ownersOf(ownOf(sheet.rows)).some(pastDue(now))).map(({ sessionID }) => sessionID)
+      if (due.length === 0) return []
+      const lineages = Arr.dedupe((yield* Effect.forEach(due, lineageOf)).flat())
+      const named = yield* namedFor(lineages)
+      const reasked = yield* Effect.forEach(due, (sessionID) =>
+        apply(sessionID, (sheet, at) => decideReask(sheet, Reask.make({ waiting: waitingIn(sessionID, named), resting: rest(at).on }), at)).pipe(
+          Effect.flatMap((events) => tellReasked(sessionID, events)),
+          Effect.catchCause((cause) => Effect.as(Effect.logWarning("questions: a due question was not put again", { sessionID, cause }), [])),
+        ),
+      )
+      return reasked.flat()
+    })
+
+    /** The asker of each question put again told in one line, which does not wake it; the questions. Best effort. */
+    const tellReasked = Effect.fn("QuestionsModel.tellReasked")(function* (sessionID: string, events: ReadonlyArray<Event>) {
+      const ids = events.flatMap((event) => Arr.filter([event], (each): each is QuestionReasked => each._tag === "QuestionReasked")).map((event) => event.id)
+      if (ids.length === 0) return []
+      const rows = openOf((yield* store.read(sessionID)).rows).filter((row) => ids.includes(row.id))
+      for (const row of rows)
+        yield* courier
+          .notify(sessionID, yield* courier.newDelivery, reaskedOf(questionOf(row)))
+          .pipe(Effect.catchCause((cause) => Effect.logWarning("questions: the asker was not told its question was put again", { sessionID, cause })))
+      return rows.map(questionOf)
     })
 
     return {
@@ -350,7 +447,11 @@ export const layer = Layer.effect(
         return refs
       }),
       answer,
-      dismiss: (sessionID, id) => apply(sessionID, (sheet) => decideDismiss(sheet, Dismiss.make({ id }))).pipe(Effect.asVoid),
+      dismiss: Effect.fn("QuestionsModel.dismiss")(function* (sessionID: string, id: string) {
+        const waiting = yield* waitingOf(sessionID)
+        yield* apply(sessionID, (sheet) => decideDismiss(sheet, Dismiss.make({ id, waiting })))
+      }),
+      reask,
       resend: Effect.gen(function* () {
         const sessions = yield* store.sessions
         const letters = yield* Effect.forEach(sessions, (sessionID) =>
@@ -396,3 +497,6 @@ export const layer = Layer.effect(
     }
   }),
 )
+
+/** How long after it was last put an owed question is due again, and the rest it is never put in: as the due pass reads them. */
+export { REASK_MS, rest }

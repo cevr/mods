@@ -3,13 +3,14 @@
 // each answer or withdrawal becomes `question-answer` (`--close` on withdrawal). The plugin's sheet stays the store:
 // when the ledger is down, ask and answer carry on unchanged and reports wait in the ledger's journal.
 import * as TuiDirs from "@dotfiles/decider/tui-dirs"
-import { Context, Data, Deferred, Duration, Effect, Exit, Fiber, FileSystem, Layer, Option, Path, Predicate, Ref, Schedule, Schema, Semaphore } from "effect"
+import { Context, Data, DateTime, Deferred, Duration, Effect, Exit, Fiber, FileSystem, Layer, Option, Path, Predicate, Ref, Schedule, Schema, Semaphore } from "effect"
 import { ChildProcessSpawner } from "effect/process"
 import { LedgerCalls } from "@dotfiles/opencode-orchestrate/ledger-calls"
 import * as Ledger from "@dotfiles/opencode-orchestrate/ledger-store"
 import * as ProcessLedgerStore from "@dotfiles/opencode-orchestrate/process/ledger-store"
 import { LedgerStore } from "@dotfiles/opencode-orchestrate/service"
-import { EMPTY, normalize, type Question, type Reason, type Sheet } from "../question.ts"
+import { REASK_MS } from "@dotfiles/decider/owed"
+import { asksOf, EMPTY, lastAskedOf, normalize, type Question, type Reason, type Sheet } from "../question.ts"
 import { QuestionStore } from "../service.ts"
 
 /** Who the questions plugin names as the actor on its ledger commands. */
@@ -61,6 +62,8 @@ export class Report extends Context.Service<
     readonly opened: (question: Question) => Effect.Effect<void>
     readonly answered: (sessionID: string, id: string, answer: string) => Effect.Effect<void>
     readonly closed: (sessionID: string, id: string, reason: Reason) => Effect.Effect<void>
+    /** The question, owed, was put to the owner again: its review time moves to its next due time (one event, no new row). */
+    readonly reasked: (question: Question) => Effect.Effect<void>
     readonly settled: Effect.Effect<void>
   }
 >()("dotfiles-opencode/questions/Report") {}
@@ -128,6 +131,26 @@ export const answerCall = (sessionID: string, questionId: string, ledgerId: numb
       close: "done",
     },
   })
+
+/**
+ * The `review-set` write for a question put to the owner again: the ledger's question row (`ledgerId`) is due for
+ * review when it is next due to be asked, so `leftover` lists it the day after, not the week after. One per ask.
+ */
+export const reviewCall = (question: Question, ledgerId: number): Extract<Ledger.LedgerWrite, { readonly _tag: "Call" }> => {
+  const id = `qr:${question.sessionID}:${question.id}:${asksOf(question)}`
+  return Ledger.LedgerWrite.cases.Call.make({
+    id,
+    tool: "review-set",
+    args: {
+      actor: ACTOR,
+      commandID: id,
+      kind: "question",
+      key: String(ledgerId),
+      reviewBy: DateTime.formatIso(DateTime.makeUnsafe(lastAskedOf(question) + REASK_MS)),
+      why: `put to the owner again (ask ${asksOf(question)}); work waits on it`,
+    },
+  })
+}
 
 /** The `question-answer` write for a withdrawn, dismissed, superseded or dropped question. */
 export const withdrawCall = (sessionID: string, questionId: string, ledgerId: number, reason: Reason): Extract<Ledger.LedgerWrite, { readonly _tag: "Call" }> =>
@@ -357,6 +380,15 @@ export const makeLayer = (resolveRetryMs: number = DEFAULT_RESOLVE_RETRY_MS) =>
           }
           yield* track(false, resolveAndWrite(key, (ledgerId) => withdrawCall(sessionID, id, ledgerId, reason)))
         }),
+        reasked: Effect.fn("QuestionReport.reasked")(function* (question: Question) {
+          const key = commandIdOf(question.sessionID, question.id)
+          const cached = Option.fromUndefinedOr((yield* Ref.get(knownIds)).get(key))
+          if (Option.isSome(cached) && !(yield* Ref.get(inFlight)).has(key)) {
+            yield* track(true, store.write([reviewCall(question, cached.value)]))
+            return
+          }
+          yield* track(false, resolveAndWrite(key, (ledgerId) => reviewCall(question, ledgerId)))
+        }),
         settled,
       })
     }),
@@ -369,6 +401,7 @@ export const noop: Report["Service"] = Report.of({
   opened: () => Effect.void,
   answered: () => Effect.void,
   closed: () => Effect.void,
+  reasked: () => Effect.void,
   settled: Effect.void,
 })
 
@@ -432,6 +465,14 @@ const withoutKey = (set: ReadonlySet<string>, key: string): Set<string> => {
   return next
 }
 
+/** Put to the owner again: one review-set event on each such question's own row. */
+const reportReasked = (report: Report["Service"], beforeById: ReadonlyMap<string, Question>, after: Sheet) =>
+  Effect.forEach(
+    after.rows.filter((row) => Option.exists(Option.fromUndefinedOr(beforeById.get(row.id)), (prev) => asksOf(row) > asksOf(prev))),
+    report.reasked,
+    { discard: true },
+  )
+
 /** Reports every question change between `before` and `after` sheets to `report`. */
 export const reportDiff = Effect.fn("QuestionReport.diff")(function* (report: Report["Service"], before: Sheet, after: Sheet) {
   const beforeById = new Map(before.rows.map((row) => [row.id, row]))
@@ -454,6 +495,7 @@ export const reportDiff = Effect.fn("QuestionReport.diff")(function* (report: Re
       }
     }
   }
+  yield* reportReasked(report, beforeById, after)
   for (const prev of before.rows) {
     if (Predicate.isUndefined(prev.answered) && !afterById.has(prev.id)) {
       let reason: Reason = "withdrawn"

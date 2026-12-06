@@ -1,5 +1,5 @@
 // The questions' facts for the digest: the owner's questions only (put to no session, asked by no plugin). One line
-// when one opens, one when it is answered (with whether the answer is what the agent assumed), one when it closes
+// when one opens or is put to the owner again, one when it is answered (with whether the answer is what the agent assumed), one when it closes
 // unanswered (withdrawn, superseded, dropped or dismissed). A question put to an orchestrator, or a plugin's, writes
 // nothing: the digest shows what waits on the owner.
 import { Array as Arr, Match, Option, Predicate } from "effect"
@@ -25,6 +25,14 @@ export const linesOf = (root: string, sessionID: string, before: Sheet, after: S
       Match.tag("QuestionOpened", (opened) =>
         Option.toArray(
           Option.map(Option.fromUndefinedOr(now.get(opened.question.id)), (row) =>
+            DigestEvent.cases.Asked.make({ ...base, id: row.id, question: row.question, header: Option.fromUndefinedOr(row.header), options: optionsOf(row), assume: row.assume }),
+          ),
+        ),
+      ),
+      // Put to the owner again: the digest shows it as asked afresh.
+      Match.tag("QuestionReasked", (reasked) =>
+        Option.toArray(
+          Option.map(Option.fromUndefinedOr(now.get(reasked.id)), (row) =>
             DigestEvent.cases.Asked.make({ ...base, id: row.id, question: row.question, header: Option.fromUndefinedOr(row.header), options: optionsOf(row), assume: row.assume }),
           ),
         ),

@@ -12,6 +12,7 @@
 // Also the questions' RPC, which the TUI reads.
 import { Array as Arr, Effect, Option, Predicate, Schema } from "effect"
 import type { Decider } from "@dotfiles/decider/decider"
+import { type Ask as OwedAsk, Closing, closes, owedOf } from "@dotfiles/decider/owed"
 
 /** One choice the agent offers. */
 export const Choice = Schema.Struct({
@@ -48,8 +49,21 @@ export const Question = Schema.Struct({
    * owner's. Set when it is asked, never changed; a sheet stored before routing has none, so its questions stay the owner's.
    */
   to: Schema.optional(Schema.String),
+  /**
+   * Epoch ms: when it was last put to the owner. A sheet stored before re-asking has none: it was last asked at
+   * `askedAt` (`lastAskedOf`). Optional, so a server that predates it reads the row and ignores the field.
+   */
+  lastAskedAt: Schema.optional(Schema.Number),
+  /** How many times it has been put to the owner; none: once (`asksOf`). */
+  asks: Schema.optional(Schema.Number),
 })
 export type Question = typeof Question.Type
+
+/** When `question` was last put to the owner: a row stored before re-asking, at its first ask. */
+export const lastAskedOf = (question: Pick<Question, "askedAt" | "lastAskedAt">): number => Option.getOrElse(Option.fromUndefinedOr(question.lastAskedAt), () => question.askedAt)
+
+/** How many times `question` has been put to the owner: a row stored before re-asking, once. */
+export const asksOf = (question: Pick<Question, "asks">): number => Option.getOrElse(Option.fromUndefinedOr(question.asks), () => 1)
 
 /**
  * A recorded answer and the id of the message that carries it. Written once;
@@ -210,6 +224,17 @@ export interface Asked {
 export const Route = Schema.Struct({ to: Schema.String, letter: Schema.String, nudge: Schema.String })
 export type Route = typeof Route.Type
 
+/**
+ * What waits on each open question of the sheet, by its id: the open queue items and commitments that name it, as the
+ * asker's sources answered at the call. `UNREAD` stands for every question when a source did not answer: each is then
+ * held owed, so nothing closes it that only an answer or a withdrawal with a reason may. None: nothing waits on any.
+ */
+export const Waiting = Schema.Record(Schema.String, Schema.Array(Schema.String))
+export type Waiting = typeof Waiting.Type
+
+/** The key of `Waiting` that stands for every question: a source did not answer, so any of them may be owed. */
+export const UNREAD = "*"
+
 /** Ask questions in `sessionID` and withdraw open ones, in one change; with a `route`, the questions opened are put to its session. */
 export const Ask = Schema.TaggedStruct("Ask", {
   sessionID: Schema.String,
@@ -217,7 +242,10 @@ export const Ask = Schema.TaggedStruct("Ask", {
     Schema.Struct({ question: Schema.String, header: Schema.optional(Schema.String), options: Schema.optional(Schema.Array(Choice)), assume: Schema.String }),
   ),
   withdraw: Schema.Array(Schema.String),
+  /** Why the withdrawn questions no longer matter: a question work waits on is withdrawn only with it (`closes`). */
+  why: Schema.optional(Schema.String),
   route: Schema.optional(Route),
+  waiting: Schema.optional(Waiting),
 })
 export interface Ask extends Schema.Schema.Type<typeof Ask> {}
 
@@ -242,11 +270,12 @@ export const AnswerQuestions = Schema.TaggedStruct("AnswerQuestions", {
   by: Schema.optional(Schema.String),
   /** Where the owner gave them; none for a session answering in his place. */
   via: Schema.optional(Via),
+  waiting: Schema.optional(Waiting),
 })
 export interface AnswerQuestions extends Schema.Schema.Type<typeof AnswerQuestions> {}
 
 /** Drop an open question without telling the agent. */
-export const Dismiss = Schema.TaggedStruct("Dismiss", { id: Schema.String })
+export const Dismiss = Schema.TaggedStruct("Dismiss", { id: Schema.String, waiting: Schema.optional(Waiting) })
 export interface Dismiss extends Schema.Schema.Type<typeof Dismiss> {}
 
 /** The message `delivery` reached the session: the questions it answers close. */
@@ -276,7 +305,14 @@ export interface WithdrawFor extends Schema.Schema.Type<typeof WithdrawFor> {}
 export const LetterDelivered = Schema.TaggedStruct("LetterDelivered", { delivery: Schema.String })
 export interface LetterDelivered extends Schema.Schema.Type<typeof LetterDelivered> {}
 
-export type Command = Ask | AnswerQuestions | Dismiss | Delivered | AskFor | WithdrawFor | LetterDelivered
+/**
+ * The due pass at the clock: every open owner question work waits on (`waiting`), last put to the owner REASK_MS ago
+ * or more, is put to him again; none during the rest.
+ */
+export const Reask = Schema.TaggedStruct("Reask", { waiting: Waiting, resting: Schema.Boolean })
+export interface Reask extends Schema.Schema.Type<typeof Reask> {}
+
+export type Command = Ask | AnswerQuestions | Dismiss | Delivered | AskFor | WithdrawFor | LetterDelivered | Reask
 
 // ── Events ──
 
@@ -307,7 +343,11 @@ export const QuestionAnswered = Schema.TaggedStruct("QuestionAnswered", {
 })
 export interface QuestionAnswered extends Schema.Schema.Type<typeof QuestionAnswered> {}
 
-export type Event = QuestionOpened | QuestionClosed | QuestionAnswered | LetterSent
+/** An owed question was put to the owner again at `at` (epoch ms). */
+export const QuestionReasked = Schema.TaggedStruct("QuestionReasked", { id: Schema.String, at: Schema.Number })
+export interface QuestionReasked extends Schema.Schema.Type<typeof QuestionReasked> {}
+
+export type Event = QuestionOpened | QuestionClosed | QuestionAnswered | LetterSent | QuestionReasked
 
 // ── Rejections ──
 
@@ -332,8 +372,18 @@ export class EmptyAnswer extends Schema.TaggedError<EmptyAnswer>()("EmptyAnswer"
 /** A session answered questions not put to it, or not open: `ids` those, `held` the ones it may answer here. */
 export class NotHeld extends Schema.TaggedError<NotHeld>()("NotHeld", { ids: Schema.Array(Schema.String), held: Schema.Array(Schema.String) }) {}
 
-export type AskRejection = NothingAsked | InvalidQuestion | UnknownQuestion
-export type ReplyRejection = NotOpen | EmptyAnswer | NotHeld
+/**
+ * Work waits on the questions `ids` (`waits`: what waits, or that it could not be read), so `how` does not close
+ * them: only the owner's answer does, or the asker's withdrawal that says why.
+ */
+export class Owed extends Schema.TaggedError<Owed>()("Owed", {
+  ids: Schema.Array(Schema.String),
+  waits: Schema.Array(Schema.String),
+  how: Schema.Literals(["withdrawn", "dismissed"]),
+}) {}
+
+export type AskRejection = NothingAsked | InvalidQuestion | UnknownQuestion | Owed
+export type ReplyRejection = NotOpen | EmptyAnswer | NotHeld | Owed
 export type Rejection = AskRejection | ReplyRejection
 
 const flat = (text: string) => text.replace(/\s+/g, " ").trim()
@@ -363,6 +413,32 @@ const validated = (asked: Asked, index: number): Effect.Effect<Omit<Question, "i
   })
 }
 
+/** What waits on `row` as `waiting` says: its own entry, else every question's when a source did not answer; else nothing. */
+const waitsOn = (row: Row, waiting: Option.Option<Waiting>): ReadonlyArray<string> =>
+  Option.getOrElse(
+    Option.flatMap(waiting, (named) => Option.orElse(Option.fromUndefinedOr(named[row.id]), () => Option.fromUndefinedOr(named[UNREAD]))),
+    (): ReadonlyArray<string> => [],
+  )
+
+/** `row` as an ask the owed rule reads (@dotfiles/decider/owed), with what waits on it. */
+export const owedAskOf = (row: Row, waiting: Option.Option<Waiting>): OwedAsk => ({
+  id: row.id,
+  prompt: row.question,
+  assume: row.assume,
+  askedAt: row.askedAt,
+  lastAskedAt: lastAskedOf(row),
+  asks: asksOf(row),
+  blocks: waitsOn(row, waiting),
+  refs: [refOf(row)],
+})
+
+/** Whether `how` closes `row`: every close path of the decider asks here, the one rule (owed.ts `closes`). */
+export const closesRow = (row: Row, how: Closing, waiting: Option.Option<Waiting>): boolean => closes(owedAskOf(row, waiting), how)
+
+/** The refusal of closing `rows` by `how`: what waits on them, once each. */
+const owedOfRows = (rows: ReadonlyArray<Row>, how: Owed["how"], waiting: Option.Option<Waiting>): Owed =>
+  new Owed({ ids: rows.map((row) => row.id), waits: Arr.dedupe(rows.flatMap((row) => waitsOn(row, waiting))), how })
+
 /** What an Ask records, or why it is refused. */
 export const decideAsk = (state: Sheet, command: Ask, now: number): Effect.Effect<ReadonlyArray<Event>, AskRejection> =>
   Effect.gen(function* () {
@@ -377,15 +453,28 @@ export const decideAsk = (state: Sheet, command: Ask, now: number): Effect.Effec
     const withdraw = [...new Set(command.withdraw.map((id) => id.trim()))]
     const unknown = withdraw.filter((id) => !open.some((row) => row.id === id))
     if (unknown.length > 0) return yield* new UnknownQuestion({ ids: unknown, open: open.map((row) => row.id) })
-    const withdrawn = withdraw.flatMap((id) => open.filter((row) => row.id === id).map((row) => closedOf(row, "withdrawn")))
+    const waiting = Option.fromUndefinedOr(command.waiting)
+    const why = Option.getOrElse(Option.fromUndefinedOr(command.why), () => "")
+    const withdrawing = withdraw.flatMap((id) => open.filter((row) => row.id === id))
+    // A question work waits on is withdrawn only with a reason: the call says why, or nothing changes.
+    const owed = withdrawing.filter((row) => !closesRow(row, Closing.cases.withdrawn.make({ why }), waiting))
+    if (owed.length > 0) return yield* owedOfRows(owed, "withdrawn", waiting)
+    const withdrawn = withdrawing.map((row) => closedOf(row, "withdrawn"))
     const left = open.filter((row) => !withdraw.includes(row.id))
-    // Asked again: the open question with the same text gives way to the new one.
-    const superseded = left.filter((row) => texts.includes(normalize(row.question))).map((row) => closedOf(row, "superseded"))
     const route = Option.fromNullishOr(command.route)
     const opened = asked.map((question, at) => openedOf({ id: `q${state.next + at}`, sessionID: command.sessionID, ...question, askedAt: now }, route))
+    // Asked again: the open question with the same text gives way to the new one, unless work waits on it.
+    const superseded = left
+      .flatMap((row) => Option.toArray(Option.map(Arr.findFirst(opened, (event) => normalize(event.question.question) === normalize(row.question)), (event) => ({ row, by: event.question.id }))))
+      .filter(({ row, by }) => closesRow(row, Closing.cases.superseded.make({ by }), waiting))
+      .map(({ row }) => closedOf(row, "superseded"))
     const kept = left.filter((row) => !superseded.some((event) => event.id === row.id))
+    // Past the cap the oldest drops; one work waits on never does, so the cap may be passed by those.
     const over = Math.max(0, kept.length + opened.length - MAX_OPEN)
-    const dropped = kept.slice(0, over).map((row) => closedOf(row, "dropped"))
+    const dropped = kept
+      .filter((row) => closesRow(row, Closing.cases.capped.make({}), waiting))
+      .slice(0, over)
+      .map((row) => closedOf(row, "dropped"))
     return [...withdrawn, ...superseded, ...dropped, ...opened]
   })
 
@@ -431,10 +520,15 @@ export const decideAnswers = (state: Sheet, command: AnswerQuestions, now: numbe
   const open = openOf(state.rows)
   const givenOf = (row: Row) => command.answers.find((candidate) => candidate.id.trim() === row.id)
   const dismissed = command.dismissed ?? []
-  const isDismissed = (row: Row) => givenOf(row) === undefined && dismissed.some((id) => id.trim() === row.id)
+  const waiting = Option.fromUndefinedOr(command.waiting)
+  const named = (row: Row) => givenOf(row) === undefined && dismissed.some((id) => id.trim() === row.id)
+  // A dismissal does not close a question work waits on: it stays open, and is left out of the submit.
+  const isDismissed = (row: Row) => named(row) && closesRow(row, Closing.cases.dismissed.make({}), waiting)
   const answered = open.filter((row) => givenOf(row) !== undefined)
   if (answered.length === 0) {
     const closed = open.filter(isDismissed).map((row) => QuestionClosed.make({ id: row.id, reason: "dismissed" }))
+    const owed = open.filter((row) => named(row) && !isDismissed(row))
+    if (closed.length === 0 && owed.length > 0) return Effect.fail(owedOfRows(owed, "dismissed", waiting))
     return closed.length === 0 ? Effect.fail(new NotOpen({ id: command.answers[0]?.id ?? dismissed[0] ?? "" })) : Effect.succeed(closed)
   }
   return Effect.succeed(
@@ -450,9 +544,11 @@ export const decideAnswers = (state: Sheet, command: AnswerQuestions, now: numbe
 }
 
 /** What a dismissal records: the open question closes. */
-export const decideDismiss = (state: Sheet, command: Dismiss): Effect.Effect<ReadonlyArray<Event>, NotOpen> => {
+export const decideDismiss = (state: Sheet, command: Dismiss): Effect.Effect<ReadonlyArray<Event>, NotOpen | Owed> => {
   const row = openOf(state.rows).find((candidate) => candidate.id === command.id)
   if (row === undefined) return Effect.fail(new NotOpen({ id: command.id }))
+  const waiting = Option.fromUndefinedOr(command.waiting)
+  if (!closesRow(row, Closing.cases.dismissed.make({}), waiting)) return Effect.fail(owedOfRows([row], "dismissed", waiting))
   return Effect.succeed([QuestionClosed.make({ id: row.id, reason: "dismissed" })])
 }
 
@@ -461,6 +557,8 @@ export const decideDelivered = (state: Sheet, command: Delivered): Effect.Effect
   Effect.succeed(
     ownOf(state.rows)
       .filter((row) => row.answered?.delivery === command.delivery)
+      // Its answer, or a dismissal the submit took (decideAnswers), was recorded: delivered, it closes.
+      .filter((row) => closesRow(row, Closing.cases.answered.make({ answer: Option.getOrElse(Option.map(Option.fromUndefinedOr(row.answered), (given) => given.answer), () => "") }), Option.none()))
       .map((row) => QuestionClosed.make({ id: row.id, reason: row.answered?.dismissed === true ? "dismissed" : "delivered" })),
   )
 
@@ -477,8 +575,27 @@ export const decideWithdrawFor = (state: Sheet, command: WithdrawFor): Effect.Ef
   Effect.succeed(
     fromOf(state.rows, command.from.plugin)
       .filter((row) => row.from?.key === command.from.key)
+      .filter((row) => closesRow(row, Closing.cases.withdrawn.make({ why: `${command.from.plugin} withdrew its question` }), Option.none()))
       .map((row) => QuestionClosed.make({ id: row.id, reason: "withdrawn" })),
   )
+
+/**
+ * What the due pass records at `now`: each open owner question (the agent's own, put to no session) that work waits
+ * on and that is due by the owed rule (owed.ts `owedOf`: REASK_MS since it was last put to the owner, never during
+ * the rest) is put to the owner again; the rest record nothing. A pass that ran already at this due time finds it not due.
+ */
+export const decideReask = (state: Sheet, command: Reask, now: number): Effect.Effect<ReadonlyArray<Event>> =>
+  Effect.succeed(
+    owedOf(
+      ownersOf(openOf(ownOf(state.rows))).map((row) => owedAskOf(row, Option.some(command.waiting))),
+      { now, resting: command.resting },
+    )
+      .filter((owed) => owed.due)
+      .map((owed) => QuestionReasked.make({ id: owed.id, at: now })),
+  )
+
+/** `row` put to the owner again at `at`: counted, its first ask's time kept. */
+const reaskedRow = (row: Row, at: number): Row => ({ ...row, lastAskedAt: at, asks: asksOf(row) + 1 })
 
 /** What a letter's delivery records: the questions it put are sent; one seen before, or none open, records nothing. */
 export const decideLetterDelivered = (state: Sheet, command: LetterDelivered): Effect.Effect<ReadonlyArray<Event>> =>
@@ -563,6 +680,8 @@ export const Questions: Decider<Sheet, Command, Event, Rejection> = {
         return decideWithdrawFor(state, command)
       case "LetterDelivered":
         return decideLetterDelivered(state, command)
+      case "Reask":
+        return decideReask(state, command, now)
     }
   },
   evolve: (state, event) => {
@@ -585,6 +704,8 @@ export const Questions: Decider<Sheet, Command, Event, Rejection> = {
         }
       case "LetterSent":
         return { ...state, rows: state.rows.map((row) => sentOf(row, event.delivery)) }
+      case "QuestionReasked":
+        return { ...state, rows: state.rows.map((row) => Option.getOrElse(Option.as(Option.liftPredicate(row, (each) => each.id === event.id), reaskedRow(row, event.at)), () => row)) }
     }
   },
 }

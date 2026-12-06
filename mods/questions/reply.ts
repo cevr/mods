@@ -17,7 +17,7 @@
 // (`withdrawnOf`), which does not wake it.
 import { formatNotificationTime } from "@dotfiles/decider/notification-time"
 import { Array as Arr, Option, Predicate } from "effect"
-import { type Choice, MAX_OPEN, matches, type Question, type Reason, refOf, type Row } from "./question.ts"
+import { asksOf, type Choice, MAX_OPEN, matches, type Question, type Reason, refOf, type Row } from "./question.ts"
 
 /** A question and the answer the owner gave it. */
 export interface Answered {
@@ -40,6 +40,8 @@ export interface Letter {
     readonly asked?: Asking
     /** On the notice that a question put to the session closed unanswered: who asked, its ref and why. */
     readonly withdrawn?: { readonly sessionID: string; readonly asker: string; readonly ref: string; readonly reason: string }
+    /** On the line that a question work waits on was put to the owner again: which, how many times, since when. */
+    readonly reasked?: { readonly id: string; readonly asks: number; readonly askedAt: number }
     /** On an answer letter: the answers it carries. */
     readonly answers?: ReadonlyArray<{
       readonly id: string
@@ -290,3 +292,23 @@ export const withdrawnOf = (asker: Asker, ref: string, reason: Reason): Letter =
   description: `question ${CLOSED_VERB[reason]} · ${asker.name} · ${ref}`,
   metadata: { source: "questions", withdrawn: { sessionID: asker.sessionID, asker: asker.name, ref, reason } },
 })
+
+/** `n` as an ordinal: 2nd, 3rd, 11th, 21st. */
+const ordinal = (n: number): string => {
+  const teen = [11, 12, 13].includes(n % 100)
+  const suffix = Option.getOrElse(Option.filter(Arr.get(["th", "st", "nd", "rd"], n % 10), () => !teen), () => "th")
+  return `${n}${suffix}`
+}
+
+/**
+ * The one line the asker gets when its question, which work waits on, is put to the owner again: which, how many
+ * times, since when, and that it goes on as it was. It does not wake the session.
+ */
+export const reaskedOf = (question: Question): Letter => {
+  const asks = asksOf(question)
+  return {
+    text: `Your background question ${question.id} is still unanswered and work waits on it: it was put to the owner again (${ordinal(asks)} ask, first asked ${asked(question)}). Q: ${excerpt(question.question, LINE_QUESTION)} · you assumed: ${question.assume}`,
+    description: `asked again · ${excerpt(question.question, LINE_QUESTION)}`,
+    metadata: { source: "questions", reasked: { id: question.id, asks, askedAt: question.askedAt } },
+  }
+}

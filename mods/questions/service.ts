@@ -74,3 +74,26 @@ export class Family extends Context.Service<Family, { readonly info: (sessionID:
 export class Changes extends Context.Service<Changes, { readonly changed: (sessionID: string) => Effect.Effect<void> }>()(
   "dotfiles-opencode/questions/Changes",
 ) {}
+
+/** A thing that waits on an owner question: an open queue item's ask or an open commitment deferred on it. */
+export interface Named {
+  /** What waits, as the owner reads it: `queue <session>/<item>` or `commitment <id>`. */
+  readonly thing: string
+  /** The question it names, by its ref: `<asking session>:<id>`. */
+  readonly ask: string
+}
+
+/** A source of what waits on the questions did not answer within READ_BOUND, or failed: which, and why. */
+export class WaitsUnread extends Schema.TaggedError<WaitsUnread>()("WaitsUnread", { source: Schema.String, message: Schema.String }) {}
+
+/** The one bound the reads of every source share: past it, a source has not answered. */
+export const READ_BOUND = "3 seconds"
+
+/**
+ * What waits on the owner's questions: the open queue items and open commitments that name one, read now from the
+ * queues of `sessionIDs` and the commitment record. A source this host does not run names nothing; one that does
+ * not answer within READ_BOUND fails, naming it: a close then holds every question owed, and the due pass asks nothing.
+ */
+export class Waits extends Context.Service<Waits, { readonly named: (sessionIDs: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<Named>, WaitsUnread> }>()(
+  "dotfiles-opencode/questions/Waits",
+) {}
