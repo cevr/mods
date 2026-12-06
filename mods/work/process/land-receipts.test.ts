@@ -10,8 +10,7 @@ import { availableParallelism, tmpdir } from "node:os"
 import { join } from "node:path"
 import * as BunServices from "@effect/platform-bun/BunServices"
 import { describe, expect, test } from "bun:test"
-import { LedgerCalls } from "@dotfiles/opencode-orchestrate/ledger-calls"
-import * as ProcessLedgerStore from "@dotfiles/opencode-orchestrate/process/ledger-store"
+import { LedgerCalls, LedgerRefused } from "@dotfiles/opencode-orchestrate/ledger-calls"
 import { LedgerUnavailable } from "@dotfiles/opencode-orchestrate/service"
 import { Deferred, Effect, Fiber, Layer, Match, Option, Predicate, Schema, type Scope } from "effect"
 import { gitClone, gitInit } from "../../../tests/git-repo.ts"
@@ -83,7 +82,16 @@ const ResolveInput = Schema.Struct({ cwd: Schema.String })
  * In-memory LedgerCalls implementation of the receipts contract: resolves projects by git origin remote,
  * stores unit-less run-receipt rows idempotently by commandID, and evaluates the round receipt SQL queries.
  */
-const memoryLedgerCalls = (projects: ReadonlyMap<string, string>, down: { reason: Option.Option<string> } = { reason: Option.none() }) => {
+/** How the in-memory ledger answers: up, down (`reason`), refusing every call (`refuse`), or in no project for any checkout (`homeless`). */
+interface LedgerState {
+  reason: Option.Option<string>
+  refuse: boolean
+  homeless: boolean
+}
+
+const upState = (): LedgerState => ({ reason: Option.none(), refuse: false, homeless: false })
+
+const memoryLedgerCalls = (projects: ReadonlyMap<string, string>, down: LedgerState = upState()) => {
   const rows: Array<StoredRow> = []
   let seq = 0
   const remoteOf = (cwd: string) => sh(cwd, "git", "remote", "get-url", "origin")
@@ -101,14 +109,16 @@ const memoryLedgerCalls = (projects: ReadonlyMap<string, string>, down: { reason
         return Effect.void
       }),
     call: (tool, args) =>
-      Effect.suspend((): Effect.Effect<Schema.Json, LedgerUnavailable> => {
+      Effect.suspend((): Effect.Effect<Schema.Json, LedgerUnavailable | LedgerRefused> => {
         if (Option.isSome(down.reason)) return Effect.fail(new LedgerUnavailable({ reason: down.reason.value }))
+        if (down.refuse) return Effect.fail(new LedgerRefused({ refusal: { _tag: "StoreRefused", why: "the store is unreadable" } }))
         if (tool === "project-resolve") {
           const parsed = Schema.decodeUnknownOption(ResolveInput)(args)
           if (Option.isNone(parsed)) return Effect.fail(new LedgerUnavailable({ reason: "bad project-resolve args" }))
-          const found = Option.fromUndefinedOr(projects.get(remoteOf(parsed.value.cwd)))
+          const found = Option.filter(Option.fromUndefinedOr(projects.get(remoteOf(parsed.value.cwd))), () => !down.homeless)
+          // As the binary answers a checkout whose origin names no project: a NoProject refusal.
           return Option.match(found, {
-            onNone: () => Effect.fail(new LedgerUnavailable({ reason: `no project for ${parsed.value.cwd}`, noProject: true })),
+            onNone: () => Effect.fail(new LedgerRefused({ refusal: { _tag: "NoProject", why: `no project for ${parsed.value.cwd}` } })),
             onSome: Effect.succeed,
           })
         }
@@ -214,7 +224,7 @@ const bench = (exits: { readonly merge?: number; readonly focus?: number } = {})
       [y, "feat/y"],
     ].map(([path, branch]) => MemoryRifts.clean(path!, branch)),
   )
-  const down = { reason: Option.none<string>() }
+  const down = upState()
   const ledger = memoryLedgerCalls(new Map([[origin, "app"]]), down)
   const layer = Model.layer.pipe(
     Layer.provide(
@@ -362,7 +372,7 @@ describe("a land by receipts, on real Git", () => {
         yield* made.receipt(made.x)
         expect(yield* standing).toBe("Current")
         // The scratch index the snapshot reads through is gone, and the Rift's own index untouched.
-        expect(readdirSync(join(made.x, ".git")).some((file) => file.endsWith(".rift-receipt"))).toBe(false)
+        expect(readdirSync(join(made.x, ".git")).some((file) => file.includes(".rift-receipt"))).toBe(false)
         expect(sh(made.x, "git", "status", "--porcelain")).toBe("")
         // A new head with the same tree (an empty commit, an amend) is not the head the receipt names.
         const named = made.head(made.x)
@@ -388,23 +398,116 @@ describe("a land by receipts, on real Git", () => {
     )
   })
 
-  test("when the ledger is down, standing, receipted and land fail loudly and never read as green", () => {
+  test("two sessions on one host: snapshots of one checkout at once each read its true tree, and receipts made at once never share an id", () => {
     const made = bench()
-    const kit = ProcessLanding.receipts(made.logs, GIT_ENV, made.ledger.service)
     return made.run(
       Effect.gen(function* () {
-        yield* made.receipt(made.x)
-        made.down.reason = Option.some("ledger binary unavailable")
-        const standingFailed = yield* Effect.flip(kit.newest(made.x))
-        expect(standingFailed.message).toContain("ledger binary unavailable")
-        const roundFailed = yield* Effect.flip(kit.write(yield* kit.made(made.x, yield* kit.snapshot(made.x), "round", [{ command: "true", code: 0, seconds: 0 }])))
-        expect(roundFailed.message).toContain("ledger binary unavailable")
-        const answer = yield* made.land(["feat-x"])
-        expect(answer).toContain("ledger binary unavailable")
-        expect(mainSubjects(made.origin)).toEqual(["init"])
-        expect(made.marked()).toEqual([])
+        writeFileSync(join(made.x, "x.txt"), "x, edited\n")
+        const [one, two] = [ProcessLanding.receipts(made.logs, GIT_ENV, made.ledger.service), ProcessLanding.receipts(made.logs, GIT_ENV, made.ledger.service)]
+        const alone = yield* one.snapshot(made.x)
+        const together = yield* Effect.all(
+          Array.from({ length: 12 }, (_, at) => (at % 2 === 0 ? one : two).snapshot(made.x)),
+          { concurrency: "unbounded" },
+        )
+        expect(together).toEqual(together.map(() => alone))
+        expect(readdirSync(join(made.x, ".git")).filter((file) => file.includes(".rift-receipt"))).toEqual([])
+        // Two kits (two Landing layers, a script beside a server) in one process: each receipt a later `at`, so its own id.
+        const ats = yield* Effect.forEach(Array.from({ length: 20 }, (_, at) => at), (at) => Effect.map((at % 2 === 0 ? one : two).made(made.x, alone, "round", []), (receipt) => receipt.at))
+        expect(new Set(ats).size).toBe(ats.length)
       }),
     )
+  })
+
+  test("over generated ledger states × receipt histories, standing is Current only from a green round receipt at this head and tree, the newest winning, and Missing, as with no receipts, whenever the ledger cannot answer", () => {
+    const made = bench()
+    return made.run(
+      Effect.gen(function* () {
+        const plain = ProcessLanding.receipts(made.logs, GIT_ENV, made.ledger.service)
+        const now = yield* plain.snapshot(made.x)
+        const parent = sh(made.x, "git", "rev-parse", "HEAD~1")
+        // Each receipt a history may hold: at this head and tree (green, red), at this head and another tree, at a head
+        // that is no ancestor, and at an ancestor (its own tree).
+        const variants = {
+          exactGreen: { at: now, code: 0 },
+          exactRed: { at: now, code: 1 },
+          otherTree: { at: { head: now.head, tree: "0".repeat(40) }, code: 0 },
+          otherHead: { at: { head: "f".repeat(40), tree: now.tree }, code: 0 },
+          ancestor: { at: { head: parent, tree: "1".repeat(40) }, code: 0 },
+        } as const
+        type Variant = keyof typeof variants
+        const names = Object.keys(variants) as ReadonlyArray<Variant>
+        const histories: Array<ReadonlyArray<Variant>> = [[]]
+        for (const one of names) histories.push([one])
+        for (const one of names) for (const two of names) histories.push([one, two])
+        /** The model: the newest receipt at this head and tree decides; else one at this head or an ancestor is Moved. */
+        const expected = (history: ReadonlyArray<Variant>): string => {
+          const exact = history.filter((each) => each === "exactGreen" || each === "exactRed").at(-1)
+          if (exact !== undefined) return exact === "exactGreen" ? "Current" : "Red"
+          return history.some((each) => each === "otherTree" || each === "ancestor") ? "Moved" : "Missing"
+        }
+        const states: ReadonlyArray<readonly [string, (state: LedgerState) => void]> = [
+          ["down", (state) => void (state.reason = Option.some("no orchestrate binary runs at /nonexistent/loop-probe-x/orchestrate"))],
+          ["refusing", (state) => void (state.refuse = true)],
+          ["unregistered", (state) => void (state.homeless = true)],
+        ]
+        const seen: Array<string> = []
+        for (const history of histories) {
+          const state = upState()
+          const ledger = memoryLedgerCalls(new Map([[made.origin, "app"]]), state)
+          const kit = ProcessLanding.receipts(made.logs, GIT_ENV, ledger.service)
+          for (const each of history) yield* kit.write(yield* kit.made(made.x, variants[each].at, "round", [{ command: `check ${each}`, code: variants[each].code, seconds: 0, durationMs: 1 }]))
+          const up: string = (yield* kit.standing(made.x))._tag
+          expect({ history, up }).toEqual({ history, up: expected(history) })
+          seen.push(up)
+          for (const [name, put] of states) {
+            put(state)
+            expect({ history, name, standing: (yield* kit.standing(made.x))._tag }).toEqual({ history, name, standing: "Missing" })
+            Object.assign(state, upState())
+          }
+          // No ledger at all (no client, none in the context): no receipt known.
+          expect((yield* ProcessLanding.receipts(made.logs, GIT_ENV).standing(made.x))._tag).toBe("Missing")
+        }
+        expect(new Set(seen)).toEqual(new Set(["Current", "Red", "Moved", "Missing"]))
+      }),
+    )
+  })
+
+  test("with the ledger unable to answer, a land's outcome is the outcome with no receipts: the focused gate runs, its exit decides, and no receipt is kept for later", async () => {
+    /** A land of feat/x with `focus` exiting so, its receipt held from before, then the ledger in `state`: its words and its checks. */
+    const landed = (focus: number, cannot: Option.Option<(state: LedgerState) => void>) => {
+      const made = bench({ focus })
+      return made.run(
+        Effect.gen(function* () {
+          yield* made.receipt(made.x)
+          const before = made.ledger.rows.length
+          Option.map(cannot, (put) => put(made.down))
+          // With no ledger state to set, the baseline: the same land with no receipt at all.
+          if (Option.isNone(cannot)) made.ledger.rows.splice(0)
+          const answer = yield* made.land(["feat-x"])
+          const kept = made.ledger.rows.length - (Option.isNone(cannot) ? 0 : before)
+          return {
+            outcome: answer.split("\n")[0]!.replaceAll(made.scratch, "<scratch>").replace(/[0-9a-f]{7,40}/g, "<hash>"),
+            covered: answer.split("\n").filter((line) => line.startsWith("  feat/x:")).map((line) => line.replace(/ at .*$/, "")),
+            checks: made.marked().map((line) => line.split(" ")[0]),
+            pushed: mainSubjects(made.origin).length > 1,
+            kept: Option.isNone(cannot) ? 0 : kept,
+          }
+        }),
+      )
+    }
+    for (const focus of [0, 3]) {
+      const none = await landed(focus, Option.none())
+      expect(none.checks[0]).toBe("focus")
+      expect(none.pushed).toBe(focus === 0)
+      for (const put of [
+        (state: LedgerState) => void (state.reason = Option.some("the ledger did not answer tools/call in 10000 ms")),
+        (state: LedgerState) => void (state.homeless = true),
+      ]) {
+        const cannot = await landed(focus, Option.some(put))
+        // Same words, same checks, same push; nothing written while it could not answer.
+        expect(cannot).toEqual({ ...none, kept: 0 })
+      }
+    }
   })
 
   test("a red focused gate stops the land before any merge: main does not move", () => {
@@ -476,11 +579,20 @@ describe("a land by receipts, on real Git", () => {
 const real = ledgerKnowsProjects(LEDGER_BINARY)
 if (real)
   describe("a land by receipts on a real scratch ledger", () => {
-    const realBench = (binary = LEDGER_BINARY) => {
+    /**
+     * No journal, no kept receipt: nothing the receipt path wrote but the store itself, beside the store or under the
+     * scratch HOME's state dir (`~/.local`, where a journal would go; Bun's own cache under HOME is no part of it).
+     */
+    const leftovers = (scratch: string, home: string): ReadonlyArray<string> => [
+      ...readdirSync(scratch).filter((file) => /journal|\.rift-receipt/.test(file)),
+      ...readdirSync(home).filter((file) => file === ".local").map((file) => `home/${file}`),
+    ]
+
+    const realBench = (binary = LEDGER_BINARY, register = true) => {
       const made = bench()
       const home = join(made.scratch, "home")
       mkdirSync(home, { recursive: true })
-      if (binary === LEDGER_BINARY) expect(ledgerProject(made.store, "app", LEDGER_BINARY, made.origin)).toEqual(Option.none())
+      if (register) expect(ledgerProject(made.store, "app", LEDGER_BINARY, made.origin)).toEqual(Option.none())
       const world = MemoryRifts.world(
         [join(made.scratch, "app")],
         [
@@ -490,18 +602,14 @@ if (real)
           [made.y, "feat/y"],
         ].map(([path, branch]) => MemoryRifts.clean(path!, branch)),
       )
-      const callsLayer = ProcessLedgerStore.callsLayer({
-        binary,
-        store: Option.some(made.store),
-        directory: made.x,
-        retryMs: Option.some(60_000),
-      }).pipe(Layer.provide(BunServices.layer))
+      const env = { ...GIT_ENV, HOME: home, ORCHESTRATE_BIN: binary, ORCHESTRATE_STORE: made.store }
+      const callsLayer = ProcessLanding.ledgerLayer(env).pipe(Layer.provide(BunServices.layer))
       const realLayer = Model.layer.pipe(
         Layer.provide(
           Layer.mergeAll(
             MemoryRifts.layer(world),
             MemorySessionDirectories.layer({ ses_1: join(made.scratch, "app") }),
-            ProcessLanding.layer({ logs: made.logs, env: { ...GIT_ENV, HOME: home, ORCHESTRATE_BIN: binary, ORCHESTRATE_STORE: made.store } }),
+            ProcessLanding.layer({ logs: made.logs, env }),
             MemoryNotices.layer([]),
             MemoryWorkbox.layer(false, []),
             MemoryDebts.layer(MemoryDebts.world()),
@@ -515,19 +623,20 @@ if (real)
         Effect.runPromise(
           Effect.scoped(Effect.provide(body, realLayer)).pipe(Effect.ensuring(Effect.sync(() => rmSync(made.scratch, { recursive: true, force: true })))),
         )
-      return { made, home, kit, runReal }
-    }
-
-    test("scripts/receipt.ts, standing, receipted and land read and write unit-less run-receipt rows on the scratch ledger; raw logs stay files", () => {
-      const { made, home, kit, runReal } = realBench()
       const script = Bun.fileURLToPath(new URL("../../../scripts/receipt.ts", import.meta.url))
+      /** scripts/receipt.ts in feat-x, another process (another session) on this host, on the scratch store. */
       const receipt = (...args: ReadonlyArray<string>) =>
         Bun.spawnSync([process.execPath, script, "--store", made.store, ...args], {
           cwd: made.x,
-          env: { ...process.env, ...GIT_ENV, HOME: home, ORCHESTRATE_BIN: LEDGER_BINARY },
+          env: { ...process.env, ...GIT_ENV, HOME: home, ORCHESTRATE_BIN: binary, XDG_STATE_HOME: join(home, ".local", "state") },
           stdout: "pipe",
           stderr: "pipe",
         })
+      return { made, home, kit, runReal, receipt }
+    }
+
+    test("scripts/receipt.ts, standing, receipted and land read and write unit-less run-receipt rows on the scratch ledger; another session reads them; raw logs stay files", () => {
+      const { made, home, kit, runReal, receipt } = realBench()
       return runReal(
         Effect.gen(function* () {
           expect(receipt().exitCode).toBe(2)
@@ -541,12 +650,12 @@ if (real)
             Option.some([["true", 0], ["exit 3", 3]]),
           )
           expect(receipt("--attest", "verifier batch-7 r1: accepted /run/batch-7-findings.md").exitCode).toBe(0)
-          expect(standingOf(yield* kit.newest(made.x), nowX)._tag).toBe("Current")
+          expect((yield* kit.standing(made.x))._tag).toBe("Current")
           // Another checkout on the host at the same head and tree reads Current from the shared ledger.
           const second = made.clone("feat-x-host", "feat/x")
           sh(second, "git", "fetch", "-q", made.x, "feat/x")
           sh(second, "git", "checkout", "-q", "-B", "feat/x", "FETCH_HEAD")
-          expect(standingOf(yield* kit.newest(second), yield* kit.snapshot(second))._tag).toBe("Current")
+          expect((yield* kit.standing(second))._tag).toBe("Current")
           // feat-y has no receipt, so its focused gate runs in the land and writes its run-receipt; merge-check writes merge.
           const [xHead, yHead] = [made.head(made.x), made.head(made.y)]
           const answer = yield* made.land(["feat-x", "feat-y"])
@@ -560,6 +669,7 @@ if (real)
             "SELECT id, head, tree, kind, command, exit_code, recorded_at, duration_ms FROM receipts WHERE unit_id IS NULL ORDER BY seq_order",
           )
           const decoded = receiptRowsOf(Schema.decodeUnknownSync(QueryAnswer)(rows))
+          // One row per check, each once.
           expect(decoded.map((each) => [each.kind, each.head, each.exitCode, Option.isSome(each.tree), Option.isSome(each.durationMs)])).toEqual([
             ["round", xHead, 0, true, true],
             ["round", xHead, 3, true, true],
@@ -567,32 +677,43 @@ if (real)
             ["round", yHead, 0, true, true],
             ["merge", pushed, 0, true, true],
           ])
+          expect(new Set(decoded.map((each) => each.id)).size).toBe(decoded.length)
           expect(decoded.every((each) => /^work:[^:]+:(round|merge):.+:\d+$/.test(each.id))).toBe(true)
+          expect(leftovers(made.scratch, home)).toEqual([])
         }),
       )
     })
 
-    test("a missing ledger binary fails standing, land and scripts/receipt.ts loudly and never reads as green", () => {
-      const missing = "/nonexistent/loop-probe-x/orchestrate"
-      const { made, home, kit, runReal } = realBench(missing)
-      const script = Bun.fileURLToPath(new URL("../../../scripts/receipt.ts", import.meta.url))
-      const failedCli = Bun.spawnSync([process.execPath, script, "--store", made.store, "--", "true"], {
-        cwd: made.x,
-        env: { ...process.env, ...GIT_ENV, HOME: home, ORCHESTRATE_BIN: missing },
-        stdout: "pipe",
-        stderr: "pipe",
+    // Each way the ledger cannot answer, on the real binary: the check runs and its exit decides, the receipt is said
+    // not recorded, standing is Missing, the land runs the focused gate and lands, and nothing is left on disk.
+    const cannot: ReadonlyArray<readonly [string, string, (store: string) => void, (made: ReturnType<typeof bench>) => void]> = [
+      ["no binary on ORCHESTRATE_BIN", "/nonexistent/loop-probe-x/orchestrate", () => {}, (made) => expect(existsSync(made.store)).toBe(false)],
+      ["a store the binary cannot read", LEDGER_BINARY, (store) => writeFileSync(store, "not a ledger\n"), (made) => expect(readFileSync(made.store, "utf8")).toBe("not a ledger\n")],
+      [
+        "a checkout in no registered project",
+        LEDGER_BINARY,
+        () => {},
+        (made) => expect(ledgerQuery(made.scratch, "SELECT count(*) FROM receipts").rows).toEqual([[CellInt.make({ value: 0 })]]),
+      ],
+    ]
+    for (const [name, binary, spoil, storeAfter] of cannot)
+      test(`with ${name}, a land and scripts/receipt.ts go on as with no receipts and leave nothing on disk`, () => {
+        const { made, home, kit, runReal, receipt } = realBench(binary, false)
+        spoil(made.store)
+        const green = receipt("--", "true")
+        expect({ code: green.exitCode, said: green.stderr.toString().includes("not recorded") }).toEqual({ code: 0, said: true })
+        expect(receipt("--", "exit 3").exitCode).toBe(1)
+        return runReal(
+          Effect.gen(function* () {
+            expect((yield* kit.standing(made.x))._tag).toBe("Missing")
+            const answer = yield* made.land(["feat-x"])
+            expect(answer.split("\n")[0]).toStartWith("Landed 1 workspace(s)")
+            expect(answer).toContain("  feat/x: no receipt, so its focused gate ran in the land")
+            expect(made.marked().map((line) => line.split(" ")[0])).toEqual(["focus"])
+            storeAfter(made)
+            expect(leftovers(made.scratch, home)).toEqual([])
+          }),
+        )
       })
-      expect(failedCli.exitCode).not.toBe(0)
-      return runReal(
-        Effect.gen(function* () {
-          const failure = yield* Effect.flip(kit.newest(made.x))
-          expect(failure.message).toContain(missing)
-          const answer = yield* made.land(["feat-x"])
-          expect(answer).toContain(missing)
-          expect(mainSubjects(made.origin)).toEqual(["init"])
-          expect(made.marked()).toEqual([])
-        }),
-      )
-    })
   })
 else test.skip(`SKIPPED the real-binary receipt law: no orchestrate binary that knows projects at ${LEDGER_BINARY}`, () => {})

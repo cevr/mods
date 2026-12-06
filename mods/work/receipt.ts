@@ -276,18 +276,3 @@ export const receiptBatches = (checkoutPath: string, rows: ReadonlyArray<Receipt
   })
 }
 
-/**
- * Picks the newest round receipt for the checkout at `now`: exact `(head, tree)` first, else same
- * `head` (dirty tracked files), else newest ancestor `head`, else none.
- */
-export const selectRoundReceipt = (
-  now: Snapshot,
-  batches: ReadonlyArray<Receipt>,
-  isAncestor: (head: string) => boolean,
-): Option.Option<Receipt> => {
-  const exact = Arr.findFirst(batches, (receipt) => receipt.head === now.head && receipt.tree === now.tree)
-  if (Option.isSome(exact)) return exact
-  const sameHead = Arr.findFirst(batches, (receipt) => receipt.head === now.head)
-  if (Option.isSome(sameHead)) return sameHead
-  return Arr.findFirst(batches, (receipt) => isAncestor(receipt.head))
-}

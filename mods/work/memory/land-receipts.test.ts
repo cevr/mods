@@ -290,14 +290,14 @@ describe("a land by receipts", () => {
     })
   })
 
-  test("when the ledger is down, the land fails loudly instead of reading as green or missing", () => {
+  test("when the ledger cannot answer, a Rift's held receipt is not read: its focused gate runs and decides, as with no receipt", () => {
     const made = bench({ focus: "bun run gate --focused {paths}" })
     receipted(made, X, "aaa111")
     made.landing.ledgerDown = Option.some("ledger binary missing")
     return landOnce(made, ["feat-x"], (answer) => {
-      expect(answer).toBe(`refused: The focused gate of ${X} failed (it held no current receipt, so the land ran it); nothing was pushed. Fix it in the workspace and land again:\nledger binary missing`)
-      expect(made.landing.pushes).toBe(0)
-      expect(made.landing.steps.some((step) => step.startsWith("focus ") || step.startsWith("merge "))).toBe(false)
+      expect(answer).toContain("feat/x: no receipt, so its focused gate ran in the land")
+      expect(made.landing.pushes).toBe(1)
+      expect(made.landing.steps.some((step) => step.startsWith(`focus ${X}`))).toBe(true)
     })
   })
 

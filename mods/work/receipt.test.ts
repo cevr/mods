@@ -22,7 +22,6 @@ import {
   roundAtSql,
   roundRecentSql,
   runReceiptArgs,
-  selectRoundReceipt,
   type Standing,
   standing,
 } from "./receipt.ts"
@@ -147,10 +146,6 @@ describe("ledger receipt protocol", () => {
       ],
       at: "2026-12-05T02:00:00.000Z",
     })
-    expect(standing(selectRoundReceipt({ head: "h2", tree: "t2" }, batches, () => false), { head: "h2", tree: "t2" })._tag).toBe("Red")
-    expect(standing(selectRoundReceipt({ head: "h2", tree: "t2-dirty" }, batches, () => false), { head: "h2", tree: "t2-dirty" })._tag).toBe("Moved")
-    expect(standing(selectRoundReceipt({ head: "h3", tree: "t3" }, batches, (head) => head === "h1"), { head: "h3", tree: "t3" })._tag).toBe("Moved")
-    expect(standing(selectRoundReceipt({ head: "h-other", tree: "t-other" }, batches, () => false), { head: "h-other", tree: "t-other" })._tag).toBe("Missing")
     expect(Schema.decodeUnknownOption(ProjectKey)("app")).toEqual(Option.some("app"))
     expect(Schema.decodeUnknownOption(ProjectKey)("")).toEqual(Option.none())
   })

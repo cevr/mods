@@ -23,10 +23,9 @@ import { dirname, join, resolve } from "node:path"
 import * as BunServices from "@effect/platform-bun/BunServices"
 import { Array as Arr, Effect, Layer, Option } from "effect"
 import { decodeDeepReport, type DeepReport } from "./accept-ledger.ts"
-import * as ProcessLedgerStore from "../mods/orchestrate/process/ledger-store.ts"
 import { upstreamFile } from "../mods/prime/update.ts"
 import { exclusively, exclusivelySync } from "../mods/work/process/flock.ts"
-import { scriptReceipt } from "../mods/work/process/landing.ts"
+import { ledgerLayer, scriptReceipt } from "../mods/work/process/landing.ts"
 import { type Fork, readyFork } from "./fork.ts"
 import { type ForkWork, droppable, forkWork, forkLinks, forkWorkText, ghLookup } from "./fork-work.ts"
 import { BRANCH, forkChecks, mergeUpstream, type Outcome, ownsFork, PREFER_UPSTREAM_RULE, syncFork, UPSTREAM_BRANCH, UPSTREAM_REMOTE, upstreamReading, withUpstreamLock } from "./upstream.ts"
@@ -268,10 +267,7 @@ if (import.meta.main) {
         })
       // Red when it wrote no outcome, as the deep block reads it.
       const code = Option.match({ onNone: () => 1, onSome: (report: DeepReport) => Math.min(1, report.files.filter((file) => file.status === "failed").length) })
-      const binary = Option.getOrElse(Option.fromUndefinedOr(env.ORCHESTRATE_BIN), () => join(home, ".local", "bin", "orchestrate"))
-      const callsLayer = ProcessLedgerStore.callsLayer({ binary, store: Option.fromUndefinedOr(env.ORCHESTRATE_STORE), directory: opencode }).pipe(
-        Layer.provide(BunServices.layer),
-      )
+      const callsLayer = ledgerLayer(env).pipe(Layer.provide(BunServices.layer))
       return scriptReceipt(opencode, "deep", `bun ${argv.join(" ")}`, deepRun, code, { callsLayer }).then((read) => ({
         report: read,
         log: join(env.ACCEPT_LOGS || join(home, ".cache/opencode-accept/logs"), checkout().slice(0, 12)),

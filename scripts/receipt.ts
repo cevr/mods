@@ -12,11 +12,11 @@
 // Either way the receipt names where the checkout stood before (its head and the tree of its tracked files
 // on disk), each command with its exit and time, and when it ended; it goes into the host's ledger
 // (`orchestrate run-receipt`). It exits 1 when a command failed (the receipt is red, and a land runs the
-// Rift's focused gate or stops), 2 on a usage error, else 0.
+// Rift's focused gate or stops), 2 on a usage error, else 0: by the checks alone. A ledger that cannot take the
+// receipt (no binary, a store it cannot read, a checkout in no project) is said on stderr; nothing is kept for later.
 import * as BunServices from "@effect/platform-bun/BunServices"
-import { Array as Arr, Layer, Match, Option } from "effect"
-import * as ProcessLedgerStore from "../mods/orchestrate/process/ledger-store.ts"
-import { scriptReceipts } from "../mods/work/process/landing.ts"
+import { Array as Arr, Layer, Match, Option, Result } from "effect"
+import { ledgerLayer, scriptReceipts } from "../mods/work/process/landing.ts"
 
 const ENV = process.env
 const ARGV = process.argv.slice(2)
@@ -62,20 +62,21 @@ const steps: ReadonlyArray<Step> = Match.value(REST.includes("--attest")).pipe(
   Match.orElse(() => Arr.map(Arr.filter(REST, (each, at) => at > 0 || each !== "--"), (command) => ({ command, exit: ran(command) }))),
 )
 
-/** The line a run ends with, and its exit. */
-const ending = (checks: ReadonlyArray<{ readonly code: number }>, id: string) => {
+/** The line a run ends with, and its exit: the checks' alone, whether or not the ledger took the receipt. */
+const ending = (checks: ReadonlyArray<{ readonly code: number }>, id: Result.Result<string, string>) => {
   const red = checks.filter((check) => check.code !== 0).length
   const verdict = Arr.match(Arr.filter(checks, (check) => check.code !== 0), {
     onEmpty: () => "green",
     onNonEmpty: () => `RED (${red} of ${checks.length} failed)`,
   })
-  return { line: `receipt: ${verdict}: ${id}`, code: Math.min(1, red) }
+  const where = Result.match(id, {
+    onSuccess: (batch) => batch,
+    onFailure: (why) => `not recorded in the ledger (${why}); nothing is kept, so a land runs this checkout's round check again`,
+  })
+  return { line: `receipt: ${verdict}: ${where}`, code: Math.min(1, red) }
 }
 
-const home = Option.getOrElse(Option.fromUndefinedOr(PASS_ENV["HOME"]), () => ".")
-const binary = Option.getOrElse(Option.fromUndefinedOr(PASS_ENV["ORCHESTRATE_BIN"]), () => `${home}/.local/bin/orchestrate`)
-const store = Option.orElse(storeArg, () => Option.fromUndefinedOr(PASS_ENV["ORCHESTRATE_STORE"]))
-const callsLayer = ProcessLedgerStore.callsLayer({ binary, store, directory: process.cwd() }).pipe(Layer.provide(BunServices.layer))
+const callsLayer = ledgerLayer(PASS_ENV).pipe(Layer.provide(BunServices.layer))
 
 Arr.match(steps, {
   onEmpty: () => {

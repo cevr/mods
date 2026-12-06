@@ -22,13 +22,11 @@
 //        bun scripts/gate.ts --laws   (the repo laws)
 //        bun scripts/gate.ts --deep   (every test outside tests/, then the laws)
 import { existsSync, readFileSync } from "node:fs"
-import { homedir } from "node:os"
 import path from "node:path"
 import { $ } from "bun"
 import * as BunServices from "@effect/platform-bun/BunServices"
 import { Effect, Layer, Option } from "effect"
-import * as ProcessLedgerStore from "../mods/orchestrate/process/ledger-store.ts"
-import { hostLocks, scriptReceipt } from "../mods/work/process/landing.ts"
+import { hostLocks, ledgerLayer, scriptReceipt } from "../mods/work/process/landing.ts"
 import bunfig from "../bunfig.toml"
 import { landRuns, mergeLegs, ROOTS, type LegSpec, type Repo } from "./merge-check.ts"
 import * as Reach from "./reach.ts"
@@ -188,13 +186,7 @@ const mergeCheck = (base: string, runner: Runner) =>
 const fullGate = () =>
   Option.match(Option.fromUndefinedOr(ENV.RIFT_LAND_CHECK), {
     onSome: gate,
-    onNone: () => {
-      const binary = Option.getOrElse(Option.fromUndefinedOr(ENV.ORCHESTRATE_BIN), () => path.join(homedir(), ".local", "bin", "orchestrate"))
-      const callsLayer = ProcessLedgerStore.callsLayer({ binary, store: Option.fromUndefinedOr(ENV.ORCHESTRATE_STORE), directory: ROOT }).pipe(
-        Layer.provide(BunServices.layer),
-      )
-      return scriptReceipt(ROOT, "round", "bun run gate", gate, (code) => code, { callsLayer })
-    },
+    onNone: () => scriptReceipt(ROOT, "round", "bun run gate", gate, (code) => code, { callsLayer: ledgerLayer(ENV).pipe(Layer.provide(BunServices.layer)) }),
   })
 
 /** The word after `flag`, else the default. */

@@ -44,7 +44,7 @@ export interface World {
   load: HostLoad | undefined
   /** Every load reading taken, with its time on the Effect clock. */
   readonly readings: Array<{ readonly at: number; readonly load: HostLoad }>
-  /** What the ledger says when it is down (standing and receipted fail loudly). */
+  /** Why the ledger cannot answer, when it cannot: no receipt is read (standing is Missing) and none is recorded. */
   ledgerDown: Option.Option<string>
   /** What Git says when the push fails. */
   pushFails: string | undefined
@@ -186,16 +186,17 @@ export const layer = (state: World) =>
         return `def5678 tip of ${unit.branch}`
       }),
       sync: (path) => Effect.sync(() => void state.steps.push(`sync ${path}`)),
-      standing: Effect.fn("Landing.standing")(function* (path: string) {
-        state.steps.push(`standing ${path}`)
-        if (Option.isSome(state.ledgerDown)) return yield* new RiftFailed({ operation: "ledger", message: state.ledgerDown.value })
-        return Option.getOrElse(Option.fromUndefinedOr(state.standings.get(path)), () => Standing.Missing())
-      }),
+      standing: (path) =>
+        Effect.sync(() => {
+          state.steps.push(`standing ${path}`)
+          // A ledger that cannot answer is no receipt known: the land runs the check again.
+          if (Option.isSome(state.ledgerDown)) return Standing.Missing()
+          return Option.getOrElse(Option.fromUndefinedOr(state.standings.get(path)), () => Standing.Missing())
+        }),
       changed: (path) => Effect.succeed([`${path}/changed.ts`]),
       headOf: (path) => Effect.sync(() => headIn(state, path)),
-      receipted: Effect.fn("Landing.receipted")(function* (path: string, kind: "round" | "merge" | "accept", command: string, env: Readonly<Record<string, string>>) {
-        if (Option.isSome(state.ledgerDown)) return yield* new RiftFailed({ operation: "ledger", message: state.ledgerDown.value })
-        return yield* Effect.sync(() => {
+      receipted: (path, kind, command, env) =>
+        Effect.sync(() => {
           const label = RECEIPTED[kind]
           state.receiptCommands.push(receiptCommand(command, env))
           if (kind === "accept") state.acceptRuns.push({ command, resumed: env[RESUMED] === "1" })
@@ -206,10 +207,10 @@ export const layer = (state: World) =>
           ))
           const scripted = Option.getOrElse(Option.fromUndefinedOr(state.checks.get(`${path} ${label}`)), () => ({ code: 0, output: "1 pass\n" }))
           const receipt = { ...receiptOf(path, headIn(state, path), kind), checks: [{ command: receiptCommand(command, env), code: scripted.code, seconds: 3 }] }
-          if (kind === "round") state.standings.set(path, standing(Option.some(receipt), { head: receipt.head, tree: receipt.tree }))
+          // A ledger that cannot answer records nothing: the check ran, its exit stands, no receipt is kept.
+          if (kind === "round" && Option.isNone(state.ledgerDown)) state.standings.set(path, standing(Option.some(receipt), { head: receipt.head, tree: receipt.tree }))
           return { ran: { ...scripted, seconds: 3, log: `/logs/${label}.log` }, receipt }
-        }).pipe(Effect.tap(() => state.checkHold[HOLD[kind]]))
-      }),
+        }).pipe(Effect.tap(() => state.checkHold[HOLD[kind]])),
       record: (landed) =>
         Effect.sync(() => {
           state.steps.push(`record ${landed.head}`)
