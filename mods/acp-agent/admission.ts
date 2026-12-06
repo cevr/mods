@@ -74,6 +74,27 @@ export interface Situation {
   readonly pool: Option.Option<PoolWidth>
 }
 
+/** When a held start looks again: the hold's end, or a recheck when it names none; never sooner than a second from `now`. */
+export const holdUntil = (decision: { readonly until?: number }, now: number): number =>
+  Math.max(Option.getOrElse(Option.fromUndefinedOr(decision.until), () => now + QUOTA_RECHECK_MS), now + 1_000)
+
+/**
+ * What a start would get now, asked and not taken (`Workers.quote`): it runs (unpaced, and why, where the pool tracks no
+ * agy login), or it is held by `hold`, in its words, until the time a start's own hold would name.
+ */
+export const Quote = Schema.TaggedUnion({
+  Runs: { untracked: Schema.optionalKey(Schema.String) },
+  Held: { hold: Hold, reason: Schema.String, until: Schema.Finite },
+})
+export type Quote = typeof Quote.Type
+
+/** A decision as a quote says it at `now`: no login named (the decision's label is the admitted login's). */
+export const quoteOf = (decision: Admission, now: number): Quote =>
+  Admission.match(decision, {
+    Admitted: ({ untracked }) => Quote.cases.Runs.make(Option.match(Option.fromUndefinedOr(untracked), { onNone: () => ({}), onSome: (why) => ({ untracked: why }) })),
+    Held: (held) => Quote.cases.Held.make({ hold: held.hold, reason: held.reason, until: holdUntil(held, now) }),
+  })
+
 const held = (hold: Hold, reason: string, until: Option.Option<number>): Admission =>
   Option.match(until, {
     onNone: () => Admission.cases.Held.make({ hold, reason }),

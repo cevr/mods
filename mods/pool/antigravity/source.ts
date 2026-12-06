@@ -131,6 +131,8 @@ export interface Source {
   readonly untracked?: Effect.Effect<boolean>
   /** Start gate before starting or resuming an agy pane/worker; with `recordStart`, records a Gemini pane busy when admitted. */
   readonly gate: (query: GateQuery & { readonly recordStart?: boolean }) => Effect.Effect<GateDecision>
+  /** The gate's decision for a Gemini start now and the logins' widths it rests on, asked and not taken: no read started, nothing recorded. */
+  readonly quote?: Effect.Effect<{ readonly decision: GateDecision; readonly logins: Option.Option<ReadonlyArray<LoginWidth>> }, unknown>
   /** Refresh a running Gemini pane's live busy entry so long-running panes (> 60m) never drop out of the concurrency count. */
   readonly heartbeat: (paneId: string, agent?: string) => Effect.Effect<void>
   /** Release a finished Gemini pane's busy entry immediately on exit. */
@@ -405,6 +407,14 @@ export const make = Effect.fn("Antigravity.make")(function* (options: Options) {
     return { merged, at, view }
   })
 
+  const quote = gateView.pipe(
+    Effect.flatMap(({ merged, at, view }) =>
+      Effect.map(widthsOf(Option.fromUndefinedOr(options.logins), at, "held"), (logins) => ({
+        decision: checkStartGate({ merged, ownBusy: view.ownBusy, peerBusy: view.peerBusy, logins, now: at, query: {} }),
+        logins,
+      }))),
+  )
+
   const gate = (query: GateQuery & { readonly recordStart?: boolean }): Effect.Effect<GateDecision> =>
     gateView.pipe(
       Effect.flatMap(({ merged, at, view }) => Effect.map(widths, (logins) => ({ merged, at, view, logins }))),
@@ -457,6 +467,7 @@ export const make = Effect.fn("Antigravity.make")(function* (options: Options) {
       onSome: (logins) => Effect.map(logins.labels, (labels) => labels.length === 0),
     }),
     gate,
+    quote,
     open: (groupOrModel) =>
       mergedView.pipe(
         Effect.map(({ merged, at }) => {

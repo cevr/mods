@@ -40,6 +40,8 @@ import { type Hold, holdRecheckAt, type RecoveryAttempt, UNREADABLE_HOLD_MS } fr
 import { limitsLine, weeklyRatios, type Tally, type Tokens } from "./limits.ts"
 import { type AccountStanding, type AccountStatus, worthLine } from "./status.ts"
 import * as LaunchQueue from "./launch-queue.ts"
+import * as Available from "./available.ts"
+import { lineOf } from "./weekly-pace.ts"
 import { asReading, ClaimAnswer, QuotaWindow, renewLine, type SignInProvider, USAGE_TIMEOUT_MS, UsageUnread, type QuotaReading, type RefusalScope, retryAfterMs, type UsageRead } from "./quota.ts"
 import * as Lease from "./lease.ts"
 import type { LeaseAnswer, LeaseMessage } from "./lease.ts"
@@ -301,6 +303,15 @@ export class Pool extends Context.Service<
     readonly logins: (query: LoginsQuery) => Effect.Effect<SessionLogins>
     /** A new agent was admitted on the provider: it counts on the pace, here and on the peers, until it settles. */
     readonly started: (providerID: string, model?: string, launchID?: string, sessionID?: string) => Effect.Effect<void>
+    /**
+     * Each pool's room and what a start of each model would get now: the launch's own decision asked on the evidence
+     * held, nothing read or recorded (available.ts). `skip`: providers the host runs unpaced (no pool login here).
+     */
+    readonly available: (
+      asked: ReadonlyArray<{ readonly providerID: string; readonly model?: string }>, skip: ReadonlySet<string>, sessionID: string,
+    ) => Effect.Effect<ReadonlyArray<Available.PoolAvailable>, LoginsUnavailable>
+    /** How many times the pool's holds, readings or starts changed: an answer built before a change is not reused. */
+    readonly changes: Effect.Effect<number>
     /** Negotiate and durably reserve one new worker before its tool executes. */
     readonly reserveLaunch: (input: LaunchRequest) => Effect.Effect<Pace>
     readonly bindLaunch: (launchID: string, sessionID: string) => Effect.Effect<void>
@@ -415,6 +426,13 @@ export const layer = (config: Config) =>
       const pushLock = yield* Semaphore.make(1)
       // What the host is doing: optional, a plan goes without its load and runs.
       const workload = Option.getOrUndefined(yield* Effect.serviceOption(Workload))
+      // Each change to a pool's holds or readings, or to the fleet's starts: `available` reuses no answer built before one.
+      const changeCount = yield* Ref.make(0)
+      const changed = Ref.update(changeCount, (count) => count + 1)
+      // What sets or lifts a hold (a refusal, a sign-in, a reading's hold, a hold cleared): a verdict may flip on it.
+      const flipsHold = (event: { readonly _tag: string; readonly hold?: unknown }) =>
+        ["RequestRefused", "ModelRefused", "HoldCleared", "RecoveryScheduled"].includes(event._tag) ||
+        (event._tag === "ReadingTaken" && Option.isSome(Option.fromUndefinedOr(event.hold)))
 
       /**
        * Have the aggregate decide a command against the pool's state, fold
@@ -444,6 +462,7 @@ export const layer = (config: Config) =>
             onNone: () => events.length === 0 ? Effect.void : ledger.record(id, events),
             onSome: (unread) => ledger.record(id, events, unread),
           })),
+          Effect.tap(({ events }) => Effect.when(changed, Effect.succeed(events.some(flipsHold)))),
           Effect.map(({ events }) => events),
         )
         if (changesHolds) return ledger.withHolds(applyCommand)
@@ -465,6 +484,8 @@ export const layer = (config: Config) =>
         const pool = id === undefined ? undefined : pools.get(id)
         return id === undefined || pool === undefined ? undefined : { id, pool }
       }
+      /** What a pace decides on: the evidence it reads first (`read`), or only what the pool holds now (`held`: `available`). */
+      type Evidence = "read" | "held"
       /** The pool a provider's requests are placed through, if it has one. */
       const pooled = (providerID: string) => poolOf(Object.hasOwn(config.providers, providerID) ? config.providers[providerID] : undefined)
       type Pooled = NonNullable<ReturnType<typeof poolOf>>
@@ -1727,11 +1748,11 @@ export const layer = (config: Config) =>
 
       const liftPace = Effect.fn("Pool.liftPace")(function* (
         providerID: string, model: string | undefined, dispatch: boolean | undefined, policy: DispatchPolicy, push: PushModel.Push,
-        answer: Pace, work: "new-work" | "existing-request", authority: Option.Option<FleetModel.FleetState>,
+        answer: Pace, work: "new-work" | "existing-request", authority: Option.Option<FleetModel.FleetState>, evidence: Evidence = "read",
       ) {
         const reason = `the push "${push.goal}" lifts the spend-evenly hold until ${formatNotificationTime(push.endsAt)} (${answer.reason})`
         if (dispatch !== true && Option.isNone(Option.fromUndefinedOr(model))) return { ok: true, measured: true, reason } satisfies Pace
-        const lifted = yield* paceOf(providerID, model, true, { ...policy, liftEvenLine: true }, work, authority)
+        const lifted = yield* paceOf(providerID, model, true, { ...policy, liftEvenLine: true }, work, authority, evidence)
         if (!lifted.ok) return lifted
         return { ...lifted, reason } satisfies Pace
       })
@@ -1782,10 +1803,11 @@ export const layer = (config: Config) =>
         readonly policy: DispatchPolicy
         readonly work: "new-work" | "existing-request"
         readonly authority: Option.Option<FleetModel.FleetState>
+        readonly evidence?: Evidence
       }
       const paceAsked = Effect.fnUntraced(function* (question: PaceQuestion) {
-        const { providerID, model, sessionID, dispatch, policy, work, authority } = question
-        const paced = yield* paceOf(providerID, model, dispatch, policy, work, authority)
+        const { providerID, model, sessionID, dispatch, policy, work, authority, evidence } = question
+        const paced = yield* paceOf(providerID, model, dispatch, policy, work, authority, evidence)
         const id = Option.fromUndefinedOr(measuredBy(config, providerID))
         const session = Option.fromUndefinedOr(sessionID)
         // A title or other auxiliary request waits for ordinary room; it does not ask for another reset.
@@ -1796,7 +1818,7 @@ export const layer = (config: Config) =>
       })
       type Asked = Effect.Success<ReturnType<typeof paceAsked>>
       const paceAnswered = Effect.fnUntraced(function* (asked: Asked, question: PaceQuestion) {
-        const { providerID, model, sessionID, dispatch, policy, work, authority } = question
+        const { providerID, model, sessionID, dispatch, policy, work, authority, evidence } = question
         const { paced, id, session, resetting, now } = asked
         const noWait = (answer: Pace) => ({ answer, wait: Option.none<typeof ResetsModel.NoteWait.Type>() })
         const answer = yield* withPending(paced, id, now)
@@ -1815,7 +1837,7 @@ export const layer = (config: Config) =>
         // The spend-evenly target alone does not hold a start a push covers: the accounts have quota, and the push spends
         // them to 100% and claims its resets. Once its approved resets are spent, the pace holds again from the last claim's line.
         const approved = Option.filter(push, (activePush) => activePush.allowance.max === 0 || used < activePush.allowance.max)
-        if (answer.soft === true && Option.isSome(approved)) return noWait(yield* liftPace(providerID, model, dispatch, policy, approved.value, answer, work, authority))
+        if (answer.soft === true && Option.isSome(approved)) return noWait(yield* liftPace(providerID, model, dispatch, policy, approved.value, answer, work, authority, evidence))
         // A start held by a measured pace waits: the resets are reviewed for it, without holding up the answer.
         if (Option.isNone(resetting)) return noWait(answer)
         const hard = answer.soft !== true
@@ -1846,8 +1868,9 @@ export const layer = (config: Config) =>
         providerID: string, model?: string, sessionID?: string, dispatch?: boolean, policy: DispatchPolicy = {},
         work: "new-work" | "existing-request" = "new-work",
         authority: Option.Option<FleetModel.FleetState> = Option.none(),
+        evidence: Evidence = "read",
       ) {
-        const question = { providerID, model, sessionID, dispatch, policy, work, authority }
+        const question = { providerID, model, sessionID, dispatch, policy, work, authority, evidence }
         return (yield* paceAnswered(yield* paceAsked(question), question)).answer
       })
 
@@ -1918,6 +1941,23 @@ export const layer = (config: Config) =>
         })
 
       /**
+       * The logins a pace of `model` reads before it decides (`paceOf`): a damaged record or a sign-in hold due its
+       * recheck, and, for a dispatch or a start of a model, a login whose evidence is missing or old. `available` asks the
+       * same, to say "unknown" where a start would read a meter first.
+       */
+      const dueReads = (paced: Pooled, current: AccountPoolState, before: number, model?: string, dispatch?: boolean) => Effect.gen(function* () {
+        const dispatches = dispatch === true || Option.isSome(Option.fromUndefinedOr(model))
+        if (!dispatches && !Object.values(current.holds).some((hold) => hold.kind === "record-unreadable")) return []
+        const listed = status(current, before, rules)
+        const required = requiredScopes(listed, model)
+        const again = yield* signedInAgain(paced, listed.filter((account) => dispatches && account.hold?.kind === "signin").map((account) => account.credentialID))
+        return listed.filter((account) => Option.match(Option.fromUndefinedOr(account.hold), {
+          onSome: (hold) => (hold.kind === "record-unreadable" || (dispatches && hold.kind === "signin")) && (holdRecheckAt(hold) <= before || again.has(account.credentialID)),
+          onNone: () => dispatches && needsUsageRefresh(account, before, required),
+        }))
+      })
+
+      /**
        * The pace on the readings now. Both ways of quoting new work count the same fleet starts not yet in the readings.
        * Placement of an existing request does not charge its launch again: it was charged when it was admitted.
        */
@@ -1925,28 +1965,25 @@ export const layer = (config: Config) =>
         providerID: string, model?: string, dispatch?: boolean, policy: DispatchPolicy = {},
         work: "new-work" | "existing-request" = "new-work",
         liveFleet: Option.Option<FleetModel.FleetState> = Option.none(),
+        evidence: Evidence = "read",
       ) {
         const paced = poolOf(measuredBy(config, providerID))
         if (paced === undefined) return UNPOOLED
         const authority = yield* Effect.result(ledger.withHolds(currentHolds(paced)))
         if (authority._tag === "Failure") return storeHeld(authority.failure.retryAt, yield* Clock.currentTimeMillis)
-        yield* refresh(paced, false)
         const storedFleet = yield* fleetStore.read
         const fleet = Option.getOrElse(liveFleet, () => storedFleet)
-        // A peer's newer readings of the same logins count here too, whichever instance on the host read the peer.
-        yield* mergeReports(fleet)
-        for (const credentialID of (yield* SynchronizedRef.get(paced.pool)).credentials) yield* pull(paced, credentialID)
-        const dispatches = dispatch === true || Option.isSome(Option.fromUndefinedOr(model))
-        const current = yield* SynchronizedRef.get(paced.pool)
-        if (dispatches || Object.values(current.holds).some((hold) => hold.kind === "record-unreadable")) {
-          const before = yield* Clock.currentTimeMillis
-          const listed = status(current, before, rules)
-          const required = requiredScopes(listed, model)
-          const again = yield* signedInAgain(paced, listed.filter((account) => dispatches && account.hold?.kind === "signin").map((account) => account.credentialID))
-          const unread = listed.filter((account) => Option.match(Option.fromUndefinedOr(account.hold), {
-            onSome: (hold) => (hold.kind === "record-unreadable" || (dispatches && hold.kind === "signin")) && (holdRecheckAt(hold) <= before || again.has(account.credentialID)),
-            onNone: () => dispatches && needsUsageRefresh(account, before, required),
-          }))
+        // Asked on the evidence held (`available`): no login list, peer reading, auth plugin's reading or usage read is taken.
+        if (evidence === "read") {
+          yield* refresh(paced, false)
+          // A peer's newer readings of the same logins count here too, whichever instance on the host read the peer.
+          yield* mergeReports(fleet)
+          for (const credentialID of (yield* SynchronizedRef.get(paced.pool)).credentials) yield* pull(paced, credentialID)
+        }
+        const before = yield* Clock.currentTimeMillis
+        const unread = yield* Effect.map(Effect.when(Effect.suspend(() => SynchronizedRef.get(paced.pool).pipe(Effect.flatMap((current) => dueReads(paced, current, before, model, dispatch)))), Effect.succeed(evidence === "read")),
+          (due) => Option.getOrElse(due, (): ReadonlyArray<AccountStatus> => []))
+        {
           const read = Effect.forEach(unread, (account) => readUsage(paced, account.credentialID, account.hold?.kind === "record-unreadable"),
             { discard: true, concurrency: unread.length })
           // A quote leaves time for the caller's RPC. Dispatch has its own
@@ -2026,6 +2063,99 @@ export const layer = (config: Config) =>
         }))
         const binding = Option.all({ id: identity, sessionID: Option.fromUndefinedOr(sessionID) })
         if (Option.isSome(binding)) yield* sendFleet(FleetModel.BindStart.make(binding.value))
+        yield* changed
+      })
+
+      /** A launch asking before its turn in a reopening's queue (launch-queue.ts `turnAt`): held until that turn. */
+      const turnHeld = (turn: number, now: number) => ({
+        ok: false as const, measured: true, reasonCode: "fleet-busy" as const, admission: "held" as const, eligible: [],
+        reason: `launches reopen one every ${LaunchQueue.LAUNCH_SPACING_MS / 1000} s after a hold; this one's turn is ${formatNotificationTime(turn)}`,
+        retryAt: nextRetryAt(now, [turn]),
+      }) satisfies Pace
+
+      /** Why a verdict waits on a read: how many meters a start reads first, and how old the oldest reading is. */
+      const unreadWhy = (due: ReadonlyArray<AccountStatus>, now: number) => {
+        const read = due.flatMap((account) => Option.toArray(Option.map(Option.fromUndefinedOr(account.reading), (reading) => reading.at)))
+        const oldest = Arr.match(read, { onEmpty: () => "never read", onNonEmpty: (some) => `oldest reading ${Math.round((now - Math.min(...some)) / 60_000)} min old` })
+        return `a start reads ${due.length} login meter${Match.value(due.length).pipe(Match.when(1, () => ""), Match.orElse(() => "s"))} first (${oldest})`
+      }
+
+      /**
+       * What a launch of `model` on the provider would get now, asked and not taken: `reserveLaunch`'s queue turn and
+       * pace on the fleet as stored (no peer is asked), on the evidence the pool holds (nothing read, nothing recorded).
+       * Unknown where the start would list the logins or read a login's meter first: the verdict waits on that.
+       */
+      const launchQuote = Effect.fnUntraced(function* (where: Pooled, providerID: string, model: Option.Option<string>, names: ReadonlyArray<string>, sessionID: string) {
+        const now = yield* Clock.currentTimeMillis
+        if (!inventoried.has(where.id)) return Available.Verdict.cases.Unknown.make({ why: "its logins are not listed yet: a start lists them first" })
+        const asked = Option.getOrUndefined(model)
+        const due = yield* dueReads(where, yield* SynchronizedRef.get(where.pool), now, asked, Option.isSome(model))
+        if (due.length > 0) return Available.Verdict.cases.Unknown.make({ why: unreadWhy(due, now) })
+        const queue = Option.getOrElse(Option.fromUndefinedOr(launchQueues.get(where.id)), () => LaunchQueue.EMPTY)
+        const paced = yield* Option.match(LaunchQueue.turnAt(queue, now), {
+          onSome: (turn) => Effect.succeed<Pace>(turnHeld(turn, now)),
+          onNone: () => Effect.map(
+            quotePace(providerID, asked, sessionID, Option.getOrUndefined(Option.as(model, true)), {}, "new-work", Option.none(), "held"),
+            (answer) => LaunchQueue.settle(queue, answer, now)[0],
+          ),
+        })
+        if (paced.ok) return Available.Verdict.cases.Open.make({ unpaced: Option.isSome(Option.fromUndefinedOr(paced.tracking)) })
+        return Available.Verdict.cases.Held.make({ reason: Available.scrub(paced.reason, names), until: nextRetryAt(now, [paced.retryAt]) })
+      })
+
+      /** The mean of some numbers; none of none. */
+      const meanOf = (values: ReadonlyArray<number>) =>
+        Arr.match(values, { onEmpty: () => Option.none<number>(), onNonEmpty: (some) => Option.some(some.reduce((sum, value) => sum + value, 0) / some.length) })
+
+      /**
+       * Each pool's room and what a start of each model would get now (`launchQuote`), in counts and shares. The models
+       * are those `asked` names and those the fleet started on it lately; with none, the provider's without a model.
+       * Providers in `skip` (no pool login here: the host's own answer) are left out. `sessionID` is the asker's, as a
+       * start from it names its parent (a push's scope is its tree).
+       */
+      const available = Effect.fn("Pool.available")(function* (
+        asked: ReadonlyArray<{ readonly providerID: string; readonly model?: string }>, skip: ReadonlySet<string>, sessionID: string,
+      ) {
+        const now = yield* Clock.currentTimeMillis
+        const fleet = yield* fleetStore.read
+        const busy = FleetModel.running(fleet, busyNow(now), now).busy
+        const providers = Arr.dedupe([...Object.keys(config.providers), ...Object.keys(Option.getOrElse(Option.fromUndefinedOr(config.paced), () => ({})))]).filter((id) => !skip.has(id))
+        const ownerOf = (id: string) => Option.fromUndefinedOr(measuredBy(config, id))
+        return yield* Effect.forEach(every.filter((where) => providers.some((id) => Option.contains(ownerOf(id), where.id))), (where) => Effect.gen(function* () {
+          const mine = providers.filter((id) => Option.contains(ownerOf(id), where.id))
+          const accounts = status(yield* SynchronizedRef.get(where.pool), now, rules)
+          const names = yield* Effect.forEach(accounts, (account) => Effect.map(logins.label(where.id, account.credentialID), (label) => [account.credentialID, label]))
+          const started = fleet.starts.flatMap((start) => Option.toArray(Option.map(Option.fromUndefinedOr(start.model), (model) => ({ providerID: start.providerID, model }))))
+          const keys = Arr.dedupe([...asked, ...started].flatMap((each) =>
+            Option.toArray(Option.liftPredicate(`${each.providerID}/${Option.getOrElse(Option.fromUndefinedOr(each.model), () => "*")}`, () => mine.includes(each.providerID)))))
+          const models = Arr.match(keys, { onEmpty: () => mine.slice(0, 1).map((providerID) => `${providerID}/*`), onNonEmpty: (some) => some })
+          const verdicts = yield* Effect.forEach(models, (name) => {
+            const at = name.indexOf("/")
+            const model = Option.liftPredicate(name.slice(at + 1), (id) => id !== "*")
+            return Effect.map(launchQuote(where, name.slice(0, at), model, names.flat(), sessionID), (verdict) => ({ name, verdict }))
+          })
+          const read = accounts.flatMap((account) => Option.toArray(Option.fromUndefinedOr(account.reading)))
+          const windows = Arr.dedupe(read.flatMap((reading) => reading.windows.map((window) => window.name))).map((name) => {
+            const each = read.flatMap((reading) => reading.windows.filter((window) => window.name === name))
+            return { name, left: Option.getOrElse(meanOf(each.map((window) => 1 - window.utilization)), () => 0), read: each.length }
+          })
+          const plans = yield* plansOf(where.id, accounts, now)
+          const gaps = accounts.flatMap((account) => Option.toArray(Option.flatMap(
+            Option.flatMap(Option.fromUndefinedOr(account.reading), (reading) => Option.fromUndefinedOr(reading.windows.find((window) => window.name === "7d"))),
+            (week) => Option.map(Option.fromUndefinedOr(week.resetAt), (resetAt) => week.utilization - lineOf(resetAt, now, plans[account.credentialID])),
+          )))
+          const usable = accounts.filter((account) => !needsSignIn(account) && !Option.exists(Option.fromUndefinedOr(account.hold), (hold) => hold.kind === "record-unreadable" || hold.until > now))
+          return {
+            pool: mine.join(", "),
+            logins: accounts.length,
+            usable: usable.length,
+            windows,
+            readAt: Arr.match(read, { onEmpty: () => Option.none<number>(), onNonEmpty: (some) => Option.some(Math.min(...some.map((reading) => reading.at))) }),
+            running: busy.filter((providerID) => mine.includes(providerID)).length,
+            weekly: meanOf(gaps),
+            models: verdicts,
+          } satisfies Available.PoolAvailable
+        }))
       })
 
       const reserveLaunch = Effect.fn("Pool.reserveLaunch")(function* (input: LaunchRequest) {
@@ -2058,11 +2188,7 @@ export const layer = (config: Config) =>
           const turn = LaunchQueue.turnAt(queue, now)
           if (Option.isSome(turn)) {
             launchQueues.set(poolID.value, LaunchQueue.take(queue, turn.value, now))
-            return {
-              ok: false as const, measured: true, reasonCode: "fleet-busy" as const, admission: "held" as const, eligible: [],
-              reason: `launches reopen one every ${LaunchQueue.LAUNCH_SPACING_MS / 1000} s after a hold; this one's turn is ${formatNotificationTime(turn.value)}`,
-              retryAt: nextRetryAt(now, [turn.value]),
-            } satisfies Pace
+            return turnHeld(turn.value, now)
           }
           const replies = yield* Effect.forEach(peers.names, (peer) => Effect.gen(function* () {
             const report = yield* peers.report(peer)
@@ -2082,6 +2208,7 @@ export const layer = (config: Config) =>
           for (const event of events) {
             if (event._tag === "StartRecorded") yield* fleetStore.reserve(event.start)
           }
+          yield* changed
           yield* fleetStore.record(events.filter((event) => event._tag !== "StartRecorded"), live)
           return answer
         })
@@ -2299,6 +2426,8 @@ export const layer = (config: Config) =>
         logins: sessionLogins,
         started,
         reserveLaunch,
+        available,
+        changes: Ref.get(changeCount),
         bindLaunch: (launchID, sessionID) => sendFleet(FleetModel.BindStart.make({ id: launchKey(launchID), sessionID })).pipe(Effect.asVoid),
         stepStarted,
         busy: Effect.map(Clock.currentTimeMillis, busyNow),
