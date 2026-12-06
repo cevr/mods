@@ -144,6 +144,11 @@ describe("the account a session is on", () => {
   test("is none in a pool with no account", () => {
     expect(sessionAccount(fold(decider, []), "s1", T0, DEFAULT_RULES)).toBeUndefined()
   })
+
+  test("never chooses a removed credential whose cache still lives, even when all remaining accounts are held", () => {
+    const state = pool(place("s1", "b"), LoginsListed.make({ credentials: ["a"] }), holdOn("a", T0 + HOUR))
+    expect(rank(state, "s1", T0 + 1, DEFAULT_RULES)).toEqual(["a"])
+  })
 })
 
 describe("the status", () => {

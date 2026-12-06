@@ -139,7 +139,7 @@ import { type AccountsHeld, heldMessage, PoolId } from "@dotfiles/opencode-pool/
 import * as HoldWake from "@dotfiles/opencode-pool/hold-wake"
 import { type HoldReason, type Pace, RequestHeld, requestHeldMessage, storeHeld, nextRetryAt } from "@dotfiles/opencode-pool/pace"
 import { compactionRetry, deferRoute, HeldSend, refuseSend, type SendHold, sendHoldMessage, signInHold, stepIDOf, untilAdmitted, waitsInHook } from "@dotfiles/opencode-pool/refuse"
-import { HANDOFF_HEADER, HOLD_STORE_RETRY_MS, Handoff, HandoffInput, sentPlacementOf } from "@dotfiles/opencode-pool/handoff"
+import { HANDOFF_HEADER, HOLD_STORE_RETRY_MS, Handoff, HandoffInput, rememberSentPlacement, sentPlacementOf } from "@dotfiles/opencode-pool/handoff"
 import { CACHE_LIFE_MS, ttlMs, ttlOf } from "@dotfiles/opencode-pool/accounts"
 import { OUTAGE_AFTER_MS } from "@dotfiles/opencode-pool/alerts"
 import { DEFAULTS, REPORT_METHODS } from "@dotfiles/opencode-pool/provider/catalog"
@@ -174,7 +174,7 @@ import { FleetStore, type Ledger, type Limits, type Logins, type Owner, type Pee
 import * as PeersLive from "@dotfiles/opencode-pool/ssh/peers"
 import { LaunchRequest, LoginsQuery, type MoveAnswer, POOL_STATUS, SessionQuery, StartedQuery } from "@dotfiles/opencode-pool/status"
 import { QUESTIONS } from "@dotfiles/opencode-questions/question"
-import type { Fleet, Meter, Started, Stores } from "./host.ts"
+import type { Credential, Fleet, Meter, Started, Stores } from "./host.ts"
 import { HOSTS, NO_ROOT, registerCredentialSource, type Root, type RootHost, liveRoot, StoreSource, type StoreReach } from "./hosts.ts"
 import { STATUS } from "@dotfiles/opencode-status/status"
 
@@ -377,19 +377,23 @@ const readRefusedToken = Schema.decodeUnknownOption(RefusedToken)
 const sidesOf = () => {
   const meters: Array<{ readonly id: string; readonly meter: Meter }> = []
   const scopes: Array<{ readonly id: string; readonly scope: (status: number, header: (name: string) => Option.Option<string>) => RefusalScope }> = []
+  const signers: Array<{ readonly id: string; readonly sign: (request: Request, credential: Credential) => boolean }> = []
   const stores: Array<{ readonly stores: Stores<StoreSource, StoreReach>; readonly integration: string }> = []
   for (const side of HOSTS) {
     if ("stores" in side) stores.push({ stores: side.stores, integration: side.provider.integrations[0] })
     if ("meter" in side) meters.push({ id: side.provider.id, meter: side.meter })
     if ("refusalScope" in side) scopes.push({ id: side.provider.id, scope: side.refusalScope })
+    if ("sign" in side) signers.push({ id: side.provider.id, sign: side.sign })
   }
-  return { meters, scopes, stores }
+  return { meters, scopes, signers, stores }
 }
 const SIDES = sidesOf()
 /** The meters of the host sides that have one. */
 const METERS = SIDES.meters
 /** The refusal readers of the host sides that have one. */
 const SCOPES = SIDES.scopes
+/** The direct request signers of the host sides that have one. */
+const SIGNERS = SIDES.signers
 
 /** Where the host's storage keeps a refused token: under the first meter's key, which every meter shares (stored: never renamed). */
 const REFUSED_TOKEN_PREFIX = Option.getOrElse(Option.map(Arr.head(METERS), (first) => first.meter.refusedKey), () => "refused/")
@@ -436,6 +440,8 @@ const refusalScopeOf = (providerID: string) =>
 
 /** The meter a paced pool reads: its provider's (`pacedProviderOf`). */
 const meterOf = (pool: string) => Arr.findFirst(METERS, (each) => each.id === pacedProviderOf(pool).id)
+/** The direct request signer a paced pool uses, when its provider signs requests in this plugin (`Side.sign`). */
+const signerOf = (pool: string) => Arr.findFirst(SIGNERS, (each) => each.id === pacedProviderOf(pool).id)
 
 /**
  * A login of the pool's integration as the host resolves it, refreshed when it is about to expire: none when the
@@ -654,6 +660,18 @@ export const make = <R = never,>(
       // decision. Every other tracked route (including aliases) uses the host hooks.
       const signed = (providerID: string) =>
         Option.exists(registryProviderOf(PROVIDERS, providerID), (provider) => provider.admission.placement === "pool") && Object.hasOwn(options.providers, providerID)
+      const directSigned = (providerID: string) =>
+        !signed(providerID) && Object.hasOwn(options.paced, providerID) && Option.isSome(signerOf(options.paced[providerID]))
+      const placed = (providerID: string) => signed(providerID) || directSigned(providerID)
+      const placedPaced = Object.fromEntries(Object.entries(options.paced).filter(([providerID]) => directSigned(providerID)))
+      const poolIDs = new Set<string>([...Object.values(options.providers), ...Object.values(options.paced)])
+      const hasDirectLogin = (poolID: PoolId) =>
+        ctx.integration.get({ integrationID: Integration.ID.make(poolID) }).pipe(
+          Effect.map((integration) =>
+            integration.data.connections.some((connection) => connection.type === "credential" && connection.method === loginMethodOf(poolID)),
+          ),
+          Effect.orElseSucceed(() => false),
+        )
       const tracked = (providerID: string) => Option.orElse(
         Option.filter(Option.fromUndefinedOr(options.providers[providerID]), () => Object.hasOwn(options.providers, providerID)),
         () => Option.filter(Option.fromUndefinedOr(options.paced[providerID]), () => Object.hasOwn(options.paced, providerID)),
@@ -925,7 +943,7 @@ export const make = <R = never,>(
           kind: "primary" as const,
           ...Option.match(Option.fromUndefinedOr(row.model), { onNone: () => ({}), onSome: (model) => ({ model }) }),
         }
-        const asked = Option.match(Option.liftPredicate(row.providerID, signed), {
+        const asked = Option.match(Option.liftPredicate(row.providerID, placed), {
           onSome: (): Effect.Effect<void, AccountsHeld | RequestHeld> =>
             priorityOf(input).pipe(Effect.flatMap((priority) => withPool((pool) => pool.admissionQuote({ ...input, priority })))),
           onNone: () => activeGate(input, "known-hold", Effect.void).pipe(Effect.andThen(activeGate(input, "send", Effect.void))),
@@ -1150,6 +1168,7 @@ export const make = <R = never,>(
               cacheLifeMs: options.cacheLifeMs,
               refreshOutageMs: options.refreshOutageMinutes * 60_000,
               paced: options.paced,
+              placedPaced,
               signInOf,
               fleet: {
                 host: options.fleet.host,
@@ -1286,14 +1305,17 @@ export const make = <R = never,>(
           Effect.map(() => until),
         )
       })
-      yield* ctx.session.hook("model.request", (event) => {
-        requestKinds.note(event.sessionID, event.kind)
-        if (!signed(event.model.providerID)) {
-          if (canDeferPrimary && event.kind === "primary") return Effect.void
-          if (waitsInHook(event.kind)) return untilAdmitted(event, askGate(event, "known-hold"))
-          return gateActive(event, "known-hold", (hold) => Effect.die(new Error(sendHoldMessage(hold.reason, hold.until))))
-        }
-        return untilAdmitted(event, Effect.all([agentCacheLife(event.agent), cacheOf(event.sessionID), priorityOf(event)]).pipe(
+      const proposePlacement = (
+        event: {
+          readonly sessionID: SessionID
+          readonly agent: string
+          readonly kind: Model.PlaceInput["kind"]
+          readonly model: { readonly providerID: string; readonly id: string }
+          readonly headers: Record<string, string>
+        },
+        withCacheTTL: boolean,
+      ) =>
+        untilAdmitted(event, Effect.all([agentCacheLife(event.agent), cacheOf(event.sessionID), priorityOf(event)]).pipe(
           Effect.flatMap(([cacheLifeMs, source, priority]) =>
             withPool((pool) =>
               pool.place({
@@ -1306,26 +1328,39 @@ export const make = <R = never,>(
                 ...(source === undefined ? {} : { cacheOf: source }),
               }),
             ).pipe(
-                Effect.map((placed) => {
-                  if (placed === undefined) return
-                  event.headers[CREDENTIAL_HEADER] = placed.credentialID
-                  event.headers[HANDOFF_HEADER] = "1"
-                  if (placed.cacheLifeMs !== undefined && placed.cacheLifeMs !== cacheLifeMs)
-                    event.headers[CACHE_TTL_HEADER] = ttlOf(placed.cacheLifeMs)
-                }),
-                Effect.as(Option.none<SendHold>()),
-                // Every account held: the request goes out on none now (`onHeld`). Where it ends the turn, it does so on
-                // the pool's own words and when the first account opens; a hook declares no failure, so that refusal is its defect.
-                Effect.catchTag("AccountsHeld", (held) => onHeld(event,
-                  failProposal({ sessionID: event.sessionID, providerID: event.model.providerID, kind: event.kind, model: event.model.id }, heldMessage(held), "account-held", held.retryAt),
-                  { reason: heldMessage(held), until: held.retryAt })),
-                // Held by the pace at its dispatch: nothing goes out now and no credential is set (`onHeld`).
-                Effect.catchTag("RequestHeld", (held) => onHeld(event,
-                  failProposal({ sessionID: event.sessionID, providerID: event.model.providerID, kind: event.kind, model: event.model.id }, requestHeldMessage(held), held.reasonCode, held.retryAt),
-                  { reason: requestHeldMessage(held), until: held.retryAt })),
-              ),
+              Effect.map((chosen) => {
+                if (chosen === undefined) return
+                event.headers[CREDENTIAL_HEADER] = chosen.credentialID
+                event.headers[HANDOFF_HEADER] = "1"
+                if (withCacheTTL && chosen.cacheLifeMs !== undefined && chosen.cacheLifeMs !== cacheLifeMs)
+                  event.headers[CACHE_TTL_HEADER] = ttlOf(chosen.cacheLifeMs)
+              }),
+              Effect.as(Option.none<SendHold>()),
+              // Every account held: the request goes out on none now (`onHeld`). Where it ends the turn, it does so on
+              // the pool's own words and when the first account opens; a hook declares no failure, so that refusal is its defect.
+              Effect.catchTag("AccountsHeld", (held) => onHeld(event,
+                failProposal({ sessionID: event.sessionID, providerID: event.model.providerID, kind: event.kind, model: event.model.id }, heldMessage(held), "account-held", held.retryAt),
+                { reason: heldMessage(held), until: held.retryAt })),
+              // Held by the pace at its dispatch: nothing goes out now and no credential is set (`onHeld`).
+              Effect.catchTag("RequestHeld", (held) => onHeld(event,
+                failProposal({ sessionID: event.sessionID, providerID: event.model.providerID, kind: event.kind, model: event.model.id }, requestHeldMessage(held), held.reasonCode, held.retryAt),
+                { reason: requestHeldMessage(held), until: held.retryAt })),
+            ),
           ),
         ))
+
+      yield* ctx.session.hook("model.request", (event) => {
+        requestKinds.note(event.sessionID, event.kind)
+        if (signed(event.model.providerID)) return proposePlacement(event, true)
+        if (directSigned(event.model.providerID)) {
+          const poolID = options.paced[event.model.providerID]
+          return hasDirectLogin(poolID).pipe(
+            Effect.flatMap((hasLogin) => Match.value(hasLogin).pipe(Match.when(true, () => proposePlacement(event, false)), Match.orElse(() => Effect.void))),
+          )
+        }
+        if (canDeferPrimary && event.kind === "primary") return Effect.void
+        if (waitsInHook(event.kind)) return untilAdmitted(event, askGate(event, "known-hold"))
+        return gateActive(event, "known-hold", (hold) => Effect.die(new Error(sendHoldMessage(hold.reason, hold.until))))
       })
 
       type SendEvent = { readonly kind: Model.PlaceInput["kind"]; readonly sessionID: string;
@@ -1346,7 +1381,7 @@ export const make = <R = never,>(
       yield* ctx.session.hook("experimental.model.resolve", (event) => Effect.suspend(() => {
         if (Option.isNone(stepIDOf(event))) return Effect.void
         canDeferPrimary = true
-        if (signed(event.model.providerID)) return Effect.void
+        if (placed(event.model.providerID)) return Effect.void
         return gateActive(event, "known-hold", (hold) => deferRoute(event, hold))
       }))
       // A concrete check belongs to this callback's one send. The host
@@ -1357,8 +1392,118 @@ export const make = <R = never,>(
         if (waitsInHook(event.kind)) return untilAdmitted(event, askGate(event, "send"))
         return gateActive(event, "send", (hold) => refuseSend(event, hold))
       }
+      // For a directly signed provider (no separate auth plugin), confirm or place the credential at the send hook,
+      // sign the HTTP request headers in place, and record the sent placement without leaking internal headers.
+      const directSignSend = (event: SendEvent & { readonly sessionID: SessionID; readonly agent: string; readonly request: Request; refuse?: { readonly reason: string; readonly until?: number } }) =>
+        Effect.gen(function* () {
+          const proposed = Option.fromNullishOr(event.request.headers.get(CREDENTIAL_HEADER))
+          event.request.headers.delete(CREDENTIAL_HEADER)
+          event.request.headers.delete(HANDOFF_HEADER)
+          const found = Option.flatMap(Option.fromUndefinedOr(options.paced[event.model.providerID]), (id) =>
+            Option.map(signerOf(id), (signer) => ({ poolID: id, signer })),
+          )
+          if (Option.isNone(found)) return
+          const { poolID, signer } = found.value
+          if (Option.isNone(proposed) && !(yield* hasDirectLogin(poolID))) return
+
+          const inputBase = { providerID: event.model.providerID, sessionID: event.sessionID, kind: event.kind, model: event.model.id }
+          const scope: SendScope = { ...inputBase, ...Option.match(stepIDOf(event), { onNone: () => ({}), onSome: (stepID) => ({ stepID }) }) }
+          const admitted = Option.match(Option.filter(Option.some(event.sessionID), () => event.kind === "primary"), {
+            onNone: () => Effect.void,
+            onSome: removeHeld,
+          })
+          const resolveKey = (credentialID: string) =>
+            credentialOf(ctx, poolID)(credentialID).pipe(Effect.orElseSucceed(() => Option.none<Credential>()))
+
+          if (Option.isSome(proposed)) {
+            const candidate = proposed.value
+            const cred = yield* resolveKey(candidate)
+            if (Option.isSome(cred)) {
+              const ok = yield* withPool((pool) => pool.confirmed(inputBase, candidate, sendRecords.withPermits(1)(admitted))).pipe(
+                Effect.catchTag("RequestHeld", () => Effect.succeed(false)),
+              )
+              if (ok && signer.sign(event.request, cred.value)) {
+                rememberSentPlacement(event.request, { credentialID: candidate })
+                return
+              }
+            } else {
+              yield* withPool((pool) => pool.refreshLogins(poolID))
+              if (!(yield* hasDirectLogin(poolID))) return
+            }
+          }
+
+          const placeOnce = (): Effect.Effect<Option.Option<SendHold>> =>
+            Effect.gen(function* () {
+              const [cacheLifeMs, source, priority] = yield* Effect.all([
+                agentCacheLife(event.agent),
+                cacheOf(event.sessionID),
+                priorityOf(event),
+              ])
+              const attempt = (retried: boolean): Effect.Effect<Option.Option<SendHold>> =>
+                withPool((pool) =>
+                  pool.place({
+                    priority,
+                    ...inputBase,
+                    ...Option.match(Option.fromUndefinedOr(cacheLifeMs), { onNone: () => ({}), onSome: (ms) => ({ cacheLifeMs: ms }) }),
+                    ...Option.match(Option.fromUndefinedOr(source), { onNone: () => ({}), onSome: (of) => ({ cacheOf: of }) }),
+                  }),
+                ).pipe(
+                  Effect.flatMap((chosen): Effect.Effect<Option.Option<SendHold>> =>
+                    Option.match(Option.fromUndefinedOr(chosen), {
+                      onNone: () => Effect.succeed(Option.none<SendHold>()),
+                      onSome: ({ credentialID }) =>
+                        resolveKey(credentialID).pipe(
+                          Effect.flatMap(Option.match({
+                            onSome: (cred) =>
+                              sendRecords.withPermits(1)(admitted).pipe(
+                                Effect.andThen(Effect.sync(() => {
+                                  if (signer.sign(event.request, cred)) rememberSentPlacement(event.request, { credentialID })
+                                })),
+                                Effect.as(Option.none<SendHold>()),
+                              ),
+                            onNone: () => {
+                              if (retried) {
+                                return Clock.currentTimeMillis.pipe(
+                                  Effect.flatMap((now) =>
+                                    recordHeld(scope, "no available credential could be resolved", "placement-changed", now + HOLD_STORE_RETRY_MS),
+                                  ),
+                                  Effect.map((hold) => Option.some<SendHold>({ reason: hold.reason, until: hold.retryAt })),
+                                )
+                              }
+                              return withPool((pool) => pool.refreshLogins(poolID)).pipe(
+                                Effect.andThen(hasDirectLogin(poolID)),
+                                Effect.flatMap((anyLeft) => Match.value(anyLeft).pipe(Match.when(true, () => attempt(true)), Match.orElse(() => Effect.succeed(Option.none<SendHold>())))),
+                              )
+                            },
+                          })),
+                        ),
+                    }),
+                  ),
+                  Effect.catchTag("AccountsHeld", (held) =>
+                    recordHeld(scope, heldMessage(held), "account-held", held.retryAt).pipe(
+                      Effect.map((hold) => Option.some<SendHold>({ reason: hold.reason, until: hold.retryAt })),
+                    ),
+                  ),
+                  Effect.catchTag("RequestHeld", (held) =>
+                    recordHeld(scope, requestHeldMessage(held), held.reasonCode, held.retryAt).pipe(
+                      Effect.map((hold) => Option.some<SendHold>({ reason: hold.reason, until: hold.retryAt })),
+                    ),
+                  ),
+                )
+              return yield* attempt(false)
+            })
+
+          if (waitsInHook(event.kind)) {
+            yield* untilAdmitted(event, placeOnce())
+            return
+          }
+          const held = yield* placeOnce()
+          if (Option.isSome(held)) yield* refuseSend(event, held.value)
+        })
+
       yield* ctx.session.hook("http.request", (event) => {
         if (signed(event.model.providerID)) return Effect.void
+        if (directSigned(event.model.providerID)) return directSignSend(event)
         return gateSend(event)
       })
       yield* ctx.session.hook("experimental.ws.send", (event) => Effect.suspend(() => {
@@ -1368,7 +1513,7 @@ export const make = <R = never,>(
 
       // What a paced provider's response showed of the account's quota belongs
       // to the login OpenCode sends it on: the integration's active one.
-      const observe = (providerID: string, read: (now: number) => QuotaReading | undefined) => {
+      const observe = (providerID: string, read: (now: number) => QuotaReading | undefined, sentCredentialID: Option.Option<string> = Option.none()) => {
         const paced = Object.hasOwn(options.paced, providerID) ? options.paced[providerID] : undefined
         const source = paced === undefined ? undefined : meters.get(paced)
         if (paced === undefined || source === undefined) return Effect.void
@@ -1377,9 +1522,13 @@ export const make = <R = never,>(
           Effect.flatMap((reading) =>
             reading === undefined
               ? Effect.void
-              : ctx.integration.connection
-                  .active(paced)
-                  .pipe(Effect.flatMap((connection) => (connection?.type === "credential" ? source.observe(connection.id, reading) : Effect.void))),
+              : Option.match(sentCredentialID, {
+                  onSome: (id) => source.observe(id, reading),
+                  onNone: () =>
+                    ctx.integration.connection
+                      .active(paced)
+                      .pipe(Effect.flatMap((connection) => (connection?.type === "credential" ? source.observe(connection.id, reading) : Effect.void))),
+                }),
           ),
         )
       }
@@ -1429,7 +1578,11 @@ export const make = <R = never,>(
         )).pipe(
             Effect.flatMap(Option.match({ onNone: () => Effect.void, onSome: (held) => answerHeld(event, held) })),
             Effect.andThen(
-              observe(event.model.providerID, (now) => firstReading(METERS.map(({ meter }) => Option.fromUndefinedOr(meter.fromHeaders)), (read) => read((name) => Option.fromNullishOr(event.response.headers.get(name)), now))),
+              observe(
+                event.model.providerID,
+                (now) => firstReading(METERS.map(({ meter }) => Option.fromUndefinedOr(meter.fromHeaders)), (read) => read((name) => Option.fromNullishOr(event.response.headers.get(name)), now)),
+                Option.map(sentPlacementOf(event.request), (sent) => sent.credentialID),
+              ),
             ),
           ),
       )
@@ -1472,7 +1625,7 @@ export const make = <R = never,>(
         if (model === undefined || tokens === undefined) return Effect.succeed(undefined)
         const usage = { providerID: model.providerID, model: model.id, tokens }
         const paced = Object.hasOwn(options.paced, model.providerID) ? options.paced[model.providerID] : undefined
-        if (paced === undefined || Object.hasOwn(options.providers, model.providerID)) return Effect.succeed<Model.StepUsage>(usage)
+        if (paced === undefined || placed(model.providerID)) return Effect.succeed<Model.StepUsage>(usage)
         return ctx.integration.connection.active(paced).pipe(
           Effect.map((connection): Model.StepUsage => (connection?.type === "credential" ? { ...usage, credentialID: connection.id } : usage)),
           Effect.orElseSucceed((): Model.StepUsage => usage),
@@ -1483,8 +1636,18 @@ export const make = <R = never,>(
       // The host has no idle event: an execution that succeeded, failed or was interrupted is the session going
       // idle, as the host's own Idle message reads it. A shutdown is not: the resumed execution goes on with the run.
       yield* Effect.forkScoped(
-        ctx.event.subscribe({ types: ["session.deleted", "session.step.started", "session.step.ended", ...EXECUTION_ENDED] }).pipe(
+        ctx.event.subscribe({ types: ["session.deleted", "session.step.started", "session.step.ended", "credential.updated", "credential.switched", ...EXECUTION_ENDED] }).pipe(
           Stream.runForEach((event) => {
+            if (event.type === "credential.updated" || event.type === "credential.switched") {
+              const integrationID = event.data.integrationID
+              if (!poolIDs.has(integrationID)) return Effect.void
+              return Effect.gen(function* () {
+                const current = yield* loginOf(integrationID).pipe(Effect.orElseSucceed(() => ({ active: false, id: Option.none<string>() })))
+                if (!current.active) lastLogin.delete(integrationID)
+                yield* withPool((pool) => pool.refreshLogins(PoolId.make(integrationID)))
+                yield* Effect.sync(() => wakeBells().forEach((ring) => ring()))
+              }).pipe(Effect.ignoreCause)
+            }
             if (event.type === "session.deleted") return sendRecords.withPermits(1)(removeHeld(event.data.sessionID)).pipe(Effect.ignoreCause)
             if (event.type === "session.execution.interrupted") {
               if (event.data.reason === "shutdown") return Effect.void

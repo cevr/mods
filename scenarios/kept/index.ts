@@ -17,6 +17,7 @@ import { ledgerChildren } from "./ledger-children.ts"
 import { lostShell } from "./lost-shell.ts"
 import { pluginsLoad } from "./plugins-load.ts"
 import { poolGoHeld } from "./pool-go-held.ts"
+import { poolGoKeys } from "./pool-go-keys.ts"
 import { poolAvailable } from "./pool-available.ts"
 import { GO_VERIFY } from "./go-verify.ts"
 import { ledgerJournalCap11005, ledgerJournalCap12000, ledgerJournalUnwritable, ledgerLostOnce, ledgerMissing, ledgerRetention, retentionFaultMissing, retentionFaultOld, retentionFaultUnreadable, retentionNoOrigin, retentionStepKill, verifyDock, verifyOrigin, retentionKillMissing, journalCapSteps, retentionOffNothing } from "./verify-machine.ts"
@@ -33,4 +34,4 @@ import { shellWalk } from "./shell-walk.ts"
 import { worthHold } from "./worth-hold.ts"
 import { noticeJoined, noticeLeft } from "./notice-once.ts"
 
-export const KEPT: ReadonlyArray<Scenario> = [pluginsLoad, handbackOnce, cutCell, agyQuiet, agySignedOut, agyHeld, agyHeldNotice, agyRelease, agyTranscript, agyUnread, agyEndsStop, agyEndsSignal, agyWidth, poolGoHeld, poolAvailable, worthHold, ...GO_VERIFY, quietChild, lostShell, shellWalk, dockFrame, verifyDock, verifyOrigin, ledgerMissing, ledgerJournalUnwritable, ledgerJournalCap11005, ledgerJournalCap12000, ledgerRetention, ledgerLostOnce, ledgerChildren, leafReview, recall, recallSwitch, recallCost, checkpoint, noticeLeft, noticeJoined, sessionRetention, retentionRestarts, retentionCold, retentionProjects, retentionStepKill, retentionFaultMissing, retentionFaultOld, retentionFaultUnreadable, retentionNoOrigin, retentionKillMissing, journalCapSteps, retentionOffNothing]
+export const KEPT: ReadonlyArray<Scenario> = [pluginsLoad, handbackOnce, cutCell, agyQuiet, agySignedOut, agyHeld, agyHeldNotice, agyRelease, agyTranscript, agyUnread, agyEndsStop, agyEndsSignal, agyWidth, poolGoHeld, poolGoKeys, poolAvailable, worthHold, ...GO_VERIFY, quietChild, lostShell, shellWalk, dockFrame, verifyDock, verifyOrigin, ledgerMissing, ledgerJournalUnwritable, ledgerJournalCap11005, ledgerJournalCap12000, ledgerRetention, ledgerLostOnce, ledgerChildren, leafReview, recall, recallSwitch, recallCost, checkpoint, noticeLeft, noticeJoined, sessionRetention, retentionRestarts, retentionCold, retentionProjects, retentionStepKill, retentionFaultMissing, retentionFaultOld, retentionFaultUnreadable, retentionNoOrigin, retentionKillMissing, journalCapSteps, retentionOffNothing]

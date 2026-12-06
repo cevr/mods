@@ -30,8 +30,24 @@ const meter: Meter = {
   unreadableText: Usage.unreadableText,
 }
 
+/** Writes the chosen OpenCode Go API key onto an outgoing HTTP request's auth header, in place. */
+const sign = (request: Request, credential: Credential): boolean => {
+  if (credential.type !== "key") return false
+  if (request.headers.has("x-api-key")) {
+    request.headers.set("x-api-key", credential.key)
+    return true
+  }
+  if (request.headers.has("x-goog-api-key")) {
+    request.headers.set("x-goog-api-key", credential.key)
+    return true
+  }
+  request.headers.set("authorization", `Bearer ${credential.key}`)
+  return true
+}
+
 export const host = {
   provider: Go.provider,
   layerOf: (integration: string) => Go.layerOf(PoolId.make(integration)),
   meter,
+  sign,
 } satisfies Side<unknown, never, never, unknown>

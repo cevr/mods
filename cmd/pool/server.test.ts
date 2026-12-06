@@ -79,22 +79,27 @@ const CONNECTIONS = [
 
 const model = { providerID: "anthropic", id: "claude-haiku-4-5" }
 
-interface SessionEvent {
-  readonly type:
-    | "session.step.started"
-    | "session.step.ended"
-    | "session.execution.succeeded"
-    | "session.execution.failed"
-    | "session.execution.interrupted"
-  readonly data: {
-    readonly sessionID: string
-    readonly reason?: "user" | "shutdown" | "superseded" | "inactivity"
-    readonly cost?: number
-    readonly assistantMessageID?: string
-    readonly model?: { readonly providerID: string; readonly id: string }
-    readonly tokens?: { readonly input: number; readonly output: number; readonly reasoning: number; readonly cache: { readonly read: number; readonly write: number } }
-  }
-}
+type SessionEvent =
+  | {
+      readonly type:
+        | "session.step.started"
+        | "session.step.ended"
+        | "session.execution.succeeded"
+        | "session.execution.failed"
+        | "session.execution.interrupted"
+      readonly data: {
+        readonly sessionID: string
+        readonly reason?: "user" | "shutdown" | "superseded" | "inactivity"
+        readonly cost?: number
+        readonly assistantMessageID?: string
+        readonly model?: { readonly providerID: string; readonly id: string }
+        readonly tokens?: { readonly input: number; readonly output: number; readonly reasoning: number; readonly cache: { readonly read: number; readonly write: number } }
+      }
+    }
+  | {
+      readonly type: "credential.updated" | "credential.switched"
+      readonly data: { readonly integrationID: string; readonly credentialID: string }
+    }
 
 /** A session missing from the stand-in host, matching OpenCode's Session.NotFoundError shape. */
 const SessionNotFound = Schema.TaggedStruct("Session.NotFoundError", { sessionID: Schema.String })
@@ -3238,6 +3243,28 @@ describe("interim hold-wake laws", () => {
       yield* advance(10 * HOUR, 10 * MINUTE)
       // One look per sweep (the held-send cleanup's), 60 sweeps in 10 hours: nothing of the wake's own.
       expect(state.wakeAccess.scans - scans).toBe(60)
+    })), hangGuard("in-memory"))
+})
+
+describe("dynamic credential events", () => {
+  test("credential.updated immediately adds and removes logins without waiting for the 30s list cache", () =>
+    onTestClock(Effect.gen(function* () {
+      const state = world()
+      state.integration.connections.set(ANTHROPIC, [CONNECTIONS[0]])
+      const plugin = yield* start({ sweepMinutes: 0 }, state, live())
+      expect(yield* plugin.request("ses_dyn_1")).toBe("cred-a")
+
+      // Add cred-b at runtime without advancing the clock (cache TTL is 30s).
+      state.integration.connections.set(ANTHROPIC, [CONNECTIONS[0], CONNECTIONS[1]])
+      yield* plugin.emit({ type: "credential.updated", data: { integrationID: "anthropic", credentialID: "cred-b" } })
+      const added = yield* plugin.status
+      expect(Option.getOrElse(Option.fromUndefinedOr(added["anthropic"]?.accounts), () => []).map((account) => account.credentialID)).toEqual(["cred-a", "cred-b"])
+
+      // Remove cred-b at runtime without advancing the clock.
+      state.integration.connections.set(ANTHROPIC, [CONNECTIONS[0]])
+      yield* plugin.emit({ type: "credential.updated", data: { integrationID: "anthropic", credentialID: "cred-b" } })
+      const removed = yield* plugin.status
+      expect(Option.getOrElse(Option.fromUndefinedOr(removed["anthropic"]?.accounts), () => []).map((account) => account.credentialID)).toEqual(["cred-a"])
     })), hangGuard("in-memory"))
 })
 

@@ -264,7 +264,7 @@ export const rank = (
       eligible: Option.match(Option.fromUndefinedOr(eligible), { onNone: () => true, onSome: (ids) => ids.includes(credentialID) }),
     }
   }
-  const preferred = Option.getOrUndefined(cachedOn(state, sessionID, now, rules, Option.fromUndefinedOr(cacheOf)))
+  const preferred = Option.getOrUndefined(Option.filter(cachedOn(state, sessionID, now, rules, Option.fromUndefinedOr(cacheOf)), (id) => state.credentials.includes(id)))
   return rankPlacement({
     slots: [slot(first), ...others.map(slot)],
     spent,

@@ -98,6 +98,12 @@ export interface Config extends Rules {
    * pool only reads its quota. A provider in `providers` is placed as well.
    */
   readonly paced?: Readonly<Record<string, PoolId>>
+  /**
+   * Providers in `paced` whose requests the pool itself places and signs
+   * (provider id to pool id): their requests use the pool's placement, refusal,
+   * retry and spend attribution while their quota stays meter-driven.
+   */
+  readonly placedPaced?: Readonly<Record<string, PoolId>>
   /** Whose sign-in a paced-only pool's logins are, as its renew line names it (the provider of its meter); default the pool's id. */
   readonly signInOf?: (pool: PoolId) => SignInProvider
   /** This host in the fleet, and what an admitted agent costs the pace until it settles; default `DEFAULT_FLEET`. */
@@ -245,6 +251,8 @@ export class Pool extends Context.Service<
     readonly confirmed: (input: PlaceInput, candidate: string, onAdmission?: Effect.Effect<void>) => Effect.Effect<boolean, RequestHeld>
     /** Admit the actual login of a provider whose credential the host selects. */
     readonly admitActive: (input: PlaceInput, candidate: string, phase: "known-hold" | "send" | "signed-out", onAdmission?: Effect.Effect<void>) => Effect.Effect<void, RequestHeld>
+    /** Re-reads the pool's logins immediately (bypassing the short list cache) and drops any removed login. */
+    readonly refreshLogins: (pool: PoolId) => Effect.Effect<void>
     /**
      * A response came back. A refusal (401 or 429) holds the login it went out on; when every account of the pool is
      * held then, the pool's refusal of the request, which the response answers in place of the provider's: the host
@@ -487,7 +495,13 @@ export const layer = (config: Config) =>
       /** What a pace decides on: the evidence it reads first (`read`), or only what the pool holds now (`held`: `available`). */
       type Evidence = "read" | "held"
       /** The pool a provider's requests are placed through, if it has one. */
-      const pooled = (providerID: string) => poolOf(Object.hasOwn(config.providers, providerID) ? config.providers[providerID] : undefined)
+      const placedPacedOf = (providerID: string) =>
+        Option.getOrUndefined(
+          Option.flatMap(Option.fromUndefinedOr(config.placedPaced), (placed) =>
+            Option.filter(Option.fromUndefinedOr(placed[providerID]), () => Object.hasOwn(placed, providerID)),
+          ),
+        )
+      const pooled = (providerID: string) => poolOf(Object.hasOwn(config.providers, providerID) ? config.providers[providerID] : placedPacedOf(providerID))
       type Pooled = NonNullable<ReturnType<typeof poolOf>>
       const every = [...pools].map(([id, pool]): Pooled => ({ id, pool }))
       const inventoried = new Set<PoolId>()
@@ -2406,12 +2420,20 @@ export const layer = (config: Config) =>
         return { lost, outages }
       }).pipe(Effect.withSpan("Pool.alerts"))
 
+      const refreshLogins = Effect.fn("Pool.refreshLogins")(function* (id: PoolId) {
+        const where = poolOf(id)
+        if (where === undefined) return
+        yield* refresh(where, true).pipe(Effect.ignore)
+        yield* changed
+      })
+
       return {
         place,
         admissionQuote,
         moving,
         confirmed,
         admitActive,
+        refreshLogins,
         responded,
         retry,
         release,

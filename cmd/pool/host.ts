@@ -139,4 +139,6 @@ export interface Side<Root, Store, Reach, R = never> extends Host<Ctx, ToolSpec,
   readonly stores?: Stores<Store, Reach>
   /** How far its refusal of a request reaches, from the response's status and headers. */
   readonly refusalScope?: (status: number, header: (name: string) => Option.Option<string>) => RefusalScope
+  /** Signs an outgoing HTTP request in place with the chosen credential, for a provider placed directly without a separate auth plugin. */
+  readonly sign?: (request: Request, credential: Credential) => boolean
 }
