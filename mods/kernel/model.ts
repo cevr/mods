@@ -5,7 +5,7 @@
 // recorded, with the images its cell attached read through Files. The
 // aggregate is the one decision entry point, so the stories run exactly what
 // these do. The plugin calls these and nothing else.
-import { Array as Arr, Cause, Clock, Context, Effect, Exit, Fiber, FiberMap, Layer, Option, Predicate, Random, Schema, Semaphore, Stream, SynchronizedRef } from "effect"
+import { Array as Arr, Cause, Clock, Context, Deferred, Effect, Exit, Fiber, FiberMap, Layer, Option, Predicate, Random, Schema, Semaphore, Stream, SynchronizedRef } from "effect"
 import { fold } from "@dotfiles/decider/decider"
 import { CellAnswer, read, type Answer } from "./answer.ts"
 import { imageOf, MAX_IMAGE_BYTES, replyOf, type Reply } from "./attachment.ts"
@@ -155,6 +155,11 @@ export class Kernel extends Context.Service<
     readonly deleted: (session: KernelSessionId) => Effect.Effect<void>
     /** Each session's last hour in cells (cell-time.ts), as the `time` RPC answers it. */
     readonly time: (sessionIDs: ReadonlyArray<string>) => Effect.Effect<TimeAnswer>
+    /**
+     * Whether an owner's prompt waits in the session's inbox: while one does, no call of its cell holds it, and every
+     * hold in flight ends now, so the cell gives the turn back and the prompt is read.
+     */
+    readonly prompted: (session: KernelSessionId, waiting: boolean) => Effect.Effect<void>
   }
 >()("dotfiles-opencode/kernel/Kernel") {}
 
@@ -242,6 +247,32 @@ export const layer = (config: Config) =>
 
       /** Each kept call by its handle: its session, and the call itself, to stop it. */
       const kept = new Map<string, { readonly session: KernelSessionId; readonly call: Detached }>()
+      /** Each session's holds in flight, each ended at once when the owner's prompt reaches the session. */
+      const holds = new Map<KernelSessionId, Set<Deferred.Deferred<void>>>()
+      /** Sessions with an owner's prompt waiting in their inbox: no call of their cells holds them. */
+      const released = new Set<KernelSessionId>()
+
+      const prompted = (session: KernelSessionId, waiting: boolean) =>
+        Effect.sync(() => {
+          if (!waiting) return void released.delete(session)
+          released.add(session)
+          for (const set of Option.toArray(Option.fromUndefinedOr(holds.get(session)))) for (const hold of set) Deferred.doneUnsafe(hold, Effect.void)
+        })
+
+      /** `wait` until `hold` passes or the owner's prompt ends the session's holds; none when the hold ran out first. */
+      const heldUntil = <A, E>(session: KernelSessionId, hold: number, wait: Effect.Effect<A, E>): Effect.Effect<Option.Option<A>, E> =>
+        Effect.gen(function* () {
+          if (released.has(session)) return yield* wait.pipe(Effect.timeoutOption(0))
+          const ended = yield* Deferred.make<void>()
+          const set = Option.getOrElse(Option.fromUndefinedOr(holds.get(session)), () => new Set<Deferred.Deferred<void>>())
+          holds.set(session, set.add(ended))
+          return yield* wait.pipe(
+            Effect.timeoutOption(hold),
+            Effect.raceFirst(Deferred.await(ended).pipe(Effect.as(Option.none<A>()))),
+            Effect.ensuring(Effect.sync(() => void set.delete(ended))),
+          )
+        })
+
       /** Each handle id the hold or a cut has taken: one of them records it, and the other leaves it be. */
       const claimed = new Set<string>()
       /** The plugin's scope: a call kept past its hold runs on in it, after the cell that made it. */
@@ -424,11 +455,7 @@ export const layer = (config: Config) =>
           }
           yield* Option.match(Option.fromUndefinedOr(how.bounded), { onNone: () => Effect.void, onSome: (bounded) => bounded })
           const fiber = yield* tools.call(id, input, told).pipe(Effect.forkIn(callScope))
-          const ended = yield* Effect.yieldNow.pipe(
-            Effect.andThen(Fiber.await(fiber)),
-            Effect.timeoutOption(hold),
-            Effect.onInterrupt(() => Fiber.interrupt(fiber)),
-          )
+          const ended = yield* heldUntil(session, hold, Effect.yieldNow.pipe(Effect.andThen(Fiber.await(fiber)))).pipe(Effect.onInterrupt(() => Fiber.interrupt(fiber)))
           if (Option.isSome(ended)) return yield* ended.value
           const handle = yield* Option.match(Option.fromUndefinedOr(how.handle), { onNone: () => freshHandle, onSome: Effect.succeed })
           // A cut kept it first, as this handle, and observes this answer: the call's own end is its, with no hold.
@@ -642,6 +669,6 @@ export const layer = (config: Config) =>
         yield* cellTimes.drop(session)
       })
 
-      return Kernel.of({ run, deleted, time })
+      return Kernel.of({ run, deleted, time, prompted })
     }),
   )
