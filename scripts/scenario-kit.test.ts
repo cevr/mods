@@ -200,16 +200,24 @@ if (ledgerKnowsProjects())
         yield* exec("git", "git", ["init", "-q", "-b", "main"], { cwd: project, env })
         yield* exec("git", "git", ["commit", "-q", "--allow-empty", "-m", "init"], { cwd: project, env })
         const store = `${dir}/ledger.db`
-        const held: { db: Database | undefined } = { db: undefined }
+        const held = yield* Ref.make(Option.none<Database>())
         const run = Effect.sync(() => {
-          held.db = new Database(store)
-          held.db.run("BEGIN EXCLUSIVE")
-        })
-        const stop = Effect.sync(() => {
-          held.db?.run("ROLLBACK")
-          held.db?.close()
-          held.db = undefined
-        })
+          const db = new Database(store)
+          db.run("BEGIN EXCLUSIVE")
+          return db
+        }).pipe(Effect.flatMap((db) => Ref.set(held, Option.some(db))))
+        const stop = Ref.getAndSet(held, Option.none<Database>()).pipe(
+          Effect.flatMap(
+            Option.match({
+              onNone: () => Effect.void,
+              onSome: (db) =>
+                Effect.sync(() => {
+                  db.run("ROLLBACK")
+                  db.close()
+                }),
+            }),
+          ),
+        )
         yield* Effect.acquireRelease(run, () => stop)
         const origin = yield* projectOrigin({
           home,
