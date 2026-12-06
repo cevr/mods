@@ -1133,11 +1133,11 @@ export const driftLayer = (config: Pick<Config, "place" | "now">) =>
     }),
   )
 
-/** A refused command's agent when it is a start: the agent it asked for, else its child's; none for any other command. */
+/** A refused command's agent when it is a start: the agent it asked for, else its child's when gathered; none when neither is known, or for any other command. */
 const startAgentOf = (command: Command): Option.Option<string> => {
   if (command._tag !== "StartSubagent") return Option.none()
   const asked = Option.filter(Schema.decodeUnknownOption(Schema.String)(command.asked), (each) => each !== "")
-  return Option.some(Option.getOrElse(Option.orElse(asked, () => Option.fromUndefinedOr(command.childAgent)), () => "unknown"))
+  return Option.orElse(asked, () => Option.fromUndefinedOr(command.childAgent))
 }
 
 /** What the log says about a refusal: the Sabbath's sentence, the pace's reason, or the latch the child waits on. */
