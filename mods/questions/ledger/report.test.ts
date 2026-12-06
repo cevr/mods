@@ -8,9 +8,10 @@
 //    until recovery.
 import { describe, expect, test } from "bun:test"
 import * as BunServices from "@effect/platform-bun/BunServices"
+import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { env, spawnSync } from "bun"
 import * as MemoryDigest from "@dotfiles/opencode-digest/memory/log"
-import { Clock, Context, Effect, FileSystem, Layer, Option, Schedule, Schema } from "effect"
+import { Clock, Context, Effect, FileSystem, Layer, Logger, Option, References, Schedule, Schema } from "effect"
 import { LedgerCalls } from "@dotfiles/opencode-orchestrate/ledger-calls"
 import * as Ledger from "@dotfiles/opencode-orchestrate/ledger-store"
 import { LedgerStore, LedgerUnavailable } from "@dotfiles/opencode-orchestrate/service"
@@ -78,6 +79,9 @@ interface MemoryQuestionRow {
 
 interface MemoryLedgerState {
   down: boolean
+  /** A binary older than the question tools: `needs` names them and every question call is unavailable. */
+  lacks: boolean
+  questionCalls: number
   nextId: number
   readonly rows: Array<MemoryQuestionRow>
   readonly commands: Map<string, number>
@@ -86,6 +90,8 @@ interface MemoryLedgerState {
 
 const emptyMemoryLedger = (): MemoryLedgerState => ({
   down: false,
+  lacks: false,
+  questionCalls: 0,
   nextId: 1,
   rows: [],
   commands: new Map(),
@@ -161,11 +167,35 @@ const applyQuery = (state: MemoryLedgerState, args: Readonly<Record<string, Sche
     })
   })
 
+/** How the real client says a tool is missing (process/ledger-store.ts `lacking`). */
+const LACKING = "the orchestrate binary at /nonexistent/loop-probe-x/orchestrate has no "
+
+/** The warning and debug lines logged while `effect` runs, the reporter's forked work included. */
+const captureLogs = () => {
+  const lines: Array<{ readonly level: string; readonly message: string }> = []
+  const logger = Logger.make(({ logLevel, message }) => void lines.push({ level: logLevel, message: [message].flat().map(String).join(" ") }))
+  const count = (level: string) => lines.filter((line) => line.level === level && line.message.startsWith("questions:")).length
+  return { count, layer: Layer.merge(Logger.layer([logger]), Layer.succeed(References.MinimumLogLevel, "Debug")) }
+}
+
+const ASKS = 5
+
+/** `ASKS` questions asked one at a time in `ses_root`, the first answered and the second withdrawn. */
+const askMany = (model: Model.QuestionsModel["Service"]) =>
+  Effect.gen(function* () {
+    for (let n = 1; n <= ASKS; n++) yield* model.ask("ses_root", { questions: [{ question: `Which ${n}?`, assume: "a" }] })
+    yield* model.answer("ses_root", [{ id: "q1", answer: "b" }])
+    yield* model.ask("ses_root", { withdraw: ["q2"] })
+    return (yield* model.open(["ses_root"])).map((question) => question.id)
+  })
+
 const makeMemoryLedger = (state: MemoryLedgerState) =>
   Effect.sync(() => {
     const apply = (tool: string, args: Readonly<Record<string, Schema.Json>>): Effect.Effect<Schema.Json, Ledger.LedgerRefused | LedgerUnavailable> =>
       Effect.suspend<Schema.Json, Ledger.LedgerRefused | LedgerUnavailable, never>(() => {
         if (state.down) return Effect.fail(new LedgerUnavailable({ reason: "ledger down" }))
+        if (tool.startsWith("question-")) state.questionCalls += 1
+        if (state.lacks && tool.startsWith("question-")) return Effect.fail(new LedgerUnavailable({ reason: `${LACKING}${tool}` }))
         if (tool === "question-ask") return applyAsk(state, args)
         if (tool === "question-answer") return applyAnswer(state, args)
         if (tool === "query") return applyQuery(state, args)
@@ -186,7 +216,7 @@ const makeMemoryLedger = (state: MemoryLedgerState) =>
 
     const calls = LedgerCalls.of({
       call: apply,
-      needs: () => Effect.void,
+      needs: (tools) => Effect.when(Effect.fail(new LedgerUnavailable({ reason: `${LACKING}${tools.join(", ")}` })), Effect.succeed(state.lacks)).pipe(Effect.asVoid),
     })
 
     const store = LedgerStore.of({
@@ -324,9 +354,69 @@ describe("question ledger reporter on the in-memory L0 seam", () => {
   )
 })
 
+describe("a host without the question tools stays quiet", () => {
+  const quietLogs = captureLogs()
+  platformTest(
+    "a binary that lacks the question tools is said once per start, at warning, over 5 asks, and nothing is sent to it",
+    Effect.gen(function* () {
+      const ledgerState = { ...emptyMemoryLedger(), lacks: true }
+      const { model, report } = yield* memoryRig(ledgerState)
+      const open = yield* askMany(model)
+      yield* report.settled
+      expect(open).toEqual(["q3", "q4", "q5"])
+      expect(quietLogs.count("Warn")).toBe(1)
+      expect(ledgerState.questionCalls).toBe(0)
+      expect(ledgerState.journal).toEqual([])
+    }).pipe(Effect.provide(quietLogs.layer)),
+    hangGuard("in-memory"),
+  )
+
+  const absentLogs = captureLogs()
+  platformTest(
+    "a host with no ledger binary is a normal host: no warning over 5 asks, at most one debug line, asks work as before",
+    Effect.gen(function* () {
+      const options = Schema.decodeUnknownSync(Report.Options)({ ledgerBinary: "/nonexistent/loop-probe-x/orchestrate" })
+      const report = yield* Report.buildReport(options, "/nonexistent/loop-probe-x")
+      expect(report).toBe(Report.noop)
+      const sheets = MemoryStore.empty()
+      const baseStore = Context.get(yield* Layer.build(MemoryStore.layer(sheets)), QuestionStore)
+      const deps = Layer.mergeAll(
+        Layer.succeed(QuestionStore, Report.wrapStore(baseStore, report)),
+        MemoryCourier.layer(MemoryCourier.empty("ses_root")),
+        Layer.succeed(Changes, Changes.of({ changed: () => Effect.void })),
+        MemoryDigest.writer(MemoryDigest.empty()),
+      )
+      const model = Context.get(yield* Layer.build(Model.layer.pipe(Layer.provide(deps))), Model.QuestionsModel)
+      expect(yield* askMany(model)).toEqual(["q3", "q4", "q5"])
+      expect(absentLogs.count("Warn")).toBe(0)
+      expect(absentLogs.count("Error")).toBe(0)
+      expect(absentLogs.count("Debug")).toBeLessThanOrEqual(1)
+    }).pipe(Effect.provide(absentLogs.layer)),
+    hangGuard("in-memory"),
+  )
+})
+
 // ── Real-binary laws through L0 (ProcessLedgerStore.fromOptions + callsLayer) ──
 
 const decodeQuery = Schema.decodeUnknownOption(Schema.fromJsonString(Ledger.QueryAnswer))
+
+/** The host's process spawner, every child it starts under the scratch `home` (beside its `--store`). */
+const homed = (home: string) =>
+  Layer.effect(
+    ChildProcessSpawner.ChildProcessSpawner,
+    Effect.gen(function* () {
+      const host = yield* ChildProcessSpawner.ChildProcessSpawner
+      return ChildProcessSpawner.make((command) => host.spawn(ChildProcess.setEnv({ HOME: home })(command)))
+    }),
+  )
+
+/** The host's process spawner under a scratch HOME of its own, made for the test and gone after it. */
+const scratchHomed = Layer.unwrap(
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    return homed(yield* fs.makeTempDirectoryScoped({ prefix: "questions-home-" }))
+  }),
+)
 
 const cli = (home: string, store: string, args: ReadonlyArray<string>) =>
   spawnSync([LEDGER_BINARY, "--store", store, ...args], { env: { ...env, HOME: home }, stdout: "pipe", stderr: "pipe" })
@@ -359,7 +449,7 @@ describe.skipIf(!real)("question ledger reporter on a real scratch ledger", () =
       const ledgerLayer = Report.fromOptions(
         { ledgerStore: store, ledgerJournal: journal, ledgerRetryMs: 50, ledgerBinary: LEDGER_BINARY },
         alpha,
-      ).pipe(Layer.provide(BunServices.layer))
+      ).pipe(Layer.provide(homed(dir)), Layer.provide(BunServices.layer))
       const reportBuilt = yield* Layer.build(Report.makeLayer(50).pipe(Layer.provide(ledgerLayer)))
       const report = Context.get(reportBuilt, Report.Report)
       const baseStore = Context.get(yield* Layer.build(MemoryStore.layer(sheets)), QuestionStore)
@@ -484,7 +574,7 @@ describe.skipIf(!real)("question ledger reporter on a real scratch ledger", () =
       const ledgerLayer = Report.fromOptions(
         { ledgerStore: store, ledgerJournal: journal, ledgerRetryMs: 50, ledgerBinary: LEDGER_BINARY },
         alpha,
-      ).pipe(Layer.provide(BunServices.layer))
+      ).pipe(Layer.provide(homed(dir)), Layer.provide(BunServices.layer))
       const reportBuilt = yield* Layer.build(Report.makeLayer(50).pipe(Layer.provide(ledgerLayer)))
       const report = Context.get(reportBuilt, Report.Report)
       const baseStore = Context.get(yield* Layer.build(MemoryStore.layer(sheets)), QuestionStore)
@@ -567,7 +657,7 @@ describe.skipIf(!real)("question ledger reporter on a real scratch ledger", () =
           Option.getOrElse(Ledger.textAt(row, 2), () => ""),
         ]),
       ).toEqual([["q:ses_live:q1", "owner", "open"]])
-    }),
+    }).pipe(Effect.provide(scratchHomed)),
     hangGuard("local-pair"),
   )
 })
