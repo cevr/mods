@@ -8,6 +8,8 @@
 // the logins' widths (`LoginWidth`) from the gate's answer.
 import { Array as Arr, Clock, Data, Effect, Match, Option, Schema } from "effect"
 import { type AntigravityReport, OpenStatus } from "./fleet.ts"
+import { formatNotificationTime } from "@dotfiles/decider/notification-time"
+import { scrub } from "../available.ts"
 import { GateDecision, gateText } from "./gate.ts"
 import type { LoginWidth } from "./logins.ts"
 import { type RecordRefusal, validateRecordAt } from "./limit.ts"
@@ -120,6 +122,11 @@ export interface Wiring {
   readonly lines: Effect.Effect<ReadonlyArray<string>>
   /** This host's own Antigravity report for the fleet Report; none when off or failed. Never fails. */
   readonly report: Effect.Effect<Option.Option<AntigravityReport>>
+  /**
+   * The `pool_available` line of the external agent "agy": the gate's decision for a Gemini start now (`Source.quote`:
+   * no read started, nothing recorded), with how many more starts its logins' width fits; counts only. Never fails.
+   */
+  readonly available: Effect.Effect<ReadonlyArray<string>>
   /** A pool_push answer's text, with Antigravity's rows after it for a `status`. Never fails. */
   readonly pushText: (action: string, text: string) => Effect.Effect<string>
   /**
@@ -146,6 +153,20 @@ export interface Wiring {
     readonly execute: (input: AntigravityToolInput) => Effect.Effect<{ readonly content: ReadonlyArray<{ readonly type: "text"; readonly text: string }> }>
   }
 }
+
+/** A Gemini start's verdict as `pool_available` says it: counts, never a login's label. */
+export const availableLine = (decision: GateDecision, logins: Option.Option<ReadonlyArray<LoginWidth>>): ReadonlyArray<string> =>
+  Option.match(logins, {
+    onNone: () => ["agy: runs (unpaced: no agy login here)"],
+    onSome: (widths) => {
+      const width = widths.reduce((sum, login) => sum + login.width, 0)
+      const room = `${Math.max(0, width - decision.geminiFleetCount)} of ${width} starts fit, ${decision.geminiFleetCount} running`
+      return GateDecision.match(decision, {
+        Admitted: () => [`agy (gemini): runs; ${room}`],
+        Held: ({ reason, retryAt }) => [`agy (gemini): held until ${formatNotificationTime(retryAt)}: ${scrub(reason, widths.map((login) => login.label))}; ${room}`],
+      })
+    },
+  })
 
 /**
  * Wire Antigravity's quota source. `workers` are the agy workers' own rows (the acp-agent plugin's counted usage),
@@ -231,9 +252,19 @@ export const wire = (agy: Availability, workers: Effect.Effect<ReadonlyArray<str
       Off: () => Effect.succeed({ recorded: false, lines: Arr.empty<string>() }),
       Failed: ({ reason }) => Effect.succeed({ recorded: false, lines: [failedLine(reason)] }),
     }).pipe(Effect.catchCause((cause) => Effect.succeed({ recorded: false, lines: [containedLine(reasonOf(cause))] })))
+  const available = Availability.$match(agy, {
+    Present: ({ source }) =>
+      Option.match(Option.fromUndefinedOr(source.quote), {
+        onNone: () => Effect.succeed<ReadonlyArray<string>>([]),
+        onSome: (quote) => Effect.map(quote, ({ decision, logins }) => availableLine(decision, logins)),
+      }),
+    Off: () => Effect.succeed<ReadonlyArray<string>>([]),
+    Failed: () => Effect.succeed(["agy: unknown (its quota source failed to start)"]),
+  }).pipe(Effect.catchCause(() => Effect.succeed(["agy: unknown (its quota source did not answer)"])))
   return {
     lines,
     report,
+    available,
     pushText: (action, text) =>
       Match.value(action).pipe(
         Match.when("status", () => Effect.map(lines, (rows) => [text, ...rows].join("\n"))),
