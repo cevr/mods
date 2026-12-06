@@ -11,7 +11,7 @@ import ToolNames from "./server.ts"
 type Host = Parameters<(typeof ToolNames)["effect"]>[0]
 type Hook = (event: Record<string, unknown>) => Effect.Effect<void, { readonly _tag: string; readonly message: string }>
 
-const TOOLS = ["shell", "read", "edit", "rift", "opencode_session_move"]
+const TOOLS = ["shell", "read", "edit", "work", "opencode_session_move"]
 
 const start = Effect.gen(function* () {
   const hooks: Array<Hook> = []
@@ -50,7 +50,8 @@ describe("the tool-names plugin", () => {
       Effect.gen(function* () {
         const call = yield* start
         expect(yield* call("shll")).toBe('Tool.Error: There is no "shll" tool; did you mean "shell"? Call "shell" with the same input.')
-        expect(yield* call("Rift")).toBe('Tool.Error: There is no "Rift" tool; did you mean "rift"? Call "rift" with the same input.')
+        expect(yield* call("rift")).toBe('Tool.Error: There is no "rift" tool; did you mean "work"? Call "work" with the same input.')
+        expect(yield* call("Rift")).toBe('Tool.Error: There is no "Rift" tool; did you mean "work"? Call "work" with the same input.')
         expect(yield* call("mcp_TzWRpdA")).toBe(
           'Tool.Error: There is no "mcp_TzWRpdA" tool; did you mean "mcp_TZWRpdA" (edit)? Call "mcp_TZWRpdA" with the same input.',
         )

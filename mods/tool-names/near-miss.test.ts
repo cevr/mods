@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { aliasOf, misnamed, nearest, oneEdit } from "./near-miss.ts"
 
-const TOOLS = ["shell", "read", "edit", "patch", "message", "sessions", "rift", "opencode_session_move"]
+const TOOLS = ["shell", "read", "edit", "patch", "message", "sessions", "work", "opencode_session_move"]
 
 describe("one edit", () => {
   test("an insertion, a deletion, a substitution and a swap of neighbours are one edit; two are not", () => {
@@ -40,8 +40,16 @@ describe("the tool a name nearly names", () => {
     expect(nearest("mcp_TZZZZZZZ", TOOLS)).toBeUndefined()
   })
 
+  test("a retired tool name points callers at its replacement when registered, including under a provider alias", () => {
+    expect(nearest("rift", TOOLS)).toEqual({ tool: "work", call: "work" })
+    expect(nearest("Rift", TOOLS)).toEqual({ tool: "work", call: "work" })
+    expect(nearest(aliasOf("rift"), TOOLS)).toEqual({ tool: "work", call: aliasOf("work") })
+    expect(nearest("rift", ["shell", "read"])).toBeUndefined()
+  })
+
   test("the answer names what to call", () => {
     expect(misnamed("shll", { tool: "shell", call: "shell" })).toBe('There is no "shll" tool; did you mean "shell"? Call "shell" with the same input.')
+    expect(misnamed("rift", { tool: "work", call: "work" })).toBe('There is no "rift" tool; did you mean "work"? Call "work" with the same input.')
     expect(misnamed("mcp_TzWRpdA", { tool: "edit", call: "mcp_TZWRpdA" })).toBe(
       'There is no "mcp_TzWRpdA" tool; did you mean "mcp_TZWRpdA" (edit)? Call "mcp_TZWRpdA" with the same input.',
     )

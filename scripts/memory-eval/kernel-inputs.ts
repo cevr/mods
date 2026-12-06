@@ -50,7 +50,7 @@ export const KERNEL_INPUTS: Readonly<Record<string, string>> = {
   queue:
     "{ set?: { id: string, text?: string | null, state?: string | null, owner?: string | null, who?: string | null, at?: string | null, detail?: string | null, session?: string | null }[] | null, upsert?: { id: string, text?: string | null, state?: string | null, owner?: string | null, who?: string | null, at?: string | null, detail?: string | null, session?: string | null }[] | null, remove?: string[] | null }",
   read: "{ path: string, offset?: number, limit?: number }",
-  rift: '{ action: "create" | "list" | "remove" | "land" | "init" | "refresh" | "deps" | "check" | "sources" | "prune" | "storage", name?: string | null, branch?: string | null, source?: string | null, path?: string | null, rifts?: string[] | null, repository?: string | null, force?: boolean | null, withChildren?: boolean | null }',
+  work: '{ action: "create" | "list" | "remove" | "land" | "init" | "refresh" | "deps" | "check" | "sources" | "prune" | "storage", name?: string | null, branch?: string | null, source?: string | null, path?: string | null, workspaces?: string[] | null, rifts?: string[] | null, repository?: string | null, force?: boolean | null, withChildren?: boolean | null }',
   sessions: "{ search?: string | null, children?: boolean | null, limit?: number | null }",
   shell: "{ command: string, workdir?: string, timeout?: number, description?: string, background?: boolean }",
   skill: "{ id: string }",
