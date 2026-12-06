@@ -612,7 +612,6 @@
     "mods/orchestrate/memory/skill.ts": {"effect/noNullish":2,"effect/preferServiceOf":1,"effect/preferTaggedConstructors":4},
     "mods/orchestrate/memory/step-log.ts": {"effect/noTernary":1,"effect/preferServiceOf":1},
     "mods/orchestrate/model.ts": {"complexity":2,"effect/maxCognitiveComplexity":2,"effect/noAs":1,"effect/noConditionalEmptyObjectSpread":19,"effect/noGlobals":2,"effect/noNullish":92,"effect/noRuntimeTypeof":5,"effect/noTernary":54,"effect/noUnsafeDictionaryType":2,"effect/preferSchemaTaggedUnion":2,"effect/preferServiceOf":4,"effect/preferTaggedConstructors":7},
-    "mods/orchestrate/node/documents.ts": {"effect/noNodeBuiltinImport":1},
     "mods/orchestrate/opencode/holds.test.ts": {"effect/noAsyncFunction":4,"effect/noConditionalEmptyObjectSpread":1,"effect/noEffectRunInTests":1,"effect/noNewError":1,"effect/noNullish":1,"effect/noTernary":2},
     "mods/orchestrate/opencode/holds.ts": {"effect/noNullish":2,"effect/noTernary":4,"effect/preferServiceOf":1},
     "mods/orchestrate/opencode/latches.test.ts": {"effect/noEffectRunInTests":2,"effect/noInlineProvide":1,"effect/noNewError":2,"effect/noNullish":2,"effect/noTernary":2},

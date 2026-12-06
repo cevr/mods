@@ -1,7 +1,7 @@
 // What every implementation of a contract in service.ts owes, as shared test
 // suites. Each implementation's test beside it runs the suite over its Layer.
 import { describe, expect, test } from "bun:test"
-import { Array as Arr, Effect, Layer, Option, type Scope } from "effect"
+import { Array as Arr, Clock, Effect, Layer, Option, Schedule, type Scope } from "effect"
 import type { CallLine } from "./call-line.ts"
 import { findingsName, PLAN, requestName, SPEC } from "./run-docs.ts"
 import { type ModelRef, type Pace, paceOfReply } from "./pace.ts"
@@ -41,6 +41,12 @@ const scenario = <P, S, E>(make: Effect.Effect<P, never, Scope.Scope>, layerOf: 
 // ── LedgerStore ──
 
 const KEY = { repo: "law-repo", run: "law-run", unit: "law-unit" }
+
+/** Until the wall clock's second has turned over: a ledger records whole seconds, so a write after it is a later one. */
+const nextSecond = Effect.gen(function* () {
+  const second = Math.floor((yield* Clock.currentTimeMillis) / 1000)
+  yield* Clock.currentTimeMillis.pipe(Effect.repeat({ schedule: Schedule.spaced("20 millis"), until: (ms) => Math.floor(ms / 1000) > second }))
+})
 
 /** `make` gives a ledger on a fresh, empty store within the test's scope. */
 export const ledgerStoreLaws = (name: string, make: Effect.Effect<Layer.Layer<LedgerStore>, never, Scope.Scope>) =>
@@ -130,6 +136,23 @@ export const ledgerStoreLaws = (name: string, make: Effect.Effect<Layer.Layer<Le
           expect(units.map((unit) => [unit.run, unit.id, unit.status, unit.phase, unit.round, unit.head, unit.landed, unit.lane])).toEqual([
             ["law-run", "law-unit", "landed", "verify", 2, Option.some("h2"), Option.some("c9"), Option.some("/w/law-unit")],
           ])
+        }),
+      ))
+
+    // Today's step identity (the owner's to change): a plan's command is its unit, phase and round, so a move back into a
+    // phase and round the unit already had records nothing. implement r2 → stuck r2 → implement r2 leaves the unit stuck
+    // at r2, its time the stuck move's.
+    test("a second move into a phase and round the unit already had is not recorded: the stuck row and its time stay", () =>
+      law(
+        Effect.gen(function* () {
+          const store = yield* LedgerStore
+          yield* written([Ledger.unitOpen(KEY, Option.none(), Option.none()), Ledger.unitPlan(KEY, "implement", 2), Ledger.unitPlan(KEY, "stuck", 2)])
+          const stuck = yield* store.units("law-repo")
+          yield* nextSecond
+          yield* written([Ledger.unitPlan(KEY, "implement", 2)])
+          const after = yield* store.units("law-repo")
+          expect(stuck.map((unit) => [unit.phase, unit.round])).toEqual([["stuck", 2]])
+          expect(after.map((unit) => [unit.phase, unit.round, unit.updatedAt])).toEqual(stuck.map((unit) => [unit.phase, unit.round, unit.updatedAt]))
         }),
       ))
 

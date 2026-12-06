@@ -1,5 +1,5 @@
 // @reads all
-// @reads-reason computed read at mods/orchestrate/node/documents.ts: existsSync(target)
+// @reads-reason computed read at mods/orchestrate/filestore/principles.ts: readFileSync(path) of each principle's SKILL.md
 // The heavy-check footer at the plugin seam: the composition root on a
 // stand-in host whose cores, load and heavy agents working the test fixes
 // (memory/heavy-host.ts), with every other outside system a test layer. It

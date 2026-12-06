@@ -1,10 +1,7 @@
-// The documents' `Look` over the file system. A path is looked at with one
-// synchronous stat (`existsSync`): the simulated host
-// runs it as plain plugin code, where an awaited read would wait outside its
-// world.
-import { Effect } from "effect"
+// The documents' `Look` over the host's file system: a path exists when the file system says so; one it cannot stat
+// is taken as absent, as a nudge names only what it saw.
+import { Effect, type FileSystem } from "effect"
 import type { Look } from "../documents.ts"
-import { existsSync } from "node:fs"
 
-/** Whether a path exists, file or folder, on the file system. */
-export const look: Look = { exists: (target) => Effect.sync(() => existsSync(target)) }
+/** Whether a path exists, file or folder, on `fs`. */
+export const lookOn = (fs: FileSystem.FileSystem): Look => ({ exists: (target) => fs.exists(target).pipe(Effect.orElseSucceed(() => false)) })

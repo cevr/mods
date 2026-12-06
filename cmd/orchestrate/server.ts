@@ -1511,7 +1511,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never>(
             parentOf: (sessionID) => Effect.map(family.parentOf(sessionID), Option.fromNullishOr),
             directoryOf: (sessionID) => Effect.map(family.directoryOf(sessionID), (directory) => directory ?? ""),
           },
-          { look: DocumentsLive.look },
+          { look: DocumentsLive.lookOn(yield* FileSystem.FileSystem) },
         )
       }
 
