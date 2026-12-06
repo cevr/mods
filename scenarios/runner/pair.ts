@@ -11,7 +11,7 @@ import { settingsFor, treeOptions } from "../../mods/update/process/install.ts"
 import { shareDir } from "../../mods/update/settings.ts"
 import { buildKey, treeKey, withLock } from "./cache.ts"
 import { ScenarioFailed } from "./scenario.ts"
-import { exec, ptyOf } from "./server.ts"
+import { exec, ptyOf, rgOf } from "./server.ts"
 
 /** A compiled pair: the build, its tree, and the heads they were made at. */
 export const Built = Schema.Struct({
@@ -125,6 +125,13 @@ const compileInto = Effect.fn("scenarios.compile")(function* (input: BuildInput,
   const ptySource = (yield* exec("pty", input.bun, [script, clone], { cwd: clone, env })).trim()
   yield* Effect.forEach(Option.toArray(Option.liftPredicate(ptySource, (source) => source !== "")), (source) =>
     fs.copyFile(source, ptyOf(binary)).pipe(Effect.andThen(fs.chmod(ptyOf(binary), 0o755)), Effect.mapError((cause) => new ScenarioFailed({ step: "compiled", reason: String(cause) }))),
+  )
+  // The ripgrep the build embeds, kept beside it too (`rgOf`): every start finds it on its PATH, so none copies the
+  // embedded one into its home. A fork whose build embeds none answers empty, and its starts go as before.
+  const rgScript = yield* Effect.flatMap(Path.Path, (path) => path.fromFileUrl(new URL("./rg-source.ts", import.meta.url))).pipe(Effect.mapError((cause) => new ScenarioFailed({ step: "rg", reason: String(cause) })))
+  const rgSource = (yield* exec("rg", input.bun, [rgScript, clone], { cwd: clone, env })).trim()
+  yield* Effect.forEach(Option.toArray(Option.liftPredicate(rgSource, (source) => source !== "")), (source) =>
+    fs.copyFile(source, rgOf(binary)).pipe(Effect.andThen(fs.chmod(rgOf(binary), 0o755)), Effect.mapError((cause) => new ScenarioFailed({ step: "compiled", reason: String(cause) }))),
   )
   yield* exec("cleanup", "/bin/chmod", ["-R", "u+w", scratch], { cwd: "/", env: {} }).pipe(Effect.ignore)
   yield* fs.remove(scratch, { recursive: true, force: true }).pipe(Effect.ignore)

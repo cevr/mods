@@ -481,6 +481,9 @@ const nativeDirOf = (built: Built) => `${built.binary}.native`
 /** The pty helper the pair cache keeps beside a build (scenarios/runner/pair.ts; a build of recipe 2 on). */
 export const ptyOf = (binary: string) => `${binary}-pty`
 
+/** The ripgrep the build embeds, kept beside the build in the pair cache (pair.ts): `<build>-rg`. */
+export const rgOf = (binary: string) => `${binary}-rg`
+
 /**
  * The kept pty helper, when there, as the start's OPENCODE_PTY_BIN: else the build writes its embedded copy into the
  * start's home, a new executable each start.
@@ -503,6 +506,11 @@ const prepare = Effect.fn("scenarios.prepare")(function* (places: Places, built:
   // packages/cli/src/adjacent-config.ts) and takes its config from OPENCODE_CONFIG and OPENCODE_CLI_CONFIG_CONTENT,
   // loaded where an adjacent binding would be (`configEnv`).
   yield* fs.symlink(built.binary, `${places.bin}/opencode`)
+  // The kept ripgrep, by a link, as `rg` on the start's PATH: a build that embeds one (upstream #66856) copies it into
+  // the start's home when no rg is on PATH, a new executable each run. A build that embeds none has none kept.
+  const rg = rgOf(built.binary)
+  const kept = yield* fs.exists(rg).pipe(Effect.orElseSucceed(() => false))
+  yield* Effect.when(fs.symlink(rg, `${places.bin}/rg`), Effect.succeed(kept))
   yield* fs.makeDirectory(nativeDirOf(built), { recursive: true })
   yield* fs.makeDirectory(`${places.bin}/opencode.plugins/config`, { recursive: true })
   yield* fs.copyFile(`${built.tree}/config/cli.json`, `${places.bin}/opencode.plugins/config/cli.json`)
@@ -640,8 +648,12 @@ export const startServer = Effect.fn("scenarios.startServer")(function* (built: 
       yield* fs.watch(places.home, { recursive: true }).pipe(Stream.runForEach(() => moved), Effect.ignore, Effect.forkIn(scope))
       const handle = yield* spawner.spawn(command).pipe(Scope.provide(scope), Effect.mapError(failed("serve")))
       yield* handle.all.pipe(Stream.tap(() => moved), Stream.run(fs.sink(`${places.logs}/server-${n}.log`)), Effect.ignore, Effect.forkIn(scope))
-      // The process's exit, awaited once and shared: a stop or a kill waits on it instead of looking again and again.
-      const exited = yield* Effect.cached(Effect.ignore(handle.exitCode))
+      // The process's exit, awaited once and shared: a stop or a kill waits on it instead of looking again and again. Its
+      // code is kept beside the start's log (`server-<n>.exit`; a signal shows as 128 + its number), so a server that ends
+      // on its own, mid-prompt and silent, says how it ended.
+      const exited = yield* Effect.cached(
+        handle.exitCode.pipe(Effect.flatMap((code) => fs.writeFileString(`${places.logs}/server-${n}.exit`, `pid ${handle.pid} exit ${code}\n`)), Effect.ignore),
+      )
       yield* Effect.forkIn(exited, scope)
       yield* Ref.set(live, Option.some({ scope, pid: handle.pid, exited }))
       yield* Ref.set(knobsRef, knobs)
