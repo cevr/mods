@@ -2,12 +2,12 @@
 // `<out>/runs`; `audit` reads those and writes `audit.json` beside each; `blind` writes the judge's packets and,
 // elsewhere, the key; `report` reads the key, the frozen scores and the audits.
 import { Array as Arr, Console, Data, Effect, FileSystem, Match, Option, Order, Path, Result, Schema } from "effect"
-import { audit, auditTable, parseInventory } from "./audit.ts"
+import { audit, auditTable, parseInventory, voidedBy } from "./audit.ts"
 import { blind, type Replicate } from "./blind.ts"
 import { report, reportLines } from "./report.ts"
 import { poolPlugin } from "../../testbeds/anthropic-auth.ts"
 import { giveBack, isUnder, LENT_PROVIDER, readLease } from "./lend.ts"
-import { isPlugin, jobsOf, runDir, runOne } from "./run.ts"
+import { isPlugin, jobsOf, runDir, runOne, unlisted } from "./run.ts"
 import { Audit, Input, type InventoryRow, Key, Record, Rule, Score } from "./spec.ts"
 
 /** A step refused or failed: which, and why, in words a caller reads. */
@@ -90,9 +90,10 @@ const runAll = Effect.fn("textEval.runAll")(function* (input: Input, out: string
     Option.match(only, { onNone: () => true, onSome: (name) => `${job.task.id}/${job.condition}/${job.replicate}/`.startsWith(`${name.replace(/\/$/, "")}/`) }),
   )
   const fresh = yield* Effect.filter(wanted, (job) => Effect.map(fs.exists(`${runDir(out, job)}/record.json`), (done) => !done))
-  yield* fs.makeDirectory(scratchRoot, { recursive: true })
+  // No replicate can list the out folder or the scratch: each enters only its own root, by its unguessable name.
+  yield* unlisted([out, scratchRoot])
   return yield* Effect.forEach(fresh, (job) => runOne({ ...input, out }, job, scratchRoot, keep, lent), { concurrency: Math.max(1, Math.min(concurrency, 8)) })
-})
+}, Effect.scoped)
 
 // ── audit ──
 
@@ -120,7 +121,7 @@ const auditOne = Effect.fn("textEval.auditOne")(function* (runs: string, dir: st
 /** The audit's verdict: the table, and a failure naming every void replicate. */
 export const auditVerdict = (audits: ReadonlyArray<Audit>) => {
   const lines = audits.flatMap(auditTable)
-  const voided = audits.flatMap((each) => Arr.filter([`${each.run} (${each.leaks.join(", ")})`], () => each.void))
+  const voided = audits.flatMap((each) => Arr.filter([`${each.run} (${voidedBy(each)})`], () => each.void))
   return Match.value(voided.length).pipe(
     Match.when(0, () => Result.succeed(lines)),
     Match.orElse(() => Result.fail(new StepFailed({ step: "audit", message: [...lines, `void: ${voided.join("; ")}`].join("\n") }))),

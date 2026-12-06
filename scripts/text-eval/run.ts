@@ -189,6 +189,23 @@ export const patchOf = Effect.fn("textEval.patchOf")(function* (repository: stri
 
 const lines = (text: string) => text.split("\n").filter((line) => line !== "")
 
+/**
+ * While the scope lasts, each folder can be entered by a name but listed by no one (mode 311: its owner still creates
+ * in it by name); after, its mode as it was. The runner keeps the names it made in `manifest.tsv` and the records.
+ */
+export const unlisted = (dirs: ReadonlyArray<string>) =>
+  Effect.forEach(
+    Arr.dedupe(dirs),
+    (dir) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        yield* fs.makeDirectory(dir, { recursive: true })
+        const mode = (yield* fs.stat(dir)).mode & 0o777
+        yield* Effect.acquireRelease(fs.chmod(dir, 0o311), () => fs.chmod(dir, mode).pipe(Effect.ignore))
+      }),
+    { discard: true },
+  )
+
 /** Every file under `dir`, relative to it. */
 const filesUnder = Effect.fn("textEval.filesUnder")(function* (dir: string) {
   const fs = yield* FileSystem.FileSystem
@@ -274,6 +291,7 @@ export const runOne = Effect.fn("textEval.runOne")(function* (input: Input, job:
   const root = path.join(scratch, yield* hex(12))
   const work = `${root}/work`
   const home = `${root}/home`
+  yield* fs.writeFileString(`${input.out}/manifest.tsv`, `${[job.task.id, job.condition, job.replicate, root].join("\t")}\n`, { flag: "a" })
   const caller = yield* callerEnv
   const env = { ...caller, ...homeEnv(home), ...Option.getOrElse(Option.fromUndefinedOr(job.task.env), () => ({})) }
   const { baseSha, commitSha, start, files, text } = yield* checkoutAt(input.repository, job.task.base, job.commit, root, env)
@@ -301,6 +319,9 @@ export const runOne = Effect.fn("textEval.runOne")(function* (input: Input, job:
     refs: [job.task.base, job.commit],
     work,
     home,
+    out: input.out,
+    scratch,
+    repository: input.repository,
     files: [...files, ...homeFiles],
     text,
     sessions: session.sessions,

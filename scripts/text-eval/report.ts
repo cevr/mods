@@ -2,6 +2,7 @@
 // pre-registered prune rule's verdict on each comparison. It gives no verdict while any replicate is void, not
 // audited, not scored, or missing: it names each one instead.
 import { Array as Arr, Match, Option, Order, Result } from "effect"
+import { voidedBy } from "./audit.ts"
 import type { Audit, Key, KeyEntry, Rule } from "./spec.ts"
 
 /** One task and condition's totals, their median and spread. */
@@ -40,7 +41,7 @@ export const blockers = (key: Key, scores: ReadonlyMap<string, number>, audits: 
     ...Arr.filter([`not scored: ${name(entry)}`], () => !scores.has(entry.id)),
     ...Option.match(Option.fromUndefinedOr(audits.get(entry.run)), {
       onNone: () => [`not audited: ${name(entry)}`],
-      onSome: (found) => Arr.filter([`void: ${name(entry)} (${found.leaks.join(", ")})`], () => found.void),
+      onSome: (found) => Arr.filter([`void: ${name(entry)} (${voidedBy(found)})`], () => found.void),
     }),
   ])
   const missing = tasks.flatMap((task) =>
@@ -49,7 +50,8 @@ export const blockers = (key: Key, scores: ReadonlyMap<string, number>, audits: 
       return Arr.filter([`missing: ${task}/${condition} has ${count} of ${rule.replicates} replicates`], () => count < rule.replicates)
     }),
   )
-  return [...each, ...missing]
+  const reached = key.entries.filter((entry) => Option.match(Option.fromUndefinedOr(audits.get(entry.run)), { onNone: () => false, onSome: (found) => found.reasons.length > 0 })).length
+  return [...each, ...Arr.filter([`void for reaching past the checkout: ${reached} of ${key.entries.length} replicates`], () => reached > 0), ...missing]
 }
 
 /** The cells of every task and condition in the key. */
