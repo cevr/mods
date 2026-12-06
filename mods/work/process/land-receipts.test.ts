@@ -101,7 +101,7 @@ const memoryLedgerCalls = (projects: ReadonlyMap<string, string>, down: { reason
         return Effect.void
       }),
     call: (tool, args) =>
-      Effect.suspend(() => {
+      Effect.suspend((): Effect.Effect<Schema.Json, LedgerUnavailable> => {
         if (Option.isSome(down.reason)) return Effect.fail(new LedgerUnavailable({ reason: down.reason.value }))
         if (tool === "project-resolve") {
           const parsed = Schema.decodeUnknownOption(ResolveInput)(args)

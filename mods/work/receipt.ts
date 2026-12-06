@@ -235,10 +235,16 @@ const parseRowId = (row: ReceiptRow): ParsedRowId => {
   return { batchKey, index, at }
 }
 
+interface GroupedRow {
+  readonly row: ReceiptRow
+  readonly index: number
+  readonly at: string
+}
+
 /** Groups newest-first `ReceiptRow`s sharing a batch id into `Receipt`s in newest-first order. */
 export const receiptBatches = (checkoutPath: string, rows: ReadonlyArray<ReceiptRow>): ReadonlyArray<Receipt> => {
   const order: Array<string> = []
-  const groups = new Map<string, Array<{ readonly row: ReceiptRow; readonly index: number; readonly at: string }>>()
+  const groups = new Map<string, Array<GroupedRow>>()
   for (const row of rows) {
     const { batchKey, index, at } = parseRowId(row)
     Option.match(Option.fromUndefinedOr(groups.get(batchKey)), {
@@ -252,7 +258,7 @@ export const receiptBatches = (checkoutPath: string, rows: ReadonlyArray<Receipt
     })
   }
   return order.map((key) => {
-    const entries = Arr.sort(groups.get(key)!, Order.mapInput(Order.Number, (entry) => entry.index))
+    const entries = Arr.sort(groups.get(key)!, Order.mapInput(Order.Number, (entry: GroupedRow) => entry.index))
     const first = entries[0]!
     return {
       repo: checkoutPath,

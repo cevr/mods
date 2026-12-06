@@ -20,7 +20,7 @@ import * as ProcessLedgerStore from "@dotfiles/opencode-orchestrate/process/ledg
 import { type LedgerUnavailable } from "@dotfiles/opencode-orchestrate/service"
 import { basename, dirname, join } from "node:path"
 import { getegid, geteuid } from "node:process"
-import { Array as Arr, Clock, Console, DateTime, Effect, Layer, Match, Option, Predicate, Random, Result, Schema, Scope } from "effect"
+import { Array as Arr, Clock, Console, DateTime, Effect, FileSystem, Layer, Match, Option, Path, Predicate, Random, Result, Schema, Scope } from "effect"
 import { ChildProcessSpawner } from "effect/process"
 import { type HostLoad, type LandConfig, type Merged, type PostLanded, type Ran, type Started, type Unit } from "../land.ts"
 import { receiptCommand } from "../owed.ts"
@@ -287,8 +287,10 @@ const mapLedgerError = <A, R>(effect: Effect.Effect<A, LedgerRefused | LedgerUna
 const defaultLedgerCalls = (env: Readonly<Record<string, string>>) =>
   Effect.gen(function* () {
     const spawner = yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner)
+    const fs = yield* Effect.serviceOption(FileSystem.FileSystem)
+    const path = yield* Effect.serviceOption(Path.Path)
     const scope = yield* Effect.serviceOption(Scope.Scope)
-    if (Option.isNone(spawner) || Option.isNone(scope)) return Option.none<typeof LedgerCalls.Service>()
+    if (Option.isNone(spawner) || Option.isNone(fs) || Option.isNone(path) || Option.isNone(scope)) return Option.none<typeof LedgerCalls.Service>()
     const binary = Option.getOrElse(Option.fromUndefinedOr(env["ORCHESTRATE_BIN"]), () => join(TuiDirs.dirs().home, ".local", "bin", "orchestrate"))
     const store = Option.fromUndefinedOr(env["ORCHESTRATE_STORE"])
     const shared = yield* ProcessLedgerStore.sharedClient({
@@ -298,6 +300,8 @@ const defaultLedgerCalls = (env: Readonly<Record<string, string>>) =>
       ...ProcessLedgerStore.DEFAULTS,
     }).pipe(
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner.value),
+      Effect.provideService(FileSystem.FileSystem, fs.value),
+      Effect.provideService(Path.Path, path.value),
       Effect.provideService(Scope.Scope, scope.value),
     )
     return Option.some(ProcessLedgerStore.callsAt(shared, "/"))
@@ -518,7 +522,7 @@ export const scriptReceipt = <A>(
   )
 }
 
-export const layer = (options: Options) =>
+export const layer = (options: Options): Layer.Layer<Landing> =>
   Layer.effect(
     Landing,
     Effect.gen(function* () {
