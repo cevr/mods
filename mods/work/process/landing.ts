@@ -290,7 +290,7 @@ const mapLedgerError = <A, R>(effect: Effect.Effect<A, LedgerRefused | LedgerUna
  * receipt the ledger cannot take now is not kept anywhere (a land runs that check again), so the receipt path leaves
  * nothing on disk while the ledger cannot answer.
  */
-export const ledgerLayer = (env: Readonly<Record<string, string | undefined>>) =>
+export const ledgerLayer = (env: Readonly<NodeJS.ProcessEnv>) =>
   Layer.effect(
     LedgerCalls,
     Effect.gen(function* () {
@@ -316,19 +316,6 @@ const defaultLedgerCalls = (env: Readonly<Record<string, string>>) =>
     return Option.some(Context.get(context, LedgerCalls))
   })
 
-/** Why the ledger could not answer, each reason said once in this process: a land goes on without receipts. */
-const told = new Set<string>()
-const sayOnce = (what: string, failure: RiftFailed) =>
-  Effect.suspend(() => {
-    const key = `${what}\u0000${failure.message}`
-    if (told.has(key)) return Effect.void
-    told.add(key)
-    return Effect.logWarning(`work: ${what}: ${failure.message}`)
-  })
-
-/** The last `at` a receipt was made with in this process: every receipt here gets a later one, so its id is its own. */
-let lastAtMs = 0
-
 /**
  * Receipts on the host's ledger (receipt.ts), for the land and for a script that writes one (scripts/gate.ts,
  * scripts/post-land.ts, scripts/receipt.ts): `snapshot` reads a checkout's head and the tree of its tracked
@@ -343,6 +330,18 @@ export const receipts = (_logs: string, env: Readonly<Record<string, string>> = 
   const trimmed = (path: string, ...args: ReadonlyArray<string>) => run(["git", "-C", path, ...args], path).pipe(Effect.map((out) => out.trim()))
   const gitPath = (path: string, name: string) => trimmed(path, "rev-parse", "--path-format=absolute", "--git-path", name)
   const io = <A>(operation: string, step: () => A) => Effect.try({ try: step, catch: (cause) => new RiftFailed({ operation, message: String(cause) }) })
+
+  /** The last `at` a receipt here was made with: each one later, so a receipt's command ids are its own. */
+  let lastAtMs = 0
+  /** Why the ledger could not answer, each reason said once by this kit (a land's, a script's): it goes on without receipts. */
+  const told = new Set<string>()
+  const sayOnce = (what: string, failure: RiftFailed) =>
+    Effect.suspend(() => {
+      const key = `${what}\u0000${failure.message}`
+      if (told.has(key)) return Effect.void
+      told.add(key)
+      return Effect.logWarning(`work: ${what}: ${failure.message}`)
+    })
 
   const callsOf = Effect.fn("Receipts.calls")(function* () {
     const found = yield* Option.match(Option.fromUndefinedOr(ledger), {
@@ -451,7 +450,7 @@ export const receipts = (_logs: string, env: Readonly<Record<string, string>> = 
     return standingOf(newestNow, now)
   })
 
-  /** A receipt of `kind` for `path` at `at`, its checks as they ran, ended now: at a later ms than any made before in this process. */
+  /** A receipt of `kind` for `path` at `at`, its checks as they ran, ended now: at a later ms than any this kit made before. */
   const made = Effect.fn("Receipts.made")(function* (path: string, at: Snapshot, kind: Receipt["kind"], checks: Receipt["checks"]) {
     const now = yield* Clock.currentTimeMillis
     const ms = Math.max(now, lastAtMs + 1)

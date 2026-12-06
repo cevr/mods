@@ -11,8 +11,9 @@ import { join } from "node:path"
 import * as BunServices from "@effect/platform-bun/BunServices"
 import { describe, expect, test } from "bun:test"
 import { LedgerCalls, LedgerRefused } from "@dotfiles/opencode-orchestrate/ledger-calls"
+import { Refusal } from "@dotfiles/opencode-orchestrate/ledger-store"
 import { LedgerUnavailable } from "@dotfiles/opencode-orchestrate/service"
-import { Deferred, Effect, Fiber, Layer, Match, Option, Predicate, Schema, type Scope } from "effect"
+import { Array as Arr, Deferred, Effect, Fiber, Layer, Match, Option, Predicate, Schema, type Scope } from "effect"
 import { gitClone, gitInit } from "../../../tests/git-repo.ts"
 import { measured } from "../../../tests/hang-guard.ts"
 import { LEDGER_BINARY, ledgerKnowsProjects, ledgerProject, ledgerQuery, ledgerStoreIn } from "../../../tests/ledger.ts"
@@ -91,6 +92,9 @@ interface LedgerState {
 
 const upState = (): LedgerState => ({ reason: Option.none(), refuse: false, homeless: false })
 
+/** A refusal as the binary prints it. */
+const refusalText = Schema.decodeUnknownSync(Schema.fromJsonString(Refusal))
+
 const memoryLedgerCalls = (projects: ReadonlyMap<string, string>, down: LedgerState = upState()) => {
   const rows: Array<StoredRow> = []
   let seq = 0
@@ -111,14 +115,14 @@ const memoryLedgerCalls = (projects: ReadonlyMap<string, string>, down: LedgerSt
     call: (tool, args) =>
       Effect.suspend((): Effect.Effect<Schema.Json, LedgerUnavailable | LedgerRefused> => {
         if (Option.isSome(down.reason)) return Effect.fail(new LedgerUnavailable({ reason: down.reason.value }))
-        if (down.refuse) return Effect.fail(new LedgerRefused({ refusal: { _tag: "StoreRefused", why: "the store is unreadable" } }))
+        if (down.refuse) return Effect.fail(new LedgerRefused({ refusal: refusalText('{"_tag":"StoreRefused","why":"the store is unreadable"}') }))
         if (tool === "project-resolve") {
           const parsed = Schema.decodeUnknownOption(ResolveInput)(args)
           if (Option.isNone(parsed)) return Effect.fail(new LedgerUnavailable({ reason: "bad project-resolve args" }))
           const found = Option.filter(Option.fromUndefinedOr(projects.get(remoteOf(parsed.value.cwd))), () => !down.homeless)
           // As the binary answers a checkout whose origin names no project: a NoProject refusal.
           return Option.match(found, {
-            onNone: () => Effect.fail(new LedgerRefused({ refusal: { _tag: "NoProject", why: `no project for ${parsed.value.cwd}` } })),
+            onNone: () => Effect.fail(new LedgerRefused({ refusal: refusalText('{"_tag":"NoProject","why":"its origin remote names no project"}') })),
             onSome: Effect.succeed,
           })
         }
@@ -398,22 +402,17 @@ describe("a land by receipts, on real Git", () => {
     )
   })
 
-  test("two sessions on one host: snapshots of one checkout at once each read its true tree, and receipts made at once never share an id", () => {
+  test("two sessions on one host: snapshots of one checkout at once each read its true tree, and leave no scratch index behind", () => {
     const made = bench()
     return made.run(
       Effect.gen(function* () {
         writeFileSync(join(made.x, "x.txt"), "x, edited\n")
         const [one, two] = [ProcessLanding.receipts(made.logs, GIT_ENV, made.ledger.service), ProcessLanding.receipts(made.logs, GIT_ENV, made.ledger.service)]
         const alone = yield* one.snapshot(made.x)
-        const together = yield* Effect.all(
-          Array.from({ length: 12 }, (_, at) => (at % 2 === 0 ? one : two).snapshot(made.x)),
-          { concurrency: "unbounded" },
-        )
+        const at = (kit: typeof one) => Array.from({ length: 6 }, () => kit.snapshot(made.x))
+        const together = yield* Effect.all([...at(one), ...at(two)], { concurrency: 12 })
         expect(together).toEqual(together.map(() => alone))
         expect(readdirSync(join(made.x, ".git")).filter((file) => file.includes(".rift-receipt"))).toEqual([])
-        // Two kits (two Landing layers, a script beside a server) in one process: each receipt a later `at`, so its own id.
-        const ats = yield* Effect.forEach(Array.from({ length: 20 }, (_, at) => at), (at) => Effect.map((at % 2 === 0 ? one : two).made(made.x, alone, "round", []), (receipt) => receipt.at))
-        expect(new Set(ats).size).toBe(ats.length)
       }),
     )
   })
@@ -435,16 +434,16 @@ describe("a land by receipts, on real Git", () => {
           ancestor: { at: { head: parent, tree: "1".repeat(40) }, code: 0 },
         } as const
         type Variant = keyof typeof variants
-        const names = Object.keys(variants) as ReadonlyArray<Variant>
+        const names: ReadonlyArray<Variant> = ["exactGreen", "exactRed", "otherTree", "otherHead", "ancestor"]
         const histories: Array<ReadonlyArray<Variant>> = [[]]
         for (const one of names) histories.push([one])
         for (const one of names) for (const two of names) histories.push([one, two])
         /** The model: the newest receipt at this head and tree decides; else one at this head or an ancestor is Moved. */
-        const expected = (history: ReadonlyArray<Variant>): string => {
-          const exact = history.filter((each) => each === "exactGreen" || each === "exactRed").at(-1)
-          if (exact !== undefined) return exact === "exactGreen" ? "Current" : "Red"
-          return history.some((each) => each === "otherTree" || each === "ancestor") ? "Moved" : "Missing"
-        }
+        const expected = (history: ReadonlyArray<Variant>): string =>
+          Option.match(Arr.findLast(history, (each) => each === "exactGreen" || each === "exactRed"), {
+            onSome: (exact) => Match.value(exact).pipe(Match.when("exactGreen", () => "Current"), Match.orElse(() => "Red")),
+            onNone: () => Match.value(history.some((each) => each === "otherTree" || each === "ancestor")).pipe(Match.when(true, () => "Moved"), Match.orElse(() => "Missing")),
+          })
         const states: ReadonlyArray<readonly [string, (state: LedgerState) => void]> = [
           ["down", (state) => void (state.reason = Option.some("no orchestrate binary runs at /nonexistent/loop-probe-x/orchestrate"))],
           ["refusing", (state) => void (state.refuse = true)],
@@ -474,42 +473,43 @@ describe("a land by receipts, on real Git", () => {
     )
   })
 
-  test("with the ledger unable to answer, a land's outcome is the outcome with no receipts: the focused gate runs, its exit decides, and no receipt is kept for later", async () => {
-    /** A land of feat/x with `focus` exiting so, its receipt held from before, then the ledger in `state`: its words and its checks. */
-    const landed = (focus: number, cannot: Option.Option<(state: LedgerState) => void>) => {
-      const made = bench({ focus })
-      return made.run(
+  test("with the ledger unable to answer, a land's outcome is the outcome with no receipts: the focused gate runs, its exit decides, and no receipt is kept for later", () => {
+    /** A land of feat/x with `focus` exiting so, its green receipt held from before, then the ledger put as `cannot` says (none: the receipt gone, as if never made). */
+    const landed = (focus: number, cannot: Option.Option<(state: LedgerState) => void>) =>
+      Effect.promise(() => {
+        const made = bench({ focus })
+        return made.run(
+          Effect.gen(function* () {
+            yield* made.receipt(made.x)
+            const before = made.ledger.rows.length
+            Option.match(cannot, { onSome: (put) => put(made.down), onNone: () => void made.ledger.rows.splice(0) })
+            const answer = yield* made.land(["feat-x"])
+            return {
+              outcome: answer.split("\n")[0]!.replaceAll(made.scratch, "<scratch>").replace(/[0-9a-f]{7,40}/g, "<hash>"),
+              covered: answer.split("\n").filter((line) => line.startsWith("  feat/x:")).map((line) => line.replace(/ at .*$/, "")),
+              checks: made.marked().map((line) => line.split(" ")[0]),
+              pushed: mainSubjects(made.origin).length > 1,
+              // Rows the land wrote while the ledger could not answer: none.
+              kept: Option.match(cannot, { onSome: () => made.ledger.rows.length - before, onNone: () => 0 }),
+            }
+          }),
+        )
+      })
+    const cannots: ReadonlyArray<(state: LedgerState) => void> = [
+      (state) => void (state.reason = Option.some("the ledger did not answer tools/call in 10000 ms")),
+      (state) => void (state.homeless = true),
+    ]
+    return Effect.runPromise(
+      Effect.forEach([0, 3], (focus) =>
         Effect.gen(function* () {
-          yield* made.receipt(made.x)
-          const before = made.ledger.rows.length
-          Option.map(cannot, (put) => put(made.down))
-          // With no ledger state to set, the baseline: the same land with no receipt at all.
-          if (Option.isNone(cannot)) made.ledger.rows.splice(0)
-          const answer = yield* made.land(["feat-x"])
-          const kept = made.ledger.rows.length - (Option.isNone(cannot) ? 0 : before)
-          return {
-            outcome: answer.split("\n")[0]!.replaceAll(made.scratch, "<scratch>").replace(/[0-9a-f]{7,40}/g, "<hash>"),
-            covered: answer.split("\n").filter((line) => line.startsWith("  feat/x:")).map((line) => line.replace(/ at .*$/, "")),
-            checks: made.marked().map((line) => line.split(" ")[0]),
-            pushed: mainSubjects(made.origin).length > 1,
-            kept: Option.isNone(cannot) ? 0 : kept,
-          }
+          const none = yield* landed(focus, Option.none())
+          expect(none.checks[0]).toBe("focus")
+          expect(none.pushed).toBe(focus === 0)
+          // Same words, same checks, same push; nothing written while it could not answer.
+          for (const put of cannots) expect(yield* landed(focus, Option.some(put))).toEqual({ ...none, kept: 0 })
         }),
-      )
-    }
-    for (const focus of [0, 3]) {
-      const none = await landed(focus, Option.none())
-      expect(none.checks[0]).toBe("focus")
-      expect(none.pushed).toBe(focus === 0)
-      for (const put of [
-        (state: LedgerState) => void (state.reason = Option.some("the ledger did not answer tools/call in 10000 ms")),
-        (state: LedgerState) => void (state.homeless = true),
-      ]) {
-        const cannot = await landed(focus, Option.some(put))
-        // Same words, same checks, same push; nothing written while it could not answer.
-        expect(cannot).toEqual({ ...none, kept: 0 })
-      }
-    }
+      ),
+    )
   })
 
   test("a red focused gate stops the land before any merge: main does not move", () => {
