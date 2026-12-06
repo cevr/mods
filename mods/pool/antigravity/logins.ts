@@ -183,6 +183,8 @@ export interface LoginsView {
   /** The agy logins on this host now (their homes): none means Antigravity is not tracked here. */
   readonly labels: Effect.Effect<ReadonlyArray<string>>
   readonly seen: Effect.Effect<ReadonlyArray<LoginSeen>>
+  /** What is known now, starting no read (`seen` starts one of each login due it): a quote's (`widthsOf` "held"). */
+  readonly known?: Effect.Effect<ReadonlyArray<LoginSeen>>
   readonly spends: (since: number) => Effect.Effect<ReadonlyArray<Spend>>
   readonly start: Effect.Effect<Readonly<Record<string, Tokens>>>
 }
@@ -192,14 +194,15 @@ export interface LoginsView {
  * login is on this host (or none is read here at all): Antigravity is then not tracked here, and a start on it runs
  * unpaced, as a paced provider with no login on the host does (the status's `untrackedRoutes`).
  */
-export const widthsOf = (view: Option.Option<LoginsView>, now: number): Effect.Effect<Option.Option<ReadonlyArray<LoginWidth>>> =>
+export const widthsOf = (view: Option.Option<LoginsView>, now: number, evidence: "read" | "held" = "read"): Effect.Effect<Option.Option<ReadonlyArray<LoginWidth>>> =>
   Option.match(view, {
     onNone: () => Effect.succeed(Option.none()),
     onSome: (logins) =>
       Effect.gen(function* () {
         const labels = yield* logins.labels
         if (labels.length === 0) return Option.none()
-        const [seen, spends, start] = yield* Effect.all([logins.seen, logins.spends(now - USAGE_RETAIN_MS), logins.start])
+        const seenNow = Option.getOrElse(Option.filter(Option.fromUndefinedOr(logins.known), () => evidence === "held"), () => logins.seen)
+        const [seen, spends, start] = yield* Effect.all([seenNow, logins.spends(now - USAGE_RETAIN_MS), logins.start])
         const known = new Map(seen.map((each) => [each.label, each]))
         const all = labels.map((label) => Option.getOrElse(Option.fromUndefinedOr(known.get(label)), (): LoginSeen => ({ label, history: [], last: Option.none(), failedSince: Option.none() })))
         return Option.some(Arr.sort(all, Order.mapInput(Order.String, (each: LoginSeen) => each.label)).map((each) => loginWidth({ seen: each, spends, start, now })))

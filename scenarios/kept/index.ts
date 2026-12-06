@@ -2,6 +2,7 @@
 import type { Scenario } from "../runner/scenario.ts"
 import { agyEndsSignal, agyEndsStop } from "./agy-ends.ts"
 import { agyHeld } from "./agy-held.ts"
+import { agyHeldNotice } from "./agy-held-notice.ts"
 import { agyQuiet } from "./agy-quiet.ts"
 import { agyRelease } from "./agy-release.ts"
 import { agySignedOut } from "./agy-signed-out.ts"
@@ -16,6 +17,7 @@ import { ledgerChildren } from "./ledger-children.ts"
 import { lostShell } from "./lost-shell.ts"
 import { pluginsLoad } from "./plugins-load.ts"
 import { poolGoHeld } from "./pool-go-held.ts"
+import { poolAvailable } from "./pool-available.ts"
 import { GO_VERIFY } from "./go-verify.ts"
 import { ledgerJournalCap11005, ledgerJournalCap12000, ledgerJournalUnwritable, ledgerLostOnce, ledgerMissing, ledgerRetention, retentionFaultMissing, retentionFaultOld, retentionFaultUnreadable, retentionNoOrigin, retentionStepKill, verifyDock, verifyOrigin, retentionKillMissing, journalCapSteps, retentionOffNothing } from "./verify-machine.ts"
 import { quietChild } from "./quiet-child.ts"
@@ -30,4 +32,4 @@ import { shellWalk } from "./shell-walk.ts"
 import { worthHold } from "./worth-hold.ts"
 import { noticeJoined, noticeLeft } from "./notice-once.ts"
 
-export const KEPT: ReadonlyArray<Scenario> = [pluginsLoad, handbackOnce, cutCell, agyQuiet, agySignedOut, agyHeld, agyRelease, agyTranscript, agyUnread, agyEndsStop, agyEndsSignal, agyWidth, poolGoHeld, worthHold, ...GO_VERIFY, quietChild, lostShell, shellWalk, dockFrame, verifyDock, verifyOrigin, ledgerMissing, ledgerJournalUnwritable, ledgerJournalCap11005, ledgerJournalCap12000, ledgerRetention, ledgerLostOnce, ledgerChildren, leafReview, recall, recallSwitch, recallCost, noticeLeft, noticeJoined, sessionRetention, retentionRestarts, retentionCold, retentionProjects, retentionStepKill, retentionFaultMissing, retentionFaultOld, retentionFaultUnreadable, retentionNoOrigin, retentionKillMissing, journalCapSteps, retentionOffNothing]
+export const KEPT: ReadonlyArray<Scenario> = [pluginsLoad, handbackOnce, cutCell, agyQuiet, agySignedOut, agyHeld, agyHeldNotice, agyRelease, agyTranscript, agyUnread, agyEndsStop, agyEndsSignal, agyWidth, poolGoHeld, poolAvailable, worthHold, ...GO_VERIFY, quietChild, lostShell, shellWalk, dockFrame, verifyDock, verifyOrigin, ledgerMissing, ledgerJournalUnwritable, ledgerJournalCap11005, ledgerJournalCap12000, ledgerRetention, ledgerLostOnce, ledgerChildren, leafReview, recall, recallSwitch, recallCost, noticeLeft, noticeJoined, sessionRetention, retentionRestarts, retentionCold, retentionProjects, retentionStepKill, retentionFaultMissing, retentionFaultOld, retentionFaultUnreadable, retentionNoOrigin, retentionKillMissing, journalCapSteps, retentionOffNothing]
