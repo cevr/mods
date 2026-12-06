@@ -1419,7 +1419,7 @@ export const make = <R = never,>(
             const candidate = proposed.value
             const cred = yield* resolveKey(candidate)
             if (Option.isSome(cred)) {
-              const ok = yield* withPool((pool) => pool.confirmed(inputBase, candidate, sendRecords.withPermits(1)(admitted))).pipe(
+              const ok = yield* withPool((pool) => pool.confirmed(inputBase, candidate, admitted)).pipe(
                 Effect.catchTag("RequestHeld", () => Effect.succeed(false)),
               )
               if (ok && signer.sign(event.request, cred.value)) {
