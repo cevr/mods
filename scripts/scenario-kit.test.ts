@@ -1,9 +1,11 @@
 // The scenario harness's pieces, each on its own (scenarios/runner/): the isolation proof, a scenario's kept module by
 // its name, the no-wait ratchet, log lines past an offset, the first signal of each stop kind, a process's exit by the
-// OS's event, `until` reading again only on a change, the release gate, and the refusing proxy.
+// OS's event, `until` reading again only on a change, the release gate, the refusing proxy, and the project's origin
+// registered while the server is stopped.
 import * as BunHttpServer from "@effect/platform-bun/BunHttpServer"
 import * as BunServices from "@effect/platform-bun/BunServices"
-import { Context, Deferred, Effect, Fiber, Layer, Option, PubSub, Queue, Ref } from "effect"
+import { Database } from "bun:sqlite"
+import { Context, Deferred, Effect, Fiber, FileSystem, Layer, Option, PubSub, Queue, Ref } from "effect"
 import { describe, expect, it } from "effect-bun-test"
 import { FetchHttpClient, HttpClient, HttpServer, HttpServerResponse } from "effect/http"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
@@ -13,7 +15,10 @@ import { fileOf, namesIn } from "../scenarios/runner/impact.ts"
 import { isolationClashes } from "../scenarios/runner/isolation.ts"
 import { exitOf, firstSignal, gate, linesSince, worstWait } from "../scenarios/runner/kit.ts"
 import { ScenarioFailed, Scratch } from "../scenarios/runner/scenario.ts"
-import { listener, portOf, refusingProxy } from "../scenarios/runner/server.ts"
+import { DEFAULT_KNOBS, exec, listener, portOf, refusingProxy } from "../scenarios/runner/server.ts"
+import { gitEnv, projectOrigin, REPO } from "../scenarios/kept/project-origin.ts"
+import { textAt } from "../mods/orchestrate/ledger-store.ts"
+import { ledgerKnowsProjects, ledgerQuery } from "../tests/ledger.ts"
 import { countWaits, tightened, verdictOf } from "./no-wait.ts"
 
 const live = Layer.mergeAll(BunServices.layer, FetchHttpClient.layer, BunHttpServer.layer({ hostname: "127.0.0.1", port: 0 }))
@@ -176,3 +181,47 @@ describe("the release gate and the refusing proxy", () => {
     hangGuard("local-fixture"),
   )
 })
+
+// journal-cap-steps once could not start (verify-1206u run K; again in findings run A-1): its `project-set` and the
+// running server's own first open of the fresh scratch store raced, and the binary failed the loser at once with "open
+// busy" (SQLITE_BUSY). The registration is made while the server is stopped, so nothing the server does with its store
+// can fail it. A fake server here holds its store, locked, for as long as it runs.
+if (ledgerKnowsProjects())
+  describe("the project's origin", () => {
+    it.live.layer(BunServices.layer)("is registered while the server is stopped: a server holding its store cannot fail it", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "scenario-origin-" })
+        const home = `${dir}/home`
+        const project = `${dir}/project`
+        yield* Effect.forEach([home, project, `${dir}/bin`], (each) => fs.makeDirectory(each, { recursive: true }), { discard: true })
+        yield* fs.writeFileString(`${dir}/bin/work`, "#!/bin/sh\nexit 0\n", { mode: 0o755 })
+        const env = gitEnv(home)
+        yield* exec("git", "git", ["init", "-q", "-b", "main"], { cwd: project, env })
+        yield* exec("git", "git", ["commit", "-q", "--allow-empty", "-m", "init"], { cwd: project, env })
+        const store = `${dir}/ledger.db`
+        const held: { db: Database | undefined } = { db: undefined }
+        const run = Effect.sync(() => {
+          held.db = new Database(store)
+          held.db.run("BEGIN EXCLUSIVE")
+        })
+        const stop = Effect.sync(() => {
+          held.db?.run("ROLLBACK")
+          held.db?.close()
+          held.db = undefined
+        })
+        yield* Effect.acquireRelease(run, () => stop)
+        const origin = yield* projectOrigin({
+          home,
+          project,
+          ledgerDir: dir,
+          knobs: Effect.succeed(DEFAULT_KNOBS),
+          restart: (_knobs, whileStopped = Effect.void) => stop.pipe(Effect.andThen(whileStopped), Effect.andThen(run)),
+        })
+        yield* stop
+        expect(origin).toBe(`${home}/project.git`)
+        expect(ledgerQuery(dir, "SELECT key FROM projects").rows.map((row) => Option.getOrElse(textAt(row, 0), () => ""))).toEqual([REPO])
+      }).pipe(Effect.scoped),
+      hangGuard("local-fixture"),
+    )
+  })
