@@ -1561,7 +1561,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
       // The derived checkpoint's reads (checkpoint-rows.ts): each one this plugin already makes elsewhere, read here for
       // the compacting session; the ledger's own query reads only where the ledger is the binary (LedgerCalls).
       const ledgerCalls: Option.Option<LedgerCalls["Service"]> = Context.getOption(ledgerServices, LedgerCalls)
-      const ledgerWhy = (error: LedgerRefused | LedgerUnavailable) => (error._tag === "LedgerUnavailable" ? `the ledger did not answer: ${error.reason}` : "the ledger refused the read")
+      const ledgerWhy = (error: LedgerRefused | LedgerUnavailable) => (error._tag === "LedgerUnavailable" ? `the ledger did not answer: ${error.reason}` : `the ledger refused the read: ${LedgerStoreData.refusalLine(error.refusal)}`)
       const ledgerQuery = (sql: (repo: string) => string): Effect.Effect<Schema.Json, string> =>
         Option.match(ledgerCalls, {
           onNone: () => Effect.fail("this host's ledger takes no query"),
