@@ -61,6 +61,8 @@ export const Item = Schema.Struct({
   on: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   /** The answers the owner may pick when they press the item; the Queue tab offers its own when there are none. */
   choices: Schema.optionalKey(Schema.Array(Choice)),
+  /** The open owner question (ask_user_async) this item waits on: its id, or its ref `<session>:<id>`. An item stored before it was asked for may lack it. */
+  ask: Schema.optionalKey(Schema.String),
   doneAt: Schema.optionalKey(Schema.Number),
   /** The owner's last answer, sent and not yet followed by a write of the item; only the queue sets it. */
   answered: Schema.optionalKey(Answered),
@@ -89,6 +91,9 @@ export const ItemInput = Schema.Struct({
   on: Schema.optional(Schema.Record(Schema.String, Schema.String)).annotate({
     description: "What follows each outcome: an item id or a few words, e.g. {accepted: 'land', changes: 'fix round 2', failed: 'tell owner'}. {} clears.",
   }),
+  ask: Schema.optional(Schema.String).annotate({
+    description: "The id of the open ask_user_async question this item waits on, e.g. 'q3'. Required for needs-you; for waiting, give ask, after, session or at. '' clears.",
+  }),
   choices: Schema.optional(Schema.Array(Schema.Struct({ label: Schema.String, description: Schema.optional(Schema.String) }))).annotate({
     description: `At most ${MAX_CHOICES} answers the owner can pick when they press the item; they may also type their own. [] clears.`,
   }),
@@ -100,6 +105,12 @@ export class InvalidItem extends Schema.TaggedError<InvalidItem>()("InvalidItem"
 
 /** An item whose state is not one of STATES. */
 export class UnknownState extends Schema.TaggedError<UnknownState>()("UnknownState", { id: Schema.String, state: Schema.String }) {}
+
+/** Why a needs-you item with no ask is refused, and what to do. */
+export const NEEDS_ASK = "a needs-you item names the open question it waits on: ask it (ask_user_async) and set ask to its id, e.g. 'q3'"
+/** Why a waiting item that names nothing it waits on is refused, and what to do. */
+export const WAITING_ON =
+  "a waiting item says what it waits on: ask it (ask_user_async) and set ask to its id, or say what it waits on: after (item ids), session (a subagent's) or at (when to check it)"
 
 const SLUG = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,47}$/
 
@@ -227,6 +238,26 @@ export const linksOf = (id: string, input: Pick<ItemInput, "after" | "on">, prev
   })
 
 /**
+ * `item` when it says what it waits on, as a write must: a needs-you item names its ask; a waiting item names an ask, the
+ * items it waits on (`after`), a subagent's `session` or a time (`at`). Any other item as it is.
+ */
+export const waitOf = (item: Item): Result.Result<Item, InvalidItem> => {
+  if (item.state === "needs-you" && !("ask" in item)) return Result.fail(new InvalidItem({ id: item.id, reason: NEEDS_ASK }))
+  if (item.state === "waiting" && !["ask", "after", "session", "at"].some((key) => key in item)) return Result.fail(new InvalidItem({ id: item.id, reason: WAITING_ON }))
+  return Result.succeed(item)
+}
+
+/** The ask of the item `input` describes over `previous`: as written, else as it was; '' clears it. */
+export const askOf = (input: Pick<ItemInput, "ask">, previous: Option.Option<Item>): Option.Option<string> =>
+  Option.filter(
+    Option.map(
+      Option.orElse(Option.fromNullishOr(input.ask), () => Option.flatMapNullishOr(previous, (item) => item.ask)),
+      oneLine,
+    ),
+    (line) => line !== "",
+  )
+
+/**
  * The item `input` describes, over `previous` (the stored item with its id,
  * when patching): fields `input` leaves out keep their value. Becoming done
  * stamps `doneAt` with `now`; staying done keeps the first stamp.
@@ -257,8 +288,9 @@ export const itemOf = (input: ItemInput, previous: Item | undefined, now: number
     const tags = yield* Effect.fromResult(tagsOf(id, input, Option.fromNullishOr(previous)))
     const choices = yield* Effect.fromResult(choicesOf(id, input, Option.fromNullishOr(previous)))
     if (stateText === "scheduled" && at === undefined) return yield* new InvalidItem({ id, reason: "a scheduled item needs at (ISO 8601)" })
+    const ask = askOf(input, Option.fromNullishOr(previous))
     const doneAt = stateText !== "done" ? undefined : previous?.state === "done" && previous.doneAt !== undefined ? previous.doneAt : now
-    return {
+    return yield* Effect.fromResult(waitOf({
       id,
       text,
       state: stateText,
@@ -267,11 +299,12 @@ export const itemOf = (input: ItemInput, previous: Item | undefined, now: number
       ...(at === undefined ? {} : { at }),
       ...(kept.detail === undefined ? {} : { detail: kept.detail }),
       ...(kept.session === undefined ? {} : { session: kept.session }),
+      ...Option.match(ask, { onNone: () => ({}), onSome: (named) => ({ ask: named }) }),
       ...tags,
       ...links,
       ...Option.match(choices, { onNone: () => ({}), onSome: (kept) => ({ choices: kept }) }),
       ...(doneAt === undefined ? {} : { doneAt }),
-    }
+    }))
   })
 
 /** `item` with the owner's `answer` recorded as sent at `now`, until the agent next writes the item. */

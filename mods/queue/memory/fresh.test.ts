@@ -92,7 +92,7 @@ const texts = (world: World) => world.notes.map((note) => note.text).join("\n")
 
 const plan: ReadonlyArray<ItemInput> = [
   { id: "impl", text: "Implement the unit", state: "running", session: "ses_impl" },
-  { id: "review", text: "Andrew's review", state: "waiting", owner: "other", who: "Andrew" },
+  { id: "review", text: "Andrew's review", state: "waiting", owner: "other", who: "Andrew", after: ["impl"] },
 ]
 
 describe("the sweep", () => {
@@ -111,7 +111,7 @@ describe("the sweep", () => {
     (world) =>
       Effect.gen(function* () {
         yield* write("ses_idle", plan)
-        yield* write("ses_busy", [{ id: "login", text: "Log into the bank", state: "needs-you" }])
+        yield* write("ses_busy", [{ id: "login", text: "Log into the bank", state: "needs-you", ask: "q1" }])
         world.linked.set("ses_impl", { state: "idle", since: T0 + HOUR, outcome: Option.some("succeeded") })
         world.questions = Option.some(new Map([["ses_busy", 0]]))
         yield* later(7 * HOUR)
@@ -162,7 +162,7 @@ describe("the sweep", () => {
 
   sweepTest("a monitor seen pending and pending no more makes the item naming it stale", (world) =>
     Effect.gen(function* () {
-      yield* write("ses_root", [{ id: "ci", text: "Wait for CI", state: "waiting", detail: "monitor w0ab12c" }])
+      yield* write("ses_root", [{ id: "ci", text: "Wait for CI", state: "waiting", at: "2099-01-01T00:00:00Z", detail: "monitor w0ab12c" }])
       world.wakes = Option.some(new Map([["ses_root", ["w0ab12c"]]]))
       yield* active(world, ["ses_root"])
       expect(yield* sweep).toEqual([])
@@ -218,7 +218,7 @@ describe("work not on the default branch, from orchestrate", () => {
         answering(world)
         yield* write("ses_root", [
           { id: "land", text: "land c0ffee1 after review", state: "next" },
-          { id: "ok", text: "watch abc1234 deploy", state: "waiting", owner: "other" },
+          { id: "ok", text: "watch abc1234 deploy", state: "waiting", owner: "other", at: "2099-01-01T00:00:00Z" },
         ])
         yield* active(world, ["ses_root"])
         expect(yield* sweep).toEqual([{ sessionID: "ses_root", stale: ["land"], open: 2, woke: true }])
