@@ -5,14 +5,20 @@
 //   bun scripts/text-eval/main.ts audit --runs <out>/runs --inventory <tsv: path, unique>
 //   bun scripts/text-eval/main.ts blind --runs <out>/runs --seed <text> --judge <dir> --key <file> [--inventory <tsv>] [--strip <word>]…
 //   bun scripts/text-eval/main.ts report --key <file> --scores <dir of <id>.json> --runs <out>/runs --rule <rule.json>
+//   TEXT_EVAL_LOGIN=<label> bun scripts/text-eval/main.ts lend --store <pool store> --out <out> --minutes <n>
+//   bun scripts/text-eval/main.ts return --out <out>
+//
+// A run whose relay goes to a real provider refuses to start without a lent login (lend.ts), and gives it back when it
+// ends; `return` gives it back by hand (after a crash, a kill -9).
 //
 // The input and every file between the steps are the schemas of spec.ts. `audit` exits 1 naming every void
 // replicate; `report` exits 1 naming every replicate that is void, not audited, not scored or missing.
 import * as BunRuntime from "@effect/platform-bun/BunRuntime"
 import * as BunServices from "@effect/platform-bun/BunServices"
-import { Console, Effect, Layer, Option, Result } from "effect"
+import { Clock, Config, Console, DateTime, Effect, Layer, Match, Option, Redacted, Result } from "effect"
 import { Command, Flag } from "effect/cli"
 import { FetchHttpClient } from "effect/http"
+import { giveBack, lend, LOGIN_ENV } from "./lend.ts"
 import { auditStep, auditVerdict, blindStep, reportStep, runStep } from "./steps.ts"
 
 /** A failure in words: a step's own message, else the error's. */
@@ -78,7 +84,32 @@ const report = Command.make(
   }),
 ).pipe(Command.withDescription("Medians and the prune rule's verdict; exits 1 naming what blocks one"))
 
-const textEval = Command.make("text-eval").pipe(Command.withDescription("The text ablation runner"), Command.withSubcommands([run, audit, blind, report]))
+const lendCommand = Command.make(
+  "lend",
+  {
+    store: Flag.String("store").pipe(Flag.withDescription("The pool's login store (the folder holding .slots/anthropic)")),
+    out: Flag.String("out").pipe(Flag.withDescription("The run's out folder: every copy stays under it")),
+    minutes: Flag.Int("minutes").pipe(Flag.withDescription("The lease: it must end before the token's refresh window opens")),
+  },
+  Effect.fn("textEval.cli.lend")(function* (flags) {
+    const label = yield* Config.Redacted(LOGIN_ENV)
+    const now = yield* Clock.currentTimeMillis
+    const lent = yield* lend(flags.store, Redacted.value(label), flags.out, flags.minutes, now)
+    const iso = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms))
+    yield* Console.log(`lent 1 login to the out folder; the token expires ${iso(lent.expires)}, the lease ends ${iso(lent.until)}`)
+  }),
+).pipe(Command.withDescription(`Lend one Claude login's access token (never its refresh token) to the run's out folder; the label is read from ${LOGIN_ENV}`))
+
+const returnCommand = Command.make(
+  "return",
+  { out: Flag.String("out").pipe(Flag.withDescription("The run's out folder")) },
+  Effect.fn("textEval.cli.return")(function* (flags) {
+    const done = yield* giveBack(flags.out)
+    yield* Console.log(`${Match.value(done.lent).pipe(Match.when(true, () => "returned the lent login"), Match.orElse(() => "nothing lent"))}: ${done.removed} files removed, ${done.left} files under the out folder hold the token`)
+  }),
+).pipe(Command.withDescription("Remove every lent credential under the out folder and prove it by a scan"))
+
+const textEval = Command.make("text-eval").pipe(Command.withDescription("The text ablation runner"), Command.withSubcommands([run, audit, blind, report, lendCommand, returnCommand]))
 
 const main = Command.run(textEval, { version: "1.0.0" }).pipe(Effect.tapError((error) => Console.error(messageOf(error))))
 

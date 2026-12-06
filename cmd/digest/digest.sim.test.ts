@@ -19,7 +19,7 @@ const WORK = "/scratch/project"
 const T = Date.parse("2026-11-20T12:00:00Z")
 const LINE = encodeLine(DigestEvent.cases.Check.make({ v: VERSION, t: T, root: "r", ok: true, text: "the accept check passed" }))
 const SET =
-  'verify: call queue {"set":[{"id":"pool","text":"Sidebar pool worker","state":"running"},{"id":"panes","text":"Close old Claude panes","state":"needs-you"}]}'
+  'verify: call queue {"set":[{"id":"pool","text":"Sidebar pool worker","state":"running"},{"id":"panes","text":"Close old Claude panes","state":"needs-you","ask":"q1"}]}'
 
 /** The memory log's lines, now. */
 const linesOf = (memory: MemoryDigest.MemoryLines) => Ref.getUnsafe(memory.lines)
@@ -48,7 +48,9 @@ describe("the digest on the world", () => {
       const world = World.make({ seed, script: worldScript })
       yield* world.load(Plugins.digest(memory), { directory: WORK })
       yield* world.load(Plugins.queue(), { directory: WORK })
+      yield* world.load(Plugins.questions, { directory: WORK })
       const root = yield* world.session(WORK, { title: "Queue root" })
+      yield* world.tool(root, "ask_user_async", { questions: [{ question: "Close the old Claude panes?", assume: "leave them" }] })
       yield* world.prompt(root, SET)
       yield* world.until(() => Read.idle(world, root) && linesOf(memory).length >= 2, 60_000)
       const items = linesOf(memory).flatMap((line) => Option.toArray(Option.filter(decodeLine(line), (event) => event._tag === "Item")))
