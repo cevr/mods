@@ -7,9 +7,9 @@
 // flight, `timeoutMs` in all; the waiting clock runs while one or more are,
 // `waitMs` in all. When either is spent the host decides a cut in one step:
 // the calls not replied at that moment are the cut's, and no reply goes to the
-// worker after it. A call that answered `Unfinished` (work still running) for
-// a cell that did not ask to start it is a cut too, once no other awaited call
-// is in flight. The worker is asked to answer the cut with what the cell bound
+// worker after it. A call that answered `Unfinished` (work still running past
+// its hold) is replied `running` with its handle, and the cell goes on: it is
+// never a cut. The worker is asked to answer the cut with what the cell bound
 // and its bindings as stored; it is retired after. A worker that does not
 // answer within `graceMs` (it is computing) is killed, and with it every
 // binding since the last snapshot. An automation's cell is never cut: no
@@ -212,6 +212,16 @@ const valueOf = (answer: Answer): Json => {
 /** The handle's end, or `fallback` when the worker has not ended: the error a lost cut fails with. */
 const endedOr = (handle: Handle, fallback: string) => Option.getOrElse(handle.ended, () => new WorkerLost({ message: fallback }))
 
+/** The id a call of the cell takes as a handle: kept at its hold, or kept by a cut. */
+const handleIdOf = (running: Running, record: CallRecord) => `h_${running.token.replaceAll("-", "").slice(0, 12)}${record.call}`
+
+/** The calls the cell awaited that it left running past their holds, each by its handle, when it left any; one it asked the handle of is its own to name. */
+const keptOf = (running: Running) => {
+  const kept = running.calls.filter((record) => record.state === "started" && !record.explicit).map((record) => ({ name: record.name, handle: record.handle }))
+  if (kept.length === 0) return {}
+  return { kept }
+}
+
 /** The cut journal's `handle`, when the call has one. */
 const handleField = (record: CallRecord) => Option.match(Option.liftPredicate(record.handle, (each) => each !== ""), { onNone: () => ({}), onSome: (handle) => ({ handle }) })
 
@@ -224,13 +234,18 @@ const journalOf = (record: CallRecord, kept: boolean): CallState => {
 }
 
 /** A reply frame for an answered call: its value, or the reason it cannot be one. */
-const replyOf = (call: string, name: string, exit: Exit.Exit<Answer, CallFailed>): Request => {
+const replyOf = (call: string, name: string, exit: Exit.Exit<Answer, CallFailed>, automation: boolean): Request => {
   if (Exit.isFailure(exit)) {
     const message = Option.match(Exit.findErrorOption(exit), { onNone: () => `tools.${name} failed`, onSome: (failed) => failed.message })
     return { type: "reply", call, ok: false, message }
   }
   const value = valueOf(exit.value)
-  const answer: Request = { type: "reply", call, ok: true, value }
+  // Work still running past its hold: its handle, for the cell to read it later or stop it. An automation reads the value alone.
+  const running = Option.filter(Option.liftPredicate(exit.value, Unfinished.is), () => !automation)
+  const answer: Request = Option.match(running, {
+    onNone: () => ({ type: "reply", call, ok: true, value }),
+    onSome: (unfinished) => ({ type: "reply", call, ok: true, value, running: unfinished.handle }),
+  })
   const encoded = encodeFrame(answer)
   if (encoded._tag === "Oversized") return { type: "reply", call, ok: false, message: oversized(encoded.size) }
   const size = encoded.bytes.byteLength
@@ -396,16 +411,13 @@ export const layer = (config: Config) =>
       /** Whether a call the cell made bounded by its own budget (`How.bounded`) still runs. */
       const boundedRunning = (running: Running) => running.calls.some((record) => record.state === "running" && record.bounded)
 
-      /** Whether every call the cell awaits has answered: a cell that started work it did not ask for ends then. */
-      const awaitedAnswered = (running: Running) => !running.calls.some((record) => record.state === "running" && !record.explicit)
-
-      /** A call answered: its reply goes to the worker, or, for work still running the cell did not ask to start, the cell ends. */
+      /** A call answered: its reply goes to the worker; work still running past its hold is replied `running`, its handle named, and the cell goes on. */
       const answered = (handle: Handle, running: Running, record: CallRecord, exit: Exit.Exit<Answer, CallFailed>) =>
         Effect.gen(function* () {
           if (record.state !== "running") return
           // After the cut its answer is its handle's alone.
           if (!undecided(handle, running)) return
-          const started = Exit.isSuccess(exit) && Unfinished.is(exit.value) && !record.explicit && running.cell.automation !== true
+          const started = Exit.isSuccess(exit) && Unfinished.is(exit.value) && running.cell.automation !== true
           if (started) {
             record.state = "started"
             record.handle = exit.value.handle
@@ -414,14 +426,10 @@ export const layer = (config: Config) =>
             record.value = valueOf(exit.value)
           } else record.state = "failed"
           if (--running.inflight === 0) yield* stopWaiting(running)
-          if (!started) yield* send(handle, replyOf(record.call, record.name, exit))
+          yield* send(handle, replyOf(record.call, record.name, exit, running.cell.automation === true))
           // The clock waiting at the wait's end for the bounded calls decides once the last of them is in.
           if (!boundedRunning(running)) for (const waiting of Option.toArray(running.boundedAnswered)) Deferred.doneUnsafe(waiting, Effect.void)
           if (running.inflight === 0 && !running.decided) yield* resume(handle)
-          // After the answers already on their way are in: a sibling answering unfinished in the same moment is in this cut.
-          if (!started) return
-          yield* Effect.yieldNow
-          if (awaitedAnswered(running)) yield* decide(handle, running, "started")
         })
 
       /**
@@ -462,6 +470,7 @@ export const layer = (config: Config) =>
         Effect.gen(function* () {
           const how = {
             explicit: record.explicit,
+            handle: handleIdOf(running, record),
             remainingMs: remaining(running, record.at),
             report: (line: string) => Effect.sync(() => void (record.last = Effect.succeed(Option.some(line)))),
             follow: (read: Effect.Effect<Option.Option<string>>) => Effect.sync(() => void (record.last = read)),
@@ -499,7 +508,7 @@ export const layer = (config: Config) =>
           const state = journalOf(record, kept)
           if (record.state === "running" && kept) {
             // Unique as the cell's token is, and the call's id within the cell.
-            const handleId = `h_${running.token.replaceAll("-", "").slice(0, 12)}${record.call}`
+            const handleId = handleIdOf(running, record)
             record.handle = handleId
             const fiber = record.fiber
             detached.push({
@@ -769,7 +778,7 @@ export const layer = (config: Config) =>
             if (ending._tag === "cut") return yield* cutCell(handle, running, ending.reason)
             // A cell ends once its result frame and its output marker are both in: they come on separate pipes.
             yield* Deferred.await(running.outputDone)
-            return { ...ending.evaluation, output: running.output.read() } satisfies CellResult
+            return { ...ending.evaluation, output: running.output.read(), ...keptOf(running) } satisfies CellResult
           }),
           spent,
         ).pipe(

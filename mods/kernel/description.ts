@@ -2,6 +2,7 @@
 // The words are the model's contract: they change only on purpose.
 import { Schema } from "effect"
 import { toolInput } from "@dotfiles/decider/tool-input"
+import { HOLD_MS } from "./hold.ts"
 import { MAX_DISPLAY_CHARS, MAX_PENDING_CALLS } from "./limits.ts"
 import { catalog, IMAGE_NOTE, type Reached } from "./tools.ts"
 
@@ -35,7 +36,10 @@ const PARALLEL = `Calls you start without awaiting run at the same time: start e
 const [status, log] = await Promise.all([tools.shell({ command: "git status --short" }), tools.shell({ command: "git log -5 --oneline" })])
 const files = await tools.map(["a.ts", "b.ts"], (path) => tools.read({ path }))`
 
-const DIRECT_TOOLS = `Calling tools: \`await tools.<id>(input)\` runs any other tool this session offers, with the same input it takes as a direct call, and resolves to its result (its output, or its text). Permissions apply as for a direct call. \`tools.list()\` returns the ids and descriptions. ${DOCS} A failed tool call throws; catch it to continue.
+/** What an await of a call still running at its hold gives: the one sentence on the call handle. */
+const HELD = `A call still running after ${HOLD_MS / 1000} s throws StillRunning and runs on as its \`.handle\` (wait, refresh, stop), whose end wakes this session; \`tools.<id>(input).handle\` is that handle at once.`
+
+const DIRECT_TOOLS = `Calling tools: \`await tools.<id>(input)\` runs any other tool this session offers, with the same input it takes as a direct call, and resolves to its result (its output, or its text). Permissions apply as for a direct call. \`tools.list()\` returns the ids and descriptions. ${DOCS} A failed tool call throws; catch it to continue. ${HELD}
 
 ${PARALLEL}`
 
@@ -45,7 +49,7 @@ const runtimeOpening = (direct: boolean) =>
     ? "Calling tools: the kernel is your main tool. The few tools offered beside it you call directly; a cell reaches them on `tools` too, and they are not listed below. Every other tool"
     : "Calling tools: the kernel is your only tool. Every other tool"
 
-const runtimeTools = (direct: boolean) => `${runtimeOpening(direct)} is a function on \`tools\`, listed below with its input and the first sentence of its description: \`await tools.<name>(input)\` runs it and resolves to its result (its output, or its text). ${DOCS} Read files, edit, run commands and start subagents from here. Permissions apply and a refused or failed call throws; catch it to continue. A tool that joins or leaves later is announced in a message; this list stays as it is. Print only what you need to read.
+const runtimeTools = (direct: boolean) => `${runtimeOpening(direct)} is a function on \`tools\`, listed below with its input and the first sentence of its description: \`await tools.<name>(input)\` runs it and resolves to its result (its output, or its text). ${DOCS} Read files, edit, run commands and start subagents from here. Permissions apply and a refused or failed call throws; catch it to continue. ${HELD} A tool that joins or leaves later is announced in a message; this list stays as it is. Print only what you need to read.
 
 ${PARALLEL}`
 

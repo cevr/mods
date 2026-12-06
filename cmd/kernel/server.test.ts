@@ -12,7 +12,7 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Tool } from "@opencode/plugin/effect"
-import { Array as Arr, Cause, Deferred, Effect, Exit, Fiber, Layer, Option, Queue, Schema, Scope, Stream } from "effect"
+import { Array as Arr, Cause, Clock, Deferred, Effect, Exit, Fiber, Layer, Option, Queue, Schema, Scope, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import type { Json } from "@dotfiles/opencode-kernel/frame"
 import { STATUS } from "@dotfiles/opencode-kernel/status"
@@ -73,6 +73,8 @@ interface World {
   readonly tools?: ReadonlyArray<Listed>
   /** The host knows no session, so none can be read. */
   readonly noSessions?: boolean
+  /** ses_1's parent: ses_1 is a subagent's session, whose cell is held to its whole wait (hold.ts). */
+  readonly parentID?: string
   /** The wakes' handle registry (HANDLES), stood in; without it no RPC answers. */
   readonly registry?: Registry
   /** The cache mod's clock of ses_1's newest request (its CACHE_LEDGER `clock`), stood in; without it none is known. */
@@ -193,7 +195,7 @@ const start = (options: Record<string, unknown> = {}, world: World = {}, stored:
       Layer.mergeAll(
         ProcessWorkers.layer({ timeoutMs: decoded.timeoutMs, waitMs: decoded.waitMs, askMs: decoded.askMs, atBound: decoded.atBound }),
         snapshots,
-        MemorySessions.layer({ sessions: world.noSessions ? {} : { ses_1: { directory: work } }, agents: {} }),
+        MemorySessions.layer({ sessions: world.noSessions ? {} : { ses_1: { directory: work, ...Option.match(Option.fromUndefinedOr(world.parentID), { onNone: () => ({}), onSome: (parentID) => ({ parentID }) }) } }, agents: {} }),
         FileStoreFiles.layer,
         // The cells' times in a store of their own; cmd/kernel/cell-time.sim.test.ts checks them and their notice.
         OpenCodeCellTimes.layer({
@@ -568,20 +570,21 @@ describe("as the runtime", () => {
       }),
     ))
 
-  test("counterexample 35: an automation's cell is never cut, it has no session to wake; a session's cell is cut at the waiting bound", () =>
+  test("counterexample 35: an automation's cell is never cut, it has no session to wake; a session's cell is given back at the hold", () =>
     scenario(
       Effect.gen(function* () {
         const runtime: Runtime = {
           tools: [{ name: "slow", description: "Takes 400 ms", input: {} }],
           call: () => Effect.sleep("400 millis").pipe(Effect.as({ output: "done" })),
         }
-        const { call } = yield* start({ waitMs: 100, atBound: "interrupt" })
+        const { call, fail } = yield* start({ waitMs: 100, atBound: "interrupt" })
         expect(yield* call("await tools.slow({})", { runtime, automation: true })).toBe("done")
-        const cut = yield* call("const before = 1; await tools.slow({}); 'never shown'", { runtime })
-        expect(cut).toContain("[cut: its calls waited the kernel's waiting bound; the code after it did not run.")
-        expect(cut).toContain("[stopped at the bound; each may have run, and nothing will wake for it: slow]")
-        expect(cut).not.toContain("never shown")
-        // The bindings the cut kept are stored: the next call, in a new worker, reads them.
+        // A session's call is given back at its hold, here the cell's whole wait; with no registry to keep it, it is stopped.
+        const stopped = yield* fail("const before = 1; await tools.slow({}); 'never shown'", { runtime })
+        expect(stopped).toContain("tools.slow was stopped at its hold (100 ms): no handle registry could keep it, so it may have run, and nothing will wake for it")
+        expect(stopped).not.toContain("never shown")
+        expect(stopped).not.toContain("[cut:")
+        // The kernel was kept: the cell's bindings are there for the next call.
         expect(yield* call("before", { runtime })).toBe("1")
       }),
     ), hangGuard("process-fixture"))
@@ -607,14 +610,15 @@ describe("as the runtime", () => {
         /** The handle the cut answer names for `tool`. */
         const handleIn = (answer: string, tool: string) =>
           Option.flatMap(Option.fromNullishOr(new RegExp(`${tool} → (h_\\w+)`).exec(answer)), (match) => Option.fromUndefinedOr(match[1]))
-        const { call } = yield* start({ waitMs: 300 }, { registry })
-        const cut = yield* call("await tools.webfetch({ url: 'x' }); 'never shown'", { runtime })
+        const { call, fail } = yield* start({ waitMs: 300 }, { registry })
+        // Awaited past its hold, the call throws StillRunning, and the answer names its handle.
+        const cut = yield* fail("await tools.webfetch({ url: 'x' }); 'never shown'", { runtime })
         expect(cut).toMatch(/\[still running, each a handle whose end wakes this session: webfetch → h_\w+\]/)
         const fetched = Option.getOrElse(handleIn(cut, "webfetch"), () => "")
         expect(registry.readings.get(fetched)).toEqual({ state: "open" })
         // The page arrives; the next cell waits until its handle is settled with the call's own value.
         expect(yield* call(`await tools.release({}); JSON.stringify(await tools.handles.wait({ id: "${fetched}" }))`, { runtime })).toBe('{"state":"settled","disposition":"succeeded","value":"the page"}')
-        const hung = Option.getOrElse(handleIn(yield* call("await tools.hang({})", { runtime }), "hang"), () => "")
+        const hung = Option.getOrElse(handleIn(yield* fail("await tools.hang({})", { runtime }), "hang"), () => "")
         expect(yield* call(`JSON.stringify(await tools.handles.cancel({ id: "${hung}" }))`, { runtime })).toBe('{"cancelled":true}')
         expect(yield* call(`JSON.stringify(await tools.handles.get({ id: "${hung}" }))`, { runtime })).toBe('{"state":"cancelled"}')
         expect(stopped).toBe(1)
@@ -629,15 +633,15 @@ describe("as the runtime", () => {
           call: () => Effect.never,
         }
         const kept = yield* start({ waitMs: 100 }, { registry: yield* standInRegistry })
-        const answered = yield* kept.call("await tools.orchestrate({ action: 'land' })", { runtime }).pipe(Effect.timeoutOption("5 seconds"))
+        const answered = yield* kept.fail("await tools.orchestrate({ action: 'land' })", { runtime }).pipe(Effect.timeoutOption("5 seconds"))
         expect(Option.getOrElse(answered, () => "held")).toMatch(/\[still running, each a handle whose end wakes this session: orchestrate → h_\w+\]/)
         const alone = yield* start({ waitMs: 100 })
-        const stopped = yield* alone.call("await tools.orchestrate({ action: 'land' })", { runtime }).pipe(Effect.timeoutOption("5 seconds"))
-        expect(Option.getOrElse(stopped, () => "held")).toContain("[stopped at the bound; each may have run, and nothing will wake for it: orchestrate]")
+        const stopped = yield* alone.fail("await tools.orchestrate({ action: 'land' })", { runtime }).pipe(Effect.timeoutOption("5 seconds"))
+        expect(Option.getOrElse(stopped, () => "held")).toContain("tools.orchestrate was stopped at its hold (100 ms): no handle registry could keep it, so it may have run, and nothing will wake for it")
       }),
     ), hangGuard("process-fixture"))
 
-  test("law: a cell still waiting at 270 s of a five-minute cache answers with its calls' status, each kept running as a handle", () =>
+  test("law: a subagent's cell still waiting at 270 s of a five-minute cache answers with its calls' status, each kept running as a handle", () =>
     scenario(
       Effect.gen(function* () {
         const reached = yield* Deferred.make<void>()
@@ -645,7 +649,8 @@ describe("as the runtime", () => {
           tools: [{ name: "webfetch", description: "Fetch a page", input: {} }],
           call: () => Deferred.completeWith(reached, Effect.void).pipe(Effect.andThen(Effect.never)),
         }
-        const { call } = yield* start({ waitMs: 600_000 }, { registry: yield* standInRegistry, cache: { at: 0, ttlMs: 300_000 } })
+        // A subagent's call is held to its cell's whole wait, so the status comes first; a root's is never cut for it (law (a)).
+        const { call } = yield* start({ waitMs: 600_000 }, { registry: yield* standInRegistry, cache: { at: 0, ttlMs: 300_000 }, parentID: "ses_parent" })
         const answering = yield* Effect.forkChild(call("await tools.webfetch({ url: 'x' }); 'never shown'", { runtime }))
         yield* Deferred.await(reached)
         yield* TestClock.adjust(270_000)
@@ -666,7 +671,8 @@ describe("as the runtime", () => {
           execute: (_input, context) =>
             context.progress({ output: "compiling 1/40\ncompiling 12/40\n" }).pipe(Effect.andThen(Deferred.completeWith(reached, Effect.void)), Effect.andThen(Effect.never)),
         }
-        const { call } = yield* start({ waitMs: 600_000 }, { tools: [watch], registry: yield* standInRegistry, cache: { at: 0, ttlMs: 300_000 } })
+        // A subagent's call is held to its cell's whole wait, so its status comes first.
+        const { call } = yield* start({ waitMs: 600_000 }, { tools: [watch], registry: yield* standInRegistry, cache: { at: 0, ttlMs: 300_000 }, parentID: "ses_parent" })
         const answering = yield* Effect.forkChild(call("await tools.watch({}); 'never shown'"))
         yield* Deferred.await(reached)
         yield* TestClock.adjust(270_000)
@@ -703,8 +709,8 @@ describe("as the runtime", () => {
     scenario(
       Effect.gen(function* () {
         const runtime: Runtime = { tools: [{ name: "hang", description: "Never answers", input: {} }], call: () => Effect.never }
-        const { call } = yield* start({ waitMs: 300 }, { registry: yield* standInRegistry })
-        const id = Option.getOrElse(Option.map(Option.fromNullishOr(/hang → (h_\w+)/.exec(yield* call("await tools.hang({})", { runtime }))), (match) => String(match[1])), () => "")
+        const { call, fail } = yield* start({ waitMs: 300 }, { registry: yield* standInRegistry })
+        const id = Option.getOrElse(Option.map(Option.fromNullishOr(/hang → (h_\w+)/.exec(yield* fail("await tools.hang({})", { runtime }))), (match) => String(match[1])), () => "")
         const words = yield* call("tools.list().filter((tool) => tool.id.startsWith('handles.')).map((tool) => tool.description).join('\\n')", { runtime })
         const letter = Handles.letterOf([{ id, kind: "call", disposition: "succeeded", at: 0, value: "x".repeat(Handles.VALUE_CHARS + 1) }]).text
         const forms = [...new Set([...`${words}\n${letter}`.matchAll(/tools\.handles\.\w+\([^)]*\)/g)].map((match) => match[0]))]
@@ -925,6 +931,13 @@ describe("a session's frozen description", () => {
 const HOLD_CAP_MS = 10_000
 /** Cells' waiting budgets on both sides of the hold: its edges, the scenarios' 4 s, the shipped 120 s, and some drawn from a fixed seed. */
 const WAITS = [1, 4_000, HOLD_CAP_MS - 1, HOLD_CAP_MS, HOLD_CAP_MS + 1, 120_000, ...Arr.makeBy(6, (index) => 200 + ((index + 1) * 7_919 * 104_729) % 60_000)]
+/** What a root calls from a cell, by name: each is held to the hold whatever it is (an MCP tool included). */
+const ROOT_TOOLS = ["webfetch", "websearch", "read", "grep", "glob", "browse_open", "subagents", "job", "monitor", "message", "ask_user_async", "work", "rift", "pr", "image", "orchestrate", "linear_list_issues"]
+/** The answer when the kernel did not give the cell back in real time after the world's clock passed the hold. */
+const HELD = "held past the hold"
+/** `answering`, or `HELD` when it has not answered 4 s of real time from now (the test clock stands still meanwhile). */
+const withinRealTime = (answering: Fiber.Fiber<string, unknown>) =>
+  Fiber.join(answering).pipe(Effect.timeoutOption(4_000), Effect.map(Option.getOrElse(() => HELD)), Effect.provideService(Clock.Clock, Clock.Clock.defaultValue()))
 
 describe("a root's cell and its tool calls (kernel-never-stalls)", () => {
   test("law K1: a root's foreground shell, and a wait on one, never ask the shell tool for longer than the hold; a background start and an automation's command pass as written", () =>
@@ -996,6 +1009,44 @@ describe("a root's cell and its tool calls (kernel-never-stalls)", () => {
           expect({ waitMs, answer: yield* Fiber.join(answering) }).toEqual({ waitMs, answer: "after running" })
           expect(yield* call("keep()", { runtime })).toBe("closure kept")
         }
+      }).pipe(Effect.provide(TestClock.layer())),
+    ), hangGuard("process-fixture"))
+
+  test("law K2: for every tool a root calls, an await of a call that never answers gives the cell back within the hold with its live handle, uncut, and the kernel is kept", () =>
+    scenario(
+      Effect.gen(function* () {
+        const reached = yield* Deferred.make<true>()
+        let started = 0
+        const runtime: Runtime = {
+          tools: ROOT_TOOLS.map((name) => ({ name, description: `${name}: never answers`, input: {} })),
+          call: () =>
+            Effect.suspend(() => {
+              started += 1
+              if (started === ROOT_TOOLS.length) return Deferred.succeed(reached, true)
+              return Effect.void
+            }).pipe(Effect.andThen(Effect.never)),
+        }
+        const { call } = yield* start({}, { registry: yield* standInRegistry })
+        yield* call("const keep = () => 'closure kept'", { runtime })
+        const code = [
+          `const names = [${ROOT_TOOLS.map((name) => `'${name}'`).join(", ")}]`,
+          "const settled = await Promise.allSettled(names.map((name) => tools[name]({})))",
+          "settled.map((each, index) => each.status === 'fulfilled' ? names[index] + ' answered' : [each.reason?.name, each.reason?.handle?.tool, each.reason?.handle?.state, /^h_/.test(String(each.reason?.handle?.id)), typeof each.reason?.handle?.wait, typeof each.reason?.handle?.stop].join(' ')).join('\\n')",
+        ].join("; ")
+        const answering = yield* Effect.forkChild(call(code, { runtime }))
+        yield* Deferred.await(reached)
+        yield* TestClock.adjust(HOLD_CAP_MS)
+        const answer = yield* withinRealTime(answering)
+        expect(answer).not.toBe(HELD)
+        expect(answer).not.toContain("[cut:")
+        for (const name of ROOT_TOOLS) expect(answer).toContain(`StillRunning ${name} running true function function`)
+        // Each is named in the answer whether or not the cell caught it, as a cut's calls are.
+        for (const name of ROOT_TOOLS) expect(answer).toMatch(new RegExp(`${name} → h_\\w+`))
+        // The kernel was not retired: a closure a snapshot cannot store is still there.
+        expect(yield* call("keep()", { runtime })).toBe("closure kept")
+        // The handle is the caller's choice: a call the cell does not await holds it for no time at all.
+        const chosen = yield* withinRealTime(yield* Effect.forkChild(call("const fetching = await tools.webfetch({}).handle; [fetching.state, typeof fetching.refresh].join(' ')", { runtime })))
+        expect(chosen).toBe("running function")
       }).pipe(Effect.provide(TestClock.layer())),
     ), hangGuard("process-fixture"))
 })

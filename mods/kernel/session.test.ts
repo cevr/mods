@@ -73,7 +73,7 @@ describe("a call", () => {
       Story.then(cell({ attached: ["/w/a.png", "/w/b.jpg"] })),
       Story.view(CellAnswer, {
         notes: [],
-        outcome: { _tag: "Ran", ok: true, output: "", display: "", attached: ["/w/a.png", "/w/b.jpg"], cut: Option.none() },
+        outcome: { _tag: "Ran", ok: true, output: "", display: "", attached: ["/w/a.png", "/w/b.jpg"], cut: Option.none(), kept: [] },
       }),
     ))
 

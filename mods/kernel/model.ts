@@ -5,14 +5,14 @@
 // recorded, with the images its cell attached read through Files. The
 // aggregate is the one decision entry point, so the stories run exactly what
 // these do. The plugin calls these and nothing else.
-import { Array as Arr, Cause, Clock, Context, Effect, Exit, Fiber, FiberMap, Layer, Option, Predicate, Schema, Semaphore, Stream, SynchronizedRef } from "effect"
+import { Array as Arr, Cause, Clock, Context, Effect, Exit, Fiber, FiberMap, Layer, Option, Predicate, Random, Schema, Semaphore, Stream, SynchronizedRef } from "effect"
 import { fold } from "@dotfiles/decider/decider"
 import { CellAnswer, read, type Answer } from "./answer.ts"
 import { imageOf, MAX_IMAGE_BYTES, replyOf, type Reply } from "./attachment.ts"
 import type { Json, SnapshotBinding } from "./frame.ts"
 import { answerOf, CellTime, CellTimed, CellTimeNoticed, NOTICE_DESCRIPTION, noticeDue, noticeText, type CellTimeState, type TimeAnswer } from "./cell-time.ts"
 import { type CutNote, KernelSession, LoseKernel, RecordCell, ResetKernel, StartKernel, StopKernel, type Command, type Event, KernelSessionId, type KernelSessionState, type StopReason } from "./session.ts"
-import { CacheClock, CallHandles, CellTimes, Children, Files, HANDLE_ACTIONS, Notices, Sessions, Snapshots, Toolbox, Wakes, Workers, settleOf, type CellTools, type Cut, type Detached, type HandleAction, type How, type SessionUnreadable } from "./service.ts"
+import { CacheClock, CallHandles, CellTimes, Children, Files, HANDLE_ACTIONS, Notices, Sessions, Snapshots, Toolbox, Wakes, Unfinished, Workers, settleOf, type Cell, type CellTools, type Cut, type Detached, type HandleAction, type How, type SessionUnreadable } from "./service.ts"
 import type { CutMark } from "./operations.ts"
 import { type CacheTime, type Running, STATUS_DESCRIPTION, statusDue, statusLines, warm } from "./status.ts"
 import { CallFailed } from "./tools.ts"
@@ -68,6 +68,15 @@ const heldShell = (id: string, role: Role, input: Json, how: Option.Option<How>,
         ),
     },
   )
+
+/** The tools whose answer is already a live handle with its own deliverer: held by their own time inputs, never as a `call` handle (one thing, one wake). */
+const OWN = new Set([SHELL, "subagent"])
+
+/** A call's hold: none when the cell asked for its handle, else its role's. */
+const holdFor = (how: How, hold: number) => {
+  if (how.explicit) return 0
+  return hold
+}
 
 /** Who a call's cell runs for: an automation's, else a root session's, else a subagent's. */
 const roleOf = (automation: boolean, root: boolean): Role => {
@@ -233,6 +242,10 @@ export const layer = (config: Config) =>
 
       /** Each kept call by its handle: its session, and the call itself, to stop it. */
       const kept = new Map<string, { readonly session: KernelSessionId; readonly call: Detached }>()
+      /** Each handle id the hold or a cut has taken: one of them records it, and the other leaves it be. */
+      const claimed = new Set<string>()
+      /** The plugin's scope: a call kept past its hold runs on in it, after the cell that made it. */
+      const callScope = yield* Effect.scope
       /** Each kept call's observer, in the plugin's scope: it tells the registry the call's end. */
       const observers = yield* FiberMap.make<string>()
 
@@ -337,6 +350,12 @@ export const layer = (config: Config) =>
           const handed: Array<{ readonly name: string; readonly handle: string }> = []
           const stopped = cut.interrupted.map((call) => ({ name: call.name }))
           for (const call of cut.detached) {
+            // Kept at its hold already, as this same handle: the hold's record is its.
+            if (claimed.has(call.handle)) {
+              handed.push({ name: call.name, handle: call.handle })
+              continue
+            }
+            claimed.add(call.handle)
             if (!(yield* handles.open(session, call.handle, call.name, { note: noteOf(call.input), startedAt: call.startedAt }))) {
               yield* call.interrupt
               stopped.push({ name: call.name })
@@ -381,8 +400,57 @@ export const layer = (config: Config) =>
           return note
         })
 
+      /**
+       * One call of a cell's tool held to its hold (hold.ts): its answer when it ends within it, else it runs on in the
+       * plugin's scope as a `call` handle the registry records, observed to its end (record, then observe: spec rule 3),
+       * and the cell is answered `Unfinished`, uncut. A call the cell asked the handle of (`explicit`) is held for no
+       * time at all. With no registry to record it, the call is stopped at the hold and may have run.
+       */
+      const heldCall = (session: KernelSessionId, id: string, input: Json, how: How, hold: number, tools: CellTools) =>
+        Effect.gen(function* () {
+          const startedAt = yield* Clock.currentTimeMillis
+          // Its newest line, as its tool reports it, kept for the handle's status beside the worker's own record of it.
+          let last: Effect.Effect<Option.Option<string>> = Effect.succeedNone
+          const told: How = {
+            ...how,
+            report: (line) =>
+              Effect.sync(() => void (last = Effect.succeed(Option.some(line)))).pipe(
+                Effect.andThen(Option.match(Option.fromUndefinedOr(how.report), { onNone: () => Effect.void, onSome: (report) => report(line) })),
+              ),
+            follow: (read) =>
+              Effect.sync(() => void (last = read)).pipe(
+                Effect.andThen(Option.match(Option.fromUndefinedOr(how.follow), { onNone: () => Effect.void, onSome: (follow) => follow(read) })),
+              ),
+          }
+          yield* Option.match(Option.fromUndefinedOr(how.bounded), { onNone: () => Effect.void, onSome: (bounded) => bounded })
+          const fiber = yield* tools.call(id, input, told).pipe(Effect.forkIn(callScope))
+          const ended = yield* Effect.yieldNow.pipe(
+            Effect.andThen(Fiber.await(fiber)),
+            Effect.timeoutOption(hold),
+            Effect.onInterrupt(() => Fiber.interrupt(fiber)),
+          )
+          if (Option.isSome(ended)) return yield* ended.value
+          const handle = yield* Option.match(Option.fromUndefinedOr(how.handle), { onNone: () => freshHandle, onSome: Effect.succeed })
+          // A cut kept it first, as this handle, and observes this answer: the call's own end is its, with no hold.
+          if (claimed.has(handle)) return yield* Fiber.join(fiber)
+          claimed.add(handle)
+          if (!(yield* handles.open(session, handle, id, { note: noteOf(input), startedAt }))) {
+            yield* Fiber.interrupt(fiber).pipe(Effect.forkIn(callScope))
+            return yield* new CallFailed({ message: `tools.${id} was stopped at its hold (${hold} ms): no handle registry could keep it, so it may have run, and nothing will wake for it` })
+          }
+          const call: Detached = { name: id, input, handle, startedAt, last: Effect.suspend(() => last), result: Fiber.join(fiber), interrupt: Fiber.interrupt(fiber).pipe(Effect.asVoid) }
+          kept.set(handle, { session, call })
+          yield* FiberMap.run(observers, handle, observe(handle, call, tools))
+          const now = yield* Clock.currentTimeMillis
+          return new Unfinished({ handle, value: { runtimeMs: now - startedAt } })
+        })
+
+      /** A handle's id for a call its worker named none for (a cell run by a stand-in). */
+      const freshHandle = Effect.map(Random.nextIntBetween(0, 0x7fff_ffff), (drawn) => `h_${drawn.toString(16).padStart(8, "0")}${++handlesMade}`)
+      let handlesMade = 0
+
       /** A cell's tools, and `tools.handles.get/list/cancel`, which read the session's handles at once. The shell is held to the role's hold. */
-      const withHandles = (session: KernelSessionId, role: Role, tools: CellTools): CellTools => {
+      const withHandles = (session: KernelSessionId, role: Role, tools: CellTools): Omit<CellTools, "call"> & { readonly call: Cell["call"] } => {
         const own = new Set(tools.listing.map((tool) => tool.id))
         // A tool of the agent's own by the same name stays its own.
         const added = CELL_HANDLE_ACTIONS.filter((action) => !own.has(`handles.${action}`))
@@ -393,7 +461,17 @@ export const layer = (config: Config) =>
             Option.match(
               Arr.findFirst(added, (action) => `handles.${action}` === id),
               {
-                onNone: () => heldShell(id, role, input, Option.fromUndefinedOr(how), (held) => tools.call(id, held, how)),
+                onNone: () =>
+                  Option.match(
+                    Option.flatMap(
+                      Option.filter(Option.fromUndefinedOr(how), () => !OWN.has(id)),
+                      (told) => Option.map(holdOf(role, told.remainingMs), (hold) => ({ told, hold: holdFor(told, hold) })),
+                    ),
+                    {
+                      onNone: () => heldShell(id, role, input, Option.fromUndefinedOr(how), (held) => tools.call(id, held, how)),
+                      onSome: ({ told, hold }) => heldCall(session, id, input, told, hold, tools),
+                    },
+                  ),
                 onSome: (action) => {
                   if (action === "wait") return wait(session, askOf(input), Option.fromUndefinedOr(how))
                   return handles.read(session, action, askOf(input))
@@ -489,6 +567,7 @@ export const layer = (config: Config) =>
                 display: result.display,
                 bindings: result.bindings,
                 attached: result.attached,
+                ...Option.match(Option.fromUndefinedOr(result.kept), { onNone: () => ({}), onSome: (kept) => ({ kept }) }),
               }
               // A cut retired the worker: its calls in flight become handles (or were stopped), its bindings are stored.
               if (Predicate.isNotUndefined(result.cut)) {

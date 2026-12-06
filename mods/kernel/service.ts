@@ -50,6 +50,8 @@ export interface How {
    * cell's bound waits for its answer, for at most the grace, so the two never race.
    */
   readonly bounded?: Effect.Effect<void>
+  /** The id the call takes as a `call` handle when it is still running at its hold (hold.ts). */
+  readonly handle?: string
 }
 
 /** One cell to run: its source, the tools it may call, and how a call runs. */
@@ -110,6 +112,8 @@ export interface CellResult extends Evaluation {
   readonly output: string
   readonly cut?: Cut
   readonly snapshot?: Snapshot
+  /** The calls it left running past their holds, each kept as a handle whose end wakes the session. */
+  readonly kept?: ReadonlyArray<{ readonly name: string; readonly handle: string }>
 }
 
 /**

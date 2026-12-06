@@ -103,6 +103,8 @@ export const RecordCell = Schema.TaggedStruct("RecordCell", {
   attached: Schema.optional(Schema.Array(Schema.String)),
   omitted: Schema.optional(Schema.Array(Omission)),
   cut: Schema.optional(CutNote),
+  /** The calls it left running past their holds, each a handle whose end wakes the session. */
+  kept: Schema.optional(Schema.Array(NamedHandle)),
 })
 export interface RecordCell extends Schema.Schema.Type<typeof RecordCell> {}
 
@@ -120,6 +122,8 @@ export const CellRan = Schema.TaggedStruct("CellRan", {
   stored: Schema.Boolean,
   attached: Schema.optional(Schema.Array(Schema.String)),
   cut: Schema.optional(CutNote),
+  /** The calls it left running past their holds, each a handle whose end wakes the session. */
+  kept: Schema.optional(Schema.Array(NamedHandle)),
 })
 export interface CellRan extends Schema.Schema.Type<typeof CellRan> {}
 
@@ -196,6 +200,7 @@ export const KernelSession: Decider<KernelSessionState, Command, Event> = {
             stored: command.omitted !== undefined,
             ...(command.attached !== undefined && command.attached.length > 0 ? { attached: command.attached } : {}),
             ...Option.match(Option.fromUndefinedOr(command.cut), { onNone: () => ({}), onSome: (cut) => ({ cut }) }),
+            ...Option.match(Option.fromUndefinedOr(command.kept), { onNone: () => ({}), onSome: (kept) => ({ kept }) }),
           }),
         ])
       case "LoseKernel":
