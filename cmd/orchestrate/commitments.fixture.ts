@@ -19,4 +19,4 @@ export const sectionIn = (text: string): ReadonlyArray<string> => {
   return lines.slice(Math.max(0, lines.findIndex((line) => line.startsWith("Commitments:"))))
 }
 
-export const three = { action: "add", source_kind: "owner-answer", source_ref: "ses_owner:q1", parts: ["p1", "p2", "p3"].map((id) => ({ id, title: `part ${id}` })) }
+export const three = { action: "add", source_kind: "owner-ask", source_ref: "chat", parts: ["p1", "p2", "p3"].map((id) => ({ id, title: `part ${id}` })) }
