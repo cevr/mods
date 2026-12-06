@@ -53,6 +53,7 @@ import * as Fanout from "./fanout.ts"
 import { declarationsOf, decodeDeclaration, makeDeclarations, type Declared } from "./declarations.ts"
 import { searcher, type Searcher } from "../summary.ts"
 import { handleOf, listShells, runShell } from "./shell-handle.ts"
+import { handlesOf } from "./handles.ts"
 import { HeldReply, liveCall, runtimeOf, settledCall, valueOf, type CallHandle, type CallHandles } from "./call-handle.ts"
 import { listSubagents, runSubagent, subagentHandleOf } from "./subagent-handle.ts"
 
@@ -287,10 +288,11 @@ const makeTools = (
     handle: (sessionID: Json) => subagentHandleOf(jsonInput(sessionID), callTool),
     list: () => listSubagents(callTool),
   }
-  // The functions a tool's path holds beside the tool itself, while the tool is offered.
+  // The functions a tool's path holds beside the tool itself, while the tool (or a tool under its path) is offered.
   const namespaces = new Map<string, typeof shellNamespace>([
     ["shell", shellNamespace],
     ["subagent", subagentNamespace],
+    ["handles", handlesOf({ handles: callHandles, shell: callShell, tool: callTool, offered: (id) => ids().includes(id) })],
   ])
   const ids = () => listing().map((tool) => tool.id)
   const nodes = new Map<string, ToolNode>()
@@ -399,7 +401,7 @@ const makeTools = (
       get: (target, key, receiver) => {
         if (path === "" && typeof key === "string" && ROOT.has(key)) return root[key as keyof typeof root]
         const namespace = namespaces.get(path) || {}
-        if (typeof key === "string" && Object.hasOwn(namespace, key) && ids().includes(path)) return namespace[key]
+        if (typeof key === "string" && Object.hasOwn(namespace, key) && isPrefix(path)) return namespace[key]
         if (!isPathKey(path, key)) return Reflect.get(target, key, receiver)
         if (isPrefix(join(path, key))) return node(join(path, key))
         throw unknown(join(path, key))

@@ -4,6 +4,7 @@
 import { describe, expect, test } from "bun:test"
 import type { Json } from "../frame.ts"
 import { makeShellHandle, MAX_HANDLE_OUTPUT_CHARS, type ShellHandleData } from "./shell-handle.ts"
+import { handleLaws } from "./handle-laws.ts"
 
 const exited = (output: string, next: number, truncated = false): ShellHandleData => ({
   id: "sh_1",
@@ -46,3 +47,13 @@ describe("a shell handle's output", () => {
     expect([handle.output.length, handle.output === big, handle.truncated]).toEqual([MAX_HANDLE_OUTPUT_CHARS, true, true])
   })
 })
+
+handleLaws("shell", () => {
+  const inputs: Array<unknown> = []
+  const answer = scripted(exited("", 0), exited("", 0))
+  const handle = makeShellHandle({ id: "sh_1", state: "running", runtimeMs: 0, output: "", next: 0, truncated: false }, (input) => {
+    inputs.push(input)
+    return answer()
+  })
+  return { handle, asked: () => inputs.length }
+}, true)

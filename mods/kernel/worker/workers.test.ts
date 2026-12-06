@@ -359,6 +359,41 @@ describe("a call that ignores interruption (kernel-never-stalls row 5)", () => {
       ), hangGuard("process-fixture"))
 })
 
+describe("one shape across kinds (kernel-never-stalls row 6)", () => {
+  /** A host's `action` field, or "" for an input that names none. */
+  const actionOf = (input: Json) => {
+    if (Predicate.isObject(input) && Predicate.hasProperty(input, "action")) return String(input.action)
+    return ""
+  }
+  /** A host with one handle of each kind: a call the registry keeps, a shell and a subagent, each running. */
+  const host: Cell["call"] = (name, input) =>
+    Effect.sync((): Json => {
+      if (name === "handles.list") return { handles: [{ id: "h_1", kind: "call", state: "Open", tool: "webfetch", startedAt: 1 }] }
+      if (name === "handles.get") return { state: "open", kind: "call" }
+      if (name === "shell" && actionOf(input) === "list")
+        return { shells: [{ id: "sh_1", state: "running", runtimeMs: 5, size: 0, description: "Make", command: "make", started: 1, background: true }] }
+      if (name === "shell") return { id: "sh_1", state: "running", runtimeMs: 5, output: "", next: 0, truncated: false }
+      return { subagents: [{ sessionID: "ses_c", description: "probe", agent: "worker", state: "running", message: "", note: "" }] }
+    })
+  const offered = ["shell", "subagents", "handles.list", "handles.get", "handles.cancel", "handles.wait"].map((id) => ({ id, description: id }))
+  const read = "JSON.stringify(handles.map((h) => [h.id, h.state, typeof h.refresh, typeof h.stop, Object.keys(h).includes('stop')]))"
+  const each = (id: string) => [id, "running", "function", "function", false]
+  const parsed = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown))
+
+  test("tools.handles.list() gives a live handle of every kind, and tools.handles.handle(id) builds each again", () =>
+    scenario(
+      Effect.gen(function* () {
+        const workers = yield* started()
+        const run = (source: string) => workers.evaluate(first, cell(source, offered, host))
+        const listed = yield* run(`const handles = await tools.handles.list(); ${read}`)
+        expect(parsed(listed.display)).toEqual([each("h_1"), each("sh_1"), each("ses_c")])
+        const rebuilt = yield* run(`const handles = []; for (const id of ["h_1", "sh_1", "ses_c"]) handles.push(await tools.handles.handle(id)); ${read}`)
+        expect(parsed(rebuilt.display)).toEqual([each("h_1"), each("sh_1"), each("ses_c")])
+        expect((yield* run('await tools.handles.handle("h_nope")')).display).toBe("TypeError: tools.handles.handle: no handle h_nope in this session; tools.handles.list() lists them")
+      }),
+    ), hangGuard("process-fixture"))
+})
+
 describe("calls in parallel", () => {
   test("a call past the in-flight limit waits for a free slot: Promise.all over 100 calls resolves, 32 in flight and no more", () =>
     scenario(

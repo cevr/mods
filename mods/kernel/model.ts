@@ -43,7 +43,7 @@ export interface Config {
  */
 const HANDLE_WORDS: Record<CellHandleAction, string> = {
   get: "tools.handles.get(id) or tools.handles.get({ id }): a handle of this session at once: { state: \"open\" }, or { state: \"settled\", disposition, value }. Its end wakes this session.",
-  list: "tools.handles.list(): this session's handles, each { id, kind, state, tool }.",
+  list: "tools.handles.list(): this session's handles of every kind (its calls, shells and subagents), each a live one { id, state, … } with refresh(), stop() and, for a call or a shell, wait(ms); tools.handles.handle(id) builds one again from its id.",
   cancel: "tools.handles.cancel(id) or tools.handles.cancel({ id }): stops an open handle's work; no letter follows.",
   wait: "tools.handles.wait(id) or tools.handles.wait({ id, ms }): waits for a handle's end, at most `ms` (left out: no limit of its own) and never past the hold or this cell's bound, then reads it as get does.",
 }

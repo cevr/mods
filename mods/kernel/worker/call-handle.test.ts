@@ -6,6 +6,7 @@ import { it } from "effect-bun-test"
 import type { Json } from "../frame.ts"
 import { liveCall, runtimeOf, settledCall, type CallHandle } from "./call-handle.ts"
 import { awaited, scripted } from "./call-handle.fixture.ts"
+import { handleLaws } from "./handle-laws.ts"
 
 /** One of the handle's methods, as an Effect. */
 const step = (act: () => Promise<CallHandle>) => Effect.promise(act)
@@ -72,3 +73,8 @@ describe("a call handle", () => {
       expect([runtimeOf({ runtimeMs: 7 }), runtimeOf("x")]).toEqual([7, 0])
     }))
 })
+
+handleLaws("call", () => {
+  const { handles, asked } = scripted()
+  return { handle: liveCall({ id: "h_1", tool: "webfetch", state: "running", runtimeMs: 0 }, handles), asked: () => asked.length }
+}, true)

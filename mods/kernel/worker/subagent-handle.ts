@@ -7,7 +7,7 @@
  * session, and `tools.subagent.list()` one for each. It has no wait: a
  * finished subagent's report arrives as the session's next message.
  *
- * A handle is `{ sessionID, description, agent, state, message, note, model? }`:
+ * A handle is `{ id, sessionID, description, agent, state, message, note, model? }`, its `id` its sessionID:
  * `state` is running, done, stopped or failed; `message` the subagent's last
  * message as the latest call read it (empty until a call reads it); `note`
  * what the latest call did when it says (a stop), and from the start what it
@@ -44,6 +44,8 @@ export interface SubagentHandleData {
 
 /** A live handle: the data, updated in place by each method. */
 export interface SubagentHandle extends SubagentHandleData {
+  /** Its sessionID: every kind of handle names itself by `id` (`tools.handles.handle(id)` builds it again). */
+  readonly id: string
   /** Stops it: its turn and its own running subagents end; its parent hears once that it was cancelled. */
   stop(): Promise<SubagentHandle>
   /** Its state now and its last message. */
@@ -99,13 +101,13 @@ const shouldReplace = (
 
 /** `data` as a live handle whose methods reach the subagents tool through `call`. */
 export const makeSubagentHandle = (data: SubagentHandleData, call: CallTool): SubagentHandle => {
-  const latestState = (view: SubagentHandleData): SubagentHandleData => {
+  const latestState = (view: SubagentHandleData & { readonly id: string }): SubagentHandleData & { readonly id: string } => {
     if (view.observation && Option.isSome(revisionOf(Option.some(view.observation)))) {
       return { ...view, state: observedState(view.observation, view.state) }
     }
     return view
   }
-  let snapshot = latestState(data)
+  let snapshot = latestState({ id: data.sessionID, ...data })
   let issued = 0
   let read = 0
   const render = (request: number) => {

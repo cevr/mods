@@ -4,7 +4,7 @@
  * tool's actions that act on a shell (`{ action: "check", id }`,
  * `{ action: "wait", id, ms }`, `{ action: "kill", id }`,
  * `{ action: "list" }`) stay the model's direct tool input; in a cell they are
- * methods: `.refresh()`, `.read()`, `.wait(ms)`, `.kill()`,
+ * methods: `.refresh()`, `.read()`, `.wait(ms)`, `.kill()` (or `.stop()`),
  * `tools.shell.list()`, `tools.shell.handle(id)`, which call the tool with
  * those actions underneath.
  *
@@ -57,6 +57,8 @@ export interface ShellHandle extends ShellHandleData {
   wait(ms?: number): Promise<ShellHandle>
   /** Stops the command: SIGTERM to its process group, SIGKILL 3 s later. No end notice follows. */
   kill(): Promise<ShellHandle>
+  /** The same as `kill`: every kind of handle stops with `stop`. */
+  stop(): Promise<ShellHandle>
   /** Its state now, and adds the output that is new since the last look. */
   refresh(): Promise<ShellHandle>
 }
@@ -114,6 +116,8 @@ export const makeShellHandle = <Data extends ShellHandleData>(data: Data, call: 
   )
   method(handle, "wait", (ms?: number) => update({ action: "wait", ms: ms ?? DEFAULT_WAIT_MS }, true))
   method(handle, "kill", () => update({ action: "kill" }, true))
+  // One shape across kinds: `stop` is every handle's, and a shell's is its kill.
+  method(handle, "stop", () => update({ action: "kill" }, true))
   method(handle, "refresh", () => update({ action: "check" }, true))
   return handle
 }

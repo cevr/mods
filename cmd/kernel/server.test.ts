@@ -788,6 +788,7 @@ describe("as the runtime", () => {
           "tools.handles.get(id)",
           "tools.handles.get({ id })",
           "tools.handles.list()",
+          "tools.handles.handle(id)",
           "tools.handles.cancel(id)",
           "tools.handles.cancel({ id })",
           "tools.handles.wait(id)",
