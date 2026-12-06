@@ -78,15 +78,15 @@ interface Model {
   readonly lanes: Map<string, Lane>
   readonly accepted: Map<string, string>
   readonly candidates: Map<string, CandidateBatchMade>
-  /** Each unit's moves the ledger has planned (`<unit> <phase> <round>`): a plan's command is the same for the same move, so a move made again is a no-op. */
-  readonly planned: Set<string>
+  /** Each unit's last plan on the ledger (`<phase> <round>`): the same move again right after it is a no-op, a move back into one after another is a plan of its own. */
+  readonly planned: Map<string, string>
 }
 
 /** `unit` moved to `state` in `round`, as the ledger plans it: once per unit, state and round; a repeat leaves the log as it was. */
 const moved = (model: Model, unit: string, state: string, round: number): void => {
-  const key = `${unit} ${state} ${round}`
-  if (model.planned.has(key)) return
-  model.planned.add(key)
+  const key = `${state} ${round}`
+  if (model.planned.get(unit) === key) return
+  model.planned.set(unit, key)
   model.logs.set(unit, { state, round })
 }
 
@@ -129,7 +129,7 @@ seeded("A1: implement → verify → land model-based simulation (land refuses u
     const run = yield* boot(seed, true)
     const roots = [yield* run.world.session(WORK)]
     const root = () => roots.at(-1) ?? ""
-    const model: Model = { logs: new Map(), lanes: new Map(), accepted: new Map(), candidates: new Map(), planned: new Set() }
+    const model: Model = { logs: new Map(), lanes: new Map(), accepted: new Map(), candidates: new Map(), planned: new Map() }
     const headOf = (unit: string) => laneHeadOf(run.docs, unit)
 
     const checked = (answer: { readonly text: string; readonly error: boolean }, fails: boolean, what: string) => {
