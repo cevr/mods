@@ -459,14 +459,16 @@ describe("a land by receipts, on real Git", () => {
           const up: string = (yield* kit.standing(made.x))._tag
           expect({ history, up }).toEqual({ history, up: expected(history) })
           seen.push(up)
+          // The ledger unable to answer matters where it could have read green: every history holding a green receipt here.
+          if (!history.includes("exactGreen")) continue
           for (const [name, put] of states) {
             put(state)
             expect({ history, name, standing: (yield* kit.standing(made.x))._tag }).toEqual({ history, name, standing: "Missing" })
             Object.assign(state, upState())
           }
-          // No ledger at all (no client, none in the context): no receipt known.
-          expect((yield* ProcessLanding.receipts(made.logs, GIT_ENV).standing(made.x))._tag).toBe("Missing")
         }
+        // No ledger at all (no client, none in the context): no receipt known.
+        expect((yield* ProcessLanding.receipts(made.logs, GIT_ENV).standing(made.x))._tag).toBe("Missing")
         expect(new Set(seen)).toEqual(new Set(["Current", "Red", "Moved", "Missing"]))
       }),
     )
