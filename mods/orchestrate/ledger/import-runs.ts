@@ -1,8 +1,10 @@
 // Imports old run folders (`tmp/orchestrate/<run>/...`) into the host's ledger, idempotently and without
-// touching any file on disk. Each run's files become `doc-put` documents under their verbatim run, unit, and
-// relative file names; each unit is opened (`unit-open`), updated (`unit-plan`), and moved to its log.md end
-// state (`unit-landed-observed` for `merged <sha>`, `unit-close --close dropped` with the log's reason for
-// `dropped`, or kept `open`). A landed or dropped unit is never left open.
+// touching any file on disk. A run's plan.md and each unit's spec.md and round-N request/findings become
+// `doc-put` documents under the names row D-1's reader uses (DOC_NAMES below); a verify batch with a verdict
+// becomes a `verify-record` row; each unit is opened (`unit-open`), updated (`unit-plan`), and moved to its
+// log.md end state (`unit-landed-observed` for `merged <sha>`, `unit-close --close dropped` with the log's
+// reason for `dropped`, or kept `open`). A landed or dropped unit is never left open. Every other file
+// (log.md beyond its end state, state.md, notes) is counted and listed as not imported.
 import { CryptoHasher } from "bun"
 import { Array as Arr, Effect, FileSystem, Option, Order, Path, Schema } from "effect"
 import { LedgerCalls, LedgerRefused } from "../ledger-calls.ts"
@@ -24,6 +26,12 @@ export interface ImportOptions {
   readonly actor?: string
 }
 
+/** A file the import did not store as a document or a verification, with why. */
+export interface NotImported {
+  readonly path: string
+  readonly why: string
+}
+
 export interface ImportSummary {
   readonly runs: number
   readonly units: number
@@ -31,6 +39,36 @@ export interface ImportSummary {
   readonly landed: number
   readonly dropped: number
   readonly documents: number
+  readonly verifications: number
+  readonly notImported: ReadonlyArray<NotImported>
+}
+
+// The one mapping from run-folder file names to ledger document names. Row D-1 exports these names from
+// mods/orchestrate/run-docs.ts (@dotfiles/opencode-orchestrate/run-docs); switch this table to that import once it lands.
+export const DOC_NAMES = {
+  plan: "plan",
+  spec: "spec",
+  request: (round: number) => `request-${String(round)}`,
+  findings: (round: number) => `findings-${String(round)}`,
+} as const
+
+/** The ledger document name of a run-level (`unit` none) or unit-level file, or none when the file is not a document. */
+export const documentNameOf = (unit: Option.Option<string>, file: string): Option.Option<string> => {
+  if (Option.isNone(unit)) return Option.liftPredicate(DOC_NAMES.plan, () => file === "plan.md")
+  if (file === "spec.md") return Option.some(DOC_NAMES.spec)
+  return Option.map(Option.fromNullishOr(/^round-(\d+)-(request|findings)\.md$/.exec(file)), (round) => {
+    const n = Number(round[1])
+    if (round[2] === "request") return DOC_NAMES.request(n)
+    return DOC_NAMES.findings(n)
+  })
+}
+
+const notImportedWhy = (unit: Option.Option<string>, file: string): string => {
+  const base = Option.getOrElse(Arr.last(file.split("/")), () => file)
+  if (base === "log.md") return "log.md: its end state is the unit row; its moves and notes are not imported"
+  if (base === "state.md") return "state.md: the skill's working notes"
+  if (Option.isNone(unit) && (isBatchPlace(file) || file.endsWith("-findings.md"))) return "verify batch without a verdict, heads or units"
+  return "no ledger document name"
 }
 
 export const UnitEndState = Schema.TaggedUnion({
@@ -286,6 +324,7 @@ const ignoreTags =
 const importBatchVerifies = Effect.fn("ImportRuns.importBatchVerifies")(
   function* (calls: LedgerCalls["Service"], repo: string, run: ScannedRun, actor: string) {
     const runDocs = run.docs.filter((d) => Option.isNone(d.unit))
+    const consumed: Array<string> = []
     for (const doc of runDocs) {
       if (!isBatchPlace(doc.name)) continue
       const findingsName = findingsBeside(doc.name)
@@ -318,7 +357,9 @@ const importBatchVerifies = Effect.fn("ImportRuns.importBatchVerifies")(
           findings: findingsDoc.value.body,
         })
         .pipe(ignoreTags(["AlreadyExists", "CommandReused", "NotOwner"]))
+      consumed.push(doc.name, findingsName)
     }
+    return consumed
   },
 )
 
@@ -389,6 +430,39 @@ const importUnit = Effect.fn("ImportRuns.importUnit")(
   },
 )
 
+/** Puts a run's documents under row D-1's names; lists every other file not consumed by a verification. */
+const importDocs = Effect.fn("ImportRuns.importDocs")(
+  function* (calls: LedgerCalls["Service"], repo: string, run: ScannedRun, consumed: ReadonlySet<string>, actor: string) {
+    let documents = 0
+    const notImported: Array<NotImported> = []
+    for (const doc of run.docs) {
+      if (Option.isNone(doc.unit) && consumed.has(doc.name)) continue
+      const unitPart = Option.getOrElse(doc.unit, () => "")
+      const name = documentNameOf(doc.unit, doc.name)
+      if (Option.isNone(name)) {
+        const where = Option.match(doc.unit, { onNone: () => doc.name, onSome: (unit) => `${unit}/${doc.name}` })
+        notImported.push({ path: `${run.name}/${where}`, why: notImportedWhy(doc.unit, doc.name) })
+        continue
+      }
+      const docBase = {
+        actor,
+        commandID: `import:doc:${repo}/${run.name}/${unitPart}:${name.value}:${digest12(doc.body)}`,
+        repo,
+        run: run.name,
+        name: name.value,
+        body: doc.body,
+      }
+      const args = Option.match(doc.unit, {
+        onNone: () => docBase,
+        onSome: (unit) => ({ ...docBase, unit }),
+      })
+      yield* calls.call("doc-put", args).pipe(ignoreTags(["CommandReused"]))
+      documents += 1
+    }
+    return { documents, notImported }
+  },
+)
+
 /** Imports every run under `options.runsDir` into the host's ledger via `calls`, leaving disk files untouched. */
 export const importRunsWith = Effect.fn("ImportRuns.importRunsWith")(function* (calls: LedgerCalls["Service"], options: ImportOptions) {
   const actor = Option.getOrElse(Option.fromUndefinedOr(options.actor), () => ACTOR)
@@ -400,6 +474,8 @@ export const importRunsWith = Effect.fn("ImportRuns.importRunsWith")(function* (
   let landed = 0
   let dropped = 0
   let documents = 0
+  let verifications = 0
+  const notImported: Array<NotImported> = []
 
   for (const run of runs) {
     const planDoc = Arr.findFirst(run.docs, (d) => Option.isNone(d.unit) && d.name === "plan.md")
@@ -425,28 +501,15 @@ export const importRunsWith = Effect.fn("ImportRuns.importRunsWith")(function* (
       else dropped += 1
     }
 
-    yield* importBatchVerifies(calls, options.repo, run, actor)
+    const consumed = new Set(yield* importBatchVerifies(calls, options.repo, run, actor))
+    verifications += consumed.size / 2
 
-    for (const doc of run.docs) {
-      const unitPart = Option.getOrElse(doc.unit, () => "")
-      const docBase = {
-        actor,
-        commandID: `import:doc:${options.repo}/${run.name}/${unitPart}:${doc.name}:${digest12(doc.body)}`,
-        repo: options.repo,
-        run: run.name,
-        name: doc.name,
-        body: doc.body,
-      }
-      const args = Option.match(doc.unit, {
-        onNone: () => docBase,
-        onSome: (unit) => ({ ...docBase, unit }),
-      })
-      yield* calls.call("doc-put", args).pipe(ignoreTags(["CommandReused"]))
-      documents += 1
-    }
+    const put = yield* importDocs(calls, options.repo, run, consumed, actor)
+    documents += put.documents
+    notImported.push(...put.notImported)
   }
 
-  return { runs: runs.length, units: totalUnits, open, landed, dropped, documents } satisfies ImportSummary
+  return { runs: runs.length, units: totalUnits, open, landed, dropped, documents, verifications, notImported } satisfies ImportSummary
 })
 
 /** Imports every run under `options.runsDir` through the `LedgerCalls` service, leaving disk files untouched. */

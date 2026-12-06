@@ -20,6 +20,8 @@ const ImportSummarySchema = Schema.Struct({
   landed: Schema.Finite,
   dropped: Schema.Finite,
   documents: Schema.Finite,
+  verifications: Schema.Finite,
+  notImported: Schema.Array(Schema.Struct({ path: Schema.String, why: Schema.String })),
 })
 const encodeSummary = Schema.encodeSync(Schema.fromJsonString(ImportSummarySchema))
 
@@ -95,7 +97,8 @@ export const runImportCli = Effect.fn("LedgerImportRuns.runImportCli")(function*
   const repo = yield* resolveRepo(calls, parsed.repo, cwd)
   const summary = yield* importRunsWith(calls, { repo, runsDir })
   if (parsed.json) yield* Console.log(encodeSummary(summary))
-  else yield* Console.log(`imported ${summary.runs} runs, ${summary.units} units (${summary.open} open, ${summary.landed} landed, ${summary.dropped} dropped), ${summary.documents} documents`)
+  else yield* Console.log(`imported ${summary.runs} runs, ${summary.units} units (${summary.open} open, ${summary.landed} landed, ${summary.dropped} dropped), ${summary.documents} documents, ${summary.verifications} verifications; not imported: ${summary.notImported.length} files`)
+  if (!parsed.json) for (const each of summary.notImported) yield* Console.log(`  not imported ${each.path}: ${each.why}`)
   return summary
 })
 

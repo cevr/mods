@@ -2,7 +2,8 @@
 // - 3 runs x 4 units (plan.md, spec.md, log.md ending open / merged <sha> / dropped, round-1..2 request+findings,
 //   verify-1/batch-1.md + findings with a verdict);
 // - units in = unit rows out by end state (open / landed via unit-landed-observed / closed with kind dropped and the log's reason);
-// - files in = documents out, each doc-get byte-equal;
+// - files in = documents out under row D-1's names (plan, spec, request-N, findings-N), each doc-get byte-equal;
+//   a verify batch with a verdict = a verifications row; log.md and state.md counted and listed as not imported;
 // - a second run adds no row to events;
 // - a run against a binary that is missing fails and the tree's sha256 listing is unchanged;
 // - a landed or dropped unit is never imported open (the installed dock reads every unit of the repo via unitsSql).
@@ -72,6 +73,7 @@ const generateRunTree = Effect.fn("ImportRunsTest.generateRunTree")(function* (b
     const sha2 = `${String(r + 1)}b2c3d4e5f60718293a4b5c6d7e8f9012345678`
     const mergeSha = `${String(r + 1)}c3d4e5f60718293a4b5c6d7e8f90123456789`
 
+    yield* put(`${run}/state.md`, `# State of ${run}\n\nnext: land u-landed\n`)
     yield* put(`${run}/plan.md`, `# Goal: Run ${run}\n\n1. Unit one\n2. Unit two\n3. Unit three\n4. Unit four\n`)
 
     const specs: ReadonlyArray<GeneratedUnit & { readonly log: string }> = [
@@ -198,6 +200,7 @@ interface MemoryState {
   readonly commands: Map<string, Schema.Json>
   readonly units: Map<string, MemoryUnit>
   readonly docs: Map<string, string>
+  readonly verifications: Map<string, { readonly verdict: string; readonly findings: string; readonly heads: ReadonlyArray<string> }>
   readonly events: Array<{ readonly commandId: string; readonly kind: string }>
 }
 
@@ -313,22 +316,66 @@ const makeMemoryCalls = (offered: ReadonlyArray<string>, state: MemoryState): Le
       if (tool === "unit-close") return memUnitClose(state, args, commandID)
       if (tool === "doc-put") return memDocPut(state, args, commandID)
       if (tool === "doc-get") return memDocGet(state, args)
-      if (tool === "run-set" || tool === "verify-record") return recordMem(state, tool, commandID, { ok: true })
+      if (tool === "verify-record") {
+        state.verifications.set(`${strArg(args, "repo")}/${strArg(args, "run")}/${strArg(args, "id")}`, {
+          verdict: strArg(args, "verdict"),
+          findings: strArg(args, "findings"),
+          heads: Option.getOrElse(Schema.decodeUnknownOption(Schema.Array(Schema.String))(args.heads), () => []),
+        })
+        return recordMem(state, tool, commandID, { ok: true })
+      }
+      if (tool === "run-set") return recordMem(state, tool, commandID, { ok: true })
       return Effect.fail(new LedgerUnavailable({ reason: `unknown tool: ${tool}` }))
     }),
   })
 
-const emptyMemoryState = (): MemoryState => ({ commands: new Map(), units: new Map(), docs: new Map(), events: [] })
+const emptyMemoryState = (): MemoryState => ({ commands: new Map(), units: new Map(), docs: new Map(), verifications: new Map(), events: [] })
 
-const docLocation = (item: GeneratedFile, units: ReadonlyArray<GeneratedUnit>) => {
+const Disposition = Schema.TaggedUnion({
+  Document: { run: Schema.String, unit: Schema.Option(Schema.String), name: Schema.String },
+  Verification: { run: Schema.String, id: Schema.String },
+  NotImported: { path: Schema.String },
+})
+type Disposition = typeof Disposition.Type
+
+const unitFileName = (file: string): Option.Option<string> => {
+  if (file === "spec.md") return Option.some("spec")
+  return Option.map(Option.fromNullishOr(/^round-(\d+)-(request|findings)\.md$/.exec(file)), (round) => `${round[2]!}-${round[1]!}`)
+}
+
+/** Where a generated file must end up, by the import's mapping to row D-1's document names. */
+const dispositionOf = (item: GeneratedFile, units: ReadonlyArray<GeneratedUnit>): Disposition => {
   const parts = item.relative.split("/")
   const run = parts[0]!
   const second = parts[1]!
-  const rest = parts.slice(2)
-  const isUnit = units.some((u) => u.run === run && u.unit === second)
-  if (isUnit) return { run, unit: Option.some(second), name: rest.join("/") }
-  return { run, unit: Option.none<string>(), name: [second, ...rest].join("/") }
+  const notImported = Disposition.cases.NotImported.make({ path: item.relative })
+  if (units.some((u) => u.run === run && u.unit === second)) {
+    return Option.match(unitFileName(parts.slice(2).join("/")), {
+      onNone: () => notImported,
+      onSome: (name) => Disposition.cases.Document.make({ run, unit: Option.some(second), name }),
+    })
+  }
+  if (second === "plan.md") return Disposition.cases.Document.make({ run, unit: Option.none(), name: "plan" })
+  if (second === "verify-1") return Disposition.cases.Verification.make({ run, id: "verify-1/batch-1" })
+  return notImported
 }
+
+const expectedDocs = (tree: GeneratedTree) =>
+  tree.files.flatMap((item) => {
+    const where = dispositionOf(item, tree.units)
+    if (where._tag !== "Document") return []
+    return [{ where, content: item.content }]
+  })
+
+const expectedNotImported = (tree: GeneratedTree) =>
+  Arr.sort(
+    tree.files.flatMap((item) => {
+      const where = dispositionOf(item, tree.units)
+      if (where._tag !== "NotImported") return []
+      return [where.path]
+    }),
+    Order.String,
+  )
 
 describe("import-runs in memory", () => {
   platformTest(
@@ -347,7 +394,11 @@ describe("import-runs in memory", () => {
       expect(first.open).toBe(6)
       expect(first.landed).toBe(3)
       expect(first.dropped).toBe(3)
-      expect(first.documents).toBe(tree.files.length)
+      expect(first.documents).toBe(expectedDocs(tree).length)
+      expect(first.verifications).toBe(3)
+      expect(Arr.sort(first.notImported.map((each) => each.path), Order.String)).toEqual(expectedNotImported(tree))
+      expect(expectedNotImported(tree).length).toBe(15)
+      expect(first.documents + 2 * first.verifications + first.notImported.length).toBe(tree.files.length)
       expect(state.units.size).toBe(12)
 
       for (const expected of tree.units) {
@@ -368,11 +419,17 @@ describe("import-runs in memory", () => {
         }
       }
 
-      expect(state.docs.size).toBe(tree.files.length)
-      for (const item of tree.files) {
-        const loc = docLocation(item, tree.units)
-        const unitPart = Option.getOrElse(loc.unit, () => "")
-        expect(state.docs.get(`${REPO}/${loc.run}/${unitPart}/${loc.name}`)).toBe(item.content)
+      expect(state.docs.size).toBe(expectedDocs(tree).length)
+      for (const { where, content } of expectedDocs(tree)) {
+        const unitPart = Option.getOrElse(where.unit, () => "")
+        expect(state.docs.get(`${REPO}/${where.run}/${unitPart}/${where.name}`)).toBe(content)
+      }
+      expect(state.verifications.size).toBe(3)
+      for (const item of tree.files.filter((each) => each.relative.endsWith("batch-1-findings.md"))) {
+        const run = item.relative.split("/")[0]!
+        const row = state.verifications.get(`${REPO}/${run}/verify-1/batch-1`)
+        expect(row?.verdict).toBe("accepted")
+        expect(row?.findings).toBe(item.content)
       }
 
       const eventsAfterFirst = state.events.length
@@ -499,7 +556,9 @@ if (real) {
         expect(first.open).toBe(6)
         expect(first.landed).toBe(3)
         expect(first.dropped).toBe(3)
-        expect(first.documents).toBe(tree.files.length)
+        expect(first.documents).toBe(expectedDocs(tree).length)
+        expect(first.verifications).toBe(3)
+        expect(Arr.sort(first.notImported.map((each) => each.path), Order.String)).toEqual(expectedNotImported(tree))
 
         const rows = ledgerUnits(dir, REPO)
         expect(rows.length).toBe(12)
@@ -532,15 +591,25 @@ if (real) {
 
         const docCountAnswer = ledgerQuery(dir, "SELECT COUNT(*) FROM documents")
         const docCount = Option.getOrElse(numberAt(docCountAnswer.rows[0]!, 0), () => -1)
-        expect(docCount).toBe(tree.files.length)
-        for (const item of tree.files) {
-          const loc = docLocation(item, tree.units)
-          const args: Record<string, Schema.Json> = Option.match(loc.unit, {
-            onNone: () => ({ repo: REPO, run: loc.run, name: loc.name }),
-            onSome: (unit) => ({ repo: REPO, run: loc.run, unit, name: loc.name }),
+        expect(docCount).toBe(expectedDocs(tree).length)
+        for (const { where, content } of expectedDocs(tree)) {
+          const args: Record<string, Schema.Json> = Option.match(where.unit, {
+            onNone: () => ({ repo: REPO, run: where.run, name: where.name }),
+            onSome: (unit) => ({ repo: REPO, run: where.run, unit, name: where.name }),
           })
           const got = yield* calls.call("doc-get", args)
-          expect(Option.map(decodeDocGet(got), (doc) => doc.body)).toEqual(Option.some(item.content))
+          expect(Option.map(decodeDocGet(got), (doc) => doc.body)).toEqual(Option.some(content))
+        }
+
+        const verifies = ledgerQuery(dir, "SELECT run, id, verdict, findings_md FROM verifications ORDER BY run")
+        expect(verifies.rows.length).toBe(3)
+        for (const item of tree.files.filter((each) => each.relative.endsWith("batch-1-findings.md"))) {
+          const run = item.relative.split("/")[0]!
+          const row = verifies.rows.find((each) => Option.getOrElse(textAt(each, 0), () => "") === run)
+          expect(row).toBeDefined()
+          expect(Option.getOrElse(textAt(row!, 1), () => "")).toBe("verify-1/batch-1")
+          expect(Option.getOrElse(textAt(row!, 2), () => "")).toBe("accepted")
+          expect(Option.getOrElse(textAt(row!, 3), () => "")).toBe(item.content)
         }
 
         const eventsBefore = Option.getOrElse(numberAt(ledgerQuery(dir, "SELECT COUNT(*) FROM events").rows[0]!, 0), () => -1)
