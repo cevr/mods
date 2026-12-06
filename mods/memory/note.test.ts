@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { Option } from "effect"
 import {
   bucketOf,
   duplicateOf,
@@ -12,6 +13,7 @@ import {
   similarity,
   tagsOf,
   textOf,
+  turnOf,
   visible,
 } from "./note.ts"
 
@@ -85,4 +87,23 @@ test("the search query quotes each distinct word and matches any, so punctuation
   expect(matchQuery('bun "test" OR -x (gate)')).toBe('"bun" OR "test" OR "or" OR "x" OR "gate"')
   expect(matchQuery("Bun bun")).toBe('"bun"')
   expect(matchQuery("?!")).toBe("")
+})
+
+describe("turnOf", () => {
+  const messages = [
+    { id: "msg_1", type: "user" },
+    { id: "msg_2", type: "assistant" },
+    { id: "msg_3", type: "user" },
+    { id: "msg_4", type: "synthetic" },
+    { id: "msg_5", type: "assistant" },
+    { id: "msg_6", type: "user" },
+  ]
+  test("a call cites the newest user message before its own message, never a synthetic one", () => {
+    expect(Option.map(turnOf(messages, "msg_5"), (turn) => turn.id)).toEqual(Option.some("msg_3"))
+    expect(Option.map(turnOf(messages, "msg_2"), (turn) => turn.id)).toEqual(Option.some("msg_1"))
+  })
+  test("a call whose message is not among them cites the newest user message; none when there is none", () => {
+    expect(Option.map(turnOf(messages, "msg_9"), (turn) => turn.id)).toEqual(Option.some("msg_6"))
+    expect(turnOf([{ id: "msg_1", type: "assistant" }], "msg_9")).toEqual(Option.none())
+  })
 })

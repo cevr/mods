@@ -362,7 +362,7 @@ describe("over the Sabbath", () => {
         expect(yield* friday.call("subagent", "root", "x")).toEqual({ refused: undefined, input: "x" })
         const denied = friday.logged().map((line) => JSON.parse(line) as Record<string, unknown>)
         expect(denied.map(({ why: _, ...line }) => JSON.stringify(line))).toEqual([
-          '{"kind":"denied","sessionID":"root","callID":"call","tool":"subagent"}',
+          '{"kind":"denied","sessionID":"root","callID":"call","tool":"subagent","agent":"worker"}',
           '{"kind":"denied","sessionID":"child","callID":"call","tool":"shell"}',
           '{"kind":"denied","sessionID":"root","callID":"call","tool":"subagent"}',
         ])
@@ -559,7 +559,7 @@ describe("the pace", () => {
           `orchestrate: the pool's pace holds this agent. all pool accounts are held. It opens about Nov 4, 2026, 10:05:01 AM EST [2026-11-04T15:05:01Z]; no latch could be kept for it (no wakes), so start it again after then. Do not poll.`,
         )
         expect(plugin.logged()).toEqual([
-          '{"kind":"denied","sessionID":"root","callID":"call","tool":"subagent","why":"all pool accounts are held"}',
+          '{"kind":"denied","sessionID":"root","callID":"call","tool":"subagent","why":"all pool accounts are held","agent":"explore"}',
         ])
       }),
     ))
