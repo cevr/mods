@@ -648,11 +648,16 @@ export const startServer = Effect.fn("scenarios.startServer")(function* (built: 
       yield* fs.watch(places.home, { recursive: true }).pipe(Stream.runForEach(() => moved), Effect.ignore, Effect.forkIn(scope))
       const handle = yield* spawner.spawn(command).pipe(Scope.provide(scope), Effect.mapError(failed("serve")))
       yield* handle.all.pipe(Stream.tap(() => moved), Stream.run(fs.sink(`${places.logs}/server-${n}.log`)), Effect.ignore, Effect.forkIn(scope))
-      // The process's exit, awaited once and shared: a stop or a kill waits on it instead of looking again and again. Its
-      // code is kept beside the start's log (`server-<n>.exit`; a signal shows as 128 + its number), so a server that ends
-      // on its own, mid-prompt and silent, says how it ended.
+      // The process's exit, awaited once and shared: a stop or a kill waits on it instead of looking again and again. How
+      // it ended is kept beside the start's log (`server-<n>.exit`: `exit <code>`, or `signal <name>` for a process a
+      // signal ended, which the spawner answers as a failure), so a server that ends on its own, mid-prompt and silent,
+      // says how it ended.
+      const ending = handle.exitCode.pipe(
+        Effect.map((code) => `exit ${code}`),
+        Effect.catch((failure) => Effect.succeed(Option.getOrElse(Option.map(Option.fromNullishOr(/signal: '(\w+)'/u.exec(`${String(failure)} ${String(failure.cause)}`)), (found) => `signal ${found[1]}`), () => `failed ${String(failure).slice(0, 300)}`))),
+      )
       const exited = yield* Effect.cached(
-        handle.exitCode.pipe(Effect.flatMap((code) => fs.writeFileString(`${places.logs}/server-${n}.exit`, `pid ${handle.pid} exit ${code}\n`)), Effect.ignore),
+        ending.pipe(Effect.flatMap((how) => fs.writeFileString(`${places.logs}/server-${n}.exit`, `pid ${handle.pid} ${how}\n`)), Effect.ignore),
       )
       yield* Effect.forkIn(exited, scope)
       yield* Ref.set(live, Option.some({ scope, pid: handle.pid, exited }))
