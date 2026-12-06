@@ -1,197 +1,30 @@
 // @reads all
 // @reads-reason runs the host's orchestrate binary on a scratch store, and tests git worktrees
-// The status mod's RunTables on the host's ledger: in-memory LedgerCalls laws
-// plus the real-binary laws seeding a scratch store with unit-open, unit-plan,
-// hand-back-record, verify-record, unit-accept, unit-landed-observed and unit-close.
-// Note: mods/status/laws.ts runTablesLaws is not called here (stopped on Spec
-// question: its fixtures hardcode phase "plan", timestamp "2026-11-04T15:00Z",
-// and per-run spoil("fresh")).
+// The status mod's RunTables on the host's ledger: the RunTables laws (mods/status/laws.ts) on the real binary over a
+// scratch store seeded with unit-open and unit-plan, the adapter's projection of states and verdicts over the memory
+// ledger (memory/ledger-calls.ts), and the same projection on the real binary.
 import { describe, expect, test } from "bun:test"
 import * as BunServices from "@effect/platform-bun/BunServices"
-import { Array as Arr, Effect, Layer, Option, Order, Schema } from "effect"
-import { LedgerCalls, LedgerRefused } from "@dotfiles/opencode-orchestrate/ledger-calls"
-import { QueryAnswer, Refusal } from "@dotfiles/opencode-orchestrate/ledger-store"
+import { spawnSync } from "bun"
+import { Array as Arr, Effect, Layer, Option } from "effect"
 import * as ProcessLedgerStore from "@dotfiles/opencode-orchestrate/process/ledger-store"
-import { LedgerUnavailable } from "@dotfiles/opencode-orchestrate/service"
 import { effectTest } from "../../../sim-tui/effect-test.ts"
 import { hangGuard } from "../../../tests/hang-guard.ts"
 import { checkoutAt, LEDGER_BINARY, ledgerKnowsProjects, ledgerProject, projectRemote } from "../../../tests/ledger.ts"
-import { localTestPaths, localTestProcess, parentEnv, scratch as scratchDir } from "../../../tests/scratch.ts"
+import { localTestPaths, parentEnv, scratch as scratchDir } from "../../../tests/scratch.ts"
+import { runTablesLaws, type SeedRun } from "../laws.ts"
+import * as MemoryLedger from "../memory/ledger-calls.ts"
 import { unitsOf } from "../run-table.ts"
 import { RunTables } from "../service.ts"
 import * as LedgerRunTables from "./run-tables.ts"
 
-const { join } = localTestPaths
-const { spawnSync } = localTestProcess
+const { join, writeFileSync } = localTestPaths
 
-// ── In-memory LedgerCalls double ──
-
-const CellSchema = QueryAnswer.fields.rows.valueType.valueType
-type Cell = typeof CellSchema.Type
-const decodeCell = Schema.decodeUnknownSync(CellSchema)
-const decodeRefusal = Schema.decodeUnknownSync(Refusal)
-const encodeUnits = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)))
-const tagEntry = (tag: string): readonly [string, string] => ["_tag", tag]
-
-const textCell = (value: string): Cell => decodeCell(Object.fromEntries([tagEntry("CellText"), ["value", value]]))
-const intCell = (value: number): Cell => decodeCell(Object.fromEntries([tagEntry("CellInt"), ["value", value]]))
-const nullCell = (): Cell => decodeCell(Object.fromEntries([tagEntry("CellNull")]))
-
-interface MemoryUnit {
-  readonly repo: string
-  readonly run: string
-  readonly id: string
-  readonly status: string
-  readonly phase: string
-  readonly round: number
-  readonly head: Option.Option<string>
-  readonly landed: Option.Option<string>
-  readonly updatedAt: string
-}
-
-interface MemoryClose {
-  readonly repo: string
-  readonly key: string
-  readonly closeKind: string
-}
-
-interface MemoryHandBack {
-  readonly repo: string
-  readonly run: string
-  readonly unitId: string
-  readonly role: string
-  readonly round: number
-  readonly verdict: string
-}
-
-interface MemoryVerification {
-  readonly repo: string
-  readonly run: string
-  readonly round: number
-  readonly verdict: Option.Option<string>
-  readonly units: ReadonlyArray<string>
-  readonly updatedAt: string
-}
-
-interface MemoryLedgerState {
-  readonly projects: ReadonlyMap<string, string>
-  readonly units: ReadonlyArray<MemoryUnit>
-  readonly closes: ReadonlyArray<MemoryClose>
-  readonly handBacks: ReadonlyArray<MemoryHandBack>
-  readonly verifications: ReadonlyArray<MemoryVerification>
-  readonly missingTools: ReadonlyArray<string>
-  readonly unavailableReason: Option.Option<string>
-}
-
-const emptyState = (): MemoryLedgerState => ({
-  projects: new Map(),
-  units: [],
-  closes: [],
-  handBacks: [],
-  verifications: [],
-  missingTools: [],
-  unavailableReason: Option.none(),
-})
-
-const quotedArg = (sql: string): string =>
-  Option.getOrElse(
-    Option.flatMap(Option.fromNullishOr(/repo = '((?:[^']|'')*)'/.exec(sql)), (matched) => Option.fromUndefinedOr(matched[1])),
-    () => "",
-  ).replaceAll("''", "'")
-
-const optionalTextCell = (value: Option.Option<string>): Cell =>
-  Option.match(value, { onNone: nullCell, onSome: textCell })
-
-const queryAnswer = (columns: ReadonlyArray<string>, rows: ReadonlyArray<ReadonlyArray<Cell>>): QueryAnswer => ({
-  columns,
-  rows,
-  truncated: false,
-})
-
-const byRunAndId = Order.combine(
-  Order.mapInput(Order.String, (unit: MemoryUnit) => unit.run),
-  Order.mapInput(Order.String, (unit: MemoryUnit) => unit.id),
-)
-
-const memoryCalls = (state: MemoryLedgerState) => ({
-  needs: (tools: ReadonlyArray<string>) => {
-    if (Option.isSome(state.unavailableReason)) {
-      return Effect.fail(new LedgerUnavailable({ reason: state.unavailableReason.value }))
-    }
-    const missing = tools.filter((tool) => state.missingTools.includes(tool))
-    if (missing.length > 0) {
-      return Effect.fail(new LedgerUnavailable({ reason: `missing tools: ${missing.join(", ")}` }))
-    }
-    return Effect.void
-  },
-  call: (tool: string, args: Record<string, Schema.Json>) => {
-    if (Option.isSome(state.unavailableReason)) {
-      return Effect.fail(new LedgerUnavailable({ reason: state.unavailableReason.value }))
-    }
-    if (tool === "project-resolve") {
-      const cwd = Schema.decodeUnknownOption(Schema.String)(args["cwd"])
-      const repo = Option.flatMap(cwd, (dir) => Option.fromUndefinedOr(state.projects.get(dir)))
-      if (Option.isNone(repo)) {
-        return Effect.fail(new LedgerRefused({ refusal: decodeRefusal(Object.fromEntries([tagEntry("NoProject"), ["why", "it has no origin remote"]])) }))
-      }
-      return Effect.succeed(repo.value)
-    }
-    if (tool === "query") {
-      const sql = Option.getOrElse(Schema.decodeUnknownOption(Schema.String)(args["sql"]), () => "")
-      const repo = quotedArg(sql)
-      if (sql.includes("FROM units")) {
-        const rows = Arr.sort(
-          state.units.filter((unit) => unit.repo === repo),
-          byRunAndId,
-        ).map((unit) => [
-          textCell(unit.run),
-          textCell(unit.id),
-          textCell(unit.status),
-          textCell(unit.phase),
-          intCell(unit.round),
-          optionalTextCell(unit.head),
-          optionalTextCell(unit.landed),
-          textCell(unit.updatedAt),
-        ])
-        return Effect.succeed(queryAnswer(["run", "id", "status", "phase", "round", "head", "landed", "updated_at"], rows))
-      }
-      if (sql.includes("FROM closes")) {
-        const rows = state.closes
-          .filter((each) => each.repo === repo)
-          .map((each) => [textCell(each.key), textCell(each.closeKind)])
-        return Effect.succeed(queryAnswer(["key", "close_kind"], rows))
-      }
-      if (sql.includes("FROM hand_backs")) {
-        const rows = state.handBacks
-          .filter((each) => each.repo === repo && each.role === "verifier")
-          .sort((a, b) => b.round - a.round)
-          .map((each) => [textCell(each.run), textCell(each.unitId), intCell(each.round), textCell(each.verdict)])
-        return Effect.succeed(queryAnswer(["run", "unit_id", "round", "verdict"], rows))
-      }
-      if (sql.includes("FROM verifications")) {
-        const rows = state.verifications
-          .filter((each) => each.repo === repo && Option.isSome(each.verdict))
-          .sort((a, b) => b.round - a.round)
-          .map((each) => [
-            textCell(each.run),
-            intCell(each.round),
-            textCell(Option.getOrElse(each.verdict, () => "")),
-            textCell(encodeUnits(each.units)),
-          ])
-        return Effect.succeed(queryAnswer(["run", "round", "verdict", "units_json"], rows))
-      }
-      return Effect.succeed(queryAnswer([], []))
-    }
-    return Effect.fail(new LedgerUnavailable({ reason: `unknown tool: ${tool}` }))
-  },
-})
-
-const memoryLayer = (state: MemoryLedgerState) =>
-  LedgerRunTables.layer.pipe(Layer.provide(Layer.succeed(LedgerCalls, LedgerCalls.of(memoryCalls(state)))))
+const memoryLayer = (ledger: MemoryLedger.MemoryRunLedger) => LedgerRunTables.layer.pipe(Layer.provide(MemoryLedger.layer(ledger)))
 
 describe("ledger RunTables (in-memory LedgerCalls)", () => {
-  const sampleState: MemoryLedgerState = {
-    ...emptyState(),
+  const sampleState = (): MemoryLedger.MemoryRunLedger => ({
+    ...MemoryLedger.empty(),
     projects: new Map([["/repo", "demo"]]),
     units: [
       {
@@ -242,7 +75,7 @@ describe("ledger RunTables (in-memory LedgerCalls)", () => {
     closes: [{ repo: "demo", key: "demo/fresh/beta", closeKind: "dropped" }],
     handBacks: [{ repo: "demo", run: "fresh", unitId: "alpha", role: "verifier", round: 2, verdict: "changes" }],
     verifications: [{ repo: "demo", run: "port", round: 1, verdict: Option.some("accepted"), units: ["gamma"], updatedAt: "2026-12-05T11:00:00Z" }],
-  }
+  })
 
   effectTest(
     "lists each run's units with open, accepted, landed, closed states and verifier verdicts",
@@ -266,7 +99,7 @@ describe("ledger RunTables (in-memory LedgerCalls)", () => {
           },
         ])
       }),
-      Effect.provide(memoryLayer(sampleState)),
+      Effect.provide(memoryLayer(sampleState())),
     ),
     hangGuard("in-memory"),
   )
@@ -281,7 +114,7 @@ describe("ledger RunTables (in-memory LedgerCalls)", () => {
         expect(emptyListed).toEqual({ runs: [], unreadable: [] })
         expect(outsideListed).toEqual({ runs: [], unreadable: [] })
       }),
-      Effect.provide(memoryLayer({ ...emptyState(), projects: new Map([["/empty-repo", "empty-proj"]]) })),
+      Effect.provide(memoryLayer({ ...MemoryLedger.empty(), projects: new Map([["/empty-repo", "empty-proj"]]) })),
     ),
     hangGuard("in-memory"),
   )
@@ -294,7 +127,7 @@ describe("ledger RunTables (in-memory LedgerCalls)", () => {
         expect(err._tag).toBe("RunsUnreadable")
         expect(err.message).toContain("no orchestrate binary runs")
       }),
-      Effect.provide(memoryLayer({ ...emptyState(), unavailableReason: Option.some("no orchestrate binary runs") })),
+      Effect.provide(memoryLayer({ ...MemoryLedger.empty(), unreadable: Option.some("no orchestrate binary runs") })),
     ),
     hangGuard("in-memory"),
   )
@@ -307,13 +140,13 @@ describe("ledger RunTables (in-memory LedgerCalls)", () => {
         expect(err._tag).toBe("RunsUnreadable")
         expect(err.message).toContain("project-resolve")
       }),
-      Effect.provide(memoryLayer({ ...emptyState(), missingTools: ["project-resolve"] })),
+      Effect.provide(memoryLayer({ ...MemoryLedger.empty(), missingTools: ["project-resolve"] })),
     ),
     hangGuard("in-memory"),
   )
 })
 
-// ── Real binary laws (pending L0 LedgerCalls) ──
+// ── The real binary ──
 
 const BIN = LEDGER_BINARY
 const real = ledgerKnowsProjects()
@@ -324,37 +157,57 @@ const scratch = Effect.acquireRelease(
 )
 
 const cli = (dir: string, store: string, args: ReadonlyArray<string>) => {
-  const ran = spawnSync([BIN, "--store", store, ...args], {
-    cwd: dir,
-    env: { ...parentEnv, HOME: dir },
-    stdout: "pipe",
-    stderr: "pipe",
-  })
-  if (ran.exitCode !== 0) {
-    return Option.some(ran.stderr.toString())
-  }
-  return Option.none()
+  const ran = spawnSync([BIN, "--store", store, ...args], { cwd: dir, env: { ...parentEnv, HOME: dir }, stdout: "pipe", stderr: "pipe" })
+  return Option.liftPredicate(`${args[0]} failed: ${ran.stderr.toString()}`, () => ran.exitCode !== 0)
 }
 
 const seed = (dir: string, store: string, calls: ReadonlyArray<ReadonlyArray<string>>) =>
-  Effect.forEach(
-    calls,
-    (args) =>
-      Option.match(cli(dir, store, args), {
-        onNone: () => Effect.void,
-        onSome: (why) => Effect.die(why),
-      }),
-    { discard: true },
-  )
+  Effect.forEach(calls, (args) => Option.match(cli(dir, store, args), { onNone: () => Effect.void, onSome: (why) => Effect.die(why) }), { discard: true })
 
 const realLayer = (store: string, binary: string, directory: string) =>
-  LedgerRunTables.layer.pipe(
-    Layer.provide(ProcessLedgerStore.fromOptions(Option.some(store), binary, directory)),
-    Layer.provide(BunServices.layer),
-  )
+  LedgerRunTables.layer.pipe(Layer.provide(ProcessLedgerStore.callsLayer({ binary, store: Option.some(store), directory })), Layer.provide(BunServices.layer))
 
 const withReal = (store: string, binary: string, directory: string, body: Effect.Effect<void, unknown, RunTables>) =>
   Effect.scoped(body).pipe(Effect.provide(realLayer(store, binary, directory)))
+
+/** A scratch store of project `key` holding `runs` as `unit-open` then `unit-plan` leave them, and a checkout of it. */
+const seeded = (key: string, runs: ReadonlyArray<SeedRun>) =>
+  Effect.gen(function* () {
+    const dir = (yield* scratch).path
+    const store = join(dir, "ledger.db")
+    const repo = checkoutAt(join(dir, "repo"), projectRemote(key))
+    const failed = ledgerProject(store, key, BIN)
+    if (Option.isSome(failed)) return yield* Effect.die(failed.value)
+    yield* seed(
+      dir,
+      store,
+      runs.flatMap((run) =>
+        run.units.flatMap((unit) => [
+          ["unit-open", "-actor", "test", "-command-id", `o-${run.name}-${unit.unit}`, "-repo", key, "-run", run.name, "-id", unit.unit, "-title", unit.unit, "-requires", "verify"],
+          ["unit-plan", "-actor", "test", "-command-id", `p-${run.name}-${unit.unit}`, "-repo", key, "-run", run.name, "-id", unit.unit, "-phase", unit.phase, "-round", String(unit.round)],
+        ]),
+      ),
+    )
+    return { dir, store, repo }
+  })
+
+if (real)
+  runTablesLaws("ledger RunTables", (runs) =>
+    Effect.gen(function* () {
+      const { dir, store, repo } = yield* seeded("status-run-tables-laws", runs)
+      return {
+        layer: realLayer(store, BIN, repo),
+        repository: repo,
+        outside: join(dir, "outside"),
+        // Every run of a project is in the host's one store: a store that is no database fails every read, naming it.
+        spoil: Effect.sync(() => {
+          writeFileSync(store, "not a ledger: spoiled by the RunTables laws\n".repeat(200))
+          return store
+        }),
+        spoilRun: Option.none(),
+      }
+    }),
+  )
 
 if (!real) test.skip(`SKIPPED ledger RunTables real binary: no orchestrate binary at ${BIN}`, () => {})
 
@@ -423,7 +276,7 @@ describe.skipIf(!real)("ledger RunTables on the real binary", () => {
         )
       }),
     ),
-    hangGuard("process"),
+    hangGuard("process-fixture"),
   )
 
   effectTest(
@@ -445,6 +298,6 @@ describe.skipIf(!real)("ledger RunTables on the real binary", () => {
         )
       }),
     ),
-    hangGuard("process"),
+    hangGuard("process-fixture"),
   )
 })

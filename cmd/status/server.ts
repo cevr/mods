@@ -42,7 +42,7 @@ export const Options = Schema.Struct({
   /** Test only: how soon a ledger that failed is tried again (orchestrate's `ledgerRetryMs`). */
   ledgerRetryMs: Schema.optionalKey(Schema.Number),
   ledgerBinary: Schema.String.pipe(withDefault(join(TuiDirs.dirs().home, ".local/bin/orchestrate"))),
-  statusScript: Schema.optionalKey(Schema.String),
+  statusScript: Schema.optional(Schema.String),
 })
 export type Options = typeof Options.Type
 
@@ -65,7 +65,14 @@ export const live = (options: Options, directory: string, runs: LedgerCallLog.Ho
     Option.fromUndefinedOr(options.ledgerJournal),
     Option.fromUndefinedOr(options.ledgerRetryMs),
   )
-  return Layer.merge(LedgerCallLog.layerWith(runs), LedgerRunTables.layer).pipe(Layer.provide(ledger))
+  const calls = ProcessLedgerStore.callsLayer({
+    binary: options.ledgerBinary,
+    store: Option.fromUndefinedOr(options.ledgerStore),
+    directory,
+    journal: Option.fromUndefinedOr(options.ledgerJournal),
+    retryMs: Option.fromUndefinedOr(options.ledgerRetryMs),
+  })
+  return Layer.merge(LedgerCallLog.layerWith(runs).pipe(Layer.provide(ledger)), LedgerRunTables.layer.pipe(Layer.provide(calls)))
 }
 
 /** The plugin on `externals`: the live systems in OpenCode, test layers in the seam tests. */

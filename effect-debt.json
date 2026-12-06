@@ -821,7 +821,7 @@
     "mods/status/agent-calls.ts": {"effect/noConditionalEmptyObjectSpread":4,"effect/noNullish":4,"effect/noTernary":5,"effect/preferMatchTagsExhaustive":1},
     "mods/status/alert.test.ts": {"effect/noNullish":1},
     "mods/status/alert.ts": {"effect/noKnownValueWidening":1,"effect/noNullish":3,"effect/noTernary":4},
-    "mods/status/laws.ts": {"effect/noEffectRunInTests":1,"effect/noInlineProvide":5,"effect/noLocaleCompare":1},
+    "mods/status/laws.ts": {"effect/noEffectRunInTests":1,"effect/noInlineProvide":3},
     "mods/status/memory/call-log.ts": {"effect/noNullish":1,"effect/noTernary":1,"effect/preferServiceOf":1},
     "mods/status/memory/run-tables.ts": {"effect/noNullish":1,"effect/preferServiceOf":1},
     "mods/status/model.ts": {"effect/noConditionalEmptyObjectSpread":1,"effect/noNullish":1,"effect/noTernary":2,"effect/preferServiceOf":1},

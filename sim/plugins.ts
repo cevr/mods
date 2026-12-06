@@ -1,7 +1,7 @@
 // Our server plugins as the world loads them: each one's real composition
 // root. Where a plugin reaches outside OpenCode (a process, an OS job), its
-// externals are the world's: a monitor's checks and the status script run in
-// the world's shell, on its clock; jobs are the plugin's own memory double and
+// externals are the world's: a monitor's checks run in the world's shell, on
+// its clock; the status plugin's runs are the world's ledger rows; jobs are the plugin's own memory double and
 // the OS backstop is off, as in the real scenarios. Everything that goes
 // through OpenCode (storage, the session inbox, sessions, RPC) uses the
 // plugin's own `opencode/` adapters on the world's plugin context. A TUI that
@@ -47,8 +47,9 @@ import * as MemoryDigest from "@dotfiles/opencode-digest/memory/log"
 import * as MemoryQueue from "@dotfiles/opencode-queue/memory/store"
 import { make as makeStatus } from "@dotfiles/opencode-cmd-status/server"
 import * as StatusCallLog from "@dotfiles/opencode-status/memory/call-log"
-import { RunTables, RunsUnreadable } from "@dotfiles/opencode-status/service"
-import { Effect, Layer, Option, Result } from "effect"
+import * as LedgerRunTables from "@dotfiles/opencode-status/ledger/run-tables"
+import * as MemoryRunLedger from "@dotfiles/opencode-status/memory/ledger-calls"
+import { Effect, Layer, Option } from "effect"
 import { hostSystems, make as makeWork } from "../cmd/work/server.ts"
 import * as MemoryDebts from "../mods/work/memory/debts.ts"
 import * as MemoryLanding from "../mods/work/memory/landing.ts"
@@ -158,54 +159,18 @@ export const orchestrate = (doubles: OrchestrateDoubles = {}, record?: RecordLay
   )
 }
 
-/** A command in the world's shell, from a plugin's fiber: what it prints, after the time it runs. */
-const shellOf = (world: World, command: string) =>
-  Effect.suspend(() => {
-    const runResult = world.processes(command, world.now())
-    world.record("process", { command, exitCode: runResult.exitCode })
-    return Effect.sleep(runResult.ms).pipe(Effect.as(runResult))
-  })
-
-/** How long the status script may run for one run, as the process adapter's timeout (`process/run-tables.ts`). */
-export const STATUS_TIMEOUT_MS = 20_000
+/**
+ * The runs of a repository as the host's ledger holds them: the ledger adapter (`@dotfiles/opencode-status/ledger/run-tables`)
+ * over the world's ledger of run rows (`ledger`, the memory one: projects by checkout, units in the ledger's phases;
+ * an unreadable store fails every read, never lists as no runs). Both keep the RunTables laws (mods/status/laws.ts).
+ */
+export const runTables = (ledger: MemoryRunLedger.MemoryRunLedger) => LedgerRunTables.layer.pipe(Layer.provide(MemoryRunLedger.layer(ledger)))
 
 /**
- * The runs of a repository through the orchestrate skill's status script, in the world's shell, as the process
- * adapter (`@dotfiles/opencode-status/process/run-tables`) reads them on disk: the run folders `ls -1
- * <directory>/tmp/orchestrate` lists (none when it fails: no runs, or no repository), then each one's table as `bun
- * <script> <run dir>` prints it; a run whose script fails or runs past its timeout is left out, unreadable. The world has
- * no git, so a directory is its repository's top. Both adapters keep the RunTables laws (mods/status/laws.ts).
+ * The status plugin (`cmd/status/server.ts`'s `make`) on the world: its runs read from the world's ledger of run rows
+ * (`runTables`; none by default); its call log, which only the /pool pane reads, an empty memory log.
  */
-export const runTables = (world: World, script: string) =>
-  Layer.succeed(RunTables, RunTables.of({
-    list: (directory: string) =>
-      Effect.gen(function* () {
-        const root = `${directory}/tmp/orchestrate`
-        const listed = yield* shellOf(world, `ls -1 ${root}`)
-        if (listed.exitCode !== 0) return { runs: [], unreadable: [] }
-        const names = listed.stdout
-          .split("\n")
-          .map((name) => name.trim())
-          .filter((name) => name !== "")
-        const read = yield* Effect.forEach(names, (name) =>
-          Effect.gen(function* () {
-            const dir = `${root}/${name}`
-            const printed = yield* shellOf(world, `bun ${script} ${dir}`)
-            if (printed.ms > STATUS_TIMEOUT_MS) return yield* new RunsUnreadable({ message: `${script} timed out after ${STATUS_TIMEOUT_MS} ms` })
-            if (printed.exitCode !== 0) return yield* new RunsUnreadable({ message: `${script} failed: ${printed.stdout.trim() || `exit ${printed.exitCode}`}` })
-            return { name, dir, table: printed.stdout }
-          }).pipe(Effect.result),
-        )
-        // One run the script fails on is left out and says why; the others still list.
-        return { runs: read.flatMap((each) => Option.toArray(Result.getSuccess(each))), unreadable: read.flatMap((each) => Option.toArray(Result.getFailure(each))) }
-      }),
-  }))
-
-/**
- * The status plugin (`cmd/status/server.ts`'s `make`) on the world: its runs through the status script in the world's
- * shell (`runTables`); its call log, which only the /pool pane reads, an empty memory log.
- */
-export const status = (world: World) => makeStatus((options) => Layer.merge(StatusCallLog.layer({ events: [] }), runTables(world, options.statusScript)))
+export const status = (ledger: MemoryRunLedger.MemoryRunLedger = MemoryRunLedger.empty()) => makeStatus(() => Layer.merge(StatusCallLog.layer({ events: [] }), runTables(ledger)))
 
 /** The queue plugin (`cmd/queue/server.ts`'s `make`) on the world: its store the memory one (`memory`), which keeps the store's laws. */
 export const queue = (memory: MemoryQueue.MemoryQueues = MemoryQueue.empty()) => makeQueue(() => MemoryQueue.layer(memory))
