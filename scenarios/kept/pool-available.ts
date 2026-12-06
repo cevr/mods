@@ -111,7 +111,7 @@ export const poolAvailable: Scenario = {
       [four.every((each) => each.startsWith("ses_") && !each.includes("Held") && !each.includes("Latched")), `four agy starts run (${four.join(" | ").slice(0, 400)})`],
       [agyLine.startsWith("agy (gemini): held until "), `pool_available then says agy is held, as the plugin's own start decides it ("${agyLine.slice(0, 400)}")`],
       [/ses_\S+ (Held|Latched)/.test(fifth), `the fifth agy start is held (${fifth.slice(0, 200)})`],
-      [Number.isFinite(fifthUntil) && near.some((text) => agyLine.includes(`held until ${text}:`)), `with the until the fifth start gets (${Number.isFinite(fifthUntil) ? formatNotificationTime(fifthUntil) : "none"})`],
+      [Number.isFinite(fifthUntil) && near.some((text) => agyLine.includes(`held until ${text}:`)), `with the until the fifth start gets (${Option.getOrElse(Option.map(Option.liftPredicate(fifthUntil, Number.isFinite), formatNotificationTime), () => "none")})`],
       [!agyAnswer.includes(LABEL), "the agy answer never carries the login's label"],
     ], [`note: agy answer: ${agyAnswer.slice(0, 1_500)}`, `note: fifth agy start: ${fifth.slice(0, 300)}`, `note: answer: ${answer.slice(0, 1_500)}`, `note: first start: ${first.slice(0, 300)}`, `note: second start's phase: ${second.slice(0, 300)}`, `note: tools.docs size: ${cost}`])
   }),
