@@ -1,11 +1,13 @@
 // The four steps over files, each one a caller can run alone: `run` writes a folder per replicate under
 // `<out>/runs`; `audit` reads those and writes `audit.json` beside each; `blind` writes the judge's packets and,
 // elsewhere, the key; `report` reads the key, the frozen scores and the audits.
-import { Array as Arr, Data, Effect, FileSystem, Match, Option, Order, Path, Result, Schema } from "effect"
+import { Array as Arr, Console, Data, Effect, FileSystem, Match, Option, Order, Path, Result, Schema } from "effect"
 import { audit, auditTable, parseInventory } from "./audit.ts"
 import { blind, type Replicate } from "./blind.ts"
 import { report, reportLines } from "./report.ts"
-import { jobsOf, runDir, runOne } from "./run.ts"
+import { poolPlugin } from "../../testbeds/anthropic-auth.ts"
+import { giveBack, isUnder, LENT_PROVIDER, readLease } from "./lend.ts"
+import { isPlugin, jobsOf, runDir, runOne } from "./run.ts"
 import { Audit, Input, type InventoryRow, Key, Record, Rule, Score } from "./spec.ts"
 
 /** A step refused or failed: which, and why, in words a caller reads. */
@@ -46,19 +48,50 @@ const namesARef = (ref: string): boolean => ref.length >= 4 && /[/_\-\d]/.test(r
 
 // ── run ──
 
-/** Runs every replicate the input names (or those `only` names: `task`, `task/condition`, `task/condition/n`) that has no record yet. */
+/** Whether a provider's API base is on this host: a scripted model, not a real provider. */
+export const isLoopback = (upstream: string): boolean =>
+  Option.exists(Option.liftPredicate(upstream, (url) => URL.canParse(url)), (url) => ["127.0.0.1", "localhost", "[::1]"].includes(new URL(url).hostname))
+
+/** Why a run with this lease (or none) may not start, if it may not. */
+export const leaseRefusal = (input: Input, lent: boolean, out: string, scratchRoot: string): Option.Option<string> =>
+  Option.fromUndefinedOr(
+    [
+      [!lent && !isLoopback(input.relay.upstream), `a real provider (${input.relay.upstream}) needs a lent login: run lend for this out folder first`] as const,
+      [lent && input.relay.provider !== LENT_PROVIDER, `the lent login serves ${LENT_PROVIDER}, not ${input.relay.provider}`] as const,
+      [lent && input.plugins.some((entry) => isPlugin(entry, poolPlugin)), "a lent login runs without the pool plugin: it would refresh the live store's logins"] as const,
+      [lent && !isUnder(out, scratchRoot), `the scratch homes must sit under the out folder while a login is lent (${scratchRoot})`] as const,
+    ].find(([refused]) => refused)?.[1],
+  )
+
+/**
+ * Runs every replicate the input names (or those `only` names: `task`, `task/condition`, `task/condition/n`) that has no
+ * record yet. A real provider needs a lent login (lend.ts); with one, the run gives it back when it ends, however it ends
+ * (an interrupt, SIGINT or SIGTERM included).
+ */
 export const runStep = Effect.fn("textEval.runStep")(function* (inputFile: string, only: Option.Option<string>, scratch: Option.Option<string>, concurrency: number, keep: boolean) {
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
   const input = yield* readAs("run", inputFile, Input)
-  const out = path.resolve(input.out)
+  yield* fs.makeDirectory(input.out, { recursive: true })
+  const out = yield* fs.realPath(input.out).pipe(Effect.mapError(() => new StepFailed({ step: "run", message: `cannot open ${input.out}` })))
   const scratchRoot = path.resolve(Option.getOrElse(scratch, () => `${out}/scratch`))
+  const lent = Option.isSome(yield* readLease(out).pipe(Effect.mapError((error) => new StepFailed({ step: "run", message: error.message }))))
+  yield* Option.match(leaseRefusal(input, lent, out, scratchRoot), { onNone: () => Effect.void, onSome: (message) => Effect.fail(new StepFailed({ step: "run", message })) })
+  const returned = giveBack(out).pipe(
+    Effect.flatMap((done) => Console.error(`returned the lent login: ${done.removed} files removed, ${done.left} left holding it`)),
+    Effect.orDie,
+  )
+  return yield* runAll(input, out, scratchRoot, only, concurrency, keep, lent).pipe(Effect.ensuring(Effect.when(returned, Effect.succeed(lent)).pipe(Effect.asVoid)))
+})
+
+const runAll = Effect.fn("textEval.runAll")(function* (input: Input, out: string, scratchRoot: string, only: Option.Option<string>, concurrency: number, keep: boolean, lent: boolean) {
+  const fs = yield* FileSystem.FileSystem
   const wanted = jobsOf({ ...input, out }).filter((job) =>
     Option.match(only, { onNone: () => true, onSome: (name) => `${job.task.id}/${job.condition}/${job.replicate}/`.startsWith(`${name.replace(/\/$/, "")}/`) }),
   )
   const fresh = yield* Effect.filter(wanted, (job) => Effect.map(fs.exists(`${runDir(out, job)}/record.json`), (done) => !done))
   yield* fs.makeDirectory(scratchRoot, { recursive: true })
-  return yield* Effect.forEach(fresh, (job) => runOne({ ...input, out }, job, scratchRoot, keep), { concurrency: Math.max(1, Math.min(concurrency, 8)) })
+  return yield* Effect.forEach(fresh, (job) => runOne({ ...input, out }, job, scratchRoot, keep, lent), { concurrency: Math.max(1, Math.min(concurrency, 8)) })
 })
 
 // ── audit ──
