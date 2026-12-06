@@ -1501,7 +1501,8 @@ to one bounded line and redacts secret shapes.
 reference model over generated runs with restarts and over every caller,
 operation, state, reason class, pointer kind and existence (nine broken
 stores go red),
-`commitments.sim.test.ts` the tools through the plugin, and
+`commitments.sim.test.ts` and `commitments-callers.sim.test.ts` the tools
+through the plugin, and
 `scripts/no-prose-state.test.ts` keeps every regular expression in
 orchestrate, status and the skill's scripts on an allow list each unit of the
 program shrinks.
@@ -3000,9 +3001,10 @@ wake and the Step ask the pool first and read nothing of the session when it
 answers no move (no pool, no cache on a login). The cache line names it:
 "compacted before the pool moved it to another login" (with "mid-turn" for a
 move inside a turn), and "the pool moved it to another login mid-turn" for a
-move that did not compact. `cmd/pool/pool-move-compact.sim.test.ts` proves
-the turn's start and `cmd/pool/pool-move-compact-midturn.sim.test.ts` the
-turn's inside on two simulated logins.
+move that did not compact. `cmd/pool/pool-move-compact.sim.test.ts` (with
+`-edges`) proves the turn's start and
+`cmd/pool/pool-move-compact-midturn.sim.test.ts` (with `-edges`) the turn's
+inside on two simulated logins.
 
 The model (the domain files at the root of `mods/idle-compact`): `idle.ts`
 decides from a session's facts (`due`, `beforeMove`), `cache.ts` holds the providers'

@@ -1,8 +1,8 @@
-// The skill and the run records held in memory, for the plugin's seam tests:
-// a history of skill versions (oldest first, each with its subject) that a
-// test moves forward, and each run dir's seen version and departures.
+// The skill held in memory, for the plugin's seam tests: a history of skill
+// versions (oldest first, each with its subject) that a test moves forward.
+// What a run saw of it is a run document (memory/run-docs.ts).
 import { Effect, Layer } from "effect"
-import { RunRecords, Skill } from "../service.ts"
+import { Skill } from "../service.ts"
 import type { Relation } from "../skill-drift.ts"
 
 /** A skill's history, oldest first; the installed version is `installed`, else the last. Empty: no skill to read. */
@@ -25,19 +25,4 @@ export const skill = (state: MemorySkill) =>
         if (from > to) return { _tag: "Older" }
         return { _tag: "Newer", subjects: state.history.slice(from + 1, to + 1).reverse().map((entry) => entry.subject) }
       }))),
-  })
-
-/** Each run dir's seen version and its departure lines, and each line logged near a path, in order. */
-export interface MemoryRecords {
-  readonly seen: Map<string, string>
-  readonly departures?: Readonly<Record<string, ReadonlyArray<string>>>
-  readonly logged?: Array<{ readonly near: string; readonly line: string }>
-}
-
-export const records = (state: MemoryRecords) =>
-  Layer.succeed(RunRecords, {
-    seen: (runDir) => Effect.sync(() => state.seen.get(runDir)),
-    see: (runDir, version) => Effect.sync(() => void state.seen.set(runDir, version)),
-    departures: (runDir) => Effect.sync(() => state.departures?.[runDir] ?? []),
-    log: ({ near, line }) => Effect.sync(() => void state.logged?.push({ near, line })),
   })

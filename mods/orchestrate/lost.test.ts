@@ -26,7 +26,7 @@ const lane = (path: string, head: string, onMain: OnMain, ago: number, more: Par
 /** A unit handed back ready at `head`, its request written `ago` ms before NOW. */
 const unit = (name: string, head: string, onMain: OnMain, ago: number, more: Partial<UnitSeen> = {}): UnitSeen => ({
   unit: name,
-  dir: `/run/${name}`,
+  run: "run-1",
   round: 1,
   head,
   requestAt: NOW - ago,

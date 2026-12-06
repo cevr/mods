@@ -3,8 +3,10 @@
 import { describe, expect, test } from "bun:test"
 import { Array as Arr, Effect, Layer, Option, type Scope } from "effect"
 import type { CallLine } from "./call-line.ts"
+import { findingsName, PLAN, requestName, SPEC } from "./run-docs.ts"
 import { type ModelRef, type Pace, paceOfReply } from "./pace.ts"
 import * as Ledger from "./ledger-store.ts"
+import * as UnitMoves from "./unit-moves.ts"
 import type { LedgerWrite, SessionRow } from "./ledger-store.ts"
 import { type Holds, NO_HOLDS, type Run } from "./idle.ts"
 import { type Actor, type Command, Command as Commands, EMPTY, fold, type RecordEvent } from "./record.ts"
@@ -22,12 +24,12 @@ import {
   type Offered,
   PoolPace,
   RootHolds,
-  RunFiles,
+  type DocKey,
+  RunDocs,
   Runs,
   Sessions,
   Steer,
   StepLog,
-  UnitLogs,
 } from "./service.ts"
 
 const check = <A, E, R>(layer: Layer.Layer<R>, body: Effect.Effect<A, E, R>) =>
@@ -40,6 +42,25 @@ const scenario = <P, S, E>(make: Effect.Effect<P, never, Scope.Scope>, layerOf: 
 // ── LedgerStore ──
 
 const KEY = { repo: "law-repo", run: "law-run", unit: "law-unit" }
+const WHERE = { repo: "law-repo", host: "law-host" }
+
+/** A unit's move, as the plugin makes one (unit-moves.ts `Transition`), and the phase it plans. */
+type Move = Pick<UnitMoves.Transition, "to" | "round">
+const TOS: ReadonlyArray<Move["to"]> = ["implement", "verify", "blocked"]
+const PHASE: Readonly<Record<Move["to"], Ledger.Phase>> = { implement: "implement", verify: "verify", blocked: "stuck" }
+const sameMove = (a: Move, b: Move) => a.to === b.to && a.round === b.round
+const SEQUENCES = 8
+
+/** A seeded generator's numbers in [0, 1) (mulberry32): the law's sequences are the same on every run. */
+const seeded = (seed: number) => {
+  let state = seed >>> 0
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0
+    let t = Math.imul(state ^ (state >>> 15), state | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
 
 /** `make` gives a ledger on a fresh, empty store within the test's scope. */
 export const ledgerStoreLaws = (name: string, make: Effect.Effect<Layer.Layer<LedgerStore>, never, Scope.Scope>) =>
@@ -129,6 +150,62 @@ export const ledgerStoreLaws = (name: string, make: Effect.Effect<Layer.Layer<Le
           expect(units.map((unit) => [unit.run, unit.id, unit.status, unit.phase, unit.round, unit.head, unit.landed, unit.lane])).toEqual([
             ["law-run", "law-unit", "landed", "verify", 2, Option.some("h2"), Option.some("c9"), Option.some("/w/law-unit")],
           ])
+        }),
+      ))
+
+    // A unit's moves as its plans: the plan after the ones recorded (unit-moves.ts moveWrites), over generated move
+    // sequences. A move again right after itself (a retried decision) and the same writes again (a journal replay, a
+    // restart) record nothing more; a move back into a phase and round after another is a plan of its own. Half the
+    // sequences start on plans in the form main wrote (phase and round alone), read as before.
+    test("a unit's recorded plans are the moves made, each run of one move once: no re-entry lost, no replay doubled", () =>
+      law(
+        Effect.gen(function* () {
+          const store = yield* LedgerStore
+          const next = seeded(20261206)
+          const pick = <A>(of: ReadonlyArray<A>): A => of[Math.floor(next() * of.length)] ?? of[0]!
+          const moves = Arr.makeBy(SEQUENCES, (n) => {
+            const fresh = (): Move => ({ to: pick(TOS), round: 1 + Math.floor(next() * 3) })
+            const old = Arr.dedupeWith(Arr.makeBy((n % 2) * Math.floor(next() * 4), fresh), sameMove)
+            const made = Arr.makeBy(1 + Math.floor(next() * 6), fresh)
+            const repeated = made.flatMap((move) => Arr.makeBy(1 + Number(next() < 0.4), () => move))
+            return { old, made: [...old.slice(-1), ...repeated] }
+          })
+          for (const [n, sequence] of moves.entries()) {
+            const key = { ...KEY, unit: `law-seq-${n}` }
+            yield* written([Ledger.unitOpen(key, Option.none(), Option.none()), ...sequence.old.map((move) => Ledger.unitPlan(key, PHASE[move.to], move.round))])
+            for (const move of sequence.made) {
+              const writes = UnitMoves.moveWrites(WHERE, key.run, { unit: key.unit, note: "law", ...move }, Option.none(), yield* store.plans(key))
+              yield* written(writes)
+              if (next() < 0.3) yield* written(writes)
+            }
+            const recorded = yield* store.plans(key)
+            expect([n, recorded.map((plan) => [Option.getOrNull(plan.phase), Option.getOrNull(plan.round)])]).toEqual([
+              n,
+              Arr.dedupeAdjacentWith([...sequence.old, ...sequence.made], sameMove).map((move) => [PHASE[move.to], move.round]),
+            ])
+          }
+        }),
+      ),
+      // A read and a write or two per move, each a call of the binary's: a few hundred calls, given a loaded host's time.
+      15_000,
+    )
+
+    // Two writers deciding from the same history (two plugins on one store, between one's read and its write): the same
+    // move is one plan; two different moves are two, in the order the ledger takes them.
+    test("two writers deciding from one history: the same move is one plan, two moves are two", () =>
+      law(
+        Effect.gen(function* () {
+          const store = yield* LedgerStore
+          const same = { ...KEY, unit: "law-race-same" }
+          const apart = { ...KEY, unit: "law-race-apart" }
+          yield* written([Ledger.unitOpen(same, Option.none(), Option.none()), Ledger.unitOpen(apart, Option.none(), Option.none())])
+          const decide = (key: typeof KEY, history: ReadonlyArray<Ledger.PlanStep>, to: Move["to"]) => UnitMoves.moveWrites(WHERE, key.run, { unit: key.unit, note: "law", to, round: 1 }, Option.none(), history)
+          const sameHistory = yield* store.plans(same)
+          yield* written([...decide(same, sameHistory, "implement"), ...decide(same, sameHistory, "implement")])
+          const apartHistory = yield* store.plans(apart)
+          yield* written([...decide(apart, apartHistory, "implement"), ...decide(apart, apartHistory, "verify")])
+          const phases = (rows: ReadonlyArray<Ledger.PlanStep>) => rows.map((plan) => Option.getOrNull(plan.phase))
+          expect([phases(yield* store.plans(same)), phases(yield* store.plans(apart))]).toEqual([["implement"], ["implement", "verify"]])
         }),
       ))
 
@@ -232,7 +309,7 @@ export const sessionsLaws = (name: string, layer: (world: SessionsWorld) => Laye
   describe(`${name} keeps the Sessions laws`, () => {
     const world: SessionsWorld = {
       root: { agent: "build", directory: "/work" },
-      child: { parentID: "root", agent: "verifier", lastWords: "verifier auth r1: accepted /work/tmp/orchestrate/web/auth/round-1-findings.md" },
+      child: { parentID: "root", agent: "verifier", lastWords: "verifier auth r1: accepted findings-1" },
       blank: { parentID: "", agent: "" },
       ran: { parentID: "root", agent: "worker", started: true, idleSince: 5_000 },
       stopped: { parentID: "root", agent: "implementor", started: true, stopped: true },
@@ -325,7 +402,7 @@ export const sessionsLaws = (name: string, layer: (world: SessionsWorld) => Laye
         Effect.gen(function* () {
           const sessions = yield* Sessions
           expect(yield* sessions.directoryOf("root")).toBe("/work")
-          expect(yield* sessions.lastWordsOf("child")).toBe("verifier auth r1: accepted /work/tmp/orchestrate/web/auth/round-1-findings.md")
+          expect(yield* sessions.lastWordsOf("child")).toBe("verifier auth r1: accepted findings-1")
           expect(yield* sessions.directoryOf("child")).toBeUndefined()
           expect(yield* sessions.lastWordsOf("root")).toBeUndefined()
         }),
@@ -678,99 +755,6 @@ export const latchesLaws = (name: string, layer: (world: LatchesWorld) => Layer.
     })
   })
 
-// ── UnitLogs ──
-
-/** Units' logs under test: a scratch checkout, a way to make a dir in it, and each unit's moves read back. */
-export interface UnitLogsProbe {
-  readonly layer: Layer.Layer<UnitLogs>
-  /** The checkout's absolute path. */
-  readonly checkout: string
-  /** Make `<checkout>/<path>` a directory; its absolute path. */
-  readonly make: (path: string) => Effect.Effect<string>
-  /** Write an empty file at `<checkout>/<path>`, its directories made. */
-  readonly touch: (path: string) => Effect.Effect<void>
-  /** The moves in a unit's log, `<from> → <to> r<N>[ note]`, oldest first. */
-  readonly moves: (unitDir: string) => Effect.Effect<ReadonlyArray<string>>
-}
-
-/** `make` gives a fresh, empty checkout within the test's scope. */
-export const unitLogsLaws = (name: string, make: Effect.Effect<UnitLogsProbe, never, Scope.Scope>) =>
-  describe(`${name} keeps the UnitLogs laws`, () => {
-    const scoped = (body: (probe: UnitLogsProbe) => Effect.Effect<void, never, UnitLogs>) => scenario(make, (probe) => probe.layer, body)
-
-    test("a unit is found at a path named for it, absolute or relative to the directory, else under the checkout's runs", () =>
-      scoped((probe) =>
-        Effect.gen(function* () {
-          const logs = yield* UnitLogs
-          const auth = yield* probe.make("tmp/orchestrate/web/auth")
-          yield* probe.touch("tmp/orchestrate/web/plan.md")
-          const elsewhere = yield* probe.make("notes/auth")
-          yield* probe.touch("notes/auth/spec.md")
-          expect(yield* logs.find({ unit: "auth", named: ["/nonexistent/loop-probe-x/auth", elsewhere], directory: probe.checkout })).toBe(elsewhere)
-          expect(yield* logs.find({ unit: "auth", named: ["notes/auth"], directory: probe.checkout })).toBe(elsewhere)
-          expect(yield* logs.find({ unit: "auth", named: [], directory: probe.checkout })).toBe(auth)
-          expect(yield* logs.find({ unit: "auth", named: ["notes/auth"] })).toBeUndefined()
-        }),
-      ))
-
-    test("no unit is found when nothing names it and the checkout has none, or two runs have one", () =>
-      scoped((probe) =>
-        Effect.gen(function* () {
-          const logs = yield* UnitLogs
-          expect(yield* logs.find({ unit: "auth", named: [], directory: probe.checkout })).toBeUndefined()
-          expect(yield* logs.find({ unit: "auth", named: [], directory: "/nonexistent/loop-probe-x" })).toBeUndefined()
-          yield* probe.make("tmp/orchestrate/web/auth")
-          yield* probe.touch("tmp/orchestrate/web/plan.md")
-          yield* probe.make("tmp/orchestrate/api/auth")
-          yield* probe.touch("tmp/orchestrate/api/auth/log.md")
-          expect(yield* logs.find({ unit: "auth", named: [], directory: probe.checkout })).toBeUndefined()
-        }),
-      ))
-
-    test("a directory that only shares the unit's name (a Rift called like it) is no unit dir, so a start in it writes nothing", () =>
-      scoped((probe) =>
-        Effect.gen(function* () {
-          const logs = yield* UnitLogs
-          const rift = yield* probe.make(".work/app/auth")
-          yield* probe.touch(".work/app/auth/README.md")
-          yield* probe.make("tmp/orchestrate/web/auth")
-          expect(yield* logs.find({ unit: "auth", named: [rift], directory: rift })).toBeUndefined()
-          expect(yield* logs.find({ unit: "auth", named: [".work/app/auth"], directory: probe.checkout })).toBeUndefined()
-          expect(yield* logs.find({ unit: "auth", named: [], directory: probe.checkout })).toBeUndefined()
-          // The run's own unit dir, named next to the Rift, is still found.
-          yield* probe.touch("tmp/orchestrate/web/auth/spec.md")
-          expect(yield* logs.find({ unit: "auth", named: [rift, "tmp/orchestrate/web/auth"], directory: probe.checkout })).toBe(
-            yield* probe.make("tmp/orchestrate/web/auth"),
-          )
-        }),
-      ))
-
-    test("a move goes from the unit's current state; one already logged, or one the machine refuses, writes nothing", () =>
-      scoped((probe) =>
-        Effect.gen(function* () {
-          const logs = yield* UnitLogs
-          const dir = yield* probe.make("tmp/orchestrate/web/auth")
-          yield* logs.append(dir, { unit: "auth", to: "implement", round: 1, note: "spec.md" })
-          yield* logs.append(dir, { unit: "auth", to: "implement", round: 1, note: "spec.md" })
-          yield* logs.append(dir, { unit: "auth", to: "verify", round: 1, note: "round-1-request.md ready" })
-          yield* logs.append(dir, { unit: "auth", to: "implement", round: 2, note: "round-1-findings.md" })
-          yield* logs.append(dir, { unit: "auth", to: "verify", round: 1, note: "late" })
-          expect(yield* probe.moves(dir)).toEqual([
-            "new → implement r1 spec.md",
-            "implement → verify r1 round-1-request.md ready",
-            "verify → implement r2 round-1-findings.md",
-          ])
-        }),
-      ))
-
-    test("a move for a dir that is gone fails nothing", () =>
-      scoped(() =>
-        Effect.gen(function* () {
-          yield* (yield* UnitLogs).append("/nonexistent/loop-probe-x/auth", { unit: "auth", to: "implement", round: 1, note: "" })
-        }),
-      ))
-  })
-
 // ── StepLog ──
 
 /** The units each session started a step of, in order, repeats included. */
@@ -807,7 +791,7 @@ export const runsLaws = (name: string, layer: (world: RunsWorld) => Layer.Layer<
     const runs: ReadonlyArray<Run> = [
       {
         name: "p1",
-        dir: "/repo/tmp/orchestrate/p1",
+        dir: "/repo/runs/p1",
         units: [
           { unit: "alpha", state: "implement" },
           { unit: "beta", state: "merged 1234567" },
@@ -823,7 +807,7 @@ export const runsLaws = (name: string, layer: (world: RunsWorld) => Layer.Layer<
           expect(yield* (yield* Runs).list).toEqual([
             {
               name: "p1",
-              dir: "/repo/tmp/orchestrate/p1",
+              dir: "/repo/runs/p1",
               units: [
                 { unit: "alpha", state: "implement" },
                 { unit: "beta", state: "merged 1234567" },
@@ -991,124 +975,154 @@ export const mainLineLaws = (name: string, make: Effect.Effect<MainLineProbe, ne
       ))
   })
 
-// ── RunFiles ──
+// ── RunDocs ──
 
-/** The runs' files under test: a root for run dirs, a way to write a file as of a time, to read one back, and a path no write can take. */
-export interface RunFilesProbe {
-  readonly layer: Layer.Layer<RunFiles>
-  /** An empty directory, absolute, with no trailing slash. */
-  readonly root: string
-  /** Write `text` at `path`, its directories made, last written at `when` (epoch ms, whole seconds). */
-  readonly put: (path: string, text: string, when: number) => Effect.Effect<void>
-  /** A file's text; none when there is none. */
-  readonly read: (path: string) => Effect.Effect<Option.Option<string>>
-  /** A path under which nothing can be written, when the store has one. */
-  readonly unwritable: Effect.Effect<Option.Option<string>>
+/** The runs' documents under test: a RunDocs on a fresh, empty ledger, one on a ledger that does not answer, and a wait. */
+export interface RunDocsProbe {
+  readonly layer: Layer.Layer<RunDocs>
+  /** A RunDocs whose ledger does not answer. */
+  readonly down: Layer.Layer<RunDocs>
+  /** Lets at least a whole second pass for the ledger's clock: what is written after is recorded later. */
+  readonly later: Effect.Effect<void>
 }
 
-const lawSha = (n: number) => n.toString(16).padStart(40, "0")
-const LAW_T0 = Date.parse("2026-11-14T10:00:00Z")
-
-/** A run dir's files, by path under it, and when each was written (minutes after LAW_T0). */
-const RUN_FILES: ReadonlyArray<readonly [string, string, number]> = [
-  ["a/log.md", "2026-11-14T10:00Z implement → ready r2\n", 0],
-  ["a/round-1-request.md", `Head: ${lawSha(1)}\n`, 1],
-  ["a/round-2-request.md", `Range 1234567..${lawSha(2).slice(0, 9)}\n`, 2],
-  ["a/round-1-findings.md", "verifier batch-1 r1: changes /x\n", 3],
-  ["b/log.md", "2026-11-14T10:00Z plan → implement r1\n", 0],
-  ["c/spec.md", "a spec, no log: no unit dir\n", 0],
-  ["verify-old/batch-old.md", `# batch-old\nBase: ${lawSha(5)}\nHead: ${lawSha(6)}\n`, 4],
-  ["verify-old/batch-old-findings.md", "Verdict: ACCEPTED\n", 5],
-  ["verify-new/batch-new.md", `# batch-new\nHead: ${lawSha(7)}\n`, 6],
-  ["verify-new/batch-new-findings.md", "verifier batch-new r1: changes /x\n", 9],
-  ["verify-open/batch-open.md", `Head: ${lawSha(8)}\n`, 10],
-  ["verify-open/batch-open-findings.md", "still verifying\n", 11],
-  // As this run's own verify dirs hold them: the head only on the heads line, the findings opening with the verdict.
-  [
-    "verify-1115cc/batch-2026-11-15cc.md",
-    `# batch-2026-11-15cc\nBase: ${lawSha(6)} (batch cb's head).\nHeads: dotfiles=${lawSha(10)} fork=${lawSha(11)}\nLand: on receipts.\n- machine-cut r1 (${lawSha(10).slice(0, 8)}: …).\n`,
-    7,
-  ],
-  ["verify-1115cc/batch-2026-11-15cc-findings.md", `Verdict: accepted\n\n# batch-2026-11-15cc: findings (base ${lawSha(6).slice(0, 8)}, head ${lawSha(10).slice(0, 8)})\n`, 10],
-]
-
-/** The skill's batch mode: `<run dir>/batch-<k>.md` with the heads line, its findings beside it; and two that are no verify. */
-const ROOT_BATCHES: ReadonlyArray<readonly [string, string, number]> = [
-  ["batch-3.md", `# batch-3\nBase: ${lawSha(10)}\nHeads: dotfiles=${lawSha(12)} fork=${lawSha(13)}\n`, 11],
-  ["batch-3-findings.md", "verifier batch-3 r1: accepted /run/batch-3-findings.md\n", 12],
-  // A malformed heads line (short commits) names no head.
-  ["batch-4.md", `# batch-4\nHeads: dotfiles=${lawSha(14).slice(0, 12)} fork=${lawSha(15).slice(0, 12)}\n`, 12],
-  ["batch-4-findings.md", "Verdict: accepted\n", 14],
-  // No findings yet.
-  ["batch-5.md", `Head: ${lawSha(16)}\n`, 15],
-]
+const docSha = (n: number) => n.toString(16).padStart(40, "0")
+const unitDoc = (run: string, unit: string, name: string): DocKey => ({ run, unit: Option.some(unit), name })
+const runDoc = (run: string, name: string): DocKey => ({ run, unit: Option.none(), name })
+/** A brief as a candidate verify writes it: its base and candidate, and each unit's verified head. */
+const briefOf = (base: string, head: string, units: ReadonlyArray<readonly [string, string]>) =>
+  [`# brief`, "", `Base: ${base}`, `Head: ${head}`, "", ...units.map(([unit, at]) => `- ${unit} r1: head ${at}`), ""].join("\n")
+const batchOf = (run: string, id: string, base: string, head: string, units: ReadonlyArray<readonly [string, string]>) => ({
+  run,
+  id,
+  round: 1,
+  heads: units.map(([unit, at]) => ({ unit, head: at })),
+  text: briefOf(base, head, units),
+})
 
 /** `make` gives a fresh probe within the test's scope. */
-export const runFilesLaws = (name: string, make: Effect.Effect<RunFilesProbe, never, Scope.Scope>) =>
-  describe(`${name} keeps the RunFiles laws`, () => {
-    test("a run dir answers its units, a unit's newest request and findings, and the newest verify with a verdict", () =>
-      scenario(make, (probe) => probe.layer, (probe) =>
+export const runDocsLaws = (name: string, make: Effect.Effect<RunDocsProbe, never, Scope.Scope>) =>
+  describe(`${name} keeps the RunDocs laws`, () => {
+    const law = (body: (probe: RunDocsProbe) => Effect.Effect<void, LedgerUnavailable, RunDocs>) => scenario(make, (probe) => probe.layer, body)
+
+    test("a document reads back by its run, unit and name byte-equal with what was put; the same body again puts nothing", () =>
+      law((probe) =>
         Effect.gen(function* () {
-          const files = yield* RunFiles
-          const dir = `${probe.root}/run`
-          yield* Effect.forEach(RUN_FILES, ([path, text, minutes]) => probe.put(`${dir}/${path}`, text, LAW_T0 + minutes * 60_000), { discard: true })
-          expect((yield* files.units(dir)).map((unit) => unit.unit).toSorted()).toEqual(["a", "b"])
-          expect(yield* files.unit(`${dir}/a`)).toEqual({
-            unit: "a",
-            dir: `${dir}/a`,
-            request: Option.some({ round: 2, path: `${dir}/a/round-2-request.md`, head: Option.some(lawSha(2).slice(0, 9)) }),
-            findings: Option.some({ round: 1, path: `${dir}/a/round-1-findings.md`, verdict: Option.some("changes") }),
-          })
-          // The newest verify by its verdict's time; one whose findings hold no verdict line is none. A batch file naming its
-          // head only on the heads line is a verify of that line's dotfiles commit.
-          expect(yield* files.verified([dir, `${probe.root}/none`])).toEqual(
-            Option.some({ file: `${dir}/verify-1115cc/batch-2026-11-15cc.md`, head: lawSha(10), at: LAW_T0 + 10 * 60_000 }),
+          const docs = yield* RunDocs
+          const body = "Law: `bun test x` — ünïcode, a tab\there\n\n  indented\n"
+          yield* docs.put(unitDoc("r1", "auth", SPEC), body)
+          yield* docs.put(runDoc("r1", PLAN), "Departs from: nothing\n")
+          expect(yield* docs.get(unitDoc("r1", "auth", SPEC))).toEqual(Option.some(body))
+          expect(yield* docs.get(runDoc("r1", PLAN))).toEqual(Option.some("Departs from: nothing\n"))
+          // Another run, unit or name holds nothing; the run's own document is not its units'.
+          expect(yield* docs.get(unitDoc("r2", "auth", SPEC))).toEqual(Option.none())
+          expect(yield* docs.get(unitDoc("r1", "web", SPEC))).toEqual(Option.none())
+          expect(yield* docs.get(runDoc("r1", SPEC))).toEqual(Option.none())
+          expect(yield* docs.get(unitDoc("r1", "auth", PLAN))).toEqual(Option.none())
+          // The same body again keeps the first revision's time; a new body is the newest.
+          yield* docs.put(unitDoc("r1", "auth", requestName(1)), `Head: ${docSha(1)}\n`)
+          const first = yield* docs.unit("r1", "auth")
+          yield* probe.later
+          yield* docs.put(unitDoc("r1", "auth", requestName(1)), `Head: ${docSha(1)}\n`)
+          expect(yield* docs.unit("r1", "auth")).toEqual(first)
+          yield* docs.put(unitDoc("r1", "auth", requestName(1)), `Head: ${docSha(2)}\n`)
+          const second = yield* docs.unit("r1", "auth")
+          expect(Option.map(second.request, (request) => request.head)).toEqual(Option.some(Option.some(docSha(2))))
+          expect(Option.getOrThrow(second.request).at).toBeGreaterThan(Option.getOrThrow(first.request).at)
+        }),
+      ))
+
+    test("a unit's newest request and findings are its highest round's documents", () =>
+      law(() =>
+        Effect.gen(function* () {
+          const docs = yield* RunDocs
+          expect(yield* docs.unit("r1", "auth")).toEqual({ run: "r1", unit: "auth", request: Option.none(), findings: Option.none() })
+          yield* docs.put(unitDoc("r1", "auth", requestName(1)), `Head: ${docSha(1)}\n`)
+          yield* docs.put(unitDoc("r1", "auth", requestName(2)), `Range 1234567..${docSha(2).slice(0, 9)}\n`)
+          yield* docs.put(unitDoc("r1", "auth", requestName(10)), "no head named\n")
+          yield* docs.put(unitDoc("r1", "auth", findingsName(1)), "verifier batch-1 r1: changes\n")
+          yield* docs.put(unitDoc("r1", "auth", SPEC), "Law: x\n")
+          // Another run's documents of a unit of the same name are not this one's.
+          yield* docs.put(unitDoc("r2", "auth", findingsName(3)), "Verdict: accepted\n")
+          const read = yield* docs.unit("r1", "auth")
+          expect([read.run, read.unit]).toEqual(["r1", "auth"])
+          expect(Option.map(read.request, ({ round, name, head }) => ({ round, name, head }))).toEqual(Option.some({ round: 10, name: requestName(10), head: Option.none() }))
+          expect(Option.map(read.findings, ({ round, name, verdict }) => ({ round, name, verdict }))).toEqual(Option.some({ round: 1, name: findingsName(1), verdict: Option.some("changes") }))
+        }),
+      ))
+
+    test("verified is the newest batch with a verdict, by when its verdict was recorded, with its heads", () =>
+      law((probe) =>
+        Effect.gen(function* () {
+          const docs = yield* RunDocs
+          expect(yield* docs.verified).toEqual(Option.none())
+          yield* docs.open(batchOf("r1", "batch-old", docSha(5), docSha(6), [["a", docSha(1)]]))
+          yield* docs.open(batchOf("r1", "batch-new", docSha(5), docSha(7), [["b", docSha(2)], ["c", docSha(3)]]))
+          yield* docs.open(batchOf("r2", "batch-open", docSha(5), docSha(8), [["d", docSha(4)]]))
+          expect(yield* docs.verified).toEqual(Option.none())
+          yield* docs.decide({ run: "r1", id: "batch-new", verdict: "changes", findings: "verifier batch-new r1: changes\n" })
+          yield* probe.later
+          yield* docs.decide({ run: "r1", id: "batch-old", verdict: "accepted", findings: "Verdict: accepted\n" })
+          const found = yield* docs.verified
+          expect(Option.map(found, ({ run, batch, heads }) => ({ run, batch, heads }))).toEqual(Option.some({ run: "r1", batch: "batch-old", heads: [{ unit: "a", head: docSha(1) }] }))
+          // A batch's first verdict stands; its brief is the run's document named for it.
+          yield* docs.decide({ run: "r1", id: "batch-old", verdict: "changes", findings: "x" })
+          expect(Option.map(yield* docs.batch("batch-old"), (batch) => batch.verdict)).toEqual(Option.some(Option.some("accepted")))
+          expect(yield* docs.get(runDoc("r1", "batch-old"))).toEqual(Option.some(briefOf(docSha(5), docSha(6), [["a", docSha(1)]])))
+          expect(yield* docs.batch("batch-none")).toEqual(Option.none())
+        }),
+      ))
+
+    test("verdictAt is the accepted verdict at that exact head (or its candidate) unless a newer one on the unit says changes", () =>
+      law((probe) =>
+        Effect.gen(function* () {
+          const docs = yield* RunDocs
+          const base = docSha(9)
+          const candidate = docSha(10)
+          yield* docs.open(batchOf("r1", "batch-1", base, candidate, [["a", docSha(1)], ["b", docSha(2)]]))
+          expect(yield* docs.verdictAt("a", docSha(1))).toEqual(Option.none())
+          // The findings' table gives each unit its own verdict.
+          yield* docs.decide({ run: "r1", id: "batch-1", verdict: "changes", findings: "| unit | round | verdict |\n|---|---|---|\n| a | r1 | accepted |\n| b | r1 | changes |\n" })
+          const accepted = yield* docs.verdictAt("a", docSha(1))
+          expect(Option.map(accepted, ({ batch, run, unit, head, candidate: at }) => ({ batch, run, unit, head, at }))).toEqual(
+            Option.some({ batch: "batch-1", run: "r1", unit: "a", head: docSha(1), at: Option.some({ base, head: candidate }) }),
           )
-          expect(yield* files.verified([`${probe.root}/none`])).toEqual(Option.none())
-          // A batch file in the run dir itself, as batch mode writes it, is a verify too; one with no head or no verdict is not.
-          yield* Effect.forEach(ROOT_BATCHES, ([path, text, minutes]) => probe.put(`${dir}/${path}`, text, LAW_T0 + minutes * 60_000), { discard: true })
-          expect(yield* files.verified([dir])).toEqual(Option.some({ file: `${dir}/batch-3.md`, head: lawSha(12), at: LAW_T0 + 12 * 60_000 }))
-          expect((yield* files.units(dir)).map((unit) => unit.unit).toSorted()).toEqual(["a", "b"])
+          // A prefix of the head is the head; another head is none; the candidate's head holds too; b was sent back.
+          expect(Option.isSome(yield* docs.verdictAt("a", docSha(1).slice(0, 7)))).toBe(true)
+          expect(yield* docs.verdictAt("a", docSha(3))).toEqual(Option.none())
+          expect(Option.map(yield* docs.verdictAt("a", candidate), (found) => found.head)).toEqual(Option.some(candidate))
+          expect(yield* docs.verdictAt("b", docSha(2))).toEqual(Option.none())
+          // A newer batch at the same head that says changes supersedes the accepted one.
+          yield* probe.later
+          yield* docs.open(batchOf("r1", "batch-2", base, docSha(11), [["a", docSha(1)]]))
+          yield* docs.decide({ run: "r1", id: "batch-2", verdict: "changes", findings: "verifier batch-2 r1: changes\n" })
+          expect(yield* docs.verdictAt("a", docSha(1))).toEqual(Option.none())
+          // So does the unit's own newer findings document.
+          yield* docs.open(batchOf("r1", "batch-3", base, docSha(12), [["c", docSha(3)]]))
+          yield* docs.decide({ run: "r1", id: "batch-3", verdict: "accepted", findings: "Verdict: accepted\n" })
+          expect(Option.isSome(yield* docs.verdictAt("c", docSha(3)))).toBe(true)
+          yield* probe.later
+          yield* docs.put(unitDoc("r1", "c", findingsName(2)), "verifier c r2: changes\n")
+          expect(yield* docs.verdictAt("c", docSha(3))).toEqual(Option.none())
         }),
       ))
 
-    test("a write makes its directory and reads back; a path the store cannot take fails as unwritten", () =>
-      scenario(make, (probe) => probe.layer, (probe) =>
+    test("a ledger that does not answer fails every read and write, never answers none", () =>
+      scenario(make, (probe) => probe.down, () =>
         Effect.gen(function* () {
-          const files = yield* RunFiles
-          const path = `${probe.root}/written/verify-main-abc1234/batch-main-abc1234.md`
-          yield* files.write(path, "# batch\n")
-          expect(yield* probe.read(path)).toEqual(Option.some("# batch\n"))
-          const unwritable = yield* probe.unwritable
-          const failed = yield* Effect.forEach(Option.toArray(unwritable), (blocked) => Effect.flip(files.write(blocked, "x")))
-          expect(failed.map((each) => each._tag)).toEqual(Option.toArray(Option.as(unwritable, "RunFileUnwritten")))
-        }),
-      ))
-
-    test("verdictAt matches an accepted verdict at the unit's exact head (or prefix), rejects head mismatch, and rejects when a newer changes verdict exists", () =>
-      scenario(make, (probe) => probe.layer, (probe) =>
-        Effect.gen(function* () {
-          const files = yield* RunFiles
-          const dir = `${probe.root}/run-verdicts`
-          const h1 = lawSha(21)
-          const h2 = lawSha(22)
-          const b1 = `${dir}/verify-u-1/batch-u-1.md`
-          const f1 = `${dir}/verify-u-1/batch-u-1-findings.md`
-          yield* probe.put(b1, `# batch-u-1\n\nBase: ${lawSha(20)}\nHead: ${lawSha(29)}\n\n## Units (1)\n\n- u r1: head ${h1}\n`, LAW_T0 + 1_000)
-          yield* probe.put(f1, `verifier batch-u-1 r1: accepted ${f1}\n\n| Unit | Round | Verdict |\n| --- | --- | --- |\n| u | r1 | accepted |\n`, LAW_T0 + 2_000)
-          // Full head and 7-hex prefix both match.
-          const matched = yield* files.verdictAt([dir], "u", h1)
-          expect(Option.isSome(matched)).toBe(true)
-          expect(Option.map(matched, (v) => ({ batch: v.batch, unit: v.unit, head: v.head }))).toEqual(Option.some({ batch: "batch-u-1", unit: "u", head: h1 }))
-          expect(Option.isSome(yield* files.verdictAt([dir], "u", h1.slice(0, 7)))).toBe(true)
-          // Different head does not match.
-          expect(yield* files.verdictAt([dir], "u", h2)).toEqual(Option.none())
-          // Newer changes verdict supersedes accepted.
-          const b2 = `${dir}/verify-u-2/batch-u-2.md`
-          const f2 = `${dir}/verify-u-2/batch-u-2-findings.md`
-          yield* probe.put(b2, `# batch-u-2\n\nBase: ${lawSha(20)}\nHead: ${lawSha(30)}\n\n## Units (1)\n\n- u r1: head ${h1}\n`, LAW_T0 + 3_000)
-          yield* probe.put(f2, `verifier batch-u-2 r1: changes ${f2}\n\n| Unit | Round | Verdict |\n| --- | --- | --- |\n| u | r1 | changes |\n`, LAW_T0 + 4_000)
-          expect(yield* files.verdictAt([dir], "u", h1)).toEqual(Option.none())
+          const docs = yield* RunDocs
+          const failed = [
+            yield* Effect.flip(docs.put(unitDoc("r1", "a", SPEC), "x")),
+            yield* Effect.flip(docs.get(unitDoc("r1", "a", SPEC))),
+            yield* Effect.flip(docs.unit("r1", "a")),
+            yield* Effect.flip(docs.open(batchOf("r1", "batch-1", docSha(1), docSha(2), [["a", docSha(3)]]))),
+            yield* Effect.flip(docs.batch("batch-1")),
+            yield* Effect.flip(docs.decide({ run: "r1", id: "batch-1", verdict: "accepted", findings: "" })),
+            yield* Effect.flip(docs.verified),
+            yield* Effect.flip(docs.verdictAt("a", docSha(3))),
+            yield* Effect.flip(docs.note("r1", "a line")),
+          ]
+          expect(failed.map((each) => each._tag)).toEqual(Array.from({ length: 9 }, () => "LedgerUnavailable"))
         }),
       ))
   })

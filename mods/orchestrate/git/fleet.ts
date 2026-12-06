@@ -95,19 +95,31 @@ const publish = (program: string, checkouts: Checkouts, wanted: Target, pushes: 
     })
   })
 
-/** The target the batch file beside `report` names, recorded on the dotfiles origin as `VERIFIED_REF`, through the dotfiles checkout. */
+/**
+ * The target a batch's brief names, recorded on the dotfiles origin as `VERIFIED_REF`, through the dotfiles checkout: the
+ * brief `given` (the ledger's document), else the batch file beside `report` (an orchestrator that writes batch files).
+ */
 const recordTarget = Effect.fn("Fleet.recordTarget")(function* (
   program: string,
   checkouts: Checkouts,
-  report: string,
+  report: Option.Option<string>,
   batch: string,
   dotfilesOverride: Option.Option<string> = Option.none(),
+  given: Option.Option<string> = Option.none(),
 ) {
-  const path = batchFileOf(report, batch)
-  const text = yield* Effect.tryPromise(() => file(path).text()).pipe(Effect.map(Option.some), Effect.orElseSucceed(() => Option.none<string>()))
-  if (Option.isNone(text)) return FleetOutcome.Refused({ reason: `the batch file ${path} does not read` })
+  const source = Option.match(given, {
+    onSome: (text) => Option.some({ name: `the batch ${batch}'s brief`, read: Effect.succeed(Option.some(text)) }),
+    onNone: () =>
+      Option.map(report, (near) => {
+        const path = batchFileOf(near, batch)
+        return { name: `the batch file ${path}`, read: Effect.tryPromise(() => file(path).text()).pipe(Effect.map(Option.some), Effect.orElseSucceed(() => Option.none<string>())) }
+      }),
+  })
+  if (Option.isNone(source)) return FleetOutcome.Refused({ reason: "the batch has no brief on the ledger and the verifier named no report, so there is no batch file beside it" })
+  const text = yield* source.value.read
+  if (Option.isNone(text)) return FleetOutcome.Refused({ reason: `${source.value.name} does not read` })
   const named = headsOf(text.value)
-  if (Result.isFailure(named)) return FleetOutcome.Refused({ reason: `the batch file ${path} ${named.failure}` })
+  if (Result.isFailure(named)) return FleetOutcome.Refused({ reason: `${source.value.name} ${named.failure}` })
   const heads = named.success
   yield* Effect.all([git(program, checkouts.dotfiles, ["fetch", "--quiet", "origin"]), git(program, checkouts.fork, ["fetch", "--quiet", "origin"])], { concurrency: 2 })
   const dotfilesRef = Option.getOrElse(dotfilesOverride, () => heads.dotfiles)
@@ -144,12 +156,13 @@ export const sameOrigin = (program: string, checkout: string, directory: string)
 /** Records the target one accepted batch names, and answers the outcome; `program` is the git it runs (a test's may stand in another host). */
 export const recordOnce = (
   checkouts: Checkouts,
-  report: string,
+  report: Option.Option<string>,
   batch: string,
   program = "git",
   dotfiles: Option.Option<string> = Option.none(),
+  text: Option.Option<string> = Option.none(),
 ): Effect.Effect<FleetOutcome> =>
-  recordTarget(program, checkouts, report, batch, dotfiles).pipe(Effect.orElseSucceed(() => FleetOutcome.Refused({ reason: "recording the verified target failed" })))
+  recordTarget(program, checkouts, report, batch, dotfiles, text).pipe(Effect.orElseSucceed(() => FleetOutcome.Refused({ reason: "recording the verified target failed" })))
 
 /**
  * Fleet over git: the dotfiles and fork checkouts daily wrote into the plugin's options. Without
@@ -161,10 +174,9 @@ export const layer = (checkouts: Option.Option<Checkouts>) =>
     Fleet,
     Effect.gen(function* () {
       const one = yield* Semaphore.make(1)
-      const record = Effect.fn("Fleet.record")(function* (input: { readonly report: Option.Option<string>; readonly batch: string; readonly dotfiles?: Option.Option<string> }) {
+      const record = Effect.fn("Fleet.record")(function* (input: { readonly report: Option.Option<string>; readonly batch: string; readonly text?: Option.Option<string>; readonly dotfiles?: Option.Option<string> }) {
         if (Option.isNone(checkouts)) return FleetOutcome.Off()
-        if (Option.isNone(input.report)) return FleetOutcome.Refused({ reason: "the verifier named no report, so there is no batch file beside it" })
-        return yield* recordOnce(checkouts.value, input.report.value, input.batch, "git", Option.flatten(Option.fromUndefinedOr(input.dotfiles)))
+        return yield* recordOnce(checkouts.value, input.report, input.batch, "git", Option.flatten(Option.fromUndefinedOr(input.dotfiles)), Option.flatten(Option.fromUndefinedOr(input.text)))
       })
       const covers = Effect.fn("Fleet.covers")(function* (directory: string) {
         if (Option.isNone(checkouts)) return Option.some(false)

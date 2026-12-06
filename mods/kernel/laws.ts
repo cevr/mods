@@ -60,7 +60,7 @@ export const snapshotsLaws = (name: string, layer: () => Layer.Layer<Snapshots>)
 
 /** The host's sessions and agents a Sessions implementation reads, for the laws. */
 export interface SessionsWorld {
-  readonly sessions: Readonly<Record<string, { readonly directory: string; readonly permissions?: ReadonlyArray<Rule> }>>
+  readonly sessions: Readonly<Record<string, { readonly directory: string; readonly permissions?: ReadonlyArray<Rule>; readonly parentID?: string }>>
   readonly agents: Readonly<Record<string, ReadonlyArray<Rule>>>
 }
 
@@ -69,11 +69,11 @@ const rule = (action: string, effect: string): Rule => ({ action, resource: "*",
 export const sessionsLaws = (name: string, layer: (world: SessionsWorld) => Layer.Layer<Sessions>) =>
   describe(`${name} keeps the Sessions laws`, () => {
     const world: SessionsWorld = {
-      sessions: { [first]: { directory: "/work/first", permissions: [rule("bash", "deny")] }, [second]: { directory: "/work/second" } },
+      sessions: { [first]: { directory: "/work/first", permissions: [rule("bash", "deny")] }, [second]: { directory: "/work/second", parentID: first } },
       agents: { build: [rule("edit", "allow"), rule("bash", "allow")] },
     }
 
-    test("a session's scope is its directory, and its agent's rules then its own", () =>
+    test("a session's scope is its directory, its agent's rules then its own, and whether it is a root (no parent)", () =>
       check(
         layer(world),
         Effect.gen(function* () {
@@ -81,8 +81,9 @@ export const sessionsLaws = (name: string, layer: (world: SessionsWorld) => Laye
           expect(yield* sessions.scope(first, "build")).toEqual({
             directory: "/work/first",
             rules: [rule("edit", "allow"), rule("bash", "allow"), rule("bash", "deny")],
+            root: true,
           })
-          expect(yield* sessions.scope(second, "build")).toEqual({ directory: "/work/second", rules: [rule("edit", "allow"), rule("bash", "allow")] })
+          expect(yield* sessions.scope(second, "build")).toEqual({ directory: "/work/second", rules: [rule("edit", "allow"), rule("bash", "allow")], root: false })
         }),
       ))
 
@@ -90,7 +91,7 @@ export const sessionsLaws = (name: string, layer: (world: SessionsWorld) => Laye
       check(
         layer(world),
         Effect.gen(function* () {
-          expect(yield* (yield* Sessions).scope(first, "nobody")).toEqual({ directory: "/work/first", rules: [rule("bash", "deny")] })
+          expect(yield* (yield* Sessions).scope(first, "nobody")).toEqual({ directory: "/work/first", rules: [rule("bash", "deny")], root: true })
         }),
       ))
 

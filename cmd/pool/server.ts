@@ -161,6 +161,7 @@ import * as OwnerLive from "@dotfiles/opencode-pool/opencode/owner"
 import * as PushStoreLive from "@dotfiles/opencode-pool/opencode/pushes"
 import * as WorkloadLive from "@dotfiles/opencode-pool/opencode/workload"
 import { PUSH_DESCRIPTION, PushRequest, PushToolInput } from "@dotfiles/opencode-pool/push"
+import * as Available from "@dotfiles/opencode-pool/available"
 import * as QuotaLive from "@dotfiles/opencode-pool/opencode/quota"
 import * as ResetsStoreLive from "@dotfiles/opencode-pool/opencode/resets"
 import * as Records from "@dotfiles/opencode-pool/opencode/records"
@@ -598,6 +599,8 @@ const questionsHost = (ctx: Plugin.Context): OwnerLive.Host => {
 
 /** How many started steps' models are held at most until their steps end. */
 const STEP_MODELS = 1_000
+/** The most models `pool_available` asks of by default: the newest a session stepped on. */
+const RECENT_MODELS = 6
 /** The most sessions whose newest retried request's kind is kept, the oldest forgotten first. */
 const REQUEST_KINDS = 1_000
 
@@ -1458,6 +1461,8 @@ export const make = <R = never,>(
 
       // The model each step runs, by its assistant message, from its start until it ends: the end names none.
       const stepModels = new Map<string, { readonly providerID: string; readonly id: string }>()
+      // The models this server's sessions stepped on lately, newest last: `pool_available` asks of them by default.
+      const recentModels = new Set<string>()
 
       /** What an ended step used, for the limit tally: a paced provider's step went out on the integration's active login. */
       const usageOf = (data: { readonly assistantMessageID?: string; readonly tokens?: unknown }): Effect.Effect<Model.StepUsage | undefined> => {
@@ -1492,6 +1497,10 @@ export const make = <R = never,>(
               if (stepModels.size >= STEP_MODELS) stepModels.delete(stepModels.keys().next().value ?? "")
               if (event.data.model === undefined) return Effect.void
               stepModels.set(event.data.assistantMessageID, event.data.model)
+              const seen = `${event.data.model.providerID}/${event.data.model.id}`
+              recentModels.delete(seen)
+              recentModels.add(seen)
+              if (recentModels.size > RECENT_MODELS) recentModels.delete(recentModels.values().next().value ?? "")
               // The session is busy, an agent running for the reset forecast, until it goes idle.
               const providerID = event.data.model.providerID
               return withPool((pool) => pool.stepStarted(event.data.sessionID, providerID, "session"))
@@ -1504,6 +1513,31 @@ export const make = <R = never,>(
           }),
           Effect.ignoreCause,
         ),
+      )
+
+      // What a start on each provider and model would get now (available.ts): built at most once a minute, and again
+      // when the pool changed or a hold in it ended; a pool that gives no answer within a second is said so.
+      let availableCache = Option.none<Available.Cached>()
+      const availableText = (input: Available.AvailableToolInput, sessionID: string) => Effect.gen(function* () {
+        const named = [...Option.getOrElse(Option.fromUndefinedOr(input.models), () => [])].toSorted()
+        const key = [sessionID, ...named].join(" ")
+        const changes = yield* withPool((pool) => pool.changes)
+        const now = yield* Clock.currentTimeMillis
+        const kept = Option.filter(availableCache, (cached) => Available.stillFresh(cached, key, now, changes))
+        if (Option.isSome(kept)) return Available.availableText(kept.value.built, now)
+        const untracked = yield* untrackedRoutes.pipe(Effect.orElseSucceed(() => ({})))
+        const unpaced = Object.values(untracked).flatMap((routes) => Object.keys(routes))
+        const asked = [...named, ...recentModels].flatMap((name) => Option.toArray(Available.parseModel(name)))
+        const pools = yield* withPool((pool) => pool.available(asked, new Set(unpaced), sessionID))
+        const more = yield* Effect.forEach([...started.values()], (side) =>
+          Option.getOrElse(Option.fromUndefinedOr(side.available), () => Effect.succeed<Available.AvailableLines>({ lines: [], ends: [] })))
+        const built = { builtAt: now, sabbath: Available.sabbathEnd(now), pools, unpaced, more: more.flatMap((side) => side.lines), moreEnds: more.flatMap((side) => side.ends) }
+        availableCache = Option.some({ key, changes, endsAt: Available.endsAt(built), built })
+        return Available.availableText(built, now)
+      }).pipe(
+        Effect.timeoutOption("1 second"),
+        Effect.map(Option.getOrElse(() => Available.NOT_ANSWERING)),
+        Effect.catchCause(() => Effect.succeed(Available.NOT_ANSWERING)),
       )
 
       // The owner's session starts, reads, ends or plans a push; the calling session scopes one that names `session`.
@@ -1530,6 +1564,13 @@ export const make = <R = never,>(
                   : Effect.fail(new Tool.Error({ message: answer.text, error: answer })),
               ),
             ),
+        })
+        editor.add({
+          name: Available.AVAILABLE_TOOL,
+          description: Available.AVAILABLE_DESCRIPTION,
+          input: Available.AvailableToolInput,
+          options: { codemode: false },
+          execute: (input, context) => availableText(input, context.sessionID).pipe(Effect.map((text) => ({ content: [{ type: "text" as const, text }] }))),
         })
         for (const side of HOSTS)
           if ("tools" in side) for (const [name, tool] of Object.entries(side.tools({ plugin: ctx, own: startedOf(side.provider.id) }))) editor.add({ ...tool, name })

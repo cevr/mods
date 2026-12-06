@@ -3,7 +3,7 @@
 // `fromContext` reads them through the plugin context; `layer` takes them as
 // plain functions, so the laws run it over a stand-in host.
 import { Agent, type Plugin } from "@opencode/plugin/effect"
-import { Effect, Layer } from "effect"
+import { Effect, Layer, Option } from "effect"
 import { Sessions, SessionUnreadable } from "../service.ts"
 import { messageOf, type Rule } from "../tools.ts"
 
@@ -11,6 +11,8 @@ import { messageOf, type Rule } from "../tools.ts"
 export interface SessionInfo {
   readonly directory: string
   readonly permissions?: ReadonlyArray<Rule> | undefined
+  /** The session that started it; a root has none. */
+  readonly parentID?: string
 }
 
 /** The host's reads. */
@@ -28,7 +30,7 @@ export const layer = (host: Host) =>
           .session(session)
           .pipe(Effect.mapError((cause) => new SessionUnreadable({ session, message: messageOf(cause) })))
         const agentRules = yield* host.agentRules(agent, info.directory).pipe(Effect.orElseSucceed((): ReadonlyArray<Rule> => []))
-        return { directory: info.directory, rules: [...agentRules, ...(info.permissions ?? [])] }
+        return { directory: info.directory, rules: [...agentRules, ...(info.permissions ?? [])], root: Option.isNone(Option.fromUndefinedOr(info.parentID)) }
       }),
     }),
   )
@@ -40,7 +42,11 @@ export const fromContext = (ctx: Plugin.Context) =>
   layer({
     session: (sessionID) =>
       ctx.session.get({ sessionID: sessionID as SessionID }).pipe(
-        Effect.map((session) => ({ directory: session.location.directory, permissions: session.permissions })),
+        Effect.map((session) => ({
+          directory: session.location.directory,
+          permissions: session.permissions,
+          ...Option.match(Option.fromNullishOr(session.parentID), { onNone: () => ({}), onSome: (parentID) => ({ parentID }) }),
+        })),
       ),
     agentRules: (agentID, directory) =>
       ctx.agent.get({ agentID: Agent.ID.make(agentID), location: { directory } }).pipe(Effect.map((agent) => agent.data.permissions)),

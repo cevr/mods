@@ -9,9 +9,12 @@
 // - `release` (`{ sessionID }`) ends the agy a child session keeps between
 //   turns, when that child is stopped: the host gives a plugin no signal for a
 //   stop of an idle session, so the kernel's stop (mods/kernel
-//   opencode/subagents.ts) calls it.
-// Neither waits on a read of agy.
+//   opencode/subagents.ts) calls it;
+// - `admission` answers what a new agy start would get now (model.ts `quote`: the start's own decision, asked and
+//   not taken) and the logins' labels, as `{ quote, labels }`: the pool's `pool_available` says it, labels left out.
+// None waits on a read of agy.
 import { Schema } from "effect"
+import { Quote } from "./admission.ts"
 import { Turn } from "./usage.ts"
 
 export const ACP_AGENT = {
@@ -21,6 +24,7 @@ export const ACP_AGENT = {
     accounts: { input: { type: "object" }, output: { type: "object" } },
     turns: { input: { type: "object" }, output: { type: "object" } },
     release: { input: { type: "object", properties: { sessionID: { type: "string" } }, required: ["sessionID"] }, output: { type: "object" } },
+    admission: { input: { type: "object" }, output: { type: "object" } },
   },
   events: {},
 } as const
@@ -51,6 +55,10 @@ export type AgyAccount = typeof AgyAccount.Type
 /** The `accounts` answer. */
 export const Accounts = Schema.Struct({ accounts: Schema.Array(AgyAccount) })
 export type Accounts = typeof Accounts.Type
+
+/** The `admission` answer: what a new start would get now, and the logins' labels (to keep out of what is said). */
+export const AdmissionAnswer = Schema.Struct({ quote: Quote, labels: Schema.Array(Schema.String) })
+export type AdmissionAnswer = typeof AdmissionAnswer.Type
 
 /** The `turns` answer. */
 export const Turns = Schema.Struct({ turns: Schema.Array(Turn) })

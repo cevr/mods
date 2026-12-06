@@ -11,6 +11,7 @@ pathIgnorePatterns = [
   "scripts/effect-process-policy.test.ts",
   "scripts/effect-small-rules.test.ts",
   "scripts/layout.test.ts",
+  "scripts/ledger-gone-rundir.test.ts",
   "scripts/no-herdr.test.ts",
   "scripts/no-prose-state.test.ts",
   "scripts/old-scheme-gone.test.ts",

@@ -15,9 +15,8 @@ import {
   batchUnitsOf,
   type CandidateBatch,
   candidateBatchName,
-  candidateBatchPathOf,
   candidateBatchText,
-  candidateRunDirOf,
+  candidateRunOf,
   candidateVerifyAnswer,
   cellTimeLines,
   type Action,
@@ -248,7 +247,7 @@ const acceptedMapOf = (entries: ReadonlyArray<readonly [string, Lane]>): Readonl
   new Map(
     entries.map(([unit, lane]) => [
       unit,
-      { batch: `batch-${unit}`, batchFile: `/run/verify-${unit}/batch-${unit}.md`, findingsFile: `/run/verify-${unit}/batch-${unit}-findings.md`, unit, head: lane.head, at: NOW, candidate: Option.none() },
+      { batch: `batch-${unit}`, run: "run-1", unit, head: lane.head, at: NOW, candidate: Option.none() },
     ]),
   )
 
@@ -271,9 +270,8 @@ const batchOf = (random: () => number): CandidateBatch => ({
     unit: `u${n}`,
     round: 1 + n,
     head: shaOf(200 + n),
-    dir: Option.some(`/run/u${n}`),
-    spec: Option.some(`/run/u${n}/spec.md`),
-    request: Option.some(`/run/u${n}/round-${1 + n}-request.md`),
+    run: Option.some("run-1"),
+    request: Option.some(`request-${1 + n}`),
   })),
   heads: sometimes(random, 0.5, () => ({ dotfiles: shaOf(1000), fork: shaOf(77) })),
 })
@@ -302,7 +300,7 @@ const textsOf = (random: () => number): ReadonlyArray<string> => {
     statusAnswer(runs, lanes, workrift, accepted),
     nextLine(runs, lanes, workrift),
     nextLine(runs, lanes, workrift, accepted),
-    candidateVerifyAnswer(batchOf(random), Option.some("/run/verify-u0-abc1234/batch-u0-abc1234.md"), lane, random() < 0.5, pick(["given", "origin"] as const, "origin")),
+    candidateVerifyAnswer(batchOf(random), Option.some("run-1"), lane, random() < 0.5, pick(["given", "origin"] as const, "origin")),
     candidateVerifyAnswer(batchOf(random), Option.none(), lane, random() < 0.5, "origin"),
     nothingToLand(runs),
     landCallOf(units),
@@ -706,7 +704,7 @@ describe("a land", () => {
       refused: unverifiedRefusal(["beta"]),
     })
     const stale: ReadonlyMap<string, AcceptedVerdict> = new Map([
-      ["alpha", { batch: "batch-alpha", batchFile: "/run/batch-alpha.md", findingsFile: "/run/batch-alpha-findings.md", unit: "alpha", head: "deadbee", at: NOW, candidate: Option.none() }],
+      ["alpha", { batch: "batch-alpha", run: "run-1", unit: "alpha", head: "deadbee", at: NOW, candidate: Option.none() }],
     ])
     expect(resolveLand({ action: "land", units: ["alpha"] }, runs, [alpha], false, stale)).toEqual({
       refused: unverifiedRefusal(["alpha"]),
@@ -860,7 +858,7 @@ describe("candidate verify and per-unit verdicts", () => {
       name: candidateBatchName([{ unit: "u1", lane: { path: "/w/u1", head: h1, state: "clean" } }], shaOf(42)),
       base: shaOf(42),
       head: shaOf(1000),
-      units: [{ unit: "u1", round: 2, head: h1, dir: Option.some("/run/u1"), spec: Option.some("/run/u1/spec.md"), request: Option.some("/run/u1/round-2-request.md") }],
+      units: [{ unit: "u1", round: 2, head: h1, run: Option.some("run-1"), request: Option.some("request-2") }],
       heads: Option.some({ dotfiles: shaOf(1000), fork: shaOf(77) }),
     }
     const text = candidateBatchText(batch)
@@ -871,31 +869,28 @@ describe("candidate verify and per-unit verdicts", () => {
     expect(batchUnitsOf(text)).toEqual([{ unit: "u1", round: 2, head: h1 }])
     expect(batchHeadOf(text)).toEqual(Option.some(shaOf(1000)))
     expect(candidateBatchText({ ...batch, heads: Option.none() })).not.toMatch(/^heads:/im)
-    expect(candidateBatchPathOf("/run/", batch.name)).toBe(`/run/verify-u1-${h1.slice(0, 7)}/batch-u1-${h1.slice(0, 7)}.md`)
   })
 
-  test("candidateRunDirOf picks the run dir holding its units, else the first outside tmp/orchestrate", () => {
-    const unit = (dir: string) => ({ unit: "u", round: 1, head: shaOf(1), dir: Option.some(dir), spec: Option.none<string>(), request: Option.none<string>() })
-    const a = "/repo/tmp/orchestrate/a"
-    const b = "/repo/tmp/orchestrate/b"
-    const flat = "/tmp/opencode"
-    expect(candidateRunDirOf([a, b, flat], [unit(`${b}/u`)])).toEqual(Option.some(b))
-    expect(candidateRunDirOf([a, b, flat], [unit(`${a}/u`), unit(`${b}/v`)])).toEqual(Option.some(flat))
+  test("candidateRunOf is the run of the first unit the ledger holds in one", () => {
+    const unit = (run: Option.Option<string>) => ({ unit: "u", round: 1, head: shaOf(1), run, request: Option.none<string>() })
+    expect(candidateRunOf([unit(Option.none()), unit(Option.some("b")), unit(Option.some("a"))])).toEqual(Option.some("b"))
+    expect(candidateRunOf([unit(Option.none())])).toEqual(Option.none())
   })
 
   test("verdictsInBatch and acceptedVerdictAt match exact/prefix heads and block on newer changes", () => {
     const h1 = shaOf(11)
     const h2 = shaOf(12)
     const b1 = `# batch-u\nBase: ${shaOf(1)}\nHead: ${shaOf(9)}\n\n## Units (1)\n\n- u r1: head ${h1}\n`
-    const f1 = "verifier batch-u r1: accepted /run/f1.md\n\n| Unit | Round | Verdict |\n| --- | --- | --- |\n| u | r1 | accepted |\n"
-    const v1 = verdictsInBatch("/run/batch-u.md", b1, "/run/batch-u-findings.md", f1, 100)
+    const f1 = "verifier batch-u r1: accepted findings-batch-u\n\n| Unit | Round | Verdict |\n| --- | --- | --- |\n| u | r1 | accepted |\n"
+    const decided = (id: string, findings: string, at: number) => ({ run: "run-1", id, heads: [{ unit: "u", head: h1 }], text: b1, verdict: Option.some("accepted"), findings: Option.some(findings), at })
+    const v1 = verdictsInBatch(decided("batch-u", f1, 100))
     expect(Option.isSome(acceptedVerdictAt(v1, "u", h1))).toBe(true)
     expect(Option.isSome(acceptedVerdictAt(v1, "u", h1.slice(0, 7)))).toBe(true)
     expect(acceptedVerdictAt(v1, "u", h2)).toEqual(Option.none())
     expect(headMatches(h1, h1.slice(0, 7))).toBe(true)
     expect(headMatches(h1, h2)).toBe(false)
-    const f2 = "verifier batch-u2 r1: changes /run/f2.md\n\n| Unit | Round | Verdict |\n| --- | --- | --- |\n| u | r1 | changes |\n"
-    const v2 = [...v1, ...verdictsInBatch("/run/batch-u2.md", b1, "/run/batch-u2-findings.md", f2, 200)]
+    const f2 = "verifier batch-u2 r1: changes findings-batch-u2\n\n| Unit | Round | Verdict |\n| --- | --- | --- |\n| u | r1 | changes |\n"
+    const v2 = [...v1, ...verdictsInBatch(decided("batch-u2", f2, 200))]
     expect(acceptedVerdictAt(v2, "u", h1)).toEqual(Option.none())
   })
 

@@ -66,12 +66,6 @@
     "until": "stays"
   },
   {
-    "file": "mods/orchestrate/filestore/run-files.ts",
-    "source": "/\\/+$/",
-    "why": "trims a path's trailing slash: a path field, not run state",
-    "until": "stays"
-  },
-  {
     "file": "mods/orchestrate/fleet.ts",
     "source": "/^Heads: dotfiles=([0-9a-f]{40}) fork=([0-9a-f]{40})$/",
     "why": "reads the batch file's `Heads:` line and findings paths; becomes `batch.dotfiles_head`, `batch.fork_head`, written by `orchestrate verify`",
@@ -177,18 +171,6 @@
     "file": "mods/orchestrate/lost.ts",
     "source": "/^changes\\b/",
     "why": "a state string from the run tables; becomes a typed `unit.state`",
-    "until": "hand-back-tools"
-  },
-  {
-    "file": "mods/orchestrate/memory/run-files.ts",
-    "source": "/\\/+$/",
-    "why": "trims a path's trailing slash: a path field, not run state",
-    "until": "stays"
-  },
-  {
-    "file": "mods/orchestrate/memory/run-files.ts",
-    "source": "/\\/(?:log|round-\\d+-request)\\.md$/",
-    "why": "the run files' memory double finds logs and requests by name; goes with the reads of those files",
     "until": "hand-back-tools"
   },
   {
@@ -450,27 +432,15 @@
     "until": "verdict-tools"
   },
   {
-    "file": "mods/orchestrate/unit-log.ts",
+    "file": "mods/orchestrate/unit-moves.ts",
     "source": "/^[a-z0-9][a-z0-9._-]*$/",
-    "why": "unit-log.ts parses a hand-back's first line, a call's description and unit dirs from prose: replaced by the hand_back, step and unit rows, deleted with the file",
+    "why": "unit-moves.ts parses a hand-back's first line and a call's description from prose: replaced by the hand_back, step and unit rows, deleted with those parsers",
     "until": "parsers-out"
   },
   {
-    "file": "mods/orchestrate/unit-log.ts",
+    "file": "mods/orchestrate/unit-moves.ts",
     "source": "/^r(\\d+)$/i",
-    "why": "unit-log.ts parses a hand-back's first line, a call's description and unit dirs from prose: replaced by the hand_back, step and unit rows, deleted with the file",
-    "until": "parsers-out"
-  },
-  {
-    "file": "mods/orchestrate/unit-log.ts",
-    "source": "/(?:^|[\\s`'\"(<[])([^\\s`'\"()<>[\\]]*\\/[^\\s`'\"()<>[\\]]*)/g",
-    "why": "unit-log.ts parses a hand-back's first line, a call's description and unit dirs from prose: replaced by the hand_back, step and unit rows, deleted with the file",
-    "until": "parsers-out"
-  },
-  {
-    "file": "mods/orchestrate/unit-log.ts",
-    "source": "/[.,:;]+$/",
-    "why": "unit-log.ts parses a hand-back's first line, a call's description and unit dirs from prose: replaced by the hand_back, step and unit rows, deleted with the file",
+    "why": "unit-moves.ts parses a hand-back's first line and a call's description from prose: replaced by the hand_back, step and unit rows, deleted with those parsers",
     "until": "parsers-out"
   },
   {

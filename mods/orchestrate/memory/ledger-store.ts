@@ -3,7 +3,7 @@
 // session's fields merged by rev, a unit opened once, planned, receipted, accepted only on a passing receipt of each
 // kind it requires at the head, and seen landed. A refused write is logged and dropped, as the process's is.
 import { Array as Arr, Clock, DateTime, Effect, Layer, Match, Option, Order, Ref, Schema } from "effect"
-import { ALREADY, callOf, commandOf, type LedgerWrite, passes, Refusal, refusalLine, type SessionFields, type SessionRow, stepRootsIn, type UnitRow } from "../ledger-store.ts"
+import { ALREADY, callOf, commandOf, type LedgerWrite, passes, type PlanStep, Refusal, refusalLine, type SessionFields, type SessionRow, stepRootsIn, type UnitRow } from "../ledger-store.ts"
 import { LedgerStore } from "../service.ts"
 
 type Field = Exclude<keyof SessionFields, "harness">
@@ -33,11 +33,13 @@ interface State {
   readonly units: ReadonlyMap<string, Unit>
   readonly receipts: ReadonlyArray<Receipt>
   readonly events: ReadonlySet<string>
+  /** Each unit's plans, by unit key, in the order they were accepted. */
+  readonly plans: ReadonlyMap<string, ReadonlyArray<PlanStep>>
 }
 
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Json))
 
-const EMPTY: State = { commands: new Map(), sessions: new Map(), units: new Map(), receipts: [], events: new Set() }
+const EMPTY: State = { commands: new Map(), sessions: new Map(), units: new Map(), receipts: [], events: new Set(), plans: new Map() }
 
 const refused = (tag: string, detail: Omit<Refusal, "_tag">) => ({ refused: Refusal.make({ _tag: tag, ...detail }) }) as const
 type Applied = State | ReturnType<typeof refused>
@@ -149,7 +151,10 @@ const once = (state: State, write: LedgerWrite, now: string): Applied => {
   if (Option.isSome(seen)) return refused("CommandReused", { id })
   const next = apply(state, write, now)
   if ("refused" in next) return next
-  return { ...next, commands: new Map(next.commands).set(id, payload) }
+  const commands = new Map(next.commands).set(id, payload)
+  if (write._tag !== "UnitPlan") return { ...next, commands }
+  const before = Option.getOrElse(Option.fromUndefinedOr(next.plans.get(unitKey(write))), (): ReadonlyArray<PlanStep> => [])
+  return { ...next, commands, plans: new Map(next.plans).set(unitKey(write), [...before, { commandId: id, phase: write.phase, round: write.round }]) }
 }
 
 /** A ledger's memory, to keep across a plugin's restarts as the host's one file is (`layerOn`). */
@@ -177,6 +182,7 @@ const storeOn = (state: Memory) => {
     write,
     settled: Effect.void,
     sessions: (filter) => Effect.map(Ref.get(state), (now) => [...now.sessions].flatMap(([id, kept]) => Option.toArray(Option.liftPredicate(rowOf(id, kept), (row) => passes(filter, row)))).toSorted(byStart)),
+    plans: (key) => Effect.map(Ref.get(state), (now) => Option.getOrElse(Option.fromUndefinedOr(now.plans.get(unitKey(key))), (): ReadonlyArray<PlanStep> => [])),
     units: (repo) => Effect.map(Ref.get(state), (now) => [...now.units.values()].flatMap((unit) => Option.toArray(Option.liftPredicate(unit.row, (row) => row.repo === repo)))),
     down: Effect.succeedNone,
     costs: Effect.succeed(""),
