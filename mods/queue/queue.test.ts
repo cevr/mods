@@ -9,7 +9,7 @@ const NOW = "2026-11-04T15:00:00Z"
 const LATER = "2026-11-04T15:05:00Z"
 
 const pool: Item = { id: "pool", text: "Sidebar pool worker", state: "running", owner: "mine", session: "ses_pool" }
-const panes: Item = { id: "panes", text: "Close old Claude panes", state: "needs-you", owner: "mine" }
+const panes: Item = { id: "panes", text: "Close old Claude panes", state: "needs-you", owner: "mine", ask: "q1" }
 const had = QueueChanged.make({ items: [pool, panes] })
 
 describe("SetQueue", () => {
@@ -22,7 +22,7 @@ describe("SetQueue", () => {
           SetQueue.make({
             items: [
               { id: "token", text: "pool-token\n  check", state: "scheduled", at: "2026-11-04T22:07:00+00:00" },
-              { id: "manna", text: "manna brainstorm", state: "waiting", owner: "other", who: "wC:p6" },
+              { id: "manna", text: "manna brainstorm", state: "waiting", owner: "other", who: "wC:p6", after: ["token"] },
             ],
           }),
         ),
@@ -30,7 +30,7 @@ describe("SetQueue", () => {
           QueueChanged.make({
             items: [
               { id: "token", text: "pool-token check", state: "scheduled", owner: "mine", at: "2026-11-04T22:07:00.000Z" },
-              { id: "manna", text: "manna brainstorm", state: "waiting", owner: "other", who: "wC:p6" },
+              { id: "manna", text: "manna brainstorm", state: "waiting", owner: "other", who: "wC:p6", after: ["token"] },
             ],
           }),
         ),

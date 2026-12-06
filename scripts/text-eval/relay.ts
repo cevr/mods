@@ -1,12 +1,16 @@
 // The recorder between OpenCode and the model: it passes every request on to the upstream and its answer back as it
 // streams, keeps the first request that offers tools (its system text and its tools, the always-loaded text of the
-// session), counts the turns (requests that offer tools) and refuses every turn past the cap.
+// session), counts the turns (requests that offer tools) and refuses every turn past the cap, and every request past
+// a lent login's lease (lend.ts). It listens at the upstream's own path (`/v1` for `https://api.anthropic.com/v1`),
+// so a client that keeps a request's path and moves only its origin (the Anthropic auth plugin's `ANTHROPIC_BASE_URL`)
+// reaches the upstream through it unchanged.
 import * as BunHttpServer from "@effect/platform-bun/BunHttpServer"
-import { Array as Arr, Context, Effect, FileSystem, Layer, Match, Option, Path, Ref, Schema } from "effect"
+import { Array as Arr, Clock, Context, Effect, FileSystem, Layer, Match, Option, Path, Ref, Schema } from "effect"
 import { Headers, HttpBody, HttpClient, HttpClientRequest, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http"
+import { LEND_AGAIN } from "./lend.ts"
 
-/** The path prefix the provider's base URL gets: `<relay>/relay` stands for the upstream. */
-export const PREFIX = "/relay"
+/** The path the relay's base URL gets: the upstream's own, without its trailing slash (`""` for an upstream at its origin); a request goes on to the upstream's origin with its path as it came. */
+export const prefixOf = (upstream: string): string => new URL(upstream).pathname.replace(/\/+$/, "")
 
 const Part = Schema.Struct({ text: Schema.optional(Schema.String) })
 const Content = Schema.Union([Schema.String, Schema.Array(Part)])
@@ -73,13 +77,15 @@ const HOP = new Set(["host", "connection", "content-length", "content-encoding",
 const passed = (headers: Headers.Headers): Headers.Headers => Headers.fromInput(Object.entries(headers).filter(([name]) => !HOP.has(name.toLowerCase())))
 
 /** One request through the relay. */
-const relayed = (upstream: string, dir: string, cap: number, seen: Ref.Ref<Seen>) =>
+const relayed = (upstream: string, dir: string, cap: number, until: Option.Option<number>, seen: Ref.Ref<Seen>) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
     const client = yield* HttpClient.HttpClient
+    const at = yield* Clock.currentTimeMillis
     const request = yield* HttpServerRequest.HttpServerRequest
     const body = yield* request.text
+    const ended = Option.exists(until, (end) => end <= at)
     const parsed = decodeRequest(body)
     const turn = Option.exists(parsed, offersTools)
     const now = yield* Ref.updateAndGet(seen, (was) => ({ ...was, requests: was.requests + 1, turns: was.turns + Number(turn) }))
@@ -89,11 +95,12 @@ const relayed = (upstream: string, dir: string, cap: number, seen: Ref.Ref<Seen>
       Effect.all([fs.writeFileString(path.join(dir, "first-request.json"), body), fs.writeFileString(path.join(dir, "system.txt"), Option.getOrElse(Option.map(parsed, systemText), () => ""))], { concurrency: 2 }),
       Effect.succeed(first),
     )
+    if (ended) return yield* HttpServerResponse.json({ type: "error", error: { type: "authentication_error", message: LEND_AGAIN } }, { status: 401 })
     if (turn && now.turns > cap) {
       yield* Ref.update(seen, (was) => ({ ...was, capped: true }))
       return yield* HttpServerResponse.json({ error: { type: "invalid_request_error", message: `turn cap reached: ${cap} turns` } }, { status: 400 })
     }
-    const target = `${upstream}${request.url.slice(PREFIX.length)}`
+    const target = `${new URL(upstream).origin}${request.url}`
     const contentType = Option.getOrElse(Option.fromUndefinedOr(request.headers["content-type"]), () => "application/json")
     const answer = yield* client.execute(
       Match.value(request.method).pipe(
@@ -104,20 +111,21 @@ const relayed = (upstream: string, dir: string, cap: number, seen: Ref.Ref<Seen>
     return HttpServerResponse.stream(answer.stream, { status: answer.status, headers: passed(answer.headers) })
   }).pipe(Effect.orDie)
 
-/** The relay on a free loopback port in the caller's scope: its base URL and what it saw. */
-export const startRelay = Effect.fn("textEval.startRelay")(function* (upstream: string, dir: string, cap: number) {
+/** The relay on a free loopback port in the caller's scope: its base URL, its origin and what it saw. Past `until` (a lent login's lease) it refuses every request: lend again. */
+export const startRelay = Effect.fn("textEval.startRelay")(function* (upstream: string, dir: string, cap: number, until: Option.Option<number>) {
   const seen = yield* Ref.make<Seen>({ requests: 0, turns: 0, capped: false })
   const services = yield* Layer.build(BunHttpServer.layer({ hostname: "127.0.0.1", port: 0 }))
   const client = yield* HttpClient.HttpClient
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
   yield* HttpServer.serveEffect(
-    relayed(upstream.replace(/\/$/, ""), dir, cap, seen).pipe(
+    relayed(upstream, dir, cap, until, seen).pipe(
       Effect.provideService(HttpClient.HttpClient, client),
       Effect.provideService(FileSystem.FileSystem, fs),
       Effect.provideService(Path.Path, path),
     ),
   ).pipe(Effect.provideContext(services))
   const port = Number(HttpServer.formatAddress(Context.get(services, HttpServer.HttpServer).address).split(":").at(-1))
-  return { url: `http://127.0.0.1:${port}${PREFIX}`, seen: Ref.get(seen) }
+  const origin = `http://127.0.0.1:${port}`
+  return { url: `${origin}${prefixOf(upstream)}`, origin, seen: Ref.get(seen) }
 })
