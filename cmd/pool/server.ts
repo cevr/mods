@@ -1274,12 +1274,12 @@ export const make = <R = never,>(
       // answer. A compaction or a generation waits out the hold here and asks again (`waitsInHook`; a compaction only
       // briefly, `waitsFor`). A primary on a host
       // with no Step, and a title, end on the pool's words, as before.
-      const onHeld = (event: { readonly kind: string; readonly headers: Record<string, string> }, refuse: Effect.Effect<never>, hold: SendHold): Effect.Effect<Option.Option<SendHold>> => {
+      const onHeld = (event: { readonly kind: string; readonly headers: Record<string, string> }, refuse: Effect.Effect<never>, hold: SendHold, withHandoff = true): Effect.Effect<Option.Option<SendHold>> => {
         if (waitsInHook(event.kind)) return Effect.succeed(Option.some(hold))
         if (event.kind !== "primary" || !canDeferPrimary) return refuse
         return Effect.sync(() => {
           delete event.headers[CREDENTIAL_HEADER]
-          event.headers[HANDOFF_HEADER] = "1"
+          if (withHandoff) event.headers[HANDOFF_HEADER] = "1"
           return Option.none<SendHold>()
         })
       }
@@ -1313,7 +1313,7 @@ export const make = <R = never,>(
           readonly model: { readonly providerID: string; readonly id: string }
           readonly headers: Record<string, string>
         },
-        withCacheTTL: boolean,
+        withHandoff: boolean,
       ) =>
         untilAdmitted(event, Effect.all([agentCacheLife(event.agent), cacheOf(event.sessionID), priorityOf(event)]).pipe(
           Effect.flatMap(([cacheLifeMs, source, priority]) =>
@@ -1331,8 +1331,8 @@ export const make = <R = never,>(
               Effect.map((chosen) => {
                 if (chosen === undefined) return
                 event.headers[CREDENTIAL_HEADER] = chosen.credentialID
-                event.headers[HANDOFF_HEADER] = "1"
-                if (withCacheTTL && chosen.cacheLifeMs !== undefined && chosen.cacheLifeMs !== cacheLifeMs)
+                if (withHandoff) event.headers[HANDOFF_HEADER] = "1"
+                if (withHandoff && chosen.cacheLifeMs !== undefined && chosen.cacheLifeMs !== cacheLifeMs)
                   event.headers[CACHE_TTL_HEADER] = ttlOf(chosen.cacheLifeMs)
               }),
               Effect.as(Option.none<SendHold>()),
@@ -1340,11 +1340,11 @@ export const make = <R = never,>(
               // the pool's own words and when the first account opens; a hook declares no failure, so that refusal is its defect.
               Effect.catchTag("AccountsHeld", (held) => onHeld(event,
                 failProposal({ sessionID: event.sessionID, providerID: event.model.providerID, kind: event.kind, model: event.model.id }, heldMessage(held), "account-held", held.retryAt),
-                { reason: heldMessage(held), until: held.retryAt })),
+                { reason: heldMessage(held), until: held.retryAt }, withHandoff)),
               // Held by the pace at its dispatch: nothing goes out now and no credential is set (`onHeld`).
               Effect.catchTag("RequestHeld", (held) => onHeld(event,
                 failProposal({ sessionID: event.sessionID, providerID: event.model.providerID, kind: event.kind, model: event.model.id }, requestHeldMessage(held), held.reasonCode, held.retryAt),
-                { reason: requestHeldMessage(held), until: held.retryAt })),
+                { reason: requestHeldMessage(held), until: held.retryAt }, withHandoff)),
             ),
           ),
         ))

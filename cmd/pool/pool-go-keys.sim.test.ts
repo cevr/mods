@@ -66,6 +66,7 @@ const keysWorld = (seed: number, accounts: { readonly a: Go.Account; readonly b?
       },
     })
     const network = Provider.make({ seed, accounts: {}, backends: [backend] }, world.runtime)
+    yield* world.load(Plugins.anthropicAuth(network), { directory: DIRECTORY })
     yield* world.load(Plugins.pool(new Map(), Plugins.network(network)), {
       directory: DIRECTORY,
       options: {
