@@ -1,8 +1,8 @@
 // @reads all
-// @reads-reason computed read at cmd/kernel/settle-child-attempts.sim.test.ts: const { states } = yield* Schema.decodeUnknownEffect(QuintTrace)(yield* fs.readFileString(path)
-import * as BunServices from "@effect/platform-bun/BunServices"
-import { Plugin, Tool } from "@opencode/plugin/effect"
-import { Config, DateTime, Effect, FileSystem, Option, Queue, Schema, Stream } from "effect"
+// @reads-reason computed read at cmd/kernel/settle-child-attempts.fixture.ts: const { states } = yield* Schema.decodeUnknownEffect(QuintTrace)(yield* fs.readFileString(path)
+// Split with settle-child-sources.sim.test.ts so each file keeps its CPU budget (their shared setup: settle-child-attempts.fixture.ts).
+import { Plugin } from "@opencode/plugin/effect"
+import { DateTime, Effect, Option, Queue, Schema, Stream } from "effect"
 import { make, live } from "./server.ts"
 import { simulationRunner } from "../../sim/seed.ts"
 import * as World from "../../sim/world.ts"
@@ -12,95 +12,9 @@ import { activeOf } from "../../mods/subagents/works.ts"
 import { ownedSessionOf, type Registry } from "../../mods/subagents/opencode/view.ts"
 import { subagents } from "../../mods/subagents/subagent-row.ts"
 import { lifecycleEnvelope, routedDelete } from "./lifecycle-envelope.fixture.ts"
+import { fixtureLatch, foreignLocation, formalPhase, LatchInput, modelTrace, OTHER, type, WORK, type FixtureEvent, type InboxTrace, type Recreation } from "./settle-child-attempts.fixture.ts"
 
 const { seeded } = simulationRunner("cmd/kernel/settle-child-attempts.sim.test.ts")
-const WORK = "/scratch/lifecycle"
-const OTHER = "/scratch/unrelated"
-const type = {
-  start: "session.execution.started",
-  fail: "session.execution.failed",
-  step: "session.step.failed",
-  retry: "session.retry.scheduled",
-  recover: "session.execution.interrupted",
-  end: "session.execution.succeeded",
-}
-
-type FixtureEvent = {
-  readonly type: string
-  readonly id: string
-  readonly created: number
-  readonly location?: { readonly directory: string; readonly workspaceID?: string }
-  readonly durable?: { readonly aggregateID: string; readonly seq: number; readonly version: number }
-  readonly data: Readonly<Record<string, Schema.Json>>
-}
-
-const LatchInput = Schema.Struct({
-  child: Schema.String.check(Schema.isStartingWith("ses")).pipe(Schema.brand("SessionID")),
-  phase: Schema.Literals(["held", "opened", "cancelled"]),
-})
-const fixtureLatch = (plugin: ReturnType<typeof make>) =>
-  Plugin.define({
-    id: plugin.id,
-    effect: Effect.fn("LifecycleFixture.install")(function* (ctx) {
-      yield* plugin.effect(ctx)
-      yield* ctx.tool.transform((editor) => editor.add({
-        name: "fixture_latch", description: "Seed the host's latch metadata in the simulator only.", input: LatchInput,
-        execute: (input) => {
-          const latch = { hold: "pace", reason: "simulated hold", opensAt: 1_600_000, at: 1 }
-          const metadata = latchMetadata(input.phase, latch)
-          return ctx.session.update({ sessionID: input.child, metadata }).pipe(
-            Effect.as({ content: [{ type: "text" as const, text: "fixture updated" }] }),
-            Effect.mapError(() => new Tool.Error({ message: "fixture latch update failed" })),
-          )
-        },
-      }))
-      yield* ctx.tool.transform((editor) => editor.add({
-        name: "fixture_child_row", description: "Read the existing child row owner RPC.", input: Schema.Struct({ child: Schema.String }),
-        execute: ({ child }) => ctx.rpc(CHILD_ROWS).read({ children: [child] }).pipe(
-          Effect.map((reply) => ({ content: [{ type: "text" as const, text: Schema.encodeSync(Schema.fromJsonString(Schema.Json))(reply) }] })),
-          Effect.mapError(() => new Tool.Error({ message: "fixture could not read child row" })),
-        ),
-      }))
-    }),
-  })
-
-const latchMetadata = (
-  phase: typeof LatchInput.Type.phase,
-  latch: { readonly hold: string; readonly opensAt: number },
-): Schema.JsonObject => {
-  if (phase === "opened") return {}
-  if (phase === "cancelled") return { latch: { ...latch, cancelledAt: 1_400_000 } }
-  return { latch }
-}
-
-const QuintTrace = Schema.fromJsonString(Schema.Struct({
-  states: Schema.Array(Schema.Struct({
-    s: Schema.Struct({ trace: Schema.String, phase: Schema.Struct({ tag: Schema.String }), end: Schema.Struct({ tag: Schema.String }) }),
-  })),
-}))
-const modelTrace = (variable: string) =>
-  Config.schema(Schema.String, variable).pipe(
-    Effect.option,
-    Effect.flatMap(Option.match({
-      onNone: () => Effect.succeed(Option.none()),
-      onSome: (path) => Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem
-        const { states } = yield* Schema.decodeUnknownEffect(QuintTrace)(yield* fs.readFileString(path))
-        return Option.some(states.map(({ s }) => [s.trace, `${s.phase.tag}/${s.end.tag}`]))
-      }).pipe(Effect.provide(BunServices.layer)),
-    })),
-  )
-
-const formalPhase = (line: string) => {
-  if (line.includes("undetermined (background command ended")) return "ResultUndetermined/Failed"
-  if (line.includes("continuing (shell")) return "ShellWork/Failed"
-  if (line.includes("continuing (awaiting host wake")) return "WakePending/Failed"
-  if (line.includes("settled: failed")) return "Settled/Failed"
-  if (line.includes("settled: succeeded")) return "Settled/Ok"
-  if (line.includes(" running")) return "Active/NoEnd"
-  return line
-}
-
 /** The sim does not supply durable sequence or the error taxonomy. This script
  * injects those events at the host's subscription port without adding host laws. */
 seeded("the direct tool distinguishes live work, diagnostics and ordered settlement across reload", ({ seed, expect }) =>
@@ -320,98 +234,6 @@ seeded("the direct tool distinguishes live work, diagnostics and ordered settlem
     )
   }),
 )
-
-seeded("both public observers preserve the owner phase across every source cut including wake admission", ({ seed, expect }) =>
-  Effect.gen(function* () {
-    const world = World.make({ seed, script: () => World.say("Fixture") })
-    const events = yield* Queue.unbounded<FixtureEvent>()
-    yield* world.load(fixtureLatch(make(live, () => Stream.fromQueue(events))), { directory: WORK, options: { codeOnly: false } })
-    const hostID = "sh_every_cut"
-    const otherShell = "sh_second_cut"
-    const inboxID = "msg_every_cut"
-    const otherID = "msg_second_cut"
-    const terminal = { error: { type: "provider.content-filter" } }
-    const admitted = { inboxID, item: { type: "synthetic", payload: { metadata: { source: "shell", shellID: hostID } } } }
-    const other = { inboxID: otherID, item: { type: "synthetic", payload: { metadata: { source: "shell", shellID: otherShell } } } }
-    const put = (child: string, name: string, data: FixtureEvent["data"], seq = 0) =>
-      Queue.offer(events, lifecycleEnvelope(name, `evt_${name}`, world.now(), child, seq, { directory: WORK }, data)).pipe(Effect.andThen(world.advance(0)))
-    const shell = (child: string, id: string) => put(child, "shell.created", {
-      info: { id, status: "running", metadata: { sessionID: child, background: true }, time: { started: world.now() } },
-    })
-    const afterCut = [1, 11, 12, 13, 21, 31, 32, 33, 41, 51, 61, 65, 67, 71, 81, 91]
-    const trace = (child: string, reverse: boolean) => [
-      put(child, type.start, {}, 10), shell(child, hostID), shell(child, otherShell),
-      put(child, type.step, terminal, 20),
-      put(child, type.fail, terminal, 30),
-      put(child, "shell.exited", { id: hostID }),
-      put(child, "shell.exited", { id: otherShell }),
-      put(child, "session.inbox.enqueued", admitted, 40),
-      put(child, "session.inbox.enqueued", other, 50),
-      put(child, "session.inbox.cancelled", reversed(reverse, otherID, inboxID), 60),
-      put(child, "session.inbox.enqueued", {
-        ...reversed(reverse, otherID, inboxID),
-        item: { type: "synthetic", payload: { metadata: { source: "fixture" } } },
-      }, 64),
-      put(child, "session.inbox.cancelled", reversed(reverse, otherID, inboxID), 66),
-      put(child, type.start, {}, 70),
-      put(child, "session.inbox.delivered", reversed(reverse, inboxID, otherID), 80),
-      put(child, type.end, {}, 90),
-    ]
-    const read = (child: string) => world.rpc(CHILD_ROWS, "read", { children: [child] }).pipe(
-      Effect.flatMap((raw) => Effect.fromOption(Option.flatMap(readRows(raw), ({ rows }) => Option.fromUndefinedOr(rows[0])))),
-    )
-    const parent = yield* world.session(WORK)
-    const atCut = Effect.fn("LifecycleSim.cut")(function* (child: string, frames: ReturnType<typeof trace>, cut: number) {
-      for (const frame of frames.slice(0, cut)) yield* frame
-      const before = yield* read(child)
-      const tool = yield* world.tool(parent, "subagents", { action: "get", sessionID: child })
-      expect(tool.output).toContain(child)
-      yield* world.restart
-      const reopened = yield* read(child)
-      const direct = yield* world.tool(parent, "subagents", { action: "get", sessionID: child })
-      expect(reopened.observation.phase).toEqual(before.observation.phase)
-      expect(reopened.observation.revision >= before.observation.revision).toBe(true)
-      if (reopened.observation.basis === "as-of-last-observation" && reopened.observation.phase._tag === "Settled") {
-        expect(direct.output).not.toContain("settled:")
-      }
-      if (reopened.observation.phase._tag === "Continuing" && reopened.observation.phase.on === "Wake") {
-        expect(direct.output).toContain("continuing (awaiting host wake) (as of last observation)")
-      }
-      // An independent inbox tombstone can land at any cut, including
-      // admission-before-start and after either terminal.
-      yield* put(child, "session.inbox.cancelled", { inboxID: "unrelated" }, afterCut[cut])
-      const unchanged = yield* read(child)
-      expect(unchanged.observation.phase).toEqual(reopened.observation.phase)
-      expect(unchanged.observation.basis).toBe(reopened.observation.basis)
-      expect(unchanged.observation.revision >= reopened.observation.revision).toBe(true)
-      for (const frame of frames.slice(cut)) yield* frame
-      const end = yield* read(child)
-      expect(end.observation.phase).toMatchObject({ outcome: "succeeded" })
-      expect(end.observation.revision >= reopened.observation.revision).toBe(true)
-    })
-    const length = trace(parent, false).length
-    for (const reverse of [false, true]) {
-      for (let cut = 0; cut <= length; cut++) {
-        const child = yield* world.session(WORK, { parentID: parent, agent: "worker" })
-        yield* atCut(child, trace(child, reverse), cut)
-      }
-    }
-  }),
-)
-
-const reversed = (reverse: boolean, first: string, second: string) => {
-  if (reverse) return { inboxID: second }
-  return { inboxID: first }
-}
-
-const foreignLocation = (directory: string) => {
-  if (directory === WORK) return {}
-  return { location: { directory } }
-}
-
-type Recreation = "created" | "deleted" | "foreign-delete" | "foreign-workspace" | "wrong-aggregate" | "marker" | "same-marker"
-type InboxTrace = "exact" | "reuse" | "hole" | "gap" | "hidden-reuse"
-
 seeded("an inbox close binds only a continuously observed admission in the same session instance", ({ seed, expect }) =>
   Effect.gen(function* () {
     const world = World.make({ seed, script: () => World.say("Fixture") })
