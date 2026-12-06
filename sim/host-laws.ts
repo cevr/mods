@@ -1592,10 +1592,10 @@ export const LAWS: ReadonlyArray<Law> = [
         // `answer`, SUMMARY) is nowhere in the session. The `model.request` hook still runs, as the request is built
         // before the hook's result is taken (core session/model-request.ts, then compaction.ts `deliver`).
         const texts = yield* Ref.get(ended)
-        yield* ensure(texts.length === 1 && texts[0] === summary, `the compaction ended with ${JSON.stringify(texts)}, not the hook's summary`)
+        yield* ensure(texts.length === 1 && texts[0] === summary, `the compaction ended with [${texts.join(" | ")}], not the hook's summary`)
         const context = yield* contextText(ctx, session.id)
         yield* ensure(count(context, summary) === 1, "the session's context does not carry the hook's summary once")
-        yield* ensure(count(context, JSON.stringify(SUMMARY).slice(1, -1)) === 0, "the session's context carries the model's summary: the model was asked")
+        yield* ensure(count(context, SUMMARY.slice(SUMMARY.indexOf("- law"))) === 0, "the session's context carries the model's summary: the model was asked")
       }),
   },
   {

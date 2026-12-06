@@ -116,8 +116,10 @@ export const billOf = (
   const small = rateFor(price.rates, SUMMARY_PROMPT)
   if (large === undefined || small === undefined || !priced(large)) return Option.none()
   const write = writeRate(large, price.anthropic, ttl)
-  const readRate = summary === "derived" ? 0 : { cached: large.cacheRead, uncached: large.input }[read]
-  const output = summary === "derived" ? 0 : SUMMARY_OUTPUT * large.output
+  // A derived checkpoint reads no prompt and writes no summary: no model request.
+  const model = { model: 1, derived: 0 }[summary]
+  const readRate = model * { cached: large.cacheRead, uncached: large.input }[read]
+  const output = model * SUMMARY_OUTPUT * large.output
   const fixed = output + SUMMARY_PROMPT * writeRate(small, price.anthropic, ttl)
   const saved = write - readRate
   return Option.some({

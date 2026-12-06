@@ -1560,26 +1560,41 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
 
       // The derived checkpoint's reads (checkpoint-rows.ts): each one this plugin already makes elsewhere, read here for
       // the compacting session; the ledger's own query reads only where the ledger is the binary (LedgerCalls).
+      /** The session's context as the record and the checkpoint read it: a user message's text, every other message's none. */
+      const seenOf = (sessionID: SessionID) =>
+        ctx.session.context({ sessionID }).pipe(
+          Effect.map((messages) =>
+            messages.map((message) => ({
+              id: message.id,
+              type: message.type,
+              text: Match.value(message).pipe(Match.when({ type: "user" }, (user) => user.text), Match.orElse(() => "")),
+              at: DateTime.toEpochMillis(message.time.created),
+            })),
+          ),
+        )
       const ledgerCalls: Option.Option<LedgerCalls["Service"]> = Context.getOption(ledgerServices, LedgerCalls)
-      const ledgerWhy = (error: LedgerRefused | LedgerUnavailable) => (error._tag === "LedgerUnavailable" ? `the ledger did not answer: ${error.reason}` : `the ledger refused the read: ${LedgerStoreData.refusalLine(error.refusal)}`)
+      const ledgerWhy = (error: LedgerRefused | LedgerUnavailable) =>
+        Match.valueTags(error, {
+          LedgerUnavailable: (unavailable) => `the ledger did not answer: ${unavailable.reason}`,
+          LedgerRefused: (refused) => `the ledger refused the read: ${LedgerStoreData.refusalLine(refused.refusal)}`,
+        })
       const ledgerQuery = (sql: (repo: string) => string): Effect.Effect<Schema.Json, string> =>
         Option.match(ledgerCalls, {
           onNone: () => Effect.fail("this host's ledger takes no query"),
           onSome: (calls) =>
             Effect.gen(function* () {
-              const key = yield* calls.call("project-resolve", { cwd: checkout }).pipe(Effect.mapError(ledgerWhy))
-              if (typeof key !== "string") return yield* Effect.fail("its project answer did not read")
+              const key = yield* calls.call("project-resolve", { cwd: checkout }).pipe(
+                Effect.mapError(ledgerWhy),
+                Effect.flatMap((answer) => Schema.decodeUnknownEffect(Schema.String)(answer).pipe(Effect.mapError(() => "its project answer did not read"))),
+              )
               return yield* calls.call("query", { sql: sql(key), limit: 500 }).pipe(Effect.mapError(ledgerWhy))
             }),
         })
-      const derivedCheckpoint = (sessionID: string) =>
+      const derivedCheckpoint = (sessionID: SessionID) =>
         CheckpointRows.derive({
           sessionID,
-          messages: ctx.session.context({ sessionID: sessionID as SessionID }).pipe(
-            Effect.map((messages) => messages.map((message) => ({ id: message.id, type: message.type, text: message.type === "user" ? message.text : "", at: DateTime.toEpochMillis(message.time.created) }))),
-            Effect.mapError(() => "the session store did not answer"),
-          ),
-          seq: Effect.flatMap(ledgerQuery(() => CheckpointRows.SEQ_SQL), CheckpointRows.seqOf),
+          messages: seenOf(sessionID).pipe(Effect.mapError(() => "the session store did not answer")),
+          seq: ledgerQuery(() => CheckpointRows.SEQ_SQL).pipe(Effect.flatMap(CheckpointRows.decodeQuery), Effect.map(CheckpointRows.seqOf)),
           sources: (since) => [
             {
               name: "record",
@@ -1591,13 +1606,13 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
               name: "questions",
               kind: "ask",
               how: "the questions tray: the open ask_user_async questions",
-              read: ctx.rpc(QUESTIONS).open({ sessionIDs: [sessionID] }).pipe(Effect.mapError(() => "the questions plugin did not answer"), Effect.flatMap((answer) => CheckpointRows.askRowsOf(answer, sessionID))),
+              read: ctx.rpc(QUESTIONS).open({ sessionIDs: [sessionID] }).pipe(Effect.mapError(() => "the questions plugin did not answer"), Effect.flatMap(CheckpointRows.decodeOpen), Effect.flatMap(CheckpointRows.askRowsOf(sessionID))),
             },
             {
               name: "queue",
               kind: "work",
               how: "the queue's items (the Queue tab)",
-              read: ctx.rpc(QUEUE).get({ sessionID }).pipe(Effect.mapError(() => "the queue plugin did not answer"), Effect.flatMap((answer) => CheckpointRows.queueRowsOf(answer, sessionID))),
+              read: ctx.rpc(QUEUE).get({ sessionID }).pipe(Effect.mapError(() => "the queue plugin did not answer"), Effect.flatMap(CheckpointRows.decodeQueue), Effect.map(CheckpointRows.queueRowsOf(sessionID))),
             },
             {
               name: "units",
@@ -1609,13 +1624,13 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
               name: "hand-backs",
               kind: "work",
               how: "the ledger's unrouted hand-backs (orchestrate status)",
-              read: Effect.flatMap(ledgerQuery(CheckpointRows.handBacksSql), CheckpointRows.handBackRowsOf),
+              read: ledgerQuery(CheckpointRows.handBacksSql).pipe(Effect.flatMap(CheckpointRows.decodeQuery), Effect.map(CheckpointRows.handBackRowsOf)),
             },
             {
               name: "rules",
               kind: "rule",
               how: "the ledger's open rule and ruling decisions",
-              read: Effect.flatMap(ledgerQuery(() => CheckpointRows.RULES_SQL), CheckpointRows.ruleRowsOf),
+              read: ledgerQuery(() => CheckpointRows.RULES_SQL).pipe(Effect.flatMap(CheckpointRows.decodeQuery), Effect.map(CheckpointRows.ruleRowsOf)),
             },
           ],
         })
@@ -1653,14 +1668,19 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
       // which the host takes as the summary with no model request; it never fails: what does not read in its budget stands
       // UNREAD in its own section. Every other agent's compaction asks the model, with the keep-list, as before.
       yield* ctx.session.hook("compaction", (event) =>
-        options.checkpoint?.[event.agent] === "derived"
-          ? Effect.map(derivedCheckpoint(event.sessionID), (summary) => {
+        Match.value(options.checkpoint?.[event.agent]).pipe(
+          Match.when("derived", () =>
+            Effect.map(derivedCheckpoint(event.sessionID), (summary) => {
               event.result = { summary, metadata: { checkpoint: "derived" } }
-            })
-          : Effect.sync(() => {
+            }),
+          ),
+          Match.orElse(() =>
+            Effect.sync(() => {
               sectioned(event)
               event.messages.push(keepMessage())
             }),
+          ),
+        ),
       )
 
       // A latched call's answer, by its child: the call's input names the child, and the
@@ -2106,15 +2126,10 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
           ),
         // The caller's user turn (or its newest) from the host's session store: never a synthetic message (Commitments.userTurnOf).
         turn: (ref) =>
-          ctx.session.context({ sessionID: sessionID as SessionID }).pipe(
+          Schema.decodeEffect(LatchChild)(sessionID).pipe(
+            Effect.flatMap(seenOf),
             Effect.timeout("5 seconds"),
-            Effect.map((messages) =>
-              Commitments.userTurnOf(
-                messages.map((message) => ({ id: message.id, type: message.type, text: message.type === "user" ? message.text : "", at: DateTime.toEpochMillis(message.time.created) })),
-                sessionID,
-                ref,
-              ),
-            ),
+            Effect.map((messages) => Commitments.userTurnOf(messages, sessionID, ref)),
             Effect.mapError(() => printable("the session's turns could not be read now; try again")),
           ),
       })

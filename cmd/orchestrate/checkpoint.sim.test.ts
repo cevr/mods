@@ -7,7 +7,7 @@
 // - It holds his directive (its id, the turn it cites and his words), the ask owed to him with when it was asked, his
 //   turn no row cites word for word, and no time of the clock.
 // - A root on an agent the option leaves out compacts as before: the model's summary.
-import { Effect, Option } from "effect"
+import { DateTime, Effect, Match, Option } from "effect"
 import * as Plugins from "../../sim/plugins.ts"
 import { simulationRunner } from "../../sim/seed.ts"
 import * as World from "../../sim/world.ts"
@@ -22,6 +22,8 @@ const MODEL_SUMMARY = "## Objective\n- sim summary"
 const DIRECTIVE = "ship the dock row today"
 const LATER = "and keep the old tail word for word"
 const QUESTION = "Deploy the dock on Friday?"
+/** The option naming the root's agent (and build's) derived. */
+const DERIVED = { orchestrator: "derived", build: "derived" } satisfies Readonly<Record<string, "summary" | "derived">>
 
 const script: World.Script = (request) => {
   if (request.kind === "title") return World.say("Checkpoint fixture")
@@ -29,14 +31,14 @@ const script: World.Script = (request) => {
   return World.say("noted")
 }
 
-/** One world: a root whose agent the option names `derived` when `derived`, its directive recorded, an ask owed, then a compaction. */
-const compacted = (seed: number, derived: boolean) =>
+/** One world under the `checkpoint` option given: a root, its directive recorded, an ask owed, then a compaction. */
+const compacted = (seed: number, checkpoint: Readonly<Record<string, "summary" | "derived">>) =>
   Effect.acquireUseRelease(
     Effect.sync(() => scratch("checkpoint-sim-")),
     (dir) =>
       Effect.gen(function* () {
         const world = World.make({ seed, start: Date.parse(PIN), script })
-        const options = { now: PIN, record: `${dir.path}/record.db`, ...(derived ? { checkpoint: { orchestrator: "derived", build: "derived" } } : {}) }
+        const options = { now: PIN, record: `${dir.path}/record.db`, checkpoint }
         yield* world.load(Plugins.orchestrate(), { directory: WORK, options })
         yield* world.load(Plugins.questions, { directory: WORK })
         yield* world.load(Plugins.queue(), { directory: WORK })
@@ -56,7 +58,7 @@ const compacted = (seed: number, derived: boolean) =>
         const before = world.requests().filter((request) => request.sessionID === root && request.kind === "compaction").length
         yield* world.compact(root)
         yield* world.until(idle, 60_000)
-        const summaries = world.messages(root).flatMap((message) => (message.type === "compaction" && message.status === "completed" ? [message.summary] : []))
+        const summaries = world.messages(root).flatMap((message) => Match.value(message).pipe(Match.when({ type: "compaction", status: "completed" }, (done) => [done.summary]), Match.orElse(() => [])))
         const compactions = world.requests().filter((request) => request.sessionID === root && request.kind === "compaction").length - before
         return { root, asked, later, added, question, summaries, compactions, now: world.now() }
       }),
@@ -65,7 +67,7 @@ const compacted = (seed: number, derived: boolean) =>
 
 seeded("a derived compaction asks the model nothing and keeps his directive, the ask owed him and his uncited turn", ({ seed, expect }) =>
   Effect.gen(function* () {
-    const run = yield* compacted(seed, true)
+    const run = yield* compacted(seed, DERIVED)
     expect(run.added).toEqual({ output: expect.stringContaining("added dock"), error: false })
     expect(run.compactions).toBe(0)
     expect(run.summaries).toHaveLength(1)
@@ -84,13 +86,13 @@ seeded("a derived compaction asks the model nothing and keeps his directive, the
     // His first turn is cited by the row, so it is not repeated among the uncited.
     expect(summary).not.toContain(`- [${run.asked}] `)
     // No time of the clock: not the compaction's instant, not today's date.
-    expect(summary).not.toContain(new Date(run.now).toISOString())
+    expect(summary).not.toContain(DateTime.formatIso(DateTime.makeUnsafe(run.now)))
   }),
 )
 
 seeded("a root on an agent the option leaves out compacts with the model's summary, as before", ({ seed, expect }) =>
   Effect.gen(function* () {
-    const run = yield* compacted(seed, false)
+    const run = yield* compacted(seed, {})
     expect(run.compactions).toBe(1)
     expect(run.summaries).toEqual([expect.stringContaining(MODEL_SUMMARY)])
   }),

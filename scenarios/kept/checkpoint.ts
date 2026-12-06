@@ -36,8 +36,8 @@ const checkpointIn = (text: string, root: string) => {
   const readable = plain(text)
   const from = readable.lastIndexOf(`Checkpoint of ${root}`)
   if (from < 0) return ""
-  const end = readable.indexOf("- what runs: list them", from)
-  return readable.slice(from, end < 0 ? undefined : end)
+  const end = Option.getOrElse(Option.liftPredicate(readable.indexOf("- what runs: list them", from), (at) => at >= 0), () => readable.length)
+  return readable.slice(from, end)
 }
 
 /** A root that says `words` and is compacted by the owner's /compact: its checkpoint and how long the boundary took. */
