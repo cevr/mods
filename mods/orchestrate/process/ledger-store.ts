@@ -17,7 +17,7 @@
 // crash: no finalizer need run) the kernel closes the pipe's write end, and the child reads its end and exits.
 import { Array as Arr, type Cause, Clock, Config as EffectConfig, Deferred, Duration, Effect, Exit, Fiber, Layer, Option, Queue, Ref, Schedule, Schema, Scope, Semaphore, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import { ALREADY, callOf, commandOf, isById, isFault, LedgerRefused, type LedgerWrite, NEEDED_TOOLS, numberAt, PAGE, PAGES, paged, QueryAnswer, Refusal, refusalLine, SCHEMA, schemaTaken, type SessionFilter, type SessionRow, sessionRowsOf, sessionsSql, newestRoots, stepRootsOf, stepRootsSql, stepStartOf, type StepRoot, type UnitRow, unitRowsOf, unitsSql } from "../ledger-store.ts"
+import { ALREADY, callOf, commandOf, isById, isFault, LedgerRefused, type LedgerWrite, NEEDED_TOOLS, numberAt, PAGE, PAGES, paged, type PlanStep, planStepsOf, plansSql, QueryAnswer, Refusal, refusalLine, SCHEMA, schemaTaken, type SessionFilter, type SessionRow, sessionRowsOf, sessionsSql, newestRoots, stepRootsOf, stepRootsSql, stepStartOf, type StepRoot, type UnitRow, unitRowsOf, unitsSql } from "../ledger-store.ts"
 import { LedgerCalls } from "../ledger-calls.ts"
 import { LedgerStore, LedgerUnavailable } from "../service.ts"
 import * as LedgerJournal from "./ledger-journal.ts"
@@ -91,6 +91,7 @@ export interface Client {
   readonly settled: Effect.Effect<void>
   readonly sessions: (cwd: string, filter: SessionFilter) => Effect.Effect<ReadonlyArray<SessionRow>, LedgerUnavailable>
   readonly units: (cwd: string) => Effect.Effect<ReadonlyArray<UnitRow>, LedgerUnavailable>
+  readonly plans: (cwd: string, key: { readonly run: string; readonly unit: string }) => Effect.Effect<ReadonlyArray<PlanStep>, LedgerUnavailable>
   readonly down: (cwd: string) => Effect.Effect<Option.Option<string>>
   readonly costs: Effect.Effect<string>
   readonly hostSessions: (cwd: string, filter: SessionFilter) => Effect.Effect<ReadonlyArray<SessionRow>, LedgerUnavailable>
@@ -109,6 +110,7 @@ export const at = (client: Client, cwd: string): LedgerStore["Service"] =>
     settled: client.settled,
     sessions: (filter) => client.sessions(cwd, filter),
     units: () => client.units(cwd),
+    plans: (key) => client.plans(cwd, key),
     down: client.down(cwd),
     costs: client.costs,
     hostSessions: (filter) => client.hostSessions(cwd, filter),
@@ -578,6 +580,8 @@ export const client = (config: Config) =>
         settled,
         sessions: (cwd, filter) => Effect.map(read(cwd, (project) => sessionsSql({ ...filter, repo: Option.some(project) })), sessionRowsOf),
         units: (cwd) => Effect.map(read(cwd, unitsSql), unitRowsOf),
+        // The checkout's project's plans of the unit, as `units` reads its project's rows whatever name a caller passes.
+        plans: (cwd, key) => Effect.map(read(cwd, (project) => plansSql({ repo: project, run: key.run, unit: key.unit })), planStepsOf),
         // Every project's rows: the binary's `query` reads the whole store; the checkout only names who asks.
         hostSessions: (cwd, filter) => Effect.map(read(cwd, () => sessionsSql(filter)), sessionRowsOf),
         // Every project's step roots, whatever project the checkout is in (none included): the query names no project.

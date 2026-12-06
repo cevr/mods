@@ -240,16 +240,33 @@ export const layer = (config: Config) =>
           Effect.catchTag("LedgerUnavailable", (down) => Effect.as(Effect.logWarning("orchestrate: a unit's move is not written: the ledger does not answer").pipe(Effect.annotateLogs({ unit, reason: down.reason })), Option.none<string>())),
         )
 
-      /** Move `unit` in `run` (default: the one the ledger holds it in): an implement move plans it with the law its spec states. */
-      const move = Effect.fnUntraced(function* (transition: Transition, run: Option.Option<string> = Option.none()) {
-        const found = yield* Option.match(run, { onSome: (named) => Effect.succeedSome(named), onNone: () => runOfUnit(transition.unit) })
-        if (Option.isNone(found)) return
-        const spec = yield* Effect.when(
-          docs.get({ run: found.value, unit: Option.some(transition.unit), name: SPEC }).pipe(Effect.orElseSucceed(() => Option.none<string>())),
-          Effect.succeed(transition.to === "implement"),
-        ).pipe(Effect.map(Option.flatten))
-        yield* ledger.write(moveWrites(where, found.value, transition, Option.flatMap(spec, lawOf)))
-      })
+      /** One move decided at a time: each reads the plans the one before it wrote (a read waits for the queued writes). */
+      const moving = yield* Semaphore.make(1)
+
+      /**
+       * Move `unit` in `run` (default: the one the ledger holds it in): an implement move plans it with the law its spec
+       * states. The move is the plan after the unit's recorded ones (unit-moves.ts `moveWrites`), so a move the ledger
+       * cannot read them for is not written: its step is not known.
+       */
+      const move = (transition: Transition, run: Option.Option<string> = Option.none()) =>
+        moving.withPermits(1)(
+          Effect.gen(function* () {
+            const found = yield* Option.match(run, { onSome: (named) => Effect.succeedSome(named), onNone: () => runOfUnit(transition.unit) })
+            if (Option.isNone(found)) return
+            const spec = yield* Effect.when(
+              docs.get({ run: found.value, unit: Option.some(transition.unit), name: SPEC }).pipe(Effect.orElseSucceed(() => Option.none<string>())),
+              Effect.succeed(transition.to === "implement"),
+            ).pipe(Effect.map(Option.flatten))
+            const history = yield* ledger.plans({ repo: where.repo, run: found.value, unit: transition.unit }).pipe(
+              Effect.map(Option.some),
+              Effect.catchTag("LedgerUnavailable", (down) =>
+                Effect.as(Effect.logWarning("orchestrate: a unit's move is not written: the ledger does not answer").pipe(Effect.annotateLogs({ unit: transition.unit, reason: down.reason })), Option.none()),
+              ),
+            )
+            if (Option.isNone(history)) return
+            yield* ledger.write(moveWrites(where, found.value, transition, Option.flatMap(spec, lawOf), history.value))
+          }),
+        )
 
       /** A role's start moves its unit in the run the ledger holds it in. */
       const moveOnStart = Effect.fnUntraced(function* (started: SubagentStarted) {

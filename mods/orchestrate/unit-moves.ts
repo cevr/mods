@@ -4,7 +4,7 @@
 // batch is a verify receipt per unit at the head the batch's brief lists, and an accepted one accepts the unit there. A
 // land is the lane seen landed (`landedWrites`).
 import { Array as Arr, Option, Order } from "effect"
-import { type LedgerWrite, type Phase, type UnitRow, unitAccept, unitLanded, unitOpen, unitPlan, verifyReceipt } from "./ledger-store.ts"
+import { type LedgerWrite, type Phase, type PlanStep, type UnitRow, unitAccept, unitLanded, unitOpen, unitPlan, verifyReceipt } from "./ledger-store.ts"
 import { REPOSITORY_RUN } from "./record.ts"
 import type { Where } from "./session-reports.ts"
 import { batchUnitsOf, findingsRowsOf } from "./tools.ts"
@@ -134,10 +134,18 @@ export const lawOf = (spec: string): Option.Option<string> => {
   return Option.liftPredicate(body.join(" ").slice(0, 500), (text) => text !== "")
 }
 
-/** The writes of a move of a unit in `run`: the unit opened, then planned at the move's phase and round. */
-export const moveWrites = (where: Where, run: string, transition: Transition, law: Option.Option<string>): ReadonlyArray<LedgerWrite> => {
+/**
+ * The writes of a move of a unit in `run`, its recorded plans `history` read as the move is decided: the unit opened,
+ * then planned at the move's phase and round as the plan after `history` (its step the count of them). A move into the
+ * phase and round the unit's last plan set is that plan again (a retried or replayed move) and plans nothing; a move
+ * back into one an earlier plan set, after another, is a step of its own.
+ */
+export const moveWrites = (where: Where, run: string, transition: Transition, law: Option.Option<string>, history: ReadonlyArray<PlanStep>): ReadonlyArray<LedgerWrite> => {
   const key = { repo: where.repo, run, unit: transition.unit }
-  return [unitOpen(key, Option.none(), Option.none()), unitPlan(key, PHASE_OF[transition.to], transition.round, law)]
+  const phase = PHASE_OF[transition.to]
+  const again = Option.exists(Arr.last(history), (last) => Option.contains(last.phase, phase) && Option.contains(last.round, transition.round))
+  const plan = Option.liftPredicate(unitPlan(key, phase, transition.round, law, Option.some(history.length)), () => !again)
+  return [unitOpen(key, Option.none(), Option.none()), ...Option.toArray(plan)]
 }
 
 /**

@@ -29,12 +29,12 @@ describe("a unit's moves on the ledger", () => {
     Effect.gen(function* () {
       const store = yield* LedgerStore
       yield* store.write(laneWrites(WHERE, "run-a", "u", { path: LANE, branch: "run-a/u" }))
-      yield* store.write(moveWrites(WHERE, RUN, { unit: "u", to: "implement", round: 1, note: "spec" }, Option.some("the law")))
-      yield* store.write(moveWrites(WHERE, RUN, { unit: "u", to: "verify", round: 1, note: "ready" }, Option.none()))
+      yield* store.write(moveWrites(WHERE, RUN, { unit: "u", to: "implement", round: 1, note: "spec" }, Option.some("the law"), yield* store.plans({ repo: WHERE.repo, run: RUN, unit: "u" })))
+      yield* store.write(moveWrites(WHERE, RUN, { unit: "u", to: "verify", round: 1, note: "ready" }, Option.none(), yield* store.plans({ repo: WHERE.repo, run: RUN, unit: "u" })))
       yield* store.write(verdictWrites(WHERE, RUN, BATCH, batchText("1111111"), "| u | r1 | changes |", "changes"))
       const after = yield* store.units("dotfiles")
       expect(after.map((unit) => [unit.run, unit.id, unit.status, unit.phase, unit.round, unit.lane])).toEqual([["run-a", "u", "open", "verify", 1, Option.some(LANE)]])
-      yield* store.write(moveWrites(WHERE, RUN, { unit: "u", to: "implement", round: 2, note: "changes" }, Option.none()))
+      yield* store.write(moveWrites(WHERE, RUN, { unit: "u", to: "implement", round: 2, note: "changes" }, Option.none(), yield* store.plans({ repo: WHERE.repo, run: RUN, unit: "u" })))
       yield* store.write(verdictWrites(WHERE, RUN, BATCH, batchText("2222222"), "| u | r2 | accepted |", "accepted"))
       yield* store.write(landedWrites(yield* store.units("dotfiles"), [{ path: LANE, head: "2222222" }], Option.some("ccccccc")))
       const landed = yield* store.units("dotfiles")
@@ -48,7 +48,7 @@ describe("a unit's moves on the ledger", () => {
     "a land of a lane no unit was opened with lands the unit named as its folder; a lane of no unit lands nothing",
     Effect.gen(function* () {
       const store = yield* LedgerStore
-      yield* store.write(moveWrites(WHERE, RUN, { unit: "u", to: "verify", round: 1, note: "ready" }, Option.none()))
+      yield* store.write(moveWrites(WHERE, RUN, { unit: "u", to: "verify", round: 1, note: "ready" }, Option.none(), yield* store.plans({ repo: WHERE.repo, run: RUN, unit: "u" })))
       const units = yield* store.units("dotfiles")
       expect(landedWrites(units, [{ path: "/elsewhere/u", head: "1234567" }], Option.none()).length).toBe(1)
       expect(landedWrites(units, [{ path: "/elsewhere/v", head: "1234567" }], Option.none())).toEqual([])

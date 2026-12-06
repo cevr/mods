@@ -15,7 +15,7 @@ import type { HeadSeen, LaneStatus } from "./lost.ts"
 import type { AcceptedVerdict, Merge, UnitDocs, Verified } from "./tools.ts"
 import type { Command, Context as RecordContext, RecordEvent, RecordRefused, Snapshot, StoredEvent, SubjectKind } from "./record.ts"
 import type { DocumentSeen, ReceiptSeen } from "./reasons.ts"
-import type { LedgerWrite, SessionFilter, SessionRow, StepRoot, UnitRow } from "./ledger-store.ts"
+import type { LedgerWrite, PlanStep, SessionFilter, SessionRow, StepRoot, UnitRow } from "./ledger-store.ts"
 import type { Where } from "./session-reports.ts"
 
 /**
@@ -40,6 +40,8 @@ export class LedgerStore extends Context.Service<
     readonly settled: Effect.Effect<void>
     readonly sessions: (filter: SessionFilter) => Effect.Effect<ReadonlyArray<SessionRow>, LedgerUnavailable>
     readonly units: (repo: string) => Effect.Effect<ReadonlyArray<UnitRow>, LedgerUnavailable>
+    /** A unit's recorded plans, in the order the ledger accepted them, the writes queued before the read included. */
+    readonly plans: (key: { readonly repo: string; readonly run: string; readonly unit: string }) => Effect.Effect<ReadonlyArray<PlanStep>, LedgerUnavailable>
     readonly down: Effect.Effect<Option.Option<string>>
     /** What the ledger being down costs the kept writes, a clause for any reason it is down (`; …`), else "". */
     readonly costs: Effect.Effect<string>

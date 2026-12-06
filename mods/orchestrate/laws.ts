@@ -1,11 +1,12 @@
 // What every implementation of a contract in service.ts owes, as shared test
 // suites. Each implementation's test beside it runs the suite over its Layer.
 import { describe, expect, test } from "bun:test"
-import { Array as Arr, Clock, Effect, Layer, Option, Schedule, type Scope } from "effect"
+import { Array as Arr, Effect, Layer, Option, type Scope } from "effect"
 import type { CallLine } from "./call-line.ts"
 import { findingsName, PLAN, requestName, SPEC } from "./run-docs.ts"
 import { type ModelRef, type Pace, paceOfReply } from "./pace.ts"
 import * as Ledger from "./ledger-store.ts"
+import * as UnitMoves from "./unit-moves.ts"
 import type { LedgerWrite, SessionRow } from "./ledger-store.ts"
 import { type Holds, NO_HOLDS, type Run } from "./idle.ts"
 import { type Actor, type Command, Command as Commands, EMPTY, fold, type RecordEvent } from "./record.ts"
@@ -41,12 +42,25 @@ const scenario = <P, S, E>(make: Effect.Effect<P, never, Scope.Scope>, layerOf: 
 // ── LedgerStore ──
 
 const KEY = { repo: "law-repo", run: "law-run", unit: "law-unit" }
+const WHERE = { repo: "law-repo", host: "law-host" }
 
-/** Until the wall clock's second has turned over: a ledger records whole seconds, so a write after it is a later one. */
-const nextSecond = Effect.gen(function* () {
-  const second = Math.floor((yield* Clock.currentTimeMillis) / 1000)
-  yield* Clock.currentTimeMillis.pipe(Effect.repeat({ schedule: Schedule.spaced("20 millis"), until: (ms) => Math.floor(ms / 1000) > second }))
-})
+/** A unit's move, as the plugin makes one (unit-moves.ts `Transition`), and the phase it plans. */
+type Move = Pick<UnitMoves.Transition, "to" | "round">
+const TOS: ReadonlyArray<Move["to"]> = ["implement", "verify", "blocked"]
+const PHASE: Readonly<Record<Move["to"], Ledger.Phase>> = { implement: "implement", verify: "verify", blocked: "stuck" }
+const sameMove = (a: Move, b: Move) => a.to === b.to && a.round === b.round
+const SEQUENCES = 24
+
+/** A seeded generator's numbers in [0, 1) (mulberry32): the law's sequences are the same on every run. */
+const seeded = (seed: number) => {
+  let state = seed >>> 0
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0
+    let t = Math.imul(state ^ (state >>> 15), state | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
 
 /** `make` gives a ledger on a fresh, empty store within the test's scope. */
 export const ledgerStoreLaws = (name: string, make: Effect.Effect<Layer.Layer<LedgerStore>, never, Scope.Scope>) =>
@@ -139,20 +153,56 @@ export const ledgerStoreLaws = (name: string, make: Effect.Effect<Layer.Layer<Le
         }),
       ))
 
-    // Today's step identity (the owner's to change): a plan's command is its unit, phase and round, so a move back into a
-    // phase and round the unit already had records nothing. implement r2 → stuck r2 → implement r2 leaves the unit stuck
-    // at r2, its time the stuck move's.
-    test("a second move into a phase and round the unit already had is not recorded: the stuck row and its time stay", () =>
+    // A unit's moves as its plans: the plan after the ones recorded (unit-moves.ts moveWrites), over generated move
+    // sequences. A move again right after itself (a retried decision) and the same writes again (a journal replay, a
+    // restart) record nothing more; a move back into a phase and round after another is a plan of its own. Half the
+    // sequences start on plans in the form main wrote (phase and round alone), read as before.
+    test("a unit's recorded plans are the moves made, each run of one move once: no re-entry lost, no replay doubled", () =>
       law(
         Effect.gen(function* () {
           const store = yield* LedgerStore
-          yield* written([Ledger.unitOpen(KEY, Option.none(), Option.none()), Ledger.unitPlan(KEY, "implement", 2), Ledger.unitPlan(KEY, "stuck", 2)])
-          const stuck = yield* store.units("law-repo")
-          yield* nextSecond
-          yield* written([Ledger.unitPlan(KEY, "implement", 2)])
-          const after = yield* store.units("law-repo")
-          expect(stuck.map((unit) => [unit.phase, unit.round])).toEqual([["stuck", 2]])
-          expect(after.map((unit) => [unit.phase, unit.round, unit.updatedAt])).toEqual(stuck.map((unit) => [unit.phase, unit.round, unit.updatedAt]))
+          const next = seeded(20261206)
+          const pick = <A>(of: ReadonlyArray<A>): A => of[Math.floor(next() * of.length)] ?? of[0]!
+          const moves = Arr.makeBy(SEQUENCES, (n) => {
+            const fresh = (): Move => ({ to: pick(TOS), round: 1 + Math.floor(next() * 3) })
+            const old = Arr.dedupeWith(Arr.makeBy((n % 2) * Math.floor(next() * 4), fresh), sameMove)
+            const made = Arr.makeBy(1 + Math.floor(next() * 8), fresh)
+            const repeated = made.flatMap((move) => Arr.makeBy(1 + Number(next() < 0.4), () => move))
+            return { old, made: [...old.slice(-1), ...repeated] }
+          })
+          for (const [n, sequence] of moves.entries()) {
+            const key = { ...KEY, unit: `law-seq-${n}` }
+            yield* written([Ledger.unitOpen(key, Option.none(), Option.none()), ...sequence.old.map((move) => Ledger.unitPlan(key, PHASE[move.to], move.round))])
+            for (const move of sequence.made) {
+              const writes = UnitMoves.moveWrites(WHERE, key.run, { unit: key.unit, note: "law", ...move }, Option.none(), yield* store.plans(key))
+              yield* written(writes)
+              if (next() < 0.3) yield* written(writes)
+            }
+            const recorded = yield* store.plans(key)
+            expect([n, recorded.map((plan) => [Option.getOrNull(plan.phase), Option.getOrNull(plan.round)])]).toEqual([
+              n,
+              Arr.dedupeAdjacentWith([...sequence.old, ...sequence.made], sameMove).map((move) => [PHASE[move.to], move.round]),
+            ])
+          }
+        }),
+      ))
+
+    // Two writers deciding from the same history (two plugins on one store, between one's read and its write): the same
+    // move is one plan; two different moves are two, in the order the ledger takes them.
+    test("two writers deciding from one history: the same move is one plan, two moves are two", () =>
+      law(
+        Effect.gen(function* () {
+          const store = yield* LedgerStore
+          const same = { ...KEY, unit: "law-race-same" }
+          const apart = { ...KEY, unit: "law-race-apart" }
+          yield* written([Ledger.unitOpen(same, Option.none(), Option.none()), Ledger.unitOpen(apart, Option.none(), Option.none())])
+          const decide = (key: typeof KEY, history: ReadonlyArray<Ledger.PlanStep>, to: Move["to"]) => UnitMoves.moveWrites(WHERE, key.run, { unit: key.unit, note: "law", to, round: 1 }, Option.none(), history)
+          const sameHistory = yield* store.plans(same)
+          yield* written([...decide(same, sameHistory, "implement"), ...decide(same, sameHistory, "implement")])
+          const apartHistory = yield* store.plans(apart)
+          yield* written([...decide(apart, apartHistory, "implement"), ...decide(apart, apartHistory, "verify")])
+          const phases = (rows: ReadonlyArray<Ledger.PlanStep>) => rows.map((plan) => Option.getOrNull(plan.phase))
+          expect([phases(yield* store.plans(same)), phases(yield* store.plans(apart))]).toEqual([["implement"], ["implement", "verify"]])
         }),
       ))
 
