@@ -36,7 +36,7 @@ const driverPath = Effect.gen(function* () {
 })
 
 /**
- * One start of the server: it keeps what `args` names, says "written", runs `meanwhile`, and is stopped as `stop`
+ * One start of the server: it keeps what `args` names, says "written" and its status ("down: …"), runs `meanwhile`, and is stopped as `stop`
  * says (`until landed`: once `landed` holds). A stop past its deadline hangs in its teardown (`--hang`) and is
  * killed once it has said its stop line, or 3 s on, as a host's shutdown deadline kills it. Its output lines.
  */
@@ -50,7 +50,9 @@ const start = (args: ReadonlyArray<string>, stop: Stop | "until landed", landed:
       const lines = (stream: typeof handle.stdout) =>
         stream.pipe(Stream.decodeText(), Stream.splitLines, Stream.runForEach((line) => Ref.update(out, (now) => [...now, line])), Effect.ignore, Effect.forkScoped)
       const readers = [yield* lines(handle.stdout), yield* lines(handle.stderr)]
-      yield* Ref.get(out).pipe(Effect.repeat({ until: (now) => now.includes("written"), schedule: Schedule.spaced("50 millis"), times: 600 }))
+      // The driver's last word before it runs on is its status ("down: …", after "written"): a stop before it would cut
+      // the line the laws read.
+      yield* Ref.get(out).pipe(Effect.repeat({ until: (now) => now.some((line) => line.startsWith("down: ")), schedule: Schedule.spaced("50 millis"), times: 600 }))
       yield* meanwhile
       if (stop === "until landed") yield* Effect.flatMap(Ref.get(out), landed).pipe(Effect.repeat({ until: (yes) => yes, schedule: Schedule.spaced("100 millis"), times: 900 }))
       // A kill waits for the process to end: one whose teardown hangs ends only at the deadline's SIGKILL below.
