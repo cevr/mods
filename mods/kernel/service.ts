@@ -45,6 +45,11 @@ export interface How {
   readonly report?: (line: string) => Effect.Effect<void>
   /** Tells how to read the call's newest line of output where its tool writes it (a shell's file), for its status. */
   readonly follow?: (last: Effect.Effect<Option.Option<string>>) => Effect.Effect<void>
+  /**
+   * Tells that the call answers by itself within `remainingMs` (a shell held to the hold, hold.ts): the cut at the
+   * cell's bound waits for its answer, for at most the grace, so the two never race.
+   */
+  readonly bounded?: Effect.Effect<void>
 }
 
 /** One cell to run: its source, the tools it may call, and how a call runs. */

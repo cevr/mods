@@ -50,14 +50,23 @@ const HANDLE_WORDS: Record<CellHandleAction, string> = {
 /** The shell tool's name, whose own limits hold a cell (hold.ts `clampShell`). */
 const SHELL = "shell"
 
-/** The shell's input as a cell of `role` may hold it: its limit clamped to the hold, which ends `WAIT_MARGIN_MS` before the cell's bound. */
-const heldShell = (id: string, role: Role, input: Json, how: Option.Option<How>): Json =>
+/**
+ * The shell's call as a cell of `role` makes it: its limit clamped to the hold, at most the cell's remaining wait, and
+ * the call told bounded (`How.bounded`), so its running answer is in before the cell's cut is decided.
+ */
+const heldShell = (id: string, role: Role, input: Json, how: Option.Option<How>, call: (input: Json) => Effect.Effect<Json, CallFailed>) =>
   Option.match(
     Option.flatMap(
       Option.filter(how, () => id === SHELL),
-      (told) => holdOf(role, told.remainingMs - WAIT_MARGIN_MS),
+      (told) => Option.map(holdOf(role, told.remainingMs), (hold) => ({ hold, told })),
     ),
-    { onNone: () => input, onSome: (hold) => clampShell(input, hold) },
+    {
+      onNone: () => call(input),
+      onSome: ({ hold, told }) =>
+        Option.match(Option.fromUndefinedOr(told.bounded), { onNone: () => Effect.void, onSome: (bounded) => bounded }).pipe(
+          Effect.andThen(call(clampShell(input, hold))),
+        ),
+    },
   )
 
 /** Who a call's cell runs for: an automation's, else a root session's, else a subagent's. */
@@ -384,7 +393,7 @@ export const layer = (config: Config) =>
             Option.match(
               Arr.findFirst(added, (action) => `handles.${action}` === id),
               {
-                onNone: () => tools.call(id, heldShell(id, role, input, Option.fromUndefinedOr(how)), how),
+                onNone: () => heldShell(id, role, input, Option.fromUndefinedOr(how), (held) => tools.call(id, held, how)),
                 onSome: (action) => {
                   if (action === "wait") return wait(session, askOf(input), Option.fromUndefinedOr(how))
                   return handles.read(session, action, askOf(input))

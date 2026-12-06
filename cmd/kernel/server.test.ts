@@ -923,6 +923,8 @@ describe("a session's frozen description", () => {
 
 /** The most one await of a tool call holds a root's cell: the owner's "about 10 seconds". */
 const HOLD_CAP_MS = 10_000
+/** Cells' waiting budgets on both sides of the hold: its edges, the scenarios' 4 s, the shipped 120 s, and some drawn from a fixed seed. */
+const WAITS = [1, 4_000, HOLD_CAP_MS - 1, HOLD_CAP_MS, HOLD_CAP_MS + 1, 120_000, ...Arr.makeBy(6, (index) => 200 + ((index + 1) * 7_919 * 104_729) % 60_000)]
 
 describe("a root's cell and its tool calls (kernel-never-stalls)", () => {
   test("law K1: a root's foreground shell, and a wait on one, never ask the shell tool for longer than the hold; a background start and an automation's command pass as written", () =>
@@ -964,5 +966,36 @@ describe("a root's cell and its tool calls (kernel-never-stalls)", () => {
         yield* call("await tools.shell({ command: 'sleep 600' }); 1", { runtime, automation: true })
         expect(seen[0]?.timeout).toBeUndefined()
       }),
+    ), hangGuard("process-fixture"))
+
+  test("law K1b: for a cell's wait on either side of the hold, a root's lone shell answers its running handle before any cut is decided: never both, never a cut, the kernel kept", () =>
+    scenario(
+      Effect.gen(function* () {
+        for (const waitMs of WAITS) {
+          const asked = yield* Deferred.make<number>()
+          const runtime: Runtime = {
+            tools: [{ name: "shell", description: "Run a command", input: {} }],
+            // The fork's shell: a foreground command runs to its limit, then answers its handle, moved to the background.
+            call: (_name, input) =>
+              Effect.gen(function* () {
+                const limit = Schema.decodeUnknownSync(Schema.Struct({ timeout: Schema.optionalKey(Schema.Finite) }))(input).timeout ?? 0
+                yield* Deferred.succeed(asked, limit)
+                if (limit <= 0) return yield* Effect.never
+                // On the test clock: it answers when the test moves the clock to its limit.
+                return yield* Effect.delay(Effect.succeed({ output: { id: "sh_1", state: "running", runtimeMs: limit, output: "", next: 0, truncated: false, backgrounded: "limit" } }), limit)
+              }),
+          }
+          const { call } = yield* start({ waitMs })
+          yield* call("const keep = () => 'closure kept'", { runtime })
+          const answering = yield* Effect.forkChild(call("const first = await tools.shell({ command: 'sleep 600' }); 'after ' + first.state", { runtime }))
+          // The hold is the cell's whole remaining wait when that is shorter: the shell's answer and the bound fall together.
+          const limit = yield* Deferred.await(asked)
+          expect(limit).toBe(Math.min(HOLD_CAP_MS, waitMs))
+          yield* TestClock.adjust(limit)
+          // The test clock stands still from here: a kernel that held the cell past the hold never answers, and the guard ends the test.
+          expect({ waitMs, answer: yield* Fiber.join(answering) }).toEqual({ waitMs, answer: "after running" })
+          expect(yield* call("keep()", { runtime })).toBe("closure kept")
+        }
+      }).pipe(Effect.provide(TestClock.layer())),
     ), hangGuard("process-fixture"))
 })
