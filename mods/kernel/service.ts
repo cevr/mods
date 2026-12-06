@@ -45,6 +45,11 @@ export interface How {
   readonly report?: (line: string) => Effect.Effect<void>
   /** Tells how to read the call's newest line of output where its tool writes it (a shell's file), for its status. */
   readonly follow?: (last: Effect.Effect<Option.Option<string>>) => Effect.Effect<void>
+  /**
+   * Tells that the call answers by itself within `remainingMs` (a shell held to the hold, hold.ts): the cut at the
+   * cell's bound waits for its answer, for at most the grace, so the two never race.
+   */
+  readonly bounded?: Effect.Effect<void>
 }
 
 /** One cell to run: its source, the tools it may call, and how a call runs. */
@@ -160,13 +165,15 @@ export class SessionUnreadable extends Schema.TaggedError<SessionUnreadable>()("
 export interface Scope {
   readonly directory: string
   readonly rules: ReadonlyArray<Rule>
+  /** Whether the session is a root (it has no parent): the owner's turn, which no await of a call holds past the hold (hold.ts). */
+  readonly root: boolean
 }
 
 /** OpenCode's sessions and agents, as the kernel reads them. */
 export class Sessions extends Context.Service<
   Sessions,
   {
-    /** The session's working directory, and its agent's rules then its own. An agent that cannot be read has no rules. */
+    /** The session's working directory, its agent's rules then its own, and whether it is a root. An agent that cannot be read has no rules. */
     readonly scope: (session: KernelSessionId, agent: string) => Effect.Effect<Scope, SessionUnreadable>
   }
 >()("dotfiles-opencode/kernel/Sessions") {}
