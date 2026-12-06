@@ -80,6 +80,8 @@ interface CallRecord {
   fiber: Option.Option<Fiber.Fiber<void>>
   /** Its newest line of output: as its tool reported it, or as read where its tool writes it. */
   last: Effect.Effect<Option.Option<string>>
+  /** Its tool answers by itself within the waiting budget it was told (a shell held to the hold): the cut waits for it. */
+  bounded: boolean
 }
 
 /** How a running cell came to its end: its result frame, or the host's cut. */
@@ -109,6 +111,8 @@ interface Running {
   waitTimer: Option.Option<Fiber.Fiber<void>>
   /** When the session's status is due (Cell `statusAt`), read as the cell starts to wait. */
   statusAt: Option.Option<number>
+  /** Set while the clock, at the wait's end, waits for the cell's bounded calls: done when none of them runs. */
+  boundedAnswered: Option.Option<Deferred.Deferred<void>>
 }
 
 /** One worker process and what is in flight on it. */
@@ -336,7 +340,16 @@ export const layer = (config: Config) =>
               const at = yield* Clock.currentTimeMillis
               account(running, at)
               if (running.askSpent >= askMs) return yield* decideFrom(handle, running, "asking")
-              if (running.waitLeft <= 0) return yield* decideFrom(handle, running, "waiting")
+              if (running.waitLeft <= 0) {
+                // A call bounded by the budget it was told answers at this same moment: its answer is in before the
+                // cut is decided, so the cut never races it. A tool that does not keep its bound is cut after the grace.
+                if (boundedRunning(running)) {
+                  const answeredAll = yield* Deferred.make<void>()
+                  running.boundedAnswered = Option.some(answeredAll)
+                  yield* Deferred.await(answeredAll).pipe(Effect.timeoutOption(graceMs))
+                }
+                return yield* decideFrom(handle, running, "waiting")
+              }
               // Before the session's cache lapses: the cell answers with its calls' status, each kept as a handle.
               if (Option.exists(running.statusAt, (due) => at >= due)) return yield* decideFrom(handle, running, "status")
             }
@@ -380,6 +393,9 @@ export const layer = (config: Config) =>
           Deferred.doneUnsafe(running.ended, Effect.succeed(Ending.cases.cut.make({ reason })))
         })
 
+      /** Whether a call the cell made bounded by its own budget (`How.bounded`) still runs. */
+      const boundedRunning = (running: Running) => running.calls.some((record) => record.state === "running" && record.bounded)
+
       /** Whether every call the cell awaits has answered: a cell that started work it did not ask for ends then. */
       const awaitedAnswered = (running: Running) => !running.calls.some((record) => record.state === "running" && !record.explicit)
 
@@ -399,6 +415,8 @@ export const layer = (config: Config) =>
           } else record.state = "failed"
           if (--running.inflight === 0) yield* stopWaiting(running)
           if (!started) yield* send(handle, replyOf(record.call, record.name, exit))
+          // The clock waiting at the wait's end for the bounded calls decides once the last of them is in.
+          if (!boundedRunning(running)) for (const waiting of Option.toArray(running.boundedAnswered)) Deferred.doneUnsafe(waiting, Effect.void)
           if (running.inflight === 0 && !running.decided) yield* resume(handle)
           // After the answers already on their way are in: a sibling answering unfinished in the same moment is in this cut.
           if (!started) return
@@ -433,6 +451,7 @@ export const layer = (config: Config) =>
             fiber: Option.none(),
             at: now,
             last: Effect.succeedNone,
+            bounded: false,
           }
           running.calls.push(record)
           return Option.some(record)
@@ -446,6 +465,7 @@ export const layer = (config: Config) =>
             remainingMs: remaining(running, record.at),
             report: (line: string) => Effect.sync(() => void (record.last = Effect.succeed(Option.some(line)))),
             follow: (read: Effect.Effect<Option.Option<string>>) => Effect.sync(() => void (record.last = read)),
+            bounded: Effect.sync(() => void (record.bounded = true)),
           }
           const fiber = yield* running.cell.call(record.name, record.input, how).pipe(
             Effect.onExit((exit) =>
@@ -725,6 +745,7 @@ export const layer = (config: Config) =>
           asked: false,
           waitTimer: Option.none(),
           statusAt: Option.none(),
+          boundedAnswered: Option.none(),
         }
         handle.running = Option.some(running)
         // An automation's cell has no session to wake: its compute is killed past the limit, as before the cut.
