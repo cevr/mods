@@ -11,7 +11,9 @@
 // session's queue goes. What the sidebar draws stays in tests/queue.test.ts.
 import { describe } from "bun:test"
 import { Effect, Schema } from "effect"
+import { WAITING_ON } from "@dotfiles/opencode-queue/item"
 import { QUEUE, Snapshot } from "@dotfiles/opencode-queue/queue"
+import { QUESTIONS_ANSWERED as QUESTIONS } from "./server.ts"
 import * as Plugins from "../../sim/plugins.ts"
 import * as Read from "../../sim/readings.ts"
 import { simulationRunner } from "../../sim/seed.ts"
@@ -24,7 +26,7 @@ const WORK = "/scratch/project"
 const decode = Schema.decodeUnknownSync(Snapshot)
 
 const SET =
-  'verify: call queue {"set":[{"id":"pool","text":"Sidebar pool worker","state":"running"},{"id":"panes","text":"Close old Claude panes","state":"needs-you"}]}'
+  'verify: call queue {"set":[{"id":"pool","text":"Sidebar pool worker","state":"running"},{"id":"panes","text":"Close old Claude panes","state":"needs-you","ask":"q1"}]}'
 const DONE = 'verify: call queue {"upsert":[{"id":"panes","state":"done"}]}'
 const REFUSED = 'verify: call queue {"upsert":[{"id":"pool","state":"blocked"}]}\nverify: say refused as it should be'
 
@@ -33,14 +35,16 @@ describe("the queue on the world", () => {
     Effect.gen(function* () {
       const world = World.make({ seed, script: worldScript })
       yield* world.load(Plugins.queue(), { directory: WORK })
+      yield* world.load(Plugins.questions, { directory: WORK })
       const root = yield* world.session(WORK, { title: "Queue root" })
       const get = (sessionID: string) => world.rpc(QUEUE.id, "get", { sessionID }).pipe(Effect.map(decode))
       expect(yield* get(root)).toEqual({ revision: 0, items: [] })
+      expect((yield* world.tool(root, "ask_user_async", { questions: [{ question: "Close the old Claude panes?", assume: "leave them" }] })).error).toBeFalsy()
 
       yield* world.prompt(root, SET)
       yield* world.until(() => Read.texts(world, root).length === 1 && Read.idle(world, root), 60_000)
-      expect(Read.answers(world, root, "queue")).toEqual(["Queue (2):\n● pool [running]: Sidebar pool worker\n! panes [needs-you]: Close old Claude panes"])
-      expect(Read.texts(world, root)).toEqual(["verify: 1 call(s) done; the last answered: ! panes [needs-you]: Close old Claude panes"])
+      expect(Read.answers(world, root, "queue")).toEqual(["Queue (2):\n● pool [running]: Sidebar pool worker\n! panes [needs-you]: Close old Claude panes · ask q1"])
+      expect(Read.texts(world, root)).toEqual(["verify: 1 call(s) done; the last answered: ! panes [needs-you]: Close old Claude panes · ask q1"])
       const first = yield* get(root)
       expect([first.revision, first.items.map((item) => [item.id, item.state])]).toEqual([1, [["pool", "running"], ["panes", "needs-you"]]])
 
@@ -54,6 +58,32 @@ describe("the queue on the world", () => {
       expect(Read.answers(world, root, "queue")[2]).toContain('Item "pool": unknown state "blocked"')
       expect(Read.texts(world, root)[2]).toBe("refused as it should be")
       expect((yield* get(root)).revision).toBe(2)
+    }),
+  )
+
+  seeded("nothing waits on the owner without an open question: an item naming an answered or unknown ask is refused, and a questions plugin that does not answer refuses it too", ({ seed, expect }) =>
+    Effect.gen(function* () {
+      const world = World.make({ seed, script: worldScript })
+      yield* world.load(Plugins.queue(), { directory: WORK })
+      yield* world.load(Plugins.questions, { directory: WORK })
+      const root = yield* world.session(WORK, { title: "Queue root" })
+      const get = (sessionID: string) => world.rpc(QUEUE.id, "get", { sessionID }).pipe(Effect.map(decode))
+      const go = (ask: string) => world.tool(root, "queue", { upsert: [{ id: "go", text: "Start units 2-7", state: "needs-you", ask }] })
+      yield* world.tool(root, "ask_user_async", { questions: [{ question: "Start units 2-7?", assume: "wait" }, { question: "Publish?", assume: "wait" }] })
+      yield* world.rpc(QUESTIONS.id, "answer", { sessionID: root, answers: [{ id: "q1", answer: "go" }] })
+      yield* world.advance(1_000)
+
+      expect((yield* go("q1")).output).toContain('item "go" waits on ask q1, which the owner has answered')
+      expect((yield* go("q7")).output).toContain("ask q7, which is not an open question of yours")
+      expect((yield* world.tool(root, "queue", { upsert: [{ id: "go", text: "Start units 2-7", state: "waiting", detail: "waits on your word" }] })).output).toContain(WAITING_ON)
+      expect((yield* get(root)).revision).toBe(0)
+
+      yield* world.rpcFault(QUESTIONS.id, "answered", "die")
+      expect((yield* go("q2")).output).toContain("the questions plugin did not answer")
+      expect((yield* get(root)).revision).toBe(0)
+      yield* world.rpcFault(QUESTIONS.id, "answered", "none")
+      expect((yield* go("q2")).output).toContain("! go [needs-you]: Start units 2-7 · ask q2")
+      expect((yield* get(root)).items.map((item) => [item.id, item.ask])).toEqual([["go", "q2"]])
     }),
   )
 
