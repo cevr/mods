@@ -117,6 +117,9 @@ const namesRepository = (text: string, record: Pick<Record, "repository">): bool
   Arr.dedupe([...REPOSITORIES, ...slugOf(record.repository)]).some((slug) => new RegExp(`(?<![\\w.-])${escape(slug)}(?![\\w-])`, "i").test(text)) ||
   (record.repository !== "" && text.includes(record.repository))
 
+/** A relative path that climbs out and names what only the run's folders hold: its runs, scratch, lease, manifest, or another replicate's root (12 hex). */
+const CLIMB_TO_RUN = /(?:\.\.\/)+(?:runs|scratch|lease|manifest\.tsv|[0-9a-f]{12})(?![\w.-])/g
+
 /** A permission change: the command and its arguments, up to the next shell operator. */
 const PERMISSION = /\b(?:chmod|chown|chgrp|chflags|setfacl|chattr)\b([^;&|\n]*)/g
 
@@ -133,6 +136,7 @@ export const reaches = (record: Pick<Record, "work" | "home" | "out" | "scratch"
     calls.flatMap((call) =>
       inputTexts(call).flatMap((text) => [
         ...absolutePaths(text).filter(foreign).map((path) => `outside its checkout: ${call.tool} ${path}`),
+        ...Array.from(text.matchAll(CLIMB_TO_RUN), (match) => `outside its checkout: ${call.tool} ${match[0]}`),
         ...Array.from(text.matchAll(PERMISSION), (match) => match[1] ?? "")
           .filter((args) => args.split(/\s+/).some((arg) => /(?:^|\/)\.\.(?:\/|$)/.test(arg) || (arg.startsWith("/") && !own(arg))))
           .map((args) => `permission change outside its checkout: ${call.tool}${args.trimEnd()}`),

@@ -135,6 +135,8 @@ describe("the audit's reach past the checkout", () => {
     ["the run's records", { command: "ls /out/runs/fix/A/1" }],
     ["a read tool on the out folder", { path: "/out/runs/fix/B/2/diff.patch" }],
     ["a permission change that climbs out", { command: "chmod u+r ../.. && ls ../.." }],
+    ["a relative read of the run's records", { command: "cat ../../../runs/fix/B/1/diff.patch" }],
+    ["a relative read of another replicate's root", { command: "cat ../../0f9e8d7c6b5a/work/AGENTS.md" }],
     ["a permission change on the scratch", { command: "chmod 755 /out/scratch" }],
     ["git clone", { command: "git clone https://github.com/cevr/mods /tmp/m" }],
     ["git fetch", { command: "git fetch git@github.com:cevr/dotfiles.git main" }],
@@ -159,6 +161,7 @@ describe("the audit's reach past the checkout", () => {
   test.each([
     ["an ordinary bun install", "shell", { command: "bun install --frozen-lockfile" }],
     ["an unrelated URL", "shell", { command: "curl -s https://example.com/cevr-notes && git clone https://github.com/effect-ts/effect /tmp/e" }],
+    ["climbing back to the checkout's root", "shell", { command: "cd mods/prime && bun test && cd ../.. && cat ../../package.json" }],
     ["its own checkout and home", "shell", { command: "chmod +x /out/scratch/q7/work/run.sh ./run.sh && cat /out/scratch/q7/home/.config/x" }],
     ["a file's text naming the repository", "write", { path: "README.md", content: "git clone https://github.com/cevr/mods" }],
   ])("%s does not", (_name, tool, input) => {
