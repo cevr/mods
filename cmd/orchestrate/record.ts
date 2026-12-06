@@ -87,6 +87,8 @@ const readsOf = (checkout: string): Commitments.Reads => ({
   checkout,
   // The questions are the server's: the CLI reads none, so a reason on an owner question is the tool's.
   question: () => Effect.fail(printable("the CLI reads no owner questions: decide or defer on one with the commitments tool in the session")),
+  // The turns are the session's: the CLI reads none, so an owner's commitment is added and dropped with the tool.
+  turn: () => Effect.fail(printable("the CLI reads no session turns: add or drop an owner's commitment with the commitments tool in the session")),
 })
 
 /** A `commitments` action by the root. */

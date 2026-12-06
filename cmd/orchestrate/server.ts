@@ -2023,6 +2023,19 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
             Effect.map((output) => Option.flatMap(decodeAnswered(output), (read) => questionSeenOf(ref, read))),
             Effect.mapError(() => printable("the questions plugin did not answer, so the owner question cannot be read now; try again")),
           ),
+        // The caller's user turn (or its newest) from the host's session store: never a synthetic message (Commitments.userTurnOf).
+        turn: (ref) =>
+          ctx.session.context({ sessionID: sessionID as SessionID }).pipe(
+            Effect.timeout("5 seconds"),
+            Effect.map((messages) =>
+              Commitments.userTurnOf(
+                messages.map((message) => ({ id: message.id, type: message.type, text: message.type === "user" ? message.text : "", at: DateTime.toEpochMillis(message.time.created) })),
+                sessionID,
+                ref,
+              ),
+            ),
+            Effect.mapError(() => printable("the session's turns could not be read now; try again")),
+          ),
       })
       /** The lane hook: the unit's commitment got or made, owned by the unit and started; its open ones named after the lane's answer. */
       const laneRecorded = (input: Tools.OrchestrateInput, sessionID: string, made: { readonly answer: string; readonly start: Option.Option<string>; readonly path: string }) => recordProblem(
