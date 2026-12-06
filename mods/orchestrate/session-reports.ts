@@ -3,7 +3,9 @@
 // child's id; a start whose child the host names only as it answers is reported with that answer (`done`), the start's
 // fields remembered until then (`Started`). Each start, latch and refusal is also an event row with its routing facts
 // (agent, model, reason, the paces' answers, a hold and when it opens, the refused tool): one line of codes, no prompt.
-import { DateTime, Option } from "effect"
+// Each start's decision is a start row too (`startRecordOf`, the binary's `start-record`): started, lowered, held with
+// why and until when, or denied with why; a later decision of the same start replaces its row.
+import { Array as Arr, DateTime, Option } from "effect"
 import type { Admission, CallLine } from "./call-line.ts"
 import { described } from "./described.ts"
 import { eventRecord, type LedgerWrite, type SessionFields, sessionReport } from "./ledger-store.ts"
@@ -135,6 +137,70 @@ export const writesOf = (where: Where, line: CallLine, waiting: Option.Option<St
     case "denied":
       return { writes: [event(where, line, "denied", Option.none(), `tool=${line.tool} why=${line.why.split("\n")[0]?.slice(0, 160) ?? ""}`)], waits: Option.none() }
   }
+}
+
+/** What became of a start, as the ledger's start row keeps it. */
+export type StartOutcome = "started" | "lowered" | "held" | "denied"
+
+/** One `start-record` call of the binary's: the command id that makes its retry a no-op, and its arguments but the actor's. */
+export interface StartRecord {
+  readonly id: string
+  readonly tool: "start-record"
+  readonly args: Readonly<Record<string, string>>
+}
+
+const optional = (name: string, value: Option.Option<string>): Readonly<Record<string, string>> =>
+  Option.match(value, { onNone: () => ({}), onSome: (each) => ({ [name]: each }) })
+
+/** What a line decides of its start, each field only when the line says it. */
+interface Decision {
+  readonly outcome: StartOutcome
+  readonly agent: Option.Option<string>
+  readonly child: Option.Option<string>
+  readonly asked: Option.Option<string>
+  readonly model: Option.Option<string>
+  readonly why: Option.Option<string>
+  readonly until: Option.Option<string>
+}
+
+const decisionOf = (line: Exclude<CallLine, { readonly kind: "done" }>): Decision => {
+  switch (line.kind) {
+    case "call": {
+      const lowered = Option.fromUndefinedOr(line.lowered)
+      const outcome: StartOutcome = Option.match(lowered, { onNone: () => "started", onSome: () => "lowered" })
+      return { outcome, agent: Option.some(line.agent), child: Option.fromUndefinedOr(line.child), asked: Option.fromUndefinedOr(line.asked), model: Option.fromUndefinedOr(line.model), why: lowered, until: Option.none() }
+    }
+    case "latched":
+      return { outcome: "held", agent: Option.some(line.agent), child: Option.fromUndefinedOr(line.child), asked: Option.fromUndefinedOr(line.asked), model: Option.fromUndefinedOr(line.model), why: Option.some(line.why), until: Option.some(line.opens) }
+    case "denied":
+      return { outcome: "denied", agent: Option.fromUndefinedOr(line.agent), child: Option.none(), asked: Option.none(), model: Option.none(), why: Option.some(Option.getOrElse(Arr.head(line.why.split("\n")), () => "")), until: Option.none() }
+  }
+}
+
+/**
+ * The start a line decides, as its row: none for an end, or for a refused call that is no start (no agent). A row is
+ * keyed by its call and its child when the line names one, else by its call and its time: a kernel cell's starts share
+ * one call id, and a held start's opening names the child its latch made, so it replaces the held row.
+ */
+export const startRecordOf = (line: CallLine): Option.Option<StartRecord> => {
+  if (line.kind === "done") return Option.none()
+  const decided = decisionOf(line)
+  const key = Option.match(decided.child, { onNone: () => `${line.callID}@${line.at}`, onSome: (child) => `${line.callID}/${child}` })
+  return Option.map(decided.agent, (agent) => ({
+    id: `start:${line.sessionID}/${key}@${line.at}:${decided.outcome}`,
+    tool: "start-record" as const,
+    args: {
+      callID: key,
+      session: line.sessionID,
+      agent,
+      outcome: decided.outcome,
+      ...optional("child", decided.child),
+      ...optional("asked", decided.asked),
+      ...optional("model", decided.model),
+      ...optional("why", decided.why),
+      ...optional("until", decided.until),
+    },
+  }))
 }
 
 /** A role's hand-back on its session: its verdict, the round and unit it names, and its turn ended. */
