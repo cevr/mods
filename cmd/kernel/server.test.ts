@@ -17,6 +17,7 @@ import { TestClock } from "effect/testing"
 import type { Json } from "@dotfiles/opencode-kernel/frame"
 import { STATUS } from "@dotfiles/opencode-kernel/status"
 import { HOLD_MS } from "@dotfiles/opencode-kernel/hold"
+import { GRACE_MS } from "@dotfiles/opencode-kernel/waiting"
 import * as Handles from "@dotfiles/opencode-wake/handle"
 import { Children } from "@dotfiles/opencode-kernel/service"
 import type { RunningChild } from "@dotfiles/opencode-kernel/status"
@@ -705,6 +706,44 @@ describe("as the runtime", () => {
         yield* TestClock.adjust(270_000)
         expect(yield* Fiber.join(answering)).toMatch(/\n- shell → h_\w+ · running 4m 30s · last: LASTLINE_C4B/)
       }).pipe(Effect.provide(TestClock.layer())),
+    ), hangGuard("process-fixture"))
+
+  test("law (row 5): a kept call that ignores interruption holds neither its stop, the next stop, nor the plugin's close past the grace", () =>
+    scenario(
+      Effect.gen(function* () {
+        const hangStopped = yield* Deferred.make<void>()
+        const runtime: Runtime = {
+          tools: [
+            { name: "stuck", description: "Never ends, and no stop reaches it", input: {} },
+            { name: "hang", description: "Never answers", input: {} },
+          ],
+          call: (name) => {
+            if (name === "stuck") return Effect.uninterruptible(Effect.never)
+            return Effect.never.pipe(Effect.onInterrupt(() => Deferred.completeWith(hangStopped, Effect.void)))
+          },
+        }
+        /** The handle the answer names for `tool`. */
+        const handleIn = (answer: string, tool: string) =>
+          Option.getOrElse(Option.flatMap(Option.fromNullishOr(new RegExp(`${tool} → (h_\\w+)`).exec(answer)), (match) => Option.fromUndefinedOr(match[1])), () => "")
+        /** How long `effect` took, in ms, run apart so a hang shows as none past 5 s instead of holding the test. */
+        const timed = (effect: Effect.Effect<unknown>) =>
+          Effect.gen(function* () {
+            const began = yield* Clock.currentTimeMillis
+            const ended = yield* Effect.forkDetach(effect).pipe(Effect.flatMap((running) => Fiber.await(running).pipe(Effect.timeoutOption(5_000))))
+            const now = yield* Clock.currentTimeMillis
+            return Option.map(ended, () => now - began)
+          })
+        const plugin = yield* Scope.make()
+        const { call, fail } = yield* start({ waitMs: 300 }, { registry: yield* standInRegistry }).pipe(Scope.provide(plugin))
+        const stuck = handleIn(yield* fail("await tools.stuck({})", { runtime }), "stuck")
+        const hang = handleIn(yield* fail("await tools.hang({})", { runtime }), "hang")
+        // The stuck call's stop is told first: the hung one's stop still comes, within the grace.
+        expect(yield* call(`await tools.handles.cancel("${stuck}"); await tools.handles.cancel("${hang}"); "told"`, { runtime })).toBe("told")
+        const next = yield* timed(Deferred.await(hangStopped))
+        const closed = yield* timed(Scope.close(plugin, Exit.void))
+        const within = (took: Option.Option<number>) => Option.exists(took, (ms) => ms <= GRACE_MS + 1_500)
+        expect({ handles: [stuck, hang].every((id) => id.startsWith("h_")), next: within(next), closed: within(closed) }).toEqual({ handles: true, next: true, closed: true })
+      }),
     ), hangGuard("process-fixture"))
 
   test("law (a): at the shipped settings a root's cell is never cut when its session's status comes due: each shell call answers at its hold", () =>

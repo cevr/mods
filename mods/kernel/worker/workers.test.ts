@@ -8,7 +8,7 @@ import { describe, expect, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { Context, Deferred, Effect, Fiber, Layer, Predicate, Schema, type Scope } from "effect"
+import { Clock, Context, Deferred, Effect, Exit, Fiber, Layer, Option, Predicate, Schema, Scope } from "effect"
 import type { Json, Listing, Omission } from "../frame.ts"
 import { workersLaws } from "../laws.ts"
 import * as Operations from "../operations.ts"
@@ -324,6 +324,40 @@ const peak = (source: string, expected: number, wrap: (call: Cell["call"]) => Ce
     const display = yield* Fiber.join(fiber)
     return { display, atOnce, most: tool.most() }
   })
+
+/** A call that ignores interruption: it never ends, and no stop reaches it (kernel-never-stalls 1b, the probe's rows 3 and 4). */
+const stuck: Cell["call"] = () => Effect.uninterruptible(Effect.never)
+/** The grace of the laws below, short so their bounds read in ms; the slack is the process's own time. */
+const GRACE = 200
+const SLACK = 1_500
+
+/** How long `effect` took, in ms, run apart so a hang shows as none past `deadline` instead of holding the test. */
+const timed = (effect: Effect.Effect<unknown>, deadline = 5_000) =>
+  Effect.gen(function* () {
+    const began = yield* Clock.currentTimeMillis
+    const running = yield* Effect.forkDetach(effect)
+    const ended = yield* Fiber.await(running).pipe(Effect.timeoutOption(deadline))
+    const now = yield* Clock.currentTimeMillis
+    return Option.map(ended, () => now - began)
+  })
+
+describe("a call that ignores interruption (kernel-never-stalls row 5)", () => {
+  for (const atBound of ["interrupt", "detach"] as const)
+    test(`holds neither the worker's stop nor the plugin's close past the grace (${atBound})`, () =>
+      scenario(
+        Effect.gen(function* () {
+          const scope = yield* Scope.make()
+          const built = yield* Layer.buildWithScope(ProcessWorkers.layer({ timeoutMs: 5_000, waitMs: 300, graceMs: GRACE, atBound }), scope)
+          const workers = Context.get(built, Workers)
+          yield* workers.start(first, yield* Work)
+          const result = yield* workers.evaluate(first, cell("await tools.stuck({}); 'after'", [{ id: "stuck", description: "Never ends" }], stuck))
+          expect(Option.map(Option.fromUndefinedOr(result.cut), (cut) => cut.reason)).toEqual(Option.some("waiting"))
+          const stopped = yield* timed(workers.stop(first))
+          const closed = yield* timed(Scope.close(scope, Exit.void))
+          expect({ stopped: Option.exists(stopped, (ms) => ms <= GRACE + SLACK), closed: Option.exists(closed, (ms) => ms <= GRACE + SLACK) }).toEqual({ stopped: true, closed: true })
+        }),
+      ), hangGuard("process-fixture"))
+})
 
 describe("calls in parallel", () => {
   test("a call past the in-flight limit waits for a free slot: Promise.all over 100 calls resolves, 32 in flight and no more", () =>

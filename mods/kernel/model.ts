@@ -16,6 +16,7 @@ import { CacheClock, CallHandles, CellTimes, Children, Files, HANDLE_ACTIONS, No
 import type { CutMark } from "./operations.ts"
 import { type CacheTime, type Running, STATUS_DESCRIPTION, statusDue, statusLines, warm } from "./status.ts"
 import { CallFailed } from "./tools.ts"
+import { stoppable, stopWithin } from "./stop.ts"
 import { clampShell, holdOf, waitOf, type Role } from "./hold.ts"
 
 /** What a kept call ran, as its handle's letter names it: a shell's command, else the call's description, else its input. */
@@ -275,8 +276,8 @@ export const layer = (config: Config) =>
 
       /** Each handle id the hold or a cut has taken: one of them records it, and the other leaves it be. */
       const claimed = new Set<string>()
-      /** The plugin's scope: a call kept past its hold runs on in it, after the cell that made it. */
-      const callScope = yield* Effect.scope
+      /** A call runs apart from the plugin's scope, whose close would await one that ignores its stop: the close stops each within the grace. */
+      const forkCall = yield* stoppable()
       /** Each kept call's observer, in the plugin's scope: it tells the registry the call's end. */
       const observers = yield* FiberMap.make<string>()
 
@@ -454,18 +455,18 @@ export const layer = (config: Config) =>
               ),
           }
           yield* Option.match(Option.fromUndefinedOr(how.bounded), { onNone: () => Effect.void, onSome: (bounded) => bounded })
-          const fiber = yield* tools.call(id, input, told).pipe(Effect.forkIn(callScope))
-          const ended = yield* heldUntil(session, hold, Effect.yieldNow.pipe(Effect.andThen(Fiber.await(fiber)))).pipe(Effect.onInterrupt(() => Fiber.interrupt(fiber)))
+          const fiber = yield* forkCall(tools.call(id, input, told))
+          const ended = yield* heldUntil(session, hold, Effect.yieldNow.pipe(Effect.andThen(Fiber.await(fiber)))).pipe(Effect.onInterrupt(() => stopWithin(fiber)))
           if (Option.isSome(ended)) return yield* ended.value
           const handle = yield* Option.match(Option.fromUndefinedOr(how.handle), { onNone: () => freshHandle, onSome: Effect.succeed })
           // A cut kept it first, as this handle, and observes this answer: the call's own end is its, with no hold.
           if (claimed.has(handle)) return yield* Fiber.join(fiber)
           claimed.add(handle)
           if (!(yield* handles.open(session, handle, id, { note: noteOf(input), startedAt }))) {
-            yield* Fiber.interrupt(fiber).pipe(Effect.forkIn(callScope))
+            yield* Effect.forkDetach(stopWithin(fiber))
             return yield* new CallFailed({ message: `tools.${id} was stopped at its hold (${hold} ms): no handle registry could keep it, so it may have run, and nothing will wake for it` })
           }
-          const call: Detached = { name: id, input, handle, startedAt, last: Effect.suspend(() => last), result: Fiber.join(fiber), interrupt: Fiber.interrupt(fiber).pipe(Effect.asVoid) }
+          const call: Detached = { name: id, input, handle, startedAt, last: Effect.suspend(() => last), result: Fiber.join(fiber), interrupt: stopWithin(fiber) }
           kept.set(handle, { session, call })
           yield* Option.match(Option.fromUndefinedOr(tools.kept), { onNone: () => Effect.void, onSome: (mark) => mark(handle) })
           yield* FiberMap.run(observers, handle, observe(handle, call, tools))

@@ -32,6 +32,7 @@ import { Unfinished, WorkerLost, Workers, type Answer, type Cell, type CellResul
 import { MAX_DISPLAY_CHARS, MAX_DISPLAY_HEAD_CHARS, MAX_REPLY_BYTES, READY_MS } from "../limits.ts"
 import { makeBoundedOutput } from "../output.ts"
 import { type CallFailed, messageOf } from "../tools.ts"
+import { stoppable, stopWithin } from "../stop.ts"
 import { ASK_MS, AT_BOUND, type AtBound, GRACE_MS, TICK_MS, WAIT_MS } from "../waiting.ts"
 import { encodeFrame, makeFrameReader, makeOutputScanner, oversized, REQUEST_FD, RESPONSE_FD } from "../wire.ts"
 
@@ -260,6 +261,8 @@ export const layer = (config: Config) =>
       const root = yield* Effect.scope
       const handles = new Map<KernelSessionId, Handle>()
       const { waitMs = WAIT_MS, atBound = AT_BOUND, askMs = ASK_MS, graceMs = GRACE_MS } = config
+      // Each call runs apart from the layer's scope, whose close would await a call that ignores its stop; it stops them within the grace.
+      const fork = yield* stoppable(graceMs)
       // Every worker dies with the plugin, and whatever waited on one fails: the
       // watchers that would end a handle live in its scope, which closes first.
       yield* Effect.addFinalizer(() =>
@@ -489,7 +492,7 @@ export const layer = (config: Config) =>
             ),
             Effect.exit,
             Effect.flatMap((exit) => answered(handle, running, record, exit)),
-            Effect.forkIn(root),
+            fork,
           )
           record.fiber = Option.some(fiber)
         })
@@ -523,7 +526,7 @@ export const layer = (config: Config) =>
               last: Effect.suspend(() => record.last),
               result: Deferred.await(record.answer),
               // Asked, never awaited: a call that does not yield to it must not hold its stopper.
-              interrupt: Effect.forEach(Option.toArray(fiber), (each) => Effect.forkIn(Fiber.interrupt(each), root), { discard: true }),
+              interrupt: Effect.forEach(Option.toArray(fiber), (each) => Effect.forkDetach(stopWithin(each, graceMs)), { discard: true }),
             })
           }
           if (record.state === "running" && !kept) interrupted.push({ name: record.name, input: record.input, mayHaveRun: true })
