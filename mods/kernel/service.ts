@@ -63,6 +63,8 @@ export interface Cell {
   readonly call: (name: string, input: Json, how: How) => Effect.Effect<Answer, CallFailed>
   /** An automation's cell: no session waits on it, so it is never cut and a call's unfinished answer is only its value. */
   readonly automation?: boolean
+  /** The most this cell waits on its calls, when it is less than the kernel's own wait (hold.ts `waitOf`: a root's 30 s). */
+  readonly waitMs?: number
   /** Whether one of the session's permission asks is open now: the waiting clock stands still while it is, for at most `askMs`. */
   readonly asking?: Effect.Effect<boolean>
   /** The last cut's record, which the cell reads as `kernel.cut`. */

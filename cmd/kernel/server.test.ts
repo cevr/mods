@@ -16,6 +16,7 @@ import { Array as Arr, Cause, Clock, Deferred, Effect, Exit, Fiber, Layer, Optio
 import { TestClock } from "effect/testing"
 import type { Json } from "@dotfiles/opencode-kernel/frame"
 import { STATUS } from "@dotfiles/opencode-kernel/status"
+import { HOLD_MS } from "@dotfiles/opencode-kernel/hold"
 import * as Handles from "@dotfiles/opencode-wake/handle"
 import { Children } from "@dotfiles/opencode-kernel/service"
 import type { RunningChild } from "@dotfiles/opencode-kernel/status"
@@ -684,7 +685,8 @@ describe("as the runtime", () => {
     scenario(
       Effect.gen(function* () {
         const reached = yield* Deferred.make<void>()
-        const { call, work, shellCreated } = yield* start({ waitMs: 600_000 }, { registry: yield* standInRegistry, cache: { at: 0, ttlMs: 300_000 } })
+        // A subagent's shell is held to its cell's whole wait, so its status comes first; a root's is never cut for it (law (a)).
+        const { call, work, shellCreated } = yield* start({ waitMs: 600_000 }, { registry: yield* standInRegistry, cache: { at: 0, ttlMs: 300_000 }, parentID: "ses_parent" })
         const output = join(work, "sh_1.out")
         // The fork's shell tool: it creates the shell (its output to a file), reports no output as progress, and runs on.
         const runtime: Runtime = {
@@ -702,6 +704,35 @@ describe("as the runtime", () => {
         yield* Deferred.await(reached)
         yield* TestClock.adjust(270_000)
         expect(yield* Fiber.join(answering)).toMatch(/\n- shell → h_\w+ · running 4m 30s · last: LASTLINE_C4B/)
+      }).pipe(Effect.provide(TestClock.layer())),
+    ), hangGuard("process-fixture"))
+
+  test("law (a): at the shipped settings a root's cell is never cut when its session's status comes due: each shell call answers at its hold", () =>
+    scenario(
+      Effect.gen(function* () {
+        const reached = yield* Queue.unbounded<number>()
+        // The fork's shell tool keeps the limit it is given: a foreground command still running at it answers its running handle.
+        const runtime: Runtime = {
+          tools: [{ name: "shell", description: "Run a command", input: {} }],
+          call: (_name, input) =>
+            Effect.gen(function* () {
+              const { timeout } = Schema.decodeUnknownSync(Schema.Struct({ timeout: Schema.Number }))(input)
+              yield* Queue.offer(reached, timeout)
+              return yield* Effect.succeed({ output: { id: "sh_1", state: "running", runtimeMs: timeout, output: "", next: 0, truncated: false, backgrounded: "limit" } }).pipe(Effect.delay(timeout))
+            }),
+        }
+        // The status is due 5 s into the cell (its cache started 265 s before), and the cell runs two 10-minute commands.
+        const { call } = yield* start({}, { registry: yield* standInRegistry, cache: { at: -265_000, ttlMs: 300_000 } })
+        const answering = yield* Effect.forkChild(call("await tools.shell({ command: 'sleep 600' }); await tools.shell({ command: 'sleep 600' }); 'given back'", { runtime }))
+        // Each command as the cell runs it, and the clock to its limit; a cell that answers before the second shows its answer.
+        const holds: Array<number> = []
+        for (const _command of [1, 2]) {
+          const next = yield* Queue.take(reached).pipe(Effect.map(Option.some), Effect.raceFirst(Fiber.await(answering).pipe(Effect.as(Option.none<number>()))))
+          if (Option.isNone(next)) break
+          holds.push(next.value)
+          yield* TestClock.adjust(next.value)
+        }
+        expect({ holds, answer: yield* Fiber.join(answering) }).toEqual({ holds: [HOLD_MS, HOLD_MS], answer: "given back" })
       }).pipe(Effect.provide(TestClock.layer())),
     ), hangGuard("process-fixture"))
 

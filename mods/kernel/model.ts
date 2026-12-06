@@ -16,7 +16,7 @@ import { CacheClock, CallHandles, CellTimes, Children, Files, HANDLE_ACTIONS, No
 import type { CutMark } from "./operations.ts"
 import { type CacheTime, type Running, STATUS_DESCRIPTION, statusDue, statusLines, warm } from "./status.ts"
 import { CallFailed } from "./tools.ts"
-import { clampShell, holdOf, type Role } from "./hold.ts"
+import { clampShell, holdOf, waitOf, type Role } from "./hold.ts"
 
 /** What a kept call ran, as its handle's letter names it: a shell's command, else the call's description, else its input. */
 const noteOf = (input: Json): string =>
@@ -44,7 +44,7 @@ const HANDLE_WORDS: Record<CellHandleAction, string> = {
   get: "tools.handles.get(id) or tools.handles.get({ id }): a handle of this session at once: { state: \"open\" }, or { state: \"settled\", disposition, value }. Its end wakes this session.",
   list: "tools.handles.list(): this session's handles, each { id, kind, state, tool }.",
   cancel: "tools.handles.cancel(id) or tools.handles.cancel({ id }): stops an open handle's work; no letter follows.",
-  wait: "tools.handles.wait(id) or tools.handles.wait({ id, ms }): waits for a handle's end, at most `ms` (left out: no limit of its own) and never past this cell's bound, then reads it as get does.",
+  wait: "tools.handles.wait(id) or tools.handles.wait({ id, ms }): waits for a handle's end, at most `ms` (left out: no limit of its own) and never past the hold or this cell's bound, then reads it as get does.",
 }
 
 /** The shell tool's name, whose own limits hold a cell (hold.ts `clampShell`). */
@@ -500,7 +500,7 @@ export const layer = (config: Config) =>
                     },
                   ),
                 onSome: (action) => {
-                  if (action === "wait") return wait(session, askOf(input), Option.fromUndefinedOr(how))
+                  if (action === "wait") return wait(session, role, askOf(input), Option.fromUndefinedOr(how))
                   return handles.read(session, action, askOf(input))
                 },
               },
@@ -512,18 +512,20 @@ export const layer = (config: Config) =>
        * `tools.handles.wait`: a call this kernel keeps is awaited to its end and its registry entry settled, for at
        * most `ms` and never past the cell's bound less `WAIT_MARGIN_MS`; then the handle is read as `get` reads it.
        */
-      const wait = (session: KernelSessionId, input: Json, how: Option.Option<How>) =>
+      const wait = (session: KernelSessionId, role: Role, input: Json, how: Option.Option<How>) =>
         decodeWait(input).pipe(
           Effect.mapError(() => new CallFailed({ message: "tools.handles.wait takes id or { id, ms }: the handle's id, and the most to wait in ms" })),
           Effect.flatMap(({ id, ms }) =>
             Effect.gen(function* () {
               const asked = Option.getOrElse(Option.fromUndefinedOr(ms), () => Number.POSITIVE_INFINITY)
               const left = Option.match(how, { onNone: () => Number.POSITIVE_INFINITY, onSome: (told) => told.remainingMs })
-              const bound = Math.min(asked, Math.max(0, left - WAIT_MARGIN_MS))
+              // Held as any call is: to the role's hold (a root's 10 s), and never past the cell's bound.
+              const hold = Option.getOrElse(Option.flatMap(how, (told) => holdOf(role, told.remainingMs)), () => Number.POSITIVE_INFINITY)
+              const bound = Math.min(asked, hold, Math.max(0, left - WAIT_MARGIN_MS))
               const ours = Option.filter(Option.fromUndefinedOr(kept.get(id)), (each) => each.session === session)
               const observer = yield* Option.match(ours, { onNone: () => Effect.succeedNone, onSome: () => FiberMap.get(observers, id) })
               for (const fiber of Option.toArray(observer)) {
-                if (Number.isFinite(bound)) yield* Fiber.await(fiber).pipe(Effect.timeoutOption(bound))
+                if (Number.isFinite(bound)) yield* heldUntil(session, bound, Fiber.await(fiber))
                 else yield* Fiber.await(fiber)
               }
               return yield* handles.read(session, "get", { id })
@@ -567,7 +569,8 @@ export const layer = (config: Config) =>
                 const restored = stored.length === 0 ? [] : yield* workers.restore(session, stored)
                 yield* record(StartKernel.make({ session, stored: stored.length, restored, lost: lostOf(stored, restored) }))
               }
-              const reached = withHandles(session, roleOf(call.automation === true, scope.root), tools)
+              const role = roleOf(call.automation === true, scope.root)
+              const reached = withHandles(session, role, tools)
               // The last cut's record is the next cell's alone.
               const lastCut = entry.lastCut
               entry.lastCut = Option.none()
@@ -581,7 +584,8 @@ export const layer = (config: Config) =>
                   ...Option.match(Option.fromUndefinedOr(call.asking), { onNone: () => ({}), onSome: (asking) => ({ asking }) }),
                   ...Option.match(lastCut, { onNone: () => ({}), onSome: (cut) => ({ cut }) }),
                   automation: call.automation === true,
-                  statusAt: statusAtOf(session),
+                  // A root's cell waits at most its own 30 s, inside its cache's margin, so it is never cut for its status (hold.ts).
+                  ...Option.match(waitOf(role), { onNone: () => ({ statusAt: statusAtOf(session) }), onSome: (waitMs) => ({ waitMs }) }),
                 })
                 .pipe(
                   Effect.onInterrupt(() => record(LoseKernel.make({ session, message: ABORTED }))),

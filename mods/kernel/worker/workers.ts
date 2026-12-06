@@ -436,14 +436,18 @@ export const layer = (config: Config) =>
        * One tool call, as its frame made it: in flight from now, so the calls of one batch are siblings before any of
        * them runs. Nothing after the cut is decided.
        */
-      const register = (handle: Handle, running: Running, frame: Extract<Response, { readonly type: "call" }>) =>
+      const register = (handle: Handle, running: Running, frame: Extract<Response, { readonly type: "call" }>, clocks: Array<Effect.Effect<void>>) =>
         Effect.gen(function* () {
           if (running.decided) return Option.none<CallRecord>()
           const now = yield* Clock.currentTimeMillis
           if (running.inflight++ === 0) {
             running.span += 1
             yield* pause(handle)
-            yield* startWaiting(handle, running, now)
+            // The wait is counted from now, each call told what is left of it; the clock that cuts starts once the
+            // chunk's calls are launched, so each told bounded is marked before it reads them.
+            running.mark = now
+            running.asked = false
+            clocks.push(startWaiting(handle, running, now))
           }
           const record: CallRecord = {
             call: frame.call,
@@ -601,14 +605,16 @@ export const layer = (config: Config) =>
                 const read = reader.push(chunk)
                 // A chunk's calls are registered before any of them runs: a sibling that answers at once sees the rest in flight.
                 const launches: Array<Effect.Effect<void>> = []
+                const clocks: Array<Effect.Effect<void>> = []
                 for (const text of read.frames) {
                   const frame = yield* decodeFrame(text).pipe(Effect.mapError((error) => error.message))
                   if (frame.type !== "call") yield* receive(handle, frame)
                   else
                     for (const running of Option.toArray(handle.running))
-                      for (const record of Option.toArray(yield* register(handle, running, frame))) launches.push(launch(handle, running, record))
+                      for (const record of Option.toArray(yield* register(handle, running, frame, clocks))) launches.push(launch(handle, running, record))
                 }
                 for (const each of launches) yield* each
+                for (const clock of clocks) yield* clock
                 if (read.error !== undefined) return yield* Effect.fail(read.error)
               }),
             ),
@@ -748,7 +754,7 @@ export const layer = (config: Config) =>
           inflight: 0,
           span: 0,
           decided: false,
-          waitLeft: waitMs,
+          waitLeft: Math.min(waitMs, Option.getOrElse(Option.fromUndefinedOr(cell.waitMs), () => waitMs)),
           askSpent: 0,
           mark: 0,
           asked: false,
