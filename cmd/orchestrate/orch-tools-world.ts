@@ -217,11 +217,10 @@ const answerAfter = (messages: ReadonlyArray<World.Message>, from: number): Answ
     (): Answer => ({ text: "", error: true }),
   )
 
-/** A unit's row as the old unit log said it: landed is `merged`, a stuck phase `blocked`; a unit only opened (a lane, no move yet) has none. */
+/** A unit's row as its log: landed is `merged`, any other its phase (a blocked hand-back's `stuck`); a unit only opened (a lane, no move yet) has none. */
 const logOf = (row: UnitRow): Option.Option<UnitLog> => {
   if (row.status === "landed") return Option.some({ state: "merged", round: row.round })
   if (row.phase === "new") return Option.none()
-  if (row.phase === "stuck") return Option.some({ state: "blocked", round: row.round })
   return Option.some({ state: row.phase, round: row.round })
 }
 
@@ -479,12 +478,13 @@ export const mergedSince = (run: Run, from: number) =>
   run.memory.landing.steps.slice(from).flatMap((step) => Option.toArray(Option.map(Option.liftPredicate(step, (found) => found.startsWith("merge ")), (found) => found.slice("merge ".length))))
 export const startsOf = (run: Run) => run.memory.landing.steps.filter((step) => step.startsWith("start ")).length
 
-/** The state a unit's log is in after its implementor hands back `verdict` (`none`: still implementing). */
+/** The ledger phase a unit is in after its implementor hands back `verdict` (`none`: still implementing; `blocked`: stuck). */
 export const stateOf = (verdict: "ready" | "blocked" | "none"): string =>
   Match.value(verdict).pipe(
     Match.when("none", () => "implement"),
     Match.when("ready", () => "verify"),
-    Match.orElse((said) => said),
+    Match.when("blocked", () => "stuck"),
+    Match.exhaustive,
   )
 
 /** A prompt: `none` asks plainly, any other verdict ends with that hand-back line. */

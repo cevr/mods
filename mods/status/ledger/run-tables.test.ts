@@ -344,10 +344,9 @@ const fileEra = (histories: ReadonlyArray<History>) => {
     const [phase, round] = history.plans.at(-1) ?? ["new", 0]
     return [{ run: history.run, unit: history.unit, state: phase, round: String(round) }]
   })
-  return [...new Set(shown.map((each) => each.run))].sort().map((run) => ({
-    name: run,
-    units: shown.filter((each) => each.run === run).map(({ unit, state, round }) => ({ unit, state, round })).sort((left, right) => Order.String(left.unit, right.unit)),
-  }))
+  return Object.entries(Arr.groupBy(shown, (each) => each.run))
+    .sort(([left], [right]) => Order.String(left, right))
+    .map(([run, units]) => ({ name: run, units: units.map(({ unit, state, round }) => ({ unit, state, round })).sort((left, right) => Order.String(left.unit, right.unit)) }))
 }
 
 const listedUnits = (listed: { readonly runs: ReadonlyArray<RunTable> }) =>
@@ -398,34 +397,39 @@ const commandsOf = (key: string, histories: ReadonlyArray<History>): ReadonlyArr
   })
 
 const SEEDS = [1, 2, 3]
+/** The stamp the generated histories' rows carry on the memory ledger. */
+const GENERATED_AT = DateTime.makeUnsafe("2026-12-05T10:00:00Z")
 
 describe("the runs adapter shows the units the file-era status table showed", () => {
   for (const seed of SEEDS)
     effectTest(
       `on the memory ledger, seed ${seed}`,
-      Effect.gen(function* () {
-        const histories = historiesOf(seed)
-        const listed = yield* RunTables.use((tables) => tables.list("/repo")).pipe(Effect.provide(memoryLayer(onMemory(histories, yield* DateTime.now))))
-        expect(listedUnits(listed)).toEqual(fileEra(histories))
-      }),
+      RunTables.use((tables) => tables.list("/repo")).pipe(
+        Effect.map((listed) => expect(listedUnits(listed)).toEqual(fileEra(historiesOf(seed)))),
+        Effect.provide(memoryLayer(onMemory(historiesOf(seed), GENERATED_AT))),
+      ),
       hangGuard("in-memory"),
     )
 
+})
+
+describe.skipIf(!real)("the runs adapter on the real binary shows the units the file-era status table showed", () => {
   for (const seed of SEEDS)
-    test.skipIf(!real)(`on the real binary, seed ${seed}`, () =>
-      Effect.runPromise(
-        Effect.scoped(
-          Effect.gen(function* () {
-            const histories = historiesOf(seed)
-            const { dir, store, repo } = yield* seeded(`status-file-era-${seed}`, [])
-            yield* seedStore(dir, store, commandsOf(`status-file-era-${seed}`, histories))
-            yield* withReal(
-              store,
-              BIN,
-              repo,
-              Effect.map(RunTables.use((tables) => tables.list(repo)), (listed) => expect(listedUnits(listed)).toEqual(fileEra(histories))),
-            )
-          }),
-        ),
-      ), hangGuard("process-fixture"))
+    effectTest(
+      `seed ${seed}`,
+      Effect.scoped(
+        Effect.gen(function* () {
+          const histories = historiesOf(seed)
+          const { dir, store, repo } = yield* seeded(`status-file-era-${seed}`, [])
+          yield* seedStore(dir, store, commandsOf(`status-file-era-${seed}`, histories))
+          yield* withReal(
+            store,
+            BIN,
+            repo,
+            Effect.map(RunTables.use((tables) => tables.list(repo)), (listed) => expect(listedUnits(listed)).toEqual(fileEra(histories))),
+          )
+        }),
+      ),
+      hangGuard("process-fixture"),
+    )
 })

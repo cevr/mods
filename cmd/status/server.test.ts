@@ -261,7 +261,7 @@ describe.skipIf(!real)("the live adapters", () => {
       }),
     ))
 
-  test("read each run from the ledger, from a worktree too", () =>
+  test("read each run's moving units from the ledger, from a worktree too; a landed unit is left out", () =>
     scenario(
       Effect.gen(function* () {
         const dir = yield* scratch
@@ -290,13 +290,7 @@ describe.skipIf(!real)("the live adapters", () => {
             }))
         const expected = [
           { name: "fresh", units: [{ unit: "alpha", state: "verify", round: "2" }] },
-          {
-            name: "port",
-            units: [
-              { unit: "closed", state: "merged abcdef1", round: "0" },
-              { unit: "wake", state: "implement", round: "1" },
-            ],
-          },
+          { name: "port", units: [{ unit: "wake", state: "implement", round: "1" }] },
         ]
         const fromRepo = yield* (yield* start(options, world(), live, repo)).status
         expect(summary(fromRepo.runs)).toEqual(expected)
