@@ -45,6 +45,13 @@ export interface How {
   readonly report?: (line: string) => Effect.Effect<void>
   /** Tells how to read the call's newest line of output where its tool writes it (a shell's file), for its status. */
   readonly follow?: (last: Effect.Effect<Option.Option<string>>) => Effect.Effect<void>
+  /**
+   * Tells that the call answers by itself within `remainingMs` (a shell held to the hold, hold.ts): the cut at the
+   * cell's bound waits for its answer, for at most the grace, so the two never race.
+   */
+  readonly bounded?: Effect.Effect<void>
+  /** The id the call takes as a `call` handle when it is still running at its hold (hold.ts). */
+  readonly handle?: string
 }
 
 /** One cell to run: its source, the tools it may call, and how a call runs. */
@@ -56,6 +63,8 @@ export interface Cell {
   readonly call: (name: string, input: Json, how: How) => Effect.Effect<Answer, CallFailed>
   /** An automation's cell: no session waits on it, so it is never cut and a call's unfinished answer is only its value. */
   readonly automation?: boolean
+  /** The most this cell waits on its calls, when it is less than the kernel's own wait (hold.ts `waitOf`: a root's 30 s). */
+  readonly waitMs?: number
   /** Whether one of the session's permission asks is open now: the waiting clock stands still while it is, for at most `askMs`. */
   readonly asking?: Effect.Effect<boolean>
   /** The last cut's record, which the cell reads as `kernel.cut`. */
@@ -105,6 +114,8 @@ export interface CellResult extends Evaluation {
   readonly output: string
   readonly cut?: Cut
   readonly snapshot?: Snapshot
+  /** The calls it left running past their holds, each kept as a handle whose end wakes the session. */
+  readonly kept?: ReadonlyArray<{ readonly name: string; readonly handle: string }>
 }
 
 /**
@@ -160,13 +171,15 @@ export class SessionUnreadable extends Schema.TaggedError<SessionUnreadable>()("
 export interface Scope {
   readonly directory: string
   readonly rules: ReadonlyArray<Rule>
+  /** Whether the session is a root (it has no parent): the owner's turn, which no await of a call holds past the hold (hold.ts). */
+  readonly root: boolean
 }
 
 /** OpenCode's sessions and agents, as the kernel reads them. */
 export class Sessions extends Context.Service<
   Sessions,
   {
-    /** The session's working directory, and its agent's rules then its own. An agent that cannot be read has no rules. */
+    /** The session's working directory, its agent's rules then its own, and whether it is a root. An agent that cannot be read has no rules. */
     readonly scope: (session: KernelSessionId, agent: string) => Effect.Effect<Scope, SessionUnreadable>
   }
 >()("dotfiles-opencode/kernel/Sessions") {}
@@ -241,6 +254,8 @@ export interface CellTools {
   readonly cut?: (marks: ReadonlyArray<CutMark>) => Effect.Effect<void>
   /** How a call the cut kept as `handle` ended, as the call's record has it (operations.ts `Journal.settled`). */
   readonly settled?: (handle: string) => Option.Option<Operation>
+  /** The call told `How.handle` is kept as it past its hold: marked in the call's record (operations.ts `Journal.kept`). */
+  readonly kept?: (handle: string) => Effect.Effect<void>
 }
 
 /**

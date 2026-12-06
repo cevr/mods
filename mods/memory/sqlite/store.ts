@@ -7,7 +7,7 @@ import { mkdirSync } from "node:fs"
 import * as TuiDirs from "@dotfiles/decider/tui-dirs"
 import { dirname, join } from "node:path"
 import { Context, Effect, Layer, Option } from "effect"
-import type { Bucket, Note } from "../note.ts"
+import { type Bucket, citing, type Note } from "../note.ts"
 import { MemoryStoreFailed, NoteStore, type Reading, RetentionLedger } from "../service.ts"
 import * as Ledger from "./ledger.ts"
 
@@ -33,7 +33,8 @@ const SCHEMA = [
     shown INTEGER NOT NULL DEFAULT 0,
     used INTEGER NOT NULL DEFAULT 0,
     session TEXT NOT NULL,
-    place TEXT NOT NULL DEFAULT ''
+    place TEXT NOT NULL DEFAULT '',
+    ref TEXT NOT NULL DEFAULT ''
   )`,
   "CREATE INDEX IF NOT EXISTS notes_bucket ON notes (scope, project, updated)",
   "CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(text, tags, content = 'notes', content_rowid = 'id', tokenize = 'porter unicode61')",
@@ -63,6 +64,19 @@ interface Row {
   readonly used: number
   readonly session: string
   readonly place: string
+  /** The turn a note cites; empty for none. */
+  readonly ref: string
+}
+
+/**
+ * The columns a file made before them lacks, each added once with a default: an older build reads past them (its
+ * `SELECT *` spreads the extra key) and an older build's insert leaves the default.
+ */
+const ADDED = [{ column: "ref", sql: "ALTER TABLE notes ADD COLUMN ref TEXT NOT NULL DEFAULT ''" }] as const
+
+const addColumns = (db: Database) => {
+  const held = new Set(db.query<{ name: string }, []>("PRAGMA table_info(notes)").all().map((column) => column.name))
+  for (const added of ADDED) if (!held.has(added.column)) db.run(added.sql)
 }
 
 const tagsOf = (raw: string): ReadonlyArray<string> => {
@@ -74,7 +88,8 @@ const tagsOf = (raw: string): ReadonlyArray<string> => {
   }
 }
 
-const noteOf = (row: Row): Note => ({ ...row, tags: tagsOf(row.tags) })
+/** A row as its note: an empty ref is none. */
+const noteOf = ({ ref, ...row }: Row): Note => ({ ...citing({ ...row, tags: tagsOf(row.tags) }, Option.liftPredicate(ref, (turn) => turn !== "")), id: row.id })
 
 const messageOf = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause))
 
@@ -95,17 +110,17 @@ export const make = (db: Database): NoteStore["Service"] => {
       run("add", () => {
         const row = db
           .query<Row, Array<string | number>>(
-            "INSERT INTO notes (scope, project, text, tags, created, updated, uses, shown, used, session, place) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
+            "INSERT INTO notes (scope, project, text, tags, created, updated, uses, shown, used, session, place, ref) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
           )
-          .get(draft.scope, draft.project, draft.text, JSON.stringify(draft.tags), draft.created, draft.updated, draft.uses, draft.shown, draft.used, draft.session, draft.place)
+          .get(draft.scope, draft.project, draft.text, JSON.stringify(draft.tags), draft.created, draft.updated, draft.uses, draft.shown, draft.used, draft.session, draft.place, draft.ref ?? "")
         if (row === null) throw new Error("the insert returned no row")
         return noteOf(row)
       }),
     put: (note) =>
       run("put", () => {
         db.query(
-          "UPDATE notes SET scope = ?, project = ?, text = ?, tags = ?, created = ?, updated = ?, uses = ?, shown = ?, used = ?, session = ?, place = ? WHERE id = ?",
-        ).run(note.scope, note.project, note.text, JSON.stringify(note.tags), note.created, note.updated, note.uses, note.shown, note.used, note.session, note.place, note.id)
+          "UPDATE notes SET scope = ?, project = ?, text = ?, tags = ?, created = ?, updated = ?, uses = ?, shown = ?, used = ?, session = ?, place = ?, ref = ? WHERE id = ?",
+        ).run(note.scope, note.project, note.text, JSON.stringify(note.tags), note.created, note.updated, note.uses, note.shown, note.used, note.session, note.place, note.ref ?? "", note.id)
       }),
     get: (id) =>
       run("get", () => {
@@ -156,15 +171,20 @@ export const make = (db: Database): NoteStore["Service"] => {
   })
 }
 
+/** `db` with the tables made, and the columns a file made before them lacks added: what `open` gives. */
+export const prepared = (db: Database): Database => {
+  for (const statement of [...SCHEMA, ...Ledger.LEDGER_SCHEMA]) db.run(statement)
+  addColumns(db)
+  return db
+}
+
 /** Opens (and creates) the database at `path`; `:memory:` for one that lives with the scope. */
 export const open = (path: string) =>
   Effect.acquireRelease(
     Effect.try({
       try: () => {
         if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true })
-        const db = new Database(path, { create: true, strict: true })
-        for (const statement of [...SCHEMA, ...Ledger.LEDGER_SCHEMA]) db.run(statement)
-        return db
+        return prepared(new Database(path, { create: true, strict: true }))
       },
       catch: (cause) => new MemoryStoreFailed({ message: `open ${path}: ${messageOf(cause)}` }),
     }),

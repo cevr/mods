@@ -45,14 +45,18 @@ export const widthsOf = ({ gate }: typeof GateWidths.Type): Option.Option<PoolWi
 export const layer = (ctx: Plugin.Context) => {
   // Bounded: a pool that is not loaded or not answering never holds a worker.
   const ask = (input: RpcRequest) => Effect.suspend(() => ctx.rpc(POOL_STATUS).antigravity(input)).pipe(Effect.timeoutOption("2 seconds"), Effect.ignoreCause)
+  // The gate's widths (no slot taken); as a quote, with no login read begun either (the pool's `Source.quote`).
+  const widths = (input: RpcRequest) =>
+    Effect.suspend(() => ctx.rpc(POOL_STATUS).antigravity(input)).pipe(
+      Effect.timeoutOption("2 seconds"),
+      Effect.map((answer) => Option.flatMap(Option.flatMap(answer, decodeGate), widthsOf)),
+      Effect.catchCause(() => Effect.succeed(Option.none<PoolWidth>())),
+    )
   return Layer.succeed(
     PoolQuota,
     PoolQuota.of({
-      widths: Effect.suspend(() => ctx.rpc(POOL_STATUS).antigravity({ action: "gate", agent: POOL_AGENT })).pipe(
-        Effect.timeoutOption("2 seconds"),
-        Effect.map((answer) => Option.flatMap(Option.flatMap(answer, decodeGate), widthsOf)),
-        Effect.catchCause(() => Effect.succeed(Option.none<PoolWidth>())),
-      ),
+      widths: widths({ action: "gate", agent: POOL_AGENT }),
+      quoted: widths({ action: "gate", agent: POOL_AGENT, quote: true }),
       record: (text: string) => ask({ action: "record", text }),
       started: (sessionID: string) => ask({ action: "gate", agent: POOL_AGENT, paneId: sessionID, recordStart: true }),
       ended: (sessionID: string) => ask({ action: "release", paneId: sessionID }),

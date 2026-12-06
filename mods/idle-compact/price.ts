@@ -99,15 +99,28 @@ const priced = (rate: Rate) => rate.input > 0 || rate.output > 0
  * Opus 5.5 (input $4, output $20, read $0.20, five-minute write $5) with a one-hour cache (written at $8): a
  * 211k-token prompt the pool moves writes $1.69 again; compacted on the old login first it costs $1.19, on the new
  * one $2.00. Cached, compacting pays above 147.7k tokens; uncached, above 288k.
+ *
+ * `summary` is who writes the checkpoint: `model`, a summary request as above; `derived`, the record (an agent the
+ * orchestrate plugin's `checkpoint` option names, cmd/orchestrate/checkpoint-rows.ts), with no model call, so no
+ * prompt is read and no summary output is paid: compacting costs only the next request writing the checkpoint's prompt.
  */
-export const billOf = (price: Price | undefined, prompt: number, ttl: number, read: "cached" | "uncached" = "cached"): Option.Option<Bill> => {
+export const billOf = (
+  price: Price | undefined,
+  prompt: number,
+  ttl: number,
+  read: "cached" | "uncached" = "cached",
+  summary: "model" | "derived" = "model",
+): Option.Option<Bill> => {
   if (price === undefined) return Option.none()
   const large = rateFor(price.rates, prompt)
   const small = rateFor(price.rates, SUMMARY_PROMPT)
   if (large === undefined || small === undefined || !priced(large)) return Option.none()
   const write = writeRate(large, price.anthropic, ttl)
-  const readRate = { cached: large.cacheRead, uncached: large.input }[read]
-  const fixed = SUMMARY_OUTPUT * large.output + SUMMARY_PROMPT * writeRate(small, price.anthropic, ttl)
+  // A derived checkpoint reads no prompt and writes no summary: no model request.
+  const model = { model: 1, derived: 0 }[summary]
+  const readRate = model * { cached: large.cacheRead, uncached: large.input }[read]
+  const output = model * SUMMARY_OUTPUT * large.output
+  const fixed = output + SUMMARY_PROMPT * writeRate(small, price.anthropic, ttl)
   const saved = write - readRate
   return Option.some({
     avoided: (prompt * write) / MILLION,

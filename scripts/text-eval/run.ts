@@ -1,4 +1,5 @@
-// `run`: one replicate a session. A fresh clone at the condition's commit in a scratch root, a scratch home seeded
+// `run`: one replicate a session. A checkout holding only the condition's tree, as one parentless commit with no
+// history, ref or remote beside it (`checkoutAt`), in a scratch root, a scratch home seeded
 // only from the condition's tree, the fork's server from source with the given plugins, ONE prompt bounded by wall
 // time and turns; then the first request's system text, the exported sessions, the diff against the base, and the
 // acceptance command's exit and output in a clean checkout of base + diff, all in the replicate's folder.
@@ -118,18 +119,92 @@ const freePort = Effect.scoped(
 
 const hex = (count: number) => Effect.map(Effect.forEach(Arr.range(1, count), () => Random.nextIntBetween(0, 16)), (digits) => digits.map((digit) => (digit % 16).toString(16)).join(""))
 
-/** A fresh clone at `commit` with no remote, no other ref and no record of where it came from; answers the base's and the commit's hashes. */
-const cloneAt = Effect.fn("textEval.cloneAt")(function* (repository: string, base: string, commit: string, work: string, env: Readonly<globalThis.Record<string, string>>) {
+/** A new repository at `dir` with `base` and `commit` fetched from `repository` and nothing checked out; answers their hashes. */
+const fetchedAt = Effect.fn("textEval.fetchedAt")(function* (repository: string, base: string, commit: string, dir: string, env: Readonly<globalThis.Record<string, string>>) {
   const fs = yield* FileSystem.FileSystem
-  yield* fs.makeDirectory(work, { recursive: true })
-  yield* git(work, ["init", "-q", "-b", "work"], env)
-  const fetched = (ref: string) => git(work, ["fetch", "-q", "--no-tags", repository, ref], env).pipe(Effect.andThen(git(work, ["rev-parse", "FETCH_HEAD"], env)))
+  yield* fs.makeDirectory(dir, { recursive: true })
+  yield* git(dir, ["init", "-q", "-b", "work"], env)
+  const fetched = (ref: string) => git(dir, ["fetch", "-q", "--no-tags", repository, ref], env).pipe(Effect.andThen(git(dir, ["rev-parse", "FETCH_HEAD"], env)))
   const baseSha = yield* fetched(base)
   const commitSha = yield* fetched(commit)
-  yield* git(work, ["checkout", "-q", "-B", "work", commitSha], env)
-  yield* fs.remove(`${work}/.git/FETCH_HEAD`, { force: true })
+  yield* fs.remove(`${dir}/.git/FETCH_HEAD`, { force: true })
   return { baseSha, commitSha }
 })
+
+/** The fixed author and committer of a checkout's one start commit: the same for every condition, so its hash names only the tree. */
+const START_IDENTITY = {
+  GIT_AUTHOR_NAME: "eval",
+  GIT_AUTHOR_EMAIL: "eval@localhost",
+  GIT_AUTHOR_DATE: "2000-01-01T00:00:00Z",
+  GIT_COMMITTER_NAME: "eval",
+  GIT_COMMITTER_EMAIL: "eval@localhost",
+  GIT_COMMITTER_DATE: "2000-01-01T00:00:00Z",
+}
+
+/**
+ * A replicate's checkout, `${root}/work`: a new repository whose object store holds only the condition's tree, as one
+ * parentless commit on `work` (no parent, no other ref, no reflog, no remote, no alternates, no unreachable object), so
+ * no git command in it reaches text its condition removed. The base and the condition are fetched into a source
+ * repository beside it, which lends the tree's objects for one repack and is removed before this returns. Answers the
+ * base's and the condition's hashes, the start commit, the condition's files and the files it changes against the base.
+ */
+export const checkoutAt = Effect.fn("textEval.checkoutAt")(function* (repository: string, base: string, commit: string, root: string, env: Readonly<globalThis.Record<string, string>>) {
+  const fs = yield* FileSystem.FileSystem
+  const source = `${root}/source`
+  const work = `${root}/work`
+  const { baseSha, commitSha } = yield* fetchedAt(repository, base, commit, source, env)
+  const files = yield* git(source, ["ls-tree", "-r", "--name-only", commitSha], env)
+  const text = yield* git(source, ["diff", "--name-only", baseSha, commitSha], env)
+  const tree = yield* git(source, ["rev-parse", `${commitSha}^{tree}`], env)
+  yield* fs.makeDirectory(work, { recursive: true })
+  yield* git(work, ["init", "-q", "-b", "work", "--template="], env)
+  const borrowing = { ...env, ...START_IDENTITY, GIT_ALTERNATE_OBJECT_DIRECTORIES: `${source}/.git/objects` }
+  const start = yield* git(work, ["commit-tree", tree, "-m", "start"], borrowing)
+  yield* git(work, ["-c", "core.logAllRefUpdates=false", "update-ref", "refs/heads/work", start], borrowing)
+  yield* git(work, ["repack", "-a", "-d", "-q"], borrowing)
+  yield* fs.remove(source, { recursive: true })
+  yield* git(work, ["-c", "core.logAllRefUpdates=false", "checkout", "-q", "-f"], env)
+  yield* fs.remove(`${work}/.git/logs`, { recursive: true, force: true })
+  return { work, baseSha, commitSha, start, files: lines(files), text: lines(text) }
+})
+
+/**
+ * The replicate's work as a patch against the base, as a full-history clone gives it (`git add -A`, then
+ * `git diff --cached --binary <base>` in the checkout, its index, attributes and config): the base's objects come from
+ * a checkout of the base made at `${root}/accept` (where the acceptance runs after), lent to that one diff and never
+ * copied in. Runs once the session has ended.
+ */
+export const patchOf = Effect.fn("textEval.patchOf")(function* (repository: string, baseSha: string, root: string, work: string, env: Readonly<globalThis.Record<string, string>>) {
+  const accept = `${root}/accept`
+  yield* fetchedAt(repository, baseSha, baseSha, accept, env)
+  yield* git(accept, ["checkout", "-q", "-B", "work", baseSha], env)
+  yield* git(work, ["add", "-A"], env)
+  const patch = yield* exec(["git", "diff", "--cached", "--binary", baseSha], work, { ...env, GIT_ALTERNATE_OBJECT_DIRECTORIES: `${accept}/.git/objects` }, Duration.minutes(5))
+  return yield* Effect.filterOrFail(
+    Effect.succeed(patch),
+    (done) => done.exit === 0,
+    (done) => new RunFailed({ step: "git diff", message: done.output.trim() }),
+  ).pipe(Effect.map((done) => done.output))
+})
+
+const lines = (text: string) => text.split("\n").filter((line) => line !== "")
+
+/**
+ * While the scope lasts, each folder can be entered by a name but listed by no one (mode 311: its owner still creates
+ * in it by name); after, its mode as it was. The runner keeps the names it made in `manifest.tsv` and the records.
+ */
+export const unlisted = (dirs: ReadonlyArray<string>) =>
+  Effect.forEach(
+    Arr.dedupe(dirs),
+    (dir) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        yield* fs.makeDirectory(dir, { recursive: true })
+        const mode = (yield* fs.stat(dir)).mode & 0o777
+        yield* Effect.acquireRelease(fs.chmod(dir, 0o311), () => fs.chmod(dir, mode).pipe(Effect.ignore))
+      }),
+    { discard: true },
+  )
 
 /** Every file under `dir`, relative to it. */
 const filesUnder = Effect.fn("textEval.filesUnder")(function* (dir: string) {
@@ -216,11 +291,10 @@ export const runOne = Effect.fn("textEval.runOne")(function* (input: Input, job:
   const root = path.join(scratch, yield* hex(12))
   const work = `${root}/work`
   const home = `${root}/home`
+  yield* fs.writeFileString(`${input.out}/manifest.tsv`, `${[job.task.id, job.condition, job.replicate, root].join("\t")}\n`, { flag: "a" })
   const caller = yield* callerEnv
   const env = { ...caller, ...homeEnv(home), ...Option.getOrElse(Option.fromUndefinedOr(job.task.env), () => ({})) }
-  const { baseSha, commitSha } = yield* cloneAt(input.repository, job.task.base, job.commit, work, env)
-  const files = yield* git(work, ["ls-tree", "-r", "--name-only", commitSha], env)
-  const text = yield* git(work, ["diff", "--name-only", baseSha, commitSha], env)
+  const { baseSha, commitSha, start, files, text } = yield* checkoutAt(input.repository, job.task.base, job.commit, root, env)
   const homeFiles = yield* seedHome(job.task, work, home)
   const wrapper = Option.getOrElse(Option.fromUndefinedOr(job.task.wrapper), () => [])
   const wall = Duration.minutes(job.task.wallMinutes)
@@ -233,11 +307,9 @@ export const runOne = Effect.fn("textEval.runOne")(function* (input: Input, job:
   const session = yield* Effect.scoped(sessionOf(input, job, { dir, work, home, env, wrapper, wall, lease }))
   const logs = yield* serverLogs(home)
   yield* fs.writeFileString(`${dir}/opencode.log`, logs)
-  yield* git(work, ["add", "-A"], env)
-  const patch = yield* exec(["git", "diff", "--cached", "--binary", baseSha], work, env, Duration.minutes(5))
-  yield* fs.writeFileString(`${dir}/diff.patch`, patch.output)
-  yield* fs.writeFileString(`${dir}/commits.txt`, yield* git(work, ["log", "--format=%s", `${commitSha}..HEAD`], env))
-  const accepted = yield* acceptance(input, job, { dir, root, env, wrapper, wall, baseSha })
+  yield* fs.writeFileString(`${dir}/diff.patch`, yield* patchOf(input.repository, baseSha, root, work, env))
+  yield* fs.writeFileString(`${dir}/commits.txt`, yield* git(work, ["log", "--format=%s", `${start}..HEAD`], env))
+  const accepted = yield* acceptance(job, { dir, root, env, wrapper, wall })
   const record: Record = {
     task: job.task.id,
     condition: job.condition,
@@ -247,8 +319,11 @@ export const runOne = Effect.fn("textEval.runOne")(function* (input: Input, job:
     refs: [job.task.base, job.commit],
     work,
     home,
-    files: [...files.split("\n").filter((line) => line !== ""), ...homeFiles],
-    text: text.split("\n").filter((line) => line !== ""),
+    out: input.out,
+    scratch,
+    repository: input.repository,
+    files: [...files, ...homeFiles],
+    text,
     sessions: session.sessions,
     requests: session.seen.requests,
     turns: session.seen.turns,
@@ -319,15 +394,13 @@ const sessionOf = Effect.fn("textEval.sessionOf")(function* (input: Input, job: 
   return { exit: run.exit, sessions, seen: yield* relay.seen, tokens: tokensOf(kept) }
 })
 
-/** The acceptance command in a clean checkout of base + the replicate's diff. */
+/** The acceptance command in the clean checkout of the base `patchOf` made, with the replicate's diff applied. */
 const acceptance = Effect.fn("textEval.acceptance")(function* (
-  input: Input,
   job: Job,
-  places: { readonly dir: string; readonly root: string; readonly env: Readonly<globalThis.Record<string, string>>; readonly wrapper: ReadonlyArray<string>; readonly wall: Duration.Duration; readonly baseSha: string },
+  places: { readonly dir: string; readonly root: string; readonly env: Readonly<globalThis.Record<string, string>>; readonly wrapper: ReadonlyArray<string>; readonly wall: Duration.Duration },
 ) {
   const fs = yield* FileSystem.FileSystem
   const checkout = `${places.root}/accept`
-  yield* cloneAt(input.repository, places.baseSha, places.baseSha, checkout, places.env)
   const patch = `${places.dir}/diff.patch`
   const empty = (yield* fs.readFileString(patch)).trim() === ""
   const apply = yield* Match.value(empty).pipe(

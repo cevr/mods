@@ -1,11 +1,10 @@
-// The table the orchestrate skill's status script prints for a run: a
-// Markdown table whose rows are `| unit | state | round | since | cause | verdict |`.
-// Only the script derives a unit's state (from its files and git); a state
-// column someone keeps by hand in plan.md is never read.
+// A run's table: a Markdown table whose rows are
+// `| unit | state | round | since | cause | verdict |`, as the runs adapter
+// (ledger/run-tables.ts) prints it from the ledger's units.
 import { Array as Arr, Option } from "effect"
 import type { Unit } from "./status.ts"
 
-/** One orchestrate run's directory name, its path when known, and the table the status script printed for it. */
+/** One orchestrate run's name, its path when known, and its units' table. */
 export interface RunTable {
   readonly name: string
   readonly dir?: string

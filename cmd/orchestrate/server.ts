@@ -28,7 +28,8 @@
  *   window, `WINDOW` in compaction.ts (400k tokens). The window is the
  *   agent's `request.settings.compactionWindow`, which the fork's automatic
  *   compaction reads. Every compaction keeps the files, the step and the
- *   user's instructions word for word.
+ *   user's instructions word for word; an agent the `checkpoint` option
+ *   names `derived` gets the derived checkpoint instead of a summary.
  * - Sabbath: from Friday sunset to 30 minutes after Saturday's at the owner's
  *   place, no subagent starts and a running subagent's next tool call is
  *   refused so it ends its turn. The main session answers as always. A
@@ -58,28 +59,31 @@
  *   `paced` option), its answer is the ChatGPT account's own measure, counting
  *   every host and harness on the account, and the script answers only when
  *   the pool cannot. Without it the script alone answers.
- * - `unitLog`: the orchestrate skill's log.ts that writes each unit's moves,
- *   default `~/.claude/skills/orchestrate/scripts/log.ts`.
  * - `skill`: the orchestrate skill's dir, whose git history versions it,
  *   default `~/.claude/skills/orchestrate`.
  * - `fleet`: `{ dotfiles, fork }`, the checkouts `bun run daily` installs from.
  *   An accepted verdict whose verifier ran in a checkout of either records
  *   the verified target every host's update plugin installs
  *   (`refs/fleet/verified`, git/fleet.ts). Without it nothing is recorded.
+ * - `checkpoint`: `{ <agent>: "summary" | "derived" }`, how each agent's compaction makes its checkpoint, default
+ *   `summary` for every agent (the model's summary, with the keep-list). `derived` builds it from the record with no
+ *   model call (checkpoint-rows.ts): the owner's commitments, his open asks, the queue, the open units, the unrouted
+ *   hand-backs and the standing rules, read at once under one 5 s budget, and his turns no row cites, verbatim; a
+ *   source not read in time stands as a named UNREAD line in its own section.
  *
  * - Skill drift: when a root that owns a run goes idle and the installed
- *   skill is newer than the version the run last saw (`<run dir>/skill-version`),
- *   the root gets one note: the commit subjects since, the run's "Departs
- *   from" lines, and to reconcile its rules files (mods/orchestrate/skill-drift.ts).
+ *   skill is newer than the version the run last saw (the run's document
+ *   `skill-seen` on the ledger), the root gets one note: the commit subjects
+ *   since, its plan's "Departs from" lines, and to reconcile its plan
+ *   (mods/orchestrate/skill-drift.ts).
  *   Once per version per run; a run seen first records its version silently.
  *
- * - Unit logs: a role's start (implementor, verifier, by its call's
+ * - Unit moves: a role's start (implementor, by its call's
  *   `<role> <unit> r<N>` description) and its hand-back (the first line of its
- *   last answer when its session goes idle) move its unit in
- *   `<run dir>/<unit>/log.md` through log.ts `--current`. The unit dir is the
- *   one a path in the prompt or the hand-back names, else the one
- *   `tmp/orchestrate/<run>/<unit>` in the session's checkout; none found, or a
- *   move already logged, writes nothing.
+ *   last answer when its session goes idle) move its unit on the host's ledger,
+ *   in the run the ledger holds it in; a unit it holds in no run moves nowhere.
+ *   A run's plan, a unit's spec, requests and findings, and a verify batch's
+ *   brief and findings are the ledger's documents (mods/orchestrate/ledger/run-docs.ts).
  *
  * - Latch: a new subagent the Sabbath or the pace holds latches instead of
  *   being refused. The call answers at once, as a background subagent's
@@ -153,6 +157,8 @@ import { CHILD_ROWS, readRows, type OwnerAnswer } from "../../mods/kernel/openco
 import { observedPhase } from "../../mods/kernel/opencode/subagents.ts"
 import * as CodexAdmissionLive from "@dotfiles/opencode-orchestrate/codex/admission"
 import { keepMessage, WINDOW } from "@dotfiles/opencode-orchestrate/compaction"
+import { LedgerCalls, type LedgerRefused } from "@dotfiles/opencode-orchestrate/ledger-calls"
+import * as CheckpointRows from "./checkpoint-rows.ts"
 import { messagesWithoutPlanMode, movedTo, REPLACED, systemWithoutPlanMode } from "@dotfiles/opencode-orchestrate/primary"
 import * as CallLogLive from "@dotfiles/opencode-orchestrate/ledger/call-log"
 import * as HeavyAgentsLive from "@dotfiles/opencode-orchestrate/ledger/heavy-agents"
@@ -162,15 +168,14 @@ import * as MemoryLedgerStore from "@dotfiles/opencode-orchestrate/memory/ledger
 import * as ProcessLedgerStore from "@dotfiles/opencode-orchestrate/process/ledger-store"
 import { footerFor, isHeavy, withFooter } from "@dotfiles/opencode-orchestrate/heavy"
 import * as HeavyHostLive from "@dotfiles/opencode-orchestrate/node/heavy-host"
-import * as RunRecordsLive from "@dotfiles/opencode-orchestrate/filestore/run-records"
 import * as GitFleet from "@dotfiles/opencode-orchestrate/git/fleet"
 import * as GitMainLine from "@dotfiles/opencode-orchestrate/git/main-line"
 import * as GitWorkGit from "@dotfiles/opencode-orchestrate/git/work-git"
 import { type Listed as Listing, LOST, LostAsk, type LostAnswer, lostAnswer, lostNow, NOTHING, withRecordSection } from "@dotfiles/opencode-orchestrate/lost-now"
-import * as RunFilesLive from "@dotfiles/opencode-orchestrate/filestore/run-files"
 import * as PrincipleFiles from "@dotfiles/opencode-orchestrate/filestore/principles"
 import * as Principles from "@dotfiles/opencode-orchestrate/principles"
-import * as UnitLogsLive from "@dotfiles/opencode-orchestrate/filestore/unit-logs"
+import * as LedgerRunDocs from "@dotfiles/opencode-orchestrate/ledger/run-docs"
+import * as MemoryRunDocs from "@dotfiles/opencode-orchestrate/memory/run-docs"
 import * as SkillLive from "@dotfiles/opencode-orchestrate/git/skill"
 import { Draft, IDLE, MARK, type Run as RunTable } from "@dotfiles/opencode-orchestrate/idle"
 import * as Ledger from "@dotfiles/opencode-orchestrate/ledger"
@@ -181,8 +186,9 @@ import * as SessionEnds from "@dotfiles/opencode-orchestrate/session-ends"
 import * as LedgerStoreData from "@dotfiles/opencode-orchestrate/ledger-store"
 import * as LedgerNotice from "@dotfiles/opencode-orchestrate/ledger-notice"
 import * as LedgerSettle from "@dotfiles/opencode-orchestrate/ledger-settle"
-import { handBackOf } from "@dotfiles/opencode-orchestrate/unit-log"
+import { handBackOf } from "@dotfiles/opencode-orchestrate/unit-moves"
 import * as HoldsLive from "@dotfiles/opencode-orchestrate/opencode/holds"
+import * as HeldNotices from "@dotfiles/opencode-orchestrate/opencode/held-notices"
 import * as LatchesLive from "@dotfiles/opencode-orchestrate/opencode/latches"
 import * as ModelsLive from "@dotfiles/opencode-orchestrate/opencode/models"
 import * as PoolPaceLive from "@dotfiles/opencode-orchestrate/opencode/pool-pace"
@@ -205,6 +211,7 @@ import * as Reasons from "@dotfiles/opencode-orchestrate/reasons"
 import { answeredInput, decodeAnswered, questionSeenOf, Subagents } from "@dotfiles/opencode-orchestrate/asking"
 import * as Asking from "@dotfiles/opencode-orchestrate/opencode/asking"
 import * as DocumentsLive from "@dotfiles/opencode-orchestrate/node/documents"
+import type { Look } from "@dotfiles/opencode-orchestrate/documents"
 import { Created, Inspected, LandAnswered, Listed, RIFT_RPC, workriftName } from "@dotfiles/opencode-work/rpc"
 import { samePlace } from "@dotfiles/opencode-orchestrate/opencode/sessions"
 import { definitions, ORCHESTRATOR, orchestrator, ROLE_CACHE_TTL, ROLES, withSection } from "@dotfiles/opencode-orchestrate/role"
@@ -227,8 +234,8 @@ import {
   type PoolPace,
   Remind,
   RootHolds,
-  type RunRecords,
-  RunFiles,
+  RunDocs,
+  type LedgerUnavailable,
   type Fleet,
   Runs,
   Sessions,
@@ -236,7 +243,6 @@ import {
   type Steer,
   StepLog,
   type Tell,
-  UnitLogs,
   type WorkGit,
 } from "@dotfiles/opencode-orchestrate/service"
 import type { Status } from "@dotfiles/opencode-orchestrate/tool-call"
@@ -248,8 +254,6 @@ const decodeTimes = Schema.decodeUnknownOption(TimeAnswer)
 export const DEFAULT_LEDGER_BINARY = join(TuiDirs.dirs().home, ".local/bin/orchestrate")
 /** The orchestrate skill's Codex admission: `admit: …` exit 0, `hold: …[; opens about <time>Z]` exit 1. */
 export const CODEX_BUDGET = join(TuiDirs.dirs().home, ".claude/skills/orchestrate/scripts/budget.ts")
-/** The orchestrate skill's log.ts, the units' logs' one writer. */
-export const UNIT_LOG = join(TuiDirs.dirs().home, ".claude/skills/orchestrate/scripts/log.ts")
 /** The orchestrate skill as installed: a link into the dotfiles checkout, whose history versions it. */
 export const SKILL_DIR = join(TuiDirs.dirs().home, ".claude/skills/orchestrate")
 
@@ -301,13 +305,14 @@ export const Options = Schema.Struct({
   /** Test only: how soon a ledger that failed is tried again (process/ledger-store.ts `retryMs`); default 30 s. */
   ledgerRetryMs: Schema.optional(Schema.Number),
   codex: Schema.Union([Schema.Literal(false), Codex]).pipe(withDefault<false | typeof Codex.Type>(CODEX_DEFAULT)),
-  unitLog: Schema.String.pipe(withDefault(UNIT_LOG)),
   skill: Schema.String.pipe(withDefault(SKILL_DIR)),
   fleet: Schema.optional(Schema.Struct({ dotfiles: Schema.String, fork: Schema.String })),
   /** Who a subagent's question goes to: its orchestrator (`ask_orchestrator`, mods/orchestrate/asking.ts), or `owner` as before. */
   subagents: Subagents.pipe(withDefault<Subagents>(SUBAGENTS)),
   /** The commitment record's SQLite file; default `$XDG_STATE_HOME/opencode-orchestrate/<repo key>.db` of this location's checkout. */
   record: Schema.optional(Schema.String),
+  /** How each agent's compaction makes its checkpoint: `summary` (the model's, the default; absent, every agent's) or `derived` (checkpoint-rows.ts). */
+  checkpoint: Schema.optional(Schema.Record(Schema.String, Schema.Literals(["summary", "derived"]))),
 })
 export type Options = typeof Options.Type
 
@@ -358,18 +363,15 @@ export type Externals =
   | PoolPace
   | CodexAdmission
   | Latches
-  | UnitLogs
   | StepLog
   | Runs
   | RootHolds
   | Steer
   | Skill
-  | RunRecords
   | Tell
   | Remind
   | Fleet
   | MainLine
-  | RunFiles
   | WorkGit
 
 /** How much background work a session keeps of its own, as its last idle listed it. */
@@ -407,7 +409,7 @@ export const stepSessionOf = (session: StepHostSession): SessionsLive.Session =>
 })
 
 /** The outside systems the filesystem and processes provide: the files the plugin keeps, git, the scripts it runs. */
-export type Kept = CallLog | UnitLogs | CodexAdmission | StepLog | Skill | RunRecords | Fleet | MainLine | RunFiles | WorkGit
+export type Kept = CallLog | CodexAdmission | StepLog | Skill | Fleet | MainLine | WorkGit
 
 /**
  * Whether a session works: it runs a turn (its newest start is after its last end) or keeps background work of its
@@ -436,19 +438,42 @@ export const liveHeavy = (ctx: Plugin.Context, _options: Options, background: Ba
     ),
   )
 
-/** The ledger services a plugin writes to and reads: the host's one store and where its writes come from. */
-export type LedgerServices = LedgerStore | LedgerPlace
+/** The ledger services a plugin writes to and reads: the host's one store, where its writes come from, and the runs' documents on it. */
+export type LedgerServices = LedgerStore | LedgerPlace | RunDocs
 
 /** The ledger a plugin start uses, on what it needs of the host: `R`, its paths and processes for the live one, nothing for a stand-in. */
+/** What a question's nudge looks at for the documents it names (documents.ts): the host's files live; none by default. */
+export type DocumentsLook<R = never> = Effect.Effect<Look, never, R>
+
+/** The host's files, as the fork's plugin host gives the plugin its FileSystem. */
+export const liveDocuments: DocumentsLook<FileSystem.FileSystem> = Effect.map(FileSystem.FileSystem, DocumentsLive.lookOn)
+
+/** No document exists: the simulated hosts' look, so a nudge names none unless a test gives its own. */
+export const noDocuments: DocumentsLook = Effect.succeed({ exists: () => Effect.succeed(false) })
+
 export type LedgerLayer<R = never> = (ctx: Plugin.Context, options: Options) => Layer.Layer<LedgerServices, never, R>
 
 /** The host's ledger through the `orchestrate` binary the options name, written as this checkout's repository on this host. */
-export const liveLedger: LedgerLayer<ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Path.Path> = (ctx, options) =>
-  Layer.merge(ProcessLedgerStore.fromOptions(Option.fromUndefinedOr(options.ledgerStore), options.ledgerBinary, ctx.location.directory, Option.fromUndefinedOr(options.ledgerJournal), Option.fromUndefinedOr(options.ledgerRetryMs)), GitLedgerPlace.layer(ctx.location.directory, HeavyHostLive.hostName()))
+export const liveLedger: LedgerLayer<ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Path.Path> = (ctx, options) => {
+  const store = Option.fromUndefinedOr(options.ledgerStore)
+  const journal = Option.fromUndefinedOr(options.ledgerJournal)
+  const retryMs = Option.fromUndefinedOr(options.ledgerRetryMs)
+  const place = GitLedgerPlace.layer(ctx.location.directory, HeavyHostLive.hostName())
+  // The runs' documents call the same one child the store writes through, as the derived checkpoint's reads do (its
+  // LedgerCalls, beside the services every ledger gives: a ledger without it reads those sections UNREAD).
+  const calls = ProcessLedgerStore.callsLayer({ binary: options.ledgerBinary, store, directory: ctx.location.directory, journal, retryMs })
+  const docs = LedgerRunDocs.layer.pipe(Layer.provide(Layer.merge(calls, place)))
+  return Layer.mergeAll(ProcessLedgerStore.fromOptions(store, options.ledgerBinary, ctx.location.directory, journal, retryMs), place, docs, calls)
+}
 
 /** A ledger in memory, one per plugin start, as this location's folder: what a host with no binary (a test's) keeps. */
-export const memoryLedger: LedgerLayer = (ctx) =>
-  Layer.merge(MemoryLedgerStore.layer, Layer.succeed(LedgerPlace, LedgerPlace.of({ repo: ctx.location.directory.split("/").at(-1) ?? "repository", host: "test" })))
+export const memoryLedgerOn =
+  (docs: MemoryRunDocs.Store): LedgerLayer =>
+  (ctx) =>
+    Layer.mergeAll(MemoryLedgerStore.layer, Layer.succeed(LedgerPlace, LedgerPlace.of({ repo: ctx.location.directory.split("/").at(-1) ?? "repository", host: "test" })), MemoryRunDocs.layer(docs))
+
+/** A ledger in memory, as `memoryLedgerOn`, with no run documents to begin with. */
+export const memoryLedger: LedgerLayer = (ctx, options) => memoryLedgerOn(MemoryRunDocs.empty())(ctx, options)
 
 /**
  * The outside systems as OpenCode, the filesystem and processes provide them;
@@ -459,14 +484,11 @@ export const live = (ctx: Plugin.Context, options: Options, start: LatchesLive.S
     hosted(ctx, start),
     Layer.mergeAll(
       CallLogLive.layer,
-      UnitLogsLive.layer(options.unitLog),
       CodexAdmissionLive.layer(options.codex === false ? CODEX_BUDGET : options.codex.script),
       StepLogLive.layer,
       SkillLive.layer(options.skill),
-      RunRecordsLive.layer,
       GitFleet.layer(Option.fromNullishOr(options.fleet)),
       GitMainLine.layer,
-      RunFilesLive.layer,
       GitWorkGit.layer,
     ),
   )
@@ -788,11 +810,12 @@ type ForkTask = (scope: Scope.Scope) => <A, E, R>(task: Effect.Effect<A, E, R>) 
  * heavy-check footer reads; the plugin OpenCode loads always has it (`liveHeavy`), and only the seam tests written
  * before the footer leave it out.
  */
-export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never>(
+export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = never>(
   externals: (ctx: Plugin.Context, options: Options, start: LatchesLive.Start) => Layer.Layer<Externals, never, LedgerServices>,
   heavy?: (ctx: Plugin.Context, options: Options, background: Background) => Layer.Layer<HeavyHost, never, LedgerStore>,
   record: RecordLayer<R> = namedRecord,
   ledger: LedgerLayer<L> = memoryLedger,
+  documents: DocumentsLook<D> = noDocuments,
 ) =>
   Plugin.define({
     id: "dotfiles-opencode.orchestrate",
@@ -802,6 +825,8 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never>(
         Effect.mapError((error) => new Error(`dotfiles-opencode.orchestrate: invalid options: ${error.message}`)),
         Effect.orDie,
       )
+      // A subagent held by its provider past a minute is told to the session that started it, once (held-notice.ts).
+      yield* HeldNotices.run(ctx, { ...HeldNotices.defaults(options.place), now: Option.fromUndefinedOr(options.now) })
       // Each session's background work of its own, as its last idle listed it: a step that went idle with a
       // shell still running has not ended.
       const backgrounds = new Map<string, number>()
@@ -949,8 +974,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never>(
       // The default branch and the runs' files (tools.ts `MainSince`, `UnitFiles`), read at each call in this
       // location's checkout: nothing of them is kept between calls.
       const mainLine = Context.get(services, MainLine)
-      const runFiles = Context.get(services, RunFiles)
-      const unitLogs = Context.get(services, UnitLogs)
+      const runDocs = Context.get(services, RunDocs)
       const checkout = ctx.location.directory
       // The commitment record (mods/orchestrate/record.ts): this repository's file on this host, opened for the
       // plugin's life; every read and write is a call's own, and nothing of it is kept here.
@@ -1013,12 +1037,13 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never>(
       )
       // The run's facts go to the digest through its RPC, held while the digest plugin is not up (cmd/orchestrate/digest.ts).
       const digest = Digest.make(Context.get(yield* Layer.build(Relay.layer((line) => ctx.rpc(DIGEST).append({ line }))), DigestLog), checkout)
-      /** The run dirs the run tables name, once each. */
-      const runDirsOf = (tables: ReadonlyArray<RunTable>): ReadonlyArray<string> => Arr.dedupe(tables.flatMap((run) => Option.toArray(Option.fromUndefinedOr(run.dir))))
-
-      /** The unit's dir: the one a run dir of the tables holds, else the one the unit logs find under the checkout. */
-      const unitDirOf = (unit: string, tables: ReadonlyArray<RunTable>) =>
-        unitLogs.find({ unit, named: runDirsOf(tables).map((dir) => `${dir}/${unit}`), directory: checkout }).pipe(Effect.map(Option.fromUndefinedOr))
+      /** The run `unit` is in: the one the host's ledger holds it in, else the first of the run tables that holds it. */
+      const runOf = (unit: string, tables: ReadonlyArray<RunTable>) =>
+        ledgerStore.units(ledgerPlace.repo).pipe(
+          Effect.map((rows) =>
+            Option.orElse(UnitMoves.runHolding(rows, unit), () => Option.map(Arr.findFirst(tables, (run) => run.units.some((each) => each.unit === unit)), (run) => run.name)),
+          ),
+        )
       /** Lost work (lost-now.ts): the lines status puts first, and how long their read took, logged. */
       // Who was told lost work could not be read, and why: once a session for each reason.
       const lostToldIn = new Set<string>()
@@ -1113,7 +1138,8 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never>(
           const now = yield* Clock.currentTimeMillis
           const listed = yield* lanesNow(sessionID)
           const lost = yield* lostOf(sessionID, tables, listed, now)
-          const accepted = yield* acceptedOf(tables, listed)
+          // A ledger that does not answer reads no verdict here; the status's ledger line says it is down.
+          const accepted = yield* acceptedOf(tables, listed).pipe(Effect.orElseSucceed(() => new Map<string, Tools.AcceptedVerdict>()))
           const answer = Match.value(tables.some((run) => run.units.length > 0)).pipe(
             Match.when(true, () => Tools.statusAnswer(tables, listed.rifts, listed.workrift, accepted)),
             Match.orElse(() => Tools.statusAnswer([], [], false, accepted)),
@@ -1511,7 +1537,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never>(
             parentOf: (sessionID) => Effect.map(family.parentOf(sessionID), Option.fromNullishOr),
             directoryOf: (sessionID) => Effect.map(family.directoryOf(sessionID), (directory) => directory ?? ""),
           },
-          { look: DocumentsLive.look },
+          { look: yield* documents },
         )
       }
 
@@ -1531,6 +1557,83 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never>(
           yield* Effect.sleep(held.value.until - at)
         }),
       )
+
+      // The derived checkpoint's reads (checkpoint-rows.ts): each one this plugin already makes elsewhere, read here for
+      // the compacting session; the ledger's own query reads only where the ledger is the binary (LedgerCalls).
+      /** The session's context as the record and the checkpoint read it: a user message's text, every other message's none. */
+      const seenOf = (sessionID: SessionID) =>
+        ctx.session.context({ sessionID }).pipe(
+          Effect.map((messages) =>
+            messages.map((message) => ({
+              id: message.id,
+              type: message.type,
+              text: Match.value(message).pipe(Match.when({ type: "user" }, (user) => user.text), Match.orElse(() => "")),
+              at: DateTime.toEpochMillis(message.time.created),
+            })),
+          ),
+        )
+      const ledgerCalls: Option.Option<LedgerCalls["Service"]> = Context.getOption(ledgerServices, LedgerCalls)
+      const ledgerWhy = (error: LedgerRefused | LedgerUnavailable) =>
+        Match.valueTags(error, {
+          LedgerUnavailable: (unavailable) => `the ledger did not answer: ${unavailable.reason}`,
+          LedgerRefused: (refused) => `the ledger refused the read: ${LedgerStoreData.refusalLine(refused.refusal)}`,
+        })
+      const ledgerQuery = (sql: (repo: string) => string): Effect.Effect<Schema.Json, string> =>
+        Option.match(ledgerCalls, {
+          onNone: () => Effect.fail("this host's ledger takes no query"),
+          onSome: (calls) =>
+            Effect.gen(function* () {
+              const key = yield* calls.call("project-resolve", { cwd: checkout }).pipe(
+                Effect.mapError(ledgerWhy),
+                Effect.flatMap((answer) => Schema.decodeUnknownEffect(Schema.String)(answer).pipe(Effect.mapError(() => "its project answer did not read"))),
+              )
+              return yield* calls.call("query", { sql: sql(key), limit: 500 }).pipe(Effect.mapError(ledgerWhy))
+            }),
+        })
+      const derivedCheckpoint = (sessionID: SessionID) =>
+        CheckpointRows.derive({
+          sessionID,
+          messages: seenOf(sessionID).pipe(Effect.mapError(() => "the session store did not answer")),
+          seq: ledgerQuery(() => CheckpointRows.SEQ_SQL).pipe(Effect.flatMap(CheckpointRows.decodeQuery), Effect.map(CheckpointRows.seqOf)),
+          sources: (since) => [
+            {
+              name: "record",
+              kind: "directive",
+              how: 'commitments({ action: "list" })',
+              read: Effect.all([commitments.read.pipe(Effect.mapError(() => "the record did not read")), since]).pipe(Effect.map(([snapshot, from]) => CheckpointRows.commitmentRowsOf(snapshot, from))),
+            },
+            {
+              name: "questions",
+              kind: "ask",
+              how: "the questions tray: the open ask_user_async questions",
+              read: ctx.rpc(QUESTIONS).open({ sessionIDs: [sessionID] }).pipe(Effect.mapError(() => "the questions plugin did not answer"), Effect.flatMap(CheckpointRows.decodeOpen), Effect.flatMap(CheckpointRows.askRowsOf(sessionID))),
+            },
+            {
+              name: "queue",
+              kind: "work",
+              how: "the queue's items (the Queue tab)",
+              read: ctx.rpc(QUEUE).get({ sessionID }).pipe(Effect.mapError(() => "the queue plugin did not answer"), Effect.flatMap(CheckpointRows.decodeQueue), Effect.map(CheckpointRows.queueRowsOf(sessionID))),
+            },
+            {
+              name: "units",
+              kind: "work",
+              how: "orchestrate status",
+              read: ledgerStore.units(ledgerPlace.repo).pipe(Effect.mapError((error) => `the ledger did not answer: ${error.reason}`), Effect.map(CheckpointRows.unitRowsOf)),
+            },
+            {
+              name: "hand-backs",
+              kind: "work",
+              how: "the ledger's unrouted hand-backs (orchestrate status)",
+              read: ledgerQuery(CheckpointRows.handBacksSql).pipe(Effect.flatMap(CheckpointRows.decodeQuery), Effect.map(CheckpointRows.handBackRowsOf)),
+            },
+            {
+              name: "rules",
+              kind: "rule",
+              how: "the ledger's open rule and ruling decisions",
+              read: ledgerQuery(() => CheckpointRows.RULES_SQL).pipe(Effect.flatMap(CheckpointRows.decodeQuery), Effect.map(CheckpointRows.ruleRowsOf)),
+            },
+          ],
+        })
 
       // The keep-list goes after the conversation as its own user message, which the host's summary prompt follows,
       // so the compaction request keeps the conversation's cached prefix (system, tools and messages as the normal
@@ -1561,11 +1664,23 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never>(
       )
       yield* ctx.session.hook("context", (event) => Effect.sync(() => sectioned(event)))
       yield* ctx.session.hook("generate", (event) => Effect.sync(() => sectioned(event)))
+      // An agent the `checkpoint` option names `derived` compacts to the checkpoint the record gives (checkpoint-rows.ts),
+      // which the host takes as the summary with no model request; it never fails: what does not read in its budget stands
+      // UNREAD in its own section. Every other agent's compaction asks the model, with the keep-list, as before.
       yield* ctx.session.hook("compaction", (event) =>
-        Effect.sync(() => {
-          sectioned(event)
-          event.messages.push(keepMessage())
-        }),
+        Match.value(options.checkpoint?.[event.agent]).pipe(
+          Match.when("derived", () =>
+            Effect.map(derivedCheckpoint(event.sessionID), (summary) => {
+              event.result = { summary, metadata: { checkpoint: "derived" } }
+            }),
+          ),
+          Match.orElse(() =>
+            Effect.sync(() => {
+              sectioned(event)
+              event.messages.push(keepMessage())
+            }),
+          ),
+        ),
       )
 
       // A latched call's answer, by its child: the call's input names the child, and the
@@ -1681,14 +1796,15 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never>(
       /** Why a call does not run: the input rule, then its names. */
       const refusedInput = (input: Tools.OrchestrateInput) => Option.orElse(Tools.inputRefusal(input), () => Tools.nameRefusal(input))
 
-      /** A lane's digest lines, with its run dir when the unit's folder is found; off the call's path, never failing it. */
+      /** A lane's digest lines, with its run when the run tables hold the unit; off the call's path, never failing it. */
       const noteLane = (root: string, unit: string, lane: Tools.Lane, run: Option.Option<string>) =>
         runs.list.pipe(
-          Effect.flatMap((tables) => unitDirOf(unit, tables)),
+          Effect.flatMap((tables) => runOf(unit, tables)),
           Effect.orElseSucceed(() => Option.none<string>()),
           // The unit opened on the host's ledger with its lane, under its run.
-          Effect.tap((dir) => ledgerStore.write(UnitMoves.laneWrites(ledgerPlace, UnitMoves.laneRun(dir, run), unit, lane))),
-          Effect.flatMap((dir) => digest.lane(root, unit, lane, Option.map(dir, dirname))),
+          Effect.tap((tabled) => ledgerStore.write(UnitMoves.laneWrites(ledgerPlace, UnitMoves.laneRun(tabled, run), unit, lane))),
+          // The digest names the run by its name (its record's dir holds the name, there being no run dir).
+          Effect.flatMap((tabled) => digest.lane(root, unit, lane, Option.orElse(tabled, () => run))),
           fork,
           Effect.asVoid,
         )
@@ -1753,8 +1869,6 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never>(
         asked: ReadonlyArray<Tools.LandUnit> = [],
       ) =>
         Effect.gen(function* () {
-          const dirs = runDirsOf(tables)
-          if (dirs.length === 0) return new Map<string, Tools.AcceptedVerdict>()
           const same = (a: string, b: string) => a.replace(/\/+$/, "") === b.replace(/\/+$/, "")
           const byName = Arr.dedupe([
             ...tables.flatMap((run) => run.units.filter(Tools.isOpen).map((unit) => unit.unit)),
@@ -1774,7 +1888,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never>(
           }
           const pairs = yield* Effect.forEach(
             candidates,
-            ({ unit, head }) => Effect.map(runFiles.verdictAt(dirs, unit, head), Option.map((found) => [unit, found] as const)),
+            ({ unit, head }) => Effect.map(runDocs.verdictAt(unit, head), Option.map((found) => [unit, found] as const)),
             { concurrency: 4 },
           )
           return new Map(Arr.getSomes(pairs))
@@ -1795,12 +1909,12 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never>(
             ),
         })
 
-      /** Unit metadata recorded in a candidate batch file for one unit at its lane head. */
+      /** A unit as a candidate batch's brief records it at its lane head: its run, round and newest request. */
       const candidateUnitOf = (unit: string, lane: Tools.Lane, tables: ReadonlyArray<RunTable>) =>
         Effect.gen(function* () {
-          const dir = yield* unitDirOf(unit, tables)
-          const files = yield* Option.match(dir, { onNone: () => Effect.succeedNone, onSome: (d) => Effect.map(runFiles.unit(d), Option.some) })
-          const request = Option.flatMap(files, (each) => each.request)
+          const run = yield* runOf(unit, tables)
+          const docs = yield* Option.match(run, { onNone: () => Effect.succeedNone, onSome: (name) => Effect.map(runDocs.unit(name, unit), Option.some) })
+          const request = Option.flatMap(docs, (each) => each.request)
           const round = Option.getOrElse(
             Option.orElse(Option.map(request, (each) => each.round), () => Tools.roundIn(unit, tables)),
             () => 1,
@@ -1809,9 +1923,8 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never>(
             unit,
             round,
             head: lane.head,
-            dir,
-            spec: Option.map(dir, (d) => `${d}/spec.md`),
-            request: Option.map(request, (each) => each.path),
+            run,
+            request: Option.map(request, (each) => each.name),
           } satisfies Tools.CandidateBatchUnit
         })
 
@@ -1825,7 +1938,9 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never>(
           const asked = Option.fromUndefinedOr(input.head)
           const tables = yield* runs.list
           const listed = yield* listLanes(sessionID, Option.none())
-          const accepted = yield* acceptedOf(tables, listed)
+          const accepted = yield* acceptedOf(tables, listed).pipe(
+            Effect.catchTag("LedgerUnavailable", (down) => failWith(`orchestrate: verify: the ledger does not answer, so no verdict reads and no candidate was built: ${down.reason}`)),
+          )
           const resolved = Tools.resolveVerify(input, tables, listed.rifts, listed.workrift, accepted)
           if ("refused" in resolved) return yield* failWith(resolved.refused)
           if ("nothing" in resolved) return { text: resolved.nothing, pushed: {} }
@@ -1861,17 +1976,27 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never>(
             ),
             Match.orElse(() => Effect.succeed(lane.head)),
           )
-          const dirs = runDirsOf(tables)
-          const batchUnits = yield* Effect.forEach(resolved.units, ({ unit, lane: unitLane }) => candidateUnitOf(unit, unitLane, tables))
+          const unopened = (down: LedgerUnavailable) => failWith(`orchestrate: verify ${name}: the ledger does not answer, so the batch was not opened: ${down.reason}`)
+          const batchUnits = yield* Effect.forEach(resolved.units, ({ unit, lane: unitLane }) => candidateUnitOf(unit, unitLane, tables)).pipe(Effect.catchTag("LedgerUnavailable", unopened))
           const batch: Tools.CandidateBatch = { name, base, head: candidateHead, units: batchUnits, heads: yield* fleetHeads(candidateHead) }
-          const file = Option.map(Tools.candidateRunDirOf(dirs, batchUnits), (dir) => Tools.candidateBatchPathOf(dir, name))
-          yield* Effect.forEach(Option.toArray(file), (path) => runFiles.write(path, Tools.candidateBatchText(batch)), { discard: true }).pipe(
-            Effect.catchTag("RunFileUnwritten", (unwritten) => failWith(`orchestrate: verify ${name}: the batch file ${unwritten.path} could not be written: ${unwritten.message}`)),
-          )
+          // The batch opens on the ledger in its units' run: its heads, and its brief as the run's document named for it.
+          const run = Tools.candidateRunOf(batchUnits)
+          yield* Effect.forEach(
+            Option.toArray(run),
+            (each) =>
+              runDocs.open({
+                run: each,
+                id: name,
+                round: Math.max(1, ...batchUnits.map((unit) => unit.round)),
+                heads: batchUnits.map((unit) => ({ unit: unit.unit, head: unit.head })),
+                text: Tools.candidateBatchText(batch),
+              }),
+            { discard: true },
+          ).pipe(Effect.catchTag("LedgerUnavailable", unopened))
           // The record and its metadata name the batch and the units it covers: the dock shows the batch's verifier on those units' rows.
           yield* dockRecorded(sessionID, DockRecord.DockChange.cases.Verified.make({ batch: { batch: name, units: batchUnits.map((each) => each.unit) } }))
           return {
-            text: Tools.candidateVerifyAnswer(batch, file, { ...lane, head: candidateHead }, made, Option.match(asked, { onNone: () => "origin" as const, onSome: () => "given" as const })),
+            text: Tools.candidateVerifyAnswer(batch, run, { ...lane, head: candidateHead }, made, Option.match(asked, { onNone: () => "origin" as const, onSome: () => "given" as const })),
             pushed: { batch: name, units: batchUnits.map((each) => each.unit) },
           }
         })
@@ -1925,32 +2050,26 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never>(
         Effect.gen(function* () {
           const tables = yield* runs.list
           const listed = yield* listLanes(sessionID, Option.none())
-          const accepted = yield* acceptedOf(tables, listed, Option.getOrElse(Option.fromUndefinedOr(input.units), () => []))
+          const accepted = yield* acceptedOf(tables, listed, Option.getOrElse(Option.fromUndefinedOr(input.units), () => [])).pipe(
+            Effect.catchTag("LedgerUnavailable", (down) => failWith(`orchestrate: land: the ledger does not answer, so no verdict reads and nothing was landed: ${down.reason}`)),
+          )
           const resolved = Tools.resolveLand(input, tables, listed.rifts, listed.workrift, accepted)
           if ("refused" in resolved) return yield* failWith(resolved.refused)
           if ("nothing" in resolved) return { text: resolved.nothing, pushed: {} }
           const rifts = resolved.rifts.map((rift) => ({ path: rift.path, unit: rift.unit }))
           yield* toCandidates(rifts, listed.rifts, accepted)
-          const dirs = yield* Effect.forEach(rifts, (rift) => unitDirOf(rift.unit, tables))
           const landed = yield* riftRpc()
             .land({ sessionID, rifts })
             .pipe(Effect.flatMap(Schema.decodeUnknownEffect(LandAnswered)), Effect.mapError(unanswered), Effect.flatMap(answeredOr))
-          // The log follows the land: each unit the land pushed moves to `merged <pushed commit>`, and the fleet
-          // target publishes from the accepted batch at the pushed commit.
+          // The land is the ledger's (`landRecorded` below sees each unit landed); the fleet target publishes from the
+          // accepted batch at the pushed commit.
           const newestAccepted = Arr.reduce(
             rifts.flatMap((rift) => Option.toArray(Option.fromUndefinedOr(accepted.get(rift.unit)))),
             Option.none<Tools.AcceptedVerdict>(),
             (best, each) => Option.orElse(Option.filter(best, (found) => found.at >= each.at), () => Option.some(each)),
           )
           yield* Effect.forEach(Option.toArray(Tools.pushedOf(landed.text)), (pushed) =>
-            Effect.forEach(
-              rifts.flatMap((rift, at) =>
-                Option.toArray(Option.zipWith(Option.flatten(Arr.get(dirs, at)), Tools.roundIn(rift.unit, tables), (dir, round) => ({ dir, unit: rift.unit, round }))),
-              ),
-              (move) => unitLogs.append(move.dir, { unit: move.unit, to: "merged", round: move.round, note: pushed }),
-              { discard: true },
-            ).pipe(
-              Effect.andThen(digest.landed(sessionID, rifts.map((rift) => rift.unit), pushed)),
+            digest.landed(sessionID, rifts.map((rift) => rift.unit), pushed).pipe(
               Effect.andThen(
                 Option.match(newestAccepted, {
                   onNone: () => Effect.void,
@@ -1958,7 +2077,8 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never>(
                     verdicts.publish({
                       root: Option.some(sessionID),
                       batch: verdict.batch,
-                      report: Option.some(verdict.findingsFile),
+                      run: Option.some(verdict.run),
+                      report: Option.none(),
                       checkout,
                       dotfiles: pushed,
                     }),
@@ -2003,6 +2123,14 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never>(
             Effect.timeout("5 seconds"),
             Effect.map((output) => Option.flatMap(decodeAnswered(output), (read) => questionSeenOf(ref, read))),
             Effect.mapError(() => printable("the questions plugin did not answer, so the owner question cannot be read now; try again")),
+          ),
+        // The caller's user turn (or its newest) from the host's session store: never a synthetic message (Commitments.userTurnOf).
+        turn: (ref) =>
+          Schema.decodeEffect(LatchChild)(sessionID).pipe(
+            Effect.flatMap(seenOf),
+            Effect.timeout("5 seconds"),
+            Effect.map((messages) => Commitments.userTurnOf(messages, sessionID, ref)),
+            Effect.mapError(() => printable("the session's turns could not be read now; try again")),
           ),
       })
       /** The lane hook: the unit's commitment got or made, owned by the unit and started; its open ones named after the lane's answer. */
@@ -2279,4 +2407,4 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never>(
 
 export const make = withTaskFork(Effect.forkIn)
 
-export default make(live, liveHeavy, liveRecord, liveLedger)
+export default make(live, liveHeavy, liveRecord, liveLedger, liveDocuments)

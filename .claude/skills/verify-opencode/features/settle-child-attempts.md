@@ -18,7 +18,7 @@ A parent can distinguish a kept latch, a running child, a child with live backgr
 
 - **Preconditions:** the kernel plugin loaded with `codeOnly: false`; an owned child; a scripted lifecycle stream.
 - **States:** default (running and settled); loading (unknown while evidence is missing); error (running error diagnostic, quota settlement); refused (another family's child); open and empty are `n/a`.
-- **World suites:** `cmd/kernel/settle-child-attempts.sim.test.ts`
+- **World suites:** `cmd/kernel/settle-child-attempts.sim.test.ts`, `cmd/kernel/settle-child-sources.sim.test.ts`
 - **Code:** `mods/kernel/child-lifecycle.ts`, `mods/kernel/child-lifecycle.qnt`, `mods/kernel/child-lifecycle.test.ts`, `mods/kernel/subagents.ts`, `mods/kernel/subagents.test.ts`, `mods/kernel/opencode/child-lifecycle.ts`, `mods/kernel/opencode/subagents.ts`, `mods/kernel/opencode/subagents.test.ts`, `mods/kernel/worker/subagent-handle.ts`, `mods/kernel/worker/subagent-handle.test.ts`, `mods/kernel/tools.ts`, `cmd/kernel/server.ts`, `cmd/kernel/server.test.ts`, `cmd/kernel/settle-child-attempts.sim.test.ts`, `mods/subagents/family.ts`, `mods/subagents/subagent-row.ts`, `mods/subagents/subagent-row.test.ts`, `mods/subagents/opencode/view.ts`, `mods/subagents/opencode/view.test.ts`, `tests/settle-child-attempts.test.ts`
 
 1. **Read a held child.** Call `subagents` with `{ "action": "get", "sessionID": "<child>" }`: a kept pace latch shows its recheck time. `{ "action": "stop", "sessionID": "<child>" }` leaves the latch to Wake. After it opens, the same child is `running`.

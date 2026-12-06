@@ -17,6 +17,8 @@ export type Outcome =
       readonly display: string
       readonly attached: ReadonlyArray<string>
       readonly cut: Option.Option<CutNote>
+      /** The calls it left running past their holds, each by its handle. */
+      readonly kept: ReadonlyArray<{ readonly name: string; readonly handle: string }>
     }
   | { readonly _tag: "Lost"; readonly message: string }
 
@@ -86,6 +88,12 @@ const runningOf = (running: ReadonlyArray<string>) => {
   return `${running.length} running (${running.join(", ")})`
 }
 
+/** The calls a cell left running past their holds, in one line after its display: nothing when it left none. */
+export const keptLines = (kept: ReadonlyArray<{ readonly name: string; readonly handle: string }>): ReadonlyArray<string> => {
+  if (kept.length === 0) return []
+  return [`[still running, each a handle whose end wakes this session: ${named(kept)}]`]
+}
+
 /**
  * A cut cell's lines, after its output (spec "How a cell ends"): why it ended and that the code after did not run,
  * then each kind of call the cut names, each `tools.map` in flight, and what a poll should be instead. Nothing for a
@@ -125,7 +133,7 @@ export const CellAnswer: Fold<CellAnswerState, Event> = {
           const noted = event.unkept.length === 0 ? state : note(state, unkeptNote(event.unkept))
           return {
             ...noted,
-            outcome: { _tag: "Ran", ok: event.ok, output: event.output, display: event.display, attached: event.attached ?? [], cut: Option.fromUndefinedOr(event.cut) },
+            outcome: { _tag: "Ran", ok: event.ok, output: event.output, display: event.display, attached: event.attached ?? [], cut: Option.fromUndefinedOr(event.cut), kept: Option.getOrElse(Option.fromUndefinedOr(event.kept), () => []) },
           }
         },
         KernelLost: (event): CellAnswerState => ({ ...state, outcome: { _tag: "Lost", message: event.message } }),
@@ -153,7 +161,7 @@ export interface Answer {
 export const read = (state: CellAnswerState, viewChars: number): Answer => {
   const { notes, outcome } = state
   if (outcome._tag === "Lost") return { ok: false, text: [...notes, outcome.message].join("\n") }
-  const parts = outcome._tag === "Ran" ? [...notes, outcome.output.trimEnd(), outcome.display, ...cutLines(outcome.cut)] : [...notes]
+  const parts = outcome._tag === "Ran" ? [...notes, outcome.output.trimEnd(), outcome.display, ...keptLines(outcome.kept), ...cutLines(outcome.cut)] : [...notes]
   const text = parts.filter((part) => part !== "").join("\n")
   const ok = outcome._tag === "Ran" ? outcome.ok : true
   const attached = outcome._tag === "Ran" && ok && outcome.attached.length > 0 ? { attached: outcome.attached } : {}

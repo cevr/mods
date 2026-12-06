@@ -19,7 +19,7 @@
 // pool's report and panel answer from it without waiting.
 import { Array as Arr, Clock, Context, Deferred, Duration, Effect, Exit, Fiber, FiberSet, Layer, Option, Ref, Schema, Scope, Semaphore } from "effect"
 import { KNOWLTON, type Place } from "@dotfiles/decider/sabbath"
-import { admit, Admission, QUOTA_RECHECK_MS, type Seat } from "./admission.ts"
+import { admit, Admission, holdUntil, type PoolWidth, QUOTA_RECHECK_MS, type Quote, quoteOf, type Seat } from "./admission.ts"
 import { type Account, accountsOf, type Login, pacedGroup, READ_EVERY_MS, reportLines, type Window } from "./logins.ts"
 import { AgentExited, AgentFailed, AgyCli, type SharedReading, UsageShare, type NeedsSignIn, Agents, Cells, type Conversation, LoginHomes, PoolQuota, Sessions, SessionFailed, type TurnEnd, UsageLog, UsageRead } from "./service.ts"
 import * as Transcript from "./transcript.ts"
@@ -157,6 +157,11 @@ export class Workers extends Context.Service<
      * the child counts as starting from then, so the next start's answer counts it. Its turn waits out the hold itself.
      */
     readonly admit: (sessionID: string) => Effect.Effect<Option.Option<{ readonly reason: string; readonly until: number }>>
+    /**
+     * What a start would get now, asked and not taken: `admit`'s decision for a new child, with nothing recorded, no seat
+     * taken and no read begun; and the logins' labels, which the asker keeps out of what it says.
+     */
+    readonly quote: Effect.Effect<{ readonly quote: Quote; readonly labels: ReadonlyArray<string> }>
     /** A model a caller named, checked against the models agy offers; an unknown one is refused with the list. */
     readonly checkModel: (model: Option.Option<string>) => Effect.Effect<void, SessionFailed>
     /**
@@ -353,10 +358,11 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
         })
 
       /** The decision for `sessionID` on what is known now and the pool's widths: no usage read. */
-      const judge = (sessionID: string) =>
+      const decide = (sessionID: string, widths: Effect.Effect<Option.Option<PoolWidth>>) =>
         Effect.gen(function* () {
-          return admit({ now: yield* Clock.currentTimeMillis, logins: yield* seats(sessionID), place: config.place, pool: yield* pool.widths })
+          return admit({ now: yield* Clock.currentTimeMillis, logins: yield* seats(sessionID), place: config.place, pool: yield* widths })
         })
+      const judge = (sessionID: string) => decide(sessionID, pool.widths)
 
       /**
        * The worker's session note for a decision: one placed while the pool tracks no agy login here says it runs unpaced,
@@ -395,7 +401,7 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
           yield* noteUntracked(sessionID, decision)
           if (decision._tag === "Admitted") return decision.label
           const now = yield* Clock.currentTimeMillis
-          const until = Math.max(Option.getOrElse(Option.fromUndefinedOr(decision.until), () => now + QUOTA_RECHECK_MS), now + 1_000)
+          const until = holdUntil(decision, now)
           yield* Effect.raceFirst(hooks.hold(decision.reason, until), Deferred.await(waiting))
           return yield* claim(sessionID, hooks)
         })
@@ -688,7 +694,18 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
         )
         if (decision._tag === "Admitted") return Option.none()
         const now = yield* Clock.currentTimeMillis
-        return Option.some({ reason: decision.reason, until: Math.max(Option.getOrElse(Option.fromUndefinedOr(decision.until), () => now + QUOTA_RECHECK_MS), now + 1_000) })
+        return Option.some({ reason: decision.reason, until: holdUntil(decision, now) })
+      })
+
+      /**
+       * What a new start would get now (`admitChild`'s decision, asked and not taken): no worker is recorded, no seat or
+       * slot is taken, no read is begun, and the pool is asked for its widths as a quote (nothing read or recorded there).
+       * With the logins' labels, for the asker to keep them out of what it says.
+       */
+      const quote = Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis
+        const decided = yield* decide("", pool.quoted)
+        return { quote: quoteOf(decided, now), labels: yield* homes.labels.pipe(Effect.orElseSucceed((): ReadonlyArray<string> => [])) }
       })
 
       /** The child was stopped, removed or archived: its kept agy ends, and a start admitted that never ran is withdrawn. */
@@ -703,6 +720,6 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
           }),
         )
 
-      return Workers.of({ turn, admit: admitChild, checkModel, release, owns, answer, lines, accounts, turns: usage.turns })
+      return Workers.of({ turn, admit: admitChild, quote, checkModel, release, owns, answer, lines, accounts, turns: usage.turns })
     }),
   )

@@ -1,5 +1,5 @@
 // @reads all
-// @reads-reason computed read at cmd/orchestrate/server.test.ts: existsSync(join(dir, "log.md"))
+// @reads-reason computed read at cmd/orchestrate/server.test.ts: readFileSync(file) of each module the plugin imports
 // The plugin seam: the composition root on a stand-in host, with every
 // outside system a test layer. It checks what OpenCode sees: the rewritten
 // subagent input, the refusals' words, a latched call's answer and its
@@ -25,14 +25,14 @@ import * as PoolPaceTest from "@dotfiles/opencode-orchestrate/memory/pool-pace"
 import * as SessionsTest from "@dotfiles/opencode-orchestrate/memory/sessions"
 import * as SkillTest from "@dotfiles/opencode-orchestrate/memory/skill"
 import { DRIFT_MARK } from "@dotfiles/opencode-orchestrate/skill-drift"
-import * as FileUnitLogs from "@dotfiles/opencode-orchestrate/filestore/unit-logs"
 import * as OpenCodeLatches from "@dotfiles/opencode-orchestrate/opencode/latches"
 import { type Holds, MARK, NO_HOLDS, type Run } from "@dotfiles/opencode-orchestrate/idle"
 import { NOTHING_HELD } from "@dotfiles/opencode-orchestrate/ledger"
 import * as StepLogTest from "@dotfiles/opencode-orchestrate/memory/step-log"
 import * as FleetTest from "@dotfiles/opencode-orchestrate/memory/fleet"
 import * as MainLineTest from "@dotfiles/opencode-orchestrate/memory/main-line"
-import * as RunFilesTest from "@dotfiles/opencode-orchestrate/memory/run-files"
+import * as RunDocsTest from "@dotfiles/opencode-orchestrate/memory/run-docs"
+import { PLAN, SKILL_SEEN } from "@dotfiles/opencode-orchestrate/run-docs"
 import * as WorkGitTest from "@dotfiles/opencode-orchestrate/memory/work-git"
 import { FLEET_DESCRIPTION, FleetOutcome } from "@dotfiles/opencode-orchestrate/fleet"
 import { RECHECK_MS, verdictLayer, Verdicts } from "@dotfiles/opencode-orchestrate/model"
@@ -43,14 +43,12 @@ import { parseModel, type Pace } from "@dotfiles/opencode-orchestrate/pace"
 import { definitions, ORCHESTRATOR, orchestrator } from "@dotfiles/opencode-orchestrate/role"
 import { KNOWLTON, rest } from "@dotfiles/opencode-orchestrate/sabbath"
 import { type Offered, Remind, RootHolds } from "@dotfiles/opencode-orchestrate/service"
-import Orchestrate, { CODEX_BUDGET, DEFAULT_LEDGER_BINARY, Options, SKILL_DIR, SUBAGENTS, type StepHostSession, stepSessionOf, UNIT_LOG, withTaskFork } from "./server.ts"
+import Orchestrate, { CODEX_BUDGET, DEFAULT_LEDGER_BINARY, Options, SKILL_DIR, SUBAGENTS, type StepHostSession, stepSessionOf, memoryLedgerOn, withTaskFork } from "./server.ts"
 import { hangGuard, stamp } from "../../tests/hang-guard.ts"
 
 /** This test file's folder. */
 const HERE = import.meta.dir
 
-/** No log.ts: the orchestrate skill that writes the units' logs lives in dotfiles, so a move here writes nothing. */
-const LOG_SCRIPT = join(HERE, "no-log-script.ts")
 
 /** Friday 30 October 2026, 19:00 in Knowlton (EDT): after sunset, in the Sabbath. */
 const FRIDAY_EVENING = "2026-10-30T23:00:00Z"
@@ -90,8 +88,8 @@ interface World {
   readonly refuseNudge?: string
   /** The orchestrate skill's history; absent, no version can be read. */
   readonly skill?: SkillTest.MemorySkill
-  /** Each run dir's seen skill version and departures. */
-  readonly records?: SkillTest.MemoryRecords
+  /** The runs' documents on the ledger (each run's seen skill version and plan among them); none by default. */
+  readonly docs?: RunDocsTest.Store
   /** The verified targets the plugin asked to record. */
   readonly fleet?: Array<FleetTest.Asked>
   /** What recording each of them answers; `Off` (nothing said) when not named. */
@@ -140,13 +138,15 @@ const start = (options: Record<string, unknown>, world: World = {}) =>
     const transforms: Array<(editor: unknown) => void> = []
     const toolTransforms: Array<(editor: unknown) => void> = []
     const rpc: Record<string, Record<string, (input: unknown) => Effect.Effect<unknown>>> = {}
-    // The host's event stream, which the test publishes into.
-    const published = yield* Queue.unbounded<{ readonly event: HostEvent; readonly handled: Deferred.Deferred<true> }>()
+    // The host's event stream, which the test publishes into: each subscriber of the event's type hears it, as the
+    // host's subscriptions do, and the publish returns once every one of them handled it.
+    const subscribers: Array<{ readonly types: ReadonlySet<string>; readonly queue: Queue.Queue<{ readonly event: HostEvent; readonly handled: Deferred.Deferred<true> }> }> = []
     const tasks = yield* FiberSet.make()
     const publish = Effect.fnUntraced(function* (event: HostEvent) {
-      const handled = yield* Deferred.make<true>()
-      yield* Queue.offer(published, { event, handled })
-      yield* Deferred.await(handled)
+      const hearing = subscribers.filter((subscriber) => subscriber.types.size === 0 || subscriber.types.has(event.type))
+      const handled = yield* Effect.forEach(hearing, (subscriber) =>
+        Effect.flatMap(Deferred.make<true>(), (each) => Effect.as(Queue.offer(subscriber.queue, { event, handled: each }), each)))
+      yield* Effect.forEach(handled, Deferred.await, { discard: true })
     })
     // Each session's messages as the host's `session.context` answers them, which the test sets.
     const contexts = new Map<string, ReadonlyArray<unknown>>()
@@ -185,10 +185,13 @@ const start = (options: Record<string, unknown>, world: World = {}) =>
       location: { directory: "/work" },
       shell: { hook: register },
       event: {
-        subscribe: () => Stream.fromEffect(Queue.take(published)).pipe(
-          Stream.flatMap(({ event, handled }) => Stream.concat(Stream.succeed(event), Stream.fromEffect(Deferred.succeed(handled, true)).pipe(Stream.drain))),
-          Stream.forever,
-        ),
+        subscribe: (input?: { readonly types?: ReadonlyArray<string> }) => Stream.unwrap(Effect.map(Queue.unbounded<{ readonly event: HostEvent; readonly handled: Deferred.Deferred<true> }>(), (queue) => {
+          subscribers.push({ types: new Set(input?.types ?? []), queue })
+          return Stream.fromEffect(Queue.take(queue)).pipe(
+            Stream.flatMap(({ event, handled }) => Stream.concat(Stream.succeed(event), Stream.fromEffect(Deferred.succeed(handled, true)).pipe(Stream.drain))),
+            Stream.forever,
+          )
+        })),
       },
       tool: {
         hook: register,
@@ -232,23 +235,20 @@ const start = (options: Record<string, unknown>, world: World = {}) =>
         : OpenCodePoolPace.layer(world.poolAsk, () => Effect.succeed({})),
       CodexAdmissionTest.layer(world.codex ?? (() => undefined)),
       OpenCodeLatches.layer(keep, start),
-      FileUnitLogs.layer(LOG_SCRIPT),
       StepLogTest.layer(world.steps ?? {}),
       OpenCodeRuns.layer(() => Effect.succeed({ agents: [], runs: world.runs ?? [], errors: [] })),
       Layer.succeed(RootHolds, { of: (sessionID: string) => Effect.succeed(world.holds?.[sessionID] ?? NO_HOLDS), held: () => Effect.succeed(NOTHING_HELD) }),
       OpenCodeSteer.layer((input) => (world.refuseNudge === undefined ? Effect.sync(() => void nudges.push(input)) : Effect.fail(new Error(world.refuseNudge)))),
       OpenCodeSteer.tellLayer((input) => (world.refuseNudge === undefined ? Effect.sync(() => void notes.push(input)) : Effect.fail(new Error(world.refuseNudge)))),
       SkillTest.skill(world.skill ?? { history: [] }),
-      SkillTest.records(world.records ?? { seen: new Map() }),
       FleetTest.layer(world.fleet ?? [], world.fleetOutcome, world.fleetCovers),
       MainLineTest.layer(() => Option.none()),
-      RunFilesTest.layer(new Map()),
       WorkGitTest.layer(WorkGitTest.world()),
     )
     const nudges: Array<OpenCodeSteer.Synthetic> = []
     const notes: Array<OpenCodeSteer.Synthetic> = []
     const makeWithTasks = withTaskFork((scope) => (task) => task.pipe(Effect.forkIn(scope), Effect.tap((fiber) => FiberSet.add(tasks, fiber))))
-    yield* makeWithTasks((_ctx, _options, start) => externals(start)).effect(host)
+    yield* makeWithTasks((_ctx, _options, start) => externals(start), undefined, undefined, memoryLedgerOn(world.docs ?? RunDocsTest.empty())).effect(host)
 
     // The subagent tool, as the host's editor holds it after the plugin's transform: it records each run.
     const ran: Array<Ran> = []
@@ -362,7 +362,7 @@ describe("over the Sabbath", () => {
         expect(yield* friday.call("subagent", "root", "x")).toEqual({ refused: undefined, input: "x" })
         const denied = friday.logged().map((line) => JSON.parse(line) as Record<string, unknown>)
         expect(denied.map(({ why: _, ...line }) => JSON.stringify(line))).toEqual([
-          '{"kind":"denied","sessionID":"root","callID":"call","tool":"subagent"}',
+          '{"kind":"denied","sessionID":"root","callID":"call","tool":"subagent","agent":"worker"}',
           '{"kind":"denied","sessionID":"child","callID":"call","tool":"shell"}',
           '{"kind":"denied","sessionID":"root","callID":"call","tool":"subagent"}',
         ])
@@ -559,7 +559,7 @@ describe("the pace", () => {
           `orchestrate: the pool's pace holds this agent. all pool accounts are held. It opens about Nov 4, 2026, 10:05:01 AM EST [2026-11-04T15:05:01Z]; no latch could be kept for it (no wakes), so start it again after then. Do not poll.`,
         )
         expect(plugin.logged()).toEqual([
-          '{"kind":"denied","sessionID":"root","callID":"call","tool":"subagent","why":"all pool accounts are held"}',
+          '{"kind":"denied","sessionID":"root","callID":"call","tool":"subagent","why":"all pool accounts are held","agent":"explore"}',
         ])
       }),
     ))
@@ -1519,20 +1519,30 @@ describe("an idle root with units to move or to land", () => {
 })
 
 describe("a root whose run saw an older skill", () => {
-  const DIR = "/repo/tmp/orchestrate/p5"
+  const DIR = "/nonexistent/loop-probe-x/p5"
+  const SEEN = { run: "p5", unit: Option.none<string>(), name: SKILL_SEEN }
+  /** The version the run's `skill-seen` document holds, its newest revision. */
+  const seenIn = (docs: RunDocsTest.Store) => Option.map(Arr.last(docs.docs.get(RunDocsTest.keyOf(SEEN)) ?? []), (revision) => revision.body)
+  /** The run's documents: the version it saw (none: never seen) and its plan, holding `departures`. */
+  const docsOf = (seen: Option.Option<string>, departures: ReadonlyArray<string>) => {
+    const docs = RunDocsTest.empty()
+    if (Option.isSome(seen)) RunDocsTest.seed(docs, SEEN, seen.value, 0)
+    RunDocsTest.seed(docs, { run: "p5", unit: Option.none(), name: PLAN }, ["# Plan", ...departures].join("\n"), 0)
+    return docs
+  }
   const history = (count: number) => Array.from({ length: count }, (_, n) => ({ hash: `${n}`.repeat(40), subject: `feat(orchestrate): change ${n}` }))
-  const world = (seen: string | undefined, departures: ReadonlyArray<string> = []) => ({
+  const world = (seen: Option.Option<string>, departures: ReadonlyArray<string> = []) => ({
     sessions: { root: {}, child: { parentID: "root" } },
     steps: { root: ["lexer"] },
     runs: [{ name: "p5", dir: DIR, units: [{ unit: "lexer", state: "merged abc1234" }] }],
     skill: { history: history(3) },
-    records: { seen: new Map(seen === undefined ? [] : [[DIR, seen]]), departures: { [DIR]: departures } },
+    docs: docsOf(seen, departures),
   })
 
   test("a newer skill: one note with the commit subjects since, newest first, and the run's departures; the run then records the new version", () =>
     scenario(
       Effect.gen(function* () {
-        const state = world("0".repeat(40), ["common.md:12: Departs from Heavy checks fit the machine: benchmarks need the whole box"])
+        const state = world(Option.some("0".repeat(40)), ["Departs from Heavy checks fit the machine: benchmarks need the whole box"])
         const plugin = yield* start({ now: WEDNESDAY }, state)
         yield* plugin.idle("root")
         yield* plugin.complete
@@ -1545,12 +1555,12 @@ describe("a root whose run saw an older skill", () => {
             "- feat(orchestrate): change 2",
             "- feat(orchestrate): change 1",
             "Run p5's departures, to check against these changes:",
-            "- common.md:12: Departs from Heavy checks fit the machine: benchmarks need the whole box",
+            "- plan:2: Departs from Heavy checks fit the machine: benchmarks need the whole box",
             "Reconcile the run's rules file once, as the orchestrate skill's references/run-rules.md says (When the skill changes). This note comes once per skill version.",
           ].join("\n"),
         )
         expect(note?.description).toBe("orchestrate skill changed since p5 saw it: reconcile the run's rules files")
-        expect(state.records.seen.get(DIR)).toBe("2".repeat(40))
+        expect(seenIn(state.docs)).toEqual(Option.some("2".repeat(40)))
         // The idle nudge is its own: the run holds nothing to move, so none came.
         expect(plugin.nudges).toEqual([])
       }),
@@ -1559,7 +1569,7 @@ describe("a root whose run saw an older skill", () => {
   test("the same skill: no note", () =>
     scenario(
       Effect.gen(function* () {
-        const plugin = yield* start({ now: WEDNESDAY }, world("2".repeat(40)))
+        const plugin = yield* start({ now: WEDNESDAY }, world(Option.some("2".repeat(40))))
         yield* plugin.idle("root")
         yield* plugin.complete
         expect(plugin.notes).toEqual([])
@@ -1569,7 +1579,7 @@ describe("a root whose run saw an older skill", () => {
   test("idle twice, or twice at once, on one newer version: one note; the next version brings one more", () =>
     scenario(
       Effect.gen(function* () {
-        const state = world("1".repeat(40))
+        const state = world(Option.some("1".repeat(40)))
         const plugin = yield* start({ now: WEDNESDAY }, state)
         yield* Effect.all([plugin.idle("root"), plugin.idle("root")], { concurrency: "unbounded" })
         yield* plugin.complete
@@ -1589,37 +1599,37 @@ describe("a root whose run saw an older skill", () => {
   test("a run never seen records its version silently; a subagent, a run not its own, an older skill or the Sabbath: no note", () =>
     scenario(
       Effect.gen(function* () {
-        const fresh = world(undefined)
+        const fresh = world(Option.none())
         const first = yield* start({ now: WEDNESDAY }, fresh)
         yield* first.idle("root")
         yield* first.complete
-        expect(fresh.records.seen.get(DIR)).toBe("2".repeat(40))
-        const behind = world("0".repeat(40))
+        expect(seenIn(fresh.docs)).toEqual(Option.some("2".repeat(40)))
+        const behind = world(Option.some("0".repeat(40)))
         const child = yield* start({ now: WEDNESDAY }, behind)
         yield* child.idle("child")
         const stranger = yield* start({ now: WEDNESDAY }, { ...behind, steps: { root: ["audio"] } })
         yield* stranger.idle("root")
         // The checkout moved back: the installed version is older than the one the run saw.
-        const ahead = { ...world("2".repeat(40)), skill: { history: history(3), installed: "1".repeat(40) } }
+        const ahead = { ...world(Option.some("2".repeat(40))), skill: { history: history(3), installed: "1".repeat(40) } }
         const older = yield* start({ now: WEDNESDAY }, ahead)
         yield* older.idle("root")
         const friday = yield* start({ now: FRIDAY_EVENING }, behind)
         yield* friday.idle("root")
         for (const plugin of [child, stranger, older, friday]) yield* plugin.complete
         expect([first.notes, child.notes, stranger.notes, older.notes, friday.notes]).toEqual([[], [], [], [], []])
-        expect(behind.records.seen.get(DIR)).toBe("0".repeat(40))
-        expect(ahead.records.seen.get(DIR)).toBe("2".repeat(40))
+        expect(seenIn(behind.docs)).toEqual(Option.some("0".repeat(40)))
+        expect(seenIn(ahead.docs)).toEqual(Option.some("2".repeat(40)))
       }),
     ))
 
   test("a note the host refuses is not recorded, so the next idle tries again", () =>
     scenario(
       Effect.gen(function* () {
-        const state = world("0".repeat(40))
+        const state = world(Option.some("0".repeat(40)))
         const plugin = yield* start({ now: WEDNESDAY }, { ...state, refuseNudge: "session busy" })
         yield* plugin.idle("root")
         yield* plugin.complete
-        expect(state.records.seen.get(DIR)).toBe("0".repeat(40))
+        expect(seenIn(state.docs)).toEqual(Option.some("0".repeat(40)))
       }),
     ))
 })
@@ -1782,9 +1792,9 @@ describe("a verifier's verdict and a root's compaction, with no machine", () => 
       Effect.gen(function* () {
         const fleet: Array<FleetTest.Asked> = []
         const sessions = steps({
-          ses_v: { agent: "verifier", lastWords: "verifier batch-1 r1: changes /run/batch-1-findings.md", directory: "/checkouts/dotfiles" },
-          ses_w: { agent: "verifier", lastWords: "verifier batch-2 r1: accepted /run/batch-2-findings.md", directory: "/checkouts/dotfiles" },
-          ses_i: { agent: "implementor", lastWords: "verifier batch-3 r1: accepted /run/batch-3-findings.md" },
+          ses_v: { agent: "verifier", lastWords: "verifier batch-1 r1: changes findings-batch-1", directory: "/checkouts/dotfiles" },
+          ses_w: { agent: "verifier", lastWords: "verifier batch-2 r1: accepted findings-batch-2", directory: "/checkouts/dotfiles" },
+          ses_i: { agent: "implementor", lastWords: "verifier batch-3 r1: accepted findings-batch-3" },
         })
         const plugin = yield* start({ now: WEDNESDAY }, { sessions, fleet })
         yield* begin(plugin, verifier("batch-1"), "ses_v")
@@ -1802,7 +1812,7 @@ describe("a verifier's verdict and a root's compaction, with no machine", () => 
     scenario(
       Effect.gen(function* () {
         const fleet: Array<FleetTest.Asked> = []
-        const sessions = steps({ ses_g: { agent: "agy", lastWords: "verifier batch-5 r1: accepted /run/batch-5-findings.md", directory: "/checkouts/dotfiles" } })
+        const sessions = steps({ ses_g: { agent: "agy", lastWords: "verifier batch-5 r1: accepted findings-batch-5", directory: "/checkouts/dotfiles" } })
         // The pool holds the parent's model: a Claude step would latch, an agy worker runs on agy's own quota.
         const retryAt = Date.parse("2026-12-02T18:00:00Z")
         const plugin = yield* start({ now: WEDNESDAY }, { sessions, fleet, model: { providerID: "anthropic", id: "claude-opus" }, pool: { anthropic: { ok: false, measured: true, reason: "over the weekly line", retryAt } } })
@@ -1827,22 +1837,23 @@ describe("a verifier's verdict and a root's compaction, with no machine", () => 
       }),
     ))
 
-  test("M1, M2: Verdicts.publish at land records once per (batch, pushed commit), logs published/refused, reminds root on refusal, and stays silent for other repositories", () => {
+  test("M1, M2: Verdicts.publish at land records once per (batch, pushed commit) from the batch's brief on the ledger, notes published/refused in its run, reminds root on refusal, and stays silent for other repositories", () => {
     const fleet: Array<FleetTest.Asked> = []
-    const logged: Array<{ readonly near: string; readonly line: string }> = []
     const reminded: Array<{ readonly sessionID: string; readonly text: string; readonly description: string }> = []
     const target = { dotfiles: "d".repeat(40), fork: "f".repeat(40), batch: "batch-1" }
     const outcomes = new Map<string, FleetOutcome>([
       ["batch-1", FleetOutcome.Recorded({ target })],
-      ["batch-2", FleetOutcome.Refused({ reason: "the batch file /run/batch-2.md lacks the fork head" })],
+      ["batch-2", FleetOutcome.Refused({ reason: "the batch batch-2's brief lacks the fork head" })],
     ])
     const fleetOutcome = (asked: FleetTest.Asked) => Option.getOrElse(Option.fromNullishOr(outcomes.get(asked.batch)), () => FleetOutcome.Off())
     const fleetCovers = (directory: string) => Option.some(directory.startsWith("/checkouts/dotfiles"))
+    const docs = RunDocsTest.empty()
+    RunDocsTest.seed(docs, { run: "p1", unit: Option.none(), name: "batch-1" }, "Heads:\n- dotfiles d\n", 0)
     const layer = verdictLayer.pipe(
       Layer.provide(
         Layer.mergeAll(
           FleetTest.layer(fleet, fleetOutcome, fleetCovers),
-          SkillTest.records({ seen: new Map(), logged }),
+          RunDocsTest.layer(docs),
           Layer.succeed(Remind, Remind.of({ remind: (sessionID, note) => Effect.sync(() => void reminded.push({ sessionID, ...note })) })),
         ),
       ),
@@ -1850,21 +1861,23 @@ describe("a verifier's verdict and a root's compaction, with no machine", () => 
     return scenario(
       Effect.gen(function* () {
         const verdicts = yield* Verdicts
-        // Dotfiles land: published once (second identical call deduplicated).
-        yield* verdicts.publish({ root: Option.some("root"), batch: "batch-1", report: Option.some("/run/batch-1-findings.md"), checkout: "/checkouts/dotfiles", dotfiles: target.dotfiles })
-        yield* verdicts.publish({ root: Option.some("root"), batch: "batch-1", report: Option.some("/run/batch-1-findings.md"), checkout: "/checkouts/dotfiles", dotfiles: target.dotfiles })
-        expect(fleet).toEqual([{ report: "/run/batch-1-findings.md", batch: "batch-1", dotfiles: target.dotfiles }])
-        expect(logged.some((each) => each.line.includes("fleet: batch-1 accepted; published the verified target"))).toBe(true)
+        const publish = (batch: string, checkout: string, dotfiles: string) =>
+          verdicts.publish({ root: Option.some("root"), batch, run: Option.some("p1"), report: Option.none(), checkout, dotfiles })
+        // Dotfiles land: published once (second identical call deduplicated), from the brief the ledger holds.
+        yield* publish("batch-1", "/checkouts/dotfiles", target.dotfiles)
+        yield* publish("batch-1", "/checkouts/dotfiles", target.dotfiles)
+        expect(fleet).toEqual([{ report: "", batch: "batch-1", dotfiles: target.dotfiles, text: "Heads:\n- dotfiles d\n" }])
+        expect(docs.notes.some((each) => each.run === "p1" && each.line.includes("fleet: batch-1 accepted; published the verified target"))).toBe(true)
         expect(reminded).toEqual([])
-        // Refused land publish: logged and reminded to root.
-        yield* verdicts.publish({ root: Option.some("root"), batch: "batch-2", report: Option.some("/run/batch-2-findings.md"), checkout: "/checkouts/dotfiles", dotfiles: "e".repeat(40) })
-        const said = "fleet: batch-2 accepted, but NOT published: the batch file /run/batch-2.md lacks the fork head. Every host stays on the last published target."
+        // Refused land publish: noted in the run and reminded to root.
+        yield* publish("batch-2", "/checkouts/dotfiles", "e".repeat(40))
+        const said = "fleet: batch-2 accepted, but NOT published: the batch batch-2's brief lacks the fork head. Every host stays on the last published target."
         expect(reminded).toEqual([{ sessionID: "root", text: expect.stringContaining(said), description: FLEET_DESCRIPTION }])
-        expect(logged.flatMap((each) => Arr.filter([each.near], () => each.line.endsWith(said)))).toEqual(["/run/batch-2-findings.md"])
+        expect(docs.notes.filter((each) => each.line.endsWith(said)).map((each) => each.run)).toEqual(["p1"])
         // Another repository's land: not covered, silent.
-        yield* verdicts.publish({ root: Option.some("root"), batch: "batch-288", report: Option.some("/bite/batch-288-findings.md"), checkout: "/workspaces/.work/bite", dotfiles: "a".repeat(40) })
+        yield* publish("batch-288", "/workspaces/.work/bite", "a".repeat(40))
         expect(fleet).toHaveLength(2)
-        expect(logged.filter((each) => each.line.includes("batch-288"))).toEqual([])
+        expect(docs.notes.filter((each) => each.line.includes("batch-288"))).toEqual([])
       }).pipe(Effect.provide(layer)),
     )
   })
@@ -1972,7 +1985,6 @@ describe("the options", () => {
     place: KNOWLTON,
     fullAgent: false,
     codex: { providers: ["openai"], script: CODEX_BUDGET },
-    unitLog: UNIT_LOG,
     skill: SKILL_DIR,
     subagents: SUBAGENTS,
   }
@@ -1994,8 +2006,7 @@ describe("the options", () => {
       place,
       fullAgent: true,
       codex: { providers: ["openai", "sim"], script: CODEX_BUDGET },
-      unitLog: UNIT_LOG,
-      skill: SKILL_DIR,
+        skill: SKILL_DIR,
       subagents: "orchestrator",
     })
     expect(decode({ subagents: "owner" }).subagents).toBe("owner")

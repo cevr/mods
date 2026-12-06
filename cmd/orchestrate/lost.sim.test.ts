@@ -11,12 +11,13 @@ import * as MemoryRifts from "@dotfiles/opencode-work/memory/rifts"
 import { Effect, Fiber, Option } from "effect"
 import * as Plugins from "../../sim/plugins.ts"
 import { simulationRunner } from "../../sim/seed.ts"
-import { boot, HAND_BACK, RUN_DIR, requestHeadFor, WORK } from "./orch-tools-world.ts"
+import { boot, HAND_BACK, putDoc, requestHeadFor, WORK } from "./orch-tools-world.ts"
+import { requestName } from "@dotfiles/opencode-orchestrate/run-docs"
 
 const { seeded } = simulationRunner("cmd/orchestrate/lost.sim.test.ts")
 
 const ORCHESTRATE = "orchestrate"
-const READY = "/nonexistent/loop-probe-x/request.md"
+const READY = requestName(1)
 const HOUR = 3_600_000
 const LANE = "/scratch/.work/work/billing"
 const ORPHAN = "/scratch/.work/work/orphan"
@@ -28,8 +29,7 @@ seeded("LOST1: a ready hand-back not on main is named first past the threshold a
     const laned = yield* run.probe(root, ORCHESTRATE, { action: "lane", unit: "billing", purpose: "Bill each seat once" })
     expect(laned.error).toBe(false)
     const head = requestHeadFor("billing", 1)
-    const request = `${RUN_DIR}/billing/round-1-request.md`
-    run.files.set(request, { text: `Head: ${head}\n`, at: run.world.now() })
+    putDoc(run, "billing", requestName(1), `Head: ${head}\n`)
     run.workGit.heads.set(head, { onMain: OnMain.cases.Absent.make({ missing: [head], own: [head], subject: "bill each seat once" }), at: Option.some(run.world.now()) })
     yield* run.probe(root, "subagent", { agent: "implementor", description: `implementor billing r1 (lane: ${LANE})`, prompt: `${HAND_BACK} implementor billing r1: ready ${READY}`, background: true })
     yield* run.world.until(run.settled, 60_000)
@@ -38,10 +38,10 @@ seeded("LOST1: a ready hand-back not on main is named first past the threshold a
     const fresh = yield* run.probe(root, ORCHESTRATE, { action: "status" })
     expect(fresh.text).not.toContain("not landed")
     // Its request seven hours old: named first as awaiting verify, with its lane and what to do.
-    run.files.set(request, { text: `Head: ${head}\n`, at: run.world.now() - 7 * HOUR })
+    putDoc(run, "billing", requestName(1), `Head: ${head}\n`, run.world.now() - 7 * HOUR)
     const late = yield* run.probe(root, ORCHESTRATE, { action: "status" })
     expect(late.text.split("\n").slice(0, 2)).toEqual(["orchestrate: not landed (1, oldest first):", `- awaiting verify 7 h: billing ${head.slice(0, 9)} ${LANE}`])
-    expect(late.text).toContain("dropped r<N> superseded-by <hash>")
+    expect(late.text).toContain("orchestrate unit-close -run <run> -id <unit> -reason 'superseded by <hash>'")
     // A lane with commits not on main, still two days, no session in it: the lane-first list names it.
     const orphan = { ...MemoryRifts.clean(ORPHAN, "feat/orphan"), head: "0fa0fa0fa" }
     run.memory.rifts.rifts.set(ORPHAN, orphan)
@@ -49,7 +49,7 @@ seeded("LOST1: a ready hand-back not on main is named first past the threshold a
     const lanes = yield* run.probe(root, ORCHESTRATE, { action: "status" })
     expect(lanes.text).toContain(`orchestrate: committed work not on main, nobody on it (1, oldest first):\n- ${ORPHAN} · 2 d · 2 commits · orphan work · no session known`)
     // The unit's log ends it, and a process works in the orphan lane: neither is named.
-    run.logs.set("billing", { state: "dropped", round: 1 })
+    run.closed.add("billing")
     run.workGit.held.add(ORPHAN)
     const after = yield* run.probe(root, ORCHESTRATE, { action: "status" })
     expect(after.text).not.toContain("not landed")

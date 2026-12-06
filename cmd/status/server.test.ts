@@ -77,17 +77,18 @@ describe("the options", () => {
     const decode = Schema.decodeUnknownSync(Options)
     const defaults = {
       ledgerBinary: join(homedir(), ".local/bin/orchestrate"),
-      statusScript: join(homedir(), ".claude/skills/orchestrate/scripts/status.ts"),
     }
     expect(decode({})).toEqual(defaults)
-    expect(decode({ ledgerBinary: undefined, statusScript: undefined })).toEqual(defaults)
-    expect(decode({ ledgerStore: "/x.db", ledgerBinary: "/o", statusScript: "/s.ts" })).toEqual({ ledgerStore: "/x.db", ledgerBinary: "/o", statusScript: "/s.ts" })
+    expect(decode({ ledgerBinary: undefined })).toEqual(defaults)
+    expect(decode({ ledgerStore: "/x.db", ledgerBinary: "/o" })).toEqual({ ledgerStore: "/x.db", ledgerBinary: "/o" })
+    // An option the plugin no longer reads (an old config's) is accepted and ignored.
+    expect(decode({ ledgerBinary: "/o", retiredOption: "/old/script.ts" })).toEqual({ ledgerBinary: "/o" })
   })
 
   test("a malformed option stops the plugin and says which", async () => {
     for (const [options, path] of [
       [{ ledgerStore: 7 }, '["ledgerStore"]'],
-      [{ statusScript: false }, '["statusScript"]'],
+      [{ ledgerBinary: false }, '["ledgerBinary"]'],
     ] as const) {
       const exit = await Effect.runPromise(Effect.exit(Effect.scoped(start(options))).pipe(Effect.provide(BunServices.layer)))
       expect(exit._tag).toBe("Failure")
@@ -193,22 +194,6 @@ const repository = (dir: string) =>
     yield* git(dir, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
   })
 
-/**
- * A stand-in for the orchestrate skill's status script: a table with one row
- * per unit directory, its state from the unit's `state` file. A run holding
- * `broken` fails with a message on stderr.
- */
-const STATUS_SCRIPT = `
-import { existsSync, readdirSync, readFileSync } from "node:fs"
-import { join } from "node:path"
-const dir = process.argv[2]
-if (existsSync(join(dir, "broken"))) { console.error("cannot read " + dir); process.exit(1) }
-console.log("| Unit | State | Round | Since |")
-console.log("| --- | --- | --- | --- |")
-for (const unit of readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort())
-  console.log("| " + unit + " | " + readFileSync(join(dir, unit, "state"), "utf8").trim() + " | 1 | 2026-11-04T15:00Z |")
-`
-
 /** The real binary, when this host has it; the live adapters' tests skip by name without it. */
 const BIN = LEDGER_BINARY
 const real = ledgerKnowsProjects()
@@ -222,9 +207,9 @@ const inProject = (dir: string) => {
 }
 
 /** Writes `writes` to the scratch store in `dir` from the checkout `dir`, as orchestrate's plugin does. */
-const reported = (dir: string, writes: ReadonlyArray<Ledger.LedgerWrite>) =>
+const reported = (storeDir: string, checkoutDir: string, writes: ReadonlyArray<Ledger.LedgerWrite>) =>
   Effect.flatMap(LedgerStore, (store) => Effect.andThen(store.write(writes), store.settled)).pipe(
-    Effect.provide(ProcessLedgerStore.layer({ binary: BIN, store: Option.some(join(dir, "ledger.db")), ...ProcessLedgerStore.DEFAULTS, journal: Option.none<string>() }, dir)),
+    Effect.provide(ProcessLedgerStore.layer({ binary: BIN, store: Option.some(join(storeDir, "ledger.db")), ...ProcessLedgerStore.DEFAULTS, journal: Option.none<string>() }, checkoutDir)),
   )
 
 if (!real) test.skip(`SKIPPED the live adapters: no orchestrate binary at ${BIN}`, () => {})
@@ -234,11 +219,11 @@ describe.skipIf(!real)("the live adapters", () => {
     scenario(
       Effect.gen(function* () {
         const dir = inProject(yield* scratch)
-        const plugin = yield* start({ ...ledgerIn(dir), statusScript: join(dir, "status.ts") }, world(), live, dir)
+        const plugin = yield* start(ledgerIn(dir), world(), live, dir)
         expect(yield* plugin.status).toEqual({ agents: [], runs: [], errors: [] })
         const now = yield* Clock.currentTimeMillis
         const iso = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms))
-        yield* reported(dir, [
+        yield* reported(dir, dir, [
           Ledger.sessionReport("ses_a", now, "call", { parent: "ses_1", agent: "implementor", role: "implementor", unit: "pane", round: 1, started: iso(now) }),
           Ledger.sessionReport("ses_b", now, "call", { parent: "ses_1", agent: "worker", started: iso(now) }),
         ])
@@ -246,7 +231,7 @@ describe.skipIf(!real)("the live adapters", () => {
           { sessionID: "ses_1", callID: "ses_a", agent: "implementor", description: "implementor pane r1", child: "ses_a", status: "running" },
           { sessionID: "ses_1", callID: "ses_b", agent: "worker", child: "ses_b", status: "running" },
         ])
-        yield* reported(dir, [Ledger.sessionReport("ses_a", now + 1000, "handback", { verdict: "ready", ended: iso(now + 1000), outcome: "succeeded" })])
+        yield* reported(dir, dir, [Ledger.sessionReport("ses_a", now + 1000, "handback", { verdict: "ready", ended: iso(now + 1000), outcome: "succeeded" })])
         expect((yield* plugin.status).agents.map((agent) => agent.callID)).toEqual(["ses_b"])
       }),
     ))
@@ -255,70 +240,62 @@ describe.skipIf(!real)("the live adapters", () => {
     scenario(
       Effect.gen(function* () {
         const dir = yield* scratch
-        const plugin = yield* start({ ...ledgerIn(dir, "/nonexistent/loop-probe-x/orchestrate"), statusScript: join(dir, "status.ts") }, world(), live, dir)
+        const plugin = yield* start(ledgerIn(dir, "/nonexistent/loop-probe-x/orchestrate"), world(), live, dir)
         const answer = yield* plugin.status
         expect(answer.agents).toEqual([])
-        expect(answer.errors).toHaveLength(1)
+        expect(answer.runs).toEqual([])
+        expect(answer.errors).toHaveLength(2)
         expect(answer.errors[0]).toStartWith("Agents: the ledger does not answer: no orchestrate binary runs at /nonexistent/loop-probe-x/orchestrate")
+        expect(answer.errors[1]).toStartWith("Runs: the ledger does not answer: no orchestrate binary runs at /nonexistent/loop-probe-x/orchestrate")
       }),
     ))
 
-  test("outside a repository, or with no runs directory, there are no runs", () =>
+  test("outside a repository, or with no runs on the ledger, there are no runs", () =>
     scenario(
       Effect.gen(function* () {
         const dir = yield* scratch
-        const options = { ...ledgerIn(dir), statusScript: join(dir, "status.ts") }
+        const options = ledgerIn(dir)
         expect(yield* (yield* start(options, world(), live, dir)).status).toEqual({ agents: [], runs: [], errors: [] })
         yield* repository(dir)
         expect(yield* (yield* start(options, world(), live, dir)).status).toEqual({ agents: [], runs: [], errors: [] })
       }),
     ))
 
-  test("read each run through the status script, from a worktree too", () =>
+  test("read each run's moving units from the ledger, from a worktree too; a landed unit is left out", () =>
     scenario(
       Effect.gen(function* () {
         const dir = yield* scratch
         const repo = join(dir, "repo")
         mkdirSync(repo)
         yield* repository(repo)
-        const script = join(dir, "status.ts")
-        writeFileSync(script, STATUS_SCRIPT)
-        for (const [run, unit, state] of [
-          ["port", "wake", "implement"],
-          ["port", "closed", "merged abcdef1"],
-          ["fresh", "plan", "plan"],
-        ] as const) {
-          mkdirSync(join(repo, "tmp/orchestrate", run, unit), { recursive: true })
-          writeFileSync(join(repo, "tmp/orchestrate", run, unit, "state"), state)
-        }
-        writeFileSync(join(repo, "tmp/orchestrate/notes.md"), "not a run")
+        yield* git(repo, "remote", "add", "origin", projectRemote("status-law"))
+        ledgerProject(join(dir, "ledger.db"), "status-law", BIN)
+        yield* reported(dir, repo, [
+          Ledger.unitOpen({ repo: "status-law", run: "port", unit: "wake" }, Option.none(), Option.none()),
+          Ledger.unitPlan({ repo: "status-law", run: "port", unit: "wake" }, "implement", 1),
+          Ledger.unitOpen({ repo: "status-law", run: "port", unit: "closed" }, Option.none(), Option.none()),
+          Ledger.unitLanded({ repo: "status-law", run: "port", unit: "closed" }, "abcdef1234567", Option.none()),
+          Ledger.unitOpen({ repo: "status-law", run: "fresh", unit: "alpha" }, Option.none(), Option.none()),
+          Ledger.unitPlan({ repo: "status-law", run: "fresh", unit: "alpha" }, "verify", 2),
+        ])
         const tree = join(dir, "tree")
         yield* git(repo, "worktree", "add", "-q", tree)
-        const options = { ...ledgerIn(dir), statusScript: script }
-        // Each run also carries its directory, checked on its own below.
-        const byName = (runs: Snapshot["runs"]) =>
-          [...runs].sort((left, right) => left.name.localeCompare(right.name)).map(({ dir: _dir, ...run }) => run)
+        const options = ledgerIn(dir)
+        const summary = (runs: Snapshot["runs"]) =>
+          [...runs]
+            .sort((left, right) => left.name.localeCompare(right.name))
+            .map((run) => ({
+              name: run.name,
+              units: run.units.map(({ unit, state, round }) => ({ unit, state, round })),
+            }))
         const expected = [
-          { name: "fresh", units: [{ unit: "plan", state: "plan", round: "1", since: "2026-11-04T15:00Z" }] },
-          {
-            name: "port",
-            units: [
-              { unit: "closed", state: "merged abcdef1", round: "1", since: "2026-11-04T15:00Z" },
-              { unit: "wake", state: "implement", round: "1", since: "2026-11-04T15:00Z" },
-            ],
-          },
+          { name: "fresh", units: [{ unit: "alpha", state: "verify", round: "2" }] },
+          { name: "port", units: [{ unit: "wake", state: "implement", round: "1" }] },
         ]
         const fromRepo = yield* (yield* start(options, world(), live, repo)).status
-        expect(byName(fromRepo.runs)).toEqual(expected)
-        expect(fromRepo.runs.map((run) => run.dir).sort()).toEqual(["fresh", "port"].map((run) => join(repo, "tmp/orchestrate", run)))
+        expect(summary(fromRepo.runs)).toEqual(expected)
         expect(fromRepo.errors).toEqual([])
-        expect(byName((yield* (yield* start(options, world(), live, tree)).status).runs)).toEqual(expected)
-
-        // One run the script fails on is an error of its own; the other run still shows.
-        writeFileSync(join(repo, "tmp/orchestrate/fresh/broken"), "")
-        const broken = yield* (yield* start(options, world(), live, repo)).status
-        expect(byName(broken.runs)).toEqual(expected.filter((run) => run.name === "port"))
-        expect(broken.errors).toEqual([`Runs: ${process.execPath} failed: cannot read ${join(repo, "tmp/orchestrate/fresh")}`])
+        expect(summary((yield* (yield* start(options, world(), live, tree)).status).runs)).toEqual(expected)
       }),
     ))
 })

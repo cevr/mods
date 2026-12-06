@@ -53,6 +53,7 @@ import * as Fanout from "./fanout.ts"
 import { declarationsOf, decodeDeclaration, makeDeclarations, type Declared } from "./declarations.ts"
 import { searcher, type Searcher } from "../summary.ts"
 import { handleOf, listShells, runShell } from "./shell-handle.ts"
+import { HeldReply, liveCall, runtimeOf, settledCall, valueOf, type CallHandle, type CallHandles } from "./call-handle.ts"
 import { listSubagents, runSubagent, subagentHandleOf } from "./subagent-handle.ts"
 
 /** Uncaught errors kept for the next cell; later ones between two cells are dropped. */
@@ -72,8 +73,10 @@ export interface Host {
  * host is told the call is explicit unless it was awaited in the tick it was made (spec W2b).
  */
 export interface Mark {
-  readonly explicit: boolean
+  explicit: boolean
   awaited: boolean
+  /** What the host was told: the call is explicit (its handle asked for), so a later await of it waits on its handle. */
+  told: boolean
   readonly item: Option.Option<Item>
 }
 
@@ -90,23 +93,90 @@ export interface Ledger {
   done: boolean
 }
 
-/** A call's promise, as the cell gets it: awaiting it, or reading it with `then`, marks the call awaited. */
+/** How a call kept past its hold settles: through an await (`outcome`), and its live handle at once (`handle`). */
+interface Held<T> {
+  readonly outcome: () => Promise<T>
+  readonly handle: () => Promise<CallHandle>
+}
+
+/**
+ * A call's promise, as the cell gets it: awaiting it, or reading it with `then`, marks the call awaited. A call the
+ * host may keep running past its hold (`Held`) settles through an await: awaited where it was made, it throws
+ * `StillRunning` with its live handle; sent explicit, a later await waits on the handle. `.handle` is its live
+ * handle at once, and asks the host for no hold; a shell's or a subagent's call is its handle already.
+ */
 class CallPromise<T> extends Promise<T> {
   static override get [Symbol.species]() {
     return Promise
   }
-  mark: Mark = { explicit: false, awaited: true, item: Option.none() }
+  mark: Mark = { explicit: false, awaited: true, told: false, item: Option.none() }
+  held: Option.Option<Held<T>> = Option.none()
+  #heard = false
+  get handle(): Promise<T | CallHandle> {
+    this.mark.explicit = true
+    return Option.match(this.held, { onNone: () => this, onSome: (held) => held.handle() })
+  }
   override then<A = T, B = never>(onFulfilled?: ((value: T) => A | PromiseLike<A>) | null, onRejected?: ((reason: unknown) => B | PromiseLike<B>) | null): Promise<A | B> {
     this.mark.awaited = true
-    return super.then(onFulfilled, onRejected)
+    return Option.match(this.held, {
+      onNone: () => super.then(onFulfilled, onRejected),
+      onSome: (held) => {
+        // Its own settling is heard here, so a failure the cell awaits is never also an unhandled one.
+        if (!this.#heard) super.then((value) => value, () => (this.#heard = true))
+        this.#heard = true
+        return held.outcome().then(onFulfilled, onRejected)
+      },
+    })
   }
 }
 
+/** The cell's promise of a call: it settles as `inner` does, except a running reply (`HeldReply`), which settles it only through an await. */
 const markedOf = <T>(mark: Mark, inner: Promise<T>): CallPromise<T> => {
   const promise = new CallPromise<T>((resolve, reject) => {
-    inner.then(resolve, reject)
+    inner.then(resolve, (error: unknown) => {
+      if (!(error instanceof HeldReply)) reject(error)
+    })
   })
   promise.mark = mark
+  return promise
+}
+
+/** Memoizes `make`: its promise is made once, at the first ask. */
+const once = <A>(make: () => Promise<A>) => {
+  let made = Option.none<Promise<A>>()
+  return () =>
+    Option.getOrElse(made, () => {
+      const promise = make()
+      made = Option.some(promise)
+      return promise
+    })
+}
+
+/**
+ * A call of a tool the host holds to its hold: its promise, whose `.handle` is the live call handle (born settled
+ * when it ended inside the hold), and whose await gives the value, or `StillRunning` past the hold.
+ */
+const heldOf = (mark: Mark, tool: string, inner: Promise<Json>, handles: CallHandles): CallPromise<Json> => {
+  const promise = markedOf(mark, inner)
+  const handle = once(() =>
+    inner.then(
+      (value) => settledCall(tool, { value }, handles),
+      (error: unknown) => {
+        if (error instanceof HeldReply) return liveCall({ id: error.id, tool, state: "running", runtimeMs: runtimeOf(error.value) }, handles)
+        return settledCall(tool, { error: errorText(error) }, handles)
+      },
+    ),
+  )
+  const outcome = once(() =>
+    inner.then((value) => value, (error: unknown) => {
+      if (!(error instanceof HeldReply)) return inner
+      if (!mark.told) return handle().then(valueOf)
+      return handle()
+        .then((live) => live.wait())
+        .then(valueOf)
+    }),
+  )
+  promise.held = Option.some({ outcome, handle })
   return promise
 }
 
@@ -188,15 +258,15 @@ const makeTools = (
   /** The `tools.map` item whose function runs, across its awaits. */
   const mapping = new AsyncLocalStorage<Item>()
   /** A host call no call of the cell's own made (a handle's later `check`): the cell's, awaited where it reads it. */
-  const later = (): Mark => ({ explicit: false, awaited: true, item: Option.fromUndefinedOr(mapping.getStore()) })
+  const later = (): Mark => ({ explicit: false, awaited: true, told: false, item: Option.fromUndefinedOr(mapping.getStore()) })
   const callShell = (input: unknown) => callHost("shell", input, later())
   const callTool = (id: string, input: Json) => callHost(id, input, later())
   /**
    * One call: marked, so the host knows whether the cell asked for its handle and which map item it is for. The
    * mark goes with the first host call the tool's own code makes (a shell handle's start); its later ones are the cell's.
    */
-  const call = (id: string, input: unknown, explicit = false): Promise<unknown> => {
-    const mark: Mark = { explicit, awaited: false, item: Option.fromUndefinedOr(mapping.getStore()) }
+  const call = (id: string, input: unknown, explicit = false): CallPromise<unknown> => {
+    const mark: Mark = { explicit, awaited: false, told: false, item: Option.fromUndefinedOr(mapping.getStore()) }
     let first = Option.some(mark)
     const own = () => {
       const used = Option.getOrElse(first, later)
@@ -205,8 +275,10 @@ const makeTools = (
     }
     if (id === "shell") return markedOf(mark, runShell(input, (value) => callHost("shell", value, own())))
     if (id === "subagent") return markedOf(mark, runSubagent(jsonInput(input), (tool, value) => callHost(tool, value, own())))
-    return markedOf(mark, callHost(id, input, own()))
+    return heldOf(mark, id, callHost(id, input, own()), callHandles)
   }
+  /** `tools.handles.<action>` for a call handle's methods: the cell's own calls, awaited where it reads them. */
+  const callHandles: CallHandles = (action, input) => callHost(`handles.${action}`, input, later())
   const shellNamespace: Record<string, unknown> = {
     handle: (id: unknown) => handleOf(id, callShell),
     list: () => listShells(callShell),
@@ -273,7 +345,7 @@ const makeTools = (
         return startNode(join(path, key))
       },
       apply: (_target, _this, args: unknown[]) => {
-        if (ids().includes(path)) return call(path, args[0], true)
+        if (ids().includes(path)) return call(path, args[0], true).handle
         throw startFailure(path)
       },
     })
@@ -869,7 +941,7 @@ export const runWorker = async (transport: Transport, workingDirectory: string, 
       const [call, entry] = queued.shift()!
       pending.set(call, entry)
       transport
-        .send({ type: "call", call, name: entry.name, input: entry.input, explicit: entry.mark.explicit || !entry.mark.awaited })
+        .send({ type: "call", call, name: entry.name, input: entry.input, explicit: (entry.mark.told = entry.mark.explicit || !entry.mark.awaited) })
         .catch((cause: unknown) => {
           pending.delete(call)
           entry.reject(cause instanceof Error ? cause : new Error(String(cause)))
@@ -965,7 +1037,8 @@ export const runWorker = async (transport: Transport, workingDirectory: string, 
       const entry = pending.get(request.call)
       if (!entry) continue
       pending.delete(request.call)
-      if (request.ok) entry.resolve(request.value)
+      if (request.ok && Predicate.isString(request.running)) entry.reject(new HeldReply(request.running, request.value))
+      else if (request.ok) entry.resolve(request.value)
       else entry.reject(new Error(request.message))
       if (queued.length > 0) flush()
       continue

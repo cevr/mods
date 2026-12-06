@@ -1,53 +1,40 @@
 // @reads all
 // @reads-reason subprocess reads at mods/pool/antigravity/live.ts: spawn(["/usr/bin/security", "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"], {
 // The world's doubles of what a plugin keeps outside OpenCode keep the same
-// laws as the adapters OpenCode runs: the status script's runs in the world's
-// shell (`runTables`) the RunTables laws the process adapter keeps on disk
-// (mods/status/process/run-tables.test.ts), and the step log read back from
+// laws as the adapters OpenCode runs: the runs in the world's ledger
+// (`runTables`) the RunTables laws the ledger adapter keeps on the binary
+// (mods/status/ledger/run-tables.test.ts), and the step log read back from
 // the call log's lines through the world's ledger (`teedCallLog`, over a memory
 // ledger) the StepLog laws the ledger's step log keeps (mods/orchestrate/ledger/step-log.test.ts).
 import { stepLogLaws } from "@dotfiles/opencode-orchestrate/laws"
 import { runTablesLaws } from "@dotfiles/opencode-status/laws"
-import type { RunTable } from "@dotfiles/opencode-status/run-table"
-import { Array as Arr, Effect, Layer, Option } from "effect"
+import * as MemoryRunLedger from "@dotfiles/opencode-status/memory/ledger-calls"
+import { DateTime, Effect, Layer, Option } from "effect"
 import type { CallLine } from "@dotfiles/opencode-orchestrate/call-line"
 import * as LedgerStepLog from "@dotfiles/opencode-orchestrate/ledger/step-log"
 import * as MemoryLedgerStore from "@dotfiles/opencode-orchestrate/memory/ledger-store"
 import { CallLog, LedgerPlace } from "@dotfiles/opencode-orchestrate/service"
 import { runTables, teedCallLog } from "./plugins.ts"
-import * as World from "./world.ts"
 
-const SCRIPT = "/skills/orchestrate/scripts/status.ts"
 const REPOSITORY = "/repo"
 
-/** A world whose shell holds `runs` under the repository, read by the status script; `spoil` makes the script fail on one run. */
-runTablesLaws("the world's status script's RunTables", (runs: ReadonlyArray<RunTable>) =>
-  Effect.sync(() => {
-    const spoiled = new Set<string>()
-    const root = `${REPOSITORY}/tmp/orchestrate`
-    const processes = (command: string): World.Process => {
-      if (command === `ls -1 ${root}` && runs.length > 0) return { exitCode: 0, stdout: runs.map((run) => `${run.name}\n`).join(""), ms: 1 }
-      if (command.startsWith("ls -1 ")) return { exitCode: 2, stdout: "", ms: 1 }
-      return Option.match(
-        Arr.findFirst(runs, (each) => command === `bun ${SCRIPT} ${root}/${each.name}`),
-        {
-          onNone: () => World.PROCESSES(command),
-          onSome: (run): World.Process => {
-            if (spoiled.has(run.name)) return { exitCode: 1, stdout: `cannot read ${root}/${run.name}\n`, ms: 1 }
-            return { exitCode: 0, stdout: run.table, ms: 1 }
-          },
-        },
-      )
-    }
-    const world = World.make({ seed: 1, script: () => World.say(""), processes })
+/** The world's ledger holding `runs` as rows of the repository's project, each unit in its phase and round, moved now. */
+runTablesLaws("the world's ledger's RunTables", (runs) =>
+  Effect.gen(function* () {
+    const at = yield* DateTime.now
+    const ledger = MemoryRunLedger.empty()
+    ledger.projects.set(REPOSITORY, "world")
+    for (const run of runs) for (const unit of run.units) ledger.units.push(MemoryRunLedger.planned({ repo: "world", run: run.name, id: unit.unit }, unit.phase, unit.round, at))
     return {
-      layer: runTables(world, SCRIPT),
+      layer: runTables(ledger),
       repository: REPOSITORY,
       outside: "/outside",
-      spoil: (name: string) =>
-        Effect.sync(() => {
-          spoiled.add(name)
-        }),
+      // One store holds every run: it spoils whole, naming itself.
+      spoil: Effect.sync(() => {
+        ledger.unreadable = Option.some("the world's ledger store is not a database")
+        return "the world's ledger store"
+      }),
+      spoilRun: Option.none(),
     }
   }),
 )

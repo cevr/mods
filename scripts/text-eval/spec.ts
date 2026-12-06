@@ -58,6 +58,11 @@ export const Record = Schema.Struct({
   /** The scratch places the model saw, for the audit's path search and the blinding's scrub. */
   work: Schema.String,
   home: Schema.String,
+  /** The run's out folder and the folder of every replicate's scratch root: a path under either outside `work` and `home` is another replicate's or the runner's. */
+  out: Schema.String,
+  scratch: Schema.String,
+  /** The input's repository, as written: the audit's network search names it. */
+  repository: Schema.String,
   /** The files the condition put there: its tree, and `~/` and the path of each home file. */
   files: Schema.Array(Schema.String),
   /** The files the condition's commit changes against the base: the text under test. */
@@ -99,6 +104,8 @@ export const Audit = Schema.Struct({
   void: Schema.Boolean,
   /** The files from outside the condition the replicate saw. */
   leaks: Schema.Array(Schema.String),
+  /** The tool calls that reached past the replicate's checkout: the run's out folder outside it, a permission change there, or either repository from outside. */
+  reasons: Schema.Array(Schema.String),
   files: Schema.Array(Seen),
 })
 export type Audit = typeof Audit.Type

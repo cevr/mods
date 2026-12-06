@@ -17,7 +17,7 @@
 // the units the root started steps of, so the root is never left without a
 // note (`unreadTables`).
 import { Array as Arr, DateTime, Option, Order, Schema } from "effect"
-import type { HandBack } from "./unit-log.ts"
+import type { HandBack } from "./unit-moves.ts"
 
 // ── The root's calls, from the host's ledger (ledger/step-log.ts) ──
 
@@ -187,6 +187,6 @@ export const unreadTables = (error: string, started: ReadonlyArray<string>): str
   return [
     `orchestrate: the run tables could not be read: ${error}.`,
     `The units you started steps of: ${newest.join(", ")}${earlierOf(started.length - newest.length)}.`,
-    "Read each one's log.md and newest request or findings in its unit dir before you act.",
+    "Read each one's newest request or findings on the ledger (`orchestrate doc-get`) before you act.",
   ].join("\n")
 }

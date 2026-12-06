@@ -12,7 +12,7 @@ import { ChildProcessSpawner } from "effect/process"
 import { FetchHttpClient } from "effect/http"
 import { OPTION_FIELDS } from "@dotfiles/opencode-pool/provider/catalog"
 import { USAGE_RETAIN_MS } from "@dotfiles/opencode-pool/provider/domain"
-import { ACP_AGENT, Accounts as AcpAgentAccounts, Lines as AcpAgentLines, Turns as AcpAgentTurns } from "@dotfiles/opencode-acp-agent/rpc"
+import { ACP_AGENT, Accounts as AcpAgentAccounts, AdmissionAnswer as AcpAgentAdmission, Lines as AcpAgentLines, Turns as AcpAgentTurns } from "@dotfiles/opencode-acp-agent/rpc"
 import * as FilesystemLogins from "@dotfiles/opencode-acp-agent/filesystem/logins"
 import * as ProcessCli from "@dotfiles/opencode-acp-agent/process/cli"
 import { AgyCli, LoginHomes, type UsageRead } from "@dotfiles/opencode-acp-agent/service"
@@ -116,6 +116,7 @@ export const loginsView = (kept: AgyLogins.Readings, source: SpendSource = { tur
   return {
     labels: kept.labels,
     seen: Effect.andThen(kept.kick, kept.seen),
+    known: kept.seen,
     spends,
     start: Effect.flatMap(Clock.currentTimeMillis, (now) => Effect.map(spends(now - USAGE_RETAIN_MS), AgySpends.startTokens)),
   }
@@ -159,6 +160,7 @@ const decodeAgyRpc = Schema.decodeUnknownOption(AgyWiring.RpcInput)
 const decodeAgyLines = Schema.decodeUnknownOption(AcpAgentLines)
 const decodeAgyAccounts = Schema.decodeUnknownOption(AcpAgentAccounts)
 const decodeAgyTurns = Schema.decodeUnknownOption(AcpAgentTurns)
+const decodeAgyAdmission = Schema.decodeUnknownOption(AcpAgentAdmission)
 const decodeOption = Schema.decodeUnknownSync(OPTION_FIELDS.antigravity)
 /** A route no login on this host tracks, as the status's `untrackedRoutes` says it. */
 const NOT_TRACKED: typeof NoPoolLogin.Type = "not-tracked-no-pool-login"
@@ -190,11 +192,18 @@ const start = <R,>({ plugin: ctx, option, fleet, root }: Start<AntigravityRoot<R
       Effect.map((answer) => Option.match(Option.flatMap(answer, decodeAgyTurns), { onNone: (): ReadonlyArray<AgySpends.AgyTurn> => [], onSome: (said) => said.turns })),
       Effect.catchCause(() => Effect.succeed<ReadonlyArray<AgySpends.AgyTurn>>([])),
     )
+    // What a new agy start would get now, as the acp-agent plugin's own start decides it (asked and not taken), read at
+    // most for 500 ms; none when that plugin is off or older (pool_available then says agy is unknown).
+    const agyAdmission = Effect.suspend(() => ctx.rpc(ACP_AGENT).admission({})).pipe(
+      Effect.timeoutOption("500 millis"),
+      Effect.map((answer) => Option.flatMap(answer, decodeAgyAdmission)),
+      Effect.catchCause(() => Effect.succeed(Option.none())),
+    )
     const agyFleet: AgySource.FleetContext = fleet
     const available = yield* AgyWiring.availability(
       root(Option.getOrElse(Option.fromUndefinedOr(decodeOption(option)), (): AgyLive.PoolOption => ({})), agyFleet).pipe(Effect.provideService(AgentTurns, AgentTurns.of({ turns: agyTurns }))),
     )
-    const agy = AgyWiring.wire(available, agyWorkers)
+    const agy = AgyWiring.wire(available, agyWorkers, agyAdmission)
     // No agy login on this host while logins are read here: Antigravity is not tracked, told as every paced pool with no login is.
     const untracked = Match.valueTags(available, {
       Present: ({ source }) => Option.getOrElse(Option.fromUndefinedOr(source.untracked), () => Effect.succeed(false)).pipe(Effect.catchCause(() => Effect.succeed(false))),
@@ -210,6 +219,7 @@ const start = <R,>({ plugin: ctx, option, fleet, root }: Start<AntigravityRoot<R
       report,
       // A status names Antigravity's quota too, as last read.
       pushText: agy.pushText,
+      available: agy.available,
       tools: { [AgyWiring.TOOL_NAME]: agy.tool },
       // The agy logins, in the same rows as the pools' accounts; with none on this host, the status's `untrackedRoutes` fact.
       status: Effect.map(Effect.all([agyAccounts, untracked]), ([accounts, none]) =>

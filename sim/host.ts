@@ -691,6 +691,9 @@ const MessageString = Schema.Struct({ content: Schema.String })
 /** A request message as a hook adds it: its content a string, or parts of which the text ones are read. */
 const AddedMessage = Schema.Union([MessageString, MessageParts])
 
+/** A compaction hook's own summary (the plugin API's `SessionCompaction.result`), which skips the model request. */
+const HookSummary = Schema.Struct({ result: Schema.Struct({ summary: Schema.String }) })
+
 /** An added message's text: its string content, or its text parts. */
 const addedText = (message: typeof AddedMessage.Type): ReadonlyArray<string> => {
   if (Predicate.isString(message.content)) return [message.content]
@@ -1210,6 +1213,11 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
       const words = [...added, extra].filter((part) => part !== "").join("\n")
       const event = { ...scope, kind, baseURL: options.provider?.baseURL ?? BASE_URL, headers: {} }
       yield* runRequestHooks("model.request", session, event, { requestKind: kind })
+      // A compaction hook that supplied the summary itself (`result.summary`): the fork builds the request (its
+      // `model.request` hook runs) and then takes that summary with no model call (core session/compaction.ts `deliver`
+      // → `fromHook`), so nothing is recorded as asked and the script is not called; `LAW.compactionResult` holds this.
+      const supplied = Option.filter(Option.map(Schema.decodeUnknownOption(HookSummary)(prompted), (hooked) => hooked.result.summary), () => kind === "compaction")
+      if (Option.isSome(supplied)) return { outcome: Result.succeed<Reply>({ items: [{ type: "textDelta", text: supplied.value }], usage: { input: 0, read: 0, write: 0 } }), startedAt: runtime.now() }
       const startedAt = runtime.now()
       const text = [...contextOf(session).map(renderOf), words].filter((part) => part !== "").join("\n")
       record("request", { sessionID: session.id, requestKind: kind })
@@ -1282,8 +1290,9 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
         const recheck = Option.fromUndefinedOr(failure.heldUntil)
         if (Option.isSome(recheck)) {
           const at = Math.max(runtime.now() + 1_000, recheck.value)
-          // A Step's hold: only a primary has one.
-          yield* publish({ type: "session.retry.scheduled", data: { sessionID: session.id, attempt: retries + 2, at } })
+          // A Step's hold: only a primary has one. The fork shows it as a deferred route with the holder's reason
+          // (runner/llm.ts `awaitHold`: `error: { type: "route.deferred", message: hold.reason }`).
+          yield* publish({ type: "session.retry.scheduled", data: { sessionID: session.id, attempt: retries + 2, at, error: { type: "route.deferred", message: failure.message } } })
           yield* Effect.sleep(at - runtime.now())
           continue
         }

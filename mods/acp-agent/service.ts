@@ -186,6 +186,8 @@ export class PoolQuota extends Context.Service<
   PoolQuota,
   {
     readonly widths: Effect.Effect<Option.Option<PoolWidth>>
+    /** `widths` asked as a quote: what the pool's gate would answer now, with no login read begun and nothing recorded. */
+    readonly quoted: Effect.Effect<Option.Option<PoolWidth>>
     readonly record: (text: string) => Effect.Effect<void>
     readonly started: (sessionID: string) => Effect.Effect<void>
     readonly ended: (sessionID: string) => Effect.Effect<void>

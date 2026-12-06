@@ -166,13 +166,14 @@ const fromRegistry = (tools: ReadonlyMap<string, RegistryTool>, withheld: Readon
   withheld,
   cut: journal.cut,
   settled: journal.settled,
+  kept: journal.kept,
   call: (id, input, how) => {
     const tool = tools.get(id)
     if (tool === undefined) return Effect.fail(new CallFailed({ message: notATool(id, tools.keys(), reasonFor(withheld, id)) }))
     return asCallFailed(
       decodeInput(tool, input).pipe(
         Effect.tap(() => followed(follow, id, input, Option.fromUndefinedOr(how))),
-        Effect.flatMap((decoded) => journal.around(id, decoded, tool.execute(decoded, reportOf(Option.fromUndefinedOr(how))))),
+        Effect.flatMap((decoded) => journal.around(id, decoded, tool.execute(decoded, reportOf(Option.fromUndefinedOr(how))), how?.handle)),
         Effect.flatMap((result) => registryValue(tool, result)),
       ),
     )
@@ -190,10 +191,11 @@ const fromRuntime = (runtime: Runtime, all: ReadonlyArray<Registered & { readonl
     withheld,
     cut: journal.cut,
     settled: journal.settled,
+    kept: journal.kept,
     call: (id, input, how) => {
       if (!names.has(id)) return Effect.fail(new CallFailed({ message: notATool(id, names, reasonFor(withheld, id)) }))
       return asCallFailed(
-        followed(follow, id, input, Option.fromUndefinedOr(how)).pipe(Effect.andThen(journal.around(id, input, runtime.call(id, input))), Effect.flatMap(cellValue)),
+        followed(follow, id, input, Option.fromUndefinedOr(how)).pipe(Effect.andThen(journal.around(id, input, runtime.call(id, input), how?.handle)), Effect.flatMap(cellValue)),
       )
     },
   }

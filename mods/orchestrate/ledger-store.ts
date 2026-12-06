@@ -104,9 +104,26 @@ const keyText = (key: { readonly repo: string; readonly run: string; readonly un
 export const unitOpen = (key: { readonly repo: string; readonly run: string; readonly unit: string }, lane: Option.Option<string>, branch: Option.Option<string>): LedgerWrite =>
   LedgerWrite.cases.UnitOpen.make({ commandId: `open:${keyText(key)}`, ...key, title: key.unit, lane, branch, requires: [VERIFY] })
 
-/** A unit's phase and round, with its acceptance law when its spec states one. */
-export const unitPlan = (key: { readonly repo: string; readonly run: string; readonly unit: string }, phase: Phase, round: number, law: Option.Option<string> = Option.none()): LedgerWrite =>
-  LedgerWrite.cases.UnitPlan.make({ commandId: `plan:${keyText(key)}:${phase}:${round}`, ...key, phase: Option.some(phase), round: Option.some(round), law })
+/**
+ * A unit's phase and round, with its acceptance law when its spec states one. `step` is how many plans the unit had
+ * recorded when the move was decided (unit-moves.ts `planWrites`): it makes a move back into a phase and round the unit
+ * already had a command of its own. Without one the id is the form every plan had before steps: phase and round alone.
+ */
+export const unitPlan = (key: { readonly repo: string; readonly run: string; readonly unit: string }, phase: Phase, round: number, law: Option.Option<string> = Option.none(), step: Option.Option<number> = Option.none()): LedgerWrite =>
+  LedgerWrite.cases.UnitPlan.make({
+    commandId: `plan:${keyText(key)}:${phase}:${round}${Option.match(step, { onNone: () => "", onSome: (n) => `:${n}` })}`,
+    ...key,
+    phase: Option.some(phase),
+    round: Option.some(round),
+    law,
+  })
+
+/** One plan a unit has recorded, in the order the ledger accepted them: its command, and the phase and round it set. */
+export interface PlanStep {
+  readonly commandId: string
+  readonly phase: Option.Option<Phase>
+  readonly round: Option.Option<number>
+}
 
 /** A verifier's verdict on a unit at a head, as a verify receipt (its id the command's): exit 0 when accepted. */
 export const verifyReceipt = (key: { readonly repo: string; readonly run: string; readonly unit: string }, input: { readonly batch: string; readonly round: number; readonly head: string; readonly verdict: string }): LedgerWrite => {
@@ -433,6 +450,20 @@ export const sessionRowsOf = (answer: QueryAnswer): ReadonlyArray<SessionRow> =>
       })),
     ),
   )
+
+/**
+ * The query that reads a unit's recorded plans, in the order the ledger accepted them: every plan command of the unit,
+ * whatever form its id has (the steps' and the one before them), read from the command's payload.
+ */
+export const plansSql = (key: { readonly repo: string; readonly run: string; readonly unit: string }): string =>
+  `SELECT command_id, json_extract(payload_json, '$.phase.value._tag'), json_extract(payload_json, '$.round.value') FROM commands WHERE json_extract(payload_json, '$._tag') = 'PlanUnit' AND json_extract(payload_json, '$.unit.repo') = ${quoted(key.repo)} AND json_extract(payload_json, '$.unit.run') = ${quoted(key.run)} AND json_extract(payload_json, '$.unit.id') = ${quoted(key.unit)} ORDER BY rowid`
+
+/** The binary's phase tag (`PhaseImplement`) as a phase. */
+const phaseOfTag = (tag: string): Option.Option<Phase> => Option.fromUndefinedOr(PHASES.find((phase) => `Phase${phase.charAt(0).toUpperCase()}${phase.slice(1)}` === tag))
+
+/** The plans of a `plansSql` answer. */
+export const planStepsOf = (answer: QueryAnswer): ReadonlyArray<PlanStep> =>
+  answer.rows.flatMap((row) => Option.toArray(Option.map(textAt(row, 0), (commandId) => ({ commandId, phase: Option.flatMap(textAt(row, 1), phaseOfTag), round: numberAt(row, 2) }))))
 
 /** The unit rows of a `unitsSql` answer. */
 export const unitRowsOf = (answer: QueryAnswer): ReadonlyArray<UnitRow> =>

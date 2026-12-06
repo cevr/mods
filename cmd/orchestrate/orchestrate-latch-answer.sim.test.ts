@@ -95,10 +95,11 @@ const handleWorkers = Layer.sync(Workers, () => {
     start: (session) => Effect.sync(() => void alive.add(session)),
     evaluate: (_session, { source, call }) =>
       Effect.scoped(Effect.gen(function* () {
-        // The worker's handle code calls its tools as promises, as in the worker process.
+        // The worker's handle code calls its tools as promises, as in the worker process: each awaited where the code
+        // reads it, so none is sent explicit (program.ts `later`), and each is held as any call of the cell is.
         const promised = yield* FiberSet.makeRuntimePromise<never, Json, CallFailed>()
         const bridge = (name: string, input: Json) =>
-          promised(call(name, input, { explicit: true, remainingMs: Number.POSITIVE_INFINITY }).pipe(Effect.map(valueOf)))
+          promised(call(name, input, { explicit: false, remainingMs: Number.POSITIVE_INFINITY }).pipe(Effect.map(valueOf)))
         const asked = decodeSource(source)
         const handle = yield* Effect.promise(() => {
           if ("read" in asked) return subagentHandleOf(asked.read, bridge)

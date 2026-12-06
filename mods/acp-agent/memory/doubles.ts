@@ -146,6 +146,7 @@ export const around = (seen: Seen) => {
     PoolQuota,
     PoolQuota.of({
       widths: Ref.get(seen.widths),
+      quoted: Ref.get(seen.widths),
       record: (text) => Ref.update(seen.pool, (all) => [...all, `record ${text}`]),
       started: (sessionID) => Ref.update(seen.pool, (all) => [...all, `started ${sessionID}`]),
       ended: (sessionID) => Ref.update(seen.pool, (all) => [...all, `ended ${sessionID}`]),

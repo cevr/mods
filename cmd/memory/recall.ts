@@ -274,11 +274,18 @@ export const register = (ctx: Plugin.Context, idOf: IdOf, host: string, removed:
     editor.add(readTool(ctx, idOf, host, read.value, removed))
   })
 
-/** After each compaction, a session offered sessions_read is told its earlier turns are one call away. */
+/**
+ * How a derived checkpoint begins (mods/orchestrate/checkpoint.ts, its cursor line): one already says that
+ * sessions_read() with no arguments reads the turns before it, so its session is not told again.
+ */
+export const DERIVED_CHECKPOINT = "Checkpoint of "
+
+/** After each compaction, a session offered sessions_read is told its earlier turns are one call away, unless its checkpoint is derived and says so. */
 export const tellCompacted = (ctx: Plugin.Context, idOf: IdOf) =>
   ctx.event.subscribe({ types: ["session.compaction.ended"] }).pipe(
     Stream.runForEach((event) =>
       Effect.gen(function* () {
+        if (event.data.text.startsWith(DERIVED_CHECKPOINT)) return
         const tools = yield* ctx.tool.list()
         if (!tools.some((tool) => tool.name === Recall.SESSIONS_READ)) return
         const sessionID = sessionIdOf(idOf)(event.data.sessionID)

@@ -15,7 +15,8 @@ import { Array as Arr, Boolean as Bool, Clock, Effect, FileSystem, Match, Option
 import { batchUnitsOf, headMatches, laneNote, lanePathOf } from "../../mods/orchestrate/tools.ts"
 import { numberAt } from "../../mods/orchestrate/ledger-store.ts"
 import { decodeDockUnits, DOCK, type DockUnits, landsOf, recordOf, unavailableOf } from "../../decider/dock-record.ts"
-import { ledgerQuery, ledgerSessions, ledgerStoreIn, ledgerUnits } from "../../tests/ledger.ts"
+import { LEDGER_BINARY, ledgerQuery, ledgerSessions, ledgerStoreIn, ledgerUnits } from "../../tests/ledger.ts"
+import { batchFindingsName, requestName, SPEC } from "../../mods/orchestrate/run-docs.ts"
 import { shownUnits, textOf, unitColumns, unitLine, unitsOf } from "../../mods/prime/units.ts"
 import { read, type Reads, type SessionInfo } from "../../mods/subagents/opencode/view.ts"
 import { subagents } from "../../mods/subagents/subagent-row.ts"
@@ -31,7 +32,7 @@ const COVERS = ["mods/orchestrate/", "cmd/orchestrate/", "mods/prime/units.ts", 
 const WIDTH = 140
 /** The messages a TUI opened now holds of a session: the newest page the host's client reads on open (its messagePageLimit). */
 const REOPENED_PAGE = 20
-/** The owner's orchestrate skill, linked into the scratch home before the server starts (`skills`): its scripts write and read the units' logs. */
+/** The owner's orchestrate skill, linked into the scratch home before the server starts (`skills`): the roles' prompts name it. */
 const ORCHESTRATE_SKILL = "orchestrate"
 
 /** A session as the server lists it, narrowed to what the dock's family read takes (view.ts `SessionInfo`). */
@@ -63,11 +64,10 @@ const either = <A>(chosen: boolean, yes: A, no: A): A => {
 }
 
 
-/** One run of the machine: the server, its root session, the run's dir and the origin. */
+/** One run of the machine: the server, its root session and the origin. */
 interface Machine {
   readonly server: Server
   readonly root: string
-  readonly run: string
   readonly origin: string
   readonly dir: string
   readonly evidence: string
@@ -80,7 +80,7 @@ interface Machine {
 }
 
 /** The project's origin: a bare clone of it made once per server, its main the project's. */
-const machineOf = (name: string) =>
+const machineOf = () =>
   Effect.gen(function* () {
     const scratch = yield* Scratch
     const server = yield* scratch.server
@@ -89,16 +89,14 @@ const machineOf = (name: string) =>
     // The ledger's project `project` is registered on the scratch store for this origin, as the owner registers one: the
     // binary resolves the checkout (and every work lane of it) to it from its origin; the plugin never names it.
     const origin = yield* projectOrigin(server)
-    // The orchestrate skill's scripts (log.ts writes a unit's moves, status.ts reads them) are in the scratch home from
-    // before the server's start (`skills`), which scans them: it lists the skill from its start, so no agent's step is
+    // The orchestrate skill is in the scratch home from before the server's start (`skills`), which scans it: it lists the skill from its start, so no agent's step is
     // told of it only by a "New skills are available" notice, which the scripted model would take for its prompt.
     const asked = yield* Clock.currentTimeMillis
     const known = yield* until(server.get("/api/skill"), (text) => text.includes(`"${ORCHESTRATE_SKILL}"`), 60_000)
     const listed = `the server listed the ${ORCHESTRATE_SKILL} skill after ${(yield* Clock.currentTimeMillis) - asked} ms`
     if (!known.held) return yield* new ScenarioFailed({ step: "skill", reason: `the server never listed the ${ORCHESTRATE_SKILL} skill: ${known.value.slice(0, 400)}` })
-    const run = `${server.project}/tmp/orchestrate/${name}`
     const root = yield* session(server)
-    return { server, root, run, origin, dir: scratch.dir, evidence: scratch.evidence, git, marks: { n: 0 }, timings: [listed], gate: yield* gate } satisfies Machine
+    return { server, root, origin, dir: scratch.dir, evidence: scratch.evidence, git, marks: { n: 0 }, timings: [listed], gate: yield* gate } satisfies Machine
   })
 
 /** A call of the root's tool from a kernel cell: its answer, or `ERR <message>`. */
@@ -119,23 +117,56 @@ const holdChecks = (m: Machine, command: string) =>
 /** Origin's main, as the bare origin holds it. */
 const originMain = (m: Machine) => m.git(m.origin, ["rev-parse", "refs/heads/main"])
 
-/** A unit's log.md, as the plugin writes it. */
+/** A unit's last move as the host's ledger holds it (`→ <phase> r<round>`, a stuck phase `blocked`); empty when it holds no move of it. */
 const logOf = (m: Machine, unit: string) =>
+  Effect.sync(() =>
+    ledgerUnits(m.server.ledgerDir, REPO)
+      .filter((row) => row.id === unit && row.phase !== "new")
+      .map((row) => `→ ${either(row.phase === "stuck", "blocked", row.phase)} r${row.round}`)
+      .join("\n"),
+  )
+
+/** The run the host's ledger holds `unit` in (the one its lane opened it in); none when the ledger holds no such unit, as with no binary. */
+const runOf = (m: Machine, unit: string) =>
+  Effect.sync(() => Arr.findFirst(ledgerUnits(m.server.ledgerDir, REPO), (row) => row.id === unit).pipe(Option.map((row) => row.run)))
+
+/** A unit's document put in the run the ledger holds it in, as its role puts it; nothing when the ledger holds no run of it. */
+const unitDocPut = (m: Machine, unit: string, name: string, body: string) =>
+  Effect.flatMap(runOf(m, unit), (run) => Effect.forEach(Option.toArray(run), (each) => docPut(m, each, Option.some(unit), name, body), { discard: true }))
+
+/** A run's document `name` (a unit's when `unit` is some) put on the scratch ledger, as a role puts it: the body from a file. */
+const docPut = (m: Machine, run: string, unit: Option.Option<string>, name: string, body: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
-    return yield* fs.readFileString(`${m.run}/${unit}/log.md`).pipe(Effect.orElseSucceed(() => ""))
+    m.marks.n += 1
+    const file = `${m.dir}/doc-${m.marks.n}.md`
+    yield* fs.writeFileString(file, body).pipe(Effect.orDie)
+    const args = ["--store", ledgerStoreIn(m.server.ledgerDir), "doc-put", "-actor", "scenario", "-command-id", `scenario-doc-${m.marks.n}`, "-repo", REPO, "-run", run, "-name", name, "--file", file]
+    yield* exec(`doc-put ${name}`, LEDGER_BINARY, [...args, ...Option.match(unit, { onNone: () => [], onSome: (each) => ["-unit", each] })], { cwd: m.dir, env: { HOME: m.server.home } })
   })
+
+/** A document as `doc-get` answers it: its newest revision's body. */
+const DocGot = Schema.fromJsonString(Schema.Struct({ body: Schema.String }))
+
+/** A run's document as the scratch ledger holds it, its newest revision; empty when there is none. */
+const docGet = (m: Machine, run: string, name: string) =>
+  exec(`doc-get ${name}`, LEDGER_BINARY, ["--store", ledgerStoreIn(m.server.ledgerDir), "doc-get", "-repo", REPO, "-run", run, "-name", name], { cwd: m.dir, env: { HOME: m.server.home } }).pipe(
+    Effect.map((out) => Option.getOrElse(Option.map(Schema.decodeUnknownOption(DocGot)(out), (got) => got.body), () => "")),
+    Effect.orElseSucceed(() => ""),
+  )
+
 const lastLine = (text: string) => text.trim().split("\n").at(-1) ?? ""
 
-/** Lanes `unit` with its spec in the run's dir: its lane's path. */
+/** Lanes `unit` and puts its spec in the run the lane opened it in: its lane's path. */
 const lane = (m: Machine, unit: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
-    yield* fs.makeDirectory(`${m.run}/${unit}`, { recursive: true }).pipe(Effect.orDie)
-    yield* fs.writeFileString(`${m.run}/${unit}/spec.md`, `# ${unit}\n`).pipe(Effect.orDie)
     const said = yield* orch(m, { action: "lane", unit })
     const path = lanePathOf(said)
-    if (Option.isSome(path)) return path.value
+    if (Option.isSome(path)) {
+      yield* unitDocPut(m, unit, SPEC, `# ${unit}\n`)
+      return path.value
+    }
     yield* Effect.orDie(fs.writeFileString(`${m.evidence}/lane-${unit}.txt`, `${said}\n\n${yield* context(m.server, m.root)}`))
     return yield* new ScenarioFailed({ step: `lane ${unit}`, reason: `no lane in its answer: ${m.evidence}/lane-${unit}.txt` })
   })
@@ -165,7 +196,7 @@ const commitRound = (m: Machine, unit: string, path: string, round: number) =>
     yield* m.git(path, ["add", "-A"])
     yield* m.git(path, ["commit", "-qm", `feat: ${unit} r${round}`])
     const head = yield* m.git(path, ["rev-parse", "HEAD"])
-    yield* fs.writeFileString(`${m.run}/${unit}/round-${round}-request.md`, `Head: ${head}\n`).pipe(Effect.orDie)
+    yield* unitDocPut(m, unit, requestName(round), `Head: ${head}\n`)
     return head
   })
 
@@ -174,21 +205,21 @@ const implementHeld = (m: Machine, unit: string, path: string, round: number) =>
   Effect.gen(function* () {
     const head = yield* commitRound(m, unit, path, round)
     const tag = `${unit}-i${round}`
-    const child = yield* startHeld(m, "implementor", "sim/sim-model", `implementor ${unit} r${round} — round ${round} ${laneNote(path)}`, releaseFile(m, tag), `implementor ${unit} r${round}: ready ${m.run}/${unit}/round-${round}-request.md`)
+    const child = yield* startHeld(m, "implementor", "sim/sim-model", `implementor ${unit} r${round} — round ${round} ${laneNote(path)}`, releaseFile(m, tag), `implementor ${unit} r${round}: ready ${requestName(round)}`)
     return { head, tag, child }
   })
 
-/** The batch a verify answer wrote: its file, its name, and its Base: and Head: lines. */
-const batchOf = (said: string) =>
+/** The batch a verify answer opened on the ledger: its run, its name, and its brief's Base: and Head: lines. */
+const batchOf = (m: Machine, said: string) =>
   Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem
-    const found = Option.fromNullishOr(/Batch file written: (\S+\.md)\./.exec(said)?.[1])
-    if (Option.isNone(found)) return yield* new ScenarioFailed({ step: "verify", reason: `no batch file in the verify answer: ${said.slice(0, 1500)}` })
-    const file = found.value
-    const text = yield* fs.readFileString(file).pipe(Effect.orElseSucceed(() => ""))
+    const found = Option.fromNullishOr(/Batch opened on the ledger: run (\S+), batch (\S+)\./.exec(said))
+    if (Option.isNone(found)) return yield* new ScenarioFailed({ step: "verify", reason: `no batch opened in the verify answer: ${said.slice(0, 1500)}` })
+    const run = found.value[1] ?? ""
+    const name = found.value[2] ?? ""
+    const text = yield* docGet(m, run, name)
     return {
-      file,
-      name: file.split("/").at(-1)?.replace(/\.md$/, "") ?? "",
+      run,
+      name,
       base: /^Base: ([0-9a-f]{40})$/m.exec(text)?.[1] ?? "",
       head: /^Head: ([0-9a-f]{40})$/m.exec(text)?.[1] ?? "",
       /** Each unit it lists, with the lane head it verifies. */
@@ -196,14 +227,13 @@ const batchOf = (said: string) =>
     }
   })
 
-/** The verifier of `batch`, started held with its findings written: the scenario takes its frame, then releases it. */
-const verifyHeld = (m: Machine, batch: { readonly file: string; readonly name: string }, units: ReadonlyArray<{ readonly unit: string; readonly round: number }>, verdict: string) =>
+/** The verifier of `batch`, started held with its findings put on the ledger: the scenario takes its frame, then releases it. */
+const verifyHeld = (m: Machine, batch: { readonly run: string; readonly name: string }, units: ReadonlyArray<{ readonly unit: string; readonly round: number }>, verdict: string) =>
   Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem
-    const findings = batch.file.replace(/\.md$/, "-findings.md")
+    const findings = batchFindingsName(batch.name)
     const line = `verifier ${batch.name} r1: ${verdict} ${findings}`
     const table = units.map((each) => `| ${each.unit} | r${each.round} | ${verdict} |`).join("\n")
-    yield* fs.writeFileString(findings, `${line}\n\n| Unit | Round | Verdict |\n| --- | --- | --- |\n${table}\n`).pipe(Effect.orDie)
+    yield* docPut(m, batch.run, Option.none(), findings, `${line}\n\n| Unit | Round | Verdict |\n| --- | --- | --- |\n${table}\n`)
     const tag = `${batch.name}-v`
     const child = yield* startHeld(m, "verifier", `anthropic/${SIM_OPUS}`, `verifier ${batch.name} r1`, releaseFile(m, tag), line)
     return { tag, child }
@@ -328,7 +358,7 @@ export const verifyDock: Scenario = {
   server: true,
   skills: [ORCHESTRATE_SKILL],
   run: Effect.gen(function* () {
-    const m = yield* machineOf("dock")
+    const m = yield* machineOf()
     const checks: Array<readonly [boolean, string]> = []
     const notes: Array<string> = []
     const fs = yield* FileSystem.FileSystem
@@ -352,7 +382,7 @@ export const verifyDock: Scenario = {
     yield* frame("implementor r1 working", ["u"], "implement")
     yield* release(m, i1.tag)
     checks.push([(yield* waitLog(m, "u", /→ verify r1\b/, i1.child)).held, "the implementor's hand-back moves u to verify r1"])
-    const b1 = yield* batchOf(yield* orch(m, { action: "verify", units: ["u"] }))
+    const b1 = yield* batchOf(m, yield* orch(m, { action: "verify", units: ["u"] }))
     const v1 = yield* verifyHeld(m, b1, [{ unit: "u", round: 1 }], "changes")
     yield* frame(`verifier of ${b1.name} (changes) working`, ["u"], "verify")
     yield* release(m, v1.tag)
@@ -362,14 +392,14 @@ export const verifyDock: Scenario = {
     yield* frame("implementor r2 working", ["u"], "implement")
     yield* release(m, i2.tag)
     checks.push([(yield* waitLog(m, "u", /→ verify r2\b/, i2.child)).held, "the implementor's r2 hand-back moves u to verify r2"])
-    const b2 = yield* batchOf(yield* orch(m, { action: "verify", units: ["u"] }))
+    const b2 = yield* batchOf(m, yield* orch(m, { action: "verify", units: ["u"] }))
     const v2 = yield* verifyHeld(m, b2, [{ unit: "u", round: 2 }], "accepted")
     yield* frame(`verifier of ${b2.name} (accepted) working`, ["u"], "verify")
     checks.push(yield* reopenedCheck(m, "after a verify"))
     yield* release(m, v2.tag)
     yield* until(m.server.get(`/api/session/active`), (text) => !text.includes(v2.child), 30_000)
-    // The land outlasts the kernel's waiting bound: its checks wait on a release file the scenario writes only once
-    // the cell is cut, so the land ends later, as a handle, every run.
+    // The land outlasts the hold: its checks wait on a release file the scenario writes only once the cell is given
+    // back with the land's handle, so the land ends later, as a handle, every run.
     const landHold = releaseFile(m, "land-u")
     yield* holdChecks(m, `curl -s ${landHold} > /dev/null`)
     m.marks.n += 1
@@ -377,7 +407,7 @@ export const verifyDock: Scenario = {
     yield* prompt(m.server, m.root, `${kernelCall(printed(mark, `tools.orchestrate(${quote({ action: "land", units: ["u"] })})`))}\nverify: say ${mark}_SAID`)
     const cut = yield* until(context(m.server, m.root), (text) => Option.isSome(keptOf(text, mark)), 60_000)
     const handle = keptOf(cut.value, mark)
-    checks.push([Option.isSome(handle), `the land outlasts its cell's waiting bound: the cell is cut and the land kept running as ${Option.getOrElse(handle, () => "(no handle)")}`])
+    checks.push([Option.isSome(handle), `the land outlasts its cell's hold: the cell is given back and the land kept running as ${Option.getOrElse(handle, () => "(no handle)")}`])
     yield* frame("land kept running past its cut cell (all units)", ["u"], "verify", true)
     yield* release(m, "land-u")
     const landed = Option.getOrElse(
@@ -401,7 +431,7 @@ export const verifyDock: Scenario = {
       yield* release(m, held.tag)
       yield* waitLog(m, unit, /→ verify r1\b/, held.child)
     }
-    const pair = yield* batchOf(yield* orch(m, { action: "verify", units: ["v", "w"] }))
+    const pair = yield* batchOf(m, yield* orch(m, { action: "verify", units: ["v", "w"] }))
     const vp = yield* verifyHeld(m, pair, [{ unit: "v", round: 1 }, { unit: "w", round: 1 }], "accepted")
     yield* frame(`verifier of ${pair.name} (two units) working`, ["v", "w"], "verify")
     yield* release(m, vp.tag)
@@ -422,7 +452,7 @@ export const verifyOrigin: Scenario = {
   server: true,
   skills: [ORCHESTRATE_SKILL],
   run: Effect.gen(function* () {
-    const m = yield* machineOf("origin")
+    const m = yield* machineOf()
     const checks: Array<readonly [boolean, string]> = []
     const notes: Array<string> = []
     const fs = yield* FileSystem.FileSystem
@@ -455,7 +485,7 @@ export const verifyOrigin: Scenario = {
     yield* accept("x")
     const moved = yield* pushElsewhere("before-verify")
     yield* step(`origin main moved to ${moved.slice(0, 10)}; verify x`)
-    const bx = yield* batchOf(yield* orch(m, { action: "verify", units: ["x"] }))
+    const bx = yield* batchOf(m, yield* orch(m, { action: "verify", units: ["x"] }))
     yield* check(bx.base === moved, `verify builds on origin's main as origin holds it (Base: ${bx.base.slice(0, 10)}, origin main ${moved.slice(0, 10)})`)
     const vx = yield* verifyHeld(m, bx, [{ unit: "x", round: 1 }], "accepted")
     yield* release(m, vx.tag)
@@ -468,7 +498,7 @@ export const verifyOrigin: Scenario = {
     yield* check(afterX === bx.head, `the land fast-forwards origin's main to exactly Head: (origin main ${afterX.slice(0, 10)}, Head: ${bx.head.slice(0, 10)}; ${landX.slice(0, 160)})`)
     // 3c: origin's main moves after the candidate is built: the land refuses, naming verify, and origin stays.
     yield* accept("y")
-    const by = yield* batchOf(yield* orch(m, { action: "verify", units: ["y"] }))
+    const by = yield* batchOf(m, yield* orch(m, { action: "verify", units: ["y"] }))
     const vy = yield* verifyHeld(m, by, [{ unit: "y", round: 1 }], "accepted")
     yield* release(m, vy.tag)
     yield* until(m.server.get("/api/session/active"), (text) => !text.includes(vy.child), 30_000)
@@ -495,7 +525,7 @@ export const ledgerMissing: Scenario = {
   server: true,
   skills: [ORCHESTRATE_SKILL],
   run: Effect.gen(function* () {
-    const m = yield* machineOf("missing")
+    const m = yield* machineOf()
     const knobs = yield* m.server.knobs
     const checks: Array<readonly [boolean, string]> = []
     const missing = Effect.gen(function* () {
@@ -504,8 +534,9 @@ export const ledgerMissing: Scenario = {
       const held = yield* implementHeld(m, "z", path, 1)
       yield* frameAt(m, ["z"], "implement")
       yield* release(m, held.tag)
-      const moved = yield* waitLog(m, "z", /→ verify r1\b/, held.child)
-      checks.push([moved.held, "with no binary the implementor's hand-back still moves z to verify r1"])
+      // With no binary there is no ledger to move z on: its hand-back ends its agent, and nothing holds a move of it.
+      const ended = yield* until(m.server.get("/api/session/active"), (text) => !text.includes(held.child), 120_000)
+      checks.push([ended.held && (yield* logOf(m, "z")) === "", "with no binary the implementor's hand-back still ends its agent, and no move of z is kept"])
       const first = yield* orch(m, { action: "status" })
       const second = yield* orch(m, { action: "status" })
       const said = (text: string) => text.split("\n").filter((line) => line.startsWith("ledger unavailable: ")).length
@@ -570,7 +601,7 @@ export const ledgerJournalUnwritable: Scenario = {
   skills: [ORCHESTRATE_SKILL],
   run: Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
-    const m = yield* machineOf("journal")
+    const m = yield* machineOf()
     const knobs = yield* m.server.knobs
     const checks: Array<readonly [boolean, string]> = []
     const unwritable = [
@@ -614,7 +645,7 @@ const ledgerJournalCap = (seeds: number): Scenario => ({
   skills: [ORCHESTRATE_SKILL],
   run: Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
-    const m = yield* machineOf("journal")
+    const m = yield* machineOf()
     const knobs = yield* m.server.knobs
     const checks: Array<readonly [boolean, string]> = []
     const logLines = (pattern: RegExp) => Effect.map(m.server.logs, (text) => text.split("\n").filter((line) => pattern.test(line)))
@@ -676,7 +707,7 @@ export const ledgerRetention: Scenario = {
   server: true,
   skills: [ORCHESTRATE_SKILL],
   run: Effect.gen(function* () {
-    const m = yield* machineOf("retention")
+    const m = yield* machineOf()
     const knobs = yield* m.server.knobs
     const checks: Array<readonly [boolean, string]> = []
     const phases = Effect.gen(function* () {
@@ -778,7 +809,7 @@ export const retentionStepKill: Scenario = {
   skills: [ORCHESTRATE_SKILL],
   limitMinutes: 16,
   run: Effect.gen(function* () {
-    const m = yield* machineOf("stepkill")
+    const m = yield* machineOf()
     const knobs = yield* m.server.knobs
     const store = yield* storeOf(m.server.home)
     const kept: Array<boolean> = []
@@ -820,7 +851,7 @@ const retentionFault = (kind: "missing" | "old" | "unreadable"): Scenario => ({
   skills: [ORCHESTRATE_SKILL],
   limitMinutes: 12,
   run: Effect.gen(function* () {
-    const m = yield* machineOf(`fault-${kind}`)
+    const m = yield* machineOf()
     const knobs = yield* m.server.knobs
     const fs = yield* FileSystem.FileSystem
     const store = yield* storeOf(m.server.home)
@@ -894,7 +925,7 @@ export const retentionNoOrigin: Scenario = {
   skills: [ORCHESTRATE_SKILL],
   limitMinutes: 6,
   run: Effect.gen(function* () {
-    const m = yield* machineOf("noorigin")
+    const m = yield* machineOf()
     const knobs = yield* m.server.knobs
     const store = yield* storeOf(m.server.home)
     const loose = `${m.server.project}-loose`
@@ -933,7 +964,7 @@ export const ledgerLostOnce: Scenario = {
   server: true,
   skills: [ORCHESTRATE_SKILL],
   run: Effect.gen(function* () {
-    const m = yield* machineOf("lostonce")
+    const m = yield* machineOf()
     const knobs = yield* m.server.knobs
     const said = Effect.gen(function* () {
       yield* m.server.restart({ ...knobs, ledger: "missing" })
@@ -962,7 +993,7 @@ export const retentionKillMissing: Scenario = {
   skills: [ORCHESTRATE_SKILL],
   limitMinutes: 20,
   run: Effect.gen(function* () {
-    const m = yield* machineOf("killmissing")
+    const m = yield* machineOf()
     const knobs = yield* m.server.knobs
     const store = yield* storeOf(m.server.home)
     const kept: Array<string> = []
@@ -1011,7 +1042,7 @@ export const journalCapSteps: Scenario = {
   limitMinutes: 8,
   run: Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
-    const m = yield* machineOf("journalsteps")
+    const m = yield* machineOf()
     const knobs = yield* m.server.knobs
     const checks: Array<readonly [boolean, string]> = []
     const logLines = (pattern: RegExp) => Effect.map(m.server.logs, (text) => text.split("\n").filter((line) => pattern.test(line)))
@@ -1066,7 +1097,7 @@ export const retentionOffNothing: Scenario = {
   skills: [ORCHESTRATE_SKILL],
   limitMinutes: 6,
   run: Effect.gen(function* () {
-    const m = yield* machineOf("retoff")
+    const m = yield* machineOf()
     const knobs = yield* m.server.knobs
     const store = yield* storeOf(m.server.home)
     const tree = yield* stepTree(m, "retoff")

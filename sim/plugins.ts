@@ -1,7 +1,7 @@
 // Our server plugins as the world loads them: each one's real composition
 // root. Where a plugin reaches outside OpenCode (a process, an OS job), its
-// externals are the world's: a monitor's checks and the status script run in
-// the world's shell, on its clock; jobs are the plugin's own memory double and
+// externals are the world's: a monitor's checks run in the world's shell, on
+// its clock; the status plugin's runs are the world's ledger rows; jobs are the plugin's own memory double and
 // the OS backstop is off, as in the real scenarios. Everything that goes
 // through OpenCode (storage, the session inbox, sessions, RPC) uses the
 // plugin's own `opencode/` adapters on the world's plugin context. A TUI that
@@ -31,7 +31,7 @@ import type { CallLine } from "@dotfiles/opencode-orchestrate/call-line"
 import * as CodexAdmissionTest from "@dotfiles/opencode-orchestrate/memory/codex-admission"
 import * as FleetTest from "@dotfiles/opencode-orchestrate/memory/fleet"
 import * as MainLineTest from "@dotfiles/opencode-orchestrate/memory/main-line"
-import * as RunFilesTest from "@dotfiles/opencode-orchestrate/memory/run-files"
+import * as RunDocsTest from "@dotfiles/opencode-orchestrate/memory/run-docs"
 import * as WorkGitTest from "@dotfiles/opencode-orchestrate/memory/work-git"
 import * as SkillTest from "@dotfiles/opencode-orchestrate/memory/skill"
 import * as LedgerCallLog from "@dotfiles/opencode-orchestrate/ledger/call-log"
@@ -39,7 +39,7 @@ import * as LedgerStepLog from "@dotfiles/opencode-orchestrate/ledger/step-log"
 import * as MemoryLedgerStore from "@dotfiles/opencode-orchestrate/memory/ledger-store"
 import { HEARTBEAT_MS, IDLE, type Reported, reportsOf, type Seen } from "@dotfiles/opencode-orchestrate/idle"
 import type { Pace } from "@dotfiles/opencode-orchestrate/pace"
-import { CallLog, LedgerPlace, UnitLogs } from "@dotfiles/opencode-orchestrate/service"
+import { CallLog, LedgerPlace } from "@dotfiles/opencode-orchestrate/service"
 import { hosted, type LedgerLayer, make as makeOrchestrate, type RecordLayer } from "@dotfiles/opencode-cmd-orchestrate/server"
 import { make as makeQueue } from "@dotfiles/opencode-cmd-queue/server"
 import { make as makeDigest } from "@dotfiles/opencode-cmd-digest/server"
@@ -47,8 +47,9 @@ import * as MemoryDigest from "@dotfiles/opencode-digest/memory/log"
 import * as MemoryQueue from "@dotfiles/opencode-queue/memory/store"
 import { make as makeStatus } from "@dotfiles/opencode-cmd-status/server"
 import * as StatusCallLog from "@dotfiles/opencode-status/memory/call-log"
-import { RunTables, RunsUnreadable } from "@dotfiles/opencode-status/service"
-import { Effect, Layer, Option, Result } from "effect"
+import * as LedgerRunTables from "@dotfiles/opencode-status/ledger/run-tables"
+import * as MemoryRunLedger from "@dotfiles/opencode-status/memory/ledger-calls"
+import { DateTime, Effect, Layer, Option } from "effect"
 import { hostSystems, make as makeWork } from "../cmd/work/server.ts"
 import * as MemoryDebts from "../mods/work/memory/debts.ts"
 import * as MemoryLanding from "../mods/work/memory/landing.ts"
@@ -99,8 +100,6 @@ export interface OrchestrateDoubles {
   readonly ledger?: MemoryLedgerStore.Memory
   /** The Codex admission's answer for a model and role; none fails open, as the script with no admission line does. */
   readonly codex?: (model: string, role: string) => Option.Option<Pace>
-  /** The units' logs: where a unit's dir is and how a move is written; none found and nothing written by default. */
-  readonly unitLogs?: Parameters<typeof UnitLogs.of>[0]
   /** The fleet records the plugin asked for, in order (memory/fleet.ts). */
   readonly fleet?: Array<FleetTest.Asked>
   /** Each checkout's default branch (memory/main-line.ts), and the other refs it reads; none by default. */
@@ -108,8 +107,8 @@ export interface OrchestrateDoubles {
   readonly refs?: MainLineTest.Refs
   readonly mergeCandidate?: MainLineTest.CandidateMerger
   readonly advance?: MainLineTest.Advancer
-  /** The runs' files (memory/run-files.ts); none by default. */
-  readonly files?: RunFilesTest.Files
+  /** The runs' documents and verify batches on the ledger (memory/run-docs.ts); none by default. */
+  readonly docs?: RunDocsTest.Store
   /** The lanes' heads against the default branch, their activity and the processes in them (memory/work-git.ts); all on main by default. */
   readonly workGit?: WorkGitTest.World
 }
@@ -128,28 +127,25 @@ export const teedCallLog = (lines: Array<CallLine>) =>
  * The orchestrate plugin (`cmd/orchestrate/server.ts`'s `make`) on the world: everything that goes through OpenCode
  * (sessions, models, steering, the pool's, the wakes', the status's, the questions' and the queue's RPC) on its own
  * adapters over the world's context (`hosted`), as the plugin OpenCode loads; what it keeps in files or asks of
- * processes (the call log and the step log it reads back, the Codex admission script, git, the unit logs'
- * script, the skill's files) its memory doubles, as `cmd/orchestrate/server.test.ts` holds them. The call log is one
+ * processes (the call log and the step log it reads back, the Codex admission script, git, the skill's
+ * files) its memory doubles, as `cmd/orchestrate/server.test.ts` holds them. The call log is one
  * for the plugin's life, its restarts too, as its file is.
  */
 export const orchestrate = (doubles: OrchestrateDoubles = {}, record?: RecordLayer) => {
   const lines = doubles.lines ?? []
   // The host's ledger, one for the plugin's life, its restarts too, as the host's one file is.
   const memory = doubles.ledger ?? MemoryLedgerStore.empty()
-  const ledger: LedgerLayer = () => Layer.merge(MemoryLedgerStore.layerOn(memory), Layer.succeed(LedgerPlace, LedgerPlace.of({ repo: "world", host: "sim" })))
+  const docs = doubles.docs ?? RunDocsTest.empty()
+  const ledger: LedgerLayer = () => Layer.mergeAll(MemoryLedgerStore.layerOn(memory), Layer.succeed(LedgerPlace, LedgerPlace.of({ repo: "world", host: "sim" })), RunDocsTest.layer(docs))
   return makeOrchestrate((ctx, options, start) =>
     Layer.mergeAll(
       hosted(ctx, start),
-      // No unit's log.md is found by default: the world runs no log.ts.
-      Layer.succeed(UnitLogs, UnitLogs.of(doubles.unitLogs ?? { find: () => Effect.succeed(void 0), append: () => Effect.void })),
       teedCallLog(lines),
       CodexAdmissionTest.layer((model, role) => Option.getOrUndefined((doubles.codex ?? (() => Option.none()))(model, role))),
       LedgerStepLog.layer,
       SkillTest.skill({ history: [] }),
-      SkillTest.records({ seen: new Map() }),
       FleetTest.layer(doubles.fleet ?? []),
       MainLineTest.layer(doubles.mainLine ?? (() => Option.none()), doubles.refs, doubles.mergeCandidate, doubles.advance),
-      RunFilesTest.layer(doubles.files ?? new Map()),
       WorkGitTest.layer(doubles.workGit ?? WorkGitTest.world()),
     ),
     void 0,
@@ -158,54 +154,29 @@ export const orchestrate = (doubles: OrchestrateDoubles = {}, record?: RecordLay
   )
 }
 
-/** A command in the world's shell, from a plugin's fiber: what it prints, after the time it runs. */
-const shellOf = (world: World, command: string) =>
-  Effect.suspend(() => {
-    const runResult = world.processes(command, world.now())
-    world.record("process", { command, exitCode: runResult.exitCode })
-    return Effect.sleep(runResult.ms).pipe(Effect.as(runResult))
-  })
-
-/** How long the status script may run for one run, as the process adapter's timeout (`process/run-tables.ts`). */
-export const STATUS_TIMEOUT_MS = 20_000
+/**
+ * The runs of a repository as the host's ledger holds them: the ledger adapter (`@dotfiles/opencode-status/ledger/run-tables`)
+ * over the world's ledger of run rows (`ledger`, the memory one: projects by checkout, units in the ledger's phases;
+ * an unreadable store fails every read, never lists as no runs). Both keep the RunTables laws (mods/status/laws.ts).
+ */
+export const runTables = (ledger: MemoryRunLedger.MemoryRunLedger) => LedgerRunTables.layer.pipe(Layer.provide(MemoryRunLedger.layer(ledger)))
 
 /**
- * The runs of a repository through the orchestrate skill's status script, in the world's shell, as the process
- * adapter (`@dotfiles/opencode-status/process/run-tables`) reads them on disk: the run folders `ls -1
- * <directory>/tmp/orchestrate` lists (none when it fails: no runs, or no repository), then each one's table as `bun
- * <script> <run dir>` prints it; a run whose script fails or runs past its timeout is left out, unreadable. The world has
- * no git, so a directory is its repository's top. Both adapters keep the RunTables laws (mods/status/laws.ts).
+ * The world's ledger of runs for the project at `directory` (project `world`): each run's units as `[unit, phase, round]`,
+ * opened and planned at `at` (an ISO stamp), as `unit-open` then `unit-plan` leave them.
  */
-export const runTables = (world: World, script: string) =>
-  Layer.succeed(RunTables, RunTables.of({
-    list: (directory: string) =>
-      Effect.gen(function* () {
-        const root = `${directory}/tmp/orchestrate`
-        const listed = yield* shellOf(world, `ls -1 ${root}`)
-        if (listed.exitCode !== 0) return { runs: [], unreadable: [] }
-        const names = listed.stdout
-          .split("\n")
-          .map((name) => name.trim())
-          .filter((name) => name !== "")
-        const read = yield* Effect.forEach(names, (name) =>
-          Effect.gen(function* () {
-            const dir = `${root}/${name}`
-            const printed = yield* shellOf(world, `bun ${script} ${dir}`)
-            if (printed.ms > STATUS_TIMEOUT_MS) return yield* new RunsUnreadable({ message: `${script} timed out after ${STATUS_TIMEOUT_MS} ms` })
-            if (printed.exitCode !== 0) return yield* new RunsUnreadable({ message: `${script} failed: ${printed.stdout.trim() || `exit ${printed.exitCode}`}` })
-            return { name, dir, table: printed.stdout }
-          }).pipe(Effect.result),
-        )
-        // One run the script fails on is left out and says why; the others still list.
-        return { runs: read.flatMap((each) => Option.toArray(Result.getSuccess(each))), unreadable: read.flatMap((each) => Option.toArray(Result.getFailure(each))) }
-      }),
-  }))
+export const runLedger = (directory: string, runs: Readonly<Record<string, ReadonlyArray<readonly [string, string, number]>>>, at: string): MemoryRunLedger.MemoryRunLedger => {
+  const ledger = MemoryRunLedger.empty()
+  ledger.projects.set(directory, "world")
+  for (const [run, units] of Object.entries(runs)) for (const [id, phase, round] of units) ledger.units.push(MemoryRunLedger.planned({ repo: "world", run, id }, phase, round, DateTime.makeUnsafe(at)))
+  return ledger
+}
 
 /**
- * The status plugin (`cmd/status/server.ts`'s `make`) on the world: its runs through the status script in the world's
- * shell (`runTables`); its call log, which only the /pool pane reads, an empty memory log.
+ * The status plugin (`cmd/status/server.ts`'s `make`) on the world: its runs read from the world's ledger of run rows
+ * (`runTables`; none by default); its call log, which only the /pool pane reads, an empty memory log.
  */
-export const status = (world: World) => makeStatus((options) => Layer.merge(StatusCallLog.layer({ events: [] }), runTables(world, options.statusScript)))
+export const status = (ledger: MemoryRunLedger.MemoryRunLedger = MemoryRunLedger.empty()) => makeStatus(() => Layer.merge(StatusCallLog.layer({ events: [] }), runTables(ledger)))
 
 /** The queue plugin (`cmd/queue/server.ts`'s `make`) on the world: its store the memory one (`memory`), which keeps the store's laws. */
 export const queue = (memory: MemoryQueue.MemoryQueues = MemoryQueue.empty()) => makeQueue(() => MemoryQueue.layer(memory))

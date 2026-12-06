@@ -137,7 +137,8 @@ export interface Placed {
  */
 export const place = Effect.fn("textEval.lend.place")(function* (outFolder: string, now: number, wallMs: number) {
   const fs = yield* FileSystem.FileSystem
-  const out = yield* fs.realPath(outFolder)
+  // The run holds the out folder unlisted (run.ts `unlisted`), where a real path cannot be read: it passes the real one.
+  const out = (yield* Path.Path).resolve(outFolder)
   const held = yield* readLease(out)
   return yield* Option.match(held, {
     onNone: () => Effect.succeedNone,

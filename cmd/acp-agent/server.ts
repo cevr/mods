@@ -232,6 +232,7 @@ export const make = <R>(externals: (ctx: Plugin.Context, options: Options, paths
           lines: () => Effect.map(workers.lines, (lines) => ({ lines })),
           accounts: () => Effect.map(workers.accounts, (accounts) => ({ accounts })),
           turns: () => Effect.map(workers.turns, (turns) => ({ turns })),
+          admission: () => workers.quote,
           release: (input) =>
             Option.match(decodeRelease(input), { onNone: () => Effect.succeed({}), onSome: ({ sessionID }) => Effect.as(fallback(sessionID), {}) }),
         })

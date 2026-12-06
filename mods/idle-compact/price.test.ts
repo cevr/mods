@@ -55,6 +55,18 @@ describe("what compacting an idle session costs and avoids", () => {
     }
   })
 
+  test("a derived checkpoint asks no model: no prompt read and no summary output, only the checkpoint's prompt written", () => {
+    // Cost: 64k written at $8 whatever the prompt or how it would have been read; compacting pays above that prompt.
+    for (const read of ["cached", "uncached"] as const) {
+      const bill = Option.getOrUndefined(billOf(opus, 160_000, HOUR, read, "derived"))
+      expect(bill?.avoided).toBeCloseTo(1.28, 10)
+      expect(bill?.cost).toBeCloseTo(0.512, 10)
+      expect(bill?.breakEven).toEqual(Option.some(64_000))
+    }
+    // The model's summary, on the same prompt, costs the read and the output too.
+    expect(Option.getOrUndefined(billOf(opus, 160_000, HOUR, "cached", "model"))?.cost).toBeCloseTo(0.032 + 0.64 + 0.512, 10)
+  })
+
   test("no bill for a model the catalog does not price", () => {
     expect(billOf(undefined, 500_000, HOUR)).toEqual(Option.none())
     expect(billOf({ rates: [], anthropic: true }, 500_000, HOUR)).toEqual(Option.none())

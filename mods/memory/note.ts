@@ -3,7 +3,7 @@
 // every clone, worktree and workspace of a repository shares). The rules here are
 // pure: what a note's text may be, when a new note repeats one already kept,
 // and the full-text query a search sends.
-import { Schema } from "effect"
+import { Array as Arr, Option, Schema } from "effect"
 
 export const Scope = Schema.Literals(["global", "project"])
 export type Scope = typeof Scope.Type
@@ -38,7 +38,34 @@ export interface Note extends Bucket {
   readonly session: string
   /** That session's directory: which checkout a project note came from, for a reader of the store. */
   readonly place: string
+  /**
+   * The user turn it was saved under last, `<host>:ses_…/msg_…` (sessions_read reads it back): the newest user message
+   * before the saving call. None for a note saved before notes kept it, or where the host could not read the turn.
+   */
+  readonly ref?: string
 }
+
+/** `note` citing `ref`, the turn it is saved under now; none drops the turn it cited before, which is no longer its. */
+export const citing = (note: Draft, ref: Option.Option<string>): Draft => {
+  const { ref: _was, ...rest } = note
+  return Option.match(ref, { onNone: () => rest, onSome: (turn) => ({ ...rest, ref: turn }) })
+}
+
+/** A session's message as the turn a save cites reads it: its id and its type (`user`, `assistant`, `synthetic`, …). */
+export interface MessageView {
+  readonly id: string
+  readonly type: string
+}
+
+/**
+ * The user message a call in message `caller` was made under: the newest `user` message before it (a synthetic one is
+ * not his), or the newest of all when `caller` is not among them; none when the session holds no user message.
+ */
+export const turnOf = (messages: ReadonlyArray<MessageView>, caller: string): Option.Option<MessageView> =>
+  Arr.findLast(
+    Option.match(Arr.findFirstIndex(messages, (message) => message.id === caller), { onNone: () => messages, onSome: (at) => messages.slice(0, at) }),
+    (message) => message.type === "user",
+  )
 
 /** What a save stores, before the store gives it an id. */
 export type Draft = Omit<Note, "id">
