@@ -180,6 +180,7 @@ import * as LedgerNotice from "@dotfiles/opencode-orchestrate/ledger-notice"
 import * as LedgerSettle from "@dotfiles/opencode-orchestrate/ledger-settle"
 import { handBackOf } from "@dotfiles/opencode-orchestrate/unit-moves"
 import * as HoldsLive from "@dotfiles/opencode-orchestrate/opencode/holds"
+import * as HeldNotices from "@dotfiles/opencode-orchestrate/opencode/held-notices"
 import * as LatchesLive from "@dotfiles/opencode-orchestrate/opencode/latches"
 import * as ModelsLive from "@dotfiles/opencode-orchestrate/opencode/models"
 import * as PoolPaceLive from "@dotfiles/opencode-orchestrate/opencode/pool-pace"
@@ -812,6 +813,8 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
         Effect.mapError((error) => new Error(`dotfiles-opencode.orchestrate: invalid options: ${error.message}`)),
         Effect.orDie,
       )
+      // A subagent held by its provider past a minute is told to the session that started it, once (held-notice.ts).
+      yield* HeldNotices.run(ctx, { ...HeldNotices.defaults(options.place), now: Option.fromUndefinedOr(options.now) })
       // Each session's background work of its own, as its last idle listed it: a step that went idle with a
       // shell still running has not ended.
       const backgrounds = new Map<string, number>()
