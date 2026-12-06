@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "description": "The work tool's OpenCode server plugin (and its alias rift): the composition root of @dotfiles/opencode-work over Ergo's work binary.",
+  "description": "The work tool's OpenCode server plugin: the composition root of @dotfiles/opencode-work over Ergo's work binary.",
   "exports": {
     "./server": "./server.ts"
   },

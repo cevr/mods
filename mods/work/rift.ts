@@ -5,7 +5,6 @@
 // reads for each answer and each refusal are here.
 import { Schema } from "effect"
 import { toolInput } from "@dotfiles/decider/tool-input"
-import { RIFT_ALIAS_REMOVAL } from "./tool.ts"
 import { MOVE_TOOL, type Workspace } from "./workspace.ts"
 
 /** The actions that run the workbox's own scripts as they are. */
@@ -36,7 +35,7 @@ export const RiftInput = toolInput(Schema.Struct({
       "land: the workspaces to land, in order, each by path (a path starts with / or .), by name, or by its branch (exact, else with / as -); a name two workspaces answer to is refused, naming both. An orchestrate run may give one as { path, unit }: the land lands its path, and the orchestrate plugin records it as that unit's.",
   }),
   rifts: Schema.optional(LandTargets).annotate({
-    description: `land: the same as workspaces, by its old name (accepted until ${RIFT_ALIAS_REMOVAL}). Give one of the two.`,
+    description: "land: the same as workspaces, by its old name. Give one of the two.",
   }),
   departs: Schema.optional(Schema.String).annotate({
     description: "land: why this land goes against the orchestrate skill's batch rules; the orchestrate plugin records it as the reason. The land does nothing else with it.",
@@ -50,16 +49,6 @@ export const RiftInput = toolInput(Schema.Struct({
   }),
 }))
 export type RiftInput = typeof RiftInput.Type
-
-export const RIFT_DESCRIPTION = [
-  "Isolated workspaces (Rifts): a copy-on-write copy of the repository's warm source, with its installed packages and build output, on its own branch. Use it in place of git worktrees, and in place of any script of your own around rift or workrift.",
-  'create ({ action: "create", branch, name? }) answers the Rift\'s directory and branch; it does not move this session. On the workbox it runs `workrift create <branch>`, which first refreshes the warm source and carries over gh stack metadata, and names the Rift after the branch.',
-  'list ({ action: "list" }) shows each Rift with its branch and its unsaved work. remove ({ action: "remove", name | path, withChildren? }) moves a Rift to the trash once its work is committed and pushed; it refuses one with uncommitted changes, stashes or unpushed commits and names them, unless force: true; it refuses the integration and post-land Rifts while a land\'s step runs there, force or not.',
-  'land ({ action: "land", rifts: ["feat-x", "feat-y"] }) lands the Rifts (each by path, name or branch) as one batch: in the warm source\'s integration Rift it merges each Rift\'s branch in order onto origin\'s newest default branch, checks the merge, pushes to the default branch and trashes the landed Rifts. A conflict or a red check stops before the push and names the Rift. Its accept check and the repository\'s post-land step then run in the background, each in a Rift of its own, and wake this session with the result; the next land does not wait for them. Commit everything first. A repository that lands through pull requests (`rift.push` false) merges and checks the same way, pushes no default branch, keeps every Rift and answers each green or red.',
-  "A root session that runs orchestrate units makes and lands its units' Rifts with the orchestrate tool's lane and land, not with rift create and land.",
-  'On the workbox, { action: "refresh" | "check" | "deps" | "sources" | "prune" | "storage" | "init" } runs `workrift <action>` (prune only as --dry-run; storage is the Rift file system\'s check and use; init needs repository). Elsewhere they answer that they need the workbox.',
-  "Never do feature work in the warm source itself.",
-].join("\n\n")
 
 /** A create that names neither a branch nor a name. */
 export class BranchMissing extends Schema.TaggedError<BranchMissing>()("BranchMissing", {}) {}
@@ -155,7 +144,7 @@ export const explainInput = (refusal: InputRefused): string => {
     case "RiftsMissing":
       return 'land needs the workspaces to land, in order: { action: "land", workspaces: ["feat-x"] }.'
     case "TargetsTwice":
-      return `land takes its targets once: as workspaces, or as rifts (the old name, accepted until ${RIFT_ALIAS_REMOVAL}); this call gave both.`
+      return "land takes its targets once: as workspaces, or as rifts (the old name); this call gave both."
     case "RepositoryMissing":
       return 'init needs the repository to clone: { action: "init", repository: "git@github.com:owner/repo.git", path? }.'
     case "NoSuchRift":

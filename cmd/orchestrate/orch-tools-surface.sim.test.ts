@@ -11,7 +11,7 @@
 //   target is published at land, never at a verdict.
 // - The rift tool's description, and the tool's name against the registry's.
 // Split with orch-tools.sim.test.ts so each file keeps its CPU budget.
-import { RIFT_DESCRIPTION } from "@dotfiles/opencode-work/rift"
+import { WORK_DESCRIPTION } from "@dotfiles/opencode-work/tool"
 import { Array as Arr, Effect, Option } from "effect"
 import { nearest } from "../../mods/tool-names/near-miss.ts"
 import * as Plugins from "../../sim/plugins.ts"
@@ -103,12 +103,12 @@ seeded("A6: publishing the fleet target happens at land, not at the verifier ver
   }),
 )
 
-// ── The rift tool's description, and the tool's name ──
+// ── The work tool's description, and the tool's name ──
 
-seeded("the rift tool points a run's root at orchestrate and still tells a plain session create, list, remove and land", ({ expect }) =>
+seeded("the work tool points a run's root at orchestrate and still tells a plain session create, list, remove and land", ({ expect }) =>
   Effect.sync(() => {
-    expect(RIFT_DESCRIPTION).toContain("A root session that runs orchestrate units makes and lands its units' Rifts with the orchestrate tool's lane and land")
-    for (const action of ["create", "list", "remove", "land"]) expect(RIFT_DESCRIPTION).toContain(`${action} ({ action: "${action}"`)
+    expect(WORK_DESCRIPTION).toContain("A root session that runs orchestrate units makes and lands its units' workspaces with the orchestrate tool's lane and land")
+    for (const action of ["create", "list", "remove", "land"]) expect(WORK_DESCRIPTION).toContain(`${action} ({ action: "${action}"`)
   }),
 )
 
@@ -119,7 +119,8 @@ seeded("no registered tool is one edit from orchestrate", ({ expect }) =>
     yield* run.probe(root, ORCHESTRATE, { action: "status" })
     expect(run.offered).toContain(ORCHESTRATE)
     const names = run.offered.filter((name) => name !== ORCHESTRATE)
-    expect(names).toContain("rift")
+    expect(names).toContain("work")
+    expect(names).not.toContain("rift")
     expect(nearest(ORCHESTRATE, names)).toBeUndefined()
     for (const name of names) expect(nearest(name, [ORCHESTRATE])).toBeUndefined()
   }),

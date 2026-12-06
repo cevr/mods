@@ -9,8 +9,24 @@
 // roles) have read the wrong name and let it pass, so running it would skip them.
 import { Base64Url } from "effect/encoding"
 
+/** Retired tool names that still point callers at their replacement when that replacement is registered. */
+export const RENAMED: ReadonlyArray<readonly [retired: string, current: string]> = [["rift", "work"]]
+
 /** The alias a provider sends `name` under: `mcp_T` and the name's UTF-8 bytes in base64url. */
 export const aliasOf = (name: string): string => `mcp_T${Base64Url.encode(new TextEncoder().encode(name))}`
+
+const renamedMatches = (lower: string, tools: ReadonlyArray<string>, aliased: boolean): ReadonlyArray<Match> => {
+  const hits: Array<Match> = []
+  for (const [retired, current] of RENAMED) {
+    if (!tools.includes(current)) continue
+    if (aliased) {
+      if (aliasOf(retired).toLowerCase() === lower) hits.push({ tool: current, call: aliasOf(current) })
+    } else if (retired === lower) {
+      hits.push({ tool: current, call: current })
+    }
+  }
+  return hits
+}
 
 /** Whether `a` and `b` are at most one edit apart: an insertion, a deletion, a substitution or a swap of neighbours. */
 export const oneEdit = (a: string, b: string): boolean => {
@@ -43,15 +59,19 @@ export interface Match {
 export const nearest = (called: string, tools: ReadonlyArray<string>): Match | undefined => {
   if (tools.includes(called)) return undefined
   const one = (matches: ReadonlyArray<Match>): Match | undefined => (matches.length === 1 ? matches[0] : undefined)
+  const lower = called.toLowerCase()
   if (called.startsWith("mcp_T")) {
     const aliased = tools.map((tool) => ({ tool, call: aliasOf(tool) }))
-    const byCase = aliased.filter((match) => match.call.toLowerCase() === called.toLowerCase())
+    const byCase = aliased.filter((match) => match.call.toLowerCase() === lower)
     if (byCase.length > 0) return one(byCase)
+    const renamed = renamedMatches(lower, tools, true)
+    if (renamed.length > 0) return one(renamed)
     return one(aliased.filter((match) => oneEdit(match.call, called)))
   }
-  const lower = called.toLowerCase()
   const byCase = tools.filter((tool) => tool.toLowerCase() === lower)
   if (byCase.length > 0) return byCase.length === 1 ? { tool: byCase[0]!, call: byCase[0]! } : undefined
+  const renamed = renamedMatches(lower, tools, false)
+  if (renamed.length > 0) return one(renamed)
   // A name of two letters or fewer is one edit from too much to guess.
   if (called.length <= 2) return undefined
   const near = tools.filter((tool) => oneEdit(tool.toLowerCase(), lower))

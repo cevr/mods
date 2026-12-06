@@ -78,7 +78,7 @@ describe("search over the live catalog", () => {
     ["save a note", "memory_save"],
     ["spawn an agent", "subagent"],
     ["send message to another session", "message"],
-    ["isolated workspace", "rift"],
+    ["isolated workspace", "work"],
     ["pull request ci", "pr"],
     ["generate image", "image"],
     ["watch a command until", "monitor"],

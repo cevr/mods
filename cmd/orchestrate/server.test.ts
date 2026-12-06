@@ -1771,10 +1771,10 @@ describe("a verifier's verdict and a root's compaction, with no machine", () => 
       Effect.gen(function* () {
         const plugin = yield* start({ now: WEDNESDAY }, { sessions: steps({ ses_a: { agent: "implementor" }, ses_v: { agent: "verifier" }, ses_w: { agent: "verifier" } }) })
         yield* begin(plugin, { agent: "implementor", description: "implementor alpha r1 (folds: beta/M1) (departs: owner)", prompt: "go", background: true }, "ses_a")
-        expect((yield* plugin.call("rift", "root", { action: "land", rifts: ["alpha"] })).refused).toBeUndefined()
+        expect((yield* plugin.call("work", "root", { action: "land", workspaces: ["alpha"] })).refused).toBeUndefined()
         yield* begin(plugin, verifier("batch-1"), "ses_v")
         yield* begin(plugin, verifier("alpha"), "ses_w")
-        expect((yield* plugin.call("rift", "root", { action: "land", rifts: ["beta"] })).refused).toBeUndefined()
+        expect((yield* plugin.call("work", "root", { action: "land", workspaces: ["beta"] })).refused).toBeUndefined()
       }),
     ))
 

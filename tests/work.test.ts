@@ -5,8 +5,8 @@
 // nowhere else, and removes it with force; calls `shll` and is told by cmd/tool-names, loaded beside it, to call
 // `shell`; no request offers or names OpenCode's worktree tools. In a second run it
 // commits in a workspace and lands it: one push to the bare origin's main from an integration workspace work
-// made, the workspace trashed, and a failed accept check's wake after the turn (a green one wakes no one). A third run lists through the alias
-// `rift`, with cmd/work listed bare (no options) as daily lists it, so it finds `work` on PATH (the binary's
+// made, the workspace trashed, and a failed accept check's wake after the turn (a green one wakes no one). A third run lists through `work`
+// and calls the retired `rift` name (pointed at `work` by cmd/tool-names), with cmd/work listed bare (no options) as daily lists it, so it finds `work` on PATH (the binary's
 // folder first). The plugin on its own is tested beside its code in cmd/work. Without a work binary (WORK_BIN, or
 // `work` on PATH as the install puts it) and OPENCODE_DEV these do not run.
 import * as BunServices from "@effect/platform-bun/BunServices"
@@ -18,7 +18,7 @@ import { withProcessEnv } from "./git-repo.ts"
 import { externalInput, scratchInput } from "./read-path.ts"
 import { checkoutBunCommand } from "./scratch-child.ts"
 import { Request } from "./work/request.ts"
-import { ALIAS, BRANCH, COMMIT_SUBJECT, DONE, FLOW, LAND, LAND_SUBJECT, Result, watchedIn } from "./work/sim.ts"
+import { BARE, BRANCH, COMMIT_SUBJECT, DONE, FLOW, LAND, LAND_SUBJECT, Result, watchedIn } from "./work/sim.ts"
 import { hangGuard } from "./hang-guard.ts"
 
 const PROCESS = withProcessEnv({})
@@ -86,7 +86,7 @@ if (runnable)
           expect(offered.length).toBeGreaterThan(0)
           for (const request of offered) {
             expect(request.tools).toContain("work")
-            expect(request.tools).toContain("rift")
+            expect(request.tools).not.toContain("rift")
             // The session move tool, offered beside them, is still in the request: they are gone, not merely unlisted.
             expect(watchedIn(request.named)).toEqual({ worktree: [], move: true })
           }
@@ -135,14 +135,16 @@ if (runnable)
     )
 
     it.live.layer(BunServices.layer)(
-      "an agent lists through the alias rift and gets the work tool's list, from cmd/work listed bare as daily lists it, finding work on PATH",
+      "an agent lists through work and is pointed at work when calling rift, from cmd/work listed bare as daily lists it, finding work on PATH",
       () =>
         Effect.gen(function* () {
-          const result = yield* boot(ALIAS, Option.none(), true)
-          const [list, ...rest] = result.calls
+          const result = yield* boot(BARE, Option.none(), true)
+          const [list, retired, ...rest] = result.calls
           expect(rest).toEqual([])
-          expect([list?.name, list?.status]).toEqual(["rift", "completed"])
+          expect([list?.name, list?.status]).toEqual(["work", "completed"])
           expect(list?.said).toBe(`The base ${result.source} has no workspaces.`)
+          expect([retired?.name, retired?.status]).toEqual(["rift", "error"])
+          expect(retired?.said).toContain('There is no \\"rift\\" tool; did you mean \\"work\\"? Call \\"work\\" with the same input.')
           expect(result.transcript).toContain(DONE)
         }),
       hangGuard("fork-turn"),
