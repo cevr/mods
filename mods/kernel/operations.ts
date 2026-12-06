@@ -185,8 +185,13 @@ export interface CutMark {
 
 /** One kernel call's record of its operations. */
 export interface Journal {
-  /** Runs `run` as the tool call `tool(input)`, recording its start and how it ended. */
-  readonly around: <A extends Outcome, E, R>(tool: string, input: unknown, run: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
+  /** Runs `run` as the tool call `tool(input)`, recording its start and how it ended; `handle` is the one it would be kept as. */
+  readonly around: <A extends Outcome, E, R>(tool: string, input: unknown, run: Effect.Effect<A, E, R>, handle?: string) => Effect.Effect<A, E, R>
+  /**
+   * The call that would be kept as `handle` runs past its hold and is kept as it: marked `→ h…` with its handle, as a
+   * cut marks one, so its end after the cell closed is its handle's (`settled`).
+   */
+  readonly kept: (handle: string) => Effect.Effect<void>
   /** The record as the call's metadata; empty when the cell called no tool. */
   readonly metadata: () => Metadata
   /** When each call ran, in the order they started: every call, past `MAX_OPERATIONS` too. */
@@ -208,6 +213,7 @@ export interface Journal {
 /** A journal that records nothing: a call whose host shows no transcript. */
 export const silent: Journal = {
   around: (_tool, _input, run) => run,
+  kept: () => Effect.void,
   metadata: () => ({}),
   spans: () => [],
   cut: () => Effect.void,
@@ -225,6 +231,8 @@ export const journal = (publish: (metadata: Record<string, unknown>) => Effect.E
   const spans: Array<Span> = []
   /** The ends of the calls a cut kept as handles, by handle. */
   const late = new Map<string, Operation>()
+  /** Each recorded call's index, by the handle it would be kept as. */
+  const indexOf = new Map<string, number>()
   let dropped = 0
   let open = true
   const metadata = (): Metadata => {
@@ -245,11 +253,12 @@ export const journal = (publish: (metadata: Record<string, unknown>) => Effect.E
       return published
     })
   return {
-    around: (tool, input, run) =>
+    around: (tool, input, run, handle) =>
       Effect.flatMap(clockMs, (start) => {
         const started: Operation = { tool, status: "running", input: briefInput(input) }
         const index = operations.length < MAX_OPERATIONS ? operations.push(started) - 1 : -1
         if (index < 0) dropped++
+        for (const id of Option.toArray(Option.fromUndefinedOr(handle))) indexOf.set(id, index)
         const span = spans.push({ start, end: Option.none() }) - 1
         const ended = Effect.map(clockMs, (end) => {
           spans[span] = { start, end: Option.some(end) }
@@ -281,6 +290,14 @@ export const journal = (publish: (metadata: Record<string, unknown>) => Effect.E
           next++
         }
         return published.pipe(Effect.andThen(Effect.sync(() => void (open = false))))
+      }),
+    kept: (handle) =>
+      Effect.suspend(() => {
+        const index = Option.getOrElse(Option.fromUndefinedOr(indexOf.get(handle)), () => -1)
+        const operation = Arr.get(operations, index)
+        if (!open || Option.isNone(operation) || operation.value.status !== "running") return Effect.void
+        operations[index] = { ...operation.value, output: `→ ${handle}`, handle }
+        return published
       }),
     settled: (handle) => Option.fromUndefinedOr(late.get(handle)),
     close: Effect.sync(() => {

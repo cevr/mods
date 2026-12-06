@@ -254,6 +254,8 @@ export interface CellTools {
   readonly cut?: (marks: ReadonlyArray<CutMark>) => Effect.Effect<void>
   /** How a call the cut kept as `handle` ended, as the call's record has it (operations.ts `Journal.settled`). */
   readonly settled?: (handle: string) => Option.Option<Operation>
+  /** The call told `How.handle` is kept as it past its hold: marked in the call's record (operations.ts `Journal.kept`). */
+  readonly kept?: (handle: string) => Effect.Effect<void>
 }
 
 /**

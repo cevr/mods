@@ -467,6 +467,7 @@ export const layer = (config: Config) =>
           }
           const call: Detached = { name: id, input, handle, startedAt, last: Effect.suspend(() => last), result: Fiber.join(fiber), interrupt: Fiber.interrupt(fiber).pipe(Effect.asVoid) }
           kept.set(handle, { session, call })
+          yield* Option.match(Option.fromUndefinedOr(tools.kept), { onNone: () => Effect.void, onSome: (mark) => mark(handle) })
           yield* FiberMap.run(observers, handle, observe(handle, call, tools))
           const now = yield* Clock.currentTimeMillis
           return new Unfinished({ handle, value: { runtimeMs: now - startedAt } })
