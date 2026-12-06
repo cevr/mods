@@ -105,7 +105,7 @@ const model: World.Script = (request) => {
   const id = `${request.text.split("\n").length}`
   const start = /^user: start (\w+) (\d+)$/.exec(last)
   if (start) return World.call(`call_start_${id}`, "subagent", { agent: "implementor", description: `implementor ${start[1]} r1`, prompt: `Plan ${start[1]} for ${start[2]} s.`, background: true })
-  if (last === "user: wait") return World.call(`call_wait_${id}`, "queue", { set: [{ id: "owner-review", text: "Owner review", state: "waiting" }] })
+  if (last === "user: wait") return World.call(`call_wait_${id}`, "queue", { set: [{ id: "owner-review", text: "Owner review", state: "waiting", at: "2099-01-01T09:00:00Z" }] })
   if (last === "user: unwait") return World.call(`call_unwait_${id}`, "queue", { set: [] })
   return World.say("ok")
 }

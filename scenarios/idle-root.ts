@@ -39,7 +39,7 @@ const ledgerCall = (args: ReadonlyArray<string>) =>
 export const LINE = "idle with units in implement or verify: alpha, beta; start them or name what you wait on."
 const IMPLEMENTOR = { agent: "implementor", description: "implementor alpha r1", prompt: "Plan alpha now.", background: true }
 const DRAFT = "half a thought"
-const WAIT = { set: [{ id: "owner-review", text: "Owner review of alpha", state: "waiting", detail: "owner" }] }
+const WAIT = { set: [{ id: "owner-review", text: "Owner review of alpha", state: "waiting", at: "2099-01-01T09:00:00Z", detail: "owner" }] }
 
 type Frame = { lines: ReadonlyArray<{ spans: ReadonlyArray<{ text: string }> }> }
 const text = (frame: Frame) => frame.lines.map((line) => line.spans.map((span) => span.text).join("").trimEnd()).join("\n")
