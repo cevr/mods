@@ -49,7 +49,7 @@ import { make as makeStatus } from "@dotfiles/opencode-cmd-status/server"
 import * as StatusCallLog from "@dotfiles/opencode-status/memory/call-log"
 import * as LedgerRunTables from "@dotfiles/opencode-status/ledger/run-tables"
 import * as MemoryRunLedger from "@dotfiles/opencode-status/memory/ledger-calls"
-import { Effect, Layer, Option } from "effect"
+import { DateTime, Effect, Layer, Option } from "effect"
 import { hostSystems, make as makeWork } from "../cmd/work/server.ts"
 import * as MemoryDebts from "../mods/work/memory/debts.ts"
 import * as MemoryLanding from "../mods/work/memory/landing.ts"
@@ -160,6 +160,17 @@ export const orchestrate = (doubles: OrchestrateDoubles = {}, record?: RecordLay
  * an unreadable store fails every read, never lists as no runs). Both keep the RunTables laws (mods/status/laws.ts).
  */
 export const runTables = (ledger: MemoryRunLedger.MemoryRunLedger) => LedgerRunTables.layer.pipe(Layer.provide(MemoryRunLedger.layer(ledger)))
+
+/**
+ * The world's ledger of runs for the project at `directory` (project `world`): each run's units as `[unit, phase, round]`,
+ * opened and planned at `at` (an ISO stamp), as `unit-open` then `unit-plan` leave them.
+ */
+export const runLedger = (directory: string, runs: Readonly<Record<string, ReadonlyArray<readonly [string, string, number]>>>, at: string): MemoryRunLedger.MemoryRunLedger => {
+  const ledger = MemoryRunLedger.empty()
+  ledger.projects.set(directory, "world")
+  for (const [run, units] of Object.entries(runs)) for (const [id, phase, round] of units) ledger.units.push(MemoryRunLedger.planned({ repo: "world", run, id }, phase, round, DateTime.makeUnsafe(at)))
+  return ledger
+}
 
 /**
  * The status plugin (`cmd/status/server.ts`'s `make`) on the world: its runs read from the world's ledger of run rows

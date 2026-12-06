@@ -2,7 +2,7 @@
 // @reads-reason subprocess reads at mods/pool/antigravity/live.ts: spawn(["/usr/bin/security", "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"], {
 // A generated property of the idle-root rules (mods/orchestrate/idle.ts), on
 // the simulated host at 20 seeds: the orchestrate, status and queue plugins
-// on the world, the status script printing run `p1` (alpha in implement, beta
+// on the world, the world's ledger holding run `p1` (alpha in implement, beta
 // in implement), and the orchestrate TUI's draft reports from a client of the
 // world. The seed chooses up to 14 commands: the owner's prompt, an implementor
 // start (it works 1 to 40 s), a draft shown or cleared in the composer, a
@@ -27,21 +27,10 @@ const { seeded } = simulationRunner("cmd/orchestrate/idle-root-property.sim.test
 const WORK = "/scratch/project"
 /** Wednesday 4 November 2026, 10:00 in Knowlton: 14 commands at most a minute apart stay clear of the Sabbath. */
 const PIN = "2026-11-04T15:00:00Z"
-const STATUS_SCRIPT = "/skills/orchestrate/scripts/status.ts"
-const TABLE = [
-  "| Unit | State | Round | Since | Cause | Cadence |",
-  "| ---- | ----- | ----- | ----- | ----- | ------- |",
-  "| alpha | implement | 1 | 2026-11-04T15:00Z | spec | 3 ready or 30 min |",
-  "| beta | implement | 1 | 2026-11-04T15:00Z | plan.md | 3 ready or 30 min |",
-  "",
-].join("\n")
 const LINE = "idle with units in implement or verify: alpha, beta; start them or name what you wait on."
 
-const processes = (command: string): World.Process => {
-  if (command === `ls -1 ${WORK}/tmp/orchestrate`) return { exitCode: 0, stdout: "p1\n", ms: 5 }
-  if (command === `bun ${STATUS_SCRIPT} ${WORK}/tmp/orchestrate/p1`) return { exitCode: 0, stdout: TABLE, ms: 150 }
-  return World.PROCESSES(command)
-}
+/** The project's run `p1` on the world's ledger. */
+const runs = () => Plugins.runLedger(WORK, { p1: [["alpha", "implement", 1], ["beta", "implement", 1]] }, PIN)
 
 const UNITS = ["alpha", "beta"] as const
 
@@ -145,9 +134,9 @@ const nudgesBetween = (messages: ReadonlyArray<World.Message>) => {
 
 const run = (seed: number) =>
   Effect.gen(function* () {
-    const world = World.make({ seed, start: Date.parse(PIN), script: model, processes })
+    const world = World.make({ seed, start: Date.parse(PIN), script: model })
     yield* world.load(Plugins.orchestrate(), { directory: WORK, options: { now: PIN } })
-    yield* world.load(Plugins.status(world), { directory: WORK, options: { statusScript: STATUS_SCRIPT } })
+    yield* world.load(Plugins.status(runs()), { directory: WORK })
     yield* world.load(Plugins.queue(), { directory: WORK })
     const tui = Plugins.draftClient(world)
     const root = yield* world.session(WORK)

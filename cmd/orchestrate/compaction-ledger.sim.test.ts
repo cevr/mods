@@ -2,9 +2,8 @@
 // @reads-reason subprocess reads at mods/pool/antigravity/live.ts: spawn(["/usr/bin/security", "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"], {
 // A compacted root's note on the simulated host (sim/world.ts) at 20 seeds:
 // the orchestrate, status, queue and wakes plugins are their composition
-// roots on the world (sim/plugins.ts); the status script runs in the world's
-// shell, and fails where a test says (as it did under the service binary
-// before d747f2db); a fixture plugin compacts a session as the owner's
+// roots on the world (sim/plugins.ts); the status plugin reads the world's
+// ledger of runs, whose store cannot be read where a test says; a fixture plugin compacts a session as the owner's
 // /compact does (`session.compact`). The root starts an implementor of
 // `alpha`, hears its hand-back and answers nothing, then compacts.
 //
@@ -26,24 +25,15 @@ const { seeded } = simulationRunner("cmd/orchestrate/compaction-ledger.sim.test.
 const WORK = "/scratch/project"
 /** A Wednesday afternoon, so the Sabbath never holds a start. */
 const PIN = "2026-11-04T15:00:00Z"
-const STATUS_SCRIPT = "/skills/orchestrate/scripts/status.ts"
-const TABLE = [
-  "| Unit | State | Round | Since | Cause | Verdict |",
-  "| ---- | ----- | ----- | ----- | ----- | ------- |",
-  "| alpha | ready | 1 | 2026-11-04T15:00Z | request-1 |  |",
-  "",
-].join("\n")
-const BROKEN = "cannot read /scratch/project/tmp/orchestrate/p1"
+/** Why the world's ledger store cannot be read, where a test spoils it. */
+const BROKEN = "the world's ledger store is not a database"
 
-/** The project's one run, and the status script over it: printing its table, or failing. */
-const processes =
-  (fails: boolean) =>
-  (command: string): World.Process => {
-    if (command === `ls -1 ${WORK}/tmp/orchestrate`) return { exitCode: 0, stdout: "p1\n", ms: 5 }
-    if (command !== `bun ${STATUS_SCRIPT} ${WORK}/tmp/orchestrate/p1`) return World.PROCESSES(command)
-    if (fails) return { exitCode: 1, stdout: BROKEN, ms: 50 }
-    return { exitCode: 0, stdout: TABLE, ms: 50 }
-  }
+/** The project's one run `p1` on the world's ledger (alpha in verify: its implementor handed back ready), its store spoiled when `fails`. */
+const runs = (fails: boolean) => {
+  const ledger = Plugins.runLedger(WORK, { p1: [["alpha", "verify", 1]] }, PIN)
+  if (fails) ledger.unreadable = Option.some(BROKEN)
+  return ledger
+}
 
 const IMPLEMENT = { agent: "implementor", description: "implementor alpha r1", prompt: "Implement alpha.", background: true }
 const HAND_BACK = "implementor alpha r1: ready request-1"
@@ -92,10 +82,10 @@ const NOTE_HEAD = "Re-read ~/.claude/skills/orchestrate/SKILL.md"
 /** One world: the root starts alpha's implementor, hears its hand-back, compacts, and is prompted again; a chatting root and the implementor compact too. */
 const boot = (seed: number, fails: boolean, crowd = 0) =>
   Effect.gen(function* () {
-    const world = World.make({ seed, start: Date.parse(PIN), script: model, processes: processes(fails) })
+    const world = World.make({ seed, start: Date.parse(PIN), script: model })
     const lines: Array<CallLine> = []
     yield* world.load(Plugins.orchestrate({ lines }), { directory: WORK, options: { now: PIN } })
-    yield* world.load(Plugins.status(world), { directory: WORK, options: { statusScript: STATUS_SCRIPT } })
+    yield* world.load(Plugins.status(runs(fails)), { directory: WORK })
     yield* world.load(Plugins.queue(), { directory: WORK })
     yield* world.load(Plugins.wake(world), { directory: WORK })
     yield* world.load(compactor, { directory: WORK })
@@ -136,7 +126,7 @@ seeded("run tables that fail still tell the compacted root, with the error and t
     const { root, chat, child } = yield* boot(seed, true)
     expect(root).toHaveLength(1)
     const note = root[0] ?? ""
-    expect(note).toContain(`orchestrate: the run tables could not be read: ${STATUS_SCRIPT} failed: ${BROKEN}.`)
+    expect(note).toContain(`orchestrate: the run tables could not be read: the ledger does not answer: ${BROKEN}.`)
     expect(note).toContain("The units you started steps of: alpha.")
     expect(note).toContain("Your ledger, as it stood at the compaction:")
     // A subagent, and a root that started no step, are told nothing.

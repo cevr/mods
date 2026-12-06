@@ -12,7 +12,7 @@
  *   (one ledger per host). A test names a scratch store.
  * - `ledgerJournal`: the journal of the ledger's kept writes (orchestrate's `ledgerJournal`).
  * - `ledgerBinary`: the `orchestrate` binary, default `~/.local/bin/orchestrate`.
- * - `statusScript`: accepted and ignored (runs are read from the ledger).
+ * An option the plugin no longer reads (the old status script's) is accepted and ignored.
  */
 import { Plugin } from "@opencode/plugin/effect"
 import * as TuiDirs from "@dotfiles/decider/tui-dirs"
@@ -42,7 +42,6 @@ export const Options = Schema.Struct({
   /** Test only: how soon a ledger that failed is tried again (orchestrate's `ledgerRetryMs`). */
   ledgerRetryMs: Schema.optionalKey(Schema.Number),
   ledgerBinary: Schema.String.pipe(withDefault(join(TuiDirs.dirs().home, ".local/bin/orchestrate"))),
-  statusScript: Schema.optional(Schema.String),
 })
 export type Options = typeof Options.Type
 

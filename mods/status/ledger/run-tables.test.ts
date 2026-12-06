@@ -6,7 +6,7 @@
 import { describe, expect, test } from "bun:test"
 import * as BunServices from "@effect/platform-bun/BunServices"
 import { spawnSync } from "bun"
-import { Array as Arr, Effect, Layer, Option } from "effect"
+import { Array as Arr, DateTime, Effect, Layer, Match, Option, Order } from "effect"
 import * as ProcessLedgerStore from "@dotfiles/opencode-orchestrate/process/ledger-store"
 import { effectTest } from "../../../sim-tui/effect-test.ts"
 import { hangGuard } from "../../../tests/hang-guard.ts"
@@ -14,7 +14,7 @@ import { checkoutAt, LEDGER_BINARY, ledgerKnowsProjects, ledgerProject, projectR
 import { localTestPaths, parentEnv, scratch as scratchDir } from "../../../tests/scratch.ts"
 import { runTablesLaws, type SeedRun } from "../laws.ts"
 import * as MemoryLedger from "../memory/ledger-calls.ts"
-import { unitsOf } from "../run-table.ts"
+import { type RunTable, unitsOf } from "../run-table.ts"
 import { RunTables } from "../service.ts"
 import * as LedgerRunTables from "./run-tables.ts"
 
@@ -72,13 +72,12 @@ describe("ledger RunTables (in-memory LedgerCalls)", () => {
         updatedAt: "2026-12-05T12:00:00Z",
       },
     ],
-    closes: [{ repo: "demo", key: "demo/fresh/beta", closeKind: "dropped" }],
     handBacks: [{ repo: "demo", run: "fresh", unitId: "alpha", role: "verifier", round: 2, verdict: "changes" }],
     verifications: [{ repo: "demo", run: "port", round: 1, verdict: Option.some("accepted"), units: ["gamma"], updatedAt: "2026-12-05T11:00:00Z" }],
   })
 
   effectTest(
-    "lists each run's units with open, accepted, landed, closed states and verifier verdicts",
+    "lists each run's moving units, open past new and accepted, with verifier verdicts; landed and closed units are left out",
     RunTables.use((tables) => tables.list("/repo")).pipe(
       Effect.map((listed) => {
         expect(listed.unreadable).toEqual([])
@@ -87,13 +86,11 @@ describe("ledger RunTables (in-memory LedgerCalls)", () => {
             name: "fresh",
             units: [
               { unit: "alpha", state: "implement", round: "2", since: "2026-12-05T10:00:00Z", verdict: "changes r2" },
-              { unit: "beta", state: "dropped", round: "0", since: "2026-12-05T09:00:00Z" },
             ],
           },
           {
             name: "port",
             units: [
-              { unit: "delta", state: "merged 9999999", round: "1", since: "2026-12-05T12:00:00Z" },
               { unit: "gamma", state: "verify", round: "1", since: "2026-12-05T11:00:00Z", verdict: "accepted r1" },
             ],
           },
@@ -161,7 +158,7 @@ const cli = (dir: string, store: string, args: ReadonlyArray<string>) => {
   return Option.liftPredicate(`${args[0]} failed: ${ran.stderr.toString()}`, () => ran.exitCode !== 0)
 }
 
-const seed = (dir: string, store: string, calls: ReadonlyArray<ReadonlyArray<string>>) =>
+const seedStore = (dir: string, store: string, calls: ReadonlyArray<ReadonlyArray<string>>) =>
   Effect.forEach(calls, (args) => Option.match(cli(dir, store, args), { onNone: () => Effect.void, onSome: (why) => Effect.die(why) }), { discard: true })
 
 const realLayer = (store: string, binary: string, directory: string) =>
@@ -178,7 +175,7 @@ const seeded = (key: string, runs: ReadonlyArray<SeedRun>) =>
     const repo = checkoutAt(join(dir, "repo"), projectRemote(key))
     const failed = ledgerProject(store, key, BIN)
     if (Option.isSome(failed)) return yield* Effect.die(failed.value)
-    yield* seed(
+    yield* seedStore(
       dir,
       store,
       runs.flatMap((run) =>
@@ -225,7 +222,7 @@ describe.skipIf(!real)("ledger RunTables on the real binary", () => {
         const wt = spawnSync(["git", "-C", repo, "worktree", "add", "-q", "-b", "wt", tree], { stdout: "pipe", stderr: "pipe" })
         if (wt.exitCode !== 0) return yield* Effect.die(wt.stderr.toString())
 
-        yield* seed(dir, store, [
+        yield* seedStore(dir, store, [
           ["unit-open", "-actor", "test", "-command-id", "o1", "-repo", "status-run-tables-law", "-run", "fresh", "-id", "alpha", "-title", "alpha", "-requires", "verify"],
           ["unit-plan", "-actor", "test", "-command-id", "p1", "-repo", "status-run-tables-law", "-run", "fresh", "-id", "alpha", "-phase", "implement", "-round", "2"],
           ["hand-back-record", "-actor", "test", "-command-id", "h1", "-repo", "status-run-tables-law", "-run", "fresh", "-unit", "alpha", "-role", "verifier", "-round", "2", "-verdict", "changes", "-document", "fix"],
@@ -254,19 +251,13 @@ describe.skipIf(!real)("ledger RunTables on the real binary", () => {
                 onNone: () => [],
                 onSome: (run) => unitsOf(run.table).map((unit) => [unit.unit, unit.state, unit.round, Option.fromUndefinedOr(unit.verdict)]),
               }),
-            ).toEqual([
-              ["alpha", "implement", "2", Option.some("changes r2")],
-              ["dropped-u", "dropped", "0", Option.none()],
-            ])
+            ).toEqual([["alpha", "implement", "2", Option.some("changes r2")]])
             expect(
               Option.match(Arr.get(fromRepo.runs, 1), {
                 onNone: () => [],
                 onSome: (run) => unitsOf(run.table).map((unit) => [unit.unit, unit.state, Option.fromUndefinedOr(unit.verdict)]),
               }),
-            ).toEqual([
-              ["done", "merged fedcba9", Option.none()],
-              ["wake", "verify", Option.some("accepted r1")],
-            ])
+            ).toEqual([["wake", "verify", Option.some("accepted r1")]])
             expect(fromTree).toEqual(fromRepo)
 
             const outside = join(dir, "outside")
@@ -300,4 +291,141 @@ describe.skipIf(!real)("ledger RunTables on the real binary", () => {
     ),
     hangGuard("process-fixture"),
   )
+})
+// ── The file-era rule, over generated unit histories ──
+
+/** How a generated unit's history ends after its plans: still open, accepted, landed, closed, or accepted then landed. */
+type End = "open" | "accept" | "land" | "close" | "accept-land"
+const ENDS: ReadonlyArray<End> = ["open", "accept", "land", "close", "accept-land"]
+/** The phases a unit moves to (a unit only opened stays `new`). */
+const MOVES = ["implement", "verify", "waiting", "stuck"] as const
+
+interface History {
+  readonly run: string
+  readonly unit: string
+  readonly plans: ReadonlyArray<readonly [string, number]>
+  readonly end: End
+}
+
+/** A small seeded generator (mulberry32): the same seed, the same histories. */
+const randomOf = (seed: number) => {
+  let state = seed >>> 0
+  return (below: number) => {
+    state = (state + 0x6d2b79f5) >>> 0
+    let x = Math.imul(state ^ (state >>> 15), 1 | state)
+    x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x
+    return (((x ^ (x >>> 14)) >>> 0) % below)
+  }
+}
+
+const historiesOf = (seed: number): ReadonlyArray<History> => {
+  const random = randomOf(seed)
+  return Array.from({ length: 10 }, (_, n) => ({
+    run: `run${random(2)}`,
+    unit: `u${n}`,
+    plans: Array.from({ length: random(3) }, (_, round) => [MOVES[random(MOVES.length)] ?? "implement", round + 1] as const),
+    end: ENDS[random(ENDS.length)] ?? "open",
+  }))
+}
+
+/** The round an accept plans its unit to verify at: the one after its last plan. */
+const acceptRound = (history: History) => history.plans.length + 1
+
+/**
+ * The file-era rule (the orchestrate skill's status.ts, default table): a unit is shown when it has a log (it moved: a
+ * plan or an accept) and its log's last state is not closed (merged or dropped); its state is that last state.
+ */
+const fileEra = (histories: ReadonlyArray<History>) => {
+  const shown = histories.flatMap((history) => {
+    const moved = history.plans.length > 0 || history.end === "accept" || history.end === "accept-land"
+    const closed = history.end === "land" || history.end === "close" || history.end === "accept-land"
+    if (!moved || closed) return []
+    if (history.end === "accept") return [{ run: history.run, unit: history.unit, state: "verify", round: String(acceptRound(history)) }]
+    const [phase, round] = history.plans.at(-1) ?? ["new", 0]
+    return [{ run: history.run, unit: history.unit, state: phase, round: String(round) }]
+  })
+  return [...new Set(shown.map((each) => each.run))].sort().map((run) => ({
+    name: run,
+    units: shown.filter((each) => each.run === run).map(({ unit, state, round }) => ({ unit, state, round })).sort((left, right) => Order.String(left.unit, right.unit)),
+  }))
+}
+
+const listedUnits = (listed: { readonly runs: ReadonlyArray<RunTable> }) =>
+  listed.runs.map((run) => ({ name: run.name, units: unitsOf(run.table).map(({ unit, state, round }) => ({ unit, state, round })) }))
+
+/** The histories on the memory ledger, as the binary's commands leave each unit's row. */
+const onMemory = (histories: ReadonlyArray<History>, at: DateTime.DateTime) => {
+  const ledger = MemoryLedger.empty()
+  ledger.projects.set("/repo", "gen")
+  for (const history of histories) {
+    const opened = MemoryLedger.planned({ repo: "gen", run: history.run, id: history.unit }, "new", 0, at)
+    const planned = Option.match(Option.fromUndefinedOr(history.plans.at(-1)), { onNone: () => opened, onSome: ([phase, round]) => ({ ...opened, phase, round }) })
+    const ended = Match.value(history.end).pipe(
+      Match.when("open", () => planned),
+      Match.when("accept", () => ({ ...planned, phase: "verify", round: acceptRound(history), status: "accepted" })),
+      Match.when("land", () => ({ ...planned, status: "landed" })),
+      Match.when("close", () => ({ ...planned, status: "closed" })),
+      Match.when("accept-land", () => ({ ...planned, phase: "verify", round: acceptRound(history), status: "landed" })),
+      Match.exhaustive,
+    )
+    ledger.units.push(ended)
+  }
+  return ledger
+}
+
+/** The histories as the binary's commands for project `key`. */
+const commandsOf = (key: string, histories: ReadonlyArray<History>): ReadonlyArray<ReadonlyArray<string>> =>
+  histories.flatMap((history) => {
+    const at = ["-repo", key, "-run", history.run, "-id", history.unit]
+    const id = `${history.run}-${history.unit}`
+    const plans = history.plans.map(([phase, round]) => ["unit-plan", "-actor", "test", "-command-id", `p${round}-${id}`, ...at, "-phase", phase, "-round", String(round)])
+    const accept = [
+      ["unit-plan", "-actor", "test", "-command-id", `pv-${id}`, ...at, "-phase", "verify", "-round", String(acceptRound(history))],
+      ["receipt-record", "-actor", "test", "-command-id", `r-${id}`, ...at, "-kind", "verify", "-command", "bun test", "-head", "1111111", "-exit-code", "0", "-exit-lines", "ok"],
+      ["unit-accept", "-actor", "test", "-command-id", `a-${id}`, ...at, "-head", "1111111"],
+    ]
+    const land = [["unit-landed-observed", "-actor", "test", "-command-id", `l-${id}`, ...at, "-head", "1111111", "-commit", "2222222"]]
+    const close = [["unit-close", "-actor", "test", "-command-id", `c-${id}`, ...at, "-close", "dropped", "-reason", "generated"]]
+    const end = Match.value(history.end).pipe(
+      Match.when("open", () => []),
+      Match.when("accept", () => accept),
+      Match.when("land", () => land),
+      Match.when("close", () => close),
+      Match.when("accept-land", () => [...accept, ...land]),
+      Match.exhaustive,
+    )
+    return [["unit-open", "-actor", "test", "-command-id", `o-${id}`, ...at, "-title", history.unit, "-requires", "verify"], ...plans, ...end]
+  })
+
+const SEEDS = [1, 2, 3]
+
+describe("the runs adapter shows the units the file-era status table showed", () => {
+  for (const seed of SEEDS)
+    effectTest(
+      `on the memory ledger, seed ${seed}`,
+      Effect.gen(function* () {
+        const histories = historiesOf(seed)
+        const listed = yield* RunTables.use((tables) => tables.list("/repo")).pipe(Effect.provide(memoryLayer(onMemory(histories, yield* DateTime.now))))
+        expect(listedUnits(listed)).toEqual(fileEra(histories))
+      }),
+      hangGuard("in-memory"),
+    )
+
+  for (const seed of SEEDS)
+    test.skipIf(!real)(`on the real binary, seed ${seed}`, () =>
+      Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const histories = historiesOf(seed)
+            const { dir, store, repo } = yield* seeded(`status-file-era-${seed}`, [])
+            yield* seedStore(dir, store, commandsOf(`status-file-era-${seed}`, histories))
+            yield* withReal(
+              store,
+              BIN,
+              repo,
+              Effect.map(RunTables.use((tables) => tables.list(repo)), (listed) => expect(listedUnits(listed)).toEqual(fileEra(histories))),
+            )
+          }),
+        ),
+      ), hangGuard("process-fixture"))
 })

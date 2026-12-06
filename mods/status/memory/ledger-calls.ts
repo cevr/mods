@@ -1,5 +1,5 @@
 // The host's ledger in memory, as the runs adapter (ledger/run-tables.ts) calls it: projects by checkout, and the rows
-// of units, closes, verifier hand-backs and batch verifications it reads, answering `project-resolve` and the
+// of units, verifier hand-backs and batch verifications it reads, answering `project-resolve` and the
 // adapter's `query` reads by the table each names. A test or the sim world changes the rows, makes the store
 // unreadable (`unreadable`, every call then fails with that reason), or takes a tool away (`missingTools`).
 import { Array as Arr, DateTime, Effect, Layer, Option, Order, Schema } from "effect"
@@ -31,13 +31,6 @@ export interface Unit {
   readonly updatedAt: string
 }
 
-/** A close row: the unit's `repo/run/id` key and how it closed. */
-export interface Close {
-  readonly repo: string
-  readonly key: string
-  readonly closeKind: string
-}
-
 /** A hand-back row. */
 export interface HandBack {
   readonly repo: string
@@ -62,14 +55,13 @@ export interface Verification {
 export interface MemoryRunLedger {
   readonly projects: Map<string, string>
   readonly units: Array<Unit>
-  readonly closes: Array<Close>
   readonly handBacks: Array<HandBack>
   readonly verifications: Array<Verification>
   readonly missingTools: Array<string>
   unreadable: Option.Option<string>
 }
 
-export const empty = (): MemoryRunLedger => ({ projects: new Map(), units: [], closes: [], handBacks: [], verifications: [], missingTools: [], unreadable: Option.none() })
+export const empty = (): MemoryRunLedger => ({ projects: new Map(), units: [], handBacks: [], verifications: [], missingTools: [], unreadable: Option.none() })
 
 /** `at` as the binary writes `updated_at`: a UTC stamp to the second. */
 export const stampOf = (at: DateTime.DateTime): string => DateTime.formatIso(at).replace(/\.\d+Z$/, "Z")
@@ -110,7 +102,6 @@ const read = (ledger: MemoryRunLedger, sql: string): Schema.Json => {
         byRunAndId,
       ).map((unit) => [textCell(unit.run), textCell(unit.id), textCell(unit.status), textCell(unit.phase), intCell(unit.round), optionalTextCell(unit.head), optionalTextCell(unit.landed), textCell(unit.updatedAt)]),
     )
-  if (sql.includes("FROM closes")) return answer(["key", "close_kind"], ledger.closes.filter((each) => each.repo === repo).map((each) => [textCell(each.key), textCell(each.closeKind)]))
   if (sql.includes("FROM hand_backs"))
     return answer(
       ["run", "unit_id", "round", "verdict"],

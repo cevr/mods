@@ -79,14 +79,16 @@ describe("the options", () => {
       ledgerBinary: join(homedir(), ".local/bin/orchestrate"),
     }
     expect(decode({})).toEqual(defaults)
-    expect(decode({ ledgerBinary: undefined, statusScript: undefined })).toEqual(defaults)
-    expect(decode({ ledgerStore: "/x.db", ledgerBinary: "/o", statusScript: "/s.ts" })).toEqual({ ledgerStore: "/x.db", ledgerBinary: "/o", statusScript: "/s.ts" })
+    expect(decode({ ledgerBinary: undefined })).toEqual(defaults)
+    expect(decode({ ledgerStore: "/x.db", ledgerBinary: "/o" })).toEqual({ ledgerStore: "/x.db", ledgerBinary: "/o" })
+    // An option the plugin no longer reads (an old config's) is accepted and ignored.
+    expect(decode({ ledgerBinary: "/o", retiredOption: "/old/script.ts" })).toEqual({ ledgerBinary: "/o" })
   })
 
   test("a malformed option stops the plugin and says which", async () => {
     for (const [options, path] of [
       [{ ledgerStore: 7 }, '["ledgerStore"]'],
-      [{ statusScript: false }, '["statusScript"]'],
+      [{ ledgerBinary: false }, '["ledgerBinary"]'],
     ] as const) {
       const exit = await Effect.runPromise(Effect.exit(Effect.scoped(start(options))).pipe(Effect.provide(BunServices.layer)))
       expect(exit._tag).toBe("Failure")
@@ -196,7 +198,7 @@ const repository = (dir: string) =>
 const BIN = LEDGER_BINARY
 const real = ledgerKnowsProjects()
 /** The ledger options of a live test: a scratch store in `dir`, never the host's. */
-const ledgerIn = (dir: string, binary = BIN) => ({ ...ledgerOptions(dir, binary), statusScript: "/ignored/status.ts" })
+const ledgerIn = (dir: string, binary = BIN) => ledgerOptions(dir, binary)
 
 /** `dir` made a checkout of project "status-law", registered on its scratch store: where the plugin's sessions run. */
 const inProject = (dir: string) => {

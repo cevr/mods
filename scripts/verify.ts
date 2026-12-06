@@ -90,10 +90,7 @@ const plain = (name: string) => (_home: string): Entry => ({ package: join(CMD, 
 const PLUGINS = {
   // The ledger's plugins write and read a scratch store under the run's home, never the host's.
   orchestrate: (home: string): Entry => ({ package: join(CMD, "orchestrate"), options: ledgerOptions(join(home, ".local/state/orchestrate")) }),
-  status: (home: string): Entry => ({
-    package: join(CMD, "status"),
-    options: { ...ledgerOptions(join(home, ".local/state/orchestrate")), statusScript: join(home, ".claude/skills/orchestrate/scripts/status.ts") },
-  }),
+  status: (home: string): Entry => ({ package: join(CMD, "status"), options: ledgerOptions(join(home, ".local/state/orchestrate")) }),
   queue: (home: string): Entry => ({ package: join(CMD, "queue"), options: { dir: join(home, ".local/state/opencode-queue") } }),
   wake: (_home: string): Entry => ({ package: join(CMD, "wake"), options: { backstop: "off" } }),
   guard: plain("guard"),

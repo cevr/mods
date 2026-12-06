@@ -26,6 +26,7 @@ import { SessionDirectories, SessionUnreadable } from "@dotfiles/opencode-work/s
 import type { Workspace } from "@dotfiles/opencode-work/workspace"
 import * as Plugins from "../../sim/plugins.ts"
 import * as World from "../../sim/world.ts"
+import * as MemoryRunLedger from "@dotfiles/opencode-status/memory/ledger-calls"
 import { SIM_OPUS } from "./models.fixture.ts"
 import { make as makeWork } from "../work/server.ts"
 import type { RecordLayer } from "./server.ts"
@@ -44,12 +45,6 @@ export const PROBE = "probe:"
 export const ORIGIN = "origin/HEAD"
 /** The run a lane opens its unit in when the call names none: the repository's (unit-moves.ts `laneRun`). */
 export const RUN = REPOSITORY_RUN
-/** Where the status script finds the runs (the status plugin's `ls`, until the ledger is its source). */
-const RUNS = `${WORK}/tmp/orchestrate`
-/** Where the status plugin finds the orchestrate skill's status script. */
-const STATUS_SCRIPT = "/skills/orchestrate/scripts/status.ts"
-/** When every log line was written: the pinned clock's minute. */
-const SINCE = "2026-11-04T15:00Z"
 
 const ProbeCall = Schema.fromJsonString(Schema.Struct({ name: Schema.String, input: Schema.Record(Schema.String, Schema.Json) }))
 const decodeProbe = Schema.decodeUnknownOption(ProbeCall)
@@ -271,17 +266,27 @@ export const logsOf = (ledger: MemoryLedgerStore.Memory, closed: ReadonlySet<str
 /** Whether a log's state closes its unit: status.ts leaves a merged or dropped unit out of its default table. */
 export const isClosed = (log: UnitLog): boolean => /^(merged|dropped)\b/.test(log.state)
 
-/** The status script's table for the logs, as status.ts prints it by default: one row per open unit, by name. */
-export const tableOf = (logs: ReadonlyMap<string, UnitLog>): string =>
-  [
-    "| Unit | State | Round | Since | Cause | Verdict |",
-    "| --- | --- | --- | --- | --- | --- |",
-    ...[...logs]
-      .filter(([, log]) => !isClosed(log))
-      .toSorted(([a], [b]) => Order.String(a, b))
-      .map(([unit, log]) => `| ${unit} | ${log.state} | ${log.round} | ${SINCE} | ledger |  |`),
-    "",
-  ].join("\n")
+/** A unit row as the status plugin reads it: a unit in `closed` closed, as `orchestrate unit-close` leaves it. */
+const closedRow = (row: UnitRow, closed: ReadonlySet<string>): MemoryRunLedger.Unit => {
+  const unit = { repo: row.repo, run: row.run, id: row.id, status: row.status, phase: row.phase, round: row.round, head: row.head, landed: row.landed, updatedAt: row.updatedAt }
+  if (closed.has(row.id)) return { ...unit, status: "closed" }
+  return unit
+}
+
+/**
+ * The world's ledger as the status plugin reads its runs: the orchestrate plugin's unit rows, read at each call (the
+ * project at `WORK` is `world`), each unit in `closed` closed as dropped.
+ */
+const runLedgerOf = (ledger: MemoryLedgerStore.Memory, closed: ReadonlySet<string>): MemoryRunLedger.MemoryRunLedger => {
+  const rows = () => Effect.runSync(LedgerStore.use((store) => store.units("world")).pipe(Effect.provide(MemoryLedgerStore.layerOn(ledger)), Effect.orElseSucceed(() => [])))
+  return {
+    ...MemoryRunLedger.empty(),
+    projects: new Map([[WORK, "world"]]),
+    get units() {
+      return rows().map((row) => closedRow(row, closed))
+    },
+  }
+}
 
 /** How the world boots: its clock and the models its host offers, and a root's model. */
 export interface BootOptions {
@@ -340,18 +345,8 @@ export const boot = Effect.fn("OrchTools.boot")(function* (seed: number, orchest
       onSome: (line) => World.say(`${line.slice(HAND_BACK.length).trim()}\nThe gate is green.`),
     })
   }
-  /** The runs and the status script over each, in the world's shell: the runs the ledger holds a moved unit in. */
-  const processes = (command: string): World.Process => {
-    const runs = Arr.dedupe(unitLogsOf(ledger, closed).map((each) => each.run)).toSorted(Order.String)
-    // No run until a unit has moved: `ls` fails, as on a repository with none.
-    if (command === `ls -1 ${RUNS}` && runs.length === 0) return { exitCode: 1, stdout: "", ms: 5 }
-    if (command === `ls -1 ${RUNS}`) return { exitCode: 0, stdout: runs.map((run) => `${run}\n`).join(""), ms: 5 }
-    const listed = Arr.findFirst(runs, (run) => command === `bun ${STATUS_SCRIPT} ${RUNS}/${run}`)
-    if (Option.isSome(listed)) return { exitCode: 0, stdout: tableOf(logsOf(ledger, closed, listed)), ms: 50 }
-    return World.PROCESSES(command)
-  }
   const models = Option.getOrElse(Option.fromUndefinedOr(options.models), () => [World.SIM_MODEL, SIM_OPUS])
-  const world = World.make({ seed, start: Date.parse(options.now ?? PIN), script, processes, models })
+  const world = World.make({ seed, start: Date.parse(options.now ?? PIN), script, models })
   // A session's location, as OpenCode's `session.get` reports it.
   const directories = Layer.succeed(
     SessionDirectories,
@@ -403,7 +398,7 @@ export const boot = Effect.fn("OrchTools.boot")(function* (seed: number, orchest
   }
   // The status plugin in the units' location only: the simulated host keeps one RPC per id, the last copy registered,
   // and the status RPC answers the runs of its own copy's location.
-  yield* world.load(Plugins.status(world), { directory: WORK, options: { statusScript: STATUS_SCRIPT } })
+  yield* world.load(Plugins.status(runLedgerOf(ledger, closed)), { directory: WORK })
   const idle = (sessionID: string) => Option.exists(Option.fromUndefinedOr(world.sessions.get(sessionID)), (session) => !session.running && session.inbox.length === 0)
   /** Every session of the world is idle: no turn runs and none waits. */
   const settled = () => [...world.sessions.keys()].every(idle)

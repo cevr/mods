@@ -1,6 +1,7 @@
-// The runs of a checkout's project as the host's ledger holds them:
-// units, closes, verifier hand-backs and batch verifications, projected into
-// the markdown table the status model parses (run-table.ts). A checkout outside
+// The runs of a checkout's project as the host's ledger holds them: the units
+// still moving (`isShown`), with their verifier hand-backs' and batch
+// verifications' verdicts, projected into the markdown table the status model
+// parses (run-table.ts). A checkout outside
 // any known project has no runs; a ledger that does not answer fails with
 // RunsUnreadable and says why.
 import { Array as Arr, Effect, Layer, Option, Order, Schema } from "effect"
@@ -60,10 +61,6 @@ const unreadableLedger = (error: LedgerUnavailable): RunsUnreadable =>
 /** The SQL query reading every unit of `repo`, ordered by run then id. */
 export const unitsSql = (repo: string): string =>
   `SELECT run, id, status, phase, round, head, landed, updated_at FROM units WHERE repo = ${quoted(repo)} ORDER BY run, id`
-
-/** The SQL query reading every closed unit's close kind for `repo`. */
-export const closesSql = (repo: string): string =>
-  `SELECT key, close_kind FROM closes WHERE kind = 'unit' AND repo = ${quoted(repo)} ORDER BY key`
 
 /** The SQL query reading verifier hand-backs for `repo`, newest round first per unit. */
 export const handBacksSql = (repo: string): string =>
@@ -132,15 +129,6 @@ const unitRecordsOf = (rows: ReadonlyArray<QueryAnswer["rows"][number]>): Readon
     ),
   )
 
-const closeKindMap = (rows: ReadonlyArray<QueryAnswer["rows"][number]>): ReadonlyMap<string, string> => {
-  const map = new Map<string, string>()
-  for (const row of rows) {
-    const entry = Option.all({ key: textAt(row, 0), kind: textAt(row, 1) })
-    if (Option.isSome(entry)) map.set(entry.value.key, entry.value.kind)
-  }
-  return map
-}
-
 const verdictKey = (run: string, unitId: string): string => `${run}\u0000${unitId}`
 
 const verdictMapOf = (
@@ -170,17 +158,16 @@ const verdictMapOf = (
   return map
 }
 
-/** The status-table state string for a unit row. */
-export const unitStateOf = (unit: UnitRecord, closeKind: Option.Option<string>): string => {
-  if (unit.status === "landed") {
-    const sha = Option.getOrElse(Option.orElse(unit.landed, () => unit.head), () => "").slice(0, 7)
-    if (sha === "") return "merged"
-    return `merged ${sha}`
-  }
-  if (unit.status === "closed") {
-    if (Option.contains(closeKind, "done")) return "merged"
-    return "dropped"
-  }
+/**
+ * Whether a unit shows in its run's table: the units still moving, as the skill's status script's default table showed
+ * them (a unit with a log whose state is not closed). Open past `new` (a unit only opened, a lane and no move, had no
+ * log yet), or accepted and not yet landed. A landed or closed unit, merged or dropped, is left out, so the table is
+ * the run's work in flight, never the project's history.
+ */
+export const isShown = (unit: UnitRecord): boolean => unit.status === "accepted" || (unit.status === "open" && unit.phase !== "new")
+
+/** The table's state for a unit it shows: an accepted unit is in verify (its land waits), any other its phase. */
+export const unitStateOf = (unit: UnitRecord): string => {
   if (unit.status === "accepted") return "verify"
   return unit.phase
 }
@@ -213,23 +200,20 @@ export const formatTable = (rows: ReadonlyArray<TableRow>): string => {
   return `${[header, rule, ...lines].join("\n")}\n`
 }
 
-/** Project query rows for `repo` into sorted `RunTable` entries. */
+/** Project a project's query rows into its runs' sorted `RunTable` entries: the units each shows (`isShown`). */
 export const tablesFromRows = (
-  repo: string,
   unitRows: ReadonlyArray<QueryAnswer["rows"][number]>,
-  closeRows: ReadonlyArray<QueryAnswer["rows"][number]>,
   handBackRows: ReadonlyArray<QueryAnswer["rows"][number]>,
   verificationRows: ReadonlyArray<QueryAnswer["rows"][number]>,
 ): ReadonlyArray<RunTable> => {
-  const units = unitRecordsOf(unitRows)
+  const units = unitRecordsOf(unitRows).filter(isShown)
   if (units.length === 0) return []
-  const closes = closeKindMap(closeRows)
   const verdicts = verdictMapOf(handBackRows, verificationRows)
   const grouped = new Map<string, Array<TableRow>>()
   for (const unit of units) {
     const row: TableRow = {
       unit: unit.id,
-      state: unitStateOf(unit, Option.fromUndefinedOr(closes.get(`${repo}/${unit.run}/${unit.id}`))),
+      state: unitStateOf(unit),
       round: String(unit.round),
       since: unit.updatedAt,
       verdict: unitVerdictOf(unit, Option.fromUndefinedOr(verdicts.get(verdictKey(unit.run, unit.id)))),
@@ -254,11 +238,8 @@ export const fromCalls = (calls: Calls): RunTables["Service"] =>
       const repo = project.value
       const unitRows = yield* readPages(calls, unitsSql(repo))
       if (unitRows.length === 0) return NO_RUNS
-      const [closeRows, handBackRows, verificationRows] = yield* Effect.all(
-        [readPages(calls, closesSql(repo)), readPages(calls, handBacksSql(repo)), readPages(calls, verificationsSql(repo))],
-        { concurrency: 3 },
-      )
-      return { runs: tablesFromRows(repo, unitRows, closeRows, handBackRows, verificationRows), unreadable: [] }
+      const [handBackRows, verificationRows] = yield* Effect.all([readPages(calls, handBacksSql(repo)), readPages(calls, verificationsSql(repo))], { concurrency: 2 })
+      return { runs: tablesFromRows(unitRows, handBackRows, verificationRows), unreadable: [] }
     }),
   })
 

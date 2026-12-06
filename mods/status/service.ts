@@ -32,11 +32,11 @@ export interface Listed {
 }
 
 /**
- * The orchestrate runs of the repository holding `directory`
- * (`tmp/orchestrate/<run>` at its main checkout), each with the table the
- * orchestrate skill's status script derives from its units' logs. Outside a
- * repository, or with no runs directory, there are none. A run the script
- * fails on is left out and named in `unreadable`; the others still list.
+ * The orchestrate runs of the project holding `directory`, as the host's
+ * ledger holds them, each with its units' table. Outside a known project, or
+ * with no units, there are none. A store that cannot be read fails with
+ * `RunsUnreadable` naming what failed, never as no runs; where runs are read
+ * apart, one that cannot be is left out and named in `unreadable`.
  */
 export class RunTables extends Context.Service<
   RunTables,

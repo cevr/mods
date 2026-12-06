@@ -2,8 +2,6 @@
 // (the dock counts it; the panel shows the pool alone).
 import { Deferred, Effect, Schedule, Stream } from "effect"
 import { readFileSync, writeFileSync } from "node:fs"
-import { homedir } from "node:os"
-import { join } from "node:path"
 import { Llm, OpenCodeDriver } from "./test-driver.ts"
 import { inLedgerProject, ledgerOptions } from "../tests/ledger.ts"
 
@@ -49,7 +47,7 @@ export default OpenCodeDriver.use({
   opencode: { dev: env.OPENCODE_DEV! },
   config: { plugins: [
     { package: `${root}/cmd/orchestrate`, options: { now: "2026-11-04T15:00:00Z", ...ledgerOptions(out) } },
-    { package: `${root}/cmd/status`, options: { ...ledgerOptions(out), statusScript: env.SCENARIO_STATUS_SCRIPT ?? join(homedir(), ".claude/skills/orchestrate/scripts/status.ts") } },
+    { package: `${root}/cmd/status`, options: ledgerOptions(out) },
   ] },
   tuiConfig: { animations: false, tabs: { mode: "off" }, theme: { name: theme, mode: env.SCENARIO_MODE === "light" ? "light" : "dark" }, plugins: [`${root}/cmd/prime`, `${root}/cmd/status`] },
   tui: { viewport: { cols: Number(env.SCENARIO_COLS ?? 144), rows: 60 } },

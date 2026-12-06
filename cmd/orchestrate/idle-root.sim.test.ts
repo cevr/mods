@@ -4,9 +4,8 @@
 // seeds: tests/idle-root.test.ts's server claims under its name, moved off
 // real OpenCode (scenarios/idle-root.ts waited out an implementor and the owner's
 // draft in real time). The orchestrate, status and queue plugins are their
-// composition roots on the world (sim/plugins.ts); the status script runs in
-// the world's shell and prints the table the skill's status.ts prints for the
-// scenario's logs (run `p1`: alpha in implement, beta in implement, gamma merged);
+// composition roots on the world (sim/plugins.ts); the status plugin reads the
+// world's ledger of runs (run `p1`: alpha and beta in implement, gamma waiting);
 // the orchestrate TUI's draft reports come from a client of the world
 // (`draftClient`), as the TUI sends them. The model answers by the scenario's
 // rules; its implementor works for twenty seconds (a foreground shell) where the
@@ -23,24 +22,8 @@ const { seeded } = simulationRunner("cmd/orchestrate/idle-root.sim.test.ts")
 const WORK = "/scratch/project"
 /** A Wednesday afternoon, so the Sabbath never holds a start. */
 const PIN = "2026-11-04T15:00:00Z"
-/** Where the status plugin finds the orchestrate skill's status script. */
-const STATUS_SCRIPT = "/skills/orchestrate/scripts/status.ts"
-/** What `bun status.ts tmp/orchestrate/p1` prints for the scenario's three units. */
-const TABLE = [
-  "| Unit | State | Round | Since | Cause | Cadence |",
-  "| ---- | ----- | ----- | ----- | ----- | ------- |",
-  "| alpha | implement | 1 | 2026-11-04T15:00Z | spec | 3 ready or 30 min |",
-  "| beta | implement | 1 | 2026-11-04T15:00Z | plan.md | 3 ready or 30 min |",
-  "| gamma | merged abcdef1 | 1 | 2026-11-04T15:00Z | accept.log | 3 ready or 30 min |",
-  "",
-].join("\n")
-
-/** The project's runs, and the status script over them, in the world's shell. */
-const processes = (command: string): World.Process => {
-  if (command === `ls -1 ${WORK}/tmp/orchestrate`) return { exitCode: 0, stdout: "p1\n", ms: 5 }
-  if (command === `bun ${STATUS_SCRIPT} ${WORK}/tmp/orchestrate/p1`) return { exitCode: 0, stdout: TABLE, ms: 150 }
-  return World.PROCESSES(command)
-}
+/** The project's run `p1` on the world's ledger: two units to move, one waiting. */
+const runs = () => Plugins.runLedger(WORK, { p1: [["alpha", "implement", 1], ["beta", "implement", 1], ["gamma", "waiting", 1]] }, PIN)
 
 const LINE = "idle with units in implement or verify: alpha, beta; start them or name what you wait on."
 const IMPLEMENTOR = { agent: "implementor", description: "implementor alpha r1", prompt: "Plan alpha now.", background: true }
@@ -81,9 +64,9 @@ interface Moment {
 /** The scenario, on one world: each moment the real run saved a frame at, the root's queue, and its requests. */
 const boot = (seed: number) =>
   Effect.gen(function* () {
-    const world = World.make({ seed, start: Date.parse(PIN), script: model, processes })
+    const world = World.make({ seed, start: Date.parse(PIN), script: model })
     yield* world.load(Plugins.orchestrate(), { directory: WORK, options: { now: PIN } })
-    yield* world.load(Plugins.status(world), { directory: WORK, options: { statusScript: STATUS_SCRIPT } })
+    yield* world.load(Plugins.status(runs()), { directory: WORK })
     yield* world.load(Plugins.queue(), { directory: WORK })
     const tui = Plugins.draftClient(world)
     const root = yield* world.session(WORK)
