@@ -171,12 +171,15 @@ export const makeLayer = (resolveRetryMs: number = DEFAULT_RESOLVE_RETRY_MS) =>
       const pending = yield* Ref.make(new Set<Fiber.Fiber<unknown, unknown>>())
       const looping = yield* Ref.make(new Set<Fiber.Fiber<unknown, unknown>>())
       const askLock = yield* Semaphore.make(1)
+      const usable = yield* Deferred.make<boolean>()
 
       const track = (waitWhenDown: boolean, task: Effect.Effect<void>): Effect.Effect<void> =>
         Effect.gen(function* () {
           const ready = yield* Deferred.make<void>()
           const fiber = yield* Deferred.await(ready).pipe(
-            Effect.andThen(task),
+            // Nothing is reported to a binary that lacks the question tools: it would refuse each report.
+            Effect.andThen(Deferred.await(usable)),
+            Effect.flatMap((ok) => Effect.when(task, Effect.succeed(ok))),
             Effect.catchCause((cause) => Effect.logWarning("questions: ledger report task failed", { cause })),
             Effect.ensuring(
               Effect.flatMap(Effect.fiber, (self) =>
@@ -294,14 +297,17 @@ export const makeLayer = (resolveRetryMs: number = DEFAULT_RESOLVE_RETRY_MS) =>
           }
         })
 
-      // Check tool availability asynchronously so a missing tool warns once without blocking plugin start.
+      // Whether the binary offers the question tools, asked once per start without blocking the plugin's: one that lacks
+      // them is said once, at warning, and nothing is reported to it; a ledger that is only down now keeps the reports in
+      // its journal (it says why itself).
       yield* calls.needs(NEEDED_TOOLS).pipe(
-        Effect.catchTag("LedgerUnavailable", (error) =>
-          Effect.when(
-            Effect.logWarning("questions: the orchestrate ledger lacks question tools", { reason: error.reason }),
-            Effect.succeed(!error.reason.includes("a test names no ledger store")),
-          ),
-        ),
+        Effect.as(true),
+        Effect.catchTag("LedgerUnavailable", (error) => {
+          if (NEEDED_TOOLS.some((tool) => error.reason.includes(tool)))
+            return Effect.as(Effect.logWarning("questions: the orchestrate ledger lacks question tools; questions are not reported to it", { reason: error.reason }), false)
+          return Effect.as(Effect.logDebug("questions: the orchestrate ledger is down at start", { reason: error.reason }), true)
+        }),
+        Effect.flatMap((ok) => Deferred.succeed(usable, ok)),
         Effect.forkIn(scope),
       )
 
@@ -379,8 +385,9 @@ export const buildReport = Effect.fn("QuestionReport.build")(function* (
     calls: yield* Effect.serviceOption(LedgerCalls),
     store: yield* Effect.serviceOption(LedgerStore),
   })
+  const platformFs = yield* Effect.serviceOption(FileSystem.FileSystem)
   const platform = Option.all({
-    fs: yield* Effect.serviceOption(FileSystem.FileSystem),
+    fs: platformFs,
     path: yield* Effect.serviceOption(Path.Path),
     spawner: yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner),
   }).pipe(
@@ -392,10 +399,19 @@ export const buildReport = Effect.fn("QuestionReport.build")(function* (
       ),
     ),
   )
+  // A host with no ledger binary (an older host, a scratch server) is a normal host: nothing to report to, said once at
+  // debug level only.
+  const binaryThere = yield* Option.match(platformFs, {
+    onNone: () => Effect.succeed(false),
+    onSome: (fs) => fs.exists(options.ledgerBinary).pipe(Effect.orElseSucceed(() => false)),
+  })
+  const hosted = Option.filter(platform, () => binaryThere)
+  if (Predicate.isUndefined(override) && Option.isNone(provided) && Option.isSome(platform) && !binaryThere)
+    yield* Effect.logDebug("questions: no orchestrate binary on this host; questions are not reported to a ledger", { binary: options.ledgerBinary })
   const ledgerLayer = Option.orElse(Option.fromUndefinedOr(override), () =>
     Option.orElse(
       Option.map(provided, ({ calls, store }) => Layer.merge(Layer.succeed(LedgerCalls, calls), Layer.succeed(LedgerStore, store))),
-      () => Option.map(platform, (host) => fromOptions(options, directory).pipe(Layer.provide(host))),
+      () => Option.map(hosted, (host) => fromOptions(options, directory).pipe(Layer.provide(host))),
     ),
   )
   return yield* Option.match(ledgerLayer, {
