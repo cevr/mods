@@ -37,13 +37,14 @@ import { Context, Effect, Layer, Match, Option, Ref, Schema, Stream } from "effe
 import { DIGEST } from "@dotfiles/opencode-digest/event"
 import * as Relay from "@dotfiles/opencode-digest/relay"
 import { AskedQuestion, AskInput, DESCRIPTION, explain, NAME, receipt } from "@dotfiles/opencode-questions/ask"
+import * as Report from "@dotfiles/opencode-questions/ledger/report"
 import * as Model from "@dotfiles/opencode-questions/model"
 import * as OpenCodeCourier from "@dotfiles/opencode-questions/opencode/courier"
 import * as OpenCodeFamily from "@dotfiles/opencode-questions/opencode/family"
 import * as OpenCodeStore from "@dotfiles/opencode-questions/opencode/store"
 import { replyOf } from "@dotfiles/opencode-questions/form"
 import { AskFor, Choice, Given, Via, type Open, type OwnerQuestion, type PluginAsked, type Put, QUESTIONS, type Rejection, type Reply } from "@dotfiles/opencode-questions/question"
-import { Changes, type Courier, type DeliveryRefused, type Family, type QuestionStore, type QuestionsUnreadable } from "@dotfiles/opencode-questions/service"
+import { Changes, type Courier, type DeliveryRefused, type Family, QuestionStore, type QuestionsUnreadable } from "@dotfiles/opencode-questions/service"
 
 /** The live externals: the plugin's storage, the session inbox, and who each session is. */
 export const live = (ctx: Plugin.Context): Layer.Layer<QuestionStore | Courier | Family, OpenCodeStore.NoConditionalWrite> =>
@@ -94,20 +95,35 @@ const closedOf = (failure: Rejection | QuestionsUnreadable | DeliveryRefused): P
     Match.orElse(() => ({})),
   )
 
+class InvalidOptions extends Schema.TaggedError<InvalidOptions>()("InvalidOptions", { message: Schema.String }) {}
+
 const malformed = (error: Schema.SchemaError): Reply => ({ ok: false, message: `malformed request: ${error.message}` })
 
 /** The plugin on `externals`: the plugin's storage and inbox in OpenCode, the memory doubles in the seam test. */
-export const make = (externals: (ctx: Plugin.Context) => Layer.Layer<QuestionStore | Courier | Family, OpenCodeStore.NoConditionalWrite>) =>
+export const make = (
+  externals: (ctx: Plugin.Context) => Layer.Layer<QuestionStore | Courier | Family, OpenCodeStore.NoConditionalWrite>,
+  ledger?: (ctx: Plugin.Context, options: Report.Options) => Parameters<typeof Report.buildReport>[2],
+) =>
   Plugin.define({
     id: QUESTIONS.id,
     effect: Effect.fn("Questions.plugin")(function* (ctx) {
+      const options = yield* Schema.decodeUnknownEffect(Report.Options)(Option.getOrElse(Option.fromUndefinedOr(ctx.options), () => ({}))).pipe(
+        Effect.mapError((error) => new InvalidOptions({ message: `dotfiles-opencode.questions: invalid options: ${error.message}` })),
+        Effect.orDie,
+      )
+      const directory = Option.match(Option.fromUndefinedOr(ctx.location), { onNone: () => "", onSome: (loc) => loc.directory })
+      const override = Option.getOrUndefined(Option.map(Option.fromUndefinedOr(ledger), (build) => build(ctx, options)))
+      const reporter = yield* Report.buildReport(options, directory, override)
       // Changes are announced once the RPC is registered; one before then has no reader to tell.
       const announce = yield* Ref.make<(sessionID: string) => Effect.Effect<void>>(() => Effect.void)
       const changes = Layer.succeed(Changes, { changed: (sessionID) => Effect.flatMap(Ref.get(announce), (emit) => emit(sessionID)) })
       // The owner's questions go to the digest through its RPC, held while the digest plugin is not up.
       const digest = Relay.layer((line) => ctx.rpc(DIGEST).append({ line }))
       // A fork without storage.setIf cannot close a question once: the plugin does not start, and its error says why.
-      const services = yield* Layer.build(Model.layer.pipe(Layer.provide(Layer.mergeAll(externals(ctx), changes, digest)))).pipe(Effect.orDie)
+      const base = yield* Layer.build(externals(ctx)).pipe(Effect.orDie)
+      const store = Context.get(base, QuestionStore)
+      const wrapped = Context.add(base, QuestionStore, Report.wrapStore(store, reporter))
+      const services = yield* Layer.build(Model.layer.pipe(Layer.provide(Layer.mergeAll(Layer.succeedContext(wrapped), changes, digest)))).pipe(Effect.orDie)
       const questions = Context.get(services, Model.QuestionsModel)
 
       yield* ctx.tool.transform((editor) => {

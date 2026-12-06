@@ -29,7 +29,7 @@ const refuser = Plugin.define({
 
 const model: World.Script = (request) => {
   if (request.kind === "title") return World.say("Start fixture")
-  if (request.agent === "implementor") return World.say("implementor demo r1: ready /nonexistent/loop-probe-x/round-1-request.md")
+  if (request.agent === "implementor") return World.say("implementor demo r1: ready request-1")
   if (!request.text.includes("call_start")) return World.call("call_start", "subagent", STEP)
   return World.say(STARTED)
 }

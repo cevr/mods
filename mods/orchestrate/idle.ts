@@ -24,7 +24,12 @@
 import { Effect, Option, Schema } from "effect"
 import type { Decider } from "@dotfiles/decider/decider"
 import { landCallOf, VERIFY_CALL } from "./tools.ts"
-import { normalizeState } from "./unit-log.ts"
+
+/** A run table's state as a move reads it: a legacy `ready` (an old run's word) is `verify`. */
+export const normalizeState = (state: string): string => {
+  if (state === "ready") return "verify"
+  return state
+}
 
 // ── The facts ──
 
@@ -40,8 +45,8 @@ export const AcceptedUnit = Schema.Struct({ run: Schema.String, unit: Schema.Str
 export interface AcceptedUnit extends Schema.Schema.Type<typeof AcceptedUnit> {}
 
 /**
- * One unit of an orchestrate run, as the status script derives it from its files and git: `since` is its log.md time
- * for that state, `round` its log's round, `verdict` its newest findings' (`changes r1`).
+ * One unit of an orchestrate run, as the run tables hold it: `since` is the time it entered
+ * that state, `round` its round, `verdict` its newest findings' (`changes r1`).
  */
 export interface RunUnit {
   readonly unit: string

@@ -25,11 +25,11 @@ const WORK = "/scratch/project"
 const PIN = "2026-11-04T15:00:00Z"
 /** Where the status plugin finds the orchestrate skill's status script. */
 const STATUS_SCRIPT = "/skills/orchestrate/scripts/status.ts"
-/** What `bun status.ts tmp/orchestrate/p1` prints for the scenario's three log.md files. */
+/** What `bun status.ts tmp/orchestrate/p1` prints for the scenario's three units. */
 const TABLE = [
   "| Unit | State | Round | Since | Cause | Cadence |",
   "| ---- | ----- | ----- | ----- | ----- | ------- |",
-  "| alpha | implement | 1 | 2026-11-04T15:00Z | spec.md | 3 ready or 30 min |",
+  "| alpha | implement | 1 | 2026-11-04T15:00Z | spec | 3 ready or 30 min |",
   "| beta | implement | 1 | 2026-11-04T15:00Z | plan.md | 3 ready or 30 min |",
   "| gamma | merged abcdef1 | 1 | 2026-11-04T15:00Z | accept.log | 3 ready or 30 min |",
   "",

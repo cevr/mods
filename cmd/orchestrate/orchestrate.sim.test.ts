@@ -8,8 +8,8 @@
 // files or asks of processes (sim/plugins.ts `orchestrate`). The model answers
 // as tests/orchestrate/sim.ts's scripted model does; the pace is a plugin of
 // the test's that answers the pool's `pace` as the real run's fixture does.
-// What only the real host proves (the role agents against the skill, a unit's
-// log.md through log.ts) is checked in dotfiles, beside the orchestrate skill's log.ts.
+// What only the real host proves (the role agents against the skill) is checked
+// in dotfiles, beside the orchestrate skill.
 import { POOL_STATUS } from "@dotfiles/opencode-pool/status"
 import type { CallLine } from "@dotfiles/opencode-orchestrate/call-line"
 import { KEEP } from "@dotfiles/opencode-orchestrate/compaction"

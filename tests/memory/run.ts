@@ -42,7 +42,7 @@ mkdirSync(work, { recursive: true })
 mkdirSync(config, { recursive: true })
 const db = join(spec.base, "memory.db")
 
-const sim = serve()
+const sim = serve(db)
 const content = {
   model: "sim/sim-model",
   providers: {
@@ -59,7 +59,9 @@ const content = {
       },
     },
   },
-  plugins: [{ package: matchingInput("cmd/memory", spec.plugin), options: { path: db } }],
+  plugins: [{ package: matchingInput("cmd/memory", spec.plugin), options: { path: db, host: "memtest" } }],
+  // The fork's session read (memory's sessions_read), which `memory cite` reads its note's turn back with.
+  experimental: { sqlite_fts: true },
 }
 
 /** As much of the fork's SDK as the run uses; the fork is found at run time, so it is typed here. */

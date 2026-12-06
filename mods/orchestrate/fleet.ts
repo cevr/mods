@@ -75,7 +75,7 @@ export const FLEET_DESCRIPTION = "orchestrate: the fleet target was not publishe
 const short = (target: Commits) => `dotfiles ${target.dotfiles.slice(0, 10)}, fork ${target.fork.slice(0, 10)}`
 
 /**
- * The line an outcome adds at `at` where the orchestrator reads it (the run's log.md, the root's
+ * The line an outcome adds at `at` where the orchestrator reads it (the run's notes on the ledger, the root's
  * context, the server's log), stamped like the drift lines; none for `Off`.
  */
 export const fleetLineOf = (batch: string, outcome: FleetOutcome, at: number): ReadonlyArray<string> => {

@@ -31,7 +31,7 @@ import type { CallLine } from "@dotfiles/opencode-orchestrate/call-line"
 import * as CodexAdmissionTest from "@dotfiles/opencode-orchestrate/memory/codex-admission"
 import * as FleetTest from "@dotfiles/opencode-orchestrate/memory/fleet"
 import * as MainLineTest from "@dotfiles/opencode-orchestrate/memory/main-line"
-import * as RunFilesTest from "@dotfiles/opencode-orchestrate/memory/run-files"
+import * as RunDocsTest from "@dotfiles/opencode-orchestrate/memory/run-docs"
 import * as WorkGitTest from "@dotfiles/opencode-orchestrate/memory/work-git"
 import * as SkillTest from "@dotfiles/opencode-orchestrate/memory/skill"
 import * as LedgerCallLog from "@dotfiles/opencode-orchestrate/ledger/call-log"
@@ -39,7 +39,7 @@ import * as LedgerStepLog from "@dotfiles/opencode-orchestrate/ledger/step-log"
 import * as MemoryLedgerStore from "@dotfiles/opencode-orchestrate/memory/ledger-store"
 import { HEARTBEAT_MS, IDLE, type Reported, reportsOf, type Seen } from "@dotfiles/opencode-orchestrate/idle"
 import type { Pace } from "@dotfiles/opencode-orchestrate/pace"
-import { CallLog, LedgerPlace, UnitLogs } from "@dotfiles/opencode-orchestrate/service"
+import { CallLog, LedgerPlace } from "@dotfiles/opencode-orchestrate/service"
 import { hosted, type LedgerLayer, make as makeOrchestrate, type RecordLayer } from "@dotfiles/opencode-cmd-orchestrate/server"
 import { make as makeQueue } from "@dotfiles/opencode-cmd-queue/server"
 import { make as makeDigest } from "@dotfiles/opencode-cmd-digest/server"
@@ -100,8 +100,6 @@ export interface OrchestrateDoubles {
   readonly ledger?: MemoryLedgerStore.Memory
   /** The Codex admission's answer for a model and role; none fails open, as the script with no admission line does. */
   readonly codex?: (model: string, role: string) => Option.Option<Pace>
-  /** The units' logs: where a unit's dir is and how a move is written; none found and nothing written by default. */
-  readonly unitLogs?: Parameters<typeof UnitLogs.of>[0]
   /** The fleet records the plugin asked for, in order (memory/fleet.ts). */
   readonly fleet?: Array<FleetTest.Asked>
   /** Each checkout's default branch (memory/main-line.ts), and the other refs it reads; none by default. */
@@ -109,8 +107,8 @@ export interface OrchestrateDoubles {
   readonly refs?: MainLineTest.Refs
   readonly mergeCandidate?: MainLineTest.CandidateMerger
   readonly advance?: MainLineTest.Advancer
-  /** The runs' files (memory/run-files.ts); none by default. */
-  readonly files?: RunFilesTest.Files
+  /** The runs' documents and verify batches on the ledger (memory/run-docs.ts); none by default. */
+  readonly docs?: RunDocsTest.Store
   /** The lanes' heads against the default branch, their activity and the processes in them (memory/work-git.ts); all on main by default. */
   readonly workGit?: WorkGitTest.World
 }
@@ -129,28 +127,25 @@ export const teedCallLog = (lines: Array<CallLine>) =>
  * The orchestrate plugin (`cmd/orchestrate/server.ts`'s `make`) on the world: everything that goes through OpenCode
  * (sessions, models, steering, the pool's, the wakes', the status's, the questions' and the queue's RPC) on its own
  * adapters over the world's context (`hosted`), as the plugin OpenCode loads; what it keeps in files or asks of
- * processes (the call log and the step log it reads back, the Codex admission script, git, the unit logs'
- * script, the skill's files) its memory doubles, as `cmd/orchestrate/server.test.ts` holds them. The call log is one
+ * processes (the call log and the step log it reads back, the Codex admission script, git, the skill's
+ * files) its memory doubles, as `cmd/orchestrate/server.test.ts` holds them. The call log is one
  * for the plugin's life, its restarts too, as its file is.
  */
 export const orchestrate = (doubles: OrchestrateDoubles = {}, record?: RecordLayer) => {
   const lines = doubles.lines ?? []
   // The host's ledger, one for the plugin's life, its restarts too, as the host's one file is.
   const memory = doubles.ledger ?? MemoryLedgerStore.empty()
-  const ledger: LedgerLayer = () => Layer.merge(MemoryLedgerStore.layerOn(memory), Layer.succeed(LedgerPlace, LedgerPlace.of({ repo: "world", host: "sim" })))
+  const docs = doubles.docs ?? RunDocsTest.empty()
+  const ledger: LedgerLayer = () => Layer.mergeAll(MemoryLedgerStore.layerOn(memory), Layer.succeed(LedgerPlace, LedgerPlace.of({ repo: "world", host: "sim" })), RunDocsTest.layer(docs))
   return makeOrchestrate((ctx, options, start) =>
     Layer.mergeAll(
       hosted(ctx, start),
-      // No unit's log.md is found by default: the world runs no log.ts.
-      Layer.succeed(UnitLogs, UnitLogs.of(doubles.unitLogs ?? { find: () => Effect.succeed(void 0), append: () => Effect.void })),
       teedCallLog(lines),
       CodexAdmissionTest.layer((model, role) => Option.getOrUndefined((doubles.codex ?? (() => Option.none()))(model, role))),
       LedgerStepLog.layer,
       SkillTest.skill({ history: [] }),
-      SkillTest.records({ seen: new Map() }),
       FleetTest.layer(doubles.fleet ?? []),
       MainLineTest.layer(doubles.mainLine ?? (() => Option.none()), doubles.refs, doubles.mergeCandidate, doubles.advance),
-      RunFilesTest.layer(doubles.files ?? new Map()),
       WorkGitTest.layer(doubles.workGit ?? WorkGitTest.world()),
     ),
     void 0,

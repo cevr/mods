@@ -1,7 +1,7 @@
 // The runs over the status plugin's RPC (mods/status status.ts `STATUS`),
 // which answers the runs of the repository its copy serves, each unit's state
-// derived by the orchestrate skill's status script from its files and git, as
-// the /pool pane reads them, with the log.md time each unit entered its state
+// as the status plugin's run tables hold it, as
+// the /pool pane reads them, with the time each unit entered its state
 // (`since`), its round (`round`) and its newest verdict (`verdict`), each kept
 // when it has one, and each run's dir (`dir`, kept when given). Only the runs
 // and the runs' error (`errors`' `Runs: …` line) are read, with this mod's own
@@ -10,7 +10,7 @@
 // runs, and says so as the read's error.
 import { Array as Arr, Effect, Layer, Option, Schema } from "effect"
 import { Runs } from "../service.ts"
-import { normalizeState } from "../unit-log.ts"
+import { normalizeState } from "../idle.ts"
 
 /** The status plugin's `status` method, as the plugin's RPC client calls it. */
 export type Status = () => Effect.Effect<unknown, unknown>

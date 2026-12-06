@@ -41,6 +41,18 @@ export const noteStoreLaws = (name: string, fresh: () => Layer.Layer<NoteStore, 
         }),
       ))
 
+    test("a note keeps the turn it cites; a put with none drops it; a note with none reads with none", () =>
+      check(
+        Effect.gen(function* () {
+          const store = yield* NoteStore
+          const cited = yield* store.add(draft({ text: "Commit by exact path", ref: "host:ses_1/msg_1" }))
+          expect(yield* store.get(cited.id)).toEqual({ ...draft({ text: "Commit by exact path", ref: "host:ses_1/msg_1" }), id: cited.id })
+          const { ref: _was, ...uncited } = cited
+          yield* store.put({ ...uncited, session: "ses_2", updated: 2_000 })
+          expect(yield* store.get(cited.id)).toEqual({ ...uncited, session: "ses_2", updated: 2_000 })
+        }),
+      ))
+
     test("match finds by text and by tag, stemmed, within the buckets asked, best match first", () =>
       check(
         Effect.gen(function* () {

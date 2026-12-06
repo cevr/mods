@@ -7,68 +7,13 @@
 // each login, is refused on each, and its start is held with the model's own words; a session on another model is
 // served at once, however often the fast start goes again. A refusal the provider reports on the account's own window
 // (its plan's five hours, rejected) still holds the account for every model.
-import { Effect, Schema } from "effect"
-import { Pace } from "@dotfiles/opencode-pool/pace"
-import * as Plugins from "../../sim/plugins.ts"
-import * as Provider from "../../sim/provider.ts"
+// Split with pool-model-refusal-window.sim.test.ts so each file keeps its CPU budget (their shared setup: pool-model-refusal.fixture.ts).
+import { Effect } from "effect"
 import { line } from "../../sim/runtime.ts"
 import { simulationRunner } from "../../sim/seed.ts"
-import * as World from "../../sim/world.ts"
+import { FAST, OTHER, RETRY_AFTER_S, SERVED, world, turn, paceOf, fastTurns } from "./pool-model-refusal.fixture.ts"
 
 const { seeded } = simulationRunner("cmd/pool/pool-model-refusal.sim.test.ts")
-
-const HOUR = 3_600_000
-const WORK = "/scratch/work"
-const RUN_LIMIT_MS = 120_000
-const POOL = "dotfiles-opencode.pool"
-const FAST = { providerID: "anthropic", id: "claude-opus-5-5-fast" }
-const OTHER = { providerID: "anthropic", id: "claude-opus-5-5" }
-const RETRY_AFTER_S = 300
-const SERVED = "Served on another model."
-const decodePace = Schema.decodeUnknownSync(Pace)
-
-const isTurn = (body: Provider.RequestInfo["body"]) => Array.isArray(body["tools"]) && body["tools"].length > 0
-
-/** The fast model's turns are refused on every login: `scope` says whether the account's own window is spent. */
-const fastRefused = (scope: "model" | "account") => ({ body }: Provider.RequestInfo): Provider.Answer => {
-  if (!isTurn(body)) return { kind: "ok", text: "Greeting" }
-  if (body["model"] !== FAST.id) return { kind: "ok", text: SERVED }
-  if (scope === "account") return { kind: "usage-429", claim: "five_hour", resetAt: World.START + 3 * HOUR }
-  return { kind: "transient-429", retryAfterSeconds: RETRY_AFTER_S }
-}
-
-const world = (seed: number, scope: "model" | "account") =>
-  Effect.gen(function* () {
-    const accounts = Provider.accounts(seed, ["first", "second", "third"])
-    const made = World.make({
-      seed,
-      script: () => World.say(""),
-      anthropic: { accounts, script: fastRefused(scope) },
-      integrations: {
-        anthropic: Object.entries(accounts).map(([name, account], index) => ({
-          id: `cred_${name}`, label: `Anthropic ${index + 1}`, ...account, expires: World.START + 8 * HOUR,
-        })),
-      },
-    })
-    yield* made.load(Plugins.anthropicAuth(made.provider()), { directory: WORK })
-    yield* made.load(Plugins.pool(), { directory: WORK, options: { sweepMinutes: 0, limitsFile: "/nonexistent/sim/limits.json" } })
-    return made
-  })
-
-/** One turn of a new session on `model`, to its rest: its transcript. */
-const turn = (made: World.World, model: typeof FAST) =>
-  Effect.gen(function* () {
-    const session = yield* made.session(WORK, { model })
-    yield* made.prompt(session, "say hello")
-    yield* made.until(() => made.sessions.get(session)?.running === false, RUN_LIMIT_MS)
-    return made.messages(session).map(line).join("\n")
-  })
-
-const paceOf = (made: World.World, model: typeof FAST) =>
-  Effect.map(made.rpc(POOL, "pace", { providerID: model.providerID, model: model.id, dispatch: true }), decodePace)
-
-const fastTurns = (made: World.World) =>
-  made.provider().received().filter((request) => request.path === "/v1/messages" && request.tools > 0 && request.model === FAST.id)
 
 seeded("a refusal of one model on every login holds that model only: another model is served at once, however often the start goes again", ({ seed, expect }) =>
   Effect.gen(function* () {
@@ -101,19 +46,5 @@ seeded("a refusal of one model on every login holds that model only: another mod
     expect(holds.every((entry) => entry.includes(FAST.id) && entry.includes("429"))).toBe(true)
     expect(holds.join("\n")).toMatch(/Anthropic [123]/)
     expect(holds.join("\n")).not.toContain("cred_")
-  }),
-)
-
-seeded("a refusal the provider reports on the account's own window still holds the account for every model", ({ seed, expect }) =>
-  Effect.gen(function* () {
-    const made = yield* world(seed, "account")
-    yield* turn(made, FAST)
-    expect(new Set(fastTurns(made).map((request) => request.account))).toEqual(new Set(["first", "second", "third"]))
-    const other = yield* paceOf(made, OTHER)
-    expect(other).toMatchObject({ ok: false })
-    const transcript = yield* turn(made, OTHER)
-    expect(transcript).not.toContain(SERVED)
-    const holds = made.logs().map(line).filter((entry) => entry.includes("pool: held"))
-    expect(holds.some((entry) => entry.includes("every model"))).toBe(true)
   }),
 )

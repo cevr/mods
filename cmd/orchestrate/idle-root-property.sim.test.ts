@@ -31,7 +31,7 @@ const STATUS_SCRIPT = "/skills/orchestrate/scripts/status.ts"
 const TABLE = [
   "| Unit | State | Round | Since | Cause | Cadence |",
   "| ---- | ----- | ----- | ----- | ----- | ------- |",
-  "| alpha | implement | 1 | 2026-11-04T15:00Z | spec.md | 3 ready or 30 min |",
+  "| alpha | implement | 1 | 2026-11-04T15:00Z | spec | 3 ready or 30 min |",
   "| beta | implement | 1 | 2026-11-04T15:00Z | plan.md | 3 ready or 30 min |",
   "",
 ].join("\n")
