@@ -116,6 +116,7 @@ export const loginsView = (kept: AgyLogins.Readings, source: SpendSource = { tur
   return {
     labels: kept.labels,
     seen: Effect.andThen(kept.kick, kept.seen),
+    known: kept.seen,
     spends,
     start: Effect.flatMap(Clock.currentTimeMillis, (now) => Effect.map(spends(now - USAGE_RETAIN_MS), AgySpends.startTokens)),
   }
@@ -210,6 +211,7 @@ const start = <R,>({ plugin: ctx, option, fleet, root }: Start<AntigravityRoot<R
       report,
       // A status names Antigravity's quota too, as last read.
       pushText: agy.pushText,
+      available: agy.available,
       tools: { [AgyWiring.TOOL_NAME]: agy.tool },
       // The agy logins, in the same rows as the pools' accounts; with none on this host, the status's `untrackedRoutes` fact.
       status: Effect.map(Effect.all([agyAccounts, untracked]), ([accounts, none]) =>

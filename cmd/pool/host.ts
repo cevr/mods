@@ -75,6 +75,8 @@ export interface Started {
   readonly report?: PeerReport
   /** A push answer's text with its own rows after it. */
   readonly pushText?: (action: string, text: string) => Effect.Effect<string>
+  /** Its lines of the `pool_available` answer (available.ts): what a start on it would get now, counts only, nothing read. */
+  readonly available?: Effect.Effect<ReadonlyArray<string>>
   /** The tools it adds, by name. */
   readonly tools?: Readonly<Record<string, ToolSpec>>
   /** The rows it adds to the `status` answer, each under its key, read now. */

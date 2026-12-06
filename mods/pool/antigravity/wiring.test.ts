@@ -11,7 +11,7 @@ import { GateDecision } from "./gate.ts"
 import { RecordRefusal } from "./limit.ts"
 import type { Source } from "./source.ts"
 import { Answer } from "./state.ts"
-import { Availability, availability, containedLine, failedLine, wire } from "./wiring.ts"
+import { Availability, availability, availableLine, containedLine, failedLine, wire } from "./wiring.ts"
 
 const ROWS = ["antigravity / Gemini · open", "  read Nov 24, 2026, 8:00:00 PM EST (now) · next read possible Nov 24, 2026, 8:05:00 PM EST"]
 const RESET = Date.parse("2026-11-25T03:00:00Z")
@@ -139,4 +139,20 @@ describe("the pool's Antigravity wiring", () => {
       }
     }),
   )
+})
+
+describe("pool_available's agy line", () => {
+  const widths = [{ label: "owner.one@example.com", width: 2, text: "owner.one@example.com admits 2" }, { label: "acct-7f3e9c", width: 1, text: "acct-7f3e9c admits 1" }]
+  it.effect("says the gate's verdict and the starts its width still fits, never a login's label", () =>
+    Effect.sync(() => {
+      const admitted = GateDecision.cases.Admitted.make({ group: "gemini", measured: true, answer: Answer.cases.Open.make({}), geminiFleetCount: 1, geminiAgentCount: 1 })
+      expect(availableLine(admitted, Option.some(widths))).toEqual(["agy (gemini): runs; 2 of 3 starts fit, 1 running"])
+      const held = GateDecision.cases.Held.make({
+        group: "gemini", why: "width", retryAt: RESET, reason: "owner.one@example.com and acct-7f3e9c are at their width",
+        answer: Answer.cases.Open.make({}), geminiFleetCount: 3, geminiAgentCount: 3,
+      })
+      const [line = ""] = availableLine(held, Option.some(widths))
+      expect(line).toMatch(/^agy \(gemini\): held until .*: a login and a login are at their width; 0 of 3 starts fit, 3 running$/u)
+      expect(availableLine(admitted, Option.none())).toEqual(["agy: runs (unpaced: no agy login here)"])
+    }))
 })
