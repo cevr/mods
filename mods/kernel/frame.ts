@@ -107,7 +107,8 @@ export const Request = Schema.Union([
   }),
   Schema.Struct({ type: Schema.Literal("snapshot"), id: Schema.String }),
   Schema.Struct({ type: Schema.Literal("restore"), id: Schema.String, bindings: Schema.Array(SnapshotBinding) }),
-  Schema.Struct({ type: Schema.Literal("reply"), call: Schema.String, ok: Schema.Literal(true), value: Schema.Json }),
+  /** `running`: the call runs on past its hold as this handle, and `value` is what it answered then. */
+  Schema.Struct({ type: Schema.Literal("reply"), call: Schema.String, ok: Schema.Literal(true), value: Schema.Json, running: Schema.optionalKey(Schema.String) }),
   Schema.Struct({ type: Schema.Literal("reply"), call: Schema.String, ok: Schema.Literal(false), message: Schema.String }),
 ])
 export type Request = typeof Request.Type

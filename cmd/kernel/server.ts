@@ -94,6 +94,13 @@ type SessionID = Parameters<Plugin.Context["session"]["synthetic"]>[0]["sessionI
 export const DIRECT: ReadonlyArray<string> = ["memory_save", "memory_search", "memory_forget"]
 
 /** A count of milliseconds or characters: finite and above zero. */
+/** An inbox event, as much as the kernel reads: its session and item. */
+const decodeInbox = Schema.decodeUnknownOption(
+  Schema.Struct({ type: Schema.Literals(["session.inbox.enqueued", "session.inbox.delivered", "session.inbox.cancelled"]), data: Schema.Struct({ sessionID: Schema.String, inboxID: Schema.String }) }),
+)
+/** An admission that is the owner's prompt (a `user` item). */
+const decodeOwnerPrompt = Schema.decodeUnknownOption(Schema.Struct({ item: Schema.Struct({ type: Schema.Literal("user") }) }))
+
 const Positive = Schema.Finite.check(Schema.isGreaterThan(0))
 
 export const Options = Schema.Struct({
@@ -262,6 +269,29 @@ export const make = (
             ),
         })
         .pipe(Effect.orDie)
+
+      // An owner's prompt waiting in a session's inbox gives its waiting cell back at once: every hold of it ends,
+      // and none holds it again until the prompt is delivered (or cancelled).
+      const waiting = new Map<string, Set<string>>()
+      yield* Effect.forkScoped(
+        ctx.event.subscribe({ types: ["session.inbox.enqueued", "session.inbox.delivered", "session.inbox.cancelled"] }).pipe(
+          Stream.runForEach((event) =>
+            Option.match(decodeInbox(event), {
+              onNone: () => Effect.void,
+              onSome: ({ type, data }) => {
+                const ids = Option.getOrElse(Option.fromUndefinedOr(waiting.get(data.sessionID)), () => new Set<string>())
+                if (type !== "session.inbox.enqueued") ids.delete(data.inboxID)
+                else if (Option.isSome(decodeOwnerPrompt(event.data))) ids.add(data.inboxID)
+                else return Effect.void
+                if (ids.size === 0) waiting.delete(data.sessionID)
+                else waiting.set(data.sessionID, ids)
+                return kernel.prompted(KernelSessionId.make(data.sessionID), ids.size > 0)
+              },
+            }),
+          ),
+          Effect.ignoreCause,
+        ),
+      )
 
       // A deleted session's worker stops and its stored bindings go, and its frozen description.
       yield* Effect.forkScoped(

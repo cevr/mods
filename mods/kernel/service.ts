@@ -50,6 +50,8 @@ export interface How {
    * cell's bound waits for its answer, for at most the grace, so the two never race.
    */
   readonly bounded?: Effect.Effect<void>
+  /** The id the call takes as a `call` handle when it is still running at its hold (hold.ts). */
+  readonly handle?: string
 }
 
 /** One cell to run: its source, the tools it may call, and how a call runs. */
@@ -61,6 +63,8 @@ export interface Cell {
   readonly call: (name: string, input: Json, how: How) => Effect.Effect<Answer, CallFailed>
   /** An automation's cell: no session waits on it, so it is never cut and a call's unfinished answer is only its value. */
   readonly automation?: boolean
+  /** The most this cell waits on its calls, when it is less than the kernel's own wait (hold.ts `waitOf`: a root's 30 s). */
+  readonly waitMs?: number
   /** Whether one of the session's permission asks is open now: the waiting clock stands still while it is, for at most `askMs`. */
   readonly asking?: Effect.Effect<boolean>
   /** The last cut's record, which the cell reads as `kernel.cut`. */
@@ -110,6 +114,8 @@ export interface CellResult extends Evaluation {
   readonly output: string
   readonly cut?: Cut
   readonly snapshot?: Snapshot
+  /** The calls it left running past their holds, each kept as a handle whose end wakes the session. */
+  readonly kept?: ReadonlyArray<{ readonly name: string; readonly handle: string }>
 }
 
 /**
@@ -248,6 +254,8 @@ export interface CellTools {
   readonly cut?: (marks: ReadonlyArray<CutMark>) => Effect.Effect<void>
   /** How a call the cut kept as `handle` ended, as the call's record has it (operations.ts `Journal.settled`). */
   readonly settled?: (handle: string) => Option.Option<Operation>
+  /** The call told `How.handle` is kept as it past its hold: marked in the call's record (operations.ts `Journal.kept`). */
+  readonly kept?: (handle: string) => Effect.Effect<void>
 }
 
 /**

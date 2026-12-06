@@ -398,8 +398,8 @@ export const verifyDock: Scenario = {
     checks.push(yield* reopenedCheck(m, "after a verify"))
     yield* release(m, v2.tag)
     yield* until(m.server.get(`/api/session/active`), (text) => !text.includes(v2.child), 30_000)
-    // The land outlasts the kernel's waiting bound: its checks wait on a release file the scenario writes only once
-    // the cell is cut, so the land ends later, as a handle, every run.
+    // The land outlasts the hold: its checks wait on a release file the scenario writes only once the cell is given
+    // back with the land's handle, so the land ends later, as a handle, every run.
     const landHold = releaseFile(m, "land-u")
     yield* holdChecks(m, `curl -s ${landHold} > /dev/null`)
     m.marks.n += 1
@@ -407,7 +407,7 @@ export const verifyDock: Scenario = {
     yield* prompt(m.server, m.root, `${kernelCall(printed(mark, `tools.orchestrate(${quote({ action: "land", units: ["u"] })})`))}\nverify: say ${mark}_SAID`)
     const cut = yield* until(context(m.server, m.root), (text) => Option.isSome(keptOf(text, mark)), 60_000)
     const handle = keptOf(cut.value, mark)
-    checks.push([Option.isSome(handle), `the land outlasts its cell's waiting bound: the cell is cut and the land kept running as ${Option.getOrElse(handle, () => "(no handle)")}`])
+    checks.push([Option.isSome(handle), `the land outlasts its cell's hold: the cell is given back and the land kept running as ${Option.getOrElse(handle, () => "(no handle)")}`])
     yield* frame("land kept running past its cut cell (all units)", ["u"], "verify", true)
     yield* release(m, "land-u")
     const landed = Option.getOrElse(
