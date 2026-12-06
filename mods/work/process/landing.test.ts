@@ -75,8 +75,12 @@ const bench = () => {
   const x = clone("feat-x", "feat/x")
   const y = clone("feat-y", "feat/y")
   const settings = { main: "main", gate: undefined, accept: undefined, generated: ["gen.txt"], regenerate: "ls pkgs > gen.txt", push: true, pushBranches: false, postLand: undefined, mergeCheck: Option.none(), focus: Option.none() }
+  const ledger = {
+    needs: () => Effect.void,
+    call: (tool: string) => Effect.succeed(Option.match(Option.liftPredicate(tool, (name) => name === "project-resolve"), { onNone: () => ({}), onSome: () => "app" })),
+  }
   const run = <A, E>(use: (landing: typeof Landing.Service) => Effect.Effect<A, E>, logs = join(scratch, "logs")) =>
-    Effect.runPromise(Effect.flatMap(Landing, use).pipe(Effect.provide(ProcessLanding.layer({ logs, env: ENV }))))
+    Effect.runPromise(Effect.flatMap(Landing, use).pipe(Effect.provide(ProcessLanding.layer({ logs, env: ENV, ledger }))))
   return { scratch, origin, source, integration, x, y, settings, run }
 }
 
