@@ -6,20 +6,38 @@
 // is the global database's key-value table under a namespace made from the
 // plugin id (packages/core/src/plugin/host.ts:688 `storage`), so the sheets
 // outlive a restart and every directory's server reads the same ones. Its
-// get, setIf, remove and scan never fail; `scan` pages by `next`. A sheet is
-// written only through `setIf` (the fork's KV.setIf: one statement, atomic
+// get, set, setIf, remove and scan never fail; `scan` pages by `next`. A sheet
+// is written only through `setIf` (the fork's KV.setIf: one statement, atomic
 // across connections and server processes), keyed on the `rev` kept in the
 // sheet, so the tray's copy and the page's, or two servers on one host, never
 // both close a question. A fork without `setIf` cannot run this plugin: its
 // start fails and says so, rather than write racily.
+//
+// Each row's `lastAskedAt` and `asks` live in an additive sibling key
+// `reask:<id>` (never inline in `session:<id>`), because the installed questions
+// plugin (mods aeea1644) rewrites `session:<id>` without those fields and scans
+// only `session:`. When no row has either field, `reask:<id>` is removed.
+//
+// ONE reading rule:
+// - If `session:<id>` is absent, read EMPTY (a removed session never comes back
+//   from `reask:<id>`).
+// - When `reask:<id>` exists, it is the sole authority for `lastAskedAt` and
+//   `asks` on every row present in `session:<id>` whose immutable `askedAt`
+//   matches: closed/removed rows never come back, a fresh question after a
+//   session remove never inherits stale counts, and any stale inline fields are
+//   ignored because the candidate writes them only to `reask:<id>`.
+// - When `reask:<id>` is absent, any inline `lastAskedAt` / `asks` on
+//   `session:<id>` (from a pre-sidecar candidate store) is kept; an
+//   installed-only sheet has neither and reads unchanged.
 import type { Plugin } from "@opencode/plugin/effect"
-import { Array as Arr, Effect, Layer, Option, Predicate, Schema } from "effect"
+import { Array as Arr, Effect, Layer, Option, Predicate, Record as Rec, Schema } from "effect"
 import { EMPTY, type Kept, type Row, Sheet } from "../question.ts"
 import { QuestionStore, QuestionsUnreadable } from "../service.ts"
 
-/** The plugin's storage, as the plugin context provides it. */
+/** The plugin's storage, as the plugin context provides it. `set` is optional for older stand-ins. */
 export interface Storage {
   readonly get: (key: string) => Effect.Effect<unknown>
+  readonly set?: (key: string, value: Schema.Json) => Effect.Effect<void>
   readonly setIf: (key: string, value: Schema.Json, rev?: number) => Effect.Effect<boolean>
   readonly remove: (key: string) => Effect.Effect<void>
   readonly scan: (options: {
@@ -30,14 +48,31 @@ export interface Storage {
 }
 
 export const PREFIX = "session:"
+export const REASK_PREFIX = "reask:"
 /** How many keys one scan asks for. */
 export const PAGE = 200
 
 export const keyOf = (sessionID: string) => `${PREFIX}${sessionID}`
+export const reaskKeyOf = (sessionID: string) => `${REASK_PREFIX}${sessionID}`
+
+const ReaskEntry = Schema.Struct({
+  askedAt: Schema.Number,
+  lastAskedAt: Schema.optionalKey(Schema.Number),
+  asks: Schema.optionalKey(Schema.Number),
+})
+type ReaskEntry = typeof ReaskEntry.Type
+
+const ReaskSidecar = Schema.Struct({
+  rev: Schema.Number,
+  rows: Schema.Record(Schema.String, ReaskEntry),
+})
+type ReaskSidecar = typeof ReaskSidecar.Type
 
 const decode = Schema.decodeUnknownEffect(Sheet)
+const decodeReask = Schema.decodeUnknownEffect(ReaskSidecar)
+const decodeRev = Schema.decodeUnknownOption(Schema.Struct({ rev: Schema.Number }))
 
-/** The JSON a row is stored as: its fields, with no `undefined` left in. */
+/** The JSON a row is stored as in `session:<id>`: installed-compatible fields only, with no `undefined` left in. */
 const rowJson = (row: Row): Schema.Json => {
   const json: Record<string, Schema.Json> = { id: row.id, sessionID: row.sessionID, question: row.question, assume: row.assume, askedAt: row.askedAt }
   if (row.header !== undefined) json.header = row.header
@@ -54,11 +89,94 @@ const rowJson = (row: Row): Schema.Json => {
   // A question put to a session keeps whom, and its letter.
   Option.map(Option.fromNullishOr(row.to), (to) => (json.to = to))
   Option.map(Option.fromNullishOr(row.letter), (letter) => (json.letter = { delivery: letter.delivery, sent: letter.sent, nudge: letter.nudge }))
-  // A question put to the owner again keeps when it last was and how many times: a restart neither asks early nor twice.
-  Option.map(Option.fromUndefinedOr(row.lastAskedAt), (at) => (json.lastAskedAt = at))
-  Option.map(Option.fromUndefinedOr(row.asks), (asks) => (json.asks = asks))
   return json
 }
+
+/** The re-ask entry for one row, or none when the row has neither `lastAskedAt` nor `asks`. */
+const reaskEntryJson = (row: Row): Option.Option<ReaskEntry> => {
+  const lastAskedAt = Option.fromUndefinedOr(row.lastAskedAt)
+  const asks = Option.fromUndefinedOr(row.asks)
+  if (Option.isNone(lastAskedAt) && Option.isNone(asks)) return Option.none()
+  const withLast: ReaskEntry = Option.match(lastAskedAt, {
+    onNone: (): ReaskEntry => ({ askedAt: row.askedAt }),
+    onSome: (at): ReaskEntry => ({ askedAt: row.askedAt, lastAskedAt: at }),
+  })
+  return Option.some(
+    Option.match(asks, {
+      onNone: (): ReaskEntry => withLast,
+      onSome: (count): ReaskEntry => ({ ...withLast, asks: count }),
+    }),
+  )
+}
+
+/** The map of re-ask entries for `sheet`, or none when no row has `lastAskedAt` or `asks`. */
+const reaskRowsOf = (sheet: Sheet): Option.Option<Readonly<Record<string, ReaskEntry>>> => {
+  const entries = sheet.rows.flatMap((row) =>
+    Option.toArray(Option.map(reaskEntryJson(row), (entry): readonly [string, ReaskEntry] => [row.id, entry])),
+  )
+  return Option.map(Option.liftPredicate(entries, Arr.isReadonlyArrayNonEmpty), Object.fromEntries)
+}
+
+/** Strip inline `lastAskedAt` and `asks` and attach the sidecar's entry when present and matching `askedAt`. */
+const applyReask = (row: Row, sidecar: ReaskSidecar): Row => {
+  const { lastAskedAt: _inlineLast, asks: _inlineAsks, ...base } = row
+  const entry = Option.filter(Rec.get(sidecar.rows, row.id), (each) => each.askedAt === row.askedAt)
+  return Option.match(entry, {
+    onNone: () => base,
+    onSome: (each) => {
+      const withLast = Option.match(Option.fromUndefinedOr(each.lastAskedAt), {
+        onNone: () => base,
+        onSome: (lastAskedAt): Row => ({ ...base, lastAskedAt }),
+      })
+      return Option.match(Option.fromUndefinedOr(each.asks), {
+        onNone: () => withLast,
+        onSome: (asks): Row => ({ ...withLast, asks }),
+      })
+    },
+  })
+}
+
+/** Persist `reask:<sessionID>` (using `storage.set` when present, else CAS through `setIf`). */
+const writeReask = (storage: Storage, sessionID: string, rows: Option.Option<Readonly<Record<string, ReaskEntry>>>): Effect.Effect<void> => {
+  const key = reaskKeyOf(sessionID)
+  return Option.match(rows, {
+    onNone: () => storage.remove(key),
+    onSome: (entries) =>
+      Option.match(Option.fromUndefinedOr(storage.set), {
+        onSome: (set) => set(key, { rev: 1, rows: entries }),
+        onNone: () =>
+          Effect.gen(function* () {
+            for (let attempt = 0; attempt < 16; attempt++) {
+              const current = yield* storage.get(key)
+              const existing = Option.fromUndefinedOr(current)
+              if (Option.isNone(existing)) {
+                if (yield* storage.setIf(key, { rev: 1, rows: entries })) return
+              } else {
+                const decodedRev = decodeRev(existing.value)
+                const storedRev = Option.getOrElse(Option.map(decodedRev, (each) => each.rev), () => 0)
+                if (yield* storage.setIf(key, { rev: storedRev + 1, rows: entries }, storedRev)) return
+                if (Option.isNone(decodedRev)) yield* storage.remove(key)
+              }
+            }
+          }),
+      }),
+  })
+}
+
+/** Read `reask:<sessionID>` and merge it into `sheet` by the one reading rule. */
+const withReask = (storage: Storage, sessionID: string, sheet: Sheet): Effect.Effect<Sheet, QuestionsUnreadable> =>
+  storage.get(reaskKeyOf(sessionID)).pipe(
+    Effect.flatMap((raw) =>
+      Option.match(Option.fromUndefinedOr(raw), {
+        onNone: () => Effect.succeed(sheet),
+        onSome: (value) =>
+          decodeReask(value).pipe(
+            Effect.map((sidecar) => ({ ...sheet, rows: sheet.rows.map((row) => applyReask(row, sidecar)) })),
+            Effect.mapError((error) => new QuestionsUnreadable({ message: `the re-ask state of ${sessionID} does not read: ${error.message}` })),
+          ),
+      }),
+    ),
+  )
 
 /** The JSON a kept answer is stored as: its id, question, answer and time, nothing more. */
 const keptJson = (kept: Kept): Schema.Json => ({ id: kept.id, question: kept.question, answer: kept.answer, at: kept.at })
@@ -81,15 +199,22 @@ export const layer = (storage: Storage) =>
             ? Effect.succeed(EMPTY)
             : decode(value).pipe(
                 Effect.map((sheet) => ({ ...sheet, rev: Option.getOrElse(Option.fromUndefinedOr(sheet.rev), () => 0) })),
-                Effect.mapError((error) => new QuestionsUnreadable({ message: `the questions of ${sessionID} do not read: ${error.message}` }))),
+                Effect.mapError((error) => new QuestionsUnreadable({ message: `the questions of ${sessionID} do not read: ${error.message}` })),
+                Effect.flatMap((sheet) => withReask(storage, sessionID, sheet)),
+              ),
         ),
       ),
     writeIf: (sessionID, sheet, rev) =>
-      Option.match(rev, {
-        onNone: () => storage.setIf(keyOf(sessionID), jsonOf(sheet, 1)),
-        onSome: (read) => storage.setIf(keyOf(sessionID), jsonOf(sheet, read + 1), read),
+      Effect.gen(function* () {
+        const wrote = yield* Option.match(rev, {
+          onNone: () => storage.setIf(keyOf(sessionID), jsonOf(sheet, 1)),
+          onSome: (read) => storage.setIf(keyOf(sessionID), jsonOf(sheet, read + 1), read),
+        })
+        if (!wrote) return false
+        yield* writeReask(storage, sessionID, reaskRowsOf(sheet))
+        return true
       }),
-    remove: (sessionID) => storage.remove(keyOf(sessionID)),
+    remove: (sessionID) => Effect.andThen(storage.remove(keyOf(sessionID)), storage.remove(reaskKeyOf(sessionID))),
     sessions: Effect.gen(function* () {
       const found: Array<string> = []
       let after: string | undefined
