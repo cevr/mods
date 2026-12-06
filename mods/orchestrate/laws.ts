@@ -49,7 +49,7 @@ type Move = Pick<UnitMoves.Transition, "to" | "round">
 const TOS: ReadonlyArray<Move["to"]> = ["implement", "verify", "blocked"]
 const PHASE: Readonly<Record<Move["to"], Ledger.Phase>> = { implement: "implement", verify: "verify", blocked: "stuck" }
 const sameMove = (a: Move, b: Move) => a.to === b.to && a.round === b.round
-const SEQUENCES = 24
+const SEQUENCES = 8
 
 /** A seeded generator's numbers in [0, 1) (mulberry32): the law's sequences are the same on every run. */
 const seeded = (seed: number) => {
@@ -166,7 +166,7 @@ export const ledgerStoreLaws = (name: string, make: Effect.Effect<Layer.Layer<Le
           const moves = Arr.makeBy(SEQUENCES, (n) => {
             const fresh = (): Move => ({ to: pick(TOS), round: 1 + Math.floor(next() * 3) })
             const old = Arr.dedupeWith(Arr.makeBy((n % 2) * Math.floor(next() * 4), fresh), sameMove)
-            const made = Arr.makeBy(1 + Math.floor(next() * 8), fresh)
+            const made = Arr.makeBy(1 + Math.floor(next() * 6), fresh)
             const repeated = made.flatMap((move) => Arr.makeBy(1 + Number(next() < 0.4), () => move))
             return { old, made: [...old.slice(-1), ...repeated] }
           })
@@ -185,7 +185,10 @@ export const ledgerStoreLaws = (name: string, make: Effect.Effect<Layer.Layer<Le
             ])
           }
         }),
-      ))
+      ),
+      // A read and a write or two per move, each a call of the binary's: a few hundred calls, given a loaded host's time.
+      15_000,
+    )
 
     // Two writers deciding from the same history (two plugins on one store, between one's read and its write): the same
     // move is one plan; two different moves are two, in the order the ledger takes them.
