@@ -1,11 +1,11 @@
 // The OpenCode QuestionStore over a stand-in storage: a sorted map that pages
 // its scans one key at a time, as the host's key-value table pages by `next`.
 import { expect, test } from "bun:test"
-import { Effect, Equal, Option, Schema } from "effect"
+import { Context, Effect, Equal, Layer, Option, Schema } from "effect"
 import { simulationTest } from "../../../sim/seed.ts"
 import { storeLaws } from "../laws.ts"
 import { QuestionStore } from "../service.ts"
-import { keyOf, layer, type Storage } from "./store.ts"
+import { keyOf, layer, reaskKeyOf, type Storage } from "./store.ts"
 
 const decodeRev = Schema.decodeUnknownOption(Schema.Struct({ rev: Schema.Number }))
 
@@ -79,5 +79,66 @@ simulationTest(
   Effect.map(Effect.andThen(written, readBack), (read) => {
     expect(read.kept).toEqual(kept)
     expect(entries.get(keyOf("ses_a"))).toEqual({ next: 3, rows: [], rev: 1, kept })
+  }),
+)
+simulationTest(
+  "one reading rule: legacy inline re-ask reads when no sidecar exists; sidecar wins when both exist; askedAt mismatch ignores stale sidecar; corrupt sidecar fails QuestionsUnreadable; remove cleans both",
+  Effect.gen(function* () {
+    const map = new Map<string, Schema.Json>()
+    const withSet: Storage = { ...storage(map), set: (key, value) => Effect.sync(() => void map.set(key, value)) }
+    const store = yield* Effect.scoped(Effect.map(Layer.build(layer(withSet)), (ctx) => Context.get(ctx, QuestionStore)))
+    const sid = "ses_rule"
+
+    // Legacy sheet with inline lastAskedAt/asks and no reask:<id>: inline fields are read.
+    map.set(keyOf(sid), {
+      next: 3,
+      rev: 1,
+      rows: [
+        { id: "q1", sessionID: sid, question: "One?", assume: "a", askedAt: 100, lastAskedAt: 200, asks: 2 },
+        { id: "q2", sessionID: sid, question: "Two?", assume: "b", askedAt: 101, lastAskedAt: 201, asks: 3 },
+      ],
+    })
+    const legacy = yield* store.read(sid)
+    expect(legacy.rows.map((row) => [row.id, row.lastAskedAt, row.asks])).toEqual([
+      ["q1", 200, 2],
+      ["q2", 201, 3],
+    ])
+
+    // When both inline fields and reask:<id> exist, sidecar wins completely; mismatched askedAt or absent ids are ignored.
+    map.set(reaskKeyOf(sid), {
+      rev: 1,
+      rows: {
+        q1: { askedAt: 100, lastAskedAt: 500, asks: 4 },
+        q2: { askedAt: 999, lastAskedAt: 600, asks: 5 },
+        q9: { askedAt: 100, lastAskedAt: 700, asks: 6 },
+      },
+    })
+    const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))
+    const merged = yield* store.read(sid)
+    expect(merged.rows.map((row) => [row.id, Option.fromUndefinedOr(row.lastAskedAt), Option.fromUndefinedOr(row.asks)])).toEqual([
+      ["q1", Option.some(500), Option.some(4)],
+      ["q2", Option.none(), Option.none()],
+    ])
+
+    // Corrupt sidecar fails QuestionsUnreadable explicitly; next writeIf replaces it cleanly.
+    map.set(reaskKeyOf(sid), { rev: "bad", rows: 123 })
+    const failure = yield* Effect.flip(store.read(sid))
+    expect(failure._tag).toBe("QuestionsUnreadable")
+
+    const wrote = yield* store.writeIf(
+      sid,
+      { next: 3, rows: [{ id: "q1", sessionID: sid, question: "One?", assume: "a", askedAt: 100, lastAskedAt: 800, asks: 5 }] },
+      Option.some(1),
+    )
+    expect(wrote).toBe(true)
+    const primaryJson = encodeJson(map.get(keyOf(sid)))
+    expect(primaryJson).not.toContain("lastAskedAt")
+    expect(primaryJson).not.toContain('"asks"')
+    expect((yield* store.read(sid)).rows.map((row) => [row.id, row.lastAskedAt, row.asks])).toEqual([["q1", 800, 5]])
+
+    // Remove cleans both session:<id> and reask:<id>.
+    yield* store.remove(sid)
+    expect(map.has(keyOf(sid))).toBe(false)
+    expect(map.has(reaskKeyOf(sid))).toBe(false)
   }),
 )
