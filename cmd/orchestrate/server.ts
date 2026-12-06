@@ -202,6 +202,7 @@ import * as Reasons from "@dotfiles/opencode-orchestrate/reasons"
 import { answeredInput, decodeAnswered, questionSeenOf, Subagents } from "@dotfiles/opencode-orchestrate/asking"
 import * as Asking from "@dotfiles/opencode-orchestrate/opencode/asking"
 import * as DocumentsLive from "@dotfiles/opencode-orchestrate/node/documents"
+import type { Look } from "@dotfiles/opencode-orchestrate/documents"
 import { Created, Inspected, LandAnswered, Listed, RIFT_RPC, workriftName } from "@dotfiles/opencode-work/rpc"
 import { samePlace } from "@dotfiles/opencode-orchestrate/opencode/sessions"
 import { definitions, ORCHESTRATOR, orchestrator, ROLE_CACHE_TTL, ROLES, withSection } from "@dotfiles/opencode-orchestrate/role"
@@ -430,6 +431,15 @@ export const liveHeavy = (ctx: Plugin.Context, _options: Options, background: Ba
 export type LedgerServices = LedgerStore | LedgerPlace | RunDocs
 
 /** The ledger a plugin start uses, on what it needs of the host: `R`, its paths and processes for the live one, nothing for a stand-in. */
+/** What a question's nudge looks at for the documents it names (documents.ts): the host's files live; none by default. */
+export type DocumentsLook<R = never> = Effect.Effect<Look, never, R>
+
+/** The host's files, as the fork's plugin host gives the plugin its FileSystem. */
+export const liveDocuments: DocumentsLook<FileSystem.FileSystem> = Effect.map(FileSystem.FileSystem, DocumentsLive.lookOn)
+
+/** No document exists: the simulated hosts' look, so a nudge names none unless a test gives its own. */
+export const noDocuments: DocumentsLook = Effect.succeed({ exists: () => Effect.succeed(false) })
+
 export type LedgerLayer<R = never> = (ctx: Plugin.Context, options: Options) => Layer.Layer<LedgerServices, never, R>
 
 /** The host's ledger through the `orchestrate` binary the options name, written as this checkout's repository on this host. */
@@ -787,11 +797,12 @@ type ForkTask = (scope: Scope.Scope) => <A, E, R>(task: Effect.Effect<A, E, R>) 
  * heavy-check footer reads; the plugin OpenCode loads always has it (`liveHeavy`), and only the seam tests written
  * before the footer leave it out.
  */
-export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never>(
+export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = never>(
   externals: (ctx: Plugin.Context, options: Options, start: LatchesLive.Start) => Layer.Layer<Externals, never, LedgerServices>,
   heavy?: (ctx: Plugin.Context, options: Options, background: Background) => Layer.Layer<HeavyHost, never, LedgerStore>,
   record: RecordLayer<R> = namedRecord,
   ledger: LedgerLayer<L> = memoryLedger,
+  documents: DocumentsLook<D> = noDocuments,
 ) =>
   Plugin.define({
     id: "dotfiles-opencode.orchestrate",
@@ -1511,7 +1522,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never>(
             parentOf: (sessionID) => Effect.map(family.parentOf(sessionID), Option.fromNullishOr),
             directoryOf: (sessionID) => Effect.map(family.directoryOf(sessionID), (directory) => directory ?? ""),
           },
-          { look: DocumentsLive.lookOn(yield* FileSystem.FileSystem) },
+          { look: yield* documents },
         )
       }
 
@@ -2284,4 +2295,4 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never>(
 
 export const make = withTaskFork(Effect.forkIn)
 
-export default make(live, liveHeavy, liveRecord, liveLedger)
+export default make(live, liveHeavy, liveRecord, liveLedger, liveDocuments)
