@@ -1,4 +1,4 @@
-// RED (planner memory-compaction r1, row M1): the code spec of mods/orchestrate/owed.ts, which does not exist yet.
+// The code spec of decider/owed.ts (memory-compaction row M1).
 // An answer the owner owes cannot sit silently. An ask that work waits on is listed from the moment it is asked, comes
 // due again after REASK_MS without an answer, is never due during the rest, and closes only by an answer or a
 // withdrawal with a reason: the cap, a dismissal and a later ask do not close it. A thing that waits on the owner with
