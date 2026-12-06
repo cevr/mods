@@ -38,6 +38,8 @@ import { Plugin, Tool } from "@opencode/plugin/effect"
 import { Context, Deferred, Effect, Layer, Option, Schema, Stream } from "effect"
 import { LIMITS } from "@dotfiles/opencode-memory/digest"
 import * as Model from "@dotfiles/opencode-memory/model"
+import { turnOf } from "@dotfiles/opencode-memory/note"
+import { refOf } from "@dotfiles/opencode-memory/recall"
 import {
   explain,
   FORGET,
@@ -144,13 +146,29 @@ export const make = (externals: (ctx: Plugin.Context, options: Options) => Layer
         leaseMs: options.retentionEveryMs * RetentionWiring.LEASE_PASSES,
       }
 
+      /**
+       * The user turn a save in message `caller` is made under, as the host's session store holds it: the reference the
+       * note keeps. None, and the note keeps none, when the session's messages cannot be read.
+       */
+      const savedUnder = (sessionID: string, caller: string) =>
+        ctx.session.context({ sessionID: idOf(sessionID) }).pipe(
+          Effect.map((messages) => Option.map(turnOf(messages, caller), (turn) => refOf(options.host, sessionID, Option.some(turn.id)))),
+          Effect.catchCause((cause) => Effect.logWarning("memory: the saving turn was not read; the note keeps no reference", { sessionID, cause }).pipe(Effect.as(Option.none<string>()))),
+        )
+
       yield* ctx.tool.transform((editor) => {
         editor.add({
           name: SAVE,
           description: SAVE_DESCRIPTION,
           input: SaveInput,
           options: { codemode: false },
-          execute: (input, context) => memory.save(context.sessionID, input).pipe(Effect.map(savedText), Effect.map(text), Effect.mapError(refused)),
+          execute: (input, context) =>
+            savedUnder(context.sessionID, context.messageID).pipe(
+              Effect.flatMap((ref) => memory.save(context.sessionID, input, ref)),
+              Effect.map(savedText),
+              Effect.map(text),
+              Effect.mapError(refused),
+            ),
         })
         editor.add({
           name: SEARCH,
