@@ -1,22 +1,47 @@
 // Imports old run folders (`tmp/orchestrate/<run>/...`) into the host's ledger, idempotently and without
 // touching any file on disk. A run's plan.md and each unit's spec.md and round-N request/findings become
-// `doc-put` documents under the names row D-1's reader uses (DOC_NAMES below); a verify batch with a verdict
-// becomes a `verify-record` row; each unit is opened (`unit-open`), updated (`unit-plan`), and moved to its
-// log.md end state (`unit-landed-observed` for `merged <sha>`, `unit-close --close dropped` with the log's
-// reason for `dropped`, or kept `open`). A landed or dropped unit is never left open. Every other file
-// (log.md beyond its end state, state.md, notes) is counted and listed as not imported.
+// `doc-put` documents under run-docs.ts's names (the ones RunDocs reads); a verify batch with a verdict becomes
+// a verification row in RunDocs' form (its brief the run's document named for the batch, its findings the one
+// `batchFindingsName` names). Each unit is opened and planned through the plugin's own writes (unit-moves.ts
+// `moveWrites`, ledger-store.ts `unitOpen`/`unitPlan`/`unitLanded`), one plan per move its log.md shows, so a
+// unit the plugin moves later continues one history; it ends landed (`merged <sha>`), closed as dropped with the
+// log's reason, or open. A landed or dropped unit is never left open. Every other file (log.md beyond its moves,
+// state.md, notes) is counted and listed as not imported.
 import { CryptoHasher } from "bun"
 import { Array as Arr, Effect, FileSystem, Option, Order, Path, Schema } from "effect"
 import { LedgerCalls, LedgerRefused } from "../ledger-calls.ts"
-import { ACTOR, type Phase, PHASES } from "../ledger-store.ts"
+import { ACTOR, callOf, commandOf, type LedgerWrite, type Phase, PHASES, type PlanStep, unitLanded, unitOpen, unitPlan } from "../ledger-store.ts"
+import { batchFindingsName, findingsName, PLAN, requestName, SPEC } from "../run-docs.ts"
+import { lawOf, moveWrites, type Transition } from "../unit-moves.ts"
 import type { LedgerUnavailable } from "../service.ts"
-import { batchHeadOf, batchUnitsOf, findingsBeside, findingsVerdictOf, isBatchPlace, newestRound, requestHeadOf } from "../tools.ts"
+import { batchUnitsOf, findingsVerdictOf, requestHeadOf } from "../tools.ts"
 
 /** The tools the ledger binary must offer before any run is imported. */
 export const NEEDED_TOOLS = ["unit-open", "unit-plan", "unit-landed-observed", "unit-close", "doc-put", "run-set", "verify-record"] as const
 
-/** The receipt kind every imported work unit requires. */
-const VERIFY = "verify"
+// ── The old run folder's file names (read here only: the import is the one reader of the old place) ──
+
+/** The newest `round-<N>-<kind>.md` of `names`, with its round. */
+const newestRound = (names: ReadonlyArray<string>, kind: "request" | "findings"): Option.Option<{ readonly round: number; readonly name: string }> => {
+  const pattern = new RegExp(`^round-(\\d+)-${kind}\\.md$`)
+  return Arr.reduce(names, Option.none<{ readonly round: number; readonly name: string }>(), (found, name) =>
+    Option.match(Option.fromNullishOr(pattern.exec(name)?.[1]), {
+      onNone: () => found,
+      onSome: (round) => Option.orElse(Option.filter(found, (each) => each.round >= Number(round)), () => Option.some({ round: Number(round), name })),
+    }),
+  )
+}
+
+/** Whether a path under a run dir is a batch file's place: `verify-*\/batch-*.md` or `batch-<k>.md` in the run dir, not its findings. */
+const isBatchPlace = (relative: string): boolean => {
+  const parts = relative.split("/")
+  const name = Option.getOrElse(Arr.last(parts), () => "")
+  const isBatchFile = /^batch-.+\.md$/.test(name) && !name.endsWith("-findings.md")
+  return isBatchFile && (parts.length === 1 || (parts.length === 2 && Option.exists(Arr.head(parts), (dir) => dir.startsWith("verify-"))))
+}
+
+/** The findings file beside a batch file. */
+const findingsBeside = (batch: string): string => batch.replace(/\.md$/, "-findings.md")
 
 const InvalidInputRefusal = Schema.TaggedStruct("InvalidInput", { field: Schema.String, why: Schema.String })
 
@@ -43,29 +68,20 @@ export interface ImportSummary {
   readonly notImported: ReadonlyArray<NotImported>
 }
 
-// The one mapping from run-folder file names to ledger document names. Row D-1 exports these names from
-// mods/orchestrate/run-docs.ts (@dotfiles/opencode-orchestrate/run-docs); switch this table to that import once it lands.
-export const DOC_NAMES = {
-  plan: "plan",
-  spec: "spec",
-  request: (round: number) => `request-${String(round)}`,
-  findings: (round: number) => `findings-${String(round)}`,
-} as const
-
 /** The ledger document name of a run-level (`unit` none) or unit-level file, or none when the file is not a document. */
 export const documentNameOf = (unit: Option.Option<string>, file: string): Option.Option<string> => {
-  if (Option.isNone(unit)) return Option.liftPredicate(DOC_NAMES.plan, () => file === "plan.md")
-  if (file === "spec.md") return Option.some(DOC_NAMES.spec)
+  if (Option.isNone(unit)) return Option.liftPredicate(PLAN, () => file === "plan.md")
+  if (file === "spec.md") return Option.some(SPEC)
   return Option.map(Option.fromNullishOr(/^round-(\d+)-(request|findings)\.md$/.exec(file)), (round) => {
     const n = Number(round[1])
-    if (round[2] === "request") return DOC_NAMES.request(n)
-    return DOC_NAMES.findings(n)
+    if (round[2] === "request") return requestName(n)
+    return findingsName(n)
   })
 }
 
 const notImportedWhy = (unit: Option.Option<string>, file: string): string => {
   const base = Option.getOrElse(Arr.last(file.split("/")), () => file)
-  if (base === "log.md") return "log.md: its end state is the unit row; its moves and notes are not imported"
+  if (base === "log.md") return "log.md: its moves are the unit's plans and its end state; its notes are not imported"
   if (base === "state.md") return "state.md: the skill's working notes"
   if (Option.isNone(unit) && (isBatchPlace(file) || file.endsWith("-findings.md"))) return "verify batch without a verdict, heads or units"
   return "no ledger document name"
@@ -84,9 +100,19 @@ export interface ScannedDoc {
   readonly body: string
 }
 
+/** One move a unit's log.md shows: the phase and round it went to. */
+export interface UnitStep {
+  readonly phase: Phase
+  readonly round: number
+}
+
 export interface ScannedUnit {
   readonly id: string
   readonly end: UnitEndState
+  /** The moves its log.md shows, in order (a re-entry into a phase and round is a step of its own). */
+  readonly steps: ReadonlyArray<UnitStep>
+  /** The acceptance law its spec states, planned with each implement move as the plugin does. */
+  readonly law: Option.Option<string>
 }
 
 export interface ScannedRun {
@@ -198,6 +224,21 @@ export const parseUnitEndState = (logText: Option.Option<string>, requestHead: O
   return UnitEndState.cases.Open.make({ phase: last.value.phase, round: effectiveRound })
 }
 
+/** The moves a unit's log.md shows, in order: each transition line to an open state (a merge or a drop is no plan). */
+export const parseUnitSteps = (logText: Option.Option<string>): ReadonlyArray<UnitStep> => {
+  const steps: Array<UnitStep> = []
+  let phase: Phase = "new"
+  let round = 0
+  for (const line of Option.getOrElse(logText, () => "").split("\n")) {
+    const parsed = parseTransitionLine(line, phase, round)
+    if (Option.isNone(parsed)) continue
+    phase = parsed.value.phase
+    round = Math.max(round, parsed.value.round)
+    if (parsed.value.kind === "open") steps.push({ phase: parsed.value.phase, round: parsed.value.round })
+  }
+  return steps
+}
+
 const isUnitDir = Effect.fn("ImportRuns.isUnitDir")(function* (runPath: string, name: string) {
   if (name.startsWith(".") || name.startsWith("verify-")) return false
   const fs = yield* FileSystem.FileSystem
@@ -262,7 +303,8 @@ const unitFromDocs = (unitId: string, docs: ReadonlyArray<ScannedDoc>): ScannedU
     const m = Option.fromNullishOr(/^round-(\d+)-(?:request|findings)\.md$/.exec(d.name)?.[1])
     return Option.match(m, { onNone: () => best, onSome: (n) => Math.max(best, Number(n)) })
   })
-  return { id: unitId, end: parseUnitEndState(logDoc, reqHead, maxRound) }
+  const spec = Arr.findFirst(unitDocs, (d) => d.name === "spec.md")
+  return { id: unitId, end: parseUnitEndState(logDoc, reqHead, maxRound), steps: parseUnitSteps(logDoc), law: Option.flatMap(spec, (d) => lawOf(d.body)) }
 }
 
 /** Scans `runsDir` into sorted runs, units, and documents without modifying any file on disk. */
@@ -321,103 +363,111 @@ const ignoreTags =
       }),
     )
 
+/** A document put once: its command id names its key and body, so the same body again is the same write. */
+const putDoc = (calls: LedgerCalls["Service"], repo: string, run: string, unit: Option.Option<string>, name: string, body: string, actor: string) => {
+  const docBase = { actor, commandID: `import:doc:${repo}/${run}/${Option.getOrElse(unit, () => "")}:${name}:${digest12(body)}`, repo, run, name, body }
+  const args = Option.match(unit, { onNone: () => docBase, onSome: (each) => ({ ...docBase, unit: each }) })
+  return calls.call("doc-put", args).pipe(ignoreTags(["CommandReused"]))
+}
+
+/**
+ * A run's verify batches that have a verdict, each as RunDocs (ledger/run-docs.ts) keeps one: its brief the run's
+ * document named for the batch, its findings the one `batchFindingsName` names, and a verification row of its units
+ * at their heads (`unit=head`) with the verdict and the findings' document name. Answers the files it consumed.
+ */
 const importBatchVerifies = Effect.fn("ImportRuns.importBatchVerifies")(
   function* (calls: LedgerCalls["Service"], repo: string, run: ScannedRun, actor: string) {
     const runDocs = run.docs.filter((d) => Option.isNone(d.unit))
     const consumed: Array<string> = []
     for (const doc of runDocs) {
       if (!isBatchPlace(doc.name)) continue
-      const findingsName = findingsBeside(doc.name)
-      const findingsDoc = Arr.findFirst(runDocs, (d) => d.name === findingsName)
+      const besideName = findingsBeside(doc.name)
+      const findingsDoc = Arr.findFirst(runDocs, (d) => d.name === besideName)
       if (Option.isNone(findingsDoc)) continue
 
       const verdict = findingsVerdictOf(findingsDoc.value.body)
       if (Option.isNone(verdict) || (verdict.value !== "accepted" && verdict.value !== "changes")) continue
 
-      const listedUnits = batchUnitsOf(doc.body)
-      let rawHeads = Option.toArray(batchHeadOf(doc.body))
-      if (listedUnits.length > 0) rawHeads = listedUnits.map((u) => u.head)
-      const heads = Arr.dedupe(rawHeads)
-      const unitIds = Arr.dedupe(listedUnits.map((u) => u.unit))
-      if (heads.length === 0 || unitIds.length === 0) continue
+      const listed = Arr.dedupeWith(batchUnitsOf(doc.body), (a, b) => a.unit === b.unit && a.head === b.head)
+      if (listed.length === 0) continue
 
-      const round = listedUnits.reduce((best, u) => Math.max(best, u.round), 1)
-      const verifyId = doc.name.replace(/\.md$/, "")
+      const round = listed.reduce((best, u) => Math.max(best, u.round), 1)
+      const id = doc.name.replace(/\.md$/, "")
+      const findings = batchFindingsName(id)
+      yield* putDoc(calls, repo, run.name, Option.none(), id, doc.body, actor)
+      yield* putDoc(calls, repo, run.name, Option.none(), findings, findingsDoc.value.body, actor)
       yield* calls
         .call("verify-record", {
           actor,
-          commandID: `import:verify:${repo}/${run.name}:${verifyId}`,
+          commandID: `import:verify:${repo}/${run.name}:${id}`,
           repo,
           run: run.name,
-          id: verifyId,
-          heads,
-          units: unitIds,
+          id,
+          heads: listed.map((u) => `${u.unit}=${u.head}`),
+          units: Arr.dedupe(listed.map((u) => u.unit)),
           round,
           verdict: verdict.value,
-          findings: findingsDoc.value.body,
+          findings,
         })
         .pipe(ignoreTags(["AlreadyExists", "CommandReused", "NotOwner"]))
-      consumed.push(doc.name, findingsName)
+      consumed.push(doc.name, besideName)
     }
     return consumed
   },
 )
 
+/** The plugin's transition for a plan phase (unit-moves.ts `PHASE_OF` read back); none for a phase no move goes to. */
+const TRANSITION_TO: Partial<Readonly<Record<Phase, Transition["to"]>>> = { implement: "implement", verify: "verify", stuck: "blocked" }
+
+/** One write sent as the plugin sends it: its tool and arguments (its command id the plugin's) from ledger-store.ts `callOf`. */
+const send = (calls: LedgerCalls["Service"], write: LedgerWrite, allowed: ReadonlyArray<string>) => {
+  const { tool, args } = callOf(write)
+  return calls.call(tool, args).pipe(ignoreTags(allowed))
+}
+
+/**
+ * The plan writes of a unit's logged moves, each the plan after the ones before it: a move the plugin makes goes
+ * through its `moveWrites` with this history, so its ids and its "same plan again plans nothing" rule are the plugin's;
+ * a phase no plugin move reaches (new, waiting) is planned by `unitPlan` with the same step.
+ */
+export const planWritesOf = (key: { readonly repo: string; readonly run: string; readonly unit: string }, steps: ReadonlyArray<UnitStep>, law: Option.Option<string>): ReadonlyArray<LedgerWrite> => {
+  const history: Array<PlanStep> = []
+  const writes: Array<LedgerWrite> = []
+  for (const step of steps) {
+    const to = Option.fromUndefinedOr(TRANSITION_TO[step.phase])
+    const again = Option.exists(Arr.last(history), (last) => Option.contains(last.phase, step.phase) && Option.contains(last.round, step.round))
+    const planned = Option.match(to, {
+      onSome: (move) => moveWrites({ repo: key.repo, host: "" }, key.run, { unit: key.unit, to: move, round: step.round, note: "" }, Option.filter(law, () => move === "implement"), history).slice(1),
+      onNone: () => Option.toArray(Option.liftPredicate(unitPlan(key, step.phase, step.round, Option.none(), Option.some(history.length)), () => !again)),
+    })
+    for (const write of planned) {
+      writes.push(write)
+      history.push({ commandId: commandOf(write), phase: Option.some(step.phase), round: Option.some(step.round) })
+    }
+  }
+  return writes
+}
+
 const importUnit = Effect.fn("ImportRuns.importUnit")(
-  function* (calls: LedgerCalls["Service"], repo: string, runName: string, unit: ScannedUnit, actor: string) {
+  function* (calls: LedgerCalls["Service"], repo: string, runName: string, unit: ScannedUnit) {
     if (unit.end._tag === "Landed" && unit.end.head === "") {
       return yield* Effect.fail(
         new LedgerRefused({ refusal: InvalidInputRefusal.make({ field: "head", why: `unit ${runName}/${unit.id} ended merged with no commit SHA` }) }),
       )
     }
-
-    yield* calls
-      .call("unit-open", {
-        actor,
-        commandID: `import:open:${repo}/${runName}/${unit.id}`,
-        repo,
-        run: runName,
-        id: unit.id,
-        title: unit.id,
-        requires: [VERIFY],
-      })
-      .pipe(ignoreTags(["AlreadyExists", "CommandReused"]))
-
-    if (unit.end.phase !== "new" || unit.end.round > 0) {
-      const planBase = {
-        actor,
-        commandID: `import:plan:${repo}/${runName}/${unit.id}:${unit.end.phase}:${unit.end.round}`,
-        repo,
-        run: runName,
-        id: unit.id,
-        phase: unit.end.phase,
-      }
-      const planArgs = Option.match(Option.liftPredicate(unit.end.round, (n) => n > 0), {
-        onNone: () => planBase,
-        onSome: (round) => ({ ...planBase, round }),
-      })
-      yield* calls.call("unit-plan", planArgs).pipe(ignoreTags(["CommandReused", "NotOwner", "InvalidTransition"]))
-    }
+    const key = { repo, run: runName, unit: unit.id }
+    yield* send(calls, unitOpen(key, Option.none(), Option.none()), ["AlreadyExists", "CommandReused"])
+    for (const write of planWritesOf(key, unit.steps, unit.law)) yield* send(calls, write, ["CommandReused", "NotOwner", "InvalidTransition"])
 
     if (unit.end._tag === "Landed") {
-      yield* calls
-        .call("unit-landed-observed", {
-          actor,
-          commandID: `import:land:${repo}/${runName}/${unit.id}:${unit.end.head}`,
-          repo,
-          run: runName,
-          id: unit.id,
-          head: unit.end.head,
-          commit: unit.end.commit,
-        })
-        .pipe(ignoreTags(["CommandReused"]))
+      yield* send(calls, unitLanded(key, unit.end.head, Option.liftPredicate(unit.end.commit, (commit) => commit !== "")), ["CommandReused"])
       return
     }
 
     if (unit.end._tag === "Dropped") {
       yield* calls
         .call("unit-close", {
-          actor,
+          actor: ACTOR,
           commandID: `import:close:${repo}/${runName}/${unit.id}`,
           repo,
           run: runName,
@@ -430,33 +480,20 @@ const importUnit = Effect.fn("ImportRuns.importUnit")(
   },
 )
 
-/** Puts a run's documents under row D-1's names; lists every other file not consumed by a verification. */
+/** Puts a run's documents under run-docs.ts's names; lists every other file not consumed by a verification. */
 const importDocs = Effect.fn("ImportRuns.importDocs")(
   function* (calls: LedgerCalls["Service"], repo: string, run: ScannedRun, consumed: ReadonlySet<string>, actor: string) {
     let documents = 0
     const notImported: Array<NotImported> = []
     for (const doc of run.docs) {
       if (Option.isNone(doc.unit) && consumed.has(doc.name)) continue
-      const unitPart = Option.getOrElse(doc.unit, () => "")
       const name = documentNameOf(doc.unit, doc.name)
       if (Option.isNone(name)) {
         const where = Option.match(doc.unit, { onNone: () => doc.name, onSome: (unit) => `${unit}/${doc.name}` })
         notImported.push({ path: `${run.name}/${where}`, why: notImportedWhy(doc.unit, doc.name) })
         continue
       }
-      const docBase = {
-        actor,
-        commandID: `import:doc:${repo}/${run.name}/${unitPart}:${name.value}:${digest12(doc.body)}`,
-        repo,
-        run: run.name,
-        name: name.value,
-        body: doc.body,
-      }
-      const args = Option.match(doc.unit, {
-        onNone: () => docBase,
-        onSome: (unit) => ({ ...docBase, unit }),
-      })
-      yield* calls.call("doc-put", args).pipe(ignoreTags(["CommandReused"]))
+      yield* putDoc(calls, repo, run.name, doc.unit, name.value, doc.body, actor)
       documents += 1
     }
     return { documents, notImported }
@@ -494,7 +531,7 @@ export const importRunsWith = Effect.fn("ImportRuns.importRunsWith")(function* (
     }
 
     for (const unit of run.units) {
-      yield* importUnit(calls, options.repo, run.name, unit, actor)
+      yield* importUnit(calls, options.repo, run.name, unit)
       totalUnits += 1
       if (unit.end._tag === "Open") open += 1
       else if (unit.end._tag === "Landed") landed += 1
@@ -503,6 +540,7 @@ export const importRunsWith = Effect.fn("ImportRuns.importRunsWith")(function* (
 
     const consumed = new Set(yield* importBatchVerifies(calls, options.repo, run, actor))
     verifications += consumed.size / 2
+    documents += consumed.size
 
     const put = yield* importDocs(calls, options.repo, run, consumed, actor)
     documents += put.documents

@@ -2,8 +2,11 @@
 // - 3 runs x 4 units (plan.md, spec.md, log.md ending open / merged <sha> / dropped, round-1..2 request+findings,
 //   verify-1/batch-1.md + findings with a verdict);
 // - units in = unit rows out by end state (open / landed via unit-landed-observed / closed with kind dropped and the log's reason);
-// - files in = documents out under row D-1's names (plan, spec, request-N, findings-N), each doc-get byte-equal;
-//   a verify batch with a verdict = a verifications row; log.md and state.md counted and listed as not imported;
+// - files in = documents out under run-docs.ts's names (plan, spec, request-N, findings-N), each read back byte-equal
+//   through D-1's RunDocs reader; a verify batch with a verdict = a verification row RunDocs reads, its brief and
+//   findings its documents; log.md and state.md counted and listed as not imported;
+// - each move a log.md shows is one plan, written with the plugin's own ids (a re-entry implement r2 -> stuck ->
+//   implement r2 is its own plan), so one plugin move after the import makes the history the import's plans plus one;
 // - a second run adds no row to events;
 // - a run against a binary that is missing fails and the tree's sha256 listing is unchanged;
 // - a landed or dropped unit is never imported open (the installed dock reads every unit of the repo via unitsSql).
@@ -15,9 +18,12 @@ import { platformTest } from "../../../sim-tui/effect-test.ts"
 import { hangGuard } from "../../../tests/hang-guard.ts"
 import { checkoutAt, ledgerKnowsProjects, ledgerProject, ledgerQuery, ledgerStoreIn, ledgerUnits, projectRemote } from "../../../tests/ledger.ts"
 import { LedgerCalls, LedgerRefused } from "../ledger-calls.ts"
-import { numberAt, type Refusal, textAt } from "../ledger-store.ts"
+import { ALREADY, callOf, numberAt, plansSql, planStepsOf, type Refusal, textAt } from "../ledger-store.ts"
+import * as RunDocsLedger from "./run-docs.ts"
+import { batchFindingsName } from "../run-docs.ts"
+import { moveWrites } from "../unit-moves.ts"
 import * as ProcessLedgerStore from "../process/ledger-store.ts"
-import { LedgerUnavailable } from "../service.ts"
+import { LedgerPlace, LedgerUnavailable, RunDocs } from "../service.ts"
 import { importRuns, importRunsWith, NEEDED_TOOLS } from "./import-runs.ts"
 
 const BIN = Option.getOrElse(
@@ -27,6 +33,8 @@ const BIN = Option.getOrElse(
 const real = file(BIN).size > 0 && ledgerKnowsProjects(BIN)
 const MISSING = "/nonexistent/loop-probe-x/orchestrate"
 const REPO = "run-import-law"
+/** The verification id (and brief document name) the import gives each run's verify-1/batch-1.md. */
+const BATCH = "verify-1/batch-1"
 const decodeDocGet = Schema.decodeUnknownOption(Schema.Struct({ body: Schema.String }))
 
 interface GeneratedFile {
@@ -43,6 +51,7 @@ interface GeneratedUnit {
   readonly expectedHead?: string
   readonly expectedCommit?: string
   readonly expectedReason?: string
+  readonly expectedPlans: number
 }
 
 interface GeneratedTree {
@@ -83,10 +92,13 @@ const generateRunTree = Effect.fn("ImportRunsTest.generateRunTree")(function* (b
         expectedStatus: "open",
         expectedPhase: "implement",
         expectedRound: 2,
+        expectedPlans: 5,
         log: [
           "2026-11-04T15:00Z new → implement r1 spec.md",
           "2026-11-04T15:10Z implement → ready r1 round-1-request.md",
           "2026-11-04T15:20Z verify → implement r2 round-1-findings.md",
+          "2026-11-04T15:25Z implement → stuck r2 waiting on a flaky test",
+          "2026-11-04T15:28Z stuck → implement r2 the test is fixed",
         ].join("\n") + "\n",
       },
       {
@@ -95,6 +107,7 @@ const generateRunTree = Effect.fn("ImportRunsTest.generateRunTree")(function* (b
         expectedStatus: "open",
         expectedPhase: "verify",
         expectedRound: 2,
+        expectedPlans: 4,
         log: [
           "2026-11-04T15:00Z new → implement r1 spec.md",
           "2026-11-04T15:10Z implement → ready r1 round-1-request.md",
@@ -109,6 +122,7 @@ const generateRunTree = Effect.fn("ImportRunsTest.generateRunTree")(function* (b
         expectedRound: 2,
         expectedHead: sha2,
         expectedCommit: mergeSha,
+        expectedPlans: 4,
         log: [
           "2026-11-04T15:00Z new → implement r1 spec.md",
           "2026-11-04T15:10Z implement → ready r1 round-1-request.md",
@@ -122,6 +136,7 @@ const generateRunTree = Effect.fn("ImportRunsTest.generateRunTree")(function* (b
         unit: "u-dropped",
         expectedStatus: "dropped",
         expectedRound: 1,
+        expectedPlans: 1,
         expectedReason: `superseded in ${run} by u-landed`,
         log: [
           "2026-11-04T15:00Z new → implement r1 spec.md",
@@ -333,7 +348,6 @@ const emptyMemoryState = (): MemoryState => ({ commands: new Map(), units: new M
 
 const Disposition = Schema.TaggedUnion({
   Document: { run: Schema.String, unit: Schema.Option(Schema.String), name: Schema.String },
-  Verification: { run: Schema.String, id: Schema.String },
   NotImported: { path: Schema.String },
 })
 type Disposition = typeof Disposition.Type
@@ -356,7 +370,8 @@ const dispositionOf = (item: GeneratedFile, units: ReadonlyArray<GeneratedUnit>)
     })
   }
   if (second === "plan.md") return Disposition.cases.Document.make({ run, unit: Option.none(), name: "plan" })
-  if (second === "verify-1") return Disposition.cases.Verification.make({ run, id: "verify-1/batch-1" })
+  if (item.relative.endsWith("verify-1/batch-1.md")) return Disposition.cases.Document.make({ run, unit: Option.none(), name: BATCH })
+  if (item.relative.endsWith("verify-1/batch-1-findings.md")) return Disposition.cases.Document.make({ run, unit: Option.none(), name: batchFindingsName(BATCH) })
   return notImported
 }
 
@@ -398,7 +413,7 @@ describe("import-runs in memory", () => {
       expect(first.verifications).toBe(3)
       expect(Arr.sort(first.notImported.map((each) => each.path), Order.String)).toEqual(expectedNotImported(tree))
       expect(expectedNotImported(tree).length).toBe(15)
-      expect(first.documents + 2 * first.verifications + first.notImported.length).toBe(tree.files.length)
+      expect(first.documents + first.notImported.length).toBe(tree.files.length)
       expect(state.units.size).toBe(12)
 
       for (const expected of tree.units) {
@@ -425,11 +440,15 @@ describe("import-runs in memory", () => {
         expect(state.docs.get(`${REPO}/${where.run}/${unitPart}/${where.name}`)).toBe(content)
       }
       expect(state.verifications.size).toBe(3)
-      for (const item of tree.files.filter((each) => each.relative.endsWith("batch-1-findings.md"))) {
-        const run = item.relative.split("/")[0]!
-        const row = state.verifications.get(`${REPO}/${run}/verify-1/batch-1`)
+      for (const run of ["run-alpha", "run-beta", "run-gamma"]) {
+        const row = state.verifications.get(`${REPO}/${run}/${BATCH}`)
         expect(row?.verdict).toBe("accepted")
-        expect(row?.findings).toBe(item.content)
+        expect(row?.findings).toBe(batchFindingsName(BATCH))
+        expect(row?.heads.every((each) => /^u-(landed|open-verify)=[0-9a-f]{7,40}$/.test(each))).toBe(true)
+      }
+      for (const expected of tree.units) {
+        const prefix = `plan:${REPO}/${expected.run}/${expected.unit}:`
+        expect(state.events.filter((each) => each.kind === "unit-plan" && each.commandId.startsWith(prefix)).length).toBe(expected.expectedPlans)
       }
 
       const eventsAfterFirst = state.events.length
@@ -603,13 +622,24 @@ if (real) {
 
         const verifies = ledgerQuery(dir, "SELECT run, id, verdict, findings_md FROM verifications ORDER BY run")
         expect(verifies.rows.length).toBe(3)
-        for (const item of tree.files.filter((each) => each.relative.endsWith("batch-1-findings.md"))) {
-          const run = item.relative.split("/")[0]!
-          const row = verifies.rows.find((each) => Option.getOrElse(textAt(each, 0), () => "") === run)
-          expect(row).toBeDefined()
-          expect(Option.getOrElse(textAt(row!, 1), () => "")).toBe("verify-1/batch-1")
-          expect(Option.getOrElse(textAt(row!, 2), () => "")).toBe("accepted")
-          expect(Option.getOrElse(textAt(row!, 3), () => "")).toBe(item.content)
+        for (const row of verifies.rows) {
+          expect(Option.getOrElse(textAt(row, 1), () => "")).toBe(BATCH)
+          expect(Option.getOrElse(textAt(row, 2), () => "")).toBe("accepted")
+          expect(Option.getOrElse(textAt(row, 3), () => "")).toBe(batchFindingsName(BATCH))
+        }
+
+        // Read back through D-1's RunDocs reader: every document under the same name, byte-equal; the batch as it reads one.
+        const docs = Context.get(yield* Layer.build(RunDocsLedger.layer.pipe(Layer.provide(Layer.succeed(LedgerCalls, calls)), Layer.provide(Layer.succeed(LedgerPlace, LedgerPlace.of({ repo: REPO, host: "law" }))))), RunDocs)
+        for (const { where, content } of expectedDocs(tree)) {
+          expect(yield* docs.get({ run: where.run, unit: where.unit, name: where.name })).toEqual(Option.some(content))
+        }
+        const batch = yield* docs.batch(BATCH)
+        expect(Option.flatMap(batch, (seen) => seen.verdict)).toEqual(Option.some("accepted"))
+        expect(Option.flatMap(batch, (seen) => seen.findings)).toEqual(Option.some(tree.files.find((each) => each.relative.endsWith("batch-1-findings.md"))!.content))
+
+        for (const expected of tree.units) {
+          const plans = planStepsOf(ledgerQuery(dir, plansSql({ repo: REPO, run: expected.run, unit: expected.unit })))
+          expect(plans.length).toBe(expected.expectedPlans)
         }
 
         const eventsBefore = Option.getOrElse(numberAt(ledgerQuery(dir, "SELECT COUNT(*) FROM events").rows[0]!, 0), () => -1)
@@ -637,6 +667,19 @@ if (real) {
         const eventsAfterCli = Option.getOrElse(numberAt(ledgerQuery(dir, "SELECT COUNT(*) FROM events").rows[0]!, 0), () => -1)
         expect(eventsAfterCli).toBe(eventsBefore)
         expect(yield* treeHashes(tree.runsDir)).toEqual(before)
+
+        // One plugin move after the import continues the unit's one history: the import's plans plus one.
+        const key = { repo: REPO, run: "run-alpha", unit: "u-open-impl" }
+        const history = planStepsOf(ledgerQuery(dir, plansSql(key)))
+        expect(history.length).toBe(5)
+        for (const write of moveWrites({ repo: REPO, host: "law" }, key.run, { unit: key.unit, to: "verify", round: 2, note: "" }, Option.none(), history)) {
+          const { tool, args } = callOf(write)
+          yield* calls.call(tool, args).pipe(Effect.catchIf((failed) => failed._tag === "LedgerRefused" && ALREADY.includes(failed.refusal._tag), () => Effect.void))
+        }
+        const after = planStepsOf(ledgerQuery(dir, plansSql(key)))
+        expect(after.length).toBe(history.length + 1)
+        expect(after.slice(0, history.length)).toEqual([...history])
+        expect(Option.getOrElse(Arr.last(after), () => history[0]!).phase).toEqual(Option.some("verify"))
       }),
       hangGuard("local-pair"),
     )
