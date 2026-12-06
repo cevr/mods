@@ -3,15 +3,14 @@
 // Run ledger-one, row D-D: the run directory (tmp/orchestrate/<run>: plan.md, a unit's spec.md, log.md, requests and findings, a verify's batch files) and the skill scripts the plugins ran to read and write it.
 // A repo law, red until that row lands: it names what may not come back. The one-time import beside the new store
 // still reads the old place, so it is the one exception, until the hosts are moved and it goes too.
-import { describe, expect, test } from "bun:test"
+import * as BunServices from "@effect/platform-bun/BunServices"
 import { Glob } from "bun"
-import { existsSync, readFileSync } from "node:fs"
-import { join } from "node:path"
+import { Effect, FileSystem } from "effect"
+import { describe, expect, it } from "effect-bun-test"
 
-const ROOT = join(import.meta.dir, "..")
 const KEPT: ReadonlyArray<string> = ["scripts/ledger-gone-rundir.test.ts","mods/orchestrate/ledger/import-runs.ts","mods/orchestrate/ledger/import-runs.test.ts"]
 const SCOPE: ReadonlyArray<string> = ["mods/**/*.{ts,tsx,json}","cmd/**/*.{ts,tsx,json}","scripts/**/*.{ts,tsx,json}","tests/**/*.{ts,tsx,json}","scenarios/**/*.{ts,tsx,json}"]
-const SOURCES = SCOPE.flatMap((glob) => [...new Glob(glob).scanSync({ cwd: ROOT })]).filter((file) => !file.includes("node_modules/") && !KEPT.includes(file)).sort()
+const SOURCES = SCOPE.flatMap((glob) => [...new Glob(glob).scanSync()]).filter((file) => !file.includes("node_modules/") && !KEPT.includes(file)).sort()
 
 /** A name of the old store, and the pattern that finds it. */
 const GONE: ReadonlyArray<readonly [string, RegExp]> = [
@@ -23,13 +22,21 @@ const GONE: ReadonlyArray<readonly [string, RegExp]> = [
 /** The old store's own files. */
 const FILES: ReadonlyArray<string> = ["mods/orchestrate/filestore/unit-logs.ts","mods/orchestrate/filestore/run-files.ts","mods/orchestrate/filestore/run-records.ts","mods/orchestrate/unit-log.ts","mods/status/process/run-tables.ts"]
 
+/** The files of `files` (paths from the repository's root, where the laws run) that `keep` holds of. */
+const filterFiles = (files: ReadonlyArray<string>, keep: (fs: FileSystem.FileSystem, at: string) => Effect.Effect<boolean, unknown>) =>
+  Effect.flatMap(FileSystem.FileSystem, (fs) => Effect.filter(files, (file) => keep(fs, file)))
+
 describe("D-D: the old store stays gone", () => {
   for (const [name, pattern] of GONE)
-    test(`no source names ${name}`, () => {
-      expect(SOURCES.filter((file) => pattern.test(readFileSync(join(ROOT, file), "utf8")))).toEqual([])
-    })
+    it.effect(`no source names ${name}`, () =>
+      Effect.gen(function* () {
+        expect(yield* filterFiles(SOURCES, (fs, at) => Effect.map(fs.readFileString(at), (text) => pattern.test(text)))).toEqual([])
+      }).pipe(Effect.provide(BunServices.layer)),
+    )
 
-  test("its files are deleted", () => {
-    expect(FILES.filter((file) => existsSync(join(ROOT, file)))).toEqual([])
-  })
+  it.effect("its files are deleted", () =>
+    Effect.gen(function* () {
+      expect(yield* filterFiles(FILES, (fs, at) => fs.exists(at))).toEqual([])
+    }).pipe(Effect.provide(BunServices.layer)),
+  )
 })

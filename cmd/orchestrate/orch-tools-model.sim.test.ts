@@ -2,15 +2,18 @@
 // @reads-reason subprocess reads at mods/pool/antigravity/live.ts: spawn(["/usr/bin/security", "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"], {
 // A1 of the `orchestrate` tool on the simulated host (orch-tools-world.ts), model-based, in its own file for its own CPU
 // budget: a seeded run of generated starts, hand-backs, lanes, candidate verifies, verifier verdicts (accepted/changes),
-// lands, restarts and root handoffs against a reference model of the units' logs, lanes, and accepted verdicts.
+// lands, restarts and root handoffs against a reference model of the units' moves on the ledger, lanes, and accepted verdicts.
 // `land` refuses any unit lacking an accepted verdict at its current lane head, and lands exactly the verified Rifts
 // the model resolves; `status` matches the model's rendering after every command.
 import { headsOf } from "@dotfiles/opencode-orchestrate/fleet"
+import { batchFindingsName } from "@dotfiles/opencode-orchestrate/run-docs"
 import { batchUnitsOf, laneNote } from "@dotfiles/opencode-orchestrate/tools"
 import { Array as Arr, Effect, Match, Option, Order, Result, Schema } from "effect"
 import { simulationRunner } from "../../sim/seed.ts"
 import {
+  batchOpenedIn,
   boot,
+  briefOf,
   implement,
   type Input,
   isClosed,
@@ -18,8 +21,8 @@ import {
   mergedSince,
   ORCHESTRATE,
   promptOf,
+  putFindings,
   RUN,
-  stampOf,
   startsOf,
   stateOf,
   suffixOf,
@@ -62,7 +65,7 @@ interface Lane {
 
 interface CandidateBatchMade {
   readonly name: string
-  readonly file: string
+  readonly batch: { readonly run: string; readonly id: string }
   readonly units: ReadonlyArray<{ readonly unit: string; readonly round: number; readonly head: string }>
 }
 
@@ -75,6 +78,16 @@ interface Model {
   readonly lanes: Map<string, Lane>
   readonly accepted: Map<string, string>
   readonly candidates: Map<string, CandidateBatchMade>
+  /** Each unit's moves the ledger has planned (`<unit> <phase> <round>`): a plan's command is the same for the same move, so a move made again is a no-op. */
+  readonly planned: Set<string>
+}
+
+/** `unit` moved to `state` in `round`, as the ledger plans it: once per unit, state and round; a repeat leaves the log as it was. */
+const moved = (model: Model, unit: string, state: string, round: number): void => {
+  const key = `${unit} ${state} ${round}`
+  if (model.planned.has(key)) return
+  model.planned.add(key)
+  model.logs.set(unit, { state, round })
 }
 
 const NO_UNITS = `orchestrate: no run of this repository holds a unit; orchestrate({ action: "lane", unit: "<unit>" }) starts one.`
@@ -108,8 +121,6 @@ const rendered = (model: Model, headOf: (unit: string) => string): string => {
   return [`orchestrate: run ${RUN}:`, ...units.map(([unit, log]) => `- ${unit}: ${stateLabel(unit, log.state)} · ${laneOf(unit)}`), next].join("\n")
 }
 
-const batchFileIn = (answer: string): Option.Option<string> => Option.flatMap(Option.fromNullishOr(/^Batch file written: (.+)\.$/m.exec(answer)), (match) => Arr.get(match, 1))
-
 seeded("A1: implement → verify → land model-based simulation (land refuses unverified, accepts verified at head, status matches model)", ({ seed, expect }) =>
   Effect.gen(function* () {
     const random = rng(seed)
@@ -118,8 +129,8 @@ seeded("A1: implement → verify → land model-based simulation (land refuses u
     const run = yield* boot(seed, true)
     const roots = [yield* run.world.session(WORK)]
     const root = () => roots.at(-1) ?? ""
-    const model: Model = { logs: new Map(), lanes: new Map(), accepted: new Map(), candidates: new Map() }
-    const headOf = (unit: string) => laneHeadOf(run.files, unit)
+    const model: Model = { logs: new Map(), lanes: new Map(), accepted: new Map(), candidates: new Map(), planned: new Set() }
+    const headOf = (unit: string) => laneHeadOf(run.docs, unit)
 
     const checked = (answer: { readonly text: string; readonly error: boolean }, fails: boolean, what: string) => {
       expect([what, answer.error, answer.text]).toEqual([what, fails, expect.any(String)])
@@ -143,9 +154,12 @@ seeded("A1: implement → verify → land model-based simulation (land refuses u
       const suffixes = [
         ...Option.toArray(Option.filter(Option.map(Option.fromUndefinedOr(model.lanes.get(unit)), (found) => pick([laneNote(found.path), `(rift: ${found.path})`], laneNote(found.path))), coin)),
       ]
-      const answer = yield* implement(run, root(), unit, round, [`implementor ${unit} r${round}`, ...suffixes].join(" "), verdict)
+      // The start moves the unit to implement, its hand-back to the state it says.
+      moved(model, unit, "implement", round)
+      if (verdict !== "none") moved(model, unit, stateOf(verdict), round)
+      const expected = Option.getOrElse(Option.fromUndefinedOr(model.logs.get(unit)), () => ({ state: stateOf(verdict), round }))
+      const answer = yield* implement(run, root(), unit, round, [`implementor ${unit} r${round}`, ...suffixes].join(" "), verdict, expected)
       checked(answer, false, `implementor ${unit} r${round}`)
-      model.logs.set(unit, { state: stateOf(verdict), round })
       // A new request head invalidates any prior accepted head if the head changed.
       if (model.accepted.get(unit) !== headOf(unit)) model.accepted.delete(unit)
     })
@@ -161,16 +175,15 @@ seeded("A1: implement → verify → land model-based simulation (land refuses u
         return
       }
       checked(answer, false, `verify ${awaiting.join(",")}`)
-      const file = batchFileIn(answer.text)
-      expect(Option.isSome(file)).toBe(true)
-      const batchPath = Option.getOrElse(file, () => "")
-      const text = Option.getOrElse(Option.map(Option.fromUndefinedOr(run.files.get(batchPath)), (f) => f.text), () => "")
+      const opened = batchOpenedIn(answer.text)
+      expect(Option.isSome(opened)).toBe(true)
+      const batch = Option.getOrElse(opened, () => ({ run: "", id: "" }))
+      const text = briefOf(run, batch)
       const recorded = batchUnitsOf(text)
       expect(recorded.map((u) => u.unit)).toEqual(awaiting)
       for (const each of recorded) expect(each.head).toBe(headOf(each.unit))
       expect(Result.isSuccess(headsOf(text))).toBe(true)
-      const name = Option.getOrElse(Arr.last(batchPath.split("/")), () => "batch").replace(/\.md$/, "")
-      model.candidates.set(name, { name, file: batchPath, units: recorded })
+      model.candidates.set(batch.id, { name: batch.id, batch, units: recorded })
     })
 
     const verifier = Effect.fn("A1.verifier")(function* () {
@@ -178,12 +191,9 @@ seeded("A1: implement → verify → land model-based simulation (land refuses u
       if (made.length === 0) return
       const chosen = pick(made, made[0]!)
       const verdict = pick(["accepted", "accepted", "changes"] as const, "accepted")
-      const findings = chosen.file.replace(/\.md$/, "-findings.md")
+      const findings = batchFindingsName(chosen.name)
       const rows = chosen.units.map((u) => `| ${u.unit} | r${u.round} | ${verdict} |`).join("\n")
-      run.files.set(findings, {
-        text: `verifier ${chosen.name} r1: ${verdict} ${findings}\n\n| Unit | Round | Verdict |\n| --- | --- | --- |\n${rows}\n`,
-        at: stampOf(run),
-      })
+      putFindings(run, chosen.batch, `verifier ${chosen.name} r1: ${verdict} ${findings}\n\n| Unit | Round | Verdict |\n| --- | --- | --- |\n${rows}\n`)
       const prompt = promptOf(verdict, "Verify it.", `verifier ${chosen.name} r1: ${verdict} ${findings}`)
       const answer = yield* run.probe(root(), "subagent", { agent: "verifier", description: `verifier ${chosen.name} r1`, prompt, background: true })
       checked(answer, false, `verifier ${chosen.name}`)
@@ -193,7 +203,7 @@ seeded("A1: implement → verify → land model-based simulation (land refuses u
           model.accepted.set(u.unit, u.head)
         } else {
           model.accepted.delete(u.unit)
-          model.logs.set(u.unit, { state: "implement", round: u.round + 1 })
+          moved(model, u.unit, "implement", u.round + 1)
         }
       }
       model.candidates.delete(chosen.name)

@@ -1,5 +1,5 @@
 // @reads all
-// @reads-reason computed read at mods/orchestrate/filestore/run-files.ts: const namesIn = (dir: string) => Effect.tryPromise(() => Array.fromAsync(new Glob("*").scan({ c
+// @reads-reason computed read at mods/orchestrate/node/documents.ts: existsSync(target)
 // The heavy-check footer at the plugin seam: the composition root on a
 // stand-in host whose cores, load and heavy agents working the test fixes
 // (memory/heavy-host.ts), with every other outside system a test layer. It
@@ -18,7 +18,6 @@ import { type Latch, type LatchAsk, OPENER } from "@dotfiles/opencode-wake/latch
 import { heavyChildren, working } from "@dotfiles/opencode-orchestrate/ledger/heavy-agents"
 import * as Ledger from "@dotfiles/opencode-orchestrate/ledger-store"
 import * as MemoryLedgerStore from "@dotfiles/opencode-orchestrate/memory/ledger-store"
-import * as FileUnitLogs from "@dotfiles/opencode-orchestrate/filestore/unit-logs"
 import { FOOTER_MARK, footerOf, shareOf, withFooter } from "@dotfiles/opencode-orchestrate/heavy"
 import { NO_HOLDS } from "@dotfiles/opencode-orchestrate/idle"
 import { NOTHING_HELD } from "@dotfiles/opencode-orchestrate/ledger"
@@ -26,7 +25,6 @@ import * as CallLogTest from "@dotfiles/opencode-orchestrate/memory/call-log"
 import * as CodexAdmissionTest from "@dotfiles/opencode-orchestrate/memory/codex-admission"
 import * as FleetTest from "@dotfiles/opencode-orchestrate/memory/fleet"
 import * as MainLineTest from "@dotfiles/opencode-orchestrate/memory/main-line"
-import * as RunFilesTest from "@dotfiles/opencode-orchestrate/memory/run-files"
 import * as WorkGitTest from "@dotfiles/opencode-orchestrate/memory/work-git"
 import * as HeavyHostTest from "@dotfiles/opencode-orchestrate/memory/heavy-host"
 import * as ModelsTest from "@dotfiles/opencode-orchestrate/memory/models"
@@ -48,8 +46,6 @@ const NOW = Date.UTC(2026, 10, 4, 15)
 const SPAWNED = "You are a subagent spawned by another session."
 const MODEL = { providerID: "anthropic", id: "claude-opus" }
 const HELD = { anthropic: { ok: false, measured: true, reason: "all pool accounts are held", retryAt: NOW + 600_000 } }
-/** The units' log writer: the plugin finds no unit dir in these tests, so it never runs it. */
-const LOG_SCRIPT = "/nonexistent/loop-probe-x/log.ts"
 
 type Host = Parameters<(typeof Orchestrate)["effect"]>[0]
 
@@ -156,17 +152,14 @@ const start = (world: World) =>
         PoolPaceTest.layer(world.pool || {}),
         CodexAdmissionTest.layer(() => ({ ok: true, measured: false, reason: "not asked here" })),
         OpenCodeLatches.layer(keep, latchStart),
-        FileUnitLogs.layer(LOG_SCRIPT),
         StepLogTest.layer({}),
         Layer.succeed(Runs, Runs.of({ list: Effect.succeed([]), read: Effect.succeed({ runs: [], error: Option.none() }) })),
         Layer.succeed(RootHolds, RootHolds.of({ of: () => Effect.succeed(NO_HOLDS), held: () => Effect.succeed(NOTHING_HELD) })),
         Layer.succeed(Steer, Steer.of({ nudge: () => Effect.void })),
         Layer.succeed(Tell, Tell.of({ tell: () => Effect.void })),
         SkillTest.skill({ history: [] }),
-        SkillTest.records({ seen: new Map() }),
         FleetTest.layer([]),
         MainLineTest.layer(() => Option.none()),
-        RunFilesTest.layer(new Map()),
         WorkGitTest.layer(WorkGitTest.world()),
       )
     yield* make(
@@ -240,10 +233,10 @@ describe("the heavy footer", () => {
     Effect.gen(function* () {
       const heavy = HeavyHostTest.host(12, 1)
       const plugin = yield* start({ heavy })
-      const called = yield* plugin.call("subagent", { agent: "implementor", description: "implementor alpha r1", prompt: "Spec: /run/alpha/spec.md" })
+      const called = yield* plugin.call("subagent", { agent: "implementor", description: "implementor alpha r1", prompt: "Spec: the run's spec of alpha" })
       expect(called.refused).toBe(false)
       // 12 cores, one other heavy agent working: 12 / 3 = 4, never the 6 the cores alone would give.
-      expect(called.input.prompt).toBe(`Spec: /run/alpha/spec.md\n\n${footerOf("implementor", 4, 12)}`)
+      expect(called.input.prompt).toBe(`Spec: the run's spec of alpha\n\n${footerOf("implementor", 4, 12)}`)
       expect(heavy.asked).toEqual([Option.none()])
     }),
   )
@@ -271,7 +264,7 @@ describe("the heavy footer", () => {
       const sessions = {
         root: {},
         ses_a: { parentID: "root", agent: "implementor", lastWords: "implementor alpha r1: ready x" },
-        ses_v: { parentID: "root", agent: "verifier", lastWords: "verifier batch-1 r1: changes /run/alpha/round-1-findings.md" },
+        ses_v: { parentID: "root", agent: "verifier", lastWords: "verifier batch-1 r1: changes findings-batch-1" },
       }
       const heavy = HeavyHostTest.host(12, 0)
       const plugin = yield* start({ heavy, sessions })

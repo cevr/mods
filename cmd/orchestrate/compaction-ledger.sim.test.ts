@@ -30,7 +30,7 @@ const STATUS_SCRIPT = "/skills/orchestrate/scripts/status.ts"
 const TABLE = [
   "| Unit | State | Round | Since | Cause | Verdict |",
   "| ---- | ----- | ----- | ----- | ----- | ------- |",
-  "| alpha | ready | 1 | 2026-11-04T15:00Z | round-1-request.md |  |",
+  "| alpha | ready | 1 | 2026-11-04T15:00Z | request-1 |  |",
   "",
 ].join("\n")
 const BROKEN = "cannot read /scratch/project/tmp/orchestrate/p1"
@@ -46,7 +46,7 @@ const processes =
   }
 
 const IMPLEMENT = { agent: "implementor", description: "implementor alpha r1", prompt: "Implement alpha.", background: true }
-const HAND_BACK = "implementor alpha r1: ready /scratch/project/tmp/orchestrate/p1/alpha/round-1-request.md"
+const HAND_BACK = "implementor alpha r1: ready request-1"
 const QUEUED = { set: [{ id: "land-alpha", text: "Land alpha", state: "next" }, { id: "old", text: "Old thing", state: "done" }] }
 const STARTED = "Started alpha's implementor."
 const HEARD = "Heard alpha's hand-back."

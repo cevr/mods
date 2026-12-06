@@ -1,5 +1,5 @@
 // A run's skill drift: the orchestrate skill moved on after a run started.
-// Each run keeps the skill version it last saw (the run's document `SKILL_SEEN`, ledger/run-docs.ts): the
+// Each run keeps the skill version it last saw (the run's document `SKILL_SEEN`, run-docs.ts): the
 // newest commit that touched the skill in the dotfiles checkout it is
 // installed from. When a root that owns the run goes idle and the installed
 // skill is newer than that, the root is told once, in one message: the commit

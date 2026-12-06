@@ -1,7 +1,7 @@
 // A unit's moves as the plugin reads them: a role's start from its call's
 // description, and its hand-back from its last answer.
 import { describe, expect, test } from "bun:test"
-import { handBackOf, startOf } from "./unit-log.ts"
+import { handBackOf, startOf } from "./unit-moves.ts"
 
 describe("a role's start", () => {
   test("moves its unit to the role's state in the round its description names, citing the document it starts from", () => {
@@ -48,7 +48,7 @@ describe("a role's hand-back", () => {
       round: 1,
       verdict: "ready",
       transition: { unit: "auth", to: "verify", round: 1, note: "request-1 ready" },
-      document: `${dir}/request-1`,
+      file: `${dir}/request-1`,
     })
     expect(handBackOf("implementor", `implementor auth r1: done ${dir}/request-1`)?.transition).toEqual({
       unit: "auth",
@@ -68,7 +68,7 @@ describe("a role's hand-back", () => {
   test("a verifier's hand-back moves nothing, whatever its verdict: the orchestrator routes each unit from the batch's findings", () => {
     const run = "web"
     for (const verdict of ["accepted", "changes", "stuck", "blocked"])
-      expect(handBackOf("verifier", `verifier batch-2 r1: ${verdict} ${run}/findings-batch-2`)).toEqual({ role: "verifier", unit: "batch-2", round: 1, verdict, transition: undefined, document: `${run}/findings-batch-2` })
+      expect(handBackOf("verifier", `verifier batch-2 r1: ${verdict} ${run}/findings-batch-2`)).toEqual({ role: "verifier", unit: "batch-2", round: 1, verdict, transition: undefined, file: `${run}/findings-batch-2` })
     expect(handBackOf("verifier", `verifier auth r2: changes ${dir}/findings-2`)?.transition).toBeUndefined()
     // The skill's words: `pass` is the record's `accepted` (the verified ref's trigger), `issues` its `changes`.
     expect(handBackOf("verifier", `verifier batch-2 r1: pass ${run}/findings-batch-2`)?.verdict).toBe("accepted")
@@ -83,7 +83,7 @@ describe("a role's hand-back", () => {
       round: 1,
       verdict: "ready",
       transition: { unit: "auth", to: "verify", round: 1, note: "request-1 ready" },
-      document: `${dir}/request-1`,
+      file: `${dir}/request-1`,
     })
     const verdict = `verifier batch-2 r1: pass ${run}/findings-batch-2`
     expect(handBackOf("agy", verdict)).toEqual(handBackOf("verifier", verdict))
@@ -93,9 +93,9 @@ describe("a role's hand-back", () => {
   })
 
   test("the line may sit after blank lines, in backticks or bold", () => {
-    expect(handBackOf("implementor", `\n\n\`implementor auth r1: ready ${dir}/request-1\``)?.document).toBe(`${dir}/request-1`)
+    expect(handBackOf("implementor", `\n\n\`implementor auth r1: ready ${dir}/request-1\``)?.file).toBe(`${dir}/request-1`)
     expect(handBackOf("implementor", `**implementor auth r1: blocked** ${dir}/blocked`)?.transition?.to).toBe("blocked")
-    expect(handBackOf("implementor", "implementor auth r1: ready")).toEqual({ role: "implementor", unit: "auth", round: 1, verdict: "ready", transition: { unit: "auth", to: "verify", round: 1, note: "ready" }, document: undefined })
+    expect(handBackOf("implementor", "implementor auth r1: ready")).toEqual({ role: "implementor", unit: "auth", round: 1, verdict: "ready", transition: { unit: "auth", to: "verify", round: 1, note: "ready" }, file: undefined })
   })
 
   test("is none for another role's line, a line that is not first, or an answer that is not a hand-back", () => {

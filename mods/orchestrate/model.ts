@@ -17,7 +17,7 @@
 // hold's reason and time and why no latch was kept.
 //
 // A role's start, and its hand-back when it goes idle, move its unit on the
-// host's ledger (unit-log.ts, unit-moves.ts): the orchestrator need not record
+// host's ledger (unit-moves.ts): the orchestrator need not record
 // them, and a unit the ledger holds in no run moves nowhere.
 //
 // The wakes keep the system's time. With a fixed `now`, every time the rules
@@ -64,9 +64,8 @@ import {
 import { departuresOf, descriptionOf, type Drift, noteOf, stepOf } from "./skill-drift.ts"
 import { batchUnitsOf, findingsRowsOf } from "./tools.ts"
 import { FLEET_DESCRIPTION, type FleetOutcome, fleetLineOf } from "./fleet.ts"
-import { handBackOf, startOf, type Transition } from "./unit-log.ts"
-import { batchFindingsName, findingsName, SKILL_SEEN, SPEC, PLAN } from "./ledger/run-docs.ts"
-import { lawOf, moveWrites, verdictWrites } from "./unit-moves.ts"
+import { batchFindingsName, findingsName, SKILL_SEEN, SPEC, PLAN } from "./run-docs.ts"
+import { handBackOf, lawOf, moveWrites, runHolding, startOf, type Transition, verdictWrites } from "./unit-moves.ts"
 import { handedBack } from "./session-reports.ts"
 import { AGY, isStep } from "./described.ts"
 import {
@@ -181,7 +180,7 @@ export class Orchestrate extends Context.Service<
     }) => Effect.Effect<void>
     /**
      * A session went idle: when it is a role's subagent whose last answer opens
-     * with its hand-back line, its unit moves as the machine says (unit-log.ts).
+     * with its hand-back line, its unit moves as the machine says (unit-moves.ts).
      */
     readonly handBack: (input: { readonly sessionID: string }) => Effect.Effect<void>
   }
@@ -237,18 +236,18 @@ export const layer = (config: Config) =>
        */
       const runOfUnit = (unit: string) =>
         ledger.units(where.repo).pipe(
-          Effect.map((rows) => {
-            const ours = rows.filter((row) => row.id === unit).toSorted((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0))
-            return Option.map(Option.orElse(Arr.findFirst(ours, (row) => row.status === "open"), () => Arr.head(ours)), (row) => row.run)
-          }),
+          Effect.map((rows) => runHolding(rows, unit)),
           Effect.catchTag("LedgerUnavailable", (down) => Effect.as(Effect.logWarning("orchestrate: a unit's move is not written: the ledger does not answer").pipe(Effect.annotateLogs({ unit, reason: down.reason })), Option.none<string>())),
         )
 
       /** Move `unit` in `run` (default: the one the ledger holds it in): an implement move plans it with the law its spec states. */
       const move = Effect.fnUntraced(function* (transition: Transition, run: Option.Option<string> = Option.none()) {
-        const found = Option.isSome(run) ? run : yield* runOfUnit(transition.unit)
+        const found = yield* Option.match(run, { onSome: (named) => Effect.succeedSome(named), onNone: () => runOfUnit(transition.unit) })
         if (Option.isNone(found)) return
-        const spec = transition.to === "implement" ? yield* docs.get({ run: found.value, unit: Option.some(transition.unit), name: SPEC }).pipe(Effect.orElseSucceed(() => Option.none<string>())) : Option.none<string>()
+        const spec = yield* Effect.when(
+          docs.get({ run: found.value, unit: Option.some(transition.unit), name: SPEC }).pipe(Effect.orElseSucceed(() => Option.none<string>())),
+          Effect.succeed(transition.to === "implement"),
+        ).pipe(Effect.map(Option.flatten))
         yield* ledger.write(moveWrites(where, found.value, transition, Option.flatMap(spec, lawOf)))
       })
 
@@ -284,7 +283,11 @@ export const layer = (config: Config) =>
         const findings = Option.getOrElse(read.findings, () => "")
         yield* ledger.write(verdictWrites(where, run, id, brief, findings, said.verdict))
         const rows = findingsRowsOf(findings)
-        const targets = rows.length > 0 ? rows.filter((row) => row.verdict === "changes") : said.verdict === "changes" ? batchUnitsOf(brief) : []
+        // The findings' table names each unit's verdict; with none, a changes verdict sends back every unit of the batch.
+        const targets = Arr.match(rows, {
+          onNonEmpty: (named) => named.filter((row) => row.verdict === "changes"),
+          onEmpty: () => batchUnitsOf(brief).filter(() => said.verdict === "changes"),
+        })
         yield* Effect.forEach(targets, (each) => move({ unit: each.unit, to: "implement", round: each.round + 1, note: `${batchFindingsName(id)} changes` }, Option.some(run)), { discard: true })
       })
 
@@ -298,7 +301,7 @@ export const layer = (config: Config) =>
         const said = Option.fromUndefinedOr(handBackOf(agent.value, words))
         if (Option.isNone(said)) return
         // The child's session row ends with its verdict.
-        yield* ledger.write([handedBack(where, sessionID, yield* Clock.currentTimeMillis, { ...said.value, file: Option.fromUndefinedOr(said.value.document) })])
+        yield* ledger.write([handedBack(where, sessionID, yield* Clock.currentTimeMillis, { ...said.value, file: Option.fromUndefinedOr(said.value.file) })])
         if (said.value.role === "verifier")
           return yield* verifierHandBack(sessionID, said.value, Option.getOrElse(Option.fromUndefinedOr(words), () => "")).pipe(
             Effect.catchTag("LedgerUnavailable", (down) => Effect.logWarning("orchestrate: a verifier's verdict is not recorded: the ledger does not answer").pipe(Effect.annotateLogs({ sessionID, reason: down.reason }))),
@@ -1021,6 +1024,7 @@ export const verdictLayer = Layer.effect(
     const publish = Effect.fn("Verdicts.publish")(function* (input: {
       readonly root: Option.Option<string>
       readonly batch: string
+      readonly run: Option.Option<string>
       readonly report: Option.Option<string>
       readonly checkout: string
       readonly dotfiles: string
@@ -1077,19 +1081,22 @@ export const driftLayer = (config: Pick<Config, "place" | "now">) =>
       const one = yield* Semaphore.make(1)
       const sabbathNow = config.now === undefined ? Clock.currentTimeMillis : Effect.succeed(config.now)
 
+      /** A check that tells nothing, and why. */
+      const quiet = (why: string): DriftOutcome => ({ _tag: "Quiet", why })
+
       const idle: (sessionID: string) => Effect.Effect<DriftOutcome> = Effect.fn("SkillDrifts.idle")(
         function* (sessionID: string) {
-          if ((yield* sessions.parentOf(sessionID)) !== undefined) return { _tag: "Quiet", why: "a subagent" } as const
+          if ((yield* sessions.parentOf(sessionID)) !== undefined) return quiet("a subagent")
           // No agent works over the Sabbath, so no reconcile is asked for then.
-          if (resumesAt(yield* sabbathNow, config.place) !== undefined) return { _tag: "Quiet", why: "the Sabbath" } as const
+          if (resumesAt(yield* sabbathNow, config.place) !== undefined) return quiet("the Sabbath")
           // An unread step log asks for no reconcile: which runs the root owns is not known, so it is quiet, saying why.
           const read = yield* Effect.result(steps.units(sessionID))
           const started = Result.getOrElse(read, (): ReadonlyArray<string> => [])
-          if (started.length === 0) return { _tag: "Quiet", why: Result.match(read, { onSuccess: () => "owns no run", onFailure: (unread) => `the ledger could not be read: ${unread.reason}` }) } as const
+          if (started.length === 0) return quiet(Result.match(read, { onSuccess: () => "owns no run", onFailure: (unread) => `the ledger could not be read: ${unread.reason}` }))
           const owned = (yield* runs.list).flatMap((run) => (run.units.some((unit) => started.includes(unit.unit)) ? [run.name] : []))
-          if (owned.length === 0) return { _tag: "Quiet", why: "owns no run" } as const
+          if (owned.length === 0) return quiet("owns no run")
           const installed = yield* skill.version
-          if (installed === undefined) return { _tag: "Quiet", why: "the skill's version cannot be read" } as const
+          if (installed === undefined) return quiet("the skill's version cannot be read")
           const seenKey = (run: string) => ({ run, unit: Option.none<string>(), name: SKILL_SEEN })
           const checked = yield* Effect.result(
             Effect.forEach(owned, (run) =>
@@ -1104,9 +1111,9 @@ export const driftLayer = (config: Pick<Config, "place" | "now">) =>
               }),
             ),
           )
-          if (Result.isFailure(checked)) return { _tag: "Quiet", why: `the ledger could not be read: ${checked.failure.reason}` } as const
+          if (Result.isFailure(checked)) return quiet(`the ledger could not be read: ${checked.failure.reason}`)
           const drifts = Arr.getSomes(checked.success)
-          if (drifts.length === 0) return { _tag: "Quiet", why: "every run saw this skill" } as const
+          if (drifts.length === 0) return quiet("every run saw this skill")
           return yield* tell.tell(sessionID, { text: noteOf(drifts), description: descriptionOf(drifts) }).pipe(
             Effect.andThen(Effect.forEach(drifts, (drift) => docs.put(seenKey(drift.run), installed).pipe(Effect.ignore), { discard: true })),
             Effect.as<DriftOutcome>({ _tag: "Told", runs: drifts.map((drift) => drift.run) }),

@@ -15,7 +15,8 @@ export interface Store {
 
 export const empty = (): Store => ({ docs: new Map(), batches: new Map(), notes: [], down: Option.none() })
 
-const keyOf = (key: DocKey): string => JSON.stringify([key.run, Option.getOrElse(key.unit, () => ""), key.name])
+/** A document's key in `Store.docs`: its run, unit (empty for the run's own) and name, joined by a NUL. */
+export const keyOf = (key: DocKey): string => [key.run, Option.getOrElse(key.unit, () => ""), key.name].join("\u0000")
 
 /** A document put at `at` (epoch ms), as a test seeds the store. */
 export const seed = (store: Store, key: DocKey, body: string, at: number): void => {
@@ -29,7 +30,7 @@ export const layer = (store: Store = empty(), now: Effect.Effect<number> = Clock
   /** A unit's documents in `run` (every run when none), newest revision each. */
   const docsOf = (unit: string, run: Option.Option<string>) =>
     Arr.fromIterable(store.docs.entries()).flatMap(([key, revisions]) => {
-      const [docRun = "", docUnit = "", name = ""] = JSON.parse(key) as ReadonlyArray<string>
+      const [docRun = "", docUnit = "", name = ""] = key.split("\u0000")
       const newest = Arr.last(revisions)
       if (docUnit !== unit || Option.isNone(newest) || !Option.getOrElse(Option.map(run, (each) => each === docRun), () => true)) return []
       return [{ run: docRun, doc: { name, body: newest.value.body, at: newest.value.at } satisfies DocSeen }]
@@ -59,16 +60,18 @@ export const layer = (store: Store = empty(), now: Effect.Effect<number> = Clock
       decide: (decided) =>
         Effect.andThen(up, second).pipe(
           Effect.map((at) => {
-            const found = store.batches.get(decided.id)
-            if (found === undefined || found.run !== decided.run || Option.isSome(found.verdict)) return
-            store.batches.set(decided.id, { ...found, verdict: Option.some(decided.verdict), findings: Option.some(decided.findings), at })
+            const found = Option.filter(Option.fromUndefinedOr(store.batches.get(decided.id)), (batch) => batch.run === decided.run && Option.isNone(batch.verdict))
+            if (Option.isNone(found)) return
+            store.batches.set(decided.id, { ...found.value, verdict: Option.some(decided.verdict), findings: Option.some(decided.findings), at })
           }),
         ),
       verified: Effect.andThen(
         up,
         Effect.sync(() =>
           newestVerified(
-            Arr.fromIterable(store.batches.values()).flatMap((batch) => (Option.isSome(batch.verdict) ? [{ run: batch.run, batch: batch.id, heads: batch.heads, at: batch.at }] : [])),
+            Arr.fromIterable(store.batches.values())
+              .filter((batch) => Option.isSome(batch.verdict))
+              .map((batch) => ({ run: batch.run, batch: batch.id, heads: batch.heads, at: batch.at })),
           ),
         ),
       ),

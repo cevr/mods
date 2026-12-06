@@ -18,7 +18,7 @@ import type { Run } from "../idle.ts"
 import { RootHolds } from "../service.ts"
 import type { Lane } from "../tools.ts"
 import { hangGuard } from "../../../tests/hang-guard.ts"
-import { findingsName, requestName } from "../ledger/run-docs.ts"
+import { findingsName, requestName } from "../run-docs.ts"
 
 const NOW = Date.UTC(2026, 10, 21, 12)
 const HOUR = 3_600_000

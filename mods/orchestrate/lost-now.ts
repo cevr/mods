@@ -9,7 +9,7 @@ import type { Printable } from "./printable.ts"
 import { hashReasons, type HeadSeen, IDLE_MS, type LaneSeen, type LaneStatus, lostReport, lostText, OnMain, sameCommit, type SessionSeen, type UnitSeen, Verifier } from "./lost.ts"
 import { MainLine, RootHolds, RunDocs, Sessions, StepLog, WorkGit } from "./service.ts"
 import { isInternal, type Lane, lanesOf } from "./tools.ts"
-import { normalizeState } from "./unit-log.ts"
+import { normalizeState } from "./idle.ts"
 
 /** The base's lanes as the rift plugin lists them, and the base they were made from (none when unread). */
 export interface Listed {

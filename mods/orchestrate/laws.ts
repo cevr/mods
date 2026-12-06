@@ -3,7 +3,7 @@
 import { describe, expect, test } from "bun:test"
 import { Array as Arr, Effect, Layer, Option, type Scope } from "effect"
 import type { CallLine } from "./call-line.ts"
-import { findingsName, PLAN, requestName, SPEC } from "./ledger/run-docs.ts"
+import { findingsName, PLAN, requestName, SPEC } from "./run-docs.ts"
 import { type ModelRef, type Pace, paceOfReply } from "./pace.ts"
 import * as Ledger from "./ledger-store.ts"
 import type { LedgerWrite, SessionRow } from "./ledger-store.ts"

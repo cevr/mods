@@ -1,7 +1,6 @@
 // An idle root with units to move, in real OpenCode with the orchestrate,
 // status and queue plugins and a scripted model. The project holds an
-// orchestrate run `p1` with two units: `alpha` in implement and `beta` in
-// plan (an old log's state, read as implement). The root starts `implementor alpha r1` in the background, which makes the
+// orchestrate run `p1` on its scratch ledger with two units to move: `alpha` and `beta` in implement. The root starts `implementor alpha r1` in the background, which makes the
 // run its own, and ends its turn: the implementor still runs, so no nudge. While
 // the implementor works, the owner types into the composer and leaves it there;
 // the implementor finishes, its notice wakes the root, the root answers and goes
@@ -22,11 +21,20 @@
 import { Deferred, Effect, Schedule, Stream } from "effect"
 import { readFileSync, writeFileSync } from "node:fs"
 import { Llm, OpenCodeDriver } from "./test-driver.ts"
-import { inLedgerProject, ledgerOptions } from "../tests/ledger.ts"
+import { spawnSync } from "bun"
+import { inLedgerProject, LEDGER_BINARY, ledgerOptions, ledgerStoreIn } from "../tests/ledger.ts"
 
 const root = process.cwd()
 const out = process.env.SCENARIO_OUT ?? "out"
 const label = "idle-root"
+
+/** One write on the scenario's scratch ledger, as the owner's agent makes it for project `scenario`; a refusal is a defect. */
+const ledgerCall = (args: ReadonlyArray<string>) =>
+  Effect.suspend(() => {
+    const call = spawnSync([LEDGER_BINARY, "--store", ledgerStoreIn(`${out}/${label}`), ...args, "-actor", "scenario", "-repo", "scenario"], { stdout: "pipe", stderr: "pipe" })
+    if (call.exitCode !== 0) return Effect.die(`${args[0]} refused: ${call.stderr.toString()}`)
+    return Effect.void
+  })
 
 export const LINE = "idle with units in implement or verify: alpha, beta; start them or name what you wait on."
 const IMPLEMENTOR = { agent: "implementor", description: "implementor alpha r1", prompt: "Plan alpha now.", background: true }
@@ -74,9 +82,6 @@ export default OpenCodeDriver.use(
       git: true,
       files: {
         ".opencode/themes/prime.json": readFileSync(`${root}/themes/prime.json`, "utf8"),
-        "tmp/orchestrate/p1/alpha/log.md": "2026-11-04T15:00Z plan → implement r1 spec.md\n",
-        "tmp/orchestrate/p1/beta/log.md": "2026-11-04T15:00Z start → plan r1 plan.md\n",
-        "tmp/orchestrate/p1/gamma/log.md": "2026-11-04T15:00Z integration-check → merged abcdef1 r1 accept.log\n",
       },
     },
   },
@@ -84,6 +89,11 @@ export default OpenCodeDriver.use(
     Effect.gen(function* () {
       // The scenario's project: its directory given an origin, registered on the scratch ledger (no project, no rows).
       yield* inLedgerProject(`${out}/${label}`, directory)
+      // The run p1 on the scratch ledger: alpha and beta in implement r1, gamma waiting (not a unit to move).
+      for (const [unit, phase] of [["alpha", "implement"], ["beta", "implement"], ["gamma", "waiting"]] as const) {
+        yield* ledgerCall(["unit-open", "-command-id", `open:${unit}`, "-run", "p1", "-id", unit, "-title", unit, "-requires", "verify"])
+        yield* ledgerCall(["unit-plan", "-command-id", `plan:${unit}`, "-run", "p1", "-id", unit, "-phase", phase, "-round", "1"])
+      }
       const finished = yield* Deferred.make<void>()
       const requests: Array<string> = []
       yield* llm.serve((request) => {

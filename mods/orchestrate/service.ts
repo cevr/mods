@@ -313,7 +313,7 @@ export class MainLine extends Context.Service<
   }
 >()("dotfiles-opencode/orchestrate/MainLine") {}
 
-/** A run's document: a unit's (`unit` some) or the run's own (none), by its name (ledger/run-docs.ts names them). */
+/** A run's document: a unit's (`unit` some) or the run's own (none), by its name (run-docs.ts names them). */
 export interface DocKey {
   readonly run: string
   readonly unit: Option.Option<string>
