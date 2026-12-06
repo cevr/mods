@@ -64,6 +64,8 @@ export const Fact = Schema.TaggedUnion({
     until: Schema.optionalKey(Schema.Finite),
     /** A notice told of this hold before this copy started (its plugin's storage). */
     noticed: Schema.Boolean,
+    /** What the child runs on, when its session says so over the host's stand-in model (an external agent's). */
+    route: Schema.optionalKey(Route),
   },
   Released: { child: Schema.String },
   /** The child ran again (its step's output) or ended: its hold, if any, is over. */
@@ -84,7 +86,7 @@ const changed = (holds: ReadonlyMap<string, Hold>, child: string, change: (hold:
   Option.match(Option.fromUndefinedOr(holds.get(child)), { onNone: () => holds, onSome: (hold) => withEntry(holds, child, change(hold)) })
 
 const held = (state: State, fact: typeof Fact.cases.Held.Type): State => {
-  const route = Option.fromUndefinedOr(state.routes.get(fact.child))
+  const route = Option.orElse(Option.fromUndefinedOr(fact.route), () => Option.fromUndefinedOr(state.routes.get(fact.child)))
   const until = Option.fromUndefinedOr(fact.until)
   const hold = Option.match(holdOf(state, fact.child), {
     // The same hold, re-latched: its words, time and route move; when it opened and whether it was told stay.
@@ -156,14 +158,19 @@ export const decide = (state: State, now: number, resting: Option.Option<number>
   })
 }
 
+/** The text without its parenthesized asides, nested ones whole. */
+const withoutAsides = (text: string): string => {
+  const next = text.replace(/\s*\([^()]*\)/g, "")
+  return Option.match(Option.liftPredicate(next, (shorter) => shorter !== text), { onNone: () => next, onSome: withoutAsides })
+}
+
 /**
  * The holder's reason without what names a login: an aside in parentheses or brackets (where the pool and the agy
  * admission list their logins), a command in backticks (a sign-in names its login), an address, a `kind:label` pair,
  * and an account id (a long run of letters with digits).
  */
 export const withoutLogins = (reason: string): string =>
-  reason
-    .replace(/\s*\([^()]*\)/g, "")
+  withoutAsides(reason)
     .replace(/\s*\[[^\]]*\]/g, "")
     .replace(/\s*`[^`]*`/g, "")
     .replace(/\S+@\S+/g, "")

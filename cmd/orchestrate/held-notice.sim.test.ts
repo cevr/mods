@@ -58,7 +58,7 @@ interface Span {
 /** A reason in the holder's words, re-latch `n`, with the login's label, address and account id in it. */
 const words = (n: number) =>
   [
-    `every open agy login is ahead of its even weekly pace (${LABEL} 4); one is back on it soon`,
+    `every open agy login is ahead of its even weekly pace (${LABEL} 4: 5h:gemini 8% (line 100%)); one is back on it soon`,
     `agy: 4 running here, as many as the logins admit now (${LABEL} 4, ${EMAIL}); this one starts when one ends`,
     `every pool account needs a new sign-in (store:${LABEL}). Sign in with \`bun cmd/pool/signin.ts agy:${LABEL}\``,
     `the 5h window of ${ACCOUNT} is full [${EMAIL}]`,

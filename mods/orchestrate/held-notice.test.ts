@@ -62,6 +62,7 @@ describe("the held notice", () => {
     )
     expect(withoutLogins("every agy login needs a sign-in (main, alt): `bun cmd/pool/signin.ts`.")).toBe("every agy login needs a sign-in.")
     expect(withoutLogins("one is back on it Dec 5, 2026, 11:58 PM EST.")).toBe("one is back on it Dec 5, 2026, 11:58 PM EST.")
+    expect(withoutLogins("the agy logins admit 4 now (main 4: 5h:gemini 8% (line 100%), 7d:gemini 3% (line 23%)); retry soon.")).toBe("the agy logins admit 4 now; retry soon.")
     expect(withoutLogins("dotfiles-opencode.pool: every pool account needs a new sign-in (store:a). Sign in to them again")).not.toContain("store:a")
     for (const reason of ["the 5h window of acct9f8e7d6c5b4a is full", "held for owner@example.org", "login agy:zelda7 is ahead [zelda7]"])
       expect(withoutLogins(reason)).not.toMatch(/acct9f8e7d6c5b4a|owner@example.org|zelda7/)

@@ -39,6 +39,13 @@ const Marked = Schema.Struct({
   type: Schema.Literal("session.metadata.updated"),
   data: Schema.Struct({ sessionID: Schema.String, metadata: Schema.Struct({ [HOLD_ENDED_KEY]: Schema.Finite }) }),
 })
+/**
+ * An agy worker's session (acp-agent's Sessions.runsOn): the host's step names a stand-in model, so the route is agy's,
+ * its model the one agy reported (none yet: unknown), as the dock reads it.
+ */
+const AgyRun = Schema.Struct({ agy: Schema.Literal(true), agyModel: Schema.optionalKey(Schema.String) })
+const decodeAgyRun = Schema.decodeUnknownOption(AgyRun)
+const AGY_PROVIDER = "antigravity"
 const OfSession = Schema.Struct({ type: Schema.String, data: Schema.Struct({ sessionID: Schema.String }) })
 /** An event as the host publishes it, read here by the schemas above. */
 type Event = Stream.Success<ReturnType<Plugin.Context["event"]["subscribe"]>>
@@ -119,7 +126,12 @@ export const run = Effect.fn("HeldNotices.run")(function* (ctx: Plugin.Context, 
       yield* Effect.forEach(Option.toArray(yield* stamp(parentKey(parent.value))), (at) => apply(Fact.cases.Sent.make({ parent: parent.value, at, children: [] })), { discard: true })
     const at = yield* Clock.currentTimeMillis
     const description = Option.getOrElse(Option.fromNullishOr(info.title), () => child)
-    yield* apply(Fact.cases.Held.make({ child, parent: parent.value, description, at, reason, noticed: told, ...Option.match(until, { onNone: () => ({}), onSome: (value) => ({ until: value }) }) }))
+    const agy = Option.map(decodeAgyRun(info.metadata), (run) => ({ provider: AGY_PROVIDER, model: Option.getOrElse(Option.fromUndefinedOr(run.agyModel), () => "model not reported yet") }))
+    yield* apply(Fact.cases.Held.make({
+      child, parent: parent.value, description, at, reason, noticed: told,
+      ...Option.match(until, { onNone: () => ({}), onSome: (value) => ({ until: value }) }),
+      ...Option.match(agy, { onNone: () => ({}), onSome: (route) => ({ route }) }),
+    }))
   })
 
   const ran = Effect.fn("HeldNotices.ran")(function* (child: string) {

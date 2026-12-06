@@ -83,7 +83,7 @@ export const agyHeldNotice: Scenario = {
     return outcomeOf([
       [rows.length === 5 && rows.slice(0, 4).every((row) => row[1] !== "Held") && rows[4]?.[1] === "Held", `four run and the fifth is held on the width (${said.slice(0, 300)})`],
       [first.held && toldAt - heldAt >= 55_000, `N1 a held notice comes, past the bound (${Math.round((toldAt - heldAt) / 1000)} s)`],
-      [notice.includes(fifth) && /held on \S+\/\S+:/.test(notice) && /Held until /.test(notice) && notice.includes("pool_available") && notice.includes("resumes by itself"), "N1 it names the fifth, its provider and model, until when, and the choices"],
+      [notice.includes(fifth) && /held on antigravity\/\S+/.test(notice) && /Held until /.test(notice) && notice.includes("pool_available") && notice.includes("resumes by itself"), "N1 it names the fifth, its provider and model, until when, and the choices"],
       [!/\bmain\b/.test(notice), "N1 the login's label is not in it"],
       [later.length === 1, `N2 one notice still, a minute and a half on (${later.length})`],
       [ids.slice(0, 4).every((id) => !notice.includes(id)), "N2 none names the four that run"],
