@@ -119,6 +119,8 @@ export type CallLine =
       readonly callID: string
       readonly tool: string
       readonly why: string
+      /** A refused start's agent: what it asked for, else its child's. */
+      readonly agent?: string
     }
 
 /** A started subagent's line, at `at` (ISO 8601), with the paces `asked` for it. */
@@ -171,12 +173,13 @@ export const finished = (event: SubagentFinished, at: string): CallLine => ({
   status: event.status,
 })
 
-/** A refused call's line: the tool and why it was refused. */
-export const denied = (call: ToolCallId, tool: string, why: string, at: string): CallLine => ({
+/** A refused call's line: the tool and why it was refused, and a refused start's agent. */
+export const denied = (call: ToolCallId, tool: string, why: string, at: string, agent?: string): CallLine => ({
   kind: "denied",
   at,
   sessionID: call.sessionID,
   callID: call.callID,
   tool,
   why,
+  ...Option.match(Option.fromUndefinedOr(agent), { onNone: () => ({}), onSome: (each) => ({ agent: each }) }),
 })

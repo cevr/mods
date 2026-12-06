@@ -13,7 +13,8 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { main } from "../cmd/memory/cli.ts"
 import type { Result, Spec } from "./memory/run.ts"
-import { DEPLOY, DEPLOY_FIXED, STRINGS_TASK } from "./memory/sim.ts"
+import { CITE_TASK, CITED, DEPLOY, DEPLOY_FIXED, STRINGS_TASK } from "./memory/sim.ts"
+import { Database } from "bun:sqlite"
 import { scratch as scratchDir } from "./scratch.ts"
 import { readScratchFileSync as readFileSync, scratchExistsSync as existsSync } from "./read-path.ts"
 import { spawnCheckoutBun } from "./scratch-child.ts"
@@ -69,9 +70,9 @@ const said = (part: ToolPart | undefined) => (part?.state.content ?? []).map((it
 
 describe.skipIf(!fork)("in real OpenCode, on the scripted model", () => {
   test(
-    "an id, a limit and tags sent as strings are read as the number and the list; a word for an id is refused",
+    "an id, a limit and tags sent as strings are read as the number and the list; a word for an id is refused; a note keeps the user turn it was saved under, which sessions_read of its ref returns",
     async () => {
-      const result = await run("strings", [STRINGS_TASK])
+      const result = await run("strings", [STRINGS_TASK, CITE_TASK])
       const [saved, corrected, searched, forgot, refused, ...rest] = toolParts(result.messages[STRINGS_TASK])
       expect(rest).toEqual([])
       expect(said(saved)).toBe("Saved #1 (project).")
@@ -83,7 +84,21 @@ describe.skipIf(!fork)("in real OpenCode, on the scripted model", () => {
       expect(JSON.stringify(refused?.state)).toContain('Invalid arguments for tool \\"memory_forget\\":\\n- id: Expected number')
 
       const stats = await main(["stats", "--json"], { db: result.db, now: stamp() })
-      expect(JSON.parse(stats.out).total).toBe(0)
+      expect(JSON.parse(stats.out).total).toBe(1)
+
+      // The cited note: its ref names the turn it was saved under, and sessions_read of the ref returns that turn.
+      const file = new Database(result.db, { readonly: true })
+      const [ref = ""] = file.query<{ ref: string }, [string]>("SELECT ref FROM notes WHERE text = ?").all(CITED).map((note) => note.ref)
+      file.close()
+      expect(ref).toMatch(/^memtest:ses_[A-Za-z0-9]+\/msg_[A-Za-z0-9]+$/)
+      const [cited, read, ...after] = toolParts(result.messages[CITE_TASK])
+      expect(after).toEqual([])
+      expect(said(cited)).toBe("Saved #2 (project).")
+      expect(read?.name).toBe("sessions_read")
+      expect(read?.state.status).toBe("completed")
+      // The read's message at that ref is the user turn the save was made under, word for word.
+      expect(said(read)).toContain(`{"ref":"${ref}","messageID":"${ref.split("/")[1]}","type":"user",`)
+      expect(said(read)).toMatch(new RegExp(`"ref":"${ref}"[^}]*"text":"${CITE_TASK}"}`))
     },
     hangGuard("fork-turn"),
   )

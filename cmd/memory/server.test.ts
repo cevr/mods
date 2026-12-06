@@ -63,6 +63,9 @@ const start = (options: Record<string, unknown> = {}, retained: MemoryRetention.
       session: {
         get: (input: { readonly sessionID: string }) =>
           Option.match(Option.fromNullishOr(SESSIONS[input.sessionID]), { onNone: () => Effect.fail(`no session ${input.sessionID}`), onSome: Effect.succeed }),
+        // The sessions' messages a save's cited turn is read from: `b`'s cannot be read, and its saves keep no turn.
+        context: (input: { readonly sessionID: string }) =>
+          Effect.filterOrFail(Effect.succeed([{ id: "msg_1", type: "user" }, { id: "msg_2", type: "assistant" }]), () => input.sessionID !== "b", () => `no messages for ${input.sessionID}`),
         hook: (name: string, callback: (event: ContextEvent) => Effect.Effect<void>) =>
           Effect.sync(() => {
             hooks.set(name, [...(hooks.get(name) ?? []), callback])
@@ -120,6 +123,14 @@ describe("the memory plugin", () => {
         expect(repeat.text).toStartWith("Updated #1 (global), which said nearly the same")
         const found = yield* plugin.call("memory_search", "a", { query: "bun" })
         expect(found.text).toStartWith('1 note for "bun":\n#1 [global] the user prefers bun over npm for scripts [bun] · updated ')
+      }),
+    ))
+
+  test("a save in a session whose messages cannot be read still saves, keeping no turn", () =>
+    run(
+      Effect.gen(function* () {
+        const plugin = yield* start()
+        expect(yield* plugin.call("memory_save", "b", { text: "Deploys need a changeset" })).toEqual({ ok: true, text: "Saved #1 (project)." })
       }),
     ))
 

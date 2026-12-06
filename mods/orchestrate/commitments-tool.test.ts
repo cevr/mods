@@ -5,6 +5,15 @@
 import { describe, expect, test } from "bun:test"
 import { Array as Arr, Hash, Match, Option, Result, Schema, SchemaAST } from "effect"
 import {
+  CUT,
+  dropOf,
+  type MessageSeen,
+  userTurnOf,
+  questionRefOf,
+  quoteOf,
+  type Turn,
+  type Word,
+  withWords,
   beforeStart,
   type CommitmentsInput,
   commandOf,
@@ -29,6 +38,7 @@ const sectionKeys = (listed: Parameters<typeof printedKeys>[0]): ReadonlyArray<s
 import { type Actor, Command, type Context, contextForFiling, EMPTY, fold, type RecordEvent, type Snapshot, type StoredEvent } from "./record.ts"
 import { decideCommand as decideBounded, type Facts } from "./standing.ts"
 import { printable } from "./printable.ts"
+import { TEXT_MAX } from "./record.ts"
 
 const decideCommand = (snapshot: Snapshot, command: Command, context: Context) =>
   decideBounded(snapshot, command, contextForFiling(context, command, (text) => (Hash.string(text) >>> 0).toString(16).padStart(64, "0")))
@@ -284,5 +294,118 @@ describe("a land event", () => {
     expect(sectionOf(listedOf(laned.snapshot, { ...facts, gone: new Set(["u1"]) })).at(1)).toBe(
       '- orphaned: u1. Each lane is gone and no land named its commit: commitments({ action: "landed", id: "<id>", head: "<commit>" }) when its work is on the default branch, else decide it with why, or assign it to re-own (commitments({ action: "list", standing: "orphaned" }) shows each one\'s lane, start and claim).',
     )
+  })
+})
+
+// ── The owner's words on the record as he said them (memory-compaction M5) ──
+
+/** mulberry32: a seeded generator, so a failing seed walks the same calls again. */
+const randomOf = (seed: number) => {
+  let state = seed >>> 0
+  return (below: number) => {
+    state = (state + 0x6d2b79f5) >>> 0
+    let mixed = Math.imul(state ^ (state >>> 15), 1 | state)
+    mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed
+    return ((mixed ^ (mixed >>> 14)) >>> 0) % below
+  }
+}
+const WORDS = ["ship", "the", "ledger", "row", "first", "then", "wait", "on", "me", "drop", "it", "yes", "Ü", "日本", "—", "42"]
+/** A text of `count` words, a newline between two now and then when `lines`, else a space. */
+const wordsOf = (pick: (below: number) => number, count: number, lines: boolean) =>
+  Arr.makeBy(count, () => WORDS[pick(WORDS.length)]!).join(["\n", " "][Number(!lines || pick(5) !== 0)])
+const whole = (text: string) => text.length <= TEXT_MAX && !text.includes("\n")
+
+type Add = Extract<Command, { readonly _tag: "add" }>
+/** An add the call makes, as the record's command. */
+const addIn = (input: CommitmentsInput & { readonly action: "add" }): Add => Option.getOrThrow(Option.liftPredicate(commandIn(input), (command): command is Add => command._tag === "add"))
+/** A session's user turns, oldest first, a minute apart from T0. */
+const turnsOf = (texts: ReadonlyArray<string>): ReadonlyArray<Turn> => texts.map((text, at) => ({ ref: `ses_root/msg_${at + 1}`, text, at: T0 + at * 60_000 }))
+/** The owner's commitment `p1` filed at T0 + 10 min, on his first turn of `turns`. */
+const ownerRow = (turns: ReadonlyArray<Turn>) => {
+  const add = withWords(addIn({ action: "add", source_kind: "owner-ask", source_ref: "chat", parts: parts(["p1"]) }), Option.some(turns[0]!))
+  const events = Result.getOrThrow(decideCommand(DECLARED, add, { actor: ROOT, now: T0 + 600_000 }))
+  return fold(DECLARED, events).commitments.get("p1")!
+}
+
+describe("an owner's commitment quotes his words, never the model's", () => {
+  test("quoteOf: his text when it is one line within TEXT_MAX; else one line ending in the cut mark within TEXT_MAX", () => {
+    const pick = randomOf(5)
+    for (let at = 0; at < 300; at++) {
+      const text = wordsOf(pick, 1 + pick(80), pick(2) === 0)
+      const quote = quoteOf(text)
+      expect(quote === text).toBe(whole(text))
+      expect(quote.length).toBeLessThanOrEqual(TEXT_MAX)
+      expect(quote.includes("\n")).toBe(false)
+      expect(quote.endsWith(CUT) || whole(text)).toBe(true)
+    }
+  })
+
+  test("a cut quote is redacted before its cut: no fragment of a secret at the cut survives", () => {
+    // A GitHub token's shape, from parts, its body invented, placed across the cut.
+    const token = ["gh", "p_", "Cn4ry7Xq2Wv9Lm3Bt8Zs1Kd6Hf0Jp5Rg4Ty2"].join("")
+    const quote = quoteOf(`${"word ".repeat(37)}${token} and more words after it`)
+    expect(quote.endsWith(CUT)).toBe(true)
+    expect(quote).not.toContain("Cn4ry7")
+  })
+
+  test("for any model-typed quote, the record keeps quoteOf(his words) and cites where they are; redaction leaves a quote with no secret as it is", () => {
+    for (let seed = 1; seed <= 60; seed++) {
+      const pick = randomOf(seed)
+      const said = wordsOf(pick, 1 + pick(60), pick(3) === 0)
+      const words = { ref: `ses_root/msg_${seed}`, text: said }
+      const add = addIn({ action: "add", source_kind: (["owner-ask", "owner-answer"] as const)[pick(2)]!, source_ref: "said in chat", quote: wordsOf(pick, 1 + pick(10), false), parts: parts(["p1"]) })
+      const row = played([withWords(add, Option.some(words))]).snapshot.commitments.get("p1")!
+      expect(row.quote).toEqual(Option.some(quoteOf(said)))
+      expect(row.sourceRef).toBe(words.ref)
+      expect(Option.contains(row.quote, said)).toBe(whole(said))
+    }
+  })
+
+  test("with no words read (a host that reads no turns), the add is the call's own, byte for byte", () => {
+    for (let seed = 1; seed <= 20; seed++) {
+      const pick = randomOf(seed)
+      const add = addIn({ action: "add", source_kind: (["owner-ask", "owner-answer"] as const)[pick(2)]!, source_ref: "ses_x:q1", quote: wordsOf(pick, 1 + pick(10), false), parts: parts(["p1"]) })
+      expect(withWords(add, Option.none())).toBe(add)
+    }
+  })
+
+  test("an owner-answer names his answer by the question: q<n> is this session's, <session>:q<n> anyone's; anything else names a turn", () => {
+    expect(questionRefOf("q3", "ses_root")).toEqual(Option.some("ses_root:q3"))
+    expect(questionRefOf("ses_other:q12", "ses_root")).toEqual(Option.some("ses_other:q12"))
+    expect(questionRefOf("plan.md:1", "ses_root")).toEqual(Option.none())
+    expect(questionRefOf("said in chat", "ses_root")).toEqual(Option.none())
+  })
+
+  test("a drop of his commitment with no word of his, or with one not later than the word it rests on, is refused; his later turn or answer is kept in the why", () => {
+    const turns = turnsOf(["do the ledger row", "something else", "drop the ledger row"])
+    const row = ownerRow(turns)
+    expect(row.sourceRef).toBe(turns[0]!.ref)
+    const cited = Option.some(turns[0]!.at)
+    const turn = (each: Turn): Word => ({ kind: "turn", ...each })
+    const answer = (at: number): Word => ({ kind: "answer", ref: "ses_root:q5", text: "yes, drop it\nfor good", at })
+    expect(Result.isFailure(dropOf("he dropped it", row, Option.none(), cited))).toBe(true)
+    expect(Result.isFailure(dropOf("he dropped it", row, Option.some(turn(turns[0]!)), cited))).toBe(true)
+    expect(dropOf("he dropped it", row, Option.some(turn(turns[2]!)), cited)).toEqual(Result.succeed(`he dropped it (his turn ${turns[2]!.ref})`))
+    expect(dropOf("he dropped it", row, Option.some(answer(T0 + 120_000)), cited)).toEqual(Result.succeed(`he dropped it (his answer ses_root:q5: ${quoteOf("yes, drop it\nfor good")})`))
+    expect(Result.isFailure(dropOf("he dropped it", row, Option.some(answer(T0)), cited))).toBe(true)
+    // A row whose cited word cannot be read: later than the row's making (T0 + 10 min).
+    expect(Result.isFailure(dropOf("he dropped it", row, Option.some(turn(turns[2]!)), Option.none()))).toBe(true)
+    expect(Result.isSuccess(dropOf("he dropped it", row, Option.some(answer(T0 + 700_000)), Option.none()))).toBe(true)
+  })
+
+  test("over generated sessions, a message cited by its ref is his word only when it is a user turn: a synthetic one (a harness note, a wake, a subagent's result, a delivered answer) or an assistant's never is", () => {
+    const KINDS = ["user", "assistant", "synthetic", "compaction"] as const
+    for (let seed = 1; seed <= 80; seed++) {
+      const pick = randomOf(seed)
+      const messages: ReadonlyArray<MessageSeen> = Arr.makeBy(1 + pick(12), (at) => ({ id: `msg_${at + 1}`, type: KINDS[pick(KINDS.length)]!, text: wordsOf(pick, 1 + pick(8), false), at: T0 + at * 1000 }))
+      for (const message of messages) {
+        const seen = userTurnOf(messages, "ses_root", Option.some(`ses_root/${message.id}`))
+        expect(Option.isSome(seen)).toBe(message.type === "user")
+        expect(Option.isSome(userTurnOf(messages, "ses_root", Option.some(`host:ses_root/${message.id}`)))).toBe(message.type === "user")
+        expect(Option.isNone(userTurnOf(messages, "ses_root", Option.some(`ses_other/${message.id}`)))).toBe(true)
+      }
+      const newest = Arr.findLast(messages, (message) => message.type === "user")
+      expect(Option.map(userTurnOf(messages, "ses_root", Option.none()), (each) => each.ref)).toEqual(Option.map(newest, (each) => `ses_root/${each.id}`))
+    }
   })
 })

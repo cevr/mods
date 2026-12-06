@@ -9,14 +9,19 @@
  * - `memory again`: answers at once.
  * - `memory strings`: sends an id, a limit and tags as strings (`"1"`, `"5"`,
  *   `'["deploy"]'`), saves, corrects, searches and forgets; then forgets `"one"`.
+ * - `memory cite`: saves a note, then reads back the turn the note cites:
+ *   sessions_read with the ref the memory file keeps on the newest note.
  *
  * @module
  */
+
+import { Database } from "bun:sqlite"
 
 export const SAVE_TASK = "memory save"
 export const RECALL_TASK = "memory recall"
 export const AGAIN_TASK = "memory again"
 export const STRINGS_TASK = "memory strings"
+export const CITE_TASK = "memory cite"
 export const DONE = "sim: memory done"
 
 export const FACT = "The user prefers bun over npm"
@@ -24,6 +29,7 @@ export const REPEAT = "The user prefers bun over npm for scripts"
 export const LATE = "Run the gate before every push"
 export const DEPLOY = "Deploys need a changeset"
 export const DEPLOY_FIXED = "Deploys need a changeset and a green gate"
+export const CITED = "Owner rule: commit by exact path"
 
 interface ChatMessage {
   readonly role: string
@@ -64,6 +70,16 @@ export const SCRIPTS: Readonly<Record<string, ReadonlyArray<Reply>>> = {
     { kind: "tool", name: "memory_forget", input: { id: "1" } },
     { kind: "tool", name: "memory_forget", input: { id: "one" } },
   ],
+  // The save; its read back (sessions_read of the note's ref) comes from the memory file, by `serve`'s `db`.
+  [CITE_TASK]: [{ kind: "tool", name: "memory_save", input: { text: CITED } }],
+}
+
+/** The ref the memory file keeps on its newest note; empty for none. */
+const newestRef = (db: string): string => {
+  const file = new Database(db, { readonly: true })
+  const refs = file.query<{ ref: string }, []>("SELECT ref FROM notes ORDER BY id DESC LIMIT 1").all().map((row) => row.ref)
+  file.close()
+  return refs.join("")
 }
 
 const events = (answer: Reply, model: string, id: string): string => {
@@ -85,8 +101,8 @@ const events = (answer: Reply, model: string, id: string): string => {
   return [...list.map((event) => `data: ${JSON.stringify(event)}\n\n`), "data: [DONE]\n\n"].join("")
 }
 
-/** Serves the scripted model; `systems` holds each task's system prompts, one per request, in order. */
-export const serve = () => {
+/** Serves the scripted model; `systems` holds each task's system prompts, one per request, in order. `db`: the memory file `memory cite` reads its ref from. */
+export const serve = (db = "") => {
   const systems: Record<string, Array<string>> = {}
   let served = 0
   const reply = (request: ChatRequest): Reply => {
@@ -100,7 +116,9 @@ export const serve = () => {
     const name = Object.keys(SCRIPTS).find((key) => task.endsWith(key))
     if (name === undefined) return { kind: "text", text: "sim: nothing to do" }
     ;(systems[name] ??= []).push(system)
-    return SCRIPTS[name]![messages.filter((message) => message.role === "tool").length] ?? { kind: "text", text: DONE }
+    const results = messages.filter((message) => message.role === "tool").length
+    if (name === CITE_TASK && results === 1 && db !== "") return { kind: "tool", name: "sessions_read", input: { ref: newestRef(db) } }
+    return SCRIPTS[name]![results] ?? { kind: "text", text: DONE }
   }
   const server = Bun.serve({
     hostname: "127.0.0.1",
