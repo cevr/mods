@@ -40,7 +40,8 @@ tomorrow.setDate(tomorrow.getDate() + 1)
 tomorrow.setHours(9, 30, 0, 0)
 
 const items = (money: string): Array<Record<string, string>> => [
-  { id: "panes", text: "Close old Claude panes", state: "needs-you" },
+  // Needs the owner: it names the open question the model asked first (the root's q1).
+  { id: "panes", text: "Close old Claude panes", state: "needs-you", ask: "q1" },
   // Linked: the sidebar shows the worker's live state, not `next`.
   { id: "money", text: "Money parsing worker", state: "next", session: money },
   { id: "manna", text: "manna brainstorm", state: "waiting", owner: "other", who: "wC:p6" },
@@ -49,6 +50,8 @@ const items = (money: string): Array<Record<string, string>> => [
   { id: "folder", text: "Missing-folder fix", state: "done" },
 ]
 const PATCH = { upsert: [{ id: "panes", state: "done" }] }
+const ASK = { questions: [{ question: "Close the old Claude panes?", assume: "leave them open" }] }
+const ASK_CELL = 'await tools.ask_user_async({ questions: [{ question: "Close the old Claude panes?", assume: "leave them open" }] })'
 
 /** One step's call: the tool itself, or a kernel cell running `code`. */
 type ToolInput = Parameters<typeof Llm.toolCall>[0]["input"]
@@ -62,6 +65,8 @@ const step = (...parts: ReadonlyArray<ReturnType<typeof Llm.toolCall>>) => Strea
 type Entry = { readonly package: string; readonly options: Readonly<Record<string, string | boolean>> }
 const plugins: Array<Entry> = [
   { package: `${root}/cmd/queue`, options: { dir: `${out}/${label}-queues` } },
+  // A needs-you item names an open owner question, which the queue reads from the questions plugin.
+  { package: `${root}/cmd/questions`, options: {} },
   // A Wednesday afternoon, so the Sabbath never stops the subagents.
   { package: `${root}/cmd/orchestrate`, options: { now: "2026-11-04T15:00:00Z", ...ledgerOptions(`${out}/${label}`) } },
   // Prime and Queue read child state from Kernel even when the model calls the tools directly.
@@ -102,6 +107,7 @@ export default OpenCodeDriver.use(
           return Stream.make(Llm.text("Patched the queue"), Llm.finish())
         }
         if (!s.includes("call_start")) return step(...call("call_start", [{ name: "subagent", input: MONEY }], `await tools.subagent(${JSON.stringify(MONEY)})`))
+        if (!s.includes("call_ask")) return step(...call("call_ask", [{ name: "ask_user_async", input: ASK }], ASK_CELL))
         if (!s.includes("call_set")) {
           // The direct lifecycle receipt is prose; the kernel cell's output may carry the structured field.
           const money = /(?:Subagent +|sessionID[^A-Za-z0-9]{1,12})(ses_[A-Za-z0-9]+)/.exec(s)?.[1]
