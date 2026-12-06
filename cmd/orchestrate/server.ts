@@ -28,7 +28,8 @@
  *   window, `WINDOW` in compaction.ts (400k tokens). The window is the
  *   agent's `request.settings.compactionWindow`, which the fork's automatic
  *   compaction reads. Every compaction keeps the files, the step and the
- *   user's instructions word for word.
+ *   user's instructions word for word; an agent the `checkpoint` option
+ *   names `derived` gets the derived checkpoint instead of a summary.
  * - Sabbath: from Friday sunset to 30 minutes after Saturday's at the owner's
  *   place, no subagent starts and a running subagent's next tool call is
  *   refused so it ends its turn. The main session answers as always. A
@@ -64,6 +65,11 @@
  *   An accepted verdict whose verifier ran in a checkout of either records
  *   the verified target every host's update plugin installs
  *   (`refs/fleet/verified`, git/fleet.ts). Without it nothing is recorded.
+ * - `checkpoint`: `{ <agent>: "summary" | "derived" }`, how each agent's compaction makes its checkpoint, default
+ *   `summary` for every agent (the model's summary, with the keep-list). `derived` builds it from the record with no
+ *   model call (checkpoint-rows.ts): the owner's commitments, his open asks, the queue, the open units, the unrouted
+ *   hand-backs and the standing rules, read at once under one 5 s budget, and his turns no row cites, verbatim; a
+ *   source not read in time stands as a named UNREAD line in its own section.
  *
  * - Skill drift: when a root that owns a run goes idle and the installed
  *   skill is newer than the version the run last saw (the run's document
@@ -151,6 +157,8 @@ import { CHILD_ROWS, readRows, type OwnerAnswer } from "../../mods/kernel/openco
 import { observedPhase } from "../../mods/kernel/opencode/subagents.ts"
 import * as CodexAdmissionLive from "@dotfiles/opencode-orchestrate/codex/admission"
 import { keepMessage, WINDOW } from "@dotfiles/opencode-orchestrate/compaction"
+import { LedgerCalls, type LedgerRefused } from "@dotfiles/opencode-orchestrate/ledger-calls"
+import * as CheckpointRows from "./checkpoint-rows.ts"
 import { messagesWithoutPlanMode, movedTo, REPLACED, systemWithoutPlanMode } from "@dotfiles/opencode-orchestrate/primary"
 import * as CallLogLive from "@dotfiles/opencode-orchestrate/ledger/call-log"
 import * as HeavyAgentsLive from "@dotfiles/opencode-orchestrate/ledger/heavy-agents"
@@ -303,6 +311,8 @@ export const Options = Schema.Struct({
   subagents: Subagents.pipe(withDefault<Subagents>(SUBAGENTS)),
   /** The commitment record's SQLite file; default `$XDG_STATE_HOME/opencode-orchestrate/<repo key>.db` of this location's checkout. */
   record: Schema.optional(Schema.String),
+  /** How each agent's compaction makes its checkpoint: `summary` (the model's, the default; absent, every agent's) or `derived` (checkpoint-rows.ts). */
+  checkpoint: Schema.optional(Schema.Record(Schema.String, Schema.Literals(["summary", "derived"]))),
 })
 export type Options = typeof Options.Type
 
@@ -449,9 +459,11 @@ export const liveLedger: LedgerLayer<ChildProcessSpawner.ChildProcessSpawner | F
   const journal = Option.fromUndefinedOr(options.ledgerJournal)
   const retryMs = Option.fromUndefinedOr(options.ledgerRetryMs)
   const place = GitLedgerPlace.layer(ctx.location.directory, HeavyHostLive.hostName())
-  // The runs' documents call the same one child the store writes through.
-  const docs = LedgerRunDocs.layer.pipe(Layer.provide(Layer.merge(ProcessLedgerStore.callsLayer({ binary: options.ledgerBinary, store, directory: ctx.location.directory, journal, retryMs }), place)))
-  return Layer.mergeAll(ProcessLedgerStore.fromOptions(store, options.ledgerBinary, ctx.location.directory, journal, retryMs), place, docs)
+  // The runs' documents call the same one child the store writes through, as the derived checkpoint's reads do (its
+  // LedgerCalls, beside the services every ledger gives: a ledger without it reads those sections UNREAD).
+  const calls = ProcessLedgerStore.callsLayer({ binary: options.ledgerBinary, store, directory: ctx.location.directory, journal, retryMs })
+  const docs = LedgerRunDocs.layer.pipe(Layer.provide(Layer.merge(calls, place)))
+  return Layer.mergeAll(ProcessLedgerStore.fromOptions(store, options.ledgerBinary, ctx.location.directory, journal, retryMs), place, docs, calls)
 }
 
 /** A ledger in memory, one per plugin start, as this location's folder: what a host with no binary (a test's) keeps. */
@@ -1546,6 +1558,68 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
         }),
       )
 
+      // The derived checkpoint's reads (checkpoint-rows.ts): each one this plugin already makes elsewhere, read here for
+      // the compacting session; the ledger's own query reads only where the ledger is the binary (LedgerCalls).
+      const ledgerCalls: Option.Option<LedgerCalls["Service"]> = Context.getOption(ledgerServices, LedgerCalls)
+      const ledgerWhy = (error: LedgerRefused | LedgerUnavailable) => (error._tag === "LedgerUnavailable" ? `the ledger did not answer: ${error.reason}` : "the ledger refused the read")
+      const ledgerQuery = (sql: (repo: string) => string): Effect.Effect<Schema.Json, string> =>
+        Option.match(ledgerCalls, {
+          onNone: () => Effect.fail("this host's ledger takes no query"),
+          onSome: (calls) =>
+            Effect.gen(function* () {
+              const key = yield* calls.call("project-resolve", { cwd: checkout }).pipe(Effect.mapError(ledgerWhy))
+              if (typeof key !== "string") return yield* Effect.fail("its project answer did not read")
+              return yield* calls.call("query", { sql: sql(key), limit: 500 }).pipe(Effect.mapError(ledgerWhy))
+            }),
+        })
+      const derivedCheckpoint = (sessionID: string) =>
+        CheckpointRows.derive({
+          sessionID,
+          messages: ctx.session.context({ sessionID: sessionID as SessionID }).pipe(
+            Effect.map((messages) => messages.map((message) => ({ id: message.id, type: message.type, text: message.type === "user" ? message.text : "", at: DateTime.toEpochMillis(message.time.created) }))),
+            Effect.mapError(() => "the session store did not answer"),
+          ),
+          seq: Effect.flatMap(ledgerQuery(() => CheckpointRows.SEQ_SQL), CheckpointRows.seqOf),
+          sources: (since) => [
+            {
+              name: "record",
+              kind: "directive",
+              how: 'commitments({ action: "list" })',
+              read: Effect.all([commitments.read.pipe(Effect.mapError(() => "the record did not read")), since]).pipe(Effect.map(([snapshot, from]) => CheckpointRows.commitmentRowsOf(snapshot, from))),
+            },
+            {
+              name: "questions",
+              kind: "ask",
+              how: "the questions tray: the open ask_user_async questions",
+              read: ctx.rpc(QUESTIONS).open({ sessionIDs: [sessionID] }).pipe(Effect.mapError(() => "the questions plugin did not answer"), Effect.flatMap((answer) => CheckpointRows.askRowsOf(answer, sessionID))),
+            },
+            {
+              name: "queue",
+              kind: "work",
+              how: "the queue's items (the Queue tab)",
+              read: ctx.rpc(QUEUE).get({ sessionID }).pipe(Effect.mapError(() => "the queue plugin did not answer"), Effect.flatMap((answer) => CheckpointRows.queueRowsOf(answer, sessionID))),
+            },
+            {
+              name: "units",
+              kind: "work",
+              how: "orchestrate status",
+              read: ledgerStore.units(ledgerPlace.repo).pipe(Effect.mapError((error) => `the ledger did not answer: ${error.reason}`), Effect.map(CheckpointRows.unitRowsOf)),
+            },
+            {
+              name: "hand-backs",
+              kind: "work",
+              how: "the ledger's unrouted hand-backs (orchestrate status)",
+              read: Effect.flatMap(ledgerQuery(CheckpointRows.handBacksSql), CheckpointRows.handBackRowsOf),
+            },
+            {
+              name: "rules",
+              kind: "rule",
+              how: "the ledger's open rule and ruling decisions",
+              read: Effect.flatMap(ledgerQuery(() => CheckpointRows.RULES_SQL), CheckpointRows.ruleRowsOf),
+            },
+          ],
+        })
+
       // The keep-list goes after the conversation as its own user message, which the host's summary prompt follows,
       // so the compaction request keeps the conversation's cached prefix (system, tools and messages as the normal
       // request sends them). An addition to `system` would sit before every message and cost the whole cache. The
@@ -1575,11 +1649,18 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
       )
       yield* ctx.session.hook("context", (event) => Effect.sync(() => sectioned(event)))
       yield* ctx.session.hook("generate", (event) => Effect.sync(() => sectioned(event)))
+      // An agent the `checkpoint` option names `derived` compacts to the checkpoint the record gives (checkpoint-rows.ts),
+      // which the host takes as the summary with no model request; it never fails: what does not read in its budget stands
+      // UNREAD in its own section. Every other agent's compaction asks the model, with the keep-list, as before.
       yield* ctx.session.hook("compaction", (event) =>
-        Effect.sync(() => {
-          sectioned(event)
-          event.messages.push(keepMessage())
-        }),
+        options.checkpoint?.[event.agent] === "derived"
+          ? Effect.map(derivedCheckpoint(event.sessionID), (summary) => {
+              event.result = { summary, metadata: { checkpoint: "derived" } }
+            })
+          : Effect.sync(() => {
+              sectioned(event)
+              event.messages.push(keepMessage())
+            }),
       )
 
       // A latched call's answer, by its child: the call's input names the child, and the
