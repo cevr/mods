@@ -142,6 +142,8 @@ export const LAW = {
   shell: "the shell's create.before hooks see each command the host spawns, before it runs",
   compaction:
     "a compaction hook's message added after the conversation goes in the compaction request before the summary prompt; its start and end are one event each with an id of its own, the end's carrying the summary",
+  compactionResult:
+    "a compaction hook that sets result.summary is the compaction's summary with no model reply asked for: its ended event carries it, the session's context holds it and never the model's summary; the model.request hook still runs",
   switchModel:
     "a session's model selected publishes session.model.selected once, get answers it, and the next request goes to it; selecting the same model again publishes nothing",
   compactionEnded:

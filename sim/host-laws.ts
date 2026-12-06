@@ -44,6 +44,7 @@ import {
   REFUSED,
   REPAIRED,
   SPAWNED,
+  SUMMARY,
   UNAUTHORIZED,
   USAGE_LIMITED,
 } from "./law-names.ts"
@@ -1559,6 +1560,42 @@ export const LAWS: ReadonlyArray<Law> = [
         yield* ensure(types === "session.compaction.started,session.compaction.ended", `the compaction published ${types}`)
         yield* ensure(events[0]?.id !== events[1]?.id && events.every((event) => event.id !== ""), `the compaction events' ids were ${events.map((event) => event.id).join(",")}`)
         yield* ensure(events[1]?.text.includes(KEPT_IN_SUMMARY) === true, "the compaction's ended event does not carry its summary")
+      }),
+  },
+  {
+    name: LAW.compactionResult,
+    operations: ["session.hook", "session.compact", "session.context"],
+    check: (ctx, probe) =>
+      Effect.gen(function* () {
+        const session = yield* fresh(ctx)
+        const summary = "law: the hook's own summary"
+        yield* ctx.session.hook("compaction", (event) =>
+          Effect.sync(() => {
+            if (event.sessionID === session.id) event.result = { summary }
+          }),
+        )
+        const ended = yield* Ref.make<ReadonlyArray<string>>([])
+        yield* Effect.forkScoped(
+          ctx.event.subscribe({ types: ["session.compaction.ended"] }).pipe(
+            Stream.runForEach((event) =>
+              Effect.when(
+                Ref.update(ended, (all) => [...all, Option.getOrElse(Option.map(Schema.decodeUnknownOption(Summary)(event.data), (data) => data.text), () => "")]),
+                Effect.succeed(event.data.sessionID === session.id),
+              ),
+            ),
+          ),
+          { startImmediately: true },
+        )
+        yield* probe.turn(session.id, ctx.session.prompt({ sessionID: session.id, text: "law: before the supplied compaction" }))
+        yield* probe.turn(session.id, ctx.session.compact({ sessionID: session.id }))
+        // The model's summary is never asked for: the compaction ends with the hook's, and the model's (law-names.ts
+        // `answer`, SUMMARY) is nowhere in the session. The `model.request` hook still runs, as the request is built
+        // before the hook's result is taken (core session/model-request.ts, then compaction.ts `deliver`).
+        const texts = yield* Ref.get(ended)
+        yield* ensure(texts.length === 1 && texts[0] === summary, `the compaction ended with ${JSON.stringify(texts)}, not the hook's summary`)
+        const context = yield* contextText(ctx, session.id)
+        yield* ensure(count(context, summary) === 1, "the session's context does not carry the hook's summary once")
+        yield* ensure(count(context, JSON.stringify(SUMMARY).slice(1, -1)) === 0, "the session's context carries the model's summary: the model was asked")
       }),
   },
   {
