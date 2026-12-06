@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { Array as Arr, Clock, Context, Deferred, Duration, Effect, Fiber, Layer, Option, Ref, Schema } from "effect"
+import { Array as Arr, Clock, Context, Deferred, Duration, Effect, Fiber, Layer, Option, Queue, Ref, Schema } from "effect"
 import { TestClock } from "effect/testing"
 import { effectTest } from "../../sim-tui/effect-test.ts"
 import { hangGuard } from "../../tests/hang-guard.ts"
@@ -173,6 +173,42 @@ describe("agy workers", () => {
     ),
     hangGuard("in-memory"),
   )
+
+  // q341 / E2: four run on a login of width four and the fifth is held; one of the four ends (each way) and the fifth
+  // starts on that end, woken by it (the clock stands still: no recheck time passes), its hold marked over on its
+  // session so its observation reads it running, and the next start is told the true count.
+  const failed: TurnEnd = { stopReason: "error", text: "", usage: Option.none(), error: Option.some("agy: the model stream broke") }
+  for (const [way, script] of [["finishes", [done("Done.", 1, 1)]], ["fails", [failed]], ["is stopped", [done("Done.", 1, 1)]]] as const)
+    effectTest(
+      `a held start starts on the end that frees its room, when a running worker ${way}, and its hold is marked over at once`,
+      Effect.gen(function* () {
+        yield* TestClock.setTime(WEDNESDAY_NOON)
+        const seen = yield* makeSeen
+        const releases = yield* Queue.unbounded<boolean>()
+        const services = yield* Layer.build(Layer.provide(Model.layer(), doubles(seen, script, Effect.asVoid(Queue.take(releases)))))
+        const workers = Context.get(services, Model.Workers)
+        yield* Ref.set(seen.widths, widths({ main: 4 }))
+        const four = yield* Effect.forEach([1, 2, 3, 4], (n) => child(workers, `ses_w${n}`))
+        yield* settle(Effect.map(Ref.get(seen.prompts), (all) => all.length === 4))
+        const fifth = yield* child(workers, "ses_kid", "fifth")
+        yield* settle(Effect.map(Ref.get(fifth.held), (all) => all.length === 1))
+        const kid = Effect.map(Ref.get(seen.holdEnds), (all) => all.filter(([sessionID]) => sessionID === "ses_kid"))
+        // Each wake while it stays held ends one hold and begins the next (the host shows the new one): count from here.
+        const before = (yield* kid).length
+        if (way === "is stopped") yield* Fiber.interrupt(four[0]!.fiber)
+        else yield* Queue.offer(releases, true)
+        yield* settle(Effect.map(Ref.get(seen.prompts), (all) => all.includes("fifth")))
+        expect(yield* Clock.currentTimeMillis).toBe(WEDNESDAY_NOON)
+        // Its last hold ended on that end (two wakes: the turn's end, then its worker's), marked at once.
+        const after = (yield* kid).slice(before)
+        expect(after.length).toBeGreaterThan(0)
+        expect(after.every(([, at]) => at === WEDNESDAY_NOON)).toBe(true)
+        expect(yield* Ref.get(fifth.held)).toHaveLength((yield* kid).length)
+        const sixth = Option.getOrThrow(yield* workers.admit("ses_six"))
+        expect(sixth.reason).toStartWith("agy: 4 running here, as many as the logins admit now")
+      }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
+      hangGuard("in-memory"),
+    )
 
   effectTest(
     "an external turn the width holds goes through the host's hold before any text, then runs when a worker ends, never an error",

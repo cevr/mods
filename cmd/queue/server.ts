@@ -12,6 +12,13 @@
  * - `get({ sessionID })` answers `{ revision, items }`; the revision goes up
  *   with every change, so a reader polls cheaply.
  * - A deleted session's queue goes.
+ * - A write that names an ask (an item's `ask`, written or kept by a patch,
+ *   on a needs-you or waiting item) goes through only while that ask is an
+ *   open owner question: the questions plugin's `answered({ sessionID, id })`
+ *   says so, for the calling session or the one the ref `<session>:<id>`
+ *   names. An answered, closed or unknown ask, or a questions plugin that does
+ *   not answer, refuses the whole call and says what to do. Items already
+ *   stored are never checked: they load and show as they were.
  * - Pressing an item in the Queue tab opens the host's question form for it
  *   (`@dotfiles/opencode-queue/answer`); its submit comes back as the host's
  *   `form.replied` event, and the owner's answer goes to the session that
@@ -38,6 +45,7 @@ import * as FileStore from "@dotfiles/opencode-queue/filestore/store"
 import * as Fresh from "@dotfiles/opencode-queue/fresh"
 import * as Model from "@dotfiles/opencode-queue/model"
 import * as Host from "@dotfiles/opencode-queue/opencode/host"
+import type { Item, ItemInput } from "@dotfiles/opencode-queue/item"
 import { AnswerInput, type AnswerReply, explain, QUEUE, QueueInput, type Rejection } from "@dotfiles/opencode-queue/queue"
 import type { NoteRefused, QueueStore, QueueUnreadable, QueueUnwritable } from "@dotfiles/opencode-queue/service"
 
@@ -68,6 +76,60 @@ const messageOf = (failure: Rejection | QueueUnreadable | QueueUnwritable | Note
   if (failure._tag === "QueueUnwritable") return `The queue could not be saved: ${failure.message}`
   return explain(failure)
 }
+
+/** The one method of the questions plugin's RPC the ask check calls, as it defines it (id kept in step with `QUESTIONS`). */
+export const QUESTIONS_ANSWERED = {
+  id: "dotfiles-opencode.questions",
+  methods: { answered: { input: { type: "object", properties: { sessionID: { type: "string" }, id: { type: "string" } }, required: ["sessionID", "id"] }, output: { type: "object" } } },
+  events: {},
+} as const
+
+/** What `answered` says of an owner question: only `state` is read. */
+const Seen = Schema.Struct({ state: Schema.Literals(["answered", "open", "unknown"]) })
+
+/** The states whose items wait on something, and so may name an ask. */
+const WAITS: ReadonlyArray<string> = ["needs-you", "waiting"]
+
+/** A field as a write leaves it: as written, '' clearing it, else as it was. */
+const kept = (written: Option.Option<string>, had: Option.Option<string>) =>
+  Option.filter(
+    Option.map(Option.orElse(written, () => had), (value) => value.trim()),
+    (value) => value !== "",
+  )
+
+/**
+ * The asks a change makes its items wait on, each with the first item naming it: a needs-you or waiting item's `ask`,
+ * written or kept by a patch. A removed or done item names none.
+ */
+export const asksOf = (input: QueueInput, stored: ReadonlyArray<Item>): ReadonlyArray<{ readonly ask: string; readonly item: string }> => {
+  const written = Option.getOrElse(Option.orElse(Option.fromNullishOr(input.set), () => Option.fromNullishOr(input.upsert)), Arr.empty<ItemInput>)
+  const named = written.flatMap((each) => {
+    const item = each.id.trim()
+    const had = Arr.findFirst(stored, (one) => one.id === item)
+    const state = kept(Option.fromNullishOr(each.state), Option.map(had, (one) => one.state))
+    const ask = kept(Option.fromNullishOr(each.ask), Option.flatMapNullishOr(had, (one) => one.ask))
+    return Option.toArray(Option.map(Option.filter(Option.zipWith(state, ask, (state, ask) => ({ state, ask })), (both) => WAITS.includes(both.state)), (both) => ({ ask: both.ask, item })))
+  })
+  return Arr.dedupeWith(named, (left, right) => left.ask === right.ask)
+}
+
+/** The session and question id an ask names: a ref `<session>:<id>`, else a question of the calling session. */
+const questionOf = (ask: string, sessionID: string) =>
+  Option.match(Option.liftPredicate(ask.lastIndexOf(":"), (at) => at > 0), {
+    onNone: () => ({ sessionID, id: ask }),
+    onSome: (at) => ({ sessionID: ask.slice(0, at), id: ask.slice(at + 1) }),
+  })
+
+/** What each state of an item's ask lets the write do: go on while open; else why not, and what to do. */
+const askOutcome = (item: string, ask: string) => ({
+  open: () => Effect.void,
+  answered: () =>
+    Effect.fail(`Nothing changed: item "${item}" waits on ask ${ask}, which the owner has answered. Act on the answer, then set the item done, or ask again (ask_user_async) and set ask to the new id.`),
+  unknown: () =>
+    Effect.fail(
+      `Nothing changed: item "${item}" names ask ${ask}, which is not an open question of yours (never asked here, withdrawn, dismissed or put to another session). Ask it (ask_user_async) and set ask to its id, or say what the item waits on: after, session or at.`,
+    ),
+})
 
 const sessionOf = (input: unknown) =>
   typeof input === "object" && input !== null && "sessionID" in input && typeof input.sessionID === "string" ? input.sessionID : ""
@@ -108,6 +170,23 @@ export const make = (externals: (options: Options) => Layer.Layer<QueueStore>) =
       // `covers`: "host": the queues are files under one state dir per host, every session's.
       yield* ctx.rpc.register(QUEUE, { get: (input) => queue.get(sessionOf(input)).pipe(Effect.map((snapshot) => ({ ...snapshot, complete: true as const, covers: "host" as const })), Effect.orDie), answer }).pipe(Effect.orDie)
 
+      // Each ask a write names is an open owner question, read from the questions plugin now; else the refusal says what to do.
+      const askHeld = (sessionID: string, input: QueueInput) =>
+        Effect.gen(function* () {
+          const stored = yield* queue.get(sessionID).pipe(
+            Effect.map((snapshot) => snapshot.items),
+            Effect.orElseSucceed((): ReadonlyArray<Item> => []),
+          )
+          yield* Effect.forEach(asksOf(input, stored), ({ ask, item }) =>
+            Effect.suspend(() => ctx.rpc(QUESTIONS_ANSWERED).answered(questionOf(ask, sessionID))).pipe(
+              Effect.timeout("5 seconds"),
+              Effect.flatMap(Schema.decodeUnknownEffect(Seen)),
+              Effect.mapError(() => `Nothing changed: the questions plugin did not answer, so ask ${ask} of item "${item}" cannot be checked now; try again.`),
+              Effect.flatMap(({ state }) => askOutcome(item, ask)[state]()),
+            ),
+          { discard: true })
+        })
+
       yield* ctx.tool.transform((editor) => {
         editor.add({
           name: "queue",
@@ -116,9 +195,12 @@ export const make = (externals: (options: Options) => Layer.Layer<QueueStore>) =
           // A direct tool beside the others, so it is offered without code mode and reached from a kernel cell.
           options: { codemode: false },
           execute: (input, context) =>
-            queue.change(context.sessionID, input).pipe(
+            askHeld(context.sessionID, input).pipe(
+              Effect.mapError((message) => new Tool.Error({ message })),
+              Effect.andThen(
+                queue.change(context.sessionID, input).pipe(Effect.mapError((failure) => new Tool.Error({ message: messageOf(failure), error: failure }))),
+              ),
               Effect.map((snapshot) => ({ content: [{ type: "text" as const, text: listing(snapshot.items) }] })),
-              Effect.mapError((failure) => new Tool.Error({ message: messageOf(failure), error: failure })),
             ),
         })
       })

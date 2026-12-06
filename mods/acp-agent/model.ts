@@ -582,7 +582,11 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
         }
         yield* checkModel(input.model).pipe(Effect.mapError((refused) => ({ message: refused.message })))
         const cwd = Option.getOrElse(Option.map(Option.fromUndefinedOr((yield* Ref.get(workers)).get(input.sessionID)), (worker) => worker.directory), () => ".")
-        const ran = yield* runTurn(input.sessionID, input.prompt, cwd, { hold: input.hold, text: input.text, reasoning: Option.fromUndefinedOr(input.reasoning), tool: Option.fromUndefinedOr(input.tool), model: Option.fromUndefinedOr(input.stepModel), usage: Option.fromUndefinedOr(input.stepUsage) }, input.model).pipe(
+        // The host shows a held Step until its next Step, which an external turn never starts: each hold's end, early on a
+        // wake or at its until, is marked on the child's session, so its observation reads it running again.
+        const hold = (reason: string, until: number) =>
+          input.hold(reason, until).pipe(Effect.ensuring(Effect.flatMap(Clock.currentTimeMillis, (at) => sessions.holdEnded(input.sessionID, at))))
+        const ran = yield* runTurn(input.sessionID, input.prompt, cwd, { hold, text: input.text, reasoning: Option.fromUndefinedOr(input.reasoning), tool: Option.fromUndefinedOr(input.tool), model: Option.fromUndefinedOr(input.stepModel), usage: Option.fromUndefinedOr(input.stepUsage) }, input.model).pipe(
           Effect.mapError((failed) => ({ message: `agy could not run: ${failed.message}` })),
           Effect.catchDefect((defect) => Effect.fail({ message: `The agy worker failed: ${String(defect)}` })),
           Effect.onInterrupt(() => finish(input.sessionID, "cancelled", "Stopped.")),
