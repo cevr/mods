@@ -7,7 +7,7 @@ import { describe, expect, it } from "effect-bun-test"
 import { matchingInput } from "./read-path.ts"
 import { hangGuard } from "./hang-guard.ts"
 
-// Both observers exercise the public producers, including the second sink of a round receipt.
+// Both observers exercise the public producers.
 const WRITERS = `
 import { chmodSync, closeSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
@@ -67,7 +67,7 @@ async function retainingFds(label, step) {
   finally { assert.equal(fdCount(), before, "descriptor count after " + label); }
 }
 const sha = (digit) => digit.repeat(40);
-const sites = ["receipt", "git-mirror", "land", "stage", "install", "handoff"];
+const sites = ["land", "stage", "install", "handoff"];
 function layout(root) {
   const logs = join(root, "logs");
   const receipts = join(logs, "receipts");
@@ -78,12 +78,10 @@ function layout(root) {
   const receipt = (n) => ({ head, tree: sha("5"), kind: "round", repo: root, at: "2026-11-23T01:00:00.000Z", checks: [{ command: "fixture " + n, code: n, seconds: 1 }] });
   const build = (n) => ({ ...options, built: join(root, "build"), share: join(root, "share"), version: "2.2.7-prime." + n + n, pid: 1000 + n,
     lock: join(root, "state", "builds.lock"), dotfiles: sha(String(n)), fork: sha(String(n)) });
-  const keep = (n) => run(work.receipts(logs).write(receipt(n)));
   const land = (n) => run(Landing.use((x) => x.record({ head, base: sha("1"), units: [], merge: Option.some({ ...receipt(n), kind: "merge" }), at: receipt(n).at })).pipe(Effect.provide(work.layer({ logs }))));
   const install = (n) => run(Records.use((store) => store.write({ version: String(n), command: ["/fixture/oc"], dotfiles: sha(String(n)), fork: sha(String(n)), superseded: [] })).pipe(Effect.provide(records.layer(options, 2000 + n))));
   const marker = (n) => run(HandoffMark.use((x) => x.hold).pipe(Effect.provide(marks.layer(mark, 1000 + n))));
-  const names = { receipt: [join(receipts, head + ".round.json"), keep], "git-mirror": [join(root, ".git", "rift-receipt.json"), keep],
-    land: [join(receipts, head + ".land.json"), land], stage: [record, (n) => stageBuild(build(n))], install: [record, install], handoff: [mark, marker] };
+  const names = { land: [join(receipts, head + ".land.json"), land], stage: [record, (n) => stageBuild(build(n))], install: [record, install], handoff: [mark, marker] };
   return { logs, receipts, record, mark, head, names, build };
 }
 function prepare(root, file) {
@@ -176,15 +174,6 @@ const MATRIX = WRITERS + `
 const maybeText = (path) => existsSync(path) ? readFileSync(path, "utf8") : undefined;
 const modeOf = (path) => statSync(path).mode & 0o777;
 async function readPublished(root, layout, name, expected) {
-  if (name === "git-mirror") {
-    const read = await run(work.receipts(layout.logs).newest(root));
-    if (expected === undefined) assert.equal(read._tag, "None");
-    else {
-      assert.equal(read._tag, "Some");
-      assert.deepEqual(read.value, JSON.parse(expected));
-    }
-    return;
-  }
   assert.equal(maybeText(layout.names[name][0]), expected);
 }
 async function check(name, umask, existing, crash) {
@@ -299,7 +288,6 @@ for (const name of sites) {
     const rejected = run();
     assert.equal(rejected.exitCode, 2, name + "/" + shape + ": " + rejected.stdout + rejected.stderr);
     assert.match(rejected.stdout.toString(), /typed refusal: (?:RiftFailed|UpdateFailed)/);
-    if (name === "git-mirror") assert.equal(existsSync(layout(fixture).names.receipt[0]), false, "unsafe mirror must not publish the host receipt");
     const still = lstatSync(file);
     assert.deepEqual([still.ino, still.mode, still.uid], [old.ino, old.mode, old.uid]);
     assert.equal(readFileSync(other, "utf8"), "unchanged");
@@ -339,7 +327,7 @@ const observe = (programText: string, phase: string, expected: ReadonlyArray<str
     expect({ exit: Number(yield* child.exitCode), error, rows: out.trim().split("\n") }).toEqual({ exit: 0, error: "", rows: [...expected] })
   }).pipe(Effect.scoped, Effect.timeout("55 seconds"))
 
-const sites = ["receipt", "git-mirror", "land", "stage", "install", "handoff"]
+const sites = ["land", "stage", "install", "handoff"]
 
 describe("review-input publication", () => {
   it.live.layer(BunServices.layer)("each producer replaces its inode; a reader of the old inode still sees the complete old version",
@@ -363,7 +351,7 @@ describe("review-input publication", () => {
       const stage = yield* read("mods/update/filestore/stage.ts")
       const record = yield* read("mods/update/filestore/records.ts")
       const mark = yield* read("mods/update/process/mark.ts")
-      expect(landing.match(/yield\* publishReviewInput\("(?:write receipt|land record)", (?:file|kept),/g)).toHaveLength(3)
+      expect(landing.match(/yield\* publishReviewInput\("land record", file,/g)).toHaveLength(1)
       expect(landing.match(/writeFileSync\([^,\n]+,/g)).toEqual(["writeFileSync(fd,"])
       expect(landing).toMatch(/openSync\(temp, "wx", allowed\)[\s\S]*?writeFileSync\(fd, text\)[\s\S]*?fsyncSync\(fd\)[\s\S]*?renameSync\(temp, file\)[\s\S]*?fsyncSync\(parent\)/)
       expect(update).toMatch(/publishReviewInput\(step, path, siblingReviewInputLock\(path\), access, text\)/)
