@@ -1282,8 +1282,9 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
         const recheck = Option.fromUndefinedOr(failure.heldUntil)
         if (Option.isSome(recheck)) {
           const at = Math.max(runtime.now() + 1_000, recheck.value)
-          // A Step's hold: only a primary has one.
-          yield* publish({ type: "session.retry.scheduled", data: { sessionID: session.id, attempt: retries + 2, at } })
+          // A Step's hold: only a primary has one. The fork shows it as a deferred route with the holder's reason
+          // (runner/llm.ts `awaitHold`: `error: { type: "route.deferred", message: hold.reason }`).
+          yield* publish({ type: "session.retry.scheduled", data: { sessionID: session.id, attempt: retries + 2, at, error: { type: "route.deferred", message: failure.message } } })
           yield* Effect.sleep(at - runtime.now())
           continue
         }

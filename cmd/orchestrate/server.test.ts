@@ -140,13 +140,15 @@ const start = (options: Record<string, unknown>, world: World = {}) =>
     const transforms: Array<(editor: unknown) => void> = []
     const toolTransforms: Array<(editor: unknown) => void> = []
     const rpc: Record<string, Record<string, (input: unknown) => Effect.Effect<unknown>>> = {}
-    // The host's event stream, which the test publishes into.
-    const published = yield* Queue.unbounded<{ readonly event: HostEvent; readonly handled: Deferred.Deferred<true> }>()
+    // The host's event stream, which the test publishes into: each subscriber of the event's type hears it, as the
+    // host's subscriptions do, and the publish returns once every one of them handled it.
+    const subscribers: Array<{ readonly types: ReadonlySet<string>; readonly queue: Queue.Queue<{ readonly event: HostEvent; readonly handled: Deferred.Deferred<true> }> }> = []
     const tasks = yield* FiberSet.make()
     const publish = Effect.fnUntraced(function* (event: HostEvent) {
-      const handled = yield* Deferred.make<true>()
-      yield* Queue.offer(published, { event, handled })
-      yield* Deferred.await(handled)
+      const hearing = subscribers.filter((subscriber) => subscriber.types.size === 0 || subscriber.types.has(event.type))
+      const handled = yield* Effect.forEach(hearing, (subscriber) =>
+        Effect.flatMap(Deferred.make<true>(), (each) => Effect.as(Queue.offer(subscriber.queue, { event, handled: each }), each)))
+      yield* Effect.forEach(handled, Deferred.await, { discard: true })
     })
     // Each session's messages as the host's `session.context` answers them, which the test sets.
     const contexts = new Map<string, ReadonlyArray<unknown>>()
@@ -185,10 +187,13 @@ const start = (options: Record<string, unknown>, world: World = {}) =>
       location: { directory: "/work" },
       shell: { hook: register },
       event: {
-        subscribe: () => Stream.fromEffect(Queue.take(published)).pipe(
-          Stream.flatMap(({ event, handled }) => Stream.concat(Stream.succeed(event), Stream.fromEffect(Deferred.succeed(handled, true)).pipe(Stream.drain))),
-          Stream.forever,
-        ),
+        subscribe: (input?: { readonly types?: ReadonlyArray<string> }) => Stream.unwrap(Effect.map(Queue.unbounded<{ readonly event: HostEvent; readonly handled: Deferred.Deferred<true> }>(), (queue) => {
+          subscribers.push({ types: new Set(input?.types ?? []), queue })
+          return Stream.fromEffect(Queue.take(queue)).pipe(
+            Stream.flatMap(({ event, handled }) => Stream.concat(Stream.succeed(event), Stream.fromEffect(Deferred.succeed(handled, true)).pipe(Stream.drain))),
+            Stream.forever,
+          )
+        })),
       },
       tool: {
         hook: register,
