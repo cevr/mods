@@ -73,7 +73,7 @@ const refused = (upsert: ReadonlyArray<ItemInput>) =>
 const answer = (id: string, text: string) => QueueModel.use((queue) => queue.answer("ses_root", id, text))
 const items = QueueModel.use((queue) => queue.get("ses_root")).pipe(Effect.map((snapshot) => snapshot.items))
 
-const panes: ItemInput = { id: "panes", text: "Close old Claude panes", state: "needs-you" }
+const panes: ItemInput = { id: "panes", text: "Close old Claude panes", state: "needs-you", ask: "q1" }
 const pool: ItemInput = { id: "pool", text: "Rotate the pool token", state: "next", choices: [{ label: "Rotate it now", description: "Before the next run" }, { label: "Wait for Friday" }] }
 
 describe("an item's choices", () => {
@@ -84,7 +84,7 @@ describe("an item's choices", () => {
       yield* write([{ id: "panes", text: "Close the panes" }])
       expect((yield* items)[0]?.choices).toEqual([{ label: "Close them", description: "all of them" }, { label: "Keep two" }])
       yield* write([{ id: "panes", choices: [] }])
-      expect((yield* items)[0]).toEqual({ id: "panes", text: "Close the panes", state: "needs-you", owner: "mine" })
+      expect((yield* items)[0]).toEqual({ id: "panes", text: "Close the panes", state: "needs-you", owner: "mine", ask: "q1" })
     }),
   )
 
@@ -122,7 +122,7 @@ describe("the owner's answer", () => {
         { sessionID: "ses_root", text: "Owner on queue item pool (Rotate the pool token): Wait until Monday", description: "Queue answer: pool", wake: true, kind: "answer" },
       ])
       const [first, second] = yield* items
-      expect(first).toEqual({ id: "panes", text: "Close old Claude panes", state: "needs-you", owner: "mine", answered: { answer: "Done / no longer needed", at: T0 } })
+      expect(first).toEqual({ id: "panes", text: "Close old Claude panes", state: "needs-you", owner: "mine", ask: "q1", answered: { answer: "Done / no longer needed", at: T0 } })
       expect(second?.state).toBe("next")
       expect(second?.answered).toEqual({ answer: "Wait until Monday", at: T0 })
       // The agent's next write of the item clears the mark.

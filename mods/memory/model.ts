@@ -18,6 +18,7 @@ import { digestOf, LIMITS, type Limits } from "./digest.ts"
 import { DEFAULT_RESULTS, type ForgetInput, MAX_RESULTS, type Saved, type SaveInput, type SearchInput } from "./notebook.ts"
 import {
   bucketOf,
+  citing,
   duplicateOf,
   type EmptyNote,
   EmptyQuery,
@@ -43,7 +44,8 @@ type Failure = MemoryStoreFailed | SessionUnreadable
 export class MemoryModel extends Context.Service<
   MemoryModel,
   {
-    readonly save: (sessionID: string, input: SaveInput) => Effect.Effect<Saved, EmptyNote | NoteTooLong | NoteNotFound | SubagentWrite | Failure>
+    /** `ref`: the user turn the save was made under (`<host>:ses_…/msg_…`), kept on the note; none clears it. */
+    readonly save: (sessionID: string, input: SaveInput, ref?: Option.Option<string>) => Effect.Effect<Saved, EmptyNote | NoteTooLong | NoteNotFound | SubagentWrite | Failure>
     readonly search: (sessionID: string, input: SearchInput) => Effect.Effect<ReadonlyArray<Note>, EmptyQuery | Failure>
     readonly forget: (sessionID: string, input: ForgetInput) => Effect.Effect<Note, NoteNotFound | SubagentWrite | Failure>
     /** The session's digest, empty when it has none. The same text every time for one session. */
@@ -67,7 +69,7 @@ export const layer = (limits: Limits = LIMITS) =>
         return note
       })
 
-      const save = Effect.fn("MemoryModel.save")(function* (sessionID: string, input: SaveInput) {
+      const save = Effect.fn("MemoryModel.save")(function* (sessionID: string, input: SaveInput, ref: Option.Option<string> = Option.none()) {
         const facts = yield* sessions.facts(sessionID)
         if (facts.child) return yield* new SubagentWrite({ sessionID })
         const text = textOf(input.text)
@@ -77,7 +79,7 @@ export const layer = (limits: Limits = LIMITS) =>
         if (input.id !== undefined) {
           const note = yield* visibleNote(facts.project, input.id)
           const bucket = input.scope === undefined ? { scope: note.scope, project: note.project } : bucketOf(input.scope, facts.project)
-          const corrected: Note = { ...note, ...bucket, text, tags: input.tags === undefined ? note.tags : tags, updated: now, session: sessionID, place: facts.directory }
+          const corrected: Note = { ...citing({ ...note, ...bucket, text, tags: input.tags === undefined ? note.tags : tags, updated: now, session: sessionID, place: facts.directory }, ref), id: note.id }
           yield* store.put(corrected)
           return { kind: "corrected", note: corrected, was: note.text } satisfies Saved
         }
@@ -86,11 +88,11 @@ export const layer = (limits: Limits = LIMITS) =>
         const candidates = query === "" ? [] : yield* store.match(query, [bucket], REPEAT_POOL)
         const repeat = duplicateOf(candidates, bucket, text)
         if (repeat !== undefined) {
-          const merged: Note = { ...repeat, text, tags: mergeTags(tags, repeat.tags), updated: now, uses: repeat.uses + 1, used: now, session: sessionID, place: facts.directory }
+          const merged: Note = { ...citing({ ...repeat, text, tags: mergeTags(tags, repeat.tags), updated: now, uses: repeat.uses + 1, used: now, session: sessionID, place: facts.directory }, ref), id: repeat.id }
           yield* store.put(merged)
           return { kind: "merged", note: merged, was: repeat.text } satisfies Saved
         }
-        const note = yield* store.add({ ...bucket, text, tags, created: now, updated: now, uses: 0, shown: 0, used: 0, session: sessionID, place: facts.directory })
+        const note = yield* store.add(citing({ ...bucket, text, tags, created: now, updated: now, uses: 0, shown: 0, used: 0, session: sessionID, place: facts.directory }, ref))
         return { kind: "added", note } satisfies Saved
       })
 
