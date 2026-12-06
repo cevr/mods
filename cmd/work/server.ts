@@ -1,8 +1,7 @@
 /**
  * The work tool as an OpenCode server plugin, the composition root of `@dotfiles/opencode-work`. It builds
  * the model (`@dotfiles/opencode-work/model`) on Ergo's `work` binary (`@dotfiles/opencode-work/process/work`),
- * Git, the workbox's scripts and OpenCode's sessions, registers the `work` tool and its alias `rift` (one
- * release: removed on `RIFT_ALIAS_REMOVAL`, the same input and the same answers), and takes OpenCode's
+ * Git, the workbox's scripts and OpenCode's sessions, registers the `work` tool, and takes OpenCode's
  * worktree tools (`opencode_worktree_create`, `_list`, `_remove`) out of the registry: they make and remove
  * Git worktrees, which a workspace is not. A land's accept check runs in the plugin's scope and wakes the
  * calling session through `session.synthetic`; its logs go to `${XDG_CACHE_HOME:-~/.cache}/rift-land`, and an
@@ -44,7 +43,7 @@ import {
   RIFT_RPC,
 } from "@dotfiles/opencode-work/rpc"
 import { type Landing, type Notices, type PostLandClaim, type PostLandDebts, Rifts, SessionDirectories, type Workbox } from "@dotfiles/opencode-work/service"
-import { RIFT_ALIAS_DESCRIPTION, WORK_DESCRIPTION } from "@dotfiles/opencode-work/tool"
+import { WORK_DESCRIPTION } from "@dotfiles/opencode-work/tool"
 import type { Workspace } from "@dotfiles/opencode-work/workspace"
 
 /** OpenCode's worktree tools, by their registry ids; the work tool replaces them. */
@@ -134,7 +133,6 @@ export const make = (externals: (ctx: Plugin.Context, options: Options) => Layer
       yield* ctx.tool.transform((editor) => {
         for (const id of WORKTREE_TOOLS) editor.remove(id)
         editor.add({ name: "work", description: WORK_DESCRIPTION, input: RiftInput, options: { codemode: false }, execute })
-        editor.add({ name: "rift", description: RIFT_ALIAS_DESCRIPTION, input: RiftInput, options: { codemode: false }, execute })
       })
 
       // The rift RPC (`@dotfiles/opencode-work/rpc`), on the model the tool runs on: the tool's answer for the same input.

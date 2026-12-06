@@ -1,9 +1,5 @@
-// The `work` tool's own words (cmd/work), and the alias `rift` it keeps for one release: the same input
-// and the same answers, over Ergo's `work` binary. The answers themselves are rift.ts's, model.ts's and
-// land.ts's, one model under both names.
-
-/** The day the alias `rift` (and the land input's `rifts`) goes: work-cleanup deletes both. */
-export const RIFT_ALIAS_REMOVAL = "2026-12-06"
+// The `work` tool's own words (cmd/work), over Ergo's `work` binary. The answers themselves are
+// rift.ts's, model.ts's and land.ts's.
 
 export const WORK_DESCRIPTION = [
   "Isolated workspaces: a copy-on-write clone of the repository's base (Ergo's `work`), with its installed packages and build output, on its own branch. Use it in place of git worktrees, and in place of any script of your own around work, rift or workrift.",
@@ -14,6 +10,3 @@ export const WORK_DESCRIPTION = [
   'On the workbox, { action: "refresh" | "check" | "deps" | "sources" | "prune" | "storage" | "init" } runs `workrift <action>` (prune only as --dry-run; storage is the workspace file system\'s check and use; init needs repository). Elsewhere they answer that they need the workbox.',
   "Never do feature work in the base itself.",
 ].join("\n\n")
-
-/** The alias's description: the alias sentence, then the tool's own. */
-export const RIFT_ALIAS_DESCRIPTION = `Alias of the \`work\` tool; removed ${RIFT_ALIAS_REMOVAL}. Call \`work\` with the same input.\n\n${WORK_DESCRIPTION}`

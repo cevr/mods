@@ -128,7 +128,7 @@ describe("the kernel arm", () => {
       expect(empty).toEqual({ ok: false, text: "Error: The note is empty: write the fact to keep." })
       expect((await kernel.run(`tools.docs("memory_save").description`, dispatch)).text).toStartWith("Save a note to long-term memory")
       expect((await kernel.run(`tools.docs.search("remember a note")[0].name`, dispatch)).text).toStartWith("memory_")
-      expect(await kernel.run(`await tools.rift({ action: "list" })`, dispatch)).toEqual({ ok: false, text: "Error: rift is unavailable in this session" })
+      expect(await kernel.run(`await tools.work({ action: "list" })`, dispatch)).toEqual({ ok: false, text: "Error: work is unavailable in this session" })
       expect((await kernel.run(`tools.nope`, dispatch)).text).toStartWith("Error: tools.nope is not a tool here.")
       expect(await kernel.run(`void 0`, dispatch)).toEqual({ ok: true, text: "(no output)" })
     } finally {

@@ -2,8 +2,8 @@
 // @reads-reason subprocess reads at mods/work/process/command.ts: try: () => Bun.spawn([...argv], { cwd, env: { ...base, ...extra }, stdin: "ignore", stdout: "pi
 // The work plugin's seam: the composition root on a stand-in host whose tool registry holds OpenCode's
 // worktree tools and applies the transform the plugin registers, over workspaces and sessions in memory.
-// It runs the tool's create, list, remove and land on the `work` tool, checks the alias `rift` is the
-// same tool over generated inputs, that a name a removed workspace still holds is made under a suffix, and
+// It runs the tool's create, list, remove and land on the `work` tool, checks `rifts` matches `workspaces`
+// over generated inputs, that a name a removed workspace still holds is made under a suffix, and
 // the options. tests/work.test.ts runs it in OpenCode on the scripted model and the real `work` binary.
 // Its tests register through sim-tui/effect-test.ts, as cmd/work/rpc.test.ts's do.
 import { describe, expect } from "bun:test"
@@ -17,7 +17,7 @@ import * as MemorySessionDirectories from "@dotfiles/opencode-work/memory/sessio
 import * as MemoryWorkbox from "@dotfiles/opencode-work/memory/workbox"
 import { baseName } from "@dotfiles/opencode-work/rift"
 import { RiftFailed, Rifts } from "@dotfiles/opencode-work/service"
-import { RIFT_ALIAS_DESCRIPTION, RIFT_ALIAS_REMOVAL, WORK_DESCRIPTION } from "@dotfiles/opencode-work/tool"
+import { WORK_DESCRIPTION } from "@dotfiles/opencode-work/tool"
 import { effectTest } from "../../sim-tui/effect-test.ts"
 import Work, { live, make, WORKTREE_TOOLS } from "./server.ts"
 import { hangGuard } from "../../tests/hang-guard.ts"
@@ -194,40 +194,35 @@ const busyWorld = () =>
 
 describe("the work plugin", () => {
   effectTest(
-    "offers work and its alias rift as direct tools in place of OpenCode's worktree tools, each with its own description",
+    "offers work as a direct tool in place of OpenCode's worktree tools, with no rift alias",
     Effect.scoped(
       Effect.gen(function* () {
         const { registered, tools } = yield* start(worldOf())
-        expect([...tools.keys()].sort()).toEqual(["opencode_session_move", "rift", "shell", "work"])
+        expect([...tools.keys()].sort()).toEqual(["opencode_session_move", "shell", "work"])
+        expect(tools.has("work")).toBe(true)
+        expect(tools.has("rift")).toBe(false)
         const work = yield* registered("work")
-        const rift = yield* registered("rift")
-        expect([work.options?.codemode, rift.options?.codemode]).toEqual([false, false])
+        expect(work.options?.codemode).toBe(false)
         expect(work.description).toBe(WORK_DESCRIPTION)
-        expect(rift.description).toBe(RIFT_ALIAS_DESCRIPTION)
-        expect(rift.description).toStartWith(`Alias of the \`work\` tool; removed ${RIFT_ALIAS_REMOVAL}.`)
-        expect(rift.description).toContain("2026-12-06")
-        expect(rift.description).toEndWith(WORK_DESCRIPTION)
       }),
     ),
     hangGuard("local-fixture"),
   )
 
   effectTest(
-    "for generated inputs of every action, valid and malformed, rift answers what work answers on a twin world, and rifts what workspaces does",
+    "for generated inputs of every action, valid and malformed, rifts answers what workspaces does on a twin world",
     Effect.scoped(
       Effect.gen(function* () {
         const kinds = new Set<string>()
         for (const seed of Array.from({ length: 40 }, (_, n) => n + 1)) {
           const random = rng(seed)
           const byWork = yield* start(busyWorld())
-          const byRift = yield* start(busyWorld())
           const byWorkspaces = yield* start(busyWorld())
           for (const _ of Array.from({ length: 10 })) {
             const input = inputOf(random)
             const expected = yield* byWork.answer("work", input)
-            const got = yield* byRift.answer("rift", input)
             const renamed = yield* byWorkspaces.answer("work", asWorkspaces(input))
-            expect({ seed, input, got, renamed }).toEqual({ seed, input, got: expected, renamed: expected })
+            expect({ seed, input, renamed }).toEqual({ seed, input, renamed: expected })
             kinds.add(KINDS.find((kind) => expected.text.startsWith(kind)) ?? "other")
             yield* settle
           }
@@ -246,7 +241,7 @@ describe("the work plugin", () => {
         const world = busyWorld()
         const { call } = yield* start(world)
         expect(yield* call({ action: "land", workspaces: ["feat-x"], rifts: ["feat-y"] })).toBe(
-          `error: land takes its targets once: as workspaces, or as rifts (the old name, accepted until ${RIFT_ALIAS_REMOVAL}); this call gave both.`,
+          "error: land takes its targets once: as workspaces, or as rifts (the old name); this call gave both.",
         )
         expect([world.landing.pushes, world.landing.steps]).toEqual([0, []])
         expect(yield* call({ action: "land", workspaces: ["feat-x"] })).toStartWith("Landed 1 workspace(s) as one push")
@@ -406,7 +401,7 @@ describe("the work plugin", () => {
     Effect.scoped(
       Effect.gen(function* () {
         const { tools } = yield* start(worldOf(), {})
-        expect([tools.has("work"), tools.has("rift")]).toEqual([true, true])
+        expect([tools.has("work"), tools.has("rift")]).toEqual([true, false])
         for (const options of MALFORMED) {
           const exit = yield* Effect.exit(start(worldOf(), options))
           expect(Exit.isFailure(exit) && Cause.pretty(exit.cause)).toContain("dotfiles-opencode.work: invalid options")

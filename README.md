@@ -2578,9 +2578,9 @@ copies of a repository's base. `cmd/work` is its server plugin, on Ergo's
 copy-on-write copies they failed (10 times in 7 sessions on the workbox in a
 week). A root session that runs orchestrate units makes and lands its units'
 workspaces with the `orchestrate` tool's `lane` and `land` instead (The
-orchestrate tool). It keeps `rift` as the tool's alias (and the land's `rifts`
-beside `workspaces`), removed with the last of the old backend's code and no
-later than 2026-12-06 (`RIFT_ALIAS_REMOVAL`). One input, with an `action`:
+orchestrate tool). The land action still accepts `rifts` beside `workspaces` as
+an input key, and `cmd/tool-names` points calls to the retired `rift` name at
+`work`. One input, with an `action`:
 
 - `{ action: "create", branch, name?, source? }` makes a workspace of the base
   the session's directory (or `source`) belongs to, on `branch` (the

@@ -1003,7 +1003,7 @@ const HOLD_CAP_MS = 10_000
 /** Cells' waiting budgets on both sides of the hold: its edges, the scenarios' 4 s, the shipped 120 s, and some drawn from a fixed seed. */
 const WAITS = [1, 4_000, HOLD_CAP_MS - 1, HOLD_CAP_MS, HOLD_CAP_MS + 1, 120_000, ...Arr.makeBy(6, (index) => 200 + ((index + 1) * 7_919 * 104_729) % 60_000)]
 /** What a root calls from a cell, by name: each is held to the hold whatever it is (an MCP tool included). */
-const ROOT_TOOLS = ["webfetch", "websearch", "read", "grep", "glob", "browse_open", "subagents", "job", "monitor", "message", "ask_user_async", "work", "rift", "pr", "image", "orchestrate", "linear_list_issues"]
+const ROOT_TOOLS = ["webfetch", "websearch", "read", "grep", "glob", "browse_open", "subagents", "job", "monitor", "message", "ask_user_async", "work", "pr", "image", "orchestrate", "linear_list_issues"]
 /** The answer when the kernel did not give the cell back in real time after the world's clock passed the hold. */
 const HELD = "held past the hold"
 /** `answering`, or `HELD` when it has not answered 4 s of real time from now (the test clock stands still meanwhile). */

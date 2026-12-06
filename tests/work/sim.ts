@@ -8,14 +8,14 @@
 //   `shell`; then a closing line.
 // - `work land`: create a workspace for `feat/x`; commit a file in it through the shell; land it by
 //   `workspaces`; then a closing line, again after the wake.
-// - `work alias`: list with the alias `rift`; then a closing line.
+// - `work bare`: list with `work`, then call the retired `rift` name (pointed at `work` by cmd/tool-names); then a closing line.
 // - Anything else: one line.
 import { Effect, Option, Predicate, Schema } from "effect"
 import { HttpServerRequest, HttpServerResponse } from "effect/http"
 
 export const FLOW = "work flow"
 export const LAND = "work land"
-export const ALIAS = "work alias"
+export const BARE = "work bare"
 export const DONE = "sim: work done"
 export const BRANCH = "feat/x"
 export const COMMIT_SUBJECT = "only here"
@@ -126,7 +126,13 @@ const scripts = (workspace: string): ReadonlyArray<readonly [string, ReadonlyArr
       { kind: "tool", name: "work", input: { action: "land", workspaces: ["feat-x"] } },
     ],
   ],
-  [ALIAS, [{ kind: "tool", name: "rift", input: { action: "list" } }]],
+  [
+    BARE,
+    [
+      { kind: "tool", name: "work", input: { action: "list" } },
+      { kind: "tool", name: "rift", input: { action: "list" } },
+    ],
+  ],
 ]
 
 /** The reply to a request: the next step of its task's script, by how many tool results came back. */
