@@ -71,6 +71,14 @@ export interface Built {
   readonly unpaced: ReadonlyArray<string>
   /** Other providers' lines (a host side's), already in counts and shares. */
   readonly more: ReadonlyArray<string>
+  /** When a hold in `more` ends by itself. */
+  readonly moreEnds: ReadonlyArray<number>
+}
+
+/** A host side's lines of the answer (an external agent's), and the time a hold in them ends. */
+export interface AvailableLines {
+  readonly lines: ReadonlyArray<string>
+  readonly ends: ReadonlyArray<number>
 }
 
 /** A model named `<provider>/<model>` as the pool asks of it; a name with no provider is not one it can ask. */
@@ -112,8 +120,19 @@ const poolText = (pool: PoolAvailable, now: number): ReadonlyArray<string> => {
     `${pool.running} running`,
     ...Option.toArray(Option.map(pool.weekly, paceText)),
   ]
-  return [`${pool.pool}: ${room.join(", ")}`, ...pool.models.map((model) => `  ${model.name}: ${verdictText(model.verdict)}`)]
+  return [`${pool.pool}: ${room.join(", ")}`, ...groupModels(pool.models).map((group) => `  ${group.names.join(", ")}: ${group.text}`)]
 }
+
+/** Models that would get one same verdict, said once: each verdict's text with the models it holds for, first seen first. */
+export const groupModels = (models: ReadonlyArray<ModelAvailable>): ReadonlyArray<{ readonly names: ReadonlyArray<string>; readonly text: string }> =>
+  models.reduce<ReadonlyArray<{ readonly names: ReadonlyArray<string>; readonly text: string }>>((groups, model) => {
+    const text = verdictText(model.verdict)
+    const at = groups.findIndex((group) => group.text === text)
+    return Match.value(at).pipe(
+      Match.when(-1, () => [...groups, { names: [model.name], text }]),
+      Match.orElse(() => groups.map((group, index) => Match.value(index === at).pipe(Match.when(true, () => ({ names: [...group.names, model.name], text })), Match.orElse(() => group)))),
+    )
+  }, [])
 
 /** The answer's text at `now`: one line a pool and one a model, the Sabbath as one line for everything. */
 export const availableText = (built: Built, now: number): string =>
@@ -131,13 +150,13 @@ const PATH = /(?:~|\/(?:Users|home|private|var|tmp))\/\S*/gu
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")
 
 /**
- * `text` with every name in `names` (a login's credential id, its label) said as "a login", and every email and
+ * `text` with every name in `names` (a login's credential id, its label), as a whole word, said as "a login", and every email and
  * home or temp path removed: a hold's reason may name them, and the answer carries counts and shares only.
  */
 export const scrub = (text: string, names: ReadonlyArray<string>): string => {
   const known = Arr.dedupe(names.flatMap((name) => [name, name.replace(/^[a-z]+:/u, "")]).filter((name) => name.length > 0))
     .toSorted((left, right) => right.length - left.length)
-  const named = known.reduce((said, name) => said.replace(new RegExp(escape(name), "gu"), "a login"), text)
+  const named = known.reduce((said, name) => said.replace(new RegExp(`(?<![\\p{L}\\p{N}_-])${escape(name)}(?![\\p{L}\\p{N}_-])`, "gu"), "a login"), text)
   return named.replace(EMAIL, "a login").replace(PATH, "a path")
 }
 
@@ -156,6 +175,7 @@ export interface Cached {
 export const endsAt = (built: Built): Option.Option<number> =>
   Arr.match([
     ...Option.toArray(built.sabbath),
+    ...built.moreEnds,
     ...built.pools.flatMap((pool) => pool.models.flatMap((model) =>
       Verdict.match(model.verdict, { Open: () => [], Held: ({ until }) => [until], Unknown: () => [] }))),
   ], { onEmpty: () => Option.none(), onNonEmpty: (ends) => Option.some(Math.min(...ends)) })

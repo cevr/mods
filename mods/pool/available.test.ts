@@ -14,7 +14,7 @@ const pools: ReadonlyArray<PoolAvailable> = [{
     { name: "anthropic/claude-sonnet-5", verdict: Verdict.cases.Unknown.make({ why: "a start reads 1 login meter first (never read)" }) },
   ],
 }]
-const input: Built = { builtAt: NOW - 12_000, sabbath: Option.none<number>(), pools, unpaced: ["opencode-go"], more: ["agy (gemini): runs; 2 of 3 starts fit, 1 running"] }
+const input: Built = { builtAt: NOW - 12_000, sabbath: Option.none<number>(), pools, unpaced: ["opencode-go"], more: ["agy (gemini): runs; 2 of 3 starts fit, 1 running"], moreEnds: [] }
 
 describe("pool_available", () => {
   test("says each model's verdict, the room in shares and counts, and how old it is", () => {
@@ -60,5 +60,34 @@ describe("pool_available", () => {
     expect(AVAILABLE_TOOL).toBe("pool_available")
     expect(AVAILABLE_DESCRIPTION.split(/\. /u)).toHaveLength(2)
     expect(AVAILABLE_TOOL.length + AVAILABLE_DESCRIPTION.length).toBeLessThan(300)
+  })
+  test("models of one pool that would get one same verdict are one line; each model is named once, with the verdict it gets alone", () => {
+    const verdicts = [
+      Verdict.cases.Open.make({ unpaced: false }),
+      Verdict.cases.Held.make({ reason: "the pool's weekly pace is over", until: NOW + 3_600_000 }),
+      Verdict.cases.Held.make({ reason: "the pool's weekly pace is over", until: NOW + 7_200_000 }),
+      Verdict.cases.Unknown.make({ why: "a start reads 1 login meter first (never read)" }),
+    ]
+    // The models' verdicts as each model's own line says it (`<model>: <verdict>`), from an answer's pool lines.
+    const said = (text: string) =>
+      text.split("\n").filter((line) => line.startsWith("  ")).flatMap((line) => {
+        const at = line.indexOf(": ")
+        return line.slice(2, at).split(", ").map((name) => [name, line.slice(at + 2)] as const)
+      })
+    let state = 23
+    const next = (n: number) => {
+      state = (state * 1103515245 + 12345) % 2147483648
+      return state % n
+    }
+    for (let round = 0; round < 200; round += 1) {
+      const models = Array.from({ length: 1 + next(6) }, (_, index) => ({ name: `anthropic/model-${index}`, verdict: verdicts[next(verdicts.length)] ?? verdicts[0]! }))
+      const grouped = said(availableText({ ...input, pools: [{ ...pools[0]!, models }] }, NOW))
+      const alone = models.flatMap((model) => said(availableText({ ...input, pools: [{ ...pools[0]!, models: [model] }] }, NOW)))
+      expect(grouped.map(([name]) => name).toSorted()).toEqual(models.map((model) => model.name).toSorted())
+      expect(new Map(grouped)).toEqual(new Map(alone))
+      // One line a verdict: as many model lines as distinct verdicts.
+      const lines = availableText({ ...input, pools: [{ ...pools[0]!, models }] }, NOW).split("\n").filter((line) => line.startsWith("  "))
+      expect(lines).toHaveLength(new Set(alone.map(([, verdict]) => verdict)).size)
+    }
   })
 })
