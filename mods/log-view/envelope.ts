@@ -5,7 +5,7 @@
 // host registers it (cmd/orchestrate), falling back to a local `Ref` when
 // running standalone or on a minimal test host. Zero module-level mutable state.
 import type { Plugin } from "@opencode/plugin/effect"
-import { Array as Arr, Clock, DateTime, Effect, Option, Predicate, Ref, Schema } from "effect"
+import { Array as Arr, Clock, DateTime, Effect, Option, Predicate, Ref, Schema, type Scope } from "effect"
 
 export const LOG_SEQ = {
   id: "dotfiles-opencode.log-seq",
@@ -46,7 +46,7 @@ export interface LogSequencer {
   /** Allocates the next strictly increasing sequence integer for `sessionID`. */
   readonly next: (sessionID: string) => Effect.Effect<number>
   /** Registers this plugin instance as the `LOG_SEQ` RPC provider on `ctx`. */
-  readonly register: Effect.Effect<void>
+  readonly register: Effect.Effect<void, never, Scope.Scope>
 }
 
 /** Creates a per-session sequencer backed by `LOG_SEQ` RPC with a local `Ref` fallback. */
@@ -56,12 +56,11 @@ export const makeSequencer = Effect.fn("LogEnvelope.makeSequencer")(function* (c
   const nextLocal = (sessionID: string): Effect.Effect<number> =>
     Ref.modify(local, (current) => bumpMap(current, sessionID))
 
-  const next = Effect.fn("LogEnvelope.next")(function* (sessionID: string) {
+  const next = Effect.fn("LogEnvelope.next")(function* (sessionID: string): Effect.fn.Return<number> {
     if (!Predicate.isFunction(ctx.rpc)) return yield* nextLocal(sessionID)
     const client = ctx.rpc(LOG_SEQ)
-    const callNext = Option.filter(Option.fromUndefinedOr(client?.next), Predicate.isFunction)
-    if (Option.isNone(callNext)) return yield* nextLocal(sessionID)
-    const remote = yield* Effect.suspend(() => callNext.value({ sessionID })).pipe(
+    if (!Predicate.isFunction(client.next)) return yield* nextLocal(sessionID)
+    const remote = yield* Effect.suspend(() => client.next({ sessionID })).pipe(
       Effect.map(decodeSeqReply),
       Effect.catch(() => Effect.succeed(Option.none())),
     )
@@ -69,7 +68,7 @@ export const makeSequencer = Effect.fn("LogEnvelope.makeSequencer")(function* (c
     return yield* nextLocal(sessionID)
   })
 
-  const register = Effect.gen(function* () {
+  const register: Effect.Effect<void, never, Scope.Scope> = Effect.gen(function* () {
     const registrar = Option.fromUndefinedOr(ctx.rpc?.register)
     if (Option.isNone(registrar)) return
     yield* registrar.value(LOG_SEQ, {

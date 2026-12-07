@@ -36,7 +36,7 @@ interface Synthetic {
   readonly description: string
   readonly delivery: string
   readonly resume: boolean
-  readonly metadata: { readonly plugin: string; readonly kind: string }
+  readonly metadata: { readonly plugin: string; readonly kind: string; readonly record?: Schema.Json }
 }
 
 const scenario = <A, E>(body: Effect.Effect<A, E, Scope.Scope>) => Effect.runPromise(Effect.scoped(body))

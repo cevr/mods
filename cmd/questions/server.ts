@@ -149,7 +149,7 @@ const buildAskWithdrawRecords = Effect.fn("Questions.buildAskWithdrawRecords")(f
       callID: `${callID}:withdraw`,
       seq,
       sessionID,
-      ids: [...asked.closed],
+      ids: asked.closed.map((closed) => closed.id),
       at,
     }
     records.push(encodeLogJson(withdrawRecord))
