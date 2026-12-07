@@ -6,7 +6,7 @@
 // memory/ (the tests').
 import { Context, type Effect, type Option, Schema, type Scope } from "effect"
 import type { Said } from "./acp.ts"
-import type { PoolWidth } from "./admission.ts"
+import type { Law, PoolWidth } from "./admission.ts"
 import { type Pace, Window } from "./logins.ts"
 import type { Reply, Call } from "./spool.ts"
 import type { PromptUsage } from "./turn.ts"
@@ -101,6 +101,17 @@ export class UsageShare extends Context.Service<
   }
 >()("@dotfiles/opencode-acp-agent/UsageShare") {}
 
+/**
+ * What `agy models` in a login's home came to: the ids it lists, a sign-in it needs, or why it listed none (agy not
+ * on this host, one too old, or no answer in time).
+ */
+export const ModelsRead = Schema.TaggedUnion({
+  Listed: { models: Schema.Array(Schema.String) },
+  SignedOut: {},
+  Unavailable: { why: Schema.String },
+})
+export type ModelsRead = typeof ModelsRead.Type
+
 /** How a sign-in in a login's home ended. */
 export const SignInEnd = Schema.TaggedUnion({
   SignedIn: {},
@@ -120,8 +131,8 @@ export class AgyCli extends Context.Service<
     readonly usage: (home: string) => Effect.Effect<UsageRead>
     readonly signIn: (home: string, ask: (url: string) => Effect.Effect<Option.Option<string>>) => Effect.Effect<SignInEnd>
     readonly signOut: (home: string) => Effect.Effect<boolean>
-    /** The models agy offers the login (`agy models`); none when it lists none or cannot say. */
-    readonly models: (home: string) => Effect.Effect<ReadonlyArray<string>>
+    /** The models agy offers the login (`agy models`): the ids it lists, a sign-in it needs, or why it listed none. */
+    readonly models: (home: string) => Effect.Effect<ModelsRead>
     /** When a sign-in made through `signIn` (this process or another) last ended signed in; none if never. No agy runs. */
     readonly signedInAt: (home: string) => Effect.Effect<Option.Option<number>>
   }
@@ -174,6 +185,21 @@ export class Sessions extends Context.Service<
     readonly holdEnded: (sessionID: string, at: number) => Effect.Effect<void>
   }
 >()("@dotfiles/opencode-acp-agent/Sessions") {}
+
+/**
+ * The pool's one law over agy's logins: the pace and placement a tracked start is placed by (admission.ts `Law`),
+ * the class of failure that is a login refusing a model (an HTTP status and error type: never a 401 or 429) and how
+ * long that model stays held on that login, and the name a login is logged by (a hash: never its label).
+ */
+export class PoolLaw extends Context.Service<
+  PoolLaw,
+  {
+    readonly place: Law
+    readonly refuses: (status: number, errorType: Option.Option<string>) => boolean
+    readonly refusalMs: number
+    readonly account: (label: string) => string
+  }
+>()("@dotfiles/opencode-acp-agent/PoolLaw") {}
 
 /** The pool's even weekly line, which the logins' weeks are paced on (logins.ts `Pace`). */
 export class EvenPace extends Context.Service<EvenPace, { readonly pace: Pace }>()("@dotfiles/opencode-acp-agent/EvenPace") {}

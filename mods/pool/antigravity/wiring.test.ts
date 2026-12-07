@@ -160,9 +160,10 @@ describe("pool_available's agy line", () => {
       expect(signIn.lines).toEqual([`agy (gemini): held until ${formatNotificationTime(RESET)}: every agy login needs a sign-in (a login, a login): \`bun cmd/pool/signin.ts\`.`])
       expect(availableLine(Option.some({ quote: AgyQuote.cases.Runs.make({ untracked: "the pool tracks no agy login here" }), labels }), room).lines).toEqual(["agy: runs (unpaced: the pool tracks no agy login here)"])
     }))
-  it.effect("is unknown, never open, when the plugin does not answer", () =>
+  it.effect("the plugin silent: the pool's own gate verdict with a note; unknown only when the gate's quote did not answer either", () =>
     Effect.gen(function* () {
-      expect(availableLine(Option.none(), room).lines).toEqual(["agy: unknown (the acp-agent plugin did not answer; its start decides)"])
+      expect(availableLine(Option.none(), room).lines).toEqual(["agy (gemini): runs; 2 of 3 starts fit, 1 running (the acp-agent plugin did not answer)"])
+      expect(availableLine(Option.none(), Option.none()).lines).toEqual(["agy: unknown (the acp-agent plugin did not answer; its start decides)"])
       expect((yield* wire(Availability.Present({ source: present })).available).lines).toEqual(["agy: unknown (the acp-agent plugin did not answer; its start decides)"])
       const asked = yield* wire(Availability.Present({ source: present }), Effect.succeed([]), Effect.succeed(Option.some({ quote: AgyQuote.cases.Runs.make({}), labels }))).available
       expect(asked.lines).toEqual(["agy (gemini): runs"])

@@ -5,7 +5,7 @@
 // @reads scenarios/kept/*.ts
 import * as BunServices from "@effect/platform-bun/BunServices"
 import * as BunSocketServer from "@effect/platform-bun/BunSocketServer"
-import { Effect, FileSystem, Layer, Match, Option, Path, Ref, Schedule, Stream } from "effect"
+import { Effect, Exit, FileSystem, Layer, Match, Option, Path, Ref, Schedule, Scope, Stream } from "effect"
 import type { Socket } from "effect/socket"
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http"
 import { describe, expect, it } from "effect-bun-test"
@@ -16,7 +16,7 @@ import { pick } from "../scenarios/runner/scenario.ts"
 import { FAKE_SET, STRAY } from "../scenarios/runner/fake-set.ts"
 import { table } from "./leaks.ts"
 import { KEPT } from "../scenarios/kept/index.ts"
-import { causeChain, freshSocket, linkSkills } from "../scenarios/runner/server.ts"
+import { causeChain, freshSocket, linkSkills, placesOf, startServer } from "../scenarios/runner/server.ts"
 
 /** The fake set's entry. */
 const fixture = Effect.gen(function* () {
@@ -168,6 +168,120 @@ describe("the kept-scenario runner", () => {
       expect(yield* Ref.get(connections)).toBe(1)
       yield* Effect.all([send(freshSocket(plain)), send(freshSocket(plain))], { discard: true })
       expect(yield* Ref.get(connections)).toBe(3)
+    }).pipe(Effect.scoped),
+    hangGuard("local-fixture"),
+  )
+
+  // A start plans its ports before anything binds them and lets them go when it ends (server.ts `hold`). The run's
+  // register kept every number it ever held, so a later start whose listener the OS handed one back could not start:
+  // "port 50606 is held by another start of this run" (retention-no-origin and ledger-retention, 2026-12-07).
+  it.live.layer(Layer.mergeAll(BunServices.layer, FetchHttpClient.layer))("a start that ended holds no port: the run's register is empty again", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "scenario-ports-" })
+      const ports = yield* Ref.make<ReadonlySet<number>>(new Set())
+      const nowhere = { binary: `${root}/none/opencode`, tree: `${root}/none/tree`, bun: `${root}/none/bun`, forkHead: "0".repeat(40), modsHead: "0".repeat(40) }
+      // A start fails at its tree (a folder with no config), after it has planned its ports and bound its listeners.
+      const one = (n: number) =>
+        Effect.gen(function* () {
+          const places = placesOf(path, `${root}/server-${n}`, `${root}/logs-${n}`)
+          const ended = yield* Effect.exit(Effect.scoped(startServer(nowhere, places, Option.none(), { owner: root, names: [] }, ports, Effect.void)))
+          expect(ended._tag).toBe("Failure")
+          return [...(yield* Ref.get(ports))]
+        })
+      expect(yield* one(1)).toEqual([])
+      expect(yield* one(2)).toEqual([])
+    }).pipe(Effect.scoped),
+    hangGuard("local-fixture"),
+  )
+
+  // The register's law: three jobs take a generated schedule each of starts, restarts and ends at once; no two live
+  // starts hold one port, no start is refused the number it planned, and a number a finished start held is free again.
+  // The register is loaded when this runs so the file also loads against a runner without it (there the law is red: a
+  // finished start's numbers stay held for the whole run).
+  it.live.layer(Layer.mergeAll(BunServices.layer, FetchHttpClient.layer))("three jobs' generated starts, restarts and ends never plan one port twice, and a finished start's port is free", () =>
+    Effect.gen(function* () {
+      const runner = yield* Effect.promise(() => import("../scenarios/runner/server.ts"))
+      type Step = "start" | "restart" | "end"
+      const steps = (seed: number, length: number): ReadonlyArray<Step> => {
+        let state = seed
+        const next = () => (state = (state * 1664525 + 1013904223) % 4294967296) / 4294967296
+        return Array.from({ length }, () => (["start", "restart", "start", "end", "restart"] as const)[Math.floor(next() * 5)] ?? "start")
+      }
+      interface Held {
+        readonly port: number
+        /** The start: the run holds its number until this scope closes. */
+        readonly start: Scope.Closeable
+        /** The listener on that number: a restart closes it and binds the same number again. */
+        readonly listener: Scope.Closeable
+      }
+      const parent = yield* Effect.scope
+      const ports = yield* Ref.make<ReadonlySet<number>>(new Set())
+      // Which live job holds which number, kept by the law itself, so a number the run gave twice is seen twice over.
+      const liveByPort = yield* Ref.make<ReadonlyMap<number, string>>(new Map())
+      const heldEver = yield* Ref.make<ReadonlyArray<number>>([])
+      const bind = (port: number) =>
+        Effect.gen(function* () {
+          const listener = yield* Scope.fork(parent)
+          yield* runner.listenerAt(port).pipe(Scope.provide(listener))
+          return listener
+        })
+      const release = (live: Held) =>
+        Effect.gen(function* () {
+          yield* Scope.close(live.listener, Exit.void)
+          yield* Scope.close(live.start, Exit.void)
+          yield* Ref.update(liveByPort, (held) => {
+            const next = new Map(held)
+            next.delete(live.port)
+            return next
+          })
+          // The run lets the number go with the start: nothing it holds names it any more.
+          expect((yield* Ref.get(ports)).has(live.port)).toBe(false)
+        })
+      const job = (name: string, script: ReadonlyArray<Step>) =>
+        Effect.gen(function* () {
+          const mine = yield* Ref.make<Option.Option<Held>>(Option.none())
+          yield* Effect.forEach(script, (step) => Effect.gen(function* () {
+            const current = yield* Ref.get(mine)
+            if (step === "end") {
+              yield* Ref.set(mine, Option.none())
+              yield* Option.match(current, { onNone: () => Effect.void, onSome: (live) => release(live) })
+              return
+            }
+            if (Option.isSome(current)) {
+              // A restart (a start asked for while the server is up): the same number, its listener bound again.
+              const live = current.value
+              yield* Scope.close(live.listener, Exit.void)
+              const listener = yield* bind(live.port)
+              yield* Ref.set(mine, Option.some({ ...live, listener }))
+              // The restart keeps the number the start planned: the run still holds it, and no other job was given it.
+              expect((yield* Ref.get(ports)).has(live.port)).toBe(true)
+              return
+            }
+            // A start plans its number first and binds it after: nothing else in the run holds it in between.
+            const start = yield* Scope.fork(parent)
+            const port = yield* runner.freePort(ports).pipe(Scope.provide(start))
+            expect((yield* Ref.get(liveByPort)).has(port)).toBe(false)
+            expect((yield* Ref.get(ports)).has(port)).toBe(true)
+            const listener = yield* bind(port)
+            yield* Ref.update(liveByPort, (held) => new Map([...held, [port, name]]))
+            yield* Ref.update(heldEver, (each) => [...each, port])
+            yield* Ref.set(mine, Option.some({ port, start, listener }))
+          }), { discard: true })
+          const last = yield* Ref.getAndSet(mine, Option.none())
+          yield* Option.match(last, { onNone: () => Effect.void, onSome: release })
+        })
+      yield* Effect.all([job("a", steps(7, 8)), job("b", steps(11, 8)), job("c", steps(13, 8))], { concurrency: 3 })
+      // Every job ended: the run holds nothing, and every number a finished start held is free for a start of its own.
+      expect([...(yield* Ref.get(ports))]).toEqual([])
+      const finished = [...new Set(yield* Ref.get(heldEver))]
+      expect(finished.length).toBeGreaterThan(0)
+      yield* Effect.scoped(Effect.gen(function* () {
+        yield* Effect.forEach(finished, (port) => runner.hold(ports, port), { discard: true })
+        expect([...(yield* Ref.get(ports))].sort((one, other) => one - other)).toEqual(finished.sort((one, other) => one - other))
+      }))
+      expect([...(yield* Ref.get(ports))]).toEqual([])
     }).pipe(Effect.scoped),
     hangGuard("local-fixture"),
   )

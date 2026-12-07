@@ -13,12 +13,16 @@
 // tab shares its columns, so the times line up at the right. As the width
 // shrinks the parts drop in turn: the last-heard age, the model's version,
 // the model, the state's word, then what it last did; the name is cut next,
-// then the role drops, and the name and the time go last.
+// then the role drops, and the name and the time go last. A phone-width
+// terminal (`narrowParts`, rows.ts `narrow`) drops nothing: the mark and the
+// name stay put and every word after them moves through the room left as a
+// marquee (marquee.ts), so the row reads whole.
 import { duration, fit, glyph, stale, stateTone, type StateTone } from "@dotfiles/opencode-subagents/line"
 import { modelLabel } from "@dotfiles/opencode-subagents/model"
 import { live, visible, type Row as SubagentRow, type Tone as RoleTone } from "@dotfiles/opencode-subagents/subagent-row"
 import { Option } from "effect"
 import { jobElapsed, type JobEntry, type JobRow, jobState, runs } from "./jobs.ts"
+import { cellsOf, overflowOf, windowOf } from "./marquee.ts"
 import { keyLabel } from "./pending.ts"
 import { lastLine, shellState, shellTitle, type ShellEntry } from "./shells.ts"
 import { lastOutput, repeat, type WakeEntry } from "./wakes.ts"
@@ -200,6 +204,84 @@ function trim(all: ReadonlyArray<Cell>): Cell[] {
 /** Whether two layouts draw the same: a row keeps its old cells, and draws nothing. */
 export const sameCells = (a: ReadonlyArray<Cell>, b: ReadonlyArray<Cell>) =>
   a.length === b.length && a.every((cell, at) => cell.text === b[at]?.text && cell.kind === b[at]?.kind)
+
+// ── A phone's row ──
+
+/** The least room a phone's row keeps for the part after its mark and name: the part that moves is never squeezed out. */
+export const NARROW_ROOM_MIN = 16
+
+/** A phone's row in two parts: its lead, which stays put, and its rest, whole, which moves through the room left. */
+export type NarrowParts = {
+  readonly lead: ReadonlyArray<Cell>
+  readonly rest: ReadonlyArray<Cell>
+  /** The cells of the rest the row shows at one time. */
+  readonly room: number
+  /** How far the rest can move: none when the row fits. */
+  readonly overflow: number
+}
+
+/** The cells a phone's row leads with: its indent, its diamond and, where it has one, its kind word (`job`, `shell`). */
+const markCells = (line: Line): Cell[] => {
+  const mark: Cell[] = [{ text: `${indent(line.depth)}${line.glyph} `, kind: "lead" }]
+  if (line.role !== "") mark.push({ text: line.role, kind: "role" })
+  return mark
+}
+
+/** The words a phone's row moves after its name: its model, what it last did, its state, its time and its last-heard age. */
+const movingCells = (line: Line): Cell[] => {
+  const out: Cell[] = []
+  const put = (text: string, kind: Kind) => {
+    if (text === "") return
+    if (out.length > 0) out.push({ text: GAP, kind: "faint" })
+    out.push({ text, kind })
+  }
+  put([line.model, line.modelShort].find((model) => model !== "") ?? "", "model")
+  put(line.status, "status")
+  put(line.state, "state")
+  put(line.time, "time")
+  put(line.stale, "stale")
+  return out
+}
+
+/** `text` cut to `room` cells with an ellipsis at its end, a wide glyph never split; whole while it fits. */
+const nameIn = (text: string, room: number): string => {
+  if (Bun.stringWidth(text) <= room) return text
+  if (room <= 0) return ""
+  if (room === 1) return "…"
+  const kept = windowOf([{ text, kind: "name" as const }], 0, room - 1).map((cell) => cell.text).join("").trimEnd()
+  return `${kept}…`
+}
+
+/**
+ * One row of a tab as a phone draws it (rows.ts `narrow`): its lead — the mark and the name — put, and every word after
+ * them whole, with the room left for it to move in (marquee.ts). The name gives up width, down to `NAME_MIN`, so the part
+ * that moves keeps `NARROW_ROOM_MIN`; a row that fits keeps its name whole too, and nothing moves.
+ */
+export function narrowParts(line: Line, width: number): NarrowParts {
+  const mark = markCells(line)
+  const rest = movingCells(line)
+  const before = Number(line.name !== "" && line.role !== "") * cells(GAP)
+  const after = Number(rest.length > 0) * cells(GAP)
+  const room = Math.max(0, width - cellsOf(mark))
+  const name = Bun.stringWidth(line.name)
+  const lead: Cell[] = [...mark]
+  // The name goes down to `NAME_MIN` so the rest keeps `NARROW_ROOM_MIN`; a row that fits keeps it whole.
+  let nameWidth = name
+  if (before + name + after + cellsOf(rest) > room) nameWidth = Math.max(0, Math.max(Math.min(name, NAME_MIN), Math.min(name, room - before - after - NARROW_ROOM_MIN)))
+  if (nameWidth > 0) {
+    if (before > 0) lead.push({ text: GAP, kind: "faint" })
+    lead.push({ text: nameIn(line.name, nameWidth), kind: "name" })
+  }
+  if (after > 0) lead.push({ text: GAP, kind: "faint" })
+  const shown = Math.max(0, width - cellsOf(lead))
+  return { lead, rest, room: shown, overflow: overflowOf(cellsOf(rest), shown) }
+}
+
+/** A phone's row as drawn at `offset` (marquee.ts `marqueeAt`): its lead, then the room's cells of its rest from there. */
+export function narrowAt(parts: NarrowParts, offset: number): ReadonlyArray<Cell> {
+  if (parts.overflow === 0) return [...parts.lead, ...parts.rest]
+  return [...parts.lead, ...windowOf(parts.rest, offset, parts.room)]
+}
 
 // ── The rows of each tab ──
 

@@ -181,16 +181,31 @@ const roomText = (decision: GateDecision, logins: Option.Option<ReadonlyArray<Lo
     return `${Math.max(0, width - decision.geminiFleetCount)} of ${width} starts fit, ${decision.geminiFleetCount} running`
   })
 
+/** What the agy line adds when the acp-agent plugin did not answer: the verdict is the pool's own gate's. */
+export const PLUGIN_SILENT = "the acp-agent plugin did not answer"
+
 /**
- * The external agent "agy" as `pool_available` says it: the plugin's own decision for a new start (`admission`; none:
- * it did not answer, so unknown), with the room the pool's gate counts; counts only, never a login's label.
+ * The external agent "agy" as `pool_available` says it: the plugin's own decision for a new start (`admission`), with
+ * the room the pool's gate counts; counts only, never a login's label. The plugin silent, the pool's own gate verdict
+ * (`room`), with a note that says so; "unknown" only when the pool's quota source did not answer either.
  */
 export const availableLine = (
   admission: Option.Option<AgyAdmission>,
   room: Option.Option<{ readonly decision: GateDecision; readonly logins: Option.Option<ReadonlyArray<LoginWidth>> }>,
 ): AvailableLines =>
   Option.match(admission, {
-    onNone: () => ({ lines: ["agy: unknown (the acp-agent plugin did not answer; its start decides)"], ends: [] }),
+    onNone: () =>
+      Option.match(room, {
+        onNone: () => ({ lines: [`agy: unknown (${PLUGIN_SILENT}; its start decides)`], ends: [] }),
+        onSome: ({ decision, logins }) => {
+          const names = Option.getOrElse(Option.map(logins, (widths) => widths.map((login) => login.label)), (): ReadonlyArray<string> => [])
+          const counts = Option.getOrElse(Option.map(roomText(decision, logins), (text) => `; ${text}`), () => "")
+          return GateDecision.match(decision, {
+            Admitted: () => ({ lines: [`agy (gemini): runs${counts} (${PLUGIN_SILENT})`], ends: [] }),
+            Held: ({ reason, retryAt }) => ({ lines: [`agy (gemini): held until ${formatNotificationTime(retryAt)}: ${scrub(reason, names)}${counts} (${PLUGIN_SILENT})`], ends: [retryAt] }),
+          })
+        },
+      }),
     onSome: ({ quote, labels }) => {
       const names = [...labels, ...Option.getOrElse(Option.flatMap(room, (gate) => Option.map(gate.logins, (widths) => widths.map((login) => login.label))), (): ReadonlyArray<string> => [])]
       const counts = Option.getOrElse(Option.map(Option.flatMap(room, (gate) => roomText(gate.decision, gate.logins)), (text) => `; ${text}`), () => "")
@@ -309,7 +324,8 @@ export const wire = (
   const available = Availability.$match(agy, {
     Present: ({ source }) =>
       Effect.zipWith(
-        admission,
+        // A plugin that never answers costs no more than the quote's own bound: the gate's verdict is said then.
+        admission.pipe(Effect.timeoutOption("500 millis"), Effect.map(Option.flatten), Effect.catchCause(() => Effect.succeedNone)),
         Option.match(Option.fromUndefinedOr(source.quote), {
           onNone: () => Effect.succeedNone,
           onSome: (quote) =>

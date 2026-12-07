@@ -1760,7 +1760,7 @@ describe("a verifier's verdict and a root's compaction, with no machine", () => 
             "Subagents: none running, latched or waiting on you.",
             "Wakes, monitors and jobs: none.",
             "",
-            "Re-read ~/.claude/skills/orchestrate/SKILL.md and protocol.md, and your plan, before any other action.",
+            'Re-read your plan (plan.md in the run dir) and run `orchestrate({ action: "status" })` before any other action.',
           ].join("\n"),
         )
       }),

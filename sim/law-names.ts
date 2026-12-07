@@ -162,6 +162,8 @@ export const LAW = {
   system:
     "the context hook runs on each primary request's system prompt, the same on each of a session's, and the compaction hook on a compaction's, neither on a title's, and the model reads a part they add; a location's sessions share one project",
   mail: "get and synthetic of an id the host lacks fail as not found; get answers a running session busy after idle, and its last update; a steer admitted while it runs is read by its next request; a synthetic admitted twice under one id is held once",
+  automation:
+    "experimental.automation creates a code row of a session (refusing an every under 15 s, a time in the past and a tool Code Mode lacks), lists it active and unrun, runs it at its time with its tool call carrying the row's id and a message id naming it, keeps the program's state and logs and lists it done after one run, and delete takes it out",
 }
 
 /** The folder beside the law folder the `located` law runs a session in: real OpenCode's run makes it. */

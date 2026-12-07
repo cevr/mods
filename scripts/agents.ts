@@ -8,14 +8,16 @@
 //
 // Out: mods/orchestrate/agents.json, each role as the fields of an
 // OpenCode agent (`Agent.Info`: description, mode, permissions, system) plus
-// its Claude-family reasoning effort (the skill's role table). The
+// its Claude-family reasoning effort (orchestrator.md's role table). The
 // orchestrate plugin defines the agents from it through `agent.transform`,
 // as OpenCode's own plugins define build, plan and general, so an agent file
 // in the owner's config still overrides a role, and the plugin can give each
 // role its compaction window (config agent files cannot set it).
 // Beside the roles it writes `orchestrator`: the description and prompt
 // section of the primary agent a new session opens with (the plugin derives
-// its other fields from build), the section carrying SKILL.md's no-block rule.
+// its other fields from build). The section is the root's rules whole,
+// mods/orchestrate/orchestrator.md as it stands, whose role table also gives
+// each role its effort.
 //
 // Usage: bun scripts/agents.ts [--root <dir>] [--source <orchestrate skill dir>]
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
@@ -38,7 +40,7 @@ export const ROOT = resolve(import.meta.dir, "..")
 /** The installed orchestrate skill (`SKILLS_DIR`, else `~/.claude/skills`), which the dotfiles repo holds. */
 export const DEFAULT_SOURCE = resolve(process.env.SKILLS_DIR || join(homedir(), ".claude/skills"), "orchestrate")
 export const WORKER = "worker"
-const WRITTEN = "Written by dotfiles opencode/scripts/agents.ts from the orchestrate skill. Edit the skill, then run `bun run agents`."
+const WRITTEN = "Written by scripts/agents.ts from the orchestrate skill's protocol.md and mods/orchestrate/orchestrator.md. Edit those, then run `bun run agents`."
 
 /**
  * The tools Claude Code gives these agents (Bash, Read, Edit, Write, Skill,
@@ -115,22 +117,33 @@ export const OUT = "mods/orchestrate/agents.json"
 export const ORCHESTRATOR = "orchestrator"
 const ORCHESTRATOR_DESCRIPTION =
   "The default agent: build with the orchestrate rules. Coordinates a run's units through implementor and verifier subagents; answers a plain question or makes a small edit directly."
-/** The skill line the orchestrator carries word for word: SKILL.md's rule under "Between messages". */
+/** The root's rules, the one source of the orchestrator's section, under the repo root. */
+export const ORCHESTRATOR_SOURCE = "mods/orchestrate/orchestrator.md"
+/** The root's rules as they stand under `root`. */
+export const orchestratorRules = (root = ROOT) => readFileSync(join(root, ORCHESTRATOR_SOURCE), "utf8")
+/** The rule the section must carry, once: a blocking cell is ended, and this line says what to do instead. */
 export const NO_BLOCK = "- **Never block on the shell.**"
 
-/** SKILL.md no longer holds the rule the orchestrator carries. */
+/** orchestrator.md lost a line the section or a role's effort is read from. */
 export class LostRule extends Data.TaggedError("LostRule")<{ readonly message: string }> {}
 
-/** The orchestrator's section: who it is, and the skill's no-block rule word for word. */
-export const orchestratorSection = (skill: string) => {
-  const rule = Option.getOrThrowWith(Arr.findFirst(skill.split("\n"), (line) => line.startsWith(NO_BLOCK)), () => new LostRule({ message: `SKILL.md lost its rule "${NO_BLOCK}" under "Between messages"` }))
-  return [
-    "# Orchestrator",
-    "",
-    "When the owner gives you a run, you are its root: you coordinate it through implementor and verifier subagents and write no product code yourself; you plan each unit yourself, writing its goal and Done line. Load the `orchestrate` skill before you coordinate; it is the source of truth, and this section only repeats one of its rules. A plain question or a small edit needs no run: answer it or make it directly, without ceremony.",
-    "",
-    rule.slice(2).trim(),
-  ].join("\n")
+/** The orchestrator's section: orchestrator.md as it stands, which must carry the no-block rule exactly once. */
+export const orchestratorSection = (rules: string) => {
+  const found = Arr.filter(rules.split("\n"), (line) => line.startsWith(NO_BLOCK))
+  if (found.length !== 1) throw new LostRule({ message: `${ORCHESTRATOR_SOURCE} carries its rule "${NO_BLOCK}" ${found.length} times, not once` })
+  return rules.trim()
+}
+
+/** A role's Claude-family effort: the Effort cell of its row in orchestrator.md's role table, the column found by its header. */
+export const effortOf = (rules: string, role: string) => {
+  const lines = rules.split("\n")
+  const cells = (line?: string) => line?.split("|").map((c) => c.trim()) ?? []
+  const column = cells(lines.find((line) => line.startsWith("| Role |"))).indexOf("Effort")
+  const cell = column > 0 ? cells(lines.find((line) => line.startsWith(`| ${role} |`)))[column] : undefined
+  return Option.getOrThrowWith(
+    Option.fromNullishOr(/^(?:Opus )?(minimal|low|medium|high|xhigh|max)\b/.exec(cell ?? "")?.[1]),
+    () => new LostRule({ message: `no Claude-family effort for ${role} in ${ORCHESTRATOR_SOURCE}'s role table` }),
+  )
 }
 
 const loadSource = async (dir: string): Promise<Source> => {
@@ -142,7 +155,7 @@ const loadSource = async (dir: string): Promise<Source> => {
 /** The written file, from its explicit source texts and the skill's agent compiler. */
 export const renderAgents = (
   root: string, source: Compiler,
-  { protocol, safety, skill, worker: workerText }: { protocol: string; safety: string; skill: string; worker: string },
+  { protocol, safety, orchestrator: rules, worker: workerText }: { protocol: string; safety: string; orchestrator: string; worker: string },
 ): Built => {
   const define = (description: string, system: string, effort?: string): Definition => ({
     description,
@@ -155,19 +168,12 @@ export const renderAgents = (
   for (const role of Object.keys(source.ROLES)) {
     // The description and prompt as Claude Code has them, from the same functions.
     const claude = parseAgent(source.agentFile(role, protocol, safety))
-    // The Effort column found by its header, so a host column added or moved keeps it.
-    const lines = skill.split("\n")
-    const cells = (line?: string) => line?.split("|").map((c) => c.trim()) ?? []
-    const column = cells(lines.find((line) => line.startsWith("| Role |"))).indexOf("Effort")
-    const cell = column > 0 ? cells(lines.find((line) => line.startsWith(`| ${role} |`)))[column] : undefined
-    const effort = /^(?:Opus )?(minimal|low|medium|high|xhigh|max)\b/.exec(cell ?? "")?.[1]
-    if (!effort) throw new Error(`no Claude-family effort for ${role} in SKILL.md's role table`)
-    agents[role] = define(claude.fields.description!, claude.body, effort)
+    agents[role] = define(claude.fields.description!, claude.body, effortOf(rules, role))
   }
   const worker = parseAgent(workerText)
   agents[WORKER] = define(worker.fields.description!, worker.body)
   // The orchestrator is no role: it takes build's fields where the plugin defines it, and only adds its section.
-  const orchestrator = { description: ORCHESTRATOR_DESCRIPTION, section: orchestratorSection(skill) }
+  const orchestrator = { description: ORCHESTRATOR_DESCRIPTION, section: orchestratorSection(rules) }
   return { path: join(root, OUT), text: `${JSON.stringify({ written: WRITTEN, agents, [ORCHESTRATOR]: orchestrator }, null, 2)}\n` }
 }
 
@@ -177,7 +183,7 @@ export const build = async (root = ROOT, sourceDir = DEFAULT_SOURCE): Promise<Bu
   return renderAgents(root, source, {
     protocol: readFileSync(join(sourceDir, "protocol.md"), "utf8"),
     safety: readFileSync(join(sourceDir, "../loop/safety.md"), "utf8"),
-    skill: readFileSync(join(sourceDir, "SKILL.md"), "utf8"),
+    orchestrator: orchestratorRules(root),
     worker: readFileSync(join(source.AGENTS, `${WORKER}.md`), "utf8"),
   })
 }

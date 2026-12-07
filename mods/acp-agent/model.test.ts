@@ -6,7 +6,7 @@ import { hangGuard } from "../../tests/hang-guard.ts"
 import { done, exhausted, homeOf, layer as doubles, makeSeen, type Seen } from "./memory/doubles.ts"
 import { type PoolWidth, WIDTH_RECHECK_MS } from "./admission.ts"
 import * as Model from "./model.ts"
-import { AgyCli, type TurnEnd, UsageRead } from "./service.ts"
+import { AgyCli, ModelsRead, type TurnEnd, UsageRead } from "./service.ts"
 import { Turn } from "./usage.ts"
 
 /** Wednesday 2 December 2026, noon in Knowlton; and the Saturday after it. */
@@ -273,12 +273,12 @@ describe("agy workers", () => {
   )
 
   effectTest(
-    "a worker goes out on the login with the most room under the pool's width, in that login's home, and the turn is kept with that login",
+    "a worker goes out on a login with room under the pool's width (a full one is passed over), in that login's home, and the turn is kept with that login",
     run([done("ok", 1, 1)], (workers, seen, gate) =>
       Effect.gen(function* () {
         yield* Deferred.succeed(gate, true)
         yield* Ref.set(seen.logins, ["narrow", "wide"])
-        yield* Ref.set(seen.widths, widths({ narrow: 1, wide: 3 }))
+        yield* Ref.set(seen.widths, widths({ narrow: 0, wide: 3 }))
         yield* Fiber.join((yield* child(workers, "ses_kid")).fiber)
         expect(yield* Ref.get(seen.homes)).toEqual([homeOf("wide")])
         expect((yield* Ref.get(seen.turns)).map((turn) => [turn.sessionID, turn.login])).toEqual([["ses_kid", "wide"]])
@@ -386,7 +386,7 @@ describe("agy workers", () => {
           usage: () => Deferred.await(gate),
           signIn: () => Effect.die("unused"),
           signOut: () => Effect.die("unused"),
-          models: () => Effect.succeed([]),
+          models: () => Effect.succeed(ModelsRead.cases.Listed.make({ models: [] })),
           signedInAt: () => Effect.succeed(Option.none()),
         }),
       )

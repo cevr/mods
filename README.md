@@ -996,8 +996,10 @@ await probe.stop()
 
 ## Orchestrate
 
-`mods/orchestrate` holds the orchestrate skill's rules; its plugin is
-`cmd/orchestrate`. It defines the role agents, the one compaction window
+`mods/orchestrate` holds the orchestrate rules; its plugin is
+`cmd/orchestrate`. The root's rules are `mods/orchestrate/orchestrator.md`,
+the orchestrator agent's section whole, so a root never loads a skill for them.
+It defines the role agents, the one compaction window
 every role and primary agent runs at (400k tokens, `WINDOW` in
 `compaction.ts`; a model whose own window is smaller compacts at its own) and
 their five-minute prompt cache (`ROLE_CACHE_TTL`, the per-agent
@@ -1538,6 +1540,17 @@ without the seam it starts none.
   whose one tool is `cell`. A cell call goes through a file spool to the
   plugin, which runs it with the kernel tool in the worker's child session,
   after the Sabbath check.
+- **Models.** The models tool lists agy's models as the provider
+  `antigravity`, read live from `agy models` over the logins (cached five
+  minutes): a family is the model (`antigravity/gemini-4-carbon`) and the
+  efforts agy offers it are its variants (`#high`, `#medium`). A start names
+  `antigravity/<family>#<effort>`; a family with no effort runs the highest
+  effort agy offers, and the old bare forms (`gemini-4-carbon-high`, `agy/…`)
+  still run. A variant agy does not offer is refused with the efforts it does.
+  Where agy lists nothing, the tool's description says why in one line instead
+  of listing nothing. A model on an agent that is not `agy` is refused with
+  the way to run it, and a session that picks one itself fails with the host's
+  `Unsupported package for antigravity/<id>: antigravity`.
 - **Usage.** Each turn's tokens and model are counted by us and kept in the
   plugin's storage; agy's tier comes from `session/new`, and an exhausted
   turn's reset time from its outcome. The pool report shows one
@@ -1558,7 +1571,9 @@ without the seam it starts none.
 
 `tests/agy-subagent.test.ts` (`scenarios/agy-subagent.ts`) drives
 `subagent({ agent: "agy" })` in real OpenCode on a fork with the seam, with a
-fake agy (`scenarios/fake-agy.ts`).
+fake agy (`scenarios/fake-agy.ts`); `tests/agy-models.test.ts`
+(`scenarios/agy-models.ts`) holds what the models tool lists of agy and every
+start it must accept.
 
 ## Pool
 
@@ -4508,8 +4523,10 @@ Gaps: a reading merges only for credential ids both hosts list. An
 OpenCode-signed login has a different connection id on each host. A ChatGPT
 header reading is credited to the provider's active connection.
 
-`bun run agents` copies role prompts from the orchestrate skill and reads
-the Claude-family effort from its role table: implementor
+`bun run agents` copies role prompts from the orchestrate skill's
+`protocol.md`, writes `mods/orchestrate/orchestrator.md` as the
+orchestrator's section, and reads the Claude-family effort from that file's
+role table: implementor
 `medium`, verifier `medium`. The orchestrate mod runs each role at that
 effort on whichever model it gets. No generated prompt is edited by hand.
 

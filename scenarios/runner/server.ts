@@ -395,21 +395,23 @@ const model = (served: Ref.Ref<number>, bodies: Ref.Ref<ReadonlyArray<string>>, 
     return HttpServerResponse.text(chatResponse(body, `scn${count}`).join(""), { contentType: "text/event-stream" })
   }).pipe(Effect.orDie)
 
+/** A loopback listener on `port` (0: whichever the OS gives), for the caller's scope. */
+export const listenerAt = (port: number) => Layer.build(BunHttpServer.layer({ hostname: "127.0.0.1", port }))
+
 /** A loopback listener of its own on a free port, for the caller's scope. */
-export const listener = Layer.build(BunHttpServer.layer({ hostname: "127.0.0.1", port: 0 }))
+export const listener = listenerAt(0)
 
 export const portOf = (server: { readonly address: Parameters<typeof HttpServer.formatAddress>[0] }) => Number(HttpServer.formatAddress(server.address).split(":").at(-1))
 
-/** Starts the scripted model on a listener of its own in the caller's scope; answers its port and the request bodies it was sent. */
-export const modelServer = Effect.gen(function* () {
+/** Starts the scripted model on `port` (a port the run holds) in the caller's scope; answers its port and the request bodies it was sent. */
+export const modelServerOn = (port: number) => Effect.gen(function* () {
   const served = yield* Ref.make(0)
   const bodies = yield* Ref.make<ReadonlyArray<string>>([])
   const go: GoSide = { usage: fakeGo(), turns: yield* Ref.make<ReadonlyArray<GoTurn>>([]), refusals: yield* Ref.make<ReadonlyArray<(body: string) => boolean>>([]) }
-  const services = yield* listener
+  const services = yield* listenerAt(port)
   yield* HttpServer.serveEffect(model(served, bodies, go)).pipe(Effect.provideContext(services))
-  const port = portOf(Context.get(services, HttpServer.HttpServer))
   return {
-    port,
+    port: portOf(Context.get(services, HttpServer.HttpServer)),
     requests: Ref.get(bodies),
     go: {
       url: `http://127.0.0.1:${port}${USAGE_PATH}`,
@@ -427,9 +429,9 @@ export const modelServer = Effect.gen(function* () {
  * The refusing proxy a start's HTTP_PROXY and HTTPS_PROXY name: it answers every request 403 (a CONNECT for HTTPS
  * included) and keeps its first line, so a request that would have left for a provider is seen, never sent.
  */
-export const refusingProxy = Effect.gen(function* () {
+export const refusingProxyOn = (port: number) => Effect.gen(function* () {
   const seen = yield* Ref.make<ReadonlyArray<string>>([])
-  const services = yield* listener
+  const services = yield* listenerAt(port)
   const refuse = Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest
     yield* Ref.update(seen, (kept) => [...kept, `${request.method} ${request.url}`])
@@ -439,25 +441,53 @@ export const refusingProxy = Effect.gen(function* () {
   return { port: portOf(Context.get(services, HttpServer.HttpServer)), seen: Ref.get(seen) }
 })
 
-/**
- * A free loopback port (never 8240) no other start of this run holds: a listener on port 0 tells it, and lets it go;
- * `ports` is the run's register of the ports its starts took, so two scenarios at once never share one.
- */
-const freePort = (ports: Ref.Ref<ReadonlySet<number>>) =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const server = Context.get(yield* listener, HttpServer.HttpServer)
-      const port = portOf(server)
-      const taken = yield* Ref.modify(ports, (held) => [held.has(port), new Set([...held, port])] as const)
-      if (port === 8240 || taken) return yield* new Stopped({ reason: `port ${port}` })
-      return port
-    }),
-  ).pipe(Effect.retry({ times: 10 }))
+/** The scripted model on a free port of its own, for the caller's scope. */
+export const modelServer = modelServerOn(0)
 
-/** Adds `port` to the run's register, failing when another start already holds it. */
-const register = (ports: Ref.Ref<ReadonlySet<number>>, port: number) =>
-  Effect.flatMap(Ref.modify(ports, (held) => [held.has(port), new Set([...held, port])] as const), (taken) =>
-    Effect.when(Effect.fail(new ScenarioFailed({ step: "port", reason: `port ${port} is held by another start of this run` })), Effect.succeed(taken)),
+/** The refusing proxy on a free port of its own, for the caller's scope. */
+export const refusingProxy = refusingProxyOn(0)
+
+/**
+ * The run's register of the loopback ports its starts hold, made once by the run (main.ts): a port is held here before
+ * any server binds it and let go when the start that holds it ends (its server stopped, every restart done), so two
+ * starts of one run never plan one port and a number a finished start held is free for the next start. A start that
+ * came up on a number the OS handed back would otherwise be refused it ("port N is held by another start of this run",
+ * retention-no-origin and ledger-retention, 2026-12-07).
+ */
+export type Ports = Ref.Ref<ReadonlySet<number>>
+
+/** `port` is one another live start of this run already holds: `freePort` asks the OS for another number. */
+export class PortTaken extends Data.TaggedError("PortTaken")<{ readonly port: number }> {}
+
+/** Holds `port` for the run until the caller's scope ends: the start, and every restart of it, keeps that number. */
+export const hold = (ports: Ports, port: number): Effect.Effect<void, PortTaken, Scope.Scope> =>
+  Effect.acquireRelease(
+    Effect.flatMap(Ref.modify(ports, (held) => [held.has(port), new Set([...held, port])] as const), (taken) => Bool.match(taken, { onTrue: () => Effect.fail(new PortTaken({ port })), onFalse: () => Effect.void })),
+    () => Ref.update(ports, (held) => new Set([...held].filter((each) => each !== port))),
+  )
+
+/** How often `freePort` asks the OS for another number: one this run holds is not free, and nothing waits on it. */
+const PORT_ATTEMPTS = 10
+
+/**
+ * A free loopback port (never 8240) no other live start of this run holds, held for the caller's scope: a listener on
+ * port 0 tells it, and lets it go, before anything binds it. A number another start already holds is not free, so the
+ * next pick asks the OS again; a number held through all the picks is named, never slept on.
+ */
+export const freePort = (ports: Ports): Effect.Effect<number, ScenarioFailed, Scope.Scope> =>
+  Effect.suspend(() =>
+    Effect.scoped(Effect.gen(function* () {
+      const services = yield* listener
+      return portOf(Context.get(services, HttpServer.HttpServer))
+    })).pipe(
+      Effect.flatMap((port) => Bool.match(port === 8240, { onTrue: () => Effect.fail(new PortTaken({ port })), onFalse: () => Effect.as(hold(ports, port), port) })),
+      Effect.retry({ times: PORT_ATTEMPTS, while: (failure) => failure instanceof PortTaken }),
+    ),
+  ).pipe(
+    Effect.mapError((failure) => Match.value(failure).pipe(
+      Match.when(Match.instanceOf(PortTaken), (taken) => new ScenarioFailed({ step: "port", reason: `port ${taken.port} is held by another start of this run` })),
+      Match.orElse((other) => new ScenarioFailed({ step: "port", reason: String(other) })),
+    )),
   )
 
 /** Runs a command to its end; fails naming the step on a non-zero exit. */
@@ -476,10 +506,17 @@ export interface Skills {
   readonly names: ReadonlyArray<string>
 }
 
+/** Where the scratch home holds the skills the run links in, which the server's start scans. */
+const skillsOf = (home: string) => `${home}/.claude/skills`
+
+/** Whether the linked folder `name` in the scratch home is a skill (holds a SKILL.md), so the server lists it. */
+export const linkedIsSkill = (home: string, name: string) =>
+  Effect.flatMap(FileSystem.FileSystem, (fs) => fs.exists(`${skillsOf(home)}/${name}/SKILL.md`)).pipe(Effect.orElseSucceed(() => false))
+
 /** Links each of `skills` from the owner's ~/.claude/skills into the scratch home's, where the server's start scans. */
 export const linkSkills = Effect.fn("scenarios.linkSkills")(function* (home: string, skills: Skills) {
   const fs = yield* FileSystem.FileSystem
-  const into = `${home}/.claude/skills`
+  const into = skillsOf(home)
   yield* fs.makeDirectory(into, { recursive: true })
   yield* Effect.forEach(skills.names, (name) => fs.symlink(`${skills.owner}/.claude/skills/${name}`, `${into}/${name}`), { discard: true })
 })
@@ -581,18 +618,19 @@ const readLogs = (places: Places) =>
   })
 
 /** Starts the build once and serves the scenarios; the run's scope stops it. */
-export const startServer = Effect.fn("scenarios.startServer")(function* (built: Built, places: Places, work: Option.Option<string>, skills: Skills, ports: Ref.Ref<ReadonlySet<number>>, signal: Effect.Effect<void>) {
+export const startServer = Effect.fn("scenarios.startServer")(function* (built: Built, places: Places, work: Option.Option<string>, skills: Skills, ports: Ports, signal: Effect.Effect<void>) {
   const fs = yield* FileSystem.FileSystem
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
   const client = yield* HttpClient.HttpClient
   const outer = yield* Effect.scope
-  const scripted = yield* modelServer.pipe(Effect.mapError(failed("model")))
-  const modelPort = scripted.port
-  const proxy = yield* refusingProxy.pipe(Effect.mapError(failed("proxy")))
-  yield* register(ports, modelPort)
-  yield* register(ports, proxy.port)
+  // Every port this start needs is held by the run before any server binds it, and let go with this start's scope (the
+  // server stopped, every restart done): the model's, the refusing proxy's and the server's own.
+  const modelPort = yield* freePort(ports)
+  const proxyPort = yield* freePort(ports)
+  const port = yield* freePort(ports)
+  const scripted = yield* modelServerOn(modelPort).pipe(Effect.mapError(failed("model")))
+  const proxy = yield* refusingProxyOn(proxyPort).pipe(Effect.mapError(failed("proxy")))
   yield* prepare(places, built, modelPort, work, skills)
-  const port = yield* freePort(ports).pipe(Effect.mapError(failed("port")))
   const password = Base64.encode(`scratch-${port}-${modelPort}`)
   const auth = `Basic ${Base64.encode(`opencode:${password}`)}`
   const treeText = yield* fs.readFileString(`${built.tree}/config/opencode.json`).pipe(Effect.mapError(failed("tree config")))

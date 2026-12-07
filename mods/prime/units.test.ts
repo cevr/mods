@@ -108,9 +108,9 @@ describe("a unit's row", () => {
     expect(lines.map((line) => line.indexOf(MARKS.now))).toEqual([track + 3, track + 6, -1, track])
   })
 
-  test("narrower, the track drops first, then the update, then the name gives up its width; a subagent's view leads with the mark column", () => {
-    expect(textOf(unitLine(units[0]!, 44, unitColumns(units, 44), Option.none()))).toBe("dock-ro…  implement ×2  1m 30s  running bun…")
-    expect(textOf(unitLine(units[0]!, 30, unitColumns(units, 30), Option.none()))).toBe("dock-ro…  implement ×2  1m 30s")
+  test("narrower, the stage word drops first, then the track, then the name gives up its width; a subagent's view leads with the mark column", () => {
+    expect(textOf(unitLine(units[0]!, 44, unitColumns(units, 44), Option.none()))).toBe("dock-routes  ×2  1m 30s  running bun test")
+    expect(textOf(unitLine(units[0]!, 30, unitColumns(units, 30), Option.none()))).toBe("dock-ro…  ×2  1m 30s  running…")
     expect(textOf(unitLine(units[1]!, 80, unitColumns(units, 78), Option.some(true)))).toMatch(/^› batch-7 {6}●──●──◆ {2}verify/)
   })
 })
@@ -194,11 +194,11 @@ describe("what a row waits on, and how the rows relate", () => {
     ])
   })
 
-  test("narrow, the track drops, then a long name gives up its width to what it waits on", () => {
+  test("narrow, the stage word drops, then the track, then a long name gives up its width to what it waits on", () => {
     const long = [row("a", "implementor", lane("a-very-long-unit-name-here"), "blocked", { since: NOW, wait: { on: "you", what: "Which lane?" } })]
-    expect(drawn(long, 60)).toEqual(["a-very-long-unit-name-h…  implement      0s  waits on you:…"])
-    expect(drawn(long, 50)).toEqual(["a-very-long-unit…  implement      0s  waits on yo…"])
-    expect(drawn(long, 36)).toEqual(["a-very-…  implement      0s  waits…"])
+    expect(drawn(long, 60)).toEqual(["a-very-long-unit-name-h…  ●──◆──○      0s  waits on you: Wh…"])
+    expect(drawn(long, 50)).toEqual(["a-very-long-unit-name-h…      0s  waits on you: W…"])
+    expect(drawn(long, 36)).toEqual(["a-very-long-u…      0s  waits on yo…"])
   })
 
   test("a root with 9 active rows in 3 chains reads as 3 small trees", () => {

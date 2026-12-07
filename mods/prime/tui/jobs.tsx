@@ -13,13 +13,19 @@ import { jobRowLine, widths } from "../panel.ts"
 import { sessionShells } from "../shells.ts"
 import { caretEntry, CaretRows, type BodyProps, type DockAction } from "./dock.tsx"
 import type { Host } from "./host.ts"
-import { PanelLine, useSeconds } from "./panel.tsx"
+import { PanelLine, useNarrowRows, useSeconds } from "./panel.tsx"
 
 /** The session's shells as the Jobs tab lists them: the host's registry, running first, newest first within each. */
 export const shellsOf = (host: Host, sessionID: string) => sessionShells(host.shellList(sessionID), sessionID)
 
 /** How often a running shell's row reads its output again. */
 const OUTPUT_MS = 2000
+
+/** A row's name for its hold on a phone: which it is, and its id (panel.tsx `useNarrowRows`). */
+const keyOf = (row: JobRow): string => {
+  if (row.kind === "job") return `job ${row.job.id}`
+  return `shell ${row.shell.id}`
+}
 
 export function JobTab(props: BodyProps) {
   const reading = props.host.jobs(() => Option.some(props.sessionID))
@@ -77,6 +83,10 @@ export function JobTab(props: BodyProps) {
   }
   const lines = createMemo(() => rows().map((row) => jobRowLine(row, now(), output(row), spinner(now()))))
   const cols = createMemo(() => widths(lines()))
+  // On a phone each row is drawn in its two parts, its mark and name put and the rest moving (panel.tsx `useNarrowRows`).
+  const keys = createMemo(() => rows().map(keyOf))
+  const [inView, setInView] = createSignal<ReadonlyArray<number>>([])
+  const phone = useNarrowRows({ lines, keys, shown: inView, caret: props.caret, sideways: props.sideways })
   const tail = createMemo(() => logLines(Option.match(current(), { onNone: () => "", onSome: output })))
   const quiet = createMemo(() => Option.match(current(), { onNone: () => "", onSome: (row) => `${row.id} · no output yet` }))
 
@@ -87,8 +97,23 @@ export function JobTab(props: BodyProps) {
         foot={props.foot}
         caret={props.caret}
         total={rows().length}
+        window={setInView}
         empty={NO_JOBS}
-        row={(index, on) => <Show when={lines()[index]}>{(line) => <PanelLine host={props.host} line={line()} widths={cols()} on={on} />}</Show>}
+        row={(index, on) => (
+          <Show when={lines()[index]}>
+            {(line) => (
+              <PanelLine
+                host={props.host}
+                line={line()}
+                widths={cols()}
+                on={on}
+                narrow={() => phone.row(index)}
+                measured={phone.width}
+                sideways={(by) => phone.nudge(index, by)}
+              />
+            )}
+          </Show>
+        )}
       />
       {/* The caret's row's output tail, while the caret is on a row. */}
       <Show when={Option.isSome(current())}>

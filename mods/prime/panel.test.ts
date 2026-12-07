@@ -66,17 +66,14 @@ describe("the rows of a tab", () => {
     expect(new Set(ends).size).toBe(1)
   })
 
-  test("drop their parts in turn as the width shrinks, the name and the time last", () => {
+  // A phone-width terminal does not drop them: it keeps the mark and the name put and moves the rest (panel-narrow.test.ts).
+  test("wide, drop their parts in turn as the width shrinks, the name and the time last", () => {
     const at = (width: number) => drawn(lines, width)[0] ?? ""
     expect(at(90)).toBe("◆ implementor opus 5.5  Corpus HP          editing src/…  working  3h 40m  updated 13m ago")
     expect(at(80)).toBe("◆ implementor opus 5.5  Corpus HP          editing src/corpus.…  working  3h 40m")
     expect(at(70)).toBe("◆ implementor opus  Corpus HP          editing src/c…  working  3h 40m")
     expect(at(60)).toBe("◆ implementor  Corpus HP          editing src/corpu…  3h 40m")
-    expect(at(50)).toBe("◆ implementor  Corpus HP          3h 40m")
-    expect(at(30)).toBe("◆ Corpus HP          3h 40m")
-    expect(at(20)).toBe("◆ Corpus HP   3h 40m")
-    expect(at(12)).toBe("◆ C…  3h 40m")
-    for (const width of [160, 120, 100, 90, 80, 70, 50, 40, 30, 20, 12])
+    for (const width of [160, 120, 100, 90, 80, 70, 60])
       for (const each of drawn(lines, width)) expect(Array.from(each).length).toBeLessThanOrEqual(width)
   })
 })

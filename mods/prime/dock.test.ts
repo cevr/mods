@@ -51,20 +51,24 @@ describe("the dock's caret", () => {
     expect(settle(row, view({}))).toEqual({ focus: { at: "composer" }, tab: "subagents" })
   })
 
-  test("collapsed, the rows open once the caret goes down into them, stay open across ←/→ and on the tab line, and close in the composer", () => {
-    const walk = (keys: ReadonlyArray<DockKey>) =>
-      keys.reduce((at, key) => {
-        const state = step(at.state, key, SIX)
-        return { state, open: opened(at.open, state) }
-      }, { state: enter(RESTING, SIX), open: false })
-    expect(rowsShown(true, walk([]).open)).toBe(false)
-    expect(walk(["down"])).toEqual({ state: { focus: { at: "row", row: 0 }, tab: "subagents" }, open: true })
-    // Shells has no rows: → from a row lands on its tab line, open.
-    expect(walk(["down", "right"])).toEqual({ state: { focus: { at: "tabs" }, tab: "shells" }, open: true })
-    expect(walk(["down", "right", "right"])).toEqual({ state: { focus: { at: "tabs" }, tab: "queue" }, open: true })
-    expect(walk(["down", "up", "left"]).open).toBe(true)
-    expect(walk(["down", "escape"]).open).toBe(false)
-    expect(walk(["right", "left"]).open).toBe(false)
+  test("collapsed, the caret on a tab shows that tab's rows, as on one of its rows; Up or Escape from the tab line hides them", () => {
+    const walk = (from: DockState, keys: ReadonlyArray<DockKey>) => keys.reduce((at, key) => step(at, key, SIX), from)
+    const shown = (state: DockState) => rowsShown(true, opened(state))
+    // At rest the dock is its tab line alone.
+    expect(shown(RESTING)).toBe(false)
+    // Down onto the tab line, or a click on a count (`enter` on its tab): that tab's rows show, without Down into them.
+    expect(walk(enter(RESTING, SIX), [])).toEqual({ focus: { at: "tabs" }, tab: "subagents" })
+    expect(shown(enter(RESTING, SIX))).toBe(true)
+    expect(shown(enter(RESTING, SIX, "queue"))).toBe(true)
+    // ←/→ along the tab line: each tab's rows as the caret reaches it.
+    expect(shown(walk(enter(RESTING, SIX), ["right"]))).toBe(true)
+    expect(shown(walk(enter(RESTING, SIX), ["right", "left"]))).toBe(true)
+    // The tab's rows are the ones Down shows: the caret's tab is the same either way.
+    expect(walk(enter(RESTING, SIX), ["right", "down"]).tab).toBe(walk(enter(RESTING, SIX), ["right"]).tab)
+    // Up from the first row goes back to the tab line, still showing; Up or Escape from the tab line hides them.
+    expect(shown(walk(enter(RESTING, SIX), ["down", "up"]))).toBe(true)
+    expect(shown(walk(enter(RESTING, SIX), ["down", "up", "up"]))).toBe(false)
+    expect(shown(walk(enter(RESTING, SIX), ["escape"]))).toBe(false)
     // A terminal with room draws them whatever the caret did.
     expect(rowsShown(false, false)).toBe(true)
   })
@@ -96,6 +100,8 @@ function expectInPlace(drawn: DockState, shown: DockView, rowsDrawn: boolean, co
   expect(["composer", "tabs", "row"], context).toContain(where.at)
   if (where.at !== "composer") expect(shown.tabs, context).toContain(drawn.tab)
   if (where.at === "composer") expect(rowsDrawn, context).toBe(!collapsed)
+  // The caret on a tab shows its rows, collapsed or not.
+  if (where.at === "tabs") expect(rowsDrawn, context).toBe(true)
   if (where.at !== "row") return
   expect(where.row, context).toBeGreaterThanOrEqual(0)
   expect(where.row, context).toBeLessThan(shown.rows(drawn.tab))
@@ -112,7 +118,6 @@ describe("the dock's caret over random key sequences", () => {
       const fresh = () => view(Object.fromEntries(ALL_TABS.flatMap(entry)))
       let shown = fresh()
       let state = RESTING
-      let open = false
       // Half the seeds on a phone, where the dock collapses to its tab line.
       const collapsed = seed % 2 === 0
       for (let move = 0; move < 60; move++) {
@@ -123,8 +128,7 @@ describe("the dock's caret over random key sequences", () => {
         // What the dock draws is the state put right against what it shows now; a key never needs putting right.
         const drawn = settle(state, shown)
         if (key !== "change") expect(drawn, `seed ${seed} move ${move} ${key}`).toEqual(state)
-        open = opened(open, drawn)
-        expectInPlace(drawn, shown, rowsShown(collapsed, open), collapsed, `seed ${seed} move ${move}`)
+        expectInPlace(drawn, shown, rowsShown(collapsed, opened(drawn)), collapsed, `seed ${seed} move ${move}`)
         state = drawn
       }
     }

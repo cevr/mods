@@ -74,8 +74,14 @@ export const COMPACT_HEIGHT = 30
 
 /**
  * Whether a terminal this size is too small for the rows: the dock is its tab
- * line, and Down into a tab's rows opens them (dock.ts, `opened`).
+ * line, and the caret on a tab or one of its rows opens them (dock.ts, `opened`).
  */
 export function compact(size: { readonly width: number; readonly height: number }): boolean {
   return size.width < COMPACT_WIDTH || size.height < COMPACT_HEIGHT
 }
+/**
+ * Whether a terminal this wide draws a phone's rows: no stage word, the name and
+ * the track put, the rest moving as a marquee once it does not fit (units.ts
+ * `narrowColumns`, marquee.ts). A short terminal with room across keeps the wide rows.
+ */
+export const narrow = (size: { readonly width: number }): boolean => size.width < COMPACT_WIDTH

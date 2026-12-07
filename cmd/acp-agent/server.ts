@@ -14,21 +14,24 @@ import * as OpenCodeCells from "@dotfiles/opencode-acp-agent/opencode/cells"
 import * as OpenCodeGroups from "@dotfiles/opencode-acp-agent/opencode/groups"
 import { processes } from "@dotfiles/opencode-wake/process/handle-processes"
 import { SELF } from "@dotfiles/opencode-wake/process/supervise"
+import * as OpenCodeLaw from "@dotfiles/opencode-acp-agent/opencode/law"
 import * as OpenCodePool from "@dotfiles/opencode-acp-agent/opencode/pool"
 import * as OpenCodeSessions from "@dotfiles/opencode-acp-agent/opencode/sessions"
 import * as OpenCodeUsageLog from "@dotfiles/opencode-acp-agent/opencode/usage-log"
 import * as ProcessAgents from "@dotfiles/opencode-acp-agent/process/agents"
+import * as Models from "@dotfiles/opencode-acp-agent/opencode/models"
+import * as Offers from "@dotfiles/opencode-acp-agent/offers"
 import * as ProcessSpool from "@dotfiles/opencode-acp-agent/process/spool"
 import type { ToolCall, ToolHandle } from "@dotfiles/opencode-acp-agent/transcript"
-import { type StepModel, type StepUsage, stepUsageOf } from "@dotfiles/opencode-acp-agent/step"
+import { AGY_PROVIDER, type StepModel, type StepUsage, stepUsageOf } from "@dotfiles/opencode-acp-agent/step"
 import { ACP_AGENT, Release } from "@dotfiles/opencode-acp-agent/rpc"
-import { type AgyCli, type Agents, type Cells, type EvenPace, Groups, type LoginHomes, type PoolQuota, type Sessions, Sessions as SessionsService, Spool, type UsageLog, type UsageShare } from "@dotfiles/opencode-acp-agent/service"
+import { type AgyCli, type Agents, type Cells, type EvenPace, Groups, type LoginHomes, type PoolLaw, type PoolQuota, type Sessions, Sessions as SessionsService, Spool, type UsageLog, type UsageShare } from "@dotfiles/opencode-acp-agent/service"
 import * as FilesystemLogins from "@dotfiles/opencode-acp-agent/filesystem/logins"
 import * as ProcessCli from "@dotfiles/opencode-acp-agent/process/cli"
 import * as FilesystemUsageShare from "@dotfiles/opencode-acp-agent/filesystem/usage-share"
 import { definitions } from "@dotfiles/opencode-orchestrate/role"
 import { Plugin, Tool } from "@opencode/plugin/effect"
-import { Context, Effect, FileSystem, Layer, Option, Path, Ref, Schema, type Scope, Stream } from "effect"
+import { Context, Effect, FileSystem, Layer, Option, Path, Ref, Schedule, Schema, type Scope, Stream } from "effect"
 import type { ChildProcessSpawner } from "effect/process"
 
 export const Options = Schema.Struct({
@@ -43,7 +46,7 @@ export const Options = Schema.Struct({
 })
 export type Options = typeof Options.Type
 
-export type Externals = Agents | Cells | Sessions | PoolQuota | UsageLog | Spool | Groups | LoginHomes | AgyCli | EvenPace | UsageShare
+export type Externals = Agents | Cells | Sessions | PoolQuota | UsageLog | Spool | Groups | LoginHomes | AgyCli | EvenPace | PoolLaw | UsageShare | Offers.AgyOffers
 
 /** agy's command line: the option's, else `agy` from PATH. */
 const argvOf = (options: Options): ReadonlyArray<string> => Option.getOrElse(Option.fromUndefinedOr(options.agy), () => ["agy"])
@@ -56,6 +59,7 @@ export const AGY_AGENT = "agy"
 const AGY_DESCRIPTION = [
   "An agy (Antigravity) worker over ACP, on the owner's own agy sign-in and quota: give it a whole task with all the context it needs.",
   "Its one tool is the code cell in its own session. A start the Sabbath, agy's quota or sixteen running agy workers hold waits, and runs when the hold opens.",
+  'A model is an antigravity entry of the models tool, written providerID/modelID#effort ("antigravity/gemini-4-carbon#high"); a family named with no effort runs the highest effort agy offers.',
 ].join(" ")
 
 /** One turn of an external agent, as the host's seam hands it (the fork's contract, `ctx.agent.external`). */
@@ -105,10 +109,10 @@ export const live = (ctx: Plugin.Context, options: Options, paths: Paths): Layer
     OpenCodeSessions.layer(ctx),
     OpenCodePool.layer(ctx),
     OpenCodePool.paceLayer,
+    OpenCodeLaw.lawLayer,
     OpenCodeUsageLog.layer(ctx),
     ProcessSpool.layer(paths.spool),
-    FilesystemLogins.layer(paths.logins),
-    ProcessCli.layer(argvOf(options)),
+    Offers.layer().pipe(Layer.provideMerge(Layer.merge(ProcessCli.layer(argvOf(options)), FilesystemLogins.layer(paths.logins)))),
     FilesystemUsageShare.layer(paths.usage, argvOf(options), processes, SELF),
   )
   )
@@ -118,18 +122,18 @@ export const live = (ctx: Plugin.Context, options: Options, paths: Paths): Layer
 const SUBAGENT = "subagent"
 
 /** An agy model as a caller names it: `gemini-4-neon-high`, or with the agent's prefix (`agy/…`, `external/agy/…`). */
-export const agyModelOf = (named: string): string => named.trim().replace(/^(?:external\/)?agy\//, "")
+export const agyModelOf = Models.agyModelOf
 
 /** Where a start's named model waits for its child's first turn: the child, or the parent and the child's title. */
 const modelKey = (parent: string, title: string) => `${parent}\u0000${title}`
 
 /** A tool call's input, as an object of JSON fields. */
 const decodeCall = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Json))
-/** A subagent start of "agy" that names a model. */
-const decodeAgyStart = Schema.decodeUnknownOption(
+/** A subagent start, as the hook reads the fields it needs to route a model: the agent, the model and the child. */
+const decodeStart = Schema.decodeUnknownOption(
   Schema.Struct({
-    agent: Schema.Literal(AGY_AGENT),
-    model: Schema.NonEmptyString,
+    agent: Schema.optionalKey(Schema.String),
+    model: Schema.optionalKey(Schema.String),
     sessionID: Schema.optionalKey(Schema.String),
     description: Schema.optionalKey(Schema.String),
   }),
@@ -153,30 +157,95 @@ export const make = <R>(externals: (ctx: Plugin.Context, options: Options, paths
       // Groups a server that died left running end now, in the background: a load never waits on them.
       yield* Effect.forkScoped(Context.get(services, Groups).reap)
 
+      // What agy offers, as the host's catalogue lists it: this plugin contributes the provider "antigravity" — its
+      // model is the family, its variants the efforts agy offers — read from agy's live list (offers.ts, cached
+      // briefly) and rebuilt when it moves; the models tool lists it like any other provider's. A host whose provider
+      // registry cannot re-list (no `ctx.provider.reload`: the world's sim, which models the pin's older registry) is
+      // given no entry, and the tool's own description says so instead of showing a list that never moves.
+      const MODELS_TOOL = "opencode_models"
+      const registry: { readonly reload?: () => Effect.Effect<void> } = ctx.provider
+      const tools: { readonly reload?: () => Effect.Effect<void> } = ctx.tool
+      // `in` asks without reading: the world's sim records every read of a name it does not model, and its provider
+      // offers no `reload`, so a provider is added only on a host that can list it again when agy's list moves.
+      const catalogued = "transform" in ctx.provider && "reload" in ctx.provider
+      let offering: Offers.Offers = { models: [] }
+      const agyLine = () => {
+        if (offering.models.length === 0) return `Antigravity: ${Option.getOrElse(Option.fromUndefinedOr(offering.why), () => "this host cannot list agy's models")}.`
+        return 'Antigravity: agy\'s models are this provider\'s entries (a family, with the efforts agy offers as its variants); start one with the subagent tool on agent "agy", model "antigravity/<family>#<effort>", and a family with no effort runs the highest effort agy offers.'
+      }
+      if (catalogued) {
+        // The first list is read now, briefly bounded, so the models tool answers from the first call; a read that does
+        // not answer leaves the list empty and the loop's next tick reads it.
+        const first = Context.get(services, Offers.AgyOffers)
+        const read = yield* first.offers.pipe(Effect.timeoutOption("10 seconds"), Effect.orElseSucceed(() => Option.none<Offers.Offers>()))
+        offering = Option.getOrElse(read, () => offering)
+        yield* ctx.provider.transform((editor) => {
+          editor.add(Models.providerOf(offering.models, (providerID, modelID) => Option.fromUndefinedOr(editor.get(providerID)?.models.get(modelID))))
+        })
+        yield* ctx.tool.transform((editor) => editor.update(MODELS_TOOL, (tool) => {
+          tool.description = `${tool.description}\n\n${agyLine()}`
+        }))
+        const offers = Context.get(services, Offers.AgyOffers)
+        // agy's list moves only sometimes: the catalogues are rebuilt (and the tool's line with them) when it does.
+        yield* Effect.gen(function* () {
+          const now = yield* offers.offers
+          if (now.models.join("\n") === offering.models.join("\n") && now.why === offering.why) return
+          offering = now
+          yield* Option.match(Option.fromUndefinedOr(registry.reload), { onNone: () => Effect.void, onSome: (reload) => reload() })
+          yield* Option.match(Option.fromUndefinedOr(tools.reload), { onNone: () => Effect.void, onSome: (reload) => reload() })
+        }).pipe(Effect.repeat(Schedule.spaced(Offers.NOTHING_KEPT_MS)), Effect.ignoreCause, Effect.forkScoped)
+      }
+
       // The external agent "agy" on a host that offers the seam (ctx.agent.external): the subagent tool starts it, each
       // turn of its child running here. A host without the seam starts no agy worker.
       const seam: { readonly external?: RegisterExternal } = ctx.agent
-      // A subagent start of "agy" that names a model: the host's tool knows only its providers' models and would
-      // refuse it, so the model is checked here (an unknown one refused with agy's list), taken off the call, and given
-      // to the child's next turn.
+      // A subagent start that names a model: an agy model is checked here (an unknown one refused with agy's list, a
+      // variant agy does not offer with the efforts it does), taken off the call the host's tool would refuse (it knows
+      // only its providers' models), and given to the child's next turn. An antigravity model on an agent that is not
+      // agy is refused here, with the way to run it: the host has no provider that runs agy's models.
       const asked = new Map<string, string>()
       yield* Effect.forEach(Option.toArray(Option.fromUndefinedOr(seam.external)), () =>
         ctx.tool.hook("execute.before", (event) => {
-          const call = Option.filter(decodeCall(event.input), (fields) => event.tool === SUBAGENT && Option.isSome(decodeAgyStart(fields)))
-          return Option.match(Option.flatMap(call, (fields) => Option.map(decodeAgyStart(fields), (start) => ({ fields, start }))), {
+          if (event.tool !== SUBAGENT) return Effect.void
+          const call = Option.flatMap(decodeCall(event.input), (fields) => Option.map(decodeStart(fields), (start) => ({ fields, start })))
+          return Option.match(call, {
             onNone: () => Effect.void,
             onSome: ({ fields, start }) => {
-              const named = agyModelOf(start.model)
-              return workers.checkModel(Option.some(named)).pipe(
-                Effect.mapError((refused) => new Tool.Error({ message: refused.message })),
-                Effect.andThen(
-                  Effect.sync(() => {
-                    const child = Option.filter(Option.fromUndefinedOr(start.sessionID), (id) => id !== "")
-                    asked.set(Option.getOrElse(child, () => modelKey(event.sessionID, Option.getOrElse(Option.fromUndefinedOr(start.description), () => ""))), named)
+              const model = (start.model ?? "").trim()
+              const antigravity = model.startsWith(`${AGY_PROVIDER}/`)
+              if (start.agent !== AGY_AGENT) {
+                if (!antigravity) return Effect.void
+                return Effect.fail(
+                  new Tool.Error({
+                    message: `"${model}" is an agy model: this host runs it only through the subagent tool on agent "agy" (agent: "agy", model: "${model}").`,
+                  }),
+                )
+              }
+              if (model === "") return Effect.void
+              const named = agyModelOf(model)
+              // A start may arrive before the first read has landed: it waits for the one list, so no model is refused
+              // for a list the plugin had not read yet.
+              const offers = Context.get(services, Offers.AgyOffers)
+              const known = Effect.gen(function* () {
+                if (offering.models.length > 0) return offering
+                offering = yield* offers.offers
+                return offering
+              })
+              return Effect.flatMap(known, (current) => {
+                if (current.models.length === 0) return checked(Models.Resolution.cases.Model.make({ id: named }))
+                return checked(Models.resolveNamed(named, current.models))
+              })
+              function checked(resolution: Models.Resolution) {
+                if (resolution._tag === "Refused") return Effect.fail(new Tool.Error({ message: resolution.message }))
+                const run = workers.checkModel(Option.some(resolution.id)).pipe(Effect.mapError((refused) => new Tool.Error({ message: refused.message })), Effect.as(resolution.id))
+                return run.pipe(
+                  Effect.map((id) => {
+                    const child = Option.filter(Option.fromUndefinedOr(start.sessionID), (child) => child !== "")
+                    asked.set(Option.getOrElse(child, () => modelKey(event.sessionID, Option.getOrElse(Option.fromUndefinedOr(start.description), () => ""))), id)
                     event.input = Object.fromEntries(Object.entries(fields).filter(([name]) => name !== "model"))
                   }),
-                ),
-              )
+                )
+              }
             },
           })
         }),

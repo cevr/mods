@@ -123,6 +123,22 @@ export const RefusalKind = Schema.Literals(["usage-limit", "rate-limit", "unauth
 export const RefusalScope = Schema.Literals(["account", "model"])
 export type RefusalScope = typeof RefusalScope.Type
 
+/**
+ * How long the pool remembers that an account refused a model (`refusesModel`): that model is held on that account
+ * alone for so long, and the account serves its other models meanwhile. A refusal of this class (a region, a plan
+ * that lacks the model) does not pass within the hour; a day keeps a fleet from trying it again on every start.
+ */
+export const MODEL_REFUSAL_MS = 24 * 60 * 60 * 1000
+
+/**
+ * Whether a model request's answer is the account refusing the request's model, the same class for every provider:
+ * a 4xx that is neither 401 (a sign-in) nor 429 (a limit), and either 403 or a body whose error type is
+ * `permission_error` (a key whose organisation lacks the model's region was answered with a 400 so). Any
+ * other 4xx is no class the pool knows: it holds nothing and the host's own error stands.
+ */
+export const refusesModel = (status: number, errorType: Option.Option<string>): boolean =>
+  status >= 400 && status < 500 && status !== 401 && status !== 429 && (status === 403 || Option.contains(errorType, "permission_error"))
+
 /** The rate-limit headers a response carries, by NAME only (never a value): what a hold's log line says it read. */
 export const rateLimitHeaderNames = (names: Iterable<string>): ReadonlyArray<string> =>
   Array.from(names, (name) => name.toLowerCase()).filter((name) => /ratelimit|retry-after|should-retry/u.test(name)).toSorted()

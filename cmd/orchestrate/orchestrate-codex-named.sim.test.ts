@@ -151,7 +151,7 @@ seeded("with openai as the Codex provider, a start naming Codex Sol fast is admi
   }),
 )
 
-// A worker or general described as an implementor step (`implementor <unit> r<N>`, SKILL.md's form) routes as the
+// A worker or general described as an implementor step (`implementor <unit> r<N>`, orchestrator.md's form) routes as the
 // implementor (described.ts): before this unit, that route dropped a Codex model it named for Opus.
 seeded("a worker or general described as an implementor step and naming Codex Sol fast runs on it", ({ seed, expect }) =>
   Effect.gen(function* () {

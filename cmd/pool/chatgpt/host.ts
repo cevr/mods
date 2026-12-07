@@ -40,8 +40,28 @@ const meter: Meter = {
   fromFrame: (frame, now) => Option.fromUndefinedOr(Usage.fromFrame(frame, now)),
 }
 
+/**
+ * Writes the chosen ChatGPT login onto an outgoing HTTP request, in place: its access token as the bearer and its
+ * account as `chatgpt-account-id` (the headers the host's own active login would carry). The pool's placement
+ * (`Pool.place`) picks the login, as it does for every provider it signs. A WebSocket's auth is bound at its
+ * handshake, which the pool signs the same way for each exchange (cmd/pool/server.ts, `handshakeCarrier`).
+ */
+const sign = (request: Request, credential: Credential): boolean =>
+  Option.match(chatgptLogin(credential), {
+    onNone: () => false,
+    onSome: (login) => {
+      request.headers.set("authorization", `Bearer ${login.access}`)
+      Option.match(Option.fromUndefinedOr(login.accountID), {
+        onNone: () => {},
+        onSome: (account) => request.headers.set("chatgpt-account-id", account),
+      })
+      return true
+    },
+  })
+
 export const host = {
   provider: ChatGPT.provider,
   layerOf: (integration: string) => ChatGPT.layerOf(PoolId.make(integration)),
   meter,
+  sign,
 } satisfies Side<unknown, never, never, unknown>
