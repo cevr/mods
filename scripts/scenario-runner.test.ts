@@ -4,7 +4,9 @@
 // the scratch home before the server starts, and no kept scenario links one itself.
 // @reads scenarios/kept/*.ts
 import * as BunServices from "@effect/platform-bun/BunServices"
-import { Effect, FileSystem, Layer, Option, Path, Schedule, Stream } from "effect"
+import * as BunSocketServer from "@effect/platform-bun/BunSocketServer"
+import { Effect, FileSystem, Layer, Match, Option, Path, Ref, Schedule, Stream } from "effect"
+import type { Socket } from "effect/socket"
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http"
 import { describe, expect, it } from "effect-bun-test"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
@@ -14,7 +16,7 @@ import { pick } from "../scenarios/runner/scenario.ts"
 import { FAKE_SET, STRAY } from "../scenarios/runner/fake-set.ts"
 import { table } from "./leaks.ts"
 import { KEPT } from "../scenarios/kept/index.ts"
-import { causeChain, linkSkills } from "../scenarios/runner/server.ts"
+import { causeChain, freshSocket, linkSkills } from "../scenarios/runner/server.ts"
 
 /** The fake set's entry. */
 const fixture = Effect.gen(function* () {
@@ -139,6 +141,34 @@ describe("the kept-scenario runner", () => {
       expect(error.message).toContain("Transport error")
       expect(causeChain(error)).toContain("ECONNREFUSED")
     }),
+    hangGuard("local-fixture"),
+  )
+
+  // The scratch server closes a kept socket after ~6 s idle, the bound a scenario's wait ends on; a request sent then on
+  // the kept socket was reset unanswered (go-meters, 1 in 60). So each runner request takes a socket of its own.
+  it.live.layer(Layer.mergeAll(BunServices.layer, FetchHttpClient.layer))("each runner request rides a socket of its own, never a kept one", () =>
+    Effect.gen(function* () {
+      const client = yield* HttpClient.HttpClient
+      // A bare TCP server that answers every request it reads, counting the connections it is given.
+      const connections = yield* Ref.make(0)
+      const server = yield* BunSocketServer.make({ host: "127.0.0.1", port: 0 })
+      const answer = (socket: Socket.Socket) =>
+        Effect.gen(function* () {
+          yield* Ref.update(connections, (count) => count + 1)
+          const reader = yield* socket.reader
+          const writer = yield* socket.writer
+          yield* reader.pull.pipe(Effect.andThen(writer.write("HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}")), Effect.forever)
+        }).pipe(Effect.scoped, Effect.ignore)
+      yield* Effect.forkScoped(server.run(answer))
+      const port = Match.value(server.address).pipe(Match.tag("UnixPathAddress", () => 0), Match.orElse((inet) => inet.port))
+      const url = `http://127.0.0.1:${port}/api/x`
+      const send = (effect: typeof plain) => Effect.flatMap(effect, (response) => response.text)
+      const plain = client.execute(HttpClientRequest.post(url))
+      yield* Effect.all([send(plain), send(plain)], { discard: true })
+      expect(yield* Ref.get(connections)).toBe(1)
+      yield* Effect.all([send(freshSocket(plain)), send(freshSocket(plain))], { discard: true })
+      expect(yield* Ref.get(connections)).toBe(3)
+    }).pipe(Effect.scoped),
     hangGuard("local-fixture"),
   )
 })

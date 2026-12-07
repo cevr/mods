@@ -7,7 +7,7 @@
 import * as BunHttpServer from "@effect/platform-bun/BunHttpServer"
 import { Array as Arr, Boolean as Bool, Clock, Context, Data, Exit, Layer, PubSub, Effect, FileSystem, Match, Option, Path, Ref, Schedule, Schema, Scope, Stream } from "effect"
 import { Base64 } from "effect/encoding"
-import { HttpClient, HttpClientRequest, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http"
+import { FetchHttpClient, HttpClient, HttpClientError, HttpClientRequest, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { chatResponse } from "../../sim/verify-model.ts"
 import { make as fakeGo, SYNTHETIC_KEY, USAGE_PATH, type FakeGoAccount, type FakeGoMode } from "../../tests/fake-go.ts"
@@ -160,21 +160,28 @@ class Stopped extends Data.TaggedError("Stopped")<{ readonly reason: string }> {
 const failed = (step: string) => (cause: unknown) =>
   new ScenarioFailed({ step, reason: Option.getOrElse(Option.map(Option.liftPredicate(cause, (each): each is Stopped => each instanceof Stopped), (stopped) => stopped.reason), () => String(cause)) })
 
-/** One link of a failure's cause chain: its name, its code (`ECONNRESET`) and its message. */
-const linkText = (link: unknown): string =>
-  Option.match(Option.liftPredicate(link, (each): each is { readonly name?: unknown; readonly code?: unknown; readonly message?: unknown } => typeof each === "object" && each !== null), {
-    onNone: () => String(link),
-    onSome: (each) => [each.name, each.code, each.message].filter((part) => part !== undefined && part !== "").map(String).join(" "),
-  })
+/** A link of a failure's cause chain, as far as it says: its name, its code (`ECONNRESET`), its message and its own cause. */
+const Link = Schema.Struct({ name: Schema.optional(Schema.String), code: Schema.optional(Schema.String), message: Schema.optional(Schema.String), cause: Schema.optional(Schema.Unknown) })
+type Link = typeof Link.Type
+const decodeLink = Schema.decodeUnknownOption(Link)
 
-/** Every link of `cause`'s chain under the error itself (its `cause`, that one's `cause`, …), at most five, joined by ` <- `. */
-export const causeChain = (cause: unknown): string => {
-  const next = (link: unknown): Option.Option<unknown> =>
-    Option.flatMap(Option.liftPredicate(link, (each): each is { readonly cause?: unknown } => typeof each === "object" && each !== null && "cause" in each), (each) => Option.fromNullishOr(each.cause))
-  const walk = (link: Option.Option<unknown>, depth: number): ReadonlyArray<string> =>
-    Option.match(Option.liftPredicate(link, () => depth < 5), { onNone: () => [], onSome: (found) => Option.match(found, { onNone: () => [], onSome: (each) => [linkText(each), ...walk(next(each), depth + 1)] }) })
-  return walk(next(cause), 0).join(" <- ")
+/** The links of `error`'s cause chain under the error itself (its `cause`, that one's `cause`, …), at most five, each as its name, code and message, joined by ` <- `. */
+export const causeChain = (error: HttpClientError.HttpClientError): string => {
+  const said = (link: Link) => [link.name, link.code, link.message].flatMap((part) => Option.toArray(Option.fromUndefinedOr(part))).join(" ")
+  const walk = (link: Option.Option<Link>, depth: number): ReadonlyArray<string> =>
+    Option.match(Option.filter(link, () => depth < 5), { onNone: () => [], onSome: (each) => [said(each), ...walk(Option.flatMap(Option.fromUndefinedOr(each.cause), decodeLink), depth + 1)] })
+  return walk(Option.flatMap(Option.fromUndefinedOr(error.cause), decodeLink), 0).join(" <- ")
 }
+
+/**
+ * `effect`'s fetches each on a socket of their own, never a kept one. The server (node:http in Bun) closes a kept
+ * socket once it has idled about 6 s, and a scenario's wait ends on that bound (go-verify's `waitUntil`: its 5 s and
+ * `until`'s last 1 s): a request sent in the same instant went out on the socket the server had just closed and was
+ * reset before any answer (go-meters, fork a315cb00, 2026-12-07: ECONNRESET 0 ms after sending, 6002 ms after the last
+ * answer). A prompt sent there may or may not have reached the server, so it can be neither trusted nor sent again; a
+ * new loopback connection per request costs well under a millisecond and leaves no socket to go stale.
+ */
+export const freshSocket = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.provideService(effect, FetchHttpClient.RequestInit, { keepalive: false })
 
 /** An entry's plugin name: the last folder of its path. */
 export const entryName = (entry: Entry): string => Option.getOrElse(Arr.last(packageOf(entry).split("/")), () => "")
@@ -601,18 +608,18 @@ export const startServer = Effect.fn("scenarios.startServer")(function* (built: 
    * how long after the server's last answer it was sent and how long it took to fail, and the loopback sockets of this
    * client and the live server on the port at that moment (lsof: which pairs are open, which the server has closed).
    */
-  const transportNote = (error: { readonly message: string; readonly cause?: unknown }, sent: number) =>
+  const transportNote = (error: HttpClientError.HttpClientError, sent: number) =>
     Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis
       const last = yield* Ref.get(answered)
-      const pid = Option.getOrElse(Option.map(yield* Ref.get(live), (each) => String(each.pid)), () => "")
-      const sockets = yield* exec("lsof", "/usr/sbin/lsof", ["-nP", "-a", "-p", [String(process.pid), pid].filter((each) => each !== "").join(","), `-iTCP@127.0.0.1:${port}`], { cwd: places.root, env: {} }).pipe(
-        Effect.map((out) => out.trim().split("\n").slice(1).map((line) => line.split(/\s+/u).filter((_, index) => [0, 1, 8, 9].includes(index)).join(" ")).join("; ")),
+      const pids = [process.pid, ...Option.toArray(Option.map(yield* Ref.get(live), (each) => each.pid))]
+      const sockets = yield* exec("lsof", "/usr/sbin/lsof", ["-nP", "-a", "-p", pids.join(","), `-iTCP@127.0.0.1:${port}`], { cwd: places.root, env: {} }).pipe(
+        Effect.map((out) => out.trim().split("\n").slice(1).map((line) => line.replace(/\s+/gu, " ")).join("; ")),
         Effect.orElseSucceed(() => "none listed"),
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
       )
       const idle = Bool.match(last === 0, { onTrue: () => "no answer before it", onFalse: () => `${sent - last} ms after the server's last answer` })
-      return `${error.message}; cause: ${causeChain(error) || "none given"}; sent ${idle}, failed ${now - sent} ms after it was sent (client pid ${process.pid}, server pid ${pid || "none"}); sockets on :${port}: ${sockets}`
+      return `${error.message}; cause: ${causeChain(error)}; sent ${idle}, failed ${now - sent} ms after it was sent (pids: client, then server: ${pids.join(", ")}); sockets on :${port}: ${sockets}`
     })
 
   const request = (method: "GET" | "POST", route: string, body: Option.Option<Schema.Json>, directory: string = places.project) =>
@@ -622,7 +629,7 @@ export const startServer = Effect.fn("scenarios.startServer")(function* (built: 
       )
       const ask = Option.match(body, { onNone: () => base, onSome: (json) => HttpClientRequest.bodyText(base, encodeJson(json), "application/json") })
       const sent = yield* Clock.currentTimeMillis
-      const response = yield* client.execute(ask).pipe(Effect.timeout("20 seconds"), Effect.catchTag("HttpClientError", (error) => Effect.flatMap(transportNote(error, sent), (note) => Effect.fail(new Stopped({ reason: note })))))
+      const response = yield* freshSocket(client.execute(ask)).pipe(Effect.timeout("20 seconds"), Effect.catchTag("HttpClientError", (error) => Effect.flatMap(transportNote(error, sent), (note) => Effect.fail(new Stopped({ reason: note })))))
       const text = yield* response.text
       yield* Ref.set(answered, yield* Clock.currentTimeMillis)
       if (response.status >= 300) return yield* new Stopped({ reason: `${route.split("?")[0]} HTTP ${response.status} ${text.slice(0, 300)}` })
