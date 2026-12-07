@@ -225,6 +225,13 @@ export class Worth extends Context.Service<
     readonly learned: (provider: ProviderId, window: WindowKey) => Effect.Effect<Learned, UsageStoreUnavailable>
     /** One account's window at `now`: the estimate, or a hold that names its way out. Never unpaced, and never empty for want of a reading. */
     readonly standing: (key: UsageKey, now: number) => Effect.Effect<Standing, UsageStoreUnavailable>
+    /** Every listed account's standings across `windows` at `now`, learning each distinct window once and reading spends once. */
+    readonly standings: (
+      provider: ProviderId,
+      accounts: ReadonlyArray<AccountId>,
+      windows: ReadonlyArray<WindowKey>,
+      now: number,
+    ) => Effect.Effect<Readonly<Record<string, ReadonlyArray<{ readonly window: WindowKey; readonly standing: Standing }>>>, UsageStoreUnavailable>
     /**
      * How many starts the account's window admits at `now`: `widthOf` of where
      * it stands, under the pace line `line` (the points it may have used by

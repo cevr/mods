@@ -463,14 +463,15 @@ export const layer = (config: Config) =>
               }
             }
             const events = yield* decider.decide(current, command, yield* Clock.currentTimeMillis)
-            return [{ events, shared }, fold(decider, events, current)] as const
+            const firstRead = events.some((event) => event._tag === "ReadingTaken" && Option.isNone(Option.fromUndefinedOr(current.readings[event.credentialID])))
+            return [{ events, shared, firstRead }, fold(decider, events, current)] as const
           }),
         ).pipe(
           Effect.tap(({ events, shared }) => Option.match(shared, {
             onNone: () => events.length === 0 ? Effect.void : ledger.record(id, events),
             onSome: (unread) => ledger.record(id, events, unread),
           })),
-          Effect.tap(({ events }) => Effect.when(changed, Effect.succeed(events.some(flipsHold)))),
+          Effect.tap(({ events, firstRead }) => Effect.when(changed, Effect.succeed(firstRead || events.some(flipsHold)))),
           Effect.map(({ events }) => events),
         )
         if (changesHolds) return ledger.withHolds(applyCommand)
@@ -511,9 +512,11 @@ export const layer = (config: Config) =>
         logins.list(id, force).pipe(Effect.flatMap((credentials) => Effect.gen(function* () {
           const previous = yield* SynchronizedRef.get(pool)
           yield* apply(pool, id, ListLogins.make({ credentials }))
-          if (!inventoried.has(id) || previous.credentials.length !== credentials.length || previous.credentials.some((known) => !credentials.includes(known))) {
+          const firstInventory = !inventoried.has(id)
+          if (firstInventory || previous.credentials.length !== credentials.length || previous.credentials.some((known) => !credentials.includes(known))) {
             yield* apply(pool, id, PruneLedger.make({ listed: credentials }))
             inventoried.add(id)
+            if (firstInventory) yield* changed
           }
         })))
 
@@ -811,10 +814,10 @@ export const layer = (config: Config) =>
       /** What this host sends its peers of its line records: its own claims, with their observations, and its own reservations. */
       const ownPlanRecords = Effect.map(resetsStore.read, (state): PlanRecords => FleetPlans.recordsOf(state))
 
-      const lineRecords = (now: number) =>
+      const lineRecords = (now: number, liveFleet: Option.Option<FleetModel.FleetState> = Option.none()) =>
         Effect.gen(function* () {
           const own = yield* resetsStore.read
-          const fleet = yield* fleetStore.read
+          const fleet = yield* Option.match(liveFleet, { onNone: () => fleetStore.read, onSome: Effect.succeed })
           const known = peers.names.map((name): FleetPlans.PeerPlans => {
             const peer = Option.fromUndefinedOr(fleet.peers[name])
             return {
@@ -1089,14 +1092,12 @@ export const layer = (config: Config) =>
       const standings = Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis
         const ofProvider = (kept: SpendStore["Service"], rated: Worth["Service"], provider: ProviderId, windows: ReadonlyArray<WindowKey>) =>
-          Effect.flatMap(kept.since(provider, now - USAGE_RETAIN_MS), (found) =>
-            Effect.forEach(Arr.sort(Arr.dedupe(found.map((spend) => spend.account)), Order.String), (account) =>
-              Effect.map(
-                Effect.forEach(windows, (window) => Effect.map(rated.standing({ provider, account, window }, now), (standing) => ({ window, standing }))),
-                (each): AccountStanding => ({ provider, account, windows: each }),
-              ),
-            ),
-          )
+          Effect.flatMap(kept.since(provider, now - USAGE_RETAIN_MS), (found) => {
+            const accounts = Arr.sort(Arr.dedupe(found.map((spend) => spend.account)), Order.String)
+            return Effect.map(rated.standings(provider, accounts, windows, now), (byAccount) =>
+              accounts.map((account): AccountStanding => ({ provider, account, windows: Option.getOrElse(Option.fromUndefinedOr(byAccount[account]), () => []) })),
+            )
+          })
         return yield* Effect.forEach(Option.toArray(Option.all({ kept: spends, rated: worth })), ({ kept, rated }) =>
           Effect.map(Effect.forEach(PROVIDERS, (provider) => ofProvider(kept, rated, provider.id, provider.windows)), (each) => each.flat()),
         )
@@ -1275,10 +1276,12 @@ export const layer = (config: Config) =>
       })
 
       /** Each account's spend-evenly line moved by the resets it claimed and observed (resets.ts `pacePlans`), for a pool whose resets are worked. */
-      const plansOf = Effect.fn("Pool.plansOf")(function* (id: string, accounts: ReadonlyArray<AccountStatus>, now: number) {
+      const plansOf = Effect.fn("Pool.plansOf")(function* (
+        id: string, accounts: ReadonlyArray<AccountStatus>, now: number, liveFleet: Option.Option<FleetModel.FleetState> = Option.none(),
+      ) {
         const provider = resetProvider(id)
         if (Option.isNone(provider)) return {}
-        const { own, peers: known } = yield* lineRecords(now)
+        const { own, peers: known } = yield* lineRecords(now, liveFleet)
         return FleetPlans.fleetPlans(provider.value, accounts, FleetPlans.recordsOf(own), known, now, config.autoClaims !== false, own.resets).plans
       })
 
@@ -1760,23 +1763,37 @@ export const layer = (config: Config) =>
         )
       }
 
+      interface StandingsEntry {
+        readonly standings?: Standings
+      }
+      /** Precomputed per-pool snapshot shared across every model in one `available` call so stores are scanned once per pool. */
+      interface PoolSnapshot {
+        readonly plans: Readonly<Record<string, PacePlan>>
+        readonly history: Effect.Effect<ReadonlyArray<{ readonly model: string; readonly at: number; readonly cost: number }>>
+        readonly standingsOf: (accounts: ReadonlyArray<AccountStatus>, scopes: ReadonlyArray<string>, now: number) => Effect.Effect<StandingsEntry>
+      }
+
       const liftPace = Effect.fn("Pool.liftPace")(function* (
         providerID: string, model: string | undefined, dispatch: boolean | undefined, policy: DispatchPolicy, push: PushModel.Push,
         answer: Pace, work: "new-work" | "existing-request", authority: Option.Option<FleetModel.FleetState>, evidence: Evidence = "read",
+        shared?: PoolSnapshot,
       ) {
         const reason = `the push "${push.goal}" lifts the spend-evenly hold until ${formatNotificationTime(push.endsAt)} (${answer.reason})`
         if (dispatch !== true && Option.isNone(Option.fromUndefinedOr(model))) return { ok: true, measured: true, reason } satisfies Pace
-        const lifted = yield* paceOf(providerID, model, true, { ...policy, liftEvenLine: true }, work, authority, evidence)
+        const lifted = yield* paceOf(providerID, model, true, { ...policy, liftEvenLine: true }, work, authority, evidence, shared)
         if (!lifted.ok) return lifted
         return { ...lifted, reason } satisfies Pace
       })
 
-      const forecast = Effect.fn("Pool.launchForecast")(function* (providerID: string, model: Option.Option<string>, now: number) {
-        const baseline = () => LaunchCost.estimate([], model, now, fleetConfig.startCost)
-        const id = Option.fromUndefinedOr(measuredBy(config, providerID))
+      type CostHistory = ReadonlyArray<{ readonly model: string; readonly at: number; readonly cost: number }>
+      const EMPTY_HISTORY: CostHistory = []
+
+      const forecastHistory = Effect.fnUntraced(function* (
+        id: PoolId, now: number, liveFleet: Option.Option<FleetModel.FleetState> = Option.none(),
+      ): Effect.fn.Return<CostHistory> {
         const measured = Option.fromUndefinedOr(limits)
-        if (Option.isNone(measured) || Option.isNone(id)) return baseline()
-        const fleet = yield* fleetStore.read
+        if (Option.isNone(measured)) return EMPTY_HISTORY
+        const fleet = yield* Option.match(liveFleet, { onNone: () => fleetStore.read, onSome: Effect.succeed })
         const completions: Readonly<Record<string, typeof FleetModel.Completion.Type>> = Option.getOrElse(Option.fromUndefinedOr(fleet.completions), () => ({}))
         const jobs = fleet.starts.flatMap((start) => Option.toArray(Option.all({
           sessionID: Option.fromUndefinedOr(start.sessionID), model: Option.fromUndefinedOr(start.model),
@@ -1784,8 +1801,23 @@ export const layer = (config: Config) =>
           Option.filter((completion) => completion.at > now - LaunchCost.DAY && completion.at <= now),
           Option.map((completion) => ({ ...job, ...completion })),
         )))))
-        const costs = yield* measured.value.workCosts(id.value, jobs)
-        const history = jobs.flatMap((job) => Option.toArray(Option.map(Option.fromUndefinedOr(costs[job.sessionID]), (cost) => ({ model: job.model, at: job.at, cost }))))
+        if (jobs.length === 0) return EMPTY_HISTORY
+        const costs = yield* measured.value.workCosts(id, jobs)
+        return jobs.flatMap((job) => Option.toArray(Option.map(Option.fromUndefinedOr(costs[job.sessionID]), (cost) => ({ model: job.model, at: job.at, cost }))))
+      })
+
+      const forecast = Effect.fn("Pool.launchForecast")(function* (
+        providerID: string, model: Option.Option<string>, now: number,
+        liveFleet: Option.Option<FleetModel.FleetState> = Option.none(),
+        precomputed?: Effect.Effect<ReadonlyArray<{ readonly model: string; readonly at: number; readonly cost: number }>>,
+      ) {
+        const baseline = () => LaunchCost.estimate([], model, now, fleetConfig.startCost)
+        const id = Option.fromUndefinedOr(measuredBy(config, providerID))
+        if (Option.isNone(id)) return baseline()
+        const history = yield* Option.match(Option.fromUndefinedOr(precomputed), {
+          onNone: () => forecastHistory(id.value, now, liveFleet),
+          onSome: (read) => read,
+        })
         return LaunchCost.estimate(history, model, now, fleetConfig.startCost)
       })
 
@@ -1818,10 +1850,11 @@ export const layer = (config: Config) =>
         readonly work: "new-work" | "existing-request"
         readonly authority: Option.Option<FleetModel.FleetState>
         readonly evidence?: Evidence
+        readonly shared?: PoolSnapshot
       }
       const paceAsked = Effect.fnUntraced(function* (question: PaceQuestion) {
-        const { providerID, model, sessionID, dispatch, policy, work, authority, evidence } = question
-        const paced = yield* paceOf(providerID, model, dispatch, policy, work, authority, evidence)
+        const { providerID, model, sessionID, dispatch, policy, work, authority, evidence, shared } = question
+        const paced = yield* paceOf(providerID, model, dispatch, policy, work, authority, evidence, shared)
         const id = Option.fromUndefinedOr(measuredBy(config, providerID))
         const session = Option.fromUndefinedOr(sessionID)
         // A title or other auxiliary request waits for ordinary room; it does not ask for another reset.
@@ -1851,7 +1884,7 @@ export const layer = (config: Config) =>
         // The spend-evenly target alone does not hold a start a push covers: the accounts have quota, and the push spends
         // them to 100% and claims its resets. Once its approved resets are spent, the pace holds again from the last claim's line.
         const approved = Option.filter(push, (activePush) => activePush.allowance.max === 0 || used < activePush.allowance.max)
-        if (answer.soft === true && Option.isSome(approved)) return noWait(yield* liftPace(providerID, model, dispatch, policy, approved.value, answer, work, authority, evidence))
+        if (answer.soft === true && Option.isSome(approved)) return noWait(yield* liftPace(providerID, model, dispatch, policy, approved.value, answer, work, authority, evidence, question.shared))
         // A start held by a measured pace waits: the resets are reviewed for it, without holding up the answer.
         if (Option.isNone(resetting)) return noWait(answer)
         const hard = answer.soft !== true
@@ -1883,8 +1916,9 @@ export const layer = (config: Config) =>
         work: "new-work" | "existing-request" = "new-work",
         authority: Option.Option<FleetModel.FleetState> = Option.none(),
         evidence: Evidence = "read",
+        shared?: PoolSnapshot,
       ) {
-        const question = { providerID, model, sessionID, dispatch, policy, work, authority, evidence }
+        const question = { providerID, model, sessionID, dispatch, policy, work, authority, evidence, shared }
         return (yield* paceAnswered(yield* paceAsked(question), question)).answer
       })
 
@@ -1980,13 +2014,13 @@ export const layer = (config: Config) =>
         work: "new-work" | "existing-request" = "new-work",
         liveFleet: Option.Option<FleetModel.FleetState> = Option.none(),
         evidence: Evidence = "read",
+        shared?: PoolSnapshot,
       ) {
         const paced = poolOf(measuredBy(config, providerID))
         if (paced === undefined) return UNPOOLED
         const authority = yield* Effect.result(ledger.withHolds(currentHolds(paced)))
         if (authority._tag === "Failure") return storeHeld(authority.failure.retryAt, yield* Clock.currentTimeMillis)
-        const storedFleet = yield* fleetStore.read
-        const fleet = Option.getOrElse(liveFleet, () => storedFleet)
+        const fleet = yield* Option.match(liveFleet, { onNone: () => fleetStore.read, onSome: Effect.succeed })
         // Asked on the evidence held (`available`): no login list, peer reading, auth plugin's reading or usage read is taken.
         if (evidence === "read") {
           yield* refresh(paced, false)
@@ -2010,12 +2044,16 @@ export const layer = (config: Config) =>
         }
         const now = yield* Clock.currentTimeMillis
         const accounts = status(yield* SynchronizedRef.get(paced.pool), now, rules)
-        const plans = yield* plansOf(paced.id, accounts, now)
+        const plans = yield* Option.match(Option.fromUndefinedOr(shared), {
+          onNone: () => plansOf(paced.id, accounts, now, Option.some(fleet)),
+          onSome: (snap) => Effect.succeed(snap.plans),
+        })
         // Every start in the fleet on a provider this pool paces counts, whichever host admitted it.
         const pending = FleetModel.inflight(fleet, now, fleetConfig.settleMs)
           .filter((start) => work === "new-work" && measuredBy(config, start.providerID) === paced.id)
+        const sharedHistory = Option.getOrUndefined(Option.map(Option.fromUndefinedOr(shared), (snap) => snap.history))
         const quote = yield* Effect.suspend(() => {
-          if (work === "new-work") return forecast(providerID, Option.fromUndefinedOr(model), now)
+          if (work === "new-work") return forecast(providerID, Option.fromUndefinedOr(model), now, Option.some(fleet), sharedHistory)
           return Effect.succeed(LaunchCost.estimate([], Option.none(), now, fleetConfig.startCost))
         })
         // A start keeps the price its launcher froze. One its launcher does not pace has none: it counts at this host's own
@@ -2028,7 +2066,8 @@ export const layer = (config: Config) =>
             const key = `${start.providerID}/${Option.getOrElse(Option.fromUndefinedOr(start.model), () => "")}`
             const known = Option.fromUndefinedOr(estimates.get(key))
             if (Option.isSome(known)) return Effect.succeed(known.value)
-            return forecast(start.providerID, Option.fromUndefinedOr(start.model), now).pipe(Effect.map((estimate) => {
+            const precomputed = Option.getOrUndefined(Option.filter(Option.fromUndefinedOr(sharedHistory), () => measuredBy(config, start.providerID) === paced.id))
+            return forecast(start.providerID, Option.fromUndefinedOr(start.model), now, Option.some(fleet), precomputed).pipe(Effect.map((estimate) => {
               estimates.set(key, estimate.cost)
               return estimate.cost
             }))
@@ -2044,22 +2083,28 @@ export const layer = (config: Config) =>
         // Where no account has a fresh reading, where each stands by the kept usage and tokens (Worth): the pace holds with
         // each one's way out rather than send unpaced. Asked then alone; none without Worth, or when its stores cannot be read.
         const scopes = requiredScopes(accounts, model)
-        const standings = yield* Effect.forEach(
-          Option.toArray(Option.all({
-            rated: Option.filter(worth, () => noFreshEvidence(accounts, now, scopes)),
-            provider: Arr.findFirst(PROVIDERS, (provider) => provider.integrations.includes(paced.id)),
-          })),
-          ({ rated, provider }) =>
-            Effect.forEach(accounts.filter((account) => account.credentialID !== ""), (account) =>
-              Effect.map(
-                Effect.forEach(provider.windows.filter((window) => !window.includes(":") || scopes.includes(window)), (window) =>
-                  Effect.map(rated.standing({ provider: provider.id, account: AccountId.make(account.credentialID), window }, now), (standing) => ({ window, standing }))),
-                (windows) => [account.credentialID, windows] as const,
-              )),
-        ).pipe(
-          Effect.map((all) => Option.match(Arr.head(all), { onNone: () => ({}), onSome: (each) => ({ standings: Object.fromEntries(each) }) })),
-          Effect.orElseSucceed(() => ({})),
-        )
+        const computeStandings = () =>
+          Option.match(
+            Option.all({
+              rated: Option.filter(worth, () => noFreshEvidence(accounts, now, scopes)),
+              provider: Arr.findFirst(PROVIDERS, (provider) => provider.integrations.includes(paced.id)),
+            }),
+            {
+              onNone: () => Effect.succeed({}),
+              onSome: ({ rated, provider }) => {
+                const accountIDs = accounts.flatMap((account) => Option.toArray(Option.map(Option.liftPredicate(account.credentialID, (id) => id !== ""), AccountId.make)))
+                const activeWindows = provider.windows.filter((window) => !window.includes(":") || scopes.includes(window))
+                return rated.standings(provider.id, accountIDs, activeWindows, now).pipe(
+                  Effect.map((byAccount) => ({ standings: byAccount })),
+                  Effect.orElseSucceed(() => ({})),
+                )
+              },
+            },
+          )
+        const standings = yield* Option.match(Option.fromUndefinedOr(shared), {
+          onNone: computeStandings,
+          onSome: (snap) => snap.standingsOf(accounts, scopes, now),
+        })
         if (dispatch === true && Option.isNone(Option.fromUndefinedOr(model))) return dispatchPace(accounts, now, plans, fleetConfig.startCost, model, { ...policy, inflight, renew, ...standings })
         const answer = poolPace(accounts, now, inflight, model, plans, { ...policy, renew, ...standings })
         if (work === "new-work") return { ...answer, forecast: quote }
@@ -2099,7 +2144,13 @@ export const layer = (config: Config) =>
        * pace on the fleet as stored (no peer is asked), on the evidence the pool holds (nothing read, nothing recorded).
        * Unknown where the start would list the logins or read a login's meter first: the verdict waits on that.
        */
-      const launchQuote = Effect.fnUntraced(function* (where: Pooled, providerID: string, model: Option.Option<string>, names: ReadonlyArray<string>, sessionID: string) {
+      /** Per-pool time bound inside `available`: one slow or dead pool degrades to unread instead of dropping every other provider. */
+      const POOL_AVAILABLE_BOUND = "750 millis"
+
+      const launchQuote = Effect.fnUntraced(function* (
+        where: Pooled, providerID: string, model: Option.Option<string>, names: ReadonlyArray<string>, sessionID: string,
+        liveFleet: Option.Option<FleetModel.FleetState>, shared: PoolSnapshot,
+      ) {
         const now = yield* Clock.currentTimeMillis
         if (!inventoried.has(where.id)) return Available.Verdict.cases.Unknown.make({ why: "its logins are not listed yet: a start lists them first" })
         const asked = Option.getOrUndefined(model)
@@ -2109,7 +2160,7 @@ export const layer = (config: Config) =>
         const paced = yield* Option.match(LaunchQueue.turnAt(queue, now), {
           onSome: (turn) => Effect.succeed<Pace>(turnHeld(turn, now)),
           onNone: () => Effect.map(
-            quotePace(providerID, asked, sessionID, Option.getOrUndefined(Option.as(model, true)), {}, "new-work", Option.none(), "held"),
+            quotePace(providerID, asked, sessionID, Option.getOrUndefined(Option.as(model, true)), {}, "new-work", liveFleet, "held", shared),
             (answer) => LaunchQueue.settle(queue, answer, now)[0],
           ),
         })
@@ -2125,51 +2176,102 @@ export const layer = (config: Config) =>
        * Each pool's room and what a start of each model would get now (`launchQuote`), in counts and shares. The models
        * are those `asked` names and those the fleet started on it lately; with none, the provider's without a model.
        * Providers in `skip` (no pool login here: the host's own answer) are left out. `sessionID` is the asker's, as a
-       * start from it names its parent (a push's scope is its tree).
+       * start from it names its parent (a push's scope is its tree). Pools run concurrently and each is isolated by its
+       * own time and error bound so one slow or dead provider never loses the others.
        */
       const available = Effect.fn("Pool.available")(function* (
         asked: ReadonlyArray<{ readonly providerID: string; readonly model?: string }>, skip: ReadonlySet<string>, sessionID: string,
       ) {
         const now = yield* Clock.currentTimeMillis
-        const fleet = yield* fleetStore.read
+        const fleet = yield* fleetStore.read.pipe(
+          Effect.timeoutOption("350 millis"),
+          Effect.map(Option.getOrElse((): FleetModel.FleetState => ({ starts: [], peers: {} }))),
+          Effect.catchCause(() => Effect.succeed<FleetModel.FleetState>({ starts: [], peers: {} })),
+        )
         const busy = FleetModel.running(fleet, busyNow(now), now).busy
         const providers = Arr.dedupe([...Object.keys(config.providers), ...Object.keys(Option.getOrElse(Option.fromUndefinedOr(config.paced), () => ({})))]).filter((id) => !skip.has(id))
         const ownerOf = (id: string) => Option.fromUndefinedOr(measuredBy(config, id))
-        return yield* Effect.forEach(every.filter((where) => providers.some((id) => Option.contains(ownerOf(id), where.id))), (where) => Effect.gen(function* () {
-          const mine = providers.filter((id) => Option.contains(ownerOf(id), where.id))
-          const accounts = status(yield* SynchronizedRef.get(where.pool), now, rules)
-          const names = yield* Effect.forEach(accounts, (account) => Effect.map(logins.label(where.id, account.credentialID), (label) => [account.credentialID, label]))
-          const started = fleet.starts.flatMap((start) => Option.toArray(Option.map(Option.fromUndefinedOr(start.model), (model) => ({ providerID: start.providerID, model }))))
-          const keys = Arr.dedupe([...asked, ...started].flatMap((each) =>
-            Option.toArray(Option.liftPredicate(`${each.providerID}/${Option.getOrElse(Option.fromUndefinedOr(each.model), () => "*")}`, () => mine.includes(each.providerID)))))
-          const models = Arr.match(keys, { onEmpty: () => mine.slice(0, 1).map((providerID) => `${providerID}/*`), onNonEmpty: (some) => some })
-          const verdicts = yield* Effect.forEach(models, (name) => {
-            const at = name.indexOf("/")
-            const model = Option.liftPredicate(name.slice(at + 1), (id) => id !== "*")
-            return Effect.map(launchQuote(where, name.slice(0, at), model, names.flat(), sessionID), (verdict) => ({ name, verdict }))
-          })
-          const read = accounts.flatMap((account) => Option.toArray(Option.fromUndefinedOr(account.reading)))
-          const windows = Arr.dedupe(read.flatMap((reading) => reading.windows.map((window) => window.name))).map((name) => {
-            const each = read.flatMap((reading) => reading.windows.filter((window) => window.name === name))
-            return { name, left: Option.getOrElse(meanOf(each.map((window) => 1 - window.utilization)), () => 0), read: each.length }
-          })
-          const plans = yield* plansOf(where.id, accounts, now)
-          const gaps = accounts.flatMap((account) => Option.toArray(Option.flatMap(
-            Option.flatMap(Option.fromUndefinedOr(account.reading), (reading) => Option.fromUndefinedOr(reading.windows.find((window) => window.name === "7d"))),
-            (week) => Option.map(Option.fromUndefinedOr(week.resetAt), (resetAt) => week.utilization - lineOf(resetAt, now, plans[account.credentialID])),
-          )))
-          const usable = accounts.filter((account) => !needsSignIn(account) && !Option.exists(Option.fromUndefinedOr(account.hold), (hold) => hold.kind === "record-unreadable" || hold.until > now))
-          return {
-            pool: mine.join(", "),
-            logins: accounts.length,
-            usable: usable.length,
-            windows,
-            readAt: Arr.match(read, { onEmpty: () => Option.none<number>(), onNonEmpty: (some) => Option.some(Math.min(...some.map((reading) => reading.at))) }),
-            running: busy.filter((providerID) => mine.includes(providerID)).length,
-            weekly: meanOf(gaps),
-            models: verdicts,
-          } satisfies Available.PoolAvailable
-        }))
+        const targetPools = every.filter((where) => providers.some((id) => Option.contains(ownerOf(id), where.id)))
+        return yield* Effect.forEach(
+          targetPools,
+          (where) => {
+            const mine = providers.filter((id) => Option.contains(ownerOf(id), where.id))
+            const poolLabel = mine.join(", ")
+            return Effect.gen(function* () {
+              const accounts = status(yield* SynchronizedRef.get(where.pool), now, rules)
+              const names = yield* Effect.forEach(accounts, (account) => Effect.map(logins.label(where.id, account.credentialID), (label) => [account.credentialID, label]))
+              const started = fleet.starts.flatMap((start) => Option.toArray(Option.map(Option.fromUndefinedOr(start.model), (model) => ({ providerID: start.providerID, model }))))
+              const keys = Arr.dedupe([...asked, ...started].flatMap((each) =>
+                Option.toArray(Option.liftPredicate(`${each.providerID}/${Option.getOrElse(Option.fromUndefinedOr(each.model), () => "*")}`, () => mine.includes(each.providerID)))))
+              const models = Arr.match(keys, { onEmpty: () => mine.slice(0, 1).map((providerID) => `${providerID}/*`), onNonEmpty: (some) => some })
+              const plans = yield* plansOf(where.id, accounts, now, Option.some(fleet))
+              // Lazy once-per-pool completed-job cost history and per-scope standings, shared across all models of this pool.
+              const cachedHistory = yield* Ref.make(Option.none<ReadonlyArray<{ readonly model: string; readonly at: number; readonly cost: number }>>())
+              const history = Effect.flatMap(Ref.get(cachedHistory), Option.match({
+                onSome: Effect.succeed,
+                onNone: () => forecastHistory(where.id, now, Option.some(fleet)).pipe(Effect.tap((rows) => Ref.set(cachedHistory, Option.some(rows)))),
+              }))
+              const EMPTY_STANDINGS: StandingsEntry = {}
+              const cachedStandings = new Map<string, StandingsEntry>()
+              const standingsOf = (poolAccounts: ReadonlyArray<AccountStatus>, scopes: ReadonlyArray<string>, at: number) =>
+                Effect.gen(function* () {
+                  const scopeKey = scopes.join(",")
+                  const prior = Option.fromUndefinedOr(cachedStandings.get(scopeKey))
+                  if (Option.isSome(prior)) return prior.value
+                  const computed = yield* Option.match(
+                    Option.all({
+                      rated: Option.filter(worth, () => noFreshEvidence(poolAccounts, at, scopes)),
+                      provider: Arr.findFirst(PROVIDERS, (provider) => provider.integrations.includes(where.id)),
+                    }),
+                    {
+                      onNone: () => Effect.succeed(EMPTY_STANDINGS),
+                      onSome: ({ rated, provider }) => {
+                        const accountIDs = poolAccounts.flatMap((account) => Option.toArray(Option.map(Option.liftPredicate(account.credentialID, (id) => id !== ""), AccountId.make)))
+                        const activeWindows = provider.windows.filter((window) => !window.includes(":") || scopes.includes(window))
+                        return rated.standings(provider.id, accountIDs, activeWindows, at).pipe(
+                          Effect.map((byAccount): StandingsEntry => ({ standings: byAccount })),
+                          Effect.orElseSucceed(() => EMPTY_STANDINGS),
+                        )
+                      },
+                    },
+                  )
+                  cachedStandings.set(scopeKey, computed)
+                  return computed
+                })
+              const shared: PoolSnapshot = { plans, history, standingsOf }
+              const verdicts = yield* Effect.forEach(models, (name) => {
+                const at = name.indexOf("/")
+                const model = Option.liftPredicate(name.slice(at + 1), (id) => id !== "*")
+                return Effect.map(launchQuote(where, name.slice(0, at), model, names.flat(), sessionID, Option.some(fleet), shared), (verdict) => ({ name, verdict }))
+              })
+              const read = accounts.flatMap((account) => Option.toArray(Option.fromUndefinedOr(account.reading)))
+              const windows = Arr.dedupe(read.flatMap((reading) => reading.windows.map((window) => window.name))).map((name) => {
+                const each = read.flatMap((reading) => reading.windows.filter((window) => window.name === name))
+                return { name, left: Option.getOrElse(meanOf(each.map((window) => 1 - window.utilization)), () => 0), read: each.length }
+              })
+              const gaps = accounts.flatMap((account) => Option.toArray(Option.flatMap(
+                Option.flatMap(Option.fromUndefinedOr(account.reading), (reading) => Option.fromUndefinedOr(reading.windows.find((window) => window.name === "7d"))),
+                (week) => Option.map(Option.fromUndefinedOr(week.resetAt), (resetAt) => week.utilization - lineOf(resetAt, now, plans[account.credentialID])),
+              )))
+              const usable = accounts.filter((account) => !needsSignIn(account) && !Option.exists(Option.fromUndefinedOr(account.hold), (hold) => hold.kind === "record-unreadable" || hold.until > now))
+              return {
+                pool: poolLabel,
+                logins: accounts.length,
+                usable: usable.length,
+                windows,
+                readAt: Arr.match(read, { onEmpty: () => Option.none<number>(), onNonEmpty: (some) => Option.some(Math.min(...some.map((reading) => reading.at))) }),
+                running: busy.filter((providerID) => mine.includes(providerID)).length,
+                weekly: meanOf(gaps),
+                models: verdicts,
+              } satisfies Available.PoolAvailable
+            }).pipe(
+              Effect.timeoutOption(POOL_AVAILABLE_BOUND),
+              Effect.map(Option.getOrElse(() => Available.unreadPool(poolLabel, "no answer within 750 ms"))),
+              Effect.catchCause(() => Effect.succeed(Available.unreadPool(poolLabel, "the pool could not be read"))),
+            )
+          },
+          { concurrency: 8 },
+        )
       })
 
       const reserveLaunch = Effect.fn("Pool.reserveLaunch")(function* (input: LaunchRequest) {

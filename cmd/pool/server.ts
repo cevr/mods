@@ -1679,23 +1679,61 @@ export const make = <R = never,>(
       )
 
       // What a start on each provider and model would get now (available.ts): built at most once a minute, and again
-      // when the pool changed or a hold in it ended; a pool that gives no answer within a second is said so.
+      // when the pool changed or a hold in it ended; pools and host sides run concurrently, each bounded so one slow
+      // or dead source degrades to unread while every other provider is still answered within the 1 s budget.
       let availableCache = Option.none<Available.Cached>()
+      const configuredPoolNames = (skip: ReadonlySet<string>) => {
+        const byPool = new Map<string, Array<string>>()
+        for (const [providerID, poolID] of [...Object.entries(options.providers), ...Object.entries(options.paced)]) {
+          if (skip.has(providerID)) continue
+          const list = Option.getOrElse(Option.fromUndefinedOr(byPool.get(poolID)), (): Array<string> => [])
+          if (!list.includes(providerID)) list.push(providerID)
+          byPool.set(poolID, list)
+        }
+        return [...byPool.values()].map((list) => list.join(", "))
+      }
       const availableText = (input: Available.AvailableToolInput, sessionID: string) => Effect.gen(function* () {
         const named = [...Option.getOrElse(Option.fromUndefinedOr(input.models), () => [])].toSorted()
         const key = [sessionID, ...named].join(" ")
-        const changes = yield* withPool((pool) => pool.changes)
         const now = yield* Clock.currentTimeMillis
-        const kept = Option.filter(availableCache, (cached) => Available.stillFresh(cached, key, now, changes))
+        const changes = yield* withPool((pool) => pool.changes).pipe(
+          Effect.timeoutOption("250 millis"),
+          Effect.catchCause(() => Effect.succeedNone),
+        )
+        const kept = Option.flatMap(changes, (count) => Option.filter(availableCache, (cached) => Available.stillFresh(cached, key, now, count)))
         if (Option.isSome(kept)) return Available.availableText(kept.value.built, now)
-        const untracked = yield* untrackedRoutes.pipe(Effect.orElseSucceed(() => ({})))
+        const untracked = yield* untrackedRoutes.pipe(
+          Effect.timeoutOption("250 millis"),
+          Effect.map(Option.getOrElse((): Record<string, Record<string, typeof noLogin.tracking>> => ({}))),
+          Effect.catchCause(() => Effect.succeed<Record<string, Record<string, typeof noLogin.tracking>>>({})),
+        )
         const unpaced = Object.values(untracked).flatMap((routes) => Object.keys(routes))
+        const skip = new Set(unpaced)
         const asked = [...named, ...recentModels].flatMap((name) => Option.toArray(Available.parseModel(name)))
-        const pools = yield* withPool((pool) => pool.available(asked, new Set(unpaced), sessionID))
-        const more = yield* Effect.forEach([...started.values()], (side) =>
-          Option.getOrElse(Option.fromUndefinedOr(side.available), () => Effect.succeed<Available.AvailableLines>({ lines: [], ends: [] })))
+        const poolsEffect = withPool((pool) => pool.available(asked, skip, sessionID)).pipe(
+          Effect.timeoutOption("800 millis"),
+          Effect.map(Option.getOrElse(() => configuredPoolNames(skip).map((name) => Available.unreadPool(name, "no answer within 800 ms")))),
+          Effect.catchCause(() => Effect.succeed(configuredPoolNames(skip).map((name) => Available.unreadPool(name, "the pool could not be read")))),
+        )
+        const moreEffect = Effect.forEach(
+          [...started.entries()],
+          ([id, side]) =>
+            Option.match(Option.fromUndefinedOr(side.available), {
+              onNone: () => Effect.succeed<Available.AvailableLines>({ lines: [], ends: [] }),
+              onSome: (read) =>
+                read.pipe(
+                  Effect.timeoutOption("750 millis"),
+                  Effect.map(Option.getOrElse(() => Available.unreadSide(Option.getOrElse(Option.fromUndefinedOr(side.availableName), () => id), "no answer within 750 ms"))),
+                  Effect.catchCause(() => Effect.succeed(Available.unreadSide(Option.getOrElse(Option.fromUndefinedOr(side.availableName), () => id), "its source could not be read"))),
+                ),
+            }),
+          { concurrency: 8 },
+        )
+        const [pools, more] = yield* Effect.all([poolsEffect, moreEffect], { concurrency: 2 })
         const built = { builtAt: now, sabbath: Available.sabbathEnd(now), pools, unpaced, more: more.flatMap((side) => side.lines), moreEnds: more.flatMap((side) => side.ends) }
-        availableCache = Option.some({ key, changes, endsAt: Available.endsAt(built), built })
+        if (Option.isSome(changes) && !Available.hasUnread(built)) {
+          availableCache = Option.some({ key, changes: changes.value, endsAt: Available.endsAt(built), built })
+        }
         return Available.availableText(built, now)
       }).pipe(
         Effect.timeoutOption("1 second"),

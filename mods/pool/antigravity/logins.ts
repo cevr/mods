@@ -186,7 +186,11 @@ export interface LoginsView {
   /** What is known now, starting no read (`seen` starts one of each login due it): a quote's (`widthsOf` "held"). */
   readonly known?: Effect.Effect<ReadonlyArray<LoginSeen>>
   readonly spends: (since: number) => Effect.Effect<ReadonlyArray<Spend>>
+  /** Read-only spends for a quote (`widthsOf` "held"): never writes to the SpendStore. */
+  readonly heldSpends?: (since: number) => Effect.Effect<ReadonlyArray<Spend>>
   readonly start: Effect.Effect<Readonly<Record<string, Tokens>>>
+  /** Derive start tokens directly from already-read spends so a quote reads spends once, not twice. */
+  readonly startFrom?: (spends: ReadonlyArray<Spend>) => Readonly<Record<string, Tokens>>
 }
 
 /**
@@ -202,7 +206,12 @@ export const widthsOf = (view: Option.Option<LoginsView>, now: number, evidence:
         const labels = yield* logins.labels
         if (labels.length === 0) return Option.none()
         const seenNow = Option.getOrElse(Option.filter(Option.fromUndefinedOr(logins.known), () => evidence === "held"), () => logins.seen)
-        const [seen, spends, start] = yield* Effect.all([seenNow, logins.spends(now - USAGE_RETAIN_MS), logins.start])
+        const readSpends = Option.getOrElse(Option.filter(Option.fromUndefinedOr(logins.heldSpends), () => evidence === "held"), () => logins.spends)
+        const [seen, spends] = yield* Effect.all([seenNow, readSpends(now - USAGE_RETAIN_MS)], { concurrency: 2 })
+        const start = yield* Option.match(Option.fromUndefinedOr(logins.startFrom), {
+          onNone: () => logins.start,
+          onSome: (from) => Effect.succeed(from(spends)),
+        })
         const known = new Map(seen.map((each) => [each.label, each]))
         const all = labels.map((label) => Option.getOrElse(Option.fromUndefinedOr(known.get(label)), (): LoginSeen => ({ label, history: [], last: Option.none(), failedSince: Option.none() })))
         return Option.some(Arr.sort(all, Order.mapInput(Order.String, (each: LoginSeen) => each.label)).map((each) => loginWidth({ seen: each, spends, start, now })))

@@ -71,19 +71,31 @@ const weekOf = (provider: Provider, families: ReadonlyArray<string>): Option.Opt
 export const worthCosts = (kept: SpendStore["Service"], rated: Worth["Service"], pool: PoolId, groups: ReadonlyArray<WorkGroup>, now: number) =>
   Effect.forEach(Option.toArray(Arr.findFirst(PROVIDERS, (provider) => provider.integrations.includes(pool))), (provider) =>
     Effect.gen(function* () {
+      if (groups.length === 0) return {}
       const spends = new Map((yield* kept.since(provider.id, now - USE_KEPT_MS)).map((spend) => [spend.id, spend] as const))
-      const costs = yield* Effect.forEach(groups, (group) => {
+      const priced = groups.flatMap((group) => {
         const ids = Arr.dedupe(group.messageIDs)
         const found = ids.flatMap((id) => Option.toArray(Option.fromUndefinedOr(spends.get(id))))
         const tokens = byFamily(found)
-        const priced = Option.flatMap(Option.liftPredicate(found, (each) => each.length === ids.length && ids.length > 0), () => weekOf(provider, Object.keys(tokens)))
-        return Option.match(priced, {
-          onNone: () => Effect.succeed(Option.none<readonly [string, number]>()),
-          onSome: (week) => Effect.map(rated.learned(provider.id, week), (learned) =>
-            Option.map(startOf(ratesOf(PROVIDERS, provider, week, learned, Object.keys(tokens)), tokens), (points) => [group.sessionID, points / 100] as const)),
-        })
+        return Option.toArray(
+          Option.map(
+            Option.flatMap(Option.liftPredicate(found, (each) => each.length === ids.length && ids.length > 0), () => weekOf(provider, Object.keys(tokens))),
+            (week) => ({ sessionID: group.sessionID, tokens, week }),
+          ),
+        )
       })
-      return Object.fromEntries(costs.flatMap(Option.toArray))
+      const weeks = Arr.dedupe(priced.map((group) => group.week))
+      const learnedByWeek = new Map(
+        yield* Effect.forEach(weeks, (week) => Effect.map(rated.learned(provider.id, week), (learned) => [week, learned] as const)),
+      )
+      const costs = priced.flatMap((group) =>
+        Option.toArray(
+          Option.flatMap(Option.fromUndefinedOr(learnedByWeek.get(group.week)), (learned) =>
+            Option.map(startOf(ratesOf(PROVIDERS, provider, group.week, learned, Object.keys(group.tokens)), group.tokens), (points) => [group.sessionID, points / 100] as const),
+          ),
+        ),
+      )
+      return Object.fromEntries(costs)
     })).pipe(Effect.map((each) => Option.getOrElse(Arr.head(each), () => ({}))))
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null

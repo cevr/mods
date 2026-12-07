@@ -310,7 +310,14 @@ export const wire = (
     Present: ({ source }) =>
       Effect.zipWith(
         admission,
-        Option.match(Option.fromUndefinedOr(source.quote), { onNone: () => Effect.succeedNone, onSome: (quote) => Effect.map(Effect.orElseSucceed(Effect.asSome(quote), () => Option.none()), (some) => some) }),
+        Option.match(Option.fromUndefinedOr(source.quote), {
+          onNone: () => Effect.succeedNone,
+          onSome: (quote) =>
+            quote.pipe(
+              Effect.timeoutOption("500 millis"),
+              Effect.catchCause(() => Effect.succeedNone),
+            ),
+        }),
         availableLine,
         { concurrent: true },
       ),

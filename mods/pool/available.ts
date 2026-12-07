@@ -59,7 +59,25 @@ export interface PoolAvailable {
   /** Its week's mean used share minus its even line: above 0 spent ahead of the even pace, below behind it. */
   readonly weekly: Option.Option<number>
   readonly models: ReadonlyArray<ModelAvailable>
+  /** Why this pool could not be read within its bound (slow or failed); its start still decides. */
+  readonly unread?: string
 }
+
+/** One pool whose source was slow or failed within its bound: other providers are still answered. */
+export const unreadPool = (pool: string, why: string): PoolAvailable => ({
+  pool, logins: 0, usable: 0, windows: [], readAt: Option.none(), running: 0, weekly: Option.none(), models: [], unread: why,
+})
+
+/** One host side whose source was slow or failed within its bound: other providers are still answered. */
+export const unreadSide = (name: string, why: string): AvailableLines => ({
+  lines: [`${name}: unread (${why}; its start decides)`],
+  ends: [],
+})
+
+/** Whether any provider in `built` could not be read: a partial answer is not cached for a full minute. */
+export const hasUnread = (built: Built): boolean =>
+  built.pools.some((pool) => Option.isSome(Option.fromUndefinedOr(pool.unread))) ||
+  built.more.some((line) => line.includes(": unread ("))
 
 /** What an answer is built of, but the time it is read at. */
 export interface Built {
@@ -113,6 +131,7 @@ const paceText = (gap: number) =>
   `${Math.abs(Math.round(gap * 100))} pts ${Match.value(gap).pipe(Match.when((ahead) => ahead > 0, () => "ahead of"), Match.orElse(() => "behind"))} even weekly pace`
 
 const poolText = (pool: PoolAvailable, now: number): ReadonlyArray<string> => {
+  if (Option.isSome(Option.fromUndefinedOr(pool.unread))) return [`${pool.pool}: unread (${pool.unread}; its start decides)`]
   const room = [
     `${pool.usable}/${pool.logins} logins usable`,
     ...pool.windows.map((window) => `${window.name} ${pct(window.left)} left`),

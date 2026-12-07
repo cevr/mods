@@ -85,6 +85,16 @@ export interface SpendSource {
 
 /** The longest a width waits on the host's SpendStore (not built yet as the plugin starts): then it counts the agent's turns alone. */
 const STORE_WAIT = "1 second"
+/** Tighter read-only wait for a quote (`pool_available`): never blocks the tool's 1 s budget. */
+const QUOTE_STORE_WAIT = "350 millis"
+
+/** Merge stored spends with in-memory turns (by id), keeping spends at or after `since`. */
+const mergeSpends = (stored: ReadonlyArray<Spend>, own: ReadonlyArray<Spend>, since: number): ReadonlyArray<Spend> => {
+  const byId = new Map<string, Spend>()
+  for (const spend of stored) if (spend.at >= since) byId.set(spend.id, spend)
+  for (const spend of own) if (spend.at >= since) byId.set(spend.id, spend)
+  return [...byId.values()]
+}
 
 /**
  * The agy spends since a time: the agent's turns, each kept in the host's SpendStore as its login's spend (one per
@@ -106,6 +116,24 @@ export const agySpends = (source: SpendSource) => (since: number): Effect.Effect
     return Option.getOrElse(kept, () => own.filter((spend) => spend.at >= since))
   })
 
+/** Read-only agy spends for a quote: reads the SpendStore without writing to it, bounded to `QUOTE_STORE_WAIT`, and merges in-memory turns. */
+export const agyHeldSpends = (source: SpendSource) => (since: number): Effect.Effect<ReadonlyArray<Spend>> =>
+  Effect.gen(function* () {
+    const [turns, kept] = yield* Effect.all([
+      Option.match(source.turns, { onNone: () => Effect.succeed<ReadonlyArray<AgySpends.AgyTurn>>([]), onSome: (agent) => agent.turns }),
+      Option.match(source.store, {
+        onNone: () => Effect.succeed(Option.none<ReadonlyArray<Spend>>()),
+        onSome: (store) =>
+          store.since(AGY.id, since).pipe(
+            Effect.timeoutOption(QUOTE_STORE_WAIT),
+            Effect.catchCause(() => Effect.succeed(Option.none<ReadonlyArray<Spend>>())),
+          ),
+      }),
+    ], { concurrency: 2 })
+    const own = AgySpends.turnSpends(turns)
+    return mergeSpends(Option.getOrElse(kept, () => []), own, since)
+  })
+
 /**
  * The logins' readings as the gate's width is of: what is known now (asking starts a read of each login due one), the
  * agy spends kept (`agySpends`), and what one start spends by family (the sessions' turns: `startTokens`; none known
@@ -113,12 +141,15 @@ export const agySpends = (source: SpendSource) => (since: number): Effect.Effect
  */
 export const loginsView = (kept: AgyLogins.Readings, source: SpendSource = { turns: Option.none(), store: Option.none() }): AgyLogins.LoginsView => {
   const spends = agySpends(source)
+  const heldSpends = agyHeldSpends(source)
   return {
     labels: kept.labels,
     seen: Effect.andThen(kept.kick, kept.seen),
     known: kept.seen,
     spends,
+    heldSpends,
     start: Effect.flatMap(Clock.currentTimeMillis, (now) => Effect.map(spends(now - USAGE_RETAIN_MS), AgySpends.startTokens)),
+    startFrom: AgySpends.startTokens,
   }
 }
 
@@ -220,6 +251,7 @@ const start = <R,>({ plugin: ctx, option, fleet, root }: Start<AntigravityRoot<R
       // A status names Antigravity's quota too, as last read.
       pushText: agy.pushText,
       available: agy.available,
+      availableName: AGY_POOL,
       tools: { [AgyWiring.TOOL_NAME]: agy.tool },
       // The agy logins, in the same rows as the pools' accounts; with none on this host, the status's `untrackedRoutes` fact.
       status: Effect.map(Effect.all([agyAccounts, untracked]), ([accounts, none]) =>

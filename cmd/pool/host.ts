@@ -78,6 +78,8 @@ export interface Started {
   readonly pushText?: (action: string, text: string) => Effect.Effect<string>
   /** Its lines of the `pool_available` answer (available.ts): what a start on it would get now, counts only, nothing read. */
   readonly available?: Effect.Effect<AvailableLines>
+  /** How this side is named if its `available` source is slow or unread; default its provider id. */
+  readonly availableName?: string
   /** The tools it adds, by name. */
   readonly tools?: Readonly<Record<string, ToolSpec>>
   /** The rows it adds to the `status` answer, each under its key, read now. */
