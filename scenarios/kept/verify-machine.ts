@@ -24,7 +24,7 @@ import { cell, context, followed, keptOf, kernelCall, printed, prompt, quote, se
 import { age, DAY_MS, exists, linesOf, storeOf } from "./session-retention.ts"
 import { gitEnv, projectOrigin, REPO } from "./project-origin.ts"
 import { outcomeOf, type Scenario, ScenarioFailed, Scratch } from "../runner/scenario.ts"
-import { exec, type Knobs, MISSING_LEDGER_BINARY, type Server, SIM_OPUS } from "../runner/server.ts"
+import { exec, type Knobs, linkedIsSkill, MISSING_LEDGER_BINARY, type Server, SIM_OPUS } from "../runner/server.ts"
 import { firePass, gate, publishIndex, TRIGGERED } from "../runner/kit.ts"
 import type { ChildProcessSpawner } from "effect/process"
 
@@ -93,8 +93,7 @@ const machineOf = () =>
     // still a skill (a SKILL.md, as a dotfiles checkout from before the root's rules moved into its agent has), the
     // server lists it before any agent starts, so no agent's step is told of it only by a "New skills are available"
     // notice, which the scripted model would take for its prompt. Where it holds none, no skill appears, so no notice.
-    const fs = yield* FileSystem.FileSystem
-    const isSkill = yield* fs.exists(`${server.home}/.claude/skills/${ORCHESTRATE_SKILL}/SKILL.md`).pipe(Effect.orElseSucceed(() => false))
+    const isSkill = yield* linkedIsSkill(server.home, ORCHESTRATE_SKILL)
     const asked = yield* Clock.currentTimeMillis
     const known = yield* until(server.get("/api/skill"), (text) => !isSkill || text.includes(`"${ORCHESTRATE_SKILL}"`), 60_000)
     const listed = `the server listed its skills (${ORCHESTRATE_SKILL} ${Bool.match(isSkill, { onTrue: () => "among them", onFalse: () => "not a skill" })}) after ${(yield* Clock.currentTimeMillis) - asked} ms`

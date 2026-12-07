@@ -476,10 +476,17 @@ export interface Skills {
   readonly names: ReadonlyArray<string>
 }
 
+/** Where the scratch home holds the skills the run links in, which the server's start scans. */
+const skillsOf = (home: string) => `${home}/.claude/skills`
+
+/** Whether the linked folder `name` in the scratch home is a skill (holds a SKILL.md), so the server lists it. */
+export const linkedIsSkill = (home: string, name: string) =>
+  Effect.flatMap(FileSystem.FileSystem, (fs) => fs.exists(`${skillsOf(home)}/${name}/SKILL.md`)).pipe(Effect.orElseSucceed(() => false))
+
 /** Links each of `skills` from the owner's ~/.claude/skills into the scratch home's, where the server's start scans. */
 export const linkSkills = Effect.fn("scenarios.linkSkills")(function* (home: string, skills: Skills) {
   const fs = yield* FileSystem.FileSystem
-  const into = `${home}/.claude/skills`
+  const into = skillsOf(home)
   yield* fs.makeDirectory(into, { recursive: true })
   yield* Effect.forEach(skills.names, (name) => fs.symlink(`${skills.owner}/.claude/skills/${name}`, `${into}/${name}`), { discard: true })
 })
