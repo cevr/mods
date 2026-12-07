@@ -104,11 +104,11 @@ const countWords = (monitorsOnly: boolean): ReadonlyArray<string> => {
   return ["7 jobs", "2 wakes"]
 }
 
-const ALARMS = [
+const ALARMS: ReadonlyArray<Pending> = [
   { id: "wk01", kind: "alarm", dueAt: App.EPOCH + 3_600_000, note: WAKE_LONG, mode: "wake" },
   { id: "wk02", kind: "alarm", dueAt: App.EPOCH + 3_600_000, note: WAKE_SHORT, mode: "wake" },
 ]
-const MONITORS = [{ id: "mn01", kind: "monitor", dueAt: App.EPOCH + 7_200_000, note: "watch", mode: "wake", command: MONITOR, intervalSeconds: 60 }]
+const MONITORS: ReadonlyArray<Pending> = [{ id: "mn01", kind: "monitor", dueAt: App.EPOCH + 7_200_000, note: "watch", mode: "wake", command: MONITOR, intervalSeconds: 60 }]
 
 type Shot = { readonly text: ReadonlyArray<string>; readonly timers: number }
 
