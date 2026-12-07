@@ -5,6 +5,8 @@
 // sideways wheel step or shift+wheel, or shift+←/→ on the caret's row) moves it
 // by hand and holds it there. A row that fits never moves.
 
+import { Array as Arr, Option } from "effect"
+
 /** A step of the marquee: 4 cells a second, slow enough to read as it moves. */
 export const MARQUEE_STEP_MS = 250
 /** The steps the marquee rests at either end: two seconds to read the start and the end. */
@@ -15,7 +17,7 @@ export const SCROLL_STEP = 4
 /** A run of text with its kind, as a row's segments are. */
 export type Run<K> = { readonly text: string; readonly kind: K }
 
-const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" })
+const graphemes = new Intl.Segmenter([], { granularity: "grapheme" })
 
 /** The cells a grapheme takes on a terminal: a wide glyph two, a combining one none. */
 const widthOf = (text: string): number => Bun.stringWidth(text)
@@ -53,9 +55,10 @@ export function windowOf<K>(runs: ReadonlyArray<Run<K>>, offset: number, room: n
   const out: Array<Run<K>> = []
   const put = (kind: K, text: string) => {
     if (text === "") return
-    const last = out[out.length - 1]
-    if (last && last.kind === kind) out[out.length - 1] = { kind, text: last.text + text }
-    else out.push({ kind, text })
+    Option.match(Option.filter(Arr.last(out), (last) => last.kind === kind), {
+      onNone: () => void out.push({ kind, text }),
+      onSome: (last) => void (out[out.length - 1] = { kind, text: last.text + text }),
+    })
   }
   for (const run of runs) {
     for (const { segment } of graphemes.segment(run.text)) {
@@ -68,8 +71,8 @@ export function windowOf<K>(runs: ReadonlyArray<Run<K>>, offset: number, room: n
     }
   }
   const drawn = cellsOf(out)
-  const tail = out[out.length - 1]
-  if (drawn < room && tail) out[out.length - 1] = { ...tail, text: tail.text + " ".repeat(room - drawn) }
+  // Past the row's end the window is blank, so it keeps its width.
+  Option.map(Option.filter(Arr.last(out), () => drawn < room), (tail) => (out[out.length - 1] = { ...tail, text: tail.text + " ".repeat(room - drawn) }))
   return out
 }
 

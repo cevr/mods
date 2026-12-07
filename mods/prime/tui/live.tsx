@@ -170,11 +170,16 @@ function Strip(props: {
     onCleanup(TuiClock.every(MARQUEE_STEP_MS, () => setTick((at) => at + 1)))
   })
   const offsetOf = (row: { readonly id: string; readonly overflow: number }) => Option.getOrElse(Option.fromUndefinedOr(held().get(row.id)), () => marqueeAt(tick(), row.overflow))
+  /** The part of a phone's row after its lead: the window the marquee or a hand puts in view, or all of it when it fits. */
+  const shownRest = (row: (typeof moves extends () => ReadonlyArray<infer R> ? R : never)): ReadonlyArray<UnitSegment> => {
+    if (row.overflow === 0) return row.parts.rest
+    return windowOf(row.parts.rest, offsetOf(row), row.room)
+  }
   /** A phone's row as drawn: its lead, then the window of the rest the marquee or a hand puts in view. None when wide. */
   const lineAt = (index: number): Option.Option<ReadonlyArray<UnitSegment>> =>
     Option.map(
       Option.filter(Option.fromUndefinedOr(moves()[index]), () => phone()),
-      (row): ReadonlyArray<UnitSegment> => [...row.parts.lead, ...(row.overflow > 0 ? windowOf(row.parts.rest, offsetOf(row), row.room) : row.parts.rest)],
+      (row): ReadonlyArray<UnitSegment> => [...row.parts.lead, ...shownRest(row)],
     )
   /** Moves the shown row `index` by `by` cells by hand, when it moves at all: whether it did. */
   const nudge = (index: number, by: number): boolean =>

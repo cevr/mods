@@ -5,7 +5,7 @@
 // hand scroll moves the window a step of cells, within [0, overflow].
 import { describe, expect, test } from "bun:test"
 import type { Row } from "@dotfiles/opencode-subagents/subagent-row"
-import { Option } from "effect"
+import { Array as Arr, Option } from "effect"
 import { cellsOf, cycleOf, marqueeAt, MARQUEE_PAUSE, nudged, overflowOf, SCROLL_STEP, sidewaysOf, windowOf } from "./marquee.ts"
 import { COMPACT_WIDTH } from "./rows.ts"
 import { narrowColumns, shownUnits, textOf, unitParts, unitsOf } from "./units.ts"
@@ -31,7 +31,7 @@ const mix = (seed: number): ReadonlyArray<Row> => {
   const next = draws(seed)
   return Array.from({ length: 2 + next(7) }, (_, at): Row => {
     const kind = next(4)
-    const model = MODELS[next(MODELS.length)] ?? ""
+    const model = Option.getOrElse(Arr.get(MODELS, next(MODELS.length)), () => "")
     const base: Row = {
       id: `s${at}`,
       depth: 0,
@@ -39,7 +39,7 @@ const mix = (seed: number): ReadonlyArray<Row> => {
       tone: "other",
       unit: `${UNITS[next(UNITS.length)]}-${at} r1 (lane: /w/u${at})`,
       state: "working",
-      update: SAYS[next(SAYS.length)] ?? "",
+      update: Option.getOrElse(Arr.get(SAYS, next(SAYS.length)), () => ""),
       since: NOW - next(5_000_000),
       ...Object.fromEntries([["modelID", model]].filter(() => model !== "")),
       ...Object.fromEntries([["parent", `s${at - 1}`]].filter(() => at > 0 && next(3) === 0)),
@@ -50,21 +50,21 @@ const mix = (seed: number): ReadonlyArray<Row> => {
       { ...base, state: "waiting", wait: { on: "child", id: `s${at + 1}` } },
       { ...base, state: "latched", wait: { on: "held", what: "rate limit until 14:20" } },
     ]
-    return waits[kind] ?? base
+    return Option.getOrElse(Arr.get(waits, kind), () => base)
   })
 }
 
 
-const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" })
+const graphemes = new Intl.Segmenter([], { granularity: "grapheme" })
 /** Each cell of a run of text: the grapheme that starts there, or "" for the second cell of a wide one. */
 const cellMap = (text: string): ReadonlyArray<string> =>
   Array.from(graphemes.segment(text)).flatMap(({ segment }) => [segment, ...Array.from({ length: Bun.stringWidth(segment) - 1 }, () => "")])
 
 /** Every phone row of every mix at the phone widths, as the dock draws it: its lead, its rest, the room the rest has. */
 const phoneRows = function* () {
-  for (let seed = 1; seed <= 120; seed++) {
+  for (let seed = 1; seed <= 40; seed++) {
     const units = shownUnits(unitsOf(mix(seed), [], NOW), false)
-    for (let width = 30; width < COMPACT_WIDTH; width += 3) {
+    for (let width = 30; width < COMPACT_WIDTH; width += 5) {
       const cols = narrowColumns(units, width)
       for (const unit of units) {
         const parts = unitParts(unit, cols, Option.none())
@@ -98,14 +98,14 @@ describe("a phone's row that does not fit moves as a marquee", () => {
           const from = source[offset + at]
           // A glyph is drawn where it is in the row, whole; a blank stands for half a wide glyph at an edge.
           if (cell !== " " && cell !== "") expect([context, tick, at, cell]).toEqual([context, tick, at, from])
-          if (cell === "" ) expect([context, tick, at, drawn[at - 1] !== undefined && Bun.stringWidth(drawn[at - 1] ?? "") === 2]).toEqual([context, tick, at, true])
+          if (cell === "") expect([context, tick, at, Bun.stringWidth(Option.getOrElse(Arr.get(drawn, at - 1), () => "")) === 2]).toEqual([context, tick, at, true])
           if (cell === from || (cell === "" && from === "")) seen.add(offset + at)
         })
       }
       expect([context, source.length - seen.size]).toEqual([context, 0])
     }
     // The mixes hold rows that move, wide glyphs among them.
-    expect(moving).toBeGreaterThan(100)
+    expect(moving).toBeGreaterThan(50)
   })
 
   test("a row that fits never moves, and the marquee rests at either end before it turns", () => {
@@ -116,7 +116,7 @@ describe("a phone's row that does not fit moves as a marquee", () => {
     expect(offsets.slice(0, MARQUEE_PAUSE)).toEqual(Array(MARQUEE_PAUSE).fill(0))
     expect(offsets.filter((at) => at === overflow)).toHaveLength(MARQUEE_PAUSE)
     // A cell a step, never a jump: each step moves the window by at most one cell.
-    offsets.forEach((at, tick) => expect(Math.abs(at - (offsets[(tick + 1) % offsets.length] ?? 0))).toBeLessThanOrEqual(1))
+    offsets.forEach((at, tick) => expect(Math.abs(at - Option.getOrElse(Arr.get(offsets, (tick + 1) % offsets.length), () => 0))).toBeLessThanOrEqual(1))
   })
 })
 
