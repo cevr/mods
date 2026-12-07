@@ -79,6 +79,13 @@ const CONNECTIONS = [
 
 const model = { providerID: "anthropic", id: "claude-haiku-4-5" }
 
+/** A world whose OAuth logins the pool can sign a request with (a token and its account), as it signs a paced provider's. */
+const signable = <S extends { readonly credentials: Map<string, unknown> }>(state: S): S => {
+  for (const id of ["cred-a", "cred-b"])
+    state.credentials.set(id, { type: "oauth", methodID: "browser", access: `${id}-access`, refresh: `${id}-refresh`, expires: Number.MAX_SAFE_INTEGER, metadata: { accountID: `${id}-account` } })
+  return state
+}
+
 type SessionEvent =
   | {
       readonly type:
@@ -754,13 +761,16 @@ describe("a held request latches", () => {
     onTestClock(Effect.gen(function* () {
       const state = world()
       state.active.set("anthropic", "cred-a")
+      // Placed, a held login is passed over for another (law (b)): its one login held, the compaction has none to go to.
+      state.integration.connections.set(ANTHROPIC, [CONNECTIONS[0]])
       state.storage.set("anthropic/hold/cred-a", { kind: "rate-limit", at: 0, until: MINUTE })
       const plugin = yield* start({ paced: { sim: "anthropic" }, sweepMinutes: 0 }, state, live())
       const compaction = yield* Effect.forkChild(plugin.send("ses_1", "sim", "compaction"))
       yield* settle
       expect(compaction.pollUnsafe()).toBeUndefined()
       yield* TestClock.adjust(MINUTE)
-      expect(yield* Fiber.join(compaction)).toEqual({})
+      // It goes out placed on that login, as the pool places every request of a provider it signs.
+      expect(yield* Fiber.join(compaction)).toEqual({ [CREDENTIAL_HEADER]: "cred-a" })
     })))
 
   test("a compaction held by an unread store waits in its hook and goes out once the store reads", () =>
@@ -1093,22 +1103,32 @@ describe("the options", () => {
 describe("the hooks", () => {
   test("one hold-store read per send attempt, no read for socket control frames", () =>
     scenario(Effect.gen(function* () {
-      const state = world()
+      const state = signable(world())
       state.active.set("anthropic", "cred-a")
       const plugin = yield* start({ paced: { sim: "anthropic" }, sweepMinutes: 0 }, state, live())
       const http = yield* registered(plugin.hooks, "http.request")
       const websocket = yield* registered(plugin.hooks, "experimental.ws.send")
+      const handshake = yield* registered(plugin.hooks, "experimental.ws.handshake")
       const cost = yield* sendCost((transport, { sessionID, stepID, tracked, frame }) => {
         const providerID = Option.getOrElse(Option.filter(Option.some("sim"), () => tracked), () => "other")
         const event = { sessionID, kind: "primary", model: { ...model, providerID }, step: { id: stepID } }
-        if (transport === "http") return http(event)
-        return websocket({ ...event, frame })
+        // The pool places a paced provider's request at its model request and signs it where it goes out (an HTTP
+        // request's send, a socket exchange's handshake), where it reads the hold store once (`Pool.confirmed`): the
+        // send attempt is these, as the host runs them. A control frame is no exchange: it has no handshake.
+        if (transport === "http") return plugin.send(sessionID, providerID).pipe(
+          Effect.flatMap((headers) => http({ ...event, agent: "build", request: new Request("https://sim.invalid/", { headers }) })))
+        if (!frame.includes("response.create")) return websocket({ ...event, frame })
+        return plugin.send(sessionID, providerID).pipe(
+          Effect.flatMap((headers) => handshake({ ...event, agent: "build", url: "wss://sim.invalid/", headers })),
+          Effect.andThen(websocket({ ...event, frame })))
       })
       expect(cost.http.tracked.holdLockWaitMs.n).toBe(1_000)
       expect(cost.websocket.tracked.holdLockWaitMs.n).toBe(1_000)
       expect(cost.websocket.oneStream.holdLockWaitMs.n).toBe(1)
       expect(cost.websocket.eightSessions.holdLockWaitMs.n).toBe(1_000)
-      expect(state.holdAccess.usage).toBe(0)
+      // Placed, a new login is measured once before its first send (one usage read for each of the pool's two
+      // OAuth logins); no send reads usage after that.
+      expect(state.holdAccess.usage).toBe(2)
       yield* Console.log("send-cost simulated", Schema.encodeSync(Schema.fromJsonString(Schema.Json))(cost))
     })))
 
@@ -1193,13 +1213,23 @@ describe("the hooks", () => {
 
   test("a paused retry leaves the previous refusal readable until its send is admitted", () =>
     onTestClock(Effect.gen(function* () {
-      const state = world()
+      // Placed, the login the request goes on is the pool's: one login, so the hold is the request's own.
+      const state = signable(world())
+      state.integration.connections.set(ANTHROPIC, [CONNECTIONS[0]])
       state.active.set("anthropic", "cred-a")
       const plugin = yield* start({ paced: { sim: "anthropic" }, sweepMinutes: 0 }, state, live())
-      const send = yield* registered(plugin.hooks, "http.request")
+      const hook = yield* registered(plugin.hooks, "http.request")
+      const resolve = yield* registered(plugin.hooks, "experimental.model.resolve")
+      // The host (one with Steps) resolves the Step's model, runs the model request (the placement's proposal), and
+      // then the send, on the request it signs.
+      const send = (event: { readonly sessionID: string; readonly request: Request }) => resolve(event).pipe(
+        Effect.andThen(plugin.send(event.sessionID, "sim")),
+        Effect.flatMap((headers) => Effect.sync(() => { for (const [name, value] of Object.entries(headers)) event.request.headers.set(name, value) })),
+        Effect.andThen(hook(event)))
       const sessionID = "ses_paused"
       const key = "anthropic/hold/cred-a"
-      const eventFor = (id: string) => ({ sessionID, kind: "primary", model: { ...model, providerID: "sim" }, step: { id } })
+      // The pool signs a paced provider's HTTP request in place: the hook is given the request it signs.
+      const eventFor = (id: string) => ({ sessionID, kind: "primary", model: { ...model, providerID: "sim" }, step: { id }, agent: "build", request: new Request("https://sim.invalid/") })
       const event = eventFor("first")
       state.storage.set(key, { kind: "rate-limit", at: 0, until: MINUTE })
       yield* send(event)
@@ -1628,7 +1658,7 @@ describe("the ledger", () => {
         const root = yield* scratchRoot
         const published = yield* Queue.unbounded<PublishedReading>()
         const plugin = yield* start({ sweepMinutes: 0 }, state, () => Layer.merge(testLayers(state, published, root)(), slow), false)
-        expect(Object.keys(plugin.hooks).sort()).toEqual(["experimental.model.resolve", "experimental.ws.send", "http.request", "http.response", "model.request", "retry"])
+        expect(Object.keys(plugin.hooks).sort()).toEqual(["experimental.model.resolve", "experimental.ws.handshake", "experimental.ws.send", "http.request", "http.response", "model.request", "retry"])
         yield* waitFor("the ledger read", () => scans > 0)
         const request = yield* Effect.forkChild(plugin.request("s1"))
         yield* settle
@@ -2218,7 +2248,7 @@ describe("a paced provider on the live adapters", () => {
   const OPENAI = PoolId.make("openai")
   const DAY = 86_400_000
 
-  test("OpenAI's pace reads the ChatGPT account's usage, then what its responses and frames show, and its requests are never placed", () => {
+  test("OpenAI's pace reads the ChatGPT account's usage, then what its responses and frames show, and the pool places its requests", () => {
     const resetAt = Math.round((stamp() + 3.5 * DAY) / 1000)
     const seen: Array<string | null> = []
     const server = Bun.serve({
@@ -2251,7 +2281,8 @@ describe("a paced provider on the live adapters", () => {
         // 80% of the week spent halfway through it: over the pace.
         expect(yield* plugin.pace("openai")).toMatchObject({ ok: false, measured: true })
         expect(seen).toEqual(["acct-1"])
-        expect(yield* plugin.request("ses_1", "openai")).toBeUndefined()
+        // The pool signs its requests (the OpenAI laws, pool-law-openai): the request is proposed on the pool's login.
+        expect(yield* plugin.request("ses_1", "openai")).toBe("chatgpt-1")
         // A response's headers say 20%: the pace opens, without asking the endpoint again.
         yield* plugin.responded("openai", {
           "x-codex-primary-used-percent": "20",
@@ -2275,6 +2306,65 @@ describe("a paced provider on the live adapters", () => {
       }),
     ).finally(() => server.stop(true))
   })
+
+  /** A socket frame the host hands the send hook, which writes its refusal on it. */
+  type SentFrame = {
+    readonly sessionID: string
+    readonly agent: string
+    readonly kind: string
+    readonly model: { readonly providerID: string; readonly id: string }
+    readonly step: { readonly id: string }
+    readonly frame: string
+    refuse?: { readonly reason: string; readonly until?: number }
+  }
+
+  test("an OpenAI socket exchange goes on the login the pool places it on: its handshake is signed for it, and a held one is refused at its send", () =>
+    scenario(
+      Effect.scoped(Effect.gen(function* () {
+        const fake = yield* Effect.acquireRelease(Effect.sync(() => startFakeChatGPT()), (started) => Effect.promise(() => started.stop()))
+        const now = stamp()
+        // Both logins' meters show a quiet week: nothing but the holds below decides where an exchange goes.
+        for (const n of [1, 2])
+          fake.accounts.set(`acct-${n}`, { access: `access-${n}`, fiveHour: 5, weekly: 5, fiveHourResetAt: now + 2 * HOUR, weeklyResetAt: now + 3 * DAY, credits: [] })
+        const state = world()
+        state.integration.connections.set(OPENAI, [
+          { type: "credential", id: "chatgpt-1", label: "ChatGPT 1", method: "oauth" },
+          { type: "credential", id: "chatgpt-2", label: "ChatGPT 2", method: "oauth" },
+        ])
+        for (const n of [1, 2])
+          state.credentials.set(`chatgpt-${n}`, { type: "oauth", methodID: "browser", access: `access-${n}`, refresh: `refresh-${n}`, expires: now + DAY, metadata: { accountID: `acct-${n}` } })
+        // The host's own active login is the first; the pool holds it (its rate limit ends in a day).
+        state.active.set("openai", "chatgpt-1")
+        state.storage.set("openai/hold/chatgpt-1", { kind: "rate-limit", at: now, until: now + DAY })
+        const plugin = yield* start({ sweepMinutes: 0, paced: { openai: "openai" }, usageURL: fake.usageURL }, state, live())
+        const handshake = yield* registered(plugin.hooks, "experimental.ws.handshake")
+        const send = yield* registered(plugin.hooks, "experimental.ws.send")
+        const resolve = yield* registered(plugin.hooks, "experimental.model.resolve")
+        const exchange = Effect.fn("PoolServerTest.exchange")(function* (sessionID: string, stepID: string) {
+          const scope = { sessionID, agent: "build", kind: "primary", model: { ...model, providerID: "openai" } }
+          // A host with Steps resolves the Step's model first; the handshake carries the model request's headers and
+          // the host's own login's auth.
+          yield* resolve({ ...scope, step: { id: stepID } })
+          const proposed = yield* plugin.send(sessionID, "openai")
+          const opened = { ...scope, url: "wss://chatgpt.invalid/backend-api/codex/responses",
+            headers: { ...proposed, authorization: "Bearer access-1", "chatgpt-account-id": "acct-1" } }
+          yield* handshake(opened)
+          const frame: SentFrame = { ...scope, step: { id: stepID }, frame: '{"type":"response.create"}' }
+          yield* send(frame)
+          return { headers: opened.headers, refuse: frame.refuse }
+        })
+        // The second login is the one placed: the exchange's socket opens on it, never on the host's first, and only
+        // once its first measure is read (a new login is never sent on unmeasured).
+        const first = yield* exchange("ses_ws_1", "step_1")
+        expect(first.headers).toEqual({ authorization: "Bearer access-2", "chatgpt-account-id": "acct-2" })
+        expect(first.refuse).toBeUndefined()
+        expect(yield* plugin.status).toMatchObject({ openai: { accounts: [{ credentialID: "chatgpt-1" }, { credentialID: "chatgpt-2", measurement: "measured" }] } })
+        // Both held: the exchange goes out on neither; its send is refused until the first opens.
+        state.storage.set("openai/hold/chatgpt-2", { kind: "rate-limit", at: now, until: now + DAY })
+        const held = yield* exchange("ses_ws_2", "step_2")
+        expect(held.refuse).toMatchObject({ until: now + DAY })
+      })),
+    ))
 
   test("a ChatGPT login that cannot be read leaves the pace open", () =>
     scenario(
@@ -3152,7 +3242,7 @@ describe("interim hold-wake laws", () => {
       expect([encodeJson(seen), Object.values(seen).every((count) => count > 0)]).toEqual([encodeJson(seen), true])
     })), hangGuard("in-memory"))
 
-  test("an OpenAI-style row is asked its request's own gate (the known hold, then the send), never a pace its request is never asked", () =>
+  test("an OpenAI-style row is asked its request's own gate (its placement's admission), and holds as its request does", () =>
     onTestClock(Effect.gen(function* () {
       const base = yield* Clock.currentTimeMillis
       const due = base + MINUTE
@@ -3161,7 +3251,8 @@ describe("interim hold-wake laws", () => {
         state.integration.connections.set(ANTHROPIC, [CONNECTIONS[0]])
         state.active.set("anthropic", "cred-a")
         state.parents.set("ses_child", "ses_root")
-        // Far over the spend-evenly line early in the week: the pace holds a new start; nothing holds a send.
+        // Far over the spend-evenly line early in the week: the pace holds a new start. Placed (the pool signs it), the
+        // request's own gate is its placement's admission, which asks that pace.
         state.readings.set("cred-a", { at: base, usage: { at: base, samples: 1 }, windows: [
           { name: "5h", utilization: 0.2, resetAt: base + 3 * HOUR },
           { name: "7d", utilization: 0.95, resetAt: base + 150 * HOUR },
@@ -3176,13 +3267,16 @@ describe("interim hold-wake laws", () => {
       const own = yield* start(options, r, live())
       yield* advance(MINUTE)
       yield* waitFor("the OpenAI-style row's decision", () => decided(w))
-      expect(toSession(w, "ses_child").map((entry) => entry.id)).toEqual([HoldWake.wakeDeliveryId("ses_child", due)])
-      // The child's own request at the same instant passes its gate, the known hold and then the send.
+      // The wake does not wake the row: it is held to the time the request's own placement holds it to.
+      expect(toSession(w, "ses_child")).toEqual([])
+      const recheckAt = Schema.decodeUnknownSync(Schema.Struct({ recheckAt: Schema.Number }))(heldRow(w)).recheckAt
+      // The child's own request at the same instant is held by its placement, to that very time.
       const event = { sessionID: "ses_child", agent: "build", kind: "primary", model: { ...model, providerID: "sim" }, headers: {} }
-      expect(yield* refusalOf((yield* registered(own.hooks, "model.request"))(event))).toBe("")
-      expect(yield* refusalOf((yield* registered(own.hooks, "http.request"))(event))).toBe("")
-      // The pace would hold a new start: that is the question the wake must not ask.
-      expect(yield* own.pace("sim", "ses_other")).toMatchObject({ ok: false })
+      const refusal = yield* refusalOf((yield* registered(own.hooks, "model.request"))(event))
+      expect(refusal).toContain("the pool's weekly pace is over")
+      const retryAt = Schema.decodeUnknownSync(Schema.Struct({ retryAt: Schema.Number }))(heldRow(r)).retryAt
+      expect(retryAt).toBe(recheckAt)
+      expect(yield* own.pace("sim", "ses_child")).toMatchObject({ ok: false })
     })), hangGuard("in-memory"))
 
   // (3) Every row is found. Another server process on the same store (a SQLite file, as OpenCode's KV) writes a held

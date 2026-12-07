@@ -1,5 +1,5 @@
-// The entries, notices and handles in the plugin's storage: `wake:<id>`,
-// `notice:<delivery>` and `handle:<id>`. `layer` reads them through a plain view of the storage,
+// The entries, notices, handles and batches in the plugin's storage: `wake:<id>`,
+// `notice:<delivery>`, `handle:<id>` and `batch:<delivery>`. `layer` reads them through a plain view of the storage,
 // so the laws run it over a stand-in; `fromContext` takes the view from the
 // plugin context.
 //
@@ -13,7 +13,7 @@ import type { Plugin } from "@opencode/plugin/effect"
 import { Effect, Layer, Option, Schema } from "effect"
 import { WakeStore } from "../service.ts"
 import { Handle } from "../handle.ts"
-import { Entry, Notice } from "../wake.ts"
+import { Batch, Entry, Notice } from "../wake.ts"
 
 /** The plugin's storage, as the plugin context provides it. */
 export interface Storage {
@@ -30,6 +30,7 @@ export interface Storage {
 export const ENTRY = "wake:"
 export const NOTICE = "notice:"
 export const HANDLE = "handle:"
+export const BATCH = "batch:"
 /** How many keys one scan asks for. */
 export const PAGE = 200
 
@@ -39,6 +40,8 @@ const encodeEntry = Schema.encodeSync(Schema.toCodecJson(Entry))
 const encodeNotice = Schema.encodeSync(Schema.toCodecJson(Notice))
 const decodeHandle = Schema.decodeUnknownOption(Handle)
 const encodeHandle = Schema.encodeSync(Schema.toCodecJson(Handle))
+const decodeBatch = Schema.decodeUnknownOption(Batch)
+const encodeBatch = Schema.encodeSync(Schema.toCodecJson(Batch))
 
 export const layer = (storage: Storage) => {
   /** Every key under `prefix`. */
@@ -75,6 +78,12 @@ export const layer = (storage: Storage) => {
     ),
     writeHandle: (handle) => storage.set(`${HANDLE}${handle.id}`, encodeHandle(handle)),
     removeHandle: (id) => storage.remove(`${HANDLE}${id}`),
+    batches: keys(BATCH).pipe(
+      Effect.flatMap((found) => Effect.forEach(found, (key) => storage.get(key).pipe(Effect.map(decodeBatch)))),
+      Effect.map((batches) => batches.flatMap(Option.toArray)),
+    ),
+    writeBatch: (batch) => storage.set(`${BATCH}${batch.delivery}`, encodeBatch(batch)),
+    removeBatch: (delivery) => storage.remove(`${BATCH}${delivery}`),
     nextEpoch: (server, location) =>
       Effect.gen(function* () {
         const key = `${EPOCH}${server}/${location}`

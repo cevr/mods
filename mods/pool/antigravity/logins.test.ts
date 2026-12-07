@@ -12,7 +12,7 @@ import * as MemorySpends from "../provider/memory/spend-store.ts"
 import * as MemoryUsage from "../provider/memory/usage-store.ts"
 import * as WorthLayer from "../provider/worth-layer.ts"
 import { Standing } from "../provider/worth.ts"
-import { afterRead, LoginRead, type LoginSeen, loginWidth, READ_EVERY_MS, readings, recordsOf, windowsOf } from "./logins.ts"
+import { accountOf, afterRead, LoginRead, type LoginSeen, loginWidth, READ_EVERY_MS, readings, recordsOf, windowsOf } from "./logins.ts"
 
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
@@ -86,8 +86,11 @@ describe("what an agy login admits", () => {
   })
 
   test("signed out: none, and it names the sign-in", () => {
-    const width = loginWidth({ seen: afterRead(fresh(), T0, LoginRead.cases.SignedOut.make({})), spends: [], start: {}, now: T0 })
-    expect(width).toEqual({ label: "main", width: 0, text: "main needs a sign-in: bun cmd/pool/signin.ts agy:main" })
+    const seen = afterRead(fresh(), T0, LoginRead.cases.SignedOut.make({}))
+    const width = loginWidth({ seen, spends: [], start: {}, now: T0 })
+    expect(width).toEqual({ label: "main", width: 0, text: "main needs a sign-in: bun cmd/pool/signin.ts agy:main", account: accountOf(seen, T0) })
+    // The shared pace reads it as an account held for a sign-in.
+    expect(width.account?.hold?.kind).toBe("signin")
   })
 
   test("read, under its line, a start's worth unknown: up to four at once", () => {
@@ -111,16 +114,16 @@ describe("what an agy login admits", () => {
     }
   })
 
-  test("the turns it spent tell what a start is worth: it widens to what fits under the line", () => {
+  test("the turns it spent tell what a start is worth: it widens to what fits under the line (the five hours' line is the pool's hold line, SHORT_5H)", () => {
     // A fake-agy turn worth 0.05 points of the week and 0.4 of the five hours; a start is ten turns.
     const widths = [0, 1, 2, 10].map((turns) => {
       const after = afterTurns(turns, 0.05, 0.4)
       return loginWidth({ ...after, start: SESSION }).width
     })
-    expect(widths).toEqual([4, 4, 22, 21])
-    // A turn ten times dearer: the five hours bind, at four starts.
+    expect(widths).toEqual([4, 4, 19, 18])
+    // A turn ten times dearer: the five hours bind, at three starts under the pool's hold line.
     const dear = afterTurns(3, 0.2, 2)
-    expect(loginWidth({ ...dear, start: SESSION }).width).toBe(4)
+    expect(loginWidth({ ...dear, start: SESSION }).width).toBe(3)
   })
 
   test("with no start's tokens known, the turns move where it stands but it stays at four", () => {
@@ -154,9 +157,9 @@ describe("what an agy login admits", () => {
     }
     // A known worth: what fits, at a read and between reads.
     const known = afterTurns(2, 0.05, 0.4)
-    expect(loginWidth({ ...known, start: SESSION }).width).toBe(22)
+    expect(loginWidth({ ...known, start: SESSION }).width).toBe(19)
     const between = loginWidth({ ...known, spends: [...known.spends, turn(3, known.now + MINUTE)], start: SESSION, now: known.now + 2 * MINUTE })
-    expect(between.width).toBe(22)
+    expect(between.width).toBe(19)
     expect(between.text).not.toContain("admits up to")
   })
 

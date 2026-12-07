@@ -30,6 +30,7 @@ import { HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { describe, expect, it } from "effect-bun-test"
 import { type JobSpec, RECOVER_MS } from "../mods/wake/job.ts"
+import * as MemoryAutomations from "../mods/wake/memory/automations.ts"
 import * as MemoryBackstop from "../mods/wake/memory/backstop.ts"
 import * as MemoryChecks from "../mods/wake/memory/checks.ts"
 import * as MemoryCourier from "../mods/wake/memory/courier.ts"
@@ -120,6 +121,7 @@ const wakesOver = (at: Scratch, sessions: MemoryCourier.MemorySessions, runner: 
         Layer.provide(MemoryChecks.layer(MemoryChecks.empty())),
         Layer.provide(MemoryBackstop.layer(MemoryBackstop.empty())),
         Layer.provide(MemoryOpener.layer(MemoryOpener.empty())),
+        Layer.provide(MemoryAutomations.layer(MemoryAutomations.empty())),
         Layer.provide(Layer.succeed(Changes, Changes.of({ changed: () => Effect.void }))),
       ),
     )

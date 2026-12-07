@@ -9,7 +9,7 @@
 import type { Plugin } from "@opencode/plugin/effect"
 import { Array as Arr, Effect, Layer, Option, Order, Schema } from "effect"
 import type { RpcRequest } from "@dotfiles/opencode-pool/antigravity/wiring"
-import { POOL_STATUS } from "@dotfiles/opencode-pool/status"
+import { AccountStatus, POOL_STATUS } from "@dotfiles/opencode-pool/status"
 import { lineOf, weeklyPace } from "@dotfiles/opencode-pool/weekly-pace"
 import type { PoolWidth } from "../admission.ts"
 import type { Pace } from "../logins.ts"
@@ -33,14 +33,19 @@ export const GateWidths = Schema.Struct({
   gate: Schema.Struct({
     allowed: Schema.Boolean,
     text: Schema.String,
-    logins: Schema.optionalKey(Schema.Array(Schema.Struct({ label: Schema.String, width: Schema.Finite, text: Schema.String }))),
+    logins: Schema.optionalKey(Schema.Array(Schema.Struct({ label: Schema.String, width: Schema.Finite, text: Schema.String, account: Schema.optionalKey(AccountStatus) }))),
+    /** When a held fleet answer opens. */
+    retryAt: Schema.optionalKey(Schema.Finite),
   }),
 })
 const decodeGate = Schema.decodeUnknownOption(GateWidths)
 
 /** The pool's widths in its gate's answer: none when it names no login (Antigravity not tracked here, or off). */
 export const widthsOf = ({ gate }: typeof GateWidths.Type): Option.Option<PoolWidth> =>
-  Option.map(Option.filter(Option.fromUndefinedOr(gate.logins), (logins) => logins.length > 0), (logins) => ({ allowed: gate.allowed, text: gate.text, logins }))
+  Option.map(Option.filter(Option.fromUndefinedOr(gate.logins), (logins) => logins.length > 0), (logins) => ({
+    allowed: gate.allowed, text: gate.text, logins,
+    ...Option.match(Option.fromUndefinedOr(gate.retryAt), { onNone: () => ({}), onSome: (retryAt) => ({ retryAt }) }),
+  }))
 
 export const layer = (ctx: Plugin.Context) => {
   // Bounded: a pool that is not loaded or not answering never holds a worker.

@@ -20,7 +20,7 @@ import { accountWindow, MONTH_WINDOW, limitsModel, type QuotaReading, type Quota
 import { lineOf, monthCatchUpAt, monthLineOf, ordinaryPlan, usedOf, weeklyPace, TARGET, WEEK, type PacePlan } from "./weekly-pace.ts"
 export { lineOf, usedOf, TARGET, type PacePlan } from "./weekly-pace.ts"
 import type { AccountStatus, Standing } from "./status.ts"
-import { byCount, holdsAt, signInReason, tryAgainAt, used } from "./usage-text.ts"
+import { byCount, holdsAt, SIGN_IN_REASON, tryAgainAt, used } from "./usage-text.ts"
 
 /** A share to a tenth of a percent: `0.567` → `56.7%`. */
 const tenth = (share: number) => `${(100 * share).toFixed(1)}%`
@@ -54,7 +54,12 @@ const hasMeasuredReading = (reading: QuotaReading): boolean =>
   reading.windows.length > 0 ||
   Option.exists(Option.fromUndefinedOr(reading.absent), (absent) => absent.length > 0)
 
+/** A login never read whose first measure failed (`measurement` "unmeasured" with its failure): only a pool that only paces says so. */
+const firstMeasureFailed = (account: AccountStatus): boolean =>
+  account.measurement === "unmeasured" && Option.isSome(Option.fromUndefinedOr(account.usageReadFailure))
+
 /** Whether an already-measured login had a bounded usage read fail in the last STALE_AFTER_MS, not superseded by a newer successful usage read. */
+
 const freshFailedUsage = (account: AccountStatus, now: number): boolean =>
   Option.exists(Option.all([Option.fromUndefinedOr(account.reading), Option.fromUndefinedOr(account.usageReadFailure)]), ([reading, failure]) =>
     hasMeasuredReading(reading) &&
@@ -166,7 +171,7 @@ const fromAccountHolds = (accounts: ReadonlyArray<AccountStatus>, now: number, r
   const signIn = accounts.values().filter((a) => a.hold?.kind !== "record-unreadable" && needsSignIn(a)).map((a) => a.credentialID).toArray().sort()
   if (signIn.length === accounts.length) return Option.some({
     ok: false, measured: false, admission: "held", eligible: [], reasonCode: "account-held", signIn,
-    reason: `${Option.getOrElse(renew, () => signInReason(signIn))}; time alone will not clear this hold`,
+    reason: `${Option.getOrElse(renew, () => SIGN_IN_REASON)}; time alone will not clear this hold`,
     retryAt: nextRetryAt(now, []),
   })
   const ends: Array<number> = []
@@ -669,6 +674,9 @@ export const evidenceGap = (
   const unreported = unreportedScope(account, required)
   if (Option.isSome(unreported)) return unreported
   const known = Option.fromUndefinedOr(account.reading)
+  // A login of a pool the pool only paces whose first measure failed sends on no reading, as it always did: the
+  // measure is retried after its cooldown (model.ts `measureFirst`), and the first answer binds.
+  if (Option.isNone(known) && firstMeasureFailed(account)) return Option.none()
   if (Option.isNone(known)) return Option.some(Unread.make({ why: "no reading", stale: true }))
   const failed = freshFailedUsage(account, now)
   const gapOf = (name: string): Option.Option<Gap> =>

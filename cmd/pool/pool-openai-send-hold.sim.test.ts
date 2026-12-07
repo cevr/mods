@@ -194,8 +194,11 @@ seeded(`no ${transport} send before a new login's first measure completes or tim
     yield* world.advance(2_000)
     if (quotaResult === "spent") {
       expect(sends).toEqual([])
+      // Placed, the start whose first measure read the spent window is held by the hold that reading left on the login;
+      // the other, waiting on the same measure, by the pool's pace on that reading (its window at its limit), as every
+      // placed provider's is.
       expect(yield* world.rpc(POOL, "heldSend", { sessionID: one })).toMatchObject({ state: "held", hold: { reasonCode: "account-held" } })
-      expect(yield* world.rpc(POOL, "heldSend", { sessionID: two })).toMatchObject({ state: "held", hold: { reasonCode: "account-held" } })
+      expect(yield* world.rpc(POOL, "heldSend", { sessionID: two })).toMatchObject({ state: "held", hold: { reasonCode: "quota-limit" } })
     } else {
       const safeAt = Match.value(quotaResult).pipe(Match.when("timeout", () => firstAt + FIRST_USAGE_WAIT_MS), Match.orElse(() => firstAt + delay))
       expect(sends).toHaveLength(2)
@@ -213,6 +216,9 @@ seeded(`no ${transport} send before a new login's first measure completes or tim
     )
     expect(status).toMatchObject({ openai: { accounts: [expect.objectContaining({ measurement, ...failure })] } })
     offline = false
+    // Back, the endpoint reports the 5-hour window it is in now (the first one ended at its reset): a reading the pace
+    // may place on. One reporting a reset already past is no evidence, and a placed login is not sent on it.
+    usage.fiveHourResetAt = world.now() + 5 * 3_600_000
     yield* world.prompt(one, "a subsequent attempt, still inside the cooldown when the endpoint had stalled")
     yield* world.until(() => sends.length === 3, 2_000)
     expect(requests).toHaveLength(1)

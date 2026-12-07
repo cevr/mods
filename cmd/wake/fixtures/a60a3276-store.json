@@ -1,0 +1,111 @@
+{
+ "revision": "a60a3276",
+ "session": "ses_fixturea60",
+ "at": 1000000060000,
+ "said": [
+  "Alarm wxd95x0 set: it wakes this session at Sep 8, 2001, 9:56:40 PM EDT (in 10m).",
+  "Alarm wkqrjjl set: it leaves a notice for this session at Sep 8, 2001, 10:06:40 PM EDT (in 20m).",
+  "Alarm w3qqaop set: it wakes this session at Sep 8, 2001, 10:16:40 PM EDT (in 30m), then every 1h until you cancel it.",
+  "Alarm w0qcmc8 set: it starts a new session in /scratch/project at Sep 8, 2001, 10:26:40 PM EDT (in 40m).",
+  "Monitor wlaebnt set: it runs `probe-ready` in /scratch/project every 5s until its stdout matches /^READY$/, and gives up at Sep 8, 2001, 11:46:40 PM EDT (in 2h).",
+  "Monitor wnm3bol set: it runs `probe-ready` in /scratch/project every 30s and fires each time its matching output changes (a match: exit 0; the first match is the baseline), until Sep 8, 2001, 11:46:40 PM EDT (in 2h)."
+ ],
+ "store": [
+  [
+   "epoch:68924@Mon Dec  7 09:30:05 2026//scratch/project",
+   1
+  ],
+  [
+   "wake:wxd95x0",
+   {
+    "kind": "alarm",
+    "id": "wxd95x0",
+    "sessionID": "ses_fixturea60",
+    "directory": "/scratch/project",
+    "mode": "wake",
+    "note": "MIG-A: an alarm that wakes",
+    "setAt": 1000000000000,
+    "dueAt": 1000000600000
+   }
+  ],
+  [
+   "wake:wkqrjjl",
+   {
+    "kind": "alarm",
+    "id": "wkqrjjl",
+    "sessionID": "ses_fixturea60",
+    "directory": "/scratch/project",
+    "mode": "notify",
+    "note": "MIG-B: a notice",
+    "setAt": 1000000000000,
+    "dueAt": 1000001200000
+   }
+  ],
+  [
+   "wake:w3qqaop",
+   {
+    "kind": "alarm",
+    "id": "w3qqaop",
+    "sessionID": "ses_fixturea60",
+    "directory": "/scratch/project",
+    "mode": "wake",
+    "note": "MIG-C: a repeat",
+    "setAt": 1000000000000,
+    "dueAt": 1000001800000,
+    "everySeconds": 3600
+   }
+  ],
+  [
+   "wake:w0qcmc8",
+   {
+    "kind": "alarm",
+    "id": "w0qcmc8",
+    "sessionID": "ses_fixturea60",
+    "directory": "/scratch/project",
+    "mode": "wake",
+    "note": "MIG-D: a fresh session",
+    "setAt": 1000000000000,
+    "dueAt": 1000002400000,
+    "newSession": {
+     "directory": "/scratch/project",
+     "prompt": "Do the fresh work."
+    }
+   }
+  ],
+  [
+   "wake:wlaebnt",
+   {
+    "kind": "monitor",
+    "id": "wlaebnt",
+    "sessionID": "ses_fixturea60",
+    "directory": "/scratch/project",
+    "mode": "wake",
+    "note": "MIG-E: a monitor at 5 s",
+    "setAt": 1000000000000,
+    "command": "probe-ready",
+    "cwd": "/scratch/project",
+    "intervalSeconds": 5,
+    "until": "^READY$",
+    "deadline": 1000007200000
+   }
+  ],
+  [
+   "wake:wnm3bol",
+   {
+    "kind": "monitor",
+    "id": "wnm3bol",
+    "sessionID": "ses_fixturea60",
+    "directory": "/scratch/project",
+    "mode": "wake",
+    "note": "MIG-F: a repeating monitor",
+    "setAt": 1000000000000,
+    "command": "probe-ready",
+    "cwd": "/scratch/project",
+    "intervalSeconds": 30,
+    "deadline": 1000007200000,
+    "repeat": "change",
+    "seen": "eeda06a8"
+   }
+  ]
+ ]
+}
