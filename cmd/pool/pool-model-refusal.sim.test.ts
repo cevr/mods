@@ -40,11 +40,12 @@ seeded("a refusal of one model on every login holds that model only: another mod
       yield* turn(made, FAST)
     }
     expect(yield* paceOf(made, OTHER)).toMatchObject({ ok: true })
-    // Each hold is logged once, by the login's label, the model and the provider's status; never a token.
+    // Each hold is logged once, by the login's hashed account id, the model and the provider's status; never a label or token.
     const holds = made.logs().map(line).filter((entry) => entry.includes("pool: held"))
     expect(holds.length).toBeGreaterThan(0)
     expect(holds.every((entry) => entry.includes(FAST.id) && entry.includes("429"))).toBe(true)
-    expect(holds.join("\n")).toMatch(/Anthropic [123]/)
+    expect(holds.join("\n")).toMatch(/acct:[0-9a-f]{12}/)
+    expect(holds.join("\n")).not.toMatch(/Anthropic [123]/)
     expect(holds.join("\n")).not.toContain("cred_")
   }),
 )

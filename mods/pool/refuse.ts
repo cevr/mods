@@ -1,6 +1,7 @@
 import { Clock, DateTime, Duration, Effect, Option, Schema } from "effect"
 import { formatNotificationTime } from "@dotfiles/decider/notification-time"
 import { signInHold } from "@dotfiles/decider/hold-reason"
+import { scrubLogText } from "./log-account.ts"
 import { HoldReason } from "./pace.ts"
 
 export interface SendHold {
@@ -84,7 +85,7 @@ export const waitsFor = (kind: string, since: number, until: number): boolean =>
 
 /** The one line a compaction too long held to wait for says, by its session (never a login's name). */
 export const notWaitedLine = (sessionID: string, until: number, reason: string): string =>
-  `pool: the compaction of ${sessionID} is held until ${DateTime.formatIso(DateTime.makeUnsafe(until))}, past the ${COMPACTION_HOLD_WAIT_MS / 1000} s it may wait: it fails now and its turn goes on uncompacted (${reason})`
+  `pool: the compaction of ${sessionID} is held until ${DateTime.formatIso(DateTime.makeUnsafe(until))}, past the ${COMPACTION_HOLD_WAIT_MS / 1000} s it may wait: it fails now and its turn goes on uncompacted (${scrubLogText(reason, [])})`
 
 /**
  * Asks `ask` until it admits: an answer of a hold waits until its time (at least `HOLD_WAIT_MIN_MS`) and asks again;

@@ -9,6 +9,7 @@
 import { Effect, Schema } from "effect"
 import * as MemorySlots from "@dotfiles/opencode-pool/memory/slots"
 import { encodeRefresh } from "@dotfiles/opencode-pool/anthropic/store/store"
+import { logAccount } from "@dotfiles/opencode-pool/log-account"
 import { Pace } from "@dotfiles/opencode-pool/pace"
 import * as Plugins from "../../sim/plugins.ts"
 import * as Provider from "../../sim/provider.ts"
@@ -159,8 +160,9 @@ seeded("a 429 to the refresh reads holds no login whose token serves: plain Opus
       expect(transcript).not.toContain("all pool accounts are held")
       expect(transcript).toContain(SERVED)
     }
-    // The login whose token serves is never held.
-    expect(holds(made).filter((entry) => entry.includes("third"))).toEqual([])
+    // The login whose token serves is never held, and no hold log names any label.
+    expect(holds(made).filter((entry) => entry.includes(logAccount("store:third")))).toEqual([])
+    expect(holds(made).join("\n")).not.toContain("third")
   }),
 )
 
