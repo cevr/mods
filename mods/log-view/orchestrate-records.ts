@@ -23,7 +23,8 @@ const encodeLogJson = Schema.decodeUnknownSync(Schema.Json)
  * the batch, the head, the child, the events): two writes of one cell are two records, and a host's retry of the same
  * write is the same id, read once. Records written before keep their old ids; the fold reads them as before.
  */
-export const eventsKeyOf = (events: ReadonlyArray<RecordEvent>): string => Hash.string(JSON.stringify(events.map(encodeRecordEvent))).toString(36)
+export const eventsKeyOf = (events: ReadonlyArray<RecordEvent>): string => Hash.string(jsonText(events.map(encodeRecordEvent))).toString(36)
+const jsonText = Schema.encodeSync(Schema.fromJsonString(Schema.Json))
 
 export type NextSeq = (sessionID: string) => Effect.Effect<number>
 

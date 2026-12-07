@@ -233,14 +233,14 @@ const decodeSubagentLetter = Schema.decodeUnknownOption(SubagentLetter)
 const decodeEnd = Schema.decodeUnknownOption(Schema.Struct({ t: Schema.Literal("subagent.end"), childID: Schema.String }))
 /** The child a subagent.end record ends; none for any other record. */
 const endedChild = (record: Schema.Json): string => Option.getOrElse(Option.map(decodeEnd(record), (end) => end.childID), () => "")
-const decodeMessages = Schema.decodeUnknownOption(Schema.Struct({ messages: Schema.Array(Schema.Unknown) }))
+const decodeMessages = Schema.decodeUnknownOption(Schema.Struct({ messages: Schema.Array(Schema.Json) }))
 
 /**
  * A subagent's end as the log holds it: the fork's letter to the parent IS the end (it is sent once the child is
  * completed, failed or cancelled), so it reads as the subagent.end it is; nothing is written. The letter's time has
  * minute precision ("YYYY-MM-DD HH:MM"), so the end stands at the last instant of that minute: after the child's start.
  */
-const endOf = (sessionID: string, raw: unknown): ReadonlyArray<Schema.Json> =>
+const endOf = (sessionID: string, raw: Schema.Json): ReadonlyArray<Schema.Json> =>
   Option.toArray(
     Option.map(decodeSubagentLetter(raw), (letter) => ({
       v: 1,
@@ -271,7 +271,7 @@ export const logOf = Effect.fn("LogViewScan.logOf")(function* (reader: RawReader
     for (const [at, raw] of page.messages.entries()) {
       const records = turnOf(raw).records
       // A letter that carries its own subagent.end record (a host that writes one) is read once.
-      const ended = endOf(sessionID, whole.messages[at]).filter((end) => !records.some((record) => endedChild(record) === endedChild(end)))
+      const ended = Option.getOrElse(Option.map(Arr.get(whole.messages, at), (message) => endOf(sessionID, message)), () => []).filter((end) => !records.some((record) => endedChild(record) === endedChild(end)))
       entries.push(...[...records, ...ended].map((record) => ({ turn: raw.messageID, record })))
       state.anchor = Option.some(raw.messageID)
     }

@@ -7,7 +7,7 @@
 // tests/questions.test.ts runs it in OpenCode.
 import { describe, expect, test } from "bun:test"
 import type { Tool } from "@opencode/plugin/effect"
-import { Cause, Context, Effect, Exit, Layer, Logger, Option, Queue, References, Schedule, Schema, type Scope, Stream } from "effect"
+import { Array as Arr, Cause, Context, Effect, Exit, Layer, Logger, Option, Queue, References, Schedule, Schema, type Scope, Stream } from "effect"
 import type { AskInput } from "@dotfiles/opencode-questions/ask"
 import * as MemoryCourier from "@dotfiles/opencode-questions/memory/courier"
 import * as MemoryStore from "@dotfiles/opencode-questions/memory/store"
@@ -114,7 +114,7 @@ const decodeCarried = Schema.decodeUnknownOption(
   Schema.Struct({ metadata: Schema.Struct({ record: Schema.optional(Schema.Json), records: Schema.optional(Schema.Array(Schema.Json)) }) }),
 )
 /** The records a tool result or a letter carries in its metadata. */
-const recordsIn = (carrier: unknown): ReadonlyArray<Schema.Json> =>
+const recordsIn = <C,>(carrier: C): ReadonlyArray<Schema.Json> =>
   Option.match(decodeCarried(carrier), {
     onNone: () => [],
     onSome: ({ metadata }) => [...Option.toArray(Option.fromUndefinedOr(metadata.record)), ...(metadata.records ?? [])],
@@ -485,7 +485,7 @@ describe("the records of one kernel cell (every call shares the cell's message a
             const plugin = yield* start(sheets, sessions)
             const store = Context.get(yield* Layer.build(MemoryStore.layer(sheets)), QuestionStore)
             const random = randomOf(seed)
-            const pick = <A,>(values: ReadonlyArray<A>): A => values[Math.floor(random() * values.length)] as A
+            const pick = <A,>(values: ReadonlyArray<A>): A => Arr.getUnsafe(values, Math.floor(random() * values.length))
             const fromCalls: Array<Schema.Json> = []
             for (let step = 0; step < 20; step++) {
               const roll = random()

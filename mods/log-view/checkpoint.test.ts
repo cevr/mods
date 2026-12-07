@@ -2,7 +2,7 @@
 // "Checkpoint from the log") that the laws do not hold, each as a test of the view (checkpoint.ts checkpointOfLog).
 // The laws, rulings 4, 5 and 8 among them, are checkpoint-view.test.ts.
 import { describe, expect, test } from "bun:test"
-import { Array as Arr, Effect, Option, Result, type Schema } from "effect"
+import { Array as Arr, Effect, Match, Option, Result, type Schema } from "effect"
 import { it } from "effect-bun-test"
 import { checkpointOfLog } from "./checkpoint.ts"
 import { headOf } from "./lv3-laws.ts"
@@ -59,7 +59,7 @@ describe("a subagent's end is its letter in the log (orchestrator's ruling on q4
 
   it.effect("each end state the fork sends takes the child from running to handed back, citing the letter's turn; a child with no letter stays running with its start's citation and how to check it", () =>
     Effect.map(logOf(reader, session), (records) => {
-      const turns = Result.succeed(messages.map((_, at) => ({ id: "msg_" + (at + 1), type: at === 0 ? "assistant" : "synthetic", text: "" })))
+      const turns = Result.succeed(messages.map((_, at) => ({ id: "msg_" + (at + 1), type: Match.value(at).pipe(Match.when(0, () => "assistant"), Match.orElse(() => "synthetic")), text: "" })))
       const text = checkpointOfLog({ session, turns, records: Result.succeed(records), stored: [] })
       expect(saidUnder(text, SECTIONS.running, session)).toEqual([{ row: "subagent:child-d", cites: ["msg_1"] }])
       expect(lineOf(text, SECTIONS.running, "subagent:child-d")).toContain("tools.subagents")
