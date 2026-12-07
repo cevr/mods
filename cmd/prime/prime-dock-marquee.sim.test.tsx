@@ -77,7 +77,8 @@ const dock = (frame: ReadonlyArray<string>) => frame.slice(Math.max(0, frame.ind
 const holds = (frame: ReadonlyArray<string>) => dock(frame).some((line) => /Down rows|Enter open|Esc back/.test(line))
 /** The workers whose rows the dock draws. */
 const rows = (frame: ReadonlyArray<string>) => SHOWN.filter((worker) => has(worker.title)(dock(frame)))
-const jobRow = (frame: ReadonlyArray<string>) => dock(frame).some((line) => line.includes(JOB.note))
+/** The job's row on a phone cuts its name at its end, and moves the rest of it: its first words stay put. */
+const jobRow = (frame: ReadonlyArray<string>) => dock(frame).some((line) => line.includes(JOB.note.slice(0, 12)))
 /** A worker's row on screen, its y, or none. */
 const rowOf = (frame: ReadonlyArray<string>, title: string) => frame.findIndex((line) => line.includes(title) && !line.includes("┃"))
 const lineOf = (frame: ReadonlyArray<string>, title: string) => frame[rowOf(frame, title)] ?? ""
@@ -276,22 +277,24 @@ seeded("L3: a sideways step over a row, or shift+→ on the caret's row, moves i
 seeded("L5: one marquee timer for the strip at 250 ms, none while the dock is hidden or no row moves", ({ seed, expect }) =>
   Effect.gen(function* () {
     const shot = yield* scenario(seed)
-    // Hidden, or another tab's rows under the line: no timer.
+    // Hidden, or no rows: no timer.
     expect(shot("rest").timers).toBe(0)
-    expect(shot("job-click").timers).toBe(0)
-    expect(shot("job-up").timers).toBe(0)
+    // The job's row moves on a phone too: its tab's list sets one timer, and Up mounts it away without another.
+    expect(shot("job-click").timers).toBe(1)
+    expect(shot("job-up").timers).toBe(1)
     // The subagents' rows on screen: one timer for the whole strip, however many rows move.
-    expect(shot("subagents-click").timers).toBe(1)
-    expect(shot("hidden").timers).toBe(1)
+    expect(shot("subagents-click").timers).toBe(2)
+    expect(shot("hidden").timers).toBe(2)
     // Shown again: one more; a hand holding one row sets none, the others still move on the same timer.
-    expect(shot("tab-line").timers).toBe(2)
-    expect(shot("held-11").timers).toBe(2)
-    expect(shot("back-47").timers).toBe(2)
-    // Down onto the tab line shows them again (one more), → to the Jobs tab leaves them unseen; a little wider, one more.
-    expect(shot("right").timers).toBe(3)
-    expect(shot("fit-0").timers).toBe(4)
+    expect(shot("tab-line").timers).toBe(3)
+    expect(shot("held-11").timers).toBe(3)
+    expect(shot("back-47").timers).toBe(3)
+    // Down onto the tab line shows the subagents again (one more), → to the Jobs tab mounts its list (one more).
+    expect(shot("right").timers).toBe(5)
+    // A little wider, the subagents' rows on the tab line again: one more.
+    expect(shot("fit-0").timers).toBe(6)
     // Wide: the rows show, none moves, no timer set.
-    expect(shot("wide").timers).toBe(4)
+    expect(shot("wide").timers).toBe(6)
   }),
 )
 
