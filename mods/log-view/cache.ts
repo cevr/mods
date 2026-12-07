@@ -11,6 +11,8 @@ import { Array as Arr, Effect, Option, Order, Schema } from "effect"
 import { EMPTY, type FoldState, FoldStateSchema, fold, resume } from "./fold.ts"
 import { CallRecord } from "./record.ts"
 
+export { archiveSession, cachedStores, liveSessions, scanLog } from "./scanner.ts"
+
 export const CACHE_VERSION = 1
 export const CACHE_RUN = "logview"
 export const CACHE_KEY = "cache"

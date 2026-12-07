@@ -196,3 +196,16 @@ export const sameTouches = (left: Snapshot, right: Readonly<Record<string, numbe
   sameTouched(Option.getOrElse(Option.fromNullishOr(left.touched), () => ({})), right)
 
 export const EMPTY: Snapshot = { revision: 0, items: [] }
+
+/** The states whose items wait on something, and so may keep an ask. */
+export const ASK_STATES: ReadonlySet<Item["state"]> = new Set(["needs-you", "waiting"])
+
+/** `item` as every store keeps it: its `ask` only in a state that can wait on one, every other field as written. */
+export const normalItem = (item: Item): Item => {
+  const { ask: _ask, ...base } = item
+  if (!ASK_STATES.has(item.state)) return base
+  return Option.match(Option.fromUndefinedOr(item.ask), { onNone: () => base, onSome: (ask) => ({ ...base, ask }) })
+}
+
+/** `snapshot` in the normal form every QueueStore keeps (mods/queue/laws.ts): what a write answers and the next read gives. */
+export const normalOf = (snapshot: Snapshot): Snapshot => ({ ...snapshot, items: snapshot.items.map(normalItem) })

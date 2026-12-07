@@ -89,6 +89,16 @@ export const QUESTIONS_ANSWERED = {
 /** What `answered` says of an owner question: only `state` is read. */
 const Seen = Schema.Struct({ state: Schema.Literals(["answered", "open", "unknown"]) })
 
+/** A stored item as its record says it: every field the store wrote (`text` as `title`, `answered` as `answer` and `answeredAt`). */
+export const itemRecordOf = (item: Item): typeof QueueItemRecord.Type => {
+  const { text, answered, ...rest } = item
+  return {
+    ...rest,
+    title: text,
+    ...Option.match(Option.fromUndefinedOr(answered), { onNone: () => ({}), onSome: (given) => ({ answer: given.answer, answeredAt: given.at }) }),
+  }
+}
+
 /** The states whose items wait on something, and so may name an ask. */
 const WAITS: ReadonlyArray<string> = ["needs-you", "waiting"]
 
@@ -228,17 +238,7 @@ export const make = (externals: (options: Options) => Layer.Layer<QueueStore>) =
               if (!fresh) return { content: [{ type: "text" as const, text: listing(snapshot.items) }] }
               const seq = yield* sequencer.next(context.sessionID)
               const at = yield* nowIso
-              const items: ReadonlyArray<typeof QueueItemRecord.Type> = snapshot.items.map((item) => {
-                const base: typeof QueueItemRecord.Type = { id: item.id, title: item.text, state: item.state }
-                const withAsk = Option.match(Option.fromUndefinedOr(item.ask), {
-                  onNone: () => base,
-                  onSome: (ask) => ({ ...base, ask }),
-                })
-                return Option.match(Option.fromUndefinedOr(item.answered), {
-                  onNone: () => withAsk,
-                  onSome: (answered) => ({ ...withAsk, answer: answered.answer }),
-                })
-              })
+              const items = snapshot.items.map(itemRecordOf)
               const record: typeof QueueSetRecord.Type = {
                 v: 1,
                 t: "queue.set",
@@ -248,6 +248,7 @@ export const make = (externals: (options: Options) => Layer.Layer<QueueStore>) =
                 sessionID: context.sessionID,
                 rev: snapshot.revision,
                 items,
+                ...Option.match(Option.fromUndefinedOr(snapshot.touched), { onNone: () => ({}), onSome: (touched) => ({ touched }) }),
                 at,
               }
               return { content: [{ type: "text" as const, text: listing(snapshot.items) }], metadata: { record } }
