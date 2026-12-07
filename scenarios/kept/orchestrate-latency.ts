@@ -10,9 +10,9 @@
 import { Array as Arr, Clock, Config, Effect, FileSystem, Option, Predicate, Schema } from "effect"
 import { laneNote, lanePathOf } from "../../mods/orchestrate/tools.ts"
 import { batchFindingsName, requestName, SPEC } from "../../mods/orchestrate/run-docs.ts"
-import { bytesOf, entryOf, fieldsOf, jsonOf, storesObserved } from "../../mods/log-view/lv2b-laws.ts"
+import { bytesOf, entryOf, jsonOf, storesObserved } from "../../mods/log-view/lv2b-laws.ts"
 import { LEDGER_BINARY, ledgerStoreIn, ledgerUnits } from "../../tests/ledger.ts"
-import { cell, context, lettered, onceSettled, printed, quote, session, until } from "../runner/drive.ts"
+import { cell, context, lettered, printed, quote, session, settled, until } from "../runner/drive.ts"
 import { gitEnv, projectOrigin, REPO } from "./project-origin.ts"
 import { outcomeOf, type Scenario, ScenarioFailed, Scratch } from "../runner/scenario.ts"
 import { exec, type Server, SIM_OPUS } from "../runner/server.ts"
@@ -190,27 +190,16 @@ const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Json))
 const foldedUnits = (m: Machine) =>
   Effect.map(context(m.server, m.root), (text) => entryOf(storesObserved(recordsIn(Option.getOrElse(decodeJson(text), (): Schema.Json => [])), REPO).units, REPO, []))
 
-/** A unit row's id, status and phase, as text. */
-const stateOf = (row: Schema.Json) => bytesOf(fieldsOf(row, ["id", "status", "phase"]))
-
-/** The rows a fold gives, as a list. */
-const rowsIn = (units: Schema.Json): ReadonlyArray<Schema.Json> => Option.getOrElse(Option.liftPredicate(units, (each) => Array.isArray(each)), (): ReadonlyArray<Schema.Json> => [])
-
 /**
  * The root caught up with the ledger before the next call is typed: no session runs and its records fold to every
- * unit at the status and phase the ledger holds. A rows note that lands just after a prompt would be the turn's last
+ * unit row the ledger holds, every field. A rows note that lands just after a prompt would be the turn's last
  * message, and the sim model answers the last message; waiting here keeps each call's prompt the one it answers. At
  * most 30 s, not a law (the fold's law is checked at the end).
  */
 const caughtUp = (m: Machine) =>
-  onceSettled(
-    m.server,
-    foldedUnits(m),
-    (units) => {
-      const seen = new Set(rowsIn(units).map(stateOf))
-      return ledgerUnits(m.server.ledgerDir, REPO).every((row) => seen.has(stateOf(jsonOf(row))))
-    },
-    30_000,
+  Effect.andThen(
+    until(foldedUnits(m), (units) => bytesOf(units) === bytesOf(jsonOf(ledgerUnits(m.server.ledgerDir, REPO))), 30_000),
+    settled(m.server, 30_000),
   )
 
 /** Median and 95th percentile of `values`, ms. */
