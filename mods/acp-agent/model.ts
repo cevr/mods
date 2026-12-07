@@ -17,13 +17,11 @@
 // mark is looked at every SIGN_IN_TICK_MS), and once more at once after a turn used up
 // its quota. A reading is kept in memory, and the
 // pool's report and panel answer from it without waiting.
-import { Array as Arr, Clock, Context, Deferred, Duration, Effect, Exit, Fiber, FiberSet, Layer, Option, Ref, Schema, Scope, Semaphore } from "effect"
+import { Array as Arr, Clock, Context, DateTime, Deferred, Duration, Effect, Exit, Fiber, FiberSet, Layer, Match, Option, Ref, Schema, Scope, Semaphore } from "effect"
 import { KNOWLTON, type Place } from "@dotfiles/decider/sabbath"
-import { logAccount } from "@dotfiles/opencode-pool/log-account"
-import { MODEL_REFUSAL_MS, refusesModel } from "@dotfiles/opencode-pool/quota"
 import { admit, Admission, holdUntil, type PoolWidth, QUOTA_RECHECK_MS, type Quote, quoteOf, type Seat } from "./admission.ts"
 import { type Account, accountsOf, type Login, pacedGroup, READ_EVERY_MS, reportLines, type Window } from "./logins.ts"
-import { AgentExited, AgentFailed, AgyCli, type SharedReading, UsageShare, type NeedsSignIn, Agents, Cells, type Conversation, LoginHomes, PoolQuota, Sessions, SessionFailed, type TurnEnd, UsageLog, UsageRead } from "./service.ts"
+import { AgentExited, AgentFailed, AgyCli, type SharedReading, UsageShare, type NeedsSignIn, Agents, Cells, type Conversation, LoginHomes, PoolLaw, PoolQuota, Sessions, SessionFailed, type TurnEnd, UsageLog, UsageRead } from "./service.ts"
 import * as Transcript from "./transcript.ts"
 import type { Said } from "./acp.ts"
 import type { ToolCall, ToolHandle, Transcript as Written } from "./transcript.ts"
@@ -143,7 +141,7 @@ interface Known {
   readonly unavailable: Option.Option<string>
   /** When a turn found its home with no sign-in: passed over by a start until a sign-in is made since (its mark). */
   readonly foundSignedOut: Option.Option<number>
-  /** The models a turn found this login refuses, each until the refusal is forgotten (`MODEL_REFUSAL_MS`). */
+  /** The models a turn found this login refuses, each until the refusal is forgotten (`PoolLaw.refusalMs`). */
   readonly refused?: ReadonlyMap<string, number>
 }
 
@@ -199,6 +197,7 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
       const cells = yield* Cells
       const sessions = yield* Sessions
       const pool = yield* PoolQuota
+      const law = yield* PoolLaw
       const usage = yield* UsageLog
       const homes = yield* LoginHomes
       const cli = yield* AgyCli
@@ -359,7 +358,7 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
               const mark = yield* Effect.when(cli.signedInAt(homes.home(label)), Effect.succeed(Option.isSome(found.foundSignedOut))).pipe(Effect.map(Option.flatten))
               const signedOut = Option.exists(found.foundSignedOut, (found) => !Option.exists(mark, (at) => at >= found))
               // The children whose conversation is kept on it, as a pooled provider's cache lives on an account: placement spreads them.
-              const live = new Set([...conversations].filter(([id, one]) => id !== except && one.label === label).map(([id]) => id))
+              const live = new Set([...conversations].flatMap(([id, one]) => Option.toArray(Option.liftPredicate(id, () => id !== except && one.label === label))))
               for (const [id, worker] of everyWorker) if (id !== except && (active(worker) || worker.state === "latched") && Option.contains(worker.login, label)) live.add(id)
               return {
                 label, running: others.filter((worker) => Option.contains(worker.login, label)).length, signedOut, outUntil: found.exhaustedUntil, unavailable: found.unavailable,
@@ -373,7 +372,7 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
       const decide = (sessionID: string, widths: Effect.Effect<Option.Option<PoolWidth>>, model: Option.Option<string> = Option.none()) =>
         Effect.gen(function* () {
           return admit({
-            now: yield* Clock.currentTimeMillis, logins: yield* seats(sessionID), place: config.place, pool: yield* widths,
+            now: yield* Clock.currentTimeMillis, logins: yield* seats(sessionID), place: config.place, pool: yield* widths, law: law.place,
             ...Option.match(model, { onNone: () => ({}), onSome: (asked) => ({ model: asked }) }),
           })
         })
@@ -457,8 +456,8 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
 
       /**
        * Whether a turn that failed on `label` was the login refusing the turn's model (the pool's one class,
-       * @dotfiles/opencode-pool/quota `refusesModel`: a 403, or a `permission_error`, never a 401 or 429): then that model
-       * is held on that login alone for `MODEL_REFUSAL_MS`, the login serves its other models, and the turn's conversation
+       * `PoolLaw.refuses`: a 403, or a `permission_error`, never a 401 or 429): then that model
+       * is held on that login alone for `PoolLaw.refusalMs`, the login serves its other models, and the turn's conversation
        * there ends. Any other 4xx holds nothing and is logged with its status and error type, the login by its hashed id
        * only: never the error's text or the login's label.
        */
@@ -466,16 +465,16 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
         if (outcome._tag !== "Failed") return false
         const status = Option.map(Option.fromNullishOr(/\b(4\d\d)\b/u.exec(outcome.reason)), (match) => Number(match[1]))
         if (Option.isNone(status)) return false
-        const errorType = Option.getOrUndefined(Option.flatMap(Option.fromNullishOr(/\b([a-z]+(?:_[a-z]+)*_error)\b/u.exec(outcome.reason)), (match) => Option.fromUndefinedOr(match[1])))
+        const errorType = Option.flatMap(Option.fromNullishOr(/\b([a-z]+(?:_[a-z]+)*_error)\b/u.exec(outcome.reason)), (match) => Option.fromUndefinedOr(match[1]))
         const model = Option.getOrElse(Option.map(Option.fromUndefinedOr((yield* Ref.get(workers)).get(sessionID)), (worker) => worker.model), () => "agy")
-        const said = `a turn of ${model} answered ${status.value} (${errorType ?? "no error type"})`
-        if (!refusesModel(status.value, errorType)) {
-          yield* Effect.logWarning(`acp-agent: ${logAccount(label)} on agy: ${said}, no refusal the pool knows: nothing held`)
+        const said = `a turn of ${model} answered ${status.value} (${Option.getOrElse(errorType, () => "no error type")})`
+        if (!law.refuses(status.value, errorType)) {
+          yield* Effect.logWarning(`acp-agent: ${law.account(label)} on agy: ${said}, no refusal the pool knows: nothing held`)
           return false
         }
-        const until = (yield* Clock.currentTimeMillis) + MODEL_REFUSAL_MS
+        const until = (yield* Clock.currentTimeMillis) + law.refusalMs
         yield* know(label, (was) => ({ ...was, refused: new Map([...Option.getOrElse(Option.fromUndefinedOr(was.refused), (): ReadonlyMap<string, number> => new Map()), [model, until]]) }))
-        yield* Effect.logWarning(`acp-agent: held ${logAccount(label)} on agy for ${model} alone (unauthorized) until ${new Date(until).toISOString()}: ${said}: the account refuses the model`)
+        yield* Effect.logWarning(`acp-agent: held ${law.account(label)} on agy for ${model} alone (unauthorized) until ${DateTime.formatIso(DateTime.makeUnsafe(until))}: ${said}: the account refuses the model`)
         yield* close(sessionID)
         yield* update(sessionID, { state: "latched", login: Option.none(), note: `this login refuses ${model}; placing it again` })
         return true
@@ -600,7 +599,7 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
             // remembered for that login and model, and the turn is placed again (another login, or held until one opens).
             Effect.flatMap((ran) =>
               Effect.flatMap(refusedHere(sessionID, label, ran.outcome), (refused) =>
-                refused ? runTurn(sessionID, prompt, cwd, hooks, model) : Effect.succeed(ran))),
+                Match.value(refused).pipe(Match.when(true, () => runTurn(sessionID, prompt, cwd, hooks, model)), Match.orElse(() => Effect.succeed(ran))))),
             Effect.catchTag("NeedsSignIn", () =>
               Effect.gen(function* () {
                 const found = yield* Clock.currentTimeMillis

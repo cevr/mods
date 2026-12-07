@@ -8,6 +8,10 @@ import type { Week } from "../logins.ts"
 import { AgyCli, type SharedReading, UsageShare, Agents, Cells, EvenPace, Groups, LoginHomes, NeedsSignIn, PoolQuota, Sessions, SignInEnd, type TurnEnd, UsageLog, UsageRead } from "../service.ts"
 import type { Quota, Turn } from "../usage.ts"
 import { Said } from "../acp.ts"
+import { agyLaw, lawLayer } from "../opencode/pool.ts"
+
+/** The pool's own law over agy's logins (pure), for a test that decides a start by itself (admission.ts `admit`). */
+export const poolLaw = agyLaw
 
 /** What the doubles saw: prompts, pool calls and how many agents are open. */
 export interface Seen {
@@ -198,7 +202,8 @@ export const around = (seen: Seen) => {
     EvenPace,
     EvenPace.of({ pace: (weeks) => ({ eligible: Arr.sort(weeks, Order.mapInput(Order.Number, (week: Week) => week.used)).map((week) => week.credentialID), retryAt: Option.none() }) }),
   )
-  return Layer.mergeAll(cells, sessions, pool, usage, groups, homes, cli, even, memoryShare(seen))
+  // The pool's own law: pure, so the tests place and refuse by the one the server runs.
+  return Layer.mergeAll(cells, sessions, pool, usage, groups, homes, cli, even, lawLayer, memoryShare(seen))
 }
 
 /** The usage share in memory: one instance's own, never claimed by another. */

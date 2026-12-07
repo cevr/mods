@@ -3,6 +3,7 @@ import { Option } from "effect"
 import { KNOWLTON } from "@dotfiles/decider/sabbath"
 import { formatNotificationTime } from "@dotfiles/decider/notification-time"
 import { Admission, admit, type PoolWidth, type Seat, UNTRACKED, WIDTH_RECHECK_MS } from "./admission.ts"
+import { poolLaw } from "./memory/doubles.ts"
 
 /** Wednesday 2 December 2026, noon in Knowlton: no Sabbath holds; and the Saturday after it. */
 const WEDNESDAY_NOON = Date.parse("2026-12-02T17:00:00Z")
@@ -11,7 +12,7 @@ const SATURDAY_NOON = Date.parse("2026-12-05T17:00:00Z")
 const seat = (label: string, running: number, change: Partial<Seat> = {}): Seat => ({ label, running, signedOut: false, outUntil: Option.none(), unavailable: Option.none(), ...change })
 const pool = (widths: Readonly<Record<string, number>>, allowed = true): Option.Option<PoolWidth> =>
   Option.some({ allowed, text: "gemini: the fleet's words", logins: Object.entries(widths).map(([label, width]) => ({ label, width, text: `${label} ${width}` })) })
-const start = (logins: ReadonlyArray<Seat>, widths: Option.Option<PoolWidth>, now = WEDNESDAY_NOON) => admit({ now, logins, place: KNOWLTON, pool: widths })
+const start = (logins: ReadonlyArray<Seat>, widths: Option.Option<PoolWidth>, now = WEDNESDAY_NOON) => admit({ now, logins, place: KNOWLTON, pool: widths, law: poolLaw })
 
 describe("agy admission", () => {
   test("no count bounds the workers: a login runs as many as its width, and the start after that is held to look again, never failed", () => {

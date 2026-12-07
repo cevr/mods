@@ -6,7 +6,7 @@
 // memory/ (the tests').
 import { Context, type Effect, type Option, Schema, type Scope } from "effect"
 import type { Said } from "./acp.ts"
-import type { PoolWidth } from "./admission.ts"
+import type { Law, PoolWidth } from "./admission.ts"
 import { type Pace, Window } from "./logins.ts"
 import type { Reply, Call } from "./spool.ts"
 import type { PromptUsage } from "./turn.ts"
@@ -174,6 +174,21 @@ export class Sessions extends Context.Service<
     readonly holdEnded: (sessionID: string, at: number) => Effect.Effect<void>
   }
 >()("@dotfiles/opencode-acp-agent/Sessions") {}
+
+/**
+ * The pool's one law over agy's logins: the pace and placement a tracked start is placed by (admission.ts `Law`),
+ * the class of failure that is a login refusing a model (an HTTP status and error type: never a 401 or 429) and how
+ * long that model stays held on that login, and the name a login is logged by (a hash: never its label).
+ */
+export class PoolLaw extends Context.Service<
+  PoolLaw,
+  {
+    readonly place: Law
+    readonly refuses: (status: number, errorType: Option.Option<string>) => boolean
+    readonly refusalMs: number
+    readonly account: (label: string) => string
+  }
+>()("@dotfiles/opencode-acp-agent/PoolLaw") {}
 
 /** The pool's even weekly line, which the logins' weeks are paced on (logins.ts `Pace`). */
 export class EvenPace extends Context.Service<EvenPace, { readonly pace: Pace }>()("@dotfiles/opencode-acp-agent/EvenPace") {}
