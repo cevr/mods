@@ -3,7 +3,7 @@
 // holds an account, a step counts on its account, a run ends, a restored pool
 // keeps each cache where it was, and the ledger forgets what has expired.
 import { describe, expect, test } from "bun:test"
-import { Effect } from "effect"
+import { Effect, Schema } from "effect"
 import * as Story from "@dotfiles/decider/story"
 import {
   AccountPool,
@@ -14,6 +14,7 @@ import {
   LedgerPruned,
   ListLogins,
   LoginsListed,
+  ModelRefused,
   NoAccount,
   PlaceRequest,
   PruneLedger,
@@ -32,7 +33,8 @@ import {
 } from "./account-pool.ts"
 import { CACHE_LIFE_MS, DEFAULT_HOLD_MS, DEFAULT_RULES, PIN_IDLE_MS, WINDOW_MS, type RequestKind } from "./accounts.ts"
 import { dispatchPace, eligibleFor } from "./pace.ts"
-import type { QuotaReading } from "./quota.ts"
+import { Hold } from "./hold.ts"
+import { MODEL_REFUSAL_MS, type QuotaReading } from "./quota.ts"
 
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
@@ -806,5 +808,35 @@ describe("the ledger is pruned", () => {
       Story.when(PruneLedger.make({})),
       Story.then(),
     )
+  })
+})
+
+describe("a roll-back reads what a model refusal writes", () => {
+  // The ledger stores a model refused on an account as its hold's JSON; the commit before the pool law (a60a3276) read
+  // it by this schema (mods/pool/hold.ts `Hold` over quota.ts `RefusalKind` there), frozen here.
+  const RolledBack = Schema.Struct({
+    kind: Schema.Literals(["usage-limit", "rate-limit", "unauthorized", "signin", "record-unreadable"]),
+    until: Schema.Finite,
+    at: Schema.Finite,
+    rawKind: Schema.optionalKey(Schema.String),
+    refusedUntil: Schema.optionalKey(Schema.Finite),
+  })
+  const refusedHold = (kind: "unauthorized" | "rate-limit") => ({ kind, until: T0 + MODEL_REFUSAL_MS, at: T0, refusedUntil: T0 + MODEL_REFUSAL_MS })
+
+  test("a 403 holds the model as unauthorized, a 429 as a rate limit", () =>
+    run(
+      accounts("a"),
+      Story.clock(T0),
+      Story.when(RefuseRequest.make({ credentialID: "a", status: 403, model: "m", scope: "model", retryAfterMs: MODEL_REFUSAL_MS })),
+      recorded(ModelRefused.make({ credentialID: "a", model: "m", hold: refusedHold("unauthorized") })),
+      Story.when(RefuseRequest.make({ credentialID: "a", status: 429, model: "n", scope: "model", retryAfterMs: MODEL_REFUSAL_MS })),
+      recorded(ModelRefused.make({ credentialID: "a", model: "n", hold: refusedHold("rate-limit") })),
+    ))
+
+  test("each such hold, as stored, decodes by the schema a60a3276 read", () => {
+    for (const kind of ["unauthorized", "rate-limit"] as const) {
+      const stored = Schema.encodeSync(Schema.fromJsonString(Hold))(refusedHold(kind))
+      expect(Schema.decodeUnknownSync(Schema.fromJsonString(RolledBack))(stored)).toEqual(refusedHold(kind))
+    }
   })
 })
