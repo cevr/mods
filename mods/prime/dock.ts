@@ -7,9 +7,11 @@
 // tab or a row that leaves takes the caret to the nearest one still there.
 // The caret is a highlight on its tab or row (tui/chrome.tsx and the bodies
 // draw it), never a column: the dock's words keep their place either way. On a terminal too small for the rows
-// (rows.ts, `compact`) the dock is its tab line alone until the caret goes down
-// into a tab's rows: they stay open across ←/→ and back up on the tab line,
-// and close with the keys back in the composer (`opened`).
+// (rows.ts, `compact`) the dock is its tab line alone while the composer holds
+// the keys: the caret on a tab (Down onto the tab line, a click on a count,
+// ←/→ along it) shows that tab's rows, as the caret on one of its rows does,
+// and they close with the keys back in the composer (Up or Escape from the tab
+// line; `opened`).
 
 import { Array as Arr, Match, Option } from "effect"
 
@@ -102,12 +104,8 @@ export function step(state: DockState, key: DockKey, view: DockView): DockState 
   return { focus: { at: "row", row: focus.row - 1 }, tab }
 }
 
-/** Whether a collapsed dock's rows are open after `state`, they were (`was`) before: a row reached opens them, the tab line keeps them as they were, the composer closes them. */
-export function opened(was: boolean, state: DockState): boolean {
-  if (state.focus.at === "composer") return false
-  if (state.focus.at === "row") return true
-  return was
-}
+/** Whether a collapsed dock's rows are open in `state`: the caret on a tab or on one of its rows opens that tab's, the composer closes them. */
+export const opened = (state: DockState): boolean => focused(state)
 
 /** Whether the dock draws its tab's rows: always on a terminal with room for them, on a collapsed one once opened. */
 export const rowsShown = (collapsed: boolean, open: boolean): boolean => !collapsed || open
