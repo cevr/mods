@@ -12,10 +12,11 @@
 // each method taking the fork's own input and answering the fork's own output, uncut and unmasked, for any session.
 // While it is absent the reader here fails every call, so each law reaches its assertion and fails there.
 import { Plugin, Tool } from "@opencode/plugin/effect"
-import { Array as Arr, DateTime, Effect, Option, Schema } from "effect"
+import { Array as Arr, DateTime, Effect, Option, Order, Schema } from "effect"
 import * as Shared from "../../mods/kernel/opencode/shared.ts"
 import type * as Cache from "../../mods/log-view/cache.ts"
-import { type LogMessage, type RawReader, type RawReadInput, type RawSearchInput, readAnswer, recordsIn } from "../../mods/log-view/lv3-laws.ts"
+import { bytesOf } from "../../mods/log-view/lv2b-laws.ts"
+import { cachedObserved, type LogMessage, type RawReader, type RawReadInput, type RawSearchInput, readAnswer, recordsIn } from "../../mods/log-view/lv3-laws.ts"
 import * as World from "../../sim/world.ts"
 import * as Recall from "./recall.ts"
 
@@ -214,6 +215,7 @@ export const recordTool = Plugin.define({
 // ── The host's key-value storage ──
 
 const decodeRev = Schema.decodeUnknownOption(Schema.Struct({ rev: Schema.Number }))
+const decodeEnvelope = Schema.decodeUnknownOption(Schema.Struct({ rev: Schema.Number, value: Schema.Json }))
 
 /** The product's compare-and-set store over one plugin's storage in the world (the fork's KV: setIf over the stored rev). */
 export const storeIn = (world: World.World, pluginID: string, projectID: string): Cache.SharedStore => {
@@ -260,6 +262,50 @@ export const wipeCacheIn = (world: World.World): number => {
   return held.length
 }
 
+/** The project of a shared-store key (shared:<project>:<run>:<key>, mods/kernel/opencode/shared.ts). */
+const projectOf = (key: string, part: string): string => key.slice("shared:".length, key.indexOf(part))
+
+/**
+ * The cache as the plugins left it, wherever it is kept: its rows' bytes (each key with its stored value; the store's
+ * own write counter left out, as lv3-laws.ts cacheBytes leaves it), and what cachedStores reads of it: every store's
+ * bytes and the units' alone. "no cache" while no plugin holds a cache row.
+ */
+export const cacheIn = Effect.fn("Lv3World.cacheIn")(function* (world: World.World) {
+  const held = Arr.sort(heldWith(world, CACHE_PART), Order.mapInput(Order.String, (row: Held) => row.key))
+  const rows = bytesOf(held.map((row) => [row.key, Option.getOrElse(Option.map(decodeEnvelope(row.value), (envelope) => envelope.value), () => "undecoded")]))
+  const cached = yield* Option.match(Arr.head(held), {
+    onNone: () => Effect.succeedNone,
+    onSome: (row) => cachedObserved(storeIn(world, row.pluginID, projectOf(row.key, CACHE_PART))),
+  })
+  return Option.match(cached, {
+    onNone: () => ({ rows, stores: "no cache", units: "no cache" }),
+    onSome: (each) => ({ rows, stores: bytesOf(each.stores), units: bytesOf(each.stores.units) }),
+  })
+})
+
+/** The tombstones of sessionID, in whichever plugin's storage: how many keys, and the bytes they take as stored (JSON, UTF-8). */
+export const tombstonesIn = (world: World.World, sessionID: string) => {
+  const held = heldWith(world, TOMBSTONE_PART).filter((row) => row.key.endsWith(":" + sessionID))
+  return { keys: held.length, bytes: held.reduce((sum, row) => sum + new TextEncoder().encode(encodeJson(row.value)).length, 0) }
+}
+
+/** Not running, and nothing in its inbox that wakes it (a silent note, as the memory plugin's after a compaction, waits for the next turn). */
+export const quiet = (world: World.World, sessionID: string): boolean => Option.exists(Option.fromUndefinedOr(world.sessions.get(sessionID)), (session) => !session.running && session.inbox.every((item) => !item.resume))
+
+/** One probe turn in a world whose model makes the call a prompt starting with prefix names (PROBE here; orch-tools-world.ts's PROBE there). */
+export const turnIn = (world: World.World, prefix: string) =>
+  Effect.fn("Lv3World.turn")(function* (sessionID: string, name: string, input: { readonly [key: string]: Schema.Json }) {
+    yield* world.prompt(sessionID, prefix + encodeProbe({ name, input }))
+    yield* world.until(() => quiet(world, sessionID), 120_000)
+  })
+
+/** The owner's /compact of a session, run to its end. */
+export const compactIn = (world: World.World) =>
+  Effect.fn("Lv3World.compact")(function* (sessionID: string) {
+    yield* world.compact(sessionID)
+    yield* world.until(() => quiet(world, sessionID), 120_000)
+  })
+
 // ── A world a law drives call by call ──
 
 /** What starts a probe turn: the session's model makes the one call the prompt names, then stops. */
@@ -288,17 +334,5 @@ export const openWorld = (seed: number) => {
     return World.call("call_lv3_" + calls.count, asked.value.name, asked.value.input)
   }
   const world = World.make({ seed, script })
-  /** Not running, and nothing in its inbox that wakes it (a silent note, as the memory plugin's after a compaction, waits for the next turn). */
-  const idle = (sessionID: string) => Option.exists(Option.fromUndefinedOr(world.sessions.get(sessionID)), (session) => !session.running && session.inbox.every((item) => !item.resume))
-  /** One probe turn: the session makes that one call. */
-  const probe = Effect.fn("Lv3World.probe")(function* (sessionID: string, name: string, input: { readonly [key: string]: Schema.Json }) {
-    yield* world.prompt(sessionID, PROBE + encodeProbe({ name, input }))
-    yield* world.until(() => idle(sessionID), 120_000)
-  })
-  /** The owner's /compact, run to its end. */
-  const compact = Effect.fn("Lv3World.compact")(function* (sessionID: string) {
-    yield* world.compact(sessionID)
-    yield* world.until(() => idle(sessionID), 120_000)
-  })
-  return { world, offered, probe, compact, idle }
+  return { world, offered, probe: turnIn(world, PROBE), compact: compactIn(world), idle: (sessionID: string) => quiet(world, sessionID) }
 }
