@@ -1,7 +1,7 @@
 // Queues held in memory: each session's snapshot, or why it cannot be read.
-// The plugin's seam test uses it.
+// The plugin's seam test and the sims use it, so it keeps the file store's normal form (mods/queue/queue.ts `normalOf`).
 import { Effect, Layer } from "effect"
-import { EMPTY, type Snapshot } from "../queue.ts"
+import { EMPTY, normalOf, type Snapshot } from "../queue.ts"
 import { QueueStore, QueueUnreadable } from "../service.ts"
 
 /** The store's contents: each session's queue, and the sessions whose queue reads as broken (with why). */
@@ -21,9 +21,10 @@ export const layer = (memory: MemoryQueues) =>
       }),
     write: (sessionID, snapshot) =>
       Effect.sync(() => {
+        const stored = normalOf(snapshot)
         memory.broken.delete(sessionID)
-        memory.queues.set(sessionID, snapshot)
-        return snapshot
+        memory.queues.set(sessionID, stored)
+        return stored
       }),
     remove: (sessionID) =>
       Effect.sync(() => {
