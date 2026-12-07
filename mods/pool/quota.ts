@@ -133,7 +133,7 @@ export const MODEL_REFUSAL_MS = 24 * 60 * 60 * 1000
 /**
  * Whether a model request's answer is the account refusing the request's model, the same class for every provider:
  * a 4xx that is neither 401 (a sign-in) nor 429 (a limit), and either 403 or a body whose error type is
- * `permission_error` (OpenCode Go answers a key whose organisation lacks the model's region with a 400 so). Any
+ * `permission_error` (a key whose organisation lacks the model's region was answered with a 400 so). Any
  * other 4xx is no class the pool knows: it holds nothing and the host's own error stands.
  */
 export const refusesModel = (status: number, errorType: string | undefined): boolean =>
