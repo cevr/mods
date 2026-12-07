@@ -29,7 +29,7 @@ import { startingLine } from "../starting.ts"
 import { dockSegments, JOBS_TAB, jobItem, jobRows, jobsOf, runningRows } from "../jobs.ts"
 import { type HintMove, navigationHint, neighbour, othersWorking, subagentOrder, topTitle } from "../subagent.ts"
 import { UPDATE_LEAD, UPDATE_REST, upstreamNotice } from "../update.ts"
-import { PART_SEP as WAKE_PART_SEP, sameWakeItem, TAB_ID as WAKE_TAB_ID, tabEntries, wakeItem } from "../wakes.ts"
+import { sameWakeItem, PART_SEP as WAKE_PART_SEP, wakeItem } from "../wakes.ts"
 import { useNow } from "./clock.ts"
 import { useWorking, working } from "./family.ts"
 import type { Host } from "./host.ts"
@@ -351,15 +351,14 @@ export function Dock(props: { host: Host; sessionID?: string }) {
   const sep = () => <span style={{ fg: theme().text.faint }}>{DOCK_SEP}</span>
   // The count line shows only while something is active (chrome.ts `dockShown`), read from the same live values it draws.
   const wakeSegments = () =>
-    (wake()?.parts ?? []).flatMap((part) => Option.toArray(Option.map(part.tab, (tab) => ({ tab: WAKE_TAB_ID[tab], text: part.text }))))
+    (wake()?.parts ?? []).flatMap((part) => Option.toArray(Option.map(part.tab, (tab) => ({ tab, text: part.text }))))
   const segments = (focused: boolean) => dockSegments({ subagents: subagents(), rows: rows(), wakes: wakeSegments(), shown: shown(), focused })
   const shown = createMemo(() => {
     const entries = wakes()?.entries ?? []
     return dockShown({
       subagents: subagents(),
       jobs: jobs(),
-      wakes: entries.filter((entry) => entry.kind === "alarm").length,
-      monitors: entries.filter((entry) => entry.kind === "monitor").length,
+      automations: entries.length,
       notices: wakes()?.notices ?? 0,
     })
   })
@@ -367,7 +366,7 @@ export function Dock(props: { host: Host; sessionID?: string }) {
   // pointer), as Down from the prompt and ←/→ do.
   const nav = useDockNav(props.host, {
     sessionID: () => Option.fromNullishOr(props.sessionID),
-    wakeRows: (tab) => tabEntries(wakes(), tab).length,
+    wakeRows: () => wakes()?.entries.length ?? 0,
     jobs: jobReading,
     // The tabs are the line's items (../jobs.ts `dockSegments`): a tab the line names, an item that opens one.
     tabs: (focused) => segments(focused).map((segment) => segment.tab),
@@ -428,7 +427,7 @@ export function Dock(props: { host: Host; sessionID?: string }) {
             </>
           )}
         </Show>
-        {/* The wake item takes what is left: each count opens its own tab (Wakes, Monitors); the notices, which no tab lists, are text. */}
+        {/* The item takes what is left: the automations' count opens its tab; the notices, which no tab lists, are text. */}
         <Show when={wake()}>
           {(item) => (
             <box flexDirection="row" flexShrink={1} minWidth={0}>
@@ -457,9 +456,9 @@ export function Dock(props: { host: Host; sessionID?: string }) {
                           lead=""
                           text={part.text}
                           fg={toneColor(theme(), item().tone)}
-                          on={caretOn(WAKE_TAB_ID[tab()])}
+                          on={caretOn(tab())}
                           shrink={1}
-                          press={() => props.host.openTab(WAKE_TAB_ID[tab()])}
+                          press={() => props.host.openTab(tab())}
                         />
                       )}
                     </Show>

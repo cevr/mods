@@ -1,12 +1,11 @@
-// A session's wakes as Prime shows them, plain values. The dock's wake item
-// while the session has wakes pending or notices unread, counts only:
-// `2 wakes · 1 monitor · 1 notice`, alarms counted as wakes, parts dropping
-// from the right as the width shrinks. And the dock's Wakes and
-// Monitors tabs (tui/composer.tsx): one row per alarm or monitor, the detail
-// Enter shows, and what an empty tab says. The reading comes from the wake
-// mod's RPC (opencode/wakes.ts). A click on the dock's wake or monitor count
-// opens its tab; the notices have none.
-import { Option } from "effect"
+// A session's automations as Prime shows them, plain values: its pending
+// alarms and monitors are one list, the dock's one Automations tab
+// (tui/composer.tsx), soonest next time first, ties by id. The dock's count of
+// them, while the session has any pending or notices unread, is
+// `3 automations · 1 notice` (the notices have no tab). Also the row each
+// automation draws, and the detail Enter shows. The reading comes from the wake
+// mod's RPC (opencode/wakes.ts).
+import { Option, Order } from "effect"
 
 /** A monitor's newest check: when, its exit code, and its output's tail. */
 export type LastCheck = { readonly at: number; readonly exitCode: number; readonly output: string }
@@ -42,32 +41,30 @@ export type Wakes = {
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`
 
-/** One count of the wake item, and the dock's tab a click on it gives the keys to: none for the notices, which no tab lists. */
-export type WakePart = { readonly text: string; readonly tab: Option.Option<WakeTab> }
+/** One count of the dock's item, and the dock's tab a click on it gives the keys to: none for the notices, which no tab lists. */
+export type WakePart = { readonly text: string; readonly tab: Option.Option<string> }
 
-/** The dock's wake item: its words, its counts one by one, and their tone. */
+/** The dock's item: its words, its counts one by one, and their tone. */
 export type WakeItem = { readonly text: string; readonly parts: ReadonlyArray<WakePart>; readonly tone: "success" | "warning" }
 
-/** Between the wake item's counts. */
+/** Between the item's counts. */
 export const PART_SEP = " · "
 
-/** Whether two wake items (`wakeItem`'s answers) draw the same: the dock keeps its item while a new reading says the same. */
+/** Whether two items (`wakeItem`'s answers) draw the same: the dock keeps its item while a new reading says the same. */
 export const sameWakeItem = (a: ReturnType<typeof wakeItem>, b: ReturnType<typeof wakeItem>): boolean => a?.text === b?.text && a?.tone === b?.tone
 
 /**
- * The wake item, in at most `max` cells (the first part always
- * shows): `success` while anything is pending, `warning` with only notices
- * unread. Undefined when nothing is pending or unread.
+ * The dock's item, in at most `max` cells (the first part always
+ * shows): the automations' count, then the notices'; `success` while anything
+ * is pending, `warning` with only notices unread. Undefined when nothing is
+ * pending or unread.
  */
 export const wakeItem = (wakes: Wakes, max: number): WakeItem | undefined => {
-  const alarms = wakes.entries.filter((entry) => entry.kind === "alarm")
-  const monitors = wakes.entries.filter((entry) => entry.kind === "monitor")
-  if (alarms.length === 0 && monitors.length === 0 && wakes.notices === 0) return undefined
-  const count = (shown: number, one: string, many: string, tab: Option.Option<WakeTab>): ReadonlyArray<WakePart> =>
+  if (wakes.entries.length === 0 && wakes.notices === 0) return undefined
+  const count = (shown: number, one: string, many: string, tab: Option.Option<string>): ReadonlyArray<WakePart> =>
     shown === 0 ? [] : [{ text: plural(shown, one, many), tab }]
   const parts = [
-    ...count(alarms.length, "wake", "wakes", Option.some("alarm")),
-    ...count(monitors.length, "monitor", "monitors", Option.some("monitor")),
+    ...count(wakes.entries.length, "automation", "automations", Option.some(AUTOMATIONS_TAB)),
     ...count(wakes.notices, "notice", "notices", Option.none()),
   ]
   const textOf = (shown: ReadonlyArray<WakePart>) => shown.map((part) => part.text).join(PART_SEP)
@@ -77,16 +74,13 @@ export const wakeItem = (wakes: Wakes, max: number): WakeItem | undefined => {
   return { text: textOf(shown), parts: shown, tone: wakes.entries.length > 0 ? "success" : "warning" }
 }
 
-// ── The dock's tabs ──
+// ── The dock's tab ──
 
-/** The two tabs: alarms under Wakes, monitors under Monitors. */
-export type WakeTab = "alarm" | "monitor"
+/** The one tab every pending automation lists in, alarms and monitors alike (a click on the dock's count opens it). */
+export const AUTOMATIONS_TAB = "automations"
 
-/** Each tab's id among the dock's tabs (a click on the dock's count gives the dock the keys on one). */
-export const TAB_ID: Record<WakeTab, string> = { alarm: "wakes", monitor: "monitors" }
-
-/** What an empty tab says. */
-export const EMPTY: Record<WakeTab, string> = { alarm: "No pending wakes", monitor: "No monitors" }
+/** What the tab says with nothing pending. */
+export const EMPTY = "No pending automations"
 
 /** How many characters a row's free text (a note, a command, an output line) shows. */
 const CLIP = 48
@@ -137,9 +131,12 @@ export function lastOutput(last: LastCheck | undefined): string {
   return line === undefined ? `exit ${last.exitCode}, no output` : clip(line)
 }
 
-/** The entries one tab lists, soonest first. */
-export const tabEntries = (wakes: Wakes | undefined, tab: WakeTab): ReadonlyArray<WakeEntry> =>
-  (wakes?.entries ?? []).filter((entry) => entry.kind === tab).toSorted((a, b) => a.dueAt - b.dueAt)
+/** The entries the tab lists, every pending automation, soonest next time first, ties by id. */
+export const automationEntries = (reading: Option.Option<Wakes>): ReadonlyArray<WakeEntry> =>
+  Option.match(reading, {
+    onNone: () => [],
+    onSome: (wakes) => wakes.entries.toSorted((a, b) => a.dueAt - b.dueAt || Order.String(a.id, b.id)),
+  })
 
 /**
  * One row of a tab, its parts joined with ` · `. An alarm: when it is due,
