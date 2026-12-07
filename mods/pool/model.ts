@@ -35,13 +35,13 @@ import * as Burn from "./burn.ts"
 import * as FleetModel from "./fleet.ts"
 import * as FleetPlans from "./fleet-plans.ts"
 import * as LaunchCost from "./launch-cost.ts"
-import { dispatchPace, type HoldReason, LACKS_LOGIN, needsSignIn, needsUsageRefresh, nextRetryAt, noFreshEvidence, poolPace, RequestHeld, requiredScopes, staleTracked, storeHeld, UNPOOLED, UNREAD_RETRY_MS, type DispatchPolicy, type Pace } from "./pace.ts"
+import { dispatchPace, type HoldReason, LACKS_LOGIN, needsSignIn, needsUsageRefresh, nextRetryAt, noFreshEvidence, poolPace, RequestHeld, requiredScopes, staleTracked, storeHeld, UNPOOLED, UNREAD_RETRY_MS, type DispatchPolicy, type Pace, type Standings } from "./pace.ts"
 import { type Hold, holdRecheckAt, type RecoveryAttempt, UNREADABLE_HOLD_MS } from "./hold.ts"
 import { limitsLine, weeklyRatios, type Tally, type Tokens } from "./limits.ts"
 import { type AccountStanding, type AccountStatus, worthLine } from "./status.ts"
 import * as LaunchQueue from "./launch-queue.ts"
 import * as Available from "./available.ts"
-import { lineOf } from "./weekly-pace.ts"
+import { lineOf, type PacePlan } from "./weekly-pace.ts"
 import { asReading, ClaimAnswer, QuotaWindow, renewLine, type SignInProvider, USAGE_TIMEOUT_MS, UsageUnread, type QuotaReading, type RefusalScope, retryAfterMs, type UsageRead } from "./quota.ts"
 import * as Lease from "./lease.ts"
 import type { LeaseAnswer, LeaseMessage } from "./lease.ts"
@@ -459,7 +459,7 @@ export const layer = (config: Config) =>
               const known = yield* Effect.option(ledger.holds(id))
               if (Option.isSome(known)) current = { ...state, holds: known.value }
               else {
-                if (Predicate.isTagged(command, "ReserveRecovery")) return [{ events: [], shared }, state] as const
+                if (Predicate.isTagged(command, "ReserveRecovery")) return [{ events: [], shared, firstRead: false }, state] as const
                 shared = Option.some("unknown")
               }
             }

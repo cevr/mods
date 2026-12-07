@@ -101,7 +101,7 @@ describe("pool_available live-host laws", () => {
   )
 
   it.effect("Worth.standings matches per-account standing while reading spends once and history once per account/window", () =>
-    Effect.gen(function* () {
+    Effect.scoped(Effect.gen(function* () {
       const provider = ProviderId.make("anthropic")
       const accounts = Array.from({ length: 7 }, (_, i) => AccountId.make(`store:claude-${i}`))
       const windows = [WindowKey.make("5h"), WindowKey.make("7d")]
@@ -159,11 +159,11 @@ describe("pool_available live-host laws", () => {
       expect(yield* Ref.get(spendReads)).toBe(1)
       expect(yield* Ref.get(historyReads)).toBe(accounts.length * windows.length)
       expect(yield* Ref.get(latestReads)).toBe(accounts.length)
-    }),
+    })),
   )
 
   it.effect("when one provider's source is slow or dead, Pool.available still answers the healthy providers within budget and names the slow one as unread", () =>
-    Effect.gen(function* () {
+    Effect.scoped(Effect.gen(function* () {
       yield* TestClock.setTime(NOW)
       const secretLabel = "owner-secret-label-9b2a@example.com"
       const connections = new Map<PoolId, ReadonlyArray<{ readonly id: string; readonly label: string }>>([
@@ -180,6 +180,7 @@ describe("pool_available live-host laws", () => {
         connections: new Map(
           [...connections].map(([pool, logins]) => [pool, logins.map((login) => ({ type: "credential" as const, method: "oauth" as const, ...login }))]),
         ),
+        marks: [],
       }
       const stored = new Map<string, Schema.Json>()
       const fleetState = new Map<string, Schema.Json>()
@@ -190,8 +191,8 @@ describe("pool_available live-host laws", () => {
         Limits.of({
           use: () => Effect.void,
           observe: () => Effect.void,
-          tally: Effect.succeed({}),
-          report: Effect.succeed({}),
+          tally: Effect.succeed({ at: NOW, since: NOW, peers: {}, recent: [], cumulative: [] }),
+          report: Effect.succeed({ since: NOW, rows: [] }),
           takePeer: () => Effect.void,
           flush: Effect.void,
           workCosts: (pool) =>
@@ -262,14 +263,15 @@ describe("pool_available live-host laws", () => {
       expect(text).not.toContain(secretLabel)
       expect(text).not.toContain("@example.com")
       expect(text).not.toContain("go-secret-key")
-    }),
+    })),
   )
 
   it.effect("cold start: first inventory and first reading advance pool.changes so a cached unknown answer is rebuilt immediately", () =>
-    Effect.gen(function* () {
+    Effect.scoped(Effect.gen(function* () {
       yield* TestClock.setTime(NOW)
       const integration: LoginsTest.Integration = {
         connections: new Map([[OPENAI, [{ type: "credential" as const, method: "oauth" as const, id: "cred-oai-1", label: "main" }]]]),
+        marks: [],
       }
       const readings = new Map<PoolId, Map<string, QuotaReading>>([[OPENAI, new Map([["cred-oai-1", reading(NOW)]])]])
       const layer = Model.layer({
@@ -299,7 +301,7 @@ describe("pool_available live-host laws", () => {
       expect(after).toBeGreaterThan(before)
       const warm = yield* pool.available([{ providerID: "openai", model: "gpt-5.4" }], new Set(), "ses-1")
       expect(Available.availableText({ builtAt: NOW, sabbath: Option.none(), pools: warm, unpaced: [], more: [], moreEnds: [] }, NOW)).toContain("openai/gpt-5.4: runs")
-    }),
+    })),
   )
 
   it.effect("agy quote never writes to SpendStore and bounds a slow source.quote so the tool still answers within budget", () =>
@@ -313,14 +315,15 @@ describe("pool_available live-host laws", () => {
       const kept: AgyLogins.Readings = {
         labels: Effect.succeed(["main"]),
         seen: Effect.succeed([]),
-        kick: Effect.void,
+        kick: Effect.succeedNone,
         refresh: Effect.void,
       }
       const view = loginsView(kept, { turns: Option.some({ turns: Effect.succeed([]) }), store: Option.some(store) })
       yield* AgyLogins.widthsOf(Option.some(view), NOW, "held")
       expect(yield* Ref.get(writes)).toBe(0)
 
-      const hungQuote = yield* Deferred.make<AgySource.Quote>()
+      type QuoteAnswer = Effect.Success<NonNullable<AgySource.Source["quote"]>>
+      const hungQuote = yield* Deferred.make<QuoteAnswer>()
       const admitted = GateDecision.cases.Admitted.make({ group: "gemini", measured: true, answer: Answer.cases.Open.make({}), geminiFleetCount: 1, geminiAgentCount: 1 })
       const slowSource: AgySource.Source = {
         lines: Effect.succeed([]),
@@ -328,8 +331,10 @@ describe("pool_available live-host laws", () => {
         record: () => Effect.succeedNone,
         clear: () => Effect.void,
         read: () => Effect.succeed({ note: "", lines: [] }),
-        report: Effect.succeed({ host: "local", updatedAt: NOW, reading: Option.none(), failure: Option.none(), limits: [] }),
+        report: Effect.succeed({ host: "local", at: NOW, readableSignIn: false, limits: [] }),
         gate: () => Effect.succeed(admitted),
+        heartbeat: () => Effect.void,
+        release: () => Effect.void,
         quote: Deferred.await(hungQuote),
       }
       const wired = AgyWiring.wire(
