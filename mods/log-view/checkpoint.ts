@@ -7,7 +7,7 @@
 // A pure function of its input: no clock, no counter, no read. What did not read stands UNREAD in its own section,
 // with why and the read to make, never as "none". The grammar is mods/log-view/checkpoint-grammar.ts.
 import { Array as Arr, Boolean as Bool, Option, Order, Result, Schema } from "effect"
-import { BOUNDS, CHAIN, droppedLine, NONE, OPENING, refOf, SECTIONS, storedHeading, UNREAD } from "./checkpoint-grammar.ts"
+import { answerWords, BOUNDS, CHAIN, droppedLine, NONE, OPENING, quote, refOf, SECTIONS, storedHeading, UNREAD } from "./checkpoint-grammar.ts"
 import { foldLogRecords } from "./lv2-fold.ts"
 import * as RecordMod from "./record.ts"
 import { foldStores } from "./stores-fold.ts"
@@ -54,29 +54,6 @@ const CURSOR = OPENING[0]
 
 /** How many words of a row stay when its words are cut to fit the bound. */
 const HEAD_WORDS = 8
-
-// ── Quoting: a line of his (or of a row's words) that reads as the text's own grammar ──
-
-/** What a line of the text begins with when it is structure: a heading, a row, or a quoted line. */
-const STRUCTURE = ["## ", "- ", "> "] as const
-const QUOTE = "> "
-
-/**
- * words as they stand in the text: every line after the first that would read as a heading, a row or a quoted line is
- * quoted, so the text still parses; nothing else changes. unquote gives the words back byte for byte.
- */
-export const quote = (words: string): string =>
-  words
-    .split("\n")
-    .map((line, at) => Bool.match(at > 0 && STRUCTURE.some((start) => line.startsWith(start)), { onTrue: () => QUOTE + line, onFalse: () => line }))
-    .join("\n")
-
-/** The words quote was given. */
-export const unquote = (text: string): string =>
-  text
-    .split("\n")
-    .map((line, at) => Bool.match(at > 0 && line.startsWith(QUOTE), { onTrue: () => line.slice(QUOTE.length), onFalse: () => line }))
-    .join("\n")
 
 // ── The log, decoded ──
 
@@ -194,13 +171,12 @@ interface Said {
   readonly turn: string
   /** Its place in his words, oldest first: the turn's place among those since the checkpoint before. */
   readonly order: number
-  /** What stands before his words on its line. */
-  readonly lead: string
+  /** What its line carries after the citation: his turn, or answerWords of his answer. */
   readonly text: string
 }
 
 const answersIn = (entry: Entry, order: number): ReadonlyArray<Said> => {
-  const said = (to: string, text: string): Said => ({ turn: entry.turn, order, lead: "his answer to " + to + ": ", text })
+  const said = (to: string, words: string): Said => ({ turn: entry.turn, order, text: answerWords(to, words) })
   if (entry.record.t === "question.answer") return Object.entries(entry.record.answers).map(([id, text]) => said("question:" + id, text))
   if (entry.record.t === "queue.answer") return [said("queue:" + entry.record.id, entry.record.answer)]
   return []
@@ -209,7 +185,7 @@ const answersIn = (entry: Entry, order: number): ReadonlyArray<Said> => {
 /** A turn of his, as his words. */
 const ownIn = (turn: SeenTurn, order: number): ReadonlyArray<Said> => {
   if (turn.type !== "user") return []
-  return [{ turn: turn.id, order, lead: "", text: turn.text }]
+  return [{ turn: turn.id, order, text: turn.text }]
 }
 
 /** The newest of items whose words fit bound together, and the older ones that do not. */
@@ -236,7 +212,7 @@ const orNone = (lines: ReadonlyArray<string>): ReadonlyArray<string> => Arr.matc
 const saidLines = (session: string, said: ReadonlyArray<Said>): ReadonlyArray<string> => {
   const ordered = Arr.sort(said, Order.mapInput(Order.Number, (each: Said) => each.order))
   const { kept, dropped } = fitting(ordered, (each) => each.text.length, BOUNDS.turns)
-  const cite = (each: Said) => "- [" + refOf(session, each.turn) + "] " + each.lead
+  const cite = (each: Said) => "- [" + refOf(session, each.turn) + "] "
   const lone = Option.filter(Arr.last(dropped), () => kept.length === 0)
   const counted = Option.match(lone, { onNone: () => dropped, onSome: () => dropped.slice(0, -1) })
   return [
