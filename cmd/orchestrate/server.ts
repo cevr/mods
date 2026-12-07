@@ -209,6 +209,7 @@ import {
   buildCommitmentEventsRecord,
   buildGateReceiptRecords,
   buildSubagentStartRecord,
+  eventsKeyOf,
   buildUnitLandRecord,
   buildUnitLaneRecord,
   buildUnitRowsRecord,
@@ -1770,7 +1771,8 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
               const attachStartRecord = (resolved: typeof result) =>
                 Effect.gen(function* () {
                   const [rawInput, callCtx] = args
-                  const fresh = yield* logCalls.claim(logCallKey(callCtx.sessionID, callCtx.messageID, callCtx.id, SUBAGENT))
+                  // A cell's calls share its call id: the claim carries the child, so each start is its own record.
+                  const fresh = yield* logCalls.claim(logCallKey(callCtx.sessionID, callCtx.messageID, callCtx.id, SUBAGENT) + "\u0000" + child)
                   if (!fresh) return resolved
                   const parsed = decodeSubagentMetaInput(rawInput)
                   const rec = yield* buildSubagentStartRecord(
@@ -2277,7 +2279,8 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
           Effect.flatMap(({ value: text, events }) =>
             Effect.gen(function* () {
               if (events.length === 0) return { content: [{ type: "text" as const, text }], metadata }
-              const fresh = yield* logCalls.claim(logCallKey(call.sessionID, call.messageID, call.id, call.tool))
+              // A cell's calls share its call id: the claim carries the events, so each write is its own record.
+              const fresh = yield* logCalls.claim(logCallKey(call.sessionID, call.messageID, call.id, call.tool) + "\u0000" + eventsKeyOf(events))
               if (!fresh) return { content: [{ type: "text" as const, text }], metadata }
               const rec = yield* buildCommitmentEventsRecord(
                 { sessionID: call.sessionID, callID: call.id, repo: checkout, events },
