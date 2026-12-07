@@ -2079,8 +2079,11 @@ export const layer = (config: Config) =>
         const pending = FleetModel.inflight(fleet, now, fleetConfig.settleMs)
           .filter((start) => work === "new-work" && measuredBy(config, start.providerID) === paced.id)
         const sharedHistory = Option.getOrUndefined(Option.map(Option.fromUndefinedOr(shared), (snap) => snap.history))
+        // Only pass `fleet` to `forecast` when it came from a full `fleetStore.read` (`shared` present):
+        // `reserveLaunch` supplies a `liveFleet` with starts & peers only (no `completions`).
+        const forecastFleet = Option.filter(Option.some(fleet), () => Option.isSome(Option.fromUndefinedOr(shared)))
         const quote = yield* Effect.suspend(() => {
-          if (work === "new-work") return forecast(providerID, Option.fromUndefinedOr(model), now, Option.some(fleet), sharedHistory)
+          if (work === "new-work") return forecast(providerID, Option.fromUndefinedOr(model), now, forecastFleet, sharedHistory)
           return Effect.succeed(LaunchCost.estimate([], Option.none(), now, fleetConfig.startCost))
         })
         // A start keeps the price its launcher froze. One its launcher does not pace has none: it counts at this host's own
@@ -2094,7 +2097,7 @@ export const layer = (config: Config) =>
             const known = Option.fromUndefinedOr(estimates.get(key))
             if (Option.isSome(known)) return Effect.succeed(known.value)
             const precomputed = Option.getOrUndefined(Option.filter(Option.fromUndefinedOr(sharedHistory), () => measuredBy(config, start.providerID) === paced.id))
-            return forecast(start.providerID, Option.fromUndefinedOr(start.model), now, Option.some(fleet), precomputed).pipe(Effect.map((estimate) => {
+            return forecast(start.providerID, Option.fromUndefinedOr(start.model), now, forecastFleet, precomputed).pipe(Effect.map((estimate) => {
               estimates.set(key, estimate.cost)
               return estimate.cost
             }))
