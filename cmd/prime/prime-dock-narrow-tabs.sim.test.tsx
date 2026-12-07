@@ -1,12 +1,13 @@
 // @reads all
 // @reads-reason native TUI plugin loader reads at sim-tui/app.ts: createAppFixture({
-// The dock's Jobs, Wakes and Monitors rows on a phone (owner, 2026-12-07, by a recording at a phone's width:
+// The dock's Jobs and Automations rows on a phone (owner, 2026-12-07, by a recording at a phone's width:
 // "maybe we could do like a sort of a marquee effect where it kind of just scrolls horizontally so we can see
 // everything and also give the ability to scroll horizontally"). The simulated TUI (sim-tui/): the fork's real TUI in this
 // process with Prime loaded by path, in front of the server double, on a virtual clock. The wake server's stand-in answers
-// seven running jobs and two alarms (one of them short enough to fit a phone's row), or one monitor.
+// seven running jobs and two alarms (one of them short enough to fit a phone's row), or one monitor, both kinds
+// in the one Automations tab.
 //
-// L1: a phone's job, wake and monitor row keep their mark and their name put and move the rest of the row a cell a step,
+// L1: a phone's job and automation row keep their mark and their name put and move the rest of the row a cell a step,
 // so every word of it is read in turn; the row that fits never moves. L2: a sideways wheel step over a row, or
 // shift+←/→ on the caret's row, moves it four cells by hand and holds it there; once it leaves view the hold is gone.
 // L3: one marquee timer for a tab's list of rows, at 250 ms, none while the dock is hidden, none while no row of the
@@ -14,6 +15,7 @@
 import { Effect, Option, Schema } from "effect"
 import type { JobShown } from "@dotfiles/opencode-wake/job"
 import { WAKES } from "@dotfiles/opencode-wake/wake"
+import { litWords } from "./dock-lit.ts"
 import * as App from "../../sim-tui/app.ts"
 import { type Model, type Rpc, text } from "../../sim-tui/server.ts"
 
@@ -95,13 +97,13 @@ const stand = (monitorsOnly: boolean): Rpc => {
 }
 /** The tab a seed walks, and the words it finds that tab's row by. */
 const walk = (monitorsOnly: boolean) => {
-  if (monitorsOnly) return { tab: "monitors", key: MONITOR.slice(0, 12) }
+  if (monitorsOnly) return { tab: "automations", key: MONITOR.slice(0, 12) }
   return { tab: "jobs", key: JOB_KEY }
 }
 /** The counts the dock's line shows for a seed. */
 const countWords = (monitorsOnly: boolean): ReadonlyArray<string> => {
-  if (monitorsOnly) return ["1 monitor"]
-  return ["7 jobs", "2 wakes"]
+  if (monitorsOnly) return ["1 automation"]
+  return ["7 jobs", "2 automations"]
 }
 
 const ALARMS: ReadonlyArray<Pending> = [
@@ -114,12 +116,12 @@ type Shot = { readonly text: ReadonlyArray<string>; readonly timers: number }
 
 /** The marquee's timers set so far: a list of rows' `every 250`. */
 const marquees = (tui: App.Tui) => tui.trace().filter((entry) => entry.kind === "timer" && entry.value === "every 250").length
+/** The dock's caret on its tab line: the underline under the Subagents tab's count. */
+const caretOnTabs = (frame: App.Frame) => litWords(frame).some((words) => /^\d+ subagents?$/.test(words))
 /** The dock's tab line: the row that counts the subagents. */
 const tabLine = (frame: ReadonlyArray<string>) => frame.find((line) => line.includes("subagents")) ?? ""
 /** Everything from the tab line down: the dock's rows and its hint line. */
 const dock = (frame: ReadonlyArray<string>) => frame.slice(Math.max(0, frame.indexOf(tabLine(frame))))
-/** The dock holds the keys: its hints show. */
-const holds = (frame: ReadonlyArray<string>) => dock(frame).some((line) => /Enter open|Esc back|←\/→/.test(line))
 /** The dock's row whose words start `key` (a phone's row cuts its name, so a row is found by its first words). */
 const lineOf = (frame: ReadonlyArray<string>, key: string) => dock(frame).find((line) => line.includes(key)) ?? ""
 const rowOf = (frame: ReadonlyArray<string>, key: string) => {
@@ -186,7 +188,9 @@ const play = (seed: number, monitorsOnly: boolean) =>
         yield* save("rest")
         // Down onto the tab line: the Subagents tab (no subagents) has no rows of its own.
         yield* tui.press({ name: "down" })
-        yield* tui.until("the dock", holds)
+        // The dock holds the keys: its caret underlines the tab line's first tab. (At a phone's width the
+        // tab line's own hints may give way to its counts, so the caret, not the hints, is the wait.)
+        yield* tui.until("the dock", () => caretOnTabs(tui.frame()))
         yield* tui.advance(200)
         yield* save("tab-line")
         // → to the tab this seed walks, whose rows show without Down into them.
@@ -201,7 +205,7 @@ const play = (seed: number, monitorsOnly: boolean) =>
           // L3 (wide): the row shows and none moves: no marquee timer set.
           yield* tui.resize(140, 44)
           yield* tui.advance(2_000)
-          yield* save("wide-monitor")
+          yield* save("wide-automations")
 
           yield* tui.resize(45, 44)
           yield* tui.advance(500)
@@ -237,16 +241,16 @@ const play = (seed: number, monitorsOnly: boolean) =>
         yield* save("jobs-again")
         // L1: the rows move a cell a step, their leads put.
         yield* steps(`${tab}-steps`, 44)
-        // → to the Wakes tab: its long alarm moves, the one that fits a phone's row never does.
+        // → to the Automations tab: its long alarm moves, the one that fits a phone's row never does.
         yield* tui.press({ name: "right" })
-        yield* tui.until("the wakes' rows", (frame) => lineOf(frame, WAKE_KEY) !== "" && lineOf(frame, SHORT_KEY) !== "")
+        yield* tui.until("the automations' rows", (frame) => lineOf(frame, WAKE_KEY) !== "" && lineOf(frame, SHORT_KEY) !== "")
         yield* tui.advance(200)
-        yield* save("wakes")
-        yield* steps("wakes-steps", 36)
+        yield* save("automations")
+        yield* steps("automations-steps", 36)
         // L4: wide, the same rows show and none moves: no marquee timer set.
         yield* tui.resize(140, 44)
         yield* tui.advance(2_000)
-        yield* save("wide-wakes")
+        yield* save("wide-automations")
         yield* tui.press({ name: "left" })
         yield* tui.until("the jobs' rows wide", (frame) => lineOf(frame, JOB_KEY) !== "")
         yield* tui.advance(500)
@@ -276,7 +280,7 @@ const scenario = (seed: number, monitorsOnly = false) => {
 }
 const texts = (shot: (name: string) => Shot, name: string, count: number) => Array.from({ length: count }, (_, at) => shot(`${name}-${at}`).text)
 
-seeded("L1: a phone's job row keeps its mark and name put and moves the rest so every word is read; a wake row that fits never moves", ({ seed, expect }) =>
+seeded("L1: a phone's job row keeps its mark and name put and moves the rest so every word is read; an automation row that fits never moves", ({ seed, expect }) =>
   Effect.gen(function* () {
     const { shot } = yield* scenario(seed)
     const rows = texts(shot, "jobs-steps", 44).map((frame) => lineOf(frame, JOB_KEY))
@@ -293,10 +297,10 @@ seeded("L1: a phone's job row keeps its mark and name put and moves the rest so 
     expect(rest.some((shown) => masked(shown).includes("started #"))).toBe(true)
     expect(new Set(rest.map(masked)).size).toBeGreaterThan(10)
     // The alarm that fits says all it says in every frame, in the same cells, while the long one moves.
-    const wakes = texts(shot, "wakes-steps", 36).map((frame) => lineOf(frame, SHORT_KEY))
-    expect(new Set(wakes.map(masked)).size).toBe(1)
-    expect(masked(wakes[0]!)).toMatch(/ok {2}wake · once {2}pending {2}in (#h )?##m$/)
-    expect(new Set(texts(shot, "wakes-steps", 36).map((frame) => masked(restOf(lineOf(frame, WAKE_KEY))))).size).toBeGreaterThan(2)
+    const alarms = texts(shot, "automations-steps", 36).map((frame) => lineOf(frame, SHORT_KEY))
+    expect(new Set(alarms.map(masked)).size).toBe(1)
+    expect(masked(alarms[0]!)).toMatch(/ok {2}wake · once {2}pending {2}in (#h )?##m$/)
+    expect(new Set(texts(shot, "automations-steps", 36).map((frame) => masked(restOf(lineOf(frame, WAKE_KEY))))).size).toBeGreaterThan(2)
   }),
 )
 
@@ -333,11 +337,11 @@ seeded("L3: one marquee timer for a tab's list of rows at 250 ms, none while the
     // The list mounted again (through the next tab and back): one timer each, and no more through its steps.
     expect(shot("jobs-again").timers).toBe(3)
     expect(shot("jobs-steps-43").timers).toBe(3)
-    // The wakes' list, mounted in the jobs' place: one more, and only one.
-    expect(shot("wakes").timers).toBe(4)
-    expect(shot("wakes-steps-35").timers).toBe(4)
+    // The automations' list, mounted in the jobs' place: one more, and only one.
+    expect(shot("automations").timers).toBe(4)
+    expect(shot("automations-steps-35").timers).toBe(4)
     // Wide: none set.
-    expect(shot("wide-wakes").timers).toBe(4)
+    expect(shot("wide-automations").timers).toBe(4)
     expect(shot("wide-jobs").timers).toBe(4)
     // Back on a phone with the rows shown: one more.
     expect(shot("phones-again").timers).toBe(5)
@@ -348,26 +352,26 @@ seeded("L4: a wide terminal draws the rows exactly as it did before", ({ seed, e
   Effect.gen(function* () {
     const { shot } = yield* scenario(seed)
     const jobs = shot("wide-jobs").text
-    const wakes = shot("wide-wakes").text
+    const wakes = shot("wide-automations").text
     const wakeRow = wakes.find((line) => /[●◆◇○] ok\s+wake · once/.test(line)) ?? ""
     expect(framed(ahead(lineOf(jobs, JOB_KEY)))).toBe(WIDE.jobs)
     expect(framed(ahead(wakeRow))).toBe(WIDE.wakes)
   }),
 )
 
-seeded("L1 and L3 on the Monitors tab: a phone's monitor row moves whole, and a wide one shows still", ({ seed, expect }) =>
+seeded("L1 and L3 on the Automations tab with a monitor: a phone's monitor row moves whole, and a wide one shows still", ({ seed, expect }) =>
   Effect.gen(function* () {
     const { shot } = yield* scenario(seed, true)
-    const rows = texts(shot, "monitors-steps", 48).map((frame) => lineOf(frame, MONITOR.slice(0, 12)))
+    const rows = texts(shot, "automations-steps", 48).map((frame) => lineOf(frame, MONITOR.slice(0, 12)))
     expect(new Set(rows.map((line) => named(line, "gh pr checks"))).size).toBe(1)
     expect(new Set(rows.map(still)).size).toBe(1)
     expect(leadOf(rows[0]!)).toMatch(/^\s*\S +gh pr checks/)
     expect(new Set(rows.map(restOf).map(masked)).size).toBeGreaterThan(10)
-    expect(shot("monitors").timers).toBe(1)
-    expect(shot("monitors-steps-47").timers).toBe(1)
+    expect(shot("automations").timers).toBe(1)
+    expect(shot("automations-steps-47").timers).toBe(1)
     // Wide: the row shows and none moves, no timer set.
-    expect(shot("wide-monitor").timers).toBe(1)
-    expect(framed(ahead(lineOf(shot("wide-monitor").text, MONITOR.slice(0, 12))))).toBe(WIDE.monitor)
+    expect(shot("wide-automations").timers).toBe(1)
+    expect(framed(ahead(lineOf(shot("wide-automations").text, MONITOR.slice(0, 12))))).toBe(WIDE.monitor)
   }),
 )
 

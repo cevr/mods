@@ -1,8 +1,8 @@
 // What scenarios/prime-composer.ts waits for before it keeps each frame, and
 // what tests/prime-composer.test.ts asserts on it, in one place: a frame is
 // kept only once it shows all the test then asks of it. (A wait on the tab
-// names alone kept the panel before the pending alarm and monitor reached its
-// tab bar, `Wakes  ·  Monitors` without their counts, on a loaded host.)
+// name alone kept the panel before the pending alarm and monitor reached its
+// tab bar, `Automations` without its count, on a loaded host.)
 
 import { dockOf } from "./dock-frame.ts"
 
@@ -48,18 +48,23 @@ interface PanelWant {
 
 /** Each kept frame of the dock holding the keys: its tab line, where the caret is, its rows and its hint line. */
 export const PANEL = {
-  // The tab line: each tab with how many it lists between faint dots; the alarm and the monitor are pending, no job
-  // runs. The caret on it, on the Subagents tab, which lists none.
-  panel: { tabs: exact("◆ 0 subagents  ·  1 wake · 1 monitor"), caret: "tabs", rows: [], hints: exact("←/→ tabs · Esc back") },
-  wakes: {
+  // The tab line: each tab with how many it lists between faint dots; the alarm and the monitor are two automations,
+  // no job runs. The caret on it, on the Subagents tab, which lists none.
+  panel: { tabs: exact("◆ 0 subagents  ·  2 automations"), caret: "tabs", rows: [], hints: exact("←/→ tabs · Esc back") },
+  // The one Automations tab, soonest next time first: the alarm, then the monitor.
+  automations: {
     tabs: ANY,
     caret: "row 0",
-    rows: [/^◇ ALPHA: check the deploy {2}wake · once +pending {2}in (9m \d\ds|10m)$/],
+    rows: [
+      /^◇ ALPHA: check the deploy {2}wake · once +pending {2}in (9m \d\ds|10m)$/,
+      /^[◆◇] echo still-waiting {2}still-waiting +watching +\d+s {2}checked \d+s ago$/,
+    ],
     hints: exact("Enter detail · Ctrl+D cancel · ←/→ tabs · Esc back"),
   },
-  // Cancelled, the wake's tab goes and the caret goes to the tab line, on the first tab.
-  cancelled: { tabs: exact("◆ 0 subagents  ·  1 monitor"), caret: "tabs", rows: [], hints: ANY },
-  monitors: { tabs: ANY, caret: "tabs", rows: [/^[◆◇] echo still-waiting {2}still-waiting +watching +\d+s {2}checked \d+s ago$/], hints: ANY },
+  // Cancelled, its count falls to one and the caret goes to the tab line, on the first tab.
+  cancelled: { tabs: exact("◆ 0 subagents  ·  1 automation"), caret: "tabs", rows: [], hints: ANY },
+  // The one tab still lists the monitor, with its last output.
+  monitor: { tabs: ANY, caret: "tabs", rows: [/^[◆◇] echo still-waiting {2}still-waiting +watching +\d+s {2}checked \d+s ago$/], hints: ANY },
 } satisfies Record<string, PanelWant>
 
 export type PanelFrame = keyof typeof PANEL
@@ -76,8 +81,8 @@ export const DETAIL: ReadonlyArray<Want> = [/Wake w[0-9a-z]{6}/, /Repeat: once/,
 
 export const detailShows = (frame: ReadonlyArray<string>) => DETAIL.every((want) => want.test(frame.join("\n")))
 
-/** The dock's count line with the panel closed: the monitor and no wake. */
-export const CLOSED = "◆ 0 subagents  ·  1 monitor"
+/** The dock's count line with the panel closed: the monitor alone. */
+export const CLOSED = "◆ 0 subagents  ·  1 automation"
 
 export const closedDock = (frame: ReadonlyArray<string>) => (frame.find((line) => line.includes("subagents  ·")) ?? "").trim()
 
@@ -86,16 +91,16 @@ const ruleOf = (frame: ReadonlyArray<string>) => frame.findLastIndex((line) => /
 
 /** Nothing active: no count anywhere, and under the rule only the gap row before the host's footer. */
 export function noneShows(frame: ReadonlyArray<string>) {
-  const counted = frame.some((line) => /◆ \d+ subagents?|\d+ shells?\b|\d+ (wake|monitor)s?\b/.test(line))
+  const counted = frame.some((line) => /◆ \d+ subagents?|\d+ shells?\b|\d+ automations?\b/.test(line))
   return !counted && ruleOf(frame) > 0 && fitsAll([exact(""), /Server/], underRule(frame, 2))
 }
 
 /**
- * A pending wake alone: the count line back right under the rule, counting it, then the line its tab's one row
+ * One automation alone: the count line back right under the rule, counting it, then the line its tab's one row
  * takes (the rows keep the tallest tab's lines whether the dock holds the keys or not, 0f2a4b46; the line counts the
- * wake's tab with the dock at rest since 854cbe48), blank with no subagent to show, then the gap row and the footer.
+ * automation's tab with the dock at rest since 854cbe48), blank with no subagent to show, then the gap row and the footer.
  */
-export const ALARM: ReadonlyArray<Want> = [exact("◆ 0 subagents  ·  1 wake"), exact(""), exact(""), /Server/]
+export const ALARM: ReadonlyArray<Want> = [exact("◆ 0 subagents  ·  1 automation"), exact(""), exact(""), /Server/]
 
 export const underRule = (frame: ReadonlyArray<string>, rows: number) => {
   const rule = ruleOf(frame)

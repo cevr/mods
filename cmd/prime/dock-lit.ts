@@ -10,8 +10,8 @@
 /** A frame as both harnesses give it: lines of spans, each its text and its attributes (OpenTUI's TextAttributes bits). */
 export type LitFrame = { readonly lines: ReadonlyArray<{ readonly spans: ReadonlyArray<{ readonly text: string; readonly attributes: number }> }> }
 
-/** The dock's tab line, by its first two counts. */
-export const TAB_LINE = /◆ \d+ subagents?/
+/** The dock's tab line, by its first count, in full words or short (`12 subagents`, `12 sub`). */
+export const TAB_LINE = /◆ \d+ sub(?:agents?)?\b/
 
 /** OpenTUI's underline attribute (TextAttributes.UNDERLINE): the caret's mark. */
 const UNDERLINE = 1 << 3

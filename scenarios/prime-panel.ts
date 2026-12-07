@@ -4,11 +4,12 @@
 // then works on), two background shells, an alarm and a monitor, and ends its
 // turn. Then, at 160 columns and again at 80, Down puts the dock's caret on
 // its tab line (the Subagents tab) and → walks it: Jobs (Down onto its
-// first row), Wakes and Monitors, the caret on each one's first row.
+// first row) and Automations, both an alarm and a monitor, the caret on its
+// first row.
 // Run: OPENCODE_DEV=<opencode checkout> SCENARIO_OUT=out OPENCODE_DRIVE_MEDIA_DIR=<dir> bunx opencode-drive run scenarios/prime-panel.ts
 //
 // It writes, under SCENARIO_OUT, `panel-<cols>-<tab>.txt` and `.json` for each
-// tab at each width (`subagents`, `jobs`, `wakes`, `monitors`),
+// tab at each width (`subagents`, `jobs`, `automations`),
 // `panel-<cols>-dock`: the session with the prompt holding the keys, its
 // `↓ subagents` hint and dock, and `panel-160-tick`: the Subagents tab again
 // once its rows' times moved on. It waits on what the frame shows, never on a
@@ -120,7 +121,7 @@ export default OpenCodeDriver.use(
         Effect.gen(function* () {
           yield* ui.resize({ cols, rows: 40 })
           yield* until(`${cols}-resized`, (frame) => frame.split("\n").every((line) => Array.from(line).length <= cols) && !dockOf(frame.split("\n")).open)
-          yield* until(`${cols}-dock`, (frame) => frame.includes("↓ subagents") && frame.includes("5 subagents") && frame.includes("1 monitor"))
+          yield* until(`${cols}-dock`, (frame) => frame.includes("↓ subagents") && frame.includes("5 subagents") && frame.includes("2 automations"))
           yield* keep(`${cols}-dock`)
           // Down: the caret's highlight on the tab line, the Subagents tab's rows under it, kept once all five are in.
           yield* ui.press("down")
@@ -132,23 +133,20 @@ export default OpenCodeDriver.use(
             yield* until("160-tick", (frame) => corpusTime(frame) !== "" && corpusTime(frame) !== was)
             yield* keep("160-tick")
           }
-          // → to Jobs, Down onto its first row; → on to Wakes and Monitors, the caret on their first row.
+          // → to Jobs, Down onto its first row; → on to Automations, the caret on its first row.
           yield* ui.press("right")
           yield* ui.press("down")
           yield* until(`${cols}-jobs`, (frame, lit) => listed("jobs", frame, lit) && hintsFit(panelOf(frame, lit).footer, FOOTERS.jobs, cols))
           yield* keep(`${cols}-jobs`)
           yield* ui.press("right")
-          yield* until(`${cols}-wakes`, (frame, lit) => listed("wakes", frame, lit))
-          yield* keep(`${cols}-wakes`)
-          yield* ui.press("right")
-          yield* until(`${cols}-monitors`, (frame, lit) => listed("monitors", frame, lit))
-          yield* keep(`${cols}-monitors`)
+          yield* until(`${cols}-automations`, (frame, lit) => listed("automations", frame, lit))
+          yield* keep(`${cols}-automations`)
           yield* ui.press("escape")
           yield* until(`${cols}-closed`, (frame) => !dockOf(frame.split("\n")).open)
         })
 
       yield* ui.submit(ASK)
-      yield* until("set", (frame) => frame.includes(DONE) && frame.includes("5 subagents") && frame.includes("2 jobs") && frame.includes("1 monitor"))
+      yield* until("set", (frame) => frame.includes(DONE) && frame.includes("5 subagents") && frame.includes("2 jobs") && frame.includes("2 automations"))
       yield* walk(160)
       yield* walk(80)
       yield* Deferred.succeed(release, true)

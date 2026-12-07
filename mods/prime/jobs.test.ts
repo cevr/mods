@@ -83,11 +83,11 @@ describe("one source and one tab for jobs and shells", () => {
   test("the tabs are the line's items, and the job item counts exactly the Jobs tab's running rows, each job and shell once", () => {
     for (const mix of cases) {
       const rows = jobRows(mix.jobs, mix.shells)
-      const segments = dockSegments({ subagents: 2, rows, wakes: [{ tab: "wakes", text: "3 wakes" }], shown: mix.shown, focused: mix.focused })
+      const segments = dockSegments({ subagents: 2, rows, wakes: [{ tab: "automations", text: "3 automations" }], shown: mix.shown, focused: mix.focused })
       const tabs = segments.map((segment) => segment.tab)
       // No tab twice, none the line does not name (a Shells tab of its own), and the jobs' tab named whenever one runs.
       expect(new Set(tabs).size).toBe(tabs.length)
-      expect(tabs.every((tab) => [HOME_TAB, JOBS_TAB, "wakes"].includes(tab))).toBe(true)
+      expect(tabs.every((tab) => [HOME_TAB, JOBS_TAB, "automations"].includes(tab))).toBe(true)
       expect(rows.map((row) => row.id).toSorted()).toEqual([...mix.jobs.map((each) => each.id), ...mix.shells.map((each) => each.id)].toSorted())
       const running = rows.filter((row) => row.running).length
       expect(running).toBe(mix.jobs.filter((each) => each.state === "starting" || each.state === "running").length + mix.shells.filter((each) => each.status === "running").length)

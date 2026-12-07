@@ -1,17 +1,22 @@
 // The derived checkpoint on the simulated host (sim/world.ts), at the runner's seeds: the orchestrate plugin with its
-// `checkpoint` option naming the root's agent `derived`, the questions plugin beside it. The owner asks for a row and
-// the root records it as his commitment citing his turn, puts him a question, then he says more and asks a compaction.
+// `checkpoint` option naming the root's agent `derived`, the questions plugin beside it and NO memory plugin, so no
+// read of the log's records. The owner asks for a row and the root records it as his commitment citing his turn, puts
+// him a question, then he says more and asks a compaction. The text's grammar is the view's
+// (mods/log-view/checkpoint-laws.ts; SPEC.md, section "Checkpoint from the log"); the same on a host whose log reads
+// is checkpoint-log.sim.test.ts.
 //
 // - The compaction asks the model nothing: the world's compaction reply is never asked for, so the session's summary
-//   is the checkpoint the record gives.
-// - It holds his directive (its id, the turn it cites and his words), the ask owed to him with when it was asked, his
-//   turn no row cites word for word, and no time of the clock.
-// - A root on an agent the option leaves out compacts as before: the model's summary.
+//   is the checkpoint.
+// - It holds his directive (its id, the turn it cites and his words) under a heading that says its store was read,
+//   his turns word for word, each folded section UNREAD (the records did not read), the ledger's sections UNREAD
+//   under their label, and no time of the clock.
+// - A root on an agent the option names `summary` compacts as before: the model's summary.
 import { DateTime, Effect, Match, Option } from "effect"
 import * as Plugins from "../../sim/plugins.ts"
 import { simulationRunner } from "../../sim/seed.ts"
 import * as World from "../../sim/world.ts"
 import { scratch } from "../../tests/scratch.ts"
+import { headingsOf, linesUnder, LOG_SECTIONS, SECTIONS, STORE_LABEL, UNREAD } from "../../mods/log-view/checkpoint-laws.ts"
 
 const { seeded } = simulationRunner("cmd/orchestrate/checkpoint.sim.test.ts")
 
@@ -65,7 +70,7 @@ const compacted = (seed: number, checkpoint: Readonly<Record<string, "summary" |
     (dir) => Effect.sync(() => dir[Symbol.dispose]()),
   )
 
-seeded("a derived compaction asks the model nothing and keeps his directive, the ask owed him and his uncited turn", ({ seed, expect }) =>
+seeded("a derived compaction asks the model nothing and keeps his directive under its store's label and his turns word for word; with no read of the log's records on this host every folded section stands UNREAD", ({ seed, expect }) =>
   Effect.gen(function* () {
     const run = yield* compacted(seed, DERIVED)
     expect(run.added).toEqual({ output: expect.stringContaining("added dock"), error: false })
@@ -73,26 +78,28 @@ seeded("a derived compaction asks the model nothing and keeps his directive, the
     expect(run.summaries).toHaveLength(1)
     const summary = run.summaries[0] ?? ""
     expect(summary).not.toContain(MODEL_SUMMARY)
-    expect(summary).toStartWith(`Checkpoint of ${run.root}: `)
-    // His directive: its id, the turn it cites, and his words as that turn holds them (not the row's title).
-    expect(summary).toContain(`- dock [${run.asked}]: ${DIRECTIVE}`)
-    // The ask owed to him, with when it was put (the row's own time), and his later turn word for word.
-    expect(summary).toMatch(new RegExp(`- q1 \\[${run.root}:q1\\] \\(asked \\d{4}-\\d\\d-\\d\\dT[^;]+; nothing waits on it\\): ${QUESTION.replace("?", "\\?")}`))
-    expect(summary).toContain(`- [${run.later}] ${LATER}`)
-    // The memory ledger takes no query: its sections say so by name, never "- none"; the queue answered, empty.
-    expect(summary).toContain("- UNREAD-rules : UNREAD: rules not read (this host's ledger takes no query)")
-    expect(summary).toContain("- UNREAD-hand-backs : UNREAD: hand-backs not read")
-    expect(summary).not.toContain("UNREAD-queue")
-    // His first turn is cited by the row, so it is not repeated among the uncited.
-    expect(summary).not.toContain(`- [${run.asked}] `)
+    expect(summary).toStartWith(`Checkpoint of ${run.root}`)
+    const stored = headingsOf(summary).filter((heading) => heading.endsWith(STORE_LABEL))
+    // His directive: its id, the turn it cites, and his words as that turn holds them (not the row's title), in a
+    // section that says it was read from its store: no fold gives the commitments yet.
+    expect(stored.filter((heading) => linesUnder(summary, heading).some((line) => line.startsWith(`- dock [${run.asked}]: ${DIRECTIVE}`)))).toHaveLength(1)
+    // His turns since the checkpoint before, each word for word, citing itself.
+    expect(linesUnder(summary, SECTIONS.turns).join("\n")).toContain(`- [${run.asked}] ${DIRECTIVE}`)
+    expect(linesUnder(summary, SECTIONS.turns).join("\n")).toContain(`- [${run.later}] ${LATER}`)
+    // This host has no read of the log's records (no memory plugin): each folded section says so, never "- none".
+    expect(LOG_SECTIONS.map((heading) => linesUnder(summary, heading).map((line) => line.startsWith(UNREAD)))).toEqual(LOG_SECTIONS.map(() => [true]))
+    // The memory ledger takes no query: the rules and the hand-backs, read from it, stand UNREAD under their label.
+    const unreadStored = (named: RegExp) => stored.filter((heading) => named.test(heading)).map((heading) => linesUnder(summary, heading).map((line) => line.startsWith(UNREAD)))
+    expect({ rules: unreadStored(/rule/i), handBacks: unreadStored(/hand-back/i) }).toEqual({ rules: [[true]], handBacks: [[true]] })
     // No time of the clock: not the compaction's instant, not today's date.
     expect(summary).not.toContain(DateTime.formatIso(DateTime.makeUnsafe(run.now)))
+    expect(summary).not.toContain(PIN.slice(0, 10))
   }),
 )
 
-seeded("a root on an agent the option leaves out compacts with the model's summary, as before", ({ seed, expect }) =>
+seeded("a root on an agent the option names summary compacts with the model's summary, as before", ({ seed, expect }) =>
   Effect.gen(function* () {
-    const run = yield* compacted(seed, {})
+    const run = yield* compacted(seed, { orchestrator: "summary", build: "summary" })
     expect(run.compactions).toBe(1)
     expect(run.summaries).toEqual([expect.stringContaining(MODEL_SUMMARY)])
   }),

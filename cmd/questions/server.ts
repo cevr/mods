@@ -165,8 +165,11 @@ const buildAskWithdrawRecords = Effect.fn("Questions.buildAskWithdrawRecords")(f
   asked: Asked,
   nextSeq: (sid: string) => Effect.Effect<number>,
   sheet: Option.Option<StoredSheet>,
+  /** The ids' own part: the sheet's rev after the write, for the tool's calls (one cell's calls share a call id). */
+  written: Option.Option<string> = Option.none(),
 ) {
   const at = yield* nowIso
+  const idOf = (kind: string) => Option.match(written, { onNone: () => `${callID}:${kind}`, onSome: (rev) => `${callID}:r${rev}:${kind}` })
   const rows = storedRows(sheet)
   const records: Array<Schema.Json> = []
   if (asked.opened.length > 0) {
@@ -174,7 +177,7 @@ const buildAskWithdrawRecords = Effect.fn("Questions.buildAskWithdrawRecords")(f
     const askRecord: typeof QuestionAskRecord.Type = {
       v: 1,
       t: "question.ask",
-      id: `${callID}:ask`,
+      id: idOf("ask"),
       callID,
       seq,
       sessionID,
@@ -188,7 +191,7 @@ const buildAskWithdrawRecords = Effect.fn("Questions.buildAskWithdrawRecords")(f
     const withdrawRecord: typeof QuestionWithdrawRecord.Type = {
       v: 1,
       t: "question.withdraw",
-      id: `${callID}:withdraw`,
+      id: idOf("withdraw"),
       callID: `${callID}:withdraw`,
       seq,
       sessionID,
@@ -400,9 +403,18 @@ export const make = (
               const asked = yield* questions.ask(context.sessionID, input).pipe(
                 Effect.mapError((failure) => new Tool.Error({ message: messageOf(failure), error: failure })),
               )
-              const fresh = yield* calls.claim(callKey(context.sessionID, context.messageID, context.id, NAME))
-              if (!fresh) return { content: [{ type: "text" as const, text: receipt(asked) }] }
-              const records = yield* recording(Effect.flatMap(storedSheetOf(store, context.sessionID), (sheet) => buildAskWithdrawRecords(context.sessionID, context.id, asked, sequencer.next, sheet)))
+              // One record per write the store made: every call of a kernel cell shares the cell's call id, so the claim
+              // and the records' ids carry the sheet's rev after the write. A call that wrote nothing (a host's retry of
+              // a write already recorded) claims a key already claimed and adds no record.
+              const records = yield* recording(
+                Effect.gen(function* () {
+                  const sheet = yield* storedSheetOf(store, context.sessionID)
+                  const rev = Option.match(sheet, { onNone: () => "none", onSome: (stored) => String(Option.getOrElse(Option.fromUndefinedOr(stored.rev), () => 0)) })
+                  const fresh = yield* calls.claim(callKey(context.sessionID, context.messageID, context.id, NAME) + "\u0000" + rev)
+                  if (!fresh) return []
+                  return yield* buildAskWithdrawRecords(context.sessionID, context.id, asked, sequencer.next, sheet, Option.some(rev))
+                }),
+              )
               if (records.length === 0) return { content: [{ type: "text" as const, text: receipt(asked) }] }
               return { content: [{ type: "text" as const, text: receipt(asked) }], metadata: withRecords({}, records) }
             }),

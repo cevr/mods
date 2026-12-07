@@ -28,8 +28,8 @@
  *   window, `WINDOW` in compaction.ts (400k tokens). The window is the
  *   agent's `request.settings.compactionWindow`, which the fork's automatic
  *   compaction reads. Every compaction keeps the files, the step and the
- *   user's instructions word for word; an agent the `checkpoint` option
- *   names `derived` gets the derived checkpoint instead of a summary.
+ *   user's instructions word for word; the orchestrator, and an agent the
+ *   `checkpoint` option names `derived`, gets the view of its log instead.
  * - Sabbath: from Friday sunset to 30 minutes after Saturday's at the owner's
  *   place, no subagent starts and a running subagent's next tool call is
  *   refused so it ends its turn. The main session answers as always. A
@@ -65,11 +65,13 @@
  *   An accepted verdict whose verifier ran in a checkout of either records
  *   the verified target every host's update plugin installs
  *   (`refs/fleet/verified`, git/fleet.ts). Without it nothing is recorded.
- * - `checkpoint`: `{ <agent>: "summary" | "derived" }`, how each agent's compaction makes its checkpoint, default
- *   `summary` for every agent (the model's summary, with the keep-list). `derived` builds it from the record with no
- *   model call (checkpoint-rows.ts): the owner's commitments, his open asks, the queue, the open units, the unrouted
- *   hand-backs and the standing rules, read at once under one 5 s budget, and his turns no row cites, verbatim; a
- *   source not read in time stands as a named UNREAD line in its own section.
+ * - `checkpoint`: `{ <agent>: "summary" | "derived" }`, how each agent's compaction makes its checkpoint. Absent for an
+ *   agent: `derived` for the orchestrator, `summary` for every other (the model's summary, with the keep-list).
+ *   `derived` makes it with no model call as the view of the session's log (mods/log-view/checkpoint.ts, read by
+ *   checkpoint-rows.ts): what the log holds open (questions, queue, units, subagents), what ended since the checkpoint
+ *   before, his turns and answers since it verbatim, and the sections no fold exists for (commitments, rules, unrouted
+ *   hand-backs, alarms) as their stores answer, labelled so; all read at once under one 5 s budget, and what did not
+ *   read in time stands as a named UNREAD line in its own section. Naming `summary` for the orchestrator goes back.
  *
  * - Skill drift: when a root that owns a run goes idle and the installed
  *   skill is newer than the version the run last saw (the run's document
@@ -207,6 +209,7 @@ import {
   buildCommitmentEventsRecord,
   buildGateReceiptRecords,
   buildSubagentStartRecord,
+  eventsKeyOf,
   buildUnitLandRecord,
   buildUnitLaneRecord,
   buildUnitRowsRecord,
@@ -216,6 +219,7 @@ import {
   withUnitRows,
 } from "../../mods/log-view/orchestrate-records.ts"
 import * as LogViewScan from "../../mods/log-view/scanner.ts"
+import type { SeenTurn } from "../../mods/log-view/checkpoint.ts"
 import * as SharedStore from "../../mods/kernel/opencode/shared.ts"
 import * as ErgoRegister from "@dotfiles/opencode-orchestrate/sqlite/ergo-register"
 import { platform } from "@dotfiles/opencode-orchestrate/node/platform"
@@ -327,7 +331,7 @@ export const Options = Schema.Struct({
   subagents: Subagents.pipe(withDefault<Subagents>(SUBAGENTS)),
   /** The commitment record's SQLite file; default `$XDG_STATE_HOME/opencode-orchestrate/<repo key>.db` of this location's checkout. */
   record: Schema.optional(Schema.String),
-  /** How each agent's compaction makes its checkpoint: `summary` (the model's, the default; absent, every agent's) or `derived` (checkpoint-rows.ts). */
+  /** How each agent's compaction makes its checkpoint: `summary` (the model's) or `derived` (the view of its log); absent, the orchestrator's is derived and every other agent's summary (checkpoint-rows.ts checkpointWay). */
   checkpoint: Schema.optional(Schema.Record(Schema.String, Schema.Literals(["summary", "derived"]))),
 })
 export type Options = typeof Options.Type
@@ -1613,8 +1617,9 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
         }),
       )
 
-      // The derived checkpoint's reads (checkpoint-rows.ts): each one this plugin already makes elsewhere, read here for
-      // the compacting session; the ledger's own query reads only where the ledger is the binary (LedgerCalls).
+      // The derived checkpoint's reads (checkpoint-rows.ts): the session's turns, its log by the memory plugin's raw read,
+      // and the sections no fold of the log exists for from their stores; the ledger's own query reads only where the
+      // ledger is the binary (LedgerCalls).
       /** The session's context as the record and the checkpoint read it: a user message's text, every other message's none. */
       const seenOf = (sessionID: SessionID) =>
         ctx.session.context({ sessionID }).pipe(
@@ -1646,46 +1651,48 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
             }),
         })
       const derivedCheckpoint = (sessionID: SessionID) =>
-        CheckpointRows.derive({
+        CheckpointRows.logCheckpoint({
           sessionID,
-          messages: seenOf(sessionID).pipe(Effect.mapError(() => "the session store did not answer")),
-          seq: ledgerQuery(() => CheckpointRows.SEQ_SQL).pipe(Effect.flatMap(CheckpointRows.decodeQuery), Effect.map(CheckpointRows.seqOf)),
-          sources: (since) => [
+          // The turns up to the cut: a compaction not completed (the one this hook answers for) is no checkpoint before.
+          turns: ctx.session.context({ sessionID }).pipe(
+            Effect.map((messages) =>
+              messages.flatMap((message) =>
+                Match.value(message).pipe(
+                  Match.when({ type: "user" }, (user): ReadonlyArray<SeenTurn> => [{ id: user.id, type: user.type, text: user.text }]),
+                  Match.when({ type: "compaction", status: "completed" }, (compaction): ReadonlyArray<SeenTurn> => [{ id: compaction.id, type: compaction.type, text: compaction.summary }]),
+                  Match.when({ type: "compaction" }, (): ReadonlyArray<SeenTurn> => []),
+                  Match.orElse((other): ReadonlyArray<SeenTurn> => [{ id: other.id, type: other.type, text: "" }]),
+                ),
+              ),
+            ),
+            Effect.mapError(() => "the session store did not answer"),
+          ),
+          records: LogViewScan.logOf(rawReader, sessionID),
+          stored: [
             {
-              name: "record",
-              kind: "directive",
+              name: "Commitments: his open directives and the open work",
               how: 'commitments({ action: "list" })',
-              read: Effect.all([commitments.read.pipe(Effect.mapError(() => "the record did not read")), since]).pipe(Effect.map(([snapshot, from]) => CheckpointRows.commitmentRowsOf(snapshot, from))),
+              read: commitments.read.pipe(Effect.mapError(() => "the record did not read"), Effect.map(CheckpointRows.commitmentRowsOf)),
             },
             {
-              name: "questions",
-              kind: "ask",
-              how: "the questions tray: the open ask_user_async questions",
-              read: ctx.rpc(QUESTIONS).open({ sessionIDs: [sessionID] }).pipe(Effect.mapError(() => "the questions plugin did not answer"), Effect.flatMap(CheckpointRows.decodeOpen), Effect.flatMap(CheckpointRows.askRowsOf(sessionID))),
+              name: "Standing rules and rulings",
+              how: "the ledger's open rule and ruling decisions",
+              read: ledgerQuery(() => CheckpointRows.RULES_SQL).pipe(Effect.flatMap(CheckpointRows.decodeQuery), Effect.map(CheckpointRows.ruleRowsOf)),
             },
             {
-              name: "queue",
-              kind: "work",
-              how: "the queue's items (the Queue tab)",
-              read: ctx.rpc(QUEUE).get({ sessionID }).pipe(Effect.mapError(() => "the queue plugin did not answer"), Effect.flatMap(CheckpointRows.decodeQueue), Effect.map(CheckpointRows.queueRowsOf(sessionID))),
-            },
-            {
-              name: "units",
-              kind: "work",
+              name: "Unrouted hand-backs",
               how: "orchestrate status",
-              read: ledgerStore.units(ledgerPlace.repo).pipe(Effect.mapError((error) => `the ledger did not answer: ${error.reason}`), Effect.map(CheckpointRows.unitRowsOf)),
-            },
-            {
-              name: "hand-backs",
-              kind: "work",
-              how: "the ledger's unrouted hand-backs (orchestrate status)",
               read: ledgerQuery(CheckpointRows.handBacksSql).pipe(Effect.flatMap(CheckpointRows.decodeQuery), Effect.map(CheckpointRows.handBackRowsOf)),
             },
             {
-              name: "rules",
-              kind: "rule",
-              how: "the ledger's open rule and ruling decisions",
-              read: ledgerQuery(() => CheckpointRows.RULES_SQL).pipe(Effect.flatMap(CheckpointRows.decodeQuery), Effect.map(CheckpointRows.ruleRowsOf)),
+              name: "Alarms, monitors and latches",
+              how: "wake_list",
+              // Made when read, so a host whose wakes plugin throws on the call gives an UNREAD section, never a failed hook.
+              read: Effect.suspend(() => ctx.rpc(WAKES).pending({ sessionIDs: [sessionID] })).pipe(
+                Effect.mapError(() => "the wakes plugin did not answer"),
+                Effect.flatMap(CheckpointRows.decodePending),
+                Effect.flatMap(CheckpointRows.wakeRowsOf(sessionID)),
+              ),
             },
           ],
         })
@@ -1719,11 +1726,12 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
       )
       yield* ctx.session.hook("context", (event) => Effect.sync(() => sectioned(event)))
       yield* ctx.session.hook("generate", (event) => Effect.sync(() => sectioned(event)))
-      // An agent the `checkpoint` option names `derived` compacts to the checkpoint the record gives (checkpoint-rows.ts),
-      // which the host takes as the summary with no model request; it never fails: what does not read in its budget stands
-      // UNREAD in its own section. Every other agent's compaction asks the model, with the keep-list, as before.
+      // An agent the `checkpoint` option names `derived` (and the orchestrator when the option names it nothing) compacts
+      // to the view of its session's log (mods/log-view/checkpoint.ts, read by checkpoint-rows.ts), which the host takes
+      // as the summary with no model request; it never fails: what does not read in its budget stands UNREAD in its own
+      // section. Every other agent's compaction asks the model, with the keep-list, as before.
       yield* ctx.session.hook("compaction", (event) =>
-        Match.value(options.checkpoint?.[event.agent]).pipe(
+        Match.value(CheckpointRows.checkpointWay(Option.fromUndefinedOr(options.checkpoint), event.agent, ORCHESTRATOR)).pipe(
           Match.when("derived", () =>
             Effect.map(derivedCheckpoint(event.sessionID), (summary) => {
               event.result = { summary, metadata: { checkpoint: "derived" } }
@@ -1768,7 +1776,8 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
               const attachStartRecord = (resolved: typeof result) =>
                 Effect.gen(function* () {
                   const [rawInput, callCtx] = args
-                  const fresh = yield* logCalls.claim(logCallKey(callCtx.sessionID, callCtx.messageID, callCtx.id, SUBAGENT))
+                  // A cell's calls share its call id: the claim carries the child, so each start is its own record.
+                  const fresh = yield* logCalls.claim(logCallKey(callCtx.sessionID, callCtx.messageID, callCtx.id, SUBAGENT) + "\u0000" + child)
                   if (!fresh) return resolved
                   const parsed = decodeSubagentMetaInput(rawInput)
                   const rec = yield* buildSubagentStartRecord(
@@ -2316,7 +2325,8 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
           Effect.flatMap(({ value: text, events }) =>
             Effect.gen(function* () {
               if (events.length === 0) return { content: [{ type: "text" as const, text }], metadata }
-              const fresh = yield* logCalls.claim(logCallKey(call.sessionID, call.messageID, call.id, call.tool))
+              // A cell's calls share its call id: the claim carries the events, so each write is its own record.
+              const fresh = yield* logCalls.claim(logCallKey(call.sessionID, call.messageID, call.id, call.tool) + "\u0000" + eventsKeyOf(events))
               if (!fresh) return { content: [{ type: "text" as const, text }], metadata }
               const rec = yield* buildCommitmentEventsRecord(
                 { sessionID: call.sessionID, callID: call.id, repo: checkout, events },
