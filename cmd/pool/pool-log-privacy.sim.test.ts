@@ -109,9 +109,9 @@ seeded("OpenCode Go 429, 401, and unread usage logs contain zero labels, emails,
         ],
       },
     })
-    const wrappedBackend: Provider.Backend = {
+    const wrappedBackend = {
       origin: backend.origin,
-      handle: (request) =>
+      handle: (request: Request) =>
         Effect.suspend(() => {
           if (unreadUsage) return Effect.succeed(new Response("unauthorized", { status: 401 }))
           return backend.handle(request)
