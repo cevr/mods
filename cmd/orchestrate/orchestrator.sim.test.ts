@@ -19,6 +19,8 @@ const WORK = "/scratch/project"
 const PIN = "2026-11-04T15:00:00Z"
 /** The skill's rule the section carries word for word. */
 const RULE = "**Never block on the shell.**"
+/** The root's rules the section carries in full: a unit's steps, the Done line, the spec unit. */
+const RULES = ["## A unit", "**Done** = the law red before and green after", "**spec unit**", "**At most four lanes**", "**Reserved**"]
 /** How many times a request's system carries the orchestrator's section: one, never two. */
 const sections = (request: World.Request) => request.system.split(orchestrator.section).length - 1
 
@@ -162,5 +164,41 @@ seeded("an agent defined after the plugin overrides the orchestrator's fields, a
     const root = yield* run.world.session(WORK)
     const asked = yield* run.turn(root)
     expect(asked.some((request) => request.agent === ORCHESTRATOR && request.system.includes(RULE))).toBe(true)
+  }),
+)
+
+seeded("the section is the root's rules whole: a unit's steps and its Done line, the no-block rule once, and no skill to load", ({ expect }) =>
+  Effect.sync(() => {
+    for (const rule of RULES) expect([rule, orchestrator.section.includes(rule)]).toEqual([rule, true])
+    expect(orchestrator.section.split(RULE).length - 1).toBe(1)
+    expect(orchestrator.section).not.toMatch(/load the `?orchestrate`? skill/i)
+    expect(orchestrator.section).not.toContain("SKILL.md")
+  }),
+)
+
+/** A model that does what its system prompt says first: it loads each skill the prompt tells it to load, then reads its run's status. */
+const obedient = (calls: Array<string>): World.Script => (request) => {
+  if (request.kind !== "primary") return World.say("done")
+  const load = /Load the `([\w-]+)` skill/.exec(request.system)
+  if (load && !request.text.includes("call_skill")) {
+    calls.push("skill")
+    return World.call("call_skill", "skill", { name: load[1]! })
+  }
+  if (!request.text.includes("call_status")) {
+    calls.push("orchestrate")
+    return World.call("call_status", "orchestrate", { action: "status" })
+  }
+  return World.say("done")
+}
+
+seeded("a new session on the orchestrator makes no skill call before its first orchestrate call", ({ seed, expect }) =>
+  Effect.gen(function* () {
+    const calls: Array<string> = []
+    const world = World.make({ seed, start: Date.parse(PIN), script: obedient(calls) })
+    yield* world.load(Plugins.orchestrate(), { directory: WORK, options: { now: PIN } })
+    const root = yield* world.session(WORK)
+    yield* world.prompt(root, "run the plan")
+    yield* world.until(() => calls.includes("orchestrate"), 60_000)
+    expect(calls.slice(0, calls.indexOf("orchestrate") + 1)).toEqual(["orchestrate"])
   }),
 )

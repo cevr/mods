@@ -1,6 +1,6 @@
 // The orchestrate step a subagent call's description names, read from the
-// skill's form for it: a description that starts like the hand-back line,
-// `<role> <unit> r<N>` (SKILL.md, "Every Agent call ..."). Roots also write
+// root's form for it: a description that starts like the hand-back line,
+// `<role> <unit> r<N>` (orchestrator.md, "A unit"). Roots also write
 // the role after a one-word unit slug, `<unit>[ rN] <role>[ rN][ (note)]`
 // (`closure-flake verifier r1 (Opus)`, `pkg-lower r2 implementor`), so that
 // form counts too.

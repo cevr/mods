@@ -1,6 +1,6 @@
 // The orchestrate roles as OpenCode agents, and which one a subagent call runs
-// as. agents.json, written by scripts/agents.ts from the orchestrate skill,
-// holds each role's agent fields and reasoning effort; it is decoded here once.
+// as. agents.json, written by scripts/agents.ts from the orchestrate skill's
+// protocol.md and the root's rules (orchestrator.md), holds each role's agent fields and reasoning effort; it is decoded here once.
 import { Array as Arr, Option, Schema } from "effect"
 import generated from "./agents.json"
 import { described, STEPS } from "./described.ts"

@@ -22,7 +22,7 @@ The owner's standing rule, "nothing is hard", reaches every orchestrate role age
 - **States:** default only; the rest are `n/a` (a prompt has no loading, empty, refused or error state).
 - **World suites:** `cmd/orchestrate/orchestrator.sim.test.ts`, `cmd/orchestrate/orchestrate.sim.test.ts`
 - **Code:** `mods/orchestrate/agents.json`, `mods/orchestrate/role.ts`, `scripts/agents.ts`
-- **Regression:** `scripts/agents.test.ts` (`--check` red on an unregenerated source), `mods/orchestrate/role.test.ts` (each role and the worker go on after a compaction; agents.json decodes with every role), and from the dotfiles root `skills/orchestrate/scripts/agents.test.ts` (NIH1, NIH2 per role, each prompt within its size bound) and `skills/orchestrate/scripts/skill.test.ts` (the owner's kept rules in SKILL.md).
+- **Regression:** `scripts/agents.test.ts` (`--check` red on an unregenerated source), `mods/orchestrate/role.test.ts` (each role and the worker go on after a compaction; agents.json decodes with every role), and from the dotfiles root `skills/orchestrate/scripts/agents.test.ts` (NIH1, NIH2 per role, each prompt within its size bound) and `skills/orchestrate/scripts/skill.test.ts` (the protocol and its references); the owner's kept rules in `mods/orchestrate/orchestrator.md` are `scripts/agents.test.ts`'s.
 
 1. **NIH6.** Checked in dotfiles, beside the orchestrate skill whose prompts it reads: the default root is offered `subagent` and `principles`; both lookups answer the principle; the implementor and verifier children's requests carry their prompts, the finish-every-item line and the principle's name.
 2. **NIH8.** Checked in dotfiles, beside the orchestrate skill: a child of each role and the worker; each request's system carries its own role's prompt.
@@ -41,5 +41,5 @@ The owner's standing rule, "nothing is hard", reaches every orchestrate role age
 
 ## Gotchas
 
-- The prose's source is outside `opencode/`: the orchestrate skill's `protocol.md` and `SKILL.md` and the dotfiles' `agents/worker.md`. A change shows here only once `bun run agents` rewrites `agents.json`, which is this feature's Code.
+- The roles' prose is outside this repo: the orchestrate skill's `protocol.md` and the dotfiles' `agents/worker.md`; the orchestrator's is `mods/orchestrate/orchestrator.md`. A change shows here only once `bun run agents` rewrites `agents.json`, which is this feature's Code.
 - On the installed host the kernel plugin runs with `codeOnly` (its default): a model is offered `kernel` and the memory tools alone, and `subagent` and `principles` are lines in the kernel's description, called from a cell (`cmd/kernel/server.ts` line 145; the fork's `packages/core/src/tool.ts` `runtimeSnapshot`). A scripted model that looks for `subagent` or `principles` among a request's offered tools finds neither there; the world, which hosts no kernel (`kernel.md`), offers them directly.

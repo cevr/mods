@@ -1,10 +1,54 @@
-// The agents.json this repo ships (written by scripts/agents.ts from the orchestrate skill, which lives in dotfiles)
-// decodes with the schema the plugin loads it by.
-import { expect, test } from "bun:test"
+// @reads mods/orchestrate/orchestrator.md
+// The agents.json this repo ships decodes with the schema the plugin loads it by. Its roles come from the orchestrate
+// skill dir in dotfiles (protocol.md); its orchestrator section is mods/orchestrate/orchestrator.md, compiled by
+// scripts/agents.ts, and the shipped section and role efforts are that file's as it stands.
+import { describe, expect, test } from "bun:test"
 import { Schema } from "effect"
 import { Generated } from "../mods/orchestrate/role.ts"
 import written from "../mods/orchestrate/agents.json"
+import { effortOf, orchestratorRules, orchestratorSection } from "./agents.ts"
+
+const source = orchestratorRules()
 
 test("the shipped agents.json decodes", () => {
   expect(() => Schema.decodeUnknownSync(Generated)(written)).not.toThrow()
+})
+
+test("the shipped orchestrator section and role efforts are orchestrator.md's as it stands (run `bun run agents` after an edit)", () => {
+  expect(written.orchestrator.section).toBe(orchestratorSection(source))
+  expect({ implementor: written.agents.implementor.effort, verifier: written.agents.verifier.effort }).toEqual({
+    implementor: effortOf(source, "implementor"),
+    verifier: effortOf(source, "verifier"),
+  })
+})
+
+test("the root's rules stay small: under 6,500 characters", () => {
+  expect(source.length).toBeLessThan(6_500)
+})
+
+test("the root's rules name nothing that was cut, and no skill to load", () => {
+  const cut = [/end-of-step/, /round-policy/, /rewrite\.md/, /\bTest strength\b/, /\bOn base\b/, /\bBlocker or Major\b/, /`long run`/, /\bbatch mode\b/, /`single fix`/, /third failed round/, /SKILL\.md/, /load the `?orchestrate`? skill/i]
+  expect(cut.filter((pattern) => pattern.test(source))).toEqual([])
+})
+
+describe("the owner's kept rules", () => {
+  const kept: ReadonlyArray<readonly [string, RegExp]> = [
+    ["at most four lanes", /At most four lanes/],
+    ["no review step", /there is no review step/],
+    ["done is the law red then green and the affected checks", /the law red before and green after, the checks the change affects green/],
+    ["an install gets one verifier that runs the built pair", /Before an install, one fresh verifier \*\*runs\*\* the built pair/],
+    ["three verdict words", /`pass`, `issues`[^\n]*`blocked`, which never passes/],
+    ["subagents ask the orchestrator", /Subagents ask you \(`ask_orchestrator`\)/],
+    ["deploy is reserved", /Reserved[^\n]*\bdeploy\b/],
+    ["publish is reserved", /Reserved[^\n]*\bpublish\b/],
+    ["paid runs are reserved", /Reserved[^\n]*paid runs/],
+    ["a force-push to a shared branch is reserved", /Reserved[^\n]*force-push to a shared branch/],
+    ["non-additive format changes are reserved", /Reserved[^\n]*non-additive/],
+    ["the Sabbath hold", /\*\*The Sabbath\*\*[^\n]*no agent works/],
+    ["a red merge check never pushes", /A red merge check never pushes/],
+    ["verification never on Codex", /never verify on Codex/],
+    ["every brief ends with the closing line", /`Finish the whole list; be economical\.` as its last line/],
+    ["a spec unit's models and failing tests come first; implementors stack on it", /\*\*spec unit\*\*[^\n]*TLA\+[^\n]*everystate[^\n]*failing tests[^\n]*stack on its head/],
+  ]
+  for (const [name, pattern] of kept) test(name, () => expect(source).toMatch(pattern))
 })

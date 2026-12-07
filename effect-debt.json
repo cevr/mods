@@ -947,7 +947,7 @@
     "scenarios/wake-repeat.ts": {"effect/noGlobals":6,"effect/noNodeBuiltinImport":2,"effect/noNullish":2,"effect/noTernary":4},
     "scenarios/wake.ts": {"effect/noFixedWaitInTests":2,"effect/noGlobals":10,"effect/noNodeBuiltinImport":1,"effect/noNullish":4,"effect/noTernary":7},
     "scripts/accept.ts": {"effect/noAsyncFunction":1,"effect/noGlobals":7,"effect/noModuleLevelMutableState":1,"effect/noNodeBuiltinImport":2,"effect/noTryCatch":2},
-    "scripts/agents.ts": {"effect/noAs":1,"effect/noAsyncFunction":5,"effect/noConditionalEmptyObjectSpread":1,"effect/noDynamicImports":1,"effect/noGlobals":3,"effect/noModulePathFacts":1,"effect/noNewError":3,"effect/noNodeBuiltinImport":2,"effect/noNullish":2,"effect/noTernary":2,"effect/noThrowStatement":3},
+    "scripts/agents.ts": {"effect/noAs":1,"effect/noAsyncFunction":5,"effect/noConditionalEmptyObjectSpread":1,"effect/noDynamicImports":1,"effect/noGlobals":3,"effect/noModulePathFacts":1,"effect/noNewError":2,"effect/noNodeBuiltinImport":2,"effect/noNullish":2,"effect/noTernary":2,"effect/noThrowStatement":3},
     "scripts/cache-audit.test.ts": {"effect/noGlobals":1,"effect/noNodeBuiltinImport":2},
     "scripts/cache-audit.ts": {"effect/noConditionalEmptyObjectSpread":11,"effect/noGlobals":9,"effect/noModulePathFacts":1,"effect/noNewError":4,"effect/noNodeBuiltinImport":2,"effect/noNullish":29,"effect/noRuntimeTypeof":2,"effect/noTernary":30,"effect/noThrowStatement":4,"effect/noTryCatch":2,"effect/noUnknownParameters":1,"effect/noUnsafeDictionaryType":1},
     "scripts/cache-ledger.test.ts": {"effect/noNodeBuiltinImport":1},

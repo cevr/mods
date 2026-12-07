@@ -996,8 +996,10 @@ await probe.stop()
 
 ## Orchestrate
 
-`mods/orchestrate` holds the orchestrate skill's rules; its plugin is
-`cmd/orchestrate`. It defines the role agents, the one compaction window
+`mods/orchestrate` holds the orchestrate rules; its plugin is
+`cmd/orchestrate`. The root's rules are `mods/orchestrate/orchestrator.md`,
+the orchestrator agent's section whole, so a root never loads a skill for them.
+It defines the role agents, the one compaction window
 every role and primary agent runs at (400k tokens, `WINDOW` in
 `compaction.ts`; a model whose own window is smaller compacts at its own) and
 their five-minute prompt cache (`ROLE_CACHE_TTL`, the per-agent
@@ -4508,8 +4510,10 @@ Gaps: a reading merges only for credential ids both hosts list. An
 OpenCode-signed login has a different connection id on each host. A ChatGPT
 header reading is credited to the provider's active connection.
 
-`bun run agents` copies role prompts from the orchestrate skill and reads
-the Claude-family effort from its role table: implementor
+`bun run agents` copies role prompts from the orchestrate skill's
+`protocol.md`, writes `mods/orchestrate/orchestrator.md` as the
+orchestrator's section, and reads the Claude-family effort from that file's
+role table: implementor
 `medium`, verifier `medium`. The orchestrate mod runs each role at that
 effort on whichever model it gets. No generated prompt is edited by hand.
 
