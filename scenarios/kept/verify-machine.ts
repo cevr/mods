@@ -668,13 +668,16 @@ const ledgerJournalCap = (seeds: number): Scenario => ({
       const text = yield* fs.readFileString(journal).pipe(Effect.orElseSucceed(() => ""))
       const extra = new Set([...text.matchAll(/"k":"kept","id":"([^"]+)"/g)].flatMap((match) => match.slice(1)).filter((id) => !id.includes(`ses_seed${seeds}_`))).size
       yield* storeMode(m, 0o644)
-      yield* release(m, `many-${seeds}`)
+      // Wait for the fault episode's count line and inspect its drop count before releasing the 12 held workers: once
+      // the first write lands (pending drops from 10 000 to 9 999), releasing 12 workers at once bursts >1 completion
+      // write onto the 9 999-deep backlog and legitimately starts a second cap-drop episode while episode 1 is checked.
       const counted = yield* until(logLines(/kept ledger writes were dropped, the oldest past/), (found) => found.length > countBefore, 120_000)
       const firsts = (yield* logLines(/past the journal's cap of 10000: the oldest are dropped/)).length - firstBefore
       const total = counted.value.slice(countBefore).map((line) => Number(/(\d+) kept ledger writes were dropped/.exec(line)?.slice(1).join("")))
       // The writes dropped: the distinct ids the journal marks dropped (it is not written again whole below 20 000 lines).
       const marked = yield* fs.readFileString(journal).pipe(Effect.orElseSucceed(() => ""))
       const expected = new Set([...marked.matchAll(/"k":"landed","id":"([^"]+)","dropped":true/g)].flatMap((match) => match.slice(1))).size
+      yield* release(m, `many-${seeds}`)
       checks.push([
         firsts === 1 && total.length === 1 && total[0] === expected && expected >= seeds + extra - 10_000,
         `a start reading ${seeds} kept writes (${extra} kept after): one first-drop line (${firsts}) and one count of exactly the ${expected} writes the journal marks dropped (at least ${seeds + extra - 10_000}): [${total.join(", ")}]`,
