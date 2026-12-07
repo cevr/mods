@@ -8,7 +8,7 @@ import type { Week } from "../logins.ts"
 import { AgyCli, type SharedReading, UsageShare, Agents, Cells, EvenPace, Groups, LoginHomes, NeedsSignIn, PoolQuota, Sessions, SignInEnd, type TurnEnd, UsageLog, UsageRead } from "../service.ts"
 import type { Quota, Turn } from "../usage.ts"
 import { Said } from "../acp.ts"
-import { agyLaw, lawLayer } from "../opencode/pool.ts"
+import { agyLaw, lawLayer } from "../opencode/law.ts"
 
 /** The pool's own law over agy's logins (pure), for a test that decides a start by itself (admission.ts `admit`). */
 export const poolLaw = agyLaw

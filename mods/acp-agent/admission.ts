@@ -10,7 +10,7 @@
 //   its week at the even line, a model the login refused held there alone) and
 //   its shared placement order (the login with the fewest conversations kept on
 //   it first, so none starves while usable), asked through `Law` (service.ts
-//   `PoolLaw`, the pool's own over opencode/pool.ts `agyLaw`). Every
+//   `PoolLaw`, the pool's own over opencode/law.ts `agyLaw`). Every
 //   login held, the start waits until the EARLIEST opening and looks again
 //   then. Each agy login also admits its width (the pool's `agy usage --json`
 //   reading, the tokens kept since and its pace line, over what one start is

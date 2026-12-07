@@ -14,6 +14,7 @@ import * as OpenCodeCells from "@dotfiles/opencode-acp-agent/opencode/cells"
 import * as OpenCodeGroups from "@dotfiles/opencode-acp-agent/opencode/groups"
 import { processes } from "@dotfiles/opencode-wake/process/handle-processes"
 import { SELF } from "@dotfiles/opencode-wake/process/supervise"
+import * as OpenCodeLaw from "@dotfiles/opencode-acp-agent/opencode/law"
 import * as OpenCodePool from "@dotfiles/opencode-acp-agent/opencode/pool"
 import * as OpenCodeSessions from "@dotfiles/opencode-acp-agent/opencode/sessions"
 import * as OpenCodeUsageLog from "@dotfiles/opencode-acp-agent/opencode/usage-log"
@@ -105,7 +106,7 @@ export const live = (ctx: Plugin.Context, options: Options, paths: Paths): Layer
     OpenCodeSessions.layer(ctx),
     OpenCodePool.layer(ctx),
     OpenCodePool.paceLayer,
-    OpenCodePool.lawLayer,
+    OpenCodeLaw.lawLayer,
     OpenCodeUsageLog.layer(ctx),
     ProcessSpool.layer(paths.spool),
     FilesystemLogins.layer(paths.logins),
