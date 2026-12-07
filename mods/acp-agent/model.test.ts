@@ -6,7 +6,7 @@ import { hangGuard } from "../../tests/hang-guard.ts"
 import { done, exhausted, homeOf, layer as doubles, makeSeen, type Seen } from "./memory/doubles.ts"
 import { type PoolWidth, WIDTH_RECHECK_MS } from "./admission.ts"
 import * as Model from "./model.ts"
-import { AgyCli, type TurnEnd, UsageRead } from "./service.ts"
+import { AgyCli, ModelsRead, type TurnEnd, UsageRead } from "./service.ts"
 import { Turn } from "./usage.ts"
 
 /** Wednesday 2 December 2026, noon in Knowlton; and the Saturday after it. */
@@ -386,7 +386,7 @@ describe("agy workers", () => {
           usage: () => Deferred.await(gate),
           signIn: () => Effect.die("unused"),
           signOut: () => Effect.die("unused"),
-          models: () => Effect.succeed([]),
+          models: () => Effect.succeed(ModelsRead.cases.Listed.make({ models: [] })),
           signedInAt: () => Effect.succeed(Option.none()),
         }),
       )

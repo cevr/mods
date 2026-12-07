@@ -101,6 +101,17 @@ export class UsageShare extends Context.Service<
   }
 >()("@dotfiles/opencode-acp-agent/UsageShare") {}
 
+/**
+ * What `agy models` in a login's home came to: the ids it lists, a sign-in it needs, or why it listed none (agy not
+ * on this host, one too old, or no answer in time).
+ */
+export const ModelsRead = Schema.TaggedUnion({
+  Listed: { models: Schema.Array(Schema.String) },
+  SignedOut: {},
+  Unavailable: { why: Schema.String },
+})
+export type ModelsRead = typeof ModelsRead.Type
+
 /** How a sign-in in a login's home ended. */
 export const SignInEnd = Schema.TaggedUnion({
   SignedIn: {},
@@ -120,8 +131,8 @@ export class AgyCli extends Context.Service<
     readonly usage: (home: string) => Effect.Effect<UsageRead>
     readonly signIn: (home: string, ask: (url: string) => Effect.Effect<Option.Option<string>>) => Effect.Effect<SignInEnd>
     readonly signOut: (home: string) => Effect.Effect<boolean>
-    /** The models agy offers the login (`agy models`); none when it lists none or cannot say. */
-    readonly models: (home: string) => Effect.Effect<ReadonlyArray<string>>
+    /** The models agy offers the login (`agy models`): the ids it lists, a sign-in it needs, or why it listed none. */
+    readonly models: (home: string) => Effect.Effect<ModelsRead>
     /** When a sign-in made through `signIn` (this process or another) last ended signed in; none if never. No agy runs. */
     readonly signedInAt: (home: string) => Effect.Effect<Option.Option<number>>
   }
