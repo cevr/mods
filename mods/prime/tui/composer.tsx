@@ -6,11 +6,11 @@
 import * as TuiClock from "@dotfiles/decider/tui-clock"
 import { spinner } from "@dotfiles/opencode-subagents/line"
 import { Option } from "effect"
-import { createEffect, createMemo, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, Show } from "solid-js"
 import { wakeLine, widths } from "../panel.ts"
 import { EMPTY, tabEntries, wakeDetail, type WakeEntry, type WakeTab as Tab } from "../wakes.ts"
 import { caretEntry, CaretRows, type BodyProps, type DockAction } from "./dock.tsx"
-import { PanelLine, useSeconds } from "./panel.tsx"
+import { PanelLine, useNarrowRows, useSeconds } from "./panel.tsx"
 
 export function WakeTab(props: BodyProps & { readonly tab: Tab }) {
   const reading = props.host.wakes(() => props.sessionID)
@@ -46,6 +46,10 @@ export function WakeTab(props: BodyProps & { readonly tab: Tab }) {
   const now = useSeconds(() => entries().length > 0)
   const lines = createMemo(() => entries().map((entry) => wakeLine(entry, now(), spinner(now()))))
   const cols = createMemo(() => widths(lines()))
+  // On a phone each row is drawn in its two parts, its mark and name put and the rest moving (panel.tsx `useNarrowRows`).
+  const keys = createMemo(() => entries().map((entry) => entry.id))
+  const [inView, setInView] = createSignal<ReadonlyArray<number>>([])
+  const phone = useNarrowRows({ lines, keys, shown: inView, caret: props.caret, sideways: props.sideways })
 
   return (
     <CaretRows
@@ -53,8 +57,23 @@ export function WakeTab(props: BodyProps & { readonly tab: Tab }) {
       foot={props.foot}
       caret={props.caret}
       total={entries().length}
+      window={setInView}
       empty={EMPTY[props.tab]}
-      row={(index, on) => <Show when={lines()[index]}>{(line) => <PanelLine host={props.host} line={line()} widths={cols()} on={on} />}</Show>}
+      row={(index, on) => (
+        <Show when={lines()[index]}>
+          {(line) => (
+            <PanelLine
+              host={props.host}
+              line={line()}
+              widths={cols()}
+              on={on}
+              narrow={() => phone.row(index)}
+              measured={phone.width}
+              sideways={(by) => phone.nudge(index, by)}
+            />
+          )}
+        </Show>
+      )}
     />
   )
 }

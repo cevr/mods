@@ -10,7 +10,7 @@
 import { Array as Arr, Deferred, Duration, Effect, Fiber, FileSystem, Layer, Option, Path, Queue, Ref, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { readUsage, type Window } from "../logins.ts"
-import { AgyCli, SignInEnd, UsageRead } from "../service.ts"
+import { AgyCli, ModelsRead, SignInEnd, UsageRead } from "../service.ts"
 import { masked } from "./agents.ts"
 import { loginEnv } from "../home.ts"
 
@@ -30,6 +30,9 @@ const SIGNED_OUT = /authentication required/i
  * read meets only the subcommand, so print mode's words are left to the sign-in.
  */
 const USAGE_SIGNED_OUT = /please sign in to view account usage/i
+/** What `agy models` says of a home with no sign-in (measured, agy 1.5.21: "Error: Please sign in to view available
+ * models." and exit 1); print mode's words are the usage read's. */
+const MODELS_SIGNED_OUT = /please sign in to view available models|authentication required/i
 /** The file a sign-in made here leaves in the login's home, so a server holding a worker for it reads it again at once. */
 export const SIGNED_IN_MARK = ".agy-signed-in"
 /** A model id as agy names its models (`gemini-4-neon-high`, `claude-opus-5-5`). */
@@ -253,18 +256,37 @@ export const layer = (argv: ReadonlyArray<string>) =>
         )
 
       // `agy models` lists the account's models (it needs a sign-in, measured, agy 1.5.21: signed out it says so and
-      // exits 1); their ids are read from its lines, whatever the table around them.
-      const models = (home: string): Effect.Effect<ReadonlyArray<string>> =>
+      // exits 1); their ids are read from its lines, whatever the table around them. A read that says nothing is one
+      // line of why: agy not on this host, one too old, a sign-in it needs, or no answer in time.
+      const models = (home: string): Effect.Effect<ModelsRead> =>
         Effect.scoped(
           Effect.gen(function* () {
             const agy = yield* spawner.spawn(leashed(argv, home, ["models"]))
-            yield* agy.stderr.pipe(Stream.runDrain, Effect.forkScoped)
-            const said = yield* agy.stdout.pipe(Stream.decodeText(), Stream.mkString)
-            return [...new Set(said.match(MODEL_ID) ?? [])]
+            const errs = yield* Ref.make<ReadonlyArray<string>>([])
+            const errors = yield* lines(agy.stderr).pipe(
+              Stream.runForEach((line) => Ref.update(errs, (kept) => Arr.take(Arr.append(kept, masked(line).trim().slice(0, 200)), KEPT_ERR_LINES))),
+              Effect.ignore,
+              Effect.forkScoped,
+            )
+            const out = yield* agy.stdout.pipe(Stream.decodeText(), Stream.mkString)
+            const code = Number(yield* agy.exitCode)
+            yield* Fiber.await(errors)
+            const err = yield* Ref.get(errs)
+            const ids = [...new Set(out.match(MODEL_ID) ?? [])]
+            if (code === 127 && err.some((line) => MISSING_AGY.test(line))) return ModelsRead.cases.Unavailable.make({ why: `agy did not run: ${err.join(" ")}` })
+            if (code !== 0 && MODELS_SIGNED_OUT.test(`${out}\n${err.join("\n")}`)) return ModelsRead.cases.SignedOut.make({})
+            if (code !== 0 && ids.length === 0)
+              return ModelsRead.cases.Unavailable.make({
+                why: Option.getOrElse(errorLine(err), () => Option.getOrElse(Option.liftPredicate(masked(out).trim().slice(0, 200), (text) => text !== ""), () => `agy models exited ${code} with nothing readable`)),
+              })
+            return ModelsRead.cases.Listed.make({ models: ids })
           }),
         ).pipe(
-          Effect.timeoutOrElse({ duration: USAGE_TIMEOUT, orElse: () => Effect.succeed([]) }),
-          Effect.orElseSucceed((): ReadonlyArray<string> => []),
+          Effect.timeoutOrElse({
+            duration: USAGE_TIMEOUT,
+            orElse: () => Effect.succeed(ModelsRead.cases.Unavailable.make({ why: `agy models did not answer in ${Duration.format(USAGE_TIMEOUT)}` })),
+          }),
+          Effect.catch((error) => Effect.succeed(ModelsRead.cases.Unavailable.make({ why: `agy did not run: ${masked(String(error))}` }))),
         )
 
       const signedInAt = (home: string): Effect.Effect<Option.Option<number>> =>

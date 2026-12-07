@@ -6,8 +6,9 @@
 // on a virtual clock. There the dock is collapsed to its tab line, no rows
 // under it. The root starts eight background workers and the wake server's
 // stand-in answers one running job: `◆ 8 subagents · 1 job`. With a
-// draft in the prompt, Down puts the caret on the tab line, still collapsed;
-// Down again opens the rows (the six-row limit, `1 of 8`, the hint line), the
+// draft in the prompt, Down puts the caret on the tab line, which shows the
+// tab's rows (the caret on a tab shows them, dock.ts `opened`);
+// Down again goes into the rows (the six-row limit, `1 of 8`, the hint line), the
 // caret on the first; → → walks the tabs with the rows still open (Shells'
 // empty line, then the job's row); Escape gives the prompt its keys back, the
 // draft whole, and the dock is its tab line again.
@@ -101,9 +102,9 @@ const play = (seed: number) =>
       yield* tui.until("started", (frame) => has(STARTED)(frame) && has("8 subagents")(frame) && has("1 job")(frame))
       yield* tui.type(DRAFT)
       yield* tui.until("drafted", (frame) => composer(frame).includes(DRAFT))
-      // Down: the caret on the tab line; the dock still collapsed.
+      // Down: the caret on the tab line, its rows shown.
       yield* tui.press({ name: "down" })
-      yield* tui.until("the tab line", (frame) => holds(frame) && /^\s*◆ 8 subagents/.test(tabLine(frame)))
+      yield* tui.until("the tab line", (frame) => holds(frame) && /^\s*◆ 8 subagents/.test(tabLine(frame)) && rows(frame).length === 6)
       yield* save("tabs")
       // Down again: the rows open, the caret on the first.
       yield* tui.press({ name: "down" })
@@ -131,11 +132,11 @@ const scenario = (seed: number) =>
   })
 
 
-seeded("on a phone, Down puts the caret on the collapsed dock's tab line: no rows under it", ({ seed, expect }) =>
+seeded("on a phone, Down puts the caret on the dock's tab line, which shows the tab's rows", ({ seed, expect }) =>
   Effect.gen(function* () {
     const shots = yield* scenario(seed)
     expect(lit(seed, "tabs")).toEqual(["8 subagents"])
-    expect(rows(shots("tabs"))).toEqual([])
+    expect(rows(shots("tabs")).map((worker) => worker.title)).toEqual(SHOWN.slice(0, 6).map((worker) => worker.title))
     expect(hints(shots("tabs"))).toContain("Down rows")
   }),
 )
@@ -173,7 +174,7 @@ seeded("in every frame the keys are in one place, and the caret is only on a lin
   Effect.gen(function* () {
     const shots = yield* scenario(seed)
     for (const name of NAMES) expect(lit(seed, name).length, name).toBeLessThanOrEqual(1)
-    // While collapsed no row is drawn, so the caret is on the tab line; open, it is on a row drawn.
+    // On the tab line the caret is on its tab, not on a row; on a row, it is on a row drawn.
     expect(lit(seed, "tabs")).toEqual(["8 subagents"])
     expect(rows(shots("rows")).some((worker) => lit(seed, "rows").some((line) => line.includes(worker.title)))).toBe(true)
   }),

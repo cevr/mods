@@ -21,9 +21,15 @@ import { Array as Arr, Clock, Context, DateTime, Deferred, Duration, Effect, Exi
 import { KNOWLTON, type Place } from "@dotfiles/decider/sabbath"
 import { admit, Admission, holdUntil, type PoolWidth, QUOTA_RECHECK_MS, type Quote, quoteOf, type Seat } from "./admission.ts"
 import { type Account, accountsOf, type Login, pacedGroup, READ_EVERY_MS, reportLines, type Window } from "./logins.ts"
-import { AgentExited, AgentFailed, AgyCli, type SharedReading, UsageShare, type NeedsSignIn, Agents, Cells, type Conversation, LoginHomes, PoolLaw, PoolQuota, Sessions, SessionFailed, type TurnEnd, UsageLog, UsageRead } from "./service.ts"
+import { AgentExited, AgentFailed, AgyCli, type SharedReading, UsageShare, type NeedsSignIn, Agents, Cells, type Conversation, LoginHomes, type ModelsRead, PoolLaw, PoolQuota, Sessions, SessionFailed, type TurnEnd, UsageLog, UsageRead } from "./service.ts"
 import * as Transcript from "./transcript.ts"
 import type { Said } from "./acp.ts"
+
+/** The ids a models read listed: none when it listed none or could not list (a sign-in it needs says so elsewhere). */
+const listedOf = (read: ModelsRead): ReadonlyArray<string> => {
+  if (read._tag !== "Listed") return []
+  return read.models
+}
 import type { ToolCall, ToolHandle, Transcript as Written } from "./transcript.ts"
 import { type StepModel, stepModelOf, type StepUsage, stepUsageOf } from "./step.ts"
 import type { Call, Reply } from "./spool.ts"
@@ -665,7 +671,12 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
           const knownNow = yield* Ref.get(known)
           const first = Arr.head(labels.filter((label) => !Option.exists(Option.fromUndefinedOr(knownNow.get(label)), (was) => was.signedOut)))
           // In the plugin's background set, so the agy that lists them ends with the plugin, not with the caller's fiber.
-          yield* Effect.forEach(Option.toArray(first), (label) => Effect.flatMap(Effect.flatMap(FiberSet.run(background, cli.models(homes.home(label))), Fiber.join), (models) => Ref.update(offered, (map) => new Map(map).set(label, models))), { discard: true })
+          yield* Effect.forEach(
+            Option.toArray(first),
+            (label) =>
+              Effect.flatMap(Effect.flatMap(FiberSet.run(background, cli.models(homes.home(label))), Fiber.join), (read) => Ref.update(offered, (map) => new Map(map).set(label, listedOf(read)))),
+            { discard: true },
+          )
         }
         const all = yield* listed()
         if (all.length > 0 && !all.includes(asked.value)) return yield* new SessionFailed({ message: `agy offers no model "${asked.value}". It offers: ${all.join(", ")}.` })

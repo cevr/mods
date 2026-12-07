@@ -5,9 +5,14 @@
 // inside a subagent the unit of the one shown is marked. Landed and done units
 // (../units.ts `hidden`) hide until ctrl+o shows them (tui/dock-nav.tsx). They show whether or not the host
 // shows the session's sidebar, which carries only the queue. A phone-sized
-// terminal (rows.ts, `compact`) draws none until the dock's caret goes down into
-// them (dock.ts, `opened`); resized back, they return. Past six rows the wheel
+// terminal (rows.ts, `compact`) draws none until the dock's caret is on a tab or
+// one of its rows (dock.ts, `opened`); resized back, they return. Past six rows the wheel
 // over them scrolls them in place, the count line under them saying where they are.
+// On a phone (rows.ts, `narrow`) a row keeps its name, its track and its model with
+// its effort, drops its stage word, and what does not fit after the track moves as a
+// marquee (marquee.ts): one timer for the strip, set only while a shown row moves. A
+// sideways wheel step, shift with the wheel or shift+←/→ on the caret's row moves the
+// row by hand and holds it there until it leaves view.
 import { landsOf, recordOf, unavailableOf } from "@dotfiles/decider/dock-record"
 import { rowOf, type PaneWorkerView } from "@dotfiles/opencode-pane-agent/worker"
 import { keptMemo } from "@dotfiles/opencode-subagents/solid/kept"
@@ -15,11 +20,13 @@ import { subagents } from "@dotfiles/opencode-subagents/subagent-row"
 import type { BoxRenderable, MouseEvent, RGBA } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
 import { Match, Option } from "effect"
+import * as TuiClock from "@dotfiles/decider/tui-clock"
 import { createEffect, createMemo, createSignal, Index, on, onCleanup, Show, type Accessor } from "solid-js"
 import { wholeSecond } from "../clock.ts"
 import { follow, position } from "../dock.ts"
-import { CAP, countLine, scrolled, windowed } from "../rows.ts"
-import { hidden, shownUnits, toneOf, unitColumns, unitLine, unitsOf, type StateTone, type Unit, type UnitColumns, type UnitKind, type UnitSegment } from "../units.ts"
+import { cellsOf, marqueeAt, MARQUEE_STEP_MS, nudged, overflowOf, sidewaysOf, windowOf } from "../marquee.ts"
+import { CAP, countLine, narrow, scrolled, windowed } from "../rows.ts"
+import { hidden, narrowColumns, shownUnits, toneOf, unitColumns, unitLine, unitParts, unitsOf, type StateTone, type Unit, type UnitColumns, type UnitKind, type UnitSegment } from "../units.ts"
 import { useNow } from "./clock.ts"
 import { FootLine, type DockFoot } from "./dock.tsx"
 import { Words } from "./words.tsx"
@@ -31,7 +38,8 @@ import { useSessionLink } from "./link.ts"
  * the tab line; whether the dock holds the keys, when the caret's row's name
  * is underlined; where the rows' ids go as they change; whether they are
  * drawn (not on a collapsed dock); where the line under them takes the dock's
- * hints; whether the landed units show (ctrl+o), and where their count goes.
+ * hints; whether the landed units show (ctrl+o), and where their count goes;
+ * the cells shift+←/→ last moved the caret's row by, on a phone; whether the rows are on screen.
  */
 export type Caret = {
   readonly row: Accessor<Option.Option<number>>
@@ -41,6 +49,9 @@ export type Caret = {
   readonly foot: DockFoot
   readonly landed: Accessor<boolean>
   readonly landedCount: (count: number) => void
+  readonly sideways: Accessor<{ readonly by: number; readonly count: number }>
+  /** Whether the subagents' rows are on screen: shown, and their tab the one under the line (else they wait unseen). */
+  readonly seen: Accessor<boolean>
 }
 
 /**
@@ -128,8 +139,68 @@ function Strip(props: {
   const width = createMemo(() => Option.getOrElse(Option.fromUndefinedOr(measured()), () => Math.max(0, terminal().width - 2)))
   // The columns are the whole list's, so a row scrolled into view lines up with the rest; inside a subagent the mark
   // column leads every row.
-  const cols = createMemo(() => unitColumns(props.list(), width() - Number(props.child) * 2))
+  const phone = createMemo(() => narrow(terminal()))
+  const cols = createMemo(() => {
+    if (phone()) return narrowColumns(props.list(), width(), Number(props.child) * 2)
+    return unitColumns(props.list(), width() - Number(props.child) * 2)
+  })
   const marked = (unit: Unit) => Option.map(Option.liftPredicate(unit, () => props.child), (shownUnit) => shownUnit.ids.includes(props.sessionID))
+  // On a phone, each shown row in its two parts, and how far the part after the track can move in the room left.
+  const moves = createMemo(() =>
+    shown().rows.map((unit) => {
+      const parts = unitParts(unit, cols(), marked(unit))
+      const room = width() - cellsOf(parts.lead)
+      return { id: unit.id, parts, room, overflow: Number(phone()) * overflowOf(cellsOf(parts.rest), room) }
+    }),
+  )
+  // The rows the owner moved by hand, at the offset he left each: held there, until the row leaves view.
+  const [held, setHeld] = createSignal<ReadonlyMap<string, number>>(new Map())
+  createEffect(
+    on(
+      () => shown().rows.map((unit) => unit.id).join("\n"),
+      (ids) => setHeld((was) => new Map([...was].filter(([id]) => ids.split("\n").includes(id)))),
+      { defer: true },
+    ),
+  )
+  // The marquee's steps: one timer for the strip, set only while it is on screen and a row moves that no hand holds.
+  const [tick, setTick] = createSignal(0)
+  const marquee = createMemo(() => props.caret.seen() && moves().some((row) => row.overflow > 0 && !held().has(row.id)))
+  createEffect(() => {
+    if (!marquee()) return
+    onCleanup(TuiClock.every(MARQUEE_STEP_MS, () => setTick((at) => at + 1)))
+  })
+  const offsetOf = (row: { readonly id: string; readonly overflow: number }) => Option.getOrElse(Option.fromUndefinedOr(held().get(row.id)), () => marqueeAt(tick(), row.overflow))
+  /** The part of a phone's row after its lead: the window the marquee or a hand puts in view, or all of it when it fits. */
+  const shownRest = (row: (typeof moves extends () => ReadonlyArray<infer R> ? R : never)): ReadonlyArray<UnitSegment> => {
+    if (row.overflow === 0) return row.parts.rest
+    return windowOf(row.parts.rest, offsetOf(row), row.room)
+  }
+  /** A phone's row as drawn: its lead, then the window of the rest the marquee or a hand puts in view. None when wide. */
+  const lineAt = (index: number): Option.Option<ReadonlyArray<UnitSegment>> =>
+    Option.map(
+      Option.filter(Option.fromUndefinedOr(moves()[index]), () => phone()),
+      (row): ReadonlyArray<UnitSegment> => [...row.parts.lead, ...shownRest(row)],
+    )
+  /** Moves the shown row `index` by `by` cells by hand, when it moves at all: whether it did. */
+  const nudge = (index: number, by: number): boolean =>
+    Option.match(Option.filter(Option.fromUndefinedOr(moves()[index]), (row) => row.overflow > 0 && by !== 0), {
+      onNone: () => false,
+      onSome: (row) => {
+        setHeld((was) => new Map([...was, [row.id, nudged(offsetOf(row), by, row.overflow)]]))
+        return true
+      },
+    })
+  // shift+←/→ on the caret's row, while the subagents' rows are the ones on screen (another tab's list takes its own).
+  createEffect(
+    on(
+      props.caret.sideways,
+      (step) => {
+        if (!props.caret.seen()) return
+        Option.map(props.caret.row(), (row) => nudge(row - shown().offset, step.by))
+      },
+      { defer: true },
+    ),
+  )
   return (
     <box
       flexDirection="column"
@@ -148,6 +219,8 @@ function Strip(props: {
       <Index each={shown().rows}>
         {(unit, index) => (
           <UnitRow
+            line={lineAt(index)}
+            sideways={(by) => nudge(index, by)}
             caret={caretAt(index)}
             host={props.host}
             unit={unit()}
@@ -198,6 +271,10 @@ function UnitRow(props: {
   paneWorker?: PaneWorkerView
   /** While the dock holds the keys: whether the caret is on this row, which underlines its name. */
   caret: boolean
+  /** On a phone, the row as the strip draws it (its lead and the window of the rest); none when wide. */
+  line: Option.Option<ReadonlyArray<UnitSegment>>
+  /** A sideways wheel step over the row, by its cells: whether the row moved. */
+  sideways: (by: number) => boolean
 }) {
   const paneWorker = () => Option.fromUndefinedOr(props.paneWorker)
   // Demand follows the rendered unit's newest agent, not the family, a timer tick, or a streamed token. A fresh TUI
@@ -229,7 +306,7 @@ function UnitRow(props: {
         },
       }),
     })
-  const segments = keptMemo(() => unitLine(props.unit, props.width, props.columns, props.mark), sameLine)
+  const segments = keptMemo(() => Option.getOrElse(props.line, () => unitLine(props.unit, props.width, props.columns, props.mark)), sameLine)
   const bright = () => link.hover() || paneHover() || marked()
   // The state's colour (../units.ts `toneOf`): its diamond on the track, its stage word, its count, what it waits on.
   // A landed unit's are the success colour.
@@ -268,7 +345,15 @@ function UnitRow(props: {
     return theme().text.faint
   }
   return (
-    <box height={1} flexShrink={0} {...handlers()}>
+    <box
+      height={1}
+      flexShrink={0}
+      {...handlers()}
+      onMouseScroll={(event: MouseEvent) => {
+        // A sideways step over a row that moves is the row's; any other goes on to the strip, which scrolls the rows.
+        if (props.sideways(sidewaysOf(Option.getOrElse(Option.fromUndefinedOr(event.scroll?.direction), () => ""), event.modifiers.shift))) event.stopPropagation()
+      }}
+    >
       <text wrapMode="none" truncate>
         <Index each={segments()}>
           {(segment) => {

@@ -39,19 +39,46 @@ const CATALOGUE = new Map([
   ["gemini-4-argon", { name: "Gemini 4 Argon", contextLimit: 1_048_576, pricedAs: { providerID: "google", modelID: "gemini-4-argon" } }],
 ])
 
+/** One family's catalogue entry: the name the host shows, its context window and the model whose prices cost its steps. */
+export interface CatalogueEntry {
+  readonly name: string
+  readonly contextLimit: number
+  readonly pricedAs: { readonly providerID: string; readonly modelID: string }
+}
+
+/** The catalogue (models.dev) entry of a family, when the host has one. */
+export const catalogued = (family: string): Option.Option<CatalogueEntry> => Option.fromUndefinedOr(CATALOGUE.get(family))
+
 /** The effort a model id ends in (`gemini-4-neon-high`): the host's variant. */
 const EFFORT = /^(.+)-(minimal|low|medium|high|xhigh|max)$/
 
+/** The efforts agy's ids end in, weakest first: a family's variants are listed in this order. */
+export const EFFORTS: ReadonlyArray<string> = ["minimal", "low", "medium", "high", "xhigh", "max"]
+
+/** An agy model id as its family and the effort it ends in: `gemini-4-neon-high` is gemini-4-neon, high. */
+export interface IdSplit {
+  readonly family: string
+  /** The effort agy offers this id at; none when the id carries none. */
+  readonly effort: Option.Option<string>
+}
+
+/** The one split of an agy model id, used both ways: a listed id into a model and its variant, a variant back to the id. */
+export const agyIdSplit = (agyModel: string): IdSplit => {
+  const effort = Option.fromNullishOr(EFFORT.exec(agyModel))
+  return {
+    family: Option.getOrElse(Option.flatMap(effort, (match) => Option.fromUndefinedOr(match[1])), () => agyModel),
+    effort: Option.flatMap(effort, (match) => Option.fromUndefinedOr(match[2])),
+  }
+}
+
 /** The step's model for the id agy reports it runs on: `gemini-4-neon-high` is gemini-4-neon, variant high. */
 export const stepModelOf = (agyModel: string): StepModel => {
-  const effort = Option.fromNullishOr(EFFORT.exec(agyModel))
-  const id = Option.getOrElse(Option.flatMap(effort, (match) => Option.fromUndefinedOr(match[1])), () => agyModel)
-  const variant = Option.flatMap(effort, (match) => Option.fromUndefinedOr(match[2]))
+  const split = agyIdSplit(agyModel)
   return {
     providerID: AGY_PROVIDER,
-    id,
-    ...Option.match(variant, { onNone: () => ({}), onSome: (effortOf) => ({ variant: effortOf }) }),
-    ...Option.match(Option.fromUndefinedOr(CATALOGUE.get(id)), { onNone: () => ({}), onSome: (entry) => ({ name: entry.name, contextLimit: entry.contextLimit, pricedAs: entry.pricedAs }) }),
+    id: split.family,
+    ...Option.match(split.effort, { onNone: () => ({}), onSome: (effort) => ({ variant: effort }) }),
+    ...Option.match(catalogued(split.family), { onNone: () => ({}), onSome: (entry) => ({ name: entry.name, contextLimit: entry.contextLimit, pricedAs: entry.pricedAs }) }),
   }
 }
 

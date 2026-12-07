@@ -4,7 +4,8 @@
 // caret, says where the caret is once they do not all show (`5 of 10`), and
 // hands the dock the keys its caret's row takes, which the dock binds and its
 // hints name. The caret is an underline under its tab's label or its row's
-// first words, never a fill and never a column of its own, and the
+// first words, never a fill and never a column of its own, and on a phone a row too wide for the pane
+// moves as a marquee (panel.tsx `useNarrowRows`), so it reads whole. The
 // hints share a line the dock already draws (`FootLine`, or the tab line's
 // right end): the dock's text keeps its place whether it holds the keys or not. Jobs (jobs.tsx, a
 // job's and a shell's rows), Wakes and Monitors (composer.tsx) are beside it. The caret is the dock's
@@ -31,6 +32,8 @@ export type BodyProps = {
   readonly leave: () => void
   /** Where the body's line under its rows takes the dock's hints. */
   readonly foot: DockFoot
+  /** The cells shift+←/→ last moved the caret's row by, on a phone (live.tsx `Caret`, marquee.ts). */
+  readonly sideways: Accessor<{ readonly by: number; readonly count: number }>
 }
 
 /**
@@ -117,10 +120,13 @@ export function CaretRows(props: {
   readonly total: number
   readonly empty: string
   readonly foot: DockFoot
+  /** The rows in view, by place, as the window moves: a body holds a hand-scrolled row only while it shows. */
+  readonly window?: (indexes: ReadonlyArray<number>) => void
   readonly row: (index: number, on: boolean) => JSX.Element
 }) {
   const first = useWindow(props.caret, () => props.total)
   const indexes = createMemo(() => Array.from({ length: Math.max(0, Math.min(CAP, props.total - first())) }, (_, at) => first() + at))
+  createEffect(() => props.window?.(indexes()))
   return (
     <box flexDirection="column" flexShrink={0}>
       <Show when={props.total > 0} fallback={<text fg={props.host.theme().text.muted}>{props.empty}</text>}>

@@ -17,7 +17,8 @@ import { createEffect, createMemo, createSignal, Match, on, onCleanup, Show, Swi
 import { caretRow, COMPOSER, enter, focused, HOME_TAB, opened, RESTING, rowsShown, settle, step, type DockKey as Move, type DockState, type DockView } from "../dock.ts"
 import { JOBS_TAB, jobsOf, type Jobs } from "../jobs.ts"
 import { footer, type HintCell } from "../panel.ts"
-import { compact, dockHeight } from "../rows.ts"
+import { SCROLL_STEP } from "../marquee.ts"
+import { compact, dockHeight, narrow } from "../rows.ts"
 import { TAB_ID as WAKE_TAB_ID, type WakeTab as WakeKind } from "../wakes.ts"
 import { WakeTab } from "./composer.tsx"
 import type { BodyProps, DockAction, DockFoot } from "./dock.tsx"
@@ -54,6 +55,9 @@ export function useDockNav(
   // Whether the Subagents tab lists its landed and done units (ctrl+o), and how many there are to list.
   const [landedShown, setLandedShown] = createSignal(false)
   const [landedCount, setLandedCount] = createSignal(0)
+  // shift+←/→ on a row on a phone: the cells to move it by hand, counted so the same step twice moves twice. A
+  // subagent's row takes it (live.tsx), and so does every tab's own row list (panel.tsx `useNarrowRows`).
+  const [sideways, setSideways] = createSignal({ by: 0, count: 0 })
   const counts = (tab: string): number =>
     M.value(tab).pipe(
       M.when(HOME_TAB, () => subagentIds().length),
@@ -79,10 +83,10 @@ export function useDockNav(
     ),
   )
   const row = createMemo(() => caretRow(state()))
-  // On a phone-sized terminal the dock is its tab line until the caret goes down into a tab's rows.
+  // On a phone-sized terminal the dock is its tab line until the caret is on a tab (Down, a click on a count, ←/→)
+  // or one of its rows; Up or Escape from the tab line hides them again.
   const terminal = useTerminalDimensions()
-  const open = createMemo((was: boolean) => opened(was, state()), false)
-  const shows = createMemo(() => rowsShown(compact(terminal()), open()))
+  const shows = createMemo(() => rowsShown(compact(terminal()), opened(state())))
   /** The lines the rows take: the tallest tab's, while they show (rows.ts `dockHeight`). */
   const height = createMemo(() => Number(shows()) * dockHeight(tabs().map(counts)))
 
@@ -157,8 +161,18 @@ export function useDockNav(
       onNone: () => move("down"),
       onSome: () => Option.map(Arr.findFirst(actions(), (action) => action.bind === "return"), (action) => action.run()),
     })
+  /** shift+←/→ on a phone's row: moves the row's words by hand (live.tsx, panel.tsx, marquee.ts). */
+  const sidewaysKeys = (): ReadonlyArray<DockKey> =>
+    Arr.filter(
+      [
+        { title: "Dock: scroll the row left", bind: "shift+left", run: () => void setSideways((was) => ({ by: -SCROLL_STEP, count: was.count + 1 })) },
+        { title: "Dock: scroll the row right", bind: "shift+right", run: () => void setSideways((was) => ({ by: SCROLL_STEP, count: was.count + 1 })) },
+      ],
+      () => narrow(terminal()) && Option.isSome(row()),
+    )
   const dockKeys = (): ReadonlyArray<DockKey> => [
     ...MOVES.map(([key, title]): DockKey => ({ title, bind: key, run: () => move(key) })),
+    ...sidewaysKeys(),
     { title: "Dock: act on the row", bind: "return", run: () => void act() },
     ...actions().flatMap((action): ReadonlyArray<DockKey> => Arr.filter([{ title: `Dock: ${action.label}`, bind: action.bind, run: action.run }], () => action.bind !== "return")),
   ]
@@ -202,9 +216,9 @@ export function useDockNav(
   /** The hints at the tab line's right end: while no line under the shown rows takes them. */
   const tabLineHints = createMemo(() => Arr.filter(cells(), () => !footed()))
 
-  const subagentCaret: Caret = { row, on: isFocused, rows: setSubagentIds, shows, foot: slot(setSubagentFeet), landed: landedShown, landedCount: setLandedCount }
+  const subagentCaret: Caret = { row, on: isFocused, rows: setSubagentIds, shows, foot: slot(setSubagentFeet), landed: landedShown, landedCount: setLandedCount, sideways, seen: () => shows() && body() === HOME_TAB }
   const bodyFoot = slot(setBodyFeet)
-  return { state, focused: isFocused, tabs, body, row, shows, height, leave, setActions: setBodyActions, subagentCaret, bodyFoot, tabLineHints }
+  return { state, focused: isFocused, tabs, body, row, shows, height, leave, setActions: setBodyActions, subagentCaret, bodyFoot, tabLineHints, sideways }
 }
 
 /** The rows of the tab the caret is on, while it is not the subagents (live.tsx draws theirs). */
@@ -218,6 +232,7 @@ export function DockBody(props: { readonly host: Host; readonly sessionID: strin
     actions: (actions) => props.nav.setActions(actions),
     leave: () => props.nav.leave(),
     foot: props.nav.bodyFoot,
+    sideways: props.nav.sideways,
   }
   return (
     <Show when={props.nav.shows()}>

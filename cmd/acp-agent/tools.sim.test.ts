@@ -3,6 +3,7 @@
 // every agent kind the location knows is offered no tool of the plugin's own: the retired `acp_agent` is gone.
 import { Array as Arr, Effect, Layer, Option, Path } from "effect"
 import { layer as doubles, makeSeen } from "@dotfiles/opencode-acp-agent/memory/doubles"
+import * as Offers from "@dotfiles/opencode-acp-agent/offers"
 import { Spool } from "@dotfiles/opencode-acp-agent/service"
 import * as Plugins from "../../sim/plugins.ts"
 import { simulationTest } from "../../sim/seed.ts"
@@ -12,7 +13,12 @@ import { make } from "./server.ts"
 const WORK = "/scratch/work"
 /** The plugin's contracts outside OpenCode, its memory doubles: no agy runs, and no spool is served. */
 const externals = () =>
-  Layer.unwrap(Effect.map(makeSeen, (seen) => Layer.merge(doubles(seen, []), Layer.succeed(Spool, Spool.of({ serve: () => Effect.void })))))
+  Layer.unwrap(
+    Effect.map(makeSeen, (seen) => {
+      const base = doubles(seen, [])
+      return Layer.mergeAll(base, Layer.succeed(Spool, Spool.of({ serve: () => Effect.void })), Offers.layer().pipe(Layer.provide(base)))
+    }),
+  )
 
 /**
  * The world's context as a host without the external agent seam (`ctx.agent.external`) gives it: the world models no

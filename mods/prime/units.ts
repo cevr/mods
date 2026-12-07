@@ -347,12 +347,14 @@ const TIME_MIN = 6
 
 /**
  * The columns every row of one list shares, so each starts at one x on every row: the name's width (the tree lines
- * inside it), whether the track shows, the count's and the model's widths (0: none), and whether the model column
+ * inside it), whether the track shows, whether the stage word does, the count's and the model's widths (0: none), and whether the model column
  * shows the effort, and the time column's width.
  */
 export type UnitColumns = {
   readonly name: number
   readonly track: boolean
+  /** Whether the stage word shows: the first column to give way. */
+  readonly stage: boolean
   readonly count: number
   readonly model: number
   readonly effort: boolean
@@ -364,17 +366,13 @@ export type UnitColumns = {
 const modelText = (unit: Pick<Unit, "model" | "effort">, effort: boolean) =>
   [unit.model, ...Arr.filter([unit.effort], (said) => effort && said !== "" && unit.model !== "")].join(" ")
 
-/** Cells the count takes on a row: a space and the widest count, else none. */
-const countCells = (count: number) => Number(count > 0) * (1 + count)
-
 /** Cells a row takes before its status, in `cols`. */
-const columnsWidth = (cols: UnitColumns) =>
-  cols.name + cells(GAP) + Number(cols.track) * (TRACK_WIDTH + cells(GAP)) + STAGE_WIDTH + countCells(cols.count) + Number(cols.model > 0) * (cells(GAP) + cols.model) + cells(GAP) + cols.time + cells(GAP)
+const columnsWidth = (cols: UnitColumns) => cells(textOf(columnsOf(BLANK, cols, Option.none())))
 
 /**
  * The columns of `units` on rows `width` cells wide, each wide enough for its widest entry. While the status cannot
- * keep its least room the model's effort goes first, then the model, then the track, then the name gives up its
- * width down to `NAME_MIN`; the time column stays.
+ * keep its least room the stage word goes first (the track says the stage), then the model's effort, then the model,
+ * then the track, then the name gives up its width down to `NAME_MIN`; the time column stays.
  */
 export function unitColumns(units: ReadonlyArray<Unit>, width: number): UnitColumns {
   const widest = (texts: ReadonlyArray<string>) => Math.max(0, ...texts.map(cells))
@@ -383,14 +381,15 @@ export function unitColumns(units: ReadonlyArray<Unit>, width: number): UnitColu
   const time = Math.max(TIME_MIN, widest(units.flatMap((unit) => Option.toArray(Option.map(unit.age, duration)))))
   const model = (effort: boolean) => Math.min(MODEL_MAX, widest(units.map((unit) => modelText(unit, effort))))
   const options: ReadonlyArray<UnitColumns> = [
-    { name, track: true, count, model: model(true), effort: true, time },
-    { name, track: true, count, model: model(false), effort: false, time },
-    { name, track: true, count, model: 0, effort: false, time },
-    { name, track: false, count, model: 0, effort: false, time },
+    { name, track: true, stage: true, count, model: model(true), effort: true, time },
+    { name, track: true, stage: false, count, model: model(true), effort: true, time },
+    { name, track: true, stage: false, count, model: model(false), effort: false, time },
+    { name, track: true, stage: false, count, model: 0, effort: false, time },
+    { name, track: false, stage: false, count, model: 0, effort: false, time },
   ]
   const fits = (cols: UnitColumns) => columnsWidth(cols) + STATUS_MIN <= width
   return Option.getOrElse(Arr.findFirst(options, fits), () => {
-    const bare: UnitColumns = { name: 0, track: false, count, model: 0, effort: false, time }
+    const bare: UnitColumns = { name: 0, track: false, stage: false, count, model: 0, effort: false, time }
     return { ...bare, name: Math.max(Math.min(name, NAME_MIN), Math.min(name, width - columnsWidth(bare) - STATUS_MIN)) }
   })
 }
@@ -434,24 +433,7 @@ export const track = (place: Place): ReadonlyArray<UnitSegment> =>
  * inside a subagent's view with the mark column (`true` for the unit of the session shown).
  */
 export function unitLine(unit: Unit, width: number, cols: UnitColumns, mark: Option.Option<boolean>): ReadonlyArray<UnitSegment> {
-  const lead = Option.match(mark, {
-    onNone: (): ReadonlyArray<UnitSegment> => [],
-    onSome: (marked): ReadonlyArray<UnitSegment> => [{ text: either(marked, "› ", "  "), kind: "mark" }],
-  })
-  const gap: UnitSegment = { text: GAP, kind: "faint" }
-  const columns: ReadonlyArray<UnitSegment> = [
-    ...lead,
-    ...named(unit, cols.name),
-    gap,
-    ...Arr.filter([...track(unit), gap], () => cols.track),
-    { text: wordOf(unit).padEnd(STAGE_WIDTH), kind: "stage" },
-    ...Arr.filter([{ text: ` ${countOf(unit).padEnd(cols.count)}`, kind: "count" as const }], () => cols.count > 0),
-    ...Arr.filter([gap, { text: fit(modelText(unit, cols.effort), cols.model).padEnd(cols.model), kind: "model" as const }], () => cols.model > 0),
-    gap,
-    // How long, right-aligned in its column, so its digits changing moves no other cell.
-    { text: Option.getOrElse(Option.map(unit.age, duration), () => "").padStart(cols.time), kind: "time" },
-    gap,
-  ]
+  const columns = columnsOf(unit, cols, mark)
   // The status runs to the row's end, the one cell whose length varies.
   const room = Math.max(0, width - columns.reduce((sum, segment) => sum + cells(segment.text), 0))
   const status = Option.match(unit.wait, {
@@ -459,6 +441,90 @@ export function unitLine(unit: Unit, width: number, cols: UnitColumns, mark: Opt
     onNone: () => Arr.filter([{ text: fit(unit.update, room), kind: "update" as const }], () => unit.update !== "" && room >= Math.min(UPDATE_MIN, cells(unit.update))),
   })
   return cut([...columns, ...status], width)
+}
+
+/** A unit with nothing in any column, to measure the columns by. */
+const BLANK: Unit = {
+  name: "", id: "", ids: [], stage: "plan", landed: false, active: false, done: false, working: 0, update: "", state: "working",
+  age: Option.none(), wait: Option.none(), parent: Option.none(), branch: "", model: "", effort: "",
+}
+
+/** The row's lead: the mark column inside a subagent's view, its name, and its track; what stays put on a phone. */
+const rowLead = (unit: Unit, cols: UnitColumns, mark: Option.Option<boolean>): ReadonlyArray<UnitSegment> => {
+  const gap: UnitSegment = { text: GAP, kind: "faint" }
+  return [
+    ...Option.match(mark, {
+      onNone: (): ReadonlyArray<UnitSegment> => [],
+      onSome: (marked): ReadonlyArray<UnitSegment> => [{ text: either(marked, "› ", "  "), kind: "mark" }],
+    }),
+    ...named(unit, cols.name),
+    gap,
+    ...Arr.filter([...track(unit), gap], () => cols.track),
+  ]
+}
+
+/** The row's columns after its lead and before its status: its stage, its count, its model and how long. */
+const restOf = (unit: Unit, cols: UnitColumns): ReadonlyArray<UnitSegment> => {
+  const gap: UnitSegment = { text: GAP, kind: "faint" }
+  const model: ReadonlyArray<UnitSegment> = [{ text: fit(modelText(unit, cols.effort), cols.model).padEnd(cols.model), kind: "model" }]
+  // How long, right-aligned in its column, so its digits changing moves no other cell.
+  const time: UnitSegment = { text: Option.getOrElse(Option.map(unit.age, duration), () => "").padStart(cols.time), kind: "time" }
+  if (cols.stage)
+    return [
+      { text: wordOf(unit).padEnd(STAGE_WIDTH), kind: "stage" },
+      ...Arr.filter([{ text: ` ${countOf(unit).padEnd(cols.count)}`, kind: "count" as const }], () => cols.count > 0),
+      ...Arr.filter([gap, ...model], () => cols.model > 0),
+      gap,
+      time,
+      gap,
+    ]
+  // With no stage word, each column is followed by its gap.
+  return [
+    ...Arr.filter([{ text: countOf(unit).padEnd(cols.count), kind: "count" as const }, gap], () => cols.count > 0),
+    ...Arr.filter([...model, gap], () => cols.model > 0),
+    time,
+    gap,
+  ]
+}
+
+/** The row's columns before its status, in `cols`. */
+const columnsOf = (unit: Unit, cols: UnitColumns, mark: Option.Option<boolean>): ReadonlyArray<UnitSegment> => [...rowLead(unit, cols, mark), ...restOf(unit, cols)]
+
+/** The least room a phone's row keeps for the part that moves after its lead. */
+export const MOVING_MIN = 16
+
+/**
+ * The columns of `units` on a phone's rows `width` cells wide (`lead` cells of mark column before them), whose
+ * rows move rather than drop a column: no stage word (the track says it), the track, the model with its effort, the
+ * count and the time. The name gives up its width, down to `NAME_MIN`, so the part that moves keeps `MOVING_MIN`.
+ */
+export function narrowColumns(units: ReadonlyArray<Unit>, width: number, lead = 0): UnitColumns {
+  const widest = (texts: ReadonlyArray<string>) => Math.max(0, ...texts.map(cells))
+  const full = Math.min(NAME_MAX, widest(units.map((unit) => `${unit.branch}${unit.name}`)))
+  const room = width - lead - cells(GAP) - TRACK_WIDTH - cells(GAP) - MOVING_MIN
+  return {
+    name: Math.max(Math.min(full, NAME_MIN), Math.min(full, room)),
+    track: true,
+    stage: false,
+    count: widest(units.map(countOf)),
+    model: Math.min(MODEL_MAX, widest(units.map((unit) => modelText(unit, true)))),
+    effort: true,
+    time: Math.max(TIME_MIN, widest(units.flatMap((unit) => Option.toArray(Option.map(unit.age, duration))))),
+  }
+}
+
+/** A phone's row in two parts: its lead, which stays put, and the rest, whole, which moves (marquee.ts). */
+export type UnitParts = { readonly lead: ReadonlyArray<UnitSegment>; readonly rest: ReadonlyArray<UnitSegment> }
+
+/** One unit as a phone draws it, in `cols` (`narrowColumns`): its lead, and the rest with its status whole, uncut. */
+export function unitParts(unit: Unit, cols: UnitColumns, mark: Option.Option<boolean>): UnitParts {
+  const status = Option.match(unit.wait, {
+    onSome: (wait): ReadonlyArray<UnitSegment> => [{ text: wait, kind: "wait" }],
+    onNone: () => Arr.filter([{ text: unit.update, kind: "update" as const }], () => unit.update !== ""),
+  })
+  const rest = [...restOf(unit, cols), ...status]
+  // No padding at the row's end: a row whose status is blank ends at its last word.
+  return { lead: rowLead(unit, cols, mark), rest: cut(rest, cells(textOf(rest))) }
 }
 
 /** The least a name keeps of its column while the row makes room for its status. */
