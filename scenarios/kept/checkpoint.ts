@@ -28,8 +28,19 @@ const ISO = /\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z/g
 
 const decodeChat = Schema.decodeUnknownOption(Schema.fromJsonString(ChatRequest))
 
-/** How many of the model's kept requests are OpenCode asking for a summary. */
-const summaryAsks = (server: Server) => Effect.map(server.requests, (bodies) => bodies.filter((body) => Option.exists(decodeChat(body), asksSummary)).length)
+/**
+ * How many of the model's kept requests are OpenCode asking for a summary: the scripted model's own reading
+ * (asksSummary), or, for a body its strict schema does not decode, the same asks in the last message's text.
+ */
+const summaryAsks = (server: Server) =>
+  Effect.map(server.requests, (bodies) =>
+    bodies.filter((body) =>
+      Option.match(decodeChat(body), {
+        onSome: asksSummary,
+        onNone: () => Option.exists(Option.flatMap(decodeLast(body), (request) => Arr.last(request.messages)), (message) => SUMMARY_ASKS.some((ask) => encodeAny(message.content).includes(ask))),
+      }),
+    ).length,
+  )
 
 /** The session's context from its newest compaction on, as a person reads it. */
 const afterBoundary = (text: string) => plain(text.slice(text.lastIndexOf('"type":"compaction"')))
@@ -45,6 +56,8 @@ const checkpointIn = (text: string, root: string) => {
 
 const decodeLast = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ messages: Schema.Array(Schema.Struct({ role: Schema.String, content: Schema.Unknown })) })))
 const encodeAny = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))
+/** OpenCode's asks for a summary (sim/verify-model.ts SUMMARY_ASKS), as a compaction's last message holds them. */
+const SUMMARY_ASKS = ["You MUST summarize the conversation above", "Update the existing checkpoint in the conversation above"]
 
 /** The last message of each model request since `from`, its head: what the model was asked. */
 const lastAsks = (server: Server, from: number) =>
