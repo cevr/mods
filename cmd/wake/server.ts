@@ -210,7 +210,8 @@ const JobLetterMeta = Schema.Struct({
   id: Schema.String,
   progress: Schema.optionalKey(Schema.Boolean),
   state: Schema.optionalKey(Schema.String),
-  exitCode: Schema.optionalKey(Schema.Number),
+  // A job ended by a signal (its timeout, the owner's kill) has no exit code: its letter says null.
+  exitCode: Schema.optionalKey(Schema.NullOr(Schema.Number)),
   timedOut: Schema.optionalKey(Schema.Boolean),
   killed: Schema.optionalKey(Schema.Boolean),
   tick: Schema.optionalKey(Schema.Number),
@@ -234,7 +235,7 @@ const jobStatusFromRecord = (record: JobRecord): JobEndOutcome => {
 }
 
 const jobStatusFromMeta = (meta: typeof JobLetterMeta.Type): JobEndOutcome => {
-  const code = Option.getOrElse(Option.fromUndefinedOr(meta.exitCode), () => -1)
+  const code = Option.getOrElse(Option.fromNullishOr(meta.exitCode), () => -1)
   if (meta.timedOut === true) return { exit: code, status: "timed-out" }
   if (meta.killed === true) return { exit: code, status: "killed" }
   if (meta.state === "ended") return { exit: code, status: "exited" }
