@@ -22,7 +22,7 @@ import { AbsolutePath } from "@opencode/schema/schema"
 import { SessionID } from "@opencode/schema/session-id"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { Skill } from "@opencode/schema/skill"
-import { Array as Arr, Cause, Data, DateTime, Deferred, Effect, Exit, Fiber, Option, Ref, Schema, type Scope, Stream } from "effect"
+import { Array as Arr, Cause, Clock, Data, DateTime, Deferred, Effect, Exit, Fiber, Option, Ref, Schema, type Scope, Stream } from "effect"
 import { envelopesOf } from "../mods/subagents/envelope.ts"
 import { isAutomationTool } from "../mods/wake/automations.ts"
 import type { OPERATIONS } from "./context.ts"
@@ -101,6 +101,9 @@ const waitFor = <E>(holds: Effect.Effect<boolean, E>, message: string) =>
       yield* Effect.sleep("100 millis")
     }
   })
+
+/** The tool the automation law's row calls. */
+const LAW_AUTOMATION_TOOL = "law_automation_note"
 
 const STOP_WITNESS_DEADLINE = "10 seconds"
 const readStopReply = Schema.decodeUnknownEffect(Schema.Struct({ interrupted: Schema.Boolean }))
@@ -2011,6 +2014,64 @@ export const LAWS: ReadonlyArray<Law> = [
         yield* settle
         const held = count(yield* contextText(ctx, session.id), "law: a parcel twice")
         yield* ensure(held === 1, `a synthetic admitted twice under one id is held ${held} times`)
+      }),
+  },
+  {
+    name: LAW.automation,
+    operations: ["experimental.automation", "tool.transform"],
+    check: (ctx) =>
+      Effect.gen(function* () {
+        const called = yield* Deferred.make<{ readonly sessionID: string; readonly messageID: string; readonly automation: string; readonly codemode: boolean }>()
+        yield* ctx.tool.transform((editor) => {
+          editor.add({
+            name: LAW_AUTOMATION_TOOL,
+            description: "Notes that an automation's program called it.",
+            input: Schema.Struct({ said: Schema.String }),
+            execute: (input, call) =>
+              Deferred.succeed(called, { sessionID: call.sessionID, messageID: call.messageID, automation: call.automation?.id ?? "", codemode: call.codemode === true }).pipe(
+                Effect.as({ content: `noted ${input.said}` }),
+              ),
+          })
+        })
+        const session = yield* fresh(ctx)
+        const mine = ctx.experimental.automation.list({ sessionID: session.id }).pipe(Effect.orDie)
+        const refusal = (request: Parameters<Plugin.Context["experimental"]["automation"]["create"]>[0]) =>
+          ctx.experimental.automation.create(request).pipe(
+            Effect.match({ onFailure: (error) => String(error), onSuccess: (row) => `created ${row.id}` }),
+          )
+        const code = (body: string) => ({ type: "code" as const, code: body })
+        const every = yield* refusal({ sessionID: session.id, name: "law every", trigger: { type: "every", every: "5 seconds" }, action: code(`await tools.${LAW_AUTOMATION_TOOL}({ said: "every" })`) })
+        yield* ensure(every.includes("at least 15 seconds"), `an every of 5 s answered: ${every}`)
+        const now = yield* Clock.currentTimeMillis
+        const past = yield* refusal({ sessionID: session.id, name: "law past", trigger: { type: "at", at: DateTime.formatIso(DateTime.makeUnsafe(now - 60_000)) }, action: code(`await tools.${LAW_AUTOMATION_TOOL}({ said: "past" })`) })
+        yield* ensure(past.includes("in the past"), `a time in the past answered: ${past}`)
+        const unknown = yield* refusal({ sessionID: session.id, name: "law unknown", trigger: { type: "at", at: "in 1 hour" }, action: code("await tools.law_no_such_tool({})") })
+        yield* ensure(unknown.includes("law_no_such_tool"), `a tool Code Mode lacks answered: ${unknown}`)
+        yield* ensure((yield* mine).length === 0, "a refused create left a row")
+
+        const row = yield* ctx.experimental.automation.create({
+          sessionID: session.id,
+          name: "law row",
+          trigger: { type: "at", at: "in 2 seconds" },
+          action: { type: "code", code: `const said = await tools.${LAW_AUTOMATION_TOOL}({ said: "ran" }); console.log(said); return { state: { runs } }`, args: { law: true } },
+        })
+        const listed = (yield* mine).filter((each) => each.id === row.id)
+        yield* ensure(listed.length === 1 && listed[0]?.status === "active" && listed[0].runCount === 0 && listed[0].trigger.type === "at", `the new row lists as ${listed.map((each) => `${each.status} ${each.runCount}`).join()}`)
+        yield* waitFor(Deferred.isDone(called), "the row's program never called the tool")
+        const seen = yield* Deferred.await(called)
+        yield* ensure(seen.automation === row.id && seen.codemode, `the call carried automation ${seen.automation || "none"}, codemode ${seen.codemode}`)
+        yield* ensure(seen.sessionID === session.id && seen.messageID.includes(row.id), `the call ran in ${seen.sessionID} as ${seen.messageID}`)
+        const ended = mine.pipe(Effect.map((rows) => rows.filter((each) => each.id === row.id && each.status === "done" && each.runCount === 1)))
+        yield* waitFor(Effect.map(ended, (rows) => rows.length === 1), "the row is not done after one run")
+        const done = (yield* ended)[0]
+        const output = Option.getOrElse(Option.fromNullishOr(done?.lastOutput), () => "none")
+        yield* ensure(output.includes("noted ran"), `the row keeps the output ${output}`)
+        yield* ensure(Schema.is(Schema.Struct({ runs: Schema.Literal(0) }))(done?.state), `the row keeps the state ${Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))(done?.state)}`)
+        yield* ensure(Option.isNone(Option.fromNullishOr(done?.nextDueAt)), "a done at row is still due")
+        yield* ctx.experimental.automation.delete({ automationID: row.id }).pipe(Effect.orDie)
+        yield* ensure((yield* mine).every((each) => each.id !== row.id), "the row is listed after delete")
+        const again = yield* ctx.experimental.automation.delete({ automationID: row.id }).pipe(Effect.match({ onFailure: () => "refused", onSuccess: () => "deleted" }))
+        yield* ensure(again === "refused", "a second delete of the row was taken")
       }),
   },
 ]

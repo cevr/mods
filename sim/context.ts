@@ -8,7 +8,7 @@
 import type { Plugin } from "@opencode/plugin/effect"
 import { Provider } from "@opencode/schema/provider"
 import { Effect, Option, Order, Predicate, Queue, Schema, type Scope, Stream, type Types } from "effect"
-import { type AgentEditor, type Handler, type Hook, type HookInput, type Host, type Login, type Published, SessionArchived, type Subscriber } from "./host.ts"
+import { type AgentEditor, AutomationCreateInput, AutomationListInput, type Handler, type Hook, type HookInput, type Host, type Login, type Published, SessionArchived, type Subscriber } from "./host.ts"
 import { permissionAssert, permissionGet, permissionList, permissionReply } from "./host-permission.ts"
 import { makeSkillCatalog } from "./host-skills.ts"
 import { type JsonObject, plain } from "./runtime.ts"
@@ -82,6 +82,8 @@ export const OPERATIONS = [
   "integration.get",
   "integration.transform",
   "integration.connection",
+  // OpenCode's automation store: its create, list and delete, one domain as `integration.connection` is.
+  "experimental.automation",
 ] as const
 
 /** Property names a runtime probes on any object (a promise check, a JSON or inspect hook): not a plugin's reach. */
@@ -138,6 +140,7 @@ const ProviderInput = Schema.Struct({ providerID: Schema.String, location: At })
 const AgentInput = Schema.Struct({ agentID: Schema.String, location: At })
 const LocationInput = Schema.Struct({ location: At })
 const SubscribeInput = Schema.Struct({ types: Schema.optional(Schema.Array(Schema.String)) })
+const AutomationDeleteInput = Schema.Struct({ automationID: Schema.String })
 
 /**
  * A plugin's input to an operation, parsed as the host's schema would: a malformed one is the plugin's defect. A field
@@ -637,7 +640,17 @@ export const contextFor = (host: Host, loaded: Loaded, instance: number, plugin:
 
   const skill = Option.getOrElse(Option.fromUndefinedOr(host.skills.get(loaded.directory)), () => makeSkillCatalog(loaded.directory))
   host.skills.set(loaded.directory, skill)
+  // OpenCode's automation store, as a plugin reaches it on the pin: create, list and delete (host.ts `createAutomation`).
+  // Its other experimental domains are unmodelled reaches.
+  const experimental = {
+    automation: {
+      create: <I>(input: I) => parse(AutomationCreateInput, "experimental.automation.create")(input).pipe(Effect.flatMap(host.createAutomation)),
+      list: <I>(input?: I) => parse(AutomationListInput, "experimental.automation.list")(input ?? {}).pipe(Effect.flatMap(host.listAutomations)),
+      delete: <I>(input: I) => parse(AutomationDeleteInput, "experimental.automation.delete")(input).pipe(Effect.flatMap(({ automationID }) => host.deleteAutomation(automationID))),
+    },
+  }
   const modelled = {
+    experimental: guarded(experimental, "ctx.experimental", 0),
     options: loaded.options,
     location: { directory: loaded.directory },
     storage,
