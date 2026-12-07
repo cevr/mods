@@ -17,6 +17,8 @@ const MARKER = "RECALL_MARKER_Q7"
  * sessions_read's own description also holds, so a request is searched for the note, never for the sentence alone).
  */
 const NOTE = "[memory] Your own earlier turns, those before a compaction included, are one call away"
+/** The note as a message of the session's context holds it: its text, from its first character (the scripted model's echo of it does not start there). */
+const NOTE_MESSAGE = `"text":"${NOTE}`
 
 /** The first line of a derived checkpoint (mods/log-view/checkpoint.ts): how the root reads the turns it replaced. */
 const cursorLine = (root: string) =>
@@ -106,7 +108,7 @@ export const recall: Scenario = {
     // that very turn.
     const next = yield* until(server.requests, (bodies) => bodies.some((body) => body.includes(cursorLine(root))), 30_000)
     const nextRequest = Option.getOrElse(Arr.findFirst(next.value, (body) => body.includes(cursorLine(root))), () => "")
-    const derivedNotes = count(plain(yield* context(server, root)), NOTE)
+    const derivedNotes = count(yield* context(server, root), NOTE_MESSAGE)
     const derivedSeen = `next request seen: ${next.held}, the line in it: ${count(nextRequest, cursorLine(root))}, notes in it: ${count(nextRequest, NOTE)}, notes in the context: ${derivedNotes}`
     const toldDerived = next.held && count(nextRequest, cursorLine(root)) === 1 && count(nextRequest, NOTE) === 0 && derivedNotes === 0
     const answer = Option.getOrElse(read, () => "")
@@ -155,8 +157,9 @@ export const recall: Scenario = {
     const summaryCompacted = yield* until(context(server, summarised), (text) => text.includes('"type":"compaction"'), 60_000)
     yield* cell(server, summarised, printed("AFTER", "Promise.resolve(1)"), "AFTER")
     const noted2 = yield* until(Effect.map(context(server, summarised), plain), (text) => text.includes(NOTE), 30_000)
-    const summarySeen = `compacted: ${summaryCompacted.held}, noted: ${noted2.held}, notes: ${count(noted2.value, NOTE)}, a derived line: ${noted2.value.includes(cursorLine(summarised))}`
-    const toldSummary = summaryCompacted.held && noted2.held && count(noted2.value, NOTE) === 1 && !noted2.value.includes(cursorLine(summarised))
+    const summaryNotes = count(yield* context(server, summarised), NOTE_MESSAGE)
+    const summarySeen = `compacted: ${summaryCompacted.held}, noted: ${noted2.held}, notes: ${summaryNotes}, a derived line: ${noted2.value.includes(cursorLine(summarised))}`
+    const toldSummary = summaryCompacted.held && noted2.held && summaryNotes === 1 && !noted2.value.includes(cursorLine(summarised))
 
     const peeked = Option.getOrElse(Option.fromNullishOr(/PEEK=((?:ERR|READ)[^"\\]*)/.exec(plain(peek.value))?.[1]), () => "none")
     return outcomeOf([
