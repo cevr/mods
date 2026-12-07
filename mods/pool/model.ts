@@ -2003,6 +2003,18 @@ export const layer = (config: Config) =>
           launchQueues.set(where.value.id, LaunchQueue.hold(launchQueues.get(where.value.id) ?? LaunchQueue.EMPTY, answer, now))
         })
 
+      // The verdict each pool's own decisions last gave a model, runs or held. A decision that turns it (a start held on
+      // readings it took, a month line passed) is a change: `available` reuses no answer built before it, so the tool
+      // never says "runs", or "unknown", in the minute after a start was held.
+      const lastVerdicts = new Map<string, boolean>()
+      const noteVerdict = (providerID: string, model: string | undefined, ok: boolean) =>
+        Effect.suspend(() => {
+          const key = `${Option.getOrElse(Option.fromUndefinedOr(measuredBy(config, providerID)), () => providerID)}/${Option.getOrElse(Option.fromUndefinedOr(model), () => "*")}`
+          const before = lastVerdicts.get(key)
+          lastVerdicts.set(key, ok)
+          return Effect.when(changed, Effect.succeed(before !== ok))
+        })
+
       const pace = Effect.fn("Pool.pace")(function* (
         providerID: string, model?: string, sessionID?: string, dispatch?: boolean, policy: DispatchPolicy = {},
         work: "new-work" | "existing-request" = "new-work",
@@ -2014,6 +2026,7 @@ export const layer = (config: Config) =>
         const start = work === "new-work" && dispatch !== true && Option.isSome(Option.fromUndefinedOr(model))
         const { answer, wait } = yield* paceAnswered(asked, question)
         yield* noteHold(providerID, answer, start)
+        yield* noteVerdict(providerID, model, answer.ok)
         if (Option.isNone(wait)) return answer
         yield* sendResets(wait.value)
         yield* Effect.forkIn(reviewResets, scope)
