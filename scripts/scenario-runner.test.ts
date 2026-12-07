@@ -4,7 +4,8 @@
 // the scratch home before the server starts, and no kept scenario links one itself.
 // @reads scenarios/kept/*.ts
 import * as BunServices from "@effect/platform-bun/BunServices"
-import { Effect, FileSystem, Option, Path, Schedule, Stream } from "effect"
+import { Effect, FileSystem, Layer, Option, Path, Schedule, Stream } from "effect"
+import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http"
 import { describe, expect, it } from "effect-bun-test"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { initScratchGit, spawnScratchGitSync } from "../tests/scratch-child.ts"
@@ -13,7 +14,7 @@ import { pick } from "../scenarios/runner/scenario.ts"
 import { FAKE_SET, STRAY } from "../scenarios/runner/fake-set.ts"
 import { table } from "./leaks.ts"
 import { KEPT } from "../scenarios/kept/index.ts"
-import { linkSkills } from "../scenarios/runner/server.ts"
+import { causeChain, linkSkills } from "../scenarios/runner/server.ts"
 
 /** The fake set's entry. */
 const fixture = Effect.gen(function* () {
@@ -126,6 +127,18 @@ describe("the kept-scenario runner", () => {
       const linking = yield* Effect.filter(files, (name) => Effect.map(fs.readFileString(path.join(kept, name)), (text) => text.includes(".claude/skills")))
       expect(linking).toEqual([])
     }).pipe(Effect.scoped),
+    hangGuard("local-fixture"),
+  )
+
+  // A request the runner's client failed below HTTP said only "Transport error" (go-meters, fork a315cb00, 2026-12-07):
+  // the fetch error under it, with its code, is what tells a refused or reset socket from a timeout.
+  it.live.layer(Layer.mergeAll(BunServices.layer, FetchHttpClient.layer))("a transport failure says its own cause and code", () =>
+    Effect.gen(function* () {
+      const client = yield* HttpClient.HttpClient
+      const error = yield* Effect.flip(client.execute(HttpClientRequest.post("http://127.0.0.1:1/api/x")))
+      expect(error.message).toContain("Transport error")
+      expect(causeChain(error)).toContain("ECONNREFUSED")
+    }),
     hangGuard("local-fixture"),
   )
 })
