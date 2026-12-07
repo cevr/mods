@@ -1,6 +1,8 @@
 // Record builders for cmd/orchestrate dual-write emissions (plan §7.2, LV-2).
-import { Array as Arr, Effect, Option, Schema } from "effect"
+import { Array as Arr, Effect, Option, Predicate, Schema, Semaphore } from "effect"
+import type { LedgerWrite, UnitRow } from "../orchestrate/ledger-store.ts"
 import { encodeRecordEvent, type RecordEvent } from "../orchestrate/record.ts"
+import type { LedgerStore } from "../orchestrate/service.ts"
 import type { IngestedReceipt } from "../work/process/landing.ts"
 import { nowIso } from "./envelope.ts"
 import type {
@@ -9,6 +11,8 @@ import type {
   SubagentStartRecord,
   UnitLandRecord,
   UnitLaneRecord,
+  UnitRowRecord,
+  UnitRowsRecord,
   UnitVerifyRecord,
 } from "./record.ts"
 
@@ -210,3 +214,104 @@ export const buildGateReceiptRecords = Effect.fn("OrchRecords.buildGateReceipts"
   }
   return out
 })
+
+// ── LV-2b: the unit rows a ledger move wrote ──
+
+/** A unit row as a record carries it: as the ledger read it back, an absent value null. */
+export const unitRowRecordOf = (row: UnitRow): typeof UnitRowRecord.Type => ({
+  ...row,
+  head: Option.getOrNull(row.head),
+  landed: Option.getOrNull(row.landed),
+  lane: Option.getOrNull(row.lane),
+  branch: Option.getOrNull(row.branch),
+})
+
+type RowRecord = typeof UnitRowRecord.Type
+
+/** The unit a write moves, when it is a unit's. */
+const unitOf = (write: LedgerWrite): Option.Option<{ readonly repo: string; readonly run: string; readonly unit: string }> => {
+  switch (write._tag) {
+    case "UnitOpen":
+    case "UnitPlan":
+    case "ReceiptRecord":
+    case "UnitAccept":
+    case "UnitLandedObserved":
+      return Option.some({ repo: write.repo, run: write.run, unit: write.unit })
+    default:
+      return Option.none()
+  }
+}
+
+const keyOf = (repo: string, run: string, unit: string) => `${repo}\u0000${run}\u0000${unit}`
+const encodeRow = Schema.encodeSync(Schema.fromJsonString(Schema.Json))
+
+/**
+ * The ledger as the plugin writes it, keeping which units its writes moved, and the rows it has put in a record.
+ * `take` reads back the rows of those units that changed since a record last carried them, each once: what the next
+ * record carries (`rows`), so the records alone rebuild `LedgerStore.units`. A ledger that does not answer gives none
+ * now; they go with a later record.
+ */
+export interface UnitRowsLog {
+  readonly store: LedgerStore["Service"]
+  readonly take: Effect.Effect<ReadonlyArray<RowRecord>>
+}
+
+export const makeUnitRowsLog = Effect.fn("OrchRecords.makeUnitRowsLog")(function* (inner: LedgerStore["Service"]) {
+  const lock = yield* Semaphore.make(1)
+  const written = new Map<string, Set<string>>()
+  const recorded = new Map<string, string>()
+  const store: LedgerStore["Service"] = {
+    ...inner,
+    write: (writes) =>
+      Effect.andThen(
+        Effect.sync(() => {
+          for (const unit of writes.flatMap((write) => Option.toArray(unitOf(write)))) {
+            const keys = written.get(unit.repo) ?? new Set<string>()
+            keys.add(keyOf(unit.repo, unit.run, unit.unit))
+            written.set(unit.repo, keys)
+          }
+        }),
+        inner.write(writes),
+      ),
+  }
+  const take = lock.withPermits(1)(
+    Effect.suspend(() => Effect.forEach([...written.entries()], ([repo, keys]) =>
+      inner.units(repo).pipe(
+        Effect.map((rows) =>
+          rows.flatMap((row) => {
+            const key = keyOf(row.repo, row.run, row.id)
+            if (!keys.has(key)) return []
+            const record = unitRowRecordOf(row)
+            const bytes = encodeRow(record)
+            if (recorded.get(key) === bytes) return []
+            recorded.set(key, bytes)
+            return [record]
+          }),
+        ),
+        Effect.orElseSucceed((): ReadonlyArray<RowRecord> => []),
+      ),
+    )).pipe(Effect.map((each) => each.flat())),
+  )
+  return { store, take } satisfies UnitRowsLog
+})
+
+/** `records` with `rows` on the first that can carry them (a unit's or a commitment's record); unchanged when none can. */
+export const withUnitRows = (records: ReadonlyArray<Schema.Json>, rows: ReadonlyArray<RowRecord>): ReadonlyArray<Schema.Json> => {
+  if (rows.length === 0) return records
+  const at = records.findIndex((record) => Predicate.isObject(record) && !Array.isArray(record) && ROW_CARRIERS.includes(String(record.t)))
+  if (at < 0) return records
+  return records.map((record, index) => (index === at && Predicate.isObject(record) && !Array.isArray(record) ? encodeLogJson({ ...record, rows }) : record))
+}
+
+const ROW_CARRIERS: ReadonlyArray<string> = ["unit.lane", "subagent.start", "unit.verify", "unit.land", "commitment.events"]
+
+/** The record of a move no other record carried (a step's hand-back): the rows as written. */
+export const buildUnitRowsRecord = Effect.fn("OrchRecords.buildUnitRows")(function* (sessionID: string, token: string, rows: ReadonlyArray<RowRecord>, nextSeq: NextSeq) {
+  const seq = yield* nextSeq(sessionID)
+  const at = yield* nowIso
+  const record: typeof UnitRowsRecord.Type = { v: 1, t: "unit.rows", id: token, callID: token, seq, sessionID, rows: [...rows], at }
+  return encodeLogJson(record)
+})
+
+/** The one line a hand-back's note says: each unit moved, its phase and round. */
+export const unitRowsLine = (rows: ReadonlyArray<RowRecord>): string => rows.map((row) => `${row.id}: ${row.phase} r${row.round}`).join("; ")

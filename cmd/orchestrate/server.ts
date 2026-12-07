@@ -203,7 +203,18 @@ import * as MemoryRecord from "@dotfiles/opencode-orchestrate/memory/record"
 import { type Actor, Command as RecordCommand, openOf, type RecordEvent, REPOSITORY_RUN, type Snapshot } from "@dotfiles/opencode-orchestrate/record"
 import { ingestStagedReceipts } from "@dotfiles/opencode-work/process/landing"
 import { callKey as logCallKey, makeCallTracker, makeSequencer, withRecords } from "../../mods/log-view/envelope.ts"
-import { buildCommitmentEventsRecord, buildGateReceiptRecords, buildSubagentStartRecord, buildUnitLandRecord, buildUnitLaneRecord, buildUnitVerifyRecord } from "../../mods/log-view/orchestrate-records.ts"
+import {
+  buildCommitmentEventsRecord,
+  buildGateReceiptRecords,
+  buildSubagentStartRecord,
+  buildUnitLandRecord,
+  buildUnitLaneRecord,
+  buildUnitRowsRecord,
+  buildUnitVerifyRecord,
+  makeUnitRowsLog,
+  unitRowsLine,
+  withUnitRows,
+} from "../../mods/log-view/orchestrate-records.ts"
 import * as ErgoRegister from "@dotfiles/opencode-orchestrate/sqlite/ergo-register"
 import { platform } from "@dotfiles/opencode-orchestrate/node/platform"
 import * as RecordFileLive from "@dotfiles/opencode-orchestrate/filestore/record-file"
@@ -840,7 +851,10 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
       // The host's ledger (mods/orchestrate/ledger-store.ts), one for the plugin's life: every subagent's session, every
       // unit's moves and verdicts and lands are written there, and the dock and the footer read it. One that does not
       // answer fails nothing: its writes wait, and the status says why once a session.
-      const ledgerServices = yield* Layer.build(ledger(ctx, options))
+      const ledgerBuilt = yield* Layer.build(ledger(ctx, options))
+      // LV-2b: the units the plugin's writes move, so each record carries the rows the ledger wrote for them.
+      const unitRows = yield* makeUnitRowsLog(Context.get(ledgerBuilt, LedgerStore))
+      const ledgerServices = Context.add(ledgerBuilt, LedgerStore, unitRows.store)
       const ledgerLayer = Layer.succeedContext(ledgerServices)
       const ledgerStore = Context.get(ledgerServices, LedgerStore)
       const ledgerPlace = Context.get(ledgerServices, LedgerPlace)
@@ -1733,7 +1747,8 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
                     },
                     sequencer.next,
                   )
-                  return { ...resolved, metadata: { ...resolved.metadata, record: rec } }
+                  const [carried = rec] = withUnitRows([rec], yield* unitRows.take)
+                  return { ...resolved, metadata: { ...resolved.metadata, record: carried } }
                 })
               return startObservation(ctx, child).pipe(
                 Effect.map(({ standalone, answer }) => {
@@ -1829,16 +1844,19 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
       /** Why a call does not run: the input rule, then its names. */
       const refusedInput = (input: Tools.OrchestrateInput) => Option.orElse(Tools.inputRefusal(input), () => Tools.nameRefusal(input))
 
-      /** A lane's digest lines, with its run when the run tables hold the unit; off the call's path, never failing it. */
+      /**
+       * A lane's ledger rows and digest lines, with its run when the run tables hold the unit; never failing the call.
+       * The unit opens on the ledger before the call answers, so the lane's record carries the row it wrote (LV-2b); the
+       * digest is off the call's path.
+       */
       const noteLane = (root: string, unit: string, lane: Tools.Lane, run: Option.Option<string>) =>
         runs.list.pipe(
           Effect.flatMap((tables) => runOf(unit, tables)),
           Effect.orElseSucceed(() => Option.none<string>()),
-          // The unit opened on the host's ledger with its lane, under its run.
+          // The unit opened on the host's ledger with its lane, under its run (a write never waits on the ledger).
           Effect.tap((tabled) => ledgerStore.write(UnitMoves.laneWrites(ledgerPlace, UnitMoves.laneRun(tabled, run), unit, lane))),
           // The digest names the run by its name (its record's dir holds the name, there being no run dir).
-          Effect.flatMap((tabled) => digest.lane(root, unit, lane, Option.orElse(tabled, () => run))),
-          fork,
+          Effect.flatMap((tabled) => fork(digest.lane(root, unit, lane, Option.orElse(tabled, () => run)))),
           Effect.asVoid,
         )
 
@@ -2275,14 +2293,20 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
        * nothing, and the same event again claims nothing new. A record that refuses is logged and fails no land.
        */
       const landRecorded = (sessionID: string, by: string, landed: ReadonlyArray<Commitments.LandedLane>, pushed: Option.Option<string>) => Effect.andThen(
-        // Each landed lane's units seen landed on the host's ledger, where the dock reads them landed.
-        // A ledger down reads again later, off the land's call.
+        // Each landed lane's units seen landed on the host's ledger, where the dock reads them landed: read once on the
+        // land's call, so its record carries the rows written (LV-2b); a ledger down reads again later, off the call.
         Effect.suspend(() => ledgerStore.units(ledgerPlace.repo)).pipe(
-          Effect.retry({ schedule: Schedule.spaced(Duration.millis(ProcessLedgerStore.DEFAULTS.retryMs)), times: LAND_READS }),
           Effect.flatMap((units) => ledgerStore.write(UnitMoves.landedWrites(units, landed, pushed))),
-          Effect.catchTag("LedgerUnavailable", (unavailable) => warnRecord(printable("orchestrate: a land was not written to the ledger"), printable(unavailable.reason))),
+          Effect.catchTag("LedgerUnavailable", () =>
+            Effect.suspend(() => ledgerStore.units(ledgerPlace.repo)).pipe(
+              Effect.retry({ schedule: Schedule.spaced(Duration.millis(ProcessLedgerStore.DEFAULTS.retryMs)), times: LAND_READS }),
+              Effect.flatMap((units) => ledgerStore.write(UnitMoves.landedWrites(units, landed, pushed))),
+              Effect.catchTag("LedgerUnavailable", (unavailable) => warnRecord(printable("orchestrate: a land was not written to the ledger"), printable(unavailable.reason))),
+              fork,
+              Effect.asVoid,
+            ),
+          ),
           Effect.when(Effect.succeed(landed.length > 0)),
-          fork,
           Effect.asVoid,
         ),
         recordProblem(
@@ -2404,7 +2428,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
               let emitted: ReadonlyArray<Schema.Json> = noRecords
               if (answered.records.length > 0) {
                 const fresh = yield* logCalls.claim(logCallKey(context.sessionID, context.messageID, context.id, Tools.ORCHESTRATE))
-                if (fresh) emitted = answered.records
+                if (fresh) emitted = withUnitRows(answered.records, yield* unitRows.take)
               }
               return {
                 content: [{ type: "text" as const, text: answered.text }],
@@ -2506,6 +2530,23 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
         )
       })
 
+      /**
+       * LV-2b: a step's hand-back moves its unit on the ledger, and no message of the plugin's follows it; so the rows
+       * the ledger wrote go to the root that started the step as one silent line (it wakes nothing), the record in its
+       * metadata only. Once per move: a retried idle event finds no row changed. A root that is gone or refuses it
+       * leaves the ledger as written.
+       */
+      const noteMoved = (sessionID: string) =>
+        Effect.gen(function* () {
+          const parent = Option.fromUndefinedOr(yield* sessions.parentOf(sessionID))
+          if (Option.isNone(parent)) return
+          const rows = yield* unitRows.take
+          if (rows.length === 0) return
+          const line = unitRowsLine(rows)
+          const record = yield* buildUnitRowsRecord(parent.value, `unit.rows:${sessionID}:${rows.map((row) => `${row.run}/${row.id}@${row.updatedAt}`).join(",")}`, rows, sequencer.next)
+          yield* ctx.session.synthetic({ sessionID: parent.value as SessionID, text: line, description: `orchestrate · ${line}`, metadata: withRecords({ source: "orchestrate" }, [record]), delivery: "steer", resume: false })
+        }).pipe(Effect.catchCause((cause) => Effect.logWarning("orchestrate: a hand-back's unit rows were not noted to the root", { sessionID, cause })))
+
       /** A step's hand-back as a digest line, under the session that started it; a session that is no step's writes none. */
       const noteHandBack = (sessionID: string) =>
         Effect.gen(function* () {
@@ -2524,6 +2565,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
           // What still runs of its own: a step idle with its shell or subagent running has not ended.
           backgrounds.set(event.sessionID, event.background.filter((work) => work.sessionID === event.sessionID).length)
           yield* orchestrate.handBack({ sessionID: event.sessionID })
+          yield* noteMoved(event.sessionID)
           yield* verdicts.handBack(event.sessionID).pipe(Effect.ignoreCause, fork)
           yield* noteHandBack(event.sessionID).pipe(fork)
         }),
