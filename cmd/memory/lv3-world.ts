@@ -1,0 +1,304 @@
+// LV-3 on the simulated host (mods/log-view/SPEC.md, section LV-3): what the plugin-seam laws share.
+//
+// The simulated host keeps no tool metadata and has no session search, so the installed read path is stood in for
+// here, never the product: a keeper notes each call's metadata as the host would store it on the call, and a stand-in
+// for the fork's opencode.session tools (read, search; flag sqlite_fts) answers from the world's own sessions as the
+// fork's read does at pin a315cb00 (lv3-laws.ts readAnswer: pages after a cursor, a call's and a message's metadata on
+// a full read; a fork without the read patch gives none). The memory plugin takes those two tools out of the catalog
+// (recall.ts register); row LV-3 has it keep their handles behind its internal RPC, RAW.
+//
+// Declares, as a type only, the expected export of cmd/memory/recall.ts:
+//   RAW = { id, methods: { sessionReadRaw, sessionSearchRaw }, events: {} }
+// each method taking the fork's own input and answering the fork's own output, uncut and unmasked, for any session.
+// While it is absent the reader here fails every call, so each law reaches its assertion and fails there.
+import { Plugin, Tool } from "@opencode/plugin/effect"
+import { Array as Arr, DateTime, Effect, Option, Schema } from "effect"
+import * as Shared from "../../mods/kernel/opencode/shared.ts"
+import type * as Cache from "../../mods/log-view/cache.ts"
+import { type LogMessage, type RawReader, type RawReadInput, type RawSearchInput, readAnswer, recordsIn } from "../../mods/log-view/lv3-laws.ts"
+import * as World from "../../sim/world.ts"
+import * as Recall from "./recall.ts"
+
+type Metadata = Readonly<Record<string, Schema.Json>>
+
+const decodeMetadata = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Json))
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Json))
+const isoOf = (ms: number): string => DateTime.formatIso(DateTime.makeUnsafe(ms))
+
+// ── The expected RPC ──
+
+const decodeRaw = Schema.decodeUnknownOption(Schema.Struct({ RAW: Schema.Struct({ id: Schema.String }) }))
+
+/** The id the RAW RPC is called under: the product's once recall.ts exports RAW; until then one nothing answers. */
+export const rawID = (): string => Option.match(decodeRaw(Recall), { onNone: () => "dotfiles-opencode.memory.raw (not exported yet)", onSome: (mod) => mod.RAW.id })
+
+/** The plugin-side raw read on world: cmd/memory's RAW methods, called as another plugin calls them. */
+export const rawReader = (world: World.World): RawReader => ({
+  sessionReadRaw: (input: RawReadInput) => world.rpc(rawID(), "sessionReadRaw", { ...input }),
+  sessionSearchRaw: (input: RawSearchInput) => world.rpc(rawID(), "sessionSearchRaw", { ...input }),
+})
+
+// ── The host's side of the log ──
+
+/** Notes each completed call's metadata by call id, as the fork stores it on the call's part. */
+export const makeKeeper = () => {
+  const kept = new Map<string, Metadata>()
+  const plugin = Plugin.define({
+    id: "dotfiles-opencode.lv3-test-keeper",
+    effect: Effect.fn("Lv3Keeper.plugin")(function* (ctx) {
+      yield* ctx.tool.hook("execute.after", (event) =>
+        Effect.sync(() => {
+          if (event.status !== "completed") return
+          Option.map(Option.flatMap(Option.fromUndefinedOr(event.result.metadata), decodeMetadata), (metadata) => kept.set(event.id, metadata))
+        }),
+      )
+    }),
+  })
+  return { plugin, of: (callID: string): Metadata => Option.getOrElse(Option.fromUndefinedOr(kept.get(callID)), () => ({})) }
+}
+
+export type Keeper = ReturnType<typeof makeKeeper>
+
+/** A session's turns as the fork's log holds them: a call with its result and metadata on its assistant turn, a compaction as one more turn. */
+export const turnsOf = (world: World.World, keeper: Keeper, sessionID: string): ReadonlyArray<LogMessage> => {
+  const messages = world.messages(sessionID)
+  const results = new Map(messages.flatMap((message) => (message.type === "tool" ? [[message.callID, message] as const] : [])))
+  return messages.flatMap((message): ReadonlyArray<LogMessage> => {
+    const turn = { messageID: message.id, type: message.type, time: isoOf(message.created), text: "", calls: [], metadata: {}, records: [] }
+    if (message.type === "tool") return []
+    if (message.type === "user") return [{ ...turn, text: message.text }]
+    if (message.type === "compaction") return [{ ...turn, text: message.summary }]
+    if (message.type === "synthetic") {
+      const metadata = Option.getOrElse(decodeMetadata(message.metadata), () => ({}))
+      return [{ ...turn, text: message.text, metadata, records: recordsIn(metadata) }]
+    }
+    if (message.type === "assistant") {
+      const calls = Option.toArray(message.call).map((call) => {
+        const result = Option.fromUndefinedOr(results.get(call.id))
+        const metadata = keeper.of(call.id)
+        return {
+          name: call.name,
+          status: Option.match(result, { onNone: () => "running", onSome: (each) => (each.error ? "error" : "completed") }),
+          input: encodeJson(call.input),
+          output: Option.match(result, { onNone: () => "", onSome: (each) => each.output }),
+          metadata,
+        }
+      })
+      return [{ ...turn, text: message.text, calls, records: calls.flatMap((call) => recordsIn(call.metadata)) }]
+    }
+    return [turn]
+  })
+}
+
+/** ORACLE input: every record the logs of the sessions the world still has hold, each session's in the order written. */
+export const recordsOf = (world: World.World, keeper: Keeper): ReadonlyArray<Schema.Json> =>
+  [...world.sessions.keys()].flatMap((sessionID) => turnsOf(world, keeper, sessionID).flatMap((turn) => turn.records))
+
+const ReadArgs = Schema.Struct({
+  sessionID: Schema.String,
+  messageID: Schema.optionalKey(Schema.String),
+  direction: Schema.optionalKey(Schema.Literals(["around", "before", "after"])),
+  limit: Schema.optionalKey(Schema.Number),
+  full: Schema.optionalKey(Schema.Boolean),
+})
+const SearchArgs = Schema.Struct({
+  query: Schema.optionalKey(Schema.String),
+  scope: Schema.optionalKey(Schema.Literals(["project", "all"])),
+  subagents: Schema.optionalKey(Schema.Boolean),
+  limit: Schema.optionalKey(Schema.Number),
+  offset: Schema.optionalKey(Schema.Number),
+})
+
+/** What the stand-in's reads cost: read calls and the turns they answered. */
+export interface WorldCost {
+  reads: number
+  rows: number
+}
+
+/**
+ * The fork's opencode.session tools over world, a stand-in for the installed read path. patch(false): a fork without
+ * the read patch from now on (no metadata on any call or message).
+ */
+export const makeForkSession = (world: World.World, keeper: Keeper) => {
+  const state = { patched: true }
+  const cost: WorldCost = { reads: 0, rows: 0 }
+  const summaryOf = (sessionID: string): Schema.Json => {
+    const session = Option.fromUndefinedOr(world.sessions.get(sessionID))
+    const times = world.messages(sessionID).map((message) => message.created)
+    return {
+      sessionID,
+      title: "LV-3 " + sessionID,
+      directory: Option.match(session, { onNone: () => "", onSome: (each) => each.directory }),
+      created: isoOf(Math.min(world.now(), ...times)),
+      updated: isoOf(Math.max(0, ...times)),
+      ...Option.match(Option.flatMap(session, (each) => each.parentID), { onNone: () => ({}), onSome: (parentID) => ({ parentID }) }),
+    }
+  }
+  const read: Tool.Info<typeof ReadArgs, typeof Schema.Json> = {
+    name: "read",
+    description: "The fork's session read (stand-in).",
+    input: ReadArgs,
+    output: Schema.Json,
+    options: { namespace: Recall.FORK_NAMESPACE },
+    execute: (input) =>
+      Effect.suspend(() => {
+        cost.reads += 1
+        if (!world.sessions.has(input.sessionID)) return Effect.fail(new Tool.Error({ message: "Session not found: " + input.sessionID }))
+        const answer = readAnswer(summaryOf(input.sessionID), turnsOf(world, keeper, input.sessionID), input, state.patched)
+        if (answer._tag !== "Read") return Effect.fail(new Tool.Error({ message: "Message not found in " + input.sessionID }))
+        cost.rows += answer.rows
+        return Effect.succeed({ output: answer.out, content: encodeJson(answer.out) })
+      }),
+  }
+  const search: Tool.Info<typeof SearchArgs, typeof Schema.Json> = {
+    name: "search",
+    description: "The fork's session search (stand-in): with no query it lists sessions.",
+    input: SearchArgs,
+    output: Schema.Json,
+    options: { namespace: Recall.FORK_NAMESPACE },
+    execute: (input) =>
+      Effect.sync(() => {
+        const listed = [...world.sessions.values()].filter((session) => input.subagents === true || Option.isNone(session.parentID)).map((session) => session.id)
+        const limit = Math.min(100, Math.max(1, Option.getOrElse(Option.fromUndefinedOr(input.limit), () => 20)))
+        const offset = Option.getOrElse(Option.fromUndefinedOr(input.offset), () => 0)
+        const out: Schema.Json = Option.match(Option.fromUndefinedOr(input.query), {
+          onSome: (): Schema.Json => ({ results: [], next: null }),
+          onNone: (): Schema.Json => ({ sessions: listed.slice(offset, offset + limit).map(summaryOf), next: Option.getOrNull(Option.liftPredicate(offset + limit, (next) => next < listed.length)) }),
+        })
+        return { output: out, content: encodeJson(out) }
+      }),
+  }
+  /**
+   * plugin with the fork's two tools in the catalog it edits. The simulated host shows a plugin's transform only the
+   * tools of its own copy, where real OpenCode shows it the built-ins too, so the stand-in rides in the plugin's copy.
+   */
+  const beside = (plugin: Plugin.Plugin): Plugin.Plugin =>
+    Plugin.define({
+      id: plugin.id,
+      effect: Effect.fn("Lv3ForkSession.beside")(function* (ctx) {
+        yield* ctx.tool.transform((editor) => {
+          editor.add(search)
+          editor.add(read)
+        })
+        yield* plugin.effect(ctx)
+      }),
+    })
+  return { beside, cost, patch: (patched: boolean) => void (state.patched = patched) }
+}
+
+const RecordArgs = Schema.Struct({ records: Schema.Array(Schema.Json) })
+
+/**
+ * The tool a law writes records with, named as the kernel is (the kernel plugin is not loaded in these worlds): its
+ * result carries the records given on metadata.records, beside the cell's operations, as mods/kernel/operations.ts
+ * carries a cell's. So a scanner that tells a fork without the read patch by a state-carrying call with no metadata
+ * meets one here; a turn with no metadata at all (a prompt, the memory plugin's silent note) is on every fork.
+ */
+export const RECORD_TOOL = "kernel"
+
+export const recordTool = Plugin.define({
+  id: "dotfiles-opencode.lv3-test-record",
+  effect: Effect.fn("Lv3Record.plugin")(function* (ctx) {
+    yield* ctx.tool.transform((editor) => {
+      editor.add({
+        name: RECORD_TOOL,
+        description: "Stand-in for a kernel cell whose tools wrote the records given.",
+        input: RecordArgs,
+        options: { codemode: false },
+        execute: (input) => Effect.succeed({ content: [{ type: "text" as const, text: "recorded " + input.records.length }], metadata: { operations: [], records: [...input.records] } }),
+      })
+    })
+  }),
+})
+
+// ── The host's key-value storage ──
+
+const decodeRev = Schema.decodeUnknownOption(Schema.Struct({ rev: Schema.Number }))
+
+/** The product's compare-and-set store over one plugin's storage in the world (the fork's KV: setIf over the stored rev). */
+export const storeIn = (world: World.World, pluginID: string, projectID: string): Cache.SharedStore => {
+  const entries = () =>
+    Option.getOrElse(Option.fromUndefinedOr(world.storage.get(pluginID)), () => {
+      const created = new Map<string, Schema.Json>()
+      world.storage.set(pluginID, created)
+      return created
+    })
+  const storage: Shared.SharedStorage = {
+    get: (key) => Effect.sync(() => Option.fromUndefinedOr(entries().get(key))),
+    setIf: (key, value, expectedRev) =>
+      Effect.sync(() => {
+        const stored = Option.flatMap(Option.fromUndefinedOr(entries().get(key)), (each) => Option.map(decodeRev(each), (found) => found.rev))
+        const matches = Option.match(expectedRev, { onNone: () => Option.isNone(stored), onSome: (want) => Option.contains(stored, want) })
+        if (matches) entries().set(key, value)
+        return matches
+      }),
+    scan: (prefix, limit) => Effect.sync(() => [...entries().entries()].filter(([key]) => key.startsWith(prefix)).slice(0, limit).map(([key, value]): Shared.StorageRow => ({ key, value }))),
+    remove: (key) => Effect.sync(() => void entries().delete(key)),
+  }
+  return Shared.make(storage, projectID)
+}
+
+/** A storage row of the world: the plugin that holds it, its key and its value. */
+export interface Held {
+  readonly pluginID: string
+  readonly key: string
+  readonly value: Schema.Json
+}
+
+/** Every storage row, of whichever plugin, whose key has part (":logview:" for the cache, ":tombstone:" for tombstones). */
+export const heldWith = (world: World.World, part: string): ReadonlyArray<Held> =>
+  [...world.storage.entries()].flatMap(([pluginID, rows]) => [...rows.entries()].filter(([key]) => key.includes(part)).map(([key, value]) => ({ pluginID, key, value })))
+
+/** The key part of the cache's rows (shared:<project>:logview:<key>) and of the tombstones' (shared:<project>:tombstone:<sessionID>). */
+export const CACHE_PART = ":logview:"
+export const TOMBSTONE_PART = ":tombstone:"
+
+/** The cache rows wiped from whichever plugin's storage holds them; tombstones stay. How many went. */
+export const wipeCacheIn = (world: World.World): number => {
+  const held = heldWith(world, CACHE_PART)
+  for (const row of held) Option.map(Option.fromUndefinedOr(world.storage.get(row.pluginID)), (rows) => rows.delete(row.key))
+  return held.length
+}
+
+// ── A world a law drives call by call ──
+
+/** What starts a probe turn: the session's model makes the one call the prompt names, then stops. */
+export const PROBE = "lv3:"
+
+const ProbeCall = Schema.fromJsonString(Schema.Struct({ name: Schema.String, input: Schema.Record(Schema.String, Schema.Json) }))
+const decodeProbe = Schema.decodeUnknownOption(ProbeCall)
+const encodeProbe = Schema.encodeSync(ProbeCall)
+
+/**
+ * A world whose model makes the call a probe prompt names (as cmd/orchestrate/orch-tools-world.ts's does), answers a
+ * compaction with a summary, and otherwise has nothing to do. offered: the tool names its last request offered.
+ */
+export const openWorld = (seed: number) => {
+  const calls = { count: 0 }
+  const offered: Array<string> = []
+  const script: World.Script = (request) => {
+    if (request.kind === "title") return World.say("LV-3 run")
+    if (request.kind === "compaction") return World.say("## Objective\n- LV-3 summary")
+    offered.splice(0, offered.length, ...request.tools)
+    const messages = world.context(request.sessionID)
+    const probed = messages.findLastIndex((message) => message.type === "user" && message.text.startsWith(PROBE))
+    const asked = Option.flatMap(Arr.get(messages, probed), (message) => Option.flatMap(Option.liftPredicate(message, (each) => each.type === "user"), (each) => decodeProbe(each.text.slice(PROBE.length))))
+    if (Option.isNone(asked) || messages.slice(probed + 1).some((message) => message.type === "tool")) return World.say("Nothing more to do.")
+    calls.count += 1
+    return World.call("call_lv3_" + calls.count, asked.value.name, asked.value.input)
+  }
+  const world = World.make({ seed, script })
+  /** Not running, and nothing in its inbox that wakes it (a silent note, as the memory plugin's after a compaction, waits for the next turn). */
+  const idle = (sessionID: string) => Option.exists(Option.fromUndefinedOr(world.sessions.get(sessionID)), (session) => !session.running && session.inbox.every((item) => !item.resume))
+  /** One probe turn: the session makes that one call. */
+  const probe = Effect.fn("Lv3World.probe")(function* (sessionID: string, name: string, input: { readonly [key: string]: Schema.Json }) {
+    yield* world.prompt(sessionID, PROBE + encodeProbe({ name, input }))
+    yield* world.until(() => idle(sessionID), 120_000)
+  })
+  /** The owner's /compact, run to its end. */
+  const compact = Effect.fn("Lv3World.compact")(function* (sessionID: string) {
+    yield* world.compact(sessionID)
+    yield* world.until(() => idle(sessionID), 120_000)
+  })
+  return { world, offered, probe, compact, idle }
+}

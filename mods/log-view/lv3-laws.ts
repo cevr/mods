@@ -179,7 +179,8 @@ export const crashing = (store: Cache.SharedStore, crash: Option.Option<Crash>) 
 
 // ── The fork's session log (a stand-in for the installed read path) ──
 
-interface LogCall {
+/** A tool call of a turn, as the log holds it. */
+export interface LogCall {
   readonly name: string
   readonly status: string
   readonly input: string
@@ -187,7 +188,8 @@ interface LogCall {
   readonly metadata: Readonly<Record<string, Schema.Json>>
 }
 
-interface LogMessage {
+/** A turn of a session's log, as the fork holds it. */
+export interface LogMessage {
   readonly messageID: string
   readonly type: string
   readonly time: string
@@ -259,6 +261,37 @@ const windowOf = (messages: ReadonlyArray<LogMessage>, anchor: Option.Option<num
   return { rows: messages.slice(start, end), older: Option.flatMap(Option.liftPredicate(start, (at) => at > 0), idAt), newer: Option.flatMap(anchor, idAt) }
 }
 
+/** A read's answer and the turns it gave; the failure the fork gives for an anchor that is not a turn of the session. */
+export type ReadAnswer = { readonly _tag: "Read"; readonly out: Schema.Json; readonly rows: number } | { readonly _tag: "Session.MessageNotFoundError"; readonly sessionID: string }
+
+/**
+ * The fork's read over a session's turns (core session/search.ts read at pin a315cb00): the window after or before
+ * the anchor (at most PAGE_MAX turns), its older and newer cursors, and each turn as messageOut gives it. summary:
+ * the session as the read's answer names it.
+ */
+export const readAnswer = (summary: Schema.Json, messages: ReadonlyArray<LogMessage>, input: RawReadInput, patched: boolean): ReadAnswer => {
+  const anchor = Option.map(Option.fromUndefinedOr(input.messageID), (messageID) => messages.findIndex((message) => message.messageID === messageID))
+  if (Option.contains(anchor, -1)) return { _tag: "Session.MessageNotFoundError", sessionID: input.sessionID }
+  const limit = Math.min(PAGE_MAX, Math.max(1, Option.getOrElse(Option.fromUndefinedOr(input.limit), () => PAGE_DEFAULT)))
+  const window = windowOf(messages, anchor, Option.getOrElse(Option.fromUndefinedOr(input.direction), () => "around"), limit)
+  return {
+    _tag: "Read",
+    rows: window.rows.length,
+    out: {
+      session: summary,
+      ...Option.match(window.older, { onNone: () => ({}), onSome: (older) => ({ older }) }),
+      ...Option.match(window.newer, { onNone: () => ({}), onSome: (newer) => ({ newer }) }),
+      messages: window.rows.map((message) => messageOut(message, input.full === true, patched)),
+    },
+  }
+}
+
+/** The records a call's or a message's metadata carries: record, then records (mods/log-view/envelope.ts withRecords; a kernel call's records). */
+export const recordsIn = (metadata: Readonly<Record<string, Schema.Json>>): ReadonlyArray<Schema.Json> => [
+  ...Option.toArray(Option.fromUndefinedOr(metadata["record"])),
+  ...Option.getOrElse(Option.filter(Option.fromUndefinedOr(metadata["records"]), (each): each is ReadonlyArray<Schema.Json> => Array.isArray(each)), (): ReadonlyArray<Schema.Json> => []),
+]
+
 /** What the reads of a scan cost: read calls, the turns they answered (message bodies), and listing searches. */
 export interface ReadCost {
   reads: number
@@ -296,19 +329,10 @@ export const makeForkLog = (options: { readonly patched: boolean } = { patched: 
     cost.reads += 1
     const session = Option.fromUndefinedOr(sessions.get(input.sessionID))
     if (Option.isNone(session)) return yield* Effect.fail({ _tag: "Session.NotFoundError", sessionID: input.sessionID })
-    const messages = session.value.messages
-    const anchor = Option.map(Option.fromUndefinedOr(input.messageID), (messageID) => messages.findIndex((message) => message.messageID === messageID))
-    if (Option.contains(anchor, -1)) return yield* Effect.fail({ _tag: "Session.MessageNotFoundError", sessionID: input.sessionID, messageID: input.messageID })
-    const limit = Math.min(PAGE_MAX, Math.max(1, Option.getOrElse(Option.fromUndefinedOr(input.limit), () => PAGE_DEFAULT)))
-    const window = windowOf(messages, anchor, Option.getOrElse(Option.fromUndefinedOr(input.direction), () => "around"), limit)
-    cost.rows += window.rows.length
-    const out: Schema.Json = {
-      session: summaryOf(session.value),
-      ...Option.match(window.older, { onNone: () => ({}), onSome: (older) => ({ older }) }),
-      ...Option.match(window.newer, { onNone: () => ({}), onSome: (newer) => ({ newer }) }),
-      messages: window.rows.map((message) => messageOut(message, input.full === true, state.patched)),
-    }
-    return out
+    const answer = readAnswer(summaryOf(session.value), session.value.messages, input, state.patched)
+    if (answer._tag !== "Read") return yield* Effect.fail(answer)
+    cost.rows += answer.rows
+    return answer.out
   })
   const search = Effect.fn("Lv3ForkLog.search")(function* (input: RawSearchInput) {
     cost.searches += 1
@@ -398,6 +422,34 @@ export const unitRow = (unit: string, status: string, phase: string, round: numb
   updatedAt: at,
 })
 
+/** The envelope of a record: its id, its place in its session (seq) and its time, tick seconds on. */
+export interface Head {
+  readonly v: 1
+  readonly id: string
+  readonly seq: number
+  readonly sessionID: string
+  readonly at: string
+}
+
+export const headOf = (id: string, seq: number, sessionID: string, tick: number): Head => ({ v: 1, id, seq, sessionID, at: isoAt(tick) })
+
+/** A lane: a new unit, open (unit.lane with the row the ledger wrote). */
+export const laneRecord = (head: Head, unit: string): Schema.Json => ({ ...head, t: "unit.lane", run: RUN, unit, branch: "unit/" + unit, path: "/scratch/.work/lv3/" + unit, rows: [unitRow(unit, "open", "new", 0, head.at)] })
+
+/** A unit's move: its row as the ledger has it after (unit.rows). */
+export const rowsRecord = (head: Head, unit: string, status: string, phase: string, round: number): Schema.Json => ({ ...head, t: "unit.rows", rows: [unitRow(unit, status, phase, round, head.at)] })
+
+/** A queue as stored after a set (queue.set). */
+export const queueRecord = (head: Head, rev: number, states: ReadonlyArray<string>): Schema.Json => ({
+  ...head,
+  t: "queue.set",
+  rev,
+  items: states.map((state, at) => ({ id: "item-" + at, title: "Item " + at + " at rev " + rev, state })),
+})
+
+/** A job's end (job.end). */
+export const jobRecord = (head: Head, jobID: string, exit: number): Schema.Json => ({ ...head, t: "job.end", jobID, command: "bun test", exit, status: "exited" })
+
 const QUEUE_STATES = ["running", "waiting", "done"] as const
 const PHASES = ["implement", "verify", "stuck"] as const
 
@@ -416,14 +468,15 @@ export const makeWriter = (log: ForkLog, seed: number, sessionIDs: ReadonlyArray
     return state.random % bound
   }
   const pick = <A>(from: ReadonlyArray<A>, otherwise: A): A => Option.getOrElse(Arr.get(from, below(Math.max(1, from.length))), () => otherwise)
-  /** The envelope of the next record of a session: its id, its seq and its time (several records may share a millisecond). */
-  const envelope = (sessionID: string) => {
+  /** The envelope of the next record of a session: several records may share a second, and seq orders them. */
+  const envelope = (sessionID: string): Head => {
     state.minted += 1
     state.clock += below(2)
     const seq = Option.getOrElse(Option.fromUndefinedOr(seqs.get(sessionID)), () => 0) + 1
     seqs.set(sessionID, seq)
-    return { v: 1, id: "rec-" + seed + "-" + state.minted, seq, sessionID, at: isoAt(state.clock) }
+    return headOf("rec-" + seed + "-" + state.minted, seq, sessionID, state.clock)
   }
+  /** The record into the log, on one of its three carriers: a tool's call, a kernel cell, a synthetic message. */
   const write = (sessionID: string, name: string, record: Schema.Json) => {
     state.last = Option.some({ sessionID, record })
     const carrier = below(3)
@@ -433,26 +486,17 @@ export const makeWriter = (log: ForkLog, seed: number, sessionIDs: ReadonlyArray
   }
   /** A lane: a new unit, open, held by sessionID. */
   const lane = (sessionID: string, unit: string) => {
-    const head = envelope(sessionID)
     units.push({ unit, round: 0 })
-    return write(sessionID, "orchestrate", { ...head, t: "unit.lane", run: RUN, unit, branch: "unit/" + unit, path: "/scratch/.work/lv3/" + unit, rows: [unitRow(unit, "open", "new", 0, head.at)] })
+    return write(sessionID, "orchestrate", laneRecord(envelope(sessionID), unit))
   }
   /** A unit's move, written by sessionID: its row as the ledger has it after. */
-  const move = (sessionID: string, unit: string, status: string, phase: string, round: number) => {
-    const head = envelope(sessionID)
-    return write(sessionID, "orchestrate", { ...head, t: "unit.rows", rows: [unitRow(unit, status, phase, round, head.at)] })
-  }
+  const move = (sessionID: string, unit: string, status: string, phase: string, round: number) => write(sessionID, "orchestrate", rowsRecord(envelope(sessionID), unit, status, phase, round))
   const queue = (sessionID: string) => {
-    const head = envelope(sessionID)
     const rev = Option.getOrElse(Option.fromUndefinedOr(revs.get(sessionID)), () => 0) + 1
     revs.set(sessionID, rev)
-    const items = Arr.makeBy(1 + below(3), (at) => ({ id: "item-" + at, title: "Item " + at + " at rev " + rev, state: pick(QUEUE_STATES, "running") }))
-    return write(sessionID, "queue", { ...head, t: "queue.set", rev, items })
+    return write(sessionID, "queue", queueRecord(envelope(sessionID), rev, Arr.makeBy(1 + below(3), () => pick(QUEUE_STATES, "running"))))
   }
-  const job = (sessionID: string) => {
-    const head = envelope(sessionID)
-    return write(sessionID, "job", { ...head, t: "job.end", jobID: "job-" + seed + "-" + state.minted, command: "bun test", exit: below(2), status: "exited" })
-  }
+  const job = (sessionID: string) => write(sessionID, "kernel", jobRecord(envelope(sessionID), "job-" + seed + "-" + state.minted, below(2)))
   /** One step of generated activity. */
   const step = (): void => {
     const sessionID = pick(sessionIDs, "")
