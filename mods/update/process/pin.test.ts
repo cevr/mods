@@ -590,7 +590,7 @@ const runHistory = (seed: number, admits: (build: Build) => boolean, tally: Tall
   }
 }
 
-describe("stage, handoff, retry and rollback histories keep every build slot a compatible pair (mods/update/plugin-platform.qnt)", () => {
+describe("stage, handoff, retry and rollback histories keep every build slot a compatible pair (mods/update/PluginPlatform.tla)", () => {
   test(
     "acceptance: with the real guard as each new tree's check and none in an old tree's, no generated history ever leaves an incompatible build current, prior or staged; a refusal writes no record and moves no launcher; an old pair always restages; a rollback runs no guard",
     () =>

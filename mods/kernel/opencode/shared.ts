@@ -1,8 +1,8 @@
 // Cross-session, run-scoped shared store backed by OpenCode's KV storage.
 //
 // Blind writes are impossible by construction: the API exposes only
-// compare-and-set (`setIf(expectedRev)`), matching mods/kernel/shared-store.qnt
-// and mods/kernel/SharedStore.tla. Keys are scoped to `shared:<projectId>:<run>:<key>`.
+// compare-and-set (`setIf(expectedRev)`), matching mods/kernel/SharedStore.tla.
+// Keys are scoped to `shared:<projectId>:<run>:<key>`.
 import { type Plugin, Tool } from "@opencode/plugin/effect"
 import { Effect, Match, Option, Schema } from "effect"
 

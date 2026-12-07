@@ -21,7 +21,7 @@
  *   the switch was queued from drops it.
  *
  * Neither apply point is an event or a timer: a request could come between
- * (the Quint model, `mods/model-next/model_next.qnt`, `--main=evented`).
+ * (the TLA+ model, `mods/model-next/ModelNext.tla`, `ModelNext.mutant.cfg`).
  *
  * Options (all optional; a malformed one stops the plugin):
  * - `ttlSeconds`: a cache lifetime for every model, over the providers' own (as idle compaction's); default none.

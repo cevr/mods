@@ -1,3 +1,4 @@
+// @reads mods/leaf/LeafReview.tla mods/leaf/LeafReview.cfg mods/leaf/LeafReview.mutant.cfg
 // The Leaf binary: only an absolute path that answers a supported version is
 // used; anything else is unavailable, named. The argv and environment a review
 // runs with are literal: `--result` and the staged file, never `--wait` or
@@ -6,6 +7,7 @@ import { expect } from "bun:test"
 import { Context, Effect, FileSystem, Layer, Option } from "effect"
 import { hostServices } from "../../../sim/host-services.ts"
 import * as Seed from "../../../sim/seed.ts"
+import { conformTo } from "../../../tests/spec-trace.ts"
 import { Leaf } from "../service.ts"
 import { argvOf, envOf, layer, PANE_VARIABLES } from "./leaf.ts"
 
@@ -51,4 +53,88 @@ Seed.simulationTest(
     const parent = new Map<string, string>([["HOME", "/h"], ["PATH", "/bin"], ["XDG_DATA_HOME", "/owner/data"], ...PANE_VARIABLES.map((name) => [name, "pane"] as const)])
     expect(envOf((name) => Option.fromUndefinedOr(parent.get(name)), FILES)).toEqual({ HOME: "/h", PATH: "/bin", XDG_DATA_HOME: FILES.data })
   }),
+)
+
+const blankRow = {
+  phase: "new",
+  receipt: false,
+  staged: false,
+  result: "none",
+  ended: false,
+  expired: false,
+  outcome: "none",
+  checked: false,
+  retired: "none",
+  delivered: 0,
+  windowed: false,
+}
+
+Seed.simulationTest(
+  "the six LeafReview.tla witness histories conform to the guarded model and reject the unguarded mutant",
+  Effect.gen(function* () {
+    const endWithoutResult = [
+      { state: { server: true, disk: true } },
+      { action: "Record", params: [1] },
+      { action: "Stage", params: [1] },
+      { action: "Accept", params: [1] },
+      { action: "LauncherEnds", params: [1] },
+      { action: "Settle", params: [1], state: { reviews: { 1: { ...blankRow, phase: "settled", receipt: true, staged: true, ended: true, outcome: "unavailable" } } } },
+    ]
+    const closeIsClosed = [
+      { state: { server: true, disk: true } },
+      { action: "Record", params: [1] },
+      { action: "Stage", params: [1] },
+      { action: "Accept", params: [1] },
+      { action: "LeafWrites", params: [1, "closed"] },
+      { action: "LauncherEnds", params: [1] },
+      { action: "Settle", params: [1], state: { reviews: { 1: { ...blankRow, phase: "settled", receipt: true, staged: true, result: "closed", ended: true, outcome: "closed" } } } },
+    ]
+    const fullDiskThenRetry = [
+      { state: { server: true, disk: true } },
+      { action: "DiskFlips" },
+      { action: "Record", params: [1], state: { reviews: { 1: { ...blankRow, phase: "staging", receipt: false, staged: false } } } },
+      { action: "DiskFlips" },
+      { action: "Restart" },
+      { action: "Restart" },
+      { action: "Stage", params: [1] },
+      { action: "Accept", params: [1], state: { reviews: { 1: { ...blankRow, phase: "pending", receipt: true, staged: true } } } },
+    ]
+    const archivedBeforeAdmit = [
+      { state: { server: true, disk: true } },
+      { action: "Record", params: [1] },
+      { action: "Stage", params: [1] },
+      { action: "Accept", params: [1] },
+      { action: "LeafWrites", params: [1, "approve"] },
+      { action: "Settle", params: [1] },
+      { action: "OwnerActs", params: [10, "archived"] },
+      { action: "Check", params: [1], state: { reviews: { 1: { ...blankRow, phase: "retired", receipt: true, staged: true, result: "approve", outcome: "approve", retired: "archived", delivered: 0 } } } },
+    ]
+    const archivedInWindow = [
+      { state: { server: true, disk: true } },
+      { action: "Record", params: [1] },
+      { action: "Stage", params: [1] },
+      { action: "Accept", params: [1] },
+      { action: "LeafWrites", params: [1, "approve"] },
+      { action: "Settle", params: [1] },
+      { action: "Check", params: [1] },
+      { action: "OwnerActs", params: [10, "archived"] },
+      { action: "Admit", params: [1], state: { reviews: { 1: { ...blankRow, phase: "delivered", receipt: true, staged: true, result: "approve", outcome: "approve", checked: true, delivered: 10, windowed: true } } } },
+    ]
+    const deletedRetires = [
+      { state: { server: true, disk: true } },
+      { action: "Record", params: [1] },
+      { action: "Stage", params: [1] },
+      { action: "Accept", params: [1] },
+      { action: "Expire", params: [1] },
+      { action: "Settle", params: [1] },
+      { action: "OwnerActs", params: [10, "deleted"] },
+      { action: "Check", params: [1], state: { reviews: { 1: { ...blankRow, phase: "retired", receipt: true, staged: true, expired: true, outcome: "expired", retired: "deleted", delivered: 0 } } } },
+    ]
+    for (const trace of [endWithoutResult, closeIsClosed, fullDiskThenRetry, archivedBeforeAdmit, archivedInWindow, deletedRetires]) {
+      const res = yield* conformTo("mods/leaf/LeafReview.tla", "mods/leaf/LeafReview.cfg", trace)
+      expect({ status: res.status, message: res.message }).toEqual({ status: "conforms", message: "" })
+    }
+    const mutant = yield* conformTo("mods/leaf/LeafReview.tla", "mods/leaf/LeafReview.mutant.cfg", endWithoutResult)
+    expect(mutant.status).toBe("mismatch")
+  }).pipe(Effect.provide(hostServices)),
 )

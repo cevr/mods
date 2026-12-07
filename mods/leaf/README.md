@@ -83,14 +83,14 @@ and names a kept review of that series (`seriesLives`). A `revises` reads the re
 Since no id is ever minted twice, the record found under an id is that thing, never a later one
 that took its name.
 
-`leaf_review.qnt` is the lifecycle model, each kind of evidence apart (Leaf's result, the
+`LeafReview.tla` is the lifecycle model, each kind of evidence apart (Leaf's result, the
 launcher's end, the expiry, the session live, archived or deleted), with staging and refusal,
 restart and a full disk:
 
-    quint run mods/leaf/leaf_review.qnt --backend=typescript --max-samples=3000 --max-steps=30 --invariant=safe
-    quint test mods/leaf/leaf_review.qnt
+    bun scripts/spec.ts mods/leaf/LeafReview.tla
+    bun test mods/leaf/process/leaf.test.ts
 
-Each `run …Test` is the model's side of a runtime test that shows the same history:
+Each witness trace in `mods/leaf/process/leaf.test.ts` is the model's side of a runtime test that shows the same history:
 
 | Model run | Runtime test |
 | --- | --- |

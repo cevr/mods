@@ -3,7 +3,7 @@
 // trace that conforms is a behaviour of the spec, so every invariant the model check proves holds of the real run's
 // steps too; one that does not names the first event the spec forbids.
 import { conform, type ConformResult, type Observation } from "everystate"
-import { Clock, Effect, FileSystem } from "effect"
+import { Clock, Effect, FileSystem, Match, Option } from "effect"
 import * as LedgerJournal from "../mods/orchestrate/process/ledger-journal.ts"
 import { matchingInput } from "./read-path.ts"
 
@@ -67,5 +67,41 @@ export const journalTrace = (starts: ReadonlyArray<JournalStart>, rows: Readonly
     { action: "Replay" },
     ...landed,
     { action: "Stop", params: ["clean"], state: { up: false, journal: onDisk(left), rows: rows.map(number) } },
+  ]
+}
+
+/**
+ * A child-lifecycle simulation trace (`[stepTag, "Phase/End"]` pairs from
+ * `cmd/kernel/settle-child-attempts.sim.test.ts`) mapped to observations of
+ * `mods/kernel/ChildLifecycle.tla`.
+ */
+export const childLifecycleTrace = (points: ReadonlyArray<ReadonlyArray<string>>): ReadonlyArray<Observation> => {
+  const split = (phaseEnd = "/") => {
+    const [phase = "", endState = ""] = phaseEnd.split("/")
+    return { phase, endState }
+  }
+  const firstPhase = Option.getOrElse(
+    Option.flatMap(Option.fromUndefinedOr(points[0]), (row) => Option.fromUndefinedOr(row[1])),
+    () => "Active/NoEnd",
+  )
+  const firstState = split(firstPhase)
+  return [
+    { state: { phase: "Held", endState: "NoEnd", pendingShell: false, pendingWake: false } },
+    { action: "ReadCatalog", params: [true] },
+    { action: "Admit", state: { traceTag: "started", phase: firstState.phase, endState: firstState.endState } },
+    { action: "ShellPending", state: { pendingShell: true } },
+    ...points.slice(1).map(([tag = "", phaseEnd = ""]): Observation => {
+      const state = { traceTag: tag, ...split(phaseEnd) }
+      return Match.value(tag).pipe(
+        Match.when("diagnostic", () => ({ action: "Diagnostic", state })),
+        Match.when("failed", () => ({ action: "FailedSegment", state })),
+        Match.when("exited", () => ({ action: "ShellExited", state })),
+        Match.when("enqueued", () => ({ action: "WakeEnqueued", params: [1], state })),
+        Match.when("resumed", () => ({ action: "WakeResumed", state })),
+        Match.when("delivered", () => ({ action: "WakeDelivered", params: [1], state })),
+        Match.when("succeeded", () => ({ action: "SucceededSegment", state })),
+        Match.orElse(() => ({ action: tag, state })),
+      )
+    }),
   ]
 }

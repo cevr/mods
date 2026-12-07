@@ -1,5 +1,3 @@
-// @reads all
-// @reads-reason computed read at cmd/kernel/settle-child-attempts.fixture.ts: const { states } = yield* Schema.decodeUnknownEffect(QuintTrace)(yield* fs.readFileString(path)
 // Split with settle-child-attempts.sim.test.ts so each file keeps its CPU budget (their shared setup: settle-child-attempts.fixture.ts).
 import { Effect, Option, Queue, Stream } from "effect"
 import { make, live } from "./server.ts"

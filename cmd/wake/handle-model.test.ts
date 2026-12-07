@@ -1,53 +1,50 @@
-// @reads all
-// @reads-reason subprocess reads at cmd/wake/handle-model.test.ts: ChildProcess.make("quint", ["run", model, `--step=${step}`, `--invariant=${invariant}`, "--max-samples=20000", "--max-steps=40"], {
-// The registry's Quint model (handle.qnt, a copy of the run's acceptance model) checked with its mutants:
-// the model holds `safe`; each mutant breaks it (a race that loses a result, a restart that loses another
-// owner's call, a late letter); and the witness shows the race is reached. Needs `quint` on PATH.
+// @reads mods/wake/Handle.tla
+// The registry's TLA+ model (mods/wake/Handle.tla) checked exhaustively by everystate with its mutants:
+// the model holds Safe; each mutant breaks the exact invariant it targets (C23 race -> NoLoss,
+// C24 global restart -> OwnLoss, H5/H1 unguarded late send -> Quiet and Once); and the witness
+// RaceNeverSeen is violated on the safe model, proving the C23 race is reached and delivered.
 import { describe, expect } from "bun:test"
 import * as BunServices from "@effect/platform-bun/BunServices"
-import { Effect, Path, Stream } from "effect"
+import { check } from "everystate"
+import { Effect, FileSystem } from "effect"
 import { it } from "effect-bun-test"
-import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import { hangGuard } from "../../tests/hang-guard.ts"
+import { matchingInput } from "../../tests/read-path.ts"
 
-/** One run: its step, its invariant, and whether that invariant must hold. */
-const RUNS = [
-  { step: "step", invariant: "safe", holds: true },
-  { step: "stepRace", invariant: "safe", holds: false },
-  { step: "stepGlobalRestart", invariant: "safe", holds: false },
-  { step: "stepLate", invariant: "safe", holds: false },
-  { step: "step", invariant: "raceNeverSeen", holds: false },
-] as const
+const ALL_INVARIANTS = ["TypeOK", "Once", "SettledOnly", "StartedOnce", "Durable", "OwnLoss", "CutHasHandle", "NoLoss", "Quiet"] as const
 
-const quint = Effect.fn("HandleModel.quint")(function* (step: string, invariant: string) {
-  const path = yield* Path.Path
-  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-  const model = path.join(path.dirname(yield* path.fromFileUrl(new URL(import.meta.url))), "../../mods/wake/handle.qnt")
-  const handle = yield* spawner.spawn(
-    ChildProcess.make("quint", ["run", model, `--step=${step}`, `--invariant=${invariant}`, "--max-samples=20000", "--max-steps=40"], {
-      stdout: "pipe",
-      stderr: "pipe",
-      forceKillAfter: "5 seconds",
+const cfgFor = (mutant: string, invariants: ReadonlyArray<string>) =>
+  [`CONSTANT Mutant = "${mutant}"`, "SPECIFICATION Spec", ...invariants.map((inv) => `INVARIANT ${inv}`), "CHECK_DEADLOCK FALSE"].join("\n")
+
+const runCheck = (source: string, mutant: string, invariants: ReadonlyArray<string>) =>
+  check({ root: "Handle", modules: { Handle: source }, config: cfgFor(mutant, invariants) }).result
+
+describe("mods/wake/Handle.tla", () => {
+  it.effect.layer(BunServices.layer)("holds Safe, each mutant breaks its invariant, and the C23 race witness is reached", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const source = yield* fs.readFileString(matchingInput("mods/wake/Handle.tla", "mods/wake/Handle.tla"))
+
+      const safe = runCheck(source, "none", ALL_INVARIANTS)
+      expect({ status: safe.status, states: safe.distinct > 0 }).toEqual({ status: "ok", states: true })
+
+      const race = runCheck(source, "race", ALL_INVARIANTS)
+      expect({ status: race.status, name: race.name }).toEqual({ status: "invariant", name: "NoLoss" })
+
+      const restart = runCheck(source, "globalRestart", ALL_INVARIANTS)
+      expect({ status: restart.status, name: restart.name }).toEqual({ status: "invariant", name: "OwnLoss" })
+
+      const lateQuiet = runCheck(source, "late", ALL_INVARIANTS)
+      expect({ status: lateQuiet.status, name: lateQuiet.name }).toEqual({ status: "invariant", name: "Quiet" })
+
+      const lateOnce = runCheck(
+        source,
+        "late",
+        ALL_INVARIANTS.filter((inv) => inv !== "Quiet"),
+      )
+      expect({ status: lateOnce.status, name: lateOnce.name }).toEqual({ status: "invariant", name: "Once" })
+
+      const witness = runCheck(source, "none", ["RaceNeverSeen"])
+      expect({ status: witness.status, name: witness.name }).toEqual({ status: "invariant", name: "RaceNeverSeen" })
     }),
-  )
-  const [out, err] = yield* Effect.all([handle.stdout.pipe(Stream.decodeText(), Stream.mkString), handle.stderr.pipe(Stream.decodeText(), Stream.mkString)], {
-    concurrency: 2,
-  })
-  return `${out}\n${err}`
-})
-
-describe("handle.qnt", () => {
-  it.effect.layer(BunServices.layer)("holds `safe`, each mutant breaks it, and the race is reached", () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        for (const run of RUNS) {
-          const output = yield* quint(run.step, run.invariant)
-          expect(output.includes("[ok]"), `${run.step} --invariant=${run.invariant}: ${output}`).toBe(run.holds)
-          expect(output.includes("[violation]"), `${run.step} --invariant=${run.invariant}: ${output}`).toBe(!run.holds)
-        }
-      }),
-    ),
-    // Five model runs of 20,000 samples each, each a process: about 10 s on the Mac (measured: one run 1.6 s).
-    hangGuard("process-fixture"),
   )
 })

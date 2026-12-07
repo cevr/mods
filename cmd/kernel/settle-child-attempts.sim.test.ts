@@ -1,6 +1,6 @@
-// @reads all
-// @reads-reason computed read at cmd/kernel/settle-child-attempts.fixture.ts: const { states } = yield* Schema.decodeUnknownEffect(QuintTrace)(yield* fs.readFileString(path)
+// @reads mods/kernel/ChildLifecycle.tla mods/kernel/ChildLifecycle.conform.cfg
 // Split with settle-child-sources.sim.test.ts so each file keeps its CPU budget (their shared setup: settle-child-attempts.fixture.ts).
+import { hostServices } from "../../sim/host-services.ts"
 import { Plugin } from "@opencode/plugin/effect"
 import { DateTime, Effect, Option, Queue, Schema, Stream } from "effect"
 import { make, live } from "./server.ts"
@@ -12,7 +12,8 @@ import { activeOf } from "../../mods/subagents/works.ts"
 import { ownedSessionOf, type Registry } from "../../mods/subagents/opencode/view.ts"
 import { subagents } from "../../mods/subagents/subagent-row.ts"
 import { lifecycleEnvelope, routedDelete } from "./lifecycle-envelope.fixture.ts"
-import { fixtureLatch, foreignLocation, formalPhase, LatchInput, modelTrace, OTHER, type, WORK, type FixtureEvent, type InboxTrace, type Recreation } from "./settle-child-attempts.fixture.ts"
+import { childLifecycleTrace, conformTo } from "../../tests/spec-trace.ts"
+import { fixtureLatch, foreignLocation, formalPhase, LatchInput, OTHER, type, WORK, type FixtureEvent, type InboxTrace, type Recreation } from "./settle-child-attempts.fixture.ts"
 
 const { seeded } = simulationRunner("cmd/kernel/settle-child-attempts.sim.test.ts")
 /** The sim does not supply durable sequence or the error taxonomy. This script
@@ -168,10 +169,10 @@ seeded("the direct tool distinguishes live work, diagnostics and ordered settlem
     expect((yield* readChild(reordered)).output).toContain("settled: failed")
     yield* emit("session.inbox.enqueued", 4, late, WORK, reordered)
     expect((yield* readChild(reordered)).output).not.toContain("awaiting host wake")
-    const firstTrace = yield* modelTrace("LIFECYCLE_CONTINUATION_ITF")
-    const secondTrace = yield* modelTrace("LIFECYCLE_EARLIER_EXIT_ITF")
-    if (Option.isSome(firstTrace)) expect(continued).toEqual(firstTrace.value)
-    if (Option.isSome(secondTrace)) expect(earlier).toEqual(secondTrace.value)
+    const firstConformed = yield* conformTo("mods/kernel/ChildLifecycle.tla", "mods/kernel/ChildLifecycle.conform.cfg", childLifecycleTrace(continued))
+    const secondConformed = yield* conformTo("mods/kernel/ChildLifecycle.tla", "mods/kernel/ChildLifecycle.conform.cfg", childLifecycleTrace(earlier))
+    expect({ status: firstConformed.status, message: firstConformed.message }).toEqual({ status: "conforms", message: "" })
+    expect({ status: secondConformed.status, message: secondConformed.message }).toEqual({ status: "conforms", message: "" })
     const expected = [
       [type.start, 1, {}, "running"],
       [type.retry, 2, { error: { type: "provider.transport", message: "do not expose fixture payload" }, attempt: 2, at: 50 }, "host scheduled retry 2 (Transient)"],
@@ -232,7 +233,7 @@ seeded("the direct tool distinguishes live work, diagnostics and ordered settlem
     expect(Option.map(restored, ({ rows }) => rows.map(({ child, fact }) => [child, fact._tag]))).toEqual(
       Option.some([[across, "ShellResultUndetermined"]]),
     )
-  }),
+  }).pipe(Effect.provide(hostServices)),
 )
 seeded("an inbox close binds only a continuously observed admission in the same session instance", ({ seed, expect }) =>
   Effect.gen(function* () {

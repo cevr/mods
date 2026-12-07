@@ -1827,7 +1827,7 @@ only once every fleet peer granted the provider's lease; while a peer cannot
 be reached it is recorded unsent (`not sent: no agreement, <peer>
 unreachable`) and goes again later. `claim-rule.test.ts` holds the rule to
 its properties over generated weeks of steady burn, and against the same
-weeks with no reset spent. Quint models and trace replay cover admission and
+weeks with no reset spent. TLA+ models (`mods/pool/DynamicPace.tla`, `mods/pool/ResetPolicy.tla`) and snapshot replay cover admission and
 caller-ready reset decisions; `verify-pool-pace` documents their exact bounds.
 
 ### Antigravity quota
@@ -2707,7 +2707,7 @@ never runs `rift.gate` on the batch:
    receipt.
 
 A receipt is any proof a round made at its head: focused tests, mutants
-killed, a Quint or model run, real-host laws, the batch verifier's verdict.
+killed, a TLA+ spec or model run, real-host laws, the batch verifier's verdict.
 A repository names its receipt producers by running them through one script
 in the workspace, whatever the repository:
 
@@ -3055,7 +3055,7 @@ Options (server): `ttlSeconds` (a lifetime for every model, as idle
 compaction's) and `graceSeconds` (default 60). It applies only inside the
 host's awaited hooks `experimental.compaction.ended` and `experimental.wake`
 (`prime-look`): a plugin acting on the compaction's event or a timer at the
-expiry lets a request through first (`mods/model-next/model_next.qnt`). The
+expiry lets a request through first (`mods/model-next/ModelNext.tla`). The
 wake hook does not run for a steer into a running turn, nor for a
 continuation after a restart, so a cache that expires during a long tool call
 switches at the next compaction or fresh turn. Idle compaction is unchanged:
@@ -4354,8 +4354,8 @@ moving a cached session. A 5-hour window at 90% used of 100%, or a week at
 99% used of 100%, still holds that account. Fleet starts not yet reflected
 in the readings count once against the usable room.
 
-`bun scripts/verify-pool-pace.ts` checks this rule with Quint 0.34.0 and
-Apalache, rejects four broken policies, and replays generated snapshots
+`bun scripts/verify-pool-pace.ts` checks this rule with `everystate` (`mods/pool/DynamicPace.tla` and `mods/pool/ResetPolicy.tla`),
+rejects broken policies, and replays reachable snapshots
 against the TypeScript admission function. The model's bounds and its
 source coverage are in `.claude/skills/verify-pool-pace/SKILL.md`.
 
@@ -4626,7 +4626,7 @@ its 60 s clock. The stopped files stay owed, `yielded to a land run`, never
 passed or failed; once no live mark is left the deep run takes the lock back,
 reads the ledger again and goes on. A land run behind another land run waits
 off its clock. A mark whose pid is dead is ignored. `scripts/accept-yield.ts`
-holds the rules; `notes/accept-lock.qnt` is their Quint model. A run from a
+holds the rules; `mods/orchestrate/AcceptLock.tla` is their TLA+ model. A run from a
 checkout older than this lock takes the old directory lock
 (`$TMPDIR/opencode-accept.lock`) and does not exclude a new run: a land always
 runs in the new `integrate` checkout, so only a hand run from an old workspace is

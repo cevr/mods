@@ -4,8 +4,9 @@
  * OpenCode's shared kv storage, with two writers, interleaved reads and
  * setIf(expectedRev), server restarts, and mid-write worker crashes (torn IPC).
  *
- * Mirrors mods/kernel/shared-store.qnt so scripts/spec.ts checks it exhaustively
- * inside the gate's 5 s budget.
+ * Checked exhaustively by everystate via scripts/spec.ts inside the gate's 5 s budget.
+ *
+ * @reads mods/kernel/opencode/shared.ts
  *)
 EXTENDS Integers, FiniteSets
 

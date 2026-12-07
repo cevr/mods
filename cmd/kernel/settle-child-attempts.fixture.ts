@@ -1,8 +1,7 @@
 // The setup settle-child-attempts.sim.test.ts and settle-child-sources.sim.test.ts share, split so each file keeps
 // its CPU budget: the event types, the fixture's latch tools, the formal model's trace and the inbox traces.
-import * as BunServices from "@effect/platform-bun/BunServices"
 import { Plugin, Tool } from "@opencode/plugin/effect"
-import { Config, Effect, FileSystem, Option, Schema } from "effect"
+import { Effect, Schema } from "effect"
 import type { make } from "./server.ts"
 import { CHILD_ROWS } from "../../mods/kernel/opencode/child-row.ts"
 
@@ -64,24 +63,6 @@ export const latchMetadata = (
   if (phase === "cancelled") return { latch: { ...latch, cancelledAt: 1_400_000 } }
   return { latch }
 }
-
-export const QuintTrace = Schema.fromJsonString(Schema.Struct({
-  states: Schema.Array(Schema.Struct({
-    s: Schema.Struct({ trace: Schema.String, phase: Schema.Struct({ tag: Schema.String }), end: Schema.Struct({ tag: Schema.String }) }),
-  })),
-}))
-export const modelTrace = (variable: string) =>
-  Config.schema(Schema.String, variable).pipe(
-    Effect.option,
-    Effect.flatMap(Option.match({
-      onNone: () => Effect.succeed(Option.none()),
-      onSome: (path) => Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem
-        const { states } = yield* Schema.decodeUnknownEffect(QuintTrace)(yield* fs.readFileString(path))
-        return Option.some(states.map(({ s }) => [s.trace, `${s.phase.tag}/${s.end.tag}`]))
-      }).pipe(Effect.provide(BunServices.layer)),
-    })),
-  )
 
 export const formalPhase = (line: string) => {
   if (line.includes("undetermined (background command ended")) return "ResultUndetermined/Failed"

@@ -43,7 +43,7 @@
 // behind a deep run (`owed`, `all`) sets a wanted mark (`<lock>.wanted/<pid>`);
 // the deep run, which looks every 250 ms, stops what it runs, writes the ledger,
 // gives the lock up, and takes it again once it is free and no live mark is set
-// (scripts/accept-yield.ts, notes/accept-lock.qnt). The ledger is written only
+// (scripts/accept-yield.ts, mods/orchestrate/AcceptLock.tla). The ledger is written only
 // under the lock. A run from a checkout older than this lock takes the old
 // directory lock ($TMPDIR/opencode-accept.lock) and does not exclude this one.
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"

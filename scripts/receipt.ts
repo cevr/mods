@@ -5,7 +5,7 @@
 //
 //   receipt.ts [--store <path>] -- <command> [<command>…]       runs each command (`sh -c`, here, one after another, its
 //                                                               output passed through) and receipts them all: focused tests,
-//                                                               a mutant run, a Quint or model run, real-host laws
+//                                                               a mutant run, a TLA+ spec or model run, real-host laws
 //   receipt.ts [--store <path>] --attest '<proof>' [--code N]   receipts a proof already made, not run here: the batch
 //                                                               verifier's verdict and its findings file, a report
 //

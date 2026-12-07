@@ -1,4 +1,4 @@
-// The machine's accept lock between a deep run and land runs (notes/accept-lock.qnt): the rules
+// The machine's accept lock between a deep run and land runs (mods/orchestrate/AcceptLock.tla): the rules
 // scripts/accept.ts follows, and the same rules as a pure step function over the model's state,
 // which scripts/accept-yield.test.ts drives.
 //
@@ -36,7 +36,7 @@ export const deepMayTake = (free: boolean, live: ReadonlyArray<number>): boolean
 /** Whether a deep run holding the lock may start a file: only with no live mark set. */
 export const deepMayStart = (live: ReadonlyArray<number>): boolean => live.length === 0
 
-// ---- The model: the rules above as a step function over notes/accept-lock.qnt's state.
+// ---- The model: the rules above as a step function over mods/orchestrate/AcceptLock.tla's state.
 
 /** A run in the model: the deep run, or one of two land runs. */
 export type Who = "deep" | "l1" | "l2"
@@ -203,7 +203,7 @@ export const actions = (files: ReadonlyArray<string>): ReadonlyArray<Action> => 
   { kind: "deepEnds" },
 ]
 
-/** The model's invariants (notes/accept-lock.qnt's `safe`), each with its name when broken. */
+/** The model's invariants (mods/orchestrate/AcceptLock.tla's `Safe`), each with its name when broken. */
 export const broken = (state: State): ReadonlyArray<string> => {
   const checks: ReadonlyArray<readonly [string, boolean]> = [
     ["oneHolder", RUNS.every((who) => (phaseOf(state, who) === "holding") === holds(state, who)) && Option.match(state.holder, { onNone: () => true, onSome: alive(state) })],

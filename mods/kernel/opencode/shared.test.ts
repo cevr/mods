@@ -1,5 +1,5 @@
 // Executable laws for the cross-session, run-scoped shared store (S1; mirrors
-// mods/kernel/shared-store.qnt and mods/kernel/SharedStore.tla).
+// mods/kernel/SharedStore.tla).
 //
 // Red by design until the implementor creates mods/kernel/opencode/shared.ts.
 import { describe, expect } from "bun:test"

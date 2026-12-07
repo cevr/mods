@@ -9,7 +9,7 @@
 // The pool asks the owner nothing about resets: it claims them on its own
 // and tells the owner after, in the waiting session's tray. Redemption
 // follows measured exhaustion, never a forecast (README "Redemption follows
-// these rules"; mods/pool/reset-policy.qnt `noForecastClaim`, `noMissedReset`).
+// these rules"; mods/pool/ResetPolicy.tla `NoForecastClaim`, `NoMissedReset`).
 // - Every account spent, no agent running and no start held: nothing
 //   claimed. With three agents running (Codex: started; Claude: three
 //   sessions busy on a long command, no start recorded): the Codex credit

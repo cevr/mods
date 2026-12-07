@@ -1,5 +1,5 @@
 // A model-based test of the accept lock's protocol (scripts/accept-yield.ts, the model in
-// notes/accept-lock.qnt): a seeded generator draws, among the actions the step function enables,
+// mods/orchestrate/AcceptLock.tla): a seeded generator draws, among the actions the step function enables,
 // one deep run's and two land runs' moves, deaths at any moment included, and files that end red;
 // after every command the model's five invariants hold, a file stopped by a yield or a death gains no
 // pass and is reported owed, and once every run has ended or died each file is passed, failed or
