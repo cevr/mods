@@ -16,10 +16,10 @@
 // Not driven here (no helper of the runner answers a question as the owner, and an alarm has no record in the log
 // yet): a question the owner ANSWERED, and an alarm. The view's laws hold the answered question
 // (mods/log-view/checkpoint-view.test.ts); the alarm waits on a ruling (the todo questions there).
-import { Array as Arr, Clock, Effect, FileSystem, Option, Schema } from "effect"
+import { Array as Arr, Clock, Effect, FileSystem, Option, Predicate, Schema } from "effect"
 import { CHAIN, linesUnder, OPENING, saidUnder, SECTIONS } from "../../mods/log-view/checkpoint-grammar.ts"
 import { table } from "../../scripts/leaks.ts"
-import { asksSummary, ChatRequest, SUMMARY } from "../../sim/verify-model.ts"
+import { SUMMARY } from "../../sim/verify-model.ts"
 import { answerOf, cell, context, kernelCall, plain, printed, prompt, quote, session, until } from "../runner/drive.ts"
 import { outcomeOf, type Scenario, ScenarioFailed, Scratch } from "../runner/scenario.ts"
 import { exec, type Server } from "../runner/server.ts"
@@ -35,10 +35,28 @@ const DONE_ITEM = "CKPT_LOG_BUILT_K5"
 const BACK_WORD = "CKPT_LOG_BACK_K5"
 const HELD_WORD = "CKPT_LOG_HELD_K5"
 
-const decodeChat = Schema.decodeUnknownOption(Schema.fromJsonString(ChatRequest))
+/**
+ * A model request read loosely: its messages, each its role and text. Not through sim/verify-model.ts's ChatRequest:
+ * its Option field is built with the effect copy that file loads, and a scenario's run loads another, so with it every
+ * body read as undecodable and a count of summary asks was 0 whatever the model was asked.
+ */
+const decodeBody = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ messages: Schema.Array(Schema.Struct({ role: Schema.String, content: Schema.Unknown })) })))
+const decodeParts = Schema.decodeUnknownOption(Schema.Array(Schema.Struct({ text: Schema.optional(Schema.String) })))
+const textOf = (content: unknown): string =>
+  Option.getOrElse(
+    Option.orElse(Option.liftPredicate(content, Predicate.isString), () => Option.map(decodeParts(content), (parts) => parts.map((part) => part.text ?? "").join(""))),
+    () => "",
+  )
+const messagesIn = (body: string): ReadonlyArray<{ readonly role: string; readonly text: string }> =>
+  Option.match(decodeBody(body), { onNone: () => [], onSome: (request) => request.messages.map((message) => ({ role: message.role, text: textOf(message.content) })) })
+/** OpenCode's asks for a summary (sim/verify-model.ts SUMMARY_ASKS): the last message of a compaction's request opens with one. */
+const SUMMARY_ASKS = ["You MUST summarize the conversation above", "Update the existing checkpoint in the conversation above"]
+const asksSummaryIn = (body: string): boolean => Option.exists(Arr.last(messagesIn(body)), (message) => SUMMARY_ASKS.some((ask) => message.text.includes(ask)))
+/** The host's title request (sim/verify-model.ts asksTitle): a system message that names conversations. */
+const asksTitleIn = (body: string): boolean => messagesIn(body).some((message) => message.role === "system" && message.text.includes("You name conversations"))
 
 /** How many of the model's kept requests are OpenCode asking for a summary. */
-const summaryAsks = (server: Server) => Effect.map(server.requests, (bodies) => bodies.filter((body) => Option.exists(decodeChat(body), asksSummary)).length)
+const summaryAsks = (server: Server) => Effect.map(server.requests, (bodies) => bodies.filter(asksSummaryIn).length)
 
 /** The working worker's shell: it blocks reading a FIFO in the scenario's folder until the scenario writes to it. */
 const blocked = (fifo: string) => "cat " + fifo
@@ -104,7 +122,13 @@ export const checkpointLog: Scenario = {
     const done = yield* until(context(server, root), (text) => checkpointIn(text, root) !== "", 60_000)
     const took = (yield* Clock.currentTimeMillis) - began
     const asks = (yield* summaryAsks(server)) - asksBefore
-    const requests = (yield* server.requests).length - requestsBefore
+    // The model's requests since, but the host's title requests: auto-title retitles a session once a compaction ends
+    // (mods/auto-title/retitle.ts), which is not the compaction asking the model.
+    // Wait for auto-title's retitle to be seen before counting, so a late request cannot slip past the count.
+    const retitled = yield* until(server.requests, (bodies) => bodies.slice(requestsBefore).some(asksTitleIn), 30_000)
+    const since = (yield* server.requests).slice(requestsBefore)
+    const titles = since.filter(asksTitleIn).length
+    const requests = since.length - titles
     const modelSummary = plain(done.value).includes(SUMMARY)
     const summary = checkpointIn(done.value, root)
     const lines = summary.split("\n")
@@ -134,7 +158,7 @@ export const checkpointLog: Scenario = {
         [planted.includes("q1") && planted.includes("q2") && planted.includes("item-k5"), "the root set its queue, asked him twice and withdrew one (" + planted.slice(0, 200) + ")"],
         [back.startsWith("ses_") && heard.held, "a worker handed back (" + back + ")"],
         [held.startsWith("ses_") && ran.held, "a worker is still working: its shell runs (" + held + ")"],
-        [done.held && requests === 0 && asks === 0 && !modelSummary, "the compaction made no request to the model (" + requests + " made, " + asks + " read as a summary ask; the model's summary in the context: " + modelSummary + "; a checkpoint from the log: " + done.held + ")"],
+        [done.held && requests === 0 && asks === 0 && !modelSummary, "the compaction made no request to the model (" + requests + " made, " + titles + " title asks left out (the retitle seen before the count: " + retitled.held + "), " + asks + " read as a summary ask; the model's summary in the context: " + modelSummary + "; a checkpoint from the log: " + done.held + ")"],
         [done.held && took < 10_000, "the boundary took seconds (" + took + " ms)"],
         [OPENING.every((part) => (lines[0] ?? "").includes(part)) && lines[1] === CHAIN + "none", "it opens with how to read what it replaced and names no checkpoint before it (" + (lines[1] ?? "").slice(0, 80) + ")"],
         [Bun.deepEquals(questions, { rows: ["question:q1"], cited: true }) && linesUnder(summary, SECTIONS.questions).join("\n").includes(OPEN_ASK), "the open question is listed, citing a turn; the withdrawn one is not (" + questions.rows.join(", ") + ")"],
