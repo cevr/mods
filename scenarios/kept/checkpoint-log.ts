@@ -142,7 +142,7 @@ export const checkpointLog: Scenario = {
         [Bun.deepEquals(working, { rows: ["subagent:" + held], cited: true }), "the working worker stands under running (" + working.rows.join(", ") + ")"],
         [Bun.deepEquals(handed, { rows: ["subagent:" + back], cited: true }), "the other stands under handed back (" + handed.rows.join(", ") + ")"],
         [turnOf("Ship the dock row today, " + DIRECTIVE + ".") && turnOf("And keep " + LATER + " word for word."), "his two turns are carried word for word, each citing itself (" + his.length + " lines)"],
-        [!summary.includes(GONE_ASK) && !linesUnder(summary, SECTIONS.queue).join("\n").includes(DONE_ITEM), "nothing ended is listed as open"],
+        [!linesUnder(summary, SECTIONS.questions).join("\n").includes(GONE_ASK) && !linesUnder(summary, SECTIONS.queue).join("\n").includes(DONE_ITEM), "nothing ended is listed as open"],
         [carried, "the next turn's request to the model carries the checkpoint"],
         [cited.length > 0 && opened.split(",").every((each) => each === "ok") && opened.split(",").length === cited.length, "every turn it cites opens with sessions_read (" + cited.length + " cited: " + opened.slice(0, 200) + ")"],
       ],

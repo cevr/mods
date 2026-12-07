@@ -2,7 +2,7 @@
 // and the kept scenario read it. Nothing here is product: the headings, the label of a section read from a store, the
 // opening lines, the bounds, and how a line is read back (its row, the turns it cites). It imports nothing of the
 // repository, so a scenario reads the same grammar the laws do.
-import { Array as Arr, Option, Order } from "effect"
+import { Array as Arr, Boolean as Bool, Option, Order } from "effect"
 
 /** The headings of the sections a fold exists for, in the order printed, then his turns and what is never carried. */
 export const SECTIONS = {
@@ -37,6 +37,34 @@ export const BOUNDS = { log: 12_000, turns: 6_000, stored: 2_000 } as const
 
 /** The line that stands for his turns past the bound: how many, oldest first, are not carried; it cites the newest of them. */
 export const droppedLine = (count: number): string => "- " + count + " older of his turns since the checkpoint before are not carried here"
+
+/**
+ * His answer as its line in his-turns carries it after the citation: "his answer to <row>: <his words>", the row
+ * question:<id> (question.answer) or queue:<id> (queue.answer). His answers since the checkpoint before stand among his
+ * turns, oldest first, in one sequence, sized by these words against BOUNDS.turns.
+ */
+export const answerWords = (row: string, words: string): string => "his answer to " + row + ": " + words
+
+/** What a line of the text begins with when it is structure: a heading, a row, a quoted line or a count line. */
+const STRUCTURE = ["## ", "- ", "> ", "+ "] as const
+const QUOTE = "> "
+
+/**
+ * Words as they stand in the text: every line after the first that would read as the text's own structure is
+ * quoted ("> " before it), so the text still parses; nothing else changes. unquote gives the words back byte for byte.
+ */
+export const quote = (words: string): string =>
+  words
+    .split("\n")
+    .map((line, at) => Bool.match(at > 0 && STRUCTURE.some((start) => line.startsWith(start)), { onTrue: () => QUOTE + line, onFalse: () => line }))
+    .join("\n")
+
+/** The words quote was given. */
+export const unquote = (text: string): string =>
+  text
+    .split("\n")
+    .map((line, at) => Bool.match(at > 0 && line.startsWith(QUOTE), { onTrue: () => line.slice(QUOTE.length), onFalse: () => line }))
+    .join("\n")
 
 /** A turn's reference: what sessions_read opens (a host's name may stand before it, with a colon). */
 export const refOf = (session: string, turn: string): string => session + "/" + turn

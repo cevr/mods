@@ -9,13 +9,13 @@
 //   section with no fold stands under its label.
 // - L2 nothing false: every line cites a turn of the log whose record names its row; a section lists exactly the rows
 //   no later record ended; appending the record that ends a row takes its line away.
-// - L3 nothing lost that is the owner's: his turns since the checkpoint before, word for word; past the bound the
-//   oldest go first, counted and cited; each checkpoint names the one before it.
+// - L3 nothing lost that is the owner's: his turns and his answers since the checkpoint before, word for word, one
+//   sequence; past the bound the oldest go first, counted and cited; each checkpoint names the one before it.
 // - L4 cursor: the first line says how to read the turns replaced and that the text does not hold them.
 // - L5 never fails (the view's half): records, turns or a store that did not read stand UNREAD in their own sections.
 // - L6 size: bounded, and two cuts with nothing between them do not grow.
 import { describe, expect, test } from "bun:test"
-import { Array as Arr, Option, Result } from "effect"
+import { Array as Arr, Boolean as Bool, Option, Result } from "effect"
 import {
   ABSENT,
   BOUNDS,
@@ -37,6 +37,7 @@ import {
   OPENING,
   questionAnswer,
   questionAsk,
+  queueAnswer,
   queueSet,
   saidUnder,
   SECTIONS,
@@ -49,7 +50,11 @@ import {
   subagentEnd,
   UNREAD,
   viewOf,
+  type Word,
   wordsOf,
+  answerWords,
+  quote,
+  unquote,
 } from "./checkpoint-laws.ts"
 import { rowsRecord } from "./lv3-laws.ts"
 
@@ -249,7 +254,8 @@ describe("L3 nothing lost that is the owner's", () => {
           none: lines.includes(NONE),
           dropped: expected.dropped.length,
         },
-        { seed, verbatim: expected.kept.map(() => true), cited: expected.kept.map(() => true), earlier: 0, none: expected.kept.length === 0, dropped: 0 },
+        // "- none" only when he has neither a turn nor an answer since the checkpoint before.
+        { seed, verbatim: expected.kept.map(() => true), cited: expected.kept.map(() => true), earlier: 0, none: expected.kept.length + expected.dropped.length === 0, dropped: 0 },
       ]
     })
     expect(said).toEqual(wanted)
@@ -264,7 +270,8 @@ describe("L3 nothing lost that is the owner's", () => {
       const lines = linesUnder(text, SECTIONS.turns)
       const block = lines.join("\n")
       const counting = lines.filter((line) => line.startsWith(droppedLine(expected.dropped.length)))
-      const marker = (turn: LogTurn) => Option.getOrElse(Arr.head(turn.text.split(" ")), () => turn.text) + " "
+      // A turn's first word is its own (turn-<seed>-<n>); an answer's line is its own whole.
+      const marker = (word: Word) => Bool.match(word.kind === "turn", { onTrue: () => Option.getOrElse(Arr.head(word.text.split(" ")), () => word.text) + " ", onFalse: () => "] " + word.text })
       return [
         {
           seed,
@@ -283,6 +290,38 @@ describe("L3 nothing lost that is the owner's", () => {
     expect(said).toEqual(wanted)
     // The control: the generated turns do pass the bound, so the law above dropped some.
     expect(SEEDS.some((seed) => expectedOf("ses_ckpt_" + seed, generatedLog(seed, LONG).log.turns()).dropped.length > 0)).toBe(true)
+  })
+
+  test("his answers since the checkpoint before are carried word for word, each citing its turn, in one sequence with his turns by time and in the same bound, the oldest dropped first and counted; none from before the checkpoint before", () => {
+    const log = makeLog("ses_ckpt_answers")
+    log.user("before the cut")
+    log.letter((head) => questionAnswer(head, "q-old", "CKPT_OLD_ANSWER"))
+    log.compaction("## Objective\n- the checkpoint before")
+    const first = log.user("first turn since")
+    const asked = log.letter((head) => questionAnswer(head, "q-a", "yes, ship it\n## not a heading"))
+    const second = log.user("second turn since")
+    const item = log.letter((head) => queueAnswer(head, "item-b", " Rotate\n it "))
+    const text = viewOf(inputOf(log.session, log.turns()))
+    const cite = (turn: string) => "- [" + log.session + "/" + turn + "] "
+    expect(linesUnder(text, SECTIONS.turns).join("\n")).toBe(
+      [
+        cite(first) + "first turn since",
+        cite(asked) + quote(answerWords("question:q-a", "yes, ship it\n## not a heading")),
+        cite(second) + "second turn since",
+        cite(item) + quote(answerWords("queue:item-b", " Rotate\n it ")),
+      ].join("\n"),
+    )
+    expect(text).not.toContain("CKPT_OLD_ANSWER")
+
+    // Past the bound the oldest of his words go first, an answer as a turn: counted in one line citing the newest gone.
+    const long = makeLog("ses_ckpt_answers_bound")
+    const old = long.letter((head) => questionAnswer(head, "q-long", "a ".repeat(1_500)))
+    const kept = long.user("b ".repeat(2_800))
+    const newest = long.letter((head) => queueAnswer(head, "item-c", "c ".repeat(100)))
+    const lines = linesUnder(viewOf(inputOf(long.session, long.turns())), SECTIONS.turns)
+    expect(lines.map((line) => citedIn(line, long.session))).toEqual([[old], [kept], [newest]])
+    expect(lines[0]).toStartWith(droppedLine(1))
+    expect(lines[0]).toContain("sessions_read")
   })
 
   test("each checkpoint names the one before it, so every turn of his is carried or counted by one checkpoint of the chain", () => {
@@ -322,6 +361,7 @@ describe("L5 never fails: the view's half", () => {
       const stored = generatedStored(seed)
       const whole = viewOf(inputOf(log.session, log.turns(), stored))
       const text = viewOf({ ...inputOf(log.session, log.turns(), stored), records: Result.fail(why) })
+      const turnsAlone = viewOf({ ...inputOf(log.session, log.turns(), stored), records: Result.succeed([]) })
       const lines = text.split("\n")
       return [
         {
@@ -330,7 +370,8 @@ describe("L5 never fails: the view's half", () => {
           first: OPENING.map((part) => Option.getOrElse(Arr.get(lines, 0), () => "").includes(part)),
           chain: Option.getOrElse(Arr.get(lines, 1), () => ""),
           unread: LOG_SECTIONS.map((heading) => linesUnder(text, heading).map((line) => line.startsWith(UNREAD) && line.includes(why) && line.includes("sessions_read"))),
-          his: linesUnder(text, SECTIONS.turns),
+          his: linesUnder(text, SECTIONS.turns).filter((line) => !line.startsWith(UNREAD)),
+          answers: linesUnder(text, SECTIONS.turns).filter((line) => line.startsWith(UNREAD)).map((line) => line.includes(why) && line.includes("sessions_read")),
           stored: stored.map((section) => storedBlock(text, section.name)),
         },
         {
@@ -339,7 +380,9 @@ describe("L5 never fails: the view's half", () => {
           first: [true, true],
           chain: Option.getOrElse(Arr.get(whole.split("\n"), 1), () => ""),
           unread: LOG_SECTIONS.map(() => [true]),
-          his: linesUnder(whole, SECTIONS.turns),
+          // His turns byte-equal as the log of his turns alone gives them, and exactly one UNREAD line for his answers.
+          his: linesUnder(turnsAlone, SECTIONS.turns).filter((line) => line !== NONE),
+          answers: [true],
           stored: stored.map((section) => storedBlock(whole, section.name)),
         },
       ]
@@ -416,14 +459,48 @@ describe("L6 size", () => {
 })
 
 describe("open questions (the orchestrator rules on each in the implementor's brief)", () => {
-  test.todo("are the owner's answers since the checkpoint before (question.answer and queue.answer records) carried word for word like his turns, or only reachable by the cursor?")
   test.todo("is a hand-back older than the checkpoint before, which no later record of its unit followed, still listed (the ledger's unrouted hand-backs have no record in the log)?")
   test.todo("are jobs still running carried (the log has job.end only, no record of a start), or does 'what runs: list them' stay in Never carried?")
-  test.todo("when the newest of his turns alone passes BOUNDS.turns it is counted, not cut: or is its head carried?")
-  test.todo("when the ids and citations of the open rows alone pass BOUNDS.log (hundreds of open rows), which rows go, and with what count line?")
+  test("ruling 4: the newest of his turns alone past BOUNDS.turns: its head carried to the bound, then how many characters are cut and where to read it whole; the older counted", () => {
+    const log = makeLog("ses_ckpt_r4")
+    const older = log.user("older words")
+    const long = "start " + "x".repeat(BOUNDS.turns + 994)
+    const newest = log.user(long)
+    const lines = linesUnder(viewOf(inputOf(log.session, log.turns())), SECTIONS.turns)
+    expect(lines.map((line) => citedIn(line, log.session))).toEqual([[older], [newest], [newest]])
+    expect(lines[0]).toStartWith(droppedLine(1))
+    expect(lines[1]).toBe("- [ses_ckpt_r4/" + newest + "] " + long.slice(0, BOUNDS.turns))
+    expect(lines[2]).toStartWith("- " + (long.length - BOUNDS.turns) + " more characters")
+    expect(lines[2]).toContain("sessions_read")
+  })
+  test("ruling 5: open rows past BOUNDS.log: within a section the oldest-opened go first, with one count line (not read as a row) saying how many and how to list them", () => {
+    const log = makeLog("ses_ckpt_r5")
+    const ids = Arr.makeBy(320, (at) => "item-" + String(at).padStart(3, "0"))
+    ids.forEach((_, at) => log.call((head) => queueSet(head, at + 1, ids.slice(0, at + 1).map((id) => ({ id, title: "build " + id, state: "running" })))))
+    const text = viewOf(inputOf(log.session, log.turns()))
+    const rows = saidUnder(text, SECTIONS.queue, log.session).map((said) => said.row)
+    const counted = linesUnder(text, SECTIONS.queue).filter((line) => /^\+ \d+ more open, the oldest-opened, are not carried here; list them: the queue$/.test(line))
+    expect(logPart(text).length).toBeLessThanOrEqual(BOUNDS.log)
+    expect(rows.length).toBeLessThan(ids.length)
+    // The newest-opened rows stay, the oldest go, and the count line says how many went.
+    expect(rows.toSorted()).toEqual(ids.slice(ids.length - rows.length).map((id) => "queue:" + id))
+    expect(counted).toEqual([expect.stringMatching(new RegExp("^\\+ " + (ids.length - rows.length) + " more open"))])
+  })
   test.todo("do the commitments move from the store to the fold that exists (commitment.events, foldStores.commitments), read over every session of the project, and lose the label?")
   test.todo("does a line cite the turn of the newest record naming its row, or the one that opened it (the laws take either)?")
-  test.todo("a turn of his that itself holds a line reading as a heading or a row: is it quoted so the text still parses?")
+  test("ruling 8: a turn of his holding lines that read as a heading, a row or a quote is quoted so the text parses; unquoting gives his words byte for byte", () => {
+    const log = makeLog("ses_ckpt_r8")
+    const words = "keep these:\n## Owed: questions open to the owner\n- queue:fake [ses_ckpt_r8/msg_000009] not a row\n> a quote of mine\n\nplain - end"
+    const turn = log.user(words)
+    const text = viewOf(inputOf(log.session, log.turns()))
+    const prefix = "- [ses_ckpt_r8/" + turn + "] "
+    const block = text.slice(text.indexOf(prefix) + prefix.length, text.indexOf("\n" + SECTIONS.never))
+    expect(headingsOf(text)).toEqual([...LOG_SECTIONS, SECTIONS.turns, SECTIONS.never])
+    expect(LOG_SECTIONS.map((heading) => linesUnder(text, heading))).toEqual(LOG_SECTIONS.map(() => [NONE]))
+    expect(block).toBe(quote(words))
+    expect(unquote(block)).toBe(words)
+    expect(Option.isSome(Arr.findFirst(block.split("\n"), (line) => line.startsWith("> ## ")))).toBe(true)
+  })
   test.todo("alarms, wakes, monitors and automation rows have no record kind in the log (record.ts holds job.end only): do they get a kind and a fold in this unit, stand as a section read from the wake store and labelled, or stay out as today?")
   test.todo("are the bounds right: 12,000 characters without the stored sections, 6,000 of them his turns, 2,000 for each stored section (about 20,000 with four stored sections full)?")
 })

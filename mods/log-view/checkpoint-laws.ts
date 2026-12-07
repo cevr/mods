@@ -14,7 +14,7 @@
 // label of a section read from a store, the bounds), generated logs, and what a log holds open, taken from the folds
 // that exist (foldLogRecords: questions, queue, subagents; foldStores: unit rows).
 import { Array as Arr, Boolean as Bool, Option, Order, Predicate, Result, Schema } from "effect"
-import { BOUNDS, SECTIONS } from "./checkpoint-grammar.ts"
+import { answerWords, BOUNDS, SECTIONS } from "./checkpoint-grammar.ts"
 import * as Fold from "./fold.ts"
 import { foldLogRecords, foldStores } from "./fold.ts"
 import { decodeValidLogRecord } from "./lv2-laws.ts"
@@ -100,14 +100,27 @@ export interface Held {
   readonly cites: ReadonlyArray<string>
 }
 
+/**
+ * One of his words since the checkpoint before, as its line in his-turns carries it after the citation: a turn of his
+ * (its text), or his answer a question.answer or queue.answer record holds (answerWords), citing the turn it came in.
+ */
+export interface Word {
+  readonly id: string
+  readonly kind: "turn" | "answer"
+  readonly text: string
+}
+
 /** What the checkpoint of a log must say, section by section. */
 export interface Expected {
   /** The turn of the checkpoint before the cut; none when the log holds no compaction. */
   readonly previous: Option.Option<string>
   readonly sections: Readonly<Record<string, ReadonlyArray<Held>>>
-  /** His turns since the checkpoint before: those carried (the newest that fit BOUNDS.turns together), and those not. */
-  readonly kept: ReadonlyArray<LogTurn>
-  readonly dropped: ReadonlyArray<LogTurn>
+  /**
+   * His words since the checkpoint before (his turns and his answers, one sequence, oldest first): those carried (the
+   * newest that fit BOUNDS.turns together), and those not.
+   */
+  readonly kept: ReadonlyArray<Word>
+  readonly dropped: ReadonlyArray<Word>
 }
 
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Json))
@@ -121,8 +134,20 @@ const naming = (turns: ReadonlyArray<LogTurn>, needles: ReadonlyArray<string>): 
 
 const byRow = Order.mapInput(Order.String, (held: Held) => held.row)
 
-/** The newest turns of his that fit the bound together, and the older ones that do not. */
-const fitting = (turns: ReadonlyArray<LogTurn>, bound: number) => {
+/** His words in a turn: the turn itself when it is his, else each answer its records hold. */
+const wordsIn = (turn: LogTurn): ReadonlyArray<Word> => {
+  if (turn.type === "user") return [{ id: turn.id, kind: "turn", text: turn.text }]
+  return turn.records.flatMap((raw) =>
+    Option.toArray(decodeValidLogRecord(raw)).flatMap((record): ReadonlyArray<Word> => {
+      if (record.t === "question.answer") return Object.entries(record.answers).map(([id, words]) => ({ id: turn.id, kind: "answer", text: answerWords("question:" + id, words) }))
+      if (record.t === "queue.answer") return [{ id: turn.id, kind: "answer", text: answerWords("queue:" + record.id, record.answer) }]
+      return []
+    }),
+  )
+}
+
+/** The newest of his words that fit the bound together, and the older ones that do not. */
+const fitting = (turns: ReadonlyArray<Word>, bound: number) => {
   const state = { used: 0, kept: 0 }
   for (const turn of [...turns].reverse()) {
     if (state.used + turn.text.length > bound) break
@@ -170,7 +195,7 @@ export const expectedOf = (session: string, turns: ReadonlyArray<LogTurn>): Expe
   return {
     previous: Option.map(Arr.get(turns, cut), (turn) => turn.id),
     sections: Object.fromEntries(Object.entries(sections).map(([heading, held]) => [heading, Arr.sort(held, byRow)])),
-    ...fitting(since.filter((turn) => turn.type === "user"), BOUNDS.turns),
+    ...fitting(since.flatMap(wordsIn), BOUNDS.turns),
   }
 }
 
@@ -231,6 +256,7 @@ export interface Item {
 export const queueSet = (head: Head, rev: number, items: ReadonlyArray<Item>): Schema.Json => ({ ...head, t: "queue.set", rev, items: items.map((item) => ({ ...item })) })
 export const questionAsk = (head: Head, id: string, question: string): Schema.Json => ({ ...head, t: "question.ask", asked: [{ id, question, assume: "go on as planned", askedAt: head.at }] })
 export const questionAnswer = (head: Head, id: string, answer: string): Schema.Json => ({ ...head, t: "question.answer", answers: { [id]: answer }, via: "letter" })
+export const queueAnswer = (head: Head, id: string, answer: string): Schema.Json => ({ ...head, t: "queue.answer", id, answer })
 export const questionWithdraw = (head: Head, id: string): Schema.Json => ({ ...head, t: "question.withdraw", ids: [id] })
 export const questionDismiss = (head: Head, id: string): Schema.Json => ({ ...head, t: "question.dismiss", ids: [id], dismissed: true, via: "tui" })
 export const subagentStart = (head: Head, childID: string): Schema.Json => ({ ...head, t: "subagent.start", childID, agent: "explorer", description: "look at " + childID })
