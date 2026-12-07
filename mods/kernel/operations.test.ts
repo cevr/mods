@@ -2,7 +2,7 @@
 // makes, what it publishes while the call runs, and its bounds.
 import { describe, expect, test } from "bun:test"
 import { Effect, Option } from "effect"
-import { CONCURRENCY_KEY, concurrencyOf, journal, MAX_INPUT_CHARS, MAX_OPERATIONS, OPERATIONS_KEY, type Operation } from "./operations.ts"
+import { CONCURRENCY_KEY, concurrencyOf, journal, MAX_INPUT_CHARS, MAX_OPERATIONS, OPERATIONS_KEY, RECORDS_KEY, type Operation } from "./operations.ts"
 
 const recording = () => {
   const published: Array<ReadonlyArray<Operation>> = []
@@ -24,13 +24,19 @@ describe("a kernel call's journal", () => {
       [{ tool: "shell", status: "completed", input: { command: "git status", timeout: 5 }, output: "clean", metadata: { exit: 0 } }],
     ])
     expect(record.metadata()).toEqual({ [OPERATIONS_KEY]: published[1] })
-    yield* record.around("subagent", { agent: "worker" }, Effect.succeed({ content: "latched", metadata: { sessionID: "ses_l", status: "latched", latch: { id: "w1" } } }))
+    expect(record.metadata()[RECORDS_KEY]).toBeUndefined()
+    yield* record.around("subagent", { agent: "worker", description: "run unit tests" }, Effect.succeed({ content: "latched", metadata: { sessionID: "ses_l", status: "latched", latch: { id: "w1" } } }))
     yield* record.around("subagent", { agent: "worker" }, Effect.succeed({ content: "started", metadata: { sessionID: "ses_r", status: "running" } }))
     yield* record.around("subagent", { agent: "worker" }, Effect.succeed({ content: "checking", metadata: { sessionID: "ses_c", status: "checking" } }))
     expect((record.metadata()[OPERATIONS_KEY] as ReadonlyArray<Operation>).slice(1).map((operation) => operation.metadata)).toEqual([
       { sessionID: "ses_l", status: "latched" },
       { sessionID: "ses_r", status: "running" },
       { sessionID: "ses_c", status: "checking" },
+    ])
+    expect(record.metadata()[RECORDS_KEY]).toEqual([
+      { v: 1, t: "subagent.start", childID: "ses_l", agent: "worker", description: "run unit tests", status: "latched" },
+      { v: 1, t: "subagent.start", childID: "ses_r", agent: "worker", status: "running" },
+      { v: 1, t: "subagent.start", childID: "ses_c", agent: "worker", status: "checking" },
     ])
     // A land keeps the workspaces it pushed: the dock reads a unit landed from them (mods/prime/units.ts).
     const landed = { action: "land", source: "/w/mods", path: "/w/.work/mods/x", pushed: "abc", landed: [{ path: "/w/.work/mods/x", head: "abc" }] }
@@ -122,17 +128,46 @@ describe("a kernel call's journal", () => {
     expect(wrong).toEqual([])
   })
 
-  test("long inputs are cut and calls past the cap are counted, not kept", async () => {
-    const { record } = recording()
-    for (let index = 0; index < MAX_OPERATIONS + 3; index++)
-      await Effect.runPromise(record.around("shell", { command: "x".repeat(MAX_INPUT_CHARS * 2) }, Effect.succeed({})))
-    const metadata = record.metadata()
-    const operations = metadata[OPERATIONS_KEY] as ReadonlyArray<Operation>
-    expect(operations).toHaveLength(MAX_OPERATIONS)
-    expect(metadata.dropped).toBe(3)
-    expect(String(operations[0]!.input.command)).toHaveLength(MAX_INPUT_CHARS + 1)
-    // Every call has its span, the dropped ones too; one after another, none overlaps.
-    expect(record.spans().every((span) => Option.isSome(span.end))).toBe(true)
-    expect(metadata[CONCURRENCY_KEY]).toEqual({ calls: MAX_OPERATIONS + 3, maxInFlight: 1 })
+  test("long inputs are cut and calls past the cap are counted, not kept, while metadata.records stays uncapped and untruncated", async () => {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const { record } = recording()
+        for (let index = 0; index < MAX_OPERATIONS + 3; index++)
+          yield* record.around("shell", { command: "x".repeat(MAX_INPUT_CHARS * 2) }, Effect.succeed({}))
+        const metadata = record.metadata()
+        const operations = metadata[OPERATIONS_KEY] as ReadonlyArray<Operation>
+        expect(operations).toHaveLength(MAX_OPERATIONS)
+        expect(metadata.dropped).toBe(3)
+        expect(metadata[RECORDS_KEY]).toBeUndefined()
+        expect(String(operations[0]!.input.command)).toHaveLength(MAX_INPUT_CHARS + 1)
+        // Every call has its span, the dropped ones too; one after another, none overlaps.
+        expect(record.spans().every((span) => Option.isSome(span.end))).toBe(true)
+        expect(metadata[CONCURRENCY_KEY]).toEqual({ calls: MAX_OPERATIONS + 3, maxInFlight: 1 })
+
+        // Uncapped metadata.records pass-through (plan §7.2): records past MAX_OPERATIONS and >10k payloads survive intact.
+        const withRecords = recording().record
+        const bigText = "R".repeat(12_000)
+        for (let index = 0; index < MAX_OPERATIONS + 5; index += 1) {
+          yield* withRecords.around(
+            "orchestrate",
+            { action: "lane", index },
+            Effect.succeed({ content: "ok", metadata: { record: { v: 1, index, payload: bigText } } }),
+          )
+        }
+        yield* withRecords.around(
+          "commitments",
+          { action: "add" },
+          Effect.succeed({ content: "ok", metadata: { records: [{ v: 1, batch: "a" }, { v: 1, batch: "b" }] } }),
+        )
+        const recMeta = withRecords.metadata()
+        expect(recMeta[OPERATIONS_KEY]).toHaveLength(MAX_OPERATIONS)
+        expect(recMeta.dropped).toBe(6)
+        const keptRecords = Option.getOrElse(Option.fromUndefinedOr(recMeta[RECORDS_KEY]), () => [])
+        expect(keptRecords).toHaveLength(MAX_OPERATIONS + 7)
+        expect(keptRecords[MAX_OPERATIONS + 4]).toEqual({ v: 1, index: MAX_OPERATIONS + 4, payload: bigText })
+        expect(keptRecords[MAX_OPERATIONS + 5]).toEqual({ v: 1, batch: "a" })
+        expect(keptRecords[MAX_OPERATIONS + 6]).toEqual({ v: 1, batch: "b" })
+      }),
+    )
   })
 })

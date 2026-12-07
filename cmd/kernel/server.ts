@@ -65,6 +65,7 @@ import { KernelSessionId } from "@dotfiles/opencode-kernel/session"
 import * as OpenCodeSessions from "@dotfiles/opencode-kernel/opencode/sessions"
 import * as OpenCodeSnapshots from "@dotfiles/opencode-kernel/opencode/snapshots"
 import * as OpenCodeChildLifecycle from "@dotfiles/opencode-kernel/opencode/child-lifecycle"
+import * as OpenCodeShared from "@dotfiles/opencode-kernel/opencode/shared"
 import * as OpenCodeSubagents from "@dotfiles/opencode-kernel/opencode/subagents"
 import * as OpenCodeToolbox from "@dotfiles/opencode-kernel/opencode/toolbox"
 import * as ShellOutput from "@dotfiles/opencode-kernel/opencode/shell-output"
@@ -180,6 +181,8 @@ export const make = (
       yield* ctx.tool.transform((editor) => {
         // The session's own subagents, listed, read and stopped: a cell's subagent handle calls it.
         editor.add(OpenCodeSubagents.tool(ctx, lifecycle))
+        // Cross-session, run-scoped CAS store for cells (mods/kernel/opencode/shared.ts).
+        editor.add(OpenCodeShared.tool(ctx))
         editor.add({
           name: "kernel",
           description: description(options),
