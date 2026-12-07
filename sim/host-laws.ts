@@ -2072,6 +2072,15 @@ export const LAWS: ReadonlyArray<Law> = [
         yield* ensure((yield* mine).every((each) => each.id !== row.id), "the row is listed after delete")
         const again = yield* ctx.experimental.automation.delete({ automationID: row.id }).pipe(Effect.match({ onFailure: () => "refused", onSuccess: () => "deleted" }))
         yield* ensure(again === "refused", "a second delete of the row was taken")
+
+        // A program that only logs returns nothing: the run finishes, and the row keeps its logs.
+        const quiet = yield* ctx.experimental.automation.create({ sessionID: session.id, name: "law quiet", trigger: { type: "at", at: "in 2 seconds" }, action: code(`console.log("law: quiet")`) })
+        const settled = mine.pipe(Effect.map((rows) => rows.filter((each) => each.id === quiet.id && each.status === "done")))
+        yield* waitFor(Effect.map(settled, (rows) => rows.length === 1), "the quiet row is not done after its time")
+        const quieted = (yield* settled)[0]
+        yield* ensure(quieted?.runCount === 1 && quieted.lastOutcome !== "failed", `a program that returns nothing ran as ${quieted?.lastOutcome}, ${quieted?.runCount} runs: ${quieted?.lastOutput}`)
+        yield* ensure(Option.getOrElse(Option.fromNullishOr(quieted?.lastOutput), () => "").includes("law: quiet"), "the quiet row does not keep its logs")
+        yield* ctx.experimental.automation.delete({ automationID: quiet.id }).pipe(Effect.orDie)
       }),
   },
 ]

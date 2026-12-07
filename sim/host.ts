@@ -2430,7 +2430,8 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
       const output = Option.liftPredicate(logs.join("\n"), () => logs.length > 0)
       if (Result.isFailure(ran)) return ProgramOutcome.Failed({ error: ran.failure, output })
       if (Option.isNone(ran.success)) return ProgramOutcome.Failed({ error: `Timed out after ${AUTOMATION.codeTimeout}ms`, output })
-      const decoded = Automation.decodeCodeResult(ran.success.value)
+      // A program that returns nothing answers null, as the pin's Code Mode sends it (packages/core/src/codemode/tool.ts).
+      const decoded = Automation.decodeCodeResult(Option.getOrNull(Option.fromUndefinedOr(ran.success.value)))
       if (Result.isFailure(decoded)) return ProgramOutcome.Failed({ error: `An automation must return nothing or { state?, done?, send? }: ${String(decoded.failure)}`, output })
       return ProgramOutcome.Ran({ result: Option.getOrElse(Option.fromNullishOr(decoded.success), (): typeof Automation.CodeResult.Type => ({})), output })
     })
