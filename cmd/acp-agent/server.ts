@@ -14,6 +14,7 @@ import * as OpenCodeCells from "@dotfiles/opencode-acp-agent/opencode/cells"
 import * as OpenCodeGroups from "@dotfiles/opencode-acp-agent/opencode/groups"
 import { processes } from "@dotfiles/opencode-wake/process/handle-processes"
 import { SELF } from "@dotfiles/opencode-wake/process/supervise"
+import * as OpenCodeLaw from "@dotfiles/opencode-acp-agent/opencode/law"
 import * as OpenCodePool from "@dotfiles/opencode-acp-agent/opencode/pool"
 import * as OpenCodeSessions from "@dotfiles/opencode-acp-agent/opencode/sessions"
 import * as OpenCodeUsageLog from "@dotfiles/opencode-acp-agent/opencode/usage-log"
@@ -22,7 +23,7 @@ import * as ProcessSpool from "@dotfiles/opencode-acp-agent/process/spool"
 import type { ToolCall, ToolHandle } from "@dotfiles/opencode-acp-agent/transcript"
 import { type StepModel, type StepUsage, stepUsageOf } from "@dotfiles/opencode-acp-agent/step"
 import { ACP_AGENT, Release } from "@dotfiles/opencode-acp-agent/rpc"
-import { type AgyCli, type Agents, type Cells, type EvenPace, Groups, type LoginHomes, type PoolQuota, type Sessions, Sessions as SessionsService, Spool, type UsageLog, type UsageShare } from "@dotfiles/opencode-acp-agent/service"
+import { type AgyCli, type Agents, type Cells, type EvenPace, Groups, type LoginHomes, type PoolLaw, type PoolQuota, type Sessions, Sessions as SessionsService, Spool, type UsageLog, type UsageShare } from "@dotfiles/opencode-acp-agent/service"
 import * as FilesystemLogins from "@dotfiles/opencode-acp-agent/filesystem/logins"
 import * as ProcessCli from "@dotfiles/opencode-acp-agent/process/cli"
 import * as FilesystemUsageShare from "@dotfiles/opencode-acp-agent/filesystem/usage-share"
@@ -43,7 +44,7 @@ export const Options = Schema.Struct({
 })
 export type Options = typeof Options.Type
 
-export type Externals = Agents | Cells | Sessions | PoolQuota | UsageLog | Spool | Groups | LoginHomes | AgyCli | EvenPace | UsageShare
+export type Externals = Agents | Cells | Sessions | PoolQuota | UsageLog | Spool | Groups | LoginHomes | AgyCli | EvenPace | PoolLaw | UsageShare
 
 /** agy's command line: the option's, else `agy` from PATH. */
 const argvOf = (options: Options): ReadonlyArray<string> => Option.getOrElse(Option.fromUndefinedOr(options.agy), () => ["agy"])
@@ -105,6 +106,7 @@ export const live = (ctx: Plugin.Context, options: Options, paths: Paths): Layer
     OpenCodeSessions.layer(ctx),
     OpenCodePool.layer(ctx),
     OpenCodePool.paceLayer,
+    OpenCodeLaw.lawLayer,
     OpenCodeUsageLog.layer(ctx),
     ProcessSpool.layer(paths.spool),
     FilesystemLogins.layer(paths.logins),

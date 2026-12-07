@@ -5,12 +5,13 @@
 // back unread (the recovery read, the first measure, a claim's settle).
 // Nothing here reaches a provider.
 import { describe, expect } from "bun:test"
-import { Clock, Context, Effect, Layer, Option, Result, type Schema, type Scope } from "effect"
+import { Clock, Context, Effect, Layer, Match, Option, Result, type Schema, type Scope } from "effect"
 import { it } from "effect-bun-test"
 import { TestClock } from "effect/testing"
-import { PoolId } from "../account-pool.ts"
+import { heldMessage, PoolId } from "../account-pool.ts"
 import { CACHE_LIFE_MS } from "../accounts.ts"
 import * as Model from "../model.ts"
+import { requestHeldMessage } from "../pace.ts"
 import { type QuotaReading, unread, type UsageRead } from "../quota.ts"
 import { CARRY_ACCOUNT, type CarryProbe, type Said, signInCarryLaws } from "../provider/laws.ts"
 import * as FleetTest from "./fleet.ts"
@@ -141,4 +142,27 @@ describe("a usage read that comes back unread because the login is signed out is
       yield* pool.reviewResets
       expect([claimed.done, made.integration.marks]).toEqual([true, [{ pool: OPENAI, credentialID: "codex-a", needed: true }]])
     }))
+})
+
+describe("a dead sign-in's held letter names how to renew it, never a login", () => {
+  // Every placed provider shares these letters (the pool's core names no provider): one placed by its own data
+  // (anthropic) and one only paced and placed by the pool (opencode-go), every login held for a sign-in.
+  const GO = PoolId.make("opencode-go")
+  const LOGINS = ["cred-a-7f3e", "cred-b-91c0"]
+  const cases = [
+    { name: "anthropic", pool: ANTHROPIC, config: { providers: { anthropic: ANTHROPIC }, cacheLifeMs: CACHE_LIFE_MS } },
+    { name: "opencode-go", pool: GO, config: { providers: {}, paced: { "opencode-go": GO }, placedPaced: { "opencode-go": GO }, cacheLifeMs: CACHE_LIFE_MS } },
+  ] as const
+  for (const each of cases)
+    it.scoped(`${each.name}: the letter of a start held for a sign-in names no credential id`, () =>
+      Effect.gen(function* () {
+        const stored = new Map<string, Schema.Json>(LOGINS.map((id) => [`${each.pool}/hold/${id}`, { kind: "signin", at: 0, until: 0 }]))
+        const made = world(each.config, new Map([[each.pool, LOGINS]]), () => Clock.currentTimeMillis.pipe(Effect.map((at) => Result.succeed(readingAt(at, true)))), { stored })
+        const pool = yield* made.pool
+        yield* TestClock.adjust(1)
+        const held = yield* Effect.flip(pool.place({ providerID: each.name, sessionID: "ses_dead", kind: "primary", model: "law-model" }))
+        const letter = Match.valueTags(held, { AccountsHeld: heldMessage, RequestHeld: requestHeldMessage })
+        expect(letter).toContain("sign-in")
+        expect(LOGINS.filter((id) => letter.includes(id))).toEqual([])
+      }))
 })

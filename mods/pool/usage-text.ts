@@ -20,8 +20,8 @@ export const perHour = (share: number, of: string, digits = 2) => `${(share * 10
 
 export const tryAgainAt = (at: number) => `it may go again at ${formatNotificationTime(at)}`
 
-export const signInReason = (accounts: ReadonlyArray<string>): string =>
-  `every pool account needs a new sign-in (${accounts.join(", ")}). Sign in to them again`
+/** Every account of the pool needs a new sign-in: never which (a login's id or label is never in a letter). */
+export const SIGN_IN_REASON = "every pool account needs a new sign-in. Sign in to them again"
 
 /** A word by count: `one` for exactly 1, else `many`. */
 export const byCount = (count: number, one: string, many: string) =>
