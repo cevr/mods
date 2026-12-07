@@ -30,6 +30,7 @@ import * as MemoryRunLedger from "@dotfiles/opencode-status/memory/ledger-calls"
 import { SIM_OPUS } from "./models.fixture.ts"
 import { make as makeWork } from "../work/server.ts"
 import type { RecordLayer } from "./server.ts"
+import { orchestrateOn } from "./held-ledger.ts"
 
 /** The warm source the run's roots work in. */
 export const WORK = "/scratch/work"
@@ -48,7 +49,7 @@ export const RUN = REPOSITORY_RUN
 
 const ProbeCall = Schema.fromJsonString(Schema.Struct({ name: Schema.String, input: Schema.Record(Schema.String, Schema.Json) }))
 const decodeProbe = Schema.decodeUnknownOption(ProbeCall)
-const encodeProbe = Schema.encodeSync(ProbeCall)
+export const encodeProbe = Schema.encodeSync(ProbeCall)
 
 /** A call's input, as a probe sends it. */
 export type Input = { readonly [key: string]: Schema.Json }
@@ -209,7 +210,7 @@ export interface Answer {
 }
 
 /** A session's last tool answer after its message at `from`. */
-const answerAfter = (messages: ReadonlyArray<World.Message>, from: number): Answer =>
+export const answerAfter = (messages: ReadonlyArray<World.Message>, from: number): Answer =>
   Option.getOrElse(
     Arr.findFirst(messages.slice(from).toReversed(), (message) =>
       Option.liftPredicate(message, (found) => found.type === "tool").pipe(Option.map((found): Answer => ({ text: said(found), error: found.type === "tool" && found.error }))),
@@ -302,6 +303,8 @@ export interface BootOptions {
   readonly unitsAnswer?: boolean
   /** The commitment record's file (`options.record`): a scratch file a restart keeps; memory, one per start, by default. */
   readonly record?: string
+  /** The orchestrate plugin's ledger over the world's (held-ledger.ts `held`); the world's memory ledger by default. */
+  readonly ledger?: (memory: MemoryLedgerStore.Memory) => Layer.Layer<LedgerStore>
 }
 
 /** The work plugin's copies and the orchestrate plugin's, loaded in each of the world's locations (`orchestrate` off: the work plugin alone). */
@@ -367,7 +370,10 @@ export const boot = Effect.fn("OrchTools.boot")(function* (seed: number, orchest
       MemoryDebts.layer(memory.debts),
     ),
   )
-  const plugin = Plugins.orchestrate({
+  const plugin = Option.match(Option.fromUndefinedOr(options.ledger), {
+    onNone: () => Plugins.orchestrate,
+    onSome: (ledgerOf) => (doubles: Plugins.OrchestrateDoubles, record?: RecordLayer) => orchestrateOn(doubles, ledgerOf(ledger), record),
+  })({
     fleet,
     ledger,
     docs,
