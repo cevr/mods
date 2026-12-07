@@ -8,7 +8,7 @@
  * - Roles: the implementor, verifier and worker agents, from
  *   agents.json (the orchestrate skill's prompts, written by `bun run agents`).
  * - Orchestrator: the default and only primary agent, build's fields under its
- *   own name, with agents.json's section (the skill's no-block rule) after
+ *   own name, with agents.json's section (the root's rules, orchestrator.md) after
  *   build's prompt. Build and plan stay defined but hidden; a root session on
  *   either runs its next input as the orchestrator (the wake hook switches it,
  *   keeping its model), and plan's mode texts leave every request (primary.ts).

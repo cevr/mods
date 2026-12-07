@@ -77,7 +77,7 @@ const compactor = Plugin.define({
 })
 
 /** The note the orchestrate plugin put in a session, as the session's next request carried it. */
-const NOTE_HEAD = "Re-read ~/.claude/skills/orchestrate/SKILL.md"
+const NOTE_HEAD = "Re-read your plan"
 
 /** One world: the root starts alpha's implementor, hears its hand-back, compacts, and is prompted again; a chatting root and the implementor compact too. */
 const boot = (seed: number, fails: boolean, crowd = 0) =>
@@ -129,6 +129,9 @@ seeded("run tables that fail still tell the compacted root, with the error and t
     expect(note).toContain(`orchestrate: the run tables could not be read: the ledger does not answer: ${BROKEN}.`)
     expect(note).toContain("The units you started steps of: alpha.")
     expect(note).toContain("Your ledger, as it stood at the compaction:")
+    // The note names the plan and the status, never a skill: the root's rules are its agent's own.
+    expect(note).toContain("Re-read your plan (plan.md in the run dir) and run `orchestrate({ action: \"status\" })` before any other action.")
+    expect(note).not.toMatch(/\bskill\b|SKILL\.md/i)
     // A subagent, and a root that started no step, are told nothing.
     expect(chat).toEqual([])
     expect(child).toEqual([])

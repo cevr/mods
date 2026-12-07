@@ -12,7 +12,8 @@
 // the same colour, save the hints' own place; the underline is the one change,
 // on exactly the label's or the name's cells. It plays three workers (no line
 // under the rows), then five more (a `+2 more` line), then a phone's width,
-// where the dock is its tab line alone (rows.ts, `compact`).
+// where the dock is its tab line alone (rows.ts, `compact`) until the caret is on
+// a tab, which shows its rows (dock.ts `opened`); from there to a row it holds still.
 import { Effect, Option } from "effect"
 import * as App from "../../sim-tui/app.ts"
 import { MODEL_REF, type Model, stall, subagent, text } from "../../sim-tui/server.ts"
@@ -126,7 +127,7 @@ const has = (shown: string) => (frame: ReadonlyArray<string>) => frame.join("\n"
 const holds = (frame: ReadonlyArray<string>) => /Down rows|Enter open/.test(frame.join("\n"))
 
 type Shot = ReadonlyArray<ReadonlyArray<Cell>>
-const NAMES = ["few", "few-tabs", "few-row", "many", "many-tabs", "many-row", "narrow", "narrow-tabs"] as const
+const NAMES = ["few", "few-tabs", "few-row", "many", "many-tabs", "many-row", "narrow", "narrow-tabs", "narrow-row"] as const
 type Name = (typeof NAMES)[number]
 
 const play = (seed: number) =>
@@ -164,10 +165,10 @@ const play = (seed: number) =>
       yield* tui.type(DRAFT)
       yield* tui.until("drafted again", has(DRAFT))
       yield* walk("many", "many-tabs", Option.some("many-row"))
-      // A phone's width: the dock is its tab line alone; Down to the tab line keeps it so (Down again opens the rows, as asked).
+      // A phone's width: the dock is its tab line alone; Down to the tab line shows the tab's rows, Down again goes into them.
       yield* tui.resize(NARROW, HEIGHT)
       yield* tui.until("narrow", (frame) => has("8 subagents")(frame) && !has(WORKERS[0]!.title)(frame))
-      yield* walk("narrow", "narrow-tabs", Option.none())
+      yield* walk("narrow", "narrow-tabs", Option.some("narrow-row"))
       yield* tui.resize(WIDE, HEIGHT)
       return (name: Name): Shot => Option.getOrElse(Option.fromUndefinedOr(shots.get(name)), () => [])
     }),
@@ -212,12 +213,15 @@ seeded("eight rows: the hints take the line under them, which still starts where
   }),
 )
 
-seeded("on a phone the collapsed dock holds still too: the hints at its tab line's end, cut before the tabs", ({ seed, expect }) =>
+seeded("on a phone the caret on the tab line shows the tab's rows, and from there to a row the dock holds still: the hints on the line under them", ({ seed, expect }) =>
   Effect.gen(function* () {
     const shots = yield* scenario(seed)
-    expect(moved(shots("narrow"), shots("narrow-tabs"))).toEqual([])
+    const lines = (name: Name) => shots(name).map((row) => textOf(row).trim())
+    expect(lines("narrow").some((line) => line.includes(WORKERS[0]!.title))).toBe(false)
+    expect(lines("narrow-tabs").some((line) => line.includes(WORKERS[7]!.title))).toBe(true)
+    expect(moved(shots("narrow-tabs"), shots("narrow-row"))).toEqual([])
     expect(marked(shots("narrow"), shots("narrow-tabs"))).toEqual(["8 subagents"])
-    expect(shots("narrow-tabs").map(textOf).find((line) => TAB_LINE.test(line))).toMatch(/◆ 8 subagents\s+Down/)
+    expect(lines("narrow-tabs").some((line) => /^\+2 more\s+Down rows/.test(line))).toBe(true)
   }),
 )
 

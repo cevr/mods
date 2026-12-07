@@ -844,8 +844,8 @@ export interface Mouse {
   readonly action: "move" | "down" | "up" | "scroll"
   readonly x: number
   readonly y: number
-  /** A wheel step's way: up by default. */
-  readonly direction?: "up" | "down"
+  /** A wheel step's way: up by default; left and right are a sideways step (a trackpad's or a phone's swipe). */
+  readonly direction?: "up" | "down" | "left" | "right"
 }
 
 /** A mouse event, as the terminal sends it (OpenTUI's mock mouse, no delay). */

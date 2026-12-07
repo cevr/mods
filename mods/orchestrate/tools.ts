@@ -1100,9 +1100,9 @@ export const resolveVerify = (
   return { units }
 }
 
-/** What a compacted root that runs units is told: its status, and to re-read the skill and its plan. */
+/** What a compacted root that runs units is told: its status, and to re-read its plan and run status. Its rules are its agent's own. */
 export const compactedNote = (status: string): string =>
-  [status, "Re-read ~/.claude/skills/orchestrate/SKILL.md and protocol.md, and your plan, before any other action."].join("\n\n")
+  [status, 'Re-read your plan (plan.md in the run dir) and run `orchestrate({ action: "status" })` before any other action.'].join("\n\n")
 
 /** The notice row the compaction note draws. */
 export const COMPACTED_DESCRIPTION = "orchestrate: your run, after the compaction"

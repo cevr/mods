@@ -18,7 +18,7 @@ import { isolationClashes, type Isolation } from "./isolation.ts"
 import { cachedPair, checkDisk, resume } from "./pair.ts"
 import { type Outcome, pick, type Scenario, ScenarioFailed, Scratch, unknownNames } from "./scenario.ts"
 import { scenarioFiles } from "./impact.ts"
-import { exec, placesOf, type Server, startServer } from "./server.ts"
+import { exec, placesOf, type Ports, type Server, startServer } from "./server.ts"
 
 /** How long one scenario may take. */
 const SCENARIO_LIMIT = Duration.minutes(4)
@@ -151,8 +151,14 @@ const runAll = Effect.fn("scenarios.runAll")(function* (input: RunInput, chosen:
   )
   // The pair is had once, by the first scenario that needs a server; a failure answers every later ask the same.
   const pair = yield* onceOf(Effect.exit(pairOf(input, scratch)))
-  const ports = yield* Ref.make<ReadonlySet<number>>(new Set())
+  // The ports the run's live starts hold (server.ts `hold`): a start plans its numbers here before anything binds
+  // them and lets them go when its scope ends, so a number a finished start held is free for the next start.
+  const ports: Ports = yield* Ref.make<ReadonlySet<number>>(new Set())
   const isolation = yield* Ref.make<ReadonlyArray<Isolation>>([])
+  // The run's turns: one each time a start plans its ports and one when its scenario ends. Two starts were live together
+  // exactly when their turns interleave, which is what the isolation proof asks of a port two starts used (isolation.ts).
+  const turns = yield* Ref.make(0)
+  const turn = Ref.updateAndGet(turns, (count) => count + 1)
   const one = (scenario: Scenario) =>
     Effect.gen(function* () {
       const dir = path.join(scratch, scenario.name)
@@ -169,9 +175,10 @@ const runAll = Effect.fn("scenarios.runAll")(function* (input: RunInput, chosen:
         const built = yield* Effect.flatten(pair)
         const started = yield* Clock.currentTimeMillis
         const skills = { owner: input.home, names: scenario.skills ?? [] }
+        const from = yield* turn
         const up = yield* startServer(built, placesOf(path, path.join(dir, "server"), logs), work, skills, ports, signal)
         yield* Ref.set(live, Option.some(up))
-        yield* Ref.update(isolation, (seen) => [...seen, { scenario: scenario.name, home: up.home, store: up.ledgerDir, ports: [up.ports.server, up.ports.model, up.ports.proxy] }])
+        yield* Ref.update(isolation, (seen) => [...seen, { scenario: scenario.name, home: up.home, store: up.ledgerDir, ports: [up.ports.server, up.ports.model, up.ports.proxy], from, to: from }])
         yield* Console.log(`server: ${scenario.name} up in ${seconds((yield* Clock.currentTimeMillis) - started)} (${up.entries} plugin entries, port ${up.ports.server})`)
         return up
       }).pipe(Scope.provide(scope), Effect.mapError(asFailed))
@@ -181,8 +188,9 @@ const runAll = Effect.fn("scenarios.runAll")(function* (input: RunInput, chosen:
         Effect.gen(function* () {
           const built = yield* Effect.flatten(pair)
           const n = yield* Ref.updateAndGet(seconds_, (count) => count + 1)
+          const from = yield* turn
           const up = yield* startServer(built, placesOf(path, path.join(dir, `another-${n}`), path.join(logs, `another-${n}`), store), work, { owner: input.home, names: scenario.skills ?? [] }, ports, signal)
-          yield* Ref.update(isolation, (seen) => [...seen, { scenario: scenario.name, home: up.home, store: up.ledgerDir, ports: [up.ports.server, up.ports.model, up.ports.proxy] }])
+          yield* Ref.update(isolation, (seen) => [...seen, { scenario: scenario.name, home: up.home, store: up.ledgerDir, ports: [up.ports.server, up.ports.model, up.ports.proxy], from, to: from }])
           return up
         }).pipe(Scope.provide(scope), Effect.mapError(asFailed))
       const started = yield* Clock.currentTimeMillis
@@ -196,6 +204,9 @@ const runAll = Effect.fn("scenarios.runAll")(function* (input: RunInput, chosen:
         onNone: () => ran,
         onSome: () => ({ pass: false, evidence: [...ran.evidence, `FAIL ${proxied.length} request(s) reached the refusing proxy: ${proxied.slice(0, 5).join(", ")}`] }),
       })
+      // This scenario's starts are over: its turn says when, for the isolation proof (isolation.ts).
+      const ended = yield* turn
+      yield* Ref.update(isolation, (seen) => seen.map((each) => Bool.match(each.scenario === scenario.name, { onTrue: () => ({ ...each, to: ended }), onFalse: () => each })))
       const tookMs = (yield* Clock.currentTimeMillis) - started
       const took = seconds(tookMs)
       yield* fs.writeFileString(path.join(evidence, `${scenario.name}.txt`), `${outcome.evidence.join("\n")}\n`)
@@ -263,7 +274,7 @@ const onceOf = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   )
 
 const IsolationRecord = Schema.fromJsonString(
-  Schema.Struct({ starts: Schema.Array(Schema.Struct({ scenario: Schema.String, home: Schema.String, store: Schema.String, ports: Schema.Array(Schema.Number) })), clashes: Schema.Array(Schema.String) }),
+  Schema.Struct({ starts: Schema.Array(Schema.Struct({ scenario: Schema.String, home: Schema.String, store: Schema.String, ports: Schema.Array(Schema.Number), from: Schema.optional(Schema.Number), to: Schema.optional(Schema.Number) })), clashes: Schema.Array(Schema.String) }),
 )
 
 const Durations = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Number))

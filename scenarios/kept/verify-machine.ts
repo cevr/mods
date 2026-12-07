@@ -24,7 +24,7 @@ import { cell, context, followed, keptOf, kernelCall, printed, prompt, quote, se
 import { age, DAY_MS, exists, linesOf, storeOf } from "./session-retention.ts"
 import { gitEnv, projectOrigin, REPO } from "./project-origin.ts"
 import { outcomeOf, type Scenario, ScenarioFailed, Scratch } from "../runner/scenario.ts"
-import { exec, type Knobs, MISSING_LEDGER_BINARY, type Server, SIM_OPUS } from "../runner/server.ts"
+import { exec, type Knobs, linkedIsSkill, MISSING_LEDGER_BINARY, type Server, SIM_OPUS } from "../runner/server.ts"
 import { firePass, gate, publishIndex, TRIGGERED } from "../runner/kit.ts"
 import type { ChildProcessSpawner } from "effect/process"
 
@@ -32,7 +32,7 @@ const COVERS = ["mods/orchestrate/", "cmd/orchestrate/", "mods/prime/units.ts", 
 const WIDTH = 140
 /** The messages a TUI opened now holds of a session: the newest page the host's client reads on open (its messagePageLimit). */
 const REOPENED_PAGE = 20
-/** The owner's orchestrate skill, linked into the scratch home before the server starts (`skills`): the roles' prompts name it. */
+/** The owner's orchestrate dir (protocol, scripts), linked into the scratch home before the server starts (`skills`): the roles' prompts name it. */
 const ORCHESTRATE_SKILL = "orchestrate"
 
 /** A session as the server lists it, narrowed to what the dock's family read takes (view.ts `SessionInfo`). */
@@ -89,11 +89,14 @@ const machineOf = () =>
     // The ledger's project `project` is registered on the scratch store for this origin, as the owner registers one: the
     // binary resolves the checkout (and every work lane of it) to it from its origin; the plugin never names it.
     const origin = yield* projectOrigin(server)
-    // The orchestrate skill is in the scratch home from before the server's start (`skills`), which scans it: it lists the skill from its start, so no agent's step is
-    // told of it only by a "New skills are available" notice, which the scripted model would take for its prompt.
+    // The orchestrate dir is in the scratch home from before the server's start (`skills`), which scans it. Where it is
+    // still a skill (a SKILL.md, as a dotfiles checkout from before the root's rules moved into its agent has), the
+    // server lists it before any agent starts, so no agent's step is told of it only by a "New skills are available"
+    // notice, which the scripted model would take for its prompt. Where it holds none, no skill appears, so no notice.
+    const isSkill = yield* linkedIsSkill(server.home, ORCHESTRATE_SKILL)
     const asked = yield* Clock.currentTimeMillis
-    const known = yield* until(server.get("/api/skill"), (text) => text.includes(`"${ORCHESTRATE_SKILL}"`), 60_000)
-    const listed = `the server listed the ${ORCHESTRATE_SKILL} skill after ${(yield* Clock.currentTimeMillis) - asked} ms`
+    const known = yield* until(server.get("/api/skill"), (text) => !isSkill || text.includes(`"${ORCHESTRATE_SKILL}"`), 60_000)
+    const listed = `the server listed its skills (${ORCHESTRATE_SKILL} ${Bool.match(isSkill, { onTrue: () => "among them", onFalse: () => "not a skill" })}) after ${(yield* Clock.currentTimeMillis) - asked} ms`
     if (!known.held) return yield* new ScenarioFailed({ step: "skill", reason: `the server never listed the ${ORCHESTRATE_SKILL} skill: ${known.value.slice(0, 400)}` })
     const root = yield* session(server)
     return { server, root, origin, dir: scratch.dir, evidence: scratch.evidence, git, marks: { n: 0 }, timings: [listed], gate: yield* gate } satisfies Machine

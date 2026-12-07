@@ -33,10 +33,10 @@ const commit = (path: string, subject: string) => {
 
 mkdirSync(skillDir, { recursive: true })
 gitInit(repo, ["-q"])
-const first = commit("skills/orchestrate/SKILL.md", "feat(orchestrate): first")
+const first = commit("skills/orchestrate/spec-template.md", "feat(orchestrate): first")
 const second = commit("skills/orchestrate/protocol.md", "feat(orchestrate): second")
 commit("README.md", "docs: outside the skill")
-const third = commit("skills/orchestrate/SKILL.md", "fix(orchestrate): third")
+const third = commit("skills/orchestrate/spec-template.md", "fix(orchestrate): third")
 symlinkSync(skillDir, link)
 
 const skill = (dir: string) => Skill.pipe(Effect.provide(GitSkill.layer(dir)), Effect.runSync)
