@@ -28,7 +28,7 @@ export interface Knobs {
    * for the plugins' schema (`old`: `ORCHESTRATE_OLD_BIN`, a schema 9 one).
    */
   readonly ledger?: "present" | "missing" | "old"
-  /** The orchestrate plugin's `checkpoint` option, how each agent's compaction makes its checkpoint: absent, the plugin's default (the model's summary). */
+  /** The orchestrate plugin's `checkpoint` option, how each agent's compaction makes its checkpoint: absent, the plugin's default (the orchestrator's the view of its log, every other agent's the model's summary). */
   readonly checkpoint?: Readonly<Record<string, "summary" | "derived">>
   /** The journal of the ledger's kept writes (`ledgerJournal`): absent, the plugins' default beside the scratch store. */
   readonly ledgerJournal?: string

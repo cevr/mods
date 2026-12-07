@@ -223,6 +223,27 @@ const readSession = Effect.fn("LogViewScan.readSession")(function* (reader: RawR
   return { gone: false, restarted: state.restarted, cursor: state.anchor, records, calls: state.calls, tagged: state.tagged } satisfies Read
 })
 
+/**
+ * A session's log whole, oldest first, a page of PAGE turns at a time: each record its turns' settled calls and the
+ * turns' own metadata carry, with the turn it came in (what a compaction's checkpoint is the view of).
+ */
+export const logOf = Effect.fn("LogViewScan.logOf")(function* (reader: RawReader, sessionID: string) {
+  const state = { anchor: Option.none<string>(), pages: 0, done: false }
+  const entries: Array<{ readonly turn: string; readonly record: Schema.Json }> = []
+  while (!state.done && state.pages < READ_PAGES) {
+    state.pages += 1
+    const input: RawReadInput = { sessionID, direction: "after", limit: PAGE, full: true, ...Option.match(state.anchor, { onNone: () => ({}), onSome: (messageID) => ({ messageID }) }) }
+    const answer = yield* Effect.mapError(reader.sessionReadRaw(input), () => "the raw read of the session failed")
+    const page = yield* Effect.fromOption(decodePage(answer)).pipe(Effect.mapError(() => "the raw read answered in a form the checkpoint does not read"))
+    for (const raw of page.messages) {
+      entries.push(...turnOf(raw).records.map((record) => ({ turn: raw.messageID, record })))
+      state.anchor = Option.some(raw.messageID)
+    }
+    state.done = Option.isNone(Option.fromUndefinedOr(page.newer)) || page.messages.length === 0
+  }
+  return entries
+})
+
 /** Every session the project's log holds, roots and subagents, a listing page at a time. */
 const listSessions = Effect.fn("LogViewScan.listSessions")(function* (reader: RawReader) {
   const found = new Map<string, Option.Option<string>>()

@@ -1,19 +1,22 @@
-// The derived checkpoint on the built pair (row M4 of the memory-compaction run): the scratch server's orchestrate plugin
-// with its `checkpoint` option naming the orchestrator `derived`. A root records the owner's directive (his turn) and
-// puts him a question, he says one more thing, and the owner's /compact runs:
+// The checkpoint from the log on the built pair (mods/log-view/SPEC.md, section "Checkpoint from the log"; first row M4
+// of the memory-compaction run): the scratch server's orchestrate plugin with its `checkpoint` option naming the
+// orchestrator `derived`. A root records the owner's directive (his turn) and puts him a question, he says one more
+// thing, and the owner's /compact runs:
 //
 // - no compaction request reaches the scripted model (it would answer one with its SUMMARY), and the boundary takes
 //   seconds, under 10;
-// - the checkpoint cites his directive's turn with its words, the ask owed him with when it was asked, and his later
-//   turn word for word; it carries no time but the ask's own;
+// - the checkpoint cites his directive's turn with its words (under the commitments' store label), the question owed him
+//   citing its turn with when it was asked, and his later turn word for word; it carries no time but the ask's own;
 // - sessions_read() with no arguments still reads the turn before it; memory adds no recall note (the checkpoint says it);
 // - the fork keeps its tail beside a hook's summary (core session/compaction.ts: `keepID` is set whatever `deliver`
 //   answers), so his last turn is still in the context after the boundary.
 //
-// Then with the ledger's binary missing: the checkpoint still comes, in seconds, with its cursor, his turn and each
-// ledger section UNREAD by name, never "- none".
+// Then with the ledger's binary missing: the checkpoint still comes, in seconds, with its first line, his turn and each
+// section read from the ledger UNREAD, never "- none". Last, the control: with the option naming the orchestrator
+// `summary`, the model is asked for a summary and the count of summary asks sees it, so the zero above is not blind.
 import { Array as Arr, Clock, Effect, Option, Schema } from "effect"
-import { asksSummary, ChatRequest } from "../../sim/verify-model.ts"
+import { linesUnder, SECTIONS, storedHeading, UNREAD } from "../../mods/log-view/checkpoint-grammar.ts"
+import { asksSummary, ChatRequest, SUMMARY } from "../../sim/verify-model.ts"
 import { answerOf, cell, context, kernelCall, plain, printed, prompt, session, until } from "../runner/drive.ts"
 import { outcomeOf, type Scenario, Scratch } from "../runner/scenario.ts"
 import type { Server } from "../runner/server.ts"
@@ -31,14 +34,23 @@ const summaryAsks = (server: Server) => Effect.map(server.requests, (bodies) => 
 /** The session's context from its newest compaction on, as a person reads it. */
 const afterBoundary = (text: string) => plain(text.slice(text.lastIndexOf('"type":"compaction"')))
 
-/** The checkpoint's text in a context: from its cursor line to its last section's last line. */
+/** The checkpoint's text in a context: from its first line to the heading of what is never carried. */
 const checkpointIn = (text: string, root: string) => {
   const readable = plain(text)
   const from = readable.lastIndexOf(`Checkpoint of ${root}`)
-  if (from < 0) return ""
-  const end = Option.getOrElse(Option.liftPredicate(readable.indexOf("- what runs: list them", from), (at) => at >= 0), () => readable.length)
-  return readable.slice(from, end)
+  const to = readable.indexOf(SECTIONS.never, from)
+  if (from < 0 || to < 0) return ""
+  return readable.slice(from, to + SECTIONS.never.length)
 }
+
+const decodeLast = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ messages: Schema.Array(Schema.Struct({ role: Schema.String, content: Schema.Unknown })) })))
+const encodeAny = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))
+
+/** The last message of each model request since `from`, its head: what the model was asked. */
+const lastAsks = (server: Server, from: number) =>
+  Effect.map(server.requests, (bodies) =>
+    bodies.slice(from).map((body) => Option.getOrElse(Option.flatMap(decodeLast(body), (request) => Option.map(Arr.last(request.messages), (message) => message.role + ": " + encodeAny(message.content).slice(0, 120))), () => "undecoded")),
+  )
 
 /** A root that says `words` and is compacted by the owner's /compact: its checkpoint and how long the boundary took. */
 const compacted = (server: Server, root: string) =>
@@ -53,7 +65,7 @@ const compacted = (server: Server, root: string) =>
 
 export const checkpoint: Scenario = {
   name: "checkpoint",
-  covers: ["cmd/orchestrate/checkpoint-rows.ts", "mods/orchestrate/checkpoint.ts", "cmd/memory/recall.ts", "sim/host.ts"],
+  covers: ["cmd/orchestrate/checkpoint-rows.ts", "mods/log-view/checkpoint.ts", "cmd/memory/recall.ts", "sim/host.ts"],
   always: false,
   server: true,
   run: Effect.gen(function* () {
@@ -93,7 +105,20 @@ export const checkpoint: Scenario = {
     yield* until(server.get("/api/session/active"), (text) => !text.includes(lone), 30_000)
     const second = yield* compacted(server, lone)
     const unread = checkpointIn(second.text, lone)
-    const section = (from: string, to: string) => unread.slice(unread.indexOf(from), unread.indexOf(to))
+    const ledgerSections = ["Standing rules and rulings", "Unrouted hand-backs"].map((name) => linesUnder(unread, storedHeading(name)))
+
+    // The control: the orchestrator named `summary`, so the model is asked, and the count of summary asks sees it.
+    yield* server.restart({ ...knobs, checkpoint: { orchestrator: "summary" } })
+    const told = yield* session(server)
+    yield* prompt(server, told, `Only this, ${LATER}.\nverify: say TOLD_SAID`)
+    yield* until(context(server, told), (text) => text.split("TOLD_SAID").length > 2, 30_000)
+    yield* until(server.get("/api/session/active"), (text) => !text.includes(told), 30_000)
+    const sent = (yield* server.requests).length
+    const asksBefore = yield* summaryAsks(server)
+    yield* server.post(`/api/session/${told}/compact`, {})
+    const summarised = yield* until(context(server, told), (text) => plain(text).includes(SUMMARY.slice(SUMMARY.indexOf("- "))), 60_000)
+    const controlAsks = (yield* summaryAsks(server)) - asksBefore
+    const controlLast = yield* lastAsks(server, sent)
 
     return outcomeOf(
       [
@@ -101,17 +126,18 @@ export const checkpoint: Scenario = {
         [first.held && first.asked === 0, `the compaction asked the model for no summary (${first.asked} asked; done: ${first.held})`],
         [first.took < 10_000, `the boundary took seconds (${first.took} ms)`],
         [new RegExp(`^- dock-k4 \\[${root}/msg_[A-Za-z0-9]+\\]: .*${DIRECTIVE}`).test(directiveLine), `his directive cites his turn with his words (${directiveLine.slice(0, 160)})`],
-        [new RegExp(`^- q1 \\[${root}:q1\\] \\(asked \\d{4}-`).test(askLine), `the ask owed him, with when it was asked (${askLine.slice(0, 160)})`],
+        [new RegExp(`^- question:q1 \\[${root}/msg_[A-Za-z0-9]+\\] .*\\(asked \\d{4}-`).test(askLine), `the question owed him cites its turn, with when it was asked (${askLine.slice(0, 160)})`],
         [new RegExp(`^- \\[${root}/msg_[A-Za-z0-9]+\\] And keep ${LATER} word for word`).test(laterLine), `his later turn, word for word (${laterLine.slice(0, 120)})`],
         [times.length === 1 && askLine.includes(times[0] ?? "-"), `no time but the ask's own (${times.join(", ")})`],
         [read.includes(DIRECTIVE), `sessions_read() with no arguments reads the turn before the checkpoint (${read.length} chars)`],
         [!noted, "memory adds no recall note after a derived checkpoint"],
         [tail.split(LATER).length - 1 >= 2, `the fork's kept tail stands beside the hook's summary: his last turn is in the context after the boundary (${tail.split(LATER).length - 1} mentions)`],
         [second.held && second.asked === 0 && second.took < 10_000, `with the ledger missing the checkpoint still comes, in seconds, with no summary asked (${second.took} ms, ${second.asked} asked)`],
-        [unread.startsWith(`Checkpoint of ${lone}: `) && unread.includes(`] Only this, ${LATER}.`), "with the ledger missing: its cursor line and his turn"],
-        [["UNREAD-units", "UNREAD-hand-backs"].every((id) => section("## Work", "## His turns").includes(id)) && section("## Standing rules", "## Ended").includes("UNREAD-rules"), `with the ledger missing: each ledger section UNREAD by name (${unread.match(/UNREAD-[a-z-]+/g)?.join(", ") ?? "none"})`],
+        [unread.startsWith(`Checkpoint of ${lone}: `) && unread.includes(`] Only this, ${LATER}.`), "with the ledger missing: its first line and his turn"],
+        [ledgerSections.every((lines) => lines.length === 1 && Option.exists(Arr.head(lines), (line) => line.startsWith(UNREAD))), `with the ledger missing: each section read from it UNREAD, never none (${ledgerSections.map((lines) => lines.join(" ").slice(0, 80)).join(" | ")})`],
+        [summarised.held && controlAsks >= 1, `the control: named summary, the model summarised and the count of summary asks saw it (${controlAsks} counted; the requests' last messages: ${controlLast.join(" || ").slice(0, 600)})`],
       ],
-      [`checkpoint: ${summary.slice(0, 1_500)}`, `missing ledger: ${unread.slice(0, 1_000)}`],
+      [`checkpoint: ${summary.slice(0, 1_500)}`, `missing ledger: ${unread.slice(0, 1_000)}`, `control requests: ${controlLast.join(" || ").slice(0, 1_500)}`],
     )
   }),
 }
