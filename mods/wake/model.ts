@@ -1297,6 +1297,17 @@ export const layer = (config: Config) =>
         )
       }
 
+      /** Of the session's `entries`, those marked as having a row of which none is left in the list; none when it does not answer. */
+      const unlisted = (sessionID: string, entries: ReadonlyArray<Entry>) =>
+        Effect.gen(function* () {
+          const marked = entries.filter((entry) => isRowed(entry) && Predicate.isNotUndefined(entry.row))
+          if (marked.length === 0) return []
+          const rows = yield* automations.list(Option.some(sessionID)).pipe(Effect.option)
+          if (Option.isNone(rows)) return []
+          const named = new Set(rows.value.map((row) => row.wake))
+          return marked.filter((entry) => !named.has(entry.id))
+        })
+
       /** The checks of the session's monitors running now, waited for (a while at most): a condition one meets joins the claim. */
       const joinChecks = (sessionID: string) =>
         Effect.gen(function* () {
@@ -1320,7 +1331,17 @@ export const layer = (config: Config) =>
               for (const batch of owed) yield* deliverBatch(batch)
               const held = new Set((yield* store.batches).flatMap((batch) => batch.members.map((member) => member.id)))
               const now = yield* Clock.currentTimeMillis
-              const due = ofSessions(yield* store.entries, [sessionID]).filter((entry) => !held.has(entry.id))
+              const pending = ofSessions(yield* store.entries, [sessionID]).filter((entry) => !held.has(entry.id))
+              // A wake due whose rows were all deleted in OpenCode's list was cancelled there: it goes, and fires nothing.
+              const cancelled = yield* unlisted(
+                sessionID,
+                pending.filter((entry) => claimOf(entry, now, "wake").length > 0),
+              )
+              if (cancelled.length > 0) {
+                yield* locked(drop(cancelled, []))
+                yield* changes.changed(sessionID)
+              }
+              const due = pending.filter((entry) => !cancelled.includes(entry))
               const mode = batchMode(due.flatMap((entry) => claimOf(entry, now, "wake")))
               const claimed = Arr.sort(
                 due.flatMap((entry) => claimOf(entry, now, mode)),
@@ -2027,7 +2048,8 @@ export const layer = (config: Config) =>
           for (const entry of own)
             if (entry.kind === "monitor" && Predicate.isUndefined(entry.met) && (entry.last?.at ?? 0) + entry.intervalSeconds * 1000 <= now)
               yield* FiberMap.run(checking, entry.id, checkOnce(entry.id), { onlyIfMissing: true })
-          for (const sessionID of owing) yield* claimDue(sessionID, false).pipe(Effect.catchCause((cause) => Effect.logWarning("wake: a claim at the start did not finish", { sessionID, cause: Cause.pretty(cause) })))
+          // Each claim waits for its session's checks just started: a condition met while no server ran shares the letter.
+          for (const sessionID of owing) yield* claimDue(sessionID, true).pipe(Effect.catchCause((cause) => Effect.logWarning("wake: a claim at the start did not finish", { sessionID, cause: Cause.pretty(cause) })))
           if (titles === undefined) return
           for (const title of titles) {
             const id = idOfTitle(title)
