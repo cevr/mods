@@ -278,6 +278,10 @@ seeded("a row deleted in OpenCode's list cancels its wake: it never fires, and w
     const rows = (yield* hand.all).filter((row) => row.said.includes(dropped.id))
     expect(rows).toHaveLength(1)
     yield* hand.remove(rows[0]?.id ?? "")
+    // At once, before anything comes due: the dock's reading and wake_list show only what a row still runs.
+    const shown = asText(yield* world.rpc(WAKES, "pending", { sessionIDs: [session] }))
+    expect([shown.includes(kept.id), shown.includes(dropped.id)]).toEqual([true, false])
+    expect(listedIds((yield* world.tool(session, "wake_list", {})).output)).toEqual([kept.id])
     if (seed % 2 === 0) yield* world.restart
     yield* world.advance(10 * MINUTE)
     const sent = wakeLetters(world, session)
@@ -360,8 +364,32 @@ seeded("M3: a check that ends while the server is down is told once, after the s
     expect(told).toHaveLength(1)
     expect(told[0]?.text).toContain(id)
     expect(told[0]?.created ?? 0).toBeGreaterThanOrEqual(upAt)
+    // The start checks it again at once: it is told as soon as that check ends, not a row's interval later.
+    expect((told[0]?.created ?? 0) - upAt).toBeLessThanOrEqual(ready.ms + 5 * SECOND)
     yield* world.restart
     yield* world.advance(5 * MINUTE)
     expect(wakeLetters(world, session)).toHaveLength(1)
+  }),
+)
+
+seeded("a batch is one message when writes die at any point of its claim and the server stops before it is settled", ({ seed, expect }) =>
+  Effect.gen(function* () {
+    const { world, session, rest, alarm } = yield* boot(seed)
+    const seconds = 120 + (seed % 4) * 30
+    const repeat = yield* alarm(seconds, "AGAIN-1: repeats hourly", { everySeconds: 3600 })
+    const once = yield* alarm(seconds, "AGAIN-2: once")
+    expect([repeat.id, once.id].filter((id) => id === "")).toEqual([])
+    yield* world.advance(seconds * SECOND - 10 * SECOND)
+    // The seed picks which writes die: the batch's own, or the repeat's next due time once the batch was sent, at each
+    // try before the stop (each of the two rows' runs claims once); the batch goes again under its own id.
+    world.faults.failWrites(WAKES.id, 2 + (seed % 2), seed % 3)
+    yield* world.advance(15 * SECOND)
+    yield* world.restart
+    yield* world.advance(5 * MINUTE)
+    yield* rest()
+    const sent = wakeLetters(world, session)
+    expect(sent).toHaveLength(1)
+    expect([repeat.id, once.id].every((id) => sent[0]?.text.includes(id))).toBe(true)
+    expect(listedIds((yield* world.tool(session, "wake_list", {})).output)).toEqual([repeat.id])
   }),
 )
