@@ -285,7 +285,7 @@ const extrasOf = (dice: Dice): Partial<ItemInput> => ({
   ...dice.sometimes(0.3, { detail: dice.pick(["pane 3", " two  words ", ""]) }),
   ...dice.sometimes(0.2, { unit: dice.pick(["lv-2b", ""]) }),
   ...dice.sometimes(0.2, { level: dice.pick(["red", "amber", "green", ""]) }),
-  ...dice.sometimes(0.2, { on: dice.pick([{ accepted: "land" }, { accepted: "land", changes: "fix round 2" }, {}]) }),
+  ...dice.sometimes(0.2, { on: dice.pick<Readonly<Record<string, string>>>([{ accepted: "land" }, { accepted: "land", changes: "fix round 2" }, {}]) }),
   ...dice.sometimes(0.2, { choices: dice.pick([[{ label: "Yes", description: "Ship it" }, { label: "No" }], [{ label: "Later" }], []]) }),
 })
 

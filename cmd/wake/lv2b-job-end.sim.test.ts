@@ -80,7 +80,7 @@ const law = (kinds: Kinds, seed: number, expect: Expect) =>
           // The runner's own read: the job ended, on this command.
           expect([launched.run.state, launched.spec.command]).toEqual(["ended", command])
           expected[jobID] = { jobID, command, ...outcomeOf(ending) }
-          expect(storesObserved(collector.recordsIn(world)).jobs).toEqual(jsonOf(expected))
+          expect(jsonOf(storesObserved(collector.recordsIn(world)).jobs)).toEqual(jsonOf(expected))
         }),
       { discard: true, concurrency: 1 },
     )

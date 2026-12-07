@@ -65,9 +65,9 @@ const sorted = (value: Schema.Json): Schema.Json => {
 export const bytesOf = <A>(value: A): string => encodeText(sorted(jsonOf(value)))
 
 /** The fields `keys` of a JSON object, those it has; anything else is empty. */
-export const fieldsOf = (value: Schema.Json, keys: ReadonlyArray<string>): Schema.Json =>
+export const fieldsOf = (value: Schema.Json, keys: ReadonlyArray<string>): Readonly<Record<string, Schema.Json>> =>
   Option.match(decodeFields(value), {
-    onNone: () => ({}),
+    onNone: (): Readonly<Record<string, Schema.Json>> => ({}),
     onSome: (fields) => Object.fromEntries(Object.entries(fields).filter(([key]) => keys.includes(key))),
   })
 

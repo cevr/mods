@@ -324,7 +324,7 @@ for (const kind of [storageKind, memoryKind]) {
         const last = yield* Effect.orDie(Effect.fromOption(Arr.last(all)))
         expect(last.records.length).toBeGreaterThan(5)
         const folded = yield* foldAtV1(last.records)
-        expect(folded.questions).toEqual(jsonOf(foldLogRecords(last.records).questions))
+        expect(jsonOf(folded.questions)).toEqual(jsonOf(foldLogRecords(last.records).questions))
         expect(Object.keys(folded.questions)).toContain(run.root)
         // The reader is not vacuous: records it cannot read (another version) fold to no sheet.
         const unread = yield* foldAtV1(last.records.map((record) => ({ ...fieldsOf(record, RECORD_FIELDS), v: 2 })))
