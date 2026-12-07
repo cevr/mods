@@ -103,7 +103,9 @@ export const recall: Scenario = {
     // that very turn.
     const next = yield* until(server.requests, (bodies) => bodies.some((body) => body.includes(cursorLine(root))), 30_000)
     const nextRequest = Option.getOrElse(Arr.findFirst(next.value, (body) => body.includes(cursorLine(root))), () => "")
-    const toldDerived = next.held && count(nextRequest, cursorLine(root)) === 1 && count(nextRequest, NOTE) === 0 && count(plain(yield* context(server, root)), NOTE) === 0
+    const derivedNotes = count(plain(yield* context(server, root)), NOTE)
+    const derivedSeen = `next request seen: ${next.held}, the line in it: ${count(nextRequest, cursorLine(root))}, notes in it: ${count(nextRequest, NOTE)}, notes in the context: ${derivedNotes}`
+    const toldDerived = next.held && count(nextRequest, cursorLine(root)) === 1 && count(nextRequest, NOTE) === 0 && derivedNotes === 0
     const answer = Option.getOrElse(read, () => "")
     const ref = new RegExp(`"ref":"[^":/]+:${root}/msg_[A-Za-z0-9]+","messageID":"msg_[A-Za-z0-9]+","type":"user"[^}]*${MARKER}`)
 
@@ -150,6 +152,7 @@ export const recall: Scenario = {
     const summaryCompacted = yield* until(context(server, summarised), (text) => text.includes('"type":"compaction"'), 60_000)
     yield* cell(server, summarised, printed("AFTER", "Promise.resolve(1)"), "AFTER")
     const noted2 = yield* until(Effect.map(context(server, summarised), plain), (text) => text.includes(NOTE), 30_000)
+    const summarySeen = `compacted: ${summaryCompacted.held}, noted: ${noted2.held}, notes: ${count(noted2.value, NOTE)}, a derived line: ${noted2.value.includes(cursorLine(summarised))}`
     const toldSummary = summaryCompacted.held && noted2.held && count(noted2.value, NOTE) === 1 && !noted2.value.includes(cursorLine(summarised))
 
     const peeked = Option.getOrElse(Option.fromNullishOr(/PEEK=((?:ERR|READ)[^"\\]*)/.exec(plain(peek.value))?.[1]), () => "none")
@@ -157,7 +160,7 @@ export const recall: Scenario = {
       [noted.held, "the root said the marker and the model answered"],
       [
         compacted.held && toldDerived && toldSummary,
-        `after each kind of compaction the root was told once how to read the turns it lost: derived, by the checkpoint's first line and no memory note (${toldDerived}); a summary, by the memory note (${toldSummary})`,
+        `after each kind of compaction the root was told once how to read the turns it lost: derived, by the checkpoint's first line and no memory note (${derivedSeen}); a summary, by the memory note (${summarySeen})`,
       ],
       [ref.test(answer), `sessions_read() after it returned the marker's turn verbatim with its reference (${answer.slice(0, 300)})`],
       [siblingID.startsWith("ses_") && askerID.startsWith("ses_"), `two subagents started (${siblingID}, ${askerID})`],
