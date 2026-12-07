@@ -168,7 +168,8 @@ const openSections = (session: string, entries: ReadonlyArray<Entry>, raw: Reado
     running: running.flatMap((child) => {
       const started = starts(child.childID)
       const description = Option.getOrElse(Option.flatMap(Arr.last(started), (entry) => describedIn(entry.record)), () => "")
-      return lineOf("subagent:" + child.childID, started, [Option.getOrElse(Option.fromUndefinedOr(child.agent), () => "subagent"), description].filter((part) => part.length > 0).join(": "))
+      const named = [Option.getOrElse(Option.fromUndefinedOr(child.agent), () => "subagent"), description].filter((part) => part.length > 0).join(": ")
+      return lineOf("subagent:" + child.childID, started, named + " (no letter of its end in the log yet; check it: " + LISTS.running + ")")
     }),
   }
 }
@@ -351,7 +352,7 @@ const LISTS = {
   questions: 'the questions tray (ask_user_async with action "list")',
   queue: "the queue",
   units: "orchestrate status",
-  running: "the session's subagents",
+  running: "tools.subagents",
   handed: CURSOR,
   jobs: 'job({ action: "list" })',
 } as const

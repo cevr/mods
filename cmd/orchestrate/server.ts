@@ -218,6 +218,7 @@ import {
   withUnitRows,
 } from "../../mods/log-view/orchestrate-records.ts"
 import * as LogViewScan from "../../mods/log-view/scanner.ts"
+import type { SeenTurn } from "../../mods/log-view/checkpoint.ts"
 import * as SharedStore from "../../mods/kernel/opencode/shared.ts"
 import * as ErgoRegister from "@dotfiles/opencode-orchestrate/sqlite/ergo-register"
 import { platform } from "@dotfiles/opencode-orchestrate/node/platform"
@@ -1651,8 +1652,18 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
       const derivedCheckpoint = (sessionID: SessionID) =>
         CheckpointRows.logCheckpoint({
           sessionID,
-          turns: seenOf(sessionID).pipe(
-            Effect.map((messages) => messages.map((message) => ({ id: message.id, type: message.type, text: message.text }))),
+          // The turns up to the cut: a compaction not completed (the one this hook answers for) is no checkpoint before.
+          turns: ctx.session.context({ sessionID }).pipe(
+            Effect.map((messages) =>
+              messages.flatMap((message) =>
+                Match.value(message).pipe(
+                  Match.when({ type: "user" }, (user): ReadonlyArray<SeenTurn> => [{ id: user.id, type: user.type, text: user.text }]),
+                  Match.when({ type: "compaction", status: "completed" }, (compaction): ReadonlyArray<SeenTurn> => [{ id: compaction.id, type: compaction.type, text: compaction.summary }]),
+                  Match.when({ type: "compaction" }, (): ReadonlyArray<SeenTurn> => []),
+                  Match.orElse((other): ReadonlyArray<SeenTurn> => [{ id: other.id, type: other.type, text: "" }]),
+                ),
+              ),
+            ),
             Effect.mapError(() => "the session store did not answer"),
           ),
           records: LogViewScan.logOf(rawReader, sessionID),

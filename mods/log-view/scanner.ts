@@ -223,9 +223,41 @@ const readSession = Effect.fn("LogViewScan.readSession")(function* (reader: RawR
   return { gone: false, restarted: state.restarted, cursor: state.anchor, records, calls: state.calls, tagged: state.tagged } satisfies Read
 })
 
+/** The fork's letter of a subagent's end to its parent (core session/subagent-completion.ts): its child, agent and end state. */
+const SubagentLetter = Schema.Struct({
+  type: Schema.Literal("synthetic"),
+  time: Schema.String,
+  metadata: Schema.Struct({ source: Schema.Literal("subagent"), childID: Schema.String, agent: Schema.String, state: Schema.String }),
+})
+const decodeSubagentLetter = Schema.decodeUnknownOption(SubagentLetter)
+const decodeEnd = Schema.decodeUnknownOption(Schema.Struct({ t: Schema.Literal("subagent.end"), childID: Schema.String }))
+/** The child a subagent.end record ends; none for any other record. */
+const endedChild = (record: Schema.Json): string => Option.getOrElse(Option.map(decodeEnd(record), (end) => end.childID), () => "")
+const decodeMessages = Schema.decodeUnknownOption(Schema.Struct({ messages: Schema.Array(Schema.Unknown) }))
+
+/**
+ * A subagent's end as the log holds it: the fork's letter to the parent IS the end (it is sent once the child is
+ * completed, failed or cancelled), so it reads as the subagent.end it is; nothing is written. The letter's time has
+ * minute precision ("YYYY-MM-DD HH:MM"), so the end stands at the last instant of that minute: after the child's start.
+ */
+const endOf = (sessionID: string, raw: unknown): ReadonlyArray<Schema.Json> =>
+  Option.toArray(
+    Option.map(decodeSubagentLetter(raw), (letter) => ({
+      v: 1,
+      t: "subagent.end",
+      sessionID,
+      childID: letter.metadata.childID,
+      parentID: sessionID,
+      agent: letter.metadata.agent,
+      state: letter.metadata.state,
+      at: letter.time.replace(" ", "T") + ":59.999Z",
+    })),
+  )
+
 /**
  * A session's log whole, oldest first, a page of PAGE turns at a time: each record its turns' settled calls and the
- * turns' own metadata carry, with the turn it came in (what a compaction's checkpoint is the view of).
+ * turns' own metadata carry, and each subagent's end its letter tells, with the turn it came in (what a compaction's
+ * checkpoint is the view of).
  */
 export const logOf = Effect.fn("LogViewScan.logOf")(function* (reader: RawReader, sessionID: string) {
   const state = { anchor: Option.none<string>(), pages: 0, done: false }
@@ -235,8 +267,12 @@ export const logOf = Effect.fn("LogViewScan.logOf")(function* (reader: RawReader
     const input: RawReadInput = { sessionID, direction: "after", limit: PAGE, full: true, ...Option.match(state.anchor, { onNone: () => ({}), onSome: (messageID) => ({ messageID }) }) }
     const answer = yield* Effect.mapError(reader.sessionReadRaw(input), () => "the raw read of the session failed")
     const page = yield* Effect.fromOption(decodePage(answer)).pipe(Effect.mapError(() => "the raw read answered in a form the checkpoint does not read"))
-    for (const raw of page.messages) {
-      entries.push(...turnOf(raw).records.map((record) => ({ turn: raw.messageID, record })))
+    const whole = yield* Effect.fromOption(decodeMessages(answer)).pipe(Effect.mapError(() => "the raw read answered in a form the checkpoint does not read"))
+    for (const [at, raw] of page.messages.entries()) {
+      const records = turnOf(raw).records
+      // A letter that carries its own subagent.end record (a host that writes one) is read once.
+      const ended = endOf(sessionID, whole.messages[at]).filter((end) => !records.some((record) => endedChild(record) === endedChild(end)))
+      entries.push(...[...records, ...ended].map((record) => ({ turn: raw.messageID, record })))
       state.anchor = Option.some(raw.messageID)
     }
     state.done = Option.isNone(Option.fromUndefinedOr(page.newer)) || page.messages.length === 0
