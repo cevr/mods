@@ -1333,7 +1333,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
           archive: (input) =>
             Effect.map(
               Effect.flatMap(Schema.decodeUnknownEffect(Schema.Struct({ sessionID: Schema.String }))(input), (asked) => LogViewScan.archiveSession(logView, asked.sessionID, { reader: rawReader, swept: true })),
-              (kept) => ({ kept }),
+              (archived) => ({ ...archived }),
             ).pipe(Effect.orDie),
         })
         .pipe(Effect.orDie)
@@ -1369,8 +1369,13 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
             if (event.type === "session.deleted")
               return Effect.sync(() => void backgrounds.delete(event.data.sessionID)).pipe(
                 Effect.andThen(idleRoots.forget(event.data.sessionID)),
-                // Its log is gone: its live units are kept from the cache, in its tombstone.
-                Effect.andThen(Effect.ignore(LogViewScan.archiveSession(logView, event.data.sessionID))),
+                // Its live units are kept in its tombstone: scanned first if its log can still be read, else from the cache.
+                Effect.andThen(
+                  LogViewScan.archiveSession(logView, event.data.sessionID, { reader: rawReader }).pipe(
+                    Effect.flatMap((archived) => Effect.logInfo("orchestrate: log-view archive of a removed session", { sessionID: event.data.sessionID, ...archived })),
+                    Effect.ignore,
+                  ),
+                ),
                 // A removed child that had not ended ends, removed.
                 Effect.andThen(
                   ledgerStore.sessions(LedgerStoreData.sessionsWhere({ id: event.data.sessionID })).pipe(
