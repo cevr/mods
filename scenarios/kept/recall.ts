@@ -12,8 +12,11 @@ import type { Server } from "../runner/server.ts"
 
 const MARKER = "RECALL_MARKER_Q7"
 
-/** What the memory plugin's note after a summary says (mods/memory/recall.ts CHECKPOINT_NOTE). */
-const NOTE = "one call away"
+/**
+ * The memory plugin's note after a summary (mods/memory/recall.ts CHECKPOINT_NOTE, "[memory] " and the sentence that
+ * sessions_read's own description also holds, so a request is searched for the note, never for the sentence alone).
+ */
+const NOTE = "[memory] Your own earlier turns, those before a compaction included, are one call away"
 
 /** The first line of a derived checkpoint (mods/log-view/checkpoint.ts): how the root reads the turns it replaced. */
 const cursorLine = (root: string) =>
