@@ -197,10 +197,14 @@ const foldedUnits = (m: Machine) =>
  * most 30 s, not a law (the fold's law is checked at the end).
  */
 const caughtUp = (m: Machine) =>
-  Effect.andThen(
-    until(foldedUnits(m), (units) => bytesOf(units) === bytesOf(jsonOf(ledgerUnits(m.server.ledgerDir, REPO))), 30_000),
-    settled(m.server, 30_000),
-  )
+  Effect.gen(function* () {
+    const stored = () => jsonOf(ledgerUnits(m.server.ledgerDir, REPO))
+    const caught = yield* until(foldedUnits(m), (units) => bytesOf(units) === bytesOf(stored()), 30_000)
+    // A fold that never caught up is kept as evidence, both sides.
+    const fs = yield* FileSystem.FileSystem
+    if (!caught.held) yield* fs.writeFileString(`${m.evidence}/orchestrate-latency-behind.jsonl`, `${encodeJson({ folded: caught.value, stored: stored() })}\n`, { flag: "a" }).pipe(Effect.orDie)
+    yield* settled(m.server, 30_000)
+  })
 
 /** Median and 95th percentile of `values`, ms. */
 const spread = (values: ReadonlyArray<number>) => {
