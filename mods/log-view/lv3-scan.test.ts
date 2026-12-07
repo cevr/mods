@@ -15,7 +15,7 @@
 //   leaves the cache as it was; it never writes an empty one.
 // - T7 cost: a scan of a 50,000-turn log from cursors at its end reads the new turns and no more, by count.
 import { describe } from "bun:test"
-import { Array as Arr, Effect, Option, type Schema } from "effect"
+import { Array as Arr, Boolean as Bool, Effect, Option, type Schema } from "effect"
 import { expect, it } from "effect-bun-test"
 import * as Cache from "./cache.ts"
 import { foldStores } from "./fold.ts"
@@ -196,7 +196,7 @@ describe("LV-3 T7: cost", () => {
         for (const round of Arr.makeBy(500, (each) => each)) {
           const sessionID = Option.getOrElse(Arr.get(sessions, round % sessions.length), () => "")
           writer.queue(sessionID)
-          for (const turn of Arr.makeBy(99, (each) => each)) Arr.match([turn % 2], { onEmpty: () => "", onNonEmpty: ([odd]) => (odd === 0 ? log.say(sessionID, "Carry on.") : log.plainCall(sessionID, "shell")) })
+          for (const turn of Arr.makeBy(99, (each) => each)) Bool.match(turn % 2 === 0, { onTrue: () => log.say(sessionID, "Carry on."), onFalse: () => log.plainCall(sessionID, "shell") })
         }
         expect(log.turns()).toBe(50_000)
         const { store } = makeStore()
@@ -210,7 +210,7 @@ describe("LV-3 T7: cost", () => {
 
         // 30 new turns in one session, the other three quiet: the scan reads those 30 turns, in pages, and no other.
         const active = "ses_lv3_y"
-        const fresh = Arr.makeBy(30, (turn) => (turn % 10 === 0 ? writer.queue(active) : log.say(active, "Carry on."))).length
+        const fresh = Arr.makeBy(30, (turn) => Bool.match(turn % 10 === 0, { onTrue: () => writer.queue(active), onFalse: () => log.say(active, "Carry on.") })).length
         const from = { ...log.cost }
         expect(yield* scanObserved(store, log.reader)).toEqual({ ok: true })
         expect(yield* observed(store)).toEqual(expected(log))

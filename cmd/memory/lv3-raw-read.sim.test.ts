@@ -57,9 +57,11 @@ const activity = Effect.fn("Lv3RawRead.activity")(function* (run: Run, between: 
 
 const RawTurn = Schema.Struct({
   type: Schema.String,
-  calls: Schema.optionalKey(Schema.Array(Schema.Union([Schema.String, Schema.Struct({ metadata: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)) })]))),
+  calls: Schema.optionalKey(Schema.Array(Schema.Json)),
   metadata: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
 })
+/** A call of a full read: an object, its metadata present when the fork gives it (a call of a short read is a line of text). */
+const decodeRawCall = Schema.decodeUnknownOption(Schema.Struct({ metadata: Schema.Record(Schema.String, Schema.Json) }))
 const decodeRawRead = Schema.decodeUnknownOption(Schema.Struct({ messages: Schema.Array(RawTurn) }))
 
 /** What a raw read's answer holds, as a law compares it: how many compaction turns, and the records on its calls and messages. */
@@ -70,7 +72,7 @@ const readOf = (answer: Option.Option<Schema.Json>) =>
       compactions: read.messages.filter((turn) => turn.type === "compaction").length,
       records: bytesOf(
         read.messages.flatMap((turn) => [
-          ...Option.getOrElse(Option.fromUndefinedOr(turn.calls), () => []).flatMap((call) => (typeof call === "string" ? [] : recordsIn(Option.getOrElse(Option.fromUndefinedOr(call.metadata), () => ({}))))),
+          ...Option.getOrElse(Option.fromUndefinedOr(turn.calls), () => []).flatMap((call) => Option.match(decodeRawCall(call), { onNone: () => [], onSome: (each) => recordsIn(each.metadata) })),
           ...recordsIn(Option.getOrElse(Option.fromUndefinedOr(turn.metadata), () => ({}))),
         ]),
       ),

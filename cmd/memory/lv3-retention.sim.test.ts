@@ -15,7 +15,7 @@
 // The limit here is the pass's own days setting, shortened: a month of virtual time costs seconds of CPU a seed, and
 // the rule under test reads only "older than the limit".
 import { test } from "bun:test"
-import { Context, DateTime, Effect, Fiber, Layer, Option, Schema } from "effect"
+import { Context, DateTime, Effect, Fiber, Layer, Match, Option, Schema } from "effect"
 import * as MemoryFiles from "@dotfiles/opencode-memory/memory/files"
 import * as OpenCodeRetention from "@dotfiles/opencode-memory/opencode/retention"
 import { RetentionHost, RetentionLedger } from "@dotfiles/opencode-memory/service"
@@ -73,7 +73,11 @@ const hostOf = (world: World.World): OpenCodeRetention.Host<number> => ({
   get: (sessionID) => Option.match(Option.fromUndefinedOr(world.sessions.get(sessionID)), { onNone: () => Effect.fail(NOT_FOUND), onSome: (session) => Effect.succeed(recordOf(session)) }),
   remove: (sessionID) => world.remove(sessionID),
   plugins: Effect.succeed(Object.values(OpenCodeRetention.PLUGINS)),
-  ask: (name) => (name === "orchestrate.index" ? world.rpc(INDEX.id, "index", {}) : Effect.succeed(QUIET[name])),
+  ask: (name) =>
+    Match.value(name).pipe(
+      Match.when("orchestrate.index", (): Effect.Effect<unknown, unknown> => world.rpc(INDEX.id, "index", {})),
+      Match.orElse((other) => Effect.succeed(QUIET[other])),
+    ),
 })
 
 const open = Effect.fn("Lv3Retention.open")(function* (seed: number) {

@@ -12,7 +12,7 @@
 // each method taking the fork's own input and answering the fork's own output, uncut and unmasked, for any session.
 // While it is absent the reader here fails every call, so each law reaches its assertion and fails there.
 import { Plugin, Tool } from "@opencode/plugin/effect"
-import { Array as Arr, DateTime, Effect, Option, Order, Schema } from "effect"
+import { Array as Arr, Boolean as Bool, DateTime, Effect, Option, Order, Result, Schema } from "effect"
 import * as Shared from "../../mods/kernel/opencode/shared.ts"
 import type * as Cache from "../../mods/log-view/cache.ts"
 import { bytesOf } from "../../mods/log-view/lv2b-laws.ts"
@@ -63,7 +63,7 @@ export type Keeper = ReturnType<typeof makeKeeper>
 /** A session's turns as the fork's log holds them: a call with its result and metadata on its assistant turn, a compaction as one more turn. */
 export const turnsOf = (world: World.World, keeper: Keeper, sessionID: string): ReadonlyArray<LogMessage> => {
   const messages = world.messages(sessionID)
-  const results = new Map(messages.flatMap((message) => (message.type === "tool" ? [[message.callID, message] as const] : [])))
+  const results = new Map(messages.flatMap((message) => Option.toArray(Option.map(Option.liftPredicate(message, (each) => each.type === "tool"), (each) => [each.callID, each] as const))))
   return messages.flatMap((message): ReadonlyArray<LogMessage> => {
     const turn = { messageID: message.id, type: message.type, time: isoOf(message.created), text: "", calls: [], metadata: {}, records: [] }
     if (message.type === "tool") return []
@@ -79,7 +79,7 @@ export const turnsOf = (world: World.World, keeper: Keeper, sessionID: string): 
         const metadata = keeper.of(call.id)
         return {
           name: call.name,
-          status: Option.match(result, { onNone: () => "running", onSome: (each) => (each.error ? "error" : "completed") }),
+          status: Option.match(result, { onNone: () => "running", onSome: (each) => Bool.match(each.error, { onTrue: () => "error", onFalse: () => "completed" }) }),
           input: encodeJson(call.input),
           output: Option.match(result, { onNone: () => "", onSome: (each) => each.output }),
           metadata,
@@ -145,10 +145,13 @@ export const makeForkSession = (world: World.World, keeper: Keeper) => {
       Effect.suspend(() => {
         cost.reads += 1
         if (!world.sessions.has(input.sessionID)) return Effect.fail(new Tool.Error({ message: "Session not found: " + input.sessionID }))
-        const answer = readAnswer(summaryOf(input.sessionID), turnsOf(world, keeper, input.sessionID), input, state.patched)
-        if (answer._tag !== "Read") return Effect.fail(new Tool.Error({ message: "Message not found in " + input.sessionID }))
-        cost.rows += answer.rows
-        return Effect.succeed({ output: answer.out, content: encodeJson(answer.out) })
+        return Result.match(readAnswer(summaryOf(input.sessionID), turnsOf(world, keeper, input.sessionID), input, state.patched), {
+          onFailure: () => Effect.fail(new Tool.Error({ message: "Message not found in " + input.sessionID })),
+          onSuccess: (answer) => {
+            cost.rows += answer.rows
+            return Effect.succeed({ output: answer.out, content: encodeJson(answer.out) })
+          },
+        })
       }),
   }
   const search: Tool.Info<typeof SearchArgs, typeof Schema.Json> = {
@@ -159,11 +162,12 @@ export const makeForkSession = (world: World.World, keeper: Keeper) => {
     options: { namespace: Recall.FORK_NAMESPACE },
     execute: (input) =>
       Effect.sync(() => {
-        const listed = [...world.sessions.values()].filter((session) => input.subagents === true || Option.isNone(session.parentID)).map((session) => session.id)
+        const listed = [...world.sessions.values()].flatMap((session) => Option.toArray(Option.liftPredicate(session.id, () => input.subagents === true || Option.isNone(session.parentID))))
         const limit = Math.min(100, Math.max(1, Option.getOrElse(Option.fromUndefinedOr(input.limit), () => 20)))
         const offset = Option.getOrElse(Option.fromUndefinedOr(input.offset), () => 0)
         const out: Schema.Json = Option.match(Option.fromUndefinedOr(input.query), {
-          onSome: (): Schema.Json => ({ results: [], next: null }),
+          // No law searches by a query: the scanner lists sessions.
+          onSome: (): Schema.Json => ({ results: [] }),
           onNone: (): Schema.Json => ({ sessions: listed.slice(offset, offset + limit).map(summaryOf), next: Option.getOrNull(Option.liftPredicate(offset + limit, (next) => next < listed.length)) }),
         })
         return { output: out, content: encodeJson(out) }
@@ -249,7 +253,7 @@ export interface Held {
 
 /** Every storage row, of whichever plugin, whose key has part (":logview:" for the cache, ":tombstone:" for tombstones). */
 export const heldWith = (world: World.World, part: string): ReadonlyArray<Held> =>
-  [...world.storage.entries()].flatMap(([pluginID, rows]) => [...rows.entries()].filter(([key]) => key.includes(part)).map(([key, value]) => ({ pluginID, key, value })))
+  [...world.storage.entries()].flatMap(([pluginID, rows]) => [...rows.entries()].flatMap(([key, value]) => Option.toArray(Option.liftPredicate({ pluginID, key, value }, () => key.includes(part)))))
 
 /** The key part of the cache's rows (shared:<project>:logview:<key>) and of the tombstones' (shared:<project>:tombstone:<sessionID>). */
 export const CACHE_PART = ":logview:"

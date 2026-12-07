@@ -19,7 +19,7 @@
 // after a cursor, at most 50 turns, a call's and a message's metadata on a full read; its listing search), the host's
 // key-value storage under the real compare-and-set store (mods/kernel/opencode/shared.ts), generated histories of
 // LogRecord v1 entries, and the oracle every law compares with: foldStores over the records the log holds.
-import { Array as Arr, Boolean as Bool, Deferred, Effect, Fiber, Option, Order, Predicate, Schema } from "effect"
+import { Array as Arr, Boolean as Bool, DateTime, Deferred, Effect, Fiber, Option, Order, Predicate, Result, Schema } from "effect"
 import * as Shared from "../kernel/opencode/shared.ts"
 import * as Cache from "./cache.ts"
 import { withRecords } from "./envelope.ts"
@@ -212,7 +212,10 @@ const PAGE_DEFAULT = 7
 const LIST_DEFAULT = 20
 const LIST_MAX = 100
 
-const isoAt = (tick: number): string => new Date(Date.UTC(2026, 11, 7, 12, 0, 0) + tick * 1000).toISOString()
+/** 2026-12-07T12:00:00Z, epoch ms: tick 0 of every generated record. */
+const EPOCH = 1_796_644_800_000
+
+const isoAt = (tick: number): string => DateTime.formatIso(DateTime.makeUnsafe(EPOCH + tick * 1000))
 
 const nonEmpty = (metadata: Readonly<Record<string, Schema.Json>>): Option.Option<Readonly<Record<string, Schema.Json>>> => Option.liftPredicate(metadata, (each) => Object.keys(each).length > 0)
 
@@ -233,7 +236,7 @@ const messageOut = (message: LogMessage, full: boolean, patched: boolean): Schem
   ...Option.match(Option.liftPredicate(message.text, (text) => text !== ""), { onNone: () => ({}), onSome: (text) => ({ text }) }),
   ...Option.match(Option.liftPredicate(message.calls, (calls) => calls.length > 0), {
     onNone: () => ({}),
-    onSome: (calls) => ({ calls: calls.map((call): Schema.Json => (full ? callOut(call, patched) : call.name + " " + call.status)) }),
+    onSome: (calls) => ({ calls: calls.map((call): Schema.Json => Bool.match(full, { onTrue: () => callOut(call, patched), onFalse: () => call.name + " " + call.status })) }),
   }),
   ...Option.match(Option.filter(nonEmpty(message.metadata), () => full && patched), { onNone: () => ({}), onSome: (metadata) => ({ metadata }) }),
 })
@@ -261,8 +264,12 @@ const windowOf = (messages: ReadonlyArray<LogMessage>, anchor: Option.Option<num
   return { rows: messages.slice(start, end), older: Option.flatMap(Option.liftPredicate(start, (at) => at > 0), idAt), newer: Option.flatMap(anchor, idAt) }
 }
 
-/** A read's answer and the turns it gave; the failure the fork gives for an anchor that is not a turn of the session. */
-export type ReadAnswer = { readonly _tag: "Read"; readonly out: Schema.Json; readonly rows: number } | { readonly _tag: "Session.MessageNotFoundError"; readonly sessionID: string }
+/** The failures the fork's read gives: a session it does not have, an anchor that is not a turn of the session. */
+const SessionNotFound = Schema.TaggedStruct("Session.NotFoundError", { sessionID: Schema.String })
+const MessageNotFound = Schema.TaggedStruct("Session.MessageNotFoundError", { sessionID: Schema.String })
+
+/** A read's answer and the turns it gave, or the failure the fork gives for an anchor that is not a turn of the session. */
+export type ReadAnswer = Result.Result<{ readonly out: Schema.Json; readonly rows: number }, typeof MessageNotFound.Type>
 
 /**
  * The fork's read over a session's turns (core session/search.ts read at pin a315cb00): the window after or before
@@ -271,11 +278,10 @@ export type ReadAnswer = { readonly _tag: "Read"; readonly out: Schema.Json; rea
  */
 export const readAnswer = (summary: Schema.Json, messages: ReadonlyArray<LogMessage>, input: RawReadInput, patched: boolean): ReadAnswer => {
   const anchor = Option.map(Option.fromUndefinedOr(input.messageID), (messageID) => messages.findIndex((message) => message.messageID === messageID))
-  if (Option.contains(anchor, -1)) return { _tag: "Session.MessageNotFoundError", sessionID: input.sessionID }
+  if (Option.contains(anchor, -1)) return Result.fail(MessageNotFound.make({ sessionID: input.sessionID }))
   const limit = Math.min(PAGE_MAX, Math.max(1, Option.getOrElse(Option.fromUndefinedOr(input.limit), () => PAGE_DEFAULT)))
   const window = windowOf(messages, anchor, Option.getOrElse(Option.fromUndefinedOr(input.direction), () => "around"), limit)
-  return {
-    _tag: "Read",
+  return Result.succeed({
     rows: window.rows.length,
     out: {
       session: summary,
@@ -283,7 +289,7 @@ export const readAnswer = (summary: Schema.Json, messages: ReadonlyArray<LogMess
       ...Option.match(window.newer, { onNone: () => ({}), onSome: (newer) => ({ newer }) }),
       messages: window.rows.map((message) => messageOut(message, input.full === true, patched)),
     },
-  }
+  })
 }
 
 /** The records a call's or a message's metadata carries: record, then records (mods/log-view/envelope.ts withRecords; a kernel call's records). */
@@ -328,15 +334,15 @@ export const makeForkLog = (options: { readonly patched: boolean } = { patched: 
   const read = Effect.fn("Lv3ForkLog.read")(function* (input: RawReadInput) {
     cost.reads += 1
     const session = Option.fromUndefinedOr(sessions.get(input.sessionID))
-    if (Option.isNone(session)) return yield* Effect.fail({ _tag: "Session.NotFoundError", sessionID: input.sessionID })
-    const answer = readAnswer(summaryOf(session.value), session.value.messages, input, state.patched)
-    if (answer._tag !== "Read") return yield* Effect.fail(answer)
+    if (Option.isNone(session)) return yield* Effect.fail(SessionNotFound.make({ sessionID: input.sessionID }))
+    const answer = yield* Effect.fromResult(readAnswer(summaryOf(session.value), session.value.messages, input, state.patched))
     cost.rows += answer.rows
     return answer.out
   })
   const search = Effect.fn("Lv3ForkLog.search")(function* (input: RawSearchInput) {
     cost.searches += 1
-    if (Predicate.isNotUndefined(input.query)) return yield* Effect.succeed<Schema.Json>({ results: [], next: null })
+    // No law searches by a query: the scanner lists sessions.
+    if (Predicate.isNotUndefined(input.query)) return yield* Effect.succeed<Schema.Json>({ results: [] })
     const listed = [...sessions.values()].filter((session) => input.subagents === true || Option.isNone(session.parentID))
     const limit = Math.min(LIST_MAX, Math.max(1, Option.getOrElse(Option.fromUndefinedOr(input.limit), () => LIST_DEFAULT)))
     const offset = Option.getOrElse(Option.fromUndefinedOr(input.offset), () => 0)
