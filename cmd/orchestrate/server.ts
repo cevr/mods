@@ -200,7 +200,10 @@ import { KERNEL_TIME, TimeAnswer, UNWELL_SHARE } from "@dotfiles/opencode-kernel
 import * as PoolStatus from "@dotfiles/opencode-orchestrate/pool-status"
 import * as Commitments from "@dotfiles/opencode-orchestrate/commitments-tool"
 import * as MemoryRecord from "@dotfiles/opencode-orchestrate/memory/record"
-import { type Actor, Command as RecordCommand, openOf, type Snapshot } from "@dotfiles/opencode-orchestrate/record"
+import { type Actor, Command as RecordCommand, openOf, type RecordEvent, REPOSITORY_RUN, type Snapshot } from "@dotfiles/opencode-orchestrate/record"
+import { ingestStagedReceipts } from "@dotfiles/opencode-work/process/landing"
+import { callKey as logCallKey, makeCallTracker, makeSequencer, withRecords } from "../../mods/log-view/envelope.ts"
+import { buildCommitmentEventsRecord, buildGateReceiptRecords, buildSubagentStartRecord, buildUnitLandRecord, buildUnitLaneRecord, buildUnitVerifyRecord } from "../../mods/log-view/orchestrate-records.ts"
 import * as ErgoRegister from "@dotfiles/opencode-orchestrate/sqlite/ergo-register"
 import { platform } from "@dotfiles/opencode-orchestrate/node/platform"
 import * as RecordFileLive from "@dotfiles/opencode-orchestrate/filestore/record-file"
@@ -915,6 +918,9 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
       const idleRoots = Context.get(services, Model.IdleRoots)
       const scope = yield* Effect.scope
       const fork = forkTask(scope)
+      const sequencer = yield* makeSequencer(ctx)
+      yield* sequencer.register
+      const logCalls = yield* makeCallTracker()
 
       // An idle root with ready work is steered once per idle period (idle.ts). The decision runs on
       // the plugin's scope, so the session goes idle at once; the nudge wakes it.
@@ -1697,6 +1703,11 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
       yield* ctx.tool.transform((editor) =>
         editor.update(SUBAGENT, (tool) => {
           const execute = tool.execute
+          const SubagentMetaInput = Schema.Struct({
+            agent: Schema.optionalKey(Schema.String),
+            description: Schema.optionalKey(Schema.String),
+          })
+          const decodeSubagentMetaInput = Schema.decodeUnknownOption(SubagentMetaInput)
           const executeOwned = (...args: Parameters<typeof execute>) => execute(...args).pipe(
             Effect.flatMap((result) => {
               const output = result.output
@@ -1705,20 +1716,42 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
               // The host answered an external agent's start held (its plugin held it: the Sabbath, its quota, its cap):
               // a latched start, its reason and opening time as the host said them; an owner read would say it runs.
               if (output.status === "held") return Effect.succeed({ ...result, metadata: { ...result.metadata, sessionID: child, status: "held" } })
-              return startObservation(ctx, child).pipe(Effect.map(({ standalone, answer }) => {
-                if (standalone) return result
-                const witnessed = launchResult(child, answer)
-                // The pinned tool says `running` only after it has admitted and started the job.
-                // An owner read that has not seen that start yet does not revoke its receipt.
-                if (witnessed.output.status === "unknown" && output.status === "running") {
-                  const noted = Option.match(Option.fromUndefinedOr(witnessed.output.note), {
-                    onNone: () => ({}),
-                    onSome: (note) => ({ output: { ...output, note }, content: [note, result.content].filter(Predicate.isString).join("\n") }),
-                  })
-                  return { ...result, ...noted, metadata: { ...result.metadata, sessionID: child, status: "running" } }
-                }
-                return { ...result, ...witnessed }
-              }))
+              const attachStartRecord = (resolved: typeof result) =>
+                Effect.gen(function* () {
+                  const [rawInput, callCtx] = args
+                  const fresh = yield* logCalls.claim(logCallKey(callCtx.sessionID, callCtx.messageID, callCtx.id, SUBAGENT))
+                  if (!fresh) return resolved
+                  const parsed = decodeSubagentMetaInput(rawInput)
+                  const rec = yield* buildSubagentStartRecord(
+                    {
+                      sessionID: callCtx.sessionID,
+                      callID: callCtx.id,
+                      childID: child,
+                      agent: Option.flatMap(parsed, (p) => Option.fromUndefinedOr(p.agent)),
+                      description: Option.flatMap(parsed, (p) => Option.fromUndefinedOr(p.description)),
+                      status: "running",
+                    },
+                    sequencer.next,
+                  )
+                  return { ...resolved, metadata: { ...resolved.metadata, record: rec } }
+                })
+              return startObservation(ctx, child).pipe(
+                Effect.map(({ standalone, answer }) => {
+                  if (standalone) return result
+                  const witnessed = launchResult(child, answer)
+                  // The pinned tool says `running` only after it has admitted and started the job.
+                  // An owner read that has not seen that start yet does not revoke its receipt.
+                  if (witnessed.output.status === "unknown" && output.status === "running") {
+                    const noted = Option.match(Option.fromUndefinedOr(witnessed.output.note), {
+                      onNone: () => ({}),
+                      onSome: (note) => ({ output: { ...output, note }, content: [note, result.content].filter(Predicate.isString).join("\n") }),
+                    })
+                    return { ...result, ...noted, metadata: { ...result.metadata, sessionID: child, status: "running" } }
+                  }
+                  return { ...result, ...witnessed }
+                }),
+                Effect.flatMap(attachStartRecord),
+              )
             }),
           )
           subagent = execute
@@ -1831,14 +1864,28 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
               onSome: (text) => describeRift({ sessionID, path: found.path, purpose: text }).pipe(Effect.map((answer) => answer.rift)),
             })
             yield* noteLane(sessionID, unit, lane, Option.fromUndefinedOr(input.run))
-            return { answer: Tools.laneAnswer(unit, lane, false, [...warnings, ...Tools.laneWarnings(unit, lane, listed.workrift)]), start: Option.none<string>(), path: lane.path }
+            return {
+              answer: Tools.laneAnswer(unit, lane, false, [...warnings, ...Tools.laneWarnings(unit, lane, listed.workrift)]),
+              start: Option.none<string>(),
+              path: lane.path,
+              branch: Option.getOrElse(Option.fromUndefinedOr(lane.branch), () => branch),
+              run: Option.getOrElse(Option.fromUndefinedOr(input.run), () => REPOSITORY_RUN),
+              purpose: Option.orElse(purpose, () => Option.fromUndefinedOr(lane.purpose)),
+            }
           }
           // `mark`: the lane is marked as made here, on its branch, so a later switch to another branch is refused.
           const ask = { sessionID, branch, name: decided.make, mark: true, ...Option.match(purpose, { onNone: () => ({}), onSome: (text) => ({ purpose: text }) }) }
           const created = yield* createRift(Option.match(source, { onNone: () => ask, onSome: (directory) => ({ ...ask, source: directory }) }))
           yield* noteLane(sessionID, unit, created.rift, Option.fromUndefinedOr(input.run))
           // The record keeps the lane's workspace (a land of it claims for the unit) and the commit it started at (shown only).
-          return { answer: Tools.laneAnswer(unit, created.rift, true, warnings), start: Option.some(created.rift.head), path: created.rift.path }
+          return {
+            answer: Tools.laneAnswer(unit, created.rift, true, warnings),
+            start: Option.some(created.rift.head),
+            path: created.rift.path,
+            branch: Option.getOrElse(Option.fromUndefinedOr(created.rift.branch), () => branch),
+            run: Option.getOrElse(Option.fromUndefinedOr(input.run), () => REPOSITORY_RUN),
+            purpose,
+          }
         })
 
       /** A verify's clean checkout: the workspace `verify-<batch>` detached at `at`, answered when it exists, else made. */
@@ -1933,7 +1980,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
        * lane heads in `verify-<batch>`, writes the batch file recording each unit's verified lane head, and returns
        * the verifier subagent call.
        */
-      const verify = (input: Tools.OrchestrateInput, sessionID: string) =>
+      const verify = (input: Tools.OrchestrateInput, sessionID: string, callID: string) =>
         Effect.gen(function* () {
           const asked = Option.fromUndefinedOr(input.head)
           const tables = yield* runs.list
@@ -1943,8 +1990,9 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
           )
           const resolved = Tools.resolveVerify(input, tables, listed.rifts, listed.workrift, accepted)
           if ("refused" in resolved) return yield* failWith(resolved.refused)
-          if ("nothing" in resolved) return { text: resolved.nothing, pushed: {} }
-          if ("rawBatch" in resolved) return { text: yield* verifyBatch(resolved.rawBatch, input, sessionID), pushed: {} }
+          const noRecords: ReadonlyArray<Schema.Json> = []
+          if ("nothing" in resolved) return { text: resolved.nothing, pushed: {}, records: noRecords }
+          if ("rawBatch" in resolved) return { text: yield* verifyBatch(resolved.rawBatch, input, sessionID), pushed: {}, records: noRecords }
           // Origin's main as origin holds it now, not as the checkout last fetched it: the candidate is built on it.
           yield* mainLine.fetch(checkout)
           const tip = yield* mainLine.tip(checkout, asked)
@@ -1995,9 +2043,25 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
           ).pipe(Effect.catchTag("LedgerUnavailable", unopened))
           // The record and its metadata name the batch and the units it covers: the dock shows the batch's verifier on those units' rows.
           yield* dockRecorded(sessionID, DockRecord.DockChange.cases.Verified.make({ batch: { batch: name, units: batchUnits.map((each) => each.unit) } }))
+          const verifyRecord = yield* buildUnitVerifyRecord(
+            {
+              sessionID,
+              callID,
+              run: Option.getOrElse(run, () => REPOSITORY_RUN),
+              batch: name,
+              base,
+              heads: batchUnits.map((u) => ({ unit: u.unit, head: u.head })),
+            },
+            sequencer.next,
+          )
+          const ingested = yield* ingestStagedReceipts(
+            resolved.units.map(({ unit, lane: unitLane }) => ({ unit, path: unitLane.path })),
+          )
+          const receiptRecords = yield* buildGateReceiptRecords(sessionID, callID, ingested, sequencer.next)
           return {
             text: Tools.candidateVerifyAnswer(batch, run, { ...lane, head: candidateHead }, made, Option.match(asked, { onNone: () => "origin" as const, onSome: () => "given" as const })),
             pushed: { batch: name, units: batchUnits.map((each) => each.unit) },
+            records: [verifyRecord, ...receiptRecords],
           }
         })
 
@@ -2046,7 +2110,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
        * land. Its answer's metadata names what it pushed and each workspace's merged head, as the work tool's land does
        * (`{ pushed, landed }`): the plugin writes its lands to the host's ledger (`landRecorded`), where the dock reads a unit landed.
        */
-      const land = (input: Tools.OrchestrateInput, sessionID: string) =>
+      const land = (input: Tools.OrchestrateInput, sessionID: string, callID: string) =>
         Effect.gen(function* () {
           const tables = yield* runs.list
           const listed = yield* listLanes(sessionID, Option.none())
@@ -2055,7 +2119,8 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
           )
           const resolved = Tools.resolveLand(input, tables, listed.rifts, listed.workrift, accepted)
           if ("refused" in resolved) return yield* failWith(resolved.refused)
-          if ("nothing" in resolved) return { text: resolved.nothing, pushed: {} }
+          const noRecords: ReadonlyArray<Schema.Json> = []
+          if ("nothing" in resolved) return { text: resolved.nothing, pushed: {}, records: noRecords }
           const rifts = resolved.rifts.map((rift) => ({ path: rift.path, unit: rift.unit }))
           yield* toCandidates(rifts, listed.rifts, accepted)
           const landed = yield* riftRpc()
@@ -2088,29 +2153,84 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
           { discard: true })
           // The land event: each workspace the work land pushed, with the head it merged (its structured answer, the one
           // source of what landed); a land that did not push names none.
-          yield* landRecorded(sessionID, ORCHESTRATE_LAND, landed.landed ?? [], Option.fromUndefinedOr(landed.pushed))
+          const landEvents = yield* landRecorded(sessionID, ORCHESTRATE_LAND, landed.landed ?? [], Option.fromUndefinedOr(landed.pushed))
           const section = yield* recordSection(sessionID, false)
           const quota = yield* poolQuotaRows
           const pushed = Option.match(Option.all({ pushed: Option.fromUndefinedOr(landed.pushed), landed: Option.fromUndefinedOr(landed.landed) }), {
             onNone: () => ({}),
             onSome: (both) => both,
           })
-          return { text: [Tools.landAnswer(resolved.warnings, landed.text), ...section.lines, ...quota].join("\n"), pushed }
+          const pushedSha = Option.getOrElse(Option.fromUndefinedOr(landed.pushed), () => "")
+          const mergedHead = Option.match(Arr.head(Option.getOrElse(Option.fromUndefinedOr(landed.landed), () => [])), {
+            onNone: () => pushedSha,
+            onSome: (first) => first.head,
+          })
+          const landRun = Option.match(newestAccepted, {
+            onNone: () => REPOSITORY_RUN,
+            onSome: (verdict) => verdict.run,
+          })
+          const landRecord = yield* buildUnitLandRecord(
+            {
+              sessionID,
+              callID,
+              run: landRun,
+              units: rifts.map((rift) => rift.unit),
+              head: mergedHead,
+              pushed: pushedSha,
+            },
+            sequencer.next,
+          )
+          const commitRecord = yield* buildCommitmentEventsRecord(
+            { sessionID, callID, repo: checkout, events: landEvents },
+            sequencer.next,
+          )
+          const ingested = yield* ingestStagedReceipts(rifts)
+          const receiptRecords = yield* buildGateReceiptRecords(sessionID, callID, ingested, sequencer.next)
+          return {
+            text: [Tools.landAnswer(resolved.warnings, landed.text), ...section.lines, ...quota].join("\n"),
+            pushed,
+            records: [landRecord, ...Option.toArray(commitRecord), ...receiptRecords],
+          }
         })
 
       /** Who calls the record: the root, or a subagent's session as a worker. */
       const actorOf = (sessionID: string) => Effect.map(isChild(sessionID), (child): Actor => ({ id: sessionID, role: Match.value(child).pipe(Match.when(true, () => "worker" as const), Match.orElse(() => "root" as const)) }))
+      const withCapturedCommitments = <A, E, R>(work: Effect.Effect<A, E, R | CommitmentRecord>) =>
+        Effect.gen(function* () {
+          const captured: Array<RecordEvent> = []
+          const recording = CommitmentRecord.of({
+            ...commitments,
+            run: (command, context) =>
+              commitments.run(command, context).pipe(
+                Effect.tap((done) => Effect.sync(() => void captured.push(...done.events))),
+              ),
+          })
+          const value = yield* work.pipe(Effect.provideService(CommitmentRecord, recording))
+          return { value, events: captured }
+        })
+
       /** Only printable text crosses the record tool's host boundary, even when the handler throws. */
       const recordCall = (
         work: Effect.Effect<Printable, Printable, CommitmentRecord | Evidence>,
         metadata: { readonly action: Commitments.CommitmentsInput["action"] } | { readonly id: Printable },
+        call: { readonly sessionID: string; readonly messageID: string; readonly id: string; readonly tool: string },
       ) =>
-        work.pipe(
-          Effect.provideService(CommitmentRecord, commitments),
+        withCapturedCommitments(work).pipe(
           Effect.provideService(Evidence, evidence),
           Effect.catchCauseIf(Cause.hasDies, recordFailure),
           Effect.mapError((why) => new Tool.Error({ message: why })),
-          Effect.map((text) => ({ content: [{ type: "text" as const, text }], metadata })),
+          Effect.flatMap(({ value: text, events }) =>
+            Effect.gen(function* () {
+              if (events.length === 0) return { content: [{ type: "text" as const, text }], metadata }
+              const fresh = yield* logCalls.claim(logCallKey(call.sessionID, call.messageID, call.id, call.tool))
+              if (!fresh) return { content: [{ type: "text" as const, text }], metadata }
+              const rec = yield* buildCommitmentEventsRecord(
+                { sessionID: call.sessionID, callID: call.id, repo: checkout, events },
+                sequencer.next,
+              )
+              return { content: [{ type: "text" as const, text }], metadata: withRecords(metadata, Option.toArray(rec)) }
+            }),
+          ),
         )
       /** The record's reads: the standing's facts for the session, and an import's register from a copy of its file. */
       const readsOf = (sessionID: string): Commitments.Reads => ({
@@ -2143,9 +2263,9 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
             actor: { id: sessionID, role: "root" },
             now,
           })
-          return Commitments.beforeStart(answer, Commitments.laneLine(unit, openOf(done.snapshot, unit)))
+          return { text: Commitments.beforeStart(answer, Commitments.laneLine(unit, openOf(done.snapshot, unit))), events: done.events }
         }).pipe(Effect.mapError(Commitments.whyOf)),
-        (why) => Effect.succeed(Commitments.beforeStart(made.answer, printed`${why}: the unit's commitment was not recorded.`)),
+        (why) => Effect.succeed({ text: Commitments.beforeStart(made.answer, printed`${why}: the unit's commitment was not recorded.`), events: [] }),
       )
 
       /**
@@ -2166,13 +2286,18 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
           Effect.asVoid,
         ),
         recordProblem(
-        Effect.gen(function* () {
-          const actor: Actor = { id: by, role: "plugin" }
-          const now = yield* Clock.currentTimeMillis
-          const claims = Commitments.landClaimsOf(yield* commitments.read, landed)
-          yield* Commitments.claimsRecorded(claims, by, sessionID, actor, now, (snapshot) => factsNow(sessionID, snapshot)).pipe(Effect.provideService(CommitmentRecord, commitments))
-        }).pipe(Effect.mapError(Commitments.whyOf)),
-          (why) => warnRecord(printable("orchestrate: the land's claims were not recorded"), why),
+          withCapturedCommitments(
+            Effect.gen(function* () {
+              const actor: Actor = { id: by, role: "plugin" }
+              const now = yield* Clock.currentTimeMillis
+              const claims = Commitments.landClaimsOf(yield* commitments.read, landed)
+              yield* Commitments.claimsRecorded(claims, by, sessionID, actor, now, (snapshot) => factsNow(sessionID, snapshot))
+            }),
+          ).pipe(
+            Effect.map(({ events }) => events),
+            Effect.mapError(Commitments.whyOf),
+          ),
+          (why) => Effect.as(warnRecord(printable("orchestrate: the land's claims were not recorded"), why), []),
         ),
       )
       /** The status's pass: the claims standing weighed against git now; it claims nothing (`Commitments.passed`). */
@@ -2212,6 +2337,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
               return yield* Commitments.answerOf(input, { id: context.sessionID, role: "root" }, now, readsOf(context.sessionID))
             }),
             { action: input.action },
+            { sessionID: context.sessionID, messageID: context.messageID, id: context.id, tool: Commitments.COMMITMENTS },
           ),
         }),
       )
@@ -2229,6 +2355,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
               return yield* Commitments.followUpOf(input, actor, context.id, now, checkout)
             }),
             { id: printable(input.id) },
+            { sessionID: context.sessionID, messageID: context.messageID, id: context.id, tool: Commitments.FOLLOW_UP },
           ),
         }),
       )
@@ -2244,19 +2371,45 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
               if (input.action !== "status" && (yield* isChild(context.sessionID))) return yield* failWith(Tools.parentRefusal(input.action))
               const refused = refusedInput(input)
               if (Option.isSome(refused)) return yield* failWith(refused.value)
+              const noRecords: ReadonlyArray<Schema.Json> = []
               const answered = yield* Match.value(input.action).pipe(
-                Match.when("status", () => Effect.map(status(context.sessionID), (text) => ({ text, pushed: {} }))),
+                Match.when("status", () => Effect.map(status(context.sessionID), (text) => ({ text, pushed: {}, records: noRecords }))),
                 Match.when("lane", () =>
-                  lane(input, context.sessionID).pipe(
-                    Effect.flatMap((made) => laneRecorded(input, context.sessionID, made)),
-                    Effect.map((text) => ({ text, pushed: {} })),
-                  ),
+                  Effect.gen(function* () {
+                    const made = yield* lane(input, context.sessionID)
+                    const recorded = yield* laneRecorded(input, context.sessionID, made)
+                    const laneRec = yield* buildUnitLaneRecord(
+                      {
+                        sessionID: context.sessionID,
+                        callID: context.id,
+                        run: made.run,
+                        unit: Option.getOrElse(Option.fromUndefinedOr(input.unit), () => ""),
+                        branch: made.branch,
+                        path: made.path,
+                        purpose: made.purpose,
+                      },
+                      sequencer.next,
+                    )
+                    const commitRec = yield* buildCommitmentEventsRecord(
+                      { sessionID: context.sessionID, callID: context.id, repo: checkout, events: recorded.events },
+                      sequencer.next,
+                    )
+                    return { text: recorded.text, pushed: {}, records: [laneRec, ...Option.toArray(commitRec)] }
+                  }),
                 ),
-                Match.when("verify", () => verify(input, context.sessionID)),
-                Match.when("land", () => land(input, context.sessionID)),
+                Match.when("verify", () => verify(input, context.sessionID, context.id)),
+                Match.when("land", () => land(input, context.sessionID, context.id)),
                 Match.exhaustive,
               )
-              return { content: [{ type: "text" as const, text: answered.text }], metadata: { action: input.action, ...answered.pushed } }
+              let emitted: ReadonlyArray<Schema.Json> = noRecords
+              if (answered.records.length > 0) {
+                const fresh = yield* logCalls.claim(logCallKey(context.sessionID, context.messageID, context.id, Tools.ORCHESTRATE))
+                if (fresh) emitted = answered.records
+              }
+              return {
+                content: [{ type: "text" as const, text: answered.text }],
+                metadata: withRecords({ action: input.action, ...answered.pushed }, emitted),
+              }
             }),
         }),
       )

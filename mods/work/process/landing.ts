@@ -11,6 +11,7 @@
 // host's ledger (`LedgerCalls`: `run-receipt`, `query`, `project-resolve`), while raw check logs stay files
 // under `logs`; `scriptReceipt` and `scriptReceipts` give them to scripts outside Effect (scripts/gate.ts,
 // post-land.ts, receipt.ts).
+import { env as bunEnv, spawnSync } from "bun"
 import { closeSync, constants, copyFileSync, existsSync, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, type Stats, writeFileSync } from "node:fs"
 import { availableParallelism, loadavg } from "node:os"
 import * as TuiDirs from "@dotfiles/decider/tui-dirs"
@@ -474,6 +475,230 @@ export interface ReceiptStep<A, E, R> {
  * answers the steps' answers and the batch id in the ledger, or why the ledger did not take it. The steps run
  * whatever the ledger does.
  */
+const STAGED_RECEIPT_DIR = "opencode-receipts"
+
+const StagedReceiptCommand = Schema.Struct({
+  command: Schema.String,
+  exit: Schema.Number,
+  ms: Schema.Number,
+})
+
+const StagedReceiptCheck = Schema.Struct({
+  command: Schema.String,
+  code: Schema.Number,
+  seconds: Schema.Number,
+  durationMs: Schema.optionalKey(Schema.Number),
+})
+
+const StagedReceiptFile = Schema.Struct({
+  head: Schema.String,
+  tree: Schema.String,
+  repo: Schema.optionalKey(Schema.String),
+  unit: Schema.optionalKey(Schema.String),
+  passed: Schema.optionalKey(Schema.Boolean),
+  commands: Schema.optionalKey(Schema.Array(StagedReceiptCommand)),
+  checks: Schema.optionalKey(Schema.Array(StagedReceiptCheck)),
+  at: Schema.optionalKey(Schema.String),
+})
+
+const StagedReceiptPayload = Schema.Struct({
+  v: Schema.Literal(1),
+  t: Schema.Literal("gate.receipt"),
+  repo: Schema.String,
+  unit: Schema.String,
+  head: Schema.String,
+  tree: Schema.String,
+  kind: Schema.String,
+  passed: Schema.Boolean,
+  commands: Schema.Array(StagedReceiptCommand),
+  checks: Schema.Array(StagedReceiptCheck),
+  at: Schema.String,
+})
+
+const encodeStagedReceipt = Schema.encodeSync(Schema.fromJsonString(StagedReceiptPayload))
+const decodeStagedReceipt = Schema.decodeUnknownOption(Schema.fromJsonString(StagedReceiptFile))
+
+const stageableKind = (kind: Receipt["kind"]): boolean => kind === "round" || kind === "merge"
+
+const commonDirOf = (checkout: string, env: Readonly<Record<string, string>> = {}) =>
+  commands(env)
+    .run(["git", "-C", checkout, "rev-parse", "--path-format=absolute", "--git-common-dir"], checkout)
+    .pipe(Effect.map((out) => out.trim()))
+
+const stageReceipt = Effect.fn("Receipts.stage")(function* (
+  checkout: string,
+  snapshot: Snapshot,
+  receipt: Receipt,
+  env: Readonly<Record<string, string>> = {},
+) {
+  if (!stageableKind(receipt.kind)) return
+  const commonDir = yield* commonDirOf(checkout, env)
+  const dir = join(commonDir, STAGED_RECEIPT_DIR)
+  const target = join(dir, `${snapshot.head}-${snapshot.tree}.json`)
+  const nonce = yield* Random.nextIntBetween(0, 2 ** 31)
+  const temp = join(dir, `${snapshot.head}-${snapshot.tree}.tmp-${pid}-${nonce}`)
+  const payload = encodeStagedReceipt({
+    v: 1,
+    t: "gate.receipt",
+    repo: checkout,
+    unit: basename(checkout),
+    head: snapshot.head,
+    tree: snapshot.tree,
+    kind: receipt.kind,
+    passed: receipt.checks.every((check) => check.code === 0),
+    commands: receipt.checks.map((check) => ({
+      command: check.command,
+      exit: check.code,
+      ms: Option.getOrElse(Option.fromUndefinedOr(check.durationMs), () => check.seconds * 1000),
+    })),
+    checks: receipt.checks.map((check) =>
+      Option.match(Option.fromUndefinedOr(check.durationMs), {
+        onNone: () => ({ command: check.command, code: check.code, seconds: check.seconds }),
+        onSome: (durationMs) => ({ command: check.command, code: check.code, seconds: check.seconds, durationMs }),
+      }),
+    ),
+    at: receipt.at,
+  })
+  yield* Effect.try({
+    try: () => {
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(temp, `${payload}\n`, "utf8")
+      renameSync(temp, target)
+    },
+    catch: (cause) => new RiftFailed({ operation: "stage receipt", message: String(cause) }),
+  })
+})
+
+/** One unit lane whose staged bare-terminal receipt may be verified and ingested. */
+export interface StagedReceiptUnit {
+  readonly unit: string
+  readonly path: string
+}
+
+/** One verified staged bare-terminal receipt ready to embed as a `gate.receipt` LogRecord. */
+export interface IngestedReceipt {
+  readonly repo: string
+  readonly unit: string
+  readonly head: string
+  readonly tree: string
+  readonly commands: ReadonlyArray<typeof StagedReceiptCommand.Type>
+  readonly passed: boolean
+  readonly at: string
+}
+
+const commandsOfStaged = (parsed: typeof StagedReceiptFile.Type): ReadonlyArray<typeof StagedReceiptCommand.Type> =>
+  Option.match(Option.fromUndefinedOr(parsed.commands), {
+    onSome: (cmds) => cmds,
+    onNone: () =>
+      Option.match(Option.fromUndefinedOr(parsed.checks), {
+        onNone: () => [],
+        onSome: (checks) =>
+          checks.map((check) => ({
+            command: check.command,
+            exit: check.code,
+            ms: Option.getOrElse(Option.fromUndefinedOr(check.durationMs), () => check.seconds * 1000),
+          })),
+      }),
+  })
+
+const gitSync = (cwd: string, args: ReadonlyArray<string>, extra: Readonly<Record<string, string>> = {}): Option.Option<string> => {
+  const ran = spawnSync(["git", "-C", cwd, ...args], {
+    cwd,
+    env: { ...bunEnv, ...extra },
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+  if (ran.exitCode !== 0) return Option.none()
+  return Option.some(ran.stdout.toString().trim())
+}
+
+const snapshotSync = Effect.fn("Receipts.snapshotSync")(function* (checkout: string, env: Readonly<Record<string, string>>) {
+  const head = gitSync(checkout, ["rev-parse", "HEAD"], env)
+  const index = gitSync(checkout, ["rev-parse", "--path-format=absolute", "--git-path", "index"], env)
+  const both = Option.all({ head, index })
+  if (Option.isNone(both)) return Option.none<Snapshot>()
+  const nonce = yield* Random.nextIntBetween(0, 2 ** 31)
+  const scratch = `${both.value.index}.rift-receipt-${pid}-${nonce}`
+  const tree = yield* Effect.acquireUseRelease(
+    Effect.try({
+      try: () => copyFileSync(both.value.index, scratch),
+      catch: () => "copy failed",
+    }),
+    () =>
+      Effect.sync(() => {
+        const idxEnv = { ...env, GIT_INDEX_FILE: scratch }
+        const added = gitSync(checkout, ["add", "-u"], idxEnv)
+        if (Option.isNone(added)) return Option.none<string>()
+        return gitSync(checkout, ["write-tree"], idxEnv)
+      }),
+    () => Effect.sync(() => rmSync(scratch, { force: true })),
+  ).pipe(Effect.orElseSucceed(() => Option.none<string>()))
+  return Option.map(tree, (treeSha): Snapshot => ({ head: both.value.head, tree: treeSha }))
+})
+
+const ingestOneStaged = Effect.fn("Receipts.ingestOne")(function* (
+  item: StagedReceiptUnit,
+  env: Readonly<Record<string, string>>,
+) {
+  if (!existsSync(item.path)) return Option.none<IngestedReceipt>()
+  const snap = yield* snapshotSync(item.path, env)
+  if (Option.isNone(snap)) return Option.none<IngestedReceipt>()
+  const commonDir = gitSync(item.path, ["rev-parse", "--path-format=absolute", "--git-common-dir"], env)
+  if (Option.isNone(commonDir)) return Option.none<IngestedReceipt>()
+  const target = join(commonDir.value, STAGED_RECEIPT_DIR, `${snap.value.head}-${snap.value.tree}.json`)
+  if (!existsSync(target)) return Option.none<IngestedReceipt>()
+  const text = yield* Effect.try({
+    try: () => readFileSync(target, "utf8"),
+    catch: () => "unreadable",
+  }).pipe(Effect.option)
+  const parsed = Option.flatMap(text, decodeStagedReceipt)
+  if (Option.isNone(parsed)) return Option.none<IngestedReceipt>()
+  if (parsed.value.head !== snap.value.head || parsed.value.tree !== snap.value.tree) {
+    return Option.none<IngestedReceipt>()
+  }
+  const nonce = yield* Random.nextIntBetween(0, 2 ** 31)
+  const claimed = `${target}.claiming-${pid}-${nonce}`
+  const won = yield* Effect.try({
+    try: () => {
+      renameSync(target, claimed)
+      rmSync(claimed, { force: true })
+      return true
+    },
+    catch: () => false,
+  }).pipe(Effect.orElseSucceed(() => false))
+  if (!won) return Option.none<IngestedReceipt>()
+  const cmds = commandsOfStaged(parsed.value)
+  const now = yield* Clock.currentTimeMillis
+  const ingested: IngestedReceipt = {
+    repo: Option.getOrElse(Option.fromUndefinedOr(parsed.value.repo), () => item.path),
+    unit: Option.getOrElse(Option.fromUndefinedOr(parsed.value.unit), () => item.unit),
+    head: snap.value.head,
+    tree: snap.value.tree,
+    commands: cmds,
+    passed: Option.getOrElse(Option.fromUndefinedOr(parsed.value.passed), () => cmds.every((cmd) => cmd.exit === 0)),
+    at: Option.getOrElse(Option.fromUndefinedOr(parsed.value.at), () => DateTime.formatIso(DateTime.makeUnsafe(now))),
+  }
+  return Option.some(ingested)
+})
+
+/**
+ * Verifies any staged bare-terminal receipt under `<git-common-dir>/opencode-receipts/<head>-<tree>.json`
+ * against each lane's real git `(head, tree)`, claims and deletes matching files atomically, and leaves
+ * mismatched or tampered files untouched on disk (plan §7.4(iii), LV-2 T4b/T4c).
+ */
+export const ingestStagedReceipts = Effect.fn("Receipts.ingestStaged")(function* (
+  units: ReadonlyArray<StagedReceiptUnit>,
+  env: Readonly<Record<string, string>> = {},
+) {
+  const out: Array<IngestedReceipt> = []
+  for (const item of units) {
+    const found = yield* ingestOneStaged(item, env)
+    if (Option.isSome(found)) out.push(found.value)
+  }
+  return out
+})
+
 export const receiptedSteps = <A, E, R>(
   path: string,
   kind: Receipt["kind"],
@@ -485,7 +710,9 @@ export const receiptedSteps = <A, E, R>(
     const kit = receipts("", env, ledger)
     const at = yield* kit.snapshot(path)
     const ran = yield* Effect.forEach(steps, timed)
-    const id = yield* Effect.flatMap(kit.made(path, at, kind, ran.map((each) => each.check)), kit.record)
+    const made = yield* kit.made(path, at, kind, ran.map((each) => each.check))
+    yield* stageReceipt(path, at, made, env).pipe(Effect.ignore)
+    const id = yield* kit.record(made)
     return { answers: ran.map((each) => each.answer), checks: ran.map((each) => each.check), id: Result.mapError(id, (failure) => failure.message) }
   })
 
