@@ -1,20 +1,20 @@
-// The dock's Wakes and Monitors tabs (tui/chrome.tsx `Dock`): the session's
-// pending alarms, or its monitors, one row each in the dock's columns
-// (tui/panel.tsx), soonest first, the time live. On the caret's row Enter
-// shows the entry whole, ctrl+d cancels it as `wake_cancel` does. The words
-// are ../wakes.ts.
+// The dock's Automations tab (tui/chrome.tsx `Dock`): the session's pending
+// automations — alarms and monitors alike — one row each in the dock's columns
+// (tui/panel.tsx), soonest next time first, the time live. On the caret's row
+// Enter shows the entry whole, ctrl+d cancels it as `wake_cancel` does. The
+// words are ../wakes.ts.
 import * as TuiClock from "@dotfiles/decider/tui-clock"
 import { spinner } from "@dotfiles/opencode-subagents/line"
 import { Option } from "effect"
 import { createEffect, createMemo, createSignal, Show } from "solid-js"
 import { wakeLine, widths } from "../panel.ts"
-import { EMPTY, tabEntries, wakeDetail, type WakeEntry, type WakeTab as Tab } from "../wakes.ts"
+import { automationEntries, EMPTY, wakeDetail, type WakeEntry } from "../wakes.ts"
 import { caretEntry, CaretRows, type BodyProps, type DockAction } from "./dock.tsx"
 import { PanelLine, useNarrowRows, useSeconds } from "./panel.tsx"
 
-export function WakeTab(props: BodyProps & { readonly tab: Tab }) {
+export function AutomationsTab(props: BodyProps) {
   const reading = props.host.wakes(() => props.sessionID)
-  const entries = createMemo(() => tabEntries(reading(), props.tab))
+  const entries = createMemo(() => automationEntries(Option.fromNullishOr(reading())))
   const readAt = () =>
     Option.match(Option.fromNullishOr(reading()), {
       onNone: TuiClock.now,
@@ -58,7 +58,7 @@ export function WakeTab(props: BodyProps & { readonly tab: Tab }) {
       caret={props.caret}
       total={entries().length}
       window={setInView}
-      empty={EMPTY[props.tab]}
+      empty={EMPTY}
       row={(index, on) => (
         <Show when={lines()[index]}>
           {(line) => (

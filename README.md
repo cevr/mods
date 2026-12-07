@@ -424,7 +424,8 @@ plugins, before memory. The mod has three parts.
   a kernel cell's calls (`kernel.ts`), diffs (`diff.ts`), notices
   (`notice.ts`), a step's end row (`step-end.ts`), the pinned ask
   (`ask.ts`), subagent navigation (`subagent.ts`), the top bar and dock
-  (`chrome.ts`), the dock's wake item (`wakes.ts`), the goal line
+  (`chrome.ts`), the dock's tab line (`tabline.ts`) and the automations it
+  counts (`wakes.ts`), the goal line
   (`goal.ts`), the prompts waiting in the inbox and the loader's words
   (`pending.ts`), the update notice (`update.ts`), and the detail levels
   with their row gaps (`detail.ts`).
@@ -449,14 +450,14 @@ workbox), and the date first once the turn is older than the owner's today (`Nov
 The dock under the composer counts the session's work:
 
 ```
-◆ 0 subagents  ·  1 job  ·  1 wake
+◆ 0 subagents  ·  1 job  ·  1 automation
 ```
 
 A running shell counts as a job, once, beside the session's jobs: the fork runs
 each local shell in its process daemon, outside the server, so it outlives a
 restart as a job does. The line has no shells count; the Shells tab is reached
 by ←/→ from the Subagents tab. The count line shows only while something is
-active: a subagent working, a shell or job running, or a wake or monitor pending. With all four at zero it is not
+active: a subagent working, a shell or job running, or an automation pending. With all three at zero it is not
 drawn at all (no row, no blank), and it comes back with the first one;
 an unread notice keeps it too.
 
@@ -518,10 +519,10 @@ state, a row that leaves while scrolled (a unit landing) keeps the window full, 
 the row it shows, and the rows start at the top again whenever they hide and
 come back (`windowed`, `scrolled` and `countLine` in `mods/prime/rows.ts`).
 
-The wake item shows only while the session has wakes pending or notices
-unread, in the success colour while any is pending (the warning colour with
-only notices); its parts drop from the right as the row narrows. It is read
-again on the wake mod's `changed` event and every 2 seconds.
+The automations item shows only while the session has automations pending or
+notices unread, in the success colour while any is pending (the warning colour
+with only notices); its count is the one Automations tab's. It is read again
+on the wake mod's `changed` event and every 2 seconds.
 
 The job item (`1 job`, `2 jobs`, after the shells) counts the session's jobs
 (the wake mod's long commands, [Jobs](#jobs)) while any runs, in the success
@@ -538,7 +539,7 @@ what it is on on a line the dock already draws: the line under the rows
 at their end before any tab gives way. Nothing moves when the dock takes the
 keys: its height and every cell's character, ground and colour stay as they were, the underline the one change
 (`cmd/prime/prime-dock-still.sim.test.tsx`). ←/→ move between the tabs (Subagents, Shells, then
-Jobs, Wakes and Monitors where the line counts them), the rows under the
+Jobs and Automations where the line counts them), the rows under the
 line switching with them; ↓ moves the caret onto the rows and down them, ↑
 back up to the tab line and on to the prompt; Escape returns to the prompt
 from anywhere, and a printable key types there. No panel pops up
@@ -553,11 +554,11 @@ keys (Escape, a typed key) (`dock.ts` `opened`;
 `cmd/prime/prime-dock-narrow.sim.test.tsx`).
 
 ```
- ◆ [5 subagents]  ·  2 jobs  ·  1 wake · 1 monitor   Down rows · Ctrl+O show finished · ←/→ tabs · Esc back
+ ◆ [5 subagents]  ·  2 jobs  ·  2 automations   Down rows · Ctrl+O show finished · ←/→ tabs · Esc back
  corpus-hp  ●──◆──○  implement ×2  opus high  12s  Porting Corpus HP
  ...
 
- ◆ 5 subagents  ·  2 jobs  ·  1 wake · 1 monitor   Enter output · Ctrl+D kill · ←/→ tabs · Esc back
+ ◆ 5 subagents  ·  2 jobs  ·  2 automations   Enter output · Ctrl+D kill · ←/→ tabs · Esc back
  ◇ [printf 'serving on :4000\n'; sl…]  serving on :4000  running  12s
  ◇ printf 'watching src\n'; sleep…   watching src      running  12s
 ```
@@ -574,16 +575,17 @@ Jobs tab lists the session's jobs, running first, then those that ended in
 the last 30 minutes (the id, the note, the command, its state, `running`,
 `exited 2`, `killed`, `timed out`, `lost`, and how long it ran), the caret's
 job's last log lines under the rows, Enter the whole job, ctrl+d kills a
-running one (its end letter still wakes the session); the Wakes and
-Monitors tabs list a row per pending alarm (`◇ <note>  wake · once  pending
-in 9m 59s`) or monitor (`◆ <command>  <newest output line>  watching  40s
-checked 0s ago`), soonest first, Enter shows the whole entry (its full note,
-a monitor's newest output in full) and ctrl+d cancels it as `wake_cancel`
+running one (its end letter still wakes the session); the Automations tab
+lists a row per pending automation in one list, soonest next time first: an
+alarm (`◇ <note>  wake · once  pending  in 9m 59s`) or a monitor
+(`◆ <command>  <newest output line>  watching  40s  checked 0s ago`), the
+kind told by its mark and words. Enter shows the whole entry (its full note, a
+monitor's newest output in full) and ctrl+d cancels it as `wake_cancel`
 does. A tab that empties goes from the line, the caret moving to the first
 tab; with none left the prompt has the keys. A monitor's newest output is
 the wake server's memory of its last check since that server started.
 
-The Shells, Jobs, Wakes and Monitors rows share their tab's columns
+The Shells, Jobs and Automations rows share their tab's columns
 (`panel.ts`, `tui/panel.tsx`): the state's diamond, the name, what it last
 did, its state in a word, a live time and, where the data says, how long
 since it was last heard from. As the dock narrows the parts drop in turn:
@@ -3755,8 +3757,8 @@ form, its answer wakes the role, and the orchestrator reads the notice.
 
 `mods/wake` lets a session set itself an alarm or poll a command and be woken
 by it. Its plugin is `cmd/wake` (`server.ts`;
-Prime's dock draws the pending wakes, and its Wakes and
-Monitors tabs list and cancel them over the `pending` and `cancel` RPCs,
+Prime's dock draws the pending automations, and its one Automations
+tab lists and cancels them over the `pending` and `cancel` RPCs,
 a monitor's row with its newest check's output; the dock's job count and the
 Jobs tab read the session's jobs over `jobs`, and kill one over `kill`). The server takes options: `backstop` (`"cron"`, the default, or
 `"off"`, which holds the OS jobs in memory, for scenarios and tests), and
@@ -3844,18 +3846,24 @@ OS job at `opensAt`. Latches do not count toward the 20 pending entries.
 `wake_cancel` drops it, and its child's mark reads cancelled. A deleted
 parent or child takes it.
 
-Prime's dock (see Prime) shows, after the shells, one item while the session
-on screen has alarms or monitors pending or notices unread. A latch is not
-counted there: it shows as its subagent's row instead.
+Prime's dock (see Prime) shows, after the shells, its tab line: every tab
+with rows one count of it (`◆ 12 subagents  ·  10 jobs  ·  5 automations`), and
+its one Automations tab lists every pending alarm and monitor in one list,
+soonest next time first. A latch is not counted there: it shows as its
+subagent's row instead.
 
 ```
-2 wakes · 1 monitor · 1 notice
+◆ 3 subagents  ·  1 job  ·  3 automations · 1 notice
 ```
 
-`next` is the soonest alarm in local time (a weekday or a date when not
-today); with only monitors it reads `until <deadline>`. Parts drop from the
-right as the width shrinks. It reads the wakes RPC (`dotfiles-opencode.wake`,
-`pending`) on its `changed` event and every 2 seconds.
+The unread notices come after the counts as text, with no tab. When the full
+words do not fit, the line takes short ones (`12 sub · 10 job · 5 auto`), and
+narrower still a window of whole counts that follows the caret's tab, an arrow
+at each cut edge saying more lie that way (`◀ 10 job · 5 auto ▶`); the hints
+at its right end take what the counts leave, never a cell of one. It reads the
+wakes RPC
+(`dotfiles-opencode.wake`, `pending`) on its `changed` event and every 2
+seconds.
 
 Entries are kept in the plugin's storage (OpenCode's database). On start, and
 after a reload, the plugin arms its directory's entries and fires at once the

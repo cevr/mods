@@ -234,7 +234,10 @@ export const make = (externals: (options: Options) => Layer.Layer<QueueStore>) =
               const snapshot = yield* queue.change(context.sessionID, input).pipe(
                 Effect.mapError((failure) => new Tool.Error({ message: messageOf(failure), error: failure })),
               )
-              const fresh = yield* calls.claim(callKey(context.sessionID, context.messageID, context.id, "queue"))
+              // One record per write the store made: every call of a kernel cell shares the cell's call id, so the claim
+              // and the record's id carry the queue's revision after the write. A call that wrote nothing (a host's retry
+              // of a write already recorded) claims a key already claimed and adds no record.
+              const fresh = yield* calls.claim(callKey(context.sessionID, context.messageID, context.id, "queue") + "\u0000" + snapshot.revision)
               if (!fresh) return { content: [{ type: "text" as const, text: listing(snapshot.items) }] }
               const seq = yield* sequencer.next(context.sessionID)
               const at = yield* nowIso
@@ -242,7 +245,7 @@ export const make = (externals: (options: Options) => Layer.Layer<QueueStore>) =
               const record: typeof QueueSetRecord.Type = {
                 v: 1,
                 t: "queue.set",
-                id: context.id,
+                id: context.id + ":r" + snapshot.revision,
                 callID: context.id,
                 seq,
                 sessionID: context.sessionID,

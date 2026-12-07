@@ -11,7 +11,7 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import type { Tool } from "@opencode/plugin/effect"
-import { Array as Arr, Clock, Context, Data, DateTime, Effect, Layer, Option, Queue, Schedule, Schema, type Scope, Stream } from "effect"
+import { Array as Arr, Clock, Context, Data, DateTime, Effect, Layer, Match, Option, Queue, Schedule, Schema, type Scope, Stream } from "effect"
 import * as MemoryStore from "@dotfiles/opencode-queue/memory/store"
 import { type ItemInput, NEEDS_ASK, WAITING_ON } from "@dotfiles/opencode-queue/item"
 import { QUEUE, type QueueInput, Snapshot } from "@dotfiles/opencode-queue/queue"
@@ -19,6 +19,8 @@ import * as FileStore from "@dotfiles/opencode-queue/filestore/store"
 import * as Fresh from "@dotfiles/opencode-queue/fresh"
 import { QueueHost, QueueStore } from "@dotfiles/opencode-queue/service"
 import { foldLogRecords } from "../../mods/log-view/fold.ts"
+/** A record's id. */
+const decodeId = (record: Schema.Json) => Option.map(Schema.decodeUnknownOption(Schema.Struct({ id: Schema.String }))(record), (each) => each.id)
 import QueuePlugin, { live, make, Options, QUESTIONS_ANSWERED } from "./server.ts"
 
 type Host = Parameters<(typeof QueuePlugin)["effect"]>[0]
@@ -132,10 +134,19 @@ const start = (options: Record<string, unknown> = {}, externals: Parameters<type
         Effect.map((result) => Option.toArray(Option.map(recordOf(result), (carried) => carried.metadata.record))),
         Effect.orElseSucceed((): ReadonlyArray<Schema.Json> => []),
       )
+    /**
+     * A call inside one kernel cell: every call of a cell shares its message and its call id (the kernel's), so this
+     * is one more of the cell's calls, and the record it wrote; none when refused or when it wrote nothing.
+     */
+    const inCell = (input: QueueInput, cell = 1, sessionID = "ses_root") =>
+      tool.execute(input, { sessionID, agent: "build", messageID: `msg_cell${cell}`, id: `call_cell${cell}`, progress: () => Effect.void }).pipe(
+        Effect.map((result) => Option.toArray(Option.map(recordOf(result), (carried) => carried.metadata.record))),
+        Effect.orElseSucceed((): ReadonlyArray<Schema.Json> => []),
+      )
     /** The records the plugin's synthetic messages carried, from the `from`th on. */
     const notedRecords = (from: number) => synthetic.slice(from).flatMap((each) => Option.toArray(Option.fromUndefinedOr(each.metadata.record)))
     const noted = () => synthetic.length
-    return { tool, call, fail, get, deleteSession, reply, sent, answer, recorded, notedRecords, noted }
+    return { tool, call, fail, get, deleteSession, reply, sent, answer, recorded, inCell, notedRecords, noted }
   })
 
 describe("the options", () => {
@@ -516,16 +527,24 @@ describe("the log's records fold to the store's queue", () => {
     })
 
   /** Play `steps` on a fresh plugin over `kind`; after each, the fold of the records so far equals the store. */
-  const play = (kind: StoreKind, label: string, steps: ReadonlyArray<Step>) =>
+  const play = (kind: StoreKind, label: string, steps: ReadonlyArray<Step>, calls: "own" | "cell" = "own") =>
     Effect.gen(function* () {
       const { externals, store, removes } = yield* kind.make
       const questions = new Map<string, "open" | "answered">([["ses_root:q1", "open"], ["ses_root:q2", "open"], ["ses_root:q3", "open"]])
       const plugin = yield* start({}, externals, questions)
       let records: Array<Schema.Json> = []
+      /** The ids of the records the tool's calls wrote: one per write the store made, never two alike. */
+      const callIds: Array<string> = []
+      /** The kernel cell the calls are made in. */
+      let cell = 1
       for (const [index, step] of steps.entries()) {
         switch (step._tag) {
           case "Call":
-            records.push(...(yield* plugin.recorded(step.input)))
+          {
+            const written = yield* Match.value(calls).pipe(Match.when("own", () => plugin.recorded(step.input)), Match.orElse(() => plugin.inCell(step.input, cell)))
+            records.push(...written)
+            callIds.push(...written.flatMap((record) => Option.toArray(decodeId(record))))
+          }
             break
           case "OwnerAnswersAsk":
             questions.set(`ses_root:${step.ask}`, "answered")
@@ -548,11 +567,14 @@ describe("the log's records fold to the store's queue", () => {
               Effect.orDie,
             )
             records = []
+            callIds.splice(0, callIds.length)
+            // A deleted session makes no more calls: the cell after is another session's life, its own message.
+            cell += 1
             break
           }
         }
         const live = projected(yield* plugin.get("ses_root"))
-        expect({ label, store: kind.name, step: index, did: step, queue: folded(records) }).toEqual({ label, store: kind.name, step: index, did: step, queue: live })
+        expect({ label, store: kind.name, step: index, did: step, queue: folded(records), distinct: new Set(callIds).size === callIds.length }).toEqual({ label, store: kind.name, step: index, did: step, queue: live, distinct: true })
       }
     })
 
@@ -626,5 +648,23 @@ describe("the log's records fold to the store's queue", () => {
 
     test(`on the ${kind.name} store, generated sequences fold to the store after every step`, () =>
       scenario(Effect.forEach(Array.from({ length: 40 }, (_, seed) => seed + 1), (seed) => play(kind, `seed ${seed}`, generated(seed, 24)), { discard: true })))
+
+    // Every call of one kernel cell shares the cell's message and call id: each write the store made is still its own
+    // record (its id carries the store's revision), and a call that wrote nothing (a host's retry of a write already
+    // made, or a patch that changes nothing) adds none.
+    test(`on the ${kind.name} store, generated sequences made inside ONE kernel cell fold to the store after every step, each record its own id`, () =>
+      scenario(Effect.forEach(Array.from({ length: 40 }, (_, seed) => seed + 1), (seed) => play(kind, `cell seed ${seed}`, generated(seed, 24), "cell"), { discard: true })))
+
+    test(`on the ${kind.name} store, a host retry of the same write inside one cell claims once`, () =>
+      scenario(
+        Effect.gen(function* () {
+          const { externals } = yield* kind.make
+          const plugin = yield* start({}, externals)
+          const write = { set: [{ id: "a", text: "Item a", state: "running" }] }
+          const first = yield* plugin.inCell(write)
+          const retried = yield* plugin.inCell(write)
+          expect({ first: first.length, retried: retried.length, revision: (yield* plugin.get("ses_root")).revision }).toEqual({ first: 1, retried: 0, revision: 1 })
+        }),
+      ))
   }
 })

@@ -19,8 +19,8 @@ import { JOBS_TAB, jobsOf, type Jobs } from "../jobs.ts"
 import { footer, type HintCell } from "../panel.ts"
 import { SCROLL_STEP } from "../marquee.ts"
 import { compact, dockHeight, narrow } from "../rows.ts"
-import { TAB_ID as WAKE_TAB_ID, type WakeTab as WakeKind } from "../wakes.ts"
-import { WakeTab } from "./composer.tsx"
+import { AUTOMATIONS_TAB } from "../wakes.ts"
+import { AutomationsTab } from "./composer.tsx"
 import type { BodyProps, DockAction, DockFoot } from "./dock.tsx"
 import type { DockKey, Host } from "./host.ts"
 import { JobTab, shellsOf } from "./jobs.tsx"
@@ -44,8 +44,8 @@ export function useDockNav(
     readonly sessionID: Accessor<Option.Option<string>>
     /** The tabs the dock's line shows, in order, as it shows them with the dock holding the keys or not. */
     readonly tabs: (focused: boolean) => ReadonlyArray<string>
-    /** The readings the line counts from, which the tabs' rows count from too. */
-    readonly wakeRows: (tab: WakeKind) => number
+    /** The readings the line counts from, which the tab's rows count from too. */
+    readonly wakeRows: () => number
     readonly jobs: Accessor<Option.Option<Jobs>>
   },
 ) {
@@ -62,8 +62,7 @@ export function useDockNav(
     M.value(tab).pipe(
       M.when(HOME_TAB, () => subagentIds().length),
       M.when(JOBS_TAB, () => jobsOf(input.jobs()).length + Option.match(input.sessionID(), { onNone: () => 0, onSome: (id) => shellsOf(host, id).length })),
-      M.when(WAKE_TAB_ID.alarm, () => input.wakeRows("alarm")),
-      M.when(WAKE_TAB_ID.monitor, () => input.wakeRows("monitor")),
+      M.when(AUTOMATIONS_TAB, () => input.wakeRows()),
       M.orElse(() => 0),
     )
   const view: DockView = { tabs: [], rows: counts }
@@ -240,11 +239,8 @@ export function DockBody(props: { readonly host: Host; readonly sessionID: strin
         <Match when={props.nav.body() === JOBS_TAB}>
           <JobTab {...body} />
         </Match>
-        <Match when={props.nav.body() === WAKE_TAB_ID.alarm}>
-          <WakeTab {...body} tab="alarm" />
-        </Match>
-        <Match when={props.nav.body() === WAKE_TAB_ID.monitor}>
-          <WakeTab {...body} tab="monitor" />
+        <Match when={props.nav.body() === AUTOMATIONS_TAB}>
+          <AutomationsTab {...body} />
         </Match>
       </Switch>
     </Show>

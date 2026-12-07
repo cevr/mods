@@ -7,11 +7,10 @@
 // time). The plugin is `cmd/wake/server.ts`'s `make` on the world's plugin
 // context, with OpenCode's adapters (sim/plugins.ts); the model answers by the
 // scenarios' rules (scenarios/wake.ts, scenarios/wake-downtime.ts). The tray
-// is Prime's own reading (`wakeItem`) of the plugin's `pending` RPC, taken as
-// Prime's reader takes it. What the TUI draws (the ◈ rows, the frames' text)
+// is Prime's own reading of the plugin's `pending` RPC (the automations it
+// counts, alarms and monitors alike, then the unread notices). What the TUI draws (the ◈ rows, the frames' text)
 // stays in tests/wake.test.ts.
 import { Effect, Schema } from "effect"
-import { wakeItem } from "../../mods/prime/wakes.ts"
 import * as Plugins from "../../sim/plugins.ts"
 import { simulationRunner } from "../../sim/seed.ts"
 import * as World from "../../sim/world.ts"
@@ -113,10 +112,10 @@ const boot = (seed: number, script: (text: string) => World.Reply, ready = { at:
     const session = yield* world.session(WORK)
     const idle = () => world.sessions.get(session)?.running !== true
     const replies = () => world.messages(session).flatMap(replyText)
-    /** The tray as Prime draws it: its words, or undefined with nothing pending or unread. */
+    /** The tray as Prime's dock draws it: its words, or "" with nothing pending or unread. */
     const tray = world.rpc(WAKES, "pending", { sessionIDs: [session] }).pipe(
       Effect.flatMap(Schema.decodeUnknownEffect(Pending)),
-      Effect.map(({ now, entries, notices }) => wakeItem({ now, entries: entries.flatMap(alarmOrMonitor), notices: notices.length }, 100)?.text),
+      Effect.map(({ entries, notices }) => trayText(entries.flatMap(alarmOrMonitor).length, notices.length)),
     )
     /** The owner's prompt, then the session's turns until it is idle again with `done` true. */
     const step = (text: string, done: () => boolean) => world.prompt(session, text).pipe(Effect.andThen(world.until(() => idle() && done(), 60_000)))
@@ -129,6 +128,20 @@ const boot = (seed: number, script: (text: string) => World.Reply, ready = { at:
 const replyText = (message: World.Message) => {
   if (message.type === "assistant" && message.text !== "") return [message.text]
   return []
+}
+
+/** A count's words: `1 automation`, `2 automations`. */
+const counted = (count: number, one: string, many: string) => {
+  if (count === 1) return `${count} ${one}`
+  return `${count} ${many}`
+}
+
+/** The tray as Prime's dock draws it: the automations it counts (alarms and monitors alike), then the unread notices; nothing, "" */
+const trayText = (automations: number, notices: number): string => {
+  const parts: Array<string> = []
+  if (automations > 0) parts.push(counted(automations, "automation", "automations"))
+  if (notices > 0) parts.push(counted(notices, "notice", "notices"))
+  return parts.join(" · ")
 }
 
 /** A pending entry Prime's dock counts: an alarm or a monitor, not a latch. */
@@ -152,9 +165,9 @@ seeded(
 
       // The alarm: the tray counts it while it waits; its fire wakes the idle session, and the model answers it.
       yield* step("step-wake", () => replies().includes("Alpha alarm set."))
-      expect(yield* tray).toBe("1 wake")
+      expect(yield* tray).toBe("1 automation")
       yield* world.until(() => idle() && replies().includes("Woke on alpha."), 10_000)
-      expect(yield* tray).toBeUndefined()
+      expect(yield* tray).toBe("")
       // The letter: what fired, when it was set and due, the note verbatim; on time, so it does not say late.
       const woken = root().find((request) => request.text.includes("Note: ALPHA"))
       expect(woken?.text).toMatch(
@@ -174,12 +187,12 @@ seeded(
       expect(root()[sawBeta]?.text).toContain("step-after-notice")
       expect(root()[sawBeta]?.text).toContain("This is a notice: it started no turn, and you are reading it at your next one.")
       expect(replies()).toContain("Saw the beta notice.")
-      expect(yield* tray).toBeUndefined()
+      expect(yield* tray).toBe("")
 
       // The monitor: counted while it polls, then a wake with the match, the note and the last output.
       ready.at = world.now() + 4_000
       yield* step("step-monitor", () => replies().includes("Gamma monitor set."))
-      expect(yield* tray).toBe("1 monitor")
+      expect(yield* tray).toBe("1 automation")
       yield* world.until(() => idle() && replies().includes("Woke on gamma."), 20_000)
       const gamma = root().find((request) => request.text.includes("Note: GAMMA"))?.text ?? ""
       expect(gamma).toMatch(/⏰ Monitor w[0-9a-z]+ matched: `.*` printed a match for \/\^READY\$\/ after \d+ checks\./)
@@ -194,7 +207,7 @@ seeded(
 
       // The reload: the plugin is built again from its composition root before the alarm is due, and the alarm fires once, from the second.
       yield* step("step-reload", () => replies().includes("Epsilon alarm set."))
-      expect(yield* tray).toBe("1 wake")
+      expect(yield* tray).toBe("1 automation")
       yield* world.restart
       const reloadedAt = world.now()
       yield* world.until(() => idle() && replies().includes("Woke on epsilon."), 20_000)
@@ -226,7 +239,7 @@ seeded("an alarm due while no server ran fires when one starts, and says it went
   Effect.gen(function* () {
     const { world, idle, replies, tray, step, root, fired } = yield* boot(seed, downtime)
     yield* step("downtime-fixture", () => replies().includes("Zeta alarm set."))
-    expect(yield* tray).toBe("1 wake")
+    expect(yield* tray).toBe("1 automation")
 
     // The server stops: the plugin closes; 75 s pass, past the alarm and past the minute after which a fire says it went late.
     yield* world.down
@@ -244,7 +257,7 @@ seeded("an alarm due while no server ran fires when one starts, and says it went
     )
     expect(world.asked().some((request) => request.at > stopped && request.at < started)).toBe(false)
     expect(replies()).toContain("Woke late on zeta.")
-    expect(yield* tray).toBeUndefined()
+    expect(yield* tray).toBe("")
 
     expect(fired()).toHaveLength(1)
     expect(Number(fired()[0]?.metadata["lateMs"] ?? 0)).toBeGreaterThanOrEqual(60_000)

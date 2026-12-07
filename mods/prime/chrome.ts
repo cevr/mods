@@ -70,7 +70,7 @@ export function plural(count: number, word: string) {
 
 /**
  * Whether the dock's count line shows: while a subagent works, a job or shell
- * runs, or a wake or monitor is pending. With all of them at zero it is not drawn, not even as a blank row. An
+ * runs, or an automation is pending. With all of them at zero it is not drawn, not even as a blank row. An
  * unread notice keeps it too, since the dock is where it is counted until the
  * next turn reads it.
  */
@@ -78,8 +78,8 @@ export function dockShown(input: {
   readonly subagents: number
   /** The running jobs and shells, counted once (jobs.ts `runningRows`). */
   readonly jobs: number
-  readonly wakes: number
-  readonly monitors: number
+  /** The pending alarms and monitors, one list (wakes.ts `automationEntries`). */
+  readonly automations: number
   readonly notices: number
 }) {
   return Object.values(input).some((count) => count > 0)

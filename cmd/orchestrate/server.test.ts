@@ -1693,10 +1693,12 @@ describe("the agents", () => {
       }),
     ))
 
-  test("each request the orchestrator makes, the turn's, the host's own (generate) and the summary's, carries its section exactly once after build's prompt; another agent's none", () =>
+  test("each request the orchestrator makes, the turn's, the host's own (generate) and the summary's (its checkpoint named summary), carries its section exactly once after build's prompt; another agent's none", () =>
     scenario(
       Effect.gen(function* () {
-        const plugin = yield* start({ now: WEDNESDAY })
+        // The orchestrator's compaction asks the model only when its checkpoint is named summary (by default it is the
+        // view of its log, no request): then the summary's request carries the section like the turn's.
+        const plugin = yield* start({ now: WEDNESDAY, checkpoint: { [ORCHESTRATOR]: "summary" } })
         const BUILD_PROMPT = "You are the build agent."
         const count = (text: string) => text.split(orchestrator.section).length - 1
         for (const name of ["context", "generate", "compaction"]) {

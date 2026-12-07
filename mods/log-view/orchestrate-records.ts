@@ -1,5 +1,5 @@
 // Record builders for cmd/orchestrate dual-write emissions (plan §7.2, LV-2).
-import { Array as Arr, Effect, Option, Predicate, Schema, Semaphore } from "effect"
+import { Array as Arr, Effect, Hash, Option, Predicate, Schema, Semaphore } from "effect"
 import type { LedgerWrite, UnitRow } from "../orchestrate/ledger-store.ts"
 import { encodeRecordEvent, type RecordEvent } from "../orchestrate/record.ts"
 import type { LedgerStore, LedgerUnavailable } from "../orchestrate/service.ts"
@@ -17,6 +17,14 @@ import type {
 } from "./record.ts"
 
 const encodeLogJson = Schema.decodeUnknownSync(Schema.Json)
+
+/**
+ * Every call of one kernel cell shares the cell's call id, so a record's id also carries what its write made (the unit,
+ * the batch, the head, the child, the events): two writes of one cell are two records, and a host's retry of the same
+ * write is the same id, read once. Records written before keep their old ids; the fold reads them as before.
+ */
+export const eventsKeyOf = (events: ReadonlyArray<RecordEvent>): string => Hash.string(jsonText(events.map(encodeRecordEvent))).toString(36)
+const jsonText = Schema.encodeSync(Schema.fromJsonString(Schema.Json))
 
 export type NextSeq = (sessionID: string) => Effect.Effect<number>
 
@@ -39,7 +47,7 @@ export const buildUnitLaneRecord = Effect.fn("OrchRecords.buildUnitLane")(functi
   const base: typeof UnitLaneRecord.Type = {
     v: 1,
     t: "unit.lane",
-    id: `${input.callID}:unit.lane`,
+    id: `${input.callID}:unit.lane:${input.unit}`,
     callID: input.callID,
     seq,
     sessionID: input.sessionID,
@@ -74,7 +82,7 @@ export const buildUnitVerifyRecord = Effect.fn("OrchRecords.buildUnitVerify")(fu
   const record: typeof UnitVerifyRecord.Type = {
     v: 1,
     t: "unit.verify",
-    id: `${input.callID}:unit.verify`,
+    id: `${input.callID}:unit.verify:${input.batch}`,
     callID: input.callID,
     seq,
     sessionID: input.sessionID,
@@ -105,7 +113,7 @@ export const buildUnitLandRecord = Effect.fn("OrchRecords.buildUnitLand")(functi
   const record: typeof UnitLandRecord.Type = {
     v: 1,
     t: "unit.land",
-    id: `${input.callID}:unit.land`,
+    id: `${input.callID}:unit.land:${input.head}`,
     callID: input.callID,
     seq,
     sessionID: input.sessionID,
@@ -136,7 +144,7 @@ export const buildCommitmentEventsRecord = Effect.fn("OrchRecords.buildCommitmen
   const record: typeof CommitmentEventsRecord.Type = {
     v: 1,
     t: "commitment.events",
-    id: `${input.callID}:commitment.events`,
+    id: `${input.callID}:commitment.events:${eventsKeyOf(input.events)}`,
     callID: input.callID,
     seq,
     sessionID: input.sessionID,
@@ -166,7 +174,7 @@ export const buildSubagentStartRecord = Effect.fn("OrchRecords.buildSubagentStar
   const base: typeof SubagentStartRecord.Type = {
     v: 1,
     t: "subagent.start",
-    id: `${input.callID}:subagent.start`,
+    id: `${input.callID}:subagent.start:${input.childID}`,
     callID: input.callID,
     seq,
     sessionID: input.sessionID,

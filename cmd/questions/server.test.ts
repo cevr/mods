@@ -7,12 +7,14 @@
 // tests/questions.test.ts runs it in OpenCode.
 import { describe, expect, test } from "bun:test"
 import type { Tool } from "@opencode/plugin/effect"
-import { Cause, Effect, Exit, Layer, Logger, Option, Queue, References, Schedule, Schema, type Scope, Stream } from "effect"
+import { Array as Arr, Cause, Context, Effect, Exit, Layer, Logger, Option, Queue, References, Schedule, Schema, type Scope, Stream } from "effect"
 import type { AskInput } from "@dotfiles/opencode-questions/ask"
 import * as MemoryCourier from "@dotfiles/opencode-questions/memory/courier"
 import * as MemoryStore from "@dotfiles/opencode-questions/memory/store"
 import * as OpenCodeStore from "@dotfiles/opencode-questions/opencode/store"
-import { Open, QUESTIONS, Reply } from "@dotfiles/opencode-questions/question"
+import { EMPTY, Open, QUESTIONS, Reply } from "@dotfiles/opencode-questions/question"
+import { QuestionStore } from "@dotfiles/opencode-questions/service"
+import { entryOf, fieldsOf, jsonOf, storesObserved } from "../../mods/log-view/lv2b-laws.ts"
 import QuestionsPlugin, { make } from "./server.ts"
 
 type Host = Parameters<(typeof QuestionsPlugin)["effect"]>[0]
@@ -99,7 +101,23 @@ const start = (sheets = MemoryStore.empty(), sessions = MemoryCourier.empty("ses
         Effect.retry({ schedule: Schedule.spaced("10 millis"), times: 100 }),
         Effect.orDie,
       )
-    return { tool, call, fail, open, reply, method, deleteSession, archiveSession, inbox, waking, emitted, submit, received }
+    /** The records a call wrote (the metadata of its result); none when it was refused. */
+    const recorded = (input: AskInput, sessionID = "ses_root") =>
+      execute(input, sessionID).pipe(
+        Effect.map((result) => recordsIn(result)),
+        Effect.orElseSucceed((): ReadonlyArray<Schema.Json> => []),
+      )
+    return { tool, call, fail, recorded, open, reply, method, deleteSession, archiveSession, inbox, waking, emitted, submit, received }
+  })
+
+const decodeCarried = Schema.decodeUnknownOption(
+  Schema.Struct({ metadata: Schema.Struct({ record: Schema.optional(Schema.Json), records: Schema.optional(Schema.Array(Schema.Json)) }) }),
+)
+/** The records a tool result or a letter carries in its metadata. */
+const recordsIn = <C,>(carrier: C): ReadonlyArray<Schema.Json> =>
+  Option.match(decodeCarried(carrier), {
+    onNone: () => [],
+    onSome: ({ metadata }) => [...Option.toArray(Option.fromUndefinedOr(metadata.record)), ...(metadata.records ?? [])],
   })
 
 const port = { question: "Which port should the dev server use?", header: "Port", options: [{ label: "8080" }, { label: "3000" }], assume: "8080" }
@@ -435,6 +453,68 @@ describe("a fork without storage.setIf (older than this plugin)", () => {
         expect(entries.size).toBe(0)
         const plugin = yield* start(MemoryStore.empty(), sessions, over(true))
         expect(yield* plugin.call({ questions: [port] })).toContain("q1")
+      }),
+    ))
+})
+
+describe("the records of one kernel cell (every call shares the cell's message and call id)", () => {
+  /** A small seeded generator (mulberry32), so a failing sequence replays from its seed. */
+  const randomOf = (seed: number) => {
+    let state = seed >>> 0
+    return () => {
+      state = (state + 0x6d2b79f5) >>> 0
+      let t = state
+      t = Math.imul(t ^ (t >>> 15), t | 1)
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+    }
+  }
+  const IDS = ["q1", "q2", "q3", "q4", "q5"]
+  const ASKED = [port, { question: "Keep telemetry?", assume: "yes" }]
+  const decodeId = (record: Schema.Json) => Option.map(Schema.decodeUnknownOption(Schema.Struct({ id: Schema.String }))(record), (each) => each.id)
+  const ROWS = ["next", "rows", "kept", "rev"]
+
+  test("a generated sequence of asks, withdrawals, answers and dismissals made inside ONE cell: one record per write, each id its own, and the fold of the log equals the store after every step", () =>
+    scenario(
+      Effect.forEach(
+        Array.from({ length: 30 }, (_, seed) => seed + 1),
+        (seed) =>
+          Effect.gen(function* () {
+            const sheets = MemoryStore.empty()
+            const sessions = MemoryCourier.empty("ses_root", "ses_child")
+            const plugin = yield* start(sheets, sessions)
+            const store = Context.get(yield* Layer.build(MemoryStore.layer(sheets)), QuestionStore)
+            const random = randomOf(seed)
+            const pick = <A,>(values: ReadonlyArray<A>): A => Arr.getUnsafe(values, Math.floor(random() * values.length))
+            const fromCalls: Array<Schema.Json> = []
+            for (let step = 0; step < 20; step++) {
+              const roll = random()
+              const label = `seed ${seed} step ${step}`
+              if (roll < 0.35) fromCalls.push(...(yield* plugin.recorded({ questions: [pick(ASKED)] })))
+              else if (roll < 0.5) fromCalls.push(...(yield* plugin.recorded({ withdraw: [pick(IDS)], why: "no longer matters" })))
+              else if (roll < 0.6) fromCalls.push(...(yield* plugin.recorded({ questions: [pick(ASKED)], withdraw: [pick(IDS)] })))
+              else if (roll < 0.85) yield* Effect.ignore(plugin.reply("answer", { sessionID: "ses_root", answers: [{ id: pick(IDS), answer: "yes" }] }))
+              else yield* Effect.ignore(plugin.reply("dismiss", { sessionID: "ses_root", id: pick(IDS) }))
+              const letters = (sessions.inboxes.get("ses_root") ?? []).flatMap((message) => recordsIn(message.letter))
+              const records = [...fromCalls, ...letters]
+              const ids = records.flatMap((record) => Option.toArray(decodeId(record)))
+              const folded = entryOf(storesObserved(records).questions, "ses_root", jsonOf(EMPTY))
+              const stored = jsonOf(yield* store.read("ses_root"))
+              expect([label, fieldsOf(folded, ROWS), new Set(ids).size === ids.length]).toEqual([label, fieldsOf(stored, ROWS), true])
+            }
+          }),
+        { discard: true },
+      ),
+    ))
+
+  test("a call inside the cell that wrote nothing (a withdrawal of what is already withdrawn) adds no record", () =>
+    scenario(
+      Effect.gen(function* () {
+        const plugin = yield* start()
+        const asked = yield* plugin.recorded({ questions: [port] })
+        const withdrawn = yield* plugin.recorded({ withdraw: ["q1"] })
+        const again = yield* plugin.recorded({ withdraw: ["q1"] })
+        expect({ asked: asked.length, withdrawn: withdrawn.length, again: again.length }).toEqual({ asked: 1, withdrawn: 1, again: 0 })
       }),
     ))
 })

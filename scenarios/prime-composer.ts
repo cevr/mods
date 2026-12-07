@@ -1,16 +1,17 @@
-// The dock's Wakes and Monitors tabs, in the Prime look with the wakes
-// plugin: the root sets a 10-minute alarm and a monitor and ends its turn; ↓
-// on the empty prompt puts the dock's caret on its tab line (Subagents
-// first), → moves to Wakes, which lists the alarm, ↓ onto its row, Enter
-// shows it whole, ctrl+d cancels it and its tab goes; → moves to Monitors,
-// which lists the monitor with its last output; Escape gives the prompt the
-// keys, and the dock counts the monitor and no wake. Then ctrl+d on the
-// monitor's row cancels it, and with nothing active the dock's count line is
-// gone; a second turn sets one alarm alone, and the line is back counting it.
+// The dock's one Automations tab, in the Prime look with the wakes plugin:
+// the root sets a 10-minute alarm and a monitor and ends its turn; ↓ on the
+// empty prompt puts the dock's caret on its tab line (Subagents first), →
+// moves to Automations, which lists the alarm and the monitor, soonest first;
+// ↓ onto the alarm's row, Enter shows it whole, ctrl+d cancels it and the
+// count falls to one; the tab still lists the monitor with its last output;
+// Escape gives the prompt the keys, and the dock counts the monitor alone.
+// Then ctrl+d on the monitor's row cancels it, and with nothing active the
+// dock's count line is gone; a second turn sets one alarm alone, and the line
+// is back counting it.
 // Run: OPENCODE_DEV=<opencode checkout> SCENARIO_OUT=out bunx opencode-drive run scenarios/prime-composer.ts
 //
 // It writes, under SCENARIO_OUT, `composer-<name>.txt` and `.json` for each
-// kept frame (`set`, `panel`, `wakes`, `detail`, `cancelled`, `monitors`, `closed`, `none`, `alarm`), and
+// kept frame (`set`, `panel`, `automations`, `detail`, `cancelled`, `monitor`, `closed`, `none`, `alarm`), and
 // `composer-timeout.txt` when a wait times out. Each frame is kept only once
 // it shows what tests/prime-composer.test.ts asserts on it
 // (scenarios/prime-composer-frames.ts).
@@ -29,7 +30,7 @@ const call = (id: string, name: string, input: ToolInput) => Stream.make(Llm.too
 const say = (text: string) => Stream.make(Llm.text(text), Llm.finish())
 
 const reply = (s: string) => {
-  // The second turn sets one alarm alone, so the dock counts a wake and nothing else.
+  // The second turn sets one alarm alone, so the dock counts one automation and nothing else.
   if (s.includes("Set one alarm.")) {
     if (!s.includes("call_wake_beta")) return call("call_wake_beta", "wake", { afterSeconds: 900, note: "BETA: look again" })
     return say("Alarm set.")
@@ -82,7 +83,7 @@ export default OpenCodeDriver.use(
         })
 
       yield* ui.submit("Set an alarm and a monitor.")
-      yield* until((frame) => frame.includes("Both set.") && frame.includes("1 wake") && frame.includes("1 monitor"))
+      yield* until((frame) => frame.includes("Both set.") && frame.includes("2 automations"))
       yield* keep("set")
       /** Presses → until the dock's rows hold `row` (the active tab is drawn only by its colour). */
       const tabTo = (row: string) =>
@@ -97,12 +98,12 @@ export default OpenCodeDriver.use(
       yield* ui.press("down")
       yield* until(shows("panel"), 50)
       yield* keep("panel", true)
-      // → past Shells reaches Wakes; ↓ puts the caret on its row.
+      // → reaches Automations; ↓ puts the caret on the alarm's row.
       const alarmRow = "ALPHA: check the deploy  wake · once"
       yield* tabTo(alarmRow)
       yield* ui.press("down")
-      yield* until(shows("wakes"), 50)
-      yield* keep("wakes", true)
+      yield* until(shows("automations"), 50)
+      yield* keep("automations", true)
       // Enter shows the alarm whole; Escape closes that and leaves the caret on the row.
       yield* ui.press("return")
       yield* until((frame) => detailShows(lines(frame)), 50)
@@ -114,13 +115,13 @@ export default OpenCodeDriver.use(
       yield* keep("cancelled", true)
       const monitorRow = "echo still-waiting  still-waiting"
       yield* tabTo(monitorRow)
-      yield* until(shows("monitors"), 80)
-      yield* keep("monitors", true)
+      yield* until(shows("monitor"), 80)
+      yield* keep("monitor", true)
       // Escape gives the prompt the keys: the dock counts the monitor and no wake.
       yield* ui.press("escape")
       yield* until((frame) => closedDock(lines(frame)) === CLOSED && !dockOf(lines(frame)).open, 50)
       yield* keep("closed")
-      // Cancel the monitor too: with no subagent, shell, wake or monitor, the dock's count line is gone, and the prompt has the keys.
+      // Cancel the monitor too: with no subagent, shell or automation, the dock's count line is gone, and the prompt has the keys.
       yield* ui.press("down")
       yield* until((frame, lit) => panel(lines(frame), lit).caret === "tabs", 50)
       yield* tabTo(monitorRow)
@@ -129,7 +130,7 @@ export default OpenCodeDriver.use(
       yield* ui.press("d", { ctrl: true })
       yield* until((frame) => !frame.includes(monitorRow) && !dockOf(lines(frame)).open && noneShows(lines(frame)), 80)
       yield* keep("none")
-      // A turn that sets one alarm alone: the line is back, counting the wake.
+      // A turn that sets one alarm alone: the line is back, counting the automation.
       yield* ui.submit("Set one alarm.")
       yield* until((frame) => frame.includes("Alarm set.") && alarmShows(lines(frame)))
       yield* keep("alarm")
