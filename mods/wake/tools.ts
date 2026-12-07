@@ -10,12 +10,29 @@ import {
   DEFAULT_TIMEOUT_SECONDS,
   MAX_REPEAT_TIMEOUT_SECONDS,
   MAX_TIMEOUT_SECONDS,
+  MIN_CHECK_EVERY_SECONDS,
   MIN_EVERY_SECONDS,
   Mode,
   Repeat,
 } from "./wake.ts"
 
 export const NAMES = { wake: "wake", monitor: "monitor", cancel: "wake_cancel", list: "wake_list", job: "job" } as const
+
+/**
+ * The tools a wake's automation row calls (mods/wake/SPEC.md): Code Mode tools only an automation's own run may call,
+ * by its row's arguments `{ wake, run }`. Each answers one line: what the row's run did.
+ */
+export const ROW_TOOLS = { fire: "wake_fire", check: "wake_check" } as const
+
+export const RowInput = Schema.Struct({ wake: Schema.String, run: Schema.Literals(["fire", "check"]) })
+export type RowInput = typeof RowInput.Type
+
+export const FIRE_DESCRIPTION = "Internal to the wake tools: fires a pending alarm when its automation row runs. Only that row's run may call it."
+export const CHECK_DESCRIPTION = "Internal to the wake tools: runs a monitor's check when its automation row runs. Only that row's run may call it."
+/** What each row tool says of itself, by what it runs. */
+export const ROW_DESCRIPTIONS = { fire: FIRE_DESCRIPTION, check: CHECK_DESCRIPTION } as const
+/** What a row runs, each by its own tool. */
+export const ROW_RUNS = ["fire", "check"] as const
 
 const WakeMode = Mode.annotate({
   description: "`wake` (default): the fire starts a turn. `notify`: the fire waits for your next turn and is shown to the user meanwhile, without starting one.",
@@ -43,7 +60,9 @@ export const MonitorInput = toolInput(Schema.Struct({
     description: "Command run by /bin/sh on every check, with no shell startup files. Without `until`, exit 0 means done (e.g. `gh run view 123 --exit-status`).",
   }),
   cwd: Schema.optional(Schema.String).annotate({ description: "Absolute working directory for the command. Default: this session's directory." }),
-  intervalSeconds: Schema.optional(Schema.Finite).annotate({ description: `Seconds between checks. Default ${DEFAULT_INTERVAL_SECONDS}.` }),
+  intervalSeconds: Schema.optional(Schema.Finite).annotate({
+    description: `Seconds between checks. Default ${DEFAULT_INTERVAL_SECONDS}, at least ${MIN_CHECK_EVERY_SECONDS}: a shorter interval is set to ${MIN_CHECK_EVERY_SECONDS}.`,
+  }),
   until: Schema.optional(Schema.String).annotate({ description: "Regular expression; when it matches the command's stdout (multiline) the monitor is done." }),
   timeoutSeconds: Schema.optional(Schema.Finite).annotate({
     description: `Give up after this long and wake anyway (a repeat: stop watching, and say so). Default ${DEFAULT_TIMEOUT_SECONDS}, at most ${MAX_TIMEOUT_SECONDS}; with repeat default ${DEFAULT_REPEAT_TIMEOUT_SECONDS}, at most ${MAX_REPEAT_TIMEOUT_SECONDS}.`,
@@ -77,7 +96,7 @@ export const WAKE_DESCRIPTION = [
 export const MONITOR_DESCRIPTION = [
   "Poll a command on an interval until it exits 0 (or its stdout matches `until`), then wake this session with a message carrying the last output and your note. Use it for CI runs, deploys, ports, files, or URLs that change on their own.",
   "- One monitor replaces a loop of shell checks: give the check as a command that exits 0 when done, or an `until` regex on its output, then answer and stop.",
-  "- Set intervalSeconds to how fast the thing changes; a CI run needs a check every minute, not every second.",
+  `- Set intervalSeconds to how fast the thing changes, at least ${MIN_CHECK_EVERY_SECONDS}s (a shorter one is set to ${MIN_CHECK_EVERY_SECONDS}s); a CI run needs a check every minute, not every second.`,
   "- The wake message carries the last output, so make the command print what you will need to decide the next step.",
   '- repeat watches something that changes more than once (several PRs\' review states, a queue): `repeat: "change"` wakes you each time the output changes, `repeat: "match"` on each new match; it keeps going until its timeout or wake_cancel. For pull requests prefer the pr tool\'s watch.',
   "- It runs while an OpenCode server runs; if none runs at its deadline, an OS job starts one to finish it.",

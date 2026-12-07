@@ -47,7 +47,9 @@ import { Agent } from "@opencode/schema/agent"
 import type { Provider } from "@opencode/schema/provider"
 import { SessionID } from "@opencode/schema/session-id"
 import { SessionMessage } from "@opencode/schema/session-message"
-import { Array as Arr, type Cause, Data, DateTime, Effect, Exit, Fiber, Match, Option, Predicate, Queue, Result, Schema, type Types } from "effect"
+import { Automation } from "@opencode/schema/automation"
+import { ProjectID } from "@opencode/schema/project-id"
+import { Array as Arr, Cause, Data, DateTime, Deferred, Duration, Effect, Exit, Fiber, Match, Option, Order, Predicate, Queue, Result, Scheduler, Schema, type Types } from "effect"
 import { actionDenied } from "../mods/kernel/tools.ts"
 import { AUTOMATION_TOOLS } from "../mods/wake/automations.ts"
 import * as Faults from "./faults.ts"
@@ -549,6 +551,92 @@ export interface Options {
 
 /** The fork's project for a directory outside any repository (packages/schema/src/project-id.ts `global`). */
 export const GLOBAL_PROJECT = "global"
+
+/** The pin's automation constants (packages/core/src/automation.ts, automation/code.ts). */
+export const AUTOMATION = {
+  /** `MIN_CODE_INTERVAL`: an `every` code row's floor. */
+  minCodeInterval: 15_000,
+  /** `LATE_AFTER`: a run this far past its due time is `late`. */
+  lateAfter: 60_000,
+  /** `MAX_SLEEP`: the loop reads the table at least this often. */
+  maxSleep: 30_000,
+  /** `FAILED_RETRY`: a run that died waits this long. */
+  failedRetry: 5 * 60_000,
+  /** `TICK_CONCURRENCY`. */
+  tickConcurrency: 4,
+  /** `TIMEOUT_MS`: one Code Mode run's cap. */
+  codeTimeout: 30_000,
+} as const
+
+/** The pin's `Automation.InvalidError`: a create the store refuses, and why. */
+export class AutomationInvalid extends Data.TaggedError("Automation.InvalidError")<{ readonly reason: string; readonly message: string }> {}
+/** The pin's `Automation.NotFoundError`. */
+export class AutomationNotFound extends Data.TaggedError("Automation.NotFoundError")<{ readonly message: string }> {}
+/** A tool a program called failed: its answer, which the program reads as the error it throws. */
+class ProgramToolFailed extends Data.TaggedError("ProgramToolFailed")<{ readonly message: string }> {}
+
+const AtTrigger = Schema.Struct({ type: Schema.Literal("at"), at: Schema.String })
+const EveryTrigger = Schema.Struct({ type: Schema.Literal("every"), every: Schema.String })
+const CodeAction = Schema.Struct({ type: Schema.Literal("code"), code: Schema.String.check(Schema.isMinLength(1)), args: Schema.optional(Schema.Json) })
+/** A create the world models: a code row of a session, timed by `at` or `every` (the pin's `Automation.CreateInput`, narrowed). */
+export const AutomationCreateInput = Schema.Struct({
+  sessionID: Schema.optional(Schema.String),
+  name: Schema.String.check(Schema.isMinLength(1)),
+  trigger: Schema.Union([AtTrigger, EveryTrigger]),
+  action: CodeAction,
+})
+export type AutomationCreate = typeof AutomationCreateInput.Type
+/** A list's filter: the rows of a session, or of a directory. */
+export const AutomationListInput = Schema.Struct({ sessionID: Schema.optional(Schema.String), directory: Schema.optional(Schema.String) })
+export type AutomationList = typeof AutomationListInput.Type
+
+/** A row of the host's automation store, as the pin's `AutomationTable` keeps it. */
+export interface AutomationRow {
+  readonly id: string
+  readonly name: string
+  readonly sessionID: string
+  readonly directory: string
+  readonly trigger: AutomationCreate["trigger"]
+  readonly action: typeof CodeAction.Type
+  readonly status: Automation.Status
+  readonly nextDueAt: Option.Option<number>
+  readonly runCount: number
+  readonly failures: number
+  readonly retryAt: Option.Option<number>
+  readonly lastRunAt: Option.Option<number>
+  readonly lastOutcome: Option.Option<Automation.Outcome>
+  readonly lastOutput: Option.Option<string>
+  readonly state: Option.Option<Schema.Json>
+  readonly created: number
+  readonly updated: number
+}
+
+/** What one Code Mode run came to: the program's result and logs, a failure, or a tool missing now (the run is skipped). */
+type ProgramOutcome = Data.TaggedEnum<{
+  Ran: { readonly result: typeof Automation.CodeResult.Type; readonly output: Option.Option<string> }
+  Failed: { readonly error: string; readonly output: Option.Option<string> }
+  Unavailable: { readonly error: string }
+}>
+const ProgramOutcome = Data.taggedEnum<ProgramOutcome>()
+
+const decodeDuration = Schema.decodeUnknownOption(Schema.DurationFromString)
+/** Milliseconds in a duration string ("15 seconds"), as the pin's `Automation.durationMillis`. */
+const durationMillis = (value: string) => Option.map(decodeDuration(value), Duration.toMillis)
+/** A log line of a program's `console.log` argument: a string as it is, anything else as JSON. */
+const logText = (value: Schema.Json) => Match.value(value).pipe(Match.when(Match.string, (text) => text), Match.orElse(Schema.encodeSync(Schema.fromJsonString(Schema.Json))))
+/** A program's source as the function Code Mode runs: its bindings as parameters, its body an async function's. */
+/** What a program is called with: its JSON bindings, its tools and its console. */
+type Binding = Schema.Json | Readonly<Record<string, (input: Schema.Json) => PromiseLike<string>>> | { readonly log: (...parts: ReadonlyArray<Schema.Json>) => void }
+const programOf = (code: string) => {
+  const made = Reflect.construct(Function, ["tools", "input", "state", "now", "runs", "args", "console", `return (async () => {\n${code}\n})()`])
+  return (...values: ReadonlyArray<Binding>): PromiseLike<Schema.Json> => made.call(globalThis, ...values)
+}
+/** The ids of rows in order of creation, as the pin's list orders them. */
+const byCreation = Order.combine(
+  Order.mapInput(Order.Number, (row: AutomationRow) => row.created),
+  Order.mapInput(Order.String, (row: AutomationRow) => row.id),
+)
+const byDue = Order.mapInput(Order.Number, (row: AutomationRow) => Option.getOrElse(row.nextDueAt, () => 0))
 
 /** A login OpenCode holds for an integration: its connection and its OAuth credential, or an API key. */
 export interface Login {
@@ -1383,7 +1471,9 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
     })
 
   /** The call's context, as the host gives a tool. */
-  const contextOfCall = (session: Session, messageID: string, call: ToolBefore): Tool.Context => ({
+  const contextOfCall = (session: Session, messageID: string, call: ToolBefore, automation: Option.Option<string> = Option.none()): Tool.Context => ({
+    // A call an automation's program makes carries the row's id and Code Mode's mark (packages/core/src/automation/code.ts).
+    ...Option.match(automation, { onNone: () => ({}), onSome: (id) => ({ codemode: true, automation: { id: Automation.ID.make(id) } }) }),
     sessionID: SessionID.make(session.id),
     agent: Agent.ID.make(requestAgent(session)),
     messageID: SessionMessage.ID.make(messageID),
@@ -1394,12 +1484,12 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
   })
 
   /** A plugin's tool (or a built-in one the world defines as a tool): its input decoded with its own schema, then its execute on the call's context. */
-  const pluginTool = (session: Session, messageID: string, call: ToolBefore, tool: Tool.Info) =>
+  const pluginTool = (session: Session, messageID: string, call: ToolBefore, tool: Tool.Info, automation: Option.Option<string> = Option.none()) =>
     Effect.gen(function* () {
       if (!Schema.isSchema(tool.input)) return yield* Effect.die(new Error(`sim: ${call.tool}'s input is not an Effect schema; the world decodes only those`))
       const decoded = Schema.decodeUnknownExit(tool.input)(call.input)
       if (Exit.isFailure(decoded)) return failed(`invalid input for ${call.tool}: ${String(decoded.cause)}`)
-      const result = yield* Effect.exit(tool.execute(decoded.value, contextOfCall(session, messageID, call)))
+      const result = yield* Effect.exit(tool.execute(decoded.value, contextOfCall(session, messageID, call, automation)))
       if (Exit.isSuccess(result)) return completed(result.value)
       return failed(causeText(result.cause))
     })
@@ -1446,7 +1536,7 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
    * load order, which may change its result. An aliased call's answer names the tool that ran (the repair's own
    * `execute.after`). Its answer, in the trace with its input.
    */
-  const runTool = (session: Session, messageID: string, used: ToolCall) =>
+  const runTool = (session: Session, messageID: string, used: ToolCall, automation: Option.Option<string> = Option.none()) =>
     Effect.gen(function* () {
       record("tool", { sessionID: session.id, name: used.name, input: used.input })
       const before = yield* beforeTool(session, messageID, used)
@@ -1461,7 +1551,7 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
       if (name !== used.name || call.input !== used.input) record("tool-hooked", { sessionID: session.id, name, input: plain(call.input) })
       const offered = toolsOf(session.directory).get(name)
       let ended: ToolEnd = failed(`unknown tool ${name}`)
-      if (offered !== void 0 && Option.isSome(offered)) ended = yield* pluginTool(session, messageID, call, offered.value)
+      if (offered !== void 0 && Option.isSome(offered)) ended = yield* pluginTool(session, messageID, call, offered.value, automation)
       else if (offered !== void 0 && name === "shell") ended = yield* shellTool(session, call)
       else if (offered !== void 0) ended = failed(`${name} is not modelled in the world`)
       const after: ToolAfter = { tool: name, sessionID: session.id, agent: requestAgent(session), messageID, id: used.id, input: call.input, ...ended }
@@ -2153,6 +2243,284 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
       for (const item of queued) yield* cancel(session, item.id)
     })
 
+  // ── Automations (packages/core/src/automation.ts and automation/code.ts at the pin) ──
+  //
+  // The store a plugin reaches as `ctx.experimental.automation` (create, list, delete; no run-now on the plugin API),
+  // the scheduler's tick and a Code Mode run of a code row, as the pin's source does them; held to it by
+  // host-laws.ts `LAW.automation`. Code rows only: a prompt or shell action, a wall-clock time in a zone, a cron or
+  // an event trigger, and `expires` are refused by the context's parse.
+  // - create: a code action needs its session; `at` is "in <duration>" or an instant with an offset, never in the
+  //   past; `every` runs first one period after the create and may not be under 15 s for code; each tool the
+  //   program names must be a Code Mode tool of the session's location ("Unknown Code Mode tool: <name>").
+  // - The loop ticks at its start, takes every active row due at or before that instant (`next_due_at` order, at most
+  //   four at once, each read again before it runs), then sleeps until the next due time, at most 30 s, or until a
+  //   create rings it. It runs while the server does: the first create starts it, and so does each start.
+  // - A run: the session gone pauses the row; a tool missing now skips the run; a program that throws, or runs past
+  //   30 s, fails the run; either way the schedule advances (an `at` row is then done, an `every` row keeps its
+  //   phase and skips the slots it missed). A finished run keeps the program's `state` and its logs as
+  //   `lastOutput`, and `done: true` ends the row. A tool call carries `context.automation.id` and the message id
+  //   `msg_<row>_<run>`.
+  // - delete takes the row out at once; a run already going still finishes, its result written nowhere.
+  const automations = new Map<string, AutomationRow>()
+  const runningRows = new Set<string>()
+  const automationState = { counter: 0, calls: 0, bell: Option.none<Deferred.Deferred<void>>(), loop: Option.none<Fiber.Fiber<void>>() }
+  const invalid = (reason: string) => new AutomationInvalid({ reason, message: reason })
+
+  const automationInfo = (row: AutomationRow): Automation.Info => {
+    const info: Types.Mutable<Automation.Info> = {
+      id: Automation.ID.make(row.id),
+      name: row.name,
+      projectID: ProjectID.make(GLOBAL_PROJECT),
+      sessionID: SessionID.make(row.sessionID),
+      directory: row.directory,
+      trigger: row.trigger,
+      tz: "UTC",
+      action: row.action,
+      status: row.status,
+      runCount: row.runCount,
+      time: { created: DateTime.makeUnsafe(row.created), updated: DateTime.makeUnsafe(row.updated) },
+    }
+    if (Option.isSome(row.nextDueAt)) info.nextDueAt = DateTime.makeUnsafe(row.nextDueAt.value)
+    if (Option.isSome(row.lastRunAt)) info.lastRunAt = DateTime.makeUnsafe(row.lastRunAt.value)
+    if (Option.isSome(row.lastOutcome)) info.lastOutcome = row.lastOutcome.value
+    if (Option.isSome(row.lastOutput)) info.lastOutput = row.lastOutput.value
+    if (runningRows.has(row.id)) info.running = true
+    if (Option.isSome(row.state)) info.state = row.state.value
+    return info
+  }
+
+  /** The tools a program names, as the pin's scan finds them: `tools.<name>` and `tools["<name>"]`. */
+  const programTools = (code: string) =>
+    Arr.dedupe([...code.matchAll(/\btools(?:\.([A-Za-z_$][\w$]*)|\[\s*["']([^"']+)["']\s*\])/g)].flatMap((match) => Arr.filter([match[1], match[2]], Predicate.isString)))
+  /** A tool a program may call: offered in the location by a plugin, and not kept out of Code Mode. */
+  const codeModeTool = (directory: string, name: string) =>
+    Option.filter(Option.flatten(Option.fromNullishOr(toolsOf(directory).get(name))), (tool) => tool.options?.codemode !== false)
+
+  /** Rings the loop: a create wakes a sleeping scheduler at once. */
+  const ring = Effect.suspend(() => Option.match(automationState.bell, { onNone: () => Effect.void, onSome: (bell) => Deferred.succeed(bell, void 0).pipe(Effect.asVoid) }))
+
+  /** The first due time of a create's trigger, and the trigger as stored (a relative `at` fixed to an instant). */
+  const firstDue = (trigger: AutomationCreate["trigger"], now: number): Effect.Effect<{ readonly trigger: AutomationCreate["trigger"]; readonly due: number }, AutomationInvalid> =>
+    Match.value(trigger).pipe(
+      Match.discriminatorsExhaustive("type")({
+        every: (every) =>
+          Option.match(Option.filter(durationMillis(every.every), (ms) => ms > 0), {
+            onNone: () => Effect.fail(invalid(`Invalid duration: ${every.every}`)),
+            onSome: (ms) => {
+              if (ms < AUTOMATION.minCodeInterval) return Effect.fail(invalid("every must be at least 15 seconds"))
+              return Effect.succeed({ trigger: every, due: now + ms })
+            },
+          }),
+        at: (at) => {
+          const relative = Option.fromNullishOr(/^in\s+(.+)$/i.exec(at.at.trim()))
+          const instant = Option.match(relative, {
+            onNone: () => Option.map(Option.filter(Option.some(at.at.trim()), (text) => /\d(?:z|[+-]\d{2}:?\d{2})$/i.test(text)).pipe(Option.flatMap(DateTime.make)), DateTime.toEpochMillis),
+            onSome: (match) => Option.map(Option.filter(durationMillis(match[1] ?? ""), (ms) => ms > 0), (ms) => now + ms),
+          })
+          return Option.match(instant, {
+            onNone: () => Effect.fail(invalid(`Invalid time: ${at.at}`)),
+            onSome: (due) => {
+              if (due <= now) return Effect.fail(invalid(`Time is in the past: ${at.at}`))
+              const stored = Option.match(relative, { onNone: () => at, onSome: () => ({ ...at, at: DateTime.formatIso(DateTime.makeUnsafe(due)) }) })
+              return Effect.succeed({ trigger: stored, due })
+            },
+          })
+        },
+      }),
+    )
+
+  const createAutomation = (input: AutomationCreate) =>
+    Effect.gen(function* () {
+      const sessionID = yield* Option.match(Option.fromUndefinedOr(input.sessionID), { onNone: () => Effect.fail(invalid("A code action needs a session")), onSome: Effect.succeed })
+      const owner = yield* sessionOr(sessionID)
+      const now = runtime.now()
+      const first = yield* firstDue(input.trigger, now)
+      const unknown = programTools(input.action.code).filter((name) => Option.isNone(codeModeTool(owner.directory, name)))
+      if (Arr.isReadonlyArrayNonEmpty(unknown)) return yield* invalid(`Unknown Code Mode tool: ${unknown[0]}`)
+      automationState.counter += 1
+      const row: AutomationRow = {
+        id: `aut_${automationState.counter.toString().padStart(6, "0")}`,
+        name: input.name,
+        sessionID: owner.id,
+        directory: owner.directory,
+        trigger: first.trigger,
+        action: input.action,
+        status: "active",
+        nextDueAt: Option.some(first.due),
+        runCount: 0,
+        failures: 0,
+        retryAt: Option.none(),
+        lastRunAt: Option.none(),
+        lastOutcome: Option.none(),
+        lastOutput: Option.none(),
+        state: Option.none(),
+        created: now,
+        updated: now,
+      }
+      automations.set(row.id, row)
+      record("automation-created", { id: row.id, sessionID: row.sessionID, name: row.name, trigger: row.trigger, due: first.due - start })
+      yield* ring
+      ensureScheduler()
+      return automationInfo(row)
+    })
+
+  const listAutomations = (input: AutomationList) =>
+    Effect.gen(function* () {
+      if (input.sessionID !== void 0) yield* sessionOr(input.sessionID)
+      const of = (row: AutomationRow) => (input.sessionID === void 0 || row.sessionID === input.sessionID) && (input.directory === void 0 || row.directory === input.directory)
+      return Arr.sort([...automations.values()].filter(of), byCreation).map(automationInfo)
+    })
+
+  const deleteAutomation = (automationID: string) =>
+    Effect.suspend(() => {
+      if (!automations.delete(automationID)) return Effect.fail(new AutomationNotFound({ message: `Automation not found: ${automationID}` }))
+      record("automation-deleted", { id: automationID })
+      return Effect.void
+    })
+
+  /** Writes a run's result onto the row, unless it was deleted or run again meanwhile, or is done (paused too, unless `evenIfPaused`). */
+  const settleRow = (row: AutomationRow, values: Partial<AutomationRow>, evenIfPaused: boolean) => {
+    const current = automations.get(row.id)
+    if (current === void 0 || current.runCount !== row.runCount || current.status === "done") return
+    if (!evenIfPaused && current.status !== "active") return
+    automations.set(row.id, { ...current, ...values, updated: runtime.now() })
+  }
+
+  /** The schedule after a run that ended at `ended`: an `at` row is done; an `every` row keeps its phase, skipping missed slots. */
+  const advanceRow = (row: AutomationRow, ended: number, done: boolean): Partial<AutomationRow> => {
+    const finished: Partial<AutomationRow> = { status: "done", nextDueAt: Option.none() }
+    if (done || row.trigger.type !== "every") return finished
+    const every = Option.getOrElse(durationMillis(row.trigger.every), () => AUTOMATION.minCodeInterval)
+    const due = Option.getOrElse(row.nextDueAt, () => ended)
+    return { nextDueAt: Option.some(due + (Math.floor((ended - due) / every) + 1) * every) }
+  }
+
+  /** One Code Mode run of the row's program: the tools it names, `input` (and its fields as globals), its logs. */
+  const runProgram = (owner: Session, row: AutomationRow, messageID: string, now: number) =>
+    Effect.gen(function* () {
+      const names = programTools(row.action.code)
+      const missing = names.filter((name) => Option.isNone(codeModeTool(owner.directory, name)))
+      if (Arr.isReadonlyArrayNonEmpty(missing)) return ProgramOutcome.Unavailable({ error: `${missing[0]} unavailable` })
+      // Each tool call runs on the world's scheduler with its services: a host fiber a stop interrupts.
+      const scheduler = yield* Scheduler.Scheduler
+      const context = yield* Effect.context<never>()
+      const logs: Array<string> = []
+      const call = (name: string) => (input: Schema.Json) => {
+        automationState.calls += 1
+        const used: ToolCall = { id: `call_aut_${automationState.calls.toString().padStart(6, "0")}`, name, input }
+        const answered = runTool(owner, messageID, used, Option.some(row.id)).pipe(
+          Effect.flatMap((answer) => {
+            if (answer.error) return Effect.fail(new ProgramToolFailed({ message: answer.output }))
+            return Effect.succeed(answer.output)
+          }),
+        )
+        return Effect.runPromiseWith(context)(answered, { scheduler, onFiberStart: (fiber) => void fibers.add(fiber) })
+      }
+      const tools = Object.fromEntries(names.map((name) => [name, call(name)]))
+      // As the pin's: `state` starts null, `args` is null when the row has none.
+      const args = Option.getOrNull(Option.fromUndefinedOr(row.action.args))
+      const state = Option.getOrNull(row.state)
+      const input = { state, now, runs: row.runCount, args }
+      const logger = { log: (...parts: ReadonlyArray<Schema.Json>) => void logs.push(parts.map(logText).join(" ")) }
+      const program = programOf(row.action.code)
+      const ran = yield* Effect.tryPromise({ try: () => program(tools, input, state, now, row.runCount, args, logger), catch: (error) => String(error) }).pipe(
+        Effect.timeoutOption(AUTOMATION.codeTimeout),
+        Effect.result,
+      )
+      const output = Option.liftPredicate(logs.join("\n"), () => logs.length > 0)
+      if (Result.isFailure(ran)) return ProgramOutcome.Failed({ error: ran.failure, output })
+      if (Option.isNone(ran.success)) return ProgramOutcome.Failed({ error: `Timed out after ${AUTOMATION.codeTimeout}ms`, output })
+      // A program that returns nothing answers null, as the pin's Code Mode sends it (packages/core/src/codemode/tool.ts).
+      const decoded = Automation.decodeCodeResult(Option.getOrNull(Option.fromUndefinedOr(ran.success.value)))
+      if (Result.isFailure(decoded)) return ProgramOutcome.Failed({ error: `An automation must return nothing or { state?, done?, send? }: ${String(decoded.failure)}`, output })
+      return ProgramOutcome.Ran({ result: Option.getOrElse(Option.fromNullishOr(decoded.success), (): typeof Automation.CodeResult.Type => ({})), output })
+    })
+
+  /** Runs one due row, as the pin's `runDue` and `runAction` do for a code action. */
+  const runRow = (row: AutomationRow, now: number) =>
+    Effect.gen(function* () {
+      const owner = sessions.get(row.sessionID)
+      if (owner === void 0)
+        return settleRow(row, { status: "paused", lastOutcome: Option.some("failed"), lastOutput: Option.some("The session that authorized this automation's tools no longer exists"), retryAt: Option.none() }, true)
+      const run = row.runCount + 1
+      const late = now - Option.getOrElse(row.nextDueAt, () => now) >= AUTOMATION.lateAfter
+      const messageID = `msg_${row.id}_${run}`
+      record("automation-run", { id: row.id, run })
+      runningRows.add(row.id)
+      const outcome = yield* runProgram(owner, row, messageID, now).pipe(Effect.ensuring(Effect.sync(() => void runningRows.delete(row.id))))
+      const ended = runtime.now()
+      if (outcome._tag === "Unavailable")
+        return settleRow(row, { lastOutcome: Option.some("skipped"), lastOutput: Option.some(`skipped: ${outcome.error}`), retryAt: Option.none(), ...advanceRow(row, ended, false) }, false)
+      if (outcome._tag === "Failed") {
+        const said = Option.match(outcome.output, { onNone: () => outcome.error, onSome: (logs) => `${outcome.error}\n${logs}` })
+        return settleRow(row, { failures: row.failures + 1, lastOutcome: Option.some("failed"), lastOutput: Option.some(said), retryAt: Option.none(), ...advanceRow(row, ended, false) }, false)
+      }
+      const result = outcome.result
+      if (result.send !== void 0) {
+        if (result.send.to !== void 0) unmodelled.push("ctx.experimental.automation: a send to a subagent")
+        yield* admit(owner, { id: `${messageID}_send`, type: "prompt", text: result.send.prompt, resume: true })
+      }
+      const kept: Partial<AutomationRow> = {
+        failures: 0,
+        lastOutput: outcome.output,
+        runCount: run,
+        lastRunAt: Option.some(now),
+        lastOutcome: Option.some(Match.value(late).pipe(Match.when(true, (): Automation.Outcome => "late"), Match.orElse((): Automation.Outcome => "fired"))),
+        retryAt: Option.none(),
+        ...advanceRow(row, ended, result.done === true),
+      }
+      return settleRow(row, Option.match(Option.fromUndefinedOr(result.state), { onNone: () => kept, onSome: (state) => ({ ...kept, state: Option.some(state) }) }), true)
+    })
+
+  /** Whether the row runs in a tick at `from`. */
+  const eligible = (row: AutomationRow, from: number) =>
+    row.status === "active" && Option.exists(row.nextDueAt, (at) => at <= from) && Option.match(row.retryAt, { onNone: () => true, onSome: (at) => at <= from })
+
+  /** One tick at `from`: each row due then, in due order, at most four at once; each read again before it runs. */
+  const tickAt = (from: number) => {
+    const due = Arr.sort([...automations.values()].filter((row) => eligible(row, from)), byDue)
+    return Effect.forEach(
+      due,
+      ({ id }) =>
+        Effect.suspend(() => {
+          const row = automations.get(id)
+          if (row === void 0 || !eligible(row, from)) return Effect.void
+          const now = runtime.now()
+          return runRow(row, now).pipe(
+            Effect.catchCause((cause) => {
+              if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt
+              return Effect.sync(() => settleRow(row, { lastOutcome: Option.some("failed"), lastOutput: Option.some(causeText(cause)), retryAt: Option.some(now + AUTOMATION.failedRetry) }, false))
+            }),
+          )
+        }),
+      { discard: true, concurrency: Math.min(due.length, AUTOMATION.tickConcurrency) },
+    )
+  }
+
+  /** How long the loop sleeps after a tick at `from`: to the next due time, at most 30 s. */
+  const nextWake = (from: number) => {
+    const next = [...automations.values()].flatMap((row) => Option.toArray(Option.filter(row.nextDueAt, (at) => row.status === "active" && at > from)))
+    if (!Arr.isReadonlyArrayNonEmpty(next)) return AUTOMATION.maxSleep
+    return Math.max(0, Math.min(AUTOMATION.maxSleep, Math.min(...next) - runtime.now()))
+  }
+
+  const schedulerLoop = Effect.gen(function* () {
+    const bell = yield* Deferred.make<void>()
+    automationState.bell = Option.some(bell)
+    const from = runtime.now()
+    const active = [...automations.values()].some((row) => row.status === "active")
+    if (active) yield* tickAt(from)
+    const wait = Match.value(active).pipe(Match.when(true, () => nextWake(from)), Match.orElse(() => AUTOMATION.maxSleep))
+    if (wait > 0) yield* Deferred.await(bell).pipe(Effect.timeoutOption(Duration.millis(wait)))
+  })
+
+  /** The scheduler runs while the server does: started by the first create, and again by each start. */
+  const ensureScheduler = () => {
+    if (!state.up || automations.size === 0) return
+    if (Option.exists(automationState.loop, (fiber) => fiber.pollUnsafe() === void 0)) return
+    automationState.loop = Option.some(spawn(Effect.forever(schedulerLoop)))
+  }
+
   /** Stops every host fiber: the server is gone. */
   const stop = () => {
     state.up = false
@@ -2162,6 +2530,8 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
   /** The server is back: sessions with resumable work start. */
   const resume = () => {
     state.up = true
+    runningRows.clear()
+    ensureScheduler()
     for (const session of sessions.values()) {
       session.running = false
       wake(session)
@@ -2212,6 +2582,9 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
     contextOf,
     toolsOf,
     runTool,
+    createAutomation,
+    listAutomations,
+    deleteAutomation,
     providers,
     callRpc,
     move,

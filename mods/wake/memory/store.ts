@@ -1,9 +1,9 @@
-// Entries, notices and the registry's handles held in memory, and ids whose
+// Entries, notices, batches and the registry's handles held in memory, and ids whose
 // stored entry no longer reads. The model's tests and the plugin's seam test use it.
 import { Effect, Layer } from "effect"
 import type { Handle } from "../handle.ts"
 import { WakeStore } from "../service.ts"
-import type { Entry, Notice } from "../wake.ts"
+import type { Batch, Entry, Notice } from "../wake.ts"
 
 export interface MemoryWakes {
   readonly entries: Map<string, Entry>
@@ -14,13 +14,16 @@ export interface MemoryWakes {
   readonly handles?: Map<string, Handle>
   /** The last epoch of each `<server>/<location>`; a world kept before the registry has none, as `handles`. */
   readonly epochs?: Map<string, number>
+  /** The batches kept until settled, by delivery; a world kept before batches has none, as `handles`. */
+  readonly batches?: Map<string, Batch>
 }
 
-export const empty = (): MemoryWakes => ({ entries: new Map(), notices: new Map(), broken: new Set(), handles: new Map(), epochs: new Map() })
+export const empty = (): MemoryWakes => ({ entries: new Map(), notices: new Map(), broken: new Set(), handles: new Map(), epochs: new Map(), batches: new Map() })
 
 export const layer = (memory: MemoryWakes) => {
   const handles = memory.handles ?? new Map<string, Handle>()
   const epochs = memory.epochs ?? new Map<string, number>()
+  const batches = memory.batches ?? new Map<string, Batch>()
   return Layer.succeed(WakeStore, {
     entries: Effect.sync(() => [...memory.entries.values()]),
     ids: Effect.sync(() => [...new Set([...memory.entries.keys(), ...memory.broken])]),
@@ -48,5 +51,8 @@ export const layer = (memory: MemoryWakes) => {
         epochs.set(key, next)
         return next
       }),
+    batches: Effect.sync(() => [...batches.values()]),
+    writeBatch: (batch) => Effect.sync(() => void batches.set(batch.delivery, batch)),
+    removeBatch: (delivery) => Effect.sync(() => void batches.delete(delivery)),
   })
 }

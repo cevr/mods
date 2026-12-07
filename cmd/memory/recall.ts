@@ -7,11 +7,12 @@
  * flag off the fork offers neither tool, and neither does this. After a compaction a session that has sessions_read
  * is told, in one line, that its earlier turns are one call away.
  */
-import { Plugin, Tool } from "@opencode/plugin/effect"
-import { Array as Arr, Boolean as Bool, Effect, Option, Ref, Schema, Stream } from "effect"
+import { Agent, Plugin, Tool } from "@opencode/plugin/effect"
+import { Array as Arr, Boolean as Bool, Effect, Option, Ref, Result, Schema, Stream } from "effect"
 import * as Recall from "@dotfiles/opencode-memory/recall"
 import * as Pages from "@dotfiles/opencode-memory/recall-pages"
 import * as Retention from "@dotfiles/opencode-memory/retention"
+import * as LogViewScan from "../../mods/log-view/scanner.ts"
 
 type Info = Tool.Info & { readonly id: string }
 type Editor = Parameters<Parameters<Plugin.Context["tool"]["transform"]>[0]>[0]
@@ -262,16 +263,83 @@ const readTool = (ctx: Plugin.Context, idOf: IdOf, host: string, fork: Info, rem
 const forkTool = (editor: Editor, name: string): Option.Option<Info> =>
   Arr.findFirst(editor.list(), (tool) => tool.name === name && tool.options?.namespace === FORK_NAMESPACE)
 
-/** Takes the fork's two tools out of the catalog and adds sessions_search and sessions_read in their place. */
+/**
+ * The plugin-side raw read (row LV-3, mods/log-view/scanner.ts `RAW`): the fork's own read and search, kept behind an
+ * RPC between plugins when the catalog loses them, answering the fork's own output, uncut and unmasked, for any
+ * session. It is never a tool: no model is offered it, and nothing it answers reaches a model.
+ */
+export const RAW = LogViewScan.RAW
+
+/** The fork's two tools as the last transform saw them, before it took them out of the catalog. */
+interface Held {
+  search: Option.Option<Info>
+  read: Option.Option<Info>
+}
+
+const RawSessionID = Schema.String.check(Schema.isStartingWith("ses")).pipe(Schema.brand("SessionID"))
+const RawMessageID = Schema.String.check(Schema.isStartingWith("msg_")).pipe(Schema.brand("Session.Message.ID"))
+
+/** The call a raw read runs the fork's tool under: no session's, since the fork's read and search take none of it. */
+const rawContext: Tool.Context = {
+  sessionID: RawSessionID.make("ses_memory_raw"),
+  agent: Agent.ID.make("memory"),
+  messageID: RawMessageID.make("msg_memory_raw"),
+  id: Tool.CallID.make("call_memory_raw"),
+  progress: () => Effect.void,
+  tool: { call: (name) => Effect.fail(new Tool.Error({ message: "memory: a raw read cannot call " + name })) },
+}
+
+const decodeInput = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Json))
+
+/** What a failed fork read says: its session gone, its anchor no turn of the session, or another failure. */
+const failureOf = (error: { readonly message: string }): "session.not_found" | "message.not_found" | "read.failed" => {
+  if (/message\b[^]*not found|MessageNotFound/i.test(error.message)) return "message.not_found"
+  if (/session\b[^]*not found|SessionNotFound/i.test(error.message)) return "session.not_found"
+  return "read.failed"
+}
+
+/** Runs the fork's held tool: the transform is run first when no request has listed the tools since the start. */
+const rawRun = (ctx: Plugin.Context, held: Held, which: "search" | "read", input: Readonly<Record<string, Schema.Json>>) =>
+  Effect.gen(function* () {
+    if (Option.isNone(held[which])) yield* Effect.ignore(ctx.tool.list())
+    const tool = held[which]
+    if (Option.isNone(tool)) return Result.fail({ type: "read.failed" as const, message: "the fork's session tools are not loaded (flag sqlite_fts off)" })
+    const ran = yield* Effect.result(tool.value.execute(input, rawContext))
+    return Result.match(ran, {
+      onFailure: (error) => Result.fail({ type: failureOf(error), message: error.message }),
+      onSuccess: (result) => Result.succeed(result.output),
+    })
+  })
+
+/** Registers RAW over held: each method the fork's own answer, or its failure named. */
+const registerRaw = (ctx: Plugin.Context, held: Held) =>
+  ctx.rpc
+    .register(RAW, {
+      sessionReadRaw: (input, context) =>
+        Effect.flatMap(rawRun(ctx, held, "read", Option.getOrElse(decodeInput(input), () => ({}))), (ran) =>
+          Result.match(ran, { onFailure: (failed) => Effect.fail(context.error(failed.type, failed.message, {})), onSuccess: Effect.succeed }),
+        ),
+      sessionSearchRaw: (input, context) =>
+        Effect.flatMap(rawRun(ctx, held, "search", Option.getOrElse(decodeInput(input), () => ({}))), (ran) => Result.match(ran, { onFailure: (failed) => Effect.fail(context.error("read.failed", failed.message, {})), onSuccess: Effect.succeed })),
+    })
+    .pipe(Effect.orDie)
+
+/** Takes the fork's two tools out of the catalog and adds sessions_search and sessions_read in their place; keeps them behind RAW. */
 export const register = (ctx: Plugin.Context, idOf: IdOf, host: string, removed: RemovedAt) =>
-  ctx.tool.transform((editor) => {
-    const search = forkTool(editor, "search")
-    const read = forkTool(editor, "read")
-    if (Option.isNone(search) || Option.isNone(read)) return
-    editor.remove(search.value.id)
-    editor.remove(read.value.id)
-    editor.add(searchTool(ctx, idOf, host, search.value, read.value))
-    editor.add(readTool(ctx, idOf, host, read.value, removed))
+  Effect.gen(function* () {
+    const held: Held = { search: Option.none(), read: Option.none() }
+    yield* ctx.tool.transform((editor) => {
+      const search = forkTool(editor, "search")
+      const read = forkTool(editor, "read")
+      if (Option.isNone(search) || Option.isNone(read)) return
+      held.search = search
+      held.read = read
+      editor.remove(search.value.id)
+      editor.remove(read.value.id)
+      editor.add(searchTool(ctx, idOf, host, search.value, read.value))
+      editor.add(readTool(ctx, idOf, host, read.value, removed))
+    })
+    yield* registerRaw(ctx, held)
   })
 
 /**

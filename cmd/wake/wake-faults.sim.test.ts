@@ -14,7 +14,7 @@
 // fire is late, and says so naming the server that was not running, only when
 // an outage covered its due time, and otherwise goes within a second of it;
 // while the server was down nothing was asked of the model.
-import { Effect } from "effect"
+import { Array as Arr, Effect, Option, Schema } from "effect"
 import { lateBy } from "@dotfiles/opencode-wake/message"
 import * as Plugins from "../../sim/plugins.ts"
 import { below, generator } from "../../sim/runtime.ts"
@@ -75,8 +75,24 @@ const wakeMessage = (message: World.Message) => {
   return []
 }
 
+/**
+ * An alarm's fires: each message that carries it, as its own part. Alarms due together share a message (mods/wake/SPEC.md,
+ * BATCH), whose metadata lists each (`rows`) and whose text gives each its own part (`<i> of <n>: alarm <id>, …`).
+ */
+/** A batch letter's rows, as its metadata lists them. */
+const decodeRows = Schema.decodeUnknownOption(Schema.Array(Schema.Struct({ id: Schema.String })))
+
 const firesOf = (run: Run, alarm: Alarm) =>
-  run.sessions.flatMap((session) => run.world.messages(session).flatMap(wakeMessage)).filter((message) => message.metadata["id"] === alarm.id)
+  run.sessions
+    .flatMap((session) => run.world.messages(session).flatMap(wakeMessage))
+    .flatMap((message) => {
+      const rows = decodeRows(message.metadata["rows"])
+      if (Option.isNone(rows)) return Arr.filter([message], (each) => each.metadata["id"] === alarm.id)
+      if (!rows.value.some((row) => row.id === alarm.id)) return []
+      const parts = message.text.split(/\n\n(?=\d+ of \d+: )/)
+      const own = parts.find((part) => new RegExp(`^\\d+ of \\d+: alarm ${alarm.id},`).test(part)) ?? ""
+      return [{ ...message, text: own }]
+    })
 
 /** An alarm set as a session's model would: its id, due time and session. */
 const setAlarm = (run: Run, command: Extract<Command, { type: "alarm" }>) =>

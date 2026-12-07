@@ -13,6 +13,7 @@ import * as Model from "../model.ts"
 import { OPEN_RETRY_MS, RETRY_MS, WakesModel } from "../model.ts"
 import { Changes } from "../service.ts"
 import type { Alarm, Entry } from "../wake.ts"
+import * as MemoryAutomations from "./automations.ts"
 import * as MemoryBackstop from "./backstop.ts"
 import * as MemoryChecks from "./checks.ts"
 import * as MemoryCourier from "./courier.ts"
@@ -45,6 +46,7 @@ const world = (...sessionIDs: ReadonlyArray<string>) => ({
   checks: MemoryChecks.empty(),
   opener: MemoryOpener.empty(),
   runner: MemoryRunner.empty(),
+  automations: MemoryAutomations.empty(),
   changed: [] as Array<string>,
 })
 type World = ReturnType<typeof world>
@@ -60,6 +62,7 @@ const server = (w: World, directory = DIR) =>
       Layer.provide(MemoryBackstop.layer(w.jobs)),
       Layer.provide(MemoryOpener.layer(w.opener)),
       Layer.provide(MemoryRunner.layer(w.runner)),
+      Layer.provide(MemoryAutomations.layer(w.automations)),
       Layer.provide(Layer.succeed(Changes, { changed: (sessionID) => Effect.sync(() => void w.changed.push(sessionID)) })),
     )
     const model = Context.get(yield* Layer.buildWithScope(layer, scope), WakesModel)
@@ -72,6 +75,8 @@ const run = <A, E>(body: Effect.Effect<A, E, Scope.Scope>) =>
 const inbox = (w: World, sessionID = "ses_a") => w.sessions.inboxes.get(sessionID) ?? []
 const texts = (w: World, sessionID = "ses_a") => inbox(w, sessionID).map((message) => message.letter.text)
 const firingOf = (entry: Entry | undefined) => (entry === undefined || entry.kind === "latch" ? undefined : entry.firing)
+/** The batch kept for `id` until its letter is in: one a refusal or a stop left owed. */
+const batchOf = (w: World, id: string) => [...(w.store.batches?.values() ?? [])].find((batch) => batch.members.some((member) => member.id === id))
 
 describe("an alarm", () => {
   test("wakes its session at its time with the note, then goes with its OS job", () =>
@@ -157,7 +162,8 @@ describe("an alarm", () => {
         w.sessions.refusing.set("ses_a", "busy")
         const placed = yield* model.wake("ses_a", { afterSeconds: 1, note: "n" })
         yield* until(SECOND)
-        const recorded = firingOf(w.store.entries.get(placed.entry.id))
+        // The refused fire's batch is kept, to go again under its id.
+        const recorded = batchOf(w, placed.entry.id)
         expect(recorded).toBeDefined()
         w.sessions.refusing.delete("ses_a")
         yield* until(SECOND + RETRY_MS - 1)
@@ -193,11 +199,11 @@ describe("a monitor", () => {
         const w = world("ses_a")
         w.checks.answers.set("gh pr checks 7", [MemoryChecks.check(1, "pending"), MemoryChecks.check(0, "booting\nall green")])
         const { model } = yield* server(w)
-        const placed = yield* model.monitor("ses_a", { command: "gh pr checks 7", intervalSeconds: 5, until: "green", note: "merge it" })
+        const placed = yield* model.monitor("ses_a", { command: "gh pr checks 7", intervalSeconds: 15, until: "green", note: "merge it" })
         yield* settle
         expect(w.checks.runs).toEqual([{ command: "gh pr checks 7", cwd: DIR }])
         expect(inbox(w)).toEqual([])
-        yield* until(5 * SECOND)
+        yield* until(15 * SECOND)
         expect(texts(w)).toHaveLength(1)
         expect(texts(w)[0]).toContain(`⏰ Monitor ${placed.entry.id} matched`)
         expect(texts(w)[0]).toContain("after 2 checks")
@@ -213,28 +219,28 @@ describe("a monitor", () => {
         const w = world("ses_a")
         w.checks.answers.set("curl -s /health", [MemoryChecks.check(1, "", "refused"), MemoryChecks.check(0, "booting\nstill waiting"), MemoryChecks.check(0, "READY")])
         const { model } = yield* server(w)
-        const placed = yield* model.monitor("ses_a", { command: "curl -s /health", intervalSeconds: 5, until: "^READY$", note: "deploy" })
+        const placed = yield* model.monitor("ses_a", { command: "curl -s /health", intervalSeconds: 15, until: "^READY$", note: "deploy" })
         yield* settle
         const shown = (yield* model.pending(["ses_a"])).entries[0]
-        expect(shown).toMatchObject({ id: placed.entry.id, kind: "monitor", command: "curl -s /health", intervalSeconds: 5, until: "^READY$" })
+        expect(shown).toMatchObject({ id: placed.entry.id, kind: "monitor", command: "curl -s /health", intervalSeconds: 15, until: "^READY$" })
         expect(shown?.last).toEqual({ at: 0, exitCode: 1, output: "refused" })
-        yield* until(5 * SECOND)
-        expect((yield* model.pending(["ses_a"])).entries[0]?.last).toEqual({ at: 5 * SECOND, exitCode: 0, output: "booting\nstill waiting" })
-        yield* until(10 * SECOND)
+        yield* until(15 * SECOND)
+        expect((yield* model.pending(["ses_a"])).entries[0]?.last).toEqual({ at: 15 * SECOND, exitCode: 0, output: "booting\nstill waiting" })
+        yield* until(30 * SECOND)
         expect((yield* model.pending(["ses_a"])).entries).toEqual([])
       }),
     ))
 
-  test("wakes at its deadline when nothing matched", () =>
+  test("wakes at its first check past its deadline when nothing matched: up to an interval late", () =>
     run(
       Effect.gen(function* () {
         const w = world("ses_a")
         w.checks.answers.set("false", [MemoryChecks.check(1, "", "nope")])
         const { model } = yield* server(w)
-        yield* model.monitor("ses_a", { command: "false", intervalSeconds: 3, timeoutSeconds: 10, note: "give up" })
-        yield* until(9 * SECOND)
+        yield* model.monitor("ses_a", { command: "false", intervalSeconds: 15, timeoutSeconds: 10, note: "give up" })
+        yield* until(14 * SECOND)
         expect(inbox(w)).toEqual([])
-        yield* until(10 * SECOND)
+        yield* until(15 * SECOND)
         expect(texts(w)).toHaveLength(1)
         expect(texts(w)[0]).toContain("timed out")
         expect(texts(w)[0]).toContain("nope")
@@ -255,20 +261,20 @@ describe("a repeating monitor", () => {
         const c = MemoryChecks.check
         w.checks.answers.set("ci", [c(1, "red"), c(0, "green 1"), c(0, "green 1"), c(1, "red"), c(0, "green 2"), c(0, "green 2")])
         const { model } = yield* server(w)
-        const placed = yield* model.monitor("ses_a", { command: "ci", intervalSeconds: 5, repeat: "match", note: "main is green again" })
+        const placed = yield* model.monitor("ses_a", { command: "ci", intervalSeconds: 15, repeat: "match", note: "main is green again" })
         yield* settle
         expect(inbox(w)).toEqual([])
-        yield* until(5 * SECOND)
+        yield* until(15 * SECOND)
         expect(texts(w)).toHaveLength(1)
         expect(texts(w)[0]).toStartWith(`⏰ Monitor ${placed.entry.id} matched (fire 1): \`ci\`.`)
         expect(texts(w)[0]).toContain("Note: main is green again\nOutput (exit 0):\ngreen 1")
-        yield* until(15 * SECOND)
+        yield* until(45 * SECOND)
         expect(texts(w)).toHaveLength(1)
-        yield* until(20 * SECOND)
+        yield* until(60 * SECOND)
         expect(texts(w)).toHaveLength(2)
         expect(texts(w)[1]).toContain("(fire 2)")
         expect(texts(w)[1]).toContain("green 2")
-        yield* until(30 * SECOND)
+        yield* until(90 * SECOND)
         expect(texts(w)).toHaveLength(2)
         expect(inbox(w).map((message) => message.resume)).toEqual([true, true])
         expect(monitorOf(w, placed.entry.id)).toMatchObject({ matching: true, fired: 2 })
@@ -284,18 +290,18 @@ describe("a repeating monitor", () => {
         const c = MemoryChecks.check
         w.checks.answers.set("prs", [c(0, "7 PENDING"), c(0, "7 PENDING"), c(0, "7 APPROVED"), c(1, "", "rate limited"), c(0, "7 APPROVED")])
         const first = yield* server(w)
-        const placed = yield* first.model.monitor("ses_a", { command: "prs", intervalSeconds: 5, repeat: "change", note: "a review changed" })
-        yield* until(5 * SECOND)
+        const placed = yield* first.model.monitor("ses_a", { command: "prs", intervalSeconds: 15, repeat: "change", note: "a review changed" })
+        yield* until(15 * SECOND)
         expect(inbox(w)).toEqual([])
-        yield* until(10 * SECOND)
+        yield* until(30 * SECOND)
         expect(texts(w)).toHaveLength(1)
         expect(texts(w)[0]).toStartWith(`⏰ Monitor ${placed.entry.id} changed (fire 1)`)
         expect(texts(w)[0]).toContain("7 APPROVED")
-        yield* until(15 * SECOND)
+        yield* until(45 * SECOND)
         yield* first.stop
         const second = yield* server(w)
         yield* second.model.start
-        yield* until(MINUTE)
+        yield* until(3 * MINUTE)
         expect(texts(w)).toHaveLength(1)
         expect(monitorOf(w, placed.entry.id)?.fired).toBe(1)
       }),
@@ -307,7 +313,7 @@ describe("a repeating monitor", () => {
         const w = world("ses_a")
         w.checks.answers.set("prs", [MemoryChecks.check(0, "7 APPROVED")])
         const { model } = yield* server(w)
-        yield* model.monitor("ses_a", { command: "prs", intervalSeconds: 5, repeat: "change", baseline: "7 PENDING\n", note: "a review changed" })
+        yield* model.monitor("ses_a", { command: "prs", intervalSeconds: 15, repeat: "change", baseline: "7 PENDING\n", note: "a review changed" })
         yield* settle
         expect(texts(w)).toHaveLength(1)
         expect(texts(w)[0]).toContain("changed (fire 1)")
@@ -321,12 +327,12 @@ describe("a repeating monitor", () => {
         const c = MemoryChecks.check
         w.checks.answers.set("q", [c(0, "a"), c(0, "b"), c(0, "c")])
         const { model } = yield* server(w)
-        const placed = yield* model.monitor("ses_a", { command: "q", intervalSeconds: 10, timeoutSeconds: 25, repeat: "change", note: "queue moved" })
-        yield* until(25 * SECOND)
+        const placed = yield* model.monitor("ses_a", { command: "q", intervalSeconds: 15, timeoutSeconds: 40, repeat: "change", note: "queue moved" })
+        yield* until(45 * SECOND)
         expect(texts(w).map((text) => text.split("\n")[0])).toEqual([
           `⏰ Monitor ${placed.entry.id} changed (fire 1): \`q\`.`,
           `⏰ Monitor ${placed.entry.id} changed (fire 2): \`q\`.`,
-          `⏰ Monitor ${placed.entry.id} ended: its deadline Dec 31, 1969, 7:00:25 PM EST passed after 2 fires; \`q\`.`,
+          `⏰ Monitor ${placed.entry.id} ended: its deadline Dec 31, 1969, 7:00:40 PM EST passed after 2 fires; \`q\`.`,
         ])
         expect(w.store.entries.size).toBe(0)
         expect(w.jobs.jobs.size).toBe(0)
@@ -341,10 +347,10 @@ describe("a repeating monitor", () => {
         w.checks.answers.set("ci", [c(0, "green"), c(1, "red"), c(0, "green again")])
         const first = yield* server(w)
         w.sessions.refusing.set("ses_a", "reloading")
-        const placed = yield* first.model.monitor("ses_a", { command: "ci", intervalSeconds: 5, repeat: "match", note: "green" })
+        const placed = yield* first.model.monitor("ses_a", { command: "ci", intervalSeconds: 15, repeat: "match", note: "green" })
         yield* settle
-        const firing = firingOf(w.store.entries.get(placed.entry.id))
-        expect(firing?.again).toBe(true)
+        const firing = batchOf(w, placed.entry.id)
+        expect(firing).toBeDefined()
         yield* first.stop
         w.sessions.refusing.delete("ses_a")
         const second = yield* server(w)
@@ -352,7 +358,7 @@ describe("a repeating monitor", () => {
         yield* settle
         expect(inbox(w).map((message) => message.id)).toEqual([firing?.delivery ?? ""])
         expect(monitorOf(w, placed.entry.id)).toMatchObject({ matching: true, fired: 1 })
-        yield* until(10 * SECOND)
+        yield* until(30 * SECOND)
         expect(texts(w)).toHaveLength(2)
         expect(texts(w)[1]).toContain("(fire 2)")
       }),
@@ -433,7 +439,7 @@ describe("across a reload or a stop", () => {
         const placed = yield* first.model.wake("ses_a", { afterSeconds: 1, note: "n" })
         w.sessions.refusing.set("ses_a", "reloading")
         yield* until(SECOND)
-        const firing = firingOf(w.store.entries.get(placed.entry.id))
+        const firing = batchOf(w, placed.entry.id)
         expect(firing).toBeDefined()
         yield* first.stop
         // The message had reached the session before the reload cut the fire short of settling.

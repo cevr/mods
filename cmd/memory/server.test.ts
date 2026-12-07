@@ -60,6 +60,8 @@ const start = (options: Record<string, unknown> = {}, retained: MemoryRetention.
         list: () => Effect.succeed([...tools.values()]),
       },
       event: { subscribe: () => Stream.never },
+      // The raw read (row LV-3) is an RPC between plugins: registered here, called by no one.
+      rpc: { register: () => Effect.succeed({ dispose: Effect.void, events: { emit: () => Effect.void } }) },
       session: {
         get: (input: { readonly sessionID: string }) =>
           Option.match(Option.fromNullishOr(SESSIONS[input.sessionID]), { onNone: () => Effect.fail(`no session ${input.sessionID}`), onSome: Effect.succeed }),

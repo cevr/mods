@@ -7,7 +7,7 @@ import { type Handle, Phase } from "./handle.ts"
 import type { Latch, Mark, Opened } from "./latch.ts"
 import type { Letter } from "./message.ts"
 import { Backstop, Courier, Opener, WakeStore } from "./service.ts"
-import type { Alarm, Monitor, Notice } from "./wake.ts"
+import type { Alarm, Batch, Monitor, Notice } from "./wake.ts"
 
 const scenario = <A, E>(body: Effect.Effect<A, E, Scope.Scope>) => Effect.runPromise(Effect.scoped(body))
 
@@ -83,6 +83,22 @@ export const latch: Latch = {
 }
 
 export const notice: Notice = { delivery: "msg_n", wakeID: "w000003", sessionID: "ses_b", directory: "/work/app", description: "monitor w000003 matched · The deploy", firedAt: SET }
+
+/** A batch kept before it is sent: two wakes due together, one letter. */
+export const batch: Batch = {
+  delivery: "msg_batch",
+  sessionID: "ses_a",
+  directory: "/work/app",
+  mode: "wake",
+  text: "⏰ 2 wakes came due together; each follows in the order it was due.",
+  description: "2 wakes due together · w000001, w000002",
+  metadata: { source: "wake", id: "w000001", kind: "alarm", count: 2 },
+  firedAt: SET + 600_000,
+  members: [
+    { id: "w000001", kind: "alarm", mode: "wake", tick: SET + 600_000 },
+    { id: "w000002", kind: "monitor", mode: "notify", tick: SET + 590_000 },
+  ],
+}
 
 /** A store under test: its Layer, and a way to make one stored entry unreadable. */
 export interface StoreProbe {
@@ -161,6 +177,26 @@ export const storeLaws = (name: string, make: Effect.Effect<StoreProbe, never, S
           yield* run((store) => store.removeNotice(notice.delivery))
           yield* run((store) => store.removeNotice(notice.delivery))
           expect(yield* run((store) => store.notices)).toEqual([])
+        }),
+      ))
+
+    test("keeps a batch by its delivery id apart from the entries and notices, every field kept, until it is removed", () =>
+      scenario(
+        Effect.gen(function* () {
+          const run = using(yield* make)
+          expect(yield* run((store) => store.batches)).toEqual([])
+          yield* run((store) => store.write(alarm))
+          yield* run((store) => store.writeBatch(batch))
+          expect(yield* run((store) => store.batches)).toEqual([batch])
+          expect(yield* run((store) => store.ids)).toEqual([alarm.id])
+          expect(yield* run((store) => store.notices)).toEqual([])
+          const again = { ...batch, text: `${batch.text}\n(again)` }
+          yield* run((store) => store.writeBatch(again))
+          expect(yield* run((store) => store.batches)).toEqual([again])
+          yield* run((store) => store.removeBatch(batch.delivery))
+          yield* run((store) => store.removeBatch(batch.delivery))
+          expect(yield* run((store) => store.batches)).toEqual([])
+          expect(yield* run((store) => store.read(alarm.id))).toEqual(alarm)
         }),
       ))
 

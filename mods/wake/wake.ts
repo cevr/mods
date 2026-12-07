@@ -32,6 +32,28 @@ export const Firing = Schema.Struct({
 })
 export type Firing = typeof Firing.Type
 
+/** A monitor's newest check as the tray reads it: when, the exit code, and its output's tail (stdout, else stderr). */
+export const LastCheck = Schema.Struct({ at: Schema.Number, exitCode: Schema.Number, output: Schema.String })
+export type LastCheck = typeof LastCheck.Type
+
+/** A check as it ended, kept with a monitor's met condition for its letter. */
+export const CheckRecord = Schema.Struct({ exitCode: Schema.Number, stdout: Schema.String, stderr: Schema.String, timedOut: Schema.Boolean })
+
+/**
+ * A monitor's condition met and not yet delivered: matched, or its deadline passed (`timed-out`); when; how many checks
+ * it took; the check that met it; the state a repeat goes on with. Kept on the monitor until its letter reaches the
+ * session, so a stop between the check and the delivery loses nothing.
+ */
+export const Met = Schema.Struct({
+  outcome: Schema.Literals(["matched", "timed-out"]),
+  at: Schema.Number,
+  checks: Schema.Number,
+  check: Schema.optional(CheckRecord),
+  matching: Schema.optional(Schema.Boolean),
+  seen: Schema.optional(Schema.String),
+})
+export type Met = typeof Met.Type
+
 /** An alarm's fresh session: where it starts and what it is told. */
 export const Fresh = Schema.Struct({ directory: Schema.String, prompt: Schema.String })
 export type Fresh = typeof Fresh.Type
@@ -57,6 +79,8 @@ export const Alarm = Schema.Struct({
   dueAt: Schema.Number,
   everySeconds: Schema.optional(Schema.Number),
   newSession: Schema.optional(Fresh),
+  /** The id of the automation row written for it (rows.ts): absent on an entry written before the fold. */
+  row: Schema.optional(Schema.String),
 })
 export type Alarm = typeof Alarm.Type
 
@@ -86,6 +110,14 @@ export const Monitor = Schema.Struct({
   seen: Schema.optional(Schema.String),
   /** A repeat's: how many matches it fired. */
   fired: Schema.optional(Schema.Number),
+  /** The id of the automation row that runs its checks: absent on an entry written before the fold. */
+  row: Schema.optional(Schema.String),
+  /** Its newest check, kept with it, so `wake_list` and the pane show it across a restart. */
+  last: Schema.optional(LastCheck),
+  /** How many checks it ran. */
+  checks: Schema.optional(Schema.Number),
+  /** Its condition met, waiting for its letter. */
+  met: Schema.optional(Met),
 })
 export type Monitor = typeof Monitor.Type
 
@@ -143,6 +175,11 @@ export const MAX_AHEAD_SECONDS = 365 * 24 * 60 * 60
 export const MIN_EVERY_SECONDS = 60
 export const DEFAULT_INTERVAL_SECONDS = 30
 export const MIN_INTERVAL_SECONDS = 1
+/**
+ * A monitor's shortest check period: its row is an `every` code automation, which OpenCode runs no more often than
+ * this (the pin's `MIN_CODE_INTERVAL`). A shorter one asked for is set to it, and the answer says so.
+ */
+export const MIN_CHECK_EVERY_SECONDS = 15
 export const DEFAULT_TIMEOUT_SECONDS = 1800
 export const MAX_TIMEOUT_SECONDS = 86_400
 /** A repeating monitor's: it watches for a day unless told otherwise, and at most 30 days. */
@@ -281,7 +318,7 @@ export const monitorOf = (ask: MonitorAsk, place: Place): Monitor | WakeRejected
     setAt: place.now,
     command: ask.command,
     cwd: ask.cwd ?? place.directory,
-    intervalSeconds: interval,
+    intervalSeconds: Math.max(MIN_CHECK_EVERY_SECONDS, interval),
     ...(ask.until === undefined ? {} : { until: ask.until }),
     deadline: place.now + timeout * 1000,
     ...(ask.repeat === undefined ? {} : { repeat: ask.repeat }),
@@ -478,9 +515,6 @@ export const WAKES = {
   },
 } as const
 
-/** A monitor's newest check as the tray reads it: when, the exit code, and its output's tail (stdout, else stderr). */
-export const LastCheck = Schema.Struct({ at: Schema.Number, exitCode: Schema.Number, output: Schema.String })
-export type LastCheck = typeof LastCheck.Type
 
 /** How many characters of a check's output the tray keeps: the end. */
 export const LAST_OUTPUT_CHARS = 2000
@@ -536,9 +570,39 @@ export const shownOf = (entry: Exclude<Entry, Job>): Shown => ({
         intervalSeconds: entry.intervalSeconds,
         ...(entry.until === undefined ? {} : { until: entry.until }),
         ...(entry.repeat === undefined ? {} : { repeat: entry.repeat }),
+        last: entry.last,
       }
     : {}),
 })
+
+/** A batch member: one wake whose fire a batch letter carries, and what settles it once the letter is in. */
+export const BatchMember = Schema.Struct({
+  id: Schema.String,
+  kind: Schema.Literals(["alarm", "monitor"]),
+  mode: Mode,
+  /** An alarm's due time it fired for; when a monitor's condition was met. */
+  tick: Schema.Number,
+})
+export type BatchMember = typeof BatchMember.Type
+
+/**
+ * The fires one claim owes one session, as one letter under a fixed id (mods/wake/Batch.tla): kept before the letter
+ * is sent, so a stop between the send and the settling sends it again under the same id, which the session's inbox
+ * holds once; settled (each member marked) once the letter is in, then forgotten.
+ */
+export const Batch = Schema.Struct({
+  delivery: Schema.String,
+  sessionID: Schema.String,
+  directory: Schema.String,
+  /** `wake` when any member wakes the session; `notify` when all wait for its turn. */
+  mode: Mode,
+  text: Schema.String,
+  description: Schema.String,
+  metadata: Schema.Record(Schema.String, Schema.Json),
+  firedAt: Schema.Number,
+  members: Schema.Array(BatchMember),
+})
+export type Batch = typeof Batch.Type
 
 /** What `pending` answers. */
 export const Pending = Schema.Struct({
@@ -641,7 +705,8 @@ export type SetAsk = typeof SetAsk.Type
 
 /** What `set` answers: the entry's id, or the refusal its tool would give. */
 export const Armed = Schema.Union([
-  Schema.Struct({ outcome: Schema.Literal("set"), id: Schema.String }),
+  /** `said`: what the tool's answer says beside the id, as a monitor's period raised to the floor. */
+  Schema.Struct({ outcome: Schema.Literal("set"), id: Schema.String, said: Schema.optional(Schema.String) }),
   Schema.Struct({ outcome: Schema.Literal("refused"), reason: Schema.String }),
 ])
 export type Armed = typeof Armed.Type

@@ -88,6 +88,17 @@ export const INDEX = {
   events: {},
 } as const
 
+/**
+ * Orchestrate's archive (mods/log-view/scanner.ts `ARCHIVE`, row LV-3): asked just before a tree's root is removed,
+ * while its log can still be read, it scans the log and keeps the tree's live units (and a summary of its closed
+ * ones) in a tombstone. A copy that does not answer keeps nothing, and the remove goes on as before.
+ */
+export const ARCHIVE = {
+  id: "dotfiles-opencode.orchestrate.archive",
+  methods: { archive: { input: BY_SESSION, output: { type: "object" } } },
+  events: {},
+} as const
+
 /** The plugin each RPC belongs to, by its id. */
 export const PLUGINS = { wake: WAKES.id, questions: QUESTIONS.id, queue: QUEUE.id, orchestrate: "dotfiles-opencode.orchestrate" } as const
 
@@ -343,7 +354,13 @@ export const fromContext = (ctx: Plugin.Context) =>
         return ctx.session.list(Option.match(cursor, { onNone: () => first, onSome: (at): ListInput => ({ cursor: at, limit: PAGE }) }))
       }).pipe(Effect.map((page) => ({ data: page.data, next: Option.fromNullishOr(page.cursor.next) }))),
     get: (sessionID) => Effect.suspend(() => ctx.session.get({ sessionID: sessionIDOf(sessionID) })),
-    remove: (sessionID) => Effect.suspend(() => ctx.session.remove({ sessionID: sessionIDOf(sessionID) })),
+    remove: (sessionID) =>
+      Effect.suspend(() =>
+        Effect.andThen(
+          ctx.rpc(ARCHIVE).archive({ sessionID }).pipe(Effect.catchCause((cause) => Effect.logWarning("memory: orchestrate kept no tombstone before the sweep", { sessionID, cause }))),
+          ctx.session.remove({ sessionID: sessionIDOf(sessionID) }),
+        ),
+      ),
     plugins: Effect.suspend(() => ctx.plugin.list()).pipe(
       Effect.map((plugins) => plugins.data.filter((plugin) => plugin.state.status === "active").flatMap((plugin) => Option.toArray(Option.fromNullishOr(plugin.id)))),
     ),

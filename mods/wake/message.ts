@@ -5,11 +5,11 @@
 // listing the agent reads after a handoff, and the letter a latch that could
 // not open leaves its parent.
 import { formatNotificationTime } from "@dotfiles/decider/notification-time"
-import { Match, Option, type Schema } from "effect"
+import { Array as Arr, Match, Option, type Schema } from "effect"
 import { type JobSpec, type Launched, LOG_TAIL, type Run } from "./job.ts"
 import { dispositionOfExit, type JobEvent } from "./job-event.ts"
 import type { Latch } from "./latch.ts"
-import { type Alarm, type Check, dueOf, type Entry, type Fired, type Fresh, type Job, type Monitor, type Notice, type Repeat } from "./wake.ts"
+import { type Alarm, type Check, dueOf, type Entry, type Fired, type Fresh, type Job, type LastCheck, type Mode, type Monitor, type Notice, type Repeat } from "./wake.ts"
 
 /** A fire as the session reads it. */
 export interface Letter {
@@ -98,6 +98,64 @@ export const alarmLetter = (alarm: Alarm, tick: number, firedAt: number, next?: 
 
 /** How a monitor ended: its check matched, or its deadline came first. */
 export type Outcome = "matched" | "timed-out"
+
+/** One wake of a batch: its own letter (as it would come alone), what it is, and the time it fired for. */
+export interface BatchPart {
+  readonly id: string
+  readonly kind: "alarm" | "monitor"
+  readonly mode: Mode
+  readonly tick: number
+  readonly letter: Letter
+}
+
+/**
+ * The message the wakes due together carry (mods/wake/SPEC.md, BATCH): one alone is its own letter, byte for byte;
+ * more say how many came due together, then each in the order they were due, with how late it is and its own letter
+ * (its note verbatim). The transcript's row counts them; the metadata is the first one's, with `count` and `rows`
+ * (each one's id, kind, mode, firedAt and lateMs) for whatever reads them.
+ */
+export const batchLetter = (parts: readonly [BatchPart, ...ReadonlyArray<BatchPart>], firedAt: number): Letter => {
+  const [first] = parts
+  if (parts.length === 1) return first.letter
+  const count = parts.length
+  const lateness = (part: BatchPart) =>
+    Option.match(Option.fromUndefinedOr(lateBy(part.tick, firedAt)), { onNone: () => "on time", onSome: (late) => `${durationOf(late)} late` })
+  return {
+    text: [
+      `⏰ ${count} wakes came due together; each follows in the order it was due.`,
+      ...parts.flatMap((part, index) => ["", `${index + 1} of ${count}: ${part.kind} ${part.id}, ${lateness(part)}.`, part.letter.text]),
+    ].join("\n"),
+    description: `${count} wakes due together · ${parts.map((part) => part.id).join(", ")}`,
+    metadata: {
+      ...first.letter.metadata,
+      count,
+      rows: parts.map((part) => ({ id: part.id, kind: part.kind, mode: part.mode, firedAt, lateMs: Math.max(0, firedAt - part.tick) })),
+    },
+  }
+}
+
+/** How many characters of a monitor's newest output line `wake_list` shows: as many as the dock's Monitors tab. */
+export const LINE_OUTPUT = 48
+
+/** A monitor's newest check as one line: its last line with text, cut as the dock's Monitors tab cuts it. */
+export const lastLine = (last: Option.Option<LastCheck>): string =>
+  Option.match(last, {
+    onNone: () => "not checked yet",
+    onSome: (check) =>
+      Option.match(
+        Arr.findLast(
+          check.output.split(/\r?\n/).map((each) => each.trim()),
+          (each) => each !== "",
+        ),
+        { onNone: () => `exit ${check.exitCode}, no output`, onSome: cutLine },
+      ),
+  })
+
+/** A line cut to `LINE_OUTPUT` characters, an ellipsis ending one that was longer. */
+const cutLine = (line: string) => {
+  if (line.length <= LINE_OUTPUT) return line
+  return `${line.slice(0, LINE_OUTPUT - 1)}…`
+}
 
 /** The message a monitor's end carries: how it ended, after how many checks, the note, and the last output's tail. */
 export const monitorLetter = (monitor: Monitor, outcome: Outcome, checks: number, last: Check | undefined, firedAt: number): Letter => {
@@ -358,24 +416,30 @@ export const alarmReceipt = (alarm: Alarm, now: number, warning?: string): strin
   ].join("\n")
 
 /** What the `monitor` tool answers. */
-export const monitorReceipt = (monitor: Monitor, now: number, warning?: string): string =>
-  monitor.repeat === undefined ? onceReceipt(monitor, now, warning) : repeatReceipt(monitor, now, warning)
+export const monitorReceipt = (monitor: Monitor, now: number, warning?: string, raised: Option.Option<string> = Option.none()): string => {
+  const more = [...Option.toArray(raised), ...Option.toArray(Option.fromUndefinedOr(warning))]
+  return monitor.repeat === undefined ? onceReceipt(monitor, now, more) : repeatReceipt(monitor, now, more)
+}
 
-const repeatReceipt = (monitor: Monitor, now: number, warning?: string): string =>
+/** What a monitor's answer says when the interval asked was under the floor (`MIN_CHECK_EVERY_SECONDS`): it was raised, to what, from what. */
+export const raisedWords = (monitor: Monitor, asked: number): string =>
+  `It checks every ${durationOf(monitor.intervalSeconds * 1000)}, the floor for a monitor's checks: you asked for every ${durationOf(asked * 1000)}.`
+
+const repeatReceipt = (monitor: Monitor, now: number, more: ReadonlyArray<string>): string =>
   [
     `Monitor ${monitor.id} set: it runs \`${excerpt(monitor.command, LINE_COMMAND)}\` in ${monitor.cwd} every ${durationOf(monitor.intervalSeconds * 1000)} and ${repeatPhrase(monitor)} (${
       monitor.until === undefined ? "a match: exit 0" : `a match: stdout matches /${monitor.until}/`
     }${monitor.repeat === "change" ? (monitor.seen === undefined ? "; the first match is the baseline" : "; it starts from the baseline given") : ""}), until ${inOf(monitor.deadline, now)}.`,
-    ...(warning === undefined ? [] : [warning]),
+    ...more,
     `Each fire carries your note and the output's tail. End your turn now unless there is other work; wake_cancel({ id: "${monitor.id}" }) stops it.`,
   ].join("\n")
 
-const onceReceipt = (monitor: Monitor, now: number, warning?: string): string =>
+const onceReceipt = (monitor: Monitor, now: number, more: ReadonlyArray<string>): string =>
   [
     `Monitor ${monitor.id} set: it runs \`${monitor.command}\` in ${monitor.cwd} every ${durationOf(monitor.intervalSeconds * 1000)} until ${
       monitor.until === undefined ? "it exits 0" : `its stdout matches /${monitor.until}/`
     }, and gives up at ${inOf(monitor.deadline, now)}.`,
-    ...(warning === undefined ? [] : [warning]),
+    ...more,
     monitor.mode === "wake"
       ? "End your turn now unless there is other work: the monitor starts a new turn with its last output and your note."
       : "Its result waits for your next turn, and the user sees it meanwhile.",
@@ -407,6 +471,7 @@ const listingOf = (entry: Entry, now: number): string => {
     entry.until === undefined ? "until exit 0" : `until /${entry.until}/`,
     ...(entry.repeat === undefined ? [] : [`repeats: ${repeatPhrase(entry)}${entry.fired === undefined ? "" : `, ${entry.fired} so far`}`]),
     `${entry.repeat === undefined ? "gives up" : "ends"} ${inOf(entry.deadline, now)}`,
+    ...Option.toArray(Option.map(Option.fromUndefinedOr(entry.last), (last) => `last: ${lastLine(Option.some(last))}`)),
     `note: ${entry.note}`,
   ].join(" · ")
 }
