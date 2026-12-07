@@ -32,8 +32,8 @@
  * Trades are spaced: at least `REFRESH_GAP_MS` between two from one store in
  * this process, so a wave of due accounts cannot burst at the endpoint. A 429
  * pauses every trade from the store (`ENDPOINT_PAUSE_MS`). Each trade is
- * logged at info with its label and outcome, a pause once at warning with its
- * end; no token is ever logged.
+ * logged at info with its hashed account id and outcome, a pause once at
+ * warning with its end; no token, label, or email is ever logged.
  *
  * `peek` is the read that never trades: the stored token while it is good,
  * else nothing. The usage sweep reads through it, so a sweep never refreshes.
@@ -77,6 +77,7 @@ import * as TuiDirs from "@dotfiles/decider/tui-dirs"
 import { basename, dirname, join, resolve } from "node:path"
 import { Clock, Context, Effect, Logger, Option, Predicate, Schema } from "effect"
 import { formatNotificationTime } from "@dotfiles/decider/notification-time"
+import { logAccount, scrubLogText } from "../../log-account.ts"
 import type { SlotFiles } from "../../provider/source.ts"
 
 /** The token endpoint Claude Code and the Anthropic auth plugin refresh at, and Claude Code's public client id. */
@@ -1207,8 +1208,11 @@ export class SlotStoreSource {
           ),
         )
       return this.post(label, refreshToken).pipe(
-        Effect.tap((next) => Effect.logInfo(`store refresh "${label}": refreshed, expires ${new Date(next.expires).toISOString()}`)),
-        Effect.tapError((error) => Effect.logInfo(`store refresh "${label}": ${error.kind}: ${error.message}`)),
+        Effect.tap((next) => Effect.logInfo(`store refresh ${logAccount(`${STORE_PREFIX}${label}`)}: refreshed, expires ${new Date(next.expires).toISOString()}`)),
+        Effect.tapError((error) =>
+          Effect.logInfo(
+            `store refresh ${logAccount(`${STORE_PREFIX}${label}`)}: ${error.kind}: ${scrubLogText(error.message, [{ credentialID: `${STORE_PREFIX}${label}`, label }])}`,
+          )),
       )
     }).pipe(
       Effect.tap(() => Effect.sync(() => this.answered(label, undefined))),

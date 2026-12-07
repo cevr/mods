@@ -27,6 +27,7 @@ import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } fr
 import { formatNotificationTime } from "@dotfiles/decider/notification-time"
 import type { QuotaRpc } from "../opencode/quota.ts"
 import { decodeAnswer, fromUsage } from "./meters.ts"
+import { logAccount } from "../log-account.ts"
 import { renewLine, unreadAnswer, unreadOfStatus, USAGE_TIMEOUT_MS, type ClaimAnswer, type QuotaReading, type UnreadAnswer, type UnreadCause } from "../quota.ts"
 import { digest, ownRefusedTokens, type RefusedTokens, type Source } from "../provider/source.ts"
 
@@ -222,7 +223,7 @@ export const make = (options: Options) =>
         if (Result.isFailure(answer)) {
           if (answer.failure.cause === "signed-out") {
             if (yield* refused.refuse(credentialID, digest(login.key)))
-              yield* Effect.logWarning(`dotfiles-opencode.pool: ${renewLine("OpenCode Go", Option.getOrElse(Option.fromUndefinedOr(options.host), () => "this host"))} opencode-go (the usage read of ${credentialID} came back ${Option.getOrElse(Option.fromUndefinedOr(answer.failure.httpStatus), () => "refused")})`)
+              yield* Effect.logWarning(`dotfiles-opencode.pool: ${renewLine("OpenCode Go", Option.getOrElse(Option.fromUndefinedOr(options.host), () => "this host"))} opencode-go (the usage read of ${logAccount(credentialID)} came back ${Option.getOrElse(Option.fromUndefinedOr(answer.failure.httpStatus), () => "refused")})`)
             yield* holdSignIn(credentialID)
           }
           return Result.fail(answer.failure)

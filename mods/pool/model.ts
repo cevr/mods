@@ -51,6 +51,7 @@ import { AccountId, familyOf, type ProviderId, reported, type ResetKey, type Sai
 import { Providers, SignInStatus, signInTeller, SpendStore, Worth } from "./provider/service.ts"
 import { FleetStore, Ledger, Limits, Logins, Owner, Peers, PeerUnreachable, PushStore, Quota, ResetsStore, Workload, LoginsUnavailable } from "./service.ts"
 import * as PushModel from "./push.ts"
+import { logAccount, scrubLogText, type LogAccountEntry } from "./log-account.ts"
 import { used as usedOf } from "./usage-text.ts"
 import type { PushAnswer, PushRequest } from "./push.ts"
 
@@ -535,10 +536,9 @@ export const layer = (config: Config) =>
               Effect.andThen(observeClaim(id, credentialID, reading)),
             )
 
-      /** A usage read that came back with no reading, logged with its cause by the login's name (never a token), and told to the host. */
+      /** A usage read that came back with no reading, logged with its cause by the login's hashed id (never a label, email, or token), and told to the host. */
       const unreadLogged = (where: Pooled, credentialID: string, unread: UsageUnread) =>
-        logins.label(where.id, credentialID).pipe(
-          Effect.flatMap((label) => Effect.logWarning(`pool: the usage read of ${label} on ${where.id} came back unread: ${ResetsModel.unreadText(unread)}`)),
+        Effect.logWarning(`pool: the usage read of ${logAccount(credentialID)} on ${where.id} came back unread: ${ResetsModel.unreadText(unread)}`).pipe(
           Effect.andThen(tellUnread(where.id, credentialID, unread)),
         )
 
@@ -945,8 +945,8 @@ export const layer = (config: Config) =>
       })
 
       /**
-       * One log line per hold a refusal set: the pool, the login by its label (never a token), the model it holds
-       * (or every model), the kind, until when, and what the provider answered.
+       * One log line per hold a refusal set: the pool, the login by its hashed id (never a label, email, or token),
+       * the model it holds (or every model), the kind, until when, and what the provider answered.
        */
       const logHolds = (where: Pooled, events: ReadonlyArray<PoolEvent>, cause: string) =>
         Effect.forEach(events, (event) => {
@@ -959,8 +959,8 @@ export const layer = (config: Config) =>
           )
           return Option.match(held, {
             onNone: () => Effect.void,
-            onSome: ({ credentialID, hold, what }) => logins.label(where.id, credentialID).pipe(Effect.flatMap((label) =>
-              Effect.logWarning(`pool: held ${label} on ${where.id} for ${what} (${hold.kind}) until ${DateTime.formatIso(DateTime.makeUnsafe(hold.until))}: ${cause}`))),
+            onSome: ({ credentialID, hold, what }) =>
+              Effect.logWarning(`pool: held ${logAccount(credentialID)} on ${where.id} for ${what} (${hold.kind}) until ${DateTime.formatIso(DateTime.makeUnsafe(hold.until))}: ${cause}`),
           })
         }, { discard: true })
 
@@ -1443,7 +1443,8 @@ export const layer = (config: Config) =>
           const held = yield* sendResets(ResetsModel.SettleUnsent.make({ key: reset.key, why: sent.why, message: sent.message, ...cause }))
           const retryAt = Arr.findFirst(held, (event): event is ResetsModel.ClaimUnsent => event._tag === "ClaimUnsent").pipe(Option.flatMap((event) => Option.fromUndefinedOr(event.retryAt)))
           const again = Option.match(retryAt, { onNone: () => "", onSome: (at) => `; tries again after ${DateTime.formatIso(DateTime.makeUnsafe(at))}` })
-          const line = `pool resets: did not send a ${reset.provider} reset claim on ${reset.label} (${reset.why}): ${sent.message}${again}`
+          const scrubbed = yield* scrubPoolLog([where], sent.message, [{ credentialID: reset.credentialID, label: reset.label }])
+          const line = `pool resets: did not send a ${reset.provider} reset claim on ${logAccount(reset.credentialID)} (${reset.why}): ${scrubbed}${again}`
           yield* Match.value(sent.why).pipe(Match.when("unread", () => Effect.logWarning(line)), Match.orElse(() => Effect.logInfo(line)))
           return
         }
@@ -1466,10 +1467,13 @@ export const layer = (config: Config) =>
           }),
         )
         const record = settled.flatMap((event) => (event._tag === "ClaimSettled" ? [event.claim] : []))[0]
-        yield* Effect.logInfo(
-          `pool resets: claimed a ${reset.provider} reset on ${reset.label} (${reset.why}): ${answer.outcome}${answer.message === undefined ? "" : ` (${answer.message})`}; ` +
+        const settledLine = yield* scrubPoolLog(
+          [where],
+          `pool resets: claimed a ${reset.provider} reset on ${logAccount(reset.credentialID)} (${reset.why}): ${answer.outcome}${answer.message === undefined ? "" : ` (${answer.message})`}; ` +
             `before ${windowsText(before) || "unread"}; after ${windowsText(after?.windows) || "unread"}; the weekly reset ${record?.weekly ?? "unread"}${lease === undefined ? "" : `; ${lease}`}`,
+          [{ credentialID: reset.credentialID, label: reset.label }],
         )
+        yield* Effect.logInfo(settledLine)
         // What the settling decided beside the record (the owner told of a claim made on its own) is carried out too.
         yield* carry(settled.filter((event) => event._tag === "OwnerTold"))
       })
@@ -1488,6 +1492,25 @@ export const layer = (config: Config) =>
               return out === undefined ? yield* leases.answer(fleetConfig.host, message) : { granted: false, reason: out }
             })
 
+      /** Scrub known login labels, store slot ids, and emails out of a free-form string before logging it. */
+      const scrubPoolLog = (
+        pools: ReadonlyArray<Pooled>,
+        text: string,
+        extra: ReadonlyArray<LogAccountEntry> = [],
+      ): Effect.Effect<string> =>
+        Effect.gen(function* () {
+          const entries = yield* Effect.forEach(pools, (where) =>
+            SynchronizedRef.get(where.pool).pipe(
+              Effect.flatMap((state) =>
+                Effect.forEach(state.credentials, (credentialID) =>
+                  Effect.map(logins.label(where.id, credentialID), (label): LogAccountEntry => ({ credentialID, label })),
+                ),
+              ),
+            ),
+          )
+          return scrubLogText(text, [...entries.flat(), ...extra])
+        })
+
       /** Each pool's last reasons for claiming nothing, logged when they change. */
       const weighed = new Map<string, string>()
 
@@ -1503,13 +1526,17 @@ export const layer = (config: Config) =>
                 const text = `${event.step === undefined ? "" : `${event.step}: `}${event.reasons.join("; ")}`
                 if (weighed.get(event.pool) === text) return Effect.void
                 weighed.set(event.pool, text)
-                return Effect.logInfo(`pool resets: no claim on ${event.pool}: ${text}`)
+                const where = Option.toArray(Option.fromUndefinedOr(poolOf(PoolId.make(event.pool))))
+                return scrubPoolLog(where, text).pipe(
+                  Effect.flatMap((scrubbed) => Effect.logInfo(`pool resets: no claim on ${event.pool}: ${scrubbed}`)),
+                )
               }
               case "OwnerTold": {
                 // The session that waited last, else the newest that asked any pool's pace.
                 const sessionID =
                   event.sessionID ?? [...askers.values()].filter((asker) => event.at - asker.at < ResetsModel.WAIT_MS).toSorted((left, right) => right.at - left.at)[0]?.sessionID
-                return Effect.logInfo(`pool resets: ${event.text}`).pipe(
+                return scrubPoolLog(every, event.text).pipe(
+                  Effect.flatMap((scrubbed) => Effect.logInfo(`pool resets: ${scrubbed}`)),
                   Effect.andThen(
                     sessionID === undefined
                       ? Effect.void

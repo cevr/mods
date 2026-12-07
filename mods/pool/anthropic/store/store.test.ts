@@ -13,6 +13,7 @@ import { join } from "node:path"
 import { Context, Effect, Logger, Option } from "effect"
 import { it } from "effect-bun-test"
 import { globalSlot } from "../../../../tests/global-slot.ts"
+import { logAccount } from "../../log-account.ts"
 import {
   STORE_PREFIX,
   CLAUDE_USER_AGENT,
@@ -291,12 +292,12 @@ describe("peek reads without trading", () => {
 })
 
 describe("logging", () => {
-  test("each trade is logged at info with its label and outcome, a pause once at warning, never a token", async () => {
+  test("each trade is logged at info with its hashed account id and outcome, a pause once at warning, never a label or token", async () => {
     let answer: Answer = "rotate"
     const { source, clock, logs, tokens, signIn } = bench(() => answer)
     signIn("alpha", clock.now - 1000)
     await source.resolve(id("alpha"))
-    expect(logs).toEqual([{ level: "Info", text: expect.stringContaining('store refresh "alpha": refreshed') }])
+    expect(logs).toEqual([{ level: "Info", text: expect.stringContaining(`store refresh ${logAccount(id("alpha"))}: refreshed`) }])
 
     answer = "rate-limited"
     clock.now += REFRESH_GAP_MS
@@ -307,9 +308,11 @@ describe("logging", () => {
     const pauseEnd = new Date(clock.now + 5 * MINUTE).toISOString()
     expect(logs.slice(1)).toEqual([
       { level: "Warn", text: expect.stringContaining(`waits until ${pauseEnd}`) },
-      { level: "Info", text: expect.stringContaining('store refresh "beta": unavailable') },
+      { level: "Info", text: expect.stringContaining(`store refresh ${logAccount(id("beta"))}: unavailable`) },
     ])
-    for (const { text } of logs) for (const secret of tokens) expect(text).not.toContain(secret)
+    for (const { text } of logs) {
+      for (const secret of [...tokens, "alpha", "beta", "gamma"]) expect(text).not.toContain(secret)
+    }
   })
 })
 
