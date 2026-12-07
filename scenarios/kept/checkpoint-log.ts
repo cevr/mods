@@ -16,7 +16,7 @@
 // Not driven here (no helper of the runner answers a question as the owner, and an alarm has no record in the log
 // yet): a question the owner ANSWERED, and an alarm. The view's laws hold the answered question
 // (mods/log-view/checkpoint-view.test.ts); the alarm waits on a ruling (the todo questions there).
-import { Array as Arr, Clock, Effect, FileSystem, Option, Predicate, Schema } from "effect"
+import { Array as Arr, Clock, Effect, FileSystem, Match, Option, Predicate, Schema } from "effect"
 import { CHAIN, linesUnder, OPENING, saidUnder, SECTIONS } from "../../mods/log-view/checkpoint-grammar.ts"
 import { table } from "../../scripts/leaks.ts"
 import { SUMMARY } from "../../sim/verify-model.ts"
@@ -40,15 +40,17 @@ const HELD_WORD = "CKPT_LOG_HELD_K5"
  * its Option field is built with the effect copy that file loads, and a scenario's run loads another, so with it every
  * body read as undecodable and a count of summary asks was 0 whatever the model was asked.
  */
-const decodeBody = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ messages: Schema.Array(Schema.Struct({ role: Schema.String, content: Schema.Unknown })) })))
-const decodeParts = Schema.decodeUnknownOption(Schema.Array(Schema.Struct({ text: Schema.optional(Schema.String) })))
-const textOf = (content: unknown): string =>
-  Option.getOrElse(
-    Option.orElse(Option.liftPredicate(content, Predicate.isString), () => Option.map(decodeParts(content), (parts) => parts.map((part) => part.text ?? "").join(""))),
-    () => "",
-  )
+const Content = Schema.Union([Schema.String, Schema.Array(Schema.Struct({ text: Schema.optional(Schema.String) }))])
+const decodeBody = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ messages: Schema.Array(Schema.Struct({ role: Schema.String, content: Schema.optional(Schema.NullOr(Content)) })) })),
+)
+const textOf = (content: Option.Option<typeof Content.Type>): string =>
+  Option.match(content, {
+    onNone: () => "",
+    onSome: (some) => Match.value(some).pipe(Match.when(Predicate.isString, (text) => text), Match.orElse((parts) => parts.map((part) => part.text ?? "").join(""))),
+  })
 const messagesIn = (body: string): ReadonlyArray<{ readonly role: string; readonly text: string }> =>
-  Option.match(decodeBody(body), { onNone: () => [], onSome: (request) => request.messages.map((message) => ({ role: message.role, text: textOf(message.content) })) })
+  Option.match(decodeBody(body), { onNone: () => [], onSome: (request) => request.messages.map((message) => ({ role: message.role, text: textOf(Option.fromNullishOr(message.content)) })) })
 /** OpenCode's asks for a summary (sim/verify-model.ts SUMMARY_ASKS): the last message of a compaction's request opens with one. */
 const SUMMARY_ASKS = ["You MUST summarize the conversation above", "Update the existing checkpoint in the conversation above"]
 const asksSummaryIn = (body: string): boolean => Option.exists(Arr.last(messagesIn(body)), (message) => SUMMARY_ASKS.some((ask) => message.text.includes(ask)))
