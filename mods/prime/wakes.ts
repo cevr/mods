@@ -39,41 +39,6 @@ export type Wakes = {
   readonly notices: number
 }
 
-const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`
-
-/** One count of the dock's item, and the dock's tab a click on it gives the keys to: none for the notices, which no tab lists. */
-export type WakePart = { readonly text: string; readonly tab: Option.Option<string> }
-
-/** The dock's item: its words, its counts one by one, and their tone. */
-export type WakeItem = { readonly text: string; readonly parts: ReadonlyArray<WakePart>; readonly tone: "success" | "warning" }
-
-/** Between the item's counts. */
-export const PART_SEP = " · "
-
-/** Whether two items (`wakeItem`'s answers) draw the same: the dock keeps its item while a new reading says the same. */
-export const sameWakeItem = (a: ReturnType<typeof wakeItem>, b: ReturnType<typeof wakeItem>): boolean => a?.text === b?.text && a?.tone === b?.tone
-
-/**
- * The dock's item, in at most `max` cells (the first part always
- * shows): the automations' count, then the notices'; `success` while anything
- * is pending, `warning` with only notices unread. Undefined when nothing is
- * pending or unread.
- */
-export const wakeItem = (wakes: Wakes, max: number): WakeItem | undefined => {
-  if (wakes.entries.length === 0 && wakes.notices === 0) return undefined
-  const count = (shown: number, one: string, many: string, tab: Option.Option<string>): ReadonlyArray<WakePart> =>
-    shown === 0 ? [] : [{ text: plural(shown, one, many), tab }]
-  const parts = [
-    ...count(wakes.entries.length, "automation", "automations", Option.some(AUTOMATIONS_TAB)),
-    ...count(wakes.notices, "notice", "notices", Option.none()),
-  ]
-  const textOf = (shown: ReadonlyArray<WakePart>) => shown.map((part) => part.text).join(PART_SEP)
-  let kept = parts.length
-  while (kept > 1 && [...textOf(parts.slice(0, kept))].length > max) kept -= 1
-  const shown = parts.slice(0, kept)
-  return { text: textOf(shown), parts: shown, tone: wakes.entries.length > 0 ? "success" : "warning" }
-}
-
 // ── The dock's tab ──
 
 /** The one tab every pending automation lists in, alarms and monitors alike (a click on the dock's count opens it). */

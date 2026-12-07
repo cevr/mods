@@ -7,7 +7,6 @@
 import * as TuiClock from "@dotfiles/decider/tui-clock"
 import { pendingIn } from "@dotfiles/opencode-model-next/pending"
 import { isLive as isPaneWorkerLive } from "@dotfiles/opencode-pane-agent/worker"
-import { keptMemo } from "@dotfiles/opencode-subagents/solid/kept"
 import type { BoxRenderable, RGBA } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
 import { Option } from "effect"
@@ -26,10 +25,11 @@ import { inboxOf, LEADER_REST, leaderLabel, loader, queuedRow, SEND_COMMAND, sen
 import { elapsed } from "../clock.ts"
 import { GOAL_LINGER_MS, goalLine, goalShown, type Goal } from "../goal.ts"
 import { startingLine } from "../starting.ts"
-import { dockSegments, JOBS_TAB, jobItem, jobRows, jobsOf, runningRows } from "../jobs.ts"
+import { dockSegments, jobRows, jobsOf, runningRows } from "../jobs.ts"
 import { type HintMove, navigationHint, neighbour, othersWorking, subagentOrder, topTitle } from "../subagent.ts"
 import { UPDATE_LEAD, UPDATE_REST, upstreamNotice } from "../update.ts"
-import { sameWakeItem, PART_SEP as WAKE_PART_SEP, wakeItem } from "../wakes.ts"
+import { AUTOMATIONS_TAB } from "../wakes.ts"
+import { markText, type Piece, type TabCounts, tabLine } from "../tabline.ts"
 import { useNow } from "./clock.ts"
 import { useWorking, working } from "./family.ts"
 import type { Host } from "./host.ts"
@@ -297,8 +297,6 @@ export function UpdateNotice(props: { host: Host }) {
   )
 }
 
-/** The cells a dock item takes. */
-const cellsOf = (text: string) => [...text].length
 const DOCK_SEP = "  ·  "
 
 export function Dock(props: { host: Host; sessionID?: string }) {
@@ -337,31 +335,27 @@ export function Dock(props: { host: Host; sessionID?: string }) {
   const jobs = createMemo(() => runningRows(rows()))
   const terminal = useTerminalDimensions()
   const [measured, setMeasured] = createSignal<number>()
-  const subagentText = () => plural(subagents(), "subagent")
-  const jobText = createMemo(() => jobItem(jobs()))
-  // The wake item takes what the row has left after the other items. The wakes are read
-  // again every 2 seconds; a reading that says the same keeps the item, and draws nothing.
-  const wake = keptMemo(() => {
-    const reading = wakes()
-    if (!reading) return undefined
-    const job = Option.match(jobText(), { onNone: () => 0, onSome: (text) => DOCK_SEP.length + cellsOf(text) })
-    const others = cellsOf(subagentText()) + DOCK_SEP.length + job
-    return wakeItem(reading, (measured() ?? terminal().width - 2) - others)
-  }, sameWakeItem)
-  const sep = () => <span style={{ fg: theme().text.faint }}>{DOCK_SEP}</span>
+  // The session's pending automations and unread notices, as the reading gives them (none before the first).
+  const reading = createMemo(() => Option.fromNullishOr(wakes()))
+  const automations = createMemo(() => Option.match(reading(), { onNone: () => [], onSome: (shown) => shown.entries }))
+  const notices = createMemo(() => Option.match(reading(), { onNone: () => 0, onSome: (shown) => shown.notices }))
   // The count line shows only while something is active (chrome.ts `dockShown`), read from the same live values it draws.
-  const wakeSegments = () =>
-    (wake()?.parts ?? []).flatMap((part) => Option.toArray(Option.map(part.tab, (tab) => ({ tab, text: part.text }))))
-  const segments = (focused: boolean) => dockSegments({ subagents: subagents(), rows: rows(), wakes: wakeSegments(), shown: shown(), focused })
-  const shown = createMemo(() => {
-    const entries = wakes()?.entries ?? []
-    return dockShown({
+  const segments = (focused: boolean) =>
+    dockSegments({
+      subagents: subagents(),
+      rows: rows(),
+      wakes: Option.toArray(Option.map(Option.liftPredicate(automations().length, (count) => count > 0), (count) => ({ tab: AUTOMATIONS_TAB, text: plural(count, "automation") }))),
+      shown: shown(),
+      focused,
+    })
+  const shown = createMemo(() =>
+    dockShown({
       subagents: subagents(),
       jobs: jobs(),
-      automations: entries.length,
-      notices: wakes()?.notices ?? 0,
-    })
-  })
+      automations: automations().length,
+      notices: notices(),
+    }),
+  )
   // Each count is a tab of the dock, and a click on it gives the dock the keys there (Pressable, brighter under the
   // pointer), as Down from the prompt and ←/→ do.
   const nav = useDockNav(props.host, {
@@ -371,13 +365,20 @@ export function Dock(props: { host: Host; sessionID?: string }) {
     // The tabs are the line's items (../jobs.ts `dockSegments`): a tab the line names, an item that opens one.
     tabs: (focused) => segments(focused).map((segment) => segment.tab),
   })
-  // The job item: the running rows counted; while the dock holds the keys, `0 jobs` for a tab of ended ones only.
-  const jobTab = createMemo(() => Option.map(Option.fromUndefinedOr(segments(nav.focused()).find((segment) => segment.tab === JOBS_TAB)), (segment) => segment.text))
   /** Whether the caret is on the tab line, on `tab`: the one tab whose label is underlined, in its own colour. */
   const caretOn = (tab: string) => nav.state().focus.at === "tabs" && nav.state().tab === tab
-  const tabColor = (count: number) => {
-    if (count > 0) return theme().text.feedback.success.base
-    return theme().text.muted
+  // The jobs' count: the running rows; while the dock holds the keys, `0 jobs` for a tab of ended ones only (../jobs.ts).
+  const jobCount = createMemo(() => Option.liftPredicate(jobs(), (count) => count > 0 || (nav.focused() && rows().length > 0)))
+  // The line at the row's own width: full words while they fit, short ones next, a window of counts that follows the caret's tab.
+  const counts = createMemo((): TabCounts => ({ subagents: subagents(), jobs: jobCount(), automations: automations().length, notices: notices() }))
+  const line = createMemo(() => tabLine(counts(), measured() ?? terminal().width - 2, nav.state().tab))
+  /** One piece of the line, drawn: a tab's count (a click opens it), the notices' count, a separator, or a cut edge's arrow. */
+  const piece = (drawn: Piece) => {
+    if (drawn.kind === "tab")
+      return <Pressable host={props.host} lead={drawn.lead} text={drawn.text} fg={toneColor(theme(), drawn.tone)} on={caretOn(drawn.tab)} shrink={0} press={() => props.host.openTab(drawn.tab)} />
+    if (drawn.kind === "notice") return <text wrapMode="none" flexShrink={0} fg={toneColor(theme(), drawn.tone)}>{drawn.text}</text>
+    if (drawn.kind === "mark") return <text wrapMode="none" flexShrink={0} fg={theme().text.faint}>{markText(drawn.side)}</text>
+    return <text wrapMode="none" flexShrink={0} fg={theme().text.faint}>{drawn.text}</text>
   }
   return (
     <box flexDirection="column" flexGrow={1} flexShrink={1}>
@@ -415,62 +416,11 @@ export function Dock(props: { host: Host; sessionID?: string }) {
           queueMicrotask(() => setMeasured(value))
         }}
       >
-        {/* With the caret on the tab line its tab's label is underlined, in place: the line's words never move. */}
-        <Pressable host={props.host} lead="◆ " text={subagentText()} fg={tabColor(subagents())} on={caretOn(HOME_TAB)} shrink={0} press={() => props.host.openTab(HOME_TAB)} />
-        <Show when={Option.getOrUndefined(jobTab())}>
-          {(text) => (
-            <>
-              <text wrapMode="none" flexShrink={0}>
-                {sep()}
-              </text>
-              <Pressable host={props.host} lead="" text={text()} fg={tabColor(1)} on={caretOn(JOBS_TAB)} shrink={0} press={() => props.host.openTab(JOBS_TAB)} />
-            </>
-          )}
-        </Show>
-        {/* The item takes what is left: the automations' count opens its tab; the notices, which no tab lists, are text. */}
-        <Show when={wake()}>
-          {(item) => (
-            <box flexDirection="row" flexShrink={1} minWidth={0}>
-              <text wrapMode="none" flexShrink={0}>
-                {sep()}
-              </text>
-              <For each={item().parts}>
-                {(part, at) => (
-                  <>
-                    <Show when={at() > 0}>
-                      <text wrapMode="none" flexShrink={0} fg={toneColor(theme(), item().tone)}>
-                        {WAKE_PART_SEP}
-                      </text>
-                    </Show>
-                    <Show
-                      when={Option.getOrUndefined(part.tab)}
-                      fallback={
-                        <text wrapMode="none" truncate fg={toneColor(theme(), item().tone)}>
-                          {part.text}
-                        </text>
-                      }
-                    >
-                      {(tab) => (
-                        <Pressable
-                          host={props.host}
-                          lead=""
-                          text={part.text}
-                          fg={toneColor(theme(), item().tone)}
-                          on={caretOn(tab())}
-                          shrink={1}
-                          press={() => props.host.openTab(tab())}
-                        />
-                      )}
-                    </Show>
-                  </>
-                )}
-              </For>
-            </box>
-          )}
-        </Show>
-        {/* The dock's hints, at the line's right end while no line under the rows takes them; they give way first. */}
+        {/* Every count in the line's one order: a tab whose label is underlined while the caret is on it, or the arrow
+            at the edge a narrow line cut it at. The hints take what the counts leave, never a cell of one. */}
+        <For each={line().pieces}>{(drawn) => piece(drawn)}</For>
         <box flexGrow={1} flexShrink={1} />
-        <Show when={nav.tabLineHints().length > 0}>
+        <Show when={nav.tabLineHints().length > 0 && line().room > 0}>
           <HintText host={props.host} cells={nav.tabLineHints()} />
         </Show>
       </box>
