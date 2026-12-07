@@ -138,7 +138,7 @@ describe("CallRecord laws (S2)", () => {
     Effect.sync(() => {
       const random = generator("log-view-record-50k")
       const bigInput = `HEAD_IN_${genString(random, 49_984)}_TAIL_IN`
-      const bigResult = `HEAD_OUT_${genString(random, 49_981)}_TAIL_OUT`
+      const bigResult = `HEAD_OUT_${genString(random, 49_982)}_TAIL_OUT`
       expect(bigInput.length).toBe(50_000)
       expect(bigResult.length).toBe(50_000)
 
