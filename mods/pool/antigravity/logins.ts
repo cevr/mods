@@ -15,6 +15,9 @@
 import { Array as Arr, Clock, Effect, Option, Order, Ref, Schema } from "effect"
 import { AccountId, countedBy, keyOf, rolling, type Span, type Spend, type Tokens, USAGE_RETAIN_MS, type UsageRecord, type WindowKey, windowOfKey } from "../provider/domain.ts"
 import { intervalsOf, learn, pointsOf, priorOf, ratesOf, standing, Standing, startOf, widthOf } from "../provider/worth.ts"
+import { SHORT_5H } from "../pace.ts"
+import type { QuotaWindow } from "../quota.ts"
+import type { AccountStatus } from "../status.ts"
 import { lineOf } from "../weekly-pace.ts"
 import { PROVIDER } from "./data.ts"
 import { resolveGroup } from "./fleet.ts"
@@ -106,18 +109,55 @@ export const afterRead = (seen: LoginSeen, at: number, read: LoginRead): LoginSe
   })
 }
 
-/** What one login admits now, and the words the gate and the status say of it. */
+/**
+ * What one login admits now, and the words the gate and the status say of it; with `account`, the login as the
+ * pool's shared pace and placement read an account (`accountOf`): an agy start is placed by the same rule as any
+ * pooled provider's request (pace.ts `dispatchPace`, placement.ts `rankPlacement`).
+ */
 export interface LoginWidth {
   readonly label: string
   readonly width: number
   readonly text: string
+  readonly account?: AccountStatus
 }
 
-/** The pace line of a window, in points: the even weekly line for the week, the whole window for the five hours. */
+/** The pool's window name of each Gemini window a start is paced by. */
+const POOL_WINDOW: ReadonlyArray<readonly [WindowKey, "5h" | "7d"]> = [[keyOf(rolling(300), Option.some(GEMINI)), "5h"], [keyOf(rolling(10_080), Option.some(GEMINI)), "7d"]]
+
+/**
+ * One agy login as the pool's shared pace reads an account (status.ts `AccountStatus`, its id the login's label): its
+ * Gemini 5-hour and weekly windows as the account's own `5h` and `7d`, read when its last good read was; a home
+ * with no sign-in as a sign-in hold; a read that failed since as a failed usage read (it sends on its last reading,
+ * the owner's q339). Never read: no reading.
+ */
+export const accountOf = (seen: LoginSeen, now: number): AccountStatus => {
+  const latest = (key: WindowKey) => Arr.last(seen.history.filter((record) => record.window === key).toSorted((a, b) => a.at - b.at))
+  const windows = POOL_WINDOW.flatMap(([key, name]) =>
+    Option.toArray(Option.map(latest(key), (record): QuotaWindow => ({
+      name,
+      utilization: record.reading.used,
+      ...Option.match(Option.fromUndefinedOr(record.reading.resetsAt), { onNone: () => ({}), onSome: (resetAt) => ({ resetAt }) }),
+    }))))
+  const readAt = Arr.match(seen.history, { onEmpty: () => Option.none<number>(), onNonEmpty: (some) => Option.some(Math.max(...some.map((record) => record.at))) })
+  const reading = Option.map(Option.filter(readAt, () => windows.length > 0), (at) => ({ at, usage: { at, samples: 1 as const }, windows }))
+  const signedOut = Option.exists(seen.last, (last) => last.read._tag === "SignedOut")
+  const failed = Option.flatMap(seen.failedSince, (failedAt) => Option.map(seen.last, (last) => ({ failedAt, nextTryAt: last.at + READ_EVERY_MS })))
+  return {
+    credentialID: seen.label,
+    load: 0,
+    live: 0,
+    noRoom: false,
+    ...Option.match(reading, { onNone: () => ({}), onSome: (read) => ({ reading: read }) }),
+    ...Option.match(Option.liftPredicate(now, () => signedOut), { onNone: () => ({}), onSome: (at) => ({ hold: { kind: "signin" as const, at, until: at + READ_EVERY_MS } }) }),
+    ...Option.match(failed, { onNone: () => ({}), onSome: (usageReadFailure) => ({ usageReadFailure }) }),
+  }
+}
+
+/** The pace line of a window, in points: the even weekly line for the week, the pool's hold line (pace.ts `SHORT_5H`) for the five hours. */
 const lineAt = (window: WindowKey, last: Option.Option<UsageRecord>, now: number): number => {
   const weekly = Option.exists(windowOfKey(window), (found) => found.span._tag === "Rolling" && found.span.minutes === 10_080)
   const resetsAt = Option.flatMap(last, (record) => Option.fromUndefinedOr(record.reading.resetsAt))
-  return Option.match(Option.filter(resetsAt, () => weekly), { onNone: () => 100, onSome: (at) => lineOf(at, now) * 100 })
+  return Option.match(Option.filter(resetsAt, () => weekly), { onNone: () => SHORT_5H * 100, onSome: (at) => lineOf(at, now) * 100 })
 }
 
 const pct = (points: number) => `${Math.round(points)}%`
@@ -135,7 +175,7 @@ export const loginWidth = (input: {
   readonly now: number
 }): LoginWidth => {
   const { seen, now } = input
-  const named = (width: number, text: string): LoginWidth => ({ label: seen.label, width, text: `${seen.label} ${text}` })
+  const named = (width: number, text: string): LoginWidth => ({ label: seen.label, width, text: `${seen.label} ${text}`, account: accountOf(seen, now) })
   if (Option.exists(seen.last, (last) => last.read._tag === "SignedOut")) return named(0, `needs a sign-in: bun cmd/pool/signin.ts agy:${seen.label}`)
   const account = AccountId.make(seen.label)
   const windows = GEMINI_WINDOWS.map((window) => {

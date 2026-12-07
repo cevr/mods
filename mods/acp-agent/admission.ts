@@ -5,11 +5,20 @@
 // - a login a turn found signed out, or out of quota until a time, is passed
 //   over, and a host whose agy cannot run (none, or too old) holds every start
 //   (what agy said: no usage share is read for it);
-// - how many run is the pool's: each agy login admits its width (the pool's
-//   `agy usage --json` reading, the tokens kept since and its pace line, over
-//   what one start is worth), so a worker goes on the open login with the most
-//   room left (its width less the workers running on it), and waits while the
-//   pool's fleet answer holds Gemini starts or no login has room;
+// - which login, and whether at all, is the pool's one rule for every provider:
+//   its shared pace (@dotfiles/opencode-pool/pace `dispatchPace`: each login's
+//   Gemini 5-hour window at the pool's hold line, its week at the even line, a
+//   model the login refused held there alone) and its shared placement order
+//   (@dotfiles/opencode-pool/placement `rankPlacement`: the login with the
+//   fewest conversations kept on it first, so none starves while usable). Every
+//   login held, the start waits until the EARLIEST opening and looks again
+//   then. Each agy login also admits its width (the pool's `agy usage --json`
+//   reading, the tokens kept since and its pace line, over what one start is
+//   worth): a login with no room left (its width less the workers running on
+//   it) takes none, and the start waits while the pool's fleet answer holds
+//   Gemini starts or no login has room;
+// - logins listed and none read yet (a server just restarted): the start runs
+//   unpaced, and says the usage is not read yet;
 // - where the pool tracks no agy login (none read there, its Antigravity
 //   option off, or no answer) the workers run unpaced, the least busy login
 //   first, and the start says so.
@@ -17,13 +26,17 @@
 import { Array as Arr, Match, Option, Order, Schema } from "effect"
 import { rest, type Place } from "@dotfiles/decider/sabbath"
 import { formatNotificationTime } from "@dotfiles/decider/notification-time"
-import { SIGN_IN_TICK_MS } from "./logins.ts"
+import { scrub } from "@dotfiles/opencode-pool/available"
+import { dispatchPace } from "@dotfiles/opencode-pool/pace"
+import { rankPlacement } from "@dotfiles/opencode-pool/placement"
+import type { AccountStatus } from "@dotfiles/opencode-pool/status"
+import { READ_EVERY_MS, SIGN_IN_TICK_MS } from "./logins.ts"
 
 /** A hold whose end is unknown is decided again this long after it was seen. */
 export const QUOTA_RECHECK_MS = 15 * 60e3
 
-/** A start held for width looks again this often (a worker that ends wakes it sooner): the pool reads a login every five minutes. */
-export const WIDTH_RECHECK_MS = 60_000
+/** A start held for width looks again when the pool reads a login again (a worker that ends wakes it sooner). */
+export const WIDTH_RECHECK_MS = READ_EVERY_MS
 
 /** What holds a start. */
 export const Hold = Schema.Literals(["sabbath", "width", "no-login", "sign-in", "quota"])
@@ -47,6 +60,10 @@ export interface Seat {
   readonly outUntil: Option.Option<number>
   /** Why agy cannot run on this host (no agy, or one too old for the plugin's flags), as agy last answered: no usage. */
   readonly unavailable: Option.Option<string>
+  /** The children whose agy conversation is kept on it (none told: its running workers): what placement spreads. */
+  readonly live?: number
+  /** The models a turn found it refuses (a 403 `permission_error`), each until the pool forgets the refusal. */
+  readonly refused?: ReadonlyMap<string, number>
 }
 
 /** One login's width as the pool's gate answers it (mods/pool/antigravity/wiring.ts `LoginWidth`). */
@@ -54,6 +71,8 @@ export interface Width {
   readonly label: string
   readonly width: number
   readonly text: string
+  /** The login as the pool's shared pace reads an account (@dotfiles/opencode-pool/antigravity/logins `accountOf`). */
+  readonly account?: AccountStatus
 }
 
 /** The pool's answer for an agy start: whether its fleet takes one more Gemini start, its words, and each login's width. */
@@ -61,10 +80,15 @@ export interface PoolWidth {
   readonly allowed: boolean
   readonly text: string
   readonly logins: ReadonlyArray<Width>
+  /** When a fleet answer that holds Gemini starts opens, as the pool's gate says it. */
+  readonly retryAt?: number
 }
 
 /** Why a worker runs unpaced: the pool's answer named no agy login. */
 export const UNTRACKED = "the pool tracks no agy login here"
+
+/** Why a worker runs unpaced: the pool lists the logins and has read the usage of none yet (a server just restarted). */
+export const UNREAD = "agy usage not read yet since the pool started: this start runs unpaced, the next ones on the first reading"
 
 /** What the decision reads: the time, the logins, the place whose Sabbath holds, and the pool's widths (none: not tracked). */
 export interface Situation {
@@ -72,6 +96,8 @@ export interface Situation {
   readonly logins: ReadonlyArray<Seat>
   readonly place: Place
   readonly pool: Option.Option<PoolWidth>
+  /** The model the start asks for, when it names one: a login that refused it is passed over for it alone. */
+  readonly model?: string
 }
 
 /** When a held start looks again: the hold's end, or a recheck when it names none; never sooner than a second from `now`. */
@@ -135,17 +161,61 @@ export const admit = (situation: Situation): Admission => {
       })
     },
     onSome: (pool) => {
-      const widthOf = (label: string) => Option.getOrElse(Option.map(Arr.findFirst(pool.logins, (each) => each.label === label), (each) => each.width), () => 0)
-      const roomy = Arr.sort(open.map((seat) => ({ label: seat.label, room: widthOf(seat.label) - seat.running })).filter((seat) => seat.room > 0), byRoom)
-      const best = Option.filter(Arr.head(roomy), () => pool.allowed)
-      if (Option.isSome(best)) return Admission.cases.Admitted.make({ label: best.value.label })
+      if (!pool.allowed) return held("width", `agy: ${pool.text}`, Option.orElse(Option.fromUndefinedOr(pool.retryAt), () => Option.some(now + WIDTH_RECHECK_MS)))
+      const widthOf = (label: string) => Arr.findFirst(pool.logins, (each) => each.label === label)
+      const room = (seat: Seat) => Option.getOrElse(Option.map(widthOf(seat.label), (each) => each.width), () => 0) - seat.running
+      const live = (seat: Seat) => Option.getOrElse(Option.fromUndefinedOr(seat.live), () => seat.running)
+      const refusals = (seat: Seat) => [...Option.getOrElse(Option.fromUndefinedOr(seat.refused), (): ReadonlyMap<string, number> => new Map())].filter(([, until]) => until > now)
+      const refuses = (seat: Seat) => refusals(seat).some(([model]) => model === situation.model)
+      // Each open login as the pool's shared pace reads an account, with the conversations kept on it and the models it refused.
+      const accounts = open.flatMap((seat) =>
+        Option.toArray(Option.map(Option.flatMap(widthOf(seat.label), (each) => Option.fromUndefinedOr(each.account)), (account): AccountStatus => ({
+          ...account,
+          live: live(seat),
+          ...Arr.match(refusals(seat), {
+            onEmpty: () => ({}),
+            onNonEmpty: (some) => ({ modelHolds: Object.fromEntries(some.map(([model, until]) => [model, { kind: "unauthorized" as const, at: now, until }])) }),
+          }),
+        }))))
+      // Listed and none read yet: a server just restarted. The start runs unpaced, the least busy login first, and says so.
+      if (accounts.length > 0 && accounts.every((account) => account.reading === undefined)) {
+        const least = Arr.head(Arr.sort(open.map((seat) => ({ label: seat.label, room: -seat.running })), byRoom))
+        if (Option.isSome(least)) return Admission.cases.Admitted.make({ label: least.value.label, untracked: UNREAD })
+      }
+      // The pool's one pace, the same a pooled provider's request is admitted by (Pool.place's admission).
+      const paced = Option.map(Option.liftPredicate(accounts, (some) => some.length > 0), (some) => dispatchPace(some, now, {}, 0, situation.model))
+      if (Option.isSome(paced) && !paced.value.ok)
+        return held("quota", scrub(paced.value.reason, situation.logins.map((seat) => seat.label)), Option.some(paced.value.retryAt))
+      const admitted = Option.match(paced, {
+        onNone: () => new Set(open.filter((seat) => !refuses(seat)).map((seat) => seat.label)),
+        onSome: (pace) => new Set(Option.getOrElse(Option.fromUndefinedOr(pace.ok ? pace.eligible : undefined), () => accounts.map((account) => account.credentialID))),
+      })
+      const candidates = open.filter((seat) => admitted.has(seat.label) && !refuses(seat))
+      if (candidates.length === 0) {
+        const opens = open.flatMap((seat) => refusals(seat).filter(([model]) => model === situation.model).map(([, until]) => until))
+        return held("quota", `every open agy login refused ${situation.model ?? "the model"}; the first takes it again ${formatNotificationTime(Math.min(...opens))}.`, Option.some(Math.min(...opens)))
+      }
+      // The pool's one placement order over the logins: the fewest conversations kept first, so none starves while usable.
+      const weekOf = (seat: Seat) => Option.flatMap(Arr.findFirst(accounts, (account) => account.credentialID === seat.label), (account) =>
+        Option.flatMap(Option.fromUndefinedOr(account.reading), (reading) => Arr.findFirst(reading.windows, (window) => window.name === "7d")))
+      const slots = open.map((seat) => ({
+        slot: seat.label,
+        load: 0,
+        live: live(seat),
+        held: false,
+        noRoom: room(seat) <= 0,
+        eligible: candidates.includes(seat) && room(seat) > 0,
+        ...Option.match(weekOf(seat), {
+          onNone: () => ({}),
+          onSome: (week) => ({ weeklyUsed: week.utilization, ...Option.match(Option.fromUndefinedOr(week.resetAt), { onNone: () => ({}), onSome: (weeklyResetAt) => ({ weeklyResetAt }) }) }),
+        }),
+      }))
+      const order = Arr.match(slots, { onEmpty: () => [], onNonEmpty: ([first, ...rest]) => rankPlacement({ slots: [first, ...rest], spent: 0, sessions: 0, now }) })
+      const best = Arr.findFirst(order, (label) => candidates.some((seat) => seat.label === label && room(seat) > 0))
+      if (Option.isSome(best)) return Admission.cases.Admitted.make({ label: best.value })
       const running = all.reduce((sum, seat) => sum + seat.running, 0)
       const widths = pool.logins.map((each) => each.text).join("; ")
-      const reason = Match.value(pool.allowed).pipe(
-        Match.when(true, () => `agy: ${running} running here, as many as the logins admit now (${widths}); this one starts when one ends or a login widens.`),
-        Match.orElse(() => `agy: ${pool.text}`),
-      )
-      return held("width", reason, Option.some(now + WIDTH_RECHECK_MS))
+      return held("width", `agy: ${running} running here, as many as the logins admit now (${widths}); this one starts when one ends or a login widens.`, Option.some(now + WIDTH_RECHECK_MS))
     },
   })
 }

@@ -273,12 +273,12 @@ describe("agy workers", () => {
   )
 
   effectTest(
-    "a worker goes out on the login with the most room under the pool's width, in that login's home, and the turn is kept with that login",
+    "a worker goes out on a login with room under the pool's width (a full one is passed over), in that login's home, and the turn is kept with that login",
     run([done("ok", 1, 1)], (workers, seen, gate) =>
       Effect.gen(function* () {
         yield* Deferred.succeed(gate, true)
         yield* Ref.set(seen.logins, ["narrow", "wide"])
-        yield* Ref.set(seen.widths, widths({ narrow: 1, wide: 3 }))
+        yield* Ref.set(seen.widths, widths({ narrow: 0, wide: 3 }))
         yield* Fiber.join((yield* child(workers, "ses_kid")).fiber)
         expect(yield* Ref.get(seen.homes)).toEqual([homeOf("wide")])
         expect((yield* Ref.get(seen.turns)).map((turn) => [turn.sessionID, turn.login])).toEqual([["ses_kid", "wide"]])
