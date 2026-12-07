@@ -14,9 +14,9 @@
 // Then with the ledger's binary missing: the checkpoint still comes, in seconds, with its first line, his turn and each
 // section read from the ledger UNREAD, never "- none". Last, the control: with the option naming the orchestrator
 // `summary`, the model is asked for a summary and the count of summary asks sees it, so the zero above is not blind.
-import { Array as Arr, Clock, Effect, Option, Schema } from "effect"
+import { Array as Arr, Clock, Effect, Option, Predicate, Schema } from "effect"
 import { linesUnder, SECTIONS, storedHeading, UNREAD } from "../../mods/log-view/checkpoint-grammar.ts"
-import { asksSummary, ChatRequest, SUMMARY } from "../../sim/verify-model.ts"
+import { SUMMARY } from "../../sim/verify-model.ts"
 import { answerOf, cell, context, kernelCall, plain, printed, prompt, session, until } from "../runner/drive.ts"
 import { outcomeOf, type Scenario, Scratch } from "../runner/scenario.ts"
 import type { Server } from "../runner/server.ts"
@@ -26,21 +26,26 @@ const ASK = "CKPT_ASK_K4"
 const LATER = "CKPT_LATER_K4"
 const ISO = /\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z/g
 
-const decodeChat = Schema.decodeUnknownOption(Schema.fromJsonString(ChatRequest))
-
 /**
- * How many of the model's kept requests are OpenCode asking for a summary: the scripted model's own reading
- * (asksSummary), or, for a body its strict schema does not decode, the same asks in the last message's text.
+ * A model request read loosely: its messages, each its role and text. Not through sim/verify-model.ts's ChatRequest:
+ * its Option field is built with the effect copy that file loads, and a scenario's run loads another, so with it every
+ * body read as undecodable and a count of summary asks was 0 whatever the model was asked.
  */
-const summaryAsks = (server: Server) =>
-  Effect.map(server.requests, (bodies) =>
-    bodies.filter((body) =>
-      Option.match(decodeChat(body), {
-        onSome: asksSummary,
-        onNone: () => Option.exists(Option.flatMap(decodeLast(body), (request) => Arr.last(request.messages)), (message) => SUMMARY_ASKS.some((ask) => encodeAny(message.content).includes(ask))),
-      }),
-    ).length,
+const decodeBody = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ messages: Schema.Array(Schema.Struct({ role: Schema.String, content: Schema.Unknown })) })))
+const decodeParts = Schema.decodeUnknownOption(Schema.Array(Schema.Struct({ text: Schema.optional(Schema.String) })))
+const textOf = (content: unknown): string =>
+  Option.getOrElse(
+    Option.orElse(Option.liftPredicate(content, Predicate.isString), () => Option.map(decodeParts(content), (parts) => parts.map((part) => part.text ?? "").join(""))),
+    () => "",
   )
+const messagesIn = (body: string): ReadonlyArray<{ readonly role: string; readonly text: string }> =>
+  Option.match(decodeBody(body), { onNone: () => [], onSome: (request) => request.messages.map((message) => ({ role: message.role, text: textOf(message.content) })) })
+/** OpenCode's asks for a summary (sim/verify-model.ts SUMMARY_ASKS): the last message of a compaction's request opens with one. */
+const SUMMARY_ASKS = ["You MUST summarize the conversation above", "Update the existing checkpoint in the conversation above"]
+const asksSummaryIn = (body: string): boolean => Option.exists(Arr.last(messagesIn(body)), (message) => SUMMARY_ASKS.some((ask) => message.text.includes(ask)))
+
+/** How many of the model's kept requests are OpenCode asking for a summary. */
+const summaryAsks = (server: Server) => Effect.map(server.requests, (bodies) => bodies.filter(asksSummaryIn).length)
 
 /** The session's context from its newest compaction on, as a person reads it. */
 const afterBoundary = (text: string) => plain(text.slice(text.lastIndexOf('"type":"compaction"')))
@@ -56,8 +61,6 @@ const checkpointIn = (text: string, root: string) => {
 
 const decodeLast = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ messages: Schema.Array(Schema.Struct({ role: Schema.String, content: Schema.Unknown })) })))
 const encodeAny = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))
-/** OpenCode's asks for a summary (sim/verify-model.ts SUMMARY_ASKS), as a compaction's last message holds them. */
-const SUMMARY_ASKS = ["You MUST summarize the conversation above", "Update the existing checkpoint in the conversation above"]
 
 /** The last message of each model request since `from`, its head: what the model was asked. */
 const lastAsks = (server: Server, from: number) =>
