@@ -114,9 +114,12 @@ describe("LV-3 scanner", () => {
       const missing: RawReader = { ...log.reader, sessionSearchRaw: () => Effect.succeed(asJson({ sessions: [] })) }
       expect(yield* Scanner.scanLog(store, missing)).toEqual({ ok: true })
       expect(yield* observed(store)).toEqual(expected(log))
+      // Gone from the log, a session leaves the cache with the next scan: its cursor and queue go (its live units, if
+      // any, to its tombstone).
       log.remove("ses_scan_b")
       expect(yield* Scanner.scanLog(store, log.reader)).toEqual({ ok: true })
-      expect(yield* observed(store)).toEqual(expected(log))
+      const cached = yield* Scanner.cachedStores(store)
+      expect(Option.map(cached, (each) => ({ cursors: each.cursors, queues: Object.keys(each.stores.queues) }))).toEqual(Option.some({ cursors: { ses_scan_a: Option.getOrThrow(log.last("ses_scan_a")) }, queues: ["ses_scan_a"] }))
     }),
   )
 
@@ -130,15 +133,32 @@ describe("LV-3 scanner", () => {
       const { entries, store } = makeStore()
       yield* Scanner.scanLog(store, log.reader)
       const before = yield* observed(store)
-      expect(yield* Scanner.archiveSession(store, "ses_scan_closed", { reader: log.reader, swept: true })).toBe(true)
+      expect(yield* Scanner.archiveSession(store, "ses_scan_closed", { reader: log.reader, swept: true })).toEqual({ kept: true, readable: true })
       log.remove("ses_scan_closed")
       const kept = yield* store.get(Cache.TOMBSTONE_RUN, "ses_scan_closed")
       const tombstone = Schema.decodeUnknownSync(Scanner.SessionTombstone)(Option.getOrThrow(kept.value))
       expect({ units: tombstone.units, closed: Option.map(Option.fromUndefinedOr(tombstone.closed), (closed) => closed.map((each) => [each.id, each.phase])) }).toEqual({ units: [], closed: Option.some([["unit-closed", "landed"]]) })
       expect(tombstoneBytes(entries, "ses_scan_closed")).toBeLessThanOrEqual(1024)
       // Removed by its owner instead, the same root keeps nothing: only a live unit needs a tombstone.
-      expect(yield* Scanner.archiveSession(makeStore().store, "ses_scan_closed")).toBe(false)
+      expect(yield* Scanner.archiveSession(makeStore().store, "ses_scan_closed")).toEqual({ kept: false, readable: false })
       expect((yield* observed(store)).stores).toBe(before.stores)
+    }),
+  )
+
+  it.live("a session removed with no archive asked keeps its live unit: the scan that finds it gone archives it first", () =>
+    Effect.gen(function* () {
+      const log = makeForkLog()
+      log.open("ses_scan_lost")
+      const writer = makeWriter(log, 9, ["ses_scan_lost"])
+      writer.lane("ses_scan_lost", "unit-lost")
+      const { store } = makeStore()
+      yield* Scanner.scanLog(store, log.reader)
+      const before = Option.map(yield* Scanner.cachedStores(store), (each) => each.stores.units)
+      log.remove("ses_scan_lost")
+      expect(yield* Scanner.scanLog(store, log.reader)).toEqual({ ok: true })
+      const after = yield* Scanner.cachedStores(store)
+      expect({ cursors: Option.map(after, (each) => each.cursors), units: Option.map(after, (each) => each.stores.units) }).toEqual({ cursors: Option.some({}), units: before })
+      expect(yield* store.list(Cache.TOMBSTONE_RUN)).toEqual(["ses_scan_lost"])
     }),
   )
 

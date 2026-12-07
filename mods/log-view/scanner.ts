@@ -286,17 +286,21 @@ const next = Effect.fn("LogViewScan.next")(function* (reader: RawReader, loaded:
   const ids = Arr.sort(Arr.dedupe([...listed.keys(), ...Object.keys(cached)]), Order.String)
   const sessions = new Map<string, ScanSession>()
   const seen = { calls: 0, tagged: 0 }
+  const gone: Array<string> = []
   for (const sessionID of ids) {
     const base = Option.fromUndefinedOr(cached[sessionID])
     const read = yield* readSession(reader, sessionID, Option.map(base, (each) => each.cursor))
     seen.calls += read.calls
     seen.tagged += read.tagged
-    if (read.gone) continue
+    if (read.gone) {
+      if (Option.isSome(base)) gone.push(sessionID)
+      continue
+    }
     const parentID = Option.orElse(Option.flatten(Option.fromUndefinedOr(listed.get(sessionID))), () => Option.flatMap(base, (each) => Option.fromUndefinedOr(each.parentID)))
     Option.map(sessionOf(base, read, parentID), (session) => sessions.set(sessionID, session))
   }
   if (seen.calls > 0 && seen.tagged === 0) return yield* new ScanStopped({ reason: "cannot rebuild: the session read gives no metadata on any call or message (a fork without the read patch)" })
-  return { version: 1, sessions: sortedSessions(sessions) } satisfies ScanSnapshot
+  return { snapshot: { version: 1, sessions: sortedSessions(sessions) } satisfies ScanSnapshot, gone }
 })
 
 const sameSnapshot = (left: ScanSnapshot, right: ScanSnapshot): boolean => encodeText(encodeSnapshot(left)) === encodeText(encodeSnapshot(right))
@@ -316,7 +320,10 @@ export const scanLog = Effect.fn("LogViewScan.scanLog")(
   function* (store: SharedStore, reader: RawReader) {
     for (let attempt = 0; attempt < ATTEMPTS; attempt += 1) {
       const loaded = yield* load(store)
-      const snapshot = yield* next(reader, loaded)
+      const { snapshot, gone } = yield* next(reader, loaded)
+      // A session the log no longer holds leaves the cache with this write: its live units are kept first, whenever
+      // and however it went (an owner's delete heard late, or not at all).
+      yield* Effect.forEach(Option.toArray(loaded.snapshot), (stored) => Effect.forEach(gone, (sessionID) => archiveFrom(store, stored, sessionID, false), { discard: true }), { discard: true })
       const unchanged = loaded.found && Option.exists(loaded.snapshot, (stored) => sameSnapshot(stored, snapshot))
       if (unchanged) return { ok: true } satisfies ScanOutcome
       const wrote = yield* store.setIf(SCAN_RUN, SCAN_KEY, encodeSnapshot(snapshot), loaded.rev)
@@ -430,9 +437,22 @@ const tombstoneWrite = Effect.fn("LogViewScan.tombstoneWrite")(function* (store:
  * archive kept. Never deletes a tombstone. Swept: the closed units are kept too, as a summary.
  */
 export const archiveSession = Effect.fn("LogViewScan.archiveSession")(function* (store: SharedStore, sessionID: string, options: ArchiveOptions = {}) {
-  yield* Effect.forEach(Option.toArray(Option.fromUndefinedOr(options.reader)), (reader) => scanLog(store, reader), { discard: true })
+  const reader = Option.fromUndefinedOr(options.reader)
+  // Whether the log of the session can still be read now: then it is scanned first, so what it wrote since the last
+  // scan is kept too; once it is gone, the cache is all that is left of it.
+  const readable = yield* Option.match(reader, {
+    onNone: () => Effect.succeed(false),
+    onSome: (each) => Effect.map(Effect.result(each.sessionReadRaw({ sessionID, direction: "before", limit: 1 })), Result.isSuccess),
+  })
+  if (readable) yield* Effect.forEach(Option.toArray(reader), (each) => scanLog(store, each), { discard: true })
   const loaded = yield* load(store)
   const snapshot = Option.getOrElse(loaded.snapshot, (): ScanSnapshot => ({ version: 1, sessions: {} }))
+  const kept = yield* archiveFrom(store, snapshot, sessionID, options.swept === true)
+  return { kept, readable }
+})
+
+/** The tombstone of sessionID cut from snapshot (and the tombstones kept): its live units, and when swept its closed ones. */
+const archiveFrom = Effect.fn("LogViewScan.archiveFrom")(function* (store: SharedStore, snapshot: ScanSnapshot, sessionID: string, swept: boolean) {
   const tombstones = yield* tombstonesOf(store)
   const all = [...recordsOfSnapshot(snapshot), ...tombstones.flatMap((each) => each.units)]
   const latest = latestRows(all)
@@ -445,7 +465,7 @@ export const archiveSession = Effect.fn("LogViewScan.archiveSession")(function* 
     for (const kept of Option.match(current, { onNone: (): ReadonlyArray<Schema.Json> => [], onSome: (each) => each.units })) for (const [key] of latestRows([kept])) units.set(key, kept)
     for (const each of live) units.set(unitKeyOf(each.row), unitRecordOf(sessionID, each))
     const before = Option.match(current, { onNone: (): ReadonlyArray<typeof ClosedUnit.Type> => [], onSome: (each) => Option.getOrElse(Option.fromUndefinedOr(each.closed), (): ReadonlyArray<typeof ClosedUnit.Type> => []) })
-    const summary = Arr.dedupeWith([...before, ...closed.filter(() => options.swept === true)], (left, right) => left.id === right.id)
+    const summary = Arr.dedupeWith([...before, ...closed.filter(() => swept)], (left, right) => left.id === right.id)
     if (units.size === 0 && summary.length === 0) return Option.none()
     return Option.some<SessionTombstone>({ version: 2, sessionID, units: Arr.sort([...units.entries()], Order.mapInput(Order.String, ([key]: readonly [string, Schema.Json]) => key)).map(([, unit]) => unit), ...Option.match(Option.liftPredicate(summary, (each) => each.length > 0), { onNone: () => ({}), onSome: (each) => ({ closed: each }) }) })
   })
