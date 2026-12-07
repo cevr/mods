@@ -10,7 +10,7 @@
 //   landed, lane, branch, updatedAt).
 import * as BunServices from "@effect/platform-bun/BunServices"
 import { describe } from "bun:test"
-import { Context, Effect, FileSystem, Layer, Option, Path, Ref, type Schema } from "effect"
+import { Context, Effect, FileSystem, Layer, Option, Path, Ref, type Schema, type Scope } from "effect"
 import { expect, it } from "effect-bun-test"
 import * as RecordFileLive from "@dotfiles/opencode-orchestrate/filestore/record-file"
 import * as MemoryLedgerStore from "@dotfiles/opencode-orchestrate/memory/ledger-store"
@@ -38,7 +38,7 @@ interface Kind {
   readonly make: Effect.Effect<
     { readonly layer: RecordLayer; readonly record: Option.Option<string>; readonly read: Effect.Effect<Rec.Snapshot> },
     never,
-    FileSystem.FileSystem | Path.Path
+    FileSystem.FileSystem | Path.Path | Scope.Scope
   >
 }
 
@@ -57,7 +57,7 @@ const sqliteKind: Kind = {
   make: Effect.gen(function* () {
     const files = yield* FileSystem.FileSystem
     const paths = yield* Path.Path
-    const db = paths.join(yield* Effect.orDie(files.makeTempDirectory({ prefix: "lv2b-record-" })), "commitments.db")
+    const db = paths.join(yield* Effect.orDie(files.makeTempDirectoryScoped({ prefix: "lv2b-record-" })), "commitments.db")
     const read = Effect.scoped(
       Effect.flatMap(Layer.build(Layer.provide(SqliteRecord.layerScratch(db), ownPlatform)), (context) => Context.get(context, CommitmentRecord).read),
     )
