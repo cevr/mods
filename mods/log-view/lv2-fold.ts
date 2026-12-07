@@ -185,6 +185,9 @@ const prepareRecords = (records: ReadonlyArray<Schema.Json>): ReadonlyArray<Prep
   return Arr.sort(out, comparePrepared)
 }
 
+/** The key every fold drops a retry of raw by; none for an entry that is no LogRecord v1, which every fold skips. */
+export const retryKeyOf = (raw: Schema.Json): Option.Option<string> => Option.map(decodeLogRecord(raw), (record) => dedupKeyOf(record, canonicalOf(raw)))
+
 /** `records` decoded, retries dropped, in the fold's order (at, seq, t, id): what every fold of the log reads. */
 export const orderedLogRecords = (records: ReadonlyArray<Schema.Json>): ReadonlyArray<RecordMod.LogRecord> => prepareRecords(records).map((prepared) => prepared.record)
 
