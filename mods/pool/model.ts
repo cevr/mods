@@ -576,9 +576,12 @@ export const layer = (config: Config) =>
       }
 
       const placedPools = new Set(Object.values(config.providers))
-      /** Whether a login is read by its first measure: one of a pool the pool only paces, with no reading yet. */
-      const firstMeasure = (where: Pooled, state: AccountPoolState, credentialID: string) =>
-        !placedPools.has(where.id) && !Object.hasOwn(state.readings, credentialID)
+      /**
+       * Whether a send's admission (`dispatch`) reads a login by its first measure: one of a pool the pool only paces,
+       * with no reading yet. A quote reads it as it always did, and keeps nothing of a failed read.
+       */
+      const firstMeasure = (where: Pooled, state: AccountPoolState, credentialID: string, dispatch: boolean) =>
+        dispatch && !placedPools.has(where.id) && !Object.hasOwn(state.readings, credentialID)
       const measureFirst = (where: Pooled, credentialID: string) => Effect.gen(function* () {
         const current = yield* SynchronizedRef.get(where.pool)
         if (Object.hasOwn(current.readings, credentialID)) return
@@ -2117,7 +2120,7 @@ export const layer = (config: Config) =>
           // A login of a pool the pool only paces is measured first, once for the host, before anything goes out on it
           // (`measureFirst`, as the active login's gate measures it); every later read is the pool's own.
           const current = yield* SynchronizedRef.get(paced.pool)
-          for (const credentialID of current.credentials) yield* Match.value(firstMeasure(paced, current, credentialID)).pipe(
+          for (const credentialID of current.credentials) yield* Match.value(firstMeasure(paced, current, credentialID, dispatch === true)).pipe(
             Match.when(true, () => measureFirst(paced, credentialID)),
             Match.orElse(() => pull(paced, credentialID)),
           )
@@ -2127,7 +2130,7 @@ export const layer = (config: Config) =>
           (due) => Option.getOrElse(due, (): ReadonlyArray<AccountStatus> => []))
         {
           const unmeasured = yield* SynchronizedRef.get(paced.pool)
-          const read = Effect.forEach(unread, (account) => Match.value(firstMeasure(paced, unmeasured, account.credentialID)).pipe(
+          const read = Effect.forEach(unread, (account) => Match.value(firstMeasure(paced, unmeasured, account.credentialID, dispatch === true)).pipe(
             Match.when(true, () => measureFirst(paced, account.credentialID)),
             Match.orElse(() => readUsage(paced, account.credentialID, account.hold?.kind === "record-unreadable")),
           ), { discard: true, concurrency: unread.length })
@@ -2140,10 +2143,10 @@ export const layer = (config: Config) =>
           }
         }
         const now = yield* Clock.currentTimeMillis
-        // A login of a pool the pool only paces that its first measure could not read is "unmeasured", with that
-        // failure (as the pool's status says it): the pace lets it send on no reading until a measure answers.
+        // At a send's admission, a login of a pool the pool only paces that its first measure could not read is
+        // "unmeasured", with that failure (as the pool's status says it): it sends on no reading until a measure answers.
         const accounts = yield* Effect.forEach(status(yield* SynchronizedRef.get(paced.pool), now, rules), (account) =>
-          Match.value(!placedPools.has(paced.id) && Option.isNone(Option.fromUndefinedOr(account.reading))).pipe(
+          Match.value(dispatch === true && !placedPools.has(paced.id) && Option.isNone(Option.fromUndefinedOr(account.reading))).pipe(
             Match.when(true, () => Effect.map(ledger.firstReadingFailure(paced.id, account.credentialID), Option.match({
               onNone: () => account,
               onSome: (usageReadFailure): AccountStatus => ({ ...account, measurement: "unmeasured", usageReadFailure }),
