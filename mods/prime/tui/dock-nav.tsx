@@ -55,7 +55,8 @@ export function useDockNav(
   // Whether the Subagents tab lists its landed and done units (ctrl+o), and how many there are to list.
   const [landedShown, setLandedShown] = createSignal(false)
   const [landedCount, setLandedCount] = createSignal(0)
-  // shift+←/→ on a subagent's row on a phone: the cells to move it by hand, counted so the same step twice moves twice.
+  // shift+←/→ on a row on a phone: the cells to move it by hand, counted so the same step twice moves twice. A
+  // subagent's row takes it (live.tsx), and so does every tab's own row list (panel.tsx `useNarrowRows`).
   const [sideways, setSideways] = createSignal({ by: 0, count: 0 })
   const counts = (tab: string): number =>
     M.value(tab).pipe(
@@ -160,14 +161,14 @@ export function useDockNav(
       onNone: () => move("down"),
       onSome: () => Option.map(Arr.findFirst(actions(), (action) => action.bind === "return"), (action) => action.run()),
     })
-  /** shift+←/→ on a phone's subagent row: moves the row's words by hand (live.tsx, marquee.ts). */
+  /** shift+←/→ on a phone's row: moves the row's words by hand (live.tsx, panel.tsx, marquee.ts). */
   const sidewaysKeys = (): ReadonlyArray<DockKey> =>
     Arr.filter(
       [
         { title: "Dock: scroll the row left", bind: "shift+left", run: () => void setSideways((was) => ({ by: -SCROLL_STEP, count: was.count + 1 })) },
         { title: "Dock: scroll the row right", bind: "shift+right", run: () => void setSideways((was) => ({ by: SCROLL_STEP, count: was.count + 1 })) },
       ],
-      () => narrow(terminal()) && body() === HOME_TAB && Option.isSome(row()),
+      () => narrow(terminal()) && Option.isSome(row()),
     )
   const dockKeys = (): ReadonlyArray<DockKey> => [
     ...MOVES.map(([key, title]): DockKey => ({ title, bind: key, run: () => move(key) })),
@@ -217,7 +218,7 @@ export function useDockNav(
 
   const subagentCaret: Caret = { row, on: isFocused, rows: setSubagentIds, shows, foot: slot(setSubagentFeet), landed: landedShown, landedCount: setLandedCount, sideways, seen: () => shows() && body() === HOME_TAB }
   const bodyFoot = slot(setBodyFeet)
-  return { state, focused: isFocused, tabs, body, row, shows, height, leave, setActions: setBodyActions, subagentCaret, bodyFoot, tabLineHints }
+  return { state, focused: isFocused, tabs, body, row, shows, height, leave, setActions: setBodyActions, subagentCaret, bodyFoot, tabLineHints, sideways }
 }
 
 /** The rows of the tab the caret is on, while it is not the subagents (live.tsx draws theirs). */
@@ -231,6 +232,7 @@ export function DockBody(props: { readonly host: Host; readonly sessionID: strin
     actions: (actions) => props.nav.setActions(actions),
     leave: () => props.nav.leave(),
     foot: props.nav.bodyFoot,
+    sideways: props.nav.sideways,
   }
   return (
     <Show when={props.nav.shows()}>

@@ -190,11 +190,14 @@ function Strip(props: {
         return true
       },
     })
-  // shift+←/→ on the caret's row.
+  // shift+←/→ on the caret's row, while the subagents' rows are the ones on screen (another tab's list takes its own).
   createEffect(
     on(
       props.caret.sideways,
-      (step) => Option.map(props.caret.row(), (row) => nudge(row - shown().offset, step.by)),
+      (step) => {
+        if (!props.caret.seen()) return
+        Option.map(props.caret.row(), (row) => nudge(row - shown().offset, step.by))
+      },
       { defer: true },
     ),
   )
