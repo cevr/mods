@@ -2544,7 +2544,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
           if (rows.length === 0) return
           const line = unitRowsLine(rows)
           const record = yield* buildUnitRowsRecord(parent.value, `unit.rows:${sessionID}:${rows.map((row) => `${row.run}/${row.id}@${row.updatedAt}`).join(",")}`, rows, sequencer.next)
-          yield* ctx.session.synthetic({ sessionID: parent.value as SessionID, text: line, description: `orchestrate · ${line}`, metadata: withRecords({ source: "orchestrate" }, [record]), delivery: "steer", resume: false })
+          yield* synthetic(ctx)({ sessionID: parent.value, text: line, description: `orchestrate · ${line}`, metadata: withRecords({ source: "orchestrate" }, [record]), delivery: "steer", resume: false })
         }).pipe(Effect.catchCause((cause) => Effect.logWarning("orchestrate: a hand-back's unit rows were not noted to the root", { sessionID, cause })))
 
       /** A step's hand-back as a digest line, under the session that started it; a session that is no step's writes none. */

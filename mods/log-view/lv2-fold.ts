@@ -3,7 +3,7 @@
 // Deduplicates retried calls (by id / callID), orders deterministically by
 // (at, seq, t, id, canonical), and folds all seven LV-2 slices: statusTables,
 // subagents, queues, questions, commitments, jobs, and receipts.
-import { Array as Arr, Match, Option, Order, Predicate, Schema } from "effect"
+import { Array as Arr, Function, Match, Option, Order, Predicate, Schema } from "effect"
 import * as Rec from "../orchestrate/record.ts"
 import * as UnitMoves from "../orchestrate/unit-moves.ts"
 import * as RecordMod from "./record.ts"
@@ -460,7 +460,7 @@ const applyOne = (state: MutableFold, rec: RecordMod.LogRecord): void => {
     Match.when({ t: "question.dismiss" }, (r) => applyQuestionDismiss(state, r)),
     Match.when({ t: "commitment.events" }, (r) => applyCommitmentEvents(state, r)),
     // LV-2b: the unit rows a hand-back wrote; the v1 projection has no rows to keep them in.
-    Match.when({ t: "unit.rows" }, () => undefined),
+    Match.when({ t: "unit.rows" }, Function.constVoid),
     Match.when({ t: "gate.receipt" }, (r) => {
       state.receipts.push(r)
     }),

@@ -52,8 +52,9 @@ describe("LV-2b hand-back note", () => {
       // Its record is the row the ledger wrote, whole.
       const ledger = Context.get(yield* Layer.build(MemoryLedgerStore.layerOn(run.ledger)), LedgerStore)
       const written = (yield* Effect.orDie(ledger.units("world"))).filter((row) => row.id === UNIT).map(unitRowRecordOf)
-      expect(notes.map(({ item }) => (Predicate.isObject(item.metadata) && "record" in item.metadata ? item.metadata.record : undefined))).toEqual([
-        expect.objectContaining({ v: 1, t: "unit.rows", rows: written }),
+      expect(notes.map(({ item }) => item.metadata)).toEqual([
+        expect.objectContaining({ record: 
+expect.objectContaining({ v: 1, t: "unit.rows", rows: written }) }),
       ])
     }).pipe(Effect.provide(Layer.merge(BunServices.layer, ownPlatform))),
   )

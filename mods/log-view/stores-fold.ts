@@ -4,7 +4,7 @@
 // record carries what its store wrote (LV-2b widened the records), so the fold keeps it rather than re-deciding it;
 // the only thing it applies itself is what a record's own place in the log proves: an answer letter delivered.
 // Pure: the records alone decide the result, in the order LV-2's fold reads them.
-import { Array as Arr, DateTime, Effect, Option, Order, Schema } from "effect"
+import { Array as Arr, DateTime, Effect, Option, Predicate, Order, Schema } from "effect"
 import type { UnitRow } from "../orchestrate/ledger-store.ts"
 import type * as Rec from "../orchestrate/record.ts"
 import { decideDelivered, Delivered, Questions, Sheet } from "../questions/question.ts"
@@ -35,10 +35,10 @@ const decodeSheet = Schema.decodeUnknownOption(Sheet)
 const msOf = (iso: string): Option.Option<number> => Option.map(DateTime.make(iso), DateTime.toEpochMillis)
 
 /** `fields` without the keys whose value is undefined: an absent field stays absent. */
-const present = (fields: Readonly<Record<string, unknown>>): Record<string, unknown> => Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined))
+const present = <A extends object>(fields: A) => Object.fromEntries(Object.entries(fields).filter(([, value]) => Predicate.isNotUndefined(value)))
 
 /** A queue item as its record says the store wrote it. */
-const itemOf = (item: typeof RecordMod.QueueItemRecord.Type): Record<string, unknown> => {
+const itemOf = (item: typeof RecordMod.QueueItemRecord.Type) => {
   const { title, answer, answeredAt, ...rest } = item
   const answered = Option.getOrUndefined(Option.all({ answer: Option.fromUndefinedOr(answer), at: Option.fromUndefinedOr(answeredAt) }))
   return present({ owner: "mine", ...rest, text: title, answered })
@@ -57,7 +57,7 @@ const queueAnswer = (queue: QueueSnapshot, record: typeof RecordMod.QueueAnswerR
       const touched = Option.match(Option.fromUndefinedOr(queue.touched), { onNone: () => ({ [record.id]: at }), onSome: (times) => ({ ...times, [record.id]: at }) })
       return {
         revision: Option.getOrElse(Option.fromUndefinedOr(record.rev), () => queue.revision),
-        items: queue.items.map((item) => (item.id === record.id ? { ...item, answered: { answer: record.answer, at } } : item)),
+        items: queue.items.map((item) => Option.getOrElse(Option.map(Option.filter(Option.some(item), (each) => each.id === record.id), (each) => ({ ...each, answered: { answer: record.answer, at } })), () => item)),
         touched,
       }
     },

@@ -33,7 +33,7 @@
  * - A deleted or archived session's questions go, its kept answers with them.
  */
 import { Plugin, Tool } from "@opencode/plugin/effect"
-import { Array as Arr, Context, Effect, Layer, Match, Option, Ref, Schedule, Schema, Semaphore, Stream } from "effect"
+import { Array as Arr, Context, Effect, Layer, Match, Option, Predicate, Ref, Schedule, Schema, Semaphore, Stream } from "effect"
 import { callKey, isoOf, makeCallTracker, makeSequencer, nowIso, withRecords } from "../../mods/log-view/envelope.ts"
 import { type QuestionAnswerRecord, type QuestionAskRecord, type QuestionDismissRecord, QuestionSheetRecord, type QuestionWithdrawRecord } from "../../mods/log-view/record.ts"
 import type { Asked } from "@dotfiles/opencode-questions/ask"
@@ -367,7 +367,7 @@ export const make = (
             if (answered.length === 0) return
             const sheet = yield* storedSheetOf(store, sessionID)
             const rows = storedRows(sheet)
-            const theirs = answered.flatMap((id) => Option.toArray(Option.filter(Option.fromUndefinedOr(rows.get(id)), (row) => row.from !== undefined && row.answered !== undefined)))
+            const theirs = answered.flatMap((id) => Option.toArray(Option.filter(Option.fromUndefinedOr(rows.get(id)), (row) => Predicate.isNotUndefined(row.from) && Predicate.isNotUndefined(row.answered))))
             if (theirs.length === 0 || theirs.length < answered.length) return
             const seq = yield* sequencer.next(sessionID)
             const at = yield* nowIso
@@ -491,7 +491,7 @@ export const make = (
                 onFailure: (error) => Effect.succeed(malformed(error)),
                 onSuccess: ({ sessionID, answers, via }) =>
                   questions.answer(sessionID, answers, [], Option.none(), via).pipe(
-                    Effect.tap(({ answered }) => emitPluginAnswers(sessionID, answered, via ?? "owner")),
+                    Effect.tap(({ answered }) => emitPluginAnswers(sessionID, answered, Option.getOrElse(Option.fromUndefinedOr(via), () => "owner"))),
                     Effect.map(({ skipped }): Reply => (skipped.length === 0 ? done : { ok: true, message: `No longer open, so not sent: ${skipped.join(", ")}.` })),
                     // Another answer (the tray's, or the page's) closed it first: say so, so the caller can tell whose.
                     Effect.catch((failure) => Effect.succeed<Reply>({ ...refused(failure), ...closedOf(failure) })),

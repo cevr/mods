@@ -300,9 +300,15 @@ export const withUnitRows = (records: ReadonlyArray<Schema.Json>, rows: Readonly
   if (rows.length === 0) return records
   const at = records.findIndex((record) => Predicate.isObject(record) && !Array.isArray(record) && ROW_CARRIERS.includes(String(record.t)))
   if (at < 0) return records
-  return records.map((record, index) => (index === at && Predicate.isObject(record) && !Array.isArray(record) ? encodeLogJson({ ...record, rows }) : record))
+  return records.map((record, index) =>
+    Option.getOrElse(
+      Option.map(Option.filter(decodeRecordFields(record), () => index === at), (fields) => encodeLogJson({ ...fields, rows })),
+      () => record,
+    ),
+  )
 }
 
+const decodeRecordFields = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Json))
 const ROW_CARRIERS: ReadonlyArray<string> = ["unit.lane", "subagent.start", "unit.verify", "unit.land", "commitment.events"]
 
 /** The record of a move no other record carried (a step's hand-back): the rows as written. */
