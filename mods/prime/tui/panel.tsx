@@ -118,7 +118,10 @@ export function useNarrowRows(props: {
   const width = createMemo(() => reported() || Math.max(0, terminal().width - 4))
   const phone = createMemo(() => narrow(terminal()))
   // A phone's rows in their two parts, and how far each one's rest can move; none on a wide terminal.
-  const parts = createMemo((): ReadonlyArray<NarrowParts> => (phone() ? props.lines().map((line) => narrowParts(line, width())) : []))
+  const parts = createMemo((): ReadonlyArray<NarrowParts> => {
+    if (!phone()) return []
+    return props.lines().map((line) => narrowParts(line, width()))
+  })
   const keyAt = (at: number): string => props.keys()[at] ?? String(at)
   /** The rows in view, by name: the list keeps a hold on a row only while it is one of them. */
   const shownKeys = createMemo(() => props.shown().map(keyAt))

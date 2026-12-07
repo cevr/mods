@@ -47,9 +47,20 @@ const WAKE_KEY = WAKE_LONG.slice(0, 12)
 /** The alarm that fits a phone's row: its lead and its first word. */
 const SHORT_KEY = "◇ ok  wake"
 
+/** A pending wake the stand-in answers: an alarm's note, or a monitor's command. */
+type Pending = {
+  readonly id: string
+  readonly kind: "alarm" | "monitor"
+  readonly dueAt: number
+  readonly note: string
+  readonly mode: "wake"
+  readonly command?: string
+  readonly intervalSeconds?: number
+}
+
 const Session = Schema.Struct({ sessionID: Schema.String })
 /** The wake server's stand-in: the seed's jobs, and its alarms or its one monitor. */
-const wakes = (jobList: typeof JOBS, entries: ReadonlyArray<Record<string, unknown>>): Rpc => (call) => {
+const wakes = (jobList: typeof JOBS, entries: ReadonlyArray<Pending>): Rpc => (call) => {
   if (call.rpcID !== WAKES.id) return Option.none()
   if (call.method === "pending") return Option.some({ now: App.EPOCH, entries: entries.map((entry) => ({ setAt: App.EPOCH, ...entry })), notices: [] })
   if (call.method !== "jobs") return Option.none()
@@ -72,6 +83,27 @@ const wakes = (jobList: typeof JOBS, entries: ReadonlyArray<Record<string, unkno
   )
 }
 
+/** This seed's name in the sim's trace. */
+const seedKey = (monitorsOnly: boolean): string => {
+  if (monitorsOnly) return "prime-dock-narrow-monitors"
+  return "prime-dock-narrow-tabs"
+}
+/** The stand-in a seed answers with: no jobs and one monitor, or seven jobs and two alarms. */
+const stand = (monitorsOnly: boolean): Rpc => {
+  if (monitorsOnly) return wakes([], MONITORS)
+  return wakes(JOBS, ALARMS)
+}
+/** The tab a seed walks, and the words it finds that tab's row by. */
+const walk = (monitorsOnly: boolean) => {
+  if (monitorsOnly) return { tab: "monitors", key: MONITOR.slice(0, 12) }
+  return { tab: "jobs", key: JOB_KEY }
+}
+/** The counts the dock's line shows for a seed. */
+const countWords = (monitorsOnly: boolean): ReadonlyArray<string> => {
+  if (monitorsOnly) return ["1 monitor"]
+  return ["7 jobs", "2 wakes"]
+}
+
 const ALARMS = [
   { id: "wk01", kind: "alarm", dueAt: App.EPOCH + 3_600_000, note: WAKE_LONG, mode: "wake" },
   { id: "wk02", kind: "alarm", dueAt: App.EPOCH + 3_600_000, note: WAKE_SHORT, mode: "wake" },
@@ -92,7 +124,8 @@ const holds = (frame: ReadonlyArray<string>) => dock(frame).some((line) => /Ente
 const lineOf = (frame: ReadonlyArray<string>, key: string) => dock(frame).find((line) => line.includes(key)) ?? ""
 const rowOf = (frame: ReadonlyArray<string>, key: string) => {
   const line = lineOf(frame, key)
-  return line === "" ? -1 : frame.indexOf(line)
+  if (line === "") return -1
+  return frame.indexOf(line)
 }
 /** A line with its digits masked: the times turn every second, the marquee and the hand do not. */
 const masked = (line: string) => line.replace(/\d/g, "#")
@@ -102,7 +135,8 @@ const leadOf = (line: string) => {
   const cut = line.indexOf("…")
   if (cut < 0) return line
   const at = line.indexOf("  ", cut)
-  return at < 0 ? line : line.slice(0, at)
+  if (at < 0) return line
+  return line.slice(0, at)
 }
 const restOf = (line: string) => line.slice(leadOf(line).length + 2)
 /** The lead from the row's name on: the mark before it turns with the state (the spinner), the name does not. */
@@ -128,10 +162,10 @@ const play = (seed: number, monitorsOnly: boolean) =>
   App.seed(
     BOOT,
     {
-      key: monitorsOnly ? "prime-dock-narrow-monitors" : "prime-dock-narrow-tabs",
+      key: seedKey(monitorsOnly),
       seed,
       model,
-      rpc: monitorsOnly ? wakes([], MONITORS) : wakes(JOBS, ALARMS),
+      rpc: stand(monitorsOnly),
     },
     (tui) =>
       Effect.gen(function* () {
@@ -147,8 +181,7 @@ const play = (seed: number, monitorsOnly: boolean) =>
               yield* tui.advance(STEP_MS)
             }
           })
-        const counts = monitorsOnly ? ["1 monitor"] : ["7 jobs", "2 wakes"]
-        yield* tui.until("the dock's counts", (frame) => counts.every((count) => frame.join("\n").includes(count)))
+        yield* tui.until("the dock's counts", (frame) => countWords(monitorsOnly).every((count) => frame.join("\n").includes(count)))
         yield* tui.advance(200)
         yield* save("rest")
         // Down onto the tab line: the Subagents tab (no subagents) has no rows of its own.
@@ -157,8 +190,7 @@ const play = (seed: number, monitorsOnly: boolean) =>
         yield* tui.advance(200)
         yield* save("tab-line")
         // → to the tab this seed walks, whose rows show without Down into them.
-        const tab = monitorsOnly ? "monitors" : "jobs"
-        const key = monitorsOnly ? MONITOR.slice(0, 12) : JOB_KEY
+        const { tab, key } = walk(monitorsOnly)
         yield* tui.press({ name: "right" })
         yield* tui.until(`the ${tab}'s rows`, (frame) => lineOf(frame, key) !== "")
         yield* tui.advance(200)

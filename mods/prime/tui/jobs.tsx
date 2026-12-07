@@ -21,6 +21,12 @@ export const shellsOf = (host: Host, sessionID: string) => sessionShells(host.sh
 /** How often a running shell's row reads its output again. */
 const OUTPUT_MS = 2000
 
+/** A row's name for its hold on a phone: which it is, and its id (panel.tsx `useNarrowRows`). */
+const keyOf = (row: JobRow): string => {
+  if (row.kind === "job") return `job ${row.job.id}`
+  return `shell ${row.shell.id}`
+}
+
 export function JobTab(props: BodyProps) {
   const reading = props.host.jobs(() => Option.some(props.sessionID))
   const rows = createMemo(() => jobRows(jobsOf(reading()), shellsOf(props.host, props.sessionID)))
@@ -78,7 +84,7 @@ export function JobTab(props: BodyProps) {
   const lines = createMemo(() => rows().map((row) => jobRowLine(row, now(), output(row), spinner(now()))))
   const cols = createMemo(() => widths(lines()))
   // On a phone each row is drawn in its two parts, its mark and name put and the rest moving (panel.tsx `useNarrowRows`).
-  const keys = createMemo(() => rows().map((row) => (row.kind === "job" ? `job ${row.job.id}` : `shell ${row.shell.id}`)))
+  const keys = createMemo(() => rows().map(keyOf))
   const [inView, setInView] = createSignal<ReadonlyArray<number>>([])
   const phone = useNarrowRows({ lines, keys, shown: inView, caret: props.caret, sideways: props.sideways })
   const tail = createMemo(() => logLines(Option.match(current(), { onNone: () => "", onSome: output })))

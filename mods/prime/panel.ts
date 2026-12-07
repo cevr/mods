@@ -221,10 +221,11 @@ export type NarrowParts = {
 }
 
 /** The cells a phone's row leads with: its indent, its diamond and, where it has one, its kind word (`job`, `shell`). */
-const markCells = (line: Line): Cell[] => [
-  { text: `${indent(line.depth)}${line.glyph} `, kind: "lead" },
-  ...(line.role === "" ? [] : [{ text: line.role, kind: "role" as const }]),
-]
+const markCells = (line: Line): Cell[] => {
+  const mark: Cell[] = [{ text: `${indent(line.depth)}${line.glyph} `, kind: "lead" }]
+  if (line.role !== "") mark.push({ text: line.role, kind: "role" })
+  return mark
+}
 
 /** The words a phone's row moves after its name: its model, what it last did, its state, its time and its last-heard age. */
 const movingCells = (line: Line): Cell[] => {
@@ -263,22 +264,24 @@ export function narrowParts(line: Line, width: number): NarrowParts {
   const after = Number(rest.length > 0) * cells(GAP)
   const room = Math.max(0, width - cellsOf(mark))
   const name = Bun.stringWidth(line.name)
-  const whole = before + name + after + cellsOf(rest)
-  const nameWidth = whole <= room ? name : Math.max(0, Math.max(Math.min(name, NAME_MIN), Math.min(name, room - before - after - NARROW_ROOM_MIN)))
-  const lead: Cell[] = [
-    ...mark,
-    ...(nameWidth > 0
-      ? [...(before > 0 ? [{ text: GAP, kind: "faint" as const }] : []), { text: nameIn(line.name, nameWidth), kind: "name" as const }]
-      : []),
-    ...(after > 0 ? [{ text: GAP, kind: "faint" as const }] : []),
-  ]
+  const lead: Cell[] = [...mark]
+  // The name goes down to `NAME_MIN` so the rest keeps `NARROW_ROOM_MIN`; a row that fits keeps it whole.
+  let nameWidth = name
+  if (before + name + after + cellsOf(rest) > room) nameWidth = Math.max(0, Math.max(Math.min(name, NAME_MIN), Math.min(name, room - before - after - NARROW_ROOM_MIN)))
+  if (nameWidth > 0) {
+    if (before > 0) lead.push({ text: GAP, kind: "faint" })
+    lead.push({ text: nameIn(line.name, nameWidth), kind: "name" })
+  }
+  if (after > 0) lead.push({ text: GAP, kind: "faint" })
   const shown = Math.max(0, width - cellsOf(lead))
   return { lead, rest, room: shown, overflow: overflowOf(cellsOf(rest), shown) }
 }
 
 /** A phone's row as drawn at `offset` (marquee.ts `marqueeAt`): its lead, then the room's cells of its rest from there. */
-export const narrowAt = (parts: NarrowParts, offset: number): ReadonlyArray<Cell> =>
-  parts.overflow === 0 ? [...parts.lead, ...parts.rest] : [...parts.lead, ...windowOf(parts.rest, offset, parts.room)]
+export function narrowAt(parts: NarrowParts, offset: number): ReadonlyArray<Cell> {
+  if (parts.overflow === 0) return [...parts.lead, ...parts.rest]
+  return [...parts.lead, ...windowOf(parts.rest, offset, parts.room)]
+}
 
 // ── The rows of each tab ──
 
