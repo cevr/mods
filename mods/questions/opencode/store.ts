@@ -218,10 +218,9 @@ export const layer = (storage: Storage) =>
       Effect.gen(function* () {
         const key = keyOf(sessionID)
         const current = yield* storage.get(key)
-        const nextRev = Option.match(Option.flatMap(Option.fromUndefinedOr(current), decodeRev), {
-          onNone: () => 1,
-          onSome: (each) => each.rev + 1,
-        })
+        // Past both the rev stored and the one the sheet was read at, so a rev read before a wipe never matches the rebuild.
+        const stored = Option.match(Option.flatMap(Option.fromUndefinedOr(current), decodeRev), { onNone: () => 0, onSome: (each) => each.rev })
+        const nextRev = Math.max(stored, Option.getOrElse(Option.fromUndefinedOr(sheet.rev), () => 0)) + 1
         const payload = jsonOf(sheet, nextRev)
         yield* Option.match(Option.fromUndefinedOr(storage.set), {
           onSome: (set) => set(key, payload),

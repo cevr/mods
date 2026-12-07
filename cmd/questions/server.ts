@@ -33,9 +33,9 @@
  * - A deleted or archived session's questions go, its kept answers with them.
  */
 import { Plugin, Tool } from "@opencode/plugin/effect"
-import { Array as Arr, Context, Effect, Layer, Match, Option, Ref, Schedule, Schema, Stream } from "effect"
+import { Array as Arr, Context, Effect, Layer, Match, Option, Ref, Schedule, Schema, Semaphore, Stream } from "effect"
 import { callKey, isoOf, makeCallTracker, makeSequencer, nowIso, withRecords } from "../../mods/log-view/envelope.ts"
-import type { QuestionAnswerRecord, QuestionAskRecord, QuestionDismissRecord, QuestionWithdrawRecord } from "../../mods/log-view/record.ts"
+import { type QuestionAnswerRecord, type QuestionAskRecord, type QuestionDismissRecord, QuestionSheetRecord, type QuestionWithdrawRecord } from "../../mods/log-view/record.ts"
 import type { Asked } from "@dotfiles/opencode-questions/ask"
 import type { Letter } from "@dotfiles/opencode-questions/reply"
 import { DIGEST } from "@dotfiles/opencode-digest/event"
@@ -48,7 +48,7 @@ import * as OpenCodeFamily from "@dotfiles/opencode-questions/opencode/family"
 import * as OpenCodeStore from "@dotfiles/opencode-questions/opencode/store"
 import * as OpenCodeWaits from "@dotfiles/opencode-questions/opencode/waits"
 import { replyOf } from "@dotfiles/opencode-questions/form"
-import { AskFor, Choice, Given, Via, type Open, type OwnerQuestion, type PluginAsked, type Put, QUESTIONS, type Rejection, type Reply } from "@dotfiles/opencode-questions/question"
+import { AskFor, Choice, Given, type Row, Sheet, Via, type Open, type OwnerQuestion, type PluginAsked, type Put, QUESTIONS, type Rejection, type Reply } from "@dotfiles/opencode-questions/question"
 import { Changes, Courier, type DeliveryRefused, type Family, QuestionStore, type QuestionsUnreadable, type Waits } from "@dotfiles/opencode-questions/service"
 
 /** The live externals: the plugin's storage, the session inbox, and who each session is. */
@@ -112,13 +112,62 @@ const malformed = (error: Schema.SchemaError): Reply => ({ ok: false, message: `
 
 const encodeLogJson = Schema.decodeUnknownSync(Schema.Json)
 
+const encodeSheet = Schema.encodeSync(Sheet)
+const decodeSheetRecord = Schema.decodeUnknownSync(QuestionSheetRecord)
+const decodeFields = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Json))
+
+/** A sheet as the store read it back, in the form a record carries it (LV-2b). */
+type StoredSheet = typeof QuestionSheetRecord.Type
+
+/** The sheet the store holds, as a record carries it; none when it does not read. */
+const storedSheetOf = (store: QuestionStore["Service"], sessionID: string): Effect.Effect<Option.Option<StoredSheet>> =>
+  store.read(sessionID).pipe(
+    Effect.map((sheet) => Option.some(decodeSheetRecord(encodeSheet(sheet)))),
+    Effect.orElseSucceed(() => Option.none<StoredSheet>()),
+  )
+
+/**
+ * `records` each with the sheet as stored (LV-2b), and on a letter's records the letter's id (`delivered`): what a
+ * record says of the sheet is what the store read back after the write, never the call's input.
+ */
+const withSheet = (records: ReadonlyArray<Schema.Json>, sheet: Option.Option<StoredSheet>, delivered: Option.Option<string> = Option.none()): ReadonlyArray<Schema.Json> =>
+  records.map((record) =>
+    Option.match(decodeFields(record), {
+      onNone: () => record,
+      onSome: (fields) =>
+        encodeLogJson({
+          ...fields,
+          ...Option.match(sheet, { onNone: () => ({}), onSome: (stored) => ({ sheet: stored }) }),
+          ...Option.match(delivered, { onNone: () => ({}), onSome: (id) => ({ delivered: id }) }),
+        }),
+    }),
+  )
+
+/** An asked question as its record says it: the row the store keeps (trimmed, its assumption on one line, its time). */
+const askedItemOf = (row: Pick<Row, "id" | "question" | "assume" | "askedAt" | "sessionID" | "header" | "options" | "asks">): (typeof QuestionAskRecord.Type)["asked"][number] => ({
+  id: row.id,
+  question: row.question,
+  assume: row.assume,
+  askedAt: isoOf(row.askedAt),
+  asks: Option.getOrElse(Option.fromUndefinedOr(row.asks), () => 1),
+  sessionID: row.sessionID,
+  ...Option.match(Option.fromUndefinedOr(row.header), { onNone: () => ({}), onSome: (header) => ({ header }) }),
+  ...Option.match(Option.fromUndefinedOr(row.options), { onNone: () => ({}), onSome: (options) => ({ options: options.map((option) => ({ label: option.label, ...Option.match(Option.fromUndefinedOr(option.description), { onNone: () => ({}), onSome: (description) => ({ description }) }) })) }) }),
+})
+
+/** The rows of the sheet as stored, by id. */
+const storedRows = (sheet: Option.Option<StoredSheet>): ReadonlyMap<string, Row> =>
+  new Map(Option.match(Option.flatMap(sheet, (stored) => Schema.decodeUnknownOption(Sheet)(stored)), { onNone: () => [], onSome: (decoded) => decoded.rows.map((row): readonly [string, Row] => [row.id, row]) }))
+
 const buildAskWithdrawRecords = Effect.fn("Questions.buildAskWithdrawRecords")(function* (
   sessionID: string,
   callID: string,
   asked: Asked,
   nextSeq: (sid: string) => Effect.Effect<number>,
+  sheet: Option.Option<StoredSheet>,
 ) {
   const at = yield* nowIso
+  const rows = storedRows(sheet)
   const records: Array<Schema.Json> = []
   if (asked.opened.length > 0) {
     const seq = yield* nextSeq(sessionID)
@@ -129,13 +178,7 @@ const buildAskWithdrawRecords = Effect.fn("Questions.buildAskWithdrawRecords")(f
       callID,
       seq,
       sessionID,
-      asked: asked.opened.map((q) => ({
-        id: q.id,
-        question: q.question,
-        assume: q.assume,
-        askedAt: isoOf(q.askedAt),
-        asks: 1,
-      })),
+      asked: asked.opened.map((q) => askedItemOf(Option.getOrElse(Option.fromUndefinedOr(rows.get(q.id)), () => q))),
       at,
     }
     records.push(encodeLogJson(askRecord))
@@ -154,7 +197,7 @@ const buildAskWithdrawRecords = Effect.fn("Questions.buildAskWithdrawRecords")(f
     }
     records.push(encodeLogJson(withdrawRecord))
   }
-  return records
+  return withSheet(records, sheet)
 })
 
 const attachAnswerRecords = Effect.fn("Questions.attachAnswerRecords")(function* (
@@ -162,6 +205,7 @@ const attachAnswerRecords = Effect.fn("Questions.attachAnswerRecords")(function*
   delivery: string,
   letter: Letter,
   nextSeq: (sid: string) => Effect.Effect<number>,
+  sheet: Option.Option<StoredSheet>,
 ) {
   const answersList = Option.fromUndefinedOr(letter.metadata.answers)
   const dismissedList = Option.fromUndefinedOr(letter.metadata.dismissed)
@@ -205,7 +249,7 @@ const attachAnswerRecords = Effect.fn("Questions.attachAnswerRecords")(function*
     }
     records.push(encodeLogJson(dismissRecord))
   }
-  return { ...letter, metadata: withRecords(letter.metadata, records) }
+  return { ...letter, metadata: withRecords(letter.metadata, withSheet(records, sheet, Option.some(delivery))) }
 })
 
 /** The plugin on `externals`: the plugin's storage and inbox in OpenCode, the memory doubles in the seam test. */
@@ -234,12 +278,30 @@ export const make = (
       const base = yield* Layer.build(externals(ctx)).pipe(Effect.orDie)
       const store = Context.get(base, QuestionStore)
       const baseCourier = Context.get(base, Courier)
+      // One record is made at a time, its time, its seq and the sheet it carries read together, so a later seq never
+      // carries an older sheet.
+      const emitting = yield* Semaphore.make(1)
+      const recording = <A, E, R>(effect: Effect.Effect<A, E, R>) => emitting.withPermits(1)(effect)
+      /** The line that a question was put to the owner again carries the sheet that write left (LV-2b). */
+      const attachReaskRecord = Effect.fn("Questions.attachReaskRecord")(function* (sessionID: string, delivery: string, letter: Letter) {
+        const reasked = Option.fromUndefinedOr(letter.metadata.reasked)
+        if (Option.isNone(reasked)) return letter
+        const sheet = yield* storedSheetOf(store, sessionID)
+        const row = Option.fromUndefinedOr(storedRows(sheet).get(reasked.value.id))
+        if (Option.isNone(row)) return letter
+        const seq = yield* sequencer.next(sessionID)
+        const at = yield* nowIso
+        const record: typeof QuestionAskRecord.Type = { v: 1, t: "question.ask", id: `reask:${delivery}`, callID: `reask:${delivery}`, seq, sessionID, asked: [askedItemOf(row.value)], at }
+        return { ...letter, metadata: withRecords(letter.metadata, withSheet([encodeLogJson(record)], sheet)) }
+      })
       const wrappedCourier = Courier.of({
         ...baseCourier,
         deliver: (sessionID, delivery, letter) =>
-          attachAnswerRecords(sessionID, delivery, letter, sequencer.next).pipe(
+          recording(Effect.flatMap(storedSheetOf(store, sessionID), (sheet) => attachAnswerRecords(sessionID, delivery, letter, sequencer.next, sheet))).pipe(
             Effect.flatMap((enriched) => baseCourier.deliver(sessionID, delivery, enriched)),
           ),
+        notify: (sessionID, delivery, letter) =>
+          recording(attachReaskRecord(sessionID, delivery, letter)).pipe(Effect.flatMap((enriched) => baseCourier.notify(sessionID, delivery, enriched))),
       })
       const wrapped = Context.add(
         Context.add(base, QuestionStore, Report.wrapStore(store, reporter)),
@@ -265,7 +327,8 @@ export const make = (
         yield* baseCourier.notify(sessionID, delivery, letter).pipe(Effect.ignore)
       })
 
-      const emitDismiss = Effect.fn("Questions.emitDismiss")(function* (
+      const emitDismiss = (sessionID: string, ids: ReadonlyArray<string>, dismissed: boolean, via: string) => recording(dismissRecord(sessionID, ids, dismissed, via))
+      const dismissRecord = Effect.fn("Questions.emitDismiss")(function* (
         sessionID: string,
         ids: ReadonlyArray<string>,
         dismissed: boolean,
@@ -291,8 +354,39 @@ export const make = (
           Match.when(true, () => `${ids.join(", ")} dismissed (assumption stands)`),
           Match.orElse(() => `${ids.join(", ")} stays open (owed)`),
         )
-        yield* notifySilent(sessionID, label, `questions · ${label}`, [encodeLogJson(record)])
+        yield* notifySilent(sessionID, label, `questions · ${label}`, withSheet([encodeLogJson(record)], yield* storedSheetOf(store, sessionID)))
       })
+
+      /**
+       * The owner's answers to plugins' questions only (askFor rows): no letter goes, so no letter carries their record;
+       * one silent line does, with the sheet as stored (LV-2b). An answer that sent a letter is carried by it.
+       */
+      const emitPluginAnswers = (sessionID: string, answered: ReadonlyArray<string>, via: string) =>
+        recording(
+          Effect.gen(function* () {
+            if (answered.length === 0) return
+            const sheet = yield* storedSheetOf(store, sessionID)
+            const rows = storedRows(sheet)
+            const theirs = answered.flatMap((id) => Option.toArray(Option.filter(Option.fromUndefinedOr(rows.get(id)), (row) => row.from !== undefined && row.answered !== undefined)))
+            if (theirs.length === 0 || theirs.length < answered.length) return
+            const seq = yield* sequencer.next(sessionID)
+            const at = yield* nowIso
+            const token = `answer:${sessionID}:${theirs.map((row) => row.id).join(",")}:${seq}`
+            const record: typeof QuestionAnswerRecord.Type = {
+              v: 1,
+              t: "question.answer",
+              id: token,
+              callID: token,
+              seq,
+              sessionID,
+              answers: Object.fromEntries(theirs.map((row) => [row.id, row.answered?.answer ?? ""])),
+              via,
+              at,
+            }
+            const ids = theirs.map((row) => row.id).join(", ")
+            yield* notifySilent(sessionID, `${ids} answered`, `questions · ${ids} answered`, withSheet([encodeLogJson(record)], sheet))
+          }),
+        )
 
       yield* ctx.tool.transform((editor) => {
         editor.add({
@@ -308,7 +402,7 @@ export const make = (
               )
               const fresh = yield* calls.claim(callKey(context.sessionID, context.messageID, context.id, NAME))
               if (!fresh) return { content: [{ type: "text" as const, text: receipt(asked) }] }
-              const records = yield* buildAskWithdrawRecords(context.sessionID, context.id, asked, sequencer.next)
+              const records = yield* recording(Effect.flatMap(storedSheetOf(store, context.sessionID), (sheet) => buildAskWithdrawRecords(context.sessionID, context.id, asked, sequencer.next, sheet)))
               if (records.length === 0) return { content: [{ type: "text" as const, text: receipt(asked) }] }
               return { content: [{ type: "text" as const, text: receipt(asked) }], metadata: withRecords({}, records) }
             }),
@@ -325,6 +419,7 @@ export const make = (
               replyOf(event.data.answer, event.data.sessionID) ?? [],
               (reply) =>
                 questions.answer(reply.sessionID, reply.answers, reply.dismissed, Option.none(), "tray").pipe(
+                  Effect.tap((outcome) => Effect.when(emitPluginAnswers(reply.sessionID, outcome.answered, "tray"), Effect.succeed(outcome.dismissed.length === 0))),
                   Effect.tap((outcome) =>
                     Effect.when(
                       emitDismiss(reply.sessionID, outcome.dismissed, true, "tray"),
@@ -367,8 +462,11 @@ export const make = (
                     Effect.tap((result) =>
                       Effect.gen(function* () {
                         const token = yield* baseCourier.newDelivery
-                        const records = yield* buildAskWithdrawRecords(sessionID, token, result, sequencer.next)
-                        yield* notifySilent(sessionID, "questions updated", "questions · put", records)
+                        yield* recording(
+                          Effect.flatMap(storedSheetOf(store, sessionID), (sheet) => buildAskWithdrawRecords(sessionID, token, result, sequencer.next, sheet)).pipe(
+                            Effect.flatMap((records) => notifySilent(sessionID, "questions updated", "questions · put", records)),
+                          ),
+                        )
                       }),
                     ),
                     Effect.map((result): Put => ({ ok: true, opened: [...result.opened], closed: [...result.closed] })),
@@ -393,6 +491,7 @@ export const make = (
                 onFailure: (error) => Effect.succeed(malformed(error)),
                 onSuccess: ({ sessionID, answers, via }) =>
                   questions.answer(sessionID, answers, [], Option.none(), via).pipe(
+                    Effect.tap(({ answered }) => emitPluginAnswers(sessionID, answered, via ?? "owner")),
                     Effect.map(({ skipped }): Reply => (skipped.length === 0 ? done : { ok: true, message: `No longer open, so not sent: ${skipped.join(", ")}.` })),
                     // Another answer (the tray's, or the page's) closed it first: say so, so the caller can tell whose.
                     Effect.catch((failure) => Effect.succeed<Reply>({ ...refused(failure), ...closedOf(failure) })),
@@ -411,22 +510,31 @@ export const make = (
                     if (!existed) {
                       const after = yield* questions.asked(plugin)
                       const created = Arr.findFirst(after, (row) => row.sessionID === asked.sessionID && row.key === key)
-                      if (Option.isSome(created)) {
-                        const seq = yield* sequencer.next(asked.sessionID)
-                        const at = yield* nowIso
-                        const token = `askFor:${plugin}:${key}:${seq}`
-                        const record: typeof QuestionAskRecord.Type = {
-                          v: 1,
-                          t: "question.ask",
-                          id: token,
-                          callID: token,
-                          seq,
-                          sessionID: asked.sessionID,
-                          asked: [{ id: created.value.id, question: asked.question, assume: asked.assume, askedAt: at, asks: 1 }],
-                          at,
-                        }
-                        yield* notifySilent(asked.sessionID, `${created.value.id} asked (${plugin})`, `questions · ${created.value.id}`, [encodeLogJson(record)])
-                      }
+                      // The record says the row as the store keeps it (question trimmed, assumption on one line, its
+                      // askedAt), never the call's input.
+                      yield* Effect.forEach(Option.toArray(created), (made) =>
+                        recording(
+                          Effect.gen(function* () {
+                            const sheet = yield* storedSheetOf(store, asked.sessionID)
+                            const row = Option.fromUndefinedOr(storedRows(sheet).get(made.id))
+                            if (Option.isNone(row)) return
+                            const seq = yield* sequencer.next(asked.sessionID)
+                            const at = yield* nowIso
+                            const token = `askFor:${plugin}:${key}:${seq}`
+                            const record: typeof QuestionAskRecord.Type = {
+                              v: 1,
+                              t: "question.ask",
+                              id: token,
+                              callID: token,
+                              seq,
+                              sessionID: asked.sessionID,
+                              asked: [askedItemOf(row.value)],
+                              at,
+                            }
+                            yield* notifySilent(asked.sessionID, `${made.id} asked (${plugin})`, `questions · ${made.id}`, withSheet([encodeLogJson(record)], sheet))
+                          }),
+                        ),
+                      )
                     }
                     return done
                   }).pipe(Effect.catch((failure) => Effect.succeed(refused(failure)))),
@@ -454,7 +562,7 @@ export const make = (
                     const existing = (yield* questions.asked(from.plugin)).filter((row) => row.key === from.key)
                     yield* questions.withdrawFor(from)
                     const bySession = Arr.groupBy(existing, (row) => row.sessionID)
-                    for (const [sid, rows] of Object.entries(bySession)) {
+                    for (const [sid, rows] of Object.entries(bySession)) yield* recording(Effect.gen(function* () {
                       const ids = rows.map((row) => row.id)
                       const seq = yield* sequencer.next(sid)
                       const at = yield* nowIso
@@ -469,8 +577,8 @@ export const make = (
                         ids,
                         at,
                       }
-                      yield* notifySilent(sid, `${ids.join(", ")} withdrawn`, `questions · withdrawn`, [encodeLogJson(record)])
-                    }
+                      yield* notifySilent(sid, `${ids.join(", ")} withdrawn`, `questions · withdrawn`, withSheet([encodeLogJson(record)], yield* storedSheetOf(store, sid)))
+                    }))
                     return done
                   }),
               }),
