@@ -81,7 +81,7 @@ const cacheRows = (run: Run) => bytesOf(heldWith(run.world, CACHE_PART).map((row
 
 // ── LV-3 T6: the raw read at the memory plugin ──
 
-seeded("RAW.sessionReadRaw reads another session across its /compact, every call's and message's metadata whole", ({ seed, expect }) =>
+seeded("T6: RAW.sessionReadRaw reads another session across its /compact, every call's and message's metadata whole", ({ seed, expect }) =>
   Effect.gen(function* () {
     const run = yield* open(seed)
     yield* activity(run, Effect.void)
@@ -98,7 +98,7 @@ seeded("RAW.sessionReadRaw reads another session across its /compact, every call
   }).pipe(Effect.scoped),
 )
 
-seeded("the scan through RAW leaves the cache foldStores gives of the records the tools wrote, after a /compact and from no session's own turn", ({ seed, expect }) =>
+seeded("T6: the scan through RAW leaves the cache foldStores gives of the records the tools wrote, after a /compact and from no session's own turn", ({ seed, expect }) =>
   Effect.gen(function* () {
     const run = yield* open(seed)
     yield* activity(run, Effect.void)
@@ -108,7 +108,7 @@ seeded("the scan through RAW leaves the cache foldStores gives of the records th
   }).pipe(Effect.scoped),
 )
 
-seeded("on a fork without the read patch the scan through RAW answers cannot rebuild and the cache stays as it was", ({ seed, expect }) =>
+seeded("T6: on a fork without the read patch the scan through RAW answers cannot rebuild and the cache stays as it was", ({ seed, expect }) =>
   Effect.gen(function* () {
     const run = yield* open(seed)
     yield* activity(run, Effect.void)
@@ -125,7 +125,7 @@ seeded("on a fork without the read patch the scan through RAW answers cannot reb
 
 // ── LV-3 T7: nothing of the cache or the scan reaches the model ──
 
-seeded("every model request of a run with a scan after each turn is the request of the same run without scans, and the raw read is no tool", ({ seed, expect }) =>
+seeded("T7: every model request of a run with a scan after each turn is the request of the same run without scans, and the raw read is no tool", ({ seed, expect }) =>
   Effect.gen(function* () {
     const scanned = yield* open(seed)
     const scans: Array<boolean> = []
