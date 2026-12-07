@@ -5,7 +5,7 @@
 import { Array as Arr, Duration, Effect, Layer, Option, Order, Ref } from "effect"
 import type { PoolWidth } from "../admission.ts"
 import type { Week } from "../logins.ts"
-import { AgyCli, type SharedReading, UsageShare, Agents, Cells, EvenPace, Groups, LoginHomes, NeedsSignIn, PoolQuota, Sessions, SignInEnd, type TurnEnd, UsageLog, UsageRead } from "../service.ts"
+import { AgyCli, type SharedReading, UsageShare, Agents, Cells, EvenPace, Groups, LoginHomes, ModelsRead, NeedsSignIn, PoolQuota, Sessions, SignInEnd, type TurnEnd, UsageLog, UsageRead } from "../service.ts"
 import type { Quota, Turn } from "../usage.ts"
 import { Said } from "../acp.ts"
 import { agyLaw, lawLayer } from "../opencode/law.ts"
@@ -30,6 +30,8 @@ export interface Seen {
   readonly reads: Ref.Ref<ReadonlyArray<string>>
   /** The labels whose homes have no sign-in for an agent to start in. */
   readonly signedOut: Ref.Ref<ReadonlyArray<string>>
+  /** What `agy models` answers: none for the double's own list (OFFERED), else a set state (not installed, signed out). */
+  readonly models: Ref.Ref<Option.Option<ModelsRead>>
   /** The home each agent opened in, in order. */
   readonly homes: Ref.Ref<ReadonlyArray<string>>
   /** The folder every session the host made sits in (an external agent's child runs there). */
@@ -60,6 +62,7 @@ export const makeSeen = Effect.gen(function* () {
     usage: yield* Ref.make<ReadonlyMap<string, UsageRead>>(new Map()),
     reads: yield* Ref.make<ReadonlyArray<string>>([]),
     signedOut: yield* Ref.make<ReadonlyArray<string>>([]),
+    models: yield* Ref.make<Option.Option<ModelsRead>>(Option.none()),
     homes: yield* Ref.make<ReadonlyArray<string>>([]),
     lane: yield* Ref.make("/lane"),
   signedInAt: yield* Ref.make<ReadonlyMap<string, number>>(new Map()),
@@ -180,7 +183,7 @@ export const around = (seen: Seen) => {
   const cli = Layer.succeed(
     AgyCli,
     AgyCli.of({
-      models: () => Effect.succeed(OFFERED),
+      models: () => Effect.map(Ref.get(seen.models), (read) => Option.getOrElse(read, () => ModelsRead.cases.Listed.make({ models: OFFERED }))),
       signedInAt: (home) => Effect.map(Ref.get(seen.signedInAt), (all) => Option.fromUndefinedOr(all.get(home.slice(HOMES.length)))),
       usage: (home) =>
         Effect.gen(function* () {

@@ -46,6 +46,9 @@ const decodeLoad = Schema.decodeUnknownOption(Load)
 
 /** The models the fake offers. */
 const FAKE_MODELS: ReadonlyArray<string> = ["gemini-fake", "gemini-4-neon-high", "gemini-4-hydrogen-high"]
+/** The list it offers here, read once from FAKE_AGY_MODELS (comma-separated, a generated list) when set, else FAKE_MODELS. */
+const offeredAt = (set: Option.Option<string>): ReadonlyArray<string> =>
+  Option.getOrElse(Option.map(set, (list) => list.split(",").map((model) => model.trim()).filter((model) => model !== "")), () => FAKE_MODELS)
 /** The start of the words that follow a restart (the plugin's CUT_OFF): what precedes them is the prompt again. */
 const CUT_OFF_START = "Your previous attempt at this turn was cut off"
 
@@ -99,7 +102,7 @@ const SUBAGENT_PREAMBLE = "You are a subagent spawned by another session.\n"
 /** A prompt's code: its text, less the host's subagent preamble. */
 const codeOf = (text: string) => Option.getOrElse(Option.map(Option.liftPredicate(text, (said) => said.startsWith(SUBAGENT_PREAMBLE)), (said) => said.slice(SUBAGENT_PREAMBLE.length)), () => text)
 
-const acp = Effect.gen(function* () {
+const acp = (offered: ReadonlyArray<string>) => Effect.gen(function* () {
   const stdio = yield* Stdio.Stdio
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
@@ -189,11 +192,11 @@ const acp = Effect.gen(function* () {
         if (message.method === "initialize") return client.send({ id, result: { protocolVersion: 1, agentCapabilities: {} } })
         if (message.method === "session/new")
           return Match.value(signed).pipe(
-            Match.when(true, () => client.send({ id, result: { sessionId: conversation, models: { currentModelId: "gemini-fake", availableModels: FAKE_MODELS.map((modelId) => ({ modelId, name: modelId })) }, _meta: { antigravity: { tier: { name: "Free" } } } } })),
+            Match.when(true, () => client.send({ id, result: { sessionId: conversation, models: { currentModelId: "gemini-fake", availableModels: offered.map((modelId) => ({ modelId, name: modelId })) }, _meta: { antigravity: { tier: { name: "Free" } } } } })),
             Match.orElse(() => client.send({ id, error: { code: -32000, message: "Authentication required" } })),
           )
         if (message.method === "session/set_model")
-          return Option.match(Option.filter(decodeSetModel(message.params), (said) => FAKE_MODELS.includes(said.modelId)), {
+          return Option.match(Option.filter(decodeSetModel(message.params), (said) => offered.includes(said.modelId)), {
             onNone: () => client.send({ id, error: { code: -32602, message: "unknown model" } }),
             onSome: (said) => Effect.andThen(log({ setModel: said.modelId }), client.send({ id, result: {} })),
           })
@@ -205,7 +208,7 @@ const acp = Effect.gen(function* () {
                 yield* log({ load: said.sessionId })
                 const known = yield* fs.exists(kept(said.sessionId)).pipe(Effect.orElseSucceed(() => false))
                 if (!signed || !known) return yield* client.send({ id, error: { code: -32002, message: `no conversation ${said.sessionId}` } })
-                return yield* client.send({ id, result: { models: { currentModelId: "gemini-fake", availableModels: FAKE_MODELS.map((modelId) => ({ modelId, name: modelId })) } } })
+                return yield* client.send({ id, result: { models: { currentModelId: "gemini-fake", availableModels: offered.map((modelId) => ({ modelId, name: modelId })) } } })
               }),
           })
         if (message.method === "session/prompt")
@@ -308,6 +311,8 @@ const main = Effect.gen(function* () {
     process.exitCode = 1
     return
   }
+  // The list this agy offers, read once here and used by every handler: a worker's session/new, a load, a set_model.
+  const offeredModels = offeredAt(yield* Config.option(Config.String("FAKE_AGY_MODELS")).pipe(Effect.orDie))
   const fileTokens = yield* Config.option(Config.String("AGY_CLI_FORCE_FILE_TOKEN_STORAGE")).pipe(Effect.orDie)
   yield* logLine({ argv: args, pid: process.pid, tokens: Match.value(Option.contains(fileTokens, "1")).pipe(Match.when(true, () => "file" as const), Match.orElse(() => "keychain" as const)) })
   // `agy usage --json`, the subcommand the plugin reads a login's usage with (agy 1.5.22).
@@ -326,9 +331,9 @@ const main = Effect.gen(function* () {
       process.exitCode = 1
       return
     }
-    return yield* Console.log(["Fetching available models...", ...FAKE_MODELS.map((model) => `  ${model}`)].join("\n"))
+    return yield* Console.log(["Fetching available models...", ...offeredModels.map((model) => `  ${model}`)].join("\n"))
   }
-  return yield* acp
+  return yield* acp(offeredModels)
 })
 
 BunRuntime.runMain(Effect.scoped(main).pipe(Effect.provide(BunServices.layer)))

@@ -5,7 +5,7 @@ import { Context, Effect, FileSystem, Layer, Option, Path, Ref } from "effect"
 import { platformTest } from "../../../sim-tui/effect-test.ts"
 import { hangGuard } from "../../../tests/hang-guard.ts"
 import { readFakeAgyLog } from "../../../scenarios/fake-agy-log.ts"
-import { AgyCli, SignInEnd } from "../service.ts"
+import { AgyCli, ModelsRead, SignInEnd } from "../service.ts"
 import * as ProcessCli from "./cli.ts"
 
 describe("agy's command line in a login's home", () => {
@@ -21,12 +21,12 @@ describe("agy's command line in a login's home", () => {
       const cli = Context.get(yield* Layer.build(ProcessCli.layer(["env", `FAKE_AGY_LOG=${log}`, "bun", fake])), AgyCli)
 
       expect((yield* cli.usage(home))._tag).toBe("SignedOut")
-      expect(yield* cli.models(home)).toEqual([])
+      expect(yield* cli.models(home)).toEqual(ModelsRead.cases.SignedOut.make({}))
       expect(Option.isNone(yield* cli.signedInAt(home))).toBe(true)
       expect(yield* cli.signIn(home, () => Effect.succeed(Option.some("good-code")))).toEqual(SignInEnd.cases.SignedIn.make({}))
       // The sign-in leaves its mark, which a server holding a worker for the login looks at (no agy runs for it).
       expect(Option.isSome(yield* cli.signedInAt(home))).toBe(true)
-      expect(yield* cli.models(home)).toEqual(["gemini-fake", "gemini-4-neon-high", "gemini-4-hydrogen-high"])
+      expect(yield* cli.models(home)).toEqual(ModelsRead.cases.Listed.make({ models: ["gemini-fake", "gemini-4-neon-high", "gemini-4-hydrogen-high"] }))
       expect(yield* cli.signOut(home)).toBe(true)
       const starts = readFakeAgyLog(yield* fs.readFileString(log))
       expect(starts.length).toBeGreaterThanOrEqual(5)
