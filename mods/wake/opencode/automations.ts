@@ -12,8 +12,8 @@
 //   arguments name a wake and whose program calls a wake tool. A session that is gone fails its list (NotFound).
 // - the scheduler is OpenCode's own: the rows run while a server runs, so `attach` has nothing to do.
 import type { Plugin } from "@opencode/plugin/effect"
-import { SessionID } from "@opencode/schema/session-id"
-import { Automation } from "@opencode/schema/automation"
+import type { Automation } from "@opencode/schema/automation"
+import type { SessionID as HostSessionID } from "@opencode/schema/session-id"
 import { Cause, DateTime, Effect, Layer, Option, Predicate, Schema } from "effect"
 import { Automations, type Row, RowRefused, type RowSpec } from "../service.ts"
 import { ROW_TOOLS, RowInput } from "../tools.ts"
@@ -25,6 +25,13 @@ export type View = Plugin.Context["experimental"]["automation"]
 export const programOf = (run: RowSpec["run"]) => `console.log(await tools.${ROW_TOOLS[run]}(args))`
 
 const decodeArgs = Schema.decodeUnknownOption(RowInput)
+
+// A plugin gets `@opencode/schema` for its types only (the server host serves no copy of it), so the ids are branded
+// here as the host brands them (packages/schema/src/session-id.ts, automation.ts).
+const SessionIDBrand = Schema.String.check(Schema.isStartingWith("ses")).pipe(Schema.brand("SessionID"))
+const AutomationIDBrand = Schema.String.check(Schema.isStartingWith("aut_")).pipe(Schema.brand("Automation.ID"))
+const sessionIDOf = (id: string): HostSessionID => SessionIDBrand.make(id)
+const automationIDOf = (id: string): Automation.ID => AutomationIDBrand.make(id)
 
 /** A row of ours, as the store lists it; none for anything else in the list. */
 export const rowOf = (info: Automation.Info): Option.Option<Row> => {
@@ -63,7 +70,7 @@ export const layer = (view: View) =>
       create: (spec) =>
         Effect.suspend(() =>
           view.create({
-            sessionID: SessionID.make(spec.sessionID),
+            sessionID: sessionIDOf(spec.sessionID),
             name: spec.name,
             trigger: triggerOf(spec.trigger),
             action: { type: "code", code: programOf(spec.run), args: { wake: spec.wake, run: spec.run } },
@@ -73,12 +80,12 @@ export const layer = (view: View) =>
           Effect.catchCause((cause) => Effect.fail(new RowRefused({ message: said(cause) }))),
         ),
       list: (sessionID) =>
-        Effect.suspend(() => view.list(Option.match(sessionID, { onNone: () => ({}), onSome: (id) => ({ sessionID: SessionID.make(id) }) }))).pipe(
+        Effect.suspend(() => view.list(Option.match(sessionID, { onNone: () => ({}), onSome: (id) => ({ sessionID: sessionIDOf(id) }) }))).pipe(
           Effect.map((infos) => infos.flatMap((info) => Option.toArray(rowOf(info)))),
           Effect.catchCause((cause) => Effect.fail(new RowRefused({ message: said(cause) }))),
         ),
       // A row already gone is no failure.
-      remove: (id) => Effect.suspend(() => view.delete({ automationID: Automation.ID.make(id) })).pipe(Effect.ignoreCause),
+      remove: (id) => Effect.suspend(() => view.delete({ automationID: automationIDOf(id) })).pipe(Effect.ignoreCause),
       attach: () => Effect.void,
     }),
   )
