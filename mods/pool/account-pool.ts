@@ -33,7 +33,7 @@ import {
   WINDOW_MS,
 } from "./accounts.ts"
 import { carryOver, FIRST_USAGE_RETRY_MS, QuotaReading, RefusalScope, TRACKED_WINDOWS, UsageReadFailure, windowReading } from "./quota.ts"
-import { signInReason, tryAgainAt } from "./usage-text.ts"
+import { SIGN_IN_REASON, tryAgainAt } from "./usage-text.ts"
 import { Hold } from "./status.ts"
 import { clampHoldEnd, holdRecheckAt, pendingRecoveryAt, RecoveryAttempt, recoveryDelay } from "./hold.ts"
 
@@ -168,6 +168,8 @@ export class AccountsHeld extends Schema.TaggedError<AccountsHeld>()("AccountsHe
   signIn: Schema.Array(Schema.String),
   /** The model every account refused, when some account is held for it alone: the others serve its other models. */
   model: Schema.optionalKey(Schema.String),
+  /** The line that says how the owner renews the sign-in (`renewLine`), when the pool knows its provider and host. */
+  renew: Schema.optionalKey(Schema.String),
 }) {}
 
 /**
@@ -175,8 +177,12 @@ export class AccountsHeld extends Schema.TaggedError<AccountsHeld>()("AccountsHe
  * needs a new sign-in, which ones; or, when the provider refused only the request's model somewhere, that model.
  */
 export const heldMessage = (error: AccountsHeld): string => {
+  // A sign-in letter says how to renew it, never which login: no id or label is in a letter.
   if (error.signIn.length > 0)
-    return `dotfiles-opencode.pool: ${signInReason(error.signIn)}; ${tryAgainAt(error.retryAt)} if a login is signed in.`
+    return Option.match(Option.fromUndefinedOr(error.renew), {
+      onNone: () => `dotfiles-opencode.pool: ${SIGN_IN_REASON}; ${tryAgainAt(error.retryAt)} if a login is signed in.`,
+      onSome: (renew) => `dotfiles-opencode.pool: the request is held: ${renew}; ${tryAgainAt(error.retryAt)} if a login is signed in.`,
+    })
   return Option.match(Option.fromUndefinedOr(error.model), {
     onNone: () => `dotfiles-opencode.pool: all pool accounts are held; ${tryAgainAt(error.retryAt)}`,
     onSome: (model) =>

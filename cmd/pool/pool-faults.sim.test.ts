@@ -306,8 +306,9 @@ const POOL_REFUSAL = /^dotfiles-opencode\.pool: (?:all pool accounts are held|ev
  * A login whose refresh the token endpoint refused: the store's words, from the auth plugin's request hook; or the
  * pool's own refusal once every account is held for a new sign-in, naming them.
  */
+// The pool's own letter never names a login (its id or label): it says every account needs a new sign-in.
 const SIGN_IN =
-  /^(?:The store account "(?:alpha|beta)" could not refresh \(400\)\. Sign in to it again\.|dotfiles-opencode\.pool: every pool account needs a new sign-in \(store:alpha, store:beta\)\. Sign in to them again; it may go again at [A-Z][a-z]{2} \d{1,2}, \d{4}, \d{1,2}:\d{2}:\d{2} [AP]M (?:EST|EDT) if a login is signed in\.)$/
+  /^(?:The store account "(?:alpha|beta)" could not refresh \(400\)\. Sign in to it again\.|dotfiles-opencode\.pool: every pool account needs a new sign-in\. Sign in to them again; it may go again at [A-Z][a-z]{2} \d{1,2}, \d{4}, \d{1,2}:\d{2}:\d{2} [AP]M (?:EST|EDT) if a login is signed in\.)$/
 
 /** When the pool says to recheck, in epoch milliseconds. */
 const opensAt = (message: string) => Option.fromUndefinedOr(POOL_REFUSAL.exec(message)?.[1]).pipe(Option.map((text) => Date.parse(text)), Option.filter(Number.isFinite))

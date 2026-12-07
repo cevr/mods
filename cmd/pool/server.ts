@@ -456,6 +456,17 @@ const credentialOf = (ctx: Plugin.Context, pool: PoolId) => (credentialID: strin
     })),
   )
 
+/** Where a directly signed request carries its login: an HTTP request's headers, or a socket's handshake. */
+interface Carrier {
+  readonly header: (name: string) => Option.Option<string>
+  readonly drop: (name: string) => void
+  /** Signs it with the login (and remembers which it goes out on); false when the signer cannot sign that credential. */
+  readonly sign: (signer: { readonly sign: (request: Request, credential: Credential) => boolean }, credential: Credential, credentialID: string) => boolean
+}
+
+/** A handshake's headers are signed as a request's (`Carrier`): the signer reads only its headers, never this address. */
+const SOCKET_SIGNING_URL = "https://socket-handshake.invalid/"
+
 /** The usage sources of the paced pools, by pool: each its provider's meter (`meterOf`). */
 const usageSources = (ctx: Plugin.Context, options: Options, host: StoreHost) =>
   Effect.gen(function* () {
@@ -1392,19 +1403,20 @@ export const make = <R = never,>(
         if (waitsInHook(event.kind)) return untilAdmitted(event, askGate(event, "send"))
         return gateActive(event, "send", (hold) => refuseSend(event, hold))
       }
-      // For a directly signed provider (no separate auth plugin), confirm or place the credential at the send hook,
-      // sign the HTTP request headers in place, and record the sent placement without leaking internal headers.
-      const directSignSend = (event: SendEvent & { readonly sessionID: SessionID; readonly agent: string; readonly request: Request; refuse?: { readonly reason: string; readonly until?: number } }) =>
+      // For a directly signed provider (no separate auth plugin), confirm or place the credential where its request carries
+      // its login (`Carrier`: an HTTP request's headers, or a socket's handshake), sign it in place, and record the sent
+      // placement without leaking internal headers. The hold of a placement that cannot go now is the answer.
+      const directPlace = (event: SendEvent & { readonly sessionID: SessionID; readonly agent: string }, carrier: Carrier) =>
         Effect.gen(function* () {
-          const proposed = Option.fromNullishOr(event.request.headers.get(CREDENTIAL_HEADER))
-          event.request.headers.delete(CREDENTIAL_HEADER)
-          event.request.headers.delete(HANDOFF_HEADER)
+          const proposed = carrier.header(CREDENTIAL_HEADER)
+          carrier.drop(CREDENTIAL_HEADER)
+          carrier.drop(HANDOFF_HEADER)
           const found = Option.flatMap(Option.fromUndefinedOr(options.paced[event.model.providerID]), (id) =>
             Option.map(signerOf(id), (signer) => ({ poolID: id, signer })),
           )
-          if (Option.isNone(found)) return
+          if (Option.isNone(found)) return Option.none<SendHold>()
           const { poolID, signer } = found.value
-          if (Option.isNone(proposed) && !(yield* hasDirectLogin(poolID))) return
+          if (Option.isNone(proposed) && !(yield* hasDirectLogin(poolID))) return Option.none<SendHold>()
 
           const inputBase = { providerID: event.model.providerID, sessionID: event.sessionID, kind: event.kind, model: event.model.id }
           const scope: SendScope = { ...inputBase, ...Option.match(stepIDOf(event), { onNone: () => ({}), onSome: (stepID) => ({ stepID }) }) }
@@ -1422,13 +1434,12 @@ export const make = <R = never,>(
               const ok = yield* withPool((pool) => pool.confirmed(inputBase, candidate, admitted)).pipe(
                 Effect.catchTag("RequestHeld", () => Effect.succeed(false)),
               )
-              if (ok && signer.sign(event.request, cred.value)) {
-                rememberSentPlacement(event.request, { credentialID: candidate })
-                return
+              if (ok && carrier.sign(signer, cred.value, candidate)) {
+                return Option.none<SendHold>()
               }
             } else {
               yield* withPool((pool) => pool.refreshLogins(poolID))
-              if (!(yield* hasDirectLogin(poolID))) return
+              if (!(yield* hasDirectLogin(poolID))) return Option.none<SendHold>()
             }
           }
 
@@ -1457,7 +1468,7 @@ export const make = <R = never,>(
                             onSome: (cred) =>
                               sendRecords.withPermits(1)(admitted).pipe(
                                 Effect.andThen(Effect.sync(() => {
-                                  if (signer.sign(event.request, cred)) rememberSentPlacement(event.request, { credentialID })
+                                  carrier.sign(signer, cred, credentialID)
                                 })),
                                 Effect.as(Option.none<SendHold>()),
                               ),
@@ -1495,11 +1506,45 @@ export const make = <R = never,>(
 
           if (waitsInHook(event.kind)) {
             yield* untilAdmitted(event, placeOnce())
-            return
+            return Option.none<SendHold>()
           }
-          const held = yield* placeOnce()
-          if (Option.isSome(held)) yield* refuseSend(event, held.value)
+          return yield* placeOnce()
         })
+
+      const requestCarrier = (request: Request): Carrier => ({
+        header: (name) => Option.fromNullishOr(request.headers.get(name)),
+        drop: (name) => request.headers.delete(name),
+        sign: (signer, credential, credentialID) => {
+          if (!signer.sign(request, credential)) return false
+          rememberSentPlacement(request, { credentialID })
+          return true
+        },
+      })
+      const directSignSend = (event: SendEvent & { readonly sessionID: SessionID; readonly agent: string; readonly request: Request; refuse?: { readonly reason: string; readonly until?: number } }) =>
+        directPlace(event, requestCarrier(event.request)).pipe(
+          Effect.flatMap(Option.match({ onNone: () => Effect.void, onSome: (held) => refuseSend(event, held) })),
+        )
+
+      // A socket's auth is bound at its handshake, which the host runs for each exchange before it picks the
+      // connection (headers that change open another): a directly signed provider's exchange is placed there, as its
+      // HTTP request is, and its send goes on that placement (`socketTurns`: none, placed; a hold, held at the send).
+      const socketTurns = new Map<string, Option.Option<SendHold>>()
+      const handshakeCarrier = (event: { readonly sessionID: string; readonly url: string; headers: Record<string, string> }): Carrier => ({
+        header: (name) => Option.map(Arr.findFirst(Object.entries(event.headers), ([key]) => key.toLowerCase() === name), ([, value]) => value),
+        drop: (name) => {
+          for (const key of Object.keys(event.headers)) if (key.toLowerCase() === name) Reflect.deleteProperty(event.headers, key)
+        },
+        sign: (signer, credential) => {
+          const signed = new Request(SOCKET_SIGNING_URL, { headers: event.headers })
+          if (!signer.sign(signed, credential)) return false
+          event.headers = Object.fromEntries(signed.headers.entries())
+          return true
+        },
+      })
+      yield* ctx.session.hook("experimental.ws.handshake", (event) => Effect.suspend(() => {
+        if (!directSigned(event.model.providerID)) return Effect.void
+        return directPlace(event, handshakeCarrier(event)).pipe(Effect.map((turn) => void socketTurns.set(event.sessionID, turn)))
+      }))
 
       yield* ctx.session.hook("http.request", (event) => {
         if (signed(event.model.providerID)) return Effect.void
@@ -1508,7 +1553,14 @@ export const make = <R = never,>(
       })
       yield* ctx.session.hook("experimental.ws.send", (event) => Effect.suspend(() => {
         if (!event.frame.startsWith('{"type":"response.create"') && !Option.exists(frameType(event.frame), ({ type }) => type === "response.create")) return Effect.void
-        return gateSend(event)
+        // The exchange's own handshake placed it (consumed here: the next exchange has its own); with none seen, the
+        // socket is on the host's login and its gate answers, as for a provider the pool does not sign.
+        const turn = Option.filter(Option.fromUndefinedOr(socketTurns.get(event.sessionID)), () => directSigned(event.model.providerID))
+        socketTurns.delete(event.sessionID)
+        return Option.match(turn, {
+          onNone: () => gateSend(event),
+          onSome: Option.match({ onNone: () => Effect.void, onSome: (held) => refuseSend(event, held) }),
+        })
       }))
 
       // What a paced provider's response showed of the account's quota belongs
