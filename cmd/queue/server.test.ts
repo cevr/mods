@@ -274,7 +274,7 @@ describe("what an item waits on", () => {
         yield* plugin.call({ upsert: [{ id: "go", text: "Units 2-7", state: "needs-you", ask: "q1" }] })
         questions.set("ses_root:q1", "answered")
         expect(yield* plugin.fail({ upsert: [{ id: "go", text: "Units 2 to 7" }] })).toContain('item "go" waits on ask q1, which the owner has answered')
-        expect(yield* plugin.call({ upsert: [{ id: "go", state: "done" }] })).toBe("Queue (1):\n✓ go [done]: Units 2-7 · ask q1")
+        expect(yield* plugin.call({ upsert: [{ id: "go", state: "done" }] })).toBe("Queue (1):\n✓ go [done]: Units 2-7")
       }),
     ))
 

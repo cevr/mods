@@ -30,15 +30,13 @@
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { Effect, Layer, Option, Record as Rec, Schema, Semaphore } from "effect"
-import type { Item, State } from "../item.ts"
-import { EMPTY, Snapshot } from "../queue.ts"
+import type { Item } from "../item.ts"
+import { ASK_STATES, EMPTY, normalOf, Snapshot } from "../queue.ts"
 import { QueueStore, QueueUnreadable, QueueUnwritable } from "../service.ts"
 
 const Asks = Schema.Record(Schema.String, Schema.String)
 type Asks = typeof Asks.Type
 
-/** The states that can carry an `ask` (matching `mods/queue/item.ts` and `cmd/queue/server.ts`). */
-const ASK_STATES: ReadonlySet<State> = new Set(["needs-you", "waiting"])
 
 const decode = Schema.decodeUnknownEffect(Schema.fromJsonString(Snapshot))
 const encode = Schema.encodeEffect(Schema.fromJsonString(Snapshot))
@@ -69,15 +67,6 @@ const asksEntriesOf = (items: ReadonlyArray<Item>): ReadonlyArray<readonly [stri
     return Option.toArray(Option.map(Option.fromUndefinedOr(item.ask), (ask): readonly [string, string] => [item.id, ask]))
   })
 
-/** `snapshot` as written and read back: an item keeps its `ask` only in a state that can carry one (as `mergeAsks` reads it). */
-const storedOf = (snapshot: Snapshot): Snapshot => ({
-  ...snapshot,
-  items: snapshot.items.map((item) => {
-    const base = withoutAsk(item)
-    if (!ASK_STATES.has(item.state)) return base
-    return Option.match(Option.fromUndefinedOr(item.ask), { onNone: () => base, onSome: (ask) => ({ ...base, ask }) })
-  }),
-})
 
 /** Apply the one reading rule: sidecar wins for ask-carrying states, and dead entries are noted for pruning. */
 const mergeAsks = (snapshot: Snapshot, asks: Asks) => {
@@ -198,7 +187,7 @@ export const layer = (dir: string) => {
               // Write the side file before the primary so a newly written needs-you item never appears ask-less.
               yield* writeFileEffect(dir, asksFile, asksText, file)
               yield* writeFileEffect(dir, file, primaryText, file)
-              return storedOf(snapshot)
+              return normalOf(snapshot)
             }
             // When no item has an ask, write the primary first and remove any old side file afterwards.
             yield* writeFileEffect(dir, file, primaryText, file)
@@ -206,7 +195,7 @@ export const layer = (dir: string) => {
               try: () => rm(asksFile, { force: true }),
               catch: (cause) => new QueueUnwritable({ message: `${file}: ${messageOf(cause)}` }),
             })
-            return storedOf(snapshot)
+            return normalOf(snapshot)
           }),
         )
       }),

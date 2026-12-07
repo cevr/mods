@@ -34,7 +34,8 @@ export const layer = (memory: MemorySheets) =>
       }),
     replace: (sessionID, sheet) =>
       Effect.sync(() => {
-        const nextRev = Option.getOrElse(revOf(memory, sessionID), () => 0) + 1
+        // Past both the rev stored and the one the sheet was read at, so a rev read before a wipe never matches the rebuild.
+        const nextRev = Math.max(Option.getOrElse(revOf(memory, sessionID), () => 0), Option.getOrElse(Option.fromUndefinedOr(sheet.rev), () => 0)) + 1
         memory.broken.delete(sessionID)
         memory.sheets.set(sessionID, { ...sheet, rev: nextRev })
       }),
