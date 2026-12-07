@@ -6,9 +6,10 @@
 //
 // A pure function of its input: no clock, no counter, no read. What did not read stands UNREAD in its own section,
 // with why and the read to make, never as "none". The grammar is mods/log-view/checkpoint-grammar.ts.
-import { Array as Arr, Boolean as Bool, Option, Order, Result, Schema } from "effect"
+import { Array as Arr, Boolean as Bool, DateTime, Option, Order, Predicate, Result, Schema } from "effect"
 import { answerWords, BOUNDS, CHAIN, droppedLine, NONE, OPENING, quote, refOf, SECTIONS, storedHeading, UNREAD } from "./checkpoint-grammar.ts"
-import { foldLogRecords } from "./lv2-fold.ts"
+import { openOf } from "../questions/question.ts"
+import { foldLogRecords, orderedLogRecords } from "./lv2-fold.ts"
 import * as RecordMod from "./record.ts"
 import { foldStores } from "./stores-fold.ts"
 
@@ -38,6 +39,15 @@ export interface StoredSection {
   readonly rows: Result.Result<ReadonlyArray<StoredRow>, string>
 }
 
+/** The folded sections a log written before one record per write may not vouch for (vouchedOf). */
+export type Vouched = "questions" | "queue"
+
+/** A store's own rows for a section its log cannot vouch for, as the hook read them, or why they did not read. */
+export interface StoreAnswer {
+  readonly section: Vouched
+  readonly rows: Result.Result<ReadonlyArray<StoredRow>, string>
+}
+
 /** Everything a checkpoint is made from; the turns and the records are read apart, so one can fail while the other stands. */
 export interface LogCheckpointInput {
   readonly session: string
@@ -47,6 +57,11 @@ export interface LogCheckpointInput {
   readonly records: Result.Result<ReadonlyArray<TurnRecord>, string>
   /** The sections no fold exists for, in the order they are printed. */
   readonly stored: ReadonlyArray<StoredSection>
+  /**
+   * The stores' rows for the sections the log cannot vouch for (unvouchedOf), as the hook read them; a section with no
+   * answer here stands UNREAD. Never read for a section the log vouches for.
+   */
+  readonly fromStore?: ReadonlyArray<StoreAnswer>
 }
 
 /** The read that opens what the checkpoint replaced. */
@@ -68,6 +83,58 @@ interface Entry {
 
 const entriesOf = (records: ReadonlyArray<TurnRecord>): ReadonlyArray<Entry> =>
   records.flatMap((each, at) => Option.toArray(Option.map(decodeRecord(each.record), (record): Entry => ({ at, turn: each.turn, record }))))
+
+// ── What the log can vouch for ──
+//
+// The installed pair before this one (a60a3276) left one record per kernel cell and tool, however many writes the cell
+// made, so its last record of a store may say less than the store holds: its queue.set (id: the call id) a revision
+// behind, its question.ask ("<call>:ask") and question.withdraw ("<call>:withdraw", its call id too) without the
+// writes after them and without the sheet. This pair writes one record per write, the id carrying the revision
+// ("<call>:r<rev>"), the queue whole and every question record with the whole sheet as stored: each is a baseline, so
+// the first write of this pair to a store vouches for it again. Until then the section is the store's, labelled.
+
+/** A record the installed pair before this one wrote for a cell, which may stand for more writes than its own. */
+const cellRecord = (record: RecordMod.LogRecord): boolean => {
+  const same = (id: string) => Option.exists(Option.fromUndefinedOr(record.id), (own) => own === id)
+  if (record.t === "queue.set") return Option.exists(Option.fromUndefinedOr(record.callID), same)
+  if (record.t === "question.ask") return Option.exists(Option.fromUndefinedOr(record.callID), (call) => same(call + ":ask"))
+  if (record.t === "question.withdraw") return Option.exists(Option.fromUndefinedOr(record.callID), (call) => call.endsWith(":withdraw") && same(call))
+  return false
+}
+
+const isQuestion = (record: RecordMod.LogRecord): boolean =>
+  record.t === "question.ask" || record.t === "question.withdraw" || record.t === "question.answer" || record.t === "question.dismiss"
+
+const carriesSheet = (record: RecordMod.LogRecord): boolean => {
+  if (record.t === "question.ask" || record.t === "question.withdraw" || record.t === "question.answer" || record.t === "question.dismiss") return Predicate.isNotUndefined(record.sheet)
+  return false
+}
+
+/** How the log holds a section: none of its records from a cell of the pair before; healed by a baseline since; or not vouched for. */
+type Standing = "own" | "healed" | "unvouched"
+
+const standingOf = (ordered: ReadonlyArray<RecordMod.LogRecord>, mine: (record: RecordMod.LogRecord) => boolean, baseline: (record: RecordMod.LogRecord) => boolean): Standing => {
+  const records = ordered.filter(mine)
+  const last = records.findLastIndex(cellRecord)
+  if (last < 0) return "own"
+  return Bool.match(records.slice(last + 1).some(baseline), { onTrue: (): Standing => "healed", onFalse: (): Standing => "unvouched" })
+}
+
+const standingsOf = (raw: ReadonlyArray<Schema.Json>): Readonly<Record<Vouched, Standing>> => {
+  const ordered = orderedLogRecords(raw)
+  return {
+    queue: standingOf(ordered, (record) => record.t === "queue.set", (record) => record.t === "queue.set"),
+    questions: standingOf(ordered, isQuestion, carriesSheet),
+  }
+}
+
+const VOUCHED: ReadonlyArray<Vouched> = ["questions", "queue"]
+
+/** The sections of this log the stores must answer: those a cell of the pair before left a record of, with no baseline since. */
+export const unvouchedOf = (records: ReadonlyArray<TurnRecord>): ReadonlyArray<Vouched> => {
+  const standing = standingsOf(records.map((each) => each.record))
+  return VOUCHED.filter((section) => standing[section] === "unvouched")
+}
 
 /** A line of a folded section: its row, the turn it cites, its words, and where in the log the row was first named. */
 interface Line {
@@ -120,6 +187,25 @@ const describedIn = (record: RecordMod.LogRecord): Option.Option<string> => {
   return Option.fromUndefinedOr(record.description)
 }
 
+/** A question the log holds open: its id, words, assumption, and when it was asked when only a sheet says so. */
+interface Asked {
+  readonly id: string
+  readonly question: string
+  readonly assume: string
+  readonly asked: Option.Option<string>
+}
+
+const decodeSheetId = Schema.decodeUnknownOption(Schema.Struct({ id: Schema.String }))
+
+/** Whether a question record's stored sheet holds the row. */
+const sheetNames = (record: RecordMod.LogRecord, id: string): boolean => {
+  if (record.t === "question.ask" || record.t === "question.withdraw" || record.t === "question.answer" || record.t === "question.dismiss")
+    return Option.exists(Option.fromUndefinedOr(record.sheet), (sheet) => sheet.rows.some((row) => Option.exists(decodeSheetId(row), (named) => named.id === id)))
+  return false
+}
+
+const byPlace = Order.mapInput(Order.Number, (entry: Entry) => entry.at)
+
 /** The state sections: what the whole log holds open, each a line per row. */
 interface Open {
   readonly questions: ReadonlyArray<Line>
@@ -134,12 +220,25 @@ const openSections = (session: string, entries: ReadonlyArray<Entry>, raw: Reado
   const asks = (id: string) => entries.filter((entry) => entry.record.t === "question.ask" && entry.record.asked.some((asked) => asked.id === id))
   const sets = (id: string) => entries.filter((entry) => entry.record.t === "queue.set" && entry.record.items.some((item) => item.id === id))
   const starts = (child: string) => entries.filter((entry) => entry.record.t === "subagent.start" && entry.record.childID === child)
-  const questions = Option.getOrElse(Option.map(Option.fromUndefinedOr(projection.questions[session]), (sheet) => sheet.open), () => [])
+  // A log a cell of the pair before wrote questions in, healed since: the sheet the newest baseline stored, its rows
+  // open still; else every ask, withdrawal, answer and dismissal of the log, folded.
+  const sheetRows = (id: string) => entries.filter((entry) => sheetNames(entry.record, id))
+  const fromSheet = Option.getOrElse(Option.map(Option.fromUndefinedOr(stores.questions[session]), (sheet) => openOf(sheet.rows)), () => [])
+  const questions: ReadonlyArray<Asked> = Bool.match(standingsOf(raw).questions === "healed", {
+    onTrue: () => fromSheet.map((row): Asked => ({ id: row.id, question: row.question, assume: row.assume, asked: Option.some("asked " + DateTime.formatIso(DateTime.makeUnsafe(row.askedAt)) + "; ") })),
+    onFalse: () => Option.getOrElse(Option.map(Option.fromUndefinedOr(projection.questions[session]), (sheet) => sheet.open.map((row): Asked => ({ ...row, asked: Option.none() }))), () => []),
+  })
   const queue = Option.getOrElse(Option.map(Option.fromUndefinedOr(projection.queues[session]), (snapshot) => snapshot.items), () => [])
   const units = Object.values(stores.units).flat().filter((unit) => unit.status === "open" || unit.status === "accepted")
   const running = Object.values(projection.subagents).filter((child) => child.status === "running")
   return {
-    questions: questions.flatMap((row) => lineOf("question:" + row.id, asks(row.id), row.question + " (" + askedOf(asks(row.id), row.id) + "assumed meanwhile: " + row.assume + ")")),
+    questions: questions.flatMap((row) =>
+      lineOf(
+        "question:" + row.id,
+        Arr.sort([...asks(row.id), ...sheetRows(row.id).filter((entry) => !asks(row.id).includes(entry))], byPlace),
+        row.question + " (" + Option.getOrElse(Option.orElse(Option.liftPredicate(askedOf(asks(row.id), row.id), (said) => said.length > 0), () => row.asked), () => "") + "assumed meanwhile: " + row.assume + ")",
+      ),
+    ),
     queue: queue.filter((item) => item.state !== "done").flatMap((item) => lineOf("queue:" + item.id, sets(item.id), "[" + item.state + "] " + item.text + waiting(Option.fromUndefinedOr(item.ask)))),
     units: units.flatMap((unit) => lineOf("unit:" + unit.run + "/" + unit.id, entries.filter((entry) => unitNamed(entry.record, unit.run, unit.id)), unit.status + " " + unit.phase + " r" + unit.round)),
     running: running.flatMap((child) => {
@@ -252,6 +351,8 @@ interface Folded {
   readonly rows: "open" | "ended"
   readonly how: string
   readonly read: Result.Result<ReadonlyArray<Line>, string>
+  /** For a section its log cannot vouch for: the lines its store's rows stand as, under the store label, in its place. */
+  readonly instead: Option.Option<ReadonlyArray<string>>
 }
 
 const headOf = (words: string): string => {
@@ -261,7 +362,7 @@ const headOf = (words: string): string => {
 
 /** The lines of the folded sections, the rows cut to a head or left out as the bound asks. */
 const foldedLines = (session: string, sections: ReadonlyArray<Folded>, cut: ReadonlySet<Line>, gone: ReadonlySet<Line>): ReadonlyArray<string> =>
-  sections.flatMap((section) => [
+  sections.flatMap((section) => Option.getOrElse(section.instead, () => [
     section.heading,
     ...Result.match(section.read, {
       onFailure: (why) => [why],
@@ -273,7 +374,7 @@ const foldedLines = (session: string, sections: ReadonlyArray<Folded>, cut: Read
         return orNone([...counted, ...shown.map((line) => "- " + line.row + " [" + refOf(session, line.turn) + "] " + quote(words(line)))])
       },
     }),
-  ])
+  ]))
 
 /**
  * The folded sections' lines within what the bound leaves them: past it, the rows' words are cut to a head, the
@@ -334,13 +435,38 @@ const LISTS = {
 } as const
 
 /** The folded sections: what the log holds open, and what ended since the checkpoint before. */
-const foldedOf = (session: string, entries: Result.Result<ReadonlyArray<Entry>, string>, since: Result.Result<ReadonlyArray<Entry>, string>, raw: ReadonlyArray<Schema.Json>): ReadonlyArray<Folded> => {
+const foldedOf = (
+  session: string,
+  entries: Result.Result<ReadonlyArray<Entry>, string>,
+  since: Result.Result<ReadonlyArray<Entry>, string>,
+  raw: ReadonlyArray<Schema.Json>,
+  fromStore: ReadonlyArray<StoreAnswer>,
+): ReadonlyArray<Folded> => {
   const open = Result.map(entries, (all) => openSections(session, all, raw))
-  const section = (heading: string, how: string, read: Result.Result<ReadonlyArray<Line>, string>): Folded => ({ heading, rows: "open", how, read })
-  const ended = (heading: string, how: string, read: Result.Result<ReadonlyArray<Line>, string>): Folded => ({ heading, rows: "ended", how, read })
+  const standing = standingsOf(raw)
+  const section = (heading: string, how: string, read: Result.Result<ReadonlyArray<Line>, string>): Folded => ({ heading, rows: "open", how, read, instead: Option.none() })
+  const ended = (heading: string, how: string, read: Result.Result<ReadonlyArray<Line>, string>): Folded => ({ heading, rows: "ended", how, read, instead: Option.none() })
+  // A section its log cannot vouch for stands as its store answered, labelled so, never as the log's rows.
+  const vouched = (key: Vouched, heading: string, how: string, read: Result.Result<ReadonlyArray<Line>, string>): Folded =>
+    Bool.match(standing[key] === "unvouched", {
+      onFalse: () => section(heading, how, read),
+      onTrue: () => ({
+        ...section(heading, how, Result.succeed([])),
+        instead: Option.some(
+          storedLines({
+            name: heading.slice("## ".length),
+            how,
+            rows: Option.getOrElse(
+              Option.map(Arr.findLast(fromStore, (answer) => answer.section === key), (answer) => answer.rows),
+              () => Result.fail("its log was begun by the pair before this one, one record a cell, and its store was not read"),
+            ),
+          }),
+        ),
+      }),
+    })
   return [
-    section(SECTIONS.questions, LISTS.questions, Result.map(open, (each) => each.questions)),
-    section(SECTIONS.queue, LISTS.queue, Result.map(open, (each) => each.queue)),
+    vouched("questions", SECTIONS.questions, LISTS.questions, Result.map(open, (each) => each.questions)),
+    vouched("queue", SECTIONS.queue, LISTS.queue, Result.map(open, (each) => each.queue)),
     section(SECTIONS.units, LISTS.units, Result.map(open, (each) => each.units)),
     section(SECTIONS.running, LISTS.running, Result.map(open, (each) => each.running)),
     ended(SECTIONS.handed, LISTS.handed, Result.map(since, (each) => each.flatMap(handedIn))),
@@ -384,5 +510,5 @@ export const checkpointOfLog = (input: LogCheckpointInput): string => {
     })
   const tail = [SECTIONS.turns, ...hisLines(session, turns, since, recordsWhy), ...NEVER]
   const room = BOUNDS.log - [first, chain, ...tail].join("\n").length - 2
-  return [first, chain, ...boundedFolded(session, foldedOf(session, entries, since, raw), room), ...input.stored.flatMap(storedLines), ...tail].join("\n") + "\n"
+  return [first, chain, ...boundedFolded(session, foldedOf(session, entries, since, raw, Option.getOrElse(Option.fromUndefinedOr(input.fromStore), (): ReadonlyArray<StoreAnswer> => [])), room), ...input.stored.flatMap(storedLines), ...tail].join("\n") + "\n"
 }

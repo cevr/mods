@@ -55,10 +55,65 @@ describe("gatherStored", () => {
   )
 })
 
+/** The questions' and the queue's stores, for a test whose log vouches for both: a read of either fails the test. */
+const unread = { questions: Effect.die("the questions store was read"), queue: Effect.die("the queue store was read") }
+
+/** A queue.set the pair before this one wrote for a cell (its id the call id), and one of this pair's (the id carrying the revision). */
+const queueSetOf = (id: string, rev: number, state: string) => ({
+  turn: "m" + rev,
+  record: { v: 1, t: "queue.set", id, callID: "call_1", seq: rev, sessionID: "ses_r", rev, items: [{ id: "old-done", title: "Old built", state }], at: "2026-11-04T15:00:0" + rev + ".000Z" },
+})
+
 describe("logCheckpoint", () => {
+  it.effect("a log the pair before this one began, no record of this pair's since: the queue's store is read, in what is left of the one budget, and stands labelled; the questions' store, which the log vouches for, is not read", () =>
+    Effect.gen(function* () {
+      const reads = { queue: 0 }
+      const log = yield* Deferred.make<ReadonlyArray<{ readonly turn: string; readonly record: Schema.Json }>>()
+      const fiber = yield* Effect.forkChild(
+        logCheckpoint({
+          sessionID: "ses_r",
+          turns: Effect.succeed([{ id: "m1", type: "assistant", text: "" }]),
+          records: Deferred.await(log),
+          stored: [],
+          fromStore: {
+            questions: unread.questions,
+            queue: Effect.suspend(() => {
+              reads.queue += 1
+              return Effect.never
+            }),
+          },
+        }),
+      )
+      // The log answers with a second of the budget left, all of it the store's.
+      yield* TestClock.adjust(BUDGET_MS - 1_000)
+      yield* Deferred.succeed(log, [queueSetOf("call_1", 1, "running")])
+      yield* TestClock.adjust(999)
+      expect(Option.isSome(Option.fromUndefinedOr(fiber.pollUnsafe()))).toBe(false)
+      yield* TestClock.adjust(1)
+      const text = yield* Fiber.join(fiber)
+      expect(reads.queue).toBe(1)
+      expect(text.split("\n")).not.toContain(SECTIONS.queue)
+      expect(linesUnder(text, storedHeading(SECTIONS.queue.slice(3)))).toEqual([UNREAD + ": Queue: items not done did not read (no answer in 1 s), so this section does not say what is there; read it before acting: the queue"])
+    }),
+  )
+
+  it.effect("a record of this pair's after it vouches for the queue again: no store is read and the log's own section lists it", () =>
+    Effect.map(
+      logCheckpoint({
+        sessionID: "ses_r",
+        turns: Effect.succeed([{ id: "m1", type: "assistant", text: "" }, { id: "m2", type: "assistant", text: "" }]),
+        records: Effect.succeed([queueSetOf("call_1", 1, "running"), queueSetOf("call_1:r2", 2, "done")]),
+        stored: [],
+        fromStore: unread,
+      }),
+      (text) => expect(linesUnder(text, SECTIONS.queue)).toEqual([NONE]),
+    ),
+  )
+
+
   it.effect("nothing answers: done at exactly the budget; every folded section, his turns and each store UNREAD in its own section, never none", () =>
     Effect.gen(function* () {
-      const fiber = yield* Effect.forkChild(logCheckpoint({ sessionID: "ses_r", turns: Effect.never, records: Effect.never, stored: [source("Alarms", Effect.never)] }))
+      const fiber = yield* Effect.forkChild(logCheckpoint({ sessionID: "ses_r", turns: Effect.never, records: Effect.never, stored: [source("Alarms", Effect.never)], fromStore: unread }))
       yield* TestClock.adjust(BUDGET_MS - 1)
       expect(Option.isSome(Option.fromUndefinedOr(fiber.pollUnsafe()))).toBe(false)
       yield* TestClock.adjust(1)
@@ -76,6 +131,7 @@ describe("logCheckpoint", () => {
         turns: Effect.succeed([{ id: "m1", type: "user", text: "ship it" }, { id: "m2", type: "assistant", text: "" }]),
         records: Effect.succeed([]),
         stored: [source("Standing rules and rulings", Effect.succeed([{ id: "D1", words: "never on Friday" }]))],
+        fromStore: unread,
       }),
       (text) => {
         expect(text).toStartWith("Checkpoint of ses_r: ")

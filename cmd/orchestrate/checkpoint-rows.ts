@@ -8,9 +8,9 @@
 // answer in time stands UNREAD in its own section, naming why and the read to make, never as an empty section that
 // reads as "nothing open", and never a wait past the budget. Nothing here reads a clock into a row: a time on a row is
 // the row's own (when an alarm is due), never the time now.
-import { Boolean as Bool, Cause, DateTime, Duration, Effect, Option, Result, Schema } from "effect"
+import { Boolean as Bool, Cause, Clock, DateTime, Duration, Effect, Option, Result, Schema } from "effect"
 import { flow } from "effect/Function"
-import { checkpointOfLog, type SeenTurn, type StoredRow, type StoredSection, type TurnRecord } from "../../mods/log-view/checkpoint.ts"
+import { checkpointOfLog, type SeenTurn, type StoredRow, type StoredSection, type TurnRecord, unvouchedOf, type Vouched } from "../../mods/log-view/checkpoint.ts"
 import { OWNER_KINDS, type Snapshot } from "@dotfiles/opencode-orchestrate/record"
 import { numberAt, QueryAnswer, quoted, textAt } from "@dotfiles/opencode-orchestrate/ledger-store"
 
@@ -59,17 +59,68 @@ export interface LogReads {
   /** The session's log whole, each record with its turn. */
   readonly records: Effect.Effect<ReadonlyArray<TurnRecord>, string>
   readonly stored: ReadonlyArray<StoredSource>
+  /**
+   * The questions' and the queue's own stores, read only for a section the log cannot vouch for (a log the pair before
+   * this one wrote it in, with no record of this pair's since: mods/log-view/checkpoint.ts unvouchedOf).
+   */
+  readonly fromStore: Readonly<Record<Vouched, Effect.Effect<ReadonlyArray<StoredRow>, string>>>
 }
 
 /**
- * The checkpoint of `reads.sessionID`: its turns, its log and every stored section read at once under one budget, then
- * the view over what came back. Never fails and never waits past the budget.
+ * The checkpoint of `reads.sessionID`: its turns, its log and every stored section read at once under one budget; then,
+ * in what is left of it, the store of each section the log cannot vouch for; then the view over what came back. Never
+ * fails and never waits past the budget.
  */
 export const logCheckpoint = (reads: LogReads, budgetMs: number = BUDGET_MS): Effect.Effect<string> =>
-  Effect.map(
-    Effect.all([bounded(reads.turns, budgetMs), bounded(reads.records, budgetMs), gatherStored(reads.stored, budgetMs)], { concurrency: "unbounded" }),
-    ([turns, records, stored]) => checkpointOfLog({ session: reads.sessionID, turns, records, stored }),
+  Effect.gen(function* () {
+    const began = yield* Clock.currentTimeMillis
+    const [turns, records, stored] = yield* Effect.all([bounded(reads.turns, budgetMs), bounded(reads.records, budgetMs), gatherStored(reads.stored, budgetMs)], {
+      concurrency: "unbounded",
+    })
+    const left = Math.max(0, budgetMs - ((yield* Clock.currentTimeMillis) - began))
+    const unvouched = Result.match(records, { onFailure: (): ReadonlyArray<Vouched> => [], onSuccess: unvouchedOf })
+    const fromStore = yield* Effect.forEach(unvouched, (section) => Effect.map(bounded(reads.fromStore[section], left), (rows) => ({ section, rows })), { concurrency: 2 })
+    return checkpointOfLog({ session: reads.sessionID, turns, records, stored, fromStore })
+  })
+
+// ── The questions' and the queue's stores, for a log that cannot vouch for them ──
+
+const QueueAnswer = Schema.Struct({
+  items: Schema.Array(Schema.Struct({ id: Schema.String, text: Schema.String, state: Schema.String, ask: Schema.optional(Schema.String) })),
+  complete: Schema.optional(Schema.Literal(true)),
+})
+/** The queue's `get` answer, read. */
+export const decodeQueueAnswer = flow(Schema.decodeUnknownEffect(QueueAnswer), Effect.mapError(() => "its answer did not read"))
+
+/** The session's queue items not done, as the checkpoint's queue section words them. */
+export const queueRowsOf = (answer: typeof QueueAnswer.Type): Effect.Effect<ReadonlyArray<StoredRow>, string> =>
+  Effect.as(
+    Effect.fromOption(Option.fromUndefinedOr(answer.complete)).pipe(Effect.mapError(() => "its store did not read")),
+    answer.items
+      .filter((item) => item.state !== "done")
+      .map((item) => ({
+        id: "queue:" + item.id,
+        words: "[" + item.state + "] " + item.text + Option.getOrElse(Option.map(Option.filter(Option.fromUndefinedOr(item.ask), (ask) => ask.length > 0), (ask) => " (waits on his answer to " + ask + ")"), () => ""),
+      })),
   )
+
+const OpenAnswer = Schema.Struct({
+  questions: Schema.Array(Schema.Struct({ id: Schema.String, sessionID: Schema.String, question: Schema.String, assume: Schema.String, askedAt: Schema.Number })),
+  complete: Schema.optional(Schema.Literal(true)),
+})
+/** The questions' `open` answer, read; one without `complete` is the plugin's answer when its store did not read. */
+export const decodeOpenAnswer = flow(Schema.decodeUnknownEffect(OpenAnswer), Effect.mapError(() => "its answer did not read"))
+
+/** The session's open questions, as the checkpoint's questions section words them. */
+export const questionRowsOf =
+  (sessionID: string) =>
+  (answer: typeof OpenAnswer.Type): Effect.Effect<ReadonlyArray<StoredRow>, string> =>
+    Effect.as(
+      Effect.fromOption(Option.fromUndefinedOr(answer.complete)).pipe(Effect.mapError(() => "its store did not read")),
+      answer.questions
+        .filter((question) => question.sessionID === sessionID)
+        .map((question) => ({ id: "question:" + question.id, words: question.question + " (asked " + iso(question.askedAt) + "; assumed meanwhile: " + question.assume + ")" })),
+    )
 
 // ── The commitment record ──
 

@@ -1668,6 +1668,19 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
             Effect.mapError(() => "the session store did not answer"),
           ),
           records: LogViewScan.logOf(rawReader, sessionID),
+          // Read only for a section the log cannot vouch for (a session the pair before this one wrote it in).
+          fromStore: {
+            queue: Effect.suspend(() => ctx.rpc(QUEUE).get({ sessionID })).pipe(
+              Effect.mapError(() => "the queue plugin did not answer"),
+              Effect.flatMap(CheckpointRows.decodeQueueAnswer),
+              Effect.flatMap(CheckpointRows.queueRowsOf),
+            ),
+            questions: Effect.suspend(() => ctx.rpc(QUESTIONS).open({ sessionIDs: [sessionID] })).pipe(
+              Effect.mapError(() => "the questions plugin did not answer"),
+              Effect.flatMap(CheckpointRows.decodeOpenAnswer),
+              Effect.flatMap(CheckpointRows.questionRowsOf(sessionID)),
+            ),
+          },
           stored: [
             {
               name: "Commitments: his open directives and the open work",
