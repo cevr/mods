@@ -1,14 +1,23 @@
 // Recall on the built pair with session search on (the scratch server runs with sqlite_fts): a marker the root said
 // before a forced compaction comes back verbatim from tools.sessions_read() with no arguments after it, naming its
-// turn (<host>:ses_…/msg_…), and the root is told after the compaction that its earlier turns are one call away; a
+// turn (<host>:ses_…/msg_…), and after any compaction the root is told, once, how to read the turns it lost: after
+// its derived checkpoint (the orchestrator's default) by the checkpoint's own first line, with no memory note besides;
+// after a summary (the checkpoint option naming summary, last, on a second root) by the memory plugin's note. A
 // subagent asking for its sibling's session is refused and told to ask its orchestrator.
 import { Database } from "bun:sqlite"
-import { Boolean as Bool, Effect, Option, Schema } from "effect"
+import { Array as Arr, Boolean as Bool, Effect, Option, Schema } from "effect"
 import { cell, context, plain, printed, prompt, quote, session, until } from "../runner/drive.ts"
 import { outcomeOf, type Scenario, Scratch } from "../runner/scenario.ts"
 import type { Server } from "../runner/server.ts"
 
 const MARKER = "RECALL_MARKER_Q7"
+
+/** What the memory plugin's note after a summary says (mods/memory/recall.ts CHECKPOINT_NOTE). */
+const NOTE = "one call away"
+
+/** The first line of a derived checkpoint (mods/log-view/checkpoint.ts): how the root reads the turns it replaced. */
+const cursorLine = (root: string) =>
+  `Checkpoint of ${root}: a view over this session's log, not a retelling; it does not hold the turns it replaced: sessions_read() with no arguments reads them, and each bracketed reference opens the turn its line came from.`
 
 /** How many times `word` is in `text`. */
 const count = (text: string, word: string) => text.split(word).length - 1
@@ -89,8 +98,12 @@ export const recall: Scenario = {
     yield* server.post(`/api/session/${root}/compact`, {})
     const compacted = yield* until(context(server, root), (text) => text.includes('"type":"compaction"'), 60_000)
     const read = yield* cell(server, root, printed("READ", "tools.sessions_read({}).then((r) => JSON.stringify(r))"), "READ")
-    // The note is a steer that does not wake the session: it reaches the root with its next turn, the read above.
-    const told = (yield* until(Effect.map(context(server, root), plain), (text) => text.includes("one call away"), 30_000)).held
+    // The root's compaction is derived: the next request after it (the read above) carries the checkpoint's own first
+    // line, once, and no memory note; a note is a steer that does not wake the session, so it would reach the root with
+    // that very turn.
+    const next = yield* until(server.requests, (bodies) => bodies.some((body) => body.includes(cursorLine(root))), 30_000)
+    const nextRequest = Option.getOrElse(Arr.findFirst(next.value, (body) => body.includes(cursorLine(root))), () => "")
+    const toldDerived = next.held && count(nextRequest, cursorLine(root)) === 1 && count(nextRequest, NOTE) === 0 && count(plain(yield* context(server, root)), NOTE) === 0
     const answer = Option.getOrElse(read, () => "")
     const ref = new RegExp(`"ref":"[^":/]+:${root}/msg_[A-Za-z0-9]+","messageID":"msg_[A-Za-z0-9]+","type":"user"[^}]*${MARKER}`)
 
@@ -127,10 +140,25 @@ export const recall: Scenario = {
     const paged = yield* pagedStore(server)
     const shellRead = Option.getOrElse(yield* cell(server, shellRoot, printed("SHELLREAD", "tools.sessions_read({ full: true, limit: 20 }).then((r) => JSON.stringify(r))"), "SHELLREAD"), () => "none")
 
+    // The other kind, last, as it restarts the server: the checkpoint option naming summary, a second root compacts with
+    // the model's summary, and the memory plugin's note reaches it with its next turn, once.
+    yield* server.restart({ ...(yield* server.knobs), checkpoint: { orchestrator: "summary" } })
+    const summarised = yield* session(server)
+    yield* prompt(server, summarised, "Keep going.\nverify: say SUMMED_SAID")
+    yield* until(context(server, summarised), (text) => count(text, "SUMMED_SAID") >= 2, 30_000)
+    yield* server.post(`/api/session/${summarised}/compact`, {})
+    const summaryCompacted = yield* until(context(server, summarised), (text) => text.includes('"type":"compaction"'), 60_000)
+    yield* cell(server, summarised, printed("AFTER", "Promise.resolve(1)"), "AFTER")
+    const noted2 = yield* until(Effect.map(context(server, summarised), plain), (text) => text.includes(NOTE), 30_000)
+    const toldSummary = summaryCompacted.held && noted2.held && count(noted2.value, NOTE) === 1 && !noted2.value.includes(cursorLine(summarised))
+
     const peeked = Option.getOrElse(Option.fromNullishOr(/PEEK=((?:ERR|READ)[^"\\]*)/.exec(plain(peek.value))?.[1]), () => "none")
     return outcomeOf([
       [noted.held, "the root said the marker and the model answered"],
-      [compacted.held && told, "a forced compaction ran and the root was told its earlier turns are one call away"],
+      [
+        compacted.held && toldDerived && toldSummary,
+        `after each kind of compaction the root was told once how to read the turns it lost: derived, by the checkpoint's first line and no memory note (${toldDerived}); a summary, by the memory note (${toldSummary})`,
+      ],
       [ref.test(answer), `sessions_read() after it returned the marker's turn verbatim with its reference (${answer.slice(0, 300)})`],
       [siblingID.startsWith("ses_") && askerID.startsWith("ses_"), `two subagents started (${siblingID}, ${askerID})`],
       [!envSearch.includes("liveenvwordq") && !envSearch.includes(".env.scn"), `a search for a word only in a .env read's output finds nothing of it (${envSearch.slice(0, 200)})`],
