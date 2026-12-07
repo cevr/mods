@@ -214,6 +214,21 @@ export const layer = (storage: Storage) =>
         yield* writeReask(storage, sessionID, reaskRowsOf(sheet))
         return true
       }),
+    replace: (sessionID, sheet) =>
+      Effect.gen(function* () {
+        const key = keyOf(sessionID)
+        const current = yield* storage.get(key)
+        const nextRev = Option.match(Option.flatMap(Option.fromUndefinedOr(current), decodeRev), {
+          onNone: () => 1,
+          onSome: (each) => each.rev + 1,
+        })
+        const payload = jsonOf(sheet, nextRev)
+        yield* Option.match(Option.fromUndefinedOr(storage.set), {
+          onSome: (set) => set(key, payload),
+          onNone: () => Effect.andThen(storage.remove(key), storage.setIf(key, payload)),
+        })
+        yield* writeReask(storage, sessionID, reaskRowsOf(sheet))
+      }),
     remove: (sessionID) => Effect.andThen(storage.remove(keyOf(sessionID)), storage.remove(reaskKeyOf(sessionID))),
     sessions: Effect.gen(function* () {
       const found: Array<string> = []

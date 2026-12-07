@@ -10,6 +10,7 @@
 import { Effect, Option } from "effect"
 import * as MemorySlots from "@dotfiles/opencode-pool/memory/slots"
 import { decodeStoredOAuth, encodeRefresh } from "@dotfiles/opencode-pool/anthropic/store/store"
+import { logAccount } from "@dotfiles/opencode-pool/log-account"
 import * as Plugins from "../../sim/plugins.ts"
 import * as Provider from "../../sim/provider.ts"
 import { line } from "../../sim/runtime.ts"
@@ -87,10 +88,12 @@ seeded("the turn completes on the second account, with no error row", ({ seed, e
     const alpha = Option.flatMap(slots.get(slot("alpha")), (text) => Option.fromNullishOr(decodeStoredOAuth(text)))
     expect(Option.map(alpha, (stored) => stored.access)).toEqual(Option.some(accounts.alpha.access))
 
-    // The host's log has the trade at info and the pause once at warning, through the plugin's loggers.
+    // The host's log has the trade at info (by hashed account id, never label) and the pause once at warning, through the plugin's loggers.
     const logs = world.logs().map(line)
-    expect(logs.filter((entry) => entry.includes('"level":"Info"') && entry.includes('store refresh \\"alpha\\": unavailable'))).toHaveLength(1)
+    const alphaTag = logAccount("store:alpha")
+    expect(logs.filter((entry) => entry.includes('"level":"Info"') && entry.includes(`store refresh ${alphaTag}: unavailable`))).toHaveLength(1)
     expect(logs.filter((entry) => entry.includes('"level":"Warn"') && entry.includes("store refresh: the token endpoint answered 429"))).toHaveLength(1)
+    expect(logs.join("\n")).not.toContain("alpha")
 
     const printed = `${transcript}\n${world.trace()}\n${logs.join("\n")}`
     for (const account of Object.values(accounts)) {
@@ -144,7 +147,8 @@ seeded("a store account that must sign in again is found by the dispatch's own r
     // The dispatch read alpha's week, which it had no reading of: the read's refresh was refused, so alpha is held for a
     // sign-in before any request is placed on it, and no request fails as a 401 to be retried.
     const trace = world.trace()
-    expect(trace).toContain(`The store account \\"alpha\\" could not refresh (400). Sign in to it again.`)
+    const alphaTag = logAccount("store:alpha")
+    expect(trace).toContain(`The store account ${alphaTag} could not refresh (400). Sign in to it again.`)
     expect(trace).toContain('"key":"anthropic/hold/store:alpha","value":{"kind":"signin"')
     expect(trace).not.toContain('"tag":"Authentication"')
     // Each trade was of alpha's refresh token, refused; nothing reached Anthropic's messages API on alpha.
