@@ -9,7 +9,7 @@
 // tests/wake.test.ts runs it in OpenCode.
 import { describe, expect, test } from "bun:test"
 import type { Tool } from "@opencode/plugin/effect"
-import { Clock, Effect, Exit, Layer, Option, Queue, Schema, type Scope, Stream } from "effect"
+import { Clock, DateTime, Effect, Exit, Layer, Option, Queue, Schema, type Scope, Stream } from "effect"
 import { Latched } from "@dotfiles/opencode-wake/latch"
 import { alarm, latch } from "@dotfiles/opencode-wake/laws"
 import * as MemoryBackstop from "@dotfiles/opencode-wake/memory/backstop"
@@ -85,9 +85,70 @@ const start = (
       transcripts.set(sessionID, transcript)
       return transcript
     }
+    // OpenCode's automation store, run in real time: a due row calls the wake tool its program names, as its run.
+    const rows = new Map<string, { id: string; sessionID: string; name: string; trigger: { type: string; at?: string; every?: string }; action: { type: string; code: string; args?: unknown }; status: string; runCount: number; due: number; lastOutput?: string }>()
+    type StandInRow = typeof rows extends Map<string, infer R> ? R : never
+    const infoOf = (row: StandInRow) => ({
+      ...row,
+      nextDueAt: Option.getOrUndefined(Option.map(Option.liftPredicate(row, (each) => each.status === "active"), (each) => DateTime.makeUnsafe(each.due))),
+    })
+    const secondsOf = (trigger: { every?: string }) => Number(/^(\d+) seconds$/.exec(trigger.every ?? "")?.[1] ?? Number.NaN)
+    /** A new row's due time: an `at` row's instant, an `every` row's one period from now. */
+    const firstDueOf = (trigger: { type: string; at?: string; every?: string }, now: number) => {
+      if (trigger.type === "at") return Date.parse(trigger.at ?? "")
+      return now + secondsOf(trigger) * 1000
+    }
+    /** A row after a run that ended at `now`: an `at` row is done, an `every` row keeps its phase. */
+    const advancedOf = (row: StandInRow, now: number, output: string) => {
+      const ran = { ...row, runCount: row.runCount + 1, lastOutput: output }
+      if (row.trigger.type === "at") return { ...ran, status: "done" }
+      const every = secondsOf(row.trigger) * 1000
+      return { ...ran, due: row.due + Math.max(1, Math.ceil((now - row.due) / every)) * every }
+    }
+    const automation = {
+      create: (input: { sessionID: string; name: string; trigger: { type: string; at?: string; every?: string }; action: { type: string; code: string; args?: unknown } }) =>
+        Effect.flatMap(Clock.currentTimeMillis, (now) => {
+          const due = firstDueOf(input.trigger, now)
+          if (input.trigger.type === "every" && !(secondsOf(input.trigger) >= 15)) return Effect.fail({ message: "every must be at least 15 seconds" })
+          if (!(due > now)) return Effect.fail({ message: `Time is in the past: ${input.trigger.at}` })
+          const id = `aut_${String(rows.size + automationRuns.length + 1).padStart(6, "0")}`
+          const row = { id, sessionID: input.sessionID, name: input.name, trigger: input.trigger, action: input.action, status: "active", runCount: 0, due }
+          rows.set(id, row)
+          return Effect.succeed(infoOf(row))
+        }),
+      list: (input: { sessionID?: string } = {}) =>
+        Effect.sync(() =>
+          [...rows.values()].flatMap((row) =>
+            Option.toArray(Option.map(Option.liftPredicate(row, (each) => Option.match(Option.fromUndefinedOr(input.sessionID), { onNone: () => true, onSome: (id) => each.sessionID === id })), infoOf)),
+          ),
+        ),
+      delete: ({ automationID }: { automationID: string }) => Effect.sync(() => void rows.delete(automationID)),
+    }
+    const automationRuns: Array<string> = []
+    /** Runs the active rows due by now, or all of them (`all`: as if their time came). */
+    const runRows = (all: boolean) => Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis
+      for (const row of [...rows.values()].filter((each) => each.status === "active" && (all || each.due <= now))) {
+        const name = /tools\.(\w+)\(/.exec(row.action.code)?.[1] ?? ""
+        const tool = added.get(name)
+        automationRuns.push(row.id)
+        const call = { sessionID: row.sessionID, agent: "build", messageID: `msg_${row.id}_${row.runCount + 1}`, id: `call_${row.id}`, automation: { id: row.id }, progress: () => Effect.void }
+        const output = yield* Option.match(Option.fromUndefinedOr(tool), {
+          onNone: () => Effect.succeed(""),
+          onSome: (each) =>
+            each.execute(row.action.args, call).pipe(
+              Effect.map((result) => result.content.flatMap((part) => { if (part.type === "text") return [part.text]; return [] }).join("\n")),
+              Effect.orElseSucceed(() => "failed"),
+            ),
+        })
+        if (rows.has(row.id)) rows.set(row.id, advancedOf(row, yield* Clock.currentTimeMillis, output))
+      }
+    })
+    yield* Effect.forkScoped(Effect.forever(runRows(false).pipe(Effect.andThen(settle(10)))))
     const host = {
       options,
       location: { directory: DIR },
+      experimental: { automation },
       tool: {
         transform: (callback: (editor: { add: (tool: Added) => void; remove: (id: string) => void }) => void) =>
           Effect.sync(() => {
@@ -180,16 +241,17 @@ const start = (
         transcripts.set(sessionID, [{ type: "compaction", id: "msg_99999999", status: "completed" }])
         context.readable = true
       })
-    return { added, builtin, call, fail, pending, due, latched, cancel, set, jobs, kill, inbox, compactWith, context, emitted, emit: (event: Event) => Queue.offer(events, event).pipe(Effect.andThen(settle())), doubles }
+    return { rows, automationRuns, runRows: runRows(true), added, builtin, call, fail, pending, due, latched, cancel, set, jobs, kill, inbox, compactWith, context, emitted, emit: (event: Event) => Queue.offer(events, event).pipe(Effect.andThen(settle())), doubles }
   })
 
 describe("the wake tools", () => {
-  test("are five direct tools", () =>
+  test("are five direct tools, and the two Code Mode tools a wake's row runs", () =>
     scenario(
       Effect.gen(function* () {
         const plugin = yield* start()
-        expect([...plugin.added.keys()]).toEqual(["wake", "monitor", "wake_cancel", "wake_list", "job"])
-        for (const tool of plugin.added.values()) expect(tool.options).toEqual({ codemode: false })
+        expect([...plugin.added.keys()]).toEqual(["wake", "monitor", "wake_cancel", "wake_list", "job", "wake_fire", "wake_check"])
+        for (const name of ["wake", "monitor", "wake_cancel", "wake_list", "job"]) expect(plugin.added.get(name)?.options).toEqual({ codemode: false })
+        for (const name of ["wake_fire", "wake_check"]) expect(plugin.added.get(name)?.options).toBeUndefined()
         expect(plugin.added.get("wake")?.description).toContain("even if no OpenCode server is running")
       }),
     ))
@@ -320,9 +382,12 @@ describe("the wake tools", () => {
       Effect.gen(function* () {
         const plugin = yield* start()
         plugin.doubles.checks.answers.set("gh pr list", [MemoryChecks.check(0, "7 REVIEW_REQUIRED"), MemoryChecks.check(0, "7 APPROVED"), MemoryChecks.check(0, "7 APPROVED")])
-        const receipt = yield* plugin.call("monitor", { command: "gh pr list", intervalSeconds: 1, repeat: "change", note: "A review changed." })
+        const receipt = yield* plugin.call("monitor", { command: "gh pr list", intervalSeconds: 15, repeat: "change", note: "A review changed." })
         expect(receipt).toContain("fires each time its matching output changes")
         expect(receipt).toContain("the first match is the baseline")
+        // Its first check ran at once; its row runs the next, as if 15 s passed.
+        yield* waitFor("the first check", () => plugin.doubles.checks.runs.length > 0)
+        yield* plugin.runRows
         yield* waitFor("a wake in the plugin's inbox", () => plugin.inbox().length > 0)
         const [letter] = plugin.inbox()
         expect(letter?.resume).toBe(true)
@@ -339,7 +404,7 @@ describe("the plugin's events and start", () => {
       Effect.gen(function* () {
         const plugin = yield* start()
         yield* plugin.call("wake", { afterSeconds: 0, mode: "notify", note: "FYI" })
-        yield* settle(100)
+        yield* waitFor("the notice's message", () => plugin.inbox().length > 0)
         const [message] = plugin.inbox()
         expect(message?.resume).toBe(false)
         expect((yield* plugin.pending("ses_root")).notices.map((notice) => notice.delivery)).toEqual([message?.id ?? ""])

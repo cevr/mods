@@ -1,6 +1,19 @@
-// The wakes' handlers. Setting an entry stores it, registers its OS job and
-// arms a timer in this server; the timer, the OS job (`due`), or the next
-// start fires it. A fire is recorded on the entry, with its message's id,
+// The wakes' handlers. Setting an alarm or a monitor stores it, registers its
+// OS job and writes its row in OpenCode's automation store (mods/wake/SPEC.md):
+// the row runs the alarm's fire at its time, or the monitor's check at its
+// interval, while a server runs; the OS job (`due`) fires an alarm when none
+// does. The row is the one schedule: what is pending is what has a running row.
+// A due alarm's fire, or a monitor's check that met its condition, claims every
+// alarm of its session due by then and every condition met, and sends them as
+// one letter (a batch, mods/wake/Batch.tla): the batch is kept before it is
+// sent, sent under its own id, then each of its wakes is settled; a batch a stop
+// cut short goes again under its id at the next claim or start. A monitor's
+// check runs in this server, outside its row's run and the session; a quiet
+// check only keeps its output on the monitor. A latch and a job keep a timer
+// of this server's.
+//
+// An alarm that starts a session, and a fire recorded on its entry (by the OS
+// job's call, or before the fold), go alone, as before: A fire is recorded on the entry, with its message's id,
 // before it is sent, and settled (the entry removed, or a repeat moved to its
 // next tick) once the session took it; a fire that stopped short goes again
 // under the same id, and the session's inbox keeps one. Changes to the store
@@ -36,7 +49,7 @@
 // id, which the host's inbox admits once. A check, the owner's stop from the
 // TUI or an ancestor's kill take nothing. A legacy job keeps the old rule: a
 // `wait` or `kill` that saw the end takes the entry.
-import { Clock, Context, Deferred, Duration, Effect, Exit, FiberMap, FiberSet, Layer, Match, Option, Random, Semaphore } from "effect"
+import { Array as Arr, Cause, Clock, Context, Deferred, Duration, Effect, Exit, Fiber, FiberMap, FiberSet, Layer, Match, Option, Order, Predicate, Random, Semaphore, Struct } from "effect"
 import { idOfTitle, minuteOf, type Schedule, scheduleOf, titleOf } from "./backstop.ts"
 import {
   BOARD_TAIL,
@@ -64,7 +77,10 @@ import { type Holder, isJobID, type Slot, terminalOf } from "./job-event.ts"
 import { type Latch, type LatchAsk, type Mark, markOf } from "./latch.ts"
 import {
   alarmLetter,
+  type BatchPart,
+  batchLetter,
   dripLetter,
+  excerpt,
   freshPrompt,
   jobLetter,
   jobTick,
@@ -73,18 +89,23 @@ import {
   latchRemodelledLetter,
   latchWithdrawnLetter,
   type Letter,
+  lastLine,
+  LINE_NOTE,
   monitorLetter,
-  type Outcome,
+  raisedWords,
   unguarded,
 } from "./message.ts"
-import { Backstop, type CallAnswer, Changes, Checks, Courier, type DeliveryRefused, Opener, Runner, WakeStore } from "./service.ts"
+import { Automations, Backstop, type CallAnswer, Changes, Checks, Courier, type DeliveryRefused, Opener, type Row, type RowRun, type RowSpec, Runner, WakeStore } from "./service.ts"
 import {
   type Alarm,
   type AlarmAsk,
   alarmOf,
+  type Batch,
+  type BatchMember,
   type Board,
   type Check,
   type Due,
+  dueOf,
   type Entry,
   type Fired as FiredEntry,
   type Firing,
@@ -94,8 +115,10 @@ import {
   type JobAsk,
   jobOf,
   jobOfSpec,
-  type LastCheck,
   lastCheckOf,
+  type Met,
+  MIN_CHECK_EVERY_SECONDS,
+  type Mode,
   type Monitor,
   type MonitorAsk,
   type MonitorState,
@@ -172,6 +195,65 @@ export const OPEN_RETRY_MS = 5_000
 export const MIN_RECHECK_MS = 1_000
 /** A monitor's one check is stopped past this long. */
 export const CHECK_TIMEOUT_MS = 60_000
+/** How far ahead of now a row's instant is at least: OpenCode refuses an `at` time in the past. */
+export const ROW_LEAD_MS = 250
+/** How long a claim waits for its session's checks in flight, so a condition they meet shares its letter. */
+export const JOIN_CHECKS_MS = 10_000
+
+/** A wake a row of the automation store runs: an alarm or a monitor. */
+type Rowed = Alarm | Monitor
+const isRowed = (entry: Entry): entry is Rowed => entry.kind === "alarm" || entry.kind === "monitor"
+/** What a row's name calls each. */
+const ROW_WORDS = { alarm: "wake", monitor: "monitor" } as const
+/** What each one's row runs. */
+const ROW_RUN_OF = { alarm: "fire", monitor: "check" } as const
+/** What each run is for. */
+const ROW_KIND_OF = { fire: "alarm", check: "monitor" } as const
+
+/** A wake as its row runs it: a monitor checks no more often than the floor. */
+const floored = (entry: Rowed): Rowed => {
+  if (entry.kind === "alarm") return entry
+  return { ...entry, intervalSeconds: Math.max(MIN_CHECK_EVERY_SECONDS, entry.intervalSeconds) }
+}
+
+/** The time a monitor's met condition fired for: its match, or its deadline. */
+const metTick = (monitor: Monitor, met: Met) => {
+  if (met.outcome === "matched") return met.at
+  return monitor.deadline
+}
+
+/** A monitor's condition after a check: a match (a repeat's only before its deadline), its deadline passed, or none. */
+const metOf = (monitor: Monitor, step: { readonly fire: boolean; readonly state: MonitorState }, seen: { readonly at: number; readonly checks: number; readonly check: Check }): Option.Option<Met> => {
+  if (step.fire && (Predicate.isUndefined(monitor.repeat) || seen.at < monitor.deadline)) return Option.some({ outcome: "matched", ...seen, ...step.state })
+  if (seen.at >= monitor.deadline) return Option.some({ outcome: "timed-out", ...seen })
+  return Option.none()
+}
+
+/** A batch's mode: it starts a turn when any of its wakes would, else it is a notice. */
+const batchMode = (claimed: ReadonlyArray<{ readonly member: BatchMember }>): Mode => {
+  if (claimed.some((each) => each.member.mode === "wake")) return "wake"
+  return "notify"
+}
+
+/** What a claim that found nothing new did. */
+const owedLine = (owed: number) => {
+  if (owed === 0) return "nothing due"
+  return `sent ${owed} owed`
+}
+
+/** A refused delivery: nobody is left to take it, or the session did not take it now. */
+const refusedAs = (gone: boolean) => {
+  if (gone) return "gone" as const
+  return "refused" as const
+}
+
+/** Recover a failure with `recover`; an interrupt stays one. */
+const unlessInterrupted =
+  <A, E, R>(recover: (cause: Cause.Cause<unknown>) => Effect.Effect<A, E, R>) =>
+  (cause: Cause.Cause<unknown>): Effect.Effect<A, E, R> => {
+    if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt
+    return recover(cause)
+  }
 /** The longest one sleep: a timer far ahead wakes daily to look again, since the runtime's timers stop at about 24.8 days. */
 const LONGEST_SLEEP_MS = 24 * 60 * 60 * 1000
 
@@ -180,6 +262,11 @@ export interface Placed<E extends Entry> {
   readonly entry: E
   readonly now: number
   readonly warning?: string
+}
+
+/** What setting a monitor gives the tool: also the words that say its interval was raised to the floor, when it was. */
+export interface PlacedMonitor extends Placed<Monitor> {
+  readonly raised: Option.Option<string>
 }
 
 /** What a session's wakes are, as the `wake_list` tool reads them. */
@@ -216,7 +303,7 @@ export class WakesModel extends Context.Service<
   WakesModel,
   {
     readonly wake: (sessionID: string, ask: AlarmAsk) => Effect.Effect<Placed<Alarm>, WakeRejected>
-    readonly monitor: (sessionID: string, ask: MonitorAsk) => Effect.Effect<Placed<Monitor>, WakeRejected>
+    readonly monitor: (sessionID: string, ask: MonitorAsk) => Effect.Effect<PlacedMonitor, WakeRejected>
     /** Keep a held subagent start as a latch of `ask.sessionID`, its child made unprompted: the latch's id and child. */
     readonly latch: (ask: LatchAsk) => Effect.Effect<{ readonly id: string; readonly child: string }, WakeRejected>
     /** Start a job for the session (a subagent too) under the runner: the entry, and how it was launched. */
@@ -275,6 +362,11 @@ export class WakesModel extends Context.Service<
     readonly forget: (sessionID: string) => Effect.Effect<void>
     /** The session read the notice delivered under `delivery`. */
     readonly read: (delivery: string) => Effect.Effect<void>
+    /**
+     * A row of the automation store runs: `fire` the alarm `wake`, or `check` the monitor `wake`. What the run did, in
+     * one line, which the row keeps as its last output. `row` is the row that runs.
+     */
+    readonly row: (row: string, run: RowRun, wake: string) => Effect.Effect<string>
   }
 >()("dotfiles-opencode/wake/WakesModel") {}
 
@@ -355,14 +447,19 @@ export const layer = (config: Config) =>
       const changes = yield* Changes
       const opener = yield* Opener
       const runner = yield* Runner
+      const automations = yield* Automations
       const lock = yield* Semaphore.make(1)
       const locked = lock.withPermits(1)
       const timers = yield* FiberMap.make<string>()
       const later = yield* FiberSet.make()
       const settleMs = config.settleMs ?? 5000
       const recoverMs = config.recoverMs ?? RECOVER_MS
-      /** Each running monitor's newest check, for the tray; it goes with the monitor's timer. */
-      const lastChecks = new Map<string, LastCheck>()
+      /** Each monitor's check running now, by the monitor's id: one at a time, outside any row's run. */
+      const checking = yield* FiberMap.make<string>()
+      /** The claims an alarm's row started, run on in this server so the row's run ends at once. */
+      const claims = yield* FiberSet.make()
+      /** Claims and their batches' deliveries go one at a time, so a wake is claimed once. */
+      const claiming = (yield* Semaphore.make(1)).withPermits(1)
       /** The jobs this server has seen, by id, with their session: the board shows one for a while after its entry went. */
       const seenJobs = new Map<string, string>()
 
@@ -461,6 +558,7 @@ export const layer = (config: Config) =>
               yield* store.write(next)
               const schedule = scheduleOf(next)
               if (!schedule.recurring) yield* guard(next, schedule)
+              yield* rowAgain(next, next.dueAt)
               yield* changes.changed(entry.sessionID)
               return "again" as const
             }
@@ -470,6 +568,7 @@ export const layer = (config: Config) =>
               return "again" as const
             }
             yield* store.remove(id)
+            yield* removeRows(entry)
             yield* dropJob(id, defer || mayRun(firing))
             yield* changes.changed(entry.sessionID)
             return "done" as const
@@ -483,6 +582,7 @@ export const layer = (config: Config) =>
             const entry = yield* store.read(id)
             yield* store.removeNotice(firing.delivery)
             yield* store.remove(id)
+            if (Predicate.isNotUndefined(entry)) yield* removeRows(entry)
             yield* dropJob(id, defer || mayRun(firing))
             if (entry !== undefined) yield* changes.changed(entry.sessionID)
           }),
@@ -515,27 +615,6 @@ export const layer = (config: Config) =>
           ...(entry.newSession === undefined ? {} : { fresh: entry.newSession }),
         }
       }
-
-      const monitorFire =
-        (outcome: Outcome, count: number, last: Check | undefined, state?: MonitorState) =>
-        (entry: FiredEntry, now: number): Made | undefined =>
-          entry.kind === "monitor"
-            ? {
-                letter: monitorLetter(entry, outcome, count, last, now),
-                tick: outcome === "matched" ? now : entry.deadline,
-                ...(outcome === "matched" && entry.repeat !== undefined ? { again: state ?? {} } : {}),
-              }
-            : undefined
-
-      /** Keep what a check that fired nothing left on a repeating monitor; a fire recorded meanwhile keeps its own. */
-      const keepState = (id: string, state: MonitorState) =>
-        locked(
-          Effect.gen(function* () {
-            const current = yield* store.read(id)
-            if (current?.kind !== "monitor" || current.firing !== undefined) return
-            yield* store.write({ ...current, ...state })
-          }),
-        )
 
       // ── Jobs ──
 
@@ -1097,71 +1176,335 @@ export const layer = (config: Config) =>
 
       // ── Timers ──
 
-      /** An alarm's timer: wait for its time, fire, and go round again for a repeat or a refusal. */
-      const runAlarm = (id: string): Effect.Effect<void> =>
+      // ── Rows: an alarm's fire and a monitor's check, run by the automation store ──
+
+      /** A wake's row as the list names it: what it is, its id, and its note's start. */
+      const rowNameOf = (entry: Rowed) => `${ROW_WORDS[entry.kind]} ${entry.id}: ${excerpt(entry.note, LINE_NOTE)}`
+
+      /** When a row of `entry` runs: an alarm's at `at` (never before a moment from now), a monitor's at its interval. */
+      const rowTrigger = (entry: Rowed, at: number, now: number): RowSpec["trigger"] => {
+        if (entry.kind === "alarm") return { type: "at", at: Math.max(at, now + ROW_LEAD_MS) }
+        return { type: "every", seconds: Math.max(MIN_CHECK_EVERY_SECONDS, Math.ceil(entry.intervalSeconds)) }
+      }
+
+      /** Write a row that runs `entry`: an alarm's at `at` (its due time unless said), a monitor's at its interval. */
+      const newRow = (entry: Rowed, at: number = dueOf(entry)) =>
         Effect.gen(function* () {
-          for (;;) {
-            const entry = yield* store.read(id)
-            if (entry?.kind !== "alarm") return
-            if (entry.firing === undefined) yield* sleepUntil(entry.dueAt)
-            const fired = yield* fire(id, alarmFire, false)
-            if (fired === "again") continue
-            if (fired === "refused") {
-              yield* Effect.sleep(Duration.millis(RETRY_MS))
-              continue
-            }
-            return
+          const now = yield* Clock.currentTimeMillis
+          return yield* automations.create({ sessionID: entry.sessionID, wake: entry.id, run: ROW_RUN_OF[entry.kind], name: rowNameOf(entry), trigger: rowTrigger(entry, at, now) })
+        })
+
+      /** The rows of the session's that run `ids`; every session's rows when the session's own no longer list (it was deleted). */
+      const rowsOf = (sessionID: string, ids: ReadonlyArray<string>) =>
+        automations.list(Option.some(sessionID)).pipe(
+          Effect.catch(() => automations.list(Option.none())),
+          Effect.map((rows) => rows.filter((row) => ids.includes(row.wake))),
+          Effect.catch((refused) => Effect.logWarning("wake: the automation rows could not be listed", { sessionID, message: refused.message }).pipe(Effect.as<ReadonlyArray<Row>>([]))),
+        )
+
+      /** Take out every row of `entry`: it fired, or went. */
+      const removeRows = (entry: Entry) => {
+        if (!isRowed(entry)) return Effect.void
+        return rowsOf(entry.sessionID, [entry.id]).pipe(Effect.flatMap((rows) => Effect.forEach(rows, (row) => automations.remove(row.id), { discard: true })))
+      }
+
+      /** A new row for the alarm at `at`, then its other rows out: it is due again (a repeat, a refused fire). */
+      const rowAgain = (alarm: Alarm, at: number) =>
+        Effect.gen(function* () {
+          const before = yield* rowsOf(alarm.sessionID, [alarm.id])
+          yield* newRow(alarm, at)
+          for (const row of before) yield* automations.remove(row.id)
+        }).pipe(Effect.catchTag("RowRefused", (refused) => Effect.logWarning("wake: no row for an alarm due again", { id: alarm.id, message: refused.message })))
+
+      /** What is pending of `entries`: an alarm or a monitor only while a row of it runs (the store is the one list); the rest as kept. */
+      const running = (entries: ReadonlyArray<Entry>) =>
+        Effect.gen(function* () {
+          const sessions = Arr.dedupe(entries.flatMap((entry) => Option.toArray(Option.map(Option.liftPredicate(entry, isRowed), (rowed) => rowed.sessionID))))
+          const live = new Set<string>()
+          for (const sessionID of sessions) {
+            const rows = yield* automations.list(Option.some(sessionID)).pipe(Effect.option)
+            // A store that does not answer hides nothing.
+            if (Option.isNone(rows)) return entries
+            for (const row of rows.value) if (row.active) live.add(row.wake)
           }
+          return entries.filter((entry) => !isRowed(entry) || live.has(entry.id))
         })
 
       /**
-       * A monitor's timer: check, and fire on a match or at the deadline; a fire
-       * recorded before goes again first. A repeating one fires on each match
-       * its `repeat` counts (`stepOf`) and goes on checking until its deadline,
-       * which ends it with a last letter.
+       * At the start, each of this directory's alarms and monitors has one running row: a row that ran its last (its
+       * server was down, its tool missing) is written again, an entry kept before the fold gets its first, and a second
+       * goes. An entry whose rows were all deleted in OpenCode's list was cancelled there, and goes too.
        */
-      const runMonitor = (id: string): Effect.Effect<void> =>
-        Effect.gen(function* () {
-          let count = 0
-          let last: Check | undefined
-          /** Wait out the period before the next check, never past the deadline. */
-          const pause = (entry: Monitor) =>
-            Clock.currentTimeMillis.pipe(
-              Effect.flatMap((now) => Effect.sleep(Duration.millis(Math.max(0, Math.min(entry.intervalSeconds * 1000, entry.deadline - now))))),
-            )
-          for (;;) {
+      const reconcileRow = (id: string) =>
+        locked(
+          Effect.gen(function* () {
             const entry = yield* store.read(id)
-            if (entry?.kind !== "monitor") return
-            let fired: Fired | undefined
-            if (entry.firing !== undefined) fired = yield* fire(id, () => undefined, false)
-            else {
-              const before = yield* Clock.currentTimeMillis
-              const check = yield* checks.run(entry.command, entry.cwd, Math.max(1000, Math.min(CHECK_TIMEOUT_MS, entry.deadline - before + 1000)))
-              count += 1
-              last = check
-              const after = yield* Clock.currentTimeMillis
-              lastChecks.set(id, lastCheckOf(check, after))
-              const step = stepOf(entry, check)
-              // A one-shot's match at its deadline still counts; a repeat past its deadline only ends.
-              if (step.fire && (entry.repeat === undefined || after < entry.deadline)) fired = yield* fire(id, monitorFire("matched", count, last, step.state), false)
-              else if (after >= entry.deadline) fired = yield* fire(id, monitorFire("timed-out", count, last), false)
-              else {
-                if (moved(entry, step.state)) yield* keepState(id, step.state)
-                yield* pause(entry)
-                continue
+            if (!Predicate.isNotUndefined(entry) || !isRowed(entry)) return
+            const rows = (yield* automations.list(Option.some(entry.sessionID))).filter((row) => row.wake === id)
+            const live = Arr.findFirst(rows, (row) => row.active)
+            if (Option.isSome(live)) {
+              for (const row of rows) if (row.id !== live.value.id) yield* automations.remove(row.id)
+              return
+            }
+            if (rows.length === 0 && Predicate.isNotUndefined(entry.row)) {
+              yield* drop([entry], [])
+              yield* changes.changed(entry.sessionID)
+              return
+            }
+            // A monitor kept before the fold may check more often than a row runs: it is set to the floor.
+            const kept = floored(entry)
+            const row = yield* newRow(kept)
+            for (const old of rows) yield* automations.remove(old.id)
+            if (Predicate.isUndefined(entry.row) || kept !== entry) yield* store.write({ ...kept, row })
+          }),
+        ).pipe(Effect.catchTag("RowRefused", (refused) => Effect.logWarning("wake: a row could not be read or written at the start", { id, message: refused.message })))
+
+      /** What the start does for the rows: each pending wake's reconciled, and every row whose wake went taken out. */
+      const reconcileRows = (own: ReadonlyArray<Entry>) =>
+        Effect.gen(function* () {
+          for (const entry of own) if (isRowed(entry)) yield* reconcileRow(entry.id)
+          const ids = new Set(yield* store.ids)
+          const rows = yield* automations.list(Option.none())
+          for (const row of rows) if (!ids.has(row.wake)) yield* automations.remove(row.id)
+        }).pipe(Effect.catchTag("RowRefused", (refused) => Effect.logWarning("wake: the automation rows could not be listed at the start", { message: refused.message })))
+
+      /** A due wake's claim: its id, what it is, the time it fired for, and the part of the letter it is. */
+      interface Claimed {
+        readonly member: BatchMember
+        readonly setAt: number
+        readonly part: BatchPart
+      }
+
+      const claimOrder = Order.combine(
+        Order.mapInput(Order.Number, (claimed: Claimed) => claimed.member.tick),
+        Order.mapInput(Order.Number, (claimed: Claimed) => claimed.setAt),
+      )
+
+      /** What a wake due now puts in its batch, `as` the batch's mode, or nothing: an alarm due, a monitor whose condition was met. */
+      const claimOf = (entry: Entry, now: number, as: Mode): ReadonlyArray<Claimed> => {
+        if (entry.kind === "alarm") {
+          if (Predicate.isNotUndefined(entry.newSession) || Predicate.isNotUndefined(entry.firing) || entry.dueAt > now) return []
+          const next = Option.getOrUndefined(Option.map(Option.fromUndefinedOr(entry.everySeconds), (every) => nextDueAt(entry.dueAt, every, now)))
+          const member: BatchMember = { id: entry.id, kind: "alarm", mode: entry.mode, tick: entry.dueAt }
+          return [{ member, setAt: entry.setAt, part: { ...member, letter: alarmLetter({ ...entry, mode: as }, entry.dueAt, now, next) } }]
+        }
+        if (entry.kind !== "monitor" || Predicate.isNotUndefined(entry.firing)) return []
+        return Option.toArray(
+          Option.map(Option.fromUndefinedOr(entry.met), (met) => {
+            const member: BatchMember = { id: entry.id, kind: "monitor", mode: entry.mode, tick: metTick(entry, met) }
+            return { member, setAt: entry.setAt, part: { ...member, letter: monitorLetter({ ...entry, mode: as }, met.outcome, met.checks, met.check, now) } }
+          }),
+        )
+      }
+
+      /** The checks of the session's monitors running now, waited for (a while at most): a condition one meets joins the claim. */
+      const joinChecks = (sessionID: string) =>
+        Effect.gen(function* () {
+          yield* Effect.yieldNow
+          const monitors = ofSessions(yield* store.entries, [sessionID]).filter((entry) => entry.kind === "monitor")
+          const running = (yield* Effect.forEach(monitors, (entry) => FiberMap.get(checking, entry.id))).flatMap((fiber) => Option.toArray(fiber))
+          if (running.length > 0) yield* Fiber.joinAll(running).pipe(Effect.timeoutOption(Duration.millis(JOIN_CHECKS_MS)), Effect.ignore)
+        })
+
+      /**
+       * Claim what the session owes now, as one batch kept before it is sent: a batch a stop cut short goes first, under
+       * its own id; then every alarm due by now and every condition met, in due order. With `join` (an alarm's fire), the
+       * session's checks running now are waited for first. What the claim did, in a line.
+       */
+      const claimDue = (sessionID: string, join: boolean) =>
+        Effect.gen(function* () {
+          if (join) yield* joinChecks(sessionID)
+          return yield* claiming(
+            Effect.gen(function* () {
+              const owed = (yield* store.batches).filter((batch) => batch.sessionID === sessionID)
+              for (const batch of owed) yield* deliverBatch(batch)
+              const held = new Set((yield* store.batches).flatMap((batch) => batch.members.map((member) => member.id)))
+              const now = yield* Clock.currentTimeMillis
+              const due = ofSessions(yield* store.entries, [sessionID]).filter((entry) => !held.has(entry.id))
+              const mode = batchMode(due.flatMap((entry) => claimOf(entry, now, "wake")))
+              const claimed = Arr.sort(
+                due.flatMap((entry) => claimOf(entry, now, mode)),
+                claimOrder,
+              )
+              if (!Arr.isReadonlyArrayNonEmpty(claimed)) return owedLine(owed.length)
+              const letter = batchLetter(Arr.map(claimed, (each) => each.part), now)
+              const first = claimed[0].part
+              const directory = Option.getOrElse(Option.fromUndefinedOr(due.find((entry) => entry.id === first.id)?.directory), () => config.directory)
+              const batch: Batch = {
+                delivery: yield* courier.newDelivery,
+                sessionID,
+                directory,
+                mode,
+                text: letter.text,
+                description: letter.description,
+                metadata: { ...letter.metadata },
+                firedAt: now,
+                members: claimed.map((each) => each.member),
               }
+              // Kept before it is sent: a stop between the send and the settling sends it again under this id.
+              yield* store.writeBatch(batch)
+              return yield* deliverBatch(batch)
+            }),
+          )
+        })
+
+      /** Send a batch kept, under its id; once it is in, settle each of its wakes and forget it. */
+      const deliverBatch = (batch: Batch) =>
+        Effect.gen(function* () {
+          const ids = batch.members.map((member) => member.id).join(", ")
+          // A notice is left before the batch is sent: a running turn may read the message before the send returns.
+          if (batch.mode === "notify")
+            yield* store.writeNotice({
+              delivery: batch.delivery,
+              wakeID: batch.members[0]?.id ?? "",
+              sessionID: batch.sessionID,
+              directory: batch.directory,
+              description: batch.description,
+              firedAt: batch.firedAt,
+            })
+          const sent = yield* courier
+            .deliver(batch.sessionID, batch.delivery, { text: batch.text, description: batch.description, metadata: batch.metadata }, batch.mode === "wake")
+            .pipe(
+              Effect.as("sent" as const),
+              Effect.catchTag("DeliveryRefused", (refused) => Effect.succeed(refusedAs(refused.gone))),
+            )
+          if (sent === "refused") {
+            // Kept, to go again under its id: each alarm's new row is due a little later; a monitor's next check claims it.
+            const now = yield* Clock.currentTimeMillis
+            for (const member of batch.members) {
+              const entry = yield* store.read(member.id)
+              if (entry?.kind === "alarm") yield* rowAgain(entry, now + RETRY_MS)
             }
-            if (fired === "refused") {
-              yield* Effect.sleep(Duration.millis(RETRY_MS))
-              continue
-            }
-            if (fired === "again") {
-              yield* pause(entry)
-              continue
-            }
-            return
+            yield* store.removeNotice(batch.delivery)
+            yield* Effect.logWarning("wake: the session did not take a batch; it goes again", { sessionID: batch.sessionID, ids })
+            return `refused, again in ${RETRY_MS / 1000}s: ${ids}`
           }
-        }).pipe(Effect.ensuring(Effect.sync(() => void lastChecks.delete(id))))
+          for (const member of batch.members) yield* settleMember(member, batch, sent === "gone")
+          if (sent === "gone") yield* store.removeNotice(batch.delivery)
+          yield* store.removeBatch(batch.delivery)
+          yield* changes.changed(batch.sessionID)
+          return `${sent}: ${ids}`
+        })
+
+      /** A batch's wake once its letter is in (or nobody is left to take it): a repeat goes on, anything else goes with its rows. */
+      const settleMember = (member: BatchMember, batch: Batch, gone: boolean) =>
+        locked(
+          Effect.gen(function* () {
+            const entry = yield* store.read(member.id)
+            if (Predicate.isUndefined(entry)) return
+            const defer = batch.firedAt >= minuteOf(member.tick)
+            if (!gone && entry.kind === "alarm" && Predicate.isNotUndefined(entry.everySeconds)) {
+              const next = advanced(entry, nextDueAt(member.tick, entry.everySeconds, batch.firedAt))
+              yield* store.write(next)
+              const schedule = scheduleOf(next)
+              if (!schedule.recurring) yield* guard(next, schedule)
+              yield* rowAgain(next, next.dueAt)
+              return
+            }
+            if (!gone && entry.kind === "monitor" && Predicate.isNotUndefined(entry.repeat) && entry.met?.outcome === "matched") {
+              const { met, ...rest } = entry
+              // It goes on from the state its match left.
+              yield* store.write({ ...rest, ...Struct.pick(met, ["matching", "seen"]), fired: (entry.fired ?? 0) + 1 })
+              return
+            }
+            yield* store.remove(member.id)
+            yield* removeRows(entry)
+            yield* dropJob(member.id, defer)
+          }),
+        )
+
+      /** A monitor's one check, run outside its row's run: its output kept on the monitor, and its condition, once met, claimed. */
+      const checkOnce = (id: string) =>
+        Effect.gen(function* () {
+          const entry = yield* store.read(id)
+          if (entry?.kind !== "monitor" || Predicate.isNotUndefined(entry.met) || Predicate.isNotUndefined(entry.firing)) return
+          const before = yield* Clock.currentTimeMillis
+          const check = yield* checks.run(entry.command, entry.cwd, Math.max(1000, Math.min(CHECK_TIMEOUT_MS, entry.deadline - before + 1000)))
+          const after = yield* Clock.currentTimeMillis
+          const count = (entry.checks ?? 0) + 1
+          const step = stepOf(entry, check)
+          const met = metOf(entry, step, { at: after, checks: count, check })
+          /** The monitor with this check kept: its condition met, or the state it moved to. */
+          const checked = (current: Monitor): Monitor => {
+            const seen = { ...current, last: lastCheckOf(check, after), checks: count }
+            if (Option.isSome(met)) return { ...seen, met: met.value }
+            if (moved(current, step.state)) return { ...seen, ...step.state }
+            return seen
+          }
+          const kept = yield* locked(
+            Effect.gen(function* () {
+              const current = yield* store.read(id)
+              if (current?.kind !== "monitor" || Predicate.isNotUndefined(current.met)) return false
+              yield* store.write(checked(current))
+              return true
+            }),
+          )
+          if (!kept) return
+          yield* changes.changed(entry.sessionID)
+          if (Option.isSome(met)) yield* claimDue(entry.sessionID, false)
+        }).pipe(Effect.catchCause(unlessInterrupted((cause) => Effect.logWarning("wake: a monitor's check did not finish", { id, cause: Cause.pretty(cause) }))))
+
+      /** A row ran: fire the alarm, or check the monitor. A row whose wake went takes itself out. */
+      const runRow = (row: string, run: RowRun, wake: string): Effect.Effect<string> =>
+        Effect.gen(function* () {
+          const entry = yield* store.read(wake)
+          if (Predicate.isUndefined(entry) || entry.kind !== ROW_KIND_OF[run]) {
+            yield* automations.remove(row)
+            return `${wake} is no longer pending`
+          }
+          if (entry.kind === "alarm") return yield* fireRow(entry, row)
+          if (entry.kind !== "monitor") return `${wake} is no longer pending`
+          if (Predicate.isNotUndefined(entry.firing)) return yield* fire(wake, () => undefined, false)
+          if (Predicate.isNotUndefined(entry.met)) return yield* claimDue(entry.sessionID, false)
+          // The check runs on in this server, the row's run ends at once (M2): its result tells the session itself.
+          yield* FiberMap.run(checking, wake, checkOnce(wake), { onlyIfMissing: true })
+          return lastLine(Option.fromUndefinedOr(entry.last))
+        }).pipe(
+          Effect.catchCause((cause) => {
+            if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt
+            // Whatever stopped this run, an alarm's fire is owed again a little later; a monitor's row runs again anyway.
+            return Effect.gen(function* () {
+              yield* Effect.logWarning("wake: a row's run did not finish; it goes again", { wake, cause: Cause.pretty(cause) })
+              if (run !== "fire") return "the check did not finish"
+              const entry = yield* store.read(wake)
+              if (entry?.kind === "alarm") yield* rowAgain(entry, (yield* Clock.currentTimeMillis) + RETRY_MS)
+              return `it did not finish; again in ${RETRY_MS / 1000}s`
+            }).pipe(Effect.catchCause(() => Effect.succeed("it did not finish")))
+          }),
+        )
+
+      /** What a fire a fault stopped does (a failed write): the alarm is owed again a little later, by a new row. */
+      const fireAgain = (alarm: Alarm) =>
+        unlessInterrupted((cause) =>
+          Effect.gen(function* () {
+            yield* Effect.logWarning("wake: a fire did not finish; it goes again", { id: alarm.id, cause: Cause.pretty(cause) })
+            const entry = yield* store.read(alarm.id)
+            if (entry?.kind === "alarm") yield* rowAgain(entry, (yield* Clock.currentTimeMillis) + RETRY_MS)
+          }).pipe(Effect.catchCause((again) => Effect.logError("wake: an alarm whose fire did not finish could not be owed again", { id: alarm.id, cause: Cause.pretty(again) }))),
+        )
+
+      /** An alarm's row ran: one that starts a session, or whose fire was recorded before, goes alone; any other claims its session's batch. */
+      const fireRow = (alarm: Alarm, row: string) =>
+        Effect.gen(function* () {
+          if (Predicate.isNotUndefined(alarm.newSession) || Predicate.isNotUndefined(alarm.firing)) {
+            const alone = Effect.gen(function* () {
+              const fired = yield* fire(alarm.id, alarmFire, false)
+              if (fired === "refused") yield* rowAgain(alarm, (yield* Clock.currentTimeMillis) + RETRY_MS)
+            })
+            yield* FiberSet.run(claims, alone.pipe(Effect.catchCause(fireAgain(alarm))))
+            return "due: it fires now"
+          }
+          const now = yield* Clock.currentTimeMillis
+          // Run before its time (a row written by hand): it waits for a row at its time.
+          if (alarm.dueAt > now + ROW_LEAD_MS) {
+            yield* rowAgain(alarm, alarm.dueAt)
+            yield* automations.remove(row)
+            return "not due yet"
+          }
+          // The claim runs on in this server, the row's run ends at once: its letter is kept before it is sent.
+          yield* FiberSet.run(claims, claimDue(alarm.sessionID, true).pipe(Effect.asVoid, Effect.catchCause(fireAgain(alarm))))
+          return "due: its letter goes now"
+        })
 
       // ── Latches ──
 
@@ -1235,20 +1578,19 @@ export const layer = (config: Config) =>
           }
         })
 
-      const timerOf = (entry: Entry) => {
+      /** A latch's timer, or a job's follow; an alarm and a monitor have none here: their row runs them. */
+      const arm = (entry: Entry, onlyIfMissing = false) => {
         switch (entry.kind) {
           case "alarm":
-            return runAlarm(entry.id)
           case "monitor":
-            return runMonitor(entry.id)
+            return Effect.void
           case "latch":
-            return runLatch(entry.id)
+            return FiberMap.run(timers, entry.id, runLatch(entry.id), { onlyIfMissing }).pipe(Effect.asVoid)
           case "job":
             // A job has no timer: its end is reconciled when announced (its runner's call, its watch), at the start, or by the sweep.
-            return follow(entry.id)
+            return FiberMap.run(timers, entry.id, follow(entry.id), { onlyIfMissing }).pipe(Effect.asVoid)
         }
       }
-      const arm = (entry: Entry, onlyIfMissing = false) => FiberMap.run(timers, entry.id, timerOf(entry), { onlyIfMissing }).pipe(Effect.asVoid)
       const disarm = (id: string) => FiberMap.remove(timers, id)
 
       // ── Setting ──
@@ -1262,7 +1604,13 @@ export const layer = (config: Config) =>
         })
 
       /** Store what `make` builds for the calling session, unless the session holds `most` of its kind already. */
-      const keep = <E extends Entry>(sessionID: string, prefix: "w" | "j", full: (count: number) => string, make: (place: Place) => E | WakeRejected) =>
+      const keep = <E extends Entry>(
+        sessionID: string,
+        prefix: "w" | "j",
+        full: (count: number) => string,
+        make: (place: Place) => E | WakeRejected,
+        placed: (made: E) => Effect.Effect<void, WakeRejected> = () => Effect.void,
+      ) =>
         locked(
           Effect.gen(function* () {
             const mine = ofSessions(yield* store.entries, [sessionID]).filter((entry) => fires(entry) && (entry.kind === "job") === (prefix === "j"))
@@ -1270,18 +1618,30 @@ export const layer = (config: Config) =>
             const made = make({ id: yield* newID(prefix), sessionID, directory: config.directory, now: yield* Clock.currentTimeMillis })
             if (made instanceof WakeRejected) return yield* made
             yield* store.write(made)
+            // Kept with what it needs beside it (an alarm's or a monitor's row), or not at all.
+            yield* placed(made).pipe(Effect.tapError(() => store.remove(made.id)))
             return made
           }),
         )
 
-      /** Set what `make` builds for the calling session: refuse a subagent and a full session, store it, give it an OS job, arm it. */
-      const set = <E extends Entry>(sessionID: string, make: (place: Place) => E | WakeRejected) =>
+      /** Set what `make` builds for the calling session: refuse a subagent and a full session, store it with its row, give it an OS job. */
+      const set = <E extends Alarm | Monitor>(sessionID: string, make: (place: Place) => E | WakeRejected) =>
         Effect.gen(function* () {
           if ((yield* courier.parentOf(sessionID)) !== undefined) return yield* new WakeRejected({ reason: SUBAGENT })
-          const entry = yield* keep(sessionID, "w", (count) => `this session has ${count} wakes pending, the most it takes; cancel one with wake_cancel first`, make)
+          const entry = yield* keep(
+            sessionID,
+            "w",
+            (count) => `this session has ${count} wakes pending, the most it takes; cancel one with wake_cancel first`,
+            make,
+            (made) =>
+              newRow(made).pipe(
+                Effect.mapError((refused) => new WakeRejected({ reason: `OpenCode's automation store did not take it: ${refused.message}` })),
+                // Marked as having a row: a row of it gone from the store later was deleted there, which cancels it.
+                Effect.flatMap((row) => store.write({ ...made, row })),
+              ),
+          )
           yield* changes.changed(sessionID)
           const warning = yield* guard(entry)
-          yield* arm(entry)
           return { entry, now: entry.setAt, ...(warning === undefined ? {} : { warning }) }
         })
 
@@ -1290,7 +1650,9 @@ export const layer = (config: Config) =>
         Effect.gen(function* () {
           for (const entry of entries) {
             yield* disarm(entry.id)
+            yield* FiberMap.remove(checking, entry.id)
             yield* store.remove(entry.id)
+            yield* removeRows(entry)
             if (guarded(entry)) yield* dropJob(entry.id, false)
             if (entry.kind === "job") yield* runner.kill(entry.id).pipe(Effect.andThen(runner.unwatch(entry.id)))
             if (entry.kind === "latch" && cancelledAt !== undefined) yield* courier.mark(entry.child, { ...markOf(entry), cancelledAt } satisfies Mark).pipe(Effect.ignore)
@@ -1344,9 +1706,23 @@ export const layer = (config: Config) =>
       // The sweep's one fiber, for this server's life.
       yield* Effect.forkScoped(recovery)
 
+      // Rows run their wake through this server while it runs (a stand-in store calls it; OpenCode's rows call the tools).
+      yield* automations.attach(runRow)
+
       return {
         wake: (sessionID, ask) => set(sessionID, (place) => alarmOf(ask, place)),
-        monitor: (sessionID, ask) => set(sessionID, (place) => monitorOf(ask, place)),
+        monitor: (sessionID, ask) =>
+          set(sessionID, (place) => monitorOf(ask, place)).pipe(
+            // Its first check runs now; its row runs the next ones, an interval apart.
+            Effect.tap((placed) => FiberMap.run(checking, placed.entry.id, checkOnce(placed.entry.id), { onlyIfMissing: true })),
+            Effect.map((placed): PlacedMonitor => ({
+              ...placed,
+              raised: Option.fromUndefinedOr(ask.intervalSeconds).pipe(
+                Option.filter((asked) => asked < MIN_CHECK_EVERY_SECONDS),
+                Option.map((asked) => raisedWords(placed.entry, asked)),
+              ),
+            })),
+          ),
         latch: (ask) =>
           Effect.gen(function* () {
             const existing = Option.fromUndefinedOr(ask.child)
@@ -1591,7 +1967,7 @@ export const layer = (config: Config) =>
           Effect.gen(function* () {
             return {
               now: yield* Clock.currentTimeMillis,
-              entries: ofSessions(yield* store.entries, [sessionID]),
+              entries: yield* running(ofSessions(yield* store.entries, [sessionID])),
               notices: ofSessions(yield* store.notices, [sessionID]),
             }
           }),
@@ -1599,12 +1975,9 @@ export const layer = (config: Config) =>
           Effect.gen(function* () {
             return {
               now: yield* Clock.currentTimeMillis,
-              entries: ofSessions(yield* store.entries, sessionIDs)
+              entries: (yield* running(ofSessions(yield* store.entries, sessionIDs)))
                 .filter(shown)
-                .map((entry) => {
-                  const last = lastChecks.get(entry.id)
-                  return last === undefined ? shownOf(entry) : { ...shownOf(entry), last }
-                })
+                .map(shownOf)
                 .toSorted((left, right) => left.dueAt - right.dueAt),
               notices: ofSessions(yield* store.notices, sessionIDs),
             }
@@ -1642,6 +2015,19 @@ export const layer = (config: Config) =>
           const own = entries.filter((entry) => entry.directory === config.directory)
           for (const entry of own) yield* (entry.kind === "job" ? follow(entry.id) : arm(entry))
           yield* resumeOwed(entries, own)
+          yield* reconcileRows(own)
+          // What came due while no server ran, or a batch a stop cut short, goes now, one letter for each session.
+          const now = yield* Clock.currentTimeMillis
+          const batches = yield* store.batches
+          const owing = new Set([
+            ...batches.filter((batch) => batch.directory === config.directory).map((batch) => batch.sessionID),
+            ...own.filter((entry) => claimOf(entry, now, "wake").length > 0).map((entry) => entry.sessionID),
+          ])
+          // A monitor not checked for an interval is checked now: a condition met while no server ran is told once, now.
+          for (const entry of own)
+            if (entry.kind === "monitor" && Predicate.isUndefined(entry.met) && (entry.last?.at ?? 0) + entry.intervalSeconds * 1000 <= now)
+              yield* FiberMap.run(checking, entry.id, checkOnce(entry.id), { onlyIfMissing: true })
+          for (const sessionID of owing) yield* claimDue(sessionID, false).pipe(Effect.catchCause((cause) => Effect.logWarning("wake: a claim at the start did not finish", { sessionID, cause: Cause.pretty(cause) })))
           if (titles === undefined) return
           for (const title of titles) {
             const id = idOfTitle(title)
@@ -1666,6 +2052,7 @@ export const layer = (config: Config) =>
             if (gone.ids.length > 0) yield* changes.changed(sessionID)
             for (const owner of gone.owners) yield* changes.changed(owner)
           }),
+        row: runRow,
         read: (delivery) =>
           Effect.gen(function* () {
             const notice = yield* locked(

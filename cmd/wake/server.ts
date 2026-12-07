@@ -37,6 +37,10 @@
  *   since a call naming no location reaches the service's working directory,
  *   whose plugins may not run yet): a latched start withdrawn, or moved to
  *   another model and decided at once, by an ancestor of its child or the owner.
+ * - Each alarm and monitor is a row of OpenCode's automation store
+ *   (`ctx.experimental.automation`, mods/wake/opencode/automations.ts): the
+ *   row's program calls `wake_fire` or `wake_check`, Code Mode tools only a
+ *   row's own run may call, which fire the alarm or check the monitor.
  * - On start it arms this directory's entries (one past due fires now, and
  *   says how late) and drops OS jobs whose entry went; a deleted session's
  *   entries go; a notice goes once the session's turn takes it.
@@ -57,6 +61,7 @@ import { alarmReceipt, cancelReceipt, durationOf, jobListing, jobReceipt, jobRep
 import * as Handles from "@dotfiles/opencode-wake/handle"
 import * as Model from "@dotfiles/opencode-wake/model"
 import * as Registry from "@dotfiles/opencode-wake/registry"
+import * as OpenCodeAutomations from "@dotfiles/opencode-wake/opencode/automations"
 import * as OpenCodeCourier from "@dotfiles/opencode-wake/opencode/courier"
 import * as OpenCodeOpener from "@dotfiles/opencode-wake/opencode/opener"
 import * as OpenCodeStore from "@dotfiles/opencode-wake/opencode/store"
@@ -79,6 +84,10 @@ import {
   MONITOR_DESCRIPTION,
   MonitorInput,
   NAMES,
+  ROW_DESCRIPTIONS,
+  ROW_RUNS,
+  ROW_TOOLS,
+  RowInput,
   WAKE_DESCRIPTION,
   WakeInput,
 } from "@dotfiles/opencode-wake/tools"
@@ -283,6 +292,12 @@ const attachJobEndRecord = Effect.fn("Wake.attachJobEndRecord")(function* (
   return { ...letter, metadata: { ...letter.metadata, record } }
 })
 
+/** What `set` placed: its id, and what the tool's answer says beside it. */
+interface Placement {
+  readonly id: string
+  readonly said?: string
+}
+
 const PendingInput = Schema.Struct({ sessionIDs: Schema.Array(Schema.String) })
 const DueInput = Schema.Struct({ id: Schema.String })
 const CancelAsk = Schema.Struct({ sessionID: Schema.String, id: Schema.String })
@@ -331,7 +346,7 @@ export const make = (externals: (ctx: Plugin.Context, options: Options) => Layer
             cancelled: (ids) => Effect.flatMap(Ref.get(cancelledTo), (tell) => tell(ids)),
             processes: HandleProcesses.processes,
           }),
-        ).pipe(Layer.provide(Layer.merge(providedExternals, changes))),
+        ).pipe(Layer.provide(Layer.mergeAll(providedExternals, changes, OpenCodeAutomations.fromContext(ctx)))),
       )
       const wakes = Context.get(services, Model.WakesModel)
       const registry = Context.get(services, Registry.Registry)
@@ -361,7 +376,7 @@ export const make = (externals: (ctx: Plugin.Context, options: Options) => Layer
           options: { codemode: false },
           execute: (input, context) =>
             wakes.monitor(context.sessionID, input).pipe(
-              Effect.map((placed) => text(monitorReceipt(placed.entry, placed.now, placed.warning))),
+              Effect.map((placed) => text(monitorReceipt(placed.entry, placed.now, placed.warning, placed.raised))),
               Effect.mapError(refused),
             ),
         })
@@ -386,6 +401,18 @@ export const make = (externals: (ctx: Plugin.Context, options: Options) => Layer
           options: { codemode: false },
           execute: (input, context) => jobTool(wakes, input, context.sessionID, { id: context.id, message: context.messageID }),
         })
+        // What a wake's row runs (Code Mode tools, as a row's program calls them): only that row's own run may call one.
+        for (const run of ROW_RUNS)
+          editor.add({
+            name: ROW_TOOLS[run],
+            description: ROW_DESCRIPTIONS[run],
+            input: RowInput,
+            execute: (input, context) =>
+              Option.match(Option.fromUndefinedOr(context.automation), {
+                onNone: () => Effect.fail(asked(`${ROW_TOOLS[run]} runs only from a wake's automation row`)),
+                onSome: (automation) => wakes.row(automation.id, run, input.wake).pipe(Effect.map(text)),
+              }),
+          })
       })
 
       // A compaction takes a session's calls out of every later read: each end a call of it holds is settled by the
@@ -504,11 +531,14 @@ export const make = (externals: (ctx: Plugin.Context, options: Options) => Layer
             Schema.decodeUnknownEffect(SetAsk)(input).pipe(
               Effect.mapError((error) => ({ reason: `not a wake, a monitor or a job: ${error.message}` })),
               Effect.flatMap((ask) => {
-                if ("wake" in ask) return wakes.wake(ask.sessionID, ask.wake).pipe(Effect.map((placed) => placed.entry.id))
-                if ("monitor" in ask) return wakes.monitor(ask.sessionID, ask.monitor).pipe(Effect.map((placed) => placed.entry.id))
-                return wakes.job(ask.sessionID, ask.job).pipe(Effect.map((started) => started.job.id))
+                if ("wake" in ask) return wakes.wake(ask.sessionID, ask.wake).pipe(Effect.map((placed): Placement => ({ id: placed.entry.id })))
+                if ("monitor" in ask)
+                  return wakes.monitor(ask.sessionID, ask.monitor).pipe(
+                    Effect.map((placed): Placement => Option.match(placed.raised, { onNone: () => ({ id: placed.entry.id }), onSome: (said) => ({ id: placed.entry.id, said }) })),
+                  )
+                return wakes.job(ask.sessionID, ask.job).pipe(Effect.map((started): Placement => ({ id: started.job.id })))
               }),
-              Effect.map((id): Armed => ({ outcome: "set", id })),
+              Effect.map((set): Armed => ({ outcome: "set", ...set })),
               Effect.catch((failure) => Effect.succeed<Armed>({ outcome: "refused", reason: failure.reason })),
             ),
         })

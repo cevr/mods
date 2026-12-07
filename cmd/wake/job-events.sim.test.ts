@@ -35,6 +35,7 @@ import { expect as bunExpect } from "bun:test"
 import { Array as Arr, Clock, Console, Context, Deferred, Effect, Exit, Fiber, Layer, Logger, Match, Option, Schema, Scope } from "effect"
 import { TestClock } from "effect/testing"
 import * as MemoryBackstop from "@dotfiles/opencode-wake/memory/backstop"
+import * as MemoryAutomations from "@dotfiles/opencode-wake/memory/automations"
 import * as MemoryChecks from "@dotfiles/opencode-wake/memory/checks"
 import * as MemoryCourier from "@dotfiles/opencode-wake/memory/courier"
 import * as MemoryOpener from "@dotfiles/opencode-wake/memory/opener"
@@ -980,7 +981,7 @@ const openPlace = (m: Matrix, where: Where) =>
       }),
     }
     const layer = Model.layer({ directory: DIRECTORY[where], recoverMs: RECOVER_MS, answered, server, ownerHere: () => Effect.sync(() => m.owner === where) }).pipe(
-      Layer.provide(Layer.mergeAll(runner, store, courier, MemoryBackstop.layer(MemoryBackstop.empty()), MemoryChecks.layer(MemoryChecks.empty()), MemoryOpener.layer(MemoryOpener.empty()))),
+      Layer.provide(Layer.mergeAll(runner, store, courier, MemoryBackstop.layer(MemoryBackstop.empty()), MemoryChecks.layer(MemoryChecks.empty()), MemoryOpener.layer(MemoryOpener.empty()), MemoryAutomations.layer(MemoryAutomations.empty()))),
       Layer.provide(Layer.succeed(Changes, Changes.of({ changed: () => Effect.void }))),
     )
     const model = Context.get(yield* Layer.buildWithScope(layer, scope), Model.WakesModel)

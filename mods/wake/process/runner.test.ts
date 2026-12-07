@@ -13,6 +13,7 @@ import { Console, Context, Effect, Exit, Layer, Logger, Match, Option, Ref, Resu
 import { TestClock } from "effect/testing"
 import { JobExit, type JobRecord, type JobSpec, type Run } from "../job.ts"
 import { RunnerClaim } from "../job-event.ts"
+import * as MemoryAutomations from "../memory/automations.ts"
 import * as MemoryBackstop from "../memory/backstop.ts"
 import * as MemoryChecks from "../memory/checks.ts"
 import * as MemoryCourier from "../memory/courier.ts"
@@ -1042,7 +1043,7 @@ const crashServer = (
         Option.getOrElse(Option.fromNullishOr(acted.calls.get(call)), (): CallAnswer => "failed"),
       )
     const layer = Model.layer({ directory: options.directory ?? CRASH_HOME, ownerHere: () => Effect.succeed(true), recoverMs: 60_000, answered }).pipe(
-      Layer.provide(Layer.mergeAll(hooked, withDrop, MemoryCourier.layer(inbox), MemoryChecks.layer(MemoryChecks.empty()), MemoryBackstop.layer(MemoryBackstop.empty()), MemoryOpener.layer(MemoryOpener.empty()))),
+      Layer.provide(Layer.mergeAll(hooked, withDrop, MemoryCourier.layer(inbox), MemoryChecks.layer(MemoryChecks.empty()), MemoryBackstop.layer(MemoryBackstop.empty()), MemoryOpener.layer(MemoryOpener.empty()), MemoryAutomations.layer(MemoryAutomations.empty()))),
       Layer.provide(Layer.succeed(Changes, Changes.of({ changed: () => Effect.void }))),
     )
     return Context.get(yield* Layer.build(layer), Model.WakesModel)

@@ -24,6 +24,7 @@ import { latch as latchFixture } from "../laws.ts"
 import * as Model from "../model.ts"
 import { WakesModel } from "../model.ts"
 import { Changes } from "../service.ts"
+import * as MemoryAutomations from "./automations.ts"
 import * as MemoryBackstop from "./backstop.ts"
 import * as MemoryChecks from "./checks.ts"
 import * as MemoryCourier from "./courier.ts"
@@ -128,6 +129,7 @@ const server = (w: World, directory: string) =>
       Layer.provide(MemoryBackstop.layer(w.jobs)),
       Layer.provide(MemoryOpener.layer(w.opener)),
       Layer.provide(MemoryRunner.layer(MemoryRunner.empty())),
+      Layer.provide(MemoryAutomations.layer(MemoryAutomations.empty())),
       Layer.provide(Layer.succeed(Changes, Changes.of({ changed: () => Effect.void }))),
     )
     const model = Context.get(yield* Layer.buildWithScope(layer, scope), WakesModel)

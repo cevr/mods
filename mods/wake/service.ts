@@ -4,14 +4,14 @@
 // latch again, the runner that runs a job outside the server, and word of a
 // change. What every implementation owes is in
 // laws.ts.
-import { Context, type Effect, Schema } from "effect"
+import { Context, type Effect, type Option, Schema, type Scope } from "effect"
 import type { Job, Schedule } from "./backstop.ts"
 import type { JobRecord, JobSpec, Launched } from "./job.ts"
 import type { Delivery } from "./job-event.ts"
 import type { Latch, Mark, Opened } from "./latch.ts"
 import type { Letter } from "./message.ts"
 import type { Handle } from "./handle.ts"
-import type { Check, Entry, Notice } from "./wake.ts"
+import type { Batch, Check, Entry, Notice } from "./wake.ts"
 
 /** The host would not take the fire into the session; `gone` when the session no longer exists, `archived` when it is archived (nothing was admitted). */
 export class DeliveryRefused extends Schema.TaggedError<DeliveryRefused>()("DeliveryRefused", {
@@ -51,6 +51,9 @@ export class WakeStore extends Context.Service<
     readonly writeHandle: (handle: Handle) => Effect.Effect<void>
     readonly removeHandle: (id: string) => Effect.Effect<void>
     readonly nextEpoch: (server: string, location: string) => Effect.Effect<number>
+    readonly batches: Effect.Effect<ReadonlyArray<Batch>>
+    readonly writeBatch: (batch: Batch) => Effect.Effect<void>
+    readonly removeBatch: (delivery: string) => Effect.Effect<void>
   }
 >()("dotfiles-opencode/wake/WakeStore") {}
 
@@ -219,3 +222,52 @@ export type CallAnswer = "committed" | "failed" | "running" | "gone" | "missing"
 export class Changes extends Context.Service<Changes, { readonly changed: (sessionID: string) => Effect.Effect<void> }>()(
   "dotfiles-opencode/wake/Changes",
 ) {}
+
+/** What a row of ours runs: an alarm's fire, or a monitor's check. */
+export type RowRun = "fire" | "check"
+
+/** When a row runs: once at an instant (epoch ms), or every so many seconds from its creation. */
+export type RowTrigger = { readonly type: "at"; readonly at: number } | { readonly type: "every"; readonly seconds: number }
+
+/** A row to create: the session it runs for, the wake it runs, what it runs, its name in the list, and when. */
+export interface RowSpec {
+  readonly sessionID: string
+  readonly wake: string
+  readonly run: RowRun
+  readonly name: string
+  readonly trigger: RowTrigger
+}
+
+/** A row of ours as the store lists it: `active` while it will run again; its next due time, while it has one. */
+export interface Row {
+  readonly id: string
+  readonly sessionID: string
+  readonly wake: string
+  readonly run: RowRun
+  readonly active: boolean
+  readonly dueAt: Option.Option<number>
+}
+
+/** The automation store would not create or list a row; `message` says why. */
+export class RowRefused extends Schema.TaggedError<RowRefused>()("RowRefused", { message: Schema.String }) {}
+
+/**
+ * OpenCode's automation store, as the wakes use it: each pending alarm and monitor is one row of it, which runs the
+ * wake's fire or check at its time (mods/wake/SPEC.md).
+ * - `create`: a row of the session that runs `run` for `wake`; an `every` row runs first one period after its creation.
+ *   Its id.
+ * - `list`: the rows of ours (other automations left out), of one session or of every session; a row that ran its
+ *   last time reads inactive until it is removed.
+ * - `remove`: takes a row out; removing none is no failure.
+ * - `attach`: who runs a row when it is due, for the scope's life. On OpenCode the row's program calls the wakes'
+ *   own tools, which run it; a stand-in calls `run` itself. A row due while none is attached runs at the next attach.
+ */
+export class Automations extends Context.Service<
+  Automations,
+  {
+    readonly create: (spec: RowSpec) => Effect.Effect<string, RowRefused>
+    readonly list: (sessionID: Option.Option<string>) => Effect.Effect<ReadonlyArray<Row>, RowRefused>
+    readonly remove: (id: string) => Effect.Effect<void>
+    readonly attach: (run: (row: string, run: RowRun, wake: string) => Effect.Effect<string>) => Effect.Effect<void, never, Scope.Scope>
+  }
+>()("dotfiles-opencode/wake/Automations") {}
