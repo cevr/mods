@@ -49,6 +49,27 @@ export const storeLaws = (name: string, make: Effect.Effect<StoreProbe, never, S
         }),
       ))
 
+    test("a write answers the queue as stored, exactly what the next read gives", () =>
+      scenario(
+        Effect.gen(function* () {
+          const probe = yield* make
+          const run = <A, E>(body: (store: QueueStore["Service"]) => Effect.Effect<A, E>) => QueueStore.use(body).pipe(Effect.provide(probe.layer))
+          // An ask on an item in a state that waits on none, beside one that does: a store may keep the first or not.
+          const asked: Snapshot = {
+            revision: 3,
+            items: [
+              { id: "gate", text: "Approve rollout", state: "needs-you", owner: "mine", ask: "q2" },
+              { id: "word", text: "Wait for owner", state: "done", owner: "mine", ask: "q1", doneAt: 1_700_000_000_000, answered: { answer: "Yes", at: 1_700_000_000_001 } },
+            ],
+            touched: { gate: 1_700_000_000_000, word: 1_700_000_000_000 },
+          }
+          for (const snapshot of [one, asked, two, { ...asked, items: [asked.items[1]!] }]) {
+            const written = yield* run((store) => store.write("ses_a", snapshot))
+            expect(written).toEqual(yield* run((store) => store.read("ses_a")))
+          }
+        }),
+      ))
+
     test("remove forgets a session's queue, and removing none succeeds", () =>
       scenario(
         Effect.gen(function* () {

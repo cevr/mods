@@ -1,5 +1,5 @@
 // @reads all
-// @reads-reason computed read at cmd/queue/server.test.ts: yield* Effect.suspend(() => (existsSync(fileOf(dir, "ses_root")) ? Effect.fail("present") : Eff
+// @reads-reason computed read at cmd/queue/server.test.ts: yield* Effect.suspend(() => (existsSync(FileStore.fileOf(dir, "ses_root")) ? Effect.fail("present") : Eff
 // The plugin seam: the composition root on a stand-in host, over the memory
 // store and the file store. It checks what OpenCode sees: the queue tool's
 // answers and refusals, the RPC's answer after a call, a subagent's queue kept
@@ -11,11 +11,14 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import type { Tool } from "@opencode/plugin/effect"
-import { Effect, Option, Queue, Schedule, Schema, type Scope, Stream } from "effect"
+import { Clock, Context, DateTime, Effect, Layer, Option, Queue, Schedule, Schema, type Scope, Stream } from "effect"
 import * as MemoryStore from "@dotfiles/opencode-queue/memory/store"
 import { NEEDS_ASK, WAITING_ON } from "@dotfiles/opencode-queue/item"
 import { QUEUE, type QueueInput, Snapshot } from "@dotfiles/opencode-queue/queue"
-import { fileOf } from "@dotfiles/opencode-queue/filestore/store"
+import * as FileStore from "@dotfiles/opencode-queue/filestore/store"
+import * as Fresh from "@dotfiles/opencode-queue/fresh"
+import { QueueHost, QueueStore } from "@dotfiles/opencode-queue/service"
+import { foldLogRecords } from "../../mods/log-view/fold.ts"
 import QueuePlugin, { live, make, Options, QUESTIONS_ANSWERED } from "./server.ts"
 
 type Host = Parameters<(typeof QueuePlugin)["effect"]>[0]
@@ -26,7 +29,10 @@ interface Added {
   readonly name: string
   readonly description: string
   readonly options?: { readonly codemode?: boolean }
-  readonly execute: (input: QueueInput, context: unknown) => Effect.Effect<{ readonly content: ReadonlyArray<Tool.Content> }, Tool.Error>
+  readonly execute: (
+    input: QueueInput,
+    context: unknown,
+  ) => Effect.Effect<{ readonly content: ReadonlyArray<Tool.Content>; readonly metadata?: { readonly record?: Schema.Json } }, Tool.Error>
 }
 
 /** A synthetic message as the plugin puts it into a session. */
@@ -116,7 +122,20 @@ const start = (options: Record<string, unknown> = {}, externals: Parameters<type
       )
     /** The RPC's `answer`, as the digest page calls it. */
     const answer = (input: Parameters<Handler>[0]) => Effect.suspend(() => Option.match(Option.fromUndefinedOr(rpc[QUEUE.id]?.answer), { onNone: () => Effect.die(new Error("no answer method")), onSome: (each) => each(input) }))
-    return { tool, call, fail, get, deleteSession, reply, sent, answer }
+    /** A call of its own (its own message and call id), as the host runs each: the record it wrote, none when refused. */
+    let calls = 0
+    const recorded = (input: QueueInput, sessionID = "ses_root") =>
+      Effect.suspend(() => {
+        calls += 1
+        return tool.execute(input, { sessionID, agent: "build", messageID: `msg_law${calls}`, id: `call_law${calls}`, progress: () => Effect.void })
+      }).pipe(
+        Effect.map((result) => Option.toArray(Option.fromUndefinedOr(result.metadata?.record))),
+        Effect.orElseSucceed((): ReadonlyArray<Schema.Json> => []),
+      )
+    /** The records the plugin's synthetic messages carried, from the `from`th on. */
+    const notedRecords = (from: number) => synthetic.slice(from).flatMap((each) => Option.toArray(Option.fromUndefinedOr(each.metadata.record)))
+    const noted = () => synthetic.length
+    return { tool, call, fail, get, deleteSession, reply, sent, answer, recorded, notedRecords, noted }
   })
 
 describe("the options", () => {
@@ -397,10 +416,10 @@ describe("on the file store", () => {
         })
         yield* again.deleteSession("ses_root")
         // The deletion is handled in the background: wait for the file to go.
-        yield* Effect.suspend(() => (existsSync(fileOf(dir, "ses_root")) ? Effect.fail("present") : Effect.void)).pipe(
+        yield* Effect.suspend(() => (existsSync(FileStore.fileOf(dir, "ses_root")) ? Effect.fail("present") : Effect.void)).pipe(
           Effect.retry({ schedule: Schedule.spaced("10 millis"), times: 100 }),
         )
-        expect(existsSync(fileOf(dir, "ses_root"))).toBe(false)
+        expect(existsSync(FileStore.fileOf(dir, "ses_root"))).toBe(false)
       }),
     ))
 
@@ -409,11 +428,196 @@ describe("on the file store", () => {
       Effect.gen(function* () {
         const dir = yield* scratch
         const plugin = yield* start({ dir }, live)
-        yield* Effect.promise(() => Bun.write(fileOf(dir, "ses_root"), "{ broken"))
-        expect(yield* plugin.fail({ remove: ["a"] })).toStartWith(`The queue could not be read: ${fileOf(dir, "ses_root")}: `)
+        yield* Effect.promise(() => Bun.write(FileStore.fileOf(dir, "ses_root"), "{ broken"))
+        expect(yield* plugin.fail({ remove: ["a"] })).toStartWith(`The queue could not be read: ${FileStore.fileOf(dir, "ses_root")}: `)
         yield* plugin.call({ set: [{ id: "a", text: "A", state: "next" }] })
         expect((yield* plugin.get("ses_root")).items.map((item) => item.id)).toEqual(["a"])
       }),
     ))
 })
 
+
+/**
+ * The session log is the truth, and the queue a fold over it: after every step of a queue's life (a whole new list, a
+ * patch in every state, an ask the owner answers, the owner's answer to an item, a staleness pass, the session's
+ * deletion), folding the records written so far gives exactly the store's queue as `get` answers it: its revision and
+ * each item's fields the record carries (id, text, state, ask, answer). Generated sequences, on the memory store and
+ * on the file store, and the publish verifier's script as a fixed case.
+ */
+describe("the log's records fold to the store's queue", () => {
+  type Step =
+    | { readonly _tag: "call"; readonly input: QueueInput }
+    | { readonly _tag: "ownerAnswersAsk"; readonly ask: string }
+    | { readonly _tag: "answerItem"; readonly id: string; readonly answer: string }
+    | { readonly _tag: "sweep" }
+    | { readonly _tag: "deleteSession" }
+
+  /** The store's queue through the record's fields. */
+  const projected = (snapshot: Snapshot) => ({
+    revision: snapshot.revision,
+    items: snapshot.items.map((item) => ({
+      id: item.id,
+      text: item.text,
+      state: item.state,
+      ...Option.match(Option.fromUndefinedOr(item.ask), { onNone: () => ({}), onSome: (ask) => ({ ask }) }),
+      ...Option.match(Option.fromUndefinedOr(item.answered), { onNone: () => ({}), onSome: (answered) => ({ answer: answered.answer }) }),
+    })),
+  })
+  const folded = (records: ReadonlyArray<Schema.Json>) => Option.getOrElse(Option.fromUndefinedOr(foldLogRecords(records).queues.ses_root), () => ({ revision: 0, items: [] }))
+
+  /** A store for one run: the plugin's store, the same store for the staleness pass, and how many removes it has done. */
+  interface StoreKind {
+    readonly name: string
+    readonly make: Effect.Effect<{ readonly externals: Parameters<typeof make>[0]; readonly store: Layer.Layer<QueueStore>; readonly removes: () => number }, never, Scope.Scope>
+  }
+  /** `store` counting its removes, so a step can wait for the deletion the plugin handles in the background. */
+  const counted = (store: Layer.Layer<QueueStore>) => {
+    let removes = 0
+    const layer = Layer.effect(
+      QueueStore,
+      Effect.map(QueueStore.use(Effect.succeed), (inner) => QueueStore.of({ ...inner, remove: (sessionID) => inner.remove(sessionID).pipe(Effect.tap(() => Effect.sync(() => void (removes += 1)))) })),
+    ).pipe(Layer.provide(store))
+    return { externals: () => layer, store, removes: () => removes }
+  }
+  const memoryKind: StoreKind = { name: "memory", make: Effect.sync(() => counted(MemoryStore.layer(MemoryStore.empty()))) }
+  const fileKind: StoreKind = {
+    name: "file",
+    make: Effect.map(
+      Effect.acquireRelease(
+        Effect.sync(() => mkdtempSync(join(tmpdir(), "queue-fold-"))),
+        (dir) => Effect.sync(() => rmSync(dir, { recursive: true, force: true })),
+      ),
+      (dir) => counted(FileStore.layer(dir)),
+    ),
+  }
+
+  /** One staleness pass over the root's queue as the plugin runs it, on the same store; its notes carry no record. */
+  const sweepOnce = (store: Layer.Layer<QueueStore>) =>
+    Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis
+      const notes: Array<Schema.Json | undefined> = []
+      const host = Layer.succeed(
+        QueueHost,
+        QueueHost.of({
+          roots: Effect.succeed([{ id: "ses_root", busy: false, updated: now }]),
+          linked: () => Effect.succeed(Option.none()),
+          wakes: () => Effect.succeed(Option.none()),
+          questions: () => Effect.succeed(Option.none()),
+          lost: () => Effect.succeed(Option.none()),
+          note: (_sessionID, _text, _description, _wake, _kind, record) => Effect.sync(() => void notes.push(record)),
+        }),
+      )
+      const freshness = Context.get(yield* Layer.build(Fresh.layer.pipe(Layer.provide(host), Layer.provide(store))), Fresh.Freshness)
+      yield* freshness.sweep
+      return notes.flatMap((record) => Option.toArray(Option.fromUndefinedOr(record)))
+    })
+
+  /** Play `steps` on a fresh plugin over `kind`; after each, the fold of the records so far equals the store. */
+  const play = (kind: StoreKind, label: string, steps: ReadonlyArray<Step>) =>
+    Effect.gen(function* () {
+      const { externals, store, removes } = yield* kind.make
+      const questions = new Map<string, "open" | "answered">([["ses_root:q1", "open"], ["ses_root:q2", "open"], ["ses_root:q3", "open"]])
+      const plugin = yield* start({}, externals, questions)
+      let records: Array<Schema.Json> = []
+      for (const [index, step] of steps.entries()) {
+        switch (step._tag) {
+          case "call":
+            records.push(...(yield* plugin.recorded(step.input)))
+            break
+          case "ownerAnswersAsk":
+            questions.set(`ses_root:${step.ask}`, "answered")
+            break
+          case "answerItem": {
+            const from = plugin.noted()
+            yield* plugin.answer({ sessionID: "ses_root", id: step.id, answer: step.answer })
+            records.push(...plugin.notedRecords(from))
+            break
+          }
+          case "sweep":
+            records.push(...(yield* sweepOnce(store)))
+            break
+          case "deleteSession": {
+            const before = removes()
+            yield* plugin.deleteSession("ses_root")
+            // The deletion is handled in the background; the session's log goes with it.
+            yield* Effect.suspend(() => (removes() > before ? Effect.void : Effect.fail("pending"))).pipe(
+              Effect.retry({ schedule: Schedule.spaced("5 millis"), times: 200 }),
+              Effect.orDie,
+            )
+            records = []
+            break
+          }
+        }
+        const live = projected(yield* plugin.get("ses_root"))
+        expect({ label, store: kind.name, step: index, did: step, queue: folded(records) }).toEqual({ label, store: kind.name, step: index, did: step, queue: live })
+      }
+    })
+
+  /** The publish verifier's script (I1): an item's ask the owner answers, then the item marked done beside a removal. */
+  const verifierScript: ReadonlyArray<Step> = [
+    { _tag: "call", input: { set: [{ id: "task-1", text: "First", state: "next" }, { id: "task-2", text: "Wait for owner", state: "needs-you", ask: "q1" }] } },
+    { _tag: "ownerAnswersAsk", ask: "q1" },
+    { _tag: "call", input: { upsert: [{ id: "task-2", state: "done" }], remove: ["task-1"] } },
+  ]
+
+  /** A small seeded generator (mulberry32), so a failing sequence replays from its seed. */
+  const randomOf = (seed: number) => {
+    let state = seed >>> 0
+    return () => {
+      state = (state + 0x6d2b79f5) >>> 0
+      let t = state
+      t = Math.imul(t ^ (t >>> 15), t | 1)
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+    }
+  }
+  const IDS = ["a", "b", "c"]
+  const ASKS = ["q1", "q2", "q3"]
+  const STATES = ["needs-you", "running", "waiting", "scheduled", "next", "done"]
+  const AT = DateTime.formatIso(DateTime.makeUnsafe(Date.UTC(2099, 0, 1)))
+
+  const generated = (seed: number, length: number): ReadonlyArray<Step> => {
+    const random = randomOf(seed)
+    const pick = <A>(values: ReadonlyArray<A>): A => values[Math.floor(random() * values.length)] as A
+    /** An item in `state`, naming what it waits on as that state asks (sometimes not, which a patch may keep). */
+    const itemIn = (id: string, state: string, patch: boolean): QueueInput["set"] extends ReadonlyArray<infer I> | undefined ? I : never => {
+      const base = patch && random() < 0.5 ? { id, state } : { id, state, text: `Item ${id} ${Math.floor(random() * 3)}` }
+      if (state === "needs-you") return random() < 0.8 ? { ...base, ask: pick(ASKS) } : base
+      if (state === "waiting") {
+        const on = Math.floor(random() * 5)
+        if (on === 0) return { ...base, ask: pick(ASKS) }
+        if (on === 1) return { ...base, after: [pick(IDS)] }
+        if (on === 2) return { ...base, session: "ses_child" }
+        if (on === 3) return { ...base, at: AT }
+        return base
+      }
+      if (state === "scheduled") return { ...base, at: AT }
+      // Leaving an ask state: sometimes clear the ask, mostly leave it for the item to keep.
+      return random() < 0.2 ? { ...base, ask: "" } : base
+    }
+    return Array.from({ length }, (): Step => {
+      const roll = random()
+      if (roll < 0.15) {
+        const ids = IDS.filter(() => random() < 0.6)
+        return { _tag: "call", input: { set: ids.map((id) => itemIn(id, pick(STATES), false)) } }
+      }
+      if (roll < 0.55) {
+        const ids = IDS.filter(() => random() < 0.5)
+        const removed = IDS.filter((id) => !ids.includes(id) && random() < 0.15)
+        return { _tag: "call", input: { upsert: ids.map((id) => itemIn(id, pick(STATES), true)), remove: removed } }
+      }
+      if (roll < 0.65) return { _tag: "call", input: { remove: [pick(IDS)] } }
+      if (roll < 0.75) return { _tag: "ownerAnswersAsk", ask: pick(ASKS) }
+      if (roll < 0.9) return { _tag: "answerItem", id: pick(IDS), answer: pick(["Yes", "No", " Rotate\n it "]) }
+      if (roll < 0.96) return { _tag: "sweep" }
+      return { _tag: "deleteSession" }
+    })
+  }
+
+  for (const kind of [memoryKind, fileKind]) {
+    test(`on the ${kind.name} store, the verifier's script folds to the store after every step`, () => scenario(play(kind, "verifier I1", verifierScript)))
+
+    test(`on the ${kind.name} store, generated sequences fold to the store after every step`, () =>
+      scenario(Effect.forEach(Array.from({ length: 40 }, (_, seed) => seed + 1), (seed) => play(kind, `seed ${seed}`, generated(seed, 24)), { discard: true })))
+  }
+})

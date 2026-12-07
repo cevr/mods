@@ -15,12 +15,15 @@ export class QueueUnwritable extends Schema.TaggedError<QueueUnwritable>()("Queu
  * Each session's queue, keyed by its session id. A session with none reads as
  * `EMPTY`; a write replaces it whole, so a reader sees the old queue or the
  * new one, never a mix; `remove` forgets it, and removing none is no failure.
+ * `write` answers the queue as the store now holds it, exactly what `read`
+ * gives next (a store may keep less than it was given), so whatever is made of
+ * a change (the tool's answer, its log record) is made of what was stored.
  */
 export class QueueStore extends Context.Service<
   QueueStore,
   {
     readonly read: (sessionID: string) => Effect.Effect<Snapshot, QueueUnreadable>
-    readonly write: (sessionID: string, snapshot: Snapshot) => Effect.Effect<void, QueueUnwritable>
+    readonly write: (sessionID: string, snapshot: Snapshot) => Effect.Effect<Snapshot, QueueUnwritable>
     readonly remove: (sessionID: string) => Effect.Effect<void, QueueUnwritable>
   }
 >()("dotfiles-opencode/queue/QueueStore") {}

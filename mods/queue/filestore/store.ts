@@ -69,6 +69,16 @@ const asksEntriesOf = (items: ReadonlyArray<Item>): ReadonlyArray<readonly [stri
     return Option.toArray(Option.map(Option.fromUndefinedOr(item.ask), (ask): readonly [string, string] => [item.id, ask]))
   })
 
+/** `snapshot` as written and read back: an item keeps its `ask` only in a state that can carry one (as `mergeAsks` reads it). */
+const storedOf = (snapshot: Snapshot): Snapshot => ({
+  ...snapshot,
+  items: snapshot.items.map((item) => {
+    const base = withoutAsk(item)
+    if (!ASK_STATES.has(item.state)) return base
+    return Option.match(Option.fromUndefinedOr(item.ask), { onNone: () => base, onSome: (ask) => ({ ...base, ask }) })
+  }),
+})
+
 /** Apply the one reading rule: sidecar wins for ask-carrying states, and dead entries are noted for pruning. */
 const mergeAsks = (snapshot: Snapshot, asks: Asks) => {
   const live: Array<readonly [string, string]> = []
@@ -179,7 +189,7 @@ export const layer = (dir: string) => {
         const primary: Snapshot = { ...snapshot, items: snapshot.items.map(withoutAsk) }
         const primaryText = yield* encode(primary).pipe(Effect.mapError((error) => new QueueUnwritable({ message: error.message })))
         const entries = asksEntriesOf(snapshot.items)
-        yield* lock.withPermits(1)(
+        return yield* lock.withPermits(1)(
           Effect.gen(function* () {
             if (entries.length > 0) {
               const asksText = yield* encodeAsks(Object.fromEntries(entries)).pipe(
@@ -188,7 +198,7 @@ export const layer = (dir: string) => {
               // Write the side file before the primary so a newly written needs-you item never appears ask-less.
               yield* writeFileEffect(dir, asksFile, asksText, file)
               yield* writeFileEffect(dir, file, primaryText, file)
-              return
+              return storedOf(snapshot)
             }
             // When no item has an ask, write the primary first and remove any old side file afterwards.
             yield* writeFileEffect(dir, file, primaryText, file)
@@ -196,6 +206,7 @@ export const layer = (dir: string) => {
               try: () => rm(asksFile, { force: true }),
               catch: (cause) => new QueueUnwritable({ message: `${file}: ${messageOf(cause)}` }),
             })
+            return storedOf(snapshot)
           }),
         )
       }),

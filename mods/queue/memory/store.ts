@@ -23,6 +23,7 @@ export const layer = (memory: MemoryQueues) =>
       Effect.sync(() => {
         memory.broken.delete(sessionID)
         memory.queues.set(sessionID, snapshot)
+        return snapshot
       }),
     remove: (sessionID) =>
       Effect.sync(() => {

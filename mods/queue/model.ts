@@ -51,8 +51,8 @@ export const layer = Layer.effect(
           // A patch that restates an item marks it checked, though the list stays as it was.
           const touched = touchedOf(current, items, namedOf(command), now)
           if (events.length === 0 && sameTouches(current, touched)) return current
-          const next = { revision, items, touched }
-          yield* store.write(sessionID, next)
+          // What the change answers is what the store holds now, never the list beside it: the tool's record is made of it.
+          const next = yield* store.write(sessionID, { revision, items, touched })
           // One digest line per item written or removed; the digest never fails or holds up the change.
           yield* Effect.forEach(changesOf(sessionID, current.items, items, now), digest.append, { discard: true })
           return next
