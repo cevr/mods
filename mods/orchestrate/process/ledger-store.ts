@@ -127,9 +127,10 @@ interface Pending {
 /** A command the binary refused: the write is dropped, a read gives way to it. */
 class Refused extends Schema.TaggedError<Refused>()("Refused", { refusal: Refusal }) {}
 
-/** One child: its requests, the tools it offers, and the scope that ends it. */
+/** One child: its requests, the tools it offers, and the scope that ends it (failing in-flight requests with why). */
 interface Child {
   readonly call: (tool: string, args: Readonly<Record<string, Schema.Json>>) => Effect.Effect<string, LedgerUnavailable | Refused>
+  readonly close: (reason: string) => Effect.Effect<void>
   readonly offered: ReadonlyArray<string>
   readonly scope: Scope.Closeable
 }
@@ -168,7 +169,7 @@ export const client = (config: Config) =>
       const wentDown = (reason: string) =>
         Effect.flatMap(Clock.currentTimeMillis, (at) => Ref.set(downSince, Option.some({ reason, at }))).pipe(
           Effect.andThen(Ref.getAndSet(child, Option.none())),
-          Effect.flatMap((was) => Effect.forEach(Option.toArray(was), (gone) => Scope.close(gone.scope, Exit.void), { discard: true })),
+          Effect.flatMap((was) => Effect.forEach(Option.toArray(was), (gone) => gone.close(reason), { discard: true })),
         )
 
       /** A child started, initialized and checked: it offers schema 8's tools and opens its store at schema 8 or later. */
@@ -184,15 +185,50 @@ export const client = (config: Config) =>
           const process = yield* spawner.spawn(command).pipe(Effect.mapError((error) => unavailable(`no orchestrate binary runs at ${config.binary}: ${error.message}`)))
           yield* Effect.addFinalizer(() => Queue.end(outbox))
           const pending = yield* Ref.make(new Map<string, Deferred.Deferred<Message, LedgerUnavailable>>())
+          const closed = yield* Ref.make(Option.none<string>())
           const lastErr = yield* Ref.make("")
           const nextId = yield* Ref.make(1)
+          const removePending = (key: string) =>
+            Ref.update(pending, (map) => {
+              const next = new Map(map)
+              next.delete(key)
+              return next
+            })
+          const failPending = (reason: string) =>
+            Ref.modify(closed, (was) => {
+              const why = Option.getOrElse(was, () => reason)
+              return [why, Option.some(why)] as const
+            }).pipe(
+              Effect.flatMap((why) =>
+                Ref.getAndSet(pending, new Map()).pipe(
+                  Effect.flatMap((waiting) => Effect.forEach(waiting.values(), (deferred) => Deferred.fail(deferred, unavailable(why)), { discard: true })),
+                ),
+              ),
+            )
+          const exitReason = Effect.map(Ref.get(lastErr), (said) =>
+            Option.match(Option.liftPredicate(said, (line) => line !== ""), { onNone: () => "the ledger's process ended", onSome: (line) => line.replace(/^orchestrate: /, "") }),
+          )
+          // Any close of the child's scope fails every in-flight request at once so none waits out `callMs` for a closing child.
+          yield* Effect.addFinalizer(() => Effect.flatMap(exitReason, failPending))
           const request = Effect.fn("LedgerStore.request")(function* (method: string, params: Schema.Json) {
             const id = yield* Ref.getAndUpdate(nextId, (n) => n + 1)
+            const key = String(id)
             const reply = yield* Deferred.make<Message, LedgerUnavailable>()
-            yield* Ref.update(pending, (map) => new Map(map).set(String(id), reply))
-            yield* Queue.offer(outbox, `${encodeLine({ jsonrpc: "2.0", id, method, params })}\n`)
+            yield* Ref.update(pending, (map) => new Map(map).set(key, reply))
+            const already = yield* Ref.get(closed)
+            if (Option.isSome(already)) {
+              yield* removePending(key)
+              return yield* unavailable(already.value)
+            }
+            const offered = yield* Queue.offer(outbox, `${encodeLine({ jsonrpc: "2.0", id, method, params })}\n`)
+            if (!offered) {
+              const why = Option.getOrElse(yield* Ref.get(closed), () => "the ledger's process ended")
+              yield* removePending(key)
+              return yield* unavailable(why)
+            }
             const answer = yield* Deferred.await(reply).pipe(
               Effect.timeoutOption(Duration.millis(config.callMs)),
+              Effect.ensuring(removePending(key)),
               Effect.flatMap(Option.match({ onNone: () => Effect.fail(unavailable(`the ledger did not answer ${method} in ${config.callMs} ms`)), onSome: Effect.succeed })),
             )
             return yield* Option.match(Option.fromUndefinedOr(answer.error), { onNone: () => Effect.succeed(answer.result), onSome: (error) => Effect.fail(unavailable(`the ledger answered ${method} with an error: ${error.message}`)) })
@@ -208,10 +244,8 @@ export const client = (config: Config) =>
                 }).pipe(Effect.flatMap((reply) => Effect.forEach(Option.toArray(reply), (deferred) => Deferred.succeed(deferred, message), { discard: true }))),
             })
           const gone = Effect.gen(function* () {
-            const said = yield* Ref.get(lastErr)
-            const reason = Option.match(Option.liftPredicate(said, (line) => line !== ""), { onNone: () => "the ledger's process ended", onSome: (line) => line.replace(/^orchestrate: /, "") })
-            const waiting = yield* Ref.getAndSet(pending, new Map())
-            yield* Effect.forEach(waiting.values(), (deferred) => Deferred.fail(deferred, unavailable(reason)), { discard: true })
+            const reason = yield* exitReason
+            yield* failPending(reason)
             // Only the running child's end puts the ledger down: a child that ended while it started fails its start instead.
             const current = Option.exists(yield* Ref.get(child), (running) => running.scope === scope)
             if (current) yield* wentDown(reason)
@@ -266,7 +300,7 @@ export const client = (config: Config) =>
           )
           const refused = schemaTaken(Option.getOrElse(schema, () => 0))
           if (Option.isSome(refused)) return yield* unavailable(refused.value)
-          return { call, offered, scope } satisfies Child
+          return { call, close: (reason) => failPending(reason).pipe(Effect.andThen(Scope.close(scope, Exit.void))), offered, scope } satisfies Child
         })
         return yield* started.pipe(Effect.tapError(() => Scope.close(scope, Exit.void)), Effect.provideService(Scope.Scope, scope))
       })
@@ -301,8 +335,9 @@ export const client = (config: Config) =>
         }),
       ).pipe(Effect.flatten)
 
-      const call = (tool: string, args: Readonly<Record<string, Schema.Json>>) =>
-        Effect.flatMap(connected, (each) => each.call(tool, args).pipe(Effect.tapErrorTag("LedgerUnavailable", (error) => wentDown(error.reason))))
+      const callAs = (tool: string, args: Readonly<Record<string, Schema.Json>>, onDown: (reason: string) => Effect.Effect<void>) =>
+        Effect.flatMap(connected, (each) => each.call(tool, args).pipe(Effect.tapErrorTag("LedgerUnavailable", (error) => onDown(error.reason).pipe(Effect.andThen(wentDown(error.reason))))))
+      const call = (tool: string, args: Readonly<Record<string, Schema.Json>>) => callAs(tool, args, () => Effect.void)
       /**
        * Whether the child now offers `tool`. A caller's own command (a `Call`) is asked first and never sent when it does
        * not: the binary answers an unknown tool with a protocol error, which would put the whole ledger down for one
@@ -394,11 +429,14 @@ export const client = (config: Config) =>
        * leaves the row's project as it is, whichever checkout makes it. A generic `Call` names what its caller named:
        * the binary resolves its project from the checkout, or refuses it.
        */
+      // Set `held` before `wentDown` closes the child, so a read starting a fresh child under a small `retryMs` never
+      // clears `downSince` while `held` is still none.
+      const holdDown = (reason: string) => Ref.set(held, Option.some(reason))
       const made = (write: LedgerWrite, cwd: string): Effect.Effect<unknown, LedgerUnavailable | Refused> => {
         const { tool, args } = callOf(write)
         if (write._tag === "Call")
           return Effect.flatMap(offering(tool), (has) => {
-            if (has) return Effect.asVoid(call(tool, { cwd, ...args }))
+            if (has) return Effect.asVoid(callAs(tool, { cwd, ...args }, holdDown))
             // No retry gives an older binary the tool: logged and dropped, as a refusal is, so later writes go on.
             return Effect.logWarning("orchestrate: the ledger has no tool for a write").pipe(Effect.annotateLogs({ command: commandOf(write), why: lacking(tool) }))
           })
@@ -406,7 +444,7 @@ export const client = (config: Config) =>
           projectOf(cwd),
           Option.match({
             onNone: () => Effect.void,
-            onSome: (key) => call(tool, { ...args, ...Option.match(Option.liftPredicate(key, () => !isById(write)), { onNone: () => ({}), onSome: (repo) => ({ repo }) }), cwd }),
+            onSome: (key) => callAs(tool, { ...args, ...Option.match(Option.liftPredicate(key, () => !isById(write)), { onNone: () => ({}), onSome: (repo) => ({ repo }) }), cwd }, holdDown),
           }),
         )
       }
@@ -459,21 +497,6 @@ export const client = (config: Config) =>
           return leaving.length
         })
       const gone = (each: ReadonlyArray<Pending>, wasDropped: boolean) => goneNow(each, wasDropped).pipe(journalLock.withPermit)
-      yield* next.pipe(
-        Effect.flatMap((oldest) => {
-          const stillKept = Effect.map(Ref.get(pending), (now) => now.includes(oldest))
-          const landed = Ref.set(held, Option.none()).pipe(
-            Effect.andThen(gone([oldest], false)),
-            // The ledger takes writes again: the episode's drops, if any, counted in one line.
-            Effect.andThen(Effect.flatMap(Ref.getAndSet(dropped, 0), (count) => Effect.when(Effect.logWarning(`orchestrate: ${count} kept ledger writes were dropped, the oldest past the journal's cap of ${LedgerJournal.JOURNAL_CAP}`), Effect.succeed(count > 0)))),
-          )
-          // One given up as it was dropped past the cap landed nothing: the ledger still waits.
-          return applied(oldest.kept.write, oldest.kept.cwd, stillKept).pipe(Effect.andThen(Effect.flatMap(stillKept, (still) => Effect.when(landed, Effect.succeed(still)))))
-        }),
-        Effect.forever,
-        Effect.forkIn(home),
-      )
-
       /**
        * Kept: on disk first (with any the journal could not take before, which come after every write on it), then held,
        * as one step, so a write that lands meanwhile never empties the file under it. A journal that cannot be written
@@ -514,9 +537,27 @@ export const client = (config: Config) =>
         )
       })
 
-      // A journal a start read back past the cap: the oldest dropped, as one kept past it.
+      // A journal a start read back past the cap: the oldest dropped before the writer starts, and `settled` waits on
+      // the oldest remaining replayed write to land or put the ledger down before any read claims the ledger is up.
       yield* Ref.set(lines, replayed.length)
       yield* capped.pipe(journalLock.withPermit)
+      yield* Effect.flatMap(Ref.get(pending), (left) =>
+        Option.match(Arr.head(left), { onNone: () => Effect.void, onSome: (first) => Ref.set(last, Option.some(first.done)) }),
+      )
+      yield* next.pipe(
+        Effect.flatMap((oldest) => {
+          const stillKept = Effect.map(Ref.get(pending), (now) => now.includes(oldest))
+          const landed = Ref.set(held, Option.none()).pipe(
+            Effect.andThen(gone([oldest], false)),
+            // The ledger takes writes again: the episode's drops, if any, counted in one line.
+            Effect.andThen(Effect.flatMap(Ref.getAndSet(dropped, 0), (count) => Effect.when(Effect.logWarning(`orchestrate: ${count} kept ledger writes were dropped, the oldest past the journal's cap of ${LedgerJournal.JOURNAL_CAP}`), Effect.succeed(count > 0)))),
+          )
+          // One given up as it was dropped past the cap landed nothing: the ledger still waits.
+          return applied(oldest.kept.write, oldest.kept.cwd, stillKept).pipe(Effect.andThen(Effect.flatMap(stillKept, (still) => Effect.when(landed, Effect.succeed(still)))))
+        }),
+        Effect.forever,
+        Effect.forkIn(home),
+      )
 
       const write = Effect.fn("LedgerStore.write")(function* (cwd: string, writes: ReadonlyArray<LedgerWrite>) {
         const made = yield* Effect.forEach(writes, (each) => pendingOf({ k: "kept", id: commandOf(each), cwd, write: each }))
