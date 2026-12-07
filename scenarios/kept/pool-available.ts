@@ -6,13 +6,17 @@
 // asked as the fifth would start, says agy is held (the acp-agent plugin's own decision, not the pool's gate alone),
 // with the until the fifth start then gets, and never the login's label. The server is started again as the other
 // scenarios have it after.
-import { Clock, DateTime, Effect, FileSystem, Option } from "effect"
+import { Database } from "bun:sqlite"
+import { Clock, Context, DateTime, Effect, FileSystem, Match, Option, Schema } from "effect"
+import { HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { formatNotificationTime } from "../../decider/notification-time.ts"
 import { USAGE_SAMPLE } from "../../mods/acp-agent/memory/usage-sample.ts"
-import { meter, SYNTHETIC_KEY } from "../../tests/fake-go.ts"
+import { NOT_ANSWERING } from "../../mods/pool/available.ts"
+import { startFakeChatGPT } from "../../tests/fake-chatgpt.ts"
+import { make as fakeGo, meter, SYNTHETIC_KEY, USAGE_PATH } from "../../tests/fake-go.ts"
 import { cell, plain, printed, quote, session, until } from "../runner/drive.ts"
-import { outcomeOf, type Scenario, Scratch } from "../runner/scenario.ts"
-import { DEFAULT_KNOBS, GO_FLASH } from "../runner/server.ts"
+import { outcomeOf, type Scenario, ScenarioFailed, Scratch } from "../runner/scenario.ts"
+import { DEFAULT_KNOBS, GO_FLASH, listener, portOf } from "../runner/server.ts"
 
 const HOUR = 3_600_000
 const DAY = 24 * HOUR
@@ -23,8 +27,25 @@ const usageAt = (now: number) => USAGE_SAMPLE
   .replaceAll("2026-12-01T22:44:39Z", isoAt(now + 3 * HOUR))
   .replaceAll("2026-12-08T17:44:39Z", isoAt(now + 5 * DAY))
   .replaceAll("2026-12-02T01:22:25Z", isoAt(now + 2 * DAY))
-/** A login label planted to be looked for: the answer must never carry it. */
+/** Login labels and synthetic credentials planted to be looked for: the answer must never carry any of them. */
 const LABEL = "owner-login-7f3e9c"
+const CLAUDE_LABEL = "owner-claude-7f3e9c"
+const GO_KEY_TWO = "synthetic-go-key-beta-8e4c"
+const CHATGPT_ACCESS = "synthetic-chatgpt-access-6a2b"
+const CHATGPT_ACCOUNT = "fixture-avail-openai"
+/** The plugin storage prefix for `dotfiles-opencode.pool` in OpenCode's `kv` table. */
+const POOL_KV_PREFIX = "plugin:0064006f007400660069006c00650073002d006f00700065006e0063006f00640065002e0070006f006f006c:"
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Json))
+const StoreOauth = Schema.TaggedStruct("Oauth", {
+  type: Schema.Literal("oauth"),
+  access: Schema.String,
+  refresh: Schema.String,
+  expires: Schema.Finite,
+  metadata: Schema.Struct({ owner: Schema.Literal("store") }),
+})
+const encodeStoreOauth = Schema.encodeSync(Schema.fromJsonString(StoreOauth))
+const claudeName = (index: number) => Match.value(index).pipe(Match.when(1, () => CLAUDE_LABEL), Match.orElse((n) => `fake-claude-0${n}`))
+const claudeModel = (index: number) => Match.value(index % 2 === 0).pipe(Match.when(true, () => "claude-opus-4-6"), Match.orElse(() => "claude-sonnet-4-6"))
 const ASK = `tools.pool_available({ models: [${quote(MODEL)}] }).then((answer) => typeof answer === "string" ? answer : JSON.stringify(answer))`
 
 export const poolAvailable: Scenario = {
@@ -98,8 +119,124 @@ export const poolAvailable: Scenario = {
     const fifthUntil = Number(fifth.split(" ")[2] ?? "NaN")
     // The answer says its time to the second, built a moment before the fifth start: the same until within 5 s.
     const near = Array.from({ length: 11 }, (_, n) => formatNotificationTime(fifthUntil + (n - 5) * 1_000))
+    // ===== multi-pool real-host scale: 7 fake Claude store logins + 1 fake OpenAI + 2 fake Go keys + agy,
+    // with multi-day usage history, spends.db rows, and 60 completed subagents (cold right after restart AND warm).
+    const chatgpt = yield* Effect.acquireRelease(Effect.sync(() => startFakeChatGPT()), (fake) => Effect.promise(() => fake.stop()))
+    const multiGo = fakeGo()
+    const multiNow = yield* Clock.currentTimeMillis
+    multiGo.accounts.set(SYNTHETIC_KEY, { rolling: meter(15, multiNow + 3 * HOUR), weekly: meter(10, multiNow + 3 * DAY), monthly: meter(5, multiNow + 20 * DAY) })
+    multiGo.accounts.set(GO_KEY_TWO, { rolling: meter(25, multiNow + 4 * HOUR), weekly: meter(12, multiNow + 4 * DAY), monthly: meter(6, multiNow + 21 * DAY) })
+    chatgpt.accounts.set(CHATGPT_ACCOUNT, { access: CHATGPT_ACCESS, fiveHour: 12, weekly: 18, fiveHourResetAt: multiNow + 3 * HOUR, weeklyResetAt: multiNow + 4 * DAY, credits: [] })
+    const fakeEndpoints = yield* listener.pipe(Effect.mapError((cause) => new ScenarioFailed({ step: "multi-pool fake endpoints", reason: cause.message })))
+    yield* HttpServer.serveEffect(
+      Effect.gen(function* () {
+        const req = yield* HttpServerRequest.HttpServerRequest
+        if (req.url.startsWith(USAGE_PATH)) {
+          const auth = Option.getOrElse(Option.fromUndefinedOr(req.headers.authorization), () => "")
+          return HttpServerResponse.fromWeb(yield* multiGo.serve({ path: USAGE_PATH, method: req.method, authorization: auth }, yield* Clock.currentTimeMillis))
+        }
+        if (req.url.includes("/api/oauth/usage")) {
+          const now = yield* Clock.currentTimeMillis
+          return yield* HttpServerResponse.json({
+            five_hour: { utilization: 18, resets_at: isoAt(now + 3 * HOUR) },
+            seven_day: { utilization: 32, resets_at: isoAt(now + 4 * DAY) },
+            seven_day_sonnet: { utilization: 20, resets_at: isoAt(now + 4 * DAY) },
+            seven_day_opus: { utilization: 25, resets_at: isoAt(now + 4 * DAY) },
+          })
+        }
+        return yield* HttpServerResponse.json({ access_token: "synthetic-claude-refreshed", refresh_token: "synthetic-claude-refresh", expires_in: 8 * 3600 })
+      }).pipe(Effect.orDie),
+    ).pipe(Effect.provideContext(fakeEndpoints))
+    const epPort = portOf(Context.get(fakeEndpoints, HttpServer.HttpServer))
+    const claudeDir = `${server.home}/.local/share/opencode-prime/pool-auth`
+    const claudeSlots = `${claudeDir}/.slots/anthropic`
+    const multiKnobs = {
+      ...DEFAULT_KNOBS,
+      goUsage: `http://127.0.0.1:${epPort}${USAGE_PATH}`,
+      chatgptUsage: `${chatgpt.url}/backend-api/wham/usage`,
+      claudeStore: { dir: claudeDir, tokenURL: `http://127.0.0.1:${epPort}/v1/oauth/token`, baseUrl: `http://127.0.0.1:${epPort}` },
+    }
+    const seedMultiPool = Effect.gen(function* () {
+      yield* fs.makeDirectory(claudeSlots, { recursive: true })
+      const now = yield* Clock.currentTimeMillis
+      for (let i = 1; i <= 7; i += 1) {
+        const name = claudeName(i)
+        yield* fs.writeFileString(
+          `${claudeSlots}/${name}`,
+          encodeStoreOauth(StoreOauth.make({ type: "oauth", access: `synthetic-claude-access-${i}`, refresh: `synthetic-claude-refresh-${i}`, expires: now + 8 * HOUR, metadata: { owner: "store" } })),
+        )
+      }
+      yield* fs.makeDirectory(`${server.home}/.local/state/opencode-pool`, { recursive: true })
+      // Seed realistic multi-day spends.db + opencode.db kv usage & 60 completed subagents while server is stopped.
+      yield* Effect.sync(() => {
+        const spendsPath = `${server.home}/.local/state/opencode-pool/spends.db`
+        const spendsDb = new Database(spendsPath)
+        spendsDb.run("CREATE TABLE IF NOT EXISTS spends (id TEXT PRIMARY KEY, provider TEXT NOT NULL, account TEXT NOT NULL, family TEXT NOT NULL, at INTEGER NOT NULL, input INTEGER NOT NULL, cache_write INTEGER NOT NULL, cache_read INTEGER NOT NULL, output INTEGER NOT NULL, total INTEGER NOT NULL)")
+        const insSpend = spendsDb.prepare("INSERT OR REPLACE INTO spends (id, provider, account, family, at, input, cache_write, cache_read, output, total) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        spendsDb.transaction(() => {
+          for (let a = 1; a <= 7; a += 1) {
+            const acct = `store:${claudeName(a)}`
+            for (let i = 0; i < 500; i += 1) {
+              const at = now - (500 - i) * 20 * 60_000
+              insSpend.run(`sp-anth-${a}-${i}`, "anthropic", acct, claudeModel(i), at, 5000, 10000, 50000, 2000, 67000)
+            }
+          }
+        })()
+        spendsDb.close()
+        const ocDb = new Database(`${server.home}/.local/share/opencode/opencode.db`)
+        const insKv = ocDb.prepare("INSERT OR REPLACE INTO kv (key, value, time_created, time_updated) VALUES (?, ?, ?, ?)")
+        ocDb.transaction(() => {
+          for (let a = 1; a <= 7; a += 1) {
+            const acct = `store:${claudeName(a)}`
+            for (const win of ["5h", "7d"]) {
+              for (let i = 0; i < 400; i += 1) {
+                const at = now - (400 - i) * 30 * 60_000
+                const used = Number((0.05 + (i % 80) * 0.01).toFixed(3))
+                const resetsAt = at + 4 * DAY
+                const key = `${POOL_KV_PREFIX}usage/anthropic/${encodeURIComponent(acct)}/${encodeURIComponent(win)}/${at}/${used}/${resetsAt}`
+                insKv.run(key, encodeJson({ provider: "anthropic", account: acct, window: win, at, reading: { used, resetsAt } }), at, at)
+              }
+            }
+          }
+          for (let j = 0; j < 60; j += 1) {
+            const sid = `ses_hist_done_${j}`
+            const at = now - (60 - j) * 10 * 60_000
+            const model = claudeModel(j)
+            insKv.run(`${POOL_KV_PREFIX}fleet/start/${String(at).padStart(15, "0")}/job-${j}`, encodeJson({ at, providerID: "anthropic", model, sessionID: sid }), at, at)
+            insKv.run(`${POOL_KV_PREFIX}fleet/completed/${encodeURIComponent(sid)}`, encodeJson({ at: at + 60_000, messageIDs: [`sp-anth-${(j % 7) + 1}-${400 + j}`] }), at + 60_000, at + 60_000)
+          }
+        })()
+        ocDb.close()
+      })
+    }).pipe(Effect.orDie)
+    yield* server.restart(multiKnobs, seedMultiPool)
+    yield* server.post("/api/credential", { integrationID: "opencode-go", label: "go-beta", activate: false, value: { type: "key", key: GO_KEY_TWO } }).pipe(Effect.ignore)
+    yield* server.post("/api/credential", { integrationID: "openai", label: "openai-main", activate: true, value: { type: "oauth", methodID: "chatgpt-browser", access: CHATGPT_ACCESS, refresh: "synthetic-refresh", expires: multiNow + 30 * DAY, metadata: { accountID: CHATGPT_ACCOUNT } } }).pipe(Effect.ignore)
+    // Restart once more so the cold call sees all 4 providers already configured on disk!
+    yield* server.restart(multiKnobs)
+    const multiLead = yield* session(server)
+    const MULTI_MODELS = ["anthropic/claude-opus-4-6", "anthropic/claude-sonnet-4-6", "anthropic/claude-haiku-4-5", "openai/gpt-5.4", MODEL]
+    const askMulti = (mark: string) =>
+      Effect.map(
+        cell(server, multiLead, printed(mark, `tools.pool_available({ models: ${encodeJson(MULTI_MODELS)} }).then((answer) => typeof answer === "string" ? answer : JSON.stringify(answer))`), mark),
+        (said) => Option.getOrElse(said, () => ""),
+      )
+    // Cold call right after restart: answers within budget for every provider (never NOT_ANSWERING).
+    const multiCold = yield* askMulti("MULTICOLD")
+    // Pace with dispatch on all 3 pools so all 7 Claude + 1 OpenAI + 2 Go logins are inventoried and read.
+    for (const providerID of ["anthropic", "openai", "opencode-go"]) {
+      yield* server.postAt(server.project, "/api/rpc/dotfiles-opencode.pool/pace", { input: { providerID, dispatch: true } }).pipe(Effect.ignore)
+    }
+    // Warm call with 60 completed jobs + 5,600 usage rows + 3,500 spends + 7 Claude + 1 OpenAI + 2 Go + agy:
+    // MUST answer within 1 s (never NOT_ANSWERING), must immediately invalidate the cold cache, and must name no label/key!
+    const multiWarm = yield* askMulti("MULTIWARM")
+
     const logs = goLogs + (yield* server.logs)
-    yield* server.restart({ ...DEFAULT_KNOBS }, fs.remove(agyParent, { recursive: true, force: true }).pipe(Effect.ignore))
+    const cleanupMulti = Effect.gen(function* () {
+      yield* fs.remove(agyParent, { recursive: true, force: true }).pipe(Effect.ignore)
+      yield* fs.remove(claudeDir, { recursive: true, force: true }).pipe(Effect.ignore)
+    })
+    yield* server.restart({ ...DEFAULT_KNOBS }, cleanupMulti)
     return outcomeOf([
       [signed === "ok", `the synthetic key signs in to opencode-go (${signed.slice(0, 200)})`],
       [/: held until /.test(line), `the tool says ${MODEL} is held, with until when ("${line.slice(0, 300)}")`],
@@ -113,6 +250,10 @@ export const poolAvailable: Scenario = {
       [/ses_\S+ (Held|Latched)/.test(fifth), `the fifth agy start is held (${fifth.slice(0, 200)})`],
       [Number.isFinite(fifthUntil) && near.some((text) => agyLine.includes(`held until ${text}:`)), `with the until the fifth start gets (${Option.getOrElse(Option.map(Option.liftPredicate(fifthUntil, Number.isFinite), formatNotificationTime), () => "none")})`],
       [!agyAnswer.includes(LABEL), "the agy answer never carries the login's label"],
-    ], [`note: agy answer: ${agyAnswer.slice(0, 1_500)}`, `note: fifth agy start: ${fifth.slice(0, 300)}`, `note: answer: ${answer.slice(0, 1_500)}`, `note: first start: ${first.slice(0, 300)}`, `note: second start's phase: ${second.slice(0, 300)}`, `note: tools.docs size: ${cost}`])
+      [multiCold.includes("as of ") && !multiCold.includes(NOT_ANSWERING), `cold call right after restart answers within budget ("${multiCold.slice(0, 300)}")`],
+      [multiWarm.includes("as of ") && !multiWarm.includes(NOT_ANSWERING), `warm multi-pool call with 60 completed jobs + multi-day history answers within budget ("${multiWarm.slice(0, 400)}")`],
+      [multiWarm.includes("anthropic: 7/7 logins usable") && multiWarm.includes("openai: 1/1 logins usable") && multiWarm.includes("opencode-go: 2/2 logins usable") && multiWarm.includes("agy"), `warm multi-pool answer covers all 7 Claude, 1 OpenAI, 2 Go, and agy ("${multiWarm.slice(0, 500)}")`],
+      [!multiWarm.includes(CLAUDE_LABEL) && !multiWarm.includes(LABEL) && !multiWarm.includes(GO_KEY_TWO) && !multiWarm.includes(CHATGPT_ACCESS), "multi-pool answer never carries any login label, key, or token"],
+    ], [`note: multi cold: ${multiCold.slice(0, 800)}`, `note: multi warm: ${multiWarm.slice(0, 1_000)}`, `note: agy answer: ${agyAnswer.slice(0, 1_500)}`, `note: fifth agy start: ${fifth.slice(0, 300)}`, `note: answer: ${answer.slice(0, 1_500)}`, `note: first start: ${first.slice(0, 300)}`, `note: second start's phase: ${second.slice(0, 300)}`, `note: tools.docs size: ${cost}`])
   }),
 }

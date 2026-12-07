@@ -62,6 +62,11 @@ export interface Knobs {
    * logins pooled; absent, it paces no OpenAI login.
    */
   readonly chatgptUsage?: string
+  /**
+   * The pool's Claude login store on the scratch host (7 fake store logins, as a real fleet host carries) with its
+   * loopback token and Anthropic API base URLs; absent, `anthropic` stays unpooled for the scripted model.
+   */
+  readonly claudeStore?: { readonly dir: string; readonly tokenURL: string; readonly baseUrl: string }
 }
 
 /** A binary path with nothing at it: the ledger a `missing` start gives its plugins. */
@@ -242,8 +247,12 @@ const overrides = (name: string, places: Places, knobs: Knobs, tree: string, bun
         ...Option.toArray(Option.map(Option.fromUndefinedOr(knobs.goUsage), (url) => ["opencode-go", url] as const)),
         ...Option.toArray(Option.map(Option.fromUndefinedOr(knobs.chatgptUsage), (url) => ["openai", url] as const)),
       ]
+      const claude = Option.match(Option.fromUndefinedOr(knobs.claudeStore), {
+        onNone: () => ({ providers: {} }),
+        onSome: ({ dir, tokenURL }) => ({ providers: { anthropic: "anthropic" }, sources: [{ kind: "store", dir, tokenURL }] }),
+      })
       return {
-        providers: {},
+        ...claude,
         ...Bool.match(paced.length === 0, {
           onTrue: () => ({}),
           onFalse: () => ({ paced: Object.fromEntries(paced.map(([pool]) => [pool, pool])), usageURLs: Object.fromEntries(paced), resets: false }),
@@ -327,6 +336,10 @@ const serverEnv = (places: Places, password: string, knobs: Knobs, proxy: number
   BUN_INSTALL_CACHE_DIR: `${places.root}/bun-cache`,
   ...Match.value(knobs.agy).pipe(Match.when("old", () => ({ FAKE_AGY_OLD: "1" })), Match.orElse(() => ({}))),
   ...Match.value(knobs.usage).pipe(Match.when("fails", () => ({ FAKE_AGY_USAGE_FAILS: "1" })), Match.when("hangs", () => ({ FAKE_AGY_USAGE_HANGS: "1" })), Match.orElse(() => ({}))),
+  ...Option.match(Option.fromUndefinedOr(knobs.claudeStore), {
+    onNone: () => ({}),
+    onSome: ({ baseUrl }) => ({ ANTHROPIC_BASE_URL: baseUrl }),
+  }),
   // Each fake agy start, with its pid (scenarios/fake-agy-log.ts), in the scratch home.
   FAKE_AGY_LOG: `${places.home}/fake-agy.log`,
 })
