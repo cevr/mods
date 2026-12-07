@@ -136,8 +136,8 @@ export const MODEL_REFUSAL_MS = 24 * 60 * 60 * 1000
  * `permission_error` (a key whose organisation lacks the model's region was answered with a 400 so). Any
  * other 4xx is no class the pool knows: it holds nothing and the host's own error stands.
  */
-export const refusesModel = (status: number, errorType: string | undefined): boolean =>
-  status >= 400 && status < 500 && status !== 401 && status !== 429 && (status === 403 || errorType === "permission_error")
+export const refusesModel = (status: number, errorType: Option.Option<string>): boolean =>
+  status >= 400 && status < 500 && status !== 401 && status !== 429 && (status === 403 || Option.contains(errorType, "permission_error"))
 
 /** The rate-limit headers a response carries, by NAME only (never a value): what a hold's log line says it read. */
 export const rateLimitHeaderNames = (names: Iterable<string>): ReadonlyArray<string> =>

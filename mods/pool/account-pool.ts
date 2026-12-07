@@ -465,7 +465,7 @@ const refuseRequest = (
       return Effect.succeed([])
     const until = clampHoldEnd(now + Math.max(MIN_MODEL_HOLD_MS, lasts.value), now)
     // A limit on the model (429) is a rate limit; any other refusal of it (a 403: the account may not use it) is not.
-    const kind = command.status === 429 ? "rate-limit" : "unauthorized"
+    const kind = Match.value(command.status).pipe(Match.when(429, () => "rate-limit" as const), Match.orElse(() => "unauthorized" as const))
     return Effect.succeed([ModelRefused.make({
       credentialID: command.credentialID, model, hold: { kind, until, at: now, refusedUntil: until },
     })])

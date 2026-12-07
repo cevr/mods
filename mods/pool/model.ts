@@ -888,8 +888,9 @@ export const layer = (config: Config) =>
         readonly model?: string
         readonly errorType?: string
       }) {
-        const where = pooled(input.providerID)
-        if (where === undefined) return Option.none<AccountsHeld>()
+        const found = Option.fromUndefinedOr(pooled(input.providerID))
+        if (Option.isNone(found)) return Option.none<AccountsHeld>()
+        const where = found.value
         const answered = yield* Option.match(Option.fromUndefinedOr(input.credentialID), {
           onNone: () => answeredHere(where, input.sessionID, input.kind),
           onSome: (id) => Effect.succeed(Option.some(id)),
@@ -899,7 +900,7 @@ export const layer = (config: Config) =>
         const errorType = Option.getOrElse(Option.fromUndefinedOr(input.errorType), () => "no error type")
         const model = Option.fromUndefinedOr(input.model)
         const said = `a messages request of ${Option.getOrElse(model, () => "an unnamed model")} answered ${input.status} (${errorType})`
-        if (Option.isNone(model) || !refusesModel(input.status, input.errorType)) {
+        if (Option.isNone(model) || !refusesModel(input.status, Option.fromUndefinedOr(input.errorType))) {
           yield* Effect.logWarning(`pool: ${logAccount(credentialID)} on ${where.id}: ${said}, no refusal the pool knows: nothing held`)
           return Option.none<AccountsHeld>()
         }
@@ -2007,9 +2008,9 @@ export const layer = (config: Config) =>
       // readings it took, a month line passed) is a change: `available` reuses no answer built before it, so the tool
       // never says "runs", or "unknown", in the minute after a start was held.
       const lastVerdicts = new Map<string, boolean>()
-      const noteVerdict = (providerID: string, model: string | undefined, ok: boolean) =>
+      const noteVerdict = (providerID: string, model: Option.Option<string>, ok: boolean) =>
         Effect.suspend(() => {
-          const key = `${Option.getOrElse(Option.fromUndefinedOr(measuredBy(config, providerID)), () => providerID)}/${Option.getOrElse(Option.fromUndefinedOr(model), () => "*")}`
+          const key = `${Option.getOrElse(Option.fromUndefinedOr(measuredBy(config, providerID)), () => providerID)}/${Option.getOrElse(model, () => "*")}`
           const before = lastVerdicts.get(key)
           lastVerdicts.set(key, ok)
           return Effect.when(changed, Effect.succeed(before !== ok))
@@ -2026,7 +2027,7 @@ export const layer = (config: Config) =>
         const start = work === "new-work" && dispatch !== true && Option.isSome(Option.fromUndefinedOr(model))
         const { answer, wait } = yield* paceAnswered(asked, question)
         yield* noteHold(providerID, answer, start)
-        yield* noteVerdict(providerID, model, answer.ok)
+        yield* noteVerdict(providerID, Option.fromUndefinedOr(model), answer.ok)
         if (Option.isNone(wait)) return answer
         yield* sendResets(wait.value)
         yield* Effect.forkIn(reviewResets, scope)
