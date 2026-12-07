@@ -424,7 +424,8 @@ plugins, before memory. The mod has three parts.
   a kernel cell's calls (`kernel.ts`), diffs (`diff.ts`), notices
   (`notice.ts`), a step's end row (`step-end.ts`), the pinned ask
   (`ask.ts`), subagent navigation (`subagent.ts`), the top bar and dock
-  (`chrome.ts`), the dock's wake item (`wakes.ts`), the goal line
+  (`chrome.ts`), the dock's tab line (`tabline.ts`) and the automations it
+  counts (`wakes.ts`), the goal line
   (`goal.ts`), the prompts waiting in the inbox and the loader's words
   (`pending.ts`), the update notice (`update.ts`), and the detail levels
   with their row gaps (`detail.ts`).
@@ -3845,16 +3846,22 @@ OS job at `opensAt`. Latches do not count toward the 20 pending entries.
 `wake_cancel` drops it, and its child's mark reads cancelled. A deleted
 parent or child takes it.
 
-Prime's dock (see Prime) shows, after the shells, one item while the session
-on screen has automations pending or notices unread, and its one Automations
-tab lists every pending alarm and monitor in one list, soonest next time first.
-A latch is not counted there: it shows as its subagent's row instead.
+Prime's dock (see Prime) shows, after the shells, its tab line: every tab
+with rows one count of it (`◆ 12 subagents  ·  10 jobs  ·  5 automations`), and
+its one Automations tab lists every pending alarm and monitor in one list,
+soonest next time first. A latch is not counted there: it shows as its
+subagent's row instead.
 
 ```
-3 automations · 1 notice
+◆ 3 subagents  ·  1 job  ·  3 automations · 1 notice
 ```
 
-The notices have no tab and are text after the count. It reads the wakes RPC
+The unread notices come after the counts as text, with no tab. When the full
+words do not fit, the line takes short ones (`12 sub · 10 job · 5 auto`), and
+narrower still a window of whole counts that follows the caret's tab, an arrow
+at each cut edge saying more lie that way (`◀ 10 job · 5 auto ▶`); the hints
+at its right end take what the counts leave, never a cell of one. It reads the
+wakes RPC
 (`dotfiles-opencode.wake`, `pending`) on its `changed` event and every 2
 seconds.
 
