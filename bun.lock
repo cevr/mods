@@ -375,6 +375,10 @@
         "@dotfiles/decider": "workspace:*",
       },
     },
+    "mods/log-view": {
+      "name": "@dotfiles/opencode-log-view",
+      "version": "0.0.0",
+    },
     "mods/mail": {
       "name": "@dotfiles/opencode-mail",
       "version": "0.0.0",
@@ -651,6 +655,8 @@
     "@dotfiles/opencode-kernel": ["@dotfiles/opencode-kernel@workspace:mods/kernel"],
 
     "@dotfiles/opencode-leaf": ["@dotfiles/opencode-leaf@workspace:mods/leaf"],
+
+    "@dotfiles/opencode-log-view": ["@dotfiles/opencode-log-view@workspace:mods/log-view"],
 
     "@dotfiles/opencode-mail": ["@dotfiles/opencode-mail@workspace:mods/mail"],
 
