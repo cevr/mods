@@ -228,7 +228,10 @@ export const poolAvailable: Scenario = {
       [!agyAnswer.includes(LABEL), "the agy answer never carries the login's label"],
       [multiCold.includes("as of ") && !multiCold.includes(NOT_ANSWERING), `cold call right after restart answers within budget ("${multiCold.slice(0, 300)}")`],
       [multiWarm.includes("as of ") && !multiWarm.includes(NOT_ANSWERING), `warm multi-pool call with 60 completed jobs + multi-day history answers within budget ("${multiWarm.slice(0, 400)}")`],
-      [multiWarm.includes("openai: 7/7 logins usable") && multiWarm.includes("openai/gpt-5.4, openai/gpt-5.4-mini, openai/o4-mini: runs") && multiWarm.includes("opencode-go: 1/2 logins usable") && multiWarm.includes(`${MODEL}: runs`) && multiWarm.includes("agy"), `warm multi-pool answer covers all 7 OpenAI, 2 Go (1 held from phase 1, 1 usable), and agy ("${multiWarm.slice(0, 500)}")`],
+      [
+        ["openai: 7/7 logins usable", "openai/gpt-5.4, openai/gpt-5.4-mini, openai/o4-mini: runs", "opencode-go: 1/2 logins usable", `${MODEL}: runs`, "agy"].every((part) => multiWarm.includes(part)),
+        `warm multi-pool answer covers all 7 OpenAI, 2 Go (1 held from phase 1, 1 usable), and agy ("${multiWarm.slice(0, 500)}")`,
+      ],
       [!multiWarm.includes(OPENAI_LABEL) && !multiWarm.includes(LABEL) && !multiWarm.includes(GO_KEY_TWO) && !multiWarm.includes(CHATGPT_ACCESS_PREFIX), "multi-pool answer never carries any login label, key, or token"],
     ], [`note: multi cold: ${multiCold.slice(0, 800)}`, `note: multi warm: ${multiWarm.slice(0, 1_000)}`, `note: agy answer: ${agyAnswer.slice(0, 1_500)}`, `note: fifth agy start: ${fifth.slice(0, 300)}`, `note: answer: ${answer.slice(0, 1_500)}`, `note: first start: ${first.slice(0, 300)}`, `note: second start's phase: ${second.slice(0, 300)}`, `note: tools.docs size: ${cost}`])
   }),
