@@ -40,6 +40,13 @@ export class LedgerStore extends Context.Service<
     readonly settled: Effect.Effect<void>
     readonly sessions: (filter: SessionFilter) => Effect.Effect<ReadonlyArray<SessionRow>, LedgerUnavailable>
     readonly units: (repo: string) => Effect.Effect<ReadonlyArray<UnitRow>, LedgerUnavailable>
+    /**
+     * The rows `units` reads, as this process holds them now: no round trip to another process and no wait on queued
+     * writes, which a store in the plugin's own process (memory/ledger-store.ts) lands as it takes them. A store across
+     * a process (process/ledger-store.ts) has none. A call's answer reads rows only through it, so no answer waits on
+     * the ledger (lane-latency); the rows such a store writes reach the records when its writes land.
+     */
+    readonly unitsNow?: (repo: string) => Effect.Effect<ReadonlyArray<UnitRow>, LedgerUnavailable>
     /** A unit's recorded plans, in the order the ledger accepted them, the writes queued before the read included. */
     readonly plans: (key: { readonly repo: string; readonly run: string; readonly unit: string }) => Effect.Effect<ReadonlyArray<PlanStep>, LedgerUnavailable>
     readonly down: Effect.Effect<Option.Option<string>>

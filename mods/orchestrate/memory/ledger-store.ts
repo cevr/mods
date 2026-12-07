@@ -178,12 +178,15 @@ const storeOn = (state: Memory) => {
       )
     }
   })
+  const units = (repo: string) => Effect.map(Ref.get(state), (now) => [...now.units.values()].flatMap((unit) => Option.toArray(Option.liftPredicate(unit.row, (row) => row.repo === repo))))
   return LedgerStore.of({
     write,
     settled: Effect.void,
     sessions: (filter) => Effect.map(Ref.get(state), (now) => [...now.sessions].flatMap(([id, kept]) => Option.toArray(Option.liftPredicate(rowOf(id, kept), (row) => passes(filter, row)))).toSorted(byStart)),
     plans: (key) => Effect.map(Ref.get(state), (now) => Option.getOrElse(Option.fromUndefinedOr(now.plans.get(unitKey(key))), (): ReadonlyArray<PlanStep> => [])),
-    units: (repo) => Effect.map(Ref.get(state), (now) => [...now.units.values()].flatMap((unit) => Option.toArray(Option.liftPredicate(unit.row, (row) => row.repo === repo)))),
+    units,
+    // In the plugin's own process: a write lands as it is taken, so its rows are read at once.
+    unitsNow: units,
     down: Effect.succeedNone,
     costs: Effect.succeed(""),
     hostSessions: (filter) => Effect.map(Ref.get(state), (now) => [...now.sessions].flatMap(([id, kept]) => Option.toArray(Option.liftPredicate(rowOf(id, kept), (row) => passes(filter, row)))).toSorted(byStart)),
