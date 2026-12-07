@@ -2,7 +2,7 @@
 import { Array as Arr, Effect, Hash, Option, Predicate, Schema, Semaphore } from "effect"
 import type { LedgerWrite, UnitRow } from "../orchestrate/ledger-store.ts"
 import { encodeRecordEvent, type RecordEvent } from "../orchestrate/record.ts"
-import type { LedgerStore } from "../orchestrate/service.ts"
+import type { LedgerStore, LedgerUnavailable } from "../orchestrate/service.ts"
 import type { IngestedReceipt } from "../work/process/landing.ts"
 import { nowIso } from "./envelope.ts"
 import type {
@@ -262,6 +262,12 @@ const encodeRow = Schema.encodeSync(Schema.fromJsonString(Schema.Json))
 export interface UnitRowsLog {
   readonly store: LedgerStore["Service"]
   readonly take: Effect.Effect<ReadonlyArray<RowRecord>>
+  /**
+   * What `take` gives, when the ledger holds the rows in this process (`LedgerStore.unitsNow`): read with no round trip
+   * and no wait, so a call's answer carries them. None from a ledger across a process: `take`, off the answer, carries
+   * them once its writes land.
+   */
+  readonly now: Effect.Effect<ReadonlyArray<RowRecord>>
 }
 
 export const makeUnitRowsLog = Effect.fn("OrchRecords.makeUnitRowsLog")(function* (inner: LedgerStore["Service"]) {
@@ -282,9 +288,9 @@ export const makeUnitRowsLog = Effect.fn("OrchRecords.makeUnitRowsLog")(function
         inner.write(writes),
       ),
   }
-  const take = lock.withPermits(1)(
+  const changed = (read: (repo: string) => Effect.Effect<ReadonlyArray<UnitRow>, LedgerUnavailable>) => lock.withPermits(1)(
     Effect.suspend(() => Effect.forEach([...written.entries()], ([repo, keys]) =>
-      inner.units(repo).pipe(
+      read(repo).pipe(
         Effect.map((rows) =>
           rows.flatMap((row) => {
             const key = keyOf(row.repo, row.run, row.id)
@@ -300,7 +306,9 @@ export const makeUnitRowsLog = Effect.fn("OrchRecords.makeUnitRowsLog")(function
       ),
     )).pipe(Effect.map((each) => each.flat())),
   )
-  return { store, take } satisfies UnitRowsLog
+  const take = changed(inner.units)
+  const now = Option.match(Option.fromUndefinedOr(inner.unitsNow), { onNone: () => Effect.succeed<ReadonlyArray<RowRecord>>([]), onSome: changed })
+  return { store, take, now } satisfies UnitRowsLog
 })
 
 /** `records` with `rows` on the first that can carry them (a unit's or a commitment's record); unchanged when none can. */
