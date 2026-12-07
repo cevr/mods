@@ -118,7 +118,7 @@ export default OpenCodeDriver.use(
       const [cliHead = "opencode2", ...cliRest] = command
       const cli = yield* Effect.scoped(
         Effect.gen(function* () {
-          const child = yield* spawner.spawn(ChildProcess.make(cliHead, [...cliRest, "run", "-m", "antigravity/gemini-4-carbon", "hello"], { env: { ...environment }, extendEnv: false, stdin: "ignore", forceKillAfter: "5 seconds" }))
+          const child = yield* spawner.spawn(ChildProcess.make(cliHead, [...cliRest, "run", "-m", "antigravity/gemini-4-carbon", "hello"], { env: { ...environment }, extendEnv: true, stdin: "ignore", forceKillAfter: "5 seconds" }))
           const [stdout, stderr, code] = yield* Effect.all([Stream.mkString(Stream.decodeText(child.stdout)), Stream.mkString(Stream.decodeText(child.stderr)), child.exitCode], { concurrency: 3 })
           return { code: Number(code), lines: `${stdout}\n${stderr}`.split("\n").filter((line) => line.includes("agy model") || line.includes("install") || line.includes("antigravity")) }
         }),
