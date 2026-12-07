@@ -2630,8 +2630,9 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
           // What still runs of its own: a step idle with its shell or subagent running has not ended.
           backgrounds.set(event.sessionID, event.background.filter((work) => work.sessionID === event.sessionID).length)
           yield* orchestrate.handBack({ sessionID: event.sessionID })
-          // Its rows once the ledger wrote them: off the hand-back's handling when the ledger is across a process.
-          yield* Option.match(Option.fromUndefinedOr(ledgerStore.unitsNow), { onSome: () => noteMoved(event.sessionID), onNone: () => fork(noteMoved(event.sessionID)) })
+          // Its rows once the ledger wrote them, before the step's end reaches its root: the note is in the root's turn
+          // that the step's end starts, never behind the root's next prompt.
+          yield* noteMoved(event.sessionID)
           yield* verdicts.handBack(event.sessionID).pipe(Effect.ignoreCause, fork)
           yield* noteHandBack(event.sessionID).pipe(fork)
           // The rows its calls' writes moved, owed since a call answered without them: noted off the turn's end.
