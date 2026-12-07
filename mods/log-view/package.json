@@ -1,0 +1,10 @@
+{
+  "name": "@dotfiles/opencode-log-view",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Structured call records, deterministic pure folds, and CAS-backed cache over the session log.",
+  "exports": {
+    "./*": "./*.ts"
+  }
+}
