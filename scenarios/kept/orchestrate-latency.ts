@@ -7,10 +7,10 @@
 // to the letter it sends. Its laws: every call answers (none fails), and after the calls the fold of the root's records
 // gives the very unit rows the scratch ledger holds, every field of every row. Answer time itself is the evidence, not
 // a law: on a shared machine it moves with the load (cmd/orchestrate/answer-latency.test.ts holds the count law).
-import { Array as Arr, Clock, Config, Effect, FileSystem, Option, Predicate, Schema } from "effect"
+import { Array as Arr, Clock, Config, Effect, FileSystem, Option, Order, Predicate, Schema } from "effect"
 import { laneNote, lanePathOf } from "../../mods/orchestrate/tools.ts"
 import { batchFindingsName, requestName, SPEC } from "../../mods/orchestrate/run-docs.ts"
-import { bytesOf, entryOf, jsonOf, storesObserved } from "../../mods/log-view/lv2b-laws.ts"
+import { foldStores } from "../../mods/log-view/stores-fold.ts"
 import { LEDGER_BINARY, ledgerStoreIn, ledgerUnits } from "../../tests/ledger.ts"
 import { cell, context, lettered, printed, quote, session, settled, until } from "../runner/drive.ts"
 import { gitEnv, projectOrigin, REPO } from "./project-origin.ts"
@@ -186,9 +186,30 @@ const recordsIn = (value: Schema.Json, into: Array<Schema.Json> = []): Array<Sch
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Json))
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Json))
 
-/** The unit rows the root's records fold to, as the log view folds them. */
+const decodeFields = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Json))
+const encodeText = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))
+const decodeText = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json))
+
+/** `value` as the plain JSON it stores as: no undefined field, no class. */
+const jsonOf = <A>(value: A): Schema.Json => decodeText(encodeText(value))
+
+/** JSON with every object's keys in order. */
+const sorted = (value: Schema.Json): Schema.Json => {
+  if (Array.isArray(value)) return value.map(sorted)
+  return Option.match(decodeFields(value), {
+    onNone: () => value,
+    onSome: (fields) => Object.fromEntries(Arr.sort(Object.entries(fields), Order.mapInput(Order.String, ([key]: readonly [string, Schema.Json]) => key)).map(([key, each]) => [key, sorted(each)])),
+  })
+}
+
+/** `value` as bytes: its plain JSON, keys in order (as mods/log-view/lv2b-laws.ts `bytesOf` compares). */
+const bytesOf = <A>(value: A): string => encodeJson(sorted(jsonOf(value)))
+
+/** The unit rows the root's records fold to, as the log view folds them (`foldStores`). */
 const foldedUnits = (m: Machine) =>
-  Effect.map(context(m.server, m.root), (text) => entryOf(storesObserved(recordsIn(Option.getOrElse(decodeJson(text), (): Schema.Json => [])), REPO).units, REPO, []))
+  Effect.map(context(m.server, m.root), (text) =>
+    jsonOf(Option.getOrElse(Option.fromUndefinedOr(foldStores(recordsIn(Option.getOrElse(decodeJson(text), (): Schema.Json => []))).units[REPO]), () => [])),
+  )
 
 /**
  * The root caught up with the ledger before the next call is typed: no session runs and its records fold to every
