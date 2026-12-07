@@ -20,6 +20,8 @@ import { readLaunchStatus } from "./launch-status.ts"
 
 /** The metadata key the record is kept under. */
 export const OPERATIONS_KEY = "operations"
+/** The metadata key uncapped state-carrying records are kept under (plan §7.2). */
+export const RECORDS_KEY = "records"
 /** The most operations one call records; later ones are counted in `dropped`. */
 export const MAX_OPERATIONS = 100
 /** The longest input string kept (a command, a path, a prompt). */
@@ -145,8 +147,83 @@ export interface Span {
 /** Now, in epoch ms to the nanosecond, so calls made one after another rarely share an instant. */
 const clockMs = Effect.map(Clock.currentTimeNanos, (nanos) => Number(nanos) / 1_000_000)
 
-/** A kernel call's metadata: its operations, how many were dropped, and for two or more calls how they overlapped; empty when the cell called no tool. */
-export type Metadata = { [OPERATIONS_KEY]?: ReadonlyArray<Operation>; dropped?: number; [CONCURRENCY_KEY]?: Concurrency }
+const MetadataWithRecords = Schema.Struct({
+  record: Schema.optionalKey(Schema.Json),
+  records: Schema.optionalKey(Schema.Array(Schema.Json)),
+})
+const decodeMetadataRecords = Schema.decodeUnknownOption(MetadataWithRecords)
+
+const SubagentLaunchInput = Schema.Struct({
+  agent: Schema.optionalKey(Schema.String),
+  description: Schema.optionalKey(Schema.String),
+})
+const decodeSubagentInput = Schema.decodeUnknownOption(SubagentLaunchInput)
+
+const SubagentLaunchMeta = Schema.Struct({
+  sessionID: Schema.String,
+  status: Schema.optionalKey(Schema.Json),
+})
+const decodeSubagentMeta = Schema.decodeUnknownOption(SubagentLaunchMeta)
+
+const SubagentStartRecord = Schema.Struct({
+  v: Schema.Literal(1),
+  t: Schema.Literal("subagent.start"),
+  childID: Schema.String,
+  agent: Schema.optionalKey(Schema.String),
+  description: Schema.optionalKey(Schema.String),
+  status: Schema.optionalKey(Schema.String),
+})
+type SubagentStartRecord = typeof SubagentStartRecord.Type
+
+const subagentStartOf = (
+  input: Option.Option<Schema.Json>,
+  outcome: Outcome,
+): Option.Option<SubagentStartRecord> =>
+  Option.map(decodeSubagentMeta(outcome.metadata), (meta) => {
+    const parsedInput = Option.flatMap(input, decodeSubagentInput)
+    const base: SubagentStartRecord = { v: 1, t: "subagent.start", childID: meta.sessionID }
+    const withAgent = Option.match(Option.flatMap(parsedInput, (v) => Option.fromUndefinedOr(v.agent)), {
+      onNone: () => base,
+      onSome: (agent): SubagentStartRecord => ({ ...base, agent }),
+    })
+    const withDesc = Option.match(Option.flatMap(parsedInput, (v) => Option.fromUndefinedOr(v.description)), {
+      onNone: () => withAgent,
+      onSome: (description): SubagentStartRecord => ({ ...withAgent, description }),
+    })
+    return Option.match(readLaunchStatus(meta.status), {
+      onNone: () => withDesc,
+      onSome: (status): SubagentStartRecord => ({ ...withDesc, status }),
+    })
+  })
+
+const explicitRecordsOf = (outcome: Outcome): { readonly items: ReadonlyArray<Schema.Json>; readonly hasSingle: boolean } =>
+  Option.match(decodeMetadataRecords(outcome.metadata), {
+    onNone: () => ({ items: [], hasSingle: false }),
+    onSome: (parsed) => {
+      const single = Option.fromUndefinedOr(parsed.record)
+      const batch = Option.getOrElse(Option.fromUndefinedOr(parsed.records), (): ReadonlyArray<Schema.Json> => [])
+      return {
+        items: [...Option.toArray(single), ...batch],
+        hasSingle: Option.isSome(single),
+      }
+    },
+  })
+
+const recordsFrom = (tool: string, input: Option.Option<Schema.Json>, outcome: Outcome): ReadonlyArray<Schema.Json> => {
+  const { items, hasSingle } = explicitRecordsOf(outcome)
+  if (tool !== "subagent" || hasSingle) return items
+  return [...items, ...Option.toArray(subagentStartOf(input, outcome))]
+}
+
+const decodeInputJson = Schema.decodeUnknownOption(Schema.Json)
+
+/** A kernel call's metadata: its operations, how many were dropped, for two or more calls how they overlapped, and uncapped log records; empty when the cell called no tool. */
+export type Metadata = {
+  [OPERATIONS_KEY]?: ReadonlyArray<Operation>
+  dropped?: number
+  [CONCURRENCY_KEY]?: Concurrency
+  [RECORDS_KEY]?: ReadonlyArray<Schema.Json>
+}
 
 /** How a cell's calls overlapped: how many it made, and the most that ran at once. */
 export interface Concurrency {
@@ -229,6 +306,7 @@ export const silent: Journal = {
 export const journal = (publish: (metadata: Record<string, unknown>) => Effect.Effect<void>): Journal => {
   const operations: Array<Operation> = []
   const spans: Array<Span> = []
+  const records: Array<Schema.Json> = []
   /** The ends of the calls a cut kept as handles, by handle. */
   const late = new Map<string, Operation>()
   /** Each recorded call's index, by the handle it would be kept as. */
@@ -236,10 +314,11 @@ export const journal = (publish: (metadata: Record<string, unknown>) => Effect.E
   let dropped = 0
   let open = true
   const metadata = (): Metadata => {
-    if (operations.length === 0 && dropped === 0) return {}
+    if (operations.length === 0 && dropped === 0 && records.length === 0) return {}
     const kept: Metadata = { [OPERATIONS_KEY]: [...operations] }
     if (dropped > 0) kept.dropped = dropped
     if (spans.length > 1) kept[CONCURRENCY_KEY] = concurrencyOf(spans)
+    if (records.length > 0) kept[RECORDS_KEY] = [...records]
     return kept
   }
   const published = Effect.suspend(() => (open ? publish(metadata()).pipe(Effect.ignoreCause) : Effect.void))
@@ -268,6 +347,11 @@ export const journal = (publish: (metadata: Record<string, unknown>) => Effect.E
           Effect.tap((result) => {
             const output = textOf(result.content)
             const kept = briefMetadata(tool, result.metadata)
+            if (open) {
+              for (const item of recordsFrom(tool, decodeInputJson(input), result)) {
+                records.push(item)
+              }
+            }
             return settle(index, {
               ...started,
               status: "completed",
