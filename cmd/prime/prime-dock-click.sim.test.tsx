@@ -3,11 +3,11 @@
 // Every count on the dock's line gives the dock the keys on its own tab, on
 // the simulated TUI (sim-tui/): the fork's real TUI with Prime loaded by path,
 // in front of the server double. The wake server is a stand-in on the double
-// (`rpc`): one pending wake, one monitor and one running job, so the dock reads
-// `◆ 0 subagents · 1 job · 1 wake · 1 monitor`. A click on the
-// subagents count makes Subagents the active tab, on `1 job` Jobs, on `1 wake`
-// Wakes and on `1 monitor` Monitors; Escape gives the keys back between them. The
-// pointer over a count brightens it in place, as it does the others.
+// (`rpc`): an alarm, a monitor and a running job, so the dock reads
+// `◆ 0 subagents · 1 job · 2 automations`. A click on the subagents count makes
+// Subagents the active tab, on `1 job` Jobs and on `2 automations` Automations,
+// which lists both rows; Escape gives the keys back between them. The pointer
+// over a count brightens it in place, as it does the others.
 import { Effect, Option, Schema } from "effect"
 import type { JobShown } from "@dotfiles/opencode-wake/job"
 import { WAKES } from "@dotfiles/opencode-wake/wake"
@@ -68,8 +68,7 @@ const rpc: Rpc = (call) => {
 const SEGMENTS = [
   { name: "subagents", shown: "◆ 0 subagents", tab: "Subagents", marker: "" },
   { name: "jobs", shown: "1 job", tab: "Jobs", marker: JOB_NOTE },
-  { name: "wakes", shown: "1 wake", tab: "Wakes", marker: WAKE_NOTE },
-  { name: "monitors", shown: "1 monitor", tab: "Monitors", marker: MONITOR_COMMAND },
+  { name: "automations", shown: "2 automations", tab: "Automations", marker: WAKE_NOTE },
 ] as const
 type Shot = { readonly text: ReadonlyArray<string>; readonly frame: App.Frame }
 
@@ -136,10 +135,10 @@ const scenario = (seed: number) =>
   })
 const shot = (shots: Map<string, Shot>, name: string): Shot => shots.get(name) ?? { text: [], frame: { lines: [] } }
 
-seeded("the dock counts the subagents, job, wake and monitor on one line", ({ seed, expect }) =>
+seeded("the dock counts the subagents, job and automations on one line", ({ seed, expect }) =>
   Effect.gen(function* () {
     const shots = yield* scenario(seed)
-    expect(dock(shot(shots, "rest").text)).toMatch(/◆ 0 subagents\s+·\s+1 job\s+·\s+1 wake\s+·\s+1 monitor/)
+    expect(dock(shot(shots, "rest").text)).toMatch(/◆ 0 subagents\s+·\s+1 job\s+·\s+2 automations/)
   }),
 )
 

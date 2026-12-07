@@ -1,71 +1,14 @@
 import { describe, expect, test } from "bun:test"
 import { Option } from "effect"
-import { sameWakeItem, span, tabEntries, wakeDetail, wakeItem, wakeRow, type WakeEntry, type Wakes } from "./wakes.ts"
+import { automationEntries, span, wakeDetail, wakeRow, type WakeEntry, type Wakes } from "./wakes.ts"
 
 const NOW = new Date(2026, 10, 5, 13, 0).getTime()
-/** An entry with a placeholder id, note and mode: the dock's item reads only the kind. */
+/** An entry with a placeholder id, note and mode. */
 const entry = (over: Pick<WakeEntry, "kind" | "dueAt"> & Partial<WakeEntry>): WakeEntry => ({ id: "w000000", note: "a note", mode: "wake", ...over })
 const wakes = (entries: ReadonlyArray<Pick<WakeEntry, "kind" | "dueAt"> & Partial<WakeEntry>>, notices = 0): Wakes => ({
   now: NOW,
   entries: entries.map(entry),
   notices,
-})
-
-describe("the dock's wake item", () => {
-  test("nothing pending or unread, nothing shown", () => {
-    expect(wakeItem(wakes([]), 80)).toBeUndefined()
-  })
-
-  test("counts wakes, monitors and unread notices, plain, in the success colour", () => {
-    const pending = wakes(
-      [
-        { kind: "alarm", dueAt: NOW + 3_600_000 },
-        { kind: "alarm", dueAt: NOW + 5_400_000 },
-        { kind: "monitor", dueAt: NOW + 60_000 },
-      ],
-      1,
-    )
-    expect(wakeItem(pending, 80)).toEqual({
-      text: "2 wakes · 1 monitor · 1 notice",
-      parts: [
-        { text: "2 wakes", tab: Option.some("alarm") },
-        { text: "1 monitor", tab: Option.some("monitor") },
-        { text: "1 notice", tab: Option.none() },
-      ],
-      tone: "success",
-    })
-  })
-
-  test("only monitors", () => {
-    expect(wakeItem(wakes([{ kind: "monitor", dueAt: NOW + 60_000 }]), 80)?.text).toBe("1 monitor")
-  })
-
-  test("only notices unread: the warning colour", () => {
-    expect(wakeItem(wakes([], 1), 80)).toEqual({ text: "1 notice", parts: [{ text: "1 notice", tab: Option.none() }], tone: "warning" })
-  })
-
-  test("parts drop from the right as the width shrinks, keeping the first", () => {
-    const pending = wakes([{ kind: "alarm", dueAt: NOW + 60_000 }, { kind: "monitor", dueAt: NOW + 60_000 }], 1)
-    expect(wakeItem(pending, 29)?.text).toBe("1 wake · 1 monitor · 1 notice")
-    expect(wakeItem(pending, 28)?.text).toBe("1 wake · 1 monitor")
-    expect(wakeItem(pending, 18)?.text).toBe("1 wake · 1 monitor")
-    expect(wakeItem(pending, 17)?.text).toBe("1 wake")
-    expect(wakeItem(pending, 1)?.text).toBe("1 wake")
-  })
-
-  test("a reading that says the same draws the same item, so the dock keeps it on its 2-second read", () => {
-    const first = wakeItem(wakes([{ kind: "alarm", dueAt: NOW + 3_600_000 }]), 80)
-    // Two seconds on, the server's clock moved and the entry is the same.
-    const again = wakeItem({ ...wakes([{ kind: "alarm", dueAt: NOW + 3_600_000 }]), now: NOW + 2000 }, 80)
-    expect(again).not.toBe(first)
-    expect(sameWakeItem(first, again)).toBe(true)
-    expect(sameWakeItem(first, wakeItem(wakes([{ kind: "alarm", dueAt: NOW }, { kind: "alarm", dueAt: NOW }]), 80))).toBe(false)
-    expect(sameWakeItem(first, wakeItem(wakes([], 1), 80))).toBe(false)
-    // Nothing pending draws no item, the same each time.
-    const none = wakeItem(wakes([]), 80)
-    expect(sameWakeItem(none, wakeItem({ ...wakes([]), now: NOW + 2000 }, 80))).toBe(true)
-    expect(sameWakeItem(first, none)).toBe(false)
-  })
 })
 
 const alarm = entry({ id: "walpha1", kind: "alarm", dueAt: NOW + 600_000, note: "ALPHA: check the deploy\nthen report" })
@@ -80,17 +23,16 @@ const monitor = entry({
   last: { at: NOW - 1000, exitCode: 0, output: "booting\nstill-waiting\n" },
 })
 
-describe("the composer panel's Wakes and Monitors tabs", () => {
-  test("each tab lists its own kind, soonest first", () => {
+describe("the composer panel's Automations tab", () => {
+  test("lists alarms and monitors in one list, soonest next time first", () => {
     const later = entry({ id: "wlater1", kind: "alarm", dueAt: NOW + 7_200_000 })
     const reading = wakes([later, monitor, alarm])
-    expect(tabEntries(reading, "alarm").map((each) => each.id)).toEqual(["walpha1", "wlater1"])
-    expect(tabEntries(reading, "monitor").map((each) => each.id)).toEqual(["wgamma1"])
+    expect(automationEntries(Option.some(reading)).map((each) => each.id)).toEqual(["walpha1", "wgamma1", "wlater1"])
   })
 
-  test("an empty tab says so, before the first reading too", () => {
-    expect(tabEntries(undefined, "alarm")).toEqual([])
-    expect(tabEntries(wakes([monitor]), "alarm")).toEqual([])
+  test("nothing pending lists nothing, before the first reading too", () => {
+    expect(automationEntries(Option.none())).toEqual([])
+    expect(automationEntries(Option.some(wakes([])))).toEqual([])
   })
 
   test("an alarm's row: when it is due, its note's first line, its mode, its repeat", () => {

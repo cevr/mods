@@ -28,10 +28,10 @@ const LANES = [
   { role: "verifier", unit: "port phase d r1" },
   { role: "general", unit: "Fold the MONO1 IR-G pass" },
 ]
-const NAMES = ["subagents", "tick", "jobs", "wakes", "monitors"] as const
+const NAMES = ["subagents", "tick", "jobs", "automations"] as const
 /** At 80 columns the scenario keeps no tick frame. */
-const NARROW = ["subagents", "jobs", "wakes", "monitors"] as const
-const OTHER_TABS: ReadonlyArray<Tab> = ["jobs", "wakes", "monitors"]
+const NARROW = ["subagents", "jobs", "automations"] as const
+const OTHER_TABS: ReadonlyArray<Tab> = ["jobs", "automations"]
 
 /** Runs the scenario and reads each tab's frame at each width. */
 const scenario = async (dir: string) => {
@@ -45,7 +45,7 @@ const scenario = async (dir: string) => {
   const output = await new Response(run.stdout).text()
   const errors = await new Response(run.stderr).text()
   const code = await run.exited
-  const last = join(dir, "panel-80-monitors.txt")
+  const last = join(dir, "panel-80-automations.txt")
   expect({ code, ran: scratchExistsSync(last) }, `${output}${errors}`.slice(-4000)).toEqual({ code: 0, ran: true })
   const read = (name: string) => panel(readFileSync(join(dir, `panel-${name}.txt`), "utf8"), litLines(readFileSync(join(dir, `panel-${name}.lit.txt`), "utf8")))
   return {
@@ -104,10 +104,10 @@ function expectDownUnder(frame: string) {
 }
 
 /**
- * Jobs, Wakes and Monitors at one width: each tab's rows as ROWS has them
+ * Jobs and Automations at one width: each tab's rows as ROWS has them
  * (the scenario kept the frame on the same rows), the caret on the first.
- * Jobs: each job's kind, its command, its last output line, `running`, how long and when it started. Wakes:
- * the note, mode and repeat, `pending` and how long until due. Monitors: the
+ * Jobs: each job's kind, its command, its last output line, `running`, how long and when it started.
+ * Automations: the alarm's note, mode and repeat, `pending` and how long until due; then the monitor's
  * command, its newest output, `watching`, how long, and when it last checked.
  */
 function expectOtherTabs(shown: Shown, cols: Cols) {
