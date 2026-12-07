@@ -215,6 +215,8 @@ import {
   unitRowsLine,
   withUnitRows,
 } from "../../mods/log-view/orchestrate-records.ts"
+import * as LogViewScan from "../../mods/log-view/scanner.ts"
+import * as SharedStore from "../../mods/kernel/opencode/shared.ts"
 import * as ErgoRegister from "@dotfiles/opencode-orchestrate/sqlite/ergo-register"
 import { platform } from "@dotfiles/opencode-orchestrate/node/platform"
 import * as RecordFileLive from "@dotfiles/opencode-orchestrate/filestore/record-file"
@@ -1313,6 +1315,28 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
         yield* ledgerStore.lead
         yield* settlePass.pipe(Effect.ignore, Effect.delay(SETTLE_EVERY), Effect.forever)
       }).pipe(Effect.scoped, Effect.forkScoped)
+      // Row LV-3: the log-view cache (mods/log-view/scanner.ts), the fold of the project's session log, kept in this
+      // plugin's storage under the shared store's key (shared:<project>:logview:log) and read from the log through the
+      // memory plugin's raw read. It is advanced when retention asks the index, and a removed session's live units are
+      // kept in its tombstone; nothing else reads it, and nothing of it reaches a model.
+      const logView = SharedStore.make(
+        SharedStore.fromPluginStorage(ctx.storage),
+        Option.match(Option.fromUndefinedOr(ctx.location.project), { onNone: () => ctx.location.directory, onSome: (project) => project.id }),
+      )
+      const rawJson = Schema.decodeUnknownEffect(Schema.Json)
+      const rawReader: LogViewScan.RawReader = {
+        sessionReadRaw: (input) => Effect.flatMap(ctx.rpc(LogViewScan.RAW).sessionReadRaw({ ...input }), rawJson),
+        sessionSearchRaw: (input) => Effect.flatMap(ctx.rpc(LogViewScan.RAW).sessionSearchRaw({ ...input }), rawJson),
+      }
+      yield* ctx.rpc
+        .register(LogViewScan.ARCHIVE, {
+          archive: (input) =>
+            Effect.map(
+              Effect.flatMap(Schema.decodeUnknownEffect(Schema.Struct({ sessionID: Schema.String }))(input), (asked) => LogViewScan.archiveSession(logView, asked.sessionID, { reader: rawReader, swept: true })),
+              (kept) => ({ kept }),
+            ).pipe(Effect.orDie),
+        })
+        .pipe(Effect.orDie)
       yield* Effect.forkScoped(
         ctx.event
           .subscribe({
@@ -1345,6 +1369,8 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
             if (event.type === "session.deleted")
               return Effect.sync(() => void backgrounds.delete(event.data.sessionID)).pipe(
                 Effect.andThen(idleRoots.forget(event.data.sessionID)),
+                // Its log is gone: its live units are kept from the cache, in its tombstone.
+                Effect.andThen(Effect.ignore(LogViewScan.archiveSession(logView, event.data.sessionID))),
                 // A removed child that had not ended ends, removed.
                 Effect.andThen(
                   ledgerStore.sessions(LedgerStoreData.sessionsWhere({ id: event.data.sessionID })).pipe(
@@ -1486,8 +1512,12 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
                   ),
                 { concurrency: 8 },
               )
-              // The roots that started a step, read from the ledger as this pass asks: every project's, whatever entry.
-              return RetentionIndex.answerOf(read, yield* Effect.result(ledgerStore.stepRoots))
+              // The roots that started a step, read from the ledger as this pass asks: every project's, whatever entry; and
+              // the sessions whose log holds a live unit, from the log-view cache advanced from the log first (plan 7.4 ii).
+              yield* LogViewScan.scanLog(logView, rawReader)
+              const live = yield* LogViewScan.liveSessions(logView)
+              const steps = yield* Effect.result(ledgerStore.stepRoots)
+              return RetentionIndex.answerOf(read, Result.map(steps, (roots) => [...roots, ...live.map((sessionID) => ({ sessionID, at: 0 }))]))
             }).pipe(Effect.orDie),
         })
         .pipe(Effect.orDie)
