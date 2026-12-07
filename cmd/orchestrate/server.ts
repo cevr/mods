@@ -1687,7 +1687,12 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
             {
               name: "Alarms, monitors and latches",
               how: "wake_list",
-              read: ctx.rpc(WAKES).pending({ sessionIDs: [sessionID] }).pipe(Effect.mapError(() => "the wakes plugin did not answer"), Effect.flatMap(CheckpointRows.decodePending), Effect.flatMap(CheckpointRows.wakeRowsOf(sessionID))),
+              // Made when read, so a host whose wakes plugin throws on the call gives an UNREAD section, never a failed hook.
+              read: Effect.suspend(() => ctx.rpc(WAKES).pending({ sessionIDs: [sessionID] })).pipe(
+                Effect.mapError(() => "the wakes plugin did not answer"),
+                Effect.flatMap(CheckpointRows.decodePending),
+                Effect.flatMap(CheckpointRows.wakeRowsOf(sessionID)),
+              ),
             },
           ],
         })

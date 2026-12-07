@@ -25,7 +25,11 @@ const RULES = ["## A unit", "**Done** = the law red before and green after", "**
 const sections = (request: World.Request) => request.system.split(orchestrator.section).length - 1
 
 /** A world with the orchestrate plugin loaded, recording each request the model gets. */
-const boot = Effect.fn("Orchestrator.boot")(function* (seed: number, host: { readonly defaultAgent?: string } = {}, after: ReadonlyArray<Plugin.Plugin> = []) {
+const boot = Effect.fn("Orchestrator.boot")(function* (
+  seed: number,
+  { checkpoint, ...host }: { readonly defaultAgent?: string; readonly checkpoint?: Readonly<Record<string, "summary" | "derived">> } = {},
+  after: ReadonlyArray<Plugin.Plugin> = [],
+) {
   const requests: Array<World.Request> = []
   const world = World.make({
     seed,
@@ -36,7 +40,7 @@ const boot = Effect.fn("Orchestrator.boot")(function* (seed: number, host: { rea
       return World.say("done")
     },
   })
-  yield* world.load(Plugins.orchestrate(), { directory: WORK, options: { now: PIN } })
+  yield* world.load(Plugins.orchestrate(), { directory: WORK, options: { now: PIN, ...checkpoint && { checkpoint } } })
   for (const plugin of after) yield* world.load(plugin, { directory: WORK })
   const idle = (sessionID: string) => Option.exists(Option.fromNullishOr(world.sessions.get(sessionID)), (session) => !session.running && session.inbox.length === 0)
   /** One prompt to `sessionID`, answered: the requests it made (a child's report also wakes its parent, which is not it). */
@@ -75,9 +79,10 @@ seeded("the orchestrator is a primary agent, the default, with build's permissio
   }),
 )
 
-seeded("a new session runs as the orchestrator with its section after build's prompt; a subagent and a build session get none", ({ seed, expect }) =>
+seeded("a new session runs as the orchestrator with its section after build's prompt, its summary request too when its checkpoint is named summary; a subagent and a build session get none", ({ seed, expect }) =>
   Effect.gen(function* () {
-    const run = yield* boot(seed)
+    // By default the orchestrator's compaction is the view of its log and asks the model nothing; named summary, it asks.
+    const run = yield* boot(seed, { checkpoint: { [ORCHESTRATOR]: "summary" } })
     const root = yield* run.world.session(WORK)
     const asked = yield* run.turn(root)
     expect(asked.map((request) => [request.kind, request.agent])).toContainEqual(["primary", ORCHESTRATOR])
