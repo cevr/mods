@@ -52,15 +52,33 @@ const gitRun = Effect.fn("Lv2OrchStaged.gitRun")(function* (cwd: string, args: R
   return out.trim()
 })
 
-const initLaneRepo = Effect.fn("Lv2OrchStaged.initLaneRepo")(function* (
+const initSourceRepo = Effect.fn("Lv2OrchStaged.initSourceRepo")(function* (
+  sourceDir: string,
+  branch: string,
+  fileContent: string,
+) {
+  const files = yield* FileSystem.FileSystem
+  const paths = yield* Path.Path
+  yield* files.makeDirectory(sourceDir, { recursive: true })
+  yield* gitRun(sourceDir, ["init", "-q", "-b", branch])
+  yield* files.writeFileString(paths.join(sourceDir, "root.txt"), fileContent)
+  yield* gitRun(sourceDir, ["add", "root.txt"])
+  yield* gitRun(sourceDir, ["commit", "-q", "-m", `init ${branch}`])
+  const snap = yield* ProcessLanding.receipts("", GIT_ENV).snapshot(sourceDir)
+  const commonDir = yield* gitRun(sourceDir, ["rev-parse", "--path-format=absolute", "--git-common-dir"])
+  return { head: snap.head, tree: snap.tree, commonDir }
+})
+
+const initLaneWorktree = Effect.fn("Lv2OrchStaged.initLaneWorktree")(function* (
+  sourceDir: string,
   laneDir: string,
   branch: string,
   fileContent: string,
 ) {
   const files = yield* FileSystem.FileSystem
   const paths = yield* Path.Path
-  yield* files.makeDirectory(laneDir, { recursive: true })
-  yield* gitRun(laneDir, ["init", "-q", "-b", branch])
+  yield* files.makeDirectory(paths.dirname(laneDir), { recursive: true })
+  yield* gitRun(sourceDir, ["worktree", "add", "-q", "-b", branch, laneDir])
   yield* files.writeFileString(paths.join(laneDir, "unit.txt"), fileContent)
   yield* gitRun(laneDir, ["add", "unit.txt"])
   yield* gitRun(laneDir, ["commit", "-q", "-m", `work on ${branch}`])
@@ -231,9 +249,11 @@ describe("LV-2 T4 staged receipt ingest on verify and land", () => {
         const laneU1 = MemoryRifts.pathOf(sourceDir, "u1")
         const laneU2 = MemoryRifts.pathOf(sourceDir, "u2")
 
-        yield* initLaneRepo(sourceDir, "main", "root\n")
-        const snapU1 = yield* initLaneRepo(laneU1, "feat/u1", "u1 work\n")
-        const snapU2 = yield* initLaneRepo(laneU2, "feat/u2", "u2 work\n")
+        const snapSource = yield* initSourceRepo(sourceDir, "main", "root\n")
+        const snapU1 = yield* initLaneWorktree(sourceDir, laneU1, "feat/u1", "u1 work\n")
+        const snapU2 = yield* initLaneWorktree(sourceDir, laneU2, "feat/u2", "u2 work\n")
+        expect(snapU1.commonDir).toBe(snapSource.commonDir)
+        expect(snapU2.commonDir).toBe(snapSource.commonDir)
         const stagedU1 = yield* writeStagedFile(snapU1.commonDir, `${snapU1.head}-${snapU1.tree}`, "u1", laneU1, snapU1.head, snapU1.tree)
         expect(yield* files.exists(stagedU1)).toBe(true)
 
@@ -290,9 +310,11 @@ describe("LV-2 T4 staged receipt ingest on verify and land", () => {
         const laneMismatch = MemoryRifts.pathOf(sourceDir, "u-mismatch")
         const laneValid = MemoryRifts.pathOf(sourceDir, "u-valid")
 
-        yield* initLaneRepo(sourceDir, "main", "root\n")
-        const snapBad = yield* initLaneRepo(laneMismatch, "feat/u-mismatch", "v1\n")
-        const snapGood = yield* initLaneRepo(laneValid, "feat/u-valid", "valid\n")
+        const snapSource = yield* initSourceRepo(sourceDir, "main", "root\n")
+        const snapBad = yield* initLaneWorktree(sourceDir, laneMismatch, "feat/u-mismatch", "v1\n")
+        const snapGood = yield* initLaneWorktree(sourceDir, laneValid, "feat/u-valid", "valid\n")
+        expect(snapBad.commonDir).toBe(snapSource.commonDir)
+        expect(snapGood.commonDir).toBe(snapSource.commonDir)
 
         const wrongHead = shaFor("stale-head")
         const wrongTree = shaFor("dirty-tree")

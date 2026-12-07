@@ -66,6 +66,7 @@ export interface Lv2FoldState {
   readonly subagents: Readonly<Record<string, Lv2SubagentEntry>>
   readonly queues: Readonly<Record<string, Lv2QueueSnapshot>>
   readonly questions: Readonly<Record<string, Lv2QuestionSheet>>
+  /** Keyed by `CommitmentEventsRecord.repo` (the repository checkout directory path). */
   readonly commitments: Readonly<Record<string, Rec.Snapshot>>
   readonly jobs: Readonly<Record<string, Lv2JobEntry>>
   readonly receipts: ReadonlyArray<typeof RecordMod.GateReceiptRecord.Type>
