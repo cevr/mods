@@ -185,6 +185,9 @@ const prepareRecords = (records: ReadonlyArray<Schema.Json>): ReadonlyArray<Prep
   return Arr.sort(out, comparePrepared)
 }
 
+/** `records` decoded, retries dropped, in the fold's order (at, seq, t, id): what every fold of the log reads. */
+export const orderedLogRecords = (records: ReadonlyArray<Schema.Json>): ReadonlyArray<RecordMod.LogRecord> => prepareRecords(records).map((prepared) => prepared.record)
+
 const unwrapSubagentOutcome = (outcome: string): string => {
   const trimmed = outcome.trim()
   const matched = Option.fromNullishOr(
@@ -456,6 +459,8 @@ const applyOne = (state: MutableFold, rec: RecordMod.LogRecord): void => {
     Match.when({ t: "question.answer" }, (r) => applyQuestionAnswer(state, r)),
     Match.when({ t: "question.dismiss" }, (r) => applyQuestionDismiss(state, r)),
     Match.when({ t: "commitment.events" }, (r) => applyCommitmentEvents(state, r)),
+    // LV-2b: the unit rows a hand-back wrote; the v1 projection has no rows to keep them in.
+    Match.when({ t: "unit.rows" }, () => undefined),
     Match.when({ t: "gate.receipt" }, (r) => {
       state.receipts.push(r)
     }),

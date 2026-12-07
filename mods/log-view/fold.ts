@@ -716,3 +716,4 @@ export const statusTables = (state: FoldStateInput): ReadonlyArray<RunTable> => 
 }
 
 export { foldLogRecords } from "./lv2-fold.ts"
+export { foldStores } from "./stores-fold.ts"
