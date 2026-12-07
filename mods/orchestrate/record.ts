@@ -288,6 +288,29 @@ export interface RecordEvent {
   readonly happening: Happening
 }
 
+/** JSON codec for one commitment `RecordEvent` carried in a `commitment.events` log record. */
+export const EncodedRecordEvent = Schema.Struct({
+  at: Schema.String,
+  run: Schema.String,
+  subjectKind: Schema.Literals(SUBJECT_KINDS),
+  subjectId: Schema.String,
+  actor: Schema.Struct({ id: Schema.String, role: Schema.Literals(ACTOR_ROLES) }),
+  fromState: Opt(Schema.String),
+  toState: Opt(Schema.String),
+  note: Schema.String,
+  happening: Happening,
+})
+
+const encodeRecordEventSync = Schema.encodeSync(EncodedRecordEvent)
+const decodeRecordEventOption = Schema.decodeUnknownOption(EncodedRecordEvent)
+const decodeAsJson = Schema.decodeUnknownSync(Schema.Json)
+
+/** Encodes a `RecordEvent` into plain JSON for `commitment.events` log records. */
+export const encodeRecordEvent = (record: RecordEvent): Schema.Json => decodeAsJson(encodeRecordEventSync(record))
+
+/** Decodes a JSON entry from a `commitment.events` log record back into a `RecordEvent`. */
+export const decodeRecordEvent = (raw: Schema.Json): Option.Option<RecordEvent> => decodeRecordEventOption(raw)
+
 /** A write-ready event. Only `bounded` constructs it, after the original fields have been checked or rewritten. */
 export type BoundedEvent = RecordEvent & Brand.Brand<"BoundedRecordEvent">
 const sealEvent = Brand.nominal<BoundedEvent>()

@@ -108,9 +108,21 @@ export const decode = (raw: string): Option.Option<CallRecord> => decodeCallReco
 
 const V1 = Schema.Literal(1)
 
+const ENVELOPE_FIELDS = {
+  id: Schema.optionalKey(Schema.String),
+  callID: Schema.optionalKey(Schema.String),
+  seq: Schema.optionalKey(Schema.Number),
+}
+
+const SESSION_ENVELOPE_FIELDS = {
+  ...ENVELOPE_FIELDS,
+  sessionID: Schema.optionalKey(Schema.String),
+}
+
 export const UnitLaneRecord = Schema.Struct({
   v: V1,
   t: Schema.Literal("unit.lane"),
+  ...SESSION_ENVELOPE_FIELDS,
   run: Schema.String,
   unit: Schema.String,
   branch: Schema.String,
@@ -122,9 +134,13 @@ export const UnitLaneRecord = Schema.Struct({
 export const SubagentStartRecord = Schema.Struct({
   v: V1,
   t: Schema.Literal("subagent.start"),
+  ...SESSION_ENVELOPE_FIELDS,
   childID: Schema.String,
+  parentID: Schema.optionalKey(Schema.String),
   agent: Schema.optionalKey(Schema.String),
   description: Schema.optionalKey(Schema.String),
+  unit: Schema.optionalKey(Schema.String),
+  round: Schema.optionalKey(Schema.Number),
   status: Schema.optionalKey(Schema.String),
   at: Schema.optionalKey(Schema.String),
 })
@@ -132,6 +148,7 @@ export const SubagentStartRecord = Schema.Struct({
 export const SubagentEndRecord = Schema.Struct({
   v: V1,
   t: Schema.Literal("subagent.end"),
+  ...SESSION_ENVELOPE_FIELDS,
   childID: Schema.String,
   parentID: Schema.String,
   agent: Schema.String,
@@ -145,6 +162,7 @@ export const SubagentEndRecord = Schema.Struct({
 export const UnitVerifyRecord = Schema.Struct({
   v: V1,
   t: Schema.Literal("unit.verify"),
+  ...SESSION_ENVELOPE_FIELDS,
   run: Schema.String,
   batch: Schema.String,
   base: Schema.String,
@@ -155,6 +173,7 @@ export const UnitVerifyRecord = Schema.Struct({
 export const UnitVerdictRecord = Schema.Struct({
   v: V1,
   t: Schema.Literal("unit.verdict"),
+  ...SESSION_ENVELOPE_FIELDS,
   run: Schema.String,
   batch: Schema.String,
   unit: Schema.String,
@@ -167,6 +186,7 @@ export const UnitVerdictRecord = Schema.Struct({
 export const UnitLandRecord = Schema.Struct({
   v: V1,
   t: Schema.Literal("unit.land"),
+  ...SESSION_ENVELOPE_FIELDS,
   run: Schema.String,
   units: Schema.Array(Schema.String),
   head: Schema.String,
@@ -177,6 +197,7 @@ export const UnitLandRecord = Schema.Struct({
 export const JobEndRecord = Schema.Struct({
   v: V1,
   t: Schema.Literal("job.end"),
+  ...SESSION_ENVELOPE_FIELDS,
   jobID: Schema.String,
   command: Schema.String,
   exit: Schema.Number,
@@ -195,6 +216,7 @@ export const QueueItemRecord = Schema.Struct({
 export const QueueSetRecord = Schema.Struct({
   v: V1,
   t: Schema.Literal("queue.set"),
+  ...ENVELOPE_FIELDS,
   sessionID: Schema.String,
   rev: Schema.Number,
   items: Schema.Array(QueueItemRecord),
@@ -204,6 +226,9 @@ export const QueueSetRecord = Schema.Struct({
 export const QueueAnswerRecord = Schema.Struct({
   v: V1,
   t: Schema.Literal("queue.answer"),
+  callID: Schema.optionalKey(Schema.String),
+  seq: Schema.optionalKey(Schema.Number),
+  rev: Schema.optionalKey(Schema.Number),
   sessionID: Schema.String,
   id: Schema.String,
   answer: Schema.String,
@@ -221,6 +246,7 @@ export const QuestionAskedItem = Schema.Struct({
 export const QuestionAskRecord = Schema.Struct({
   v: V1,
   t: Schema.Literal("question.ask"),
+  ...ENVELOPE_FIELDS,
   sessionID: Schema.String,
   asked: Schema.Array(QuestionAskedItem),
   at: Schema.String,
@@ -229,6 +255,7 @@ export const QuestionAskRecord = Schema.Struct({
 export const QuestionWithdrawRecord = Schema.Struct({
   v: V1,
   t: Schema.Literal("question.withdraw"),
+  ...ENVELOPE_FIELDS,
   sessionID: Schema.String,
   ids: Schema.Array(Schema.String),
   at: Schema.String,
@@ -237,6 +264,7 @@ export const QuestionWithdrawRecord = Schema.Struct({
 export const QuestionAnswerRecord = Schema.Struct({
   v: V1,
   t: Schema.Literal("question.answer"),
+  ...ENVELOPE_FIELDS,
   sessionID: Schema.String,
   answers: Schema.Record(Schema.String, Schema.String),
   via: Schema.String,
@@ -246,6 +274,7 @@ export const QuestionAnswerRecord = Schema.Struct({
 export const QuestionDismissRecord = Schema.Struct({
   v: V1,
   t: Schema.Literal("question.dismiss"),
+  ...ENVELOPE_FIELDS,
   sessionID: Schema.String,
   ids: Schema.Array(Schema.String),
   dismissed: Schema.Boolean,
@@ -256,6 +285,7 @@ export const QuestionDismissRecord = Schema.Struct({
 export const CommitmentEventsRecord = Schema.Struct({
   v: V1,
   t: Schema.Literal("commitment.events"),
+  ...SESSION_ENVELOPE_FIELDS,
   repo: Schema.String,
   run: Schema.String,
   events: Schema.Array(Schema.Json),
@@ -271,6 +301,7 @@ export const GateReceiptCommand = Schema.Struct({
 export const GateReceiptRecord = Schema.Struct({
   v: V1,
   t: Schema.Literal("gate.receipt"),
+  ...SESSION_ENVELOPE_FIELDS,
   repo: Schema.String,
   unit: Schema.String,
   head: Schema.String,

@@ -714,3 +714,5 @@ export const statusTables = (state: FoldStateInput): ReadonlyArray<RunTable> => 
     table: formatTable(Arr.sort(rows, byUnit)),
   }))
 }
+
+export { foldLogRecords } from "./lv2-fold.ts"
