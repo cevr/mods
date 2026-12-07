@@ -10,9 +10,9 @@
 import { Array as Arr, Clock, Config, Effect, FileSystem, Option, Predicate, Schema } from "effect"
 import { laneNote, lanePathOf } from "../../mods/orchestrate/tools.ts"
 import { batchFindingsName, requestName, SPEC } from "../../mods/orchestrate/run-docs.ts"
-import { entryOf, jsonOf, storesObserved } from "../../mods/log-view/lv2b-laws.ts"
+import { bytesOf, entryOf, fieldsOf, jsonOf, storesObserved } from "../../mods/log-view/lv2b-laws.ts"
 import { LEDGER_BINARY, ledgerStoreIn, ledgerUnits } from "../../tests/ledger.ts"
-import { cell, context, lettered, printed, quote, session, until } from "../runner/drive.ts"
+import { cell, context, lettered, onceSettled, printed, quote, session, until } from "../runner/drive.ts"
 import { gitEnv, projectOrigin, REPO } from "./project-origin.ts"
 import { outcomeOf, type Scenario, ScenarioFailed, Scratch } from "../runner/scenario.ts"
 import { exec, type Server, SIM_OPUS } from "../runner/server.ts"
@@ -110,6 +110,7 @@ const lane = (m: Machine, unit: string, log: Array<Timed>) =>
     const path = lanePathOf(said.text)
     if (Option.isNone(path)) return yield* new ScenarioFailed({ step: `lane ${unit}`, reason: `no lane in its answer: ${said.text.slice(0, 400)}` })
     yield* unitDocPut(m, unit, SPEC, `# ${unit}\n`)
+    yield* caughtUp(m)
     return path.value
   })
 
@@ -143,6 +144,7 @@ const implement = (m: Machine, lanes: ReadonlyArray<readonly [string, string]>) 
     for (const child of children) yield* ended(m, child)
     for (const [unit] of lanes)
       yield* until(Effect.sync(() => ledgerUnits(m.server.ledgerDir, REPO).some((row) => row.id === unit && row.phase === "verify")), (moved) => moved, 60_000)
+    yield* caughtUp(m)
   })
 
 /** The batch a verify answer opened. */
@@ -183,6 +185,33 @@ const recordsIn = (value: Schema.Json, into: Array<Schema.Json> = []): Array<Sch
 
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Json))
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Json))
+
+/** The unit rows the root's records fold to, as the log view folds them. */
+const foldedUnits = (m: Machine) =>
+  Effect.map(context(m.server, m.root), (text) => entryOf(storesObserved(recordsIn(Option.getOrElse(decodeJson(text), (): Schema.Json => [])), REPO).units, REPO, []))
+
+/** A unit row's id, status and phase, as text. */
+const stateOf = (row: Schema.Json) => bytesOf(fieldsOf(row, ["id", "status", "phase"]))
+
+/** The rows a fold gives, as a list. */
+const rowsIn = (units: Schema.Json): ReadonlyArray<Schema.Json> => Option.getOrElse(Option.liftPredicate(units, (each) => Array.isArray(each)), (): ReadonlyArray<Schema.Json> => [])
+
+/**
+ * The root caught up with the ledger before the next call is typed: no session runs and its records fold to every
+ * unit at the status and phase the ledger holds. A rows note that lands just after a prompt would be the turn's last
+ * message, and the sim model answers the last message; waiting here keeps each call's prompt the one it answers. At
+ * most 30 s, not a law (the fold's law is checked at the end).
+ */
+const caughtUp = (m: Machine) =>
+  onceSettled(
+    m.server,
+    foldedUnits(m),
+    (units) => {
+      const seen = new Set(rowsIn(units).map(stateOf))
+      return ledgerUnits(m.server.ledgerDir, REPO).every((row) => seen.has(stateOf(jsonOf(row))))
+    },
+    30_000,
+  )
 
 /** Median and 95th percentile of `values`, ms. */
 const spread = (values: ReadonlyArray<number>) => {
@@ -246,8 +275,10 @@ export const orchestrateLatency: Scenario = {
     const late = log.filter((call) => call.ms >= HOLD_MS)
     // The rows the ledger wrote reach the root's records: the fold of every record its log holds is the ledger's own read.
     const stored = () => jsonOf(ledgerUnits(m.server.ledgerDir, REPO))
-    const folded = Effect.map(context(m.server, m.root), (text) => entryOf(storesObserved(recordsIn(Option.getOrElse(decodeJson(text), (): Schema.Json => [])), REPO).units, REPO, []))
-    const same = yield* until(folded, (units) => encodeJson(units) === encodeJson(stored()), 60_000)
+    const same = yield* until(foldedUnits(m), (units) => bytesOf(units) === bytesOf(stored()), 60_000)
+    // Both sides kept as evidence, so a fold that differs names the field (compared as bytes, keys in order).
+    const fs = yield* FileSystem.FileSystem
+    yield* fs.writeFileString(`${m.evidence}/orchestrate-latency-fold.json`, encodeJson({ folded: same.value, stored: stored() })).pipe(Effect.orDie)
     const ended = (yield* Clock.currentTimeMillis) - began
     return outcomeOf(
       [
