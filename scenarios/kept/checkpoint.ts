@@ -153,7 +153,7 @@ export const checkpoint: Scenario = {
         [ledgerSections.every((lines) => lines.length === 1 && Option.exists(Arr.head(lines), (line) => line.startsWith(UNREAD))), `with the ledger missing: each section read from it UNREAD, never none (${ledgerSections.map((lines) => lines.join(" ").slice(0, 80)).join(" | ")})`],
         [summarised.held && controlAsks >= 1, `the control: named summary, the model summarised and the count of summary asks saw it (${controlAsks} counted; the requests' last messages: ${controlLast.join(" || ").slice(0, 600)})`],
       ],
-      [`checkpoint: ${summary.slice(0, 1_500)}`, `missing ledger: ${unread.slice(0, 1_000)}`, `control requests: ${controlLast.join(" || ").slice(0, 1_500)}`],
+      [`checkpoint (${summary.length} characters), whole:\n${summary}`, `missing ledger: ${unread.slice(0, 1_000)}`, `control requests: ${controlLast.join(" || ").slice(0, 1_500)}`],
     )
   }),
 }
