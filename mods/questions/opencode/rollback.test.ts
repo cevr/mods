@@ -8,7 +8,7 @@ import { Array as Arr, Context, Effect, Equal, Layer, Option, Record as Rec, Sch
 import * as Seed from "../../../sim/seed.ts"
 import { asksOf, EMPTY, lastAskedOf, type Row, type Sheet } from "../question.ts"
 import { QuestionStore } from "../service.ts"
-import { keyOf, layer, PREFIX, type Storage } from "./store.ts"
+import { keyOf, layer, PREFIX, reaskKeyOf, type Storage } from "./store.ts"
 
 const DAY = 86_400_000
 const BASE_TIME = Date.parse("2026-12-01T12:00:00Z")
@@ -278,6 +278,51 @@ describe("questions opencode store roll-back law (I-2)", () => {
       expect(q1.asks).toBeUndefined()
       expect(lastAskedOf(q1)).toBe(askedAt)
       expect(asksOf(q1)).toBe(1)
+    }),
+  )
+
+  Seed.simulationTest(
+    "UE: a corrupt reask side key fails QuestionsUnreadable on read, and replace overwrites it without needing rev (with or without storage.set) so reads, writeIf and installed writes all work afterwards",
+    Effect.gen(function* () {
+      for (const withSet of [false, true]) {
+        const entries = new Map<string, Schema.Json>()
+        const base = makeStorage(entries)
+        const storage: Storage = Option.match(Option.liftPredicate(withSet, Boolean), {
+          onNone: () => base,
+          onSome: (): Storage => ({ ...base, set: (key, value) => Effect.sync(() => void entries.set(key, value)) }),
+        })
+        const store = yield* openStore(storage)
+        const sid = "ses_corrupt"
+        const q1: Row = { ...makeRow("q1", sid, BASE_TIME), lastAskedAt: BASE_TIME + DAY, asks: 2 }
+        expect(yield* store.writeIf(sid, { next: 2, rows: [q1] }, Option.none())).toBe(true)
+
+        // Corrupt the side key while keeping session:<id> valid (installed still reads it fine).
+        entries.set(reaskKeyOf(sid), { rev: "x", rows: 5 })
+        const instBefore = yield* installedRead(storage, sid)
+        expect(instBefore.rows.map((row) => row.id)).toEqual(["q1"])
+
+        const failed = yield* Effect.flip(store.read(sid))
+        expect(failed._tag).toBe("QuestionsUnreadable")
+
+        // Way out (same as QueueStore.write): replace overwrites without knowing rev.
+        const healed: Row = { ...makeRow("q1", sid, BASE_TIME), lastAskedAt: BASE_TIME + 2 * DAY, asks: 3 }
+        yield* store.replace(sid, { next: 2, rows: [healed] })
+
+        const after = yield* store.read(sid)
+        expect(after.rows).toEqual([healed])
+        const rev = Option.fromUndefinedOr(after.rev)
+        expect(Option.isSome(rev)).toBe(true)
+
+        // Subsequent candidate writeIf and installed writeIf both keep working.
+        const q2 = makeRow("q2", sid, BASE_TIME + 3 * DAY)
+        expect(yield* store.writeIf(sid, { next: 3, rows: [healed, q2] }, rev)).toBe(true)
+        const instSheet = yield* installedRead(storage, sid)
+        expect(yield* installedWriteIf(storage, sid, instSheet, Option.fromUndefinedOr(instSheet.rev))).toBe(true)
+        const finalRead = yield* store.read(sid)
+        const finalQ1 = Option.getOrThrow(Arr.findFirst(finalRead.rows, (row) => row.id === "q1"))
+        expect(finalQ1.lastAskedAt).toBe(BASE_TIME + 2 * DAY)
+        expect(finalQ1.asks).toBe(3)
+      }
     }),
   )
 })

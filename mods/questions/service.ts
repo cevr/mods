@@ -30,6 +30,8 @@ export class QuestionStore extends Context.Service<
   {
     readonly read: (sessionID: string) => Effect.Effect<Sheet, QuestionsUnreadable>
     readonly writeIf: (sessionID: string, sheet: Sheet, rev: Option.Option<number>) => Effect.Effect<boolean>
+    /** Unconditionally replace a session's stored sheet and sidecar (the way out when `read` fails `QuestionsUnreadable`). */
+    readonly replace: (sessionID: string, sheet: Sheet) => Effect.Effect<void>
     readonly remove: (sessionID: string) => Effect.Effect<void>
     readonly sessions: Effect.Effect<ReadonlyArray<string>>
   }

@@ -79,6 +79,9 @@ describe("filestore QueueStore", () => {
           ["a", Option.some("q-sidecar")],
           ["b", Option.none()],
         ])
+        // Dead entry `ghost` was pruned from the sidecar on read while live `a` stayed intact.
+        expect(yield* fs.readFileString(side)).not.toContain("ghost")
+        expect(yield* fs.readFileString(side)).toContain("q-sidecar")
 
         // Corrupt sidecar fails QueueUnreadable explicitly; next write replaces it cleanly.
         yield* fs.writeFileString(side, "{ not json")
@@ -90,6 +93,11 @@ describe("filestore QueueStore", () => {
         expect((yield* store.read(sid)).items.map((item) => [item.id, item.ask])).toEqual([["a", "q2"]])
         // Primary file carries no inline ask.
         expect(yield* fs.readFileString(primary)).not.toContain('"ask"')
+
+        // Moving the item to a non-ask-carrying state prunes the sidecar on write.
+        yield* store.write(sid, { revision: 3, items: [{ id: "a", text: "A", state: "done", owner: "mine", ask: "q2", doneAt: 1 }] })
+        expect(yield* fs.exists(side)).toBe(false)
+        expect((yield* store.read(sid)).items.map((item) => [item.id, Option.fromUndefinedOr(item.ask)])).toEqual([["a", Option.none()]])
 
         // Remove cleans both primary and sidecar files.
         yield* store.remove(sid)

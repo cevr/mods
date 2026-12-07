@@ -525,6 +525,16 @@ export const wrapStore = (
       yield* reportDiff(report, before, sheet)
       return true
     }),
+    replace: Effect.fn("QuestionReport.replace")(function* (sessionID: string, sheet: Sheet) {
+      const before = yield* Option.match(Option.fromUndefinedOr(lastSeen.get(sessionID)), {
+        onSome: Effect.succeed,
+        onNone: () => store.read(sessionID).pipe(Effect.orElseSucceed(() => EMPTY)),
+      })
+      yield* store.replace(sessionID, sheet)
+      const after = yield* store.read(sessionID).pipe(Effect.orElseSucceed(() => sheet))
+      lastSeen.set(sessionID, after)
+      yield* reportDiff(report, before, sheet)
+    }),
     remove: Effect.fn("QuestionReport.remove")(function* (sessionID: string) {
       const before = yield* Option.match(Option.fromUndefinedOr(lastSeen.get(sessionID)), {
         onSome: Effect.succeed,

@@ -109,7 +109,7 @@ export const storeLaws = (name: string, make: Effect.Effect<StoreProbe, never, S
         }),
       ))
 
-    test("a sheet that cannot be read fails QuestionsUnreadable and says why", () =>
+    test("a sheet that cannot be read fails QuestionsUnreadable and says why; replace overwrites it", () =>
       scenario(
         Effect.gen(function* () {
           const probe = yield* make
@@ -119,6 +119,12 @@ export const storeLaws = (name: string, make: Effect.Effect<StoreProbe, never, S
           const failure = yield* run((store) => store.read("ses_a")).pipe(Effect.flip)
           expect(failure._tag).toBe("QuestionsUnreadable")
           expect(failure.message).not.toBe("")
+          yield* run((store) => store.replace("ses_a", two))
+          const replaced = yield* run((store) => store.read("ses_a"))
+          expect(replaced.rows).toEqual(two.rows)
+          expect(replaced.next).toBe(two.next)
+          expect(yield* run((store) => store.writeIf("ses_a", one, Option.fromUndefinedOr(replaced.rev)))).toBe(true)
+          expect((yield* run((store) => store.read("ses_a"))).rows).toEqual(one.rows)
         }),
       ))
   })

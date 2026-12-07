@@ -32,6 +32,12 @@ export const layer = (memory: MemorySheets) =>
         memory.sheets.set(sessionID, { ...sheet, rev: Option.getOrElse(rev, () => 0) + 1 })
         return true
       }),
+    replace: (sessionID, sheet) =>
+      Effect.sync(() => {
+        const nextRev = Option.getOrElse(revOf(memory, sessionID), () => 0) + 1
+        memory.broken.delete(sessionID)
+        memory.sheets.set(sessionID, { ...sheet, rev: nextRev })
+      }),
     remove: (sessionID) =>
       Effect.sync(() => {
         memory.broken.delete(sessionID)
