@@ -33,13 +33,13 @@ import * as ScratchHome from "./scratch-home.ts"
 import "@opencode-tui/test/preload.ts"
 import { jest } from "bun:test"
 import * as NodeServices from "@effect/platform-node/NodeServices"
-import { Clock, Config, ConfigProvider, Console, Data, Effect, Fiber, FileSystem, Option, Path, Schema } from "effect"
+import { Clock, Config, ConfigProvider, Console, Data, Effect, Fiber, FileSystem, Option, Path, Scheduler, Schema } from "effect"
 import { createAppFixture } from "@opencode-tui/test/fixture/app.ts"
-import { createFetch } from "@opencode-tui/test/fixture/tui-client.ts"
+import { createEventStream, createFetch } from "@opencode-tui/test/fixture/tui-client.ts"
 import * as TuiClock from "../decider/tui-clock.ts"
 import * as TuiDirs from "../decider/tui-dirs.ts"
 import { Identifier } from "@opencode/schema/identifier"
-import { MockTreeSitterClient } from "@opentui/core/testing"
+import { createTestRenderer, MockTreeSitterClient, type TestRendererSetup } from "@opentui/core/testing"
 import { effectTest } from "./effect-test.ts"
 import * as Server from "./server.ts"
 import { simulationRunner, type Seeded as SeedSeeded, SEEDS as SeedSEEDS, type HostLoad as SeedHostLoad, cpuVerdict as SeedCpuVerdict, unjudgedLine as SeedUnjudgedLine, hostLoad as seedHostLoad } from "../sim/seed.ts"
@@ -165,6 +165,11 @@ type Fixture = Awaited<ReturnType<typeof createAppFixture>>
 
 interface Booted {
   readonly fixture: Fixture
+  /**
+   * The event stream the sim serves: its own, made before the fixture is, because a fork whose fixture
+   * waits for the app's first frame asks the sim for state while that call is still running.
+   */
+  readonly events: ReturnType<typeof createEventStream>
   readonly options: BootOptions
   current: Server.Double
   /** The session the app booted on, served by the lobby double: where every seed starts from. */
@@ -360,6 +365,14 @@ const relay = (request: Request, response: Response, body: ReadableStream<Uint8A
 }
 
 /**
+ * The sim's route to the TUI's client, the same table the fixture's `Bun.serve` runs: the double's answer
+ * first, the fork fixture's own defaults where it answers none (`server.ts` `FIXTURE_ROUTES`), and a named
+ * failure for a path neither answers (`tui-client.ts`: `unexpected request: <path>`), never a blanket 200.
+ */
+export const routeOf = (handler: Server.Handler, events: ReturnType<typeof createEventStream> = createEventStream()) =>
+  createFetch((url, request) => handler(url, request).then(Option.getOrUndefined), events).fetch
+
+/**
  * The TUI's client reaches the fixture's server in this process, not over a socket: a request to
  * a loopback host goes straight to the fixture's routes (`createFetch`, the same handler its
  * `Bun.serve` runs), so an answer and an event reach the client in turns of this process, never
@@ -490,6 +503,26 @@ const keep = (frames: Array<ReadonlyArray<string>>, frame: ReadonlyArray<string>
   if (frames.at(-1)?.join("\n") !== frame.join("\n")) frames.push(frame)
 }
 
+/** The platform's own macrotask queue, outside the fake timers (sim/runtime.ts's turn). */
+const platform = new Scheduler.MixedScheduler().makeDispatcher()
+
+/** One turn of the JS event loop: the fixture's own start (its imports, its folders, its server) and the app both need one. */
+const eventLoopTurn = Effect.callback<void>((resume) => platform.scheduleTask(() => resume(Effect.void), 0))
+
+/**
+ * One pass of the fixture's own start: the fake clock's due timers, a frame drawn by hand, then a real turn. A fork
+ * whose `createAppFixture` ends at the app's first frame (packages/tui/test/fixture/app.ts awaits `ready.promise`)
+ * draws that frame on its own tests' real timers; here the clock is the sim's, so the sim draws it.
+ */
+const startupPass = (setup: TestRendererSetup) =>
+  Effect.gen(function* () {
+    const at = yield* Clock.currentTimeMillis
+    jest.advanceTimersByTime(0)
+    jest.setSystemTime(at)
+    yield* Effect.promise(() => setup.renderOnce())
+    yield* eventLoopTurn
+  })
+
 /** One pass: the due timers (on a settle's first pass), the double's queued events, a real turn for I/O, one render. */
 const pump = (app: Booted, render: boolean, timers: boolean) =>
   Effect.gen(function* () {
@@ -502,7 +535,7 @@ const pump = (app: Booted, render: boolean, timers: boolean) =>
       jest.setSystemTime(at)
     }
     for (const event of app.current.take()) {
-      app.fixture.events.emit(event)
+      app.events.emit(event)
       // The event crosses the stream to the client in turns of its own: the settle gives it a pass more.
       harness.ended = true
     }
@@ -609,7 +642,8 @@ const start = Effect.fn("SimTui.start")(function* (options: BootOptions, limitMs
   const lobby = Server.make({ draw: () => 0, now: TuiClock.system.now, model: lobbyModel })
   const lobbyID = lobby.session({ title: "lobby" })
   const current = { server: lobby }
-  const handler = (url: URL, request: Request) => current.server.fetch(url, request).then(Option.getOrUndefined)
+  const answer: Server.Handler = (url, request) => current.server.fetch(url, request)
+  const handler = (url: URL, request: Request) => answer(url, request).then(Option.getOrUndefined)
   // The TUI's state dir is the fixture's own unless another TUI's tabs are planted, under the host dirs.
   const state = yield* Option.match(Option.fromUndefinedOr(options.otherTabs), {
     onNone: () => Effect.succeed(Option.none<string>()),
@@ -623,7 +657,20 @@ const start = Effect.fn("SimTui.start")(function* (options: BootOptions, limitMs
         return Option.some(dir)
       }),
   })
-  const fixture = yield* Effect.tryPromise({
+  // The route answers from before the fixture is made, and the fixture is driven frame by frame until it is:
+  // a fork's `createAppFixture` can end only at the app's first frame (`Promise.race([ready.promise, task])`,
+  // packages/tui/test/fixture/app.ts), while the app reads its location and its directory listing through this
+  // route in that same call — a route set afterwards answers those two "sim-tui serves loopback only". The stream
+  // is the sim's own, so neither a request nor an event waits on the fixture existing; the sim's route answers
+  // what the double does not (server.ts `FIXTURE_ROUTES`) and fails by name on anything else, as it did before.
+  const events = createEventStream()
+  harness.local = Option.some(routeOf(answer, events))
+  const setup = yield* Effect.promise(() =>
+    createTestRenderer({ width: options.width, height: options.height, kittyKeyboard: true, targetFps: 60 }),
+  )
+  yield* Effect.promise(() => setup.renderer.setupTerminal())
+  const made = { done: false }
+  const starting = Effect.tryPromise({
     try: () =>
       createAppFixture({
         width: options.width,
@@ -642,17 +689,24 @@ const start = Effect.fn("SimTui.start")(function* (options: BootOptions, limitMs
         state: Option.getOrUndefined(state),
         args: { sessionID: lobbyID },
         fetch: handler,
+        setup,
       }),
     catch: (cause) => new SimTuiError({ message: `the fixture did not start: ${String(cause)}` }),
   })
-  const calls = createFetch(handler, fixture.events)
-  harness.local = Option.some((request: Request) => calls.fetch(request))
+  const fork = yield* Effect.forkChild(starting.pipe(Effect.ensuring(Effect.sync(() => (made.done = true)))))
+  yield* within(
+    [{ what: `${options.file}: the fixture never drew its first frame`, done: () => made.done }],
+    startupPass(setup),
+    LOAD_DEADLINE_MS,
+  ).pipe(Effect.onError(() => Fiber.interrupt(fork)))
+  const fixture = yield* Fiber.join(fork)
   const ready = { done: false }
   void fixture.ready.then(() => {
     ready.done = true
   })
   const app: Booted = {
     fixture,
+    events,
     options,
     lobby: { server: lobby, sessionID: lobbyID },
     spent: { wall: 0, cpu: 0, seeds: 0 },
