@@ -68,6 +68,6 @@ export class QueueHost extends Context.Service<
     /** What orchestrate says of lost work for the session and of the commits `hashes` its queue names (the orchestrate plugin's `lost`); none without it. */
     readonly lost: (sessionID: string, hashes: ReadonlyArray<string>) => Effect.Effect<Option.Option<Lost>>
     /** Put the note into the session: waking it when `wake`, else read at its next turn. `kind` says what it is: a staleness check or the owner's answer to an item. */
-    readonly note: (sessionID: string, text: string, description: string, wake: boolean, kind: NoteKind) => Effect.Effect<void, NoteRefused>
+    readonly note: (sessionID: string, text: string, description: string, wake: boolean, kind: NoteKind, record?: Schema.Json) => Effect.Effect<void, NoteRefused>
   }
 >()("dotfiles-opencode/queue/QueueHost") {}

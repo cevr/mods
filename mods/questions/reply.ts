@@ -16,7 +16,7 @@
 // to a session that closes unanswered is a one-line notice to it
 // (`withdrawnOf`), which does not wake it.
 import { formatNotificationTime } from "@dotfiles/decider/notification-time"
-import { Array as Arr, Option, Predicate } from "effect"
+import { Array as Arr, Option, Predicate, type Schema } from "effect"
 import { asksOf, type Choice, MAX_OPEN, matches, type Question, type Reason, refOf, type Row } from "./question.ts"
 
 /** A question and the answer the owner gave it. */
@@ -51,6 +51,10 @@ export interface Letter {
       readonly answer: string
       readonly matches: boolean
     }>
+    /** Optional LV-2 LogRecord v1 attached on synthetic delivery. */
+    readonly record?: Schema.Json
+    /** Optional LV-2 LogRecord v1 entries attached on synthetic delivery. */
+    readonly records?: ReadonlyArray<Schema.Json>
   }
 }
 

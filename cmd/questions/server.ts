@@ -33,7 +33,11 @@
  * - A deleted or archived session's questions go, its kept answers with them.
  */
 import { Plugin, Tool } from "@opencode/plugin/effect"
-import { Context, Effect, Layer, Match, Option, Ref, Schedule, Schema, Stream } from "effect"
+import { Array as Arr, Context, Effect, Layer, Match, Option, Ref, Schedule, Schema, Stream } from "effect"
+import { callKey, isoOf, makeCallTracker, makeSequencer, nowIso, withRecords } from "../../mods/log-view/envelope.ts"
+import type { QuestionAnswerRecord, QuestionAskRecord, QuestionDismissRecord, QuestionWithdrawRecord } from "../../mods/log-view/record.ts"
+import type { Asked } from "@dotfiles/opencode-questions/ask"
+import type { Letter } from "@dotfiles/opencode-questions/reply"
 import { DIGEST } from "@dotfiles/opencode-digest/event"
 import * as Relay from "@dotfiles/opencode-digest/relay"
 import { AskedQuestion, AskInput, DESCRIPTION, explain, NAME, receipt } from "@dotfiles/opencode-questions/ask"
@@ -45,7 +49,7 @@ import * as OpenCodeStore from "@dotfiles/opencode-questions/opencode/store"
 import * as OpenCodeWaits from "@dotfiles/opencode-questions/opencode/waits"
 import { replyOf } from "@dotfiles/opencode-questions/form"
 import { AskFor, Choice, Given, Via, type Open, type OwnerQuestion, type PluginAsked, type Put, QUESTIONS, type Rejection, type Reply } from "@dotfiles/opencode-questions/question"
-import { Changes, type Courier, type DeliveryRefused, type Family, QuestionStore, type QuestionsUnreadable, type Waits } from "@dotfiles/opencode-questions/service"
+import { Changes, Courier, type DeliveryRefused, type Family, QuestionStore, type QuestionsUnreadable, type Waits } from "@dotfiles/opencode-questions/service"
 
 /** The live externals: the plugin's storage, the session inbox, and who each session is. */
 export const live = (ctx: Plugin.Context): Layer.Layer<QuestionStore | Courier | Family | Waits, OpenCodeStore.NoConditionalWrite> =>
@@ -106,6 +110,104 @@ class InvalidOptions extends Schema.TaggedError<InvalidOptions>()("InvalidOption
 
 const malformed = (error: Schema.SchemaError): Reply => ({ ok: false, message: `malformed request: ${error.message}` })
 
+const encodeLogJson = Schema.decodeUnknownSync(Schema.Json)
+
+const buildAskWithdrawRecords = Effect.fn("Questions.buildAskWithdrawRecords")(function* (
+  sessionID: string,
+  callID: string,
+  asked: Asked,
+  nextSeq: (sid: string) => Effect.Effect<number>,
+) {
+  const at = yield* nowIso
+  const records: Array<Schema.Json> = []
+  if (asked.opened.length > 0) {
+    const seq = yield* nextSeq(sessionID)
+    const askRecord: typeof QuestionAskRecord.Type = {
+      v: 1,
+      t: "question.ask",
+      id: `${callID}:ask`,
+      callID,
+      seq,
+      sessionID,
+      asked: asked.opened.map((q) => ({
+        id: q.id,
+        question: q.question,
+        assume: q.assume,
+        askedAt: isoOf(q.askedAt),
+        asks: 1,
+      })),
+      at,
+    }
+    records.push(encodeLogJson(askRecord))
+  }
+  if (asked.closed.length > 0) {
+    const seq = yield* nextSeq(sessionID)
+    const withdrawRecord: typeof QuestionWithdrawRecord.Type = {
+      v: 1,
+      t: "question.withdraw",
+      id: `${callID}:withdraw`,
+      callID: `${callID}:withdraw`,
+      seq,
+      sessionID,
+      ids: [...asked.closed],
+      at,
+    }
+    records.push(encodeLogJson(withdrawRecord))
+  }
+  return records
+})
+
+const attachAnswerRecords = Effect.fn("Questions.attachAnswerRecords")(function* (
+  sessionID: string,
+  delivery: string,
+  letter: Letter,
+  nextSeq: (sid: string) => Effect.Effect<number>,
+) {
+  const answersList = Option.fromUndefinedOr(letter.metadata.answers)
+  const dismissedList = Option.fromUndefinedOr(letter.metadata.dismissed)
+  const hasAnswers = Option.exists(answersList, (items) => items.length > 0)
+  const hasDismissed = Option.exists(dismissedList, (items) => items.length > 0)
+  if (!hasAnswers && !hasDismissed) return letter
+  const at = yield* nowIso
+  const records: Array<Schema.Json> = []
+  if (Option.isSome(answersList) && answersList.value.length > 0) {
+    const seq = yield* nextSeq(sessionID)
+    const answersMap: Record<string, string> = {}
+    for (const item of answersList.value) {
+      answersMap[item.id] = item.answer
+    }
+    const answerRecord: typeof QuestionAnswerRecord.Type = {
+      v: 1,
+      t: "question.answer",
+      id: delivery,
+      callID: delivery,
+      seq,
+      sessionID,
+      answers: answersMap,
+      via: "owner",
+      at,
+    }
+    records.push(encodeLogJson(answerRecord))
+  }
+  if (Option.isSome(dismissedList) && dismissedList.value.length > 0) {
+    const seq = yield* nextSeq(sessionID)
+    const dismissRecord: typeof QuestionDismissRecord.Type = {
+      v: 1,
+      t: "question.dismiss",
+      id: `${delivery}:dismiss`,
+      callID: `${delivery}:dismiss`,
+      seq,
+      sessionID,
+      ids: [...dismissedList.value],
+      dismissed: true,
+      via: "tray",
+      at,
+    }
+    records.push(encodeLogJson(dismissRecord))
+  }
+  return { ...letter, metadata: withRecords(letter.metadata, records) }
+})
+
 /** The plugin on `externals`: the plugin's storage and inbox in OpenCode, the memory doubles in the seam test. */
 export const make = (
   externals: (ctx: Plugin.Context) => Layer.Layer<QuestionStore | Courier | Family, OpenCodeStore.NoConditionalWrite>,
@@ -127,11 +229,70 @@ export const make = (
       // The owner's questions go to the digest through its RPC, held while the digest plugin is not up.
       const digest = Relay.layer((line) => ctx.rpc(DIGEST).append({ line }))
       // A fork without storage.setIf cannot close a question once: the plugin does not start, and its error says why.
+      const sequencer = yield* makeSequencer(ctx)
+      const calls = yield* makeCallTracker()
       const base = yield* Layer.build(externals(ctx)).pipe(Effect.orDie)
       const store = Context.get(base, QuestionStore)
-      const wrapped = Context.add(base, QuestionStore, Report.wrapStore(store, reporter))
+      const baseCourier = Context.get(base, Courier)
+      const wrappedCourier = Courier.of({
+        ...baseCourier,
+        deliver: (sessionID, delivery, letter) =>
+          attachAnswerRecords(sessionID, delivery, letter, sequencer.next).pipe(
+            Effect.flatMap((enriched) => baseCourier.deliver(sessionID, delivery, enriched)),
+          ),
+      })
+      const wrapped = Context.add(
+        Context.add(base, QuestionStore, Report.wrapStore(store, reporter)),
+        Courier,
+        wrappedCourier,
+      )
       const services = yield* Layer.build(Model.layer.pipe(Layer.provide(Layer.mergeAll(Layer.succeedContext(wrapped), changes, digest)))).pipe(Effect.orDie)
       const questions = Context.get(services, Model.QuestionsModel)
+
+      const notifySilent = Effect.fn("Questions.notifySilent")(function* (
+        sessionID: string,
+        text: string,
+        description: string,
+        records: ReadonlyArray<Schema.Json>,
+      ) {
+        if (records.length === 0) return
+        const delivery = yield* baseCourier.newDelivery
+        const letter: Letter = {
+          text,
+          description,
+          metadata: withRecords({ source: "questions" as const }, records),
+        }
+        yield* baseCourier.notify(sessionID, delivery, letter).pipe(Effect.ignore)
+      })
+
+      const emitDismiss = Effect.fn("Questions.emitDismiss")(function* (
+        sessionID: string,
+        ids: ReadonlyArray<string>,
+        dismissed: boolean,
+        via: string,
+      ) {
+        if (ids.length === 0) return
+        const seq = yield* sequencer.next(sessionID)
+        const at = yield* nowIso
+        const token = `dismiss:${sessionID}:${ids.join(",")}:${seq}`
+        const record: typeof QuestionDismissRecord.Type = {
+          v: 1,
+          t: "question.dismiss",
+          id: token,
+          callID: token,
+          seq,
+          sessionID,
+          ids: [...ids],
+          dismissed,
+          via,
+          at,
+        }
+        const label = Match.value(dismissed).pipe(
+          Match.when(true, () => `${ids.join(", ")} dismissed (assumption stands)`),
+          Match.orElse(() => `${ids.join(", ")} stays open (owed)`),
+        )
+        yield* notifySilent(sessionID, label, `questions · ${label}`, [encodeLogJson(record)])
+      })
 
       yield* ctx.tool.transform((editor) => {
         editor.add({
@@ -141,10 +302,16 @@ export const make = (
           // A direct tool beside the others, so it is offered without code mode and reached from a kernel cell.
           options: { codemode: false },
           execute: (input, context) =>
-            questions.ask(context.sessionID, input).pipe(
-              Effect.map((asked) => ({ content: [{ type: "text" as const, text: receipt(asked) }] })),
-              Effect.mapError((failure) => new Tool.Error({ message: messageOf(failure), error: failure })),
-            ),
+            Effect.gen(function* () {
+              const asked = yield* questions.ask(context.sessionID, input).pipe(
+                Effect.mapError((failure) => new Tool.Error({ message: messageOf(failure), error: failure })),
+              )
+              const fresh = yield* calls.claim(callKey(context.sessionID, context.messageID, context.id, NAME))
+              if (!fresh) return { content: [{ type: "text" as const, text: receipt(asked) }] }
+              const records = yield* buildAskWithdrawRecords(context.sessionID, context.id, asked, sequencer.next)
+              if (records.length === 0) return { content: [{ type: "text" as const, text: receipt(asked) }] }
+              return { content: [{ type: "text" as const, text: receipt(asked) }], metadata: withRecords({}, records) }
+            }),
         })
       })
 
@@ -158,6 +325,12 @@ export const make = (
               replyOf(event.data.answer, event.data.sessionID) ?? [],
               (reply) =>
                 questions.answer(reply.sessionID, reply.answers, reply.dismissed, Option.none(), "tray").pipe(
+                  Effect.tap((outcome) =>
+                    Effect.when(
+                      emitDismiss(reply.sessionID, outcome.dismissed, true, "tray"),
+                      Effect.succeed(outcome.answered.length === 0 && outcome.dismissed.length > 0),
+                    ),
+                  ),
                   // Every question of this submit closed elsewhere first (the digest page, another form): a refusal
                   // per question, quiet, as the page is told "not open"; nothing is wrong with the server.
                   Effect.catchTag("NotOpen", () => Effect.forEach(idsOf(reply), (id) => Effect.logDebug(`questions: ${reply.sessionID}:${id} was not open when the form was submitted; nothing sent`), { discard: true })),
@@ -191,7 +364,14 @@ export const make = (
                 onFailure: (error) => Effect.succeed(malformed(error)),
                 onSuccess: ({ sessionID, to, nudge, ...asked }) =>
                   questions.put(sessionID, asked, to, nudge).pipe(
-                    Effect.map((done): Put => ({ ok: true, opened: [...done.opened], closed: [...done.closed] })),
+                    Effect.tap((result) =>
+                      Effect.gen(function* () {
+                        const token = yield* baseCourier.newDelivery
+                        const records = yield* buildAskWithdrawRecords(sessionID, token, result, sequencer.next)
+                        yield* notifySilent(sessionID, "questions updated", "questions · put", records)
+                      }),
+                    ),
+                    Effect.map((result): Put => ({ ok: true, opened: [...result.opened], closed: [...result.closed] })),
                     Effect.catch((failure) => Effect.succeed(refused(failure))),
                   ),
               }),
@@ -224,10 +404,32 @@ export const make = (
               Effect.matchEffect({
                 onFailure: (error) => Effect.succeed(malformed(error)),
                 onSuccess: ({ plugin, key, ...asked }) =>
-                  questions.askFor(AskFor.make({ ...asked, from: { plugin, key } })).pipe(
-                    Effect.as(done),
-                    Effect.catch((failure) => Effect.succeed(refused(failure))),
-                  ),
+                  Effect.gen(function* () {
+                    const before = yield* questions.asked(plugin)
+                    const existed = before.some((row) => row.sessionID === asked.sessionID && row.key === key)
+                    yield* questions.askFor(AskFor.make({ ...asked, from: { plugin, key } }))
+                    if (!existed) {
+                      const after = yield* questions.asked(plugin)
+                      const created = Arr.findFirst(after, (row) => row.sessionID === asked.sessionID && row.key === key)
+                      if (Option.isSome(created)) {
+                        const seq = yield* sequencer.next(asked.sessionID)
+                        const at = yield* nowIso
+                        const token = `askFor:${plugin}:${key}:${seq}`
+                        const record: typeof QuestionAskRecord.Type = {
+                          v: 1,
+                          t: "question.ask",
+                          id: token,
+                          callID: token,
+                          seq,
+                          sessionID: asked.sessionID,
+                          asked: [{ id: created.value.id, question: asked.question, assume: asked.assume, askedAt: at, asks: 1 }],
+                          at,
+                        }
+                        yield* notifySilent(asked.sessionID, `${created.value.id} asked (${plugin})`, `questions · ${created.value.id}`, [encodeLogJson(record)])
+                      }
+                    }
+                    return done
+                  }).pipe(Effect.catch((failure) => Effect.succeed(refused(failure)))),
               }),
             ),
           asked: (input) =>
@@ -247,7 +449,30 @@ export const make = (
             Schema.decodeUnknownEffect(WithdrawForInput)(input).pipe(
               Effect.matchEffect({
                 onFailure: (error) => Effect.succeed(malformed(error)),
-                onSuccess: (from) => questions.withdrawFor(from).pipe(Effect.as(done)),
+                onSuccess: (from) =>
+                  Effect.gen(function* () {
+                    const existing = (yield* questions.asked(from.plugin)).filter((row) => row.key === from.key)
+                    yield* questions.withdrawFor(from)
+                    const bySession = Arr.groupBy(existing, (row) => row.sessionID)
+                    for (const [sid, rows] of Object.entries(bySession)) {
+                      const ids = rows.map((row) => row.id)
+                      const seq = yield* sequencer.next(sid)
+                      const at = yield* nowIso
+                      const token = `withdrawFor:${from.plugin}:${from.key}:${seq}`
+                      const record: typeof QuestionWithdrawRecord.Type = {
+                        v: 1,
+                        t: "question.withdraw",
+                        id: token,
+                        callID: token,
+                        seq,
+                        sessionID: sid,
+                        ids,
+                        at,
+                      }
+                      yield* notifySilent(sid, `${ids.join(", ")} withdrawn`, `questions · withdrawn`, [encodeLogJson(record)])
+                    }
+                    return done
+                  }),
               }),
             ),
           dismiss: (input) =>
@@ -256,8 +481,16 @@ export const make = (
                 onFailure: (error) => Effect.succeed(malformed(error)),
                 onSuccess: ({ sessionID, id }) =>
                   questions.dismiss(sessionID, id).pipe(
+                    Effect.tap(() => emitDismiss(sessionID, [id], true, "tui")),
                     Effect.as(done),
-                    Effect.catch((failure) => Effect.succeed(refused(failure))),
+                    Effect.catch((failure) =>
+                      Effect.gen(function* () {
+                        if (failure._tag === "Owed") {
+                          yield* emitDismiss(sessionID, [id], false, "tui")
+                        }
+                        return refused(failure)
+                      }),
+                    ),
                   ),
               }),
             ),

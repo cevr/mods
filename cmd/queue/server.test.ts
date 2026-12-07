@@ -308,7 +308,11 @@ describe("the owner's answer to an item", () => {
             description: "Queue answer: pool",
             delivery: "steer",
             resume: true,
-            metadata: { plugin: "dotfiles-opencode.queue", kind: "answer" },
+            metadata: {
+              plugin: "dotfiles-opencode.queue",
+              kind: "answer",
+              record: expect.objectContaining({ v: 1, t: "queue.answer", sessionID: "ses_root", id: "pool", answer: "Rotate it" }),
+            },
           },
           {
             sessionID: "ses_root",
@@ -316,7 +320,11 @@ describe("the owner's answer to an item", () => {
             description: "Queue answer: pool",
             delivery: "steer",
             resume: true,
-            metadata: { plugin: "dotfiles-opencode.queue", kind: "answer" },
+            metadata: {
+              plugin: "dotfiles-opencode.queue",
+              kind: "answer",
+              record: expect.objectContaining({ v: 1, t: "queue.answer", sessionID: "ses_root", id: "pool", answer: "Wait for Friday" }),
+            },
           },
         ])
         expect((yield* plugin.get("ses_root")).items.map((item) => item.answered)).toEqual([{ answer: "Wait for Friday", at: expect.any(Number) }])

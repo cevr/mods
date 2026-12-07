@@ -64,7 +64,11 @@ import * as ProcessChecks from "@dotfiles/opencode-wake/process/checks"
 import * as HandleProcesses from "@dotfiles/opencode-wake/process/handle-processes"
 import * as ProcessRunner from "@dotfiles/opencode-wake/process/runner"
 import { type Latched, LatchAsk } from "@dotfiles/opencode-wake/latch"
-import { type Backstop, Changes, type Checks, type Courier, type Opener, type Runner, type WakeStore } from "@dotfiles/opencode-wake/service"
+import { type Backstop, Changes, type Checks, Courier, type Opener, Runner, type WakeStore } from "@dotfiles/opencode-wake/service"
+import type { JobRecord } from "@dotfiles/opencode-wake/job"
+import type { Letter } from "@dotfiles/opencode-wake/message"
+import { isoOf, makeSequencer } from "../../mods/log-view/envelope.ts"
+import type { JobEndRecord } from "../../mods/log-view/record.ts"
 import {
   CANCEL_DESCRIPTION,
   CancelInput,
@@ -200,6 +204,85 @@ const handedOver = (watched: Model.Watched, running: string): ReadonlyArray<stri
 
 /** What a call's end tells the wakes once the host ran it: its answer is with the host, or it failed and never reached the session. */
 
+const JobLetterMeta = Schema.Struct({
+  source: Schema.Literal("wake"),
+  kind: Schema.Literal("job"),
+  id: Schema.String,
+  progress: Schema.optionalKey(Schema.Boolean),
+  state: Schema.optionalKey(Schema.String),
+  exitCode: Schema.optionalKey(Schema.Number),
+  timedOut: Schema.optionalKey(Schema.Boolean),
+  killed: Schema.optionalKey(Schema.Boolean),
+  tick: Schema.optionalKey(Schema.Number),
+  firedAt: Schema.optionalKey(Schema.Number),
+})
+const decodeJobLetterMeta = Schema.decodeUnknownOption(JobLetterMeta)
+
+interface JobEndOutcome {
+  readonly exit: number
+  readonly status: string
+}
+
+const jobStatusFromRecord = (record: JobRecord): JobEndOutcome => {
+  if (record.run.state !== "ended") return { exit: -1, status: record.run.state }
+  const { exit } = record.run
+  const code = Option.getOrElse(Option.fromNullishOr(exit.exitCode), () => -1)
+  if (exit.timedOut) return { exit: code, status: "timed-out" }
+  if (exit.killed) return { exit: code, status: "killed" }
+  if (Option.isSome(Option.fromNullishOr(exit.signal))) return { exit: code, status: "signalled" }
+  return { exit: code, status: "exited" }
+}
+
+const jobStatusFromMeta = (meta: typeof JobLetterMeta.Type): JobEndOutcome => {
+  const code = Option.getOrElse(Option.fromUndefinedOr(meta.exitCode), () => -1)
+  if (meta.timedOut === true) return { exit: code, status: "timed-out" }
+  if (meta.killed === true) return { exit: code, status: "killed" }
+  if (meta.state === "ended") return { exit: code, status: "exited" }
+  return { exit: code, status: Option.getOrElse(Option.fromUndefinedOr(meta.state), () => "exited") }
+}
+
+const attachJobEndRecord = Effect.fn("Wake.attachJobEndRecord")(function* (
+  sessionID: string,
+  delivery: string,
+  letter: Letter,
+  runner: Runner["Service"],
+  nextSeq: (sid: string) => Effect.Effect<number>,
+) {
+  const parsed = decodeJobLetterMeta(letter.metadata)
+  if (Option.isNone(parsed)) return letter
+  const meta = parsed.value
+  if (meta.progress === true) return letter
+  const stored = yield* runner.read(meta.id).pipe(
+    Effect.map(Option.fromUndefinedOr),
+    Effect.orElseSucceed(() => Option.none<JobRecord>()),
+  )
+  const command = Option.match(stored, { onNone: () => "", onSome: (rec) => rec.spec.command })
+  const outcome = Option.match(stored, {
+    onNone: () => jobStatusFromMeta(meta),
+    onSome: (rec) => jobStatusFromRecord(rec),
+  })
+  const now = yield* Clock.currentTimeMillis
+  const stamp = Option.getOrElse(
+    Option.orElse(Option.fromUndefinedOr(meta.tick), () => Option.fromUndefinedOr(meta.firedAt)),
+    () => now,
+  )
+  const seq = yield* nextSeq(sessionID)
+  const record: typeof JobEndRecord.Type = {
+    v: 1,
+    t: "job.end",
+    id: delivery,
+    callID: delivery,
+    seq,
+    sessionID,
+    jobID: meta.id,
+    command,
+    exit: outcome.exit,
+    status: outcome.status,
+    at: isoOf(stamp),
+  }
+  return { ...letter, metadata: { ...letter.metadata, record } }
+})
+
 const PendingInput = Schema.Struct({ sessionIDs: Schema.Array(Schema.String) })
 const DueInput = Schema.Struct({ id: Schema.String })
 const CancelAsk = Schema.Struct({ sessionID: Schema.String, id: Schema.String })
@@ -220,6 +303,18 @@ export const make = (externals: (ctx: Plugin.Context, options: Options) => Layer
       const changes = Layer.succeed(Changes, { changed: (sessionID) => Effect.flatMap(Ref.get(announce), (emit) => emit(sessionID)) })
       const server = { id: ProcessRunner.serverHere(), live: (id: string) => Effect.sync(() => ProcessRunner.serverRuns(id)) }
       const cancelledTo = yield* Ref.make<(ids: ReadonlyArray<string>) => Effect.Effect<void>>(() => Effect.void)
+      const sequencer = yield* makeSequencer(ctx)
+      const builtExternals = yield* Layer.build(externals(ctx, options))
+      const baseCourier = Context.get(builtExternals, Courier)
+      const baseRunner = Context.get(builtExternals, Runner)
+      const wrappedCourier = Courier.of({
+        ...baseCourier,
+        deliver: (sessionID, delivery, letter, resume) =>
+          attachJobEndRecord(sessionID, delivery, letter, baseRunner, sequencer.next).pipe(
+            Effect.flatMap((enriched) => baseCourier.deliver(sessionID, delivery, enriched, resume)),
+          ),
+      })
+      const providedExternals = Layer.succeedContext(Context.add(builtExternals, Courier, wrappedCourier))
       const services = yield* Layer.build(
         Layer.merge(
           Model.layer({
@@ -236,7 +331,7 @@ export const make = (externals: (ctx: Plugin.Context, options: Options) => Layer
             cancelled: (ids) => Effect.flatMap(Ref.get(cancelledTo), (tell) => tell(ids)),
             processes: HandleProcesses.processes,
           }),
-        ).pipe(Layer.provide(Layer.merge(externals(ctx, options), changes))),
+        ).pipe(Layer.provide(Layer.merge(providedExternals, changes))),
       )
       const wakes = Context.get(services, Model.WakesModel)
       const registry = Context.get(services, Registry.Registry)

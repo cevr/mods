@@ -47,7 +47,9 @@ import * as Model from "@dotfiles/opencode-queue/model"
 import * as Host from "@dotfiles/opencode-queue/opencode/host"
 import type { Item, ItemInput } from "@dotfiles/opencode-queue/item"
 import { AnswerInput, type AnswerReply, explain, QUEUE, QueueInput, type Rejection } from "@dotfiles/opencode-queue/queue"
-import type { NoteRefused, QueueStore, QueueUnreadable, QueueUnwritable } from "@dotfiles/opencode-queue/service"
+import { type NoteRefused, QueueHost, type QueueStore, type QueueUnreadable, type QueueUnwritable } from "@dotfiles/opencode-queue/service"
+import { callKey, makeCallTracker, makeSequencer, nowIso } from "../../mods/log-view/envelope.ts"
+import type { QueueItemRecord, QueueSetRecord } from "../../mods/log-view/record.ts"
 
 /**
  * An option that takes `fallback` when absent. A present value must decode.
@@ -149,7 +151,29 @@ export const make = (externals: (options: Options) => Layer.Layer<QueueStore>) =
       const store = Layer.succeedContext(yield* Layer.build(externals(options)))
       // Each change's items go to the digest through its RPC, held while the digest plugin is not up.
       const digest = Relay.layer((line) => ctx.rpc(DIGEST).append({ line }))
-      const queue = Context.get(yield* Layer.build(Model.layer.pipe(Layer.provide(Host.fromContext(ctx)), Layer.provide(store), Layer.provide(digest))), Model.QueueModel)
+      const sequencer = yield* makeSequencer(ctx)
+      const calls = yield* makeCallTracker()
+      const baseHost = Context.get(yield* Layer.build(Host.fromContext(ctx)), QueueHost)
+      const stampedHost = Layer.succeed(
+        QueueHost,
+        QueueHost.of({
+          ...baseHost,
+          note: (sessionID, text, description, wake, kind, record) =>
+            Option.match(Option.fromUndefinedOr(record), {
+              onNone: () => baseHost.note(sessionID, text, description, wake, kind),
+              onSome: (rec) =>
+                Effect.gen(function* () {
+                  const seq = yield* sequencer.next(sessionID)
+                  const stamped = Option.match(Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Json))(rec), {
+                    onNone: () => rec,
+                    onSome: (obj) => ({ ...obj, seq }),
+                  })
+                  return yield* baseHost.note(sessionID, text, description, wake, kind, stamped)
+                }),
+            }),
+        }),
+      )
+      const queue = Context.get(yield* Layer.build(Model.layer.pipe(Layer.provide(stampedHost), Layer.provide(store), Layer.provide(digest))), Model.QueueModel)
 
       // A queue that cannot be read fails the call, and the sidebar keeps what it drew.
       // `answer` is the Queue tab's form submit by another way (the digest page): the same send, and it says when it
@@ -195,13 +219,39 @@ export const make = (externals: (options: Options) => Layer.Layer<QueueStore>) =
           // A direct tool beside the others, so it is offered without code mode and reached from a kernel cell.
           options: { codemode: false },
           execute: (input, context) =>
-            askHeld(context.sessionID, input).pipe(
-              Effect.mapError((message) => new Tool.Error({ message })),
-              Effect.andThen(
-                queue.change(context.sessionID, input).pipe(Effect.mapError((failure) => new Tool.Error({ message: messageOf(failure), error: failure }))),
-              ),
-              Effect.map((snapshot) => ({ content: [{ type: "text" as const, text: listing(snapshot.items) }] })),
-            ),
+            Effect.gen(function* () {
+              yield* askHeld(context.sessionID, input).pipe(Effect.mapError((message) => new Tool.Error({ message })))
+              const snapshot = yield* queue.change(context.sessionID, input).pipe(
+                Effect.mapError((failure) => new Tool.Error({ message: messageOf(failure), error: failure })),
+              )
+              const fresh = yield* calls.claim(callKey(context.sessionID, context.messageID, context.id, "queue"))
+              if (!fresh) return { content: [{ type: "text" as const, text: listing(snapshot.items) }] }
+              const seq = yield* sequencer.next(context.sessionID)
+              const at = yield* nowIso
+              const items: ReadonlyArray<typeof QueueItemRecord.Type> = snapshot.items.map((item) => {
+                const base: typeof QueueItemRecord.Type = { id: item.id, title: item.text, state: item.state }
+                const withAsk = Option.match(Option.fromUndefinedOr(item.ask), {
+                  onNone: () => base,
+                  onSome: (ask) => ({ ...base, ask }),
+                })
+                return Option.match(Option.fromUndefinedOr(item.answered), {
+                  onNone: () => withAsk,
+                  onSome: (answered) => ({ ...withAsk, answer: answered.answer }),
+                })
+              })
+              const record: typeof QueueSetRecord.Type = {
+                v: 1,
+                t: "queue.set",
+                id: context.id,
+                callID: context.id,
+                seq,
+                sessionID: context.sessionID,
+                rev: snapshot.revision,
+                items,
+                at,
+              }
+              return { content: [{ type: "text" as const, text: listing(snapshot.items) }], metadata: { record } }
+            }),
         })
       })
 

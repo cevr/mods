@@ -3,7 +3,7 @@
 // and send the owner's answer to an item to the session, recording that it
 // went. Changes are serialized, so two calls at once (a cell's Promise.all)
 // each see the other's result.
-import { Array as Arr, Clock, Context, Effect, Layer, Option, Semaphore } from "effect"
+import { Array as Arr, Clock, Context, DateTime, Effect, Layer, Option, type Schema, Semaphore } from "effect"
 import { fold } from "@dotfiles/decider/decider"
 import { DigestLog } from "@dotfiles/opencode-digest/event"
 import { letterOf, noticeOf } from "./answer.ts"
@@ -37,7 +37,7 @@ export const layer = Layer.effect(
     const digest = yield* DigestLog
     const lock = yield* Semaphore.make(1)
     /** Decide `command` on the stored queue, run `deliver` with the list it leads to, then store that list. */
-    const apply = <E>(sessionID: string, command: Command, deliver: (items: Snapshot["items"]) => Effect.Effect<void, E>) =>
+    const apply = <E>(sessionID: string, command: Command, deliver: (items: Snapshot["items"], revision: number, now: number) => Effect.Effect<void, E>) =>
       lock.withPermits(1)(
         Effect.gen(function* () {
           // A whole new list needs nothing of the old one but its done stamps, so an unreadable store does not block it.
@@ -46,11 +46,11 @@ export const layer = Layer.effect(
           const now = yield* Clock.currentTimeMillis
           const events = yield* Queue.decide({ items: current.items }, command, now)
           const items = fold(Queue, events, { items: current.items }).items
-          yield* deliver(items)
+          const revision = Arr.match(events, { onEmpty: () => current.revision, onNonEmpty: () => current.revision + 1 })
+          yield* deliver(items, revision, now)
           // A patch that restates an item marks it checked, though the list stays as it was.
           const touched = touchedOf(current, items, namedOf(command), now)
           if (events.length === 0 && sameTouches(current, touched)) return current
-          const revision = Arr.match(events, { onEmpty: () => current.revision, onNonEmpty: () => current.revision + 1 })
           const next = { revision, items, touched }
           yield* store.write(sessionID, next)
           // One digest line per item written or removed; the digest never fails or holds up the change.
@@ -66,12 +66,24 @@ export const layer = Layer.effect(
       // The message goes before the record: an answer recorded but never sent would show as answered to nobody.
       answer: Effect.fn("QueueModel.answer")(function* (sessionID: string, id: string, answer: string) {
         // The aggregate refused an unknown item or a blank answer before this runs; the answer is sent as it records it.
-        return yield* apply(sessionID, AnswerItem.make({ id, answer }), (items) =>
+        return yield* apply(sessionID, AnswerItem.make({ id, answer }), (items, revision, now) =>
           Effect.forEach(
             Arr.flatMap(items, (item) =>
               Option.toArray(Option.map(Option.filter(Option.fromNullishOr(item.answered), () => item.id === id), (answered) => ({ item, answer: answered.answer }))),
             ),
-            (sent) => host.note(sessionID, letterOf(sent.item, sent.answer), noticeOf(sent.item), true, "answer"),
+            (sent) => {
+              const record: Schema.Json = {
+                v: 1,
+                t: "queue.answer",
+                callID: `queue.answer:${sessionID}:${sent.item.id}:${revision}`,
+                sessionID,
+                rev: revision,
+                id: sent.item.id,
+                answer: sent.answer,
+                at: DateTime.formatIso(DateTime.makeUnsafe(now)),
+              }
+              return host.note(sessionID, letterOf(sent.item, sent.answer), noticeOf(sent.item), true, "answer", record)
+            },
             { discard: true },
           ),
         )

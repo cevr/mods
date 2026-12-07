@@ -89,6 +89,7 @@ const start = (sheets = MemoryStore.empty(), sessions = MemoryCourier.empty("ses
     const deleteSession = (sessionID: string) => Queue.offer(deletions, { type: "session.deleted", data: { sessionID } })
     const archiveSession = (sessionID: string) => Queue.offer(deletions, { type: "session.archived", data: { sessionID } })
     const inbox = (sessionID: string) => (sessions.inboxes.get(sessionID) ?? []).map((message) => message.letter)
+    const waking = (sessionID: string) => (sessions.inboxes.get(sessionID) ?? []).filter((message) => !sessions.quiet.has(message.id)).map((message) => message.letter)
     /** The host's form submitted in `sessionID` with `answer`. */
     const submit = (sessionID: string, answer: Record<string, unknown>) =>
       Queue.offer(replies, { type: "form.replied", data: { id: `frm_${sessionID}`, sessionID, answer } })
@@ -98,7 +99,7 @@ const start = (sheets = MemoryStore.empty(), sessions = MemoryCourier.empty("ses
         Effect.retry({ schedule: Schedule.spaced("10 millis"), times: 100 }),
         Effect.orDie,
       )
-    return { tool, call, fail, open, reply, method, deleteSession, archiveSession, inbox, emitted, submit, received }
+    return { tool, call, fail, open, reply, method, deleteSession, archiveSession, inbox, waking, emitted, submit, received }
   })
 
 const port = { question: "Which port should the dev server use?", header: "Port", options: [{ label: "8080" }, { label: "3000" }], assume: "8080" }
@@ -302,10 +303,10 @@ describe("answering", () => {
           Effect.orDie,
         )
         expect((yield* plugin.open("ses_root")).map((question) => question.id)).toEqual(["q2"])
-        expect(plugin.inbox("ses_root")).toEqual([])
+        expect(plugin.waking("ses_root")).toEqual([])
         yield* plugin.submit("ses_root", { "ask_user_async:q2": "yes (note: drop it next release)" })
-        yield* plugin.received("ses_root", 1)
-        expect(plugin.inbox("ses_root").map((letter) => letter.text.split("\n").slice(-2))).toEqual([
+        yield* plugin.received("ses_root", 2)
+        expect(plugin.waking("ses_root").map((letter) => letter.text.split("\n").slice(-2))).toEqual([
           ["A: yes (note: drop it next release)", "This is what you assumed: carry on."],
         ])
         expect(yield* plugin.open("ses_root")).toEqual([])
@@ -319,7 +320,7 @@ describe("answering", () => {
         yield* plugin.call({ questions: [port] })
         expect(yield* plugin.reply("dismiss", { sessionID: "ses_root", id: "q1" })).toEqual({ ok: true })
         expect(yield* plugin.open("ses_root")).toEqual([])
-        expect(plugin.inbox("ses_root")).toEqual([])
+        expect(plugin.waking("ses_root")).toEqual([])
         expect(plugin.emitted.length).toBe(2)
       }),
     ))
@@ -335,7 +336,7 @@ describe("answering", () => {
         expect((yield* plugin.open("ses_root")).map((question) => question.id)).toEqual(["q1"])
         expect(yield* plugin.reply("answer", { sessionID: "ses_root", answers: [{ id: "q1", answer: "Claim it" }] })).toEqual({ ok: true })
         expect(yield* call("asked", { plugin: "dotfiles-opencode.pool" })).toEqual({ questions: [{ sessionID: "ses_root", id: "q1", key: "hold-1", answer: "Claim it" }] })
-        expect(plugin.inbox("ses_root")).toEqual([])
+        expect(plugin.waking("ses_root")).toEqual([])
         expect(yield* call("withdrawFor", { plugin: "dotfiles-opencode.pool", key: "hold-1" })).toEqual({ ok: true })
         expect(yield* call("asked", { plugin: "dotfiles-opencode.pool" })).toEqual({ questions: [] })
         expect(((yield* call("askFor", { plugin: "x" })) as { ok: boolean }).ok).toBe(false)

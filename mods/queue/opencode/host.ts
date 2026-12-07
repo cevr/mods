@@ -61,6 +61,7 @@ export interface Host {
     readonly description: string
     readonly resume: boolean
     readonly kind: NoteKind
+    readonly record?: Schema.Json
   }) => Effect.Effect<unknown, unknown>
 }
 
@@ -170,8 +171,15 @@ export const layer = (host: Host, callTimeout: Duration.Input = CALL_TIMEOUT) =>
           Effect.map((answer) => ({ lines: answer.lines, keys: answer.keys, hashes: new Map(answer.hashes.map((each) => [each.hash, each.why] as const)) })),
           Effect.option,
         ),
-      note: (sessionID, text, description, wake, kind) =>
-        cut(host.synthetic({ sessionID, text, description, resume: wake, kind })).pipe(
+      note: (sessionID, text, description, wake, kind, record) =>
+        cut(
+          host.synthetic(
+            Option.match(Option.fromUndefinedOr(record), {
+              onNone: () => ({ sessionID, text, description, resume: wake, kind }),
+              onSome: (rec) => ({ sessionID, text, description, resume: wake, kind, record: rec }),
+            }),
+          ),
+        ).pipe(
           Effect.asVoid,
           Effect.mapError((cause) => new NoteRefused({ sessionID, message: messageOf(cause) })),
         ),
@@ -195,7 +203,10 @@ export const fromContext = (ctx: Plugin.Context) =>
           sessionID: sessionIDOf(input.sessionID),
           text: input.text,
           description: input.description,
-          metadata: { plugin: "dotfiles-opencode.queue", kind: input.kind },
+          metadata: Option.match(Option.fromUndefinedOr(input.record), {
+            onNone: () => ({ plugin: "dotfiles-opencode.queue", kind: input.kind }),
+            onSome: (record) => ({ plugin: "dotfiles-opencode.queue", kind: input.kind, record }),
+          }),
           delivery: "steer",
           resume: input.resume,
         }),
