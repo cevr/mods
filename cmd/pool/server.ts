@@ -1549,9 +1549,9 @@ export const make = <R = never,>(
           }),
         )
       // The provider's error type of a refusal (`rate_limit_error`), read from a copy of its body: the type alone,
-      // never its message. None for an answer that is not a refusal or whose body does not read.
+      // never its message. None for an answer that is not a 4xx or whose body does not read.
       const errorTypeOf = (response: Response): Effect.Effect<Option.Option<string>> =>
-        Option.match(Option.liftPredicate(response, (answer) => answer.status === 401 || answer.status === 429), {
+        Option.match(Option.liftPredicate(response, (answer) => answer.status >= 400 && answer.status < 500), {
           onNone: () => Effect.succeed(Option.none()),
           onSome: (refused) => Effect.tryPromise(() => refused.clone().text()).pipe(
             Effect.map((text) => Option.map(readErrorType(text), (body) => body.error.type)),

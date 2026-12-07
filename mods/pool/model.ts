@@ -42,7 +42,7 @@ import { type AccountStanding, type AccountStatus, worthLine } from "./status.ts
 import * as LaunchQueue from "./launch-queue.ts"
 import * as Available from "./available.ts"
 import { lineOf, type PacePlan } from "./weekly-pace.ts"
-import { asReading, ClaimAnswer, QuotaWindow, renewLine, type SignInProvider, USAGE_TIMEOUT_MS, UsageUnread, type QuotaReading, type RefusalScope, retryAfterMs, type UsageRead } from "./quota.ts"
+import { asReading, ClaimAnswer, MODEL_REFUSAL_MS, QuotaWindow, refusesModel, renewLine, type SignInProvider, USAGE_TIMEOUT_MS, UsageUnread, type QuotaReading, type RefusalScope, retryAfterMs, type UsageRead } from "./quota.ts"
 import * as Lease from "./lease.ts"
 import type { LeaseAnswer, LeaseMessage } from "./lease.ts"
 import * as ResetsModel from "./resets.ts"
@@ -873,6 +873,43 @@ export const layer = (config: Config) =>
           return answeredOn(restored(yield* ledger.restore(where.id)), sessionID, kind)
         })
 
+      /**
+       * A 4xx that is neither 401 nor 429. The account refusing the request's model (`refusesModel`) holds that model
+       * on that account alone, for `MODEL_REFUSAL_MS`: the request fails over to another account, and with none left
+       * for the model the pool answers in its own words, held until the first opens. Any other 4xx holds nothing and is
+       * logged with its status and error type, the account by its hashed id: never its body, label or token.
+       */
+      const refusedOther = Effect.fn("Pool.refusedOther")(function* (input: {
+        readonly providerID: string
+        readonly sessionID: string
+        readonly kind: RequestKind
+        readonly status: number
+        readonly credentialID?: string
+        readonly model?: string
+        readonly errorType?: string
+      }) {
+        const where = pooled(input.providerID)
+        if (where === undefined) return Option.none<AccountsHeld>()
+        const answered = yield* Option.match(Option.fromUndefinedOr(input.credentialID), {
+          onNone: () => answeredHere(where, input.sessionID, input.kind),
+          onSome: (id) => Effect.succeed(Option.some(id)),
+        })
+        if (Option.isNone(answered)) return Option.none<AccountsHeld>()
+        const credentialID = answered.value
+        const errorType = Option.getOrElse(Option.fromUndefinedOr(input.errorType), () => "no error type")
+        const model = Option.fromUndefinedOr(input.model)
+        const said = `a messages request of ${Option.getOrElse(model, () => "an unnamed model")} answered ${input.status} (${errorType})`
+        if (Option.isNone(model) || !refusesModel(input.status, input.errorType)) {
+          yield* Effect.logWarning(`pool: ${logAccount(credentialID)} on ${where.id}: ${said}, no refusal the pool knows: nothing held`)
+          return Option.none<AccountsHeld>()
+        }
+        const refused = yield* apply(where.pool, where.id, RefuseRequest.make({
+          credentialID, status: input.status, model: model.value, scope: "model", retryAfterMs: MODEL_REFUSAL_MS,
+        }))
+        yield* logHolds(where, refused, `${said}: the account refuses the model`)
+        return everyHeld(yield* SynchronizedRef.get(where.pool), input.sessionID, input.kind, yield* Clock.currentTimeMillis, model)
+      })
+
       const responded = Effect.fn("Pool.responded")(function* (input: {
         readonly providerID: string
         readonly sessionID: string
@@ -885,6 +922,7 @@ export const layer = (config: Config) =>
         readonly rateLimitHeaders?: ReadonlyArray<string>
         readonly errorType?: string
       }) {
+        if (input.status >= 400 && input.status < 500 && input.status !== 401 && input.status !== 429) return yield* refusedOther(input)
         if (input.status !== 401 && input.status !== 429) return Option.none<AccountsHeld>()
         const where = pooled(input.providerID)
         if (where === undefined) return Option.none<AccountsHeld>()

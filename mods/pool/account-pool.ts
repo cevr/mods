@@ -464,8 +464,10 @@ const refuseRequest = (
     if (Option.isNone(lasts) || held(state, command.credentialID, now) || Option.isSome(modelHold(state, command.credentialID, model, now)))
       return Effect.succeed([])
     const until = clampHoldEnd(now + Math.max(MIN_MODEL_HOLD_MS, lasts.value), now)
+    // A limit on the model (429) is a rate limit; any other refusal of it (a 403: the account may not use it) is not.
+    const kind = command.status === 429 ? "rate-limit" : "unauthorized"
     return Effect.succeed([ModelRefused.make({
-      credentialID: command.credentialID, model, hold: { kind: "rate-limit", until, at: now, refusedUntil: until },
+      credentialID: command.credentialID, model, hold: { kind, until, at: now, refusedUntil: until },
     })])
   }
   const current = Option.filter(Option.fromUndefinedOr(state.holds[command.credentialID]), (hold) => liveHold(hold, now))
