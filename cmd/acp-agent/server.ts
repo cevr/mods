@@ -20,6 +20,7 @@ import * as OpenCodeSessions from "@dotfiles/opencode-acp-agent/opencode/session
 import * as OpenCodeUsageLog from "@dotfiles/opencode-acp-agent/opencode/usage-log"
 import * as ProcessAgents from "@dotfiles/opencode-acp-agent/process/agents"
 import * as Models from "@dotfiles/opencode-acp-agent/opencode/models"
+import { onlyThroughAgy } from "@dotfiles/opencode-acp-agent/opencode/session-package"
 import * as Offers from "@dotfiles/opencode-acp-agent/offers"
 import * as ProcessSpool from "@dotfiles/opencode-acp-agent/process/spool"
 import type { ToolCall, ToolHandle } from "@dotfiles/opencode-acp-agent/transcript"
@@ -217,7 +218,7 @@ export const make = <R>(externals: (ctx: Plugin.Context, options: Options, paths
                 if (!antigravity) return Effect.void
                 return Effect.fail(
                   new Tool.Error({
-                    message: `"${model}" is an agy model: this host runs it only through the subagent tool on agent "agy" (agent: "agy", model: "${model}").`,
+                    message: onlyThroughAgy(model),
                   }),
                 )
               }

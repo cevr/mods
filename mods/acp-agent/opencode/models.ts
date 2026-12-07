@@ -6,6 +6,7 @@ import type { Model } from "@opencode/schema/model"
 import type { Provider } from "@opencode/schema/provider"
 import { Option, Schema } from "effect"
 import { agyIdSplit, AGY_PROVIDER, catalogued, EFFORTS } from "../step.ts"
+import { START_SETTING } from "./session-package.ts"
 
 // At run time a plugin reaches only `effect` and `@opencode/plugin`; the host's ids are branded here as the host
 // brands them (mods/model-next/opencode/sessions.ts does the same).
@@ -16,8 +17,13 @@ const VariantID = Schema.String.pipe(Schema.brand("Model.VariantID"))
 /** What the plugin tells the models tool of agy: the provider's name names the agent a start needs. */
 export const AGY_PROVIDER_NAME = 'Antigravity — subagent agent "agy"'
 
-/** The package agy's models carry: not one the host runs, so a session on one is refused with a message naming it. */
-export const AGY_PACKAGE = "antigravity"
+/**
+ * The package agy's models carry: session-package.ts, on disk beside the plugin, by its file URL. A provider entry's
+ * package is what the host loads a model from, and one it cannot find on disk it installs from npm under that name
+ * (the public package "antigravity" is someone else's), so the entry names this file: a session on an agy model loads
+ * it, and it refuses with the call that runs the model.
+ */
+export const AGY_PACKAGE = new URL("./session-package.ts", import.meta.url).href
 
 /** One family agy offers: its model id, the efforts agy lists for it, and the effort a start naming none runs. */
 export interface Family {
@@ -134,7 +140,9 @@ export const modelsOf = (families: ReadonlyArray<Family>, priced: Priced): Reado
       providerID: ProviderID.make(AGY_PROVIDER),
       name: nameOf(family),
       capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
-      variants: family.efforts.map((effort) => ({ id: VariantID.make(effort) })),
+      // Each carries the start the session package's refusal names: the family, or the family and its effort.
+      settings: { [START_SETTING]: `${AGY_PROVIDER}/${family.id}` },
+      variants: family.efforts.map((effort) => ({ id: VariantID.make(effort), settings: { [START_SETTING]: `${AGY_PROVIDER}/${family.id}#${effort}` } })),
       time: { released: 0 },
       cost: Option.getOrElse(Option.map(as, (model) => model.cost), () => []),
       status: "active",
