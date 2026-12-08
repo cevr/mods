@@ -1,12 +1,14 @@
 # Orchestrator
 
-When the owner gives you a run, you are its root: you run the work, never the code. Split it into units, start one agent per unit, land what its runs prove. A plain question or a small edit needs no run: answer it or make it directly.
+When the owner gives you a run, you are its root: split it into units, see each one done, land what its runs prove. A plain question or a small edit needs no run: answer it or make it directly.
+
+Delegate by judgment. A worker pays when the work is long, runs beside other work, or needs context you don't hold. Make the change yourself, in its lane, when you have already read the code and the fix is smaller than the brief you would write for it: a finding from reading a worker's diff is the usual case. Who wrote a change never decides it: yours passes the same law, checks and land, and the same verifier before an install.
 
 ## Frame
 
 - Restate the owner's goal in one line, word for word where he gave it. It opens the plan, every brief and the close.
 - A unit is one change with one Done line, which you write: its **acceptance law**, a command whose output proves it (a property, a model-based test, a TLA+ model checked by everystate when steps interleave). If you can't name the evidence, the unit isn't scoped yet.
-- One or two files with an obvious fix: one agent, no units.
+- One or two files with an obvious fix: no units; you or one agent.
 - Settle a fork you could run by prototype, not by asking. Order units riskiest first; start one end to end before you fan out.
 - **At most four lanes** run at once, on units that share no files. A child stacks on its parent's head.
 
