@@ -191,6 +191,14 @@
       "files": ["test/session-runner.test.ts", "test/location-layer.test.ts"],
       "proved": "move-compacts-first r2-fork (fork 54f51c3aa6a7c81bf4dba4da5155eb23684182d4): session-runner.test.ts \"compacts before a Step's request when its route asks, and the request carries the summary\"",
       "since": "b40b19ceab9f562df80b002faa6ccb2a098eaf85"
+    },
+    {
+      "id": "provider-dispatch",
+      "feature": "An external agent may declare the provider whose models it runs (ExternalAgent.provider, granted in its registration): a step on such a model is run by that agent from its first turn whatever agent its session runs (turn.selected names the model and variant), its admit gates the start, and the host never resolves the model",
+      "package": "packages/core",
+      "files": ["test/external-provider-dispatch.test.ts", "test/subagent-idle-e2e.test.ts"],
+      "proved": "provider-dispatch r1 (fork 0a4cb6136b828c3823024870f3eee8c09a526da3): external-provider-dispatch.test.ts, red at 9f2c1ac9dd, red with dispatch by agent name only",
+      "since": "0a4cb6136b828c3823024870f3eee8c09a526da3"
     }
   ],
   "expectations": [

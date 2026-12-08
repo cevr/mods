@@ -76,6 +76,8 @@ interface ExternalTurn {
   /** The fork's model and usage of a step (feat/agy-transcript round 2): absent on an older host. */
   readonly model?: (model: StepModel) => Effect.Effect<void>
   readonly usage?: (usage: StepUsage) => Effect.Effect<void>
+  /** The model the step was dispatched by (the fork's feat/provider-dispatch): absent on an older host, and by name. */
+  readonly selected?: { readonly providerID: string; readonly id: string; readonly variant?: string }
 }
 
 /** What a turn used, as the host takes it: in full on a host that takes the step's model, else input and output. */
@@ -87,14 +89,30 @@ export const usageFor = (turn: Pick<ExternalTurn, "model">, spent: Model.Spent):
 /**
  * The seam's registration, read structurally: a host without it has no `external`. `admit` and `release` are the
  * fork's later hooks (feat/quiet-reports): a host that predates them never calls them, and works without them.
+ * `provider` is the fork's dispatch by model (feat/provider-dispatch): a host that runs the provider's models through
+ * this agent answers the provider it granted; an older one ignores it and answers no provider.
  */
 type RegisterExternal = (agent: {
   readonly id: string
   readonly description: string
+  readonly provider: string
   readonly run: (turn: ExternalTurn) => Effect.Effect<StepUsage | { readonly inputTokens?: number; readonly outputTokens?: number; readonly cost?: number } | void, { readonly message: string }>
   readonly admit: (sessionID: string) => Effect.Effect<{ readonly held?: { readonly reason: string; readonly until: number } }>
   readonly release: (sessionID: string) => Effect.Effect<void>
-}) => Effect.Effect<unknown, never, Scope.Scope>
+}) => Effect.Effect<object, never, Scope.Scope>
+
+/**
+ * What the models tool says of agy's models. On a host that dispatches by model, what applies inside such a turn: agy
+ * runs it in its own loop, given only the turn's text and the model; the chosen agent's prompt, this host's tools and
+ * its permissions do not apply there.
+ */
+export const agyModelsLine = (byModel: boolean): string =>
+  Option.match(Option.liftPredicate(byModel, Boolean), {
+    onSome: () =>
+      'Antigravity: agy\'s models are this provider\'s entries (a family, with the efforts agy offers as its variants); a family with no effort runs the highest effort agy offers. Any agent runs one: a subagent start with model "antigravity/<family>#<effort>", a session\'s picked model, or opencode run -m. agy runs that turn in its own loop: it gets the turn\'s text and the model, not the agent\'s prompt, and uses its own tools and its own permissions, not this host\'s; its quota, its hold and the agy width gate the start.',
+    onNone: () =>
+      'Antigravity: agy\'s models are this provider\'s entries (a family, with the efforts agy offers as its variants); start one with the subagent tool on agent "agy", model "antigravity/<family>#<effort>", and a family with no effort runs the highest effort agy offers.',
+  })
 
 /** The live services: agy over stdio, the kernel, the host's sessions, the pool's RPC and the plugin's storage. */
 export const live = (ctx: Plugin.Context, options: Options, paths: Paths): Layer.Layer<Externals, never, ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Path.Path> => {
@@ -170,9 +188,12 @@ export const make = <R>(externals: (ctx: Plugin.Context, options: Options, paths
       // offers no `reload`, so a provider is added only on a host that can list it again when agy's list moves.
       const catalogued = "transform" in ctx.provider && "reload" in ctx.provider
       let offering: Offers.Offers = { models: [] }
+      // Whether the host runs agy's models through the agent "agy" whatever agent a session runs (dispatch by model):
+      // set by the seam's registration below, which answers the provider it granted.
+      let byModel = false
       const agyLine = () => {
         if (offering.models.length === 0) return `Antigravity: ${Option.getOrElse(Option.fromUndefinedOr(offering.why), () => "this host cannot list agy's models")}.`
-        return 'Antigravity: agy\'s models are this provider\'s entries (a family, with the efforts agy offers as its variants); start one with the subagent tool on agent "agy", model "antigravity/<family>#<effort>", and a family with no effort runs the highest effort agy offers.'
+        return agyModelsLine(byModel)
       }
       if (catalogued) {
         // The first list is read now, briefly bounded, so the models tool answers from the first call; a read that does
@@ -203,7 +224,9 @@ export const make = <R>(externals: (ctx: Plugin.Context, options: Options, paths
       // A subagent start that names a model: an agy model is checked here (an unknown one refused with agy's list, a
       // variant agy does not offer with the efforts it does), taken off the call the host's tool would refuse (it knows
       // only its providers' models), and given to the child's next turn. An antigravity model on an agent that is not
-      // agy is refused here, with the way to run it: the host has no provider that runs agy's models.
+      // agy is refused here, with the way to run it: the host has no provider that runs agy's models. On a host that
+      // dispatches by model none of that holds: the start keeps its model on any agent, the host hands the child's turn
+      // to agy with that model, and the check here only words a refusal in agy's terms.
       const asked = new Map<string, string>()
       yield* Effect.forEach(Option.toArray(Option.fromUndefinedOr(seam.external)), () =>
         ctx.tool.hook("execute.before", (event) => {
@@ -214,14 +237,8 @@ export const make = <R>(externals: (ctx: Plugin.Context, options: Options, paths
             onSome: ({ fields, start }) => {
               const model = (start.model ?? "").trim()
               const antigravity = model.startsWith(`${AGY_PROVIDER}/`)
-              if (start.agent !== AGY_AGENT) {
-                if (!antigravity) return Effect.void
-                return Effect.fail(
-                  new Tool.Error({
-                    message: onlyThroughAgy(model),
-                  }),
-                )
-              }
+              if (start.agent !== AGY_AGENT && !antigravity) return Effect.void
+              if (start.agent !== AGY_AGENT && !byModel) return Effect.fail(new Tool.Error({ message: onlyThroughAgy(model) }))
               if (model === "") return Effect.void
               const named = agyModelOf(model)
               // A start may arrive before the first read has landed: it waits for the one list, so no model is refused
@@ -241,6 +258,9 @@ export const make = <R>(externals: (ctx: Plugin.Context, options: Options, paths
                 const run = workers.checkModel(Option.some(resolution.id)).pipe(Effect.mapError((refused) => new Tool.Error({ message: refused.message })), Effect.as(resolution.id))
                 return run.pipe(
                   Effect.map((id) => {
+                    // A host that dispatches by model keeps a model it lists (`antigravity/…`) and hands it to the
+                    // child's turn (`turn.selected`); any other name for an agy model is ours to carry, as before.
+                    if (byModel && antigravity) return
                     const child = Option.filter(Option.fromUndefinedOr(start.sessionID), (child) => child !== "")
                     asked.set(Option.getOrElse(child, () => modelKey(event.sessionID, Option.getOrElse(Option.fromUndefinedOr(start.description), () => ""))), id)
                     event.input = Object.fromEntries(Object.entries(fields).filter(([name]) => name !== "model"))
@@ -267,21 +287,42 @@ export const make = <R>(externals: (ctx: Plugin.Context, options: Options, paths
           asked.delete(key)
           return byStart
         })
+      /**
+       * The agy id this turn runs: on a turn the host dispatched by an antigravity model, the one that model and its
+       * variant name (refused, failing the turn, when agy no longer offers it); else the one a start named (`modelOf`).
+       */
+      const selectedOf = (turn: ExternalTurn) =>
+        Option.match(Option.filter(Option.fromUndefinedOr(turn.selected), (selected) => selected.providerID === AGY_PROVIDER), {
+          onNone: () => modelOf(turn),
+          onSome: (selected) => {
+            const named = Option.match(Option.fromUndefinedOr(selected.variant), { onNone: () => selected.id, onSome: (variant) => `${selected.id}#${variant}` })
+            const offers = Context.get(services, Offers.AgyOffers)
+            return Effect.gen(function* () {
+              const current = yield* Option.match(Option.liftPredicate(offering, (listed) => listed.models.length > 0), { onSome: Effect.succeed, onNone: () => offers.offers })
+              // No list to read it against: agy's own id for the family and effort (`gemini-4-neon-high`).
+              if (current.models.length === 0) return Option.some(Option.match(Option.fromUndefinedOr(selected.variant), { onNone: () => selected.id, onSome: (variant) => `${selected.id}-${variant}` }))
+              const resolution = Models.resolveNamed(named, current.models)
+              if (resolution._tag === "Refused") return yield* Effect.fail({ message: resolution.message })
+              return Option.some(resolution.id)
+            })
+          },
+        })
       // Whether the host calls the seam's admit or release: it then releases each child itself, and the kernel's release
       // call after a stop (and the removed or archived events) are a fallback this host does not need.
       const hostReleases = yield* Ref.make(false)
       const byHost = Ref.set(hostReleases, true)
       const fallback = (sessionID: string) => Effect.when(workers.release(sessionID), Effect.map(Ref.get(hostReleases), (host) => !host))
-      yield* Effect.forEach(Option.toArray(Option.fromUndefinedOr(seam.external)), (register) =>
+      const registered = yield* Effect.forEach(Option.toArray(Option.fromUndefinedOr(seam.external)), (register) =>
         register({
           id: AGY_AGENT,
           description: AGY_DESCRIPTION,
+          provider: AGY_PROVIDER,
           admit: (sessionID) =>
             Effect.andThen(byHost, workers.admit(sessionID)).pipe(Effect.map(Option.match({ onNone: () => ({}), onSome: (held) => ({ held }) }))),
           release: (sessionID) =>
             Effect.andThen(byHost, workers.release(sessionID)).pipe(Effect.andThen(Effect.logInfo(`acp-agent: the host released ${sessionID}`))),
           run: (turn) =>
-            Effect.flatMap(modelOf(turn), (model) =>
+            Effect.flatMap(selectedOf(turn), (model) =>
               workers.turn({
                 sessionID: turn.sessionID,
                 prompt: turn.prompt,
@@ -296,6 +337,10 @@ export const make = <R>(externals: (ctx: Plugin.Context, options: Options, paths
             ),
         }),
       )
+      // A host that dispatches by model answers the provider it granted (`in` asks without reading, as above); the
+      // models tool's line then says what such a turn is, rebuilt now that it is known.
+      byModel = registered.some((registration) => "provider" in registration && registration.provider === AGY_PROVIDER)
+      if (byModel && catalogued) yield* Option.match(Option.fromUndefinedOr(tools.reload), { onNone: () => Effect.void, onSome: (reload) => reload() })
 
       yield* ctx.rpc
         .register(ACP_AGENT, {

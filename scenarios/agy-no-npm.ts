@@ -1,7 +1,8 @@
 // Picking an antigravity model never makes the host install anything: every way a session can land on one (a session
 // opened on it, a model switch mid-session, a generate call, a subagent start on an agent other than agy, `opencode run
 // -m`, and the title the host names a session with) ends on the one line that says the model runs only through the agy
-// agent, with the exact call, and nothing leaves the machine. The runner (tests/agy-no-npm.test.ts) points every
+// agent, with the exact call, and nothing leaves the machine. On a host that dispatches by model (the fork's
+// feat/provider-dispatch) the turns those paths start are agy's instead: the fake agy answers each ("cell said: …"). The runner (tests/agy-no-npm.test.ts) points every
 // outbound request at a proxy that refuses and records it: the law is that it records none.
 // Run: OPENCODE_DEV=<fork> (or AGY_NO_NPM_BIN=<built opencode>) SCENARIO_OUT=out bunx opencode-drive run scenarios/agy-no-npm.ts
 //
@@ -26,11 +27,11 @@ const OFFERED = "gemini-4-carbon-high,gemini-4-carbon-medium,gemini-4-neon-low"
 /** The providers whose package the run reports: ours, and the ones the pool enables. */
 const REPORTED = ["antigravity", "anthropic", "openai", "opencode-go"]
 /** The one turn that starts a subagent on an agent other than agy with an agy model. */
-const WRONG_AGENT = "Start a worker on build with agy's carbon."
+const WRONG_AGENT = "Start a worker on general with agy's carbon."
 
 const say = (words: string): Stream.Stream<Llm.Output> => Stream.make(Llm.text(words), Llm.finish())
 const wrongAgent = Stream.make(
-  Llm.toolCall({ index: 0, id: "call_wrong", name: "subagent", input: { agent: "build", model: "antigravity/gemini-4-carbon#medium", description: "wrong agent", prompt: "1" } }),
+  Llm.toolCall({ index: 0, id: "call_wrong", name: "subagent", input: { agent: "general", model: "antigravity/gemini-4-carbon#medium", description: "wrong agent", prompt: "1" } }),
   Llm.finish("tool-calls"),
 )
 const answer = (s: string): Stream.Stream<Llm.Output> => {
@@ -43,7 +44,7 @@ const answer = (s: string): Stream.Stream<Llm.Output> => {
 const linesOf = (json: string): ReadonlyArray<string> =>
   [...json.matchAll(/"(?:[^"\\]|\\.)*"/g)]
     .flatMap((match) => Option.toArray(decodeString(match[0])))
-    .filter((line) => line.includes("is an agy model") || line.includes("install"))
+    .filter((line) => line.includes("is an agy model") || line.includes("install") || line.startsWith("cell said:"))
 
 const ref = (provider: string, model: string, variant: Option.Option<string>) => ({
   providerID: ProviderID.make(provider),
@@ -97,6 +98,7 @@ export default OpenCodeDriver.use(
       // A session opened on the family, and one on a variant.
       const opened = yield* run(Option.some(carbon), "hello")
       const variant = yield* run(Option.some(ref("antigravity", "gemini-4-carbon", Option.some("medium"))), "hello")
+      const high = yield* run(Option.some(ref("antigravity", "gemini-4-carbon", Option.some("high"))), "hello")
       // A session on the default model that switches to an agy model mid-session.
       const switching = yield* opencode.session.create({})
       yield* opencode.session.prompt({ sessionID: switching.id, text: "first" })
@@ -120,10 +122,10 @@ export default OpenCodeDriver.use(
         Effect.gen(function* () {
           const child = yield* spawner.spawn(ChildProcess.make(cliHead, [...cliRest, "run", "-m", "antigravity/gemini-4-carbon", "hello"], { env: { ...environment }, extendEnv: true, stdin: "ignore", forceKillAfter: "5 seconds" }))
           const [stdout, stderr, code] = yield* Effect.all([Stream.mkString(Stream.decodeText(child.stdout)), Stream.mkString(Stream.decodeText(child.stderr)), child.exitCode], { concurrency: 3 })
-          return { code: Number(code), lines: `${stdout}\n${stderr}`.split("\n").filter((line) => line.includes("agy model") || line.includes("install") || line.includes("antigravity")) }
+          return { code: Number(code), lines: `${stdout}\n${stderr}`.split("\n").filter((line) => line.includes("agy model") || line.includes("install") || line.includes("antigravity") || line.includes("cell said:")) }
         }),
       ).pipe(Effect.timeout("60 seconds"))
-      yield* fs.writeFileString(`${out}/said.json`, encode({ opened, variant, switched, generated, wrongAgent: wrong, cli }))
+      yield* fs.writeFileString(`${out}/said.json`, encode({ opened, variant, high, switched, generated, wrongAgent: wrong, cli }))
       const packages = Object.fromEntries(
         yield* Effect.forEach(REPORTED, (id) =>
           opencode.provider.get({ providerID: ProviderID.make(id) }).pipe(
