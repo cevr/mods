@@ -30,7 +30,7 @@ export interface Obligation {
   readonly check: (context: Context) => Effect.Effect<void, Breach | Missing, Services>
 }
 
-/** How long a frame already on its way may take. */
+/** How long a frame already on its way may take (a worker's first frame may take READY_MS). */
 const SOON_MS = 2_000
 
 export const ensure = (holds: boolean, message: string) => Effect.when(Effect.fail(new Breach({ message })), Effect.succeed(!holds)).pipe(Effect.asVoid)
@@ -111,7 +111,8 @@ const single = {
       const count = MAX_PENDING_CALLS + 8
       const id = nextCell()
       yield* worker.evaluate(id, cell.source(count), tools(cell.tool))
-      const first = yield* Effect.forEach(Arr.range(1, MAX_PENDING_CALLS), () => worker.take(is("Call"), SOON_MS))
+      // The first calls may also wait on the worker's start where its protocol has no ready frame.
+      const first = yield* Effect.forEach(Arr.range(1, MAX_PENDING_CALLS), () => worker.take(is("Call"), READY_MS))
       yield* Effect.sleep(Duration.millis(300))
       const before = (yield* worker.events).filter(is("Call")).length
       yield* ensure(before === MAX_PENDING_CALLS, `${before} calls unanswered at once, the limit is ${MAX_PENDING_CALLS}`)
@@ -126,7 +127,7 @@ const single = {
       const cell = context.cells.parallel
       const id = nextCell()
       yield* worker.evaluate(id, cell.source(3), tools(cell.tool))
-      const calls = yield* Effect.forEach(Arr.range(1, 3), () => worker.take(is("Call"), SOON_MS))
+      const calls = yield* Effect.forEach(Arr.range(1, 3), () => worker.take(is("Call"), READY_MS))
       // Answered last to first: each settles its own call.
       yield* Effect.forEach(Arr.reverse(calls), (call) => worker.reply(call.call, echo(call.input)))
       const ended = yield* worker.take(is("Ended", (each) => each.cell === id), READY_MS)
