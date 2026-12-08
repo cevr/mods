@@ -5,7 +5,8 @@
 // the host's results in any order, at most 32 unanswered. The clock and the
 // random numbers come from `open` alone, so a replay of the host's frames gives
 // the same frames back. It reacts to each host line fully before it reads the
-// next, exits 0 on `close` or when its stdin ends.
+// next, exits 0 on `close` or when its stdin ends. Its one argument,
+// `no-ready`, makes it a mutant that never answers `open` (W1).
 import { BunRuntime, BunServices } from "@effect/platform-bun"
 import { Cause, Deferred, Effect, Exit, Fiber, Option, Queue, Ref, Schema, Semaphore, Stdio, Stream } from "effect"
 import { decodeHost, encodeWorker, type HostFrame, type WorkerFrame } from "./line-json.ts"
@@ -36,6 +37,7 @@ class CellFailed extends Schema.TaggedError<CellFailed>()("CellFailed", { messag
 
 const main = Effect.gen(function* () {
   const stdio = yield* Stdio.Stdio
+  const [mutation = ""] = yield* stdio.args
   const out = yield* Queue.unbounded<string, Cause.Done>()
   const writer = yield* Stream.fromQueue(out).pipe(Stream.run(stdio.stdout()), Effect.forkScoped)
   const seq = yield* Ref.make(0)
@@ -125,9 +127,14 @@ const main = Effect.gen(function* () {
   const onFrame = (frame: HostFrame): Effect.Effect<boolean> =>
     Effect.gen(function* () {
       switch (frame.type) {
-        case "open":
+        case "open": {
           yield* Ref.set(given, { clock: frame.clock, seed: frame.seed })
+          // `ready` answers the session's one `open`, before any other frame; a second `open` is no frame of this session.
+          const first = (yield* Ref.get(seq)) === 0
+          if (first && mutation !== "no-ready") yield* emit({ type: "ready", seq: yield* next, cell: "", session: frame.session })
+          if (!first) yield* emit({ type: "error", seq: yield* next, cell: "", kind: "frame", message: "the session is open already" })
           return true
+        }
         case "eval": {
           const steps = decodeCell(frame.code)
           if (steps._tag === "Failure") {
