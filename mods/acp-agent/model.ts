@@ -64,13 +64,14 @@ export const noticesOnly = (prompt: string): boolean =>
 /** The words a message carries: a user's task, a notice, or the reply an assistant wrote. */
 const wordsOf = (message: SessionMessage): string => Option.getOrElse(Option.fromUndefinedOr(message.text), () => "")
 
-/**
- * What a session's own messages say its turn is: the task to run on agy, or the reply a period of only the harness's
- * notices answers with.
- */
-export type Decision =
-  | { readonly _tag: "Run"; readonly task: string }
-  | { readonly _tag: "Answer"; readonly text: Option.Option<string> }
+/** What a session's own messages say its turn is: the task to run on agy, or the reply a period of only notices answers with. */
+export const Decision = Schema.TaggedUnion({
+  /** The latest task, which no reply follows: the turn a restart cut (or a notice woke) must run it on agy. */
+  Run: { task: Schema.String },
+  /** Only the harness's notices since the latest task's reply: the turn answers with that reply (none: no task at all). */
+  Answer: { text: Schema.Option(Schema.String) },
+})
+export type Decision = typeof Decision.Type
 
 /**
  * The session's decision, read from its own messages. Its latest task (the last user message that is not one of the
@@ -81,12 +82,12 @@ export type Decision =
  */
 export const decideIn = (messages: ReadonlyArray<SessionMessage>): Decision => {
   const at = messages.findLastIndex((message) => message.type === "user" && !noticesOnly(wordsOf(message)))
-  const asked = at < 0 ? Option.none<string>() : Option.map(Arr.get(messages, at), wordsOf)
-  if (Option.isNone(asked)) return { _tag: "Answer", text: Option.none() }
+  const asked = Option.flatMap(Option.liftPredicate(at, (index) => index >= 0), (index) => Option.map(Arr.get(messages, index), wordsOf))
+  if (Option.isNone(asked)) return Decision.cases.Answer.make({ text: Option.none() })
   const replies = messages.slice(at + 1).filter((message) => message.type === "assistant" && wordsOf(message).trim() !== "")
   return Option.match(Arr.last(replies), {
-    onNone: () => ({ _tag: "Run", task: asked.value }),
-    onSome: (message) => ({ _tag: "Answer", text: Option.some(wordsOf(message)) }),
+    onNone: () => Decision.cases.Run.make({ task: asked.value }),
+    onSome: (message) => Decision.cases.Answer.make({ text: Option.some(wordsOf(message)) }),
   })
 }
 
@@ -689,7 +690,12 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
         // reply an earlier turn left, or the parent hears the work before it as this turn's result.
         const read = yield* sessions.messages(input.sessionID)
         const decision = Option.match(read, {
-          onNone: (): Decision => (noticesOnly(input.prompt) ? { _tag: "Answer", text: Option.none() } : { _tag: "Run", task: input.prompt }),
+          // The host that does not answer the messages read: its prompt alone says whether the turn carries a task.
+          onNone: (): Decision =>
+            Option.match(Option.liftPredicate(input.prompt, noticesOnly), {
+              onSome: () => Decision.cases.Answer.make({ text: Option.none() }),
+              onNone: () => Decision.cases.Run.make({ task: input.prompt }),
+            }),
           onSome: decideIn,
         })
         if (decision._tag === "Answer") {
@@ -704,7 +710,7 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
         }
         // What agy is asked: the host's own words for the task, or, when its prompt carries only the notices, the
         // unanswered task the session's messages keep.
-        const prompt = noticesOnly(input.prompt) ? decision.task : input.prompt
+        const prompt = Option.match(Option.liftPredicate(input.prompt, noticesOnly), { onSome: () => decision.task, onNone: () => input.prompt })
         const known = Option.fromUndefinedOr((yield* Ref.get(workers)).get(input.sessionID))
         if (Option.isNone(known)) {
           const where = yield* sessions.info(input.sessionID).pipe(Effect.mapError((failed) => ({ message: failed.message })))

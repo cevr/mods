@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { Array as Arr, Clock, Context, Deferred, Duration, Effect, Fiber, Layer, Option, Queue, Ref, Schema } from "effect"
+import { Array as Arr, Clock, Context, Deferred, Duration, Effect, Fiber, Layer, Match, Option, Queue, Ref, Schema } from "effect"
 import { TestClock } from "effect/testing"
 import { effectTest } from "../../sim-tui/effect-test.ts"
 import { hangGuard } from "../../tests/hang-guard.ts"
@@ -238,7 +238,12 @@ describe("agy workers", () => {
   const RESTART = { type: "assistant", text: "" }
   const NOTICE = { type: "synthetic", text: SHELL_RESULT }
   const piece = (symbol: "task" | "reply" | "notice" | "restart", n: number) =>
-    symbol === "task" ? taskAt(n) : symbol === "reply" ? replyAt(n) : symbol === "notice" ? NOTICE : RESTART
+    Match.value(symbol).pipe(
+      Match.when("task", () => taskAt(n)),
+      Match.when("reply", () => replyAt(n)),
+      Match.when("notice", () => NOTICE),
+      Match.orElse(() => RESTART),
+    )
   const SYMBOLS = ["task", "reply", "notice", "restart"] as const
   /** Every history of up to four pieces, and the fact's own five: a task answered, then the task a restart cut. */
   const histories = (): ReadonlyArray<ReadonlyArray<{ type: string; text?: string }>> => {
@@ -256,16 +261,19 @@ describe("agy workers", () => {
   const oracle = (history: ReadonlyArray<{ type: string; text?: string }>) => {
     const words = history.map((message) => message.text ?? "")
     const at = history.findLastIndex((message) => message.type === "user" && !Model.noticesOnly(message.text ?? ""))
-    if (at < 0) return { _tag: "Answer" as const, text: Option.none<string>() }
+    if (at < 0) return Model.Decision.cases.Answer.make({ text: Option.none<string>() })
     const after = history.slice(at + 1).filter((message) => message.type === "assistant" && (message.text ?? "").trim() !== "")
     const last = after[after.length - 1]
-    return last ? { _tag: "Answer" as const, text: Option.some(last.text ?? "") } : { _tag: "Run" as const, task: words[at] ?? "" }
+    return Option.match(Option.fromUndefinedOr(last), {
+      onSome: (message) => Model.Decision.cases.Answer.make({ text: Option.some(message.text ?? "") }),
+      onNone: () => Model.Decision.cases.Run.make({ task: words[at] ?? "" }),
+    })
   }
   /** The host's prompt for a turn of that history (runner/llm.ts turnInput): the users after the last reply, else the latest user's words. */
   const hostPrompt = (history: ReadonlyArray<{ type: string; text?: string }>) => {
     const users = history.filter((message) => message.type === "user")
     const after = history.slice(history.findLastIndex((message) => message.type === "assistant") + 1).filter((message) => message.type === "user")
-    const one = after.length > 0 ? after : users.slice(-1)
+    const one = Match.value(after.length).pipe(Match.when(0, () => users.slice(-1)), Match.orElse(() => after))
     return one.map((message) => message.text ?? "").join("\n\n")
   }
 
@@ -288,7 +296,7 @@ describe("agy workers", () => {
             yield* workers.turn({ model: Option.none(), sessionID, prompt: hostPrompt(history), text: (delta) => Ref.update(written, (all) => [...all, delta]), hold: () => Effect.void })
             const prompted = (yield* Ref.get(seen.prompts)).slice(before)
             const want = oracle(history)
-            const said = history.map((message) => message.type + (message.text === "" ? "()" : "")).join(" ")
+            const said = history.map((message) => [message.type, Option.getOrElse(Option.fromUndefinedOr(message.text), () => "")].join(":")).join(" ")
             if (want._tag === "Run") {
               expect([said, prompted.length, prompted.every((text) => text.includes(want.task)), yield* Ref.get(written)]).toEqual([said, 1, true, ["ran it now"]])
             } else {
