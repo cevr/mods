@@ -80,6 +80,8 @@ describe("inputRefusal", () => {
     expect(inputRefusal({ action: "release", id: "a", why: "x" })).toEqual(Option.some("commitments: release takes no why; it takes id."))
     expect(inputRefusal({ action: "decide", id: "a" })).toEqual(Option.some("commitments: decide needs why."))
     expect(inputRefusal({ action: "list" })).toEqual(Option.none())
+    expect(inputRefusal({ action: "seen", ids: ["o1"] })).toEqual(Option.none())
+    expect(inputRefusal({ action: "seen" })).toEqual(Option.some("commitments: seen needs ids."))
   })
 })
 
@@ -193,7 +195,9 @@ describe("the section", () => {
       ["own-2", "ses_c", Option.some(true)],
       ["own-1", "ses_a", Option.some(false)],
     ])
-    expect(sectionOf(listedOf(after.snapshot, facts)).at(-1)).toBe("- closed by decision, not yet seen by the owner: own-2 (run default, by ses_c, outside its run), own-1 (run default, by ses_a)")
+    expect(sectionOf(listedOf(after.snapshot, facts)).at(-1)).toBe(
+      '- closed by decision, not yet seen by the owner: own-2 (run default, by ses_c, outside its run), own-1 (run default, by ses_a). Once the owner has seen them, record it: commitments({ action: "seen", ids: ["own-2","own-1"] })',
+    )
     // C has acted in the run since (its close of own-2): its reopen is not flagged.
     const reopened = Result.getOrThrow(decideCommand(after.snapshot, commandIn({ action: "reopen", id: "own-1" }), { actor: otherC, now: T0 + 9000 }))
     expect(reopened.flatMap((event) => Match.value(event.happening).pipe(Match.tag("reopened", (happened) => [happened.outsideRun]), Match.orElse(() => [])))).toEqual([Option.some(false)])
@@ -223,7 +227,7 @@ describe("the section", () => {
       `- closed by decision, not yet seen by the owner: ${ids
         .slice(0, 10)
         .map((id) => `${id} (run default, by ses_root)`)
-        .join(", ")}, and 15 more: commitments({ action: "list", all: true })`,
+        .join(", ")}, and 15 more: commitments({ action: "list", all: true }). Once the owner has seen them, record it: commitments({ action: "seen", ids: [${ids.slice(0, 10).map((id) => `"${id}"`).join(",")}] })`,
     )
   })
 

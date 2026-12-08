@@ -42,6 +42,7 @@ const writes = (from: string): ReadonlyArray<readonly [string, Input]> => [
   ["decide", { id: "base", why: "done", reason_class: "guarantee", referent: { kind: "invariant", id: "guard" } }],
   ["defer", { id: "base", reason_class: "dependency", referent: { kind: "commitment", id: "other" } }],
   ["reopen", { id: "closed" }],
+  ["seen", { ids: ["noticed"] }],
   ["word", { word: "go" }],
   ["route", { hand_back: 1, as: "routed" }],
   ["landed", { id: "base", head: CHECKOUT }],
@@ -67,8 +68,11 @@ simulationTest("every CLI and registered commitments write refuses a future file
   const current = yield* Sqlite.connected(path, { readonly: false, now: NOW })
   const ctx = { actor: { id: "fixture-root", role: "root" } as const, now: NOW }
   yield* current.store.run(Command.cases.add.make({ run: "one", sourceKind: "plan-part", sourceRef: "p:1", parts: [{ id: "base", title: "pending", ownerLane: Option.some("lane") }, { id: "other", title: "pending" }, { id: "closed", title: "past" }] }), ctx)
+  // An owner-sourced close leaves a notice, so the `seen` write has one to record (and the fence has a write to refuse).
+  yield* current.store.run(Command.cases.add.make({ run: "one", sourceKind: "owner-answer", sourceRef: "chat", parts: [{ id: "noticed", title: "promised" }] }), ctx)
   yield* current.store.run(Command.cases.invariant.make({ id: "guard", anchor: "guard", observed }), ctx)
   yield* current.store.run(Command.cases.decide.make({ id: "closed", why: "held", reason: { reasonClass: "guarantee", referent: "invariant/guard" } }), ctx)
+  yield* current.store.run(Command.cases.decide.make({ id: "noticed", why: "held", reason: { reasonClass: "guarantee", referent: "invariant/guard" } }), ctx)
   const held = yield* boot(1, true, {}, () => Layer.mergeAll(
     RecordFile.layer(Option.none()),
     Layer.succeed(CommitmentRecord, current.store),

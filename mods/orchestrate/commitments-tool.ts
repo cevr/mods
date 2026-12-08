@@ -39,7 +39,7 @@ export const DEFAULT_RUN = "default"
 /** The ids the section names of each standing, at most. */
 export const SECTION_IDS = 10
 
-export const ACTIONS = ["add", "assign", "order", "release", "decide", "defer", "reopen", "word", "route", "landed", "invariant", "list", "history", "import"] as const
+export const ACTIONS = ["add", "assign", "order", "release", "decide", "defer", "reopen", "seen", "word", "route", "landed", "invariant", "list", "history", "import"] as const
 export type Action = (typeof ACTIONS)[number]
 
 const Part = Schema.Struct({
@@ -131,7 +131,7 @@ export const CommitmentsInput = exactInput(
   Schema.Struct({
     action: Schema.Literals(ACTIONS).annotate({
       description:
-        "add: N commitments from an approval or a plan, one per part (the call that records an owner's approval). assign: own or re-own one, with its waits and review-by time. order: start an owner's commitments; answers all its open ones. release: give one up. decide: close one by decision, with why and a guarantee (reason_class guarantee, referent an invariant, or an owner question the owner answered). defer: keep one open with why it waits (a dependency, an open owner question, or a measurement); it closes nothing. reopen: undo a decision; its reason is cleared, its history kept. invariant: declare a named invariant of this repository (id, doc_path of a committed document, anchor), which a guarantee then names. word: give a manual wait's word. route: answer a hand-back. landed: the commit on the default branch that holds one's work, when no land recorded it (a land by hand, another tool's). list, history: read. import: an Ergo register, table to table.",
+        "add: N commitments from an approval or a plan, one per part (the call that records an owner's approval). assign: own or re-own one, with its waits and review-by time. order: start an owner's commitments; answers all its open ones. release: give one up. decide: close one by decision, with why and a guarantee (reason_class guarantee, referent an invariant, or an owner question the owner answered). defer: keep one open with why it waits (a dependency, an open owner question, or a measurement); it closes nothing. reopen: undo a decision; its reason is cleared, its history kept. seen: record that the owner has now seen decisions the record told him of, the ids the section's notices line names; it closes nothing. invariant: declare a named invariant of this repository (id, doc_path of a committed document, anchor), which a guarantee then names. word: give a manual wait's word. route: answer a hand-back. landed: the commit on the default branch that holds one's work, when no land recorded it (a land by hand, another tool's). list, history: read. import: an Ergo register, table to table.",
     }),
     run: Schema.optional(Schema.String).annotate({ description: `add, word, list: the run (default "${DEFAULT_RUN}").` }),
     source_kind: Schema.optional(Schema.Literals(SOURCE_KINDS)).annotate({ description: "add: where the commitments come from. owner-answer and owner-ask are the owner's: closing one by decision tells the owner." }),
@@ -152,7 +152,7 @@ export const CommitmentsInput = exactInput(
       description: "assign: what it waits on, each { kind: commit-on-main | commitment-closed | date | manual, ref }; empty: due now.",
     }),
     review_by: Schema.optional(Schema.String).annotate({ description: "assign: when it is overdue if still open (ISO time; default 7 days)." }),
-    ids: Schema.optional(Schema.Array(Schema.String)).annotate({ description: "order: the commitments to start." }),
+    ids: Schema.optional(Schema.Array(Schema.String)).annotate({ description: "order: the commitments to start. seen: the decided commitments, from the notices line, that the owner has now seen." }),
     why: Schema.optional(Schema.String).annotate({ description: "decide: the reason, one line." }),
     reason_class: Schema.optional(Schema.Literals(REASON_CLASSES)).annotate({
       description: "decide, defer: guarantee (decide: a declared invariant, or the owner's answer, the close rests on), dependency (defer: an open commitment or an open owner question it waits on), measured (defer: a receipt that orders it; never closes).",
@@ -185,6 +185,7 @@ export const FIELDS = {
   decide: ["id", "why", "reason_class", "referent", "ref"],
   defer: ["id", "reason_class", "referent"],
   reopen: ["id"],
+  seen: ["ids"],
   word: ["run", "word"],
   route: ["hand_back", "as"],
   landed: ["id", "head"],
@@ -201,6 +202,7 @@ export const REQUIRED = {
   decide: ["id", "why", "reason_class", "referent"],
   defer: ["id", "reason_class", "referent"],
   reopen: ["id"],
+  seen: ["ids"],
   word: ["word"],
   route: ["hand_back", "as"],
   landed: ["id", "head"],
@@ -223,7 +225,7 @@ export const COMMITMENTS_DESCRIPTION = [
   "The record of what this repository's runs owe: one commitment per promised outcome, kept in a SQLite file on this host, never in prose.",
   `Record an owner's approval in the same turn: ${callOf("add", [["source_kind", '"owner-answer"'], ["source_ref", '"<session>:<q id>"'], ["quote", '"<their words>"'], ["parts", '[{ id: "auth-1", title: "…" }, …]']])}: one commitment per part, so no later part is lost.`,
   "Each open commitment has one standing, computed at each read: unowned, orphaned (its owner's lane is gone), overdue (past its review-by time), due (every wait met, not started) or held. orchestrate status, every land and the queue check list all but held.",
-  "assign owns it (re-owning keeps it open; every owned one has a review-by time, 7 days by default). order starts an owner's and answers all its open ones. decide closes one with a reason; one the owner approved tells the owner, who can have it reopened. One the owner dropped closes on his answer: reason_class guarantee, referent { kind: 'owner-question', id: 'q<n>' }. A unit's commitment lands when a land (orchestrate land, the work tool's) or the root's landed names the commit that holds its work, and git has that commit on the default branch; no read claims a commit. A lane removed with no land is orphaned until the root says landed, decide or assign.",
+  "assign owns it (re-owning keeps it open; every owned one has a review-by time, 7 days by default). order starts an owner's and answers all its open ones. decide closes one with a reason; one the owner approved tells the owner, who can have it reopened. seen records that he has now seen closings the section listed (his answer to a question is not that record): the line names it with the ids it lists. One the owner dropped closes on his answer: reason_class guarantee, referent { kind: 'owner-question', id: 'q<n>' }. A unit's commitment lands when a land (orchestrate land, the work tool's) or the root's landed names the commit that holds its work, and git has that commit on the default branch; no read claims a commit. A lane removed with no land is orphaned until the root says landed, decide or assign.",
   "The root's tool: a subagent files what it finds with follow_up instead.",
 ].join("\n")
 
@@ -304,7 +306,7 @@ const assignOf = (input: CommitmentsInput): Result.Result<Command, string> =>
   )
 
 /** A writing action's command for the record, or why the input does not make one; the record refuses what it does not take. */
-export const commandOf = (input: CommitmentsInput, action: Exclude<Action, "list" | "history" | "import" | "landed" | "defer" | "invariant">): Result.Result<Command, string> => {
+export const commandOf = (input: CommitmentsInput, action: Exclude<Action, "list" | "history" | "import" | "landed" | "defer" | "invariant" | "seen">): Result.Result<Command, string> => {
   const id = input.id ?? ""
   return Match.value(action).pipe(
     Match.when("add", () => addOf(input)),
@@ -571,6 +573,12 @@ export const noticeRowsOf = (snapshot: Snapshot): ReadonlyArray<Commitment> =>
 const noticeOf = (row: Commitment): Printable =>
   printed`${printable(row.id)} (${joined([printed`run ${printable(row.run)}`, ...Option.toArray(Option.map(row.noticeBy, (by) => printed`by ${printable(by)}`)), ...Arr.filter([printable("outside its run")], () => row.noticeOutsideRun)], COMMA)})`
 
+/** The call that records the owner's sight of the notices line's rows: exactly the ids it lists, `SECTION_IDS` at most. */
+const seenCallOf = (rows: ReadonlyArray<Commitment>): Printable => {
+  const ids = rows.slice(0, SECTION_IDS).map((row) => row.id)
+  return printed`${printable(COMMITMENTS)}({ action: "seen", ids: ${printableJson(ids)} })`
+}
+
 /** At most `SECTION_IDS` of `items`, then how many more and the call that lists them. */
 const capped = (items: ReadonlyArray<Printable>, rest: Printable): Printable =>
   joined([joined(items.slice(0, SECTION_IDS), COMMA), ...Arr.filter([printed`and ${count(items.length - SECTION_IDS)} more: ${rest}`], () => items.length > SECTION_IDS)], COMMA)
@@ -592,7 +600,7 @@ export const sectionOf = (listed: Listed): ReadonlyArray<Printable> => {
     printed`Commitments: ${count(open)} open (${printable(counts)}). Only held is quiet: own (${printable(callOf("assign"))}), order or decide each listed one.`,
     ...lines,
     ...Arr.match(listed.unrouted, { onEmpty: () => [], onNonEmpty: (ids) => [printed`- unrouted hand-backs: ${capped(ids.map(count), printable("the oldest are named; routing them names the next"))}: ${printable(callOf("route"))}`] }),
-    ...Arr.match(listed.notices, { onEmpty: () => [], onNonEmpty: (rows) => [printed`- closed by decision, not yet seen by the owner: ${capped(rows.map(noticeOf), printable(callOf("list", [["all", "true"]])))}`] }),
+    ...Arr.match(listed.notices, { onEmpty: () => [], onNonEmpty: (rows) => [printed`- closed by decision, not yet seen by the owner: ${capped(rows.map(noticeOf), printable(callOf("list", [["all", "true"]])))}. Once the owner has seen them, record it: ${seenCallOf(rows)}`] }),
   ]
 }
 
@@ -895,6 +903,26 @@ const displayFailure = (failed: RecordRefused | RecordFailed | Printable): Print
 
 const imported = (events: ReadonlyArray<RecordEvent>): number => events.filter((event) => event.happening._tag === "imported").length
 
+/** How a rest of `seen` ids reads: none of them waits on the owner's sight, so nothing was recorded for them. */
+const noSightOf = (others: ReadonlyArray<string>): Printable =>
+  printed` Nothing recorded for ${namesOf(others)}: ${printable(Match.value(others.length).pipe(Match.when(1, () => "it is not a decision"), Match.orElse(() => "they are not decisions")))} waiting on the owner's sight.`
+
+/**
+ * The `seen` action: the owner's sight of decisions the record told him of, recorded on his behalf by the root he told.
+ * Only rows the record still tells of are marked; a row it does not list is named back and changes nothing (his answer
+ * to a question is no such record).
+ */
+const seenOf = (actor: Actor, now: number, ids: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const record = yield* CommitmentRecord
+    const listed = (yield* record.read).commitments
+    const waits = (id: string) => Option.exists(Option.fromUndefinedOr(listed.get(id)), (row) => Option.isSome(row.noticeUntil))
+    const marked = Arr.filter(ids, waits)
+    const rest = Arr.filter(ids, (id) => !waits(id))
+    yield* Effect.forEach(marked, (id) => record.run(Command.cases.seen.make({ id }), { actor, now }), { discard: true })
+    return printed`${TOOL}: seen ${namesOf(marked)}.${Arr.match(rest, { onEmpty: () => EMPTY_LINE, onNonEmpty: noSightOf })}`
+  })
+
 /**
  * A `commitments` call by `actor`: its answer, or why it is refused. The handler both the plugin's tool and the CLI
  * run, so a host with no plugin gets the same refusals.
@@ -942,6 +970,7 @@ export const answerOf = (input: CommitmentsInput, actor: Actor, now: number, rea
       const done = yield* record.run(command, { actor, now })
       return doneAnswer(command, done.events, done.snapshot)
     }
+    if (action === "seen") return yield* seenOf(actor, now, input.ids ?? [])
     if (action === "invariant") {
       if (actor.role !== ROOT) return yield* Effect.fail(printed`${TOOL}: only the root declares an invariant`)
       const evidence = yield* Evidence
