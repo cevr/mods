@@ -41,8 +41,9 @@ const startChild = (server: Server, task: string, description: string) =>
     const started = yield* cell(
       server,
       parent,
-      printed("START", `tools.subagent({ agent: "worker", model: "sim/sim-model", description: ${quote(description)}, prompt: ${quote(task)} }).then((h) => h.sessionID)`),
-      "START",
+      // A mark no cell's code carries: `START=` would match the NATIVE_START its own task quotes.
+      printed("CHILDID", `tools.subagent({ agent: "worker", model: "sim/sim-model", description: ${quote(description)}, prompt: ${quote(task)} }).then((h) => h.sessionID)`),
+      "CHILDID",
     )
     return { parent, child: Option.getOrElse(started, () => "") }
   })
