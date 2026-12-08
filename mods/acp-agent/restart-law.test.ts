@@ -29,7 +29,7 @@ const STEP_LIMIT = 40
 const runAt = (sequence: ReadonlyArray<Run>, started: number): Run => sequence[Math.min(started - 1, sequence.length - 1)] ?? "E"
 
 /** The cell a run calls: a new one for After, the last one run (else the first) again for Repeat. */
-const cellOf = (run: Run, ran: ReadonlyArray<string>, started: number) => (run === "A" ? "cell-" + started : (ran.at(-1) ?? "cell-0"))
+const cellOf = (run: Run, ran: ReadonlyArray<string>, started: number) => Option.getOrElse(Option.as(Option.liftPredicate(run, (one) => one === "A"), "cell-" + started), () => ran.at(-1) ?? "cell-0")
 
 /** What the law expects of `sequence`: how many times agy starts, and the answer or the failure's reason. */
 const expected = (sequence: ReadonlyArray<Run>) => {
@@ -41,7 +41,7 @@ const expected = (sequence: ReadonlyArray<Run>) => {
     const code = cellOf(run, ran, started)
     const progressed = run !== "B" && !ran.includes(code)
     if (run !== "B") ran.push(code)
-    deaths = progressed ? 1 : deaths + 1
+    deaths = Option.getOrElse(Option.as(Option.liftPredicate(progressed, Boolean), 1), () => deaths + 1)
     if (deaths > Model.RESTART_BACKOFF.length) return { starts: started, report: "it stopped " + deaths + " times in a row without progress" }
     if (started >= Model.AGY_RUNS_PER_TASK) return { starts: started, report: "a task runs on agy at most " + Model.AGY_RUNS_PER_TASK + " times" }
   }
@@ -131,12 +131,12 @@ const breaches = (sequence: ReadonlyArray<Run>) =>
     if (got.starts > Model.AGY_RUNS_PER_TASK) wrong.push(name + ": agy started " + got.starts + " times, over " + Model.AGY_RUNS_PER_TASK)
     if (got.starts !== want.starts) wrong.push(name + ": agy started " + got.starts + " times, not " + want.starts)
     if (got.ended !== 1) wrong.push(name + ": the row ended " + got.ended + " times")
-    const failed = Exit.isFailure(got.exit) ? String(Option.getOrUndefined(Exit.findErrorOption(got.exit))?.message ?? "a defect") : ""
+    const failed = Exit.match(got.exit, { onSuccess: () => "", onFailure: () => String(Option.getOrUndefined(Exit.findErrorOption(got.exit))?.message ?? "a defect") })
     if (want.report === "answer") {
       if (failed !== "" || got.written.join("|") !== "the answer") wrong.push(name + ": no single answer: wrote " + got.written.join("|") + " " + failed)
     } else {
       const report = "the worker failed: agy was started " + want.starts + " times on this task and " + want.report
-      if (!failed.includes(report)) wrong.push(name + ': no single failure "' + report + '": ' + (failed === "" ? "answered " + got.written.join("|") : failed))
+      if (!failed.includes(report)) wrong.push(name + ': no single failure "' + report + '": ' + Option.getOrElse(Option.liftPredicate(failed, (said) => said !== ""), () => "answered " + got.written.join("|")))
       if (got.written.length !== 0) wrong.push(name + ": wrote " + got.written.join("|") + " as well")
       if (got.openAtEnd !== 0) wrong.push(name + ": " + got.openAtEnd + " agy left")
     }
