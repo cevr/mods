@@ -18,8 +18,11 @@ type HostMessage = {
   readonly text?: string
   readonly content?: ReadonlyArray<{ readonly type: string; readonly text?: string }>
   readonly finish?: string
-  readonly metadata?: Readonly<Record<string, unknown>>
+  /** The host's notice metadata: `notice` names a host notice's kind (the restart notice's is RESTART_NOTICE). */
+  readonly metadata?: { readonly notice?: unknown }
 }
+
+const decodeNotice = Schema.decodeUnknownOption(Schema.String)
 
 /**
  * One host message as a turn reads it: its kind, and the words it carries. An assistant's are its text parts (its own
@@ -33,7 +36,7 @@ const saidOf = (message: HostMessage): SessionMessage => {
   }
   const said = Option.match(Option.fromUndefinedOr(message.text), { onNone: () => ({ type: message.type }), onSome: (text) => ({ type: message.type, text }) })
   // A host notice's kind (its metadata's `notice`), which tells the host's restart notice from any other.
-  return Option.match(Option.liftPredicate(message.metadata?.["notice"], (notice): notice is string => typeof notice === "string"), { onNone: () => said, onSome: (notice) => ({ ...said, notice }) })
+  return Option.match(decodeNotice(message.metadata?.notice), { onNone: () => said, onSome: (notice) => ({ ...said, notice }) })
 }
 
 export const layer = (ctx: Plugin.Context) => {

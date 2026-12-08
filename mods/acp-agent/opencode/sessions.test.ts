@@ -1,10 +1,10 @@
 // The host's own session messages, as a turn reads them: a user's task and a notice carry their own text, and a reply
 // carries its text parts, which is the worker's answer a turn resumed after a restart answers with (model.ts
 // decideIn). The host's context is the only part of it a turn reads here.
-import { describe, expect, test } from "bun:test"
-import { Context, Effect, Layer, Option } from "effect"
+import { describe, expect } from "bun:test"
+import { Context, Effect, FileSystem, Layer, Option } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
-import { effectTest } from "../../../sim-tui/effect-test.ts"
+import { effectTest, platformTest } from "../../../sim-tui/effect-test.ts"
 import { hangGuard } from "../../../tests/hang-guard.ts"
 import { RESTART_NOTICE, Sessions } from "../service.ts"
 import * as OpenCodeSessions from "./sessions.ts"
@@ -24,7 +24,7 @@ const read = <E>(context: Effect.Effect<ReadonlyArray<unknown>, E>) =>
 
 /** A host message as the API's context answers it: its kind, and either its own text or a reply's content parts. */
 type Parts = ReadonlyArray<{ readonly type: string; readonly text?: string }>
-const message = (type: string, extra: { readonly text?: string; readonly content?: Parts; readonly finish?: string; readonly metadata?: Readonly<Record<string, unknown>> } = {}) => ({ id: "msg_x", type, ...extra })
+const message = (type: string, extra: { readonly text?: string; readonly content?: Parts; readonly finish?: string; readonly metadata?: { readonly notice?: unknown } } = {}) => ({ id: "msg_x", type, ...extra })
 
 describe("the host's session messages as a turn reads them", () => {
   effectTest(
@@ -67,11 +67,17 @@ describe("the host's session messages as a turn reads them", () => {
   )
 
   // The restart notice's kind is the fork's own: its restart.ts publishes the notice with that metadata. Read from the
-  // fork checkout OPENCODE_DEV names (the lanes' and the land's), skipped without one.
-  const fork = Option.fromUndefinedOr(import.meta.env.OPENCODE_DEV)
-  test.skipIf(Option.isNone(fork))("RESTART_NOTICE is the kind the fork's restart notice carries (OPENCODE_DEV)", async () => {
-    const source = await Bun.file(Option.getOrElse(fork, () => "") + "/packages/core/src/session/execution/restart.ts").text()
-    expect(source).toContain("The server restarted while you were working.")
-    expect(source).toContain(`metadata: { notice: ${JSON.stringify(RESTART_NOTICE)} }`)
-  })
+  // fork checkout OPENCODE_DEV names (the lanes' and the land's); registered only with one.
+  Option.map(Option.fromUndefinedOr(import.meta.env.OPENCODE_DEV), (fork) =>
+      platformTest(
+        "RESTART_NOTICE is the kind the fork's restart notice carries (OPENCODE_DEV)",
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem
+          const source = yield* fs.readFileString(fork + "/packages/core/src/session/execution/restart.ts")
+          expect(source).toContain("The server restarted while you were working.")
+          expect(source).toContain('metadata: { notice: "' + RESTART_NOTICE + '" }')
+        }),
+        hangGuard("in-memory"),
+      ),
+  )
 })

@@ -99,7 +99,8 @@ export const decideIn = (messages: ReadonlyArray<SessionMessage>): Decision => {
     onNone: () => {
       const settled = after.findLastIndex(finished)
       const restarted = after.slice(settled + 1).some((message) => message.notice === RESTART_NOTICE)
-      return settled < 0 || restarted ? Decision.cases.Run.make({ task: asked.value }) : Decision.cases.Answer.make({ text: Option.none() })
+      if (settled < 0 || restarted) return Decision.cases.Run.make({ task: asked.value })
+      return Decision.cases.Answer.make({ text: Option.none() })
     },
   })
 }
