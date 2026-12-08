@@ -261,13 +261,13 @@ describe("agy workers", () => {
    * The law's own reading of a history, told without the plugin: the task to run on agy (the latest one, when no reply
    * follows it), else the reply to write (the one that follows the latest task; none without a task).
    */
-  const oracle = (history: ReadonlyArray<{ type: string; text?: string }>): { run: Option.Option<string>; reply: Option.Option<string> } => {
+  const oracle = (history: ReadonlyArray<{ type: string; text?: string }>) => {
     const at = history.findLastIndex((message) => message.type === "user" && !Model.noticesOnly(message.text ?? ""))
-    if (at < 0) return { run: Option.none(), reply: Option.none() }
+    if (at < 0) return { run: Option.none<string>(), reply: Option.none<string>() }
     const after = history.slice(at + 1).filter((message) => message.type === "assistant" && (message.text ?? "").trim() !== "")
     return Option.match(Option.fromUndefinedOr(after[after.length - 1]), {
-      onSome: (message) => ({ run: Option.none(), reply: Option.some(message.text ?? "") }),
-      onNone: () => ({ run: Option.some(history[at]?.text ?? ""), reply: Option.none() }),
+      onSome: (message) => ({ run: Option.none<string>(), reply: Option.some(message.text ?? "") }),
+      onNone: () => ({ run: Option.some(history[at]?.text ?? ""), reply: Option.none<string>() }),
     })
   }
   /** The host's prompt for a turn of that history (runner/llm.ts turnInput): the users after the last reply, else the latest user's words. */
