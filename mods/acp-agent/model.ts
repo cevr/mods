@@ -49,6 +49,18 @@ export const RESTART_BACKOFF: ReadonlyArray<number> = [5_000, 30_000, 120_000]
 /** The prompt that follows a restart of agy mid-turn. */
 export const CUT_OFF = "Your previous attempt at this turn was cut off (agy stopped and was started again); the lane may hold partial work from it. Look at what is there and carry on."
 
+/**
+ * The harness's own reports to a session, which are not a task: a background result (a shell's, an image's, a
+ * subagent's: `<background-result …>…</background-result>`) and the wakes' settled-handles letter. Each arrives as a
+ * synthetic message that resumes the session, so it starts (or continues) a turn of whoever runs it.
+ */
+const BACKGROUND_RESULT = /<background-result\b[^>]*>[\s\S]*?<\/background-result>/g
+const HANDLES_LETTER = /^\d+ handles? settled\. Read each with \`await tools\.handles\.get\(id\)\`\.(?:\n(?:- |… and )[^\n]*)*/gm
+
+/** Whether a turn's prompt carries no task, only the harness's notices of work already done. */
+export const noticesOnly = (prompt: string): boolean =>
+  prompt.replace(BACKGROUND_RESULT, "").replace(HANDLES_LETTER, "").trim() === ""
+
 interface Worker {
   readonly state: State
   readonly model: string
@@ -630,6 +642,16 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
        * One turn of the external agent "agy" (the host's subagent tool runs it): its holds the host's routing holds, its reply the child's. The conversation is kept for the child's next turn.
        */
       const turn = Effect.fn("AcpWorkers.turn")(function* (input: TurnInput) {
+        // The harness reports its own background work to the session as synthetic messages, each of which resumes a turn:
+        // a shell's, an image's or a subagent's `<background-result>`, and the wakes' settled-handles letter. None is a
+        // task ("they are not the user speaking"), so a turn of them ends at once, writing nothing: agy is not started
+        // for the reports, and the step's report keeps the worker's own answer. Run agy on one and its step started,
+        // wrote nothing and never ended, so a child that had already finished its work read "running" for ever and its
+        // parent never heard the result it had been given.
+        if (noticesOnly(input.prompt)) {
+          yield* wake
+          return NOTHING_SPENT
+        }
         const known = Option.fromUndefinedOr((yield* Ref.get(workers)).get(input.sessionID))
         if (Option.isNone(known)) {
           const where = yield* sessions.info(input.sessionID).pipe(Effect.mapError((failed) => ({ message: failed.message })))

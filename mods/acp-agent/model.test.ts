@@ -150,6 +150,43 @@ describe("agy workers", () => {
     hangGuard("in-memory"),
   )
 
+  // E3: the host delivers its own background work to a child around its end (a shell's <background-result>, the
+  // wakes' settled-handles letter). A child whose worker already ended must read them as the end it gave, never run
+  // agy again for them: else its turn never ends and the parent waits for a result it already has.
+  const SHELL_RESULT = `<background-result kind="shell" id="sh_1" state="completed" command="sleep 5">\noutput\n</background-result>`
+  const HANDLES_LETTER = "1 handle settled. Read each with `await tools.handles.get(id)`.\n- h_1 call shell: succeeded at 2026-12-02T17:00:00Z"
+  effectTest(
+    "a background result or a settled-handles letter is no task: its turn ends at once, running no agy, before or after its worker; a real task still runs",
+    run([done("Wrote it.", 1200, 300), done("Again.", 10, 20)], (workers, seen, gate) =>
+      Effect.gen(function* () {
+        yield* Deferred.succeed(gate, true)
+        const at = (sessionID: string) => (prompt: string) => workers.turn({ model: Option.none(), sessionID, prompt, text: () => Effect.void, hold: () => Effect.void })
+        const turn = at("ses_kid")
+        expect(yield* turn("write it")).toMatchObject({ tokens: { input: 1200, output: 300 } })
+        expect(yield* turn(SHELL_RESULT)).toMatchObject({ tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, thought: 0 } })
+        expect(yield* turn(HANDLES_LETTER)).toMatchObject({ tokens: { input: 0, output: 0 } })
+        expect(yield* Ref.get(seen.prompts)).toEqual(["write it"])
+        // Its agy is kept, not started again: the next real task runs on it.
+        expect(yield* Ref.get(seen.open)).toBe(1)
+        // A child this plugin never ran gets no agy for a notice either.
+        expect(yield* at("ses_fresh")(SHELL_RESULT)).toMatchObject({ tokens: { input: 0, output: 0 } })
+        expect(yield* Ref.get(seen.prompts)).toEqual(["write it"])
+        expect(yield* turn("once more")).toMatchObject({ tokens: { input: 10, output: 20 } })
+        expect(yield* Ref.get(seen.prompts)).toEqual(["write it", "once more"])
+      }),
+    ),
+    hangGuard("in-memory"),
+  )
+
+  test("the harness's notices are no task: a notice beside a task, or words that only look like one, still runs agy", () => {
+    expect(Model.noticesOnly(SHELL_RESULT)).toBe(true)
+    expect(Model.noticesOnly(HANDLES_LETTER)).toBe(true)
+    expect(Model.noticesOnly(`${SHELL_RESULT}\n\n${HANDLES_LETTER}`)).toBe(true)
+    expect(Model.noticesOnly(`${SHELL_RESULT}\n\nfix the failing test`)).toBe(false)
+    expect(Model.noticesOnly(`${HANDLES_LETTER}\n\nfix the failing test`)).toBe(false)
+    expect(Model.noticesOnly("write it")).toBe(false)
+  })
+
   effectTest(
     "the host's admit: a login runs as many children as the pool's width for it, the next is held on the width with a time to look again, and a release withdraws a held start that never ran",
     run([done("Done.", 1, 1)], (workers, seen) =>
