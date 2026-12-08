@@ -62,6 +62,13 @@
       "proved": "shell-restart-notice r1 (fork 9273b5c682): core test/tool-shell* and test/shell* in full, 3575 pass, 1 fail (the macOS bash 3.2 expectation below)"
     },
     {
+      "id": "report-withheld",
+      "feature": "Report withheld: a child's hand-back is held while its own background work runs, released once by that work's end notice (even when the wait that answered it was abandoned), and the parent is told once, without a report or a wake, that the child ended its turn waiting on it",
+      "package": "packages/core",
+      "files": ["test/tool-shell.test.ts", "test/subagent-report.test.ts"],
+      "proved": "report-withheld r1 (fork HEAD): tool-shell.test.ts \"tells the end once when the wait that was to answer it is abandoned\" and subagent-report.test.ts \"tells the parent once that a child ended its turn waiting on its own work, without a report\"; the mods lane's scenarios/kept/native-row-stuck.ts holds the cross-repo orders"
+    },
+    {
       "id": "kernel-runtime",
       "feature": "The tool option `runtime` (the kernel as the agent's runtime) and a runtime's direct tools",
       "package": "packages/core",

@@ -22,6 +22,7 @@ import { poolGoKeys } from "./pool-go-keys.ts"
 import { poolAvailable } from "./pool-available.ts"
 import { GO_VERIFY } from "./go-verify.ts"
 import { ledgerJournalCap11005, ledgerJournalCap12000, ledgerJournalUnwritable, ledgerLostOnce, ledgerMissing, ledgerRetention, retentionFaultMissing, retentionFaultOld, retentionFaultUnreadable, retentionNoOrigin, retentionStepKill, verifyDock, verifyOrigin, retentionKillMissing, journalCapSteps, retentionOffNothing } from "./verify-machine.ts"
+import { nativeRowStuck } from "./native-row-stuck.ts"
 import { quietChild } from "./quiet-child.ts"
 import { checkpoint } from "./checkpoint.ts"
 import { checkpointLog } from "./checkpoint-log.ts"
@@ -37,4 +38,4 @@ import { worthHold } from "./worth-hold.ts"
 import { noticeJoined, noticeLeft } from "./notice-once.ts"
 import { orchestrateLatency } from "./orchestrate-latency.ts"
 
-export const KEPT: ReadonlyArray<Scenario> = [pluginsLoad, handbackOnce, cutCell, agyQuiet, agySignedOut, agyHeld, agyHeldNotice, agyRelease, agyBackground, agyTranscript, agyUnread, agyEndsStop, agyEndsSignal, agyWidth, poolGoHeld, poolGoKeys, poolAvailable, worthHold, ...GO_VERIFY, quietChild, lostShell, shellWalk, dockFrame, verifyDock, verifyOrigin, orchestrateLatency, ledgerMissing, ledgerJournalUnwritable, ledgerJournalCap11005, ledgerJournalCap12000, ledgerRetention, ledgerLostOnce, ledgerChildren, leafReview, recall, recallSwitch, recallCost, checkpoint, checkpointLog, noticeLeft, noticeJoined, sessionRetention, retentionRestarts, retentionCold, retentionProjects, retentionStepKill, retentionFaultMissing, retentionFaultOld, retentionFaultUnreadable, retentionNoOrigin, retentionKillMissing, journalCapSteps, retentionOffNothing]
+export const KEPT: ReadonlyArray<Scenario> = [pluginsLoad, handbackOnce, cutCell, agyQuiet, agySignedOut, agyHeld, agyHeldNotice, agyRelease, agyBackground, agyTranscript, agyUnread, agyEndsStop, agyEndsSignal, agyWidth, poolGoHeld, poolGoKeys, poolAvailable, worthHold, ...GO_VERIFY, quietChild, nativeRowStuck, lostShell, shellWalk, dockFrame, verifyDock, verifyOrigin, orchestrateLatency, ledgerMissing, ledgerJournalUnwritable, ledgerJournalCap11005, ledgerJournalCap12000, ledgerRetention, ledgerLostOnce, ledgerChildren, leafReview, recall, recallSwitch, recallCost, checkpoint, checkpointLog, noticeLeft, noticeJoined, sessionRetention, retentionRestarts, retentionCold, retentionProjects, retentionStepKill, retentionFaultMissing, retentionFaultOld, retentionFaultUnreadable, retentionNoOrigin, retentionKillMissing, journalCapSteps, retentionOffNothing]

@@ -2,7 +2,9 @@
 // hears nothing until that shell ends, and then exactly once. The end must reach the child however the child let go
 // of the shell: a wait its cell's bound abandoned, a shell another script killed, a handle the child stopped itself.
 // The end is told once, by the shell's own notice (tool/plugin/shell.ts notify), and only the notice wakes the child
-// out of its withheld hand-back (packages/core/src/session/execution/subagent-report.ts prepare).
+// out of its withheld hand-back (packages/core/src/session/execution/subagent-report.ts prepare). A shell nothing ends
+// still withholds the report and leaves the row waiting, so the parent is told once, in its inbox and without a wake
+// or a report, that the child ended its turn on that shell and can end it or the child (subagent-report.ts tellWaiting).
 import { Array as Arr, Effect, FileSystem, Option } from "effect"
 import { table } from "../../scripts/leaks.ts"
 import { cell, context, kernelCall, onceSettled, plain, printed, quote, session, until } from "../runner/drive.ts"
@@ -15,6 +17,8 @@ const WORD = "NATIVE_ROW_SAID"
 const VERDICTS = ["NOT heard", "heard"] as const
 /** How the host's shell registry reads in the evidence. */
 const LISTED = ["none", "listed"] as const
+/** How the parent's inbox notice reads in the evidence. */
+const NAMED = ["not naming", "naming"] as const
 
 /** The child's shell: it blocks reading a FIFO in the scenario's folder until the scenario writes to it (no timer ends it). */
 const blocked = (fifo: string) => `cat ${fifo}`
@@ -22,6 +26,15 @@ const blocked = (fifo: string) => `cat ${fifo}`
 const running = (fifo: string) => Effect.sync(() => table().some((proc) => proc.args === blocked(fifo)))
 /** The pid of the shell's process, when it runs. */
 const pidOf = (fifo: string) => Effect.sync(() => table().find((proc) => proc.args === blocked(fifo))?.pid)
+
+/** A session's inbox as the server answers it: the inputs its next turn takes. */
+const inbox = (server: Server, id: string) => server.get(`/api/session/${id}/inbox`)
+
+/** The notices in a session's inbox that a child ended its turn waiting on its own work: one per turn end told. */
+const waitingTold = (text: string) => plain(text).split("ended its turn").length - 1
+
+/** Whether a notice in that inbox names `child`. */
+const waitingOf = (text: string, child: string) => plain(text).includes(`Subagent ${child}`)
 
 /** The reports of `child` in the parent's text, and the state each names. */
 const statesOf = (text: string, child: string) =>
@@ -126,12 +139,17 @@ export const nativeRowStuck: Scenario = {
 
     // 5. The child starts a shell that outlives its turn and ends its turn with a final answer: the law's order. The
     // hand-back is withheld while that shell lives (subagent-report.ts prepare), and nothing but its end releases it.
+    // The parent is told once, in its inbox and without a report or a wake, that the child waits on it (subagent-report.ts
+    // tellWaiting), so a command nothing ends cannot leave it silent; its next turn reads that.
     const five = yield* startChild(server, `${kernelCall(startingCommand(LONG))}\nverify: say ${WORD}`, "Native row outlives")
     const up5 = yield* until(longRunning, (up) => up, 20_000)
     // The child's turn ends with its final answer, its shell still running.
     const ended5 = yield* until(context(server, five.child), (text) => plain(text).includes(WORD), 20_000)
-    // The law: within a bounded time after that turn the parent has one report. It has none while the shell lives.
-    const bound5 = yield* until(context(server, five.parent), (text) => reportsOf(text, five.child) > 0, 15_000)
+    // The law: the parent's inbox holds exactly one notice that the child ended its turn waiting on its shell, and the
+    // parent's own text carries no report of it and no notice: nothing woke it.
+    const told5 = yield* until(inbox(server, five.parent), (text) => waitingTold(text) > 0, 15_000)
+    const once5 = yield* onceSettled(server, inbox(server, five.parent), (text) => waitingTold(text) === 1, 15_000)
+    const quiet5 = yield* onceSettled(server, Effect.zip(context(server, five.parent), longRunning), ([text, up]) => up && reportsOf(text, five.child) === 0 && !plain(text).includes("ended its turn"), 20_000)
     // The host's shell registry, which the row reads, still lists a running shell of the child (its only one).
     const registry5 = yield* server.get("/api/shell")
     const listed5 = registry5.includes(five.child)
@@ -153,7 +171,8 @@ export const nativeRowStuck: Scenario = {
         [up4.held && quiet4.held, "the child's turn ends with its shell running and no report yet (killed outside)"],
         [heard4.heard && heard4.reports === 1, `a command another script kills reaches it once (${said("killed-outside", four.child, heard4)})`],
         [up5.held && ended5.held, `the child starts a shell that outlives its turn, and ends its turn with its answer (${five.child || "no child"})`],
-        [bound5.held, `the parent hears once within a bounded time after that turn (${said("outlives", five.child, { heard: bound5.held, reports: reportsOf(bound5.value, five.child), states: statesOf(bound5.value, five.child) })})`],
+        [told5.held && once5.held, `the parent's inbox holds one notice of the child waiting on its shell, once (${waitingTold(once5.value)} notice(s), ${NAMED[Number(waitingOf(once5.value, five.child))]} it)`],
+        [quiet5.held, `nothing woke the parent: no report and no notice in its own text while the shell lives (${reportsOf(quiet5.value[0], five.child)} report(s))`],
         [listed5, `the host's shell registry still lists a running shell of it, so its row reads running (${LISTED[Number(listed5)]})`],
         [heard5.heard && heard5.reports === 1, `the shell's end releases the withheld report (${said("outlives", five.child, heard5)})`],
       ],
