@@ -1,0 +1,125 @@
+// A native (not agy) child that ends its turn with a background shell of its own still running is quiet: its parent
+// hears nothing until that shell ends, and then exactly once. The end must reach the child however the child let go
+// of the shell: a wait its cell's bound abandoned, a shell another script killed, a handle the child stopped itself.
+// The end is told once, by the shell's own notice (tool/plugin/shell.ts notify), and only the notice wakes the child
+// out of its withheld hand-back (packages/core/src/session/execution/subagent-report.ts prepare).
+import { Effect, FileSystem, Option } from "effect"
+import { table } from "../../scripts/leaks.ts"
+import { cell, context, kernelCall, onceSettled, plain, printed, quote, session, until } from "../runner/drive.ts"
+import { outcomeOf, type Scenario, ScenarioFailed, Scratch } from "../runner/scenario.ts"
+import { exec, type Server } from "../runner/server.ts"
+import { reportsOf } from "./handback-once.ts"
+
+const WORD = "NATIVE_ROW_SAID"
+
+/** The child's shell: it blocks reading a FIFO in the scenario's folder until the scenario writes to it (no timer ends it). */
+const blocked = (fifo: string) => `cat ${fifo}`
+/** Whether the shell's process runs. */
+const running = (fifo: string) => Effect.sync(() => table().some((proc) => proc.args === blocked(fifo)))
+/** The pid of the shell's process, when it runs. */
+const pidOf = (fifo: string) => Effect.sync(() => table().find((proc) => proc.args === blocked(fifo))?.pid)
+
+/** The reports of `child` in the parent's text, and the state each names. */
+const statesOf = (text: string, child: string) =>
+  [...plain(text).matchAll(/<background-result([^>]*)>/g)]
+    .filter((found) => (found[1] ?? "").includes(`sessionID="${child}"`))
+    .map((found) => /state="([a-z]+)"/.exec(found[1] ?? "")?.[1] ?? "")
+
+/** The parent hears of `child`: at least one report within `ms`, then exactly one once the server settled. */
+const hears = (server: Server, parent: string, child: string, ms = 20_000) =>
+  Effect.gen(function* () {
+    const heard = yield* until(context(server, parent), (text) => reportsOf(text, child) > 0, ms)
+    const watched = yield* onceSettled(server, context(server, parent), (text) => reportsOf(text, child) <= 1, ms)
+    const states = statesOf(watched.value, child)
+    return { heard: heard.held && watched.held, reports: reportsOf(watched.value, child), states }
+  })
+
+/** A parent, and the child its cell starts on `task`. */
+const startChild = (server: Server, task: string, description: string) =>
+  Effect.gen(function* () {
+    const parent = yield* session(server)
+    const started = yield* cell(
+      server,
+      parent,
+      printed("START", `tools.subagent({ agent: "worker", model: "sim/sim-model", description: ${quote(description)}, prompt: ${quote(task)} }).then((h) => h.sessionID)`),
+      "START",
+    )
+    return { parent, child: Option.getOrElse(started, () => "") }
+  })
+
+/** A cell that starts the blocked shell in the background, and awaits a wait on it (the bound clamps the wait to itself). */
+const waiting = (fifo: string) =>
+  `const s = await tools.shell({ command: ${quote(blocked(fifo))}, description: "Native row shell", background: true });\n` +
+  `const h = await tools.shell.handle(s.id);\n` +
+  `const w = await h.wait(600000);\n` +
+  `console.log("NATIVE_WAIT=" + JSON.stringify([s.id, w.state]))`
+
+/** A cell that starts the blocked shell in the background and ends at once. */
+const starting = (fifo: string) =>
+  `const s = await tools.shell({ command: ${quote(blocked(fifo))}, description: "Native row shell", background: true });\n` +
+  `console.log("NATIVE_START=" + s.id)`
+
+/** A cell that starts the blocked shell and stops its handle itself. */
+const stopping = (fifo: string) =>
+  `const s = await tools.shell({ command: ${quote(blocked(fifo))}, description: "Native row shell", background: true });\n` +
+  `const h = await tools.shell.handle(s.id);\n` +
+  `const k = await h.kill();\n` +
+  `console.log("NATIVE_STOP=" + JSON.stringify([s.id, k.state]))`
+
+export const nativeRowStuck: Scenario = {
+  name: "native-row-stuck",
+  covers: ["mods/kernel/", "cmd/kernel/", "mods/orchestrate/", "cmd/orchestrate/", "mods/subagents/", "mods/wake/", "cmd/wake/"],
+  always: false,
+  server: true,
+  run: Effect.gen(function* () {
+    const scratch = yield* Scratch
+    const server = yield* scratch.server
+    const fs = yield* FileSystem.FileSystem
+    const fifo = (name: string) => `${scratch.dir}/${name}.fifo`
+    const names = ["wait-turn", "wait-live", "stop-handle", "killed-outside"]
+    yield* Effect.forEach(names, (name) => exec("fifo", "/usr/bin/mkfifo", [fifo(name)], { cwd: scratch.dir, env: {} }), { discard: true })
+    const release = (fifoPath: string) =>
+      fs.writeFileString(fifoPath, "go\n").pipe(Effect.mapError((cause) => new ScenarioFailed({ step: "release", reason: String(cause) })))
+
+    // 1. The child waits on its shell, its cell's bound answers "still running", its turn ends, and the command ends after it.
+    const one = yield* startChild(server, `${kernelCall(waiting(fifo("wait-turn")))}\nverify: say ${WORD}`, "Native row wait turn")
+    const up1 = yield* until(running(fifo("wait-turn")), (up) => up, 20_000)
+    const quiet1 = yield* onceSettled(server, Effect.zip(context(server, one.parent), running(fifo("wait-turn"))), ([text, up]) => up && reportsOf(text, one.child) === 0, 30_000)
+    yield* release(fifo("wait-turn"))
+    const heard1 = yield* hears(server, one.parent, one.child)
+
+    // 2. The command ends while the child's cell still waits on it (the wait sees the end), then the turn ends.
+    const two = yield* startChild(server, `${kernelCall(waiting(fifo("wait-live")))}\nverify: say ${WORD}`, "Native row wait live")
+    const up2 = yield* until(running(fifo("wait-live")), (up) => up, 20_000)
+    yield* release(fifo("wait-live"))
+    const heard2 = yield* hears(server, two.parent, two.child)
+
+    // 3. The child stops the shell's handle itself, then ends its turn.
+    const three = yield* startChild(server, `${kernelCall(stopping(fifo("stop-handle")))}\nverify: say ${WORD}`, "Native row stop handle")
+    const heard3 = yield* hears(server, three.parent, three.child)
+
+    // 4. The child starts its shell and ends its turn; another script kills the command.
+    const four = yield* startChild(server, `${kernelCall(starting(fifo("killed-outside")))}\nverify: say ${WORD}`, "Native row killed outside")
+    const up4 = yield* until(running(fifo("killed-outside")), (up) => up, 20_000)
+    const quiet4 = yield* onceSettled(server, Effect.zip(context(server, four.parent), running(fifo("killed-outside"))), ([text, up]) => up && reportsOf(text, four.child) === 0, 30_000)
+    const pid = yield* pidOf(fifo("killed-outside"))
+    yield* Option.match(Option.fromUndefinedOr(pid), { onNone: () => Effect.void, onSome: (each) => Effect.try(() => process.kill(each, "SIGKILL")).pipe(Effect.ignore) })
+    const heard4 = yield* hears(server, four.parent, four.child)
+
+    const said = (name: string, heard: { heard: boolean; reports: number; states: ReadonlyArray<string> }) =>
+      `${name}: ${heard.heard ? "heard" : "NOT heard"}, ${heard.reports} report(s)${heard.states.length ? ` (${heard.states.join(",")})` : ""}`
+
+    return outcomeOf(
+      [
+        [one.child.startsWith("ses_") && up1.held, `the child starts its shell (${Option.getOrElse(Option.fromNullishOr(one.child), () => "none")})`],
+        [quiet1.held, "its turn ends with the shell running and no report yet"],
+        [heard1.heard && heard1.reports === 1, `the command ending after its turn reaches it once (${said("wait-turn", heard1)})`],
+        [up2.held && heard2.heard && heard2.reports === 1, `a command that ends while the cell waits reaches it once (${said("wait-live", heard2)})`],
+        [heard3.heard && heard3.reports === 1, `a handle the child stops still leaves one report (${said("stop-handle", heard3)})`],
+        [up4.held && quiet4.held, "the child's turn ends with its shell running and no report yet (killed outside)"],
+        [heard4.heard && heard4.reports === 1, `a command another script kills reaches it once (${said("killed-outside", heard4)})`],
+      ],
+      names.map((name) => `note: ${name} fifo ${fifo(name)}`),
+    )
+  }),
+}
