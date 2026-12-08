@@ -25,9 +25,9 @@ export const agyBackground: Scenario = {
     const parent = yield* session(server)
     const started = yield* cell(server, parent, printed("START", `tools.subagent({ agent: "agy", description: "background shells (lane: ${server.project})", prompt: ${quote(SHELLS)} }).then((h) => h.sessionID)`), "START", 60_000)
     const child = Option.getOrElse(started, () => "")
-    const answered = yield* until(context(server, parent), (text) => reportsOf(text, child) > 0 && plain(text).includes("BG "), 90_000)
+    const answered = yield* until(context(server, parent), (text) => reportsOf(text, child) > 0 && plain(text).includes("cell said"), 90_000)
     // The shells end a few seconds after the worker did; their results go to the child and resume it.
-    const arrived = yield* until(context(server, child), (text) => text.includes('<background-result kind="shell"'), 60_000)
+    const arrived = yield* until(context(server, child), (text) => plain(text).includes('<background-result kind="shell"'), 60_000)
     // Long enough for a resumed turn to run and end, were the child re-opened for the notices.
     yield* Effect.sleep(Duration.seconds(10))
     const turns = (logs: string) => logs.split("worker " + child + " ended").length - 1
