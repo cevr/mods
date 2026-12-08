@@ -165,8 +165,8 @@ export class Cells extends Context.Service<
 /**
  * One message of a child session, as far as a turn decides on it: its kind (a user's task, a synthetic notice, a reply),
  * the words it carries (a reply's are its text parts, which the session keeps through a restart) and, for a reply whose
- * step ended, how it finished (the host's `finish`). A reply a restart cut has none: the host continues that step as
- * itself, its row keeping the words agy had streamed.
+ * step ended, how it finished (the host's `finish`). A reply a restart cut keeps the words agy had streamed, and the
+ * host settles its step as interrupted (finish "error") or leaves it unfinished (none).
  */
 export const SessionMessage = Schema.Struct({ type: Schema.String, text: Schema.optionalKey(Schema.String), finish: Schema.optionalKey(Schema.String) })
 export type SessionMessage = typeof SessionMessage.Type

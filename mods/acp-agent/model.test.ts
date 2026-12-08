@@ -237,15 +237,22 @@ describe("agy workers", () => {
   const taskAt = (n: number) => ({ type: "user", text: TASKS[n % TASKS.length]! })
   const replyAt = (n: number) => ({ type: "assistant", text: REPLIES[n % REPLIES.length]!, finish: "stop" })
   const RESTART = { type: "assistant", text: "" }
-  /** A reply a restart cut after agy streamed some words: its row keeps them, and no finish (the step never ended). */
-  const CUT = { type: "assistant", text: "wrote the first part and" }
+  /**
+   * A reply a restart cut after agy streamed some words: its row keeps them, and the host either settled its step as
+   * interrupted (finish "error", what the launcher drive's store shows) or left it unfinished (no finish).
+   */
+  const cutAt = (n: number): { type: string; text?: string; finish?: string } =>
+    Match.value(n % 2).pipe(
+      Match.when(0, () => ({ type: "assistant", text: "wrote the first part and", finish: "error" })),
+      Match.orElse(() => ({ type: "assistant", text: "wrote the first part and" })),
+    )
   const NOTICE = { type: "synthetic", text: SHELL_RESULT }
   const piece = (symbol: "task" | "reply" | "notice" | "restart" | "cut", n: number) =>
     Match.value(symbol).pipe(
       Match.when("task", () => taskAt(n)),
       Match.when("reply", () => replyAt(n)),
       Match.when("notice", () => NOTICE),
-      Match.when("cut", () => CUT),
+      Match.when("cut", () => cutAt(n)),
       Match.orElse(() => RESTART),
     )
   const SYMBOLS = ["task", "reply", "notice", "restart", "cut"] as const
@@ -258,7 +265,7 @@ describe("agy workers", () => {
       for (const symbol of SYMBOLS) grow([...prefix, piece(symbol, prefix.length)], left - 1)
     }
     grow([], 4)
-    all.push([taskAt(0), replyAt(0), taskAt(1), RESTART, NOTICE], [taskAt(0), replyAt(0), taskAt(1), CUT, NOTICE])
+    all.push([taskAt(0), replyAt(0), taskAt(1), RESTART, NOTICE], [taskAt(0), replyAt(0), taskAt(1), cutAt(0), NOTICE], [taskAt(0), replyAt(0), taskAt(1), cutAt(1), NOTICE])
     return all
   }
   /**
@@ -268,7 +275,7 @@ describe("agy workers", () => {
   const oracle = (history: ReadonlyArray<{ type: string; text?: string; finish?: string }>) => {
     const at = history.findLastIndex((message) => message.type === "user" && !Model.noticesOnly(message.text ?? ""))
     if (at < 0) return { run: Option.none<string>(), reply: Option.none<string>() }
-    const after = history.slice(at + 1).filter((message) => message.type === "assistant" && (message.text ?? "").trim() !== "" && message.finish !== undefined)
+    const after = history.slice(at + 1).filter((message) => message.type === "assistant" && (message.text ?? "").trim() !== "" && Option.exists(Option.fromUndefinedOr(message.finish), (finish) => finish !== "error"))
     return Option.match(Option.fromUndefinedOr(after[after.length - 1]), {
       onSome: (message) => ({ run: Option.none<string>(), reply: Option.some(message.text ?? "") }),
       onNone: () => ({ run: Option.some(history[at]?.text ?? ""), reply: Option.none<string>() }),
@@ -344,8 +351,9 @@ describe("agy workers", () => {
     hangGuard("in-memory"),
   )
 
-  // The order a restart cuts after agy's first words: the host continues the cut step as itself, so its row keeps those
-  // words and has no finish. They are no answer: round two runs on agy again, and its answer is what the turn writes.
+  // The order a restart cuts after agy's first words (the launcher drive's store): the cut step's row keeps those words,
+  // settled as interrupted (finish "error", error "aborted"). They are no answer: round two runs on agy again, and its
+  // answer is what the turn writes.
   effectTest(
     "a restart after agy's first words: the cut reply is no answer, the task runs on agy again, and only its new answer is written",
     run([done("wrote round two", 10, 10)], (workers, seen, gate) =>
@@ -355,7 +363,8 @@ describe("agy workers", () => {
           { type: "user", text: "write round one's file" },
           { type: "assistant", text: "wrote round one", finish: "stop" },
           { type: "user", text: "write round two's file" },
-          { type: "assistant", text: "wrote part a and" },
+          { type: "assistant", text: "wrote part a and", finish: "error" },
+          { type: "synthetic", text: "The server restarted while you were working. Continue from where you left off." },
         ]]]))
         const written = yield* Ref.make<ReadonlyArray<string>>([])
         yield* workers.turn({ model: Option.none(), sessionID: "ses_kid", prompt: "write round two's file", text: (delta) => Ref.update(written, (all) => [...all, delta]), hold: () => Effect.void })

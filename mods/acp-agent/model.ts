@@ -75,17 +75,18 @@ export type Decision = typeof Decision.Type
 
 /**
  * The session's decision, read from its own messages. Its latest task (the last user message that is not one of the
- * harness's notices) governs: a reply after it (an assistant message with words whose step ended: it has a finish) means
- * the period since is only the host's notices, so the turn answers with that reply; no such reply after it means the
- * task is unanswered (the turn a restart cut, before agy wrote anything or after its first words, whose row the host
- * continues with no finish) and must run on agy again, with its own words, never answered with a reply older than it. A session
- * with no task at all (a host that resumed it on notices alone) has nothing to run and no reply to give.
+ * harness's notices) governs: a reply after it (an assistant message with words whose step ended: a finish other than the
+ * host's "error") means the period since is only the host's notices, so the turn answers with that reply; no such reply
+ * after it means the task is unanswered and must run on agy again. A restart cuts a reply before agy wrote anything (a
+ * row with no words) or after its first words: the host settles that step as interrupted (finish "error", its error
+ * "aborted") or continues it unfinished (no finish), and its words are no answer. The turn runs the task with its own
+ * words, never answered with a reply older than it. A session with no task at all (a host that resumed it on notices alone) has nothing to run and no reply to give.
  */
 export const decideIn = (messages: ReadonlyArray<SessionMessage>): Decision => {
   const at = messages.findLastIndex((message) => message.type === "user" && !noticesOnly(wordsOf(message)))
   const asked = Option.flatMap(Option.liftPredicate(at, (index) => index >= 0), (index) => Option.map(Arr.get(messages, index), wordsOf))
   if (Option.isNone(asked)) return Decision.cases.Answer.make({ text: Option.none() })
-  const replies = messages.slice(at + 1).filter((message) => message.type === "assistant" && wordsOf(message).trim() !== "" && message.finish !== undefined)
+  const replies = messages.slice(at + 1).filter((message) => message.type === "assistant" && wordsOf(message).trim() !== "" && Option.exists(Option.fromUndefinedOr(message.finish), (finish) => finish !== "error"))
   return Option.match(Arr.last(replies), {
     onNone: () => Decision.cases.Run.make({ task: asked.value }),
     onSome: (message) => Decision.cases.Answer.make({ text: Option.some(wordsOf(message)) }),

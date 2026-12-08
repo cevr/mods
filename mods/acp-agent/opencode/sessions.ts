@@ -11,7 +11,7 @@ const SessionID = Schema.String.check(Schema.isStartingWith("ses")).pipe(Schema.
 
 /**
  * A host message, as far as a turn reads it: its kind, the words it carries (a user's task, a notice) and, for a reply,
- * the parts it wrote and how its step finished (none while the step runs, or when a restart cut it).
+ * the parts it wrote and how its step finished (none while it runs; "error" when it failed or a restart cut it).
  */
 type HostMessage = {
   readonly type: string
