@@ -174,9 +174,8 @@ const runAll = Effect.fn("scenarios.runAll")(function* (input: RunInput, chosen:
       const startOne = Effect.gen(function* () {
         const built = yield* Effect.flatten(pair)
         const started = yield* Clock.currentTimeMillis
-        const skills = { owner: input.home, names: scenario.skills ?? [] }
         const from = yield* turn
-        const up = yield* startServer(built, placesOf(path, path.join(dir, "server"), logs), work, skills, ports, signal)
+        const up = yield* startServer(built, placesOf(path, path.join(dir, "server"), logs), work, ports, signal)
         yield* Ref.set(live, Option.some(up))
         yield* Ref.update(isolation, (seen) => [...seen, { scenario: scenario.name, home: up.home, store: up.ledgerDir, ports: [up.ports.server, up.ports.model, up.ports.proxy], from, to: from }])
         yield* Console.log(`server: ${scenario.name} up in ${seconds((yield* Clock.currentTimeMillis) - started)} (${up.entries} plugin entries, port ${up.ports.server})`)
@@ -189,7 +188,7 @@ const runAll = Effect.fn("scenarios.runAll")(function* (input: RunInput, chosen:
           const built = yield* Effect.flatten(pair)
           const n = yield* Ref.updateAndGet(seconds_, (count) => count + 1)
           const from = yield* turn
-          const up = yield* startServer(built, placesOf(path, path.join(dir, `another-${n}`), path.join(logs, `another-${n}`), store), work, { owner: input.home, names: scenario.skills ?? [] }, ports, signal)
+          const up = yield* startServer(built, placesOf(path, path.join(dir, `another-${n}`), path.join(logs, `another-${n}`), store), work, ports, signal)
           yield* Ref.update(isolation, (seen) => [...seen, { scenario: scenario.name, home: up.home, store: up.ledgerDir, ports: [up.ports.server, up.ports.model, up.ports.proxy], from, to: from }])
           return up
         }).pipe(Scope.provide(scope), Effect.mapError(asFailed))

@@ -9,6 +9,7 @@
 // a law: on a shared machine it moves with the load (cmd/orchestrate/answer-latency.test.ts holds the count law).
 import { Array as Arr, Clock, Config, Effect, FileSystem, Option, Order, Predicate, Schema } from "effect"
 import { laneNote, lanePathOf } from "../../mods/orchestrate/tools.ts"
+import { ORCHESTRATOR } from "../../mods/orchestrate/role.ts"
 import { batchFindingsName, requestName, SPEC } from "../../mods/orchestrate/run-docs.ts"
 import { foldStores } from "../../mods/log-view/stores-fold.ts"
 import { LEDGER_BINARY, ledgerStoreIn, ledgerUnits } from "../../tests/ledger.ts"
@@ -19,7 +20,6 @@ import { exec, type Server, SIM_OPUS } from "../runner/server.ts"
 import { gate } from "../runner/kit.ts"
 import type { ChildProcessSpawner } from "effect/process"
 
-const ORCHESTRATE_SKILL = "orchestrate"
 /** The kernel's cell hold: a call still running past it hands back a handle instead of its answer. */
 const HOLD_MS = 4_000
 
@@ -239,7 +239,6 @@ export const orchestrateLatency: Scenario = {
   covers: ["mods/orchestrate/", "cmd/orchestrate/", "mods/log-view/", "scenarios/kept/orchestrate-latency.ts"],
   always: false,
   server: true,
-  skills: [ORCHESTRATE_SKILL],
   limitMinutes: 12,
   run: Effect.gen(function* () {
     const samples = yield* Config.Int("LATENCY_SAMPLES").pipe(Config.withDefault(5), Effect.orElseSucceed(() => 5))
@@ -247,11 +246,14 @@ export const orchestrateLatency: Scenario = {
     const server = yield* scratch.server
     const env = gitEnv(server.home)
     yield* projectOrigin(server)
-    const known = yield* until(server.get("/api/skill"), (text) => text.includes(`"${ORCHESTRATE_SKILL}"`), 60_000)
-    if (!known.held) return yield* new ScenarioFailed({ step: "skill", reason: `the server never listed the ${ORCHESTRATE_SKILL} skill` })
+    const root = yield* session(server)
+    // The root runs on the orchestrator agent, whose section carries the rules (mods/orchestrate/orchestrator.md, written
+    // into agents.json): no skill is loaded, and the scratch home needs no file from the owner's.
+    const agent = yield* until(server.get(`/api/session/${root}`), (text) => text.includes(`"agent":"${ORCHESTRATOR}"`), 30_000)
+    if (!agent.held) return yield* new ScenarioFailed({ step: "agent", reason: `the root is not on the ${ORCHESTRATOR} agent: ${agent.value.slice(0, 400)}` })
     const m: Machine = {
       server,
-      root: yield* session(server),
+      root,
       dir: scratch.dir,
       evidence: scratch.evidence,
       git: (cwd, args) => Effect.map(exec("git", "git", args, { cwd, env }), (out) => out.trim()),

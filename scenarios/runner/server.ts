@@ -500,27 +500,6 @@ export const exec = (step: string, command: string, args: ReadonlyArray<string>,
     return out
   }).pipe(Effect.scoped, Effect.mapError(failed(step)))
 
-/** The skills a run's scenarios need: the owner's home they are read from, and their folder names. */
-export interface Skills {
-  readonly owner: string
-  readonly names: ReadonlyArray<string>
-}
-
-/** Where the scratch home holds the skills the run links in, which the server's start scans. */
-const skillsOf = (home: string) => `${home}/.claude/skills`
-
-/** Whether the linked folder `name` in the scratch home is a skill (holds a SKILL.md), so the server lists it. */
-export const linkedIsSkill = (home: string, name: string) =>
-  Effect.flatMap(FileSystem.FileSystem, (fs) => fs.exists(`${skillsOf(home)}/${name}/SKILL.md`)).pipe(Effect.orElseSucceed(() => false))
-
-/** Links each of `skills` from the owner's ~/.claude/skills into the scratch home's, where the server's start scans. */
-export const linkSkills = Effect.fn("scenarios.linkSkills")(function* (home: string, skills: Skills) {
-  const fs = yield* FileSystem.FileSystem
-  const into = skillsOf(home)
-  yield* fs.makeDirectory(into, { recursive: true })
-  yield* Effect.forEach(skills.names, (name) => fs.symlink(`${skills.owner}/.claude/skills/${name}`, `${into}/${name}`), { discard: true })
-})
-
 /**
  * The start's config as an unbound build takes it: the document the start writes beside its link (`opencode.json`) and
  * the tree's `cli.json` text, as the delivered binding would load them.
@@ -554,8 +533,8 @@ const ptyEnv = (built: Built) =>
     Effect.map((there): Record<string, string> => Bool.match(there, { onTrue: () => ({ OPENCODE_PTY_BIN: ptyOf(built.binary) }), onFalse: () => ({}) })),
   )
 
-/** The scratch home and project, once per run: the skills the run needs are in place before the server's first start. */
-const prepare = Effect.fn("scenarios.prepare")(function* (places: Places, built: Built, modelPort: number, work: Option.Option<string>, skills: Skills) {
+/** The scratch home and project, once per run, before the server's first start. */
+const prepare = Effect.fn("scenarios.prepare")(function* (places: Places, built: Built, modelPort: number, work: Option.Option<string>) {
   const fs = yield* FileSystem.FileSystem
   yield* Effect.forEach([places.home, places.project, places.bin, places.acp, `${places.root}/tmp`, `${places.root}/bun-cache`], (dir) => fs.makeDirectory(dir, { recursive: true }), { discard: true })
   yield* fs.symlink(built.bun, `${places.bin}/bun`)
@@ -580,7 +559,6 @@ const prepare = Effect.fn("scenarios.prepare")(function* (places: Places, built:
   yield* exec("project", "git", ["init", "-q", "-b", "main"], { cwd: places.project, env })
   yield* exec("project", "git", ["add", "-A"], { cwd: places.project, env })
   yield* exec("project", "git", ["commit", "-qm", "init"], { cwd: places.project, env })
-  yield* linkSkills(places.home, skills)
 }, Effect.mapError(failed("prepare")))
 
 /** The agy logins folder for `knobs`: one login, `main` (signed in as the fake agy keeps it: a marker in its gemini dir), or none. */
@@ -618,7 +596,7 @@ const readLogs = (places: Places) =>
   })
 
 /** Starts the build once and serves the scenarios; the run's scope stops it. */
-export const startServer = Effect.fn("scenarios.startServer")(function* (built: Built, places: Places, work: Option.Option<string>, skills: Skills, ports: Ports, signal: Effect.Effect<void>) {
+export const startServer = Effect.fn("scenarios.startServer")(function* (built: Built, places: Places, work: Option.Option<string>, ports: Ports, signal: Effect.Effect<void>) {
   const fs = yield* FileSystem.FileSystem
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
   const client = yield* HttpClient.HttpClient
@@ -630,7 +608,7 @@ export const startServer = Effect.fn("scenarios.startServer")(function* (built: 
   const port = yield* freePort(ports)
   const scripted = yield* modelServerOn(modelPort).pipe(Effect.mapError(failed("model")))
   const proxy = yield* refusingProxyOn(proxyPort).pipe(Effect.mapError(failed("proxy")))
-  yield* prepare(places, built, modelPort, work, skills)
+  yield* prepare(places, built, modelPort, work)
   const password = Base64.encode(`scratch-${port}-${modelPort}`)
   const auth = `Basic ${Base64.encode(`opencode:${password}`)}`
   const treeText = yield* fs.readFileString(`${built.tree}/config/opencode.json`).pipe(Effect.mapError(failed("tree config")))

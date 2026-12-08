@@ -1,7 +1,7 @@
 // The kept-scenario runner (scenarios/runner/main.ts) on a fake scenario set (scenarios/runner/fake-set.ts): a failing
 // scenario makes the run exit 1 and is named; `--changed` picks the scenarios whose paths the diff touches, and the
-// always ones; a run stopped with SIGINT leaves no process it started and no scratch folder; a scenario's skills are in
-// the scratch home before the server starts, and no kept scenario links one itself.
+// always ones; a run stopped with SIGINT leaves no process it started and no scratch folder; neither the runner nor a
+// kept scenario links a skill (or anything else) from the owner's home into the scratch server's.
 // @reads scenarios/kept/*.ts
 import * as BunServices from "@effect/platform-bun/BunServices"
 import * as BunSocketServer from "@effect/platform-bun/BunSocketServer"
@@ -15,8 +15,7 @@ import { hangGuard } from "../tests/hang-guard.ts"
 import { pick } from "../scenarios/runner/scenario.ts"
 import { FAKE_SET, STRAY } from "../scenarios/runner/fake-set.ts"
 import { table } from "./leaks.ts"
-import { KEPT } from "../scenarios/kept/index.ts"
-import { causeChain, freshSocket, linkSkills, placesOf, startServer } from "../scenarios/runner/server.ts"
+import { causeChain, freshSocket, placesOf, startServer } from "../scenarios/runner/server.ts"
 
 /** The fake set's entry. */
 const fixture = Effect.gen(function* () {
@@ -110,23 +109,17 @@ describe("the kept-scenario runner", () => {
     hangGuard("local-fixture"),
   )
 
-  // A skill linked into the home after the server started was never listed (pin-04857dae, 2026-12-02: 0 of 3 within
-  // 45 s, the skills folder absent at the start, or present but unscanned since); one in place at the start was listed
-  // at once. So the runner links a scenario's skills before the start, and a scenario never links one after.
-  it.live.layer(BunServices.layer)("a scenario's skills are linked into the scratch home before the server's start, and no kept scenario links one", () =>
+  // The root's rules are its agent section (mods/orchestrate/orchestrator.md, written into agents.json), not a skill:
+  // a scratch server whose home links the owner's ~/.claude/skills/orchestrate read the owner's dotfiles, and that dir
+  // has no SKILL.md there, so the skill was never listed (orchestrate-latency, 2026-12-08). Nothing under scenarios/
+  // names the owner's skill folder: the runner links none, and no kept scenario asks for one.
+  it.live.layer(BunServices.layer)("neither the runner nor a kept scenario reads the owner's skill folder", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
       const path = yield* Path.Path
-      const owner = yield* fs.makeTempDirectoryScoped({ prefix: "scenario-runner-owner-" })
-      const home = yield* fs.makeTempDirectoryScoped({ prefix: "scenario-runner-home-" })
-      yield* fs.makeDirectory(`${owner}/.claude/skills/orchestrate`, { recursive: true })
-      yield* linkSkills(home, { owner, names: ["orchestrate"] })
-      expect(yield* fs.readLink(`${home}/.claude/skills/orchestrate`)).toBe(`${owner}/.claude/skills/orchestrate`)
-      const needs = (name: string) => KEPT.find((scenario) => scenario.name === name)?.skills ?? []
-      expect([needs("verify-dock"), needs("verify-origin")]).toEqual([["orchestrate"], ["orchestrate"]])
-      const kept = yield* path.fromFileUrl(new URL("../scenarios/kept/", import.meta.url))
-      const files = (yield* fs.readDirectory(kept)).filter((name) => name.endsWith(".ts"))
-      const linking = yield* Effect.filter(files, (name) => Effect.map(fs.readFileString(path.join(kept, name)), (text) => text.includes(".claude/skills")))
+      const roots = yield* Effect.forEach(["runner", "kept"], (name) => path.fromFileUrl(new URL(`../scenarios/${name}/`, import.meta.url)), { concurrency: 2 })
+      const files = yield* Effect.forEach(roots, (root) => Effect.map(fs.readDirectory(root), (names) => names.filter((name) => name.endsWith(".ts")).map((name) => path.join(root, name))), { concurrency: 2 })
+      const linking = yield* Effect.filter(files.flat(), (file) => Effect.map(fs.readFileString(file), (text) => text.includes(".claude/skills")))
       expect(linking).toEqual([])
     }).pipe(Effect.scoped),
     hangGuard("local-fixture"),
@@ -186,7 +179,7 @@ describe("the kept-scenario runner", () => {
       const one = (n: number) =>
         Effect.gen(function* () {
           const places = placesOf(path, `${root}/server-${n}`, `${root}/logs-${n}`)
-          const ended = yield* Effect.exit(Effect.scoped(startServer(nowhere, places, Option.none(), { owner: root, names: [] }, ports, Effect.void)))
+          const ended = yield* Effect.exit(Effect.scoped(startServer(nowhere, places, Option.none(), ports, Effect.void)))
           expect(ended._tag).toBe("Failure")
           return [...(yield* Ref.get(ports))]
         })
