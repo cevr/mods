@@ -3,7 +3,7 @@
 // of the shell: a wait its cell's bound abandoned, a shell another script killed, a handle the child stopped itself.
 // The end is told once, by the shell's own notice (tool/plugin/shell.ts notify), and only the notice wakes the child
 // out of its withheld hand-back (packages/core/src/session/execution/subagent-report.ts prepare).
-import { Effect, FileSystem, Option } from "effect"
+import { Array as Arr, Effect, FileSystem, Option } from "effect"
 import { table } from "../../scripts/leaks.ts"
 import { cell, context, kernelCall, onceSettled, plain, printed, quote, session, until } from "../runner/drive.ts"
 import { outcomeOf, type Scenario, ScenarioFailed, Scratch } from "../runner/scenario.ts"
@@ -11,6 +11,10 @@ import { exec, type Server } from "../runner/server.ts"
 import { reportsOf } from "./handback-once.ts"
 
 const WORD = "NATIVE_ROW_SAID"
+/** How the parent's report count reads in the evidence. */
+const VERDICTS = ["NOT heard", "heard"] as const
+/** How the host's shell registry reads in the evidence. */
+const LISTED = ["none", "listed"] as const
 
 /** The child's shell: it blocks reading a FIFO in the scenario's folder until the scenario writes to it (no timer ends it). */
 const blocked = (fifo: string) => `cat ${fifo}`
@@ -21,9 +25,10 @@ const pidOf = (fifo: string) => Effect.sync(() => table().find((proc) => proc.ar
 
 /** The reports of `child` in the parent's text, and the state each names. */
 const statesOf = (text: string, child: string) =>
-  [...plain(text).matchAll(/<background-result([^>]*)>/g)]
-    .filter((found) => (found[1] ?? "").includes(`sessionID="${child}"`))
-    .map((found) => /state="([a-z]+)"/.exec(found[1] ?? "")?.[1] ?? "")
+  Arr.filterMap([...plain(text).matchAll(/<background-result([^>]*)>/g)], (found) => {
+    const attributes = found[1] ?? ""
+    return Option.flatMap(Option.liftPredicate(attributes, (each) => each.includes(`sessionID="${child}"`)), (each) => Option.fromNullishOr(/state="([a-z]+)"/.exec(each)?.[1]))
+  })
 
 /** The parent hears of `child`: at least one report within `ms`, then exactly one once the server settled. */
 const hears = (server: Server, parent: string, child: string, ms = 20_000) =>
@@ -134,7 +139,7 @@ export const nativeRowStuck: Scenario = {
     const heard5 = yield* hears(server, five.parent, five.child)
 
     const said = (name: string, child: string, heard: { heard: boolean; reports: number; states: ReadonlyArray<string> }) =>
-      `${name}: ${child || "no child"}, ${heard.heard ? "heard" : "NOT heard"}, ${heard.reports} report(s)${heard.states.length ? ` (${heard.states.join(",")})` : ""}`
+      `${name}: ${child || "no child"}, ${VERDICTS[Number(heard.heard)]}, ${heard.reports} report(s) (${heard.states.join(",")})`
 
     return outcomeOf(
       [
@@ -147,7 +152,7 @@ export const nativeRowStuck: Scenario = {
         [heard4.heard && heard4.reports === 1, `a command another script kills reaches it once (${said("killed-outside", four.child, heard4)})`],
         [up5.held && ended5.held, `the child starts a shell that outlives its turn, and ends its turn with its answer (${five.child || "no child"})`],
         [bound5.held, `the parent hears once within a bounded time after that turn (${said("outlives", five.child, { heard: bound5.held, reports: reportsOf(bound5.value, five.child), states: statesOf(bound5.value, five.child) })})`],
-        [listed5, `the host's shell registry still lists a running shell of it, so its row reads running (${listed5 ? "listed" : "none"})`],
+        [listed5, `the host's shell registry still lists a running shell of it, so its row reads running (${LISTED[Number(listed5)]})`],
         [heard5.heard && heard5.reports === 1, `the shell's end releases the withheld report (${said("outlives", five.child, heard5)})`],
       ],
       [...names, "outlives"].map((name) => `note: ${name} fifo ${fifo(name)}`),
