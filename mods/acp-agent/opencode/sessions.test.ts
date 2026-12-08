@@ -1,6 +1,6 @@
 // The host's own session messages, as a turn reads them: a user's task and a notice carry their own text, and a reply
 // carries its text parts, which is the worker's answer a turn resumed after a restart answers with (model.ts
-// keptAnswerIn). The host's context is the only part of it a turn reads here.
+// decideIn). The host's context is the only part of it a turn reads here.
 import { describe, expect } from "bun:test"
 import { Context, Effect, Layer, Option } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"

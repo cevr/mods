@@ -228,13 +228,77 @@ describe("agy workers", () => {
     hangGuard("in-memory"),
   )
 
-  test("a period of only the harness's notices is no task; a user's words after the last reply are", () => {
-    const user = (text: string) => ({ type: "user", text })
-    expect(Model.taskIn([user("write it")])).toBe(true)
-    expect(Model.taskIn([user("write it"), { type: "assistant", text: "done" }, { type: "synthetic", text: SHELL_RESULT }, { type: "synthetic", text: HANDLES_LETTER }])).toBe(false)
-    expect(Model.taskIn([user("write it"), { type: "assistant", text: "done" }, { type: "synthetic", text: SHELL_RESULT }, user("once more")])).toBe(true)
-    expect(Model.taskIn([user(SHELL_RESULT)])).toBe(false)
+  // The law, over generated histories of {a task, agy's reply, a notice, a restart}: the decision is "run the latest
+  // task on agy" exactly when no reply follows it, else "answer with the reply that follows the latest task". A restart
+  // leaves its own cut step's assistant row with no words, which is what hid an unanswered task from the old read.
+  const TASKS = ["write the round's files", "add the second part", "check the fold"]
+  const REPLIES = ["wrote them", "added it", "the fold is right"]
+  const taskAt = (n: number) => ({ type: "user", text: TASKS[n % TASKS.length]! })
+  const replyAt = (n: number) => ({ type: "assistant", text: REPLIES[n % REPLIES.length]! })
+  const RESTART = { type: "assistant", text: "" }
+  const NOTICE = { type: "synthetic", text: SHELL_RESULT }
+  const piece = (symbol: "task" | "reply" | "notice" | "restart", n: number) =>
+    symbol === "task" ? taskAt(n) : symbol === "reply" ? replyAt(n) : symbol === "notice" ? NOTICE : RESTART
+  const SYMBOLS = ["task", "reply", "notice", "restart"] as const
+  /** Every history of up to four pieces, and the fact's own five: a task answered, then the task a restart cut. */
+  const histories = (): ReadonlyArray<ReadonlyArray<{ type: string; text?: string }>> => {
+    const all: Array<ReadonlyArray<{ type: string; text?: string }>> = []
+    const grow = (prefix: ReadonlyArray<{ type: string; text?: string }>, left: number) => {
+      if (prefix.length > 0) all.push(prefix)
+      if (left === 0) return
+      for (const symbol of SYMBOLS) grow([...prefix, piece(symbol, prefix.length)], left - 1)
+    }
+    grow([], 4)
+    all.push([taskAt(0), replyAt(0), taskAt(1), RESTART, NOTICE])
+    return all
+  }
+  /** The law's own reading of a history, told without the plugin: the latest task, and the reply that follows it. */
+  const oracle = (history: ReadonlyArray<{ type: string; text?: string }>) => {
+    const words = history.map((message) => message.text ?? "")
+    const at = history.findLastIndex((message) => message.type === "user" && !Model.noticesOnly(message.text ?? ""))
+    if (at < 0) return { _tag: "Answer" as const, text: Option.none<string>() }
+    const after = history.slice(at + 1).filter((message) => message.type === "assistant" && (message.text ?? "").trim() !== "")
+    const last = after[after.length - 1]
+    return last ? { _tag: "Answer" as const, text: Option.some(last.text ?? "") } : { _tag: "Run" as const, task: words[at] ?? "" }
+  }
+  /** The host's prompt for a turn of that history (runner/llm.ts turnInput): the users after the last reply, else the latest user's words. */
+  const hostPrompt = (history: ReadonlyArray<{ type: string; text?: string }>) => {
+    const users = history.filter((message) => message.type === "user")
+    const after = history.slice(history.findLastIndex((message) => message.type === "assistant") + 1).filter((message) => message.type === "user")
+    const one = after.length > 0 ? after : users.slice(-1)
+    return one.map((message) => message.text ?? "").join("\n\n")
+  }
+
+  test("the law: over generated histories, the decision runs the latest task on agy exactly when no reply follows it, else answers with the reply that follows it, never an older one", () => {
+    for (const history of histories()) expect(Model.decideIn(history)).toEqual(oracle(history))
   })
+
+  effectTest(
+    "the law, end to end: each generated history's turn runs the latest task on agy when no reply follows it, else writes the reply that follows it and starts no agy",
+    run(
+      Array.from({ length: 500 }, () => done("ran it now", 1, 1)),
+      (workers, seen, gate) =>
+        Effect.gen(function* () {
+          yield* Deferred.succeed(gate, true)
+          for (const [n, history] of histories().entries()) {
+            const sessionID = `ses_law${n}`
+            yield* Ref.update(seen.messages, (all) => new Map(all).set(sessionID, history))
+            const written = yield* Ref.make<ReadonlyArray<string>>([])
+            const before = (yield* Ref.get(seen.prompts)).length
+            yield* workers.turn({ model: Option.none(), sessionID, prompt: hostPrompt(history), text: (delta) => Ref.update(written, (all) => [...all, delta]), hold: () => Effect.void })
+            const prompted = (yield* Ref.get(seen.prompts)).slice(before)
+            const want = oracle(history)
+            const said = history.map((message) => message.type + (message.text === "" ? "()" : "")).join(" ")
+            if (want._tag === "Run") {
+              expect([said, prompted.length, prompted.every((text) => text.includes(want.task)), yield* Ref.get(written)]).toEqual([said, 1, true, ["ran it now"]])
+            } else {
+              expect([said, prompted, yield* Ref.get(written)]).toEqual([said, [], Option.toArray(want.text)])
+            }
+          }
+        }),
+    ),
+    hangGuard("in-memory"),
+  )
 
   test("the harness's notices are no task: a notice beside a task, or words that only look like one, still runs agy", () => {
     expect(Model.noticesOnly(SHELL_RESULT)).toBe(true)

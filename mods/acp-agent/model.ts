@@ -61,25 +61,34 @@ const HANDLES_LETTER = /^\d+ handles? settled\. Read each with `await tools\.han
 export const noticesOnly = (prompt: string): boolean =>
   prompt.replace(BACKGROUND_RESULT, "").replace(HANDLES_LETTER, "").trim() === ""
 
-/**
- * Whether a session's messages since its last reply carry a task: a user's words that are not the harness's own
- * notices. A period of only those notices (a shell's or a handle's end) is no task.
- */
-export const taskIn = (messages: ReadonlyArray<SessionMessage>): boolean => {
-  const after = messages.slice(messages.findLastIndex((message) => message.type === "assistant") + 1)
-  return after.some((message) => message.type === "user" && !noticesOnly(Option.getOrElse(Option.fromUndefinedOr(message.text), () => "")))
-}
+/** The words a message carries: a user's task, a notice, or the reply an assistant wrote. */
+const wordsOf = (message: SessionMessage): string => Option.getOrElse(Option.fromUndefinedOr(message.text), () => "")
 
 /**
- * The answer a session's own stored messages keep: the words of its last reply (its last assistant message with any).
- * A worker's answer is durable there, in the host's own store, so a turn resumed after a restart (the plugin's memory
- * of the worker gone with the server) still answers with it.
+ * What a session's own messages say its turn is: the task to run on agy, or the reply a period of only the harness's
+ * notices answers with.
  */
-export const keptAnswerIn = (messages: ReadonlyArray<SessionMessage>): Option.Option<string> =>
-  Option.map(
-    Option.fromUndefinedOr(messages.findLast((message) => message.type === "assistant" && Option.exists(Option.fromUndefinedOr(message.text), (text) => text.trim() !== ""))),
-    (message) => Option.getOrElse(Option.fromUndefinedOr(message.text), () => ""),
-  )
+export type Decision =
+  | { readonly _tag: "Run"; readonly task: string }
+  | { readonly _tag: "Answer"; readonly text: Option.Option<string> }
+
+/**
+ * The session's decision, read from its own messages. Its latest task (the last user message that is not one of the
+ * harness's notices) governs: a reply after it (an assistant message with words) means the period since is only the
+ * host's notices, so the turn answers with that reply; no reply after it means the task is unanswered (the turn a
+ * restart cut) and must run on agy again, with its own words, never answered with a reply older than it. A session
+ * with no task at all (a host that resumed it on notices alone) has nothing to run and no reply to give.
+ */
+export const decideIn = (messages: ReadonlyArray<SessionMessage>): Decision => {
+  const at = messages.findLastIndex((message) => message.type === "user" && !noticesOnly(wordsOf(message)))
+  const asked = at < 0 ? Option.none<string>() : Option.map(Arr.get(messages, at), wordsOf)
+  if (Option.isNone(asked)) return { _tag: "Answer", text: Option.none() }
+  const replies = messages.slice(at + 1).filter((message) => message.type === "assistant" && wordsOf(message).trim() !== "")
+  return Option.match(Arr.last(replies), {
+    onNone: () => ({ _tag: "Run", task: asked.value }),
+    onSome: (message) => ({ _tag: "Answer", text: Option.some(wordsOf(message)) }),
+  })
+}
 
 interface Worker {
   readonly state: State
@@ -673,21 +682,29 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
         // parent never heard the result it had been given. The turn's own prompt cannot tell: for a period that carried
         // only those notices the host hands an external agent the latest task again (runner/llm.ts `turnInput`: the
         // users after the last reply, else the latest one), so agy was started on the task it had already finished.
+        //
+        // A restart mid-turn is the other side of the same read: its cut step leaves a text-less assistant row, so the
+        // period after the session's last reply is the user's task with no answer of its own. That task must run on agy
+        // (the host resumed the child on a notice; its own words are what agy is given), never be answered with the
+        // reply an earlier turn left, or the parent hears the work before it as this turn's result.
         const read = yield* sessions.messages(input.sessionID)
-        const carriesTask = Option.match(read, {
-          onNone: () => !noticesOnly(input.prompt),
-          onSome: (messages) => taskIn(messages),
+        const decision = Option.match(read, {
+          onNone: (): Decision => (noticesOnly(input.prompt) ? { _tag: "Answer", text: Option.none() } : { _tag: "Run", task: input.prompt }),
+          onSome: decideIn,
         })
-        if (!carriesTask) {
-          // The result the worker gave is written again, so the step's report carries it rather than an empty reply. This
-          // server's memory of the worker has it; after a restart, where that memory is gone with the server, the
-          // session's own stored reply does (a resumed turn must answer the same either way).
+        if (decision._tag === "Answer") {
+          // The result the worker gave is written again, so the step's report carries it rather than an empty reply. The
+          // session's own messages keep it (the reply that follows its latest task, never one older); this server's
+          // memory of the worker has it too, for a host whose messages the turn cannot read.
           const remembered = Option.filter(Option.map(Option.fromUndefinedOr((yield* Ref.get(workers)).get(input.sessionID)), (worker) => worker.result), (text) => text !== "")
-          const kept = Option.orElse(remembered, () => Option.flatMap(read, keptAnswerIn))
+          const kept = Option.orElse(Option.flatMap(read, () => decision.text), () => remembered)
           yield* Effect.forEach(Option.toArray(kept), (text) => input.text(text), { discard: true })
           yield* wake
           return NOTHING_SPENT
         }
+        // What agy is asked: the host's own words for the task, or, when its prompt carries only the notices, the
+        // unanswered task the session's messages keep.
+        const prompt = noticesOnly(input.prompt) ? decision.task : input.prompt
         const known = Option.fromUndefinedOr((yield* Ref.get(workers)).get(input.sessionID))
         if (Option.isNone(known)) {
           const where = yield* sessions.info(input.sessionID).pipe(Effect.mapError((failed) => ({ message: failed.message })))
@@ -701,7 +718,7 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
         // wake or at its until, is marked on the child's session, so its observation reads it running again.
         const hold = (reason: string, until: number) =>
           input.hold(reason, until).pipe(Effect.ensuring(Effect.flatMap(Clock.currentTimeMillis, (at) => sessions.holdEnded(input.sessionID, at))))
-        const ran = yield* runTurn(input.sessionID, input.prompt, cwd, { hold, text: input.text, reasoning: Option.fromUndefinedOr(input.reasoning), tool: Option.fromUndefinedOr(input.tool), model: Option.fromUndefinedOr(input.stepModel), usage: Option.fromUndefinedOr(input.stepUsage) }, input.model).pipe(
+        const ran = yield* runTurn(input.sessionID, prompt, cwd, { hold, text: input.text, reasoning: Option.fromUndefinedOr(input.reasoning), tool: Option.fromUndefinedOr(input.tool), model: Option.fromUndefinedOr(input.stepModel), usage: Option.fromUndefinedOr(input.stepUsage) }, input.model).pipe(
           Effect.mapError((failed) => ({ message: `agy could not run: ${failed.message}` })),
           Effect.catchDefect((defect) => Effect.fail({ message: `The agy worker failed: ${String(defect)}` })),
           Effect.onInterrupt(() => finish(input.sessionID, "cancelled", "Stopped.")),
