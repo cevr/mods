@@ -125,7 +125,9 @@ export default OpenCodeDriver.use(
           return { code: Number(code), lines: `${stdout}\n${stderr}`.split("\n").filter((line) => line.includes("agy model") || line.includes("install") || line.includes("antigravity") || line.includes("cell said:")) }
         }),
       ).pipe(Effect.timeout("60 seconds"))
-      yield* fs.writeFileString(`${out}/said.json`, encode({ opened, variant, high, switched, generated, wrongAgent: wrong, cli }))
+      // What each session is named: the host names a session from its first prompt, with a model of its provider.
+      const titles = yield* opencode.session.list().pipe(Effect.map((page) => page.data.map((session) => Option.getOrElse(Option.fromNullishOr(session.title), () => "(untitled)"))), Effect.orElseSucceed(() => []))
+      yield* fs.writeFileString(`${out}/said.json`, encode({ opened, variant, high, switched, generated, wrongAgent: wrong, cli, titles }))
       const packages = Object.fromEntries(
         yield* Effect.forEach(REPORTED, (id) =>
           opencode.provider.get({ providerID: ProviderID.make(id) }).pipe(

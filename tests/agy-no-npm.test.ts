@@ -26,6 +26,7 @@ const Said = Schema.Struct({
   opened: Schema.Array(Schema.String),
   variant: Schema.Array(Schema.String),
   high: Schema.Array(Schema.String),
+  titles: Schema.Array(Schema.String),
   switched: Schema.Array(Schema.String),
   generated: Schema.Array(Schema.String),
   wrongAgent: Schema.Array(Schema.String),
@@ -87,6 +88,9 @@ describe.skipIf(Option.isNone(host))("an agy model never makes the host install 
       expect(answers.generated.length).toBeGreaterThan(0)
       expect(answers.generated.every((line) => line === "not served (404)" || line.includes(onlyThroughAgy("antigravity/gemini-4-carbon")))).toBe(true)
       expect(answers.cli.lines.filter((line) => line.includes("install"))).toEqual([])
+      // Naming a session on an agy model surfaces no refusal: no title carries the line or the host's "Cannot initialize".
+      expect(answers.titles.length).toBeGreaterThan(0)
+      expect(answers.titles.filter((title) => title.includes("agy model") || title.includes("Cannot initialize"))).toEqual([])
       if (byModel) {
         // Each session on an agy model is answered by agy, and nothing says it runs only through the agy agent.
         const agys = (lines: ReadonlyArray<string>) => [once(lines).length > 0, lines.every((line) => line.startsWith("cell said:"))]
