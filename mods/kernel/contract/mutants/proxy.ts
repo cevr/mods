@@ -9,13 +9,15 @@
 import { BunRuntime, BunServices } from "@effect/platform-bun"
 import { Cause, Effect, FileSystem, Option, Queue, Ref, Schema, Stdio, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import { REQUEST_FD, RESPONSE_FD } from "../../wire.ts"
+import { outputMarker, REQUEST_FD, RESPONSE_FD } from "../../wire.ts"
 import { WORKER } from "../../worker/workers.ts"
 
 const typeOf = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ type: Schema.String })))
 const fdOf = (fd: number): `fd${number}` => `fd${fd}`
-/** The marker that closes a cell's output (wire.ts `outputMarker`). */
-const MARKER = /\u001ekernel-end [^\u001e]*\u001e/g
+/** The marker that closes a cell's output, any token (wire.ts `outputMarker`). */
+const EMPTY = outputMarker("")
+const DELIMITER = EMPTY.slice(0, 1)
+const MARKER = new RegExp(`${DELIMITER}${EMPTY.slice(1, -1)}[^${DELIMITER}]*${DELIMITER}`, "g")
 
 const main = Effect.gen(function* () {
   const stdio = yield* Stdio.Stdio
