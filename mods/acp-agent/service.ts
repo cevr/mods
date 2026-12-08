@@ -162,7 +162,10 @@ export class Cells extends Context.Service<
   }
 >()("@dotfiles/opencode-acp-agent/Cells") {}
 
-/** One message of a child session, as far as a turn decides on it: its kind (a user's task, a synthetic notice, a reply) and the words it carries. */
+/**
+ * One message of a child session, as far as a turn decides on it: its kind (a user's task, a synthetic notice, a reply) and
+ * the words it carries (a reply's are its text parts, which the session keeps through a restart).
+ */
 export const SessionMessage = Schema.Struct({ type: Schema.String, text: Schema.optionalKey(Schema.String) })
 export type SessionMessage = typeof SessionMessage.Type
 

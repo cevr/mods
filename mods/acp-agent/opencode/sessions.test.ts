@@ -1,0 +1,60 @@
+// The host's own session messages, as a turn reads them: a user's task and a notice carry their own text, and a reply
+// carries its text parts, which is the worker's answer a turn resumed after a restart answers with (model.ts
+// keptAnswerIn). The host's context is the only part of it a turn reads here.
+import { describe, expect } from "bun:test"
+import { Context, Effect, Layer, Option } from "effect"
+import type { Plugin } from "@opencode/plugin/effect"
+import { effectTest } from "../../../sim-tui/effect-test.ts"
+import { hangGuard } from "../../../tests/hang-guard.ts"
+import { Sessions } from "../service.ts"
+import * as OpenCodeSessions from "./sessions.ts"
+
+/** The host with only `context` (answering `messages`): what its own session store says, as far as a turn reads it. */
+const host = <E>(context: Effect.Effect<ReadonlyArray<unknown>, E>): Plugin.Context => {
+  const session = Object.assign(Object.create(null), { context: () => context })
+  return Object.assign(Object.create(null), { session })
+}
+
+/** A session's messages as the adapter reads them, through the layer over that host. */
+const read = <E>(context: Effect.Effect<ReadonlyArray<unknown>, E>) =>
+  Effect.gen(function* () {
+    const services = yield* Layer.build(OpenCodeSessions.layer(host(context)))
+    return yield* Context.get(services, Sessions).messages("ses_kid")
+  }).pipe(Effect.scoped)
+
+/** A host message as the API's context answers it: its kind, and either its own text or a reply's content parts. */
+type Parts = ReadonlyArray<{ readonly type: string; readonly text?: string }>
+const message = (type: string, extra: { readonly text?: string; readonly content?: Parts } = {}) => ({ id: "msg_x", type, ...extra })
+
+describe("the host's session messages as a turn reads them", () => {
+  effectTest(
+    "a reply carries its text parts (the answer a restart keeps), a user's task and a notice carry their own text, and a kind with none carries none",
+    Effect.gen(function* () {
+      const messages = yield* read(
+        Effect.succeed([
+          message("user", { text: "fix the failing test" }),
+          message("model-switched"),
+          message("assistant", { content: [{ type: "reasoning", text: "The cell will do it; run it." }, { type: "tool" }, { type: "text", text: "cell said: KEPT_7" }, { type: "text", text: "and done" }] }),
+          message("synthetic", { text: '<background-result kind="shell" id="sh_1" state="completed">ok</background-result>' }),
+          message("idle"),
+        ]),
+      )
+      expect(Option.getOrElse(messages, () => [])).toEqual([
+        { type: "user", text: "fix the failing test" },
+        { type: "model-switched" },
+        { type: "assistant", text: "cell said: KEPT_7\nand done" },
+        { type: "synthetic", text: '<background-result kind="shell" id="sh_1" state="completed">ok</background-result>' },
+        { type: "idle" },
+      ])
+    }),
+    hangGuard("in-memory"),
+  )
+
+  effectTest(
+    "a host that does not answer its context leaves the turn to its prompt",
+    Effect.gen(function* () {
+      expect(yield* read(Effect.fail("no context here"))).toEqual(Option.none())
+    }),
+    hangGuard("in-memory"),
+  )
+})

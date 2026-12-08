@@ -209,6 +209,25 @@ describe("agy workers", () => {
     hangGuard("in-memory"),
   )
 
+  effectTest(
+    "a turn resumed after a restart, the plugin's memory of the worker gone with the server, answers with the session's own stored reply and starts no agy",
+    run([], (workers, seen, gate) =>
+      Effect.gen(function* () {
+        yield* Deferred.succeed(gate, true)
+        const written = yield* Ref.make<ReadonlyArray<string>>([])
+        // The host's store after the worker ended and a restart took the plugin's memory: its turn's reply, the resumed
+        // step's own empty message, then the shell's notice that resumed the session.
+        yield* Ref.set(seen.messages, new Map([["ses_kid", [{ type: "user", text: "write it" }, { type: "assistant", text: "Wrote it." }, { type: "assistant", text: "" }, { type: "synthetic", text: SHELL_RESULT }]]]))
+        const turn = (prompt: string) => workers.turn({ model: Option.none(), sessionID: "ses_kid", prompt, text: (delta) => Ref.update(written, (all) => [...all, delta]), hold: () => Effect.void })
+        expect(yield* turn("write it")).toMatchObject({ tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, thought: 0 } })
+        expect(yield* Ref.get(written)).toEqual(["Wrote it."])
+        expect(yield* Ref.get(seen.prompts)).toEqual([])
+        expect(yield* Ref.get(seen.open)).toBe(0)
+      }),
+    ),
+    hangGuard("in-memory"),
+  )
+
   test("a period of only the harness's notices is no task; a user's words after the last reply are", () => {
     const user = (text: string) => ({ type: "user", text })
     expect(Model.taskIn([user("write it")])).toBe(true)

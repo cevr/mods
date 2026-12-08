@@ -9,6 +9,22 @@ import { SessionFailed, SessionMessage, Sessions } from "../service.ts"
 
 const SessionID = Schema.String.check(Schema.isStartingWith("ses")).pipe(Schema.brand("SessionID"))
 
+/** A host message, as far as a turn reads it: its kind, the words it carries (a user's task, a notice) and, for a reply, the parts it wrote. */
+type HostMessage = {
+  readonly type: string
+  readonly text?: string
+  readonly content?: ReadonlyArray<{ readonly type: string; readonly text?: string }>
+}
+
+/**
+ * One host message as a turn reads it: its kind, and the words it carries. An assistant's are its text parts (its own
+ * reply, which the session keeps through a restart); any other's are the text the message itself holds.
+ */
+const saidOf = (message: HostMessage): SessionMessage => {
+  if (message.type === "assistant") return { type: message.type, text: (message.content ?? []).filter((part) => part.type === "text").map((part) => part.text ?? "").join("\n") }
+  return Option.match(Option.fromUndefinedOr(message.text), { onNone: () => ({ type: message.type }), onSome: (text) => ({ type: message.type, text }) })
+}
+
 export const layer = (ctx: Plugin.Context) => {
   /**
    * One writer of a session's metadata at a time. The host's update replaces the document whole, so two writers that
@@ -55,10 +71,10 @@ export const layer = (ctx: Plugin.Context) => {
     runsOn: (sessionID, model) => alone(sessionID, runsOn(sessionID, model)),
     note: (sessionID, line) => alone(sessionID, note(sessionID, line)),
     // The session's own messages, the host's context: what a turn reads to tell a task from its own background work's
-    // reports. A host that does not answer leaves the prompt to decide.
+    // reports, and the reply a restart kept. A host that does not answer leaves the prompt to decide.
     messages: Effect.fn("AcpSessions.messages")(function* (sessionID: string) {
       const read = yield* Effect.option(ctx.session.context({ sessionID: SessionID.make(sessionID) }))
-      return Option.map(read, (messages) => messages.flatMap((message) => Option.toArray(Schema.decodeUnknownOption(SessionMessage)(message))))
+      return Option.map(read, (messages) => messages.map(saidOf))
     }),
     holdEnded: (sessionID, at) => alone(sessionID, holdEnded(sessionID, at)),
   }))

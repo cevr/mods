@@ -70,6 +70,17 @@ export const taskIn = (messages: ReadonlyArray<SessionMessage>): boolean => {
   return after.some((message) => message.type === "user" && !noticesOnly(Option.getOrElse(Option.fromUndefinedOr(message.text), () => "")))
 }
 
+/**
+ * The answer a session's own stored messages keep: the words of its last reply (its last assistant message with any).
+ * A worker's answer is durable there, in the host's own store, so a turn resumed after a restart (the plugin's memory
+ * of the worker gone with the server) still answers with it.
+ */
+export const keptAnswerIn = (messages: ReadonlyArray<SessionMessage>): Option.Option<string> =>
+  Option.map(
+    Option.fromUndefinedOr(messages.findLast((message) => message.type === "assistant" && Option.exists(Option.fromUndefinedOr(message.text), (text) => text.trim() !== ""))),
+    (message) => Option.getOrElse(Option.fromUndefinedOr(message.text), () => ""),
+  )
+
 interface Worker {
   readonly state: State
   readonly model: string
@@ -668,9 +679,12 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
           onSome: (messages) => taskIn(messages),
         })
         if (!carriesTask) {
-          // The result the worker gave is written again, so the step's report carries it rather than an empty reply.
-          const kept = Option.map(Option.fromUndefinedOr((yield* Ref.get(workers)).get(input.sessionID)), (worker) => worker.result)
-          yield* Effect.forEach(Option.toArray(Option.filter(kept, (text) => text !== "")), (text) => input.text(text), { discard: true })
+          // The result the worker gave is written again, so the step's report carries it rather than an empty reply. This
+          // server's memory of the worker has it; after a restart, where that memory is gone with the server, the
+          // session's own stored reply does (a resumed turn must answer the same either way).
+          const remembered = Option.filter(Option.map(Option.fromUndefinedOr((yield* Ref.get(workers)).get(input.sessionID)), (worker) => worker.result), (text) => text !== "")
+          const kept = Option.orElse(remembered, () => Option.flatMap(read, keptAnswerIn))
+          yield* Effect.forEach(Option.toArray(kept), (text) => input.text(text), { discard: true })
           yield* wake
           return NOTHING_SPENT
         }
