@@ -54,10 +54,20 @@ const waiting = (fifo: string) =>
   `const w = await h.wait(600000);\n` +
   `console.log("NATIVE_WAIT=" + JSON.stringify([s.id, w.state]))`
 
-/** A cell that starts the blocked shell in the background and ends at once. */
-const starting = (fifo: string) =>
-  `const s = await tools.shell({ command: ${quote(blocked(fifo))}, description: "Native row shell", background: true });\n` +
+/** A cell that starts `command` in the background and ends at once. */
+const startingCommand = (command: string) =>
+  `const s = await tools.shell({ command: ${quote(command)}, description: "Native row shell", background: true });\n` +
   `console.log("NATIVE_START=" + s.id)`
+
+/** A cell that starts the blocked shell in the background and ends at once. */
+const starting = (fifo: string) => startingCommand(blocked(fifo))
+
+/** The command that outlives the child's turn: nothing ends it but a script. */
+const LONG = "sleep 3599"
+/** Whether the long command runs. */
+const longRunning = Effect.sync(() => table().some((proc) => proc.args === LONG))
+/** The pid of the long command, when it runs. */
+const longPid = Effect.sync(() => table().find((proc) => proc.args === LONG)?.pid)
 
 /** A cell that starts the blocked shell and stops its handle itself. */
 const stopping = (fifo: string) =>
@@ -106,20 +116,34 @@ export const nativeRowStuck: Scenario = {
     yield* Option.match(Option.fromUndefinedOr(pid), { onNone: () => Effect.void, onSome: (each) => Effect.try(() => process.kill(each, "SIGKILL")).pipe(Effect.ignore) })
     const heard4 = yield* hears(server, four.parent, four.child)
 
-    const said = (name: string, heard: { heard: boolean; reports: number; states: ReadonlyArray<string> }) =>
-      `${name}: ${heard.heard ? "heard" : "NOT heard"}, ${heard.reports} report(s)${heard.states.length ? ` (${heard.states.join(",")})` : ""}`
+    // 5. The child starts a shell that outlives its turn and ends its turn with a final answer: the law's order. The
+    // hand-back is withheld while that shell lives (subagent-report.ts prepare), and nothing but its end releases it.
+    const five = yield* startChild(server, `${kernelCall(startingCommand(LONG))}\nverify: say ${WORD}`, "Native row outlives")
+    const up5 = yield* until(longRunning, (up) => up, 20_000)
+    // The child's turn is over (the server settled) and the parent must hear within a bounded time; it does not.
+    const bound5 = yield* onceSettled(server, context(server, five.parent), (text) => reportsOf(text, five.child) > 0, 15_000)
+    // The command ends: the withheld report comes, so the shell's end is what releases it.
+    const pid5 = yield* longPid
+    yield* Option.match(Option.fromUndefinedOr(pid5), { onNone: () => Effect.void, onSome: (each) => Effect.try(() => process.kill(each, "SIGKILL")).pipe(Effect.ignore) })
+    const heard5 = yield* hears(server, five.parent, five.child)
+
+    const said = (name: string, child: string, heard: { heard: boolean; reports: number; states: ReadonlyArray<string> }) =>
+      `${name}: ${child || "no child"}, ${heard.heard ? "heard" : "NOT heard"}, ${heard.reports} report(s)${heard.states.length ? ` (${heard.states.join(",")})` : ""}`
 
     return outcomeOf(
       [
         [one.child.startsWith("ses_") && up1.held, `the child starts its shell (${Option.getOrElse(Option.fromNullishOr(one.child), () => "none")})`],
         [quiet1.held, "its turn ends with the shell running and no report yet"],
-        [heard1.heard && heard1.reports === 1, `the command ending after its turn reaches it once (${said("wait-turn", heard1)})`],
-        [up2.held && heard2.heard && heard2.reports === 1, `a command that ends while the cell waits reaches it once (${said("wait-live", heard2)})`],
-        [heard3.heard && heard3.reports === 1, `a handle the child stops still leaves one report (${said("stop-handle", heard3)})`],
+        [heard1.heard && heard1.reports === 1, `the command ending after its turn reaches it once (${said("wait-turn", one.child, heard1)})`],
+        [up2.held && heard2.heard && heard2.reports === 1, `a command that ends while the cell waits reaches it once (${said("wait-live", two.child, heard2)})`],
+        [heard3.heard && heard3.reports === 1, `a handle the child stops still leaves one report (${said("stop-handle", three.child, heard3)})`],
         [up4.held && quiet4.held, "the child's turn ends with its shell running and no report yet (killed outside)"],
-        [heard4.heard && heard4.reports === 1, `a command another script kills reaches it once (${said("killed-outside", heard4)})`],
+        [heard4.heard && heard4.reports === 1, `a command another script kills reaches it once (${said("killed-outside", four.child, heard4)})`],
+        [up5.held, `the child starts a shell that outlives its turn (${five.child || "no child"})`],
+        [bound5.held, `the parent hears once within a bounded time after the child's last turn ends (${said("outlives", five.child, { heard: bound5.held, reports: reportsOf(bound5.value, five.child), states: statesOf(bound5.value, five.child) })})`],
+        [heard5.heard && heard5.reports === 1, `the shell's end releases the withheld report (${said("outlives", five.child, heard5)})`],
       ],
-      names.map((name) => `note: ${name} fifo ${fifo(name)}`),
+      [...names, "outlives"].map((name) => `note: ${name} fifo ${fifo(name)}`),
     )
   }),
 }
