@@ -143,6 +143,9 @@ describe("the upstream reading", () => {
       const reading = upstreamReading(fork, report, false, at)
       expect(reading).toMatchObject({ commits: 3, blocked: false, build: git(fork, "rev-parse", "HEAD"), at: at.toISOString() })
       expect(reading?.upstream).toBe(git(fork, "rev-parse", "upstream/dev"))
+      // A stage names the fork commit it built instead: the shared checkout's HEAD can be an older build's commits.
+      const built = git(fork, "rev-parse", "upstream/dev~2")
+      expect(upstreamReadingFrom(fork, report, false, at, { git: run, must: git, exists: scratchExistsSync }, built)).toMatchObject({ commits: 2, build: built })
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

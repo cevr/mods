@@ -51,6 +51,7 @@ export function host(
     theme: () => context.theme,
     version: () => context.app.version,
     update: () => updateAvailable(context.app.version, build.served()),
+    installed: () => Option.fromNullishOr(build.served()),
     upstream: build.upstream,
     starting: build.starting,
     session: (sessionID) => data.session.get(sessionID),

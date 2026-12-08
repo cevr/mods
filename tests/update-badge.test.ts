@@ -174,10 +174,13 @@ describe.skipIf(!fork)("the update notice", () => {
     kept.done()
   })
 
-  /** What `bun run daily` writes for the TUI's corner: `commits` of upstream/dev past the build, the merge `blocked` or not. Its folder is boot's. */
-  const writeUpstream = (commits: number, blocked: boolean) => {
+  /**
+   * What `bun run daily` writes for the TUI's corner: `commits` of upstream/dev past `build`, the fork commit
+   * it built (the corner counts only the build the service runs), and the merge `blocked` or not. Its folder is boot's.
+   */
+  const writeUpstream = (commits: number, blocked: boolean, build = "314c9607bf6ca4254f1a7b478a8d5deb15c3b910") => {
     const file = upstreamFile(home, env.XDG_STATE_HOME)
-    writeFileSync(file, JSON.stringify({ commits, blocked, upstream: "72616be4dbe772dc645640b5623cb3d6f4453bd3", build: "314c9607bf6ca4254f1a7b478a8d5deb15c3b910", at: new Date(stamp()).toISOString() }))
+    writeFileSync(file, JSON.stringify({ commits, blocked, upstream: "72616be4dbe772dc645640b5623cb3d6f4453bd3", build, at: new Date(stamp()).toISOString() }))
   }
 
   const auth = (service: Service) => ({ authorization: `Basic ${btoa(`opencode:${service.password}`)}` })
@@ -241,7 +244,7 @@ describe.skipIf(!fork)("the update notice", () => {
         drop()
         const before = await info(service)
         served = NEWER
-        writeUpstream(12, true)
+        writeUpstream(12, true, "0e0e0e0e")
         const restarted = await opencode("service", "restart")
         expect(restarted).toMatchObject({ code: 0 })
         const after = await ready(serviceFile, () => `the restarted service (${restarted.err.slice(-500)})`)

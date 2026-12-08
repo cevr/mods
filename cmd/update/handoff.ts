@@ -30,7 +30,7 @@ export const live = (settings: Settings, env: Readonly<globalThis.Record<string,
     Rejections.layer(files(settings).rejected),
     HandoffMark.layer(files(settings).mark, process.pid),
     Configs.layer(configPaths(settings, home)),
-    Notice.layer(settings.notice),
+    Notice.layer(settings),
     Log.layer(files(settings).log, settings.host),
   )
 

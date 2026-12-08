@@ -40,7 +40,8 @@
 //    the making `dir`, every path naming `place`, and nothing else (mods/update/filestore/trees.ts).
 // 4. By hand, restarts the service through the build's own handoff (mods/update: the record, the restart,
 //    the health check, the rollback), at once; the update plugin's handoff does it after the Sabbath rest.
-//    The staged stage writes upstream/dev's lead for the TUI's corner first (`upstreamReading`).
+//    The staged stage writes upstream/dev's lead past the fork commit it built for the TUI's corner
+//    (`upstreamReadingAt`: never the checkout's HEAD, which no install moves).
 //    `--stage-only` (a first install on a host with no logins yet) stops after step 3: the tree, the build, the
 //    launcher and the settings in place, and no restart, no health check and no provider or login request. Its
 //    only requests are step 0's fetch of the fork's origin and the public model catalog (models.opencode.ai, else
@@ -60,7 +61,7 @@ import { readyFork } from "./fork.ts"
 import { upstreamFile } from "../mods/prime/update.ts"
 import { hostLocks } from "../mods/work/process/landing.ts"
 import { MergeDriverError, registerMergeDriver } from "./merge-driver.ts"
-import { forkChecks, mergeUpstream, type Outcome as UpstreamOutcome, ownsFork, type SyncOutcome, syncFork, upstreamReading, withUpstreamLock } from "./upstream.ts"
+import { forkChecks, mergeUpstream, type Outcome as UpstreamOutcome, ownsFork, type SyncOutcome, syncFork, upstreamReadingAt, withUpstreamLock } from "./upstream.ts"
 import { builtForTree, flagValue, headOf, installByHand, refusals, restartThroughHandoff, settingsFor, STAGED_LINE, treeOptions, treeStage, updateEntry } from "../mods/update/process/install.ts"
 import { buildsLock, shareDir, stepEnv } from "../mods/update/settings.ts"
 import { stageBuild } from "../mods/update/filestore/stage.ts"
@@ -750,9 +751,10 @@ if (import.meta.main) {
       fork: builtCommit,
       pid: process.pid,
     })
-    // Upstream against this build, for the TUI's corner (mods/prime/update.ts), written before the
+    // Upstream against the fork commit just built (never the checkout's HEAD, which no install moves and
+    // which can be an older build's), for the TUI's corner (mods/prime/update.ts), written before the
     // restart that makes every open TUI reconnect and read it again.
-    const reading = upstreamReading(fork, join(state, "upstream-conflict.md"), !args.has("--no-upstream"))
+    const reading = upstreamReadingAt(fork, join(state, "upstream-conflict.md"), !args.has("--no-upstream"), builtCommit)
     if (reading === undefined) rmSync(upstreamFile(home, env.XDG_STATE_HOME), { force: true })
     else writeJson(upstreamFile(home, env.XDG_STATE_HOME), reading)
     log(reading === undefined ? "upstream: no upstream/dev to count against" : `upstream: ${reading.commits} commits past this build${reading.blocked ? ", merge blocked" : ""}`)

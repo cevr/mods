@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { Option } from "effect"
 import { parseUpstream, updateAvailable, upstreamFile, upstreamNotice, type UpstreamReading } from "./update.ts"
 
 describe("updateAvailable", () => {
@@ -33,24 +34,51 @@ const reading = (commits: number, blocked: boolean): UpstreamReading => ({
   at: "2026-11-11T16:36:01.987Z",
 })
 
+/** The version of the build the reading names: the fork commit first, then the dotfiles commit (`versionOf`). */
+const INSTALLED = Option.some("2.2.7-prime.314c9607.d0d0d0d0.tree")
+
 describe("upstreamNotice", () => {
-  test("counts the upstream commits the build lacks", () => {
-    expect(upstreamNotice(reading(12, false))).toEqual({ lead: "upstream +12", rest: "" })
+  test("counts the upstream commits the installed build lacks", () => {
+    expect(upstreamNotice(reading(12, false), INSTALLED)).toEqual({ lead: "upstream +12", rest: "" })
   })
 
   test("says when the merge of them is blocked", () => {
-    expect(upstreamNotice(reading(12, true))).toEqual({ lead: "upstream +12", rest: " · merge blocked" })
+    expect(upstreamNotice(reading(12, true), INSTALLED)).toEqual({ lead: "upstream +12", rest: " · merge blocked" })
   })
 
   test("says first that the host's last update failed, with the plugin and the cause, whatever upstream holds", () => {
-    expect(upstreamNotice({ ...reading(0, false), failed: "pool: Cannot find package; rolled back" })).toEqual({ lead: "update failed", rest: " · pool: Cannot find package; rolled back" })
-    expect(upstreamNotice({ ...reading(12, true), failed: "guard: not loaded" })).toEqual({ lead: "update failed", rest: " · guard: not loaded" })
+    expect(upstreamNotice({ ...reading(0, false), failed: "pool: Cannot find package; rolled back" }, INSTALLED)).toEqual({ lead: "update failed", rest: " · pool: Cannot find package; rolled back" })
+    expect(upstreamNotice({ ...reading(12, true), failed: "guard: not loaded" }, INSTALLED)).toEqual({ lead: "update failed", rest: " · guard: not loaded" })
   })
 
   test("shows nothing when the build is current, or with no reading", () => {
-    expect(upstreamNotice(reading(0, false))).toBeUndefined()
-    expect(upstreamNotice(reading(0, true))).toBeUndefined()
-    expect(upstreamNotice(undefined)).toBeUndefined()
+    expect(upstreamNotice(reading(0, false), INSTALLED)).toBeUndefined()
+    expect(upstreamNotice(reading(0, true), INSTALLED)).toBeUndefined()
+    expect(upstreamNotice(undefined, INSTALLED)).toBeUndefined()
+  })
+
+  test("counts nothing for a build the installed fork is not: a reading an install left behind", () => {
+    const stale = reading(384, true)
+    const another = Option.some("2.2.7-prime.9f2c1ac9.d0d0d0d0.tree")
+    expect(upstreamNotice(stale, another)).toBeUndefined()
+    // An older build's version names the fork without the dotfiles commit.
+    expect(upstreamNotice(stale, Option.some("2.2.5-prime.9f2c1ac9"))).toBeUndefined()
+    // Its failure still shows: that is the host's last update, not a count.
+    expect(upstreamNotice({ ...stale, failed: "guard: not loaded" }, another)).toEqual({ lead: "update failed", rest: " · guard: not loaded" })
+  })
+
+  test("counts a reading for the fork the version names in full, or by its 8", () => {
+    expect(upstreamNotice({ ...reading(12, false), build: "314c9607" }, INSTALLED)).toMatchObject({ lead: "upstream +12" })
+    expect(upstreamNotice({ ...reading(12, false), build: "314c9607bf6ca4254f1a7b478a8d5deb15c3b910" }, INSTALLED)).toMatchObject({ lead: "upstream +12" })
+  })
+
+  test("a service not read yet, or one that does not know its version, has no count to vouch for", () => {
+    expect(upstreamNotice(reading(12, false), Option.none())).toBeUndefined()
+    expect(upstreamNotice(reading(12, false), Option.some("unknown"))).toBeUndefined()
+  })
+
+  test("a run from source names no fork, and its reading is the one there is", () => {
+    expect(upstreamNotice(reading(5, false), Option.some("local"))).toEqual({ lead: "upstream +5", rest: "" })
   })
 })
 

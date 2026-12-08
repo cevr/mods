@@ -80,6 +80,8 @@ export interface Host {
   version(): string
   /** Whether this TUI runs an older build than its service, the newest installed (update.ts `updateAvailable`). */
   update(): boolean
+  /** The version of the build the service runs: the newest installed one, none until it answers. */
+  installed(): Option.Option<string>
   /** Upstream OpenCode against the installed build, as daily last counted it (update.ts `UpstreamReading`). */
   upstream(): UpstreamReading | undefined
   /** What the TUI waits for before a prompt can go, since when (starting.ts); none once nothing. */

@@ -19,7 +19,7 @@ import { dlopen, FFIType } from "bun:ffi"
 import { closeSync, existsSync, ftruncateSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs"
 import { loadavg, tmpdir } from "node:os"
 import { dirname, join } from "node:path"
-import { Effect } from "effect"
+import { Effect, Option } from "effect"
 import type { UpstreamReading } from "../mods/prime/update.ts"
 import { decodeGitPaths, nulFields } from "./git-paths.ts"
 
@@ -438,28 +438,45 @@ export const withUpstreamLock = <A>(state: string, merge: () => Promise<A>) =>
   }, merge)
 
 /**
- * Upstream OpenCode against the build at the fork's HEAD, for the TUI's corner
- * (mods/prime/update.ts): the commits of `upstream/dev` the build lacks, and
- * whether the last merge is blocked (its `report` is there: a conflict, a red
- * check or a merge that could not land; `mergeUpstream` removes it once the
- * fork is current). With `fetch` (a host that does not own the fork, so the
- * merge step fetched nothing) it fetches upstream first, once, if the fork has
- * the remote. None when the fork has no `upstream/dev` to count against.
+ * Upstream OpenCode against the build at commit `build` (by default the fork
+ * checkout's HEAD), for the TUI's corner (mods/prime/update.ts): the commits of
+ * `upstream/dev` the build lacks, and whether the last merge is blocked (its
+ * `report` is there: a conflict, a red check or a merge that could not land;
+ * `mergeUpstream` removes it once the fork is current). With `fetch` (a host
+ * that does not own the fork, so the merge step fetched nothing) it fetches
+ * upstream first, once, if the fork has the remote. None when the fork has no
+ * `upstream/dev` to count against.
+ *
+ * A stage names the commit it built: no install moves the shared checkout, so
+ * its HEAD can be an older build's commits, and a reading named for it would
+ * count the wrong build (`upstreamReadingAt`).
  */
 export const upstreamReadingFrom = (
   fork: string, report: string, fetch: boolean, now: Date,
   { git, must, exists }: Pick<Runner, "git" | "must"> & { readonly exists: (file: string) => boolean },
+  build?: string,
 ): UpstreamReading | undefined => {
   if (fetch && git(fork, "remote", "get-url", UPSTREAM_REMOTE).ok) git(fork, "fetch", "--quiet", UPSTREAM_REMOTE, UPSTREAM_BRANCH)
   const upstream = git(fork, "rev-parse", "--verify", "--quiet", `refs/remotes/${UPSTREAM_REMOTE}/${UPSTREAM_BRANCH}`)
   if (!upstream.ok) return undefined
-  const build = must(fork, "rev-parse", "HEAD")
-  const commits = Number(must(fork, "rev-list", "--count", `${build}..${upstream.out}`))
-  return { commits, blocked: exists(report), upstream: upstream.out, build, at: now.toISOString() }
+  const at = build ?? must(fork, "rev-parse", "HEAD")
+  const commits = Number(must(fork, "rev-list", "--count", `${at}..${upstream.out}`))
+  return { commits, blocked: exists(report), upstream: upstream.out, build: at, at: now.toISOString() }
 }
 
-export const upstreamReading = (fork: string, report: string, fetch: boolean, now: Date = new Date(), env?: GitEnv) =>
-  upstreamReadingFrom(fork, report, fetch, now, { ...runner(env), exists: existsSync })
+/** The reading written now: `upstreamReadingFrom` over this fork and report, at the moment it runs. */
+const readingNow = (fork: string, report: string, fetch: boolean, build: Option.Option<string>) =>
+  upstreamReadingFrom(fork, report, fetch, new Date(), { ...runner(), exists: existsSync }, Option.getOrUndefined(build))
+
+/** Upstream OpenCode against the fork checkout's HEAD, written now: what `post-land` refreshes after a land. */
+export const upstreamReading = (fork: string, report: string, fetch: boolean) => readingNow(fork, report, fetch, Option.none())
+
+/**
+ * The reading for the fork commit `build`, the one a stage built: the file
+ * daily writes for the TUI's corner names the installed build, never the
+ * checkout's HEAD, which no install moves.
+ */
+export const upstreamReadingAt = (fork: string, report: string, fetch: boolean, build: string) => readingNow(fork, report, fetch, Option.some(build))
 
 export type SyncOutcome =
   | { readonly kind: "fetch-failed"; readonly error: string }

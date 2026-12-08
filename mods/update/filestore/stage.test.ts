@@ -186,7 +186,7 @@ describe("the launcher a stage and the handoff leave", () => {
             ConfigFile.layer(configPaths(settings, home)),
             treesLayer(trees),
             RejectionFile.layer(files(settings).rejected),
-            NoticeFile.layer(settings.notice),
+            NoticeFile.layer(settings),
             LogFile.layer(files(settings).log, settings.host),
             HandoffMarkFile.layer(files(settings).mark, 71234),
             Layer.succeed(
@@ -365,7 +365,7 @@ describe("daily by hand on a from-scratch host", () => {
               ConfigFile.layer(configPaths(settings, home)),
               treesLayer(trees),
               RejectionFile.layer(files(settings).rejected),
-              NoticeFile.layer(settings.notice),
+              NoticeFile.layer(settings),
               LogFile.layer(files(settings).log, settings.host),
               HandoffMarkFile.layer(files(settings).mark, 4242),
               Layer.succeed(
@@ -518,7 +518,7 @@ describe("daily by hand on a from-scratch host", () => {
               ConfigFile.layer(configPaths(settings, home)),
               treesLayer(trees),
               RejectionFile.layer(files(settings).rejected),
-              NoticeFile.layer(settings.notice),
+              NoticeFile.layer(settings),
               LogFile.layer(files(settings).log, settings.host),
               HandoffMarkFile.layer(files(settings).mark, 4242),
               Layer.succeed(

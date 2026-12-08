@@ -275,7 +275,7 @@ function useGoal(host: Host, sessionID: () => string | undefined): Accessor<Goal
  */
 export function UpdateNotice(props: { host: Host }) {
   const theme = () => props.host.theme()
-  const upstream = createMemo(() => upstreamNotice(props.host.upstream()))
+  const upstream = createMemo(() => upstreamNotice(props.host.upstream(), props.host.installed()))
   return (
     <Show when={props.host.update() || upstream()}>
       <text wrapMode="none" truncate fg={theme().text.faint}>
