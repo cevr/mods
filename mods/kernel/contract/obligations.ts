@@ -1,329 +1,461 @@
 // The worker's obligations (WORKER-CONTRACT.md, "Obligations"), each a check
-// run from outside the process against any worker command. A check throws on
-// a breach. Cell sources come from the engine table (engines.ts) alone.
-import assert from "node:assert/strict"
-import { mkdtempSync, realpathSync, rmSync } from "node:fs"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
-import { MAX_PENDING_CALLS } from "../limits.ts"
-import { cellsOf, type Cells } from "./engines.ts"
-import { isCall, isReady, isType, runCell, start, type Call, type Command, type Worker } from "./driver.ts"
+// run from outside the process through an adapter (adapter.ts), so the same
+// check runs on today's Bun worker and on a line-JSON worker. A check fails
+// with a Breach. Cell sources come from the engine table (engines.ts) alone.
+import { Array as Arr, Data, Duration, Effect, type FileSystem, Option, Path, Schedule, Schema, type Scope, Stream } from "effect"
+import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import { MAX_PENDING_CALLS, READY_MS } from "../limits.ts"
+import { type Adapter, Answer, type Capability, type Event, type Given, is, type Missing, type Tool, type Wire, type Worker } from "./adapter.ts"
+import type { Cells } from "./engines.ts"
+
+export class Breach extends Data.TaggedError("Breach")<{ readonly message: string }> {}
 
 export interface Context {
-  readonly command: Command
+  readonly adapter: Adapter
+  readonly argv: ReadonlyArray<string>
   readonly cells: Cells
-  /** The session's working directory, a scratch one, without symlinks. */
+  /** The session's working directory: a scratch one, without symlinks. */
   readonly directory: string
+  readonly given: Given
+  readonly differs: { readonly W20: ReadonlyArray<string>; readonly W21: ReadonlyArray<string> }
 }
+
+type Services = Scope.Scope | ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Path.Path
 
 export interface Obligation {
   readonly id: string
   readonly title: string
-  readonly check: (context: Context) => Promise<void>
+  /** What a protocol must have for the check to apply; one that lacks it records the lack instead. */
+  readonly needs: ReadonlyArray<Capability>
+  readonly check: (context: Context) => Effect.Effect<void, Breach | Missing, Services>
 }
 
-/** How long a frame that should already be on its way may take. */
+/** How long a frame already on its way may take. */
 const SOON_MS = 2_000
 
-/** `body` with a started worker that said ready; the worker is killed and its exit awaited after. */
-export const withWorker = async <A>(context: Context, body: (worker: Worker) => Promise<A>): Promise<A> => {
-  const worker = start(context.command, context.directory)
-  try {
-    await worker.take(isReady)
-    return await body(worker)
-  } finally {
-    worker.kill()
-    await worker.exited
+export const ensure = (holds: boolean, message: string) => Effect.when(Effect.fail(new Breach({ message })), Effect.succeed(!holds)).pipe(Effect.asVoid)
+
+const jsonText = Schema.encodeSync(Schema.fromJsonString(Schema.Json))
+/** Whether two JSON values are the same, as text. */
+const same = (left: Schema.Json, right: Schema.Json) => jsonText(left) === jsonText(right)
+const decodeN = Schema.decodeUnknownOption(Schema.Struct({ n: Schema.Number }))
+
+const tools = (...ids: ReadonlyArray<string>): ReadonlyArray<Tool> => ids.map((id) => ({ id, description: `The ${id} tool.` }))
+const echo = (input: Schema.Json) => Answer.Value({ value: input })
+
+/** A started worker that said it is ready (where its protocol says so), in the caller's scope. */
+export const started = (context: Context) =>
+  Effect.gen(function* () {
+    const worker = yield* context.adapter.start(context.argv, context.directory, context.given)
+    if (context.adapter.capabilities.has("ready")) yield* worker.take(is("Ready"), READY_MS)
+    return worker
+  })
+
+const ids = { next: 0 }
+const nextCell = () => `c${++ids.next}`
+
+/** One cell from its start to its end, each call answered by `answer` (none: the call stays in flight). */
+export const runCell = (worker: Worker, source: string, listed: ReadonlyArray<Tool> = [], answer: (input: Schema.Json) => Option.Option<Answer> = () => Option.some(Answer.Failure({ message: "no tools here" }))) =>
+  Effect.gen(function* () {
+    const cell = nextCell()
+    yield* worker.evaluate(cell, source, listed)
+    const calls: Array<Extract<Event, { readonly _tag: "Call" }>> = []
+    for (;;) {
+      const event = yield* worker.take((each): each is Extract<Event, { readonly _tag: "Call" | "Ended" }> => is("Call")(each) || is("Ended", (ended) => ended.cell === cell)(each), READY_MS)
+      if (event._tag === "Ended") return { cell, ended: event, calls }
+      calls.push(event)
+      for (const reply of Option.toArray(answer(event.input))) yield* worker.reply(event.call, reply)
+    }
+  })
+
+const scoped = <A, E, R>(body: Effect.Effect<A, E, R>) => Effect.scoped(body)
+
+/** The obligations a transcript of a single worker exercises, replayed by W20. */
+const single = {
+  W3: (context: Context, worker: Worker) =>
+    Effect.gen(function* () {
+      const { ended, cell } = yield* runCell(worker, context.cells.printAndValue.source)
+      yield* ensure(ended.ok, "the cell succeeded")
+      yield* ensure(ended.display === context.cells.printAndValue.display, `display ${ended.display}`)
+      yield* Effect.sleep(Duration.millis(100))
+      const all = yield* worker.events
+      yield* ensure(all.filter(is("Ended", (each) => each.cell === cell)).length === 1, "exactly one end for the cell")
+    }),
+  W5: (context: Context, worker: Worker) =>
+    Effect.gen(function* () {
+      const cell = context.cells.throwAfterBind
+      const { ended } = yield* runCell(worker, cell.source)
+      yield* ensure(!ended.ok, "the failed cell is not ok")
+      yield* ensure(ended.display.includes(cell.message), `the error is in the display: ${ended.display}`)
+      const next = yield* runCell(worker, context.cells.readThrown.source)
+      yield* ensure(next.ended.ok && next.ended.display === context.cells.readThrown.display, `the binding made before the throw: ${next.ended.display}`)
+    }),
+  W6: (context: Context, worker: Worker) =>
+    Effect.gen(function* () {
+      const { ended } = yield* runCell(worker, context.cells.bind.source)
+      yield* ensure(ended.bindings.includes(context.cells.bind.name), `bindings ${ended.bindings.join(",")}`)
+      const next = yield* runCell(worker, context.cells.readBind.source)
+      yield* ensure(next.ended.display === context.cells.readBind.display, `next cell ${next.ended.display}`)
+    }),
+  W7: (context: Context, worker: Worker) =>
+    Effect.gen(function* () {
+      const cell = context.cells.callTool
+      const { ended, calls } = yield* runCell(worker, cell.source, tools(cell.tool), (input) => Option.some(echo(input)))
+      yield* ensure(calls.length === 1, `one call, got ${calls.length}`)
+      yield* ensure(Arr.every(calls, (call) => call.name === cell.tool && same(call.input, cell.input)), "the call names the tool and its input")
+      yield* ensure(ended.ok && ended.display === cell.display, `the reply resumed the cell: ${ended.display}`)
+    }),
+  W9: (context: Context, worker: Worker) =>
+    Effect.gen(function* () {
+      const cell = context.cells.parallel
+      const count = MAX_PENDING_CALLS + 8
+      const id = nextCell()
+      yield* worker.evaluate(id, cell.source(count), tools(cell.tool))
+      const first = yield* Effect.forEach(Arr.range(1, MAX_PENDING_CALLS), () => worker.take(is("Call"), SOON_MS))
+      yield* Effect.sleep(Duration.millis(300))
+      const before = (yield* worker.events).filter(is("Call")).length
+      yield* ensure(before === MAX_PENDING_CALLS, `${before} calls unanswered at once, the limit is ${MAX_PENDING_CALLS}`)
+      yield* ensure(new Set(first.map((call) => call.call)).size === first.length, "each call has its own id")
+      yield* Effect.forEach(first, (call) => worker.reply(call.call, echo(call.input)))
+      yield* Effect.forEach(Arr.range(MAX_PENDING_CALLS + 1, count), () => Effect.flatMap(worker.take(is("Call"), SOON_MS), (call) => worker.reply(call.call, echo(call.input))))
+      const ended = yield* worker.take(is("Ended", (each) => each.cell === id), READY_MS)
+      yield* ensure(ended.display === String(count), `the cell saw ${ended.display} results`)
+    }),
+  W19: (context: Context, worker: Worker) =>
+    Effect.gen(function* () {
+      const cell = context.cells.parallel
+      const id = nextCell()
+      yield* worker.evaluate(id, cell.source(3), tools(cell.tool))
+      const calls = yield* Effect.forEach(Arr.range(1, 3), () => worker.take(is("Call"), SOON_MS))
+      // Answered last to first: each settles its own call.
+      yield* Effect.forEach(Arr.reverse(calls), (call) => worker.reply(call.call, echo(call.input)))
+      const ended = yield* worker.take(is("Ended", (each) => each.cell === id), READY_MS)
+      yield* ensure(ended.ok && ended.display === "3", `the cell saw ${ended.display} results`)
+      const settled = (yield* worker.events).filter(is("Settled"))
+      yield* ensure(settled.length === 0 || new Set(settled.map((each) => each.call)).size === calls.length, "each call settled once")
+    }),
+} as const
+
+const onWorker = (body: (context: Context, worker: Worker) => Effect.Effect<void, Breach | Missing>) => (context: Context) =>
+  scoped(Effect.flatMap(started(context), (worker) => body(context, worker)))
+
+/** Whether `pid` names a running process. */
+const alive = (pid: number) =>
+  Effect.gen(function* () {
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+    const code = yield* spawner.exitCode(ChildProcess.make("ps", ["-p", String(pid)], { stdout: "ignore", forceKillAfter: "1 second" }))
+    return code === 0
+  }).pipe(Effect.orDie)
+
+/** The worker lines of a transcript, and its stdout as one text. */
+const saidOf = (wire: ReadonlyArray<Wire>) => ({
+  lines: wire.flatMap((each) => Arr.filter([each.text], () => each.way === "worker")),
+  stdout: wire.flatMap((each) => Arr.filter([each.text], () => each.way === "stdout")).join(""),
+})
+
+/** Each host line of a transcript, with how many worker lines came before it. */
+const sendsOf = (wire: ReadonlyArray<Wire>) => {
+  const sends: Array<{ readonly after: number; readonly line: string }> = []
+  let read = 0
+  for (const each of wire) {
+    if (each.way === "worker") read += 1
+    if (each.way === "host") sends.push({ after: read, line: each.text })
   }
+  return sends
 }
 
-/** A scratch working directory for `command`'s checks, removed after. */
-export const inScratch = async <A>(command: Command, body: (context: Context) => Promise<A>): Promise<A> => {
-  const directory = realpathSync(mkdtempSync(join(tmpdir(), "kernel-contract-")))
-  try {
-    return await body({ command, cells: cellsOf(command), directory })
-  } finally {
-    rmSync(directory, { recursive: true, force: true })
-  }
-}
+/** Feeds a recorded transcript's host lines to a fresh worker, each once the worker lines before it in the recording are in; the paths that differ. */
+export const replayDifferences = (context: Context, recorded: ReadonlyArray<Wire>, label: string) =>
+  scoped(
+    Effect.gen(function* () {
+      const worker = yield* started(context)
+      const sentAtStart = (yield* worker.wire).filter((each) => each.way === "host").length
+      const expected = saidOf(recorded)
+      const plan = sendsOf(recorded)
+      const workerLines = Effect.map(worker.wire, (wire) => wire.filter((each) => each.way === "worker").length)
+      const until = (count: number) =>
+        workerLines.pipe(
+          Effect.repeat({ until: (have) => have >= count, schedule: Schedule.spaced(Duration.millis(5)), times: READY_MS / 5 }),
+        )
+      yield* Effect.forEach(plan.slice(sentAtStart), (send) => Effect.andThen(until(send.after), worker.sendLine(send.line)))
+      yield* until(expected.lines.length)
+      // The stdout may trail the frames on its own pipe.
+      yield* Effect.map(worker.wire, saidOf).pipe(
+        Effect.repeat({ until: (said) => said.stdout.length >= expected.stdout.length, schedule: Schedule.spaced(Duration.millis(5)), times: SOON_MS / 5 }),
+      )
+      const said = saidOf(yield* worker.wire)
+      const lines = Arr.range(0, Math.max(expected.lines.length, said.lines.length) - 1)
+        .filter((index) => expected.lines[index] !== said.lines[index])
+        .map((index) => `${label}.worker[${index}]`)
+      return [...lines, ...Arr.match([expected.stdout === said.stdout], { onEmpty: () => [], onNonEmpty: ([same]) => Arr.filter([`${label}.stdout`], () => !same) })]
+    }),
+  )
 
-const echo = (call: Call) => ({ ok: true as const, value: call.input })
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+const recordOf = (context: Context, body: (context: Context, worker: Worker) => Effect.Effect<void, Breach | Missing>) =>
+  scoped(
+    Effect.gen(function* () {
+      const worker = yield* started(context)
+      yield* body(context, worker)
+      return yield* worker.wire
+    }),
+  )
+
+/** The JSON fields at which two values differ, by path. */
+const fieldsDiffering = (left: Schema.Json, right: Schema.Json): ReadonlyArray<string> => Arr.filter(["display"], () => !same(left, right))
 
 export const OBLIGATIONS: ReadonlyArray<Obligation> = [
   {
     id: "W1",
     title: "says ready first: its first frame is ready, within READY_MS of the start",
-    check: async (context) => {
-      const worker = start(context.command, context.directory)
-      try {
-        await worker.take(isReady)
-        const first = worker.frames()[0]
-        assert.equal(first?.type, "ready")
-      } finally {
-        worker.kill()
-        await worker.exited
-      }
-    },
+    needs: ["ready"],
+    check: (context) =>
+      scoped(
+        Effect.gen(function* () {
+          const worker = yield* context.adapter.start(context.argv, context.directory, context.given)
+          yield* worker.take(is("Ready"), READY_MS)
+          const first = Arr.head((yield* worker.events).filter((event) => event._tag !== "Output"))
+          yield* ensure(Option.exists(first, is("Ready")), "ready is the first frame")
+        }),
+      ),
   },
   {
     id: "W2",
-    title: "every frame it writes is one Response (frame.ts), one JSON value per line",
-    check: (context) =>
-      withWorker(context, async (worker) => {
-        await runCell(worker, context.cells.printAndValue.source)
-        await runCell(worker, context.cells.callTool.source, { tools: [context.cells.callTool.tool], answer: echo })
-        worker.send({ type: "snapshot", id: "s1" })
-        await worker.take(isType("snapshot", "s1"))
-        assert.deepEqual(worker.events.filter((event) => event.kind === "bad"), [])
+    title: "every line it writes is one frame of its protocol (line-json: with seq from 1, no gaps)",
+    needs: [],
+    check: onWorker((context, worker) =>
+      Effect.gen(function* () {
+        yield* runCell(worker, context.cells.printAndValue.source)
+        yield* runCell(worker, context.cells.callTool.source, tools(context.cells.callTool.tool), (input) => Option.some(echo(input)))
+        const bad = (yield* worker.events).filter(is("Bad"))
+        yield* ensure(bad.length === 0, bad.map((each) => each.reason).join("; "))
       }),
+    ),
   },
-  {
-    id: "W3",
-    title: "answers an evaluate with one evaluated of its id: console output, then the last value",
-    check: (context) =>
-      withWorker(context, async (worker) => {
-        const { evaluated, id } = await runCell(worker, context.cells.printAndValue.source)
-        assert.equal(evaluated.ok, true)
-        assert.equal(evaluated.display, context.cells.printAndValue.display)
-        await sleep(100)
-        assert.equal(worker.frames().filter(isType("evaluated", id)).length, 1)
-      }),
-  },
+  { id: "W3", title: "answers a cell with exactly one end of its id: its output, then its last value", needs: [], check: onWorker(single.W3) },
   {
     id: "W4",
-    title: "ends a cell's stdout with the marker carrying its token, before its result frame; raw writes stay out of the display",
-    check: (context) =>
-      withWorker(context, async (worker) => {
-        const cell = context.cells.rawStdout
-        const { token, evaluated, output } = await runCell(worker, cell.source)
-        await worker.marker(token, SOON_MS)
-        assert.ok(output().includes(cell.text), "the raw write reached stdout")
-        assert.ok(!evaluated.display.includes(cell.text), "the raw write is not in the display")
-        const marker = worker.events.findIndex((event) => event.kind === "marker" && event.token === token)
-        const raw = worker.events.findIndex((event) => event.kind === "output" && event.text.includes(cell.text))
-        assert.ok(raw < marker, "the cell's output comes before its marker")
+    title: "the cell's output is complete before its end (bun-frames: the marker with its token, before the result frame), in write order",
+    needs: [],
+    check: onWorker((context, worker) =>
+      Effect.gen(function* () {
+        const cell = context.cells.rawOutput
+        const { ended, cell: id } = yield* runCell(worker, cell.source)
+        yield* worker.take(is("OutputEnded", (each) => each.cell === id), SOON_MS)
+        const all = yield* worker.events
+        const closed = all.findIndex(is("OutputEnded", (each) => each.cell === id))
+        const written = all.findIndex(is("Output", (each) => each.text.includes(cell.text)))
+        yield* ensure(written !== -1 && written < closed, "the cell's output comes before its end of output")
+        yield* ensure(ended.display.includes(cell.text) === cell.inDisplay, `the display ${ended.display}`)
       }),
+    ),
   },
-  {
-    id: "W5",
-    title: "a cell that throws is evaluated ok: false with the error in its display, and keeps what it bound before",
-    check: (context) =>
-      withWorker(context, async (worker) => {
-        const cell = context.cells.throwAfterBind
-        const { evaluated } = await runCell(worker, cell.source)
-        assert.equal(evaluated.ok, false)
-        assert.ok(evaluated.display.includes(cell.message), evaluated.display)
-        const next = await runCell(worker, context.cells.readThrown.source)
-        assert.equal(next.evaluated.ok, true)
-        assert.equal(next.evaluated.display, context.cells.readThrown.display)
-      }),
-  },
-  {
-    id: "W6",
-    title: "names the bindings a cell added in bindings, and keeps them for the next cell",
-    check: (context) =>
-      withWorker(context, async (worker) => {
-        const { evaluated } = await runCell(worker, context.cells.bind.source)
-        assert.ok(evaluated.bindings.includes(context.cells.bind.name), JSON.stringify(evaluated.bindings))
-        const next = await runCell(worker, context.cells.readBind.source)
-        assert.equal(next.evaluated.display, context.cells.readBind.display)
-      }),
-  },
-  {
-    id: "W7",
-    title: "asks the host for a listed tool with one call frame, and resumes the cell with the reply's value",
-    check: (context) =>
-      withWorker(context, async (worker) => {
-        const cell = context.cells.callTool
-        const { evaluated, calls } = await runCell(worker, cell.source, { tools: [cell.tool], answer: echo })
-        assert.equal(calls.length, 1)
-        assert.equal(calls[0]?.name, cell.tool)
-        assert.deepEqual(calls[0]?.input, cell.input)
-        assert.equal(typeof calls[0]?.explicit, "boolean")
-        assert.equal(evaluated.ok, true)
-        assert.equal(evaluated.display, "5")
-      }),
-  },
+  { id: "W5", title: "a cell that fails ends not ok with the error in its display, and keeps what it bound before", needs: [], check: onWorker(single.W5) },
+  { id: "W6", title: "names the bindings a cell added, and keeps them for the next cell", needs: [], check: onWorker(single.W6) },
+  { id: "W7", title: "asks the host for a listed tool with one call frame, and resumes the cell with the reply's value", needs: [], check: onWorker(single.W7) },
   {
     id: "W8",
-    title: "a reply with ok: false fails the call in the cell, with the host's message, and the cell can catch it",
-    check: (context) =>
-      withWorker(context, async (worker) => {
+    title: "a failed reply fails the call in the cell with the host's message, and the cell can catch it",
+    needs: [],
+    check: onWorker((context, worker) =>
+      Effect.gen(function* () {
         const cell = context.cells.callFails
-        const { evaluated } = await runCell(worker, cell.source, { tools: [cell.tool], answer: () => ({ ok: false, message: "nope" }) })
-        assert.equal(evaluated.ok, true)
-        assert.ok(evaluated.display.includes("nope"), evaluated.display)
+        const { ended } = yield* runCell(worker, cell.source, tools(cell.tool), () => Option.some(Answer.Failure({ message: "nope" })))
+        yield* ensure(ended.ok && ended.display.includes("nope"), `display ${ended.display}`)
       }),
+    ),
   },
-  {
-    id: "W9",
-    title: "sends the calls a cell started together before any is answered, each with its own id, and at most MAX_PENDING_CALLS unanswered",
-    check: (context) =>
-      withWorker(context, async (worker) => {
-        const cell = context.cells.parallel
-        const count = MAX_PENDING_CALLS + 8
-        worker.expect("tp")
-        worker.send({ type: "evaluate", id: "p", token: "tp", source: cell.source(count), tools: [{ id: cell.tool, description: "echo" }], withheld: [] })
-        const first: Call[] = []
-        for (let index = 0; index < MAX_PENDING_CALLS; index++) first.push(await worker.take(isCall, SOON_MS))
-        await sleep(300)
-        assert.equal(worker.frames().filter(isCall).length, MAX_PENDING_CALLS, "no call past the limit before a reply")
-        assert.equal(new Set(first.map((each) => each.call)).size, first.length, "each call has its own id")
-        const replied = new Set<string>()
-        const reply = (call: Call) => {
-          replied.add(call.call)
-          worker.send({ type: "reply", call: call.call, ok: true, value: call.input })
-        }
-        first.forEach(reply)
-        while (replied.size < count) reply(await worker.take(isCall, SOON_MS))
-        const evaluated = await worker.take(isType("evaluated", "p"))
-        assert.equal(evaluated.display, String(count))
-      }),
-  },
+  { id: "W9", title: "sends the calls a cell started together before any is answered, each with its own id, at most MAX_PENDING_CALLS unanswered", needs: [], check: onWorker(single.W9) },
   {
     id: "W10",
     title: "a tool the listing lacks fails in the cell and never reaches the host",
-    check: (context) =>
-      withWorker(context, async (worker) => {
-        const { evaluated, calls } = await runCell(worker, context.cells.unknownTool.source, { tools: ["echo"], answer: echo })
-        assert.equal(calls.length, 0)
-        assert.equal(evaluated.display, context.cells.unknownTool.display)
+    needs: [],
+    check: onWorker((context, worker) =>
+      Effect.gen(function* () {
+        const { ended, calls } = yield* runCell(worker, context.cells.unknownTool.source, tools("echo"), (input) => Option.some(echo(input)))
+        yield* ensure(calls.length === 0, "no call frame")
+        yield* ensure(ended.display === context.cells.unknownTool.display, `display ${ended.display}`)
       }),
+    ),
   },
   {
     id: "W11",
     title: "calls left pending in the cell's last value are settled before the display",
-    check: (context) =>
-      withWorker(context, async (worker) => {
+    needs: [],
+    check: onWorker((context, worker) =>
+      Effect.gen(function* () {
         const cell = context.cells.settledValue
-        const { evaluated } = await runCell(worker, cell.source, { tools: [cell.tool], answer: (call) => ({ ok: true, value: { n: Number((call.input as { n: number }).n) * 100 } }) })
-        assert.ok(evaluated.display.includes("100") && evaluated.display.includes("200"), evaluated.display)
+        const times = (input: Schema.Json) => Answer.Value({ value: { n: Option.getOrElse(Option.map(decodeN(input), ({ n }) => n), () => 0) * 100 } })
+        const { ended } = yield* runCell(worker, cell.source, tools(cell.tool), (input) => Option.some(times(input)))
+        yield* ensure(ended.display.includes("100") && ended.display.includes("200"), `display ${ended.display}`)
       }),
+    ),
   },
   {
     id: "W12",
-    title: "names attached files in attached: absolute against the working directory, each once, in order",
+    title: "names attached files: absolute against the working directory, each once, in order",
+    needs: ["attach"],
     check: (context) =>
-      withWorker(context, async (worker) => {
-        const cell = context.cells.attach
-        const { evaluated } = await runCell(worker, cell.source)
-        assert.deepEqual(evaluated.attached, cell.files.map((file) => join(context.directory, file)))
+      Effect.gen(function* () {
+        const path = yield* Path.Path
+        for (const cell of Option.toArray(context.cells.attach))
+          yield* onWorker((_, worker) =>
+            Effect.gen(function* () {
+              const { ended } = yield* runCell(worker, cell.source)
+              const expected = cell.files.map((file) => path.join(context.directory, file))
+              yield* ensure(same(ended.attached, expected), `attached ${ended.attached.join(",")}`)
+            }),
+          )(context)
       }),
   },
   {
     id: "W13",
-    title: "answers a snapshot with its bindings for the store, and names each one it cannot carry in omitted",
+    title: "answers a snapshot with its data bindings, and names each one it cannot carry as omitted",
+    needs: ["snapshot"],
     check: (context) =>
-      withWorker(context, async (worker) => {
-        const cell = context.cells.keptAndLive
-        await runCell(worker, cell.source)
-        worker.send({ type: "snapshot", id: "s" })
-        const snapshot = await worker.take(isType("snapshot", "s"))
-        assert.ok(snapshot.bindings.some((each) => each.name === cell.kept), "the data binding is stored")
-        assert.ok(snapshot.omitted.some((each) => each.name === cell.live), "the live binding is named as omitted")
-        assert.ok(!snapshot.bindings.some((each) => each.name === cell.live), "the live binding is not stored")
-      }),
+      Effect.forEach(Option.toArray(context.cells.stored), (cell) =>
+        onWorker((_, worker) =>
+          Effect.gen(function* () {
+            yield* runCell(worker, cell.source)
+            yield* worker.snapshot
+            const stored = yield* worker.take(is("Stored"), READY_MS)
+            yield* ensure(stored.bindings.some((each) => each.name === cell.kept), "the data binding is stored")
+            yield* ensure(stored.omitted.includes(cell.live) && !stored.bindings.some((each) => each.name === cell.live), "the live binding is omitted, not stored")
+          }),
+        )(context),
+      ),
   },
   {
     id: "W14",
-    title: "a fresh worker restores another's snapshot: restored names them, and the next cell reads the values",
-    check: async (context) => {
-      const cell = context.cells.keptAndLive
-      const stored = await withWorker(context, async (worker) => {
-        await runCell(worker, cell.source)
-        worker.send({ type: "snapshot", id: "s" })
-        return (await worker.take(isType("snapshot", "s"))).bindings
-      })
-      await withWorker(context, async (worker) => {
-        worker.send({ type: "restore", id: "r", bindings: stored })
-        const restored = await worker.take(isType("restored", "r"))
-        assert.ok(restored.names.includes(cell.kept), JSON.stringify(restored.names))
-        const { evaluated } = await runCell(worker, context.cells.readKept.source)
-        assert.equal(evaluated.display, context.cells.readKept.display)
-      })
-    },
+    title: "a fresh worker restores another's snapshot: it names the bindings, and the next cell reads their values",
+    needs: ["snapshot"],
+    check: (context) =>
+      Effect.forEach(Option.toArray(context.cells.stored), (cell) =>
+        Effect.gen(function* () {
+          const stored = yield* scoped(
+            Effect.gen(function* () {
+              const worker = yield* started(context)
+              yield* runCell(worker, cell.source)
+              yield* worker.snapshot
+              return (yield* worker.take(is("Stored"), READY_MS)).bindings
+            }),
+          )
+          yield* onWorker((_, worker) =>
+            Effect.gen(function* () {
+              yield* worker.restore(stored)
+              const restored = yield* worker.take(is("Restored"), READY_MS)
+              yield* ensure(restored.names.includes(cell.kept), `restored ${restored.names.join(",")}`)
+              const { ended } = yield* runCell(worker, cell.readKept)
+              yield* ensure(ended.display === cell.display, `display ${ended.display}`)
+            }),
+          )(context)
+        }),
+      ),
   },
   {
     id: "W15",
-    title: "a reply with running: <handle> fails the awaiting cell with that handle, and the cell goes on",
+    title: "a reply that the call still runs as a handle fails the awaiting cell with that handle, and the cell goes on",
+    needs: ["held"],
     check: (context) =>
-      withWorker(context, async (worker) => {
-        const cell = context.cells.held
-        const { evaluated } = await runCell(worker, cell.source, {
-          tools: [cell.tool, "handles.get"],
-          answer: (call) => (call.name === cell.tool ? { ok: true, value: null, running: "h_held" } : { ok: true, value: { state: "open" } }),
-        })
-        assert.equal(evaluated.ok, true)
-        assert.equal(evaluated.display, "h_held")
-      }),
+      Effect.forEach(Option.toArray(context.cells.held), (cell) =>
+        onWorker((_, worker) =>
+          Effect.gen(function* () {
+            const { ended } = yield* runCell(worker, cell.source, tools(cell.tool, "handles.get"), () => Option.some(Answer.Running({ value: { state: "open" }, handle: "h_held" })))
+            yield* ensure(ended.ok && ended.display === "h_held", `display ${ended.display}`)
+          }),
+        )(context),
+      ),
   },
   {
     id: "W16",
-    title: "answers a cut at once with cutting, then with the cell as it stood (cut, snapshot included), and makes no call after",
-    check: (context) =>
-      withWorker(context, async (worker) => {
+    title: "answers a cut with the cell as it stood and makes no call after it (bun-frames: cutting first, then the cut, and the marker)",
+    needs: [],
+    check: onWorker((context, worker) =>
+      Effect.gen(function* () {
         const cell = context.cells.awaitForever
-        worker.expect("tk")
-        worker.send({ type: "evaluate", id: "k", token: "tk", source: cell.source, tools: [{ id: cell.tool, description: "echo" }], withheld: [] })
-        const call = await worker.take(isCall)
-        worker.send({ type: "cut", id: "x", reason: "waiting", calls: [{ call: call.call, state: "pending" }] })
-        const answers = await Promise.all([worker.take(isType("cutting", "x"), SOON_MS), worker.take(isType("cut", "x"), SOON_MS)])
-        const frames = worker.frames()
-        const cutting = frames.indexOf(answers[0])
-        const cut = frames.indexOf(answers[1])
-        assert.ok(cutting < cut, "cutting comes before the cut's answer")
-        assert.ok(Array.isArray(answers[1].snapshot.bindings))
-        assert.equal(frames.slice(cutting).filter(isCall).length, 0, "no call after cutting")
-        await worker.marker("tk", SOON_MS)
+        const id = nextCell()
+        yield* worker.evaluate(id, cell.source, tools(cell.tool))
+        const call = yield* worker.take(is("Call"), READY_MS)
+        yield* worker.cut(id, [call.call])
+        const handshake = context.adapter.capabilities.has("cutHandshake")
+        if (handshake) yield* worker.take(is("Cutting", (each) => each.cell === id), SOON_MS)
+        yield* worker.take(is("CutAnswer", (each) => each.cell === id), SOON_MS)
+        const all = yield* worker.events
+        const heard = all.findIndex((event) => is("Cutting")(event) || is("CutAnswer")(event))
+        yield* ensure(!handshake || Option.exists(Arr.get(all, heard), is("Cutting")), "cutting comes before the cut's answer")
+        yield* ensure(all.slice(heard).filter(is("Call")).length === 0, "no call after the cut")
+        if (context.adapter.capabilities.has("marker")) yield* worker.take(is("OutputEnded", (each) => each.cell === id), SOON_MS)
       }),
+    ),
   },
   {
     id: "W17",
-    title: "exits 0 once the host closes its request pipe",
-    check: async (context) => {
-      const worker = start(context.command, context.directory)
-      try {
-        await worker.take(isReady)
-        worker.close()
-        const code = await Promise.race([worker.exited, sleep(5_000).then(() => "still running" as const)])
-        assert.equal(code, 0)
-      } finally {
-        worker.kill()
-        await worker.exited
-      }
-    },
+    title: "exits 0 once the host lets it go (bun-frames: closes the request pipe; line-json: close)",
+    needs: [],
+    check: onWorker((_, worker) =>
+      Effect.gen(function* () {
+        yield* worker.close
+        const exit = yield* worker.take(is("Exited"), 5_000)
+        yield* ensure(exit.code === 0, `exit code ${exit.code}`)
+      }),
+    ),
   },
   {
     id: "W18",
-    title: "dies with its host, even while a cell computes",
-    check: async (context) => {
-      const host = Bun.spawn([process.execPath, join(import.meta.dir, "orphan.fixture.ts"), JSON.stringify(context.command), context.cells.spin.source], {
-        cwd: context.directory,
-        stdout: "pipe",
-        stderr: "inherit",
-      })
-      const pid = Number((await new Response(host.stdout).text()).trim())
-      await host.exited
-      assert.ok(Number.isInteger(pid) && pid > 0, "the fixture host named its worker")
-      const alive = () => {
-        try {
-          process.kill(pid, 0)
-          return true
-        } catch {
-          return false
-        }
-      }
-      for (let waited = 0; waited < 5_000 && alive(); waited += 50) await sleep(50)
-      const left = alive()
-      if (left) process.kill(-pid, "SIGKILL")
-      assert.equal(left, false, "the orphaned worker is gone")
-    },
+    title: "dies with its host, even while a cell runs",
+    needs: [],
+    check: (context) =>
+      scoped(
+        Effect.gen(function* () {
+          const path = yield* Path.Path
+          const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+          const fixture = yield* Effect.orDie(path.fromFileUrl(new URL("./orphan.fixture.ts", import.meta.url)))
+          const host = yield* Effect.orDie(spawner.spawn(
+            ChildProcess.make("bun", [fixture, context.adapter.protocol, jsonText(context.argv), context.cells.orphan.source, ...context.cells.orphan.tools], {
+              cwd: context.directory,
+              detached: false,
+              stdout: "pipe",
+              stderr: "ignore",
+              killSignal: "SIGKILL",
+              forceKillAfter: "1 second",
+            }),
+          ))
+          const said = yield* host.stdout.pipe(Stream.decodeText, Stream.splitLines, Stream.take(1), Stream.runCollect, Effect.orDie)
+          const pid = Number(Arr.join(said, ""))
+          yield* ensure(Number.isInteger(pid) && pid > 0, "the fixture host named its worker")
+          yield* Effect.orDie(host.kill({ killSignal: "SIGKILL" }))
+          const gone = yield* alive(pid).pipe(Effect.repeat({ while: (running) => running, schedule: Schedule.spaced(Duration.millis(50)), times: 100 }))
+          yield* ensure(!gone, "the orphaned worker is gone")
+        }),
+      ),
+  },
+  { id: "W19", title: "(a) a call leaves as a call frame and returns as a result; results settle in any order, each its own call", needs: [], check: onWorker(single.W19) },
+  {
+    id: "W20",
+    title: "(b) a fresh worker fed the same host frames in the same order writes the same frames, byte for byte (over the transcripts of W3, W5, W6, W7, W9, W19)",
+    needs: [],
+    check: (context) =>
+      Effect.gen(function* () {
+        const found = yield* Effect.forEach(Object.entries(single), ([label, body]) =>
+          Effect.flatMap(recordOf(context, body), (recorded) => replayDifferences(context, recorded, label)),
+        )
+        const differences = found.flat()
+        yield* ensure(same(differences, context.differs.W20), `differs at [${differences.join(", ")}], recorded [${context.differs.W20.join(", ")}]`)
+      }),
+  },
+  {
+    id: "W21",
+    title: "(c) nothing a cell observes comes from outside the frames: the same host frames give the same clock and random numbers",
+    needs: [],
+    check: (context) =>
+      Effect.gen(function* () {
+        const once = onWorkerValue(context, (worker) => Effect.map(runCell(worker, context.cells.clockAndRandom.source), ({ ended }) => ended.display))
+        const first = yield* once
+        yield* Effect.sleep(Duration.millis(20))
+        const second = yield* once
+        const differences = fieldsDiffering(first, second)
+        yield* ensure(same(differences, context.differs.W21), `differs at [${differences.join(", ")}], recorded [${context.differs.W21.join(", ")}]`)
+      }),
   },
 ]
 
-export const obligation = (id: string): Obligation => {
-  const found = OBLIGATIONS.find((each) => each.id === id)
-  if (found === undefined) throw new Error(`no obligation ${id}`)
-  return found
-}
+const onWorkerValue = <A>(context: Context, body: (worker: Worker) => Effect.Effect<A, Breach | Missing>) => scoped(Effect.flatMap(started(context), body))

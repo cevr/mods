@@ -1,0 +1,189 @@
+// A worker that speaks the line-JSON protocol (line-json.ts), small enough to
+// read whole: the suite's stand-in for the Luau worker until that worker can be
+// dropped in by command. A cell is a JSON array of steps (the "fake" column of
+// engines.ts), run in order; its tool calls are real call frames, settled by
+// the host's results in any order, at most 32 unanswered. The clock and the
+// random numbers come from `open` alone, so a replay of the host's frames gives
+// the same frames back. It reacts to each host line fully before it reads the
+// next, exits 0 on `close` or when its stdin ends.
+import { BunRuntime, BunServices } from "@effect/platform-bun"
+import { Cause, Deferred, Effect, Exit, Fiber, Option, Queue, Ref, Schema, Semaphore, Stdio, Stream } from "effect"
+import { decodeHost, encodeWorker, type HostFrame, type WorkerFrame } from "./line-json.ts"
+
+const Json = Schema.Json
+const Step = Schema.Union([
+  Schema.Struct({ print: Schema.String }),
+  Schema.Struct({ let: Schema.String, value: Json }),
+  Schema.Struct({ let: Schema.String, plus: Schema.Tuple([Schema.String, Schema.Number]) }),
+  Schema.Struct({ show: Json }),
+  Schema.Struct({ showVar: Schema.String }),
+  Schema.Struct({ showField: Schema.Tuple([Schema.String, Schema.String]) }),
+  Schema.Struct({ showVars: Schema.Array(Schema.String) }),
+  Schema.Struct({ throw: Schema.String }),
+  Schema.Struct({ call: Schema.String, input: Json, as: Schema.String, onError: Schema.optionalKey(Schema.Literals(["message", "flag"])) }),
+  Schema.Struct({ fanout: Schema.String, count: Schema.Number, as: Schema.String }),
+  Schema.Struct({ gather: Schema.String, inputs: Schema.Array(Json) }),
+  Schema.Struct({ now: Schema.String }),
+  Schema.Struct({ random: Schema.String }),
+])
+type Step = typeof Step.Type
+const decodeCell = Schema.decodeUnknownExit(Schema.fromJsonString(Schema.Array(Step)))
+
+/** Unanswered calls at most, as today's MAX_PENDING_CALLS. */
+const MAX_OPEN = 32
+
+class CellFailed extends Schema.TaggedError<CellFailed>()("CellFailed", { message: Schema.String }) {}
+
+const main = Effect.gen(function* () {
+  const stdio = yield* Stdio.Stdio
+  const out = yield* Queue.unbounded<string, Cause.Done>()
+  const writer = yield* Stream.fromQueue(out).pipe(Stream.run(stdio.stdout()), Effect.forkScoped)
+  const seq = yield* Ref.make(0)
+  const env = yield* Ref.make(new Map<string, Schema.Json>())
+  const given = yield* Ref.make({ clock: 0, seed: 1 })
+  const results = yield* Ref.make(new Map<string, Deferred.Deferred<Schema.Json, CellFailed>>())
+  const calls = yield* Ref.make(0)
+  const permits = yield* Semaphore.make(MAX_OPEN)
+  const running = yield* Ref.make(Option.none<{ readonly cell: string; readonly fiber: Fiber.Fiber<void> }>())
+
+  const emit = (frame: WorkerFrame) => Queue.offer(out, `${encodeWorker(frame)}\n`)
+  const next = Ref.updateAndGet(seq, (at) => at + 1)
+
+  /** A number from the host's seed, the same for the same frames. */
+  const random = Ref.modify(given, (now) => {
+    const state = (now.seed * 1_103_515_245 + 12_345) % 2_147_483_648
+    return [state / 2_147_483_648, { ...now, seed: state }] as const
+  })
+
+  const runCell = (cell: string, steps: ReadonlyArray<Step>, listed: ReadonlySet<string>) =>
+    Effect.gen(function* () {
+      const bound: Array<string> = []
+      const output = (text: string) => Effect.flatMap(next, (at) => emit({ type: "output", seq: at, cell, text }))
+      const bind = (name: string, value: Schema.Json) =>
+        Effect.gen(function* () {
+          yield* Ref.update(env, (all) => new Map(all).set(name, value))
+          if (!bound.includes(name)) bound.push(name)
+        })
+      const read = (name: string) => Effect.map(Ref.get(env), (all) => Option.getOrElse(Option.fromNullishOr(all.get(name)), (): Schema.Json => ""))
+      const call = (name: string, args: Schema.Json) =>
+        Effect.gen(function* () {
+          if (!listed.has(name)) return yield* new CellFailed({ message: `tools.${name} is not a tool here` })
+          const id = String(yield* Ref.updateAndGet(calls, (count) => count + 1))
+          const done = yield* Deferred.make<Schema.Json, CellFailed>()
+          yield* Ref.update(results, (all) => new Map(all).set(id, done))
+          yield* emit({ type: "call", seq: yield* next, cell, call: id, name, args, mode: "await" })
+          const open = [...(yield* Ref.get(results)).keys()]
+          yield* emit({ type: "yielded", seq: yield* next, cell, open })
+          const value = yield* Deferred.await(done)
+          yield* emit({ type: "settled", seq: yield* next, cell, call: id })
+          return value
+        }).pipe(permits.withPermits(1))
+      const step = (each: Step): Effect.Effect<Option.Option<Schema.Json>, CellFailed> =>
+        Effect.gen(function* () {
+          if ("print" in each) yield* output(`${each.print}\n`)
+          else if ("value" in each) yield* bind(each.let, each.value)
+          else if ("plus" in each) yield* bind(each.let, Number(yield* read(each.plus[0])) + each.plus[1])
+          else if ("show" in each) return Option.some(each.show)
+          else if ("showVar" in each) return Option.some(yield* read(each.showVar))
+          else if ("showVars" in each) return Option.some<Schema.Json>(yield* Effect.forEach(each.showVars, read))
+          else if ("showField" in each) {
+            const record = yield* read(each.showField[0])
+            if (Schema.is(Schema.Record(Schema.String, Json))(record)) return Option.fromNullishOr(record[each.showField[1]])
+          } else if ("throw" in each) return yield* new CellFailed({ message: each.throw })
+          else if ("call" in each) {
+            const target = each
+            yield* call(target.call, target.input).pipe(
+              Effect.flatMap((value) => bind(target.as, value)),
+              Effect.catchTag("CellFailed", (failed) => {
+                if (target.onError === "message") return bind(target.as, failed.message)
+                if (target.onError === "flag") return bind(target.as, true)
+                return Effect.fail(failed)
+              }),
+            )
+          } else if ("fanout" in each) {
+            const values = yield* Effect.forEach(Array.from({ length: each.count }, (_, i) => i), (i) => call(each.fanout, { i }), { concurrency: each.count })
+            yield* bind(each.as, values.length)
+          } else if ("gather" in each) return Option.some<Schema.Json>(yield* Effect.forEach(each.inputs, (input) => call(each.gather, input), { concurrency: each.inputs.length }))
+          else if ("now" in each) yield* bind(each.now, (yield* Ref.get(given)).clock)
+          else yield* bind(each.random, yield* random)
+          return Option.none()
+        })
+      yield* emit({ type: "started", seq: yield* next, cell })
+      const outcome = yield* Effect.exit(
+        Effect.reduce(steps, () => Option.none<Schema.Json>(), (last, each) => Effect.map(step(each), (shown) => Option.match(shown, { onNone: () => last, onSome: Option.some }))),
+      )
+      const lost: Array<string> = []
+      if (Exit.isSuccess(outcome))
+        yield* emit({ type: "ended", seq: yield* next, cell, status: "ok", value: Option.getOrElse(outcome.value, (): Schema.Json => ""), bindings: bound, lost })
+      else {
+        const message = Option.match(Exit.findErrorOption(outcome), { onNone: () => "interrupted", onSome: (failed) => failed.message })
+        yield* emit({ type: "ended", seq: yield* next, cell, status: "error", value: message, bindings: bound, lost })
+      }
+      yield* Ref.set(running, Option.none())
+    })
+
+  const onFrame = (frame: HostFrame): Effect.Effect<boolean> =>
+    Effect.gen(function* () {
+      switch (frame.type) {
+        case "open":
+          yield* Ref.set(given, { clock: frame.clock, seed: frame.seed })
+          return true
+        case "eval": {
+          const steps = decodeCell(frame.code)
+          if (steps._tag === "Failure") {
+            yield* emit({ type: "ended", seq: yield* next, cell: frame.cell, status: "error", value: "not a cell", bindings: [], lost: [] })
+            return true
+          }
+          const fiber = yield* Effect.forkDetach(runCell(frame.cell, steps.value, new Set(frame.tools.map((tool) => tool.id))))
+          yield* Ref.set(running, Option.some({ cell: frame.cell, fiber }))
+          return true
+        }
+        case "result": {
+          const waiting = Option.fromNullishOr((yield* Ref.get(results)).get(frame.call))
+          yield* Ref.update(results, (all) => {
+            const left = new Map(all)
+            left.delete(frame.call)
+            return left
+          })
+          for (const done of Option.toArray(waiting)) {
+            if (frame.ok) yield* Deferred.succeed(done, frame.value)
+            else yield* Deferred.fail(done, new CellFailed({ message: frame.error }))
+          }
+          return true
+        }
+        case "cut": {
+          const cell = yield* Ref.get(running)
+          for (const each of Option.toArray(cell)) yield* Fiber.interrupt(each.fiber)
+          const open = [...(yield* Ref.get(results)).keys()]
+          yield* emit({ type: "cut", seq: yield* next, cell: frame.cell, open, maps: [] })
+          return true
+        }
+        case "close":
+          return false
+      }
+    })
+
+  yield* stdio.stdin.pipe(
+    Stream.decodeText(),
+    Stream.splitLines,
+    Stream.mapEffect((line) =>
+      Effect.gen(function* () {
+        const frame = decodeHost(line)
+        if (frame._tag === "Failure") {
+          yield* emit({ type: "error", seq: yield* next, cell: "", kind: "frame", message: "not a host frame" })
+          return true
+        }
+        const more = yield* onFrame(frame.value)
+        // What the line set going runs before the next line is read, so the frames out follow the frames in alone.
+        yield* Effect.repeat(Effect.yieldNow, { times: 64 })
+        return more
+      }),
+    ),
+    Stream.takeWhile((more) => more),
+    Stream.runDrain,
+  )
+  yield* Queue.end(out)
+  yield* Fiber.join(writer)
+})
+
+BunRuntime.runMain(Effect.scoped(main).pipe(Effect.provide(BunServices.layer)))
