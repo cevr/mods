@@ -160,7 +160,8 @@ describe("agy workers", () => {
     run([done("Wrote it.", 1200, 300), done("Again.", 10, 20)], (workers, seen, gate) =>
       Effect.gen(function* () {
         yield* Deferred.succeed(gate, true)
-        const at = (sessionID: string) => (prompt: string) => workers.turn({ model: Option.none(), sessionID, prompt, text: () => Effect.void, hold: () => Effect.void })
+        const written = yield* Ref.make<ReadonlyArray<string>>([])
+        const at = (sessionID: string) => (prompt: string) => workers.turn({ model: Option.none(), sessionID, prompt, text: (delta) => Ref.update(written, (all) => [...all, delta]), hold: () => Effect.void })
         const turn = at("ses_kid")
         expect(yield* turn("write it")).toMatchObject({ tokens: { input: 1200, output: 300 } })
         expect(yield* turn(SHELL_RESULT)).toMatchObject({ tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, thought: 0 } })
@@ -173,6 +174,8 @@ describe("agy workers", () => {
         expect(yield* Ref.get(seen.prompts)).toEqual(["write it"])
         expect(yield* turn("once more")).toMatchObject({ tokens: { input: 10, output: 20 } })
         expect(yield* Ref.get(seen.prompts)).toEqual(["write it", "once more"])
+        // Each notice turn answered with the result its worker gave, so the step's report carries it.
+        expect(yield* Ref.get(written)).toEqual(["Wrote it.", "Wrote it.", "Wrote it.", "Again."])
       }),
     ),
     hangGuard("in-memory"),

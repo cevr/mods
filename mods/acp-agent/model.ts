@@ -79,6 +79,9 @@ interface Worker {
   readonly login: Option.Option<string>
   /** Its child session's folder, where agy runs. */
   readonly directory: string
+  /** How its last turn ended, in its own words: what a later turn of only the harness's notices answers with, so the
+   * session's report keeps the result the worker gave. */
+  readonly result: string
 }
 
 /** A child's agy conversation, kept from one turn to the next, with the scope that holds its process group. */
@@ -643,7 +646,7 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
 
       const finish = Effect.fn("AcpWorkers.finish")(function* (sessionID: string, state: "completed" | "error" | "cancelled", text: string) {
         yield* Effect.logInfo(`acp-agent: worker ${sessionID} ended ${state}`)
-        yield* update(sessionID, { state, note: Option.getOrElse(Arr.head(text.split("\n")), () => "") })
+        yield* update(sessionID, { state, note: Option.getOrElse(Arr.head(text.split("\n")), () => ""), result: text })
         yield* wake
       })
 
@@ -665,6 +668,9 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
           onSome: (messages) => taskIn(messages),
         })
         if (!carriesTask) {
+          // The result the worker gave is written again, so the step's report carries it rather than an empty reply.
+          const kept = Option.map(Option.fromUndefinedOr((yield* Ref.get(workers)).get(input.sessionID)), (worker) => worker.result)
+          yield* Effect.forEach(Option.toArray(Option.filter(kept, (text) => text !== "")), (text) => input.text(text), { discard: true })
           yield* wake
           return NOTHING_SPENT
         }
@@ -672,7 +678,7 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
         if (Option.isNone(known)) {
           const where = yield* sessions.info(input.sessionID).pipe(Effect.mapError((failed) => ({ message: failed.message })))
           yield* Ref.update(workers, (map) =>
-            new Map(map).set(input.sessionID, { directory: where.directory, state: "latched", model: "agy", note: "starting agy", conversation: Option.none(), login: Option.none() }),
+            new Map(map).set(input.sessionID, { directory: where.directory, state: "latched", model: "agy", note: "starting agy", conversation: Option.none(), login: Option.none(), result: "" }),
           )
         }
         yield* checkModel(input.model).pipe(Effect.mapError((refused) => ({ message: refused.message })))
@@ -778,6 +784,7 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
                   note,
                   conversation: Option.none(),
                   login,
+                  result: "",
                 }),
                 onSome: (worker): Worker => ({ ...worker, state: "latched", login, note }),
               })),
