@@ -48,6 +48,8 @@ export interface Seen {
   readonly widths: Ref.Ref<Option.Option<PoolWidth>>
   /** Each hold's end marked on a session (decider/child-hold.ts), in order: the session and when. */
   readonly holdEnds: Ref.Ref<ReadonlyArray<readonly [string, number]>>
+  /** Each session's own messages as the host would show them, for a turn that must tell a task from a notice (none: the prompt decides). */
+  readonly messages: Ref.Ref<ReadonlyMap<string, ReadonlyArray<{ readonly type: string; readonly text?: string }>>>
 }
 
 export const makeSeen = Effect.gen(function* () {
@@ -70,6 +72,7 @@ export const makeSeen = Effect.gen(function* () {
     notes: yield* Ref.make<ReadonlyMap<string, string>>(new Map()),
     usageTakes: yield* Ref.make<ReadonlyMap<string, Duration.Duration>>(new Map()),
     widths: yield* Ref.make(Option.none<PoolWidth>()),
+    messages: yield* Ref.make<ReadonlyMap<string, ReadonlyArray<{ readonly type: string; readonly text?: string }>>>(new Map()),
     holdEnds: yield* Ref.make<ReadonlyArray<readonly [string, number]>>([]),
   }
   return seen
@@ -146,7 +149,8 @@ export const around = (seen: Seen) => {
           Option.match(note, { onNone: () => next.delete(sessionID), onSome: (line) => next.set(sessionID, line) })
           return [all.get(sessionID) !== next.get(sessionID), next]
         }),
-      holdEnded: (sessionID, at) => Ref.update(seen.holdEnds, (all) => [...all, [sessionID, at] as const]),
+      messages: (sessionID) => Effect.map(Ref.get(seen.messages), (all) => Option.fromUndefinedOr(all.get(sessionID))),
+    holdEnded: (sessionID, at) => Ref.update(seen.holdEnds, (all) => [...all, [sessionID, at] as const]),
     }),
   )
   const pool = Layer.succeed(

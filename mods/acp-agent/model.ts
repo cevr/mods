@@ -21,7 +21,7 @@ import { Array as Arr, Clock, Context, DateTime, Deferred, Duration, Effect, Exi
 import { KNOWLTON, type Place } from "@dotfiles/decider/sabbath"
 import { admit, Admission, holdUntil, type PoolWidth, QUOTA_RECHECK_MS, type Quote, quoteOf, type Seat } from "./admission.ts"
 import { type Account, accountsOf, type Login, pacedGroup, READ_EVERY_MS, reportLines, type Window } from "./logins.ts"
-import { AgentExited, AgentFailed, AgyCli, type SharedReading, UsageShare, type NeedsSignIn, Agents, Cells, type Conversation, LoginHomes, type ModelsRead, PoolLaw, PoolQuota, Sessions, SessionFailed, type TurnEnd, UsageLog, UsageRead } from "./service.ts"
+import { AgentExited, AgentFailed, AgyCli, type SharedReading, UsageShare, type NeedsSignIn, Agents, Cells, type Conversation, LoginHomes, type ModelsRead, PoolLaw, PoolQuota, Sessions, SessionFailed, type SessionMessage, type TurnEnd, UsageLog, UsageRead } from "./service.ts"
 import * as Transcript from "./transcript.ts"
 import type { Said } from "./acp.ts"
 
@@ -49,6 +49,27 @@ export const RESTART_BACKOFF: ReadonlyArray<number> = [5_000, 30_000, 120_000]
 /** The prompt that follows a restart of agy mid-turn. */
 export const CUT_OFF = "Your previous attempt at this turn was cut off (agy stopped and was started again); the lane may hold partial work from it. Look at what is there and carry on."
 
+/**
+ * The harness's own reports to a session, which are not a task: a background result (a shell's, an image's, a
+ * subagent's: `<background-result …>…</background-result>`) and the wakes' settled-handles letter. Each arrives as a
+ * synthetic message that resumes the session, so it starts (or continues) a turn of whoever runs it.
+ */
+const BACKGROUND_RESULT = /<background-result\b[^>]*>[\s\S]*?<\/background-result>/g
+const HANDLES_LETTER = /^\d+ handles? settled\. Read each with `await tools\.handles\.get\(id\)`\.(?:\n(?:- |… and )[^\n]*)*/gm
+
+/** Whether a turn's prompt carries no task, only the harness's notices of work already done. */
+export const noticesOnly = (prompt: string): boolean =>
+  prompt.replace(BACKGROUND_RESULT, "").replace(HANDLES_LETTER, "").trim() === ""
+
+/**
+ * Whether a session's messages since its last reply carry a task: a user's words that are not the harness's own
+ * notices. A period of only those notices (a shell's or a handle's end) is no task.
+ */
+export const taskIn = (messages: ReadonlyArray<SessionMessage>): boolean => {
+  const after = messages.slice(messages.findLastIndex((message) => message.type === "assistant") + 1)
+  return after.some((message) => message.type === "user" && !noticesOnly(Option.getOrElse(Option.fromUndefinedOr(message.text), () => "")))
+}
+
 interface Worker {
   readonly state: State
   readonly model: string
@@ -58,6 +79,9 @@ interface Worker {
   readonly login: Option.Option<string>
   /** Its child session's folder, where agy runs. */
   readonly directory: string
+  /** How its last turn ended, in its own words: what a later turn of only the harness's notices answers with, so the
+   * session's report keeps the result the worker gave. */
+  readonly result: string
 }
 
 /** A child's agy conversation, kept from one turn to the next, with the scope that holds its process group. */
@@ -622,7 +646,7 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
 
       const finish = Effect.fn("AcpWorkers.finish")(function* (sessionID: string, state: "completed" | "error" | "cancelled", text: string) {
         yield* Effect.logInfo(`acp-agent: worker ${sessionID} ended ${state}`)
-        yield* update(sessionID, { state, note: Option.getOrElse(Arr.head(text.split("\n")), () => "") })
+        yield* update(sessionID, { state, note: Option.getOrElse(Arr.head(text.split("\n")), () => ""), result: text })
         yield* wake
       })
 
@@ -630,11 +654,31 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
        * One turn of the external agent "agy" (the host's subagent tool runs it): its holds the host's routing holds, its reply the child's. The conversation is kept for the child's next turn.
        */
       const turn = Effect.fn("AcpWorkers.turn")(function* (input: TurnInput) {
+        // The harness reports its own background work to the session as synthetic messages, each of which resumes a turn:
+        // a shell's, an image's or a subagent's `<background-result>`, and the wakes' settled-handles letter. None is a
+        // task ("they are not the user speaking"), so a turn of them ends at once, writing nothing: agy is not started
+        // for the reports, and the step's report keeps the worker's own answer. Run agy on one and its step started,
+        // wrote nothing and never ended, so a child that had already finished its work read "running" for ever and its
+        // parent never heard the result it had been given. The turn's own prompt cannot tell: for a period that carried
+        // only those notices the host hands an external agent the latest task again (runner/llm.ts `turnInput`: the
+        // users after the last reply, else the latest one), so agy was started on the task it had already finished.
+        const read = yield* sessions.messages(input.sessionID)
+        const carriesTask = Option.match(read, {
+          onNone: () => !noticesOnly(input.prompt),
+          onSome: (messages) => taskIn(messages),
+        })
+        if (!carriesTask) {
+          // The result the worker gave is written again, so the step's report carries it rather than an empty reply.
+          const kept = Option.map(Option.fromUndefinedOr((yield* Ref.get(workers)).get(input.sessionID)), (worker) => worker.result)
+          yield* Effect.forEach(Option.toArray(Option.filter(kept, (text) => text !== "")), (text) => input.text(text), { discard: true })
+          yield* wake
+          return NOTHING_SPENT
+        }
         const known = Option.fromUndefinedOr((yield* Ref.get(workers)).get(input.sessionID))
         if (Option.isNone(known)) {
           const where = yield* sessions.info(input.sessionID).pipe(Effect.mapError((failed) => ({ message: failed.message })))
           yield* Ref.update(workers, (map) =>
-            new Map(map).set(input.sessionID, { directory: where.directory, state: "latched", model: "agy", note: "starting agy", conversation: Option.none(), login: Option.none() }),
+            new Map(map).set(input.sessionID, { directory: where.directory, state: "latched", model: "agy", note: "starting agy", conversation: Option.none(), login: Option.none(), result: "" }),
           )
         }
         yield* checkModel(input.model).pipe(Effect.mapError((refused) => ({ message: refused.message })))
@@ -740,6 +784,7 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
                   note,
                   conversation: Option.none(),
                   login,
+                  result: "",
                 }),
                 onSome: (worker): Worker => ({ ...worker, state: "latched", login, note }),
               })),

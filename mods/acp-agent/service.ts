@@ -162,6 +162,10 @@ export class Cells extends Context.Service<
   }
 >()("@dotfiles/opencode-acp-agent/Cells") {}
 
+/** One message of a child session, as far as a turn decides on it: its kind (a user's task, a synthetic notice, a reply) and the words it carries. */
+export const SessionMessage = Schema.Struct({ type: Schema.String, text: Schema.optionalKey(Schema.String) })
+export type SessionMessage = typeof SessionMessage.Type
+
 /** The host's sessions: each worker's child session, as the host's subagent tool made it. */
 export class Sessions extends Context.Service<
   Sessions,
@@ -183,6 +187,12 @@ export class Sessions extends Context.Service<
      * next one, and an external agent's turn has none, so the child's observation reads the hold as over on this mark.
      */
     readonly holdEnded: (sessionID: string, at: number) => Effect.Effect<void>
+    /**
+     * The session's messages as the host holds them (its context), each its kind and the words it carries: a turn reads
+     * whether the period since its last reply carries a task or only the harness's own reports of background work. None
+     * when the host does not answer, and then the turn's prompt decides.
+     */
+    readonly messages: (sessionID: string) => Effect.Effect<Option.Option<ReadonlyArray<SessionMessage>>>
   }
 >()("@dotfiles/opencode-acp-agent/Sessions") {}
 
