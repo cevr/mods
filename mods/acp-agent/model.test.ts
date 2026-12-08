@@ -257,16 +257,17 @@ describe("agy workers", () => {
     all.push([taskAt(0), replyAt(0), taskAt(1), RESTART, NOTICE])
     return all
   }
-  /** The law's own reading of a history, told without the plugin: the latest task, and the reply that follows it. */
-  const oracle = (history: ReadonlyArray<{ type: string; text?: string }>) => {
-    const words = history.map((message) => message.text ?? "")
+  /**
+   * The law's own reading of a history, told without the plugin: the task to run on agy (the latest one, when no reply
+   * follows it), else the reply to write (the one that follows the latest task; none without a task).
+   */
+  const oracle = (history: ReadonlyArray<{ type: string; text?: string }>): { run: Option.Option<string>; reply: Option.Option<string> } => {
     const at = history.findLastIndex((message) => message.type === "user" && !Model.noticesOnly(message.text ?? ""))
-    if (at < 0) return Model.Decision.cases.Answer.make({ text: Option.none<string>() })
+    if (at < 0) return { run: Option.none(), reply: Option.none() }
     const after = history.slice(at + 1).filter((message) => message.type === "assistant" && (message.text ?? "").trim() !== "")
-    const last = after[after.length - 1]
-    return Option.match(Option.fromUndefinedOr(last), {
-      onSome: (message) => Model.Decision.cases.Answer.make({ text: Option.some(message.text ?? "") }),
-      onNone: () => Model.Decision.cases.Run.make({ task: words[at] ?? "" }),
+    return Option.match(Option.fromUndefinedOr(after[after.length - 1]), {
+      onSome: (message) => ({ run: Option.none(), reply: Option.some(message.text ?? "") }),
+      onNone: () => ({ run: Option.some(history[at]?.text ?? ""), reply: Option.none() }),
     })
   }
   /** The host's prompt for a turn of that history (runner/llm.ts turnInput): the users after the last reply, else the latest user's words. */
@@ -278,7 +279,11 @@ describe("agy workers", () => {
   }
 
   test("the law: over generated histories, the decision runs the latest task on agy exactly when no reply follows it, else answers with the reply that follows it, never an older one", () => {
-    for (const history of histories()) expect(Model.decideIn(history)).toEqual(oracle(history))
+    const read = Model.Decision.match({
+      Run: (decision) => ({ run: Option.some(decision.task), reply: Option.none<string>() }),
+      Answer: (decision) => ({ run: Option.none<string>(), reply: decision.text }),
+    })
+    for (const history of histories()) expect(read(Model.decideIn(history))).toEqual(oracle(history))
   })
 
   effectTest(
@@ -297,11 +302,13 @@ describe("agy workers", () => {
             const prompted = (yield* Ref.get(seen.prompts)).slice(before)
             const want = oracle(history)
             const said = history.map((message) => [message.type, Option.getOrElse(Option.fromUndefinedOr(message.text), () => "")].join(":")).join(" ")
-            if (want._tag === "Run") {
-              expect([said, prompted.length, prompted.every((text) => text.includes(want.task)), yield* Ref.get(written)]).toEqual([said, 1, true, ["ran it now"]])
-            } else {
-              expect([said, prompted, yield* Ref.get(written)]).toEqual([said, [], Option.toArray(want.text)])
-            }
+            // A task to run: agy is asked once, with that task's words, and its answer is written; else agy is never asked
+            // and the reply that follows the latest task (none without one) is written.
+            const expected = Option.match(want.run, {
+              onSome: () => [said, 1, true, ["ran it now"]],
+              onNone: () => [said, 0, true, Option.toArray(want.reply)],
+            })
+            expect([said, prompted.length, Option.match(want.run, { onSome: (task) => prompted.every((text) => text.includes(task)), onNone: () => true }), yield* Ref.get(written)]).toEqual(expected)
           }
         }),
     ),
