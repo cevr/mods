@@ -21,7 +21,7 @@ import { Array as Arr, Clock, Context, DateTime, Deferred, Duration, Effect, Exi
 import { KNOWLTON, type Place } from "@dotfiles/decider/sabbath"
 import { admit, Admission, holdUntil, type PoolWidth, QUOTA_RECHECK_MS, type Quote, quoteOf, type Seat } from "./admission.ts"
 import { type Account, accountsOf, type Login, pacedGroup, READ_EVERY_MS, reportLines, type Window } from "./logins.ts"
-import { AgentExited, AgentFailed, AgyCli, type SharedReading, UsageShare, type NeedsSignIn, Agents, Cells, type Conversation, LoginHomes, type ModelsRead, PoolLaw, PoolQuota, Sessions, SessionFailed, type TurnEnd, UsageLog, UsageRead } from "./service.ts"
+import { AgentExited, AgentFailed, AgyCli, type SharedReading, UsageShare, type NeedsSignIn, Agents, Cells, type Conversation, LoginHomes, type ModelsRead, PoolLaw, PoolQuota, Sessions, SessionFailed, type SessionMessage, type TurnEnd, UsageLog, UsageRead } from "./service.ts"
 import * as Transcript from "./transcript.ts"
 import type { Said } from "./acp.ts"
 
@@ -60,6 +60,15 @@ const HANDLES_LETTER = /^\d+ handles? settled\. Read each with \`await tools\.ha
 /** Whether a turn's prompt carries no task, only the harness's notices of work already done. */
 export const noticesOnly = (prompt: string): boolean =>
   prompt.replace(BACKGROUND_RESULT, "").replace(HANDLES_LETTER, "").trim() === ""
+
+/**
+ * Whether a session's messages since its last reply carry a task: a user's words that are not the harness's own
+ * notices. A period of only those notices (a shell's or a handle's end) is no task.
+ */
+export const taskIn = (messages: ReadonlyArray<SessionMessage>): boolean => {
+  const after = messages.slice(messages.findLastIndex((message) => message.type === "assistant") + 1)
+  return after.some((message) => message.type === "user" && !noticesOnly(Option.getOrElse(Option.fromUndefinedOr(message.text), () => "")))
+}
 
 interface Worker {
   readonly state: State
@@ -647,8 +656,15 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
         // task ("they are not the user speaking"), so a turn of them ends at once, writing nothing: agy is not started
         // for the reports, and the step's report keeps the worker's own answer. Run agy on one and its step started,
         // wrote nothing and never ended, so a child that had already finished its work read "running" for ever and its
-        // parent never heard the result it had been given.
-        if (noticesOnly(input.prompt)) {
+        // parent never heard the result it had been given. The turn's own prompt cannot tell: for a period that carried
+        // only those notices the host hands an external agent the latest task again (runner/llm.ts `turnInput`: the
+        // users after the last reply, else the latest one), so agy was started on the task it had already finished.
+        const read = yield* sessions.messages(input.sessionID)
+        const carriesTask = Option.match(read, {
+          onNone: () => !noticesOnly(input.prompt),
+          onSome: (messages) => taskIn(messages),
+        })
+        if (!carriesTask) {
           yield* wake
           return NOTHING_SPENT
         }

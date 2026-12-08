@@ -178,6 +178,35 @@ describe("agy workers", () => {
     hangGuard("in-memory"),
   )
 
+  effectTest(
+    "a period of only the host's notices hands the external agent the last task again: the session's own messages say no task, so its turn ends at once",
+    run([done("Wrote it.", 1200, 300), done("Again.", 10, 20)], (workers, seen, gate) =>
+      Effect.gen(function* () {
+        yield* Deferred.succeed(gate, true)
+        const turn = (prompt: string) => workers.turn({ model: Option.none(), sessionID: "ses_kid", prompt, text: () => Effect.void, hold: () => Effect.void })
+        expect(yield* turn("write it")).toMatchObject({ tokens: { input: 1200, output: 300 } })
+        // What the host holds after the worker's reply and the end of the shell it started: no user task since it.
+        yield* Ref.set(seen.messages, new Map([["ses_kid", [{ type: "user", text: "write it" }, { type: "assistant", text: "Wrote it." }, { type: "synthetic", text: SHELL_RESULT }]]]))
+        // The host's prompt for that period is the last task again (runner/llm.ts turnInput).
+        expect(yield* turn("write it")).toMatchObject({ tokens: { input: 0, output: 0 } })
+        expect(yield* Ref.get(seen.prompts)).toEqual(["write it"])
+        // A user's task beside a notice is a task again.
+        yield* Ref.update(seen.messages, (all) => new Map(all).set("ses_kid", [...(all.get("ses_kid") ?? []), { type: "synthetic", text: HANDLES_LETTER }, { type: "user", text: "once more" }]))
+        expect(yield* turn("once more")).toMatchObject({ tokens: { input: 10, output: 20 } })
+        expect(yield* Ref.get(seen.prompts)).toEqual(["write it", "once more"])
+      }),
+    ),
+    hangGuard("in-memory"),
+  )
+
+  test("a period of only the harness's notices is no task; a user's words after the last reply are", () => {
+    const user = (text: string) => ({ type: "user", text })
+    expect(Model.taskIn([user("write it")])).toBe(true)
+    expect(Model.taskIn([user("write it"), { type: "assistant", text: "done" }, { type: "synthetic", text: SHELL_RESULT }, { type: "synthetic", text: HANDLES_LETTER }])).toBe(false)
+    expect(Model.taskIn([user("write it"), { type: "assistant", text: "done" }, { type: "synthetic", text: SHELL_RESULT }, user("once more")])).toBe(true)
+    expect(Model.taskIn([user(SHELL_RESULT)])).toBe(false)
+  })
+
   test("the harness's notices are no task: a notice beside a task, or words that only look like one, still runs agy", () => {
     expect(Model.noticesOnly(SHELL_RESULT)).toBe(true)
     expect(Model.noticesOnly(HANDLES_LETTER)).toBe(true)

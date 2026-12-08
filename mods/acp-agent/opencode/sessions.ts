@@ -5,7 +5,7 @@ import type { Plugin } from "@opencode/plugin/effect"
 import { Effect, Equal, Layer, Option, Schema } from "effect"
 import { HOLD_ENDED_KEY } from "@dotfiles/decider/child-hold"
 import { NOTE_KEY, noteOf } from "@dotfiles/decider/child-note"
-import { SessionFailed, Sessions } from "../service.ts"
+import { SessionFailed, SessionMessage, Sessions } from "../service.ts"
 
 const SessionID = Schema.String.check(Schema.isStartingWith("ses")).pipe(Schema.brand("SessionID"))
 
@@ -33,6 +33,12 @@ export const layer = (ctx: Plugin.Context) =>
       yield* ctx.session.update({ sessionID: SessionID.make(sessionID), metadata: Option.match(note, { onNone: () => rest, onSome: (line) => ({ ...rest, [NOTE_KEY]: line }) }) })
       return true
     }, (effect) => effect.pipe(Effect.tapCause((cause) => Effect.logWarning("acp-agent: the worker's note did not reach its session", cause)), Effect.orElseSucceed(() => false))),
+    // The session's own messages, the host's context: what a turn reads to tell a task from its own background work's
+    // reports. A host that does not answer leaves the prompt to decide.
+    messages: Effect.fn("AcpSessions.messages")(function* (sessionID: string) {
+      const read = yield* Effect.option(ctx.session.context({ sessionID: SessionID.make(sessionID) }))
+      return Option.map(read, (messages) => messages.flatMap((message) => Option.toArray(Schema.decodeUnknownOption(SessionMessage)(message))))
+    }),
     holdEnded: Effect.fn("AcpSessions.holdEnded")(function* (sessionID: string, at: number) {
       const session = yield* ctx.session.get({ sessionID: SessionID.make(sessionID) })
       yield* ctx.session.update({ sessionID: SessionID.make(sessionID), metadata: { ...session.metadata, [HOLD_ENDED_KEY]: at } })

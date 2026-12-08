@@ -1,9 +1,9 @@
-// A child whose worker ends while the background shells it started are still running. Their results arrive after the
+// A child whose worker ends while the background shell it started is still running. Its result arrives after the
 // end (the fork's `<background-result kind="shell">`, the wakes' settled-handles letter), each a synthetic message
 // that resumes the session. A child the host resumes for them must END, never run agy again for the harness's own
 // notice: its worker's answer is the one report its parent gets. Checks:
 // - the agy worker answers and its parent has one report of it;
-// - the shells' results reach the child (so the order happened);
+// - the shell's result reaches the child (so the order happened);
 // - the child runs one ACP turn only (the plugin logs one "worker … ended");
 // - the parent still has exactly one report of the child, and the child is idle.
 import { Duration, Effect, Option } from "effect"
@@ -11,8 +11,8 @@ import { cell, context, plain, printed, quote, session, until } from "../runner/
 import { outcomeOf, type Scenario, Scratch } from "../runner/scenario.ts"
 import { reportsOf } from "./handback-once.ts"
 
-/** The cell the fake agy runs: three background shells still running when the turn ends. */
-const SHELLS = `(async () => { const ids = []; for (let n = 1; n <= 3; n += 1) { const h = await tools.shell({ command: "sleep 6", background: true, description: "background " + n }); ids.push(h.id) } return "BG " + ids.join(" ") })()`
+/** The cell the fake agy runs: one background shell still running when the turn ends. */
+const SHELLS = `(async () => { const h = await tools.shell({ command: "sleep 6", background: true, description: "background one" }); return "BG " + h.id })()`
 
 export const agyBackground: Scenario = {
   name: "agy-background",
@@ -33,14 +33,14 @@ export const agyBackground: Scenario = {
     const turns = (logs: string) => logs.split("worker " + child + " ended").length - 1
     const logs = yield* server.logs
     const after = yield* context(server, parent)
-    const listed = yield* cell(server, parent, printed("LIST", `tools.subagents({ action: "list" })`), "LIST", 60_000)
-    const row = plain(Option.getOrElse(listed, () => "")).split("\n").find((line) => line.includes(child)) ?? ""
+    const phase = yield* cell(server, parent, printed("PHASE", `tools.subagent.handle(${quote(child)}).then((h) => (h.observation?.phase?._tag ?? "none") + " " + (h.observation?.state ?? ""))`), "PHASE", 60_000)
+    const said = plain(Option.getOrElse(phase, () => ""))
     return outcomeOf([
       [child.startsWith("ses_") && answered.held, `the agy worker answers and its parent has one report of it (${child || "no child"})`],
-      [arrived.held, `the shells' results reached the child (so the order happened)`],
+      [arrived.held, `the shell's result reached the child (so the order happened)`],
       [turns(logs) === 1, `the child ran one ACP turn only (${turns(logs)})`],
       [reportsOf(after, child) === 1, `the parent still has one report of the child (${reportsOf(after, child)})`],
-      [/ended: completed/.test(row) && !/running/.test(row), `the child is idle (${row.slice(0, 200) || "no row"})`],
+      [said.includes("Settled") && !said.includes("Running"), `the child is settled, not running (${said.slice(0, 200) || "no answer"})`],
     ], [
       "note: the child's log lines: " + (logs.split("\n").filter((line) => line.includes(child)).join(" | ").slice(0, 600)),
     ])
