@@ -63,6 +63,13 @@ export const agyBackground: Scenario = {
     yield* server.restart({ ...DEFAULT_KNOBS }, wire)
     const mine = agyProcs(root)
     const parent = yield* session(server)
+    // The pool's first read of the login: a start before it is held (no reading yet), so read the width first.
+    let reads = 0
+    const width = Effect.suspend(() => {
+      const mark = "ST_" + (reads += 1)
+      return Effect.map(cell(server, parent, printed(mark, 'tools.pool_push({ action: "status" })'), mark, 60_000), (said) => plain(Option.getOrElse(said, () => "")))
+    })
+    yield* until(width, (text) => /antigravity · width [1-9]/.test(text), 90_000)
     const started = yield* cell(server, parent, printed("START", `tools.subagent({ agent: "agy", description: "background shells (lane: ${server.project})", prompt: ${quote(SHELLS)} }).then((h) => h.sessionID)`), "START", 60_000)
     const child = Option.getOrElse(started, () => "")
     const turns = (logs: string) => logs.split("worker " + child + " ended").length - 1
