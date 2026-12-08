@@ -5,7 +5,7 @@
 // obligation it breaks.
 import { describe, expect } from "bun:test"
 import { Effect, Exit, FileSystem, Path } from "effect"
-import { platformTest } from "../../../sim-tui/effect-test.ts"
+import { platformTest } from "./platform-test.ts"
 import { hangGuard } from "../../../tests/hang-guard.ts"
 import { ENGINES } from "./engines.ts"
 import { OBLIGATIONS } from "./obligations.ts"

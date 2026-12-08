@@ -9,7 +9,7 @@
 // obligation's check is not run.
 import { describe, expect } from "bun:test"
 import { Effect, FileSystem, Option } from "effect"
-import { platformTest } from "../../../sim-tui/effect-test.ts"
+import { platformTest } from "./platform-test.ts"
 import { hangGuard } from "../../../tests/hang-guard.ts"
 import { commandOf, ENGINES, type EngineName } from "./engines.ts"
 import { OBLIGATIONS } from "./obligations.ts"
