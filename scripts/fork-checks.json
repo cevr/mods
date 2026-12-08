@@ -192,6 +192,14 @@
       "since": "031c85db38090adac72f24660817b12f80e68c64"
     },
     {
+      "id": "shell-lost-at-restart",
+      "feature": "A shell call a restart cut mid-command (a kernel cell's foreground tools.shell, which has no job row and no shell part) is watched again when a handoff kept its command, its end then waking its session, or told once as ended with the restart when the restart killed it; a child's report waits for that end and is never held on a shell that is gone",
+      "package": "packages/core",
+      "files": ["test/shell-restart-wake.test.ts"],
+      "proved": "shell-lost-at-restart r1 (fork 9df338e926): shell-restart-wake.test.ts \"shell-lost-at-restart laws over generated histories\" 9/9, red at d62fd8d4 on the two cell histories; the mods lane's scenarios/kept/shell-restart.ts holds the drive orders",
+      "since": "9df338e926bd52eeecd801bfb18e1f0207fb212f"
+    },
+    {
       "id": "resolve-compact-first",
       "feature": "A model.resolve hook may set compact on a runner Step: the runner compacts before the Step's request (once per Step; a failed compaction sends it uncompacted)",
       "package": "packages/core",

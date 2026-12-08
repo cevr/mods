@@ -62,6 +62,11 @@ export interface Knobs {
    * logins pooled; absent, it paces no OpenAI login.
    */
   readonly chatgptUsage?: string
+  /**
+   * Start as the managed service starts (`serve --service`): the server that owns restart continuity, resuming at boot
+   * the work a previous server left (SessionRestart). Absent, a plain `serve`, which resumes nothing.
+   */
+  readonly service?: boolean
 }
 
 /** A binary path with nothing at it: the ledger a `missing` start gives its plugins. */
@@ -108,6 +113,11 @@ export interface Server {
   readonly pid: Effect.Effect<number>
   /** Stops the server (SIGTERM, as a service stop), runs `whileStopped` (its store closed), and starts it again with `knobs`. */
   readonly restart: (knobs: Knobs, whileStopped?: Effect.Effect<void, ScenarioFailed>) => Effect.Effect<void, ScenarioFailed>
+  /**
+   * Restarts as `opencode service restart` does: the running server hands its process daemon over (its shell commands
+   * keep running), is stopped, and the next start takes the daemon back with the handoff.
+   */
+  readonly handOff: (knobs: Knobs) => Effect.Effect<void, ScenarioFailed>
   readonly get: (route: string) => Effect.Effect<string, ScenarioFailed>
   /** A GET as a client in `directory` sends it: it opens that location if none is open. */
   readonly getIn: (route: string, directory: string) => Effect.Effect<string, ScenarioFailed>
@@ -353,6 +363,9 @@ const serverEnv = (places: Places, password: string, knobs: Knobs, proxy: number
   // Each fake agy start, with its pid (scenarios/fake-agy-log.ts), in the scratch home.
   FAKE_AGY_LOG: `${places.home}/fake-agy.log`,
 })
+
+/** The process daemon's handoff as the running server answers it: the ticket the next start takes, or none. */
+const HandoffAnswer = Schema.fromJsonString(Schema.Struct({ handoff: Schema.NullOr(Schema.Json) }))
 
 /** One request to the Flash model: when, the status it was answered with, its body. */
 export interface GoTurn {
@@ -615,6 +628,8 @@ export const startServer = Effect.fn("scenarios.startServer")(function* (built: 
   const knobsRef = yield* Ref.make(DEFAULT_KNOBS)
   const live = yield* Ref.make<Option.Option<{ readonly scope: Scope.Closeable; readonly pid: number; readonly exited: Effect.Effect<void> }>>(Option.none())
   const starts = yield* Ref.make(0)
+  // The process daemon's handoff the next start takes (`OPENCODE_PTY_HANDOFF`), once.
+  const handoff = yield* Ref.make(Option.none<string>())
   const entries = yield* Ref.make(0)
   // When this server last answered a request (0: never): how long the client's kept sockets sat idle before a failure.
   const answered = yield* Ref.make(0)
@@ -697,9 +712,13 @@ export const startServer = Effect.fn("scenarios.startServer")(function* (built: 
       yield* writeLogins(places, knobs)
       const n = yield* Ref.updateAndGet(starts, (count) => count + 1)
       const scope = yield* Scope.fork(outer)
-      const command = ChildProcess.make(`${places.bin}/opencode`, ["serve", "--hostname", "127.0.0.1", "--port", String(port)], {
+      const env = { ...serverEnv(places, password, knobs, proxy.port), ...(yield* configEnv(places)), BUN_TMPDIR: nativeDirOf(built), ...(yield* ptyEnv(built)) }
+      // The managed service reads its password from its own config, never the environment: the scratch one is set there.
+      if (knobs.service === true) yield* exec("service password", `${places.bin}/opencode`, ["service", "set", "password", password], { cwd: places.root, env }).pipe(Effect.mapError(failed("service password")))
+      const taken = yield* Ref.getAndSet(handoff, Option.none())
+      const command = ChildProcess.make(`${places.bin}/opencode`, ["serve", ...Bool.match(knobs.service === true, { onFalse: () => [], onTrue: () => ["--service"] }), "--hostname", "127.0.0.1", "--port", String(port)], {
         cwd: residentOf(places, knobs),
-        env: { ...serverEnv(places, password, knobs, proxy.port), ...(yield* configEnv(places)), BUN_TMPDIR: nativeDirOf(built), ...(yield* ptyEnv(built)) },
+        env: { ...env, ...Option.match(taken, { onNone: () => ({}), onSome: (ticket) => ({ OPENCODE_PTY_HANDOFF: ticket }) }) },
         extendEnv: false,
         stdin: "ignore",
         forceKillAfter: "5 seconds",
@@ -751,6 +770,14 @@ export const startServer = Effect.fn("scenarios.startServer")(function* (built: 
     knobs: Ref.get(knobsRef),
     pid: Effect.map(Ref.get(live), (current) => Option.getOrElse(Option.map(current, (each) => each.pid), () => 0)),
     restart: (knobs, whileStopped = Effect.void) => stop.pipe(Effect.andThen(whileStopped), Effect.andThen(start(knobs)), Effect.provideService(FileSystem.FileSystem, fs), Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)),
+    handOff: (knobs) =>
+      Effect.gen(function* () {
+        const answer = yield* request("POST", "/api/experimental/persistent-pty/handoff", Option.some({}))
+        const ticket = yield* Schema.decodeUnknownEffect(HandoffAnswer)(answer).pipe(Effect.mapError(failed("handoff")))
+        yield* Ref.set(handoff, Option.map(Option.fromNullishOr(ticket.handoff), (each) => encodeJson(each)))
+        yield* stop
+        yield* start(knobs)
+      }).pipe(Effect.provideService(FileSystem.FileSystem, fs), Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)),
     get: (route) => request("GET", route, Option.none()),
     getIn: (route, directory) => request("GET", route, Option.none(), directory),
     post: (route, body) => request("POST", route, Option.some(body)),
