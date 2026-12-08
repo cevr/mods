@@ -17,7 +17,7 @@ snapshot, restore, close, and the events the host saw, in order). Two adapters i
   pass before the Luau one exists.
 
 ```sh
-bun test mods/kernel/contract                       # both engines, and the mutants
+bun test mods/kernel/contract                       # both engines, the mutants, and the import check
 # Any worker, by command, in the column of the engine it stands for (here the Luau worker on line-json):
 KERNEL_WORKER='["/path/to/worker","--flag"]' KERNEL_WORKER_ENGINE=fake bun test mods/kernel/contract/conformance.test.ts
 ```
@@ -146,7 +146,7 @@ the values are its own).
 Each is checked by the test of the same id in `contract/conformance.test.ts` (`contract/obligations.ts`), once per
 engine. Where the two protocols differ, the obligation names each one's form.
 
-- **W1** Its first frame is `ready`, within `READY_MS` of the start.
+- **W1** Its first frame is `ready`, within `READY_MS` of the start (bun-frames: `ready{}` on fd 3; line-json: `ready` answering `open`, seq 1).
 - **W2** Every line it writes is one frame of its protocol (bun-frames: one `Response` on fd 3; line-json: one worker frame on stdout, `seq` from 1 with no gaps).
 - **W3** It answers an `evaluate` with exactly one `evaluated` of the same id: the console output, then the last value.
 - **W4** A cell's output is complete before its end, in write order (bun-frames: stdout ends with the marker carrying the cell's token, after the cell's own output and before `evaluated`, and writes outside the console go to stdout, not the display; line-json: `output` frames before `ended`).
@@ -185,6 +185,11 @@ The suite's teeth (`contract/mutants.test.ts`): one proxy (`contract/mutants/pro
 between the suite and the real Bun worker, passing frames both ways and breaking one thing; each mutation is red
 on the obligation it breaks: `no-ready` (W1, drops `ready`), `double-evaluated` (W3, sends `evaluated` twice),
 `no-marker` (W4, drops the marker from stdout), `cut-reordered` (W16, sends the cut's answer before `cutting`).
+On line-json, the fake run as `line-json-fake.ts no-ready` never answers `open` and is red on W1.
+
+The suite stands alone: it loads with the packages the repository's workspaces declare (Bun's Effect services,
+`contract/platform-test.ts`), with no OpenCode checkout linked. `contract/closure.test.ts` walks every file the
+suite imports or spawns (the Bun worker included) and fails on a package no workspace declares.
 
 ## Engine capabilities the model is told about
 
@@ -235,7 +240,7 @@ What today's boundary gives toward the owner's goals, and what it lacks:
 The worker protocol proposed for the Luau worker: one process per session, one JSON object a line on stdin
 (host to worker) and stdout (worker to host), every worker frame with `seq` (one counter per session, from 1,
 no gaps) and `cell`. Host frames: `open{session, limits}`, `eval{cell, code, tools[], limits}`,
-`result{call, ok|error, value}`, `cut{cell, reason}`, `close`. Worker frames: `started`, `output{text}`,
+`result{call, ok|error, value}`, `cut{cell, reason}`, `close`. Worker frames: `ready{session}` (added here, below), `started`, `output{text}`,
 `call{call, name, args, mode: await|start}`, `settled{call}`, `yielded{open calls}`,
 `ended{status, value, bindings, lost[]}`, `cut{open calls, partial maps}`, `error{kind, message}`. Restore is
 a replay of the host's log, not a snapshot. `contract/line-json.ts` holds it as Schema; where the note leaves a
@@ -246,7 +251,7 @@ carry the host's clock and random seed, a failed `result` carries `error`.
 
 | today | proposal | note |
 |---|---|---|
-| spawn + `ready` | `open{session, limits}` (host) then first worker frame | proposal has no ready; needs one (or `open` answered) so the host can bound start time |
+| spawn + `ready{}` | `open{session, limits}` (host), answered by `ready{seq: 1, cell: "", session}` | added: the worker's first frame, so the host bounds the start (`READY_MS`, W1) |
 | `evaluate{id, token, source, tools, withheld, cut?}` | `eval{cell, code, tools[], limits}` | token unneeded (output is a frame); withheld reasons and the last cut record have no field |
 | — | `started` | new: cell started, observable |
 | raw stdout + marker | `output{text}` | output becomes frames: no marker, ordered with calls by seq |
@@ -274,10 +279,25 @@ gains it.
 3. Persistence kinds the model is promised: top-level let/const/var/function/class kept across cells; across a restart declarations re-run, data by value (primitives, BigInt, objects, arrays, Map, Set, Date, RegExp, Buffer, typed arrays, errors, class instances), with `omitted{name, reason}` naming what is dropped; limits 16 MiB per binding, 256 MiB total. Replay must say how a restart past a log the host no longer holds (or a log over a limit) is handled, and what `lost[]` names.
 4. Reset (`reset: true`): today a kill + dropped store; in replay terms: drop the log, new worker. Needs to be stated.
 5. Withheld tools with reasons (`evaluate.withheld`): a refused tool's reason is told in the cell; the last cut's record (`evaluate.cut`, read as `kernel.cut`).
-6. A start handshake (`ready`) with a bound (10 s), and the cut's two-step answer (heard within 1 s, answer within the compute limit) so a host can tell "computing" from "answering".
+6. The cut's two-step answer (heard within 1 s, answer within the compute limit) so a host can tell "computing" from "answering". (Its other half, the start handshake, is added: see "The start handshake" below.)
 7. Output bounds: `truncated`, display limit 64 KiB (head 48 KiB + tail); per-cell call limits (≤32 in flight, ≤4096 per cell); frame size limits.
 8. Death with the host (the worker watches for reparenting; macOS has no parent-death signal) and process-group kill of anything a cell started.
 9. Tool listing with docs: `tools[]` entries carry `description` and optional JSON Schema `input` (`tools.docs`, `tools.docs.search` in the cell).
+
+### The start handshake (added)
+
+The worker answers `open` with exactly one frame before any other:
+
+```
+{"type":"ready","seq":1,"cell":"","session":"<open.session>"}
+```
+
+- `seq` is 1: it is the session's first worker frame, so "seq without gaps" holds from it; the next frame is 2.
+- `cell` is `""`: it belongs to the session, not to a cell (as `error` frames of the session do).
+- `session` echoes `open.session`, so the host ties the answer to its `open`; nothing in it comes from outside
+  the host's frames, so W20's replay stays byte for byte.
+- The host bounds it by `READY_MS` (10 s) from the start, as W1 does for Bun's `ready`; a worker that does not
+  answer in time is killed. A second `open` gets no `ready` (the fake answers it with an `error`).
 
 ### What the proposal has that today's boundary lacks
 

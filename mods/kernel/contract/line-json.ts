@@ -2,7 +2,10 @@
 // WORKER-CONTRACT.md "The line-JSON proposal"): one process per session,
 // one JSON object a line on stdin (host to worker) and stdout (worker to host).
 // Every worker frame carries `seq` (one counter per session, from 1, no gaps)
-// and `cell`. The host gives the clock and the random seed in `open`, so
+// and `cell` (`""` for a frame of the session, not of a cell). The worker
+// answers `open` with `ready` before anything else: seq 1, the session's
+// first frame, so a host can bound the start (READY_MS, as W1 does for Bun).
+// The host gives the clock and the random seed in `open`, so
 // nothing a cell observes comes from outside the frames. Field names the note
 // leaves open are chosen here: `type` names a frame's kind, and the clock and
 // seed travel as `open.clock` and `open.seed`.
@@ -33,6 +36,7 @@ const envelope = { seq: Schema.Number, cell: Schema.String }
 
 /** Worker to host. */
 export const WorkerFrame = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("ready"), ...envelope, session: Schema.String }),
   Schema.Struct({ type: Schema.Literal("started"), ...envelope }),
   Schema.Struct({ type: Schema.Literal("output"), ...envelope, text: Schema.String }),
   Schema.Struct({ type: Schema.Literal("call"), ...envelope, call: Schema.String, name: Schema.String, args: Schema.Json, mode: Schema.Literals(["await", "start"]) }),
@@ -66,7 +70,7 @@ export const shown = (value: Schema.Json): string => {
 /** The limits the suite opens and runs cells with. */
 export const LIMITS = { computeMs: 30_000, outputChars: 8_000 }
 
-const CAPABILITIES: ReadonlySet<Capability> = new Set(["givenClock"])
+const CAPABILITIES: ReadonlySet<Capability> = new Set(["ready", "givenClock"])
 
 export const lineJson: Adapter = {
   protocol: "line-json",
@@ -98,6 +102,8 @@ export const lineJson: Adapter = {
           const last = yield* Ref.getAndSet(seq, frame.seq)
           if (frame.seq !== last + 1) yield* log.push(Event.Bad({ line: `seq ${frame.seq}`, reason: `seq ${frame.seq} after ${last}` }))
           switch (frame.type) {
+            case "ready":
+              return yield* log.push(Event.Ready())
             case "started":
               return yield* log.push(Event.Started({ cell: frame.cell }))
             case "output":
