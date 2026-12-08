@@ -300,6 +300,31 @@ describe("agy workers", () => {
     hangGuard("in-memory"),
   )
 
+  // The fact (a new box, the installed pair): a worker finished round 1, its parent gave it round 2, its turn was mid-run
+  // on agy when the server restarted, and the resumed row settled done with round 1's report again: round 2 never ran.
+  effectTest(
+    "a restart mid-turn: the task with no reply after it runs on agy, with its own words, never answered with the reply before it",
+    run([done("wrote round two", 10, 10)], (workers, seen, gate) =>
+      Effect.gen(function* () {
+        yield* Deferred.succeed(gate, true)
+        yield* Ref.set(seen.messages, new Map([["ses_kid", [
+          { type: "user", text: "write round one's file" },
+          { type: "assistant", text: "wrote round one" },
+          { type: "user", text: "write round two's file" },
+          // The restart's cut step leaves its own assistant row with no words.
+          { type: "assistant", text: "" },
+          { type: "synthetic", text: SHELL_RESULT },
+        ]]]))
+        const written = yield* Ref.make<ReadonlyArray<string>>([])
+        // The host's prompt for that resumed period: the users after the last reply, else the latest user's words.
+        const spent = yield* workers.turn({ model: Option.none(), sessionID: "ses_kid", prompt: "write round two's file", text: (delta) => Ref.update(written, (all) => [...all, delta]), hold: () => Effect.void })
+        expect([yield* Ref.get(written), yield* Ref.get(seen.prompts)]).toEqual([["wrote round two"], ["write round two's file"]])
+        expect(spent).toMatchObject({ tokens: { input: 10, output: 10 } })
+      }),
+    ),
+    hangGuard("in-memory"),
+  )
+
   test("the harness's notices are no task: a notice beside a task, or words that only look like one, still runs agy", () => {
     expect(Model.noticesOnly(SHELL_RESULT)).toBe(true)
     expect(Model.noticesOnly(HANDLES_LETTER)).toBe(true)
