@@ -28,14 +28,14 @@ export const layer = (ctx: Plugin.Context) => {
   // The session's other metadata stays: an update replaces it whole.
   const runsOn = Effect.fn("AcpSessions.runsOn")(function* (sessionID: string, model: Option.Option<string>) {
     const session = yield* ctx.session.get({ sessionID: SessionID.make(sessionID) })
-    const was = Option.getOrElse(Option.fromUndefinedOr(session.metadata), () => ({}))
+    const was: NonNullable<typeof session.metadata> = Option.getOrElse(Option.fromUndefinedOr(session.metadata), () => ({}))
     const now = { ...was, agy: true, ...Option.match(model, { onNone: () => ({}), onSome: (agyModel) => ({ agyModel }) }) }
     if (was.agy === now.agy && was.agyModel === now.agyModel) return
     yield* ctx.session.update({ sessionID: SessionID.make(sessionID), metadata: now })
   }, (effect) => effect.pipe(Effect.tapCause((cause) => Effect.logWarning("acp-agent: the worker's model did not reach its session", cause)), Effect.ignore))
   const note = Effect.fn("AcpSessions.note")(function* (sessionID: string, line: Option.Option<string>) {
     const session = yield* ctx.session.get({ sessionID: SessionID.make(sessionID) })
-    const was = Option.getOrElse(Option.fromUndefinedOr(session.metadata), () => ({}))
+    const was: NonNullable<typeof session.metadata> = Option.getOrElse(Option.fromUndefinedOr(session.metadata), () => ({}))
     if (Equal.equals(noteOf(was), line)) return false
     const { [NOTE_KEY]: _dropped, ...rest } = was
     yield* ctx.session.update({ sessionID: SessionID.make(sessionID), metadata: Option.match(line, { onNone: () => rest, onSome: (text) => ({ ...rest, [NOTE_KEY]: text }) }) })
