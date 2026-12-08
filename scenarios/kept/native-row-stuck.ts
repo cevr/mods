@@ -5,7 +5,7 @@
 // out of its withheld hand-back (packages/core/src/session/execution/subagent-report.ts prepare).
 import { Effect, FileSystem, Option } from "effect"
 import { table } from "../../scripts/leaks.ts"
-import { cell, context, kernelCall, marked, onceSettled, plain, printed, quote, session, until } from "../runner/drive.ts"
+import { cell, context, kernelCall, onceSettled, plain, printed, quote, session, until } from "../runner/drive.ts"
 import { outcomeOf, type Scenario, ScenarioFailed, Scratch } from "../runner/scenario.ts"
 import { exec, type Server } from "../runner/server.ts"
 import { reportsOf } from "./handback-once.ts"
@@ -125,10 +125,9 @@ export const nativeRowStuck: Scenario = {
     const ended5 = yield* until(context(server, five.child), (text) => plain(text).includes(WORD), 20_000)
     // The law: within a bounded time after that turn the parent has one report. It has none while the shell lives.
     const bound5 = yield* until(context(server, five.parent), (text) => reportsOf(text, five.child) > 0, 15_000)
-    // The host's shell registry, which the row reads, still lists the child's shell.
-    const shell5 = Option.getOrElse(marked((yield* context(server, five.child)), "NATIVE_START"), () => "")
+    // The host's shell registry, which the row reads, still lists a running shell of the child (its only one).
     const registry5 = yield* server.get("/api/shell")
-    const listed5 = shell5 !== "" && registry5.includes(shell5)
+    const listed5 = registry5.includes(five.child)
     // The command ends: the withheld report comes, so the shell's end is what releases it.
     const pid5 = yield* longPid
     yield* Option.match(Option.fromUndefinedOr(pid5), { onNone: () => Effect.void, onSome: (each) => Effect.try(() => process.kill(each, "SIGKILL")).pipe(Effect.ignore) })
@@ -148,7 +147,7 @@ export const nativeRowStuck: Scenario = {
         [heard4.heard && heard4.reports === 1, `a command another script kills reaches it once (${said("killed-outside", four.child, heard4)})`],
         [up5.held && ended5.held, `the child starts a shell that outlives its turn, and ends its turn with its answer (${five.child || "no child"})`],
         [bound5.held, `the parent hears once within a bounded time after that turn (${said("outlives", five.child, { heard: bound5.held, reports: reportsOf(bound5.value, five.child), states: statesOf(bound5.value, five.child) })})`],
-        [listed5, `the host's shell registry still lists its shell, so its row reads running (${shell5 || "none"})`],
+        [listed5, `the host's shell registry still lists a running shell of it, so its row reads running (${listed5 ? "listed" : "none"})`],
         [heard5.heard && heard5.reports === 1, `the shell's end releases the withheld report (${said("outlives", five.child, heard5)})`],
       ],
       [...names, "outlives"].map((name) => `note: ${name} fifo ${fifo(name)}`),
