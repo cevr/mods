@@ -46,6 +46,12 @@ export type State = typeof State.Type
 /** agy's restarts after it ended mid-turn with no progress, one wait each; one more end with none ends the turn. */
 export const RESTART_BACKOFF: ReadonlyArray<number> = [5_000, 30_000, 120_000]
 
+/**
+ * The most times one task runs on agy, whatever progress each run made: two of the runs RESTART_BACKOFF allows in a
+ * row without progress. A long task survives occasional deaths; one whose agy keeps dying after some work fails once.
+ */
+export const AGY_RUNS_PER_TASK = 2 * (RESTART_BACKOFF.length + 1)
+
 /** The prompt that follows a restart of agy mid-turn. */
 export const CUT_OFF = "Your previous attempt at this turn was cut off (agy stopped and was started again); the lane may hold partial work from it. Look at what is there and carry on."
 
@@ -271,9 +277,11 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
       const known = yield* Ref.make(new Map<string, Known>())
       const backoff = Option.getOrElse(Option.fromUndefinedOr(config.restartBackoff), () => RESTART_BACKOFF)
       const kept = yield* Ref.make(new Map<string, Kept>())
-      // Each worker's cell calls so far: a turn that made one since agy last started made progress.
-      const cellCalls = yield* Ref.make(new Map<string, number>())
-      const cellsOf = (sessionID: string) => Effect.map(Ref.get(cellCalls), (all) => all.get(sessionID) ?? 0)
+      // Each worker's cells run in its task so far, by code: a run that ran one new since agy last started made progress;
+      // the same cell run again after agy died (its last prompt given again) is work already done.
+      const cellCalls = yield* Ref.make(new Map<string, ReadonlySet<string>>())
+      const cellsOf = (sessionID: string) => Effect.map(Ref.get(cellCalls), (all) => all.get(sessionID)?.size ?? 0)
+      const forgetCells = (sessionID: string) => Ref.update(cellCalls, (all) => new Map(Array.from(all).filter(([id]) => id !== sessionID)))
       // The model each child was asked to run on, for its later turns.
       const chosen = yield* Ref.make(new Map<string, string>())
       // The models each login's agy offers, as its last session listed them.
@@ -583,7 +591,7 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
        * login it is placed on, its reply streamed through `hooks.text`. A login whose home turns out to have no sign-in
        * is held for one and the turn placed again. A stop ends its conversation.
        */
-      const runTurn = (sessionID: string, prompt: string, cwd: string, hooks: TurnHooks, asked: Option.Option<string>): Effect.Effect<Ran, AgentFailed> => {
+      const runTurn = (sessionID: string, prompt: string, cwd: string, hooks: TurnHooks, asked: Option.Option<string>, runs: Ref.Ref<number>): Effect.Effect<Ran, AgentFailed> => {
         const once: Effect.Effect<Ran, AgentFailed> = Effect.gen(function* () {
           // The model asked of this turn, else the one asked of the child before: kept for its later turns.
           const before = yield* Ref.get(chosen)
@@ -605,10 +613,12 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
           const written = yield* Transcript.make({ text: hooked.text, reasoning: hooks.reasoning, tool: hooks.tool, usage: live })
           yield* Ref.update(scribes, (all) => new Map(all).set(sessionID, written))
           /**
-           * One run of agy on the turn: `restart` after agy ended mid-turn, `deaths` in a row with no progress. When
-           * agy ends again it is started again after a hold (5 s, 30 s, 2 min), on the same conversation loaded again
-           * (else a new one, given the prompt again with a word that it was cut off). The child never errors for it:
-           * only a fourth end in a row with no progress ends the turn, with a reply that says what is known.
+           * One run of agy on the turn: `restart` after agy ended mid-turn, `deaths` in a row with no progress (a new
+           * cell or the reply's first words; a cell run again is none). When agy ends again it is started again after a
+           * hold (5 s, 30 s, 2 min), on the same conversation loaded again (else a new one, given the prompt again with a
+           * word that it was cut off). A fourth end in a row with no progress, or an end on the task's
+           * AGY_RUNS_PER_TASK-th run whatever its progress, fails the turn once, saying how many times agy was started and why
+           * it stopped: else agy that dies after each bit of work is started again without end.
            */
           const attempt = (restart: Option.Option<string>, deaths: number): Effect.Effect<Outcome, AgentFailed | NeedsSignIn> =>
             Effect.gen(function* () {
@@ -628,6 +638,7 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
               })
               const cellsBefore = yield* cellsOf(sessionID)
               const wroteBefore = yield* Ref.get(streamed)
+              const started = yield* Ref.updateAndGet(runs, (n) => n + 1)
               return yield* turns(sessionID, label, conversation, text, hooked, spent, written).pipe(
                 Effect.tapErrorTag("AgentFailed", () => close(sessionID)),
                 Effect.catchTag("AgentExited", (exited) =>
@@ -636,11 +647,14 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
                     yield* written.restarted(`agy exited before this call finished (${exited.message}); it is started again`)
                     const progressed = (yield* cellsOf(sessionID)) !== cellsBefore || (yield* Ref.get(streamed)) !== wroteBefore
                     const run = Option.getOrElse(Option.liftPredicate(1, () => progressed), () => deaths + 1)
-                    if (run > backoff.length) {
-                      const words = `agy stopped ${run} times in a row without progress, so this turn ends here; the lane may hold partial work. Its last end: ${exited.message}`
-                      yield* hooked.text(words)
-                      return Outcome.cases.Done.make({ text: words })
-                    }
+                    const why = Option.match(Option.liftPredicate(run, (inARow) => inARow > backoff.length), {
+                      onSome: () => Option.some(`it stopped ${run} times in a row without progress`),
+                      onNone: () => Option.liftPredicate(`a task runs on agy at most ${AGY_RUNS_PER_TASK} times`, () => started >= AGY_RUNS_PER_TASK),
+                    })
+                    if (Option.isSome(why))
+                      return yield* new AgentFailed({
+                        message: `the worker failed: agy was started ${started} times on this task and ${why.value}, so the turn ends here; the lane may hold partial work. Its last end: ${exited.message}`,
+                      })
                     const wait = Option.getOrElse(Arr.get(backoff, run - 1), () => 120_000)
                     const reason = `agy exited mid-turn (${exited.message}); starting it again in ${Math.round(wait / 1000)} s, on the same conversation`
                     yield* update(sessionID, { state: "held", note: reason })
@@ -664,14 +678,14 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
             // remembered for that login and model, and the turn is placed again (another login, or held until one opens).
             Effect.flatMap((ran) =>
               Effect.flatMap(refusedHere(sessionID, label, ran.outcome), (refused) =>
-                Match.value(refused).pipe(Match.when(true, () => runTurn(sessionID, prompt, cwd, hooks, model)), Match.orElse(() => Effect.succeed(ran))))),
+                Match.value(refused).pipe(Match.when(true, () => runTurn(sessionID, prompt, cwd, hooks, model, runs)), Match.orElse(() => Effect.succeed(ran))))),
             Effect.catchTag("NeedsSignIn", () =>
               Effect.gen(function* () {
                 const found = yield* Clock.currentTimeMillis
                 yield* know(label, (was) => ({ ...was, signedOut: true, notRead: Option.some("the login needs a sign-in"), foundSignedOut: Option.some(found) }))
                 yield* update(sessionID, { state: "latched", login: Option.none(), note: `agy login ${label} needs a sign-in; placing it again` })
                 yield* wake
-                return yield* runTurn(sessionID, prompt, cwd, hooks, model)
+                return yield* runTurn(sessionID, prompt, cwd, hooks, model, runs)
               }),
             ),
           )
@@ -739,7 +753,10 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
         // wake or at its until, is marked on the child's session, so its observation reads it running again.
         const hold = (reason: string, until: number) =>
           input.hold(reason, until).pipe(Effect.ensuring(Effect.flatMap(Clock.currentTimeMillis, (at) => sessions.holdEnded(input.sessionID, at))))
-        const ran = yield* runTurn(input.sessionID, prompt, cwd, { hold, text: input.text, reasoning: Option.fromUndefinedOr(input.reasoning), tool: Option.fromUndefinedOr(input.tool), model: Option.fromUndefinedOr(input.stepModel), usage: Option.fromUndefinedOr(input.stepUsage) }, input.model).pipe(
+        // The task's runs on agy, re-placements included: AGY_RUNS_PER_TASK at most.
+        const runs = yield* Ref.make(0)
+        const ran = yield* runTurn(input.sessionID, prompt, cwd, { hold, text: input.text, reasoning: Option.fromUndefinedOr(input.reasoning), tool: Option.fromUndefinedOr(input.tool), model: Option.fromUndefinedOr(input.stepModel), usage: Option.fromUndefinedOr(input.stepUsage) }, input.model, runs).pipe(
+          Effect.ensuring(forgetCells(input.sessionID)),
           Effect.mapError((failed) => ({ message: `agy could not run: ${failed.message}` })),
           Effect.catchDefect((defect) => Effect.fail({ message: `The agy worker failed: ${String(defect)}` })),
           Effect.onInterrupt(() => finish(input.sessionID, "cancelled", "Stopped.")),
@@ -785,7 +802,7 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
         const map = yield* Ref.get(workers)
         const owner = Arr.findFirst(Array.from(map.entries()), ([, worker]) => Option.contains(worker.conversation, call.conversationId))
         if (Option.isNone(owner)) return { id: call.id, ok: false, text: "This cell belongs to no running agy worker." }
-        yield* Ref.update(cellCalls, (all) => new Map(all).set(owner.value[0], (all.get(owner.value[0]) ?? 0) + 1))
+        yield* Ref.update(cellCalls, (all) => new Map(all).set(owner.value[0], new Set([...(all.get(owner.value[0]) ?? []), call.code])))
         const ran = yield* cells.run(owner.value[0], call.code)
         // The cell's call in the child's transcript ends with what it answered and the kernel's record of its calls.
         const scribe = Option.fromUndefinedOr((yield* Ref.get(scribes)).get(owner.value[0]))

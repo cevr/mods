@@ -264,20 +264,45 @@ describe("agy workers over ACP processes", () => {
   )
 
   platformTest(
-    "agy that ends three restarts in a row without progress ends the turn with one hand-back naming its exit status and last stderr lines",
+    "agy that ends three restarts in a row without progress fails the turn once, naming its starts, its exit status and last stderr lines",
     Effect.gen(function* () {
       const { dir, paths } = yield* scratch
       const { workers, seen } = yield* instance(paths)
       yield* Ref.set(seen.lane, dir)
       const written = yield* Ref.make<ReadonlyArray<string>>([])
       const holds = yield* Ref.make(0)
-      yield* workers.turn({ model: Option.none(), sessionID: "ses_kid", prompt: "CRASH", text: (delta) => Ref.update(written, (all) => [...all, delta]), hold: () => Ref.update(holds, (n) => n + 1) })
+      const failed = yield* Effect.flip(workers.turn({ model: Option.none(), sessionID: "ses_kid", prompt: "CRASH", text: (delta) => Ref.update(written, (all) => [...all, delta]), hold: () => Ref.update(holds, (n) => n + 1) }))
       expect(yield* Ref.get(holds)).toBe(3)
-      const said = yield* Ref.get(written)
-      expect(said).toHaveLength(1)
-      expect(said[0]).toContain("agy stopped 4 times in a row without progress")
-      expect(said[0]).toContain("agy exited (exit code 1); its last stderr lines: fake agy: the model stream broke | fake agy: out of memory")
+      expect(yield* Ref.get(written)).toEqual([])
+      expect(failed.message).toContain("the worker failed: agy was started 4 times on this task and it stopped 4 times in a row without progress")
+      expect(failed.message).toContain("agy exited (exit code 1); its last stderr lines: fake agy: the model stream broke | fake agy: out of memory")
       yield* until(Effect.map(processesWith(dir), (pids) => pids.length === 0))
+    }),
+    hangGuard("process-fixture"),
+  )
+
+  // The fact (a launcher drive on the installed pair): agy that died after its cell ran counted as progress each time,
+  // so the worker was started again without end, the row held and the parent never heard. The same cell run again after
+  // a death is work already done: the turn fails once, within the bound, and no agy is left.
+  platformTest(
+    "agy that dies after its cell on every run, the cell run again each time, fails the turn once within AGY_RUNS_PER_TASK starts and leaves no agy",
+    Effect.gen(function* () {
+      const { dir, paths } = yield* scratch
+      const path = yield* Path.Path
+      const log = path.join(dir, "fake-agy.log")
+      const { workers, seen } = yield* instance(paths, Option.none(), { FAKE_AGY_LOG: log })
+      yield* Ref.set(seen.lane, dir)
+      const written = yield* Ref.make<ReadonlyArray<string>>([])
+      const ended = yield* workers.turn({ model: Option.none(), sessionID: "ses_kid", prompt: "DIE-AFTER-CELL", text: (delta) => Ref.update(written, (all) => [...all, delta]), hold: () => Effect.void }).pipe(
+        Effect.flip,
+        // Each restart waits 20 ms here: a worker that loops is still running after 15 s.
+        Effect.timeoutOption(Duration.seconds(15)),
+      )
+      const starts = readFakeAgyLog(yield* (yield* FileSystem.FileSystem).readFileString(log)).filter((line) => line.argv?.[0] === "acp").length
+      expect({ ended: Option.isSome(ended), withinBound: starts <= Model.AGY_RUNS_PER_TASK }).toEqual({ ended: true, withinBound: true })
+      expect(Option.getOrThrow(ended).message).toContain(`the worker failed: agy was started ${starts} times on this task and it stopped 4 times in a row without progress`)
+      expect(yield* Ref.get(written)).toEqual([])
+      expect(yield* noneWithin5s(dir)).toBe(true)
     }),
     hangGuard("process-fixture"),
   )

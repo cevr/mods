@@ -6,7 +6,7 @@
 // host's subagent tool opened with its preamble line runs what follows it). A prompt
 // holding HANG is never answered, so a stop has a worker to end; one holding
 // CRASH ends agy mid-turn with two lines on stderr (CRASH-ONCE only the first
-// time in its gemini dir). It offers the models FAKE_MODELS (session/new, `agy
+// time in its gemini dir; DIE-AFTER-CELL after its cell ran, each time). It offers the models FAKE_MODELS (session/new, `agy
 // models`), takes one with session/set_model, and loads a conversation it kept
 // (session/load); a prompt that says the last attempt was cut off runs that
 // conversation's last prompt again. With FAKE_AGY_LOG set it appends a JSON line
@@ -177,6 +177,11 @@ const acp = (offered: ReadonlyArray<string>) => Effect.gen(function* () {
       Match.orElse(() => Effect.succeed("(not allowed)")),
     )
     yield* update({ sessionUpdate: "tool_call_update", toolCallId, status: Option.match(Option.liftPredicate(allowed, Boolean), { onNone: () => "failed", onSome: () => "completed" }), content: [{ type: "content", content: { type: "text", text: said } }] })
+    // A prompt holding DIE-AFTER-CELL ends agy once its cell has run, before it answers, on every run.
+    if (code.includes("DIE-AFTER-CELL")) {
+      yield* Console.error("fake agy: the model stream broke\nfake agy: out of memory")
+      return yield* Deferred.succeed(crashed, true)
+    }
     yield* client.send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `cell said: ${said}` } } } })
     yield* client.send({ id, result: { stopReason: "end_turn", usage: { inputTokens: 2000, outputTokens: 100, thoughtTokens: 40, cachedReadTokens: 1500, totalTokens: 2140 } } })
   })
