@@ -4,6 +4,10 @@
 // agent, `opencode run -m`, the session's title) record none, and each says, once, that the model runs only through
 // the agy agent and with which call. The package each provider the plugins touch resolves to is the host's own or our
 // file, never a name npm would be asked for. Needs OPENCODE_DEV (a fork with the seam) or AGY_NO_NPM_BIN (a built one).
+// On a host that dispatches by model (feat/provider-dispatch: its plugin API's ExternalAgent declares `provider`, read
+// from the fork's source at AGY_NO_NPM_FORK, else OPENCODE_DEV) each of those turns is agy's: the fake answers it, and
+// agy took the model each named, effort and all; still nothing leaves the machine.
+import { readFakeAgyLog } from "../scenarios/fake-agy-log.ts"
 import { describe, expect } from "bun:test"
 import { Effect, FileSystem, Option, Path, Schema } from "effect"
 import { createServer, type Server } from "node:net"
@@ -15,10 +19,14 @@ import { onlyThroughAgy } from "../mods/acp-agent/opencode/session-package.ts"
 const host = Option.orElse(Option.fromUndefinedOr(import.meta.env.AGY_NO_NPM_BIN), () => Option.fromUndefinedOr(import.meta.env.OPENCODE_DEV))
 /** Where the run's record is kept for a reader, when the runner names a folder. */
 const keep = Option.fromUndefinedOr(import.meta.env.AGY_NO_NPM_KEEP)
+/** The fork checkout whose plugin API tells whether the host dispatches by model. */
+const source = Option.orElse(Option.fromUndefinedOr(import.meta.env.AGY_NO_NPM_FORK), () => Option.fromUndefinedOr(import.meta.env.OPENCODE_DEV))
 
 const Said = Schema.Struct({
   opened: Schema.Array(Schema.String),
   variant: Schema.Array(Schema.String),
+  high: Schema.Array(Schema.String),
+  titles: Schema.Array(Schema.String),
   switched: Schema.Array(Schema.String),
   generated: Schema.Array(Schema.String),
   wrongAgent: Schema.Array(Schema.String),
@@ -74,15 +82,32 @@ describe.skipIf(Option.isNone(host))("an agy model never makes the host install 
       const answers = decodeSaid(said)
       const once = (lines: ReadonlyArray<string>) => [...new Set(lines)]
       const refused = (model: string, start: string) => `Cannot initialize antigravity/${model}: ${onlyThroughAgy(start)}`
-      expect(once(answers.opened)).toEqual([refused("gemini-4-carbon", "antigravity/gemini-4-carbon")])
-      expect(once(answers.variant)).toEqual([refused("gemini-4-carbon", "antigravity/gemini-4-carbon#medium")])
-      expect(once(answers.switched)).toEqual([refused("gemini-4-neon", "antigravity/gemini-4-neon#low")])
+      const api = yield* Option.match(source, { onNone: () => Effect.succeed(""), onSome: (dir) => fs.readFileString(path.join(dir, "packages/plugin/src/effect/agent.ts")).pipe(Effect.orElseSucceed(() => "")) })
+      const byModel = api.includes("readonly provider?: string")
       // A host that serves generation refuses it with the line; one that does not (404) reaches no model at all.
       expect(answers.generated.length).toBeGreaterThan(0)
       expect(answers.generated.every((line) => line === "not served (404)" || line.includes(onlyThroughAgy("antigravity/gemini-4-carbon")))).toBe(true)
-      expect(once(answers.wrongAgent)).toEqual([onlyThroughAgy("antigravity/gemini-4-carbon#medium")])
-      expect(answers.cli.lines.some((line) => line.includes(onlyThroughAgy("antigravity/gemini-4-carbon")))).toBe(true)
       expect(answers.cli.lines.filter((line) => line.includes("install"))).toEqual([])
+      // Naming a session on an agy model surfaces no refusal: no title carries the line or the host's "Cannot initialize".
+      expect(answers.titles.length).toBeGreaterThan(0)
+      expect(answers.titles.filter((title) => title.includes("agy model") || title.includes("Cannot initialize"))).toEqual([])
+      if (byModel) {
+        // Each session on an agy model is answered by agy, and nothing says it runs only through the agy agent.
+        const agys = (lines: ReadonlyArray<string>) => [once(lines).length > 0, lines.every((line) => line.startsWith("cell said:"))]
+        expect([answers.opened, answers.variant, answers.high, answers.switched].map(agys)).toEqual([[true, true], [true, true], [true, true], [true, true]])
+        expect(answers.wrongAgent.filter((line) => line.includes("is an agy model"))).toEqual([])
+        expect([answers.cli.code, answers.cli.lines.some((line) => line.includes("cell said:")), answers.cli.lines.some((line) => line.includes("is an agy model"))]).toEqual([0, true, false])
+        // agy took the model each path named: a family with no effort is its highest, a variant its own.
+        const taken = readFakeAgyLog(yield* fs.readFileString(path.join(out, "fake-agy.log")).pipe(Effect.orElseSucceed(() => ""))).flatMap((line) => Option.toArray(Option.fromUndefinedOr(line.setModel)))
+        expect(taken.toSorted()).toEqual(["gemini-4-carbon-high", "gemini-4-carbon-high", "gemini-4-carbon-high", "gemini-4-carbon-medium", "gemini-4-carbon-medium", "gemini-4-neon-low"])
+      } else {
+        expect(once(answers.opened)).toEqual([refused("gemini-4-carbon", "antigravity/gemini-4-carbon")])
+        expect(once(answers.variant)).toEqual([refused("gemini-4-carbon", "antigravity/gemini-4-carbon#medium")])
+        expect(once(answers.high)).toEqual([refused("gemini-4-carbon", "antigravity/gemini-4-carbon#high")])
+        expect(once(answers.switched)).toEqual([refused("gemini-4-neon", "antigravity/gemini-4-neon#low")])
+        expect(once(answers.wrongAgent)).toEqual([onlyThroughAgy("antigravity/gemini-4-carbon#medium")])
+        expect(answers.cli.lines.some((line) => line.includes(onlyThroughAgy("antigravity/gemini-4-carbon")))).toBe(true)
+      }
       // Ours is a file beside the plugin; the pool's are the host's own bundled packages.
       const resolved = decodePackages(packages)
       expect(resolved["antigravity"]?.startsWith("file://")).toBe(true)

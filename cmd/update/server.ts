@@ -37,7 +37,7 @@ export const live = (options: Options, env: Readonly<globalThis.Record<string, s
     Rejections.layer(files(options).rejected),
     Configs.layer(configPaths(options, home)),
     Log.layer(files(options).log, options.host),
-    Notice.layer(options.notice),
+    Notice.layer(options),
     Heartbeat.layer(files(options).checked),
   )
 

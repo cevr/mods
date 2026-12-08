@@ -50,7 +50,7 @@ const said = {
   provider: await tools.opencode_models({ provider: "antigravity" }),
 }
 const refused = await tools.subagent({ agent: "agy", model: "antigravity/gemini-4-carbon#ultra", description: "bad effort", prompt: "1" }).then(() => "taken", (error) => "refused: " + error.message)
-const wrongAgent = await tools.subagent({ agent: "build", model: "antigravity/gemini-4-carbon#medium", description: "wrong agent", prompt: "1" }).then(() => "taken", (error) => "refused: " + error.message)
+const wrongAgent = await tools.subagent({ agent: "general", model: "antigravity/gemini-4-carbon#medium", description: "wrong agent", prompt: "1" }).then(() => "taken", (error) => "refused: " + error.message)
 const wanted = [["carbon medium", "antigravity/gemini-4-carbon#medium"], ["neon default", "antigravity/gemini-4-neon"], ["old bare", "gemini-4-carbon-high"]]
 for (const [description, model] of wanted) await tools.subagent({ agent: "agy", model, description, prompt: "1" })
 "MODELS" + "-OK " + JSON.stringify({ docs, said, refused, wrongAgent })

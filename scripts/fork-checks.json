@@ -191,6 +191,22 @@
       "files": ["test/session-runner.test.ts", "test/location-layer.test.ts"],
       "proved": "move-compacts-first r2-fork (fork 54f51c3aa6a7c81bf4dba4da5155eb23684182d4): session-runner.test.ts \"compacts before a Step's request when its route asks, and the request carries the summary\"",
       "since": "b40b19ceab9f562df80b002faa6ccb2a098eaf85"
+    },
+    {
+      "id": "provider-dispatch",
+      "feature": "An external agent may declare the provider whose models it runs (ExternalAgent.provider, granted in its registration): a step on such a model is run by that agent from its first turn whatever agent its session runs (turn.selected names the model and variant), its admit gates the start, and the host never resolves the model",
+      "package": "packages/core",
+      "files": ["test/external-provider-dispatch.test.ts", "test/subagent-idle-e2e.test.ts"],
+      "proved": "provider-dispatch r2 (fork d04718050cde3091bea08a89da4ecf279c4283f6, on 4c09d7fa01): external-provider-dispatch.test.ts, red at 9f2c1ac9dd, red with dispatch by agent name only",
+      "since": "d04718050cde3091bea08a89da4ecf279c4283f6"
+    },
+    {
+      "id": "hosted-call-replay",
+      "feature": "A hosted (provider-executed) tool call replays only to its own provider: after an external agent's turn (agy, whose calls are recorded as hosted), the next host-model request on OpenAI Chat, Anthropic Messages or Responses builds, carries the turn's text and sends none of its calls; the transcript keeps the tool rows",
+      "package": "packages/core",
+      "files": ["test/external-provider-dispatch.test.ts", "test/session-runner-message.test.ts"],
+      "proved": "provider-dispatch r3 (fork 66f016e16e29cfba278a8680b91c84c6e2af5da5): external-provider-dispatch.test.ts \"a session that had agy-run turns switches back to a host model\", red at d04718050c and with failed hosted calls still replayed",
+      "since": "66f016e16e29cfba278a8680b91c84c6e2af5da5"
     }
   ],
   "expectations": [

@@ -71,13 +71,25 @@ describe.skipIf(Option.isNone(fork))("agy's models in the models tool (OPENCODE_
       expect(answers.agy.total).toBe(3)
       // The models tool's own description says how to start one, so a caller that lists nothing still learns the form.
       expect(answer.docs).toContain("Antigravity: agy's models are this provider's entries")
-      // A variant agy does not offer is refused with the efforts it does; an antigravity model on another agent with
-      // the way to run it.
+      // A variant agy does not offer is refused with the efforts it does. An antigravity model on another agent: on a
+      // host that dispatches by model (its plugin API's ExternalAgent declares `provider`) agy runs it there, and the
+      // tool's line says what such a turn is; on an older host it is refused, with the way to run it.
       expect(answer.refused).toBe('refused: agy offers no "gemini-4-carbon#ultra". Its efforts: high, medium.')
-      expect(answer.wrongAgent).toStartWith('refused: "antigravity/gemini-4-carbon#medium" is an agy model: this host runs it only through the subagent tool on agent "agy"')
-      // Every listed start ran its agy id: the variant, the family's default effort, and the old bare id.
+      const api = yield* Option.match(fork, { onNone: () => Effect.succeed(""), onSome: (dir) => fs.readFileString(`${dir}/packages/plugin/src/effect/agent.ts`).pipe(Effect.orElseSucceed(() => "")) })
+      const byModel = api.includes("readonly provider?: string")
       const starts = readFakeAgyLog(yield* read("fake-agy.log"))
-      expect(starts.flatMap((line) => Option.toArray(Option.fromUndefinedOr(line.setModel)))).toEqual(["gemini-4-carbon-medium", "gemini-4-neon-low", "gemini-4-carbon-high"])
+      const taken = starts.flatMap((line) => Option.toArray(Option.fromUndefinedOr(line.setModel)))
+      if (byModel) {
+        expect(answer.wrongAgent).toBe("taken")
+        expect(answer.docs).toContain("agy runs that turn in its own loop: it gets the turn's text and the model, not the agent's prompt")
+        // Every listed start ran its agy id (the variant, the family's default effort, the old bare id), and the start
+        // on another agent ran the effort it named.
+        expect(taken.toSorted()).toEqual(["gemini-4-carbon-high", "gemini-4-carbon-medium", "gemini-4-carbon-medium", "gemini-4-neon-low"])
+      } else {
+        expect(answer.wrongAgent).toStartWith('refused: "antigravity/gemini-4-carbon#medium" is an agy model: this host runs it only through the subagent tool on agent "agy"')
+        // Every listed start ran its agy id: the variant, the family's default effort, and the old bare id.
+        expect(taken).toEqual(["gemini-4-carbon-medium", "gemini-4-neon-low", "gemini-4-carbon-high"])
+      }
     }),
     hangGuard("acceptance"),
   )
