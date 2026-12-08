@@ -24,17 +24,19 @@ const read = <E>(context: Effect.Effect<ReadonlyArray<unknown>, E>) =>
 
 /** A host message as the API's context answers it: its kind, and either its own text or a reply's content parts. */
 type Parts = ReadonlyArray<{ readonly type: string; readonly text?: string }>
-const message = (type: string, extra: { readonly text?: string; readonly content?: Parts } = {}) => ({ id: "msg_x", type, ...extra })
+const message = (type: string, extra: { readonly text?: string; readonly content?: Parts; readonly finish?: string } = {}) => ({ id: "msg_x", type, ...extra })
 
 describe("the host's session messages as a turn reads them", () => {
   effectTest(
-    "a reply carries its text parts (the answer a restart keeps), a user's task and a notice carry their own text, and a kind with none carries none",
+    "a reply carries its text parts (the answer a restart keeps) and its finish when its step ended, a user's task and a notice carry their own text, and a kind with none carries none",
     Effect.gen(function* () {
       const messages = yield* read(
         Effect.succeed([
           message("user", { text: "fix the failing test" }),
           message("model-switched"),
-          message("assistant", { content: [{ type: "reasoning", text: "The cell will do it; run it." }, { type: "tool" }, { type: "text", text: "cell said: KEPT_7" }, { type: "text", text: "and done" }] }),
+          message("assistant", { content: [{ type: "reasoning", text: "The cell will do it; run it." }, { type: "tool" }, { type: "text", text: "cell said: KEPT_7" }, { type: "text", text: "and done" }], finish: "stop" }),
+          message("user", { text: "and the next" }),
+          message("assistant", { content: [{ type: "text", text: "cut after these words" }] }),
           message("synthetic", { text: '<background-result kind="shell" id="sh_1" state="completed">ok</background-result>' }),
           message("idle"),
         ]),
@@ -42,7 +44,9 @@ describe("the host's session messages as a turn reads them", () => {
       expect(Option.getOrElse(messages, () => [])).toEqual([
         { type: "user", text: "fix the failing test" },
         { type: "model-switched" },
-        { type: "assistant", text: "cell said: KEPT_7\nand done" },
+        { type: "assistant", text: "cell said: KEPT_7\nand done", finish: "stop" },
+        { type: "user", text: "and the next" },
+        { type: "assistant", text: "cut after these words" },
         { type: "synthetic", text: '<background-result kind="shell" id="sh_1" state="completed">ok</background-result>' },
         { type: "idle" },
       ])

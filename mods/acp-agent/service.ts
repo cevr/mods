@@ -163,10 +163,12 @@ export class Cells extends Context.Service<
 >()("@dotfiles/opencode-acp-agent/Cells") {}
 
 /**
- * One message of a child session, as far as a turn decides on it: its kind (a user's task, a synthetic notice, a reply) and
- * the words it carries (a reply's are its text parts, which the session keeps through a restart).
+ * One message of a child session, as far as a turn decides on it: its kind (a user's task, a synthetic notice, a reply),
+ * the words it carries (a reply's are its text parts, which the session keeps through a restart) and, for a reply whose
+ * step ended, how it finished (the host's `finish`). A reply a restart cut has none: the host continues that step as
+ * itself, its row keeping the words agy had streamed.
  */
-export const SessionMessage = Schema.Struct({ type: Schema.String, text: Schema.optionalKey(Schema.String) })
+export const SessionMessage = Schema.Struct({ type: Schema.String, text: Schema.optionalKey(Schema.String), finish: Schema.optionalKey(Schema.String) })
 export type SessionMessage = typeof SessionMessage.Type
 
 /** The host's sessions: each worker's child session, as the host's subagent tool made it. */

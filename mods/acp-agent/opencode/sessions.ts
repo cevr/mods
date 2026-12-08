@@ -9,19 +9,27 @@ import { SessionFailed, SessionMessage, Sessions } from "../service.ts"
 
 const SessionID = Schema.String.check(Schema.isStartingWith("ses")).pipe(Schema.brand("SessionID"))
 
-/** A host message, as far as a turn reads it: its kind, the words it carries (a user's task, a notice) and, for a reply, the parts it wrote. */
+/**
+ * A host message, as far as a turn reads it: its kind, the words it carries (a user's task, a notice) and, for a reply,
+ * the parts it wrote and how its step finished (none while the step runs, or when a restart cut it).
+ */
 type HostMessage = {
   readonly type: string
   readonly text?: string
   readonly content?: ReadonlyArray<{ readonly type: string; readonly text?: string }>
+  readonly finish?: string
 }
 
 /**
  * One host message as a turn reads it: its kind, and the words it carries. An assistant's are its text parts (its own
- * reply, which the session keeps through a restart); any other's are the text the message itself holds.
+ * reply, which the session keeps through a restart) and its finish, when its step ended; any other's are the text the
+ * message itself holds.
  */
 const saidOf = (message: HostMessage): SessionMessage => {
-  if (message.type === "assistant") return { type: message.type, text: (message.content ?? []).filter((part) => part.type === "text").map((part) => part.text ?? "").join("\n") }
+  if (message.type === "assistant") {
+    const text = (message.content ?? []).filter((part) => part.type === "text").map((part) => part.text ?? "").join("\n")
+    return Option.match(Option.fromUndefinedOr(message.finish), { onNone: () => ({ type: message.type, text }), onSome: (finish) => ({ type: message.type, text, finish }) })
+  }
   return Option.match(Option.fromUndefinedOr(message.text), { onNone: () => ({ type: message.type }), onSome: (text) => ({ type: message.type, text }) })
 }
 
