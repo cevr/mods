@@ -25,10 +25,12 @@ const pidOf = (fifo: string) => Effect.sync(() => table().find((proc) => proc.ar
 
 /** The reports of `child` in the parent's text, and the state each names. */
 const statesOf = (text: string, child: string) =>
-  Arr.filterMap([...plain(text).matchAll(/<background-result([^>]*)>/g)], (found) => {
-    const attributes = found[1] ?? ""
-    return Option.flatMap(Option.liftPredicate(attributes, (each) => each.includes(`sessionID="${child}"`)), (each) => Option.fromNullishOr(/state="([a-z]+)"/.exec(each)?.[1]))
-  })
+  Arr.getSomes(
+    Arr.map([...plain(text).matchAll(/<background-result([^>]*)>/g)], (found) => {
+      const attributes = found[1] ?? ""
+      return Option.flatMap(Option.liftPredicate(attributes, (each) => each.includes(`sessionID="${child}"`)), (each) => Option.fromNullishOr(/state="([a-z]+)"/.exec(each)?.[1]))
+    }),
+  )
 
 /** The parent hears of `child`: at least one report within `ms`, then exactly one once the server settled. */
 const hears = (server: Server, parent: string, child: string, ms = 20_000) =>
