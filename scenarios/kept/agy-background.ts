@@ -6,7 +6,7 @@
 // - the shell's result reaches the child (so the order happened);
 // - the child runs one ACP turn only (the plugin logs one "worker … ended");
 // - the parent still has exactly one report of the child, and the child is idle.
-import { Duration, Effect, Option } from "effect"
+import { Effect, Option } from "effect"
 import { cell, context, plain, printed, quote, session, until } from "../runner/drive.ts"
 import { outcomeOf, type Scenario, Scratch } from "../runner/scenario.ts"
 import { reportsOf } from "./handback-once.ts"
@@ -28,9 +28,9 @@ export const agyBackground: Scenario = {
     const answered = yield* until(context(server, parent), (text) => reportsOf(text, child) > 0 && plain(text).includes("cell said"), 90_000)
     // The shells end a few seconds after the worker did; their results go to the child and resume it.
     const arrived = yield* until(context(server, child), (text) => plain(text).includes('<background-result kind="shell"'), 60_000)
-    // Long enough for a resumed turn to run and end, were the child re-opened for the notices.
-    yield* Effect.sleep(Duration.seconds(10))
     const turns = (logs: string) => logs.split("worker " + child + " ended").length - 1
+    // Bounded: a child re-opened for the notice runs agy again within the time its shell took to end.
+    yield* until(server.logs, (logs) => turns(logs) > 1, 10_000)
     const logs = yield* server.logs
     const after = yield* context(server, parent)
     const phase = yield* cell(server, parent, printed("PHASE", `tools.subagent.handle(${quote(child)}).then((h) => (h.observation?.phase?._tag ?? "none") + " " + (h.observation?.state ?? ""))`), "PHASE", 60_000)

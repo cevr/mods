@@ -55,7 +55,7 @@ export const CUT_OFF = "Your previous attempt at this turn was cut off (agy stop
  * synthetic message that resumes the session, so it starts (or continues) a turn of whoever runs it.
  */
 const BACKGROUND_RESULT = /<background-result\b[^>]*>[\s\S]*?<\/background-result>/g
-const HANDLES_LETTER = /^\d+ handles? settled\. Read each with \`await tools\.handles\.get\(id\)\`\.(?:\n(?:- |… and )[^\n]*)*/gm
+const HANDLES_LETTER = /^\d+ handles? settled\. Read each with `await tools\.handles\.get\(id\)`\.(?:\n(?:- |… and )[^\n]*)*/gm
 
 /** Whether a turn's prompt carries no task, only the harness's notices of work already done. */
 export const noticesOnly = (prompt: string): boolean =>
