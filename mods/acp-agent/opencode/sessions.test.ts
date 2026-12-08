@@ -1,12 +1,12 @@
 // The host's own session messages, as a turn reads them: a user's task and a notice carry their own text, and a reply
 // carries its text parts, which is the worker's answer a turn resumed after a restart answers with (model.ts
 // decideIn). The host's context is the only part of it a turn reads here.
-import { describe, expect } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { Context, Effect, Layer, Option } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
 import { effectTest } from "../../../sim-tui/effect-test.ts"
 import { hangGuard } from "../../../tests/hang-guard.ts"
-import { Sessions } from "../service.ts"
+import { RESTART_NOTICE, Sessions } from "../service.ts"
 import * as OpenCodeSessions from "./sessions.ts"
 
 /** The host with only `context` (answering `messages`): what its own session store says, as far as a turn reads it. */
@@ -24,11 +24,11 @@ const read = <E>(context: Effect.Effect<ReadonlyArray<unknown>, E>) =>
 
 /** A host message as the API's context answers it: its kind, and either its own text or a reply's content parts. */
 type Parts = ReadonlyArray<{ readonly type: string; readonly text?: string }>
-const message = (type: string, extra: { readonly text?: string; readonly content?: Parts; readonly finish?: string } = {}) => ({ id: "msg_x", type, ...extra })
+const message = (type: string, extra: { readonly text?: string; readonly content?: Parts; readonly finish?: string; readonly metadata?: Readonly<Record<string, unknown>> } = {}) => ({ id: "msg_x", type, ...extra })
 
 describe("the host's session messages as a turn reads them", () => {
   effectTest(
-    "a reply carries its text parts (the answer a restart keeps) and its finish when its step ended, a user's task and a notice carry their own text, and a kind with none carries none",
+    "a reply carries its text parts (the answer a restart keeps) and its finish when its step ended, a user's task and a notice carry their own text, a host notice its kind, and a kind with none carries none",
     Effect.gen(function* () {
       const messages = yield* read(
         Effect.succeed([
@@ -38,6 +38,8 @@ describe("the host's session messages as a turn reads them", () => {
           message("user", { text: "and the next" }),
           message("assistant", { content: [{ type: "text", text: "cut after these words" }] }),
           message("synthetic", { text: '<background-result kind="shell" id="sh_1" state="completed">ok</background-result>' }),
+          message("synthetic", { text: "The server restarted while you were working.", metadata: { notice: "restart" } }),
+          message("synthetic", { text: "odd", metadata: { notice: 7 } }),
           message("idle"),
         ]),
       )
@@ -48,6 +50,8 @@ describe("the host's session messages as a turn reads them", () => {
         { type: "user", text: "and the next" },
         { type: "assistant", text: "cut after these words" },
         { type: "synthetic", text: '<background-result kind="shell" id="sh_1" state="completed">ok</background-result>' },
+        { type: "synthetic", text: "The server restarted while you were working.", notice: "restart" },
+        { type: "synthetic", text: "odd" },
         { type: "idle" },
       ])
     }),
@@ -61,4 +65,13 @@ describe("the host's session messages as a turn reads them", () => {
     }),
     hangGuard("in-memory"),
   )
+
+  // The restart notice's kind is the fork's own: its restart.ts publishes the notice with that metadata. Read from the
+  // fork checkout OPENCODE_DEV names (the lanes' and the land's), skipped without one.
+  const fork = Option.fromUndefinedOr(import.meta.env.OPENCODE_DEV)
+  test.skipIf(Option.isNone(fork))("RESTART_NOTICE is the kind the fork's restart notice carries (OPENCODE_DEV)", async () => {
+    const source = await Bun.file(Option.getOrElse(fork, () => "") + "/packages/core/src/session/execution/restart.ts").text()
+    expect(source).toContain("The server restarted while you were working.")
+    expect(source).toContain(`metadata: { notice: ${JSON.stringify(RESTART_NOTICE)} }`)
+  })
 })

@@ -166,10 +166,18 @@ export class Cells extends Context.Service<
  * One message of a child session, as far as a turn decides on it: its kind (a user's task, a synthetic notice, a reply),
  * the words it carries (a reply's are its text parts, which the session keeps through a restart) and, for a reply whose
  * step ended, how it finished (the host's `finish`). A reply a restart cut keeps the words agy had streamed, and the
- * host settles its step as interrupted (finish "error") or leaves it unfinished (none).
+ * host settles its step as interrupted (finish "error") or leaves it unfinished (none). A host notice names its kind
+ * (`notice`, the message's `metadata.notice`): the host's restart notice is RESTART_NOTICE.
  */
-export const SessionMessage = Schema.Struct({ type: Schema.String, text: Schema.optionalKey(Schema.String), finish: Schema.optionalKey(Schema.String) })
+export const SessionMessage = Schema.Struct({ type: Schema.String, text: Schema.optionalKey(Schema.String), finish: Schema.optionalKey(Schema.String), notice: Schema.optionalKey(Schema.String) })
 export type SessionMessage = typeof SessionMessage.Type
+
+/**
+ * The kind the host gives the synthetic notice it writes when it resumes a turn a server restart cut ("The server
+ * restarted while you were working…"): the fork's packages/core/src/session/execution/restart.ts publishes it with
+ * `metadata: { notice: "restart" }`. A held step resumes without one (it sent nothing yet, and continues unfinished).
+ */
+export const RESTART_NOTICE = "restart"
 
 /** The host's sessions: each worker's child session, as the host's subagent tool made it. */
 export class Sessions extends Context.Service<

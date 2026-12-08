@@ -228,68 +228,77 @@ describe("agy workers", () => {
     hangGuard("in-memory"),
   )
 
-  // The law, over generated histories of {a task, agy's reply, a notice, a restart, a cut reply}: the decision is "run
-  // the latest task on agy" exactly when no ended reply (one whose step finished) follows it, else "answer with the
-  // ended reply that follows the latest task". A cut reply's words are no answer. A restart
-  // leaves its own cut step's assistant row with no words, which is what hid an unanswered task from the old read.
+  // The law, over generated histories of {a task, agy's reply, a notice, a restart's notice, a cut reply, a step left
+  // unfinished, a failed turn}: the decision is "run the latest task on agy" exactly when no ended reply follows it and
+  // either nothing after it settled (the turn that runs it, or a step a restart left unfinished) or the host's restart
+  // notice follows the last step that settled after it; else "answer with the ended reply that follows it", or with
+  // nothing (a cancel, a failure on agy: their end is what the parent already heard).
+  type Said = { type: string; text?: string; finish?: string; notice?: string }
   const TASKS = ["write the round's files", "add the second part", "check the fold"]
   const REPLIES = ["wrote them", "added it", "the fold is right"]
-  const taskAt = (n: number) => ({ type: "user", text: TASKS[n % TASKS.length]! })
-  const replyAt = (n: number) => ({ type: "assistant", text: REPLIES[n % REPLIES.length]!, finish: "stop" })
-  const RESTART = { type: "assistant", text: "" }
-  /**
-   * A reply a restart cut after agy streamed some words: its row keeps them, and the host either settled its step as
-   * interrupted (finish "error", what the launcher drive's store shows) or left it unfinished (no finish).
-   */
-  const cutAt = (n: number): { type: string; text?: string; finish?: string } =>
-    Match.value(n % 2).pipe(
-      Match.when(0, () => ({ type: "assistant", text: "wrote the first part and", finish: "error" })),
-      Match.orElse(() => ({ type: "assistant", text: "wrote the first part and" })),
-    )
-  const NOTICE = { type: "synthetic", text: SHELL_RESULT }
-  const piece = (symbol: "task" | "reply" | "notice" | "restart" | "cut", n: number) =>
+  const taskAt = (n: number): Said => ({ type: "user", text: TASKS[n % TASKS.length]! })
+  const replyAt = (n: number): Said => ({ type: "assistant", text: REPLIES[n % REPLIES.length]!, finish: "stop" })
+  /** The host's notice when it resumes a turn a restart cut (the fork's restart.ts: metadata.notice "restart"). */
+  const RESTARTED: Said = { type: "synthetic", text: "The server restarted while you were working. Continue from where you left off without repeating completed work.", notice: "restart" }
+  /** A step settled as interrupted after agy's first words (finish "error", error "aborted"): a restart's cut, or a cancel's. */
+  const CUT: Said = { type: "assistant", text: "wrote the first part and", finish: "error" }
+  /** A step left unfinished (no finish), with no words or some: the host continues it as itself. */
+  const openAt = (n: number): Said => Match.value(n % 2).pipe(Match.when(0, (): Said => ({ type: "assistant", text: "" })), Match.orElse((): Said => ({ type: "assistant", text: "wrote the first" })))
+  /** A turn that failed on agy (finish "error", error "external"): its report told the parent. */
+  const FAILED: Said = { type: "assistant", text: "agy could not run: signed out", finish: "error" }
+  const NOTICE: Said = { type: "synthetic", text: SHELL_RESULT }
+  const SYMBOLS = ["task", "reply", "notice", "restart", "cut", "open", "failed"] as const
+  const piece = (symbol: (typeof SYMBOLS)[number], n: number): Said =>
     Match.value(symbol).pipe(
       Match.when("task", () => taskAt(n)),
       Match.when("reply", () => replyAt(n)),
       Match.when("notice", () => NOTICE),
-      Match.when("cut", () => cutAt(n)),
-      Match.orElse(() => RESTART),
+      Match.when("restart", () => RESTARTED),
+      Match.when("cut", () => CUT),
+      Match.when("open", () => openAt(n)),
+      Match.orElse(() => FAILED),
     )
-  const SYMBOLS = ["task", "reply", "notice", "restart", "cut"] as const
-  /** Every history of up to four pieces, and the facts' own five: a task answered, then the task a restart cut (with no words, or after agy's first words). */
-  const histories = (): ReadonlyArray<ReadonlyArray<{ type: string; text?: string; finish?: string }>> => {
-    const all: Array<ReadonlyArray<{ type: string; text?: string; finish?: string }>> = []
-    const grow = (prefix: ReadonlyArray<{ type: string; text?: string; finish?: string }>, left: number) => {
+  /** Every history of up to four pieces, and the facts' own: round one answered, then round two cut by a restart (no words, some words), cancelled, or failed. */
+  const histories = (): ReadonlyArray<ReadonlyArray<Said>> => {
+    const all: Array<ReadonlyArray<Said>> = []
+    const grow = (prefix: ReadonlyArray<Said>, left: number) => {
       if (prefix.length > 0) all.push(prefix)
       if (left === 0) return
       for (const symbol of SYMBOLS) grow([...prefix, piece(symbol, prefix.length)], left - 1)
     }
     grow([], 4)
-    all.push([taskAt(0), replyAt(0), taskAt(1), RESTART, NOTICE], [taskAt(0), replyAt(0), taskAt(1), cutAt(0), NOTICE], [taskAt(0), replyAt(0), taskAt(1), cutAt(1), NOTICE])
+    const before = [taskAt(0), replyAt(0), taskAt(1)]
+    all.push([...before, openAt(0), RESTARTED, NOTICE], [...before, CUT, RESTARTED], [...before, CUT, NOTICE], [...before, FAILED, NOTICE], [...before, CUT, RESTARTED, FAILED, NOTICE])
     return all
   }
   /**
-   * The law's own reading of a history, told without the plugin: the task to run on agy (the latest one, when no reply
-   * follows it), else the reply to write (the one that follows the latest task; none without a task).
+   * The law's own reading of a history, told without the plugin: the task to run on agy, else the reply to write (none
+   * for a task whose step ended with no answer and no restart after it, or without a task).
    */
-  const oracle = (history: ReadonlyArray<{ type: string; text?: string; finish?: string }>) => {
+  const oracle = (history: ReadonlyArray<Said>) => {
     const at = history.findLastIndex((message) => message.type === "user" && !Model.noticesOnly(message.text ?? ""))
     if (at < 0) return { run: Option.none<string>(), reply: Option.none<string>() }
-    const after = history.slice(at + 1).filter((message) => message.type === "assistant" && (message.text ?? "").trim() !== "" && Option.exists(Option.fromUndefinedOr(message.finish), (finish) => finish !== "error"))
-    return Option.match(Option.fromUndefinedOr(after[after.length - 1]), {
+    const after = history.slice(at + 1)
+    const ended = after.filter((message) => message.type === "assistant" && (message.text ?? "").trim() !== "" && Option.exists(Option.fromUndefinedOr(message.finish), (finish) => finish !== "error"))
+    const last = after.findLastIndex((message) => message.type === "assistant" && Option.isSome(Option.fromUndefinedOr(message.finish)))
+    const runs = last < 0 || after.slice(last + 1).some((message) => message.type === "synthetic" && message.notice === "restart")
+    return Option.match(Option.fromUndefinedOr(ended[ended.length - 1]), {
       onSome: (message) => ({ run: Option.none<string>(), reply: Option.some(message.text ?? "") }),
-      onNone: () => ({ run: Option.some(history[at]?.text ?? ""), reply: Option.none<string>() }),
+      onNone: () => Match.value(runs).pipe(
+        Match.when(true, () => ({ run: Option.some(history[at]?.text ?? ""), reply: Option.none<string>() })),
+        Match.orElse(() => ({ run: Option.none<string>(), reply: Option.none<string>() })),
+      ),
     })
   }
   /** The host's prompt for a turn of that history (runner/llm.ts turnInput): the users after the last reply, else the latest user's words. */
-  const hostPrompt = (history: ReadonlyArray<{ type: string; text?: string; finish?: string }>) => {
+  const hostPrompt = (history: ReadonlyArray<Said>) => {
     const users = history.filter((message) => message.type === "user")
     const after = history.slice(history.findLastIndex((message) => message.type === "assistant") + 1).filter((message) => message.type === "user")
     const one = Match.value(after.length).pipe(Match.when(0, () => users.slice(-1)), Match.orElse(() => after))
     return one.map((message) => message.text ?? "").join("\n\n")
   }
 
-  test("the law: over generated histories, the decision runs the latest task on agy exactly when no ended reply follows it, else answers with the ended reply that follows it, never an older or a cut one", () => {
+  test("the law: over generated histories, the decision runs the latest task on agy exactly when no ended reply follows it and nothing settled after it or a restart notice follows its last settled step, else answers with the ended reply that follows it or with nothing, never an older or a cut one", () => {
     const read = Model.Decision.match({
       Run: (decision) => ({ run: Option.some(decision.task), reply: Option.none<string>() }),
       Answer: (decision) => ({ run: Option.none<string>(), reply: decision.text }),
@@ -298,7 +307,7 @@ describe("agy workers", () => {
   })
 
   effectTest(
-    "the law, end to end: each generated history's turn runs the latest task on agy when no ended reply follows it, else writes the ended reply that follows it and starts no agy",
+    "the law, end to end: each generated history's turn runs the latest task on agy when the law says so, else writes the ended reply that follows it (or nothing) and starts no agy",
     run(
       Array.from({ length: histories().filter((history) => Option.isSome(oracle(history).run)).length }, () => done("ran it now", 1, 1)),
       (workers, seen, gate) =>
@@ -364,11 +373,37 @@ describe("agy workers", () => {
           { type: "assistant", text: "wrote round one", finish: "stop" },
           { type: "user", text: "write round two's file" },
           { type: "assistant", text: "wrote part a and", finish: "error" },
-          { type: "synthetic", text: "The server restarted while you were working. Continue from where you left off." },
+          { type: "synthetic", text: "The server restarted while you were working. Continue from where you left off.", notice: "restart" },
         ]]]))
         const written = yield* Ref.make<ReadonlyArray<string>>([])
         yield* workers.turn({ model: Option.none(), sessionID: "ses_kid", prompt: "write round two's file", text: (delta) => Ref.update(written, (all) => [...all, delta]), hold: () => Effect.void })
         expect([yield* Ref.get(written), yield* Ref.get(seen.prompts)]).toEqual([["wrote round two"], ["write round two's file"]])
+      }),
+    ),
+    hangGuard("in-memory"),
+  )
+
+  // A child cancelled mid-turn (no restart) whose shell ends later: its step settled as interrupted, and no restart
+  // notice follows. The cancel is the end its parent heard: the notice writes nothing (not this server's memory of the
+  // worker either) and starts no agy.
+  effectTest(
+    "a cancelled turn, then its shell's notice: nothing is written and no agy starts, the worker's own memory of its end included",
+    run([done("Wrote it.", 10, 10)], (workers, seen, gate) =>
+      Effect.gen(function* () {
+        yield* Deferred.succeed(gate, true)
+        const written = yield* Ref.make<ReadonlyArray<string>>([])
+        const turn = (prompt: string) => workers.turn({ model: Option.none(), sessionID: "ses_kid", prompt, text: (delta) => Ref.update(written, (all) => [...all, delta]), hold: () => Effect.void })
+        yield* turn("write it")
+        yield* Ref.set(written, [])
+        yield* Ref.set(seen.messages, new Map([["ses_kid", [
+          { type: "user", text: "write it" },
+          { type: "assistant", text: "Wrote it.", finish: "stop" },
+          { type: "user", text: "and the second part" },
+          { type: "assistant", text: "started the second", finish: "error" },
+          { type: "synthetic", text: SHELL_RESULT },
+        ]]]))
+        yield* turn("and the second part")
+        expect([yield* Ref.get(written), yield* Ref.get(seen.prompts)]).toEqual([[], ["write it"]])
       }),
     ),
     hangGuard("in-memory"),

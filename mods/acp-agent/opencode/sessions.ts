@@ -18,19 +18,22 @@ type HostMessage = {
   readonly text?: string
   readonly content?: ReadonlyArray<{ readonly type: string; readonly text?: string }>
   readonly finish?: string
+  readonly metadata?: Readonly<Record<string, unknown>>
 }
 
 /**
  * One host message as a turn reads it: its kind, and the words it carries. An assistant's are its text parts (its own
  * reply, which the session keeps through a restart) and its finish, when its step ended; any other's are the text the
- * message itself holds.
+ * message itself holds, and a host notice's kind.
  */
 const saidOf = (message: HostMessage): SessionMessage => {
   if (message.type === "assistant") {
     const text = (message.content ?? []).filter((part) => part.type === "text").map((part) => part.text ?? "").join("\n")
     return Option.match(Option.fromUndefinedOr(message.finish), { onNone: () => ({ type: message.type, text }), onSome: (finish) => ({ type: message.type, text, finish }) })
   }
-  return Option.match(Option.fromUndefinedOr(message.text), { onNone: () => ({ type: message.type }), onSome: (text) => ({ type: message.type, text }) })
+  const said = Option.match(Option.fromUndefinedOr(message.text), { onNone: () => ({ type: message.type }), onSome: (text) => ({ type: message.type, text }) })
+  // A host notice's kind (its metadata's `notice`), which tells the host's restart notice from any other.
+  return Option.match(Option.liftPredicate(message.metadata?.["notice"], (notice): notice is string => typeof notice === "string"), { onNone: () => said, onSome: (notice) => ({ ...said, notice }) })
 }
 
 export const layer = (ctx: Plugin.Context) => {

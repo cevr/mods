@@ -21,7 +21,7 @@ import { Array as Arr, Clock, Context, DateTime, Deferred, Duration, Effect, Exi
 import { KNOWLTON, type Place } from "@dotfiles/decider/sabbath"
 import { admit, Admission, holdUntil, type PoolWidth, QUOTA_RECHECK_MS, type Quote, quoteOf, type Seat } from "./admission.ts"
 import { type Account, accountsOf, type Login, pacedGroup, READ_EVERY_MS, reportLines, type Window } from "./logins.ts"
-import { AgentExited, AgentFailed, AgyCli, type SharedReading, UsageShare, type NeedsSignIn, Agents, Cells, type Conversation, LoginHomes, type ModelsRead, PoolLaw, PoolQuota, Sessions, SessionFailed, type SessionMessage, type TurnEnd, UsageLog, UsageRead } from "./service.ts"
+import { AgentExited, AgentFailed, AgyCli, type SharedReading, UsageShare, type NeedsSignIn, Agents, Cells, type Conversation, LoginHomes, type ModelsRead, PoolLaw, PoolQuota, RESTART_NOTICE, Sessions, SessionFailed, type SessionMessage, type TurnEnd, UsageLog, UsageRead } from "./service.ts"
 import * as Transcript from "./transcript.ts"
 import type { Said } from "./acp.ts"
 
@@ -75,21 +75,32 @@ export type Decision = typeof Decision.Type
 
 /**
  * The session's decision, read from its own messages. Its latest task (the last user message that is not one of the
- * harness's notices) governs: a reply after it (an assistant message with words whose step ended: a finish other than the
- * host's "error") means the period since is only the host's notices, so the turn answers with that reply; no such reply
- * after it means the task is unanswered and must run on agy again. A restart cuts a reply before agy wrote anything (a
- * row with no words) or after its first words: the host settles that step as interrupted (finish "error", its error
- * "aborted") or continues it unfinished (no finish), and its words are no answer. The turn runs the task with its own
- * words, never answered with a reply older than it. A session with no task at all (a host that resumed it on notices alone) has nothing to run and no reply to give.
+ * harness's notices) governs:
+ * - a reply after it (an assistant message with words whose step ended with a finish other than the host's "error") is
+ *   its answer: the period since is only the host's notices, so the turn answers with that reply;
+ * - with no such reply, the task runs on agy while nothing after it settled (the turn that runs it, or a step a restart
+ *   left unfinished, which the host continues as itself), or when the host's restart notice (RESTART_NOTICE) follows the
+ *   last step that settled after it: a restart cut that step (settled as interrupted, finish "error"), before agy wrote
+ *   anything or after its first words, and those words are no answer;
+ * - a step that settled with no answer and no restart after it (a cancel, a failure on agy, an empty reply) is the end
+ *   the parent was already given: a later notice writes nothing and starts no agy.
+ * Never a reply older than the task. A session with no task at all (a host that resumed it on notices alone) has
+ * nothing to run and no reply to give.
  */
 export const decideIn = (messages: ReadonlyArray<SessionMessage>): Decision => {
   const at = messages.findLastIndex((message) => message.type === "user" && !noticesOnly(wordsOf(message)))
   const asked = Option.flatMap(Option.liftPredicate(at, (index) => index >= 0), (index) => Option.map(Arr.get(messages, index), wordsOf))
   if (Option.isNone(asked)) return Decision.cases.Answer.make({ text: Option.none() })
-  const replies = messages.slice(at + 1).filter((message) => message.type === "assistant" && wordsOf(message).trim() !== "" && Option.exists(Option.fromUndefinedOr(message.finish), (finish) => finish !== "error"))
+  const after = messages.slice(at + 1)
+  const finished = (message: SessionMessage) => message.type === "assistant" && Option.isSome(Option.fromUndefinedOr(message.finish))
+  const replies = after.filter((message) => finished(message) && wordsOf(message).trim() !== "" && message.finish !== "error")
   return Option.match(Arr.last(replies), {
-    onNone: () => Decision.cases.Run.make({ task: asked.value }),
     onSome: (message) => Decision.cases.Answer.make({ text: Option.some(wordsOf(message)) }),
+    onNone: () => {
+      const settled = after.findLastIndex(finished)
+      const restarted = after.slice(settled + 1).some((message) => message.notice === RESTART_NOTICE)
+      return settled < 0 || restarted ? Decision.cases.Run.make({ task: asked.value }) : Decision.cases.Answer.make({ text: Option.none() })
+    },
   })
 }
 
@@ -702,10 +713,11 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
         })
         if (decision._tag === "Answer") {
           // The result the worker gave is written again, so the step's report carries it rather than an empty reply. The
-          // session's own messages keep it (the reply that follows its latest task, never one older); this server's
-          // memory of the worker has it too, for a host whose messages the turn cannot read.
+          // session's own messages keep it (the reply that follows its latest task, never one older), and say when there is
+          // none to give (a cancel or a failure the parent already heard): nothing is written. This server's memory of the
+          // worker answers only for a host whose messages the turn cannot read.
           const remembered = Option.filter(Option.map(Option.fromUndefinedOr((yield* Ref.get(workers)).get(input.sessionID)), (worker) => worker.result), (text) => text !== "")
-          const kept = Option.orElse(Option.flatMap(read, () => decision.text), () => remembered)
+          const kept = Option.match(read, { onNone: () => remembered, onSome: () => decision.text })
           yield* Effect.forEach(Option.toArray(kept), (text) => input.text(text), { discard: true })
           yield* wake
           return NOTHING_SPENT
