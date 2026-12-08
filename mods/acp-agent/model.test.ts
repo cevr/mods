@@ -193,6 +193,13 @@ describe("agy workers", () => {
         // The host's prompt for that period is the last task again (runner/llm.ts turnInput).
         expect(yield* turn("write it")).toMatchObject({ tokens: { input: 0, output: 0 } })
         expect(yield* Ref.get(seen.prompts)).toEqual(["write it"])
+        // The pool admits 0 now (the agy group is held, as the host's 02:38Z hold had it): the notice turn still ends at
+        // once, never asking the pool, so a held resume cannot strand the child.
+        const held = yield* Ref.make<ReadonlyArray<string>>([])
+        yield* Ref.set(seen.widths, widths({ main: 0 }))
+        expect(yield* workers.turn({ model: Option.none(), sessionID: "ses_kid", prompt: "write it", text: () => Effect.void, hold: (reason) => Ref.update(held, (all) => [...all, reason]) })).toMatchObject({ tokens: { input: 0, output: 0 } })
+        expect(yield* Ref.get(held)).toEqual([])
+        yield* Ref.set(seen.widths, widths({ main: 20 }))
         // A user's task beside a notice is a task again.
         yield* Ref.update(seen.messages, (all) => new Map(all).set("ses_kid", [...(all.get("ses_kid") ?? []), { type: "synthetic", text: HANDLES_LETTER }, { type: "user", text: "once more" }]))
         expect(yield* turn("once more")).toMatchObject({ tokens: { input: 10, output: 20 } })
