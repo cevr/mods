@@ -199,6 +199,14 @@
       "files": ["test/external-provider-dispatch.test.ts", "test/subagent-idle-e2e.test.ts"],
       "proved": "provider-dispatch r2 (fork d04718050cde3091bea08a89da4ecf279c4283f6, on 4c09d7fa01): external-provider-dispatch.test.ts, red at 9f2c1ac9dd, red with dispatch by agent name only",
       "since": "d04718050cde3091bea08a89da4ecf279c4283f6"
+    },
+    {
+      "id": "hosted-call-replay",
+      "feature": "A hosted (provider-executed) tool call replays only to its own provider: after an external agent's turn (agy, whose calls are recorded as hosted), the next host-model request on OpenAI Chat, Anthropic Messages or Responses builds, carries the turn's text and sends none of its calls; the transcript keeps the tool rows",
+      "package": "packages/core",
+      "files": ["test/external-provider-dispatch.test.ts", "test/session-runner-message.test.ts"],
+      "proved": "provider-dispatch r3 (fork 66f016e16e29cfba278a8680b91c84c6e2af5da5): external-provider-dispatch.test.ts \"a session that had agy-run turns switches back to a host model\", red at d04718050c and with failed hosted calls still replayed",
+      "since": "66f016e16e29cfba278a8680b91c84c6e2af5da5"
     }
   ],
   "expectations": [
