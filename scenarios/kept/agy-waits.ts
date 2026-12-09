@@ -2,7 +2,8 @@
 // runs a cell that starts a background shell and ends its turn saying WAITING (fake-agy.ts WAIT-ON-SHELL); the shell's
 // end reaches the child as the harness's notice, the plugin gives agy that notice on its own conversation, and agy
 // answers with what it carried. Checks:
-// - the parent gets a report of the child that carries the shell's result, not the waiting reply;
+// - the parent gets a report of the child that carries the shell's result, after anything the child said while it waited
+//   (a report holds every answer the parent has not been given, in order: the waiting reply may come first, never last);
 // - the shell's result reached the child, and agy ran two ACP turns (the task, then the result);
 // - once the server settled the parent still has exactly one report of the child;
 // - the parent stops the child and no agy process is left.
@@ -41,7 +42,7 @@ export const agyWaits: Scenario = {
     const told = plain(answered.value).split("<background-result").slice(1).filter((block) => new RegExp(`^[^>]*sessionID="?${child}`).test(block)).join(" | ")
     return outcomeOf([
       [child.startsWith("ses_") && answered.held, `the parent gets a report of the agy child (${child || Option.getOrElse(started, () => "no answer")})`],
-      [told.includes("notice said") && told.includes(RESULT) && !told.includes("WAITING"), `the report carries the shell's result, not the waiting reply (${told.slice(0, 400)})`],
+      [told.includes("notice said") && told.includes(RESULT) && told.lastIndexOf(RESULT) > told.lastIndexOf("WAITING"), `the report carries the shell's result, and it comes after the waiting reply (${told.slice(0, 400)})`],
       [arrived.held, "the shell's result reached the child"],
       [turns(logs) === 2, `agy ran two turns, the task and then the result (${turns(logs)})`],
       [watched.held, `once the server settled the parent has exactly one report of the child (${reportsOf(watched.value, child)})`],
