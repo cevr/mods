@@ -586,6 +586,49 @@
     },
     {
       "files": [
+        "mods/repo/*.ts"
+      ],
+      "excludeFiles": ["mods/repo/laws.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": [
+                  "*",
+                  "!effect",
+                  "!effect/*",
+                  "*/**/effect",
+                  "!@dotfiles/decider/*",
+                  "!./*.ts",
+                  "!bun:test"
+                ],
+                "message": "The repo domain fence: its domain files import effect, @dotfiles/decider/*, its own root files and bun:test only; never @opencode/*, node:*, bun, a vendor package or one of its folders (process/, memory/)."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["mods/repo/laws.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["*", "!effect", "!effect/*", "*/**/effect", "!@dotfiles/decider/*", "!./*.ts", "!bun:test", "!effect-bun-test"],
+                "message": "The repo laws are a shared test suite: the production fence plus the Effect test runner."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": [
         "mods/memory/*.ts"
       ],
       "rules": {

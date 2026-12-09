@@ -22,6 +22,7 @@ import { AskInput } from "../mods/questions/ask.ts"
 import { PushToolInput } from "../mods/pool/push.ts"
 import { QueueInput } from "../mods/queue/queue.ts"
 import { RiftInput } from "../mods/work/rift.ts"
+import { RepoInput } from "../mods/repo/tool.ts"
 import { ChangesInput, PlanInput } from "../mods/leaf/tools.ts"
 import { CancelInput, JobInput, ListInput, MonitorInput, WakeInput } from "../mods/wake/tools.ts"
 
@@ -38,6 +39,7 @@ const INPUTS: Record<string, unknown> = {
   PushToolInput,
   QueueInput,
   RiftInput,
+  RepoInput,
   WakeInput,
   MonitorInput,
   CancelInput,
