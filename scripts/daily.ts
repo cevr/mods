@@ -50,7 +50,7 @@
 //    The tree names the pool's login store even before it exists, so the logins carried later are read.
 import { $ } from "bun"
 import { Effect, Option, Schema } from "effect"
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { homedir, hostname } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { type Catalog, loadCatalog, loginStoreDir, newestRelease } from "../testbeds/gamut/gamut.ts"
@@ -491,6 +491,49 @@ export interface HostFacts {
   readonly store: Option.Option<string>
   /** The update plugin's options. */
   readonly settings: Settings
+  /** The Luau worker this host holds (`luauWorkerOf`): the kernel's `luau` agent and its engine exist only with it. */
+  readonly luau: Option.Option<string>
+}
+
+/** The agent whose sessions the kernel runs on Luau, on a host that holds the worker (`luauWorkerOf`). */
+export const LUAU_AGENT = "luau"
+
+/** Where a host keeps the Luau kernel worker: under the user's data dir, outside every build's tree, so installs keep it. */
+export const luauWorkerPath = (home: string): string => join(home, ".local/share/opencode-kernel/bin/atlas-kernel")
+
+/** Whether `path` is a file this user may run. */
+const executable = (path: string): boolean =>
+  Effect.runSync(
+    Effect.try(() => {
+      accessSync(path, constants.X_OK)
+      return statSync(path).isFile()
+    }).pipe(Effect.orElseSucceed(() => false)),
+  )
+
+/** The Luau worker of the host whose home is `home`: its path when an executable file stands there; none otherwise. */
+export const luauWorkerOf = (home: string): Option.Option<string> => Option.liftPredicate(luauWorkerPath(home), executable)
+
+/**
+ * The kernel's entry: with the host's Luau worker, the `luau` agent on Luau (the kernel's `engines`) with that worker,
+ * every other agent on Bun; without it, the bare directory, as before the Luau engine existed.
+ */
+export const kernelEntry = (dir: string, luau: Option.Option<string>): PluginEntry =>
+  Option.match(luau, { onNone: () => dir, onSome: (worker) => ({ package: dir, options: { engines: { [LUAU_AGENT]: "luau" }, worker: [worker] } }) })
+
+/** The agents a tree adds for the host's Luau worker: `luau`, a plain primary agent; none without the worker. */
+export const luauAgents = (luau: Option.Option<string>): Record<string, { readonly description: string; readonly mode: "primary" }> =>
+  Option.match(luau, {
+    onNone: () => ({}),
+    onSome: () => ({ [LUAU_AGENT]: { description: "Experimental: an everyday agent whose kernel runs Luau instead of TypeScript", mode: "primary" } }),
+  })
+
+/**
+ * A tree's server overlay (`config/opencode.json`): the build's settings (`treeSettings`), with the `luau` agent beside
+ * the roles when the host holds the Luau worker, and the server's plugin entries (`serverEntries`).
+ */
+export const treeOverlay = (facts: HostFacts, dirOf: (name: string) => string) => {
+  const settings = treeSettings(facts.catalog)
+  return { ...settings, agents: { ...settings.agents, ...luauAgents(facts.luau) }, plugins: serverEntries(facts, dirOf) }
 }
 
 /** The facts of the host `where` (this checkout on this host, by default). */
@@ -505,6 +548,7 @@ const hostFacts = (home: string, fork: string, where: Where = HERE) =>
       // not bake in the absence of logins a person carries in later (a first install's --stage-only, then the logins).
       store: Option.some(loginStoreDir(home)),
       settings: hostSettings(home, fork, where),
+      luau: luauWorkerOf(home),
     } satisfies HostFacts
   })
 
@@ -515,6 +559,7 @@ const OPTIONED = new Map<string, (dir: string, facts: HostFacts) => PluginEntry>
   ["digest", (dir, facts) => digestEntry(dir, { host: facts.host })],
   ["mail", (dir, facts) => mailEntry(dir, { host: facts.host, tailscale: Option.getOrUndefined(facts.tailscale) })],
   ["update", (dir, facts) => updateEntry(dir, facts.settings)],
+  ["kernel", (dir, facts) => kernelEntry(dir, facts.luau)],
 ])
 
 /**
@@ -542,7 +587,7 @@ export const tuiEntries = (root: string, dirOf: (name: string) => string): Reado
 /** Step 3 by hand: the host's settings the tree cannot carry (`writeSettings`). */
 const settingsByHand = (home: string) => writeSettings(home)
 
-const RoleOverlay = Schema.Struct({ agents: Schema.Record(Schema.String, Schema.Struct({ model: Schema.String })), plugins: Schema.Array(Schema.Unknown) })
+const RoleOverlay = Schema.Struct({ agents: Schema.Record(Schema.String, Schema.Struct({ model: Schema.optionalKey(Schema.String) })), plugins: Schema.Array(Schema.Unknown) })
 const decodeRoleOverlay = Schema.decodeUnknownOption(Schema.fromJsonString(RoleOverlay))
 
 /**
@@ -554,7 +599,7 @@ export const roleLines = (overlay: string): ReadonlyArray<string> =>
     onNone: () => ["roles: the tree's overlay names none"],
     onSome: (config) => {
       return [
-        `roles (this build's, over a role model set by hand in ~/.config/opencode/opencode.json): ${Object.entries(config.agents).map(([role, agent]) => `${role} ${agent.model}`).join(", ")}`,
+        `roles (this build's, over a role model set by hand in ~/.config/opencode/opencode.json): ${Object.entries(config.agents).flatMap(([role, agent]) => Option.toArray(Option.map(Option.fromUndefinedOr(agent.model), (model) => `${role} ${model}`))).join(", ")}`,
       ]
     },
   })
@@ -585,7 +630,7 @@ const writeTree = (home: string, fork: string, tree: { readonly dir: string; rea
       writeFileSync(join(dir, "package.json"), entry.manifest)
       for (const file of entry.files) writeFileSync(join(dir, file.name), file.text)
     }
-    writeJson(join(tree.dir, "config/opencode.json"), { ...treeSettings(facts.catalog), plugins: serverEntries(facts, (name) => serverEntryDir(tree.at, name)) })
+    writeJson(join(tree.dir, "config/opencode.json"), treeOverlay(facts, (name) => serverEntryDir(tree.at, name)))
     writeJson(join(tree.dir, "config/cli.json"), { plugins: tuiEntries(opencode, (name) => pluginDirIn(name, opencode, join(tree.at, "opencode"))) })
   })
 
