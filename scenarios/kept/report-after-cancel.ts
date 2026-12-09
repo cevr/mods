@@ -12,7 +12,7 @@ import { reportsOf } from "./handback-once.ts"
 const blocked = (fifo: string) => `cat ${fifo}`
 const running = (fifo: string) => Effect.sync(() => table().filter((proc) => proc.args === blocked(fifo)).length > 0)
 const states = (text: string, child: string) =>
-  [...plain(text).matchAll(/<background-result kind="subagent" sessionID="([^"]+)" state="([a-z]+)"/g)].filter((found) => found[1] === child).map((found) => found[2] ?? "")
+  [...plain(text).matchAll(/<background-result kind="subagent" sessionID="([^"]+)" state="([a-z]+)"/g)].flatMap((found) => Option.toArray(Option.filter(Option.fromUndefinedOr(found[2]), () => found[1] === child)))
 const endNotices = (text: string, command: string) =>
   [...plain(text).matchAll(/<background-result kind="shell"[^>]*>/g)].filter((found) => found[0].includes(`command="${command}"`)).length
 const SERVICE = { ...DEFAULT_KNOBS, service: true }
