@@ -89,3 +89,10 @@ export const sizeNote = (size: string, actual: Option.Option<Dimensions>): Optio
       `Note: the subscription backend returned ${got.width}x${got.height} for ${size}; it chooses the final size. The paid route gives an exact size.`,
     )
   })
+
+/** The note an Antigravity outcome carries when the size asked is not the one it makes. */
+export const antigravitySizeNote = (size: string, actual: Option.Option<Dimensions>): Option.Option<string> =>
+  Option.flatMap(Option.all([parseSize(size), actual]), ([asked, got]) => {
+    if (asked.width === got.width && asked.height === got.height) return Option.none()
+    return Option.some(`Note: Antigravity returned ${got.width}x${got.height} for ${size}; it takes the size as a hint only. The paid route gives an exact size.`)
+  })

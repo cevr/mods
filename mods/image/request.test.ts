@@ -45,6 +45,13 @@ describe("resolve", () => {
     )
   })
 
+  test("antigravity defaults to a JPEG and keeps the flag; without it no flag is set", () => {
+    const resolved = resolve({ prompt: "A boat", antigravity: true }, context)
+    expect([resolved.format, resolved.path, resolved.antigravity]).toEqual(["jpeg", "/tmp/opencode/images/ses_1/a-boat-a1b2.jpeg", true])
+    expect(problem(check(resolved))).toBe("ok")
+    expect("antigravity" in resolve({ prompt: "A boat", antigravity: false }, context)).toBe(false)
+  })
+
   test("asks the fallback model when OpenCode lists no subscription model", () => {
     expect(resolve({ prompt: "p" }, { ...context, models: [] }).models).toEqual([FALLBACK_MODEL])
   })

@@ -34,6 +34,7 @@ test.skipIf(!live)(
         const externals = Layer.mergeAll(
           subscription({ origin: ORIGIN, home, timeoutMs: 300_000 }),
           backends.paid(calls, () => Effect.fail(fail("INVALID_INPUT", "the paid route was reached"))),
+          backends.antigravity(calls, () => Effect.fail(fail("INVALID_INPUT", "the antigravity route was reached"))),
           files,
         )
         const images = yield* Layer.build(model.pipe(Layer.provide(externals))).pipe(Effect.map((built) => Context.get(built, Images)))

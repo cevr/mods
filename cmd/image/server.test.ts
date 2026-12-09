@@ -219,6 +219,24 @@ describe("the image plugin", () => {
   )
 
   effectTest(
+    "an antigravity call names Antigravity in the permission and the answer, and a PNG ask with it starts nothing",
+    Effect.scoped(
+      Effect.gen(function* () {
+        const plugin = yield* start(ALLOW)
+        const answer = yield* plugin.call({ prompt: "A paper boat", path: "out/boat.jpg", antigravity: true })
+        expect(plugin.asked).toEqual([{ action: "image", resources: ["antigravity"] }])
+        expect(answer).toContain("started via antigravity. It saves to /work/app/out/boat.jpg.")
+        const job = yield* Effect.fromOption(Arr.head(yield* Ref.get(plugin.started)))
+        expect(decodeRequest(readFileSync(job.file, "utf8")).antigravity).toBe(true)
+        const png = yield* start(ALLOW)
+        expect(yield* png.call({ prompt: "A paper boat", format: "png", antigravity: true })).toBe("error: [INVALID_INPUT] antigravity makes JPEG only: use format jpeg, not png.")
+        expect(yield* Ref.get(png.started)).toEqual([])
+      }),
+    ),
+    hangGuard("in-memory"),
+  )
+
+  effectTest(
     "a denied permission, a broken input or a refused job starts nothing and leaves no request behind",
     Effect.scoped(
       Effect.gen(function* () {

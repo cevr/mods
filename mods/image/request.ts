@@ -3,8 +3,9 @@
 // the subscription's model candidates), the file a job's runner reads; `check`
 // holds a request to okra's option rules before anything is sent.
 //
-// The paid OpenAI Images API is reached only through `paid`: a request without
-// it is a subscription request whatever else it holds (`route.ts`).
+// The paid OpenAI Images API is reached only through `paid`, and Antigravity
+// only through `antigravity`: a request with neither is a subscription request
+// whatever else it holds (`route.ts`), and one with both is refused.
 import { Array as Arr, Option, Result, Schema } from "effect"
 import { type ImageFailed, invalid } from "./outcome.ts"
 import { validSize } from "./size.ts"
@@ -31,6 +32,8 @@ export const MAX_IMAGES = 16
 export const MAX_COUNT = 10
 /** The largest image file a request reads. */
 export const MAX_IMAGE_BYTES = 20 * 1024 * 1024
+/** The most references one Antigravity request takes: its image tool's limit (ImagePaths). */
+export const MAX_ANTIGRAVITY_IMAGES = 3
 /** The subscription's main model when OpenCode lists none. */
 export const FALLBACK_MODEL = "gpt-6-sol"
 
@@ -52,6 +55,7 @@ export const Input = Schema.Struct({
   size: Schema.optionalKey(Schema.String),
   format: Schema.optionalKey(Format),
   paid: Schema.optionalKey(PaidInput),
+  antigravity: Schema.optionalKey(Schema.Boolean),
 })
 export interface Input extends Schema.Schema.Type<typeof Input> {}
 
@@ -75,6 +79,8 @@ export const Request = Schema.Struct({
   /** The subscription's main models, newest first; the next is tried when the backend refuses one. */
   models: Schema.Array(Schema.String),
   paid: Schema.OptionFromOptionalKey(Paid),
+  /** Antigravity's image tool on the Google AI plan; only when the call asked for it. */
+  antigravity: Schema.optionalKey(Schema.Boolean),
 })
 export interface Request extends Schema.Schema.Type<typeof Request> {}
 
@@ -137,10 +143,16 @@ const modelsOf = (models: ReadonlyArray<string>): ReadonlyArray<string> => {
   return [FALLBACK_MODEL]
 }
 
+/** The format a request gets when the input names none: JPEG for Antigravity, which makes nothing else, else PNG. */
+const defaultFormat = (input: Input): Format => {
+  if (input.antigravity === true) return "jpeg"
+  return "png"
+}
+
 /** The request an input asks for, in `context`. */
 export const resolve = (input: Input, context: CallContext): Request => {
-  const format = Option.getOrElse(Option.fromNullishOr(input.format), (): Format => "png")
-  return {
+  const format = Option.getOrElse(Option.fromNullishOr(input.format), () => defaultFormat(input))
+  const resolved: Request = {
     prompt: input.prompt,
     images: Arr.map(Option.getOrElse(Option.fromNullishOr(input.images), () => []), (image) => absolute(context.directory, image)),
     path: Option.match(Option.fromNullishOr(input.path), {
@@ -152,6 +164,8 @@ export const resolve = (input: Input, context: CallContext): Request => {
     models: modelsOf(context.models),
     paid: Option.map(Option.fromNullishOr(input.paid), (paid) => resolvePaid(paid, context.directory)),
   }
+  if (input.antigravity !== true) return resolved
+  return { ...resolved, antigravity: true }
 }
 
 /** The first problem of `problems` that holds, as an INVALID_INPUT failure. */
@@ -167,6 +181,19 @@ const paidProblems = (request: Request, paid: Paid): ReadonlyArray<readonly [boo
   [Option.exists(paid.mask, (mask) => !mask.toLowerCase().endsWith(".png")), "paid.mask must be a PNG whose transparent areas mark where to edit."],
 ]
 
+const notJpeg = (path: string) => Option.exists(media(path), (type) => type !== "image/jpeg")
+
+/** Antigravity's image tool saves JPEG only, takes references and no edit controls; the module converts nothing. */
+const antigravityProblems = (request: Request): ReadonlyArray<readonly [boolean, string]> => {
+  if (request.antigravity !== true) return []
+  return [
+    [Option.isSome(request.paid), "antigravity and paid are two routes: set one. Editing, masks and the paid options need paid without antigravity."],
+    [request.format !== "jpeg", `antigravity makes JPEG only: use format jpeg, not ${request.format}.`],
+    [notJpeg(request.path), `antigravity makes JPEG only: name the path .jpg or .jpeg, not ${request.path}.`],
+    [request.images.length > MAX_ANTIGRAVITY_IMAGES, `antigravity takes at most ${MAX_ANTIGRAVITY_IMAGES} reference images, got ${request.images.length}.`],
+  ]
+}
+
 /** `request` if it keeps the option rules, else the first rule it breaks. */
 export const check = (request: Request): Result.Result<Request, ImageFailed> => {
   const unsupported = Arr.findFirst(request.images, (image) => Option.isNone(media(image)))
@@ -175,7 +202,8 @@ export const check = (request: Request): Result.Result<Request, ImageFailed> => 
     [request.images.length > MAX_IMAGES, `At most ${MAX_IMAGES} images, got ${request.images.length}.`],
     [Option.isSome(unsupported), `Unsupported image type: ${Option.getOrElse(unsupported, () => "")} (use png/jpg/jpeg/webp/gif).`],
     [!validSize(request.size), `Invalid size: ${request.size} (use auto or WIDTHxHEIGHT, e.g. 1536x1024).`],
-    [request.models.length === 0 && Option.isNone(request.paid), "No subscription model to ask."],
+    ...antigravityProblems(request),
+    [request.models.length === 0 && Option.isNone(request.paid) && request.antigravity !== true, "No subscription model to ask."],
     ...Option.match(request.paid, { onNone: () => [], onSome: (paid) => paidProblems(request, paid) }),
   ]
   return Option.match(firstProblem(problems), {

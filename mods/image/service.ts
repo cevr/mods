@@ -1,4 +1,4 @@
-// The contracts the image model needs from outside: the two backends, the
+// The contracts the image model needs from outside: the three backends, the
 // paid API's key and the image files. Each operation fails only with
 // ImageFailed, its code saying which; `laws.ts` states what the file and key
 // implementations owe.
@@ -54,6 +54,25 @@ export class PaidImages extends Context.Service<
     readonly generate: (ask: PaidAsk) => Effect.Effect<ReadonlyArray<Uint8Array>, ImageFailed>
   }
 >()("dotfiles-opencode/image/PaidImages") {}
+
+/** One Antigravity request: the prompt, the size asked (a hint; it makes 1024x1024) and the references by absolute path. */
+export interface AntigravityAsk {
+  readonly prompt: string
+  readonly size: string
+  readonly references: ReadonlyArray<string>
+}
+
+/**
+ * Antigravity's image tool on the Google AI plan, through one `agy` turn,
+ * which answers one JPEG: AUTH_MISSING when agy is missing or signed out,
+ * NO_IMAGE when the turn made none.
+ */
+export class Antigravity extends Context.Service<
+  Antigravity,
+  {
+    readonly generate: (ask: AntigravityAsk) => Effect.Effect<Uint8Array, ImageFailed>
+  }
+>()("dotfiles-opencode/image/Antigravity") {}
 
 /** The paid API's key: AUTH_MISSING when there is none. Read on each paid request, never cached by the model. */
 export class OpenAiKey extends Context.Service<
