@@ -17,15 +17,8 @@ import { numberAt, QueryAnswer, quoted, textAt } from "@dotfiles/opencode-orches
 /** The one budget every read of a checkpoint shares, from the first read's start. */
 export const BUDGET_MS = 5_000
 
-/** How an agent's compaction makes its checkpoint: the model's summary, or the view of the session's log. */
-export type Way = "summary" | "derived"
-
-/**
- * How `agent` compacts: what the `checkpoint` option names for it; with none, the view of the log for the orchestrator
- * (the owner's word to try it) and the model's summary for every other agent, as before.
- */
-export const checkpointWay = (option: Option.Option<Readonly<Record<string, Way>>>, agent: string, orchestrator: string): Way =>
-  Option.getOrElse(Option.flatMap(option, (named) => Option.fromUndefinedOr(named[agent])), (): Way => Bool.match(agent === orchestrator, { onTrue: (): Way => "derived", onFalse: (): Way => "summary" }))
+// How an agent compacts, decided in one place for the compaction hook and the plugin's rpc alike.
+export { checkpointWay, type Way } from "@dotfiles/opencode-orchestrate/checkpoint-way"
 
 /** A section no fold of the log exists for: its name, the read the agent makes itself, and the read of its store. */
 export interface StoredSource {

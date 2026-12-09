@@ -158,6 +158,7 @@ import { LaunchStatus, readLaunchStatus } from "../../mods/kernel/launch-status.
 import { CHILD_ROWS, readRows, type OwnerAnswer } from "../../mods/kernel/opencode/child-row.ts"
 import { observedPhase } from "../../mods/kernel/opencode/subagents.ts"
 import * as CodexAdmissionLive from "@dotfiles/opencode-orchestrate/codex/admission"
+import * as CheckpointWay from "@dotfiles/opencode-orchestrate/checkpoint-way"
 import { keepMessage, WINDOW } from "@dotfiles/opencode-orchestrate/compaction"
 import { LedgerCalls, type LedgerRefused } from "@dotfiles/opencode-orchestrate/ledger-calls"
 import * as CheckpointRows from "./checkpoint-rows.ts"
@@ -1748,8 +1749,13 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
       // to the view of its session's log (mods/log-view/checkpoint.ts, read by checkpoint-rows.ts), which the host takes
       // as the summary with no model request; it never fails: what does not read in its budget stands UNREAD in its own
       // section. Every other agent's compaction asks the model, with the keep-list, as before.
+      // The one decision, asked by the hook below and answered over the rpc (idle compaction prices a move's compaction
+      // by it: a derived checkpoint makes no model request).
+      const checkpointOption = Option.fromUndefinedOr(options.checkpoint)
+      const wayOf = CheckpointWay.wayFor(checkpointOption)
+      yield* ctx.rpc.register(CheckpointWay.CHECKPOINT_WAY, CheckpointWay.handlers(checkpointOption)).pipe(Effect.orDie)
       yield* ctx.session.hook("compaction", (event) =>
-        Match.value(CheckpointRows.checkpointWay(Option.fromUndefinedOr(options.checkpoint), event.agent, ORCHESTRATOR)).pipe(
+        Match.value(wayOf(event.agent)).pipe(
           Match.when("derived", () =>
             Effect.map(derivedCheckpoint(event.sessionID), (summary) => {
               event.result = { summary, metadata: { checkpoint: "derived" } }
