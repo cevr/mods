@@ -51,23 +51,39 @@ export const PANEL = {
   // The tab line: each tab with how many it lists between faint dots; the alarm and the monitor are two automations,
   // no job runs. The caret on it, on the Subagents tab, which lists none.
   panel: { tabs: exact("◆ 0 subagents  ·  2 automations"), caret: "tabs", rows: [], hints: exact("←/→ tabs · Esc back") },
-  // The one Automations tab, soonest next time first: the alarm, then the monitor.
+  // The one Automations tab, soonest next time first: the alarm, then the monitor, in shared columns: the monitor's
+  // command is padded to the alarm's note, the alarm's state to the monitor's (`watching`), and each row's next time
+  // ends in one column (`alignedRows`).
   automations: {
     tabs: ANY,
     caret: "row 0",
     rows: [
-      /^◇ ALPHA: check the deploy {2}wake · once +pending {2}in (9m \d\ds|10m)$/,
-      /^[◆◇] echo still-waiting {2}still-waiting +watching +\d+s {2}checked \d+s ago$/,
+      /^◇ ALPHA: check the deploy {2}wake · once +pending {3}in (9m \d\ds|10m)$/,
+      /^[◆◇] echo still-waiting {7}still-waiting +watching +\d+s {2}checked \d+s ago$/,
     ],
     hints: exact("Enter detail · Ctrl+D cancel · ←/→ tabs · Esc back"),
   },
-  // Cancelled, its count falls to one and the caret goes to the tab line, on the first tab.
-  cancelled: { tabs: exact("◆ 0 subagents  ·  1 automation"), caret: "tabs", rows: [], hints: ANY },
-  // The one tab still lists the monitor, with its last output.
-  monitor: { tabs: ANY, caret: "tabs", rows: [/^[◆◇] echo still-waiting {2}still-waiting +watching +\d+s {2}checked \d+s ago$/], hints: ANY },
+  // Cancelled, its count falls to one and the caret stays on the first row, now the monitor's (the alarm's row went;
+  // cmd/prime/prime-dock-automations.sim.test.tsx): the tab lists the monitor alone, in its own columns.
+  cancelled: {
+    tabs: exact("◆ 0 subagents  ·  1 automation"),
+    caret: "row 0",
+    rows: [/^[◆◇] echo still-waiting {2}still-waiting +watching +\d+s {2}checked \d+s ago$/],
+    hints: exact("Enter detail · Ctrl+D cancel · ←/→ tabs · Esc back"),
+  },
+  // The one tab still lists the monitor, with its last output, the caret on its row.
+  monitor: { tabs: ANY, caret: "row 0", rows: [/^[◆◇] echo still-waiting {2}still-waiting +watching +\d+s {2}checked \d+s ago$/], hints: ANY },
 } satisfies Record<string, PanelWant>
 
 export type PanelFrame = keyof typeof PANEL
+
+/**
+ * Whether the alarm's row and the monitor's (the automations frame's two rows) share their columns: the state starts
+ * in one column, and the alarm's next time ends where the monitor's does, before its last check.
+ */
+export const alignedRows = ([alarm = "", monitor = ""]: ReadonlyArray<string>) =>
+  alarm.indexOf("pending") > 0 && alarm.indexOf("pending") === monitor.indexOf("watching") &&
+  monitor.indexOf("  checked") > 0 && alarm.length === monitor.indexOf("  checked")
 
 /** Whether the dock in `frame` shows all `PANEL[name]` asserts. */
 export function panelShows(name: PanelFrame, frame: ReadonlyArray<string>, lit: ReadonlyArray<string>) {

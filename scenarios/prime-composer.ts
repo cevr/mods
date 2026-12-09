@@ -20,7 +20,7 @@ import { readFileSync, writeFileSync } from "node:fs"
 import { Llm, OpenCodeDriver } from "./test-driver.ts"
 import { litWords, type LitFrame } from "../cmd/prime/dock-lit.ts"
 import { dockOf, litText } from "./dock-frame.ts"
-import { alarmShows, CLOSED, closedDock, detailShows, noneShows, panel, panelShows, type PanelFrame } from "./prime-composer-frames.ts"
+import { alarmShows, alignedRows, CLOSED, closedDock, detailShows, noneShows, panel, panelShows, type PanelFrame } from "./prime-composer-frames.ts"
 
 const root = process.cwd()
 const out = process.env.SCENARIO_OUT ?? "out"
@@ -102,7 +102,7 @@ export default OpenCodeDriver.use(
       const alarmRow = "ALPHA: check the deploy  wake · once"
       yield* tabTo(alarmRow)
       yield* ui.press("down")
-      yield* until(shows("automations"), 50)
+      yield* until((frame, lit) => shows("automations")(frame, lit) && alignedRows(panel(lines(frame), lit).rows), 50)
       yield* keep("automations", true)
       // Enter shows the alarm whole; Escape closes that and leaves the caret on the row.
       yield* ui.press("return")

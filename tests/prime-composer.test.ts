@@ -11,7 +11,7 @@ import { readScratchFileSync } from "./read-path.ts"
 import { beforeAll, describe, expect, test } from "bun:test"
 import { join } from "node:path"
 import { litLines } from "../scenarios/dock-frame.ts"
-import { ALARM, CLOSED, closedDock, DETAIL, panel, PANEL, underRule, type Want } from "../scenarios/prime-composer-frames.ts"
+import { ALARM, alignedRows, CLOSED, closedDock, DETAIL, panel, PANEL, underRule, type Want } from "../scenarios/prime-composer-frames.ts"
 import { owned } from "./owned.ts"
 import { keptScratch } from "./scratch.ts"
 import { hangGuard } from "./hang-guard.ts"
@@ -55,6 +55,7 @@ describe.skipIf(!fork)("the composer panel's Automations tab (OPENCODE_DEV)", ()
 
   test("Automations lists the alarm and the monitor, soonest first, in the dock's columns", kept.test(() => {
     expect(panel(frames.automations, litOf("automations")).rows).toEqual(PANEL.automations.rows.map(matcher))
+    expect(alignedRows(panel(frames.automations, litOf("automations")).rows)).toBe(true)
     expect(panel(frames.automations, litOf("automations")).hints).toMatch(PANEL.automations.hints)
     expect(panel(frames.automations, litOf("automations")).caret).toBe("row 0")
   }))
@@ -64,14 +65,16 @@ describe.skipIf(!fork)("the composer panel's Automations tab (OPENCODE_DEV)", ()
     for (const want of DETAIL) expect(frames.detail.join("\n")).toMatch(want)
   }))
 
-  test("ctrl+d cancels it: the count falls to one and the caret goes to the tab line", kept.test(() => {
+  test("ctrl+d cancels it: the count falls to one and the caret stays on the first row, now the monitor's", kept.test(() => {
     expect(panel(frames.cancelled, litOf("cancelled")).tabs).toMatch(PANEL.cancelled.tabs)
     expect(panel(frames.cancelled, litOf("cancelled")).rows).toEqual(PANEL.cancelled.rows.map(matcher))
-    expect(panel(frames.cancelled, litOf("cancelled")).caret).toBe("tabs")
+    expect(panel(frames.cancelled, litOf("cancelled")).hints).toMatch(PANEL.cancelled.hints)
+    expect(panel(frames.cancelled, litOf("cancelled")).caret).toBe("row 0")
   }))
 
   test("the tab still lists the monitor with its newest output, how long it has watched and when it last checked", kept.test(() => {
     expect(panel(frames.monitor, litOf("monitor")).rows).toEqual(PANEL.monitor.rows.map(matcher))
+    expect(panel(frames.monitor, litOf("monitor")).caret).toBe("row 0")
   }))
 
   test("with the prompt holding the keys, the dock counts the monitor alone", kept.test(() => {
