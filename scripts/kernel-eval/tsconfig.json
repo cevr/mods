@@ -1,0 +1,21 @@
+{
+  // The eval drives the kernel plugin on its stand-in host (cmd/kernel/host.fixture.ts), so it compiles against
+  // OpenCode's own sources with the options the plugins use.
+  "compilerOptions": {
+    "lib": ["ESNext", "DOM", "DOM.Iterable"],
+    "target": "ESNext",
+    "module": "Preserve",
+    "moduleDetection": "force",
+    "moduleResolution": "bundler",
+    "types": ["bun"],
+    "allowImportingTsExtensions": true,
+    "verbatimModuleSyntax": true,
+    "noEmit": true,
+    "strict": true,
+    "skipLibCheck": true,
+    "noFallthroughCasesInSwitch": true,
+    "noImplicitOverride": true,
+    "noUnusedLocals": true
+  },
+  "include": ["."]
+}
