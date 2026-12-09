@@ -491,6 +491,22 @@ export const layer = (config: Config) =>
         })
       })
 
+      /**
+       * The model a verifier child resumed with no model named runs on: its stored model at its stored variant when the
+       * model still offers it, else at the variant a fresh verifier gets (the role's effort). The host reads a child stored
+       * with no variant back as `default`, a variant no model offers, and refuses a call naming one.
+       */
+      const storedVerifierModel = Effect.fnUntraced(function* (parent: string, child: string) {
+        const stored = yield* models.current(child)
+        if (Option.isNone(stored)) return Option.none<string>()
+        const bare = `${stored.value.providerID}/${stored.value.id}`
+        const at = (variant: string) => Effect.map(models.at(parent, bare, variant), Option.fromUndefinedOr)
+        const named = Option.filter(Option.fromUndefinedOr(stored.value.variant), (variant) => variant !== "default")
+        const kept = Option.filter(Option.flatten(yield* Effect.transposeOption(Option.map(named, at))), (ref) => ref !== bare)
+        if (Option.isSome(kept)) return kept
+        return yield* at(Option.getOrElse(Option.fromUndefinedOr(effort("verifier")), () => ""))
+      })
+
       /** All verifier routes pin an allowed model before asking the pace or handing a call to the host. */
       const verifierModelOf = Effect.fnUntraced(function* (
         parent: string,
@@ -570,7 +586,7 @@ export const layer = (config: Config) =>
         let model = dropped === undefined ? asks : undefined
         if (policy.kind === "verification") {
           let prior = Option.none<string>()
-          if (child) prior = Option.map(yield* models.current(child), formatRef)
+          if (child) prior = yield* storedVerifierModel(call.sessionID, child)
           model = yield* verifierModelOf(call.sessionID, policy, prior, Option.fromUndefinedOr(asks)).pipe(
             Effect.tapError((rejection) => deny(call, SUBAGENT, verificationRefusal(rejection), Option.some(routed.agent))),
           )

@@ -437,6 +437,47 @@ describe("the guard", () => {
       }),
     ), hangGuard("short-fixture"))
 
+  test("a resume naming no model never names a variant the host does not offer: a stored one it offers is kept, else the role's effort", () =>
+    scenario(
+      Effect.gen(function* () {
+        const model = { providerID: "anthropic", id: "claude-opus-5-5" }
+        const resume = Effect.fn("resume")(function* (stored: string, input: { readonly model?: string } = {}) {
+          const sessions = { child: { parentID: "root", agent: "verifier" } }
+          const plugin = yield* start({ now: WEDNESDAY }, { model, variants: ["medium", "high"], sessions, childModels: { child: { ...model, variant: stored } } })
+          return (yield* plugin.call("subagent", "root", { sessionID: "child", prompt: "go on", ...input })).input
+        })
+        const resumed = (variant: string) => ({ sessionID: "child", prompt: "go on", agent: "verifier", model: `anthropic/claude-opus-5-5#${variant}` })
+        // The host reads a child stored with no variant back as "default", a name no model offers: a fresh verifier's effort.
+        expect(yield* resume("default")).toEqual(resumed("medium"))
+        // A variant the model no longer offers: the same.
+        expect(yield* resume("xhigh")).toEqual(resumed("medium"))
+        // A stored variant the model still offers is kept.
+        expect(yield* resume("high")).toEqual(resumed("high"))
+        // A model the caller names goes through as named, a variant the host lacks too: the host's tool refuses it in its own words.
+        expect(yield* resume("default", { model: "anthropic/claude-opus-5-5#nope" })).toEqual({ ...resumed("nope") })
+      }),
+    ), hangGuard("short-fixture"))
+
+  test("a resume of a verifier child that names agent implementor runs as the verifier, and only the call line says so", () =>
+    scenario(
+      Effect.gen(function* () {
+        const model = { providerID: "anthropic", id: "claude-opus-5-5" }
+        const sessions = { child: { parentID: "root", agent: "verifier" } }
+        const plugin = yield* start({ now: WEDNESDAY }, { model, variants: ["medium"], sessions, childModels: { child: { ...model, variant: "medium" } } })
+        const call = yield* plugin.call("subagent", "root", { agent: "implementor", sessionID: "child", description: "d", prompt: "go on" })
+        // The call runs as the child's verifier, whatever agent it names (routeOf: verification is never switched).
+        expect(call.refused).toBeUndefined()
+        expect(call.input).toMatchObject({ agent: "verifier", sessionID: "child" })
+        // The call line records the agent asked and the one it ran as.
+        expect(plugin.logged()).toHaveLength(1)
+        expect(plugin.logged()[0]).toContain('"asked":"implementor","agent":"verifier","reason":"continued"')
+        // The caller's answer says nothing of the switch: the host's own words, with no note (Follow-up).
+        const ran = yield* plugin.runTool(call.input)
+        expect(ran.content).toBe("working")
+        expect(ran.output).toEqual({ sessionID: "ses_ran", status: "running", output: "working", model: "anthropic/claude-opus-5-5#medium" })
+      }),
+    ), hangGuard("short-fixture"))
+
   test("role work asked of a general agent runs as its described role, at the role's effort, and its line says why", () =>
     scenario(
       Effect.gen(function* () {
@@ -454,7 +495,9 @@ describe("the guard", () => {
       Effect.gen(function* () {
         const sessions = { child: { parentID: "root", agent: "verifier", started: true } }
         const model = { providerID: "anthropic", id: "claude-opus", variant: "high" }
-        const open = yield* start({ now: WEDNESDAY }, { sessions, model, pool: { anthropic: { ok: true, measured: true, reason: "room" } } })
+        // The host offers the variant its child runs at: a follow-up keeps a variant only the host offers.
+        const variants = ["medium", "high"]
+        const open = yield* start({ now: WEDNESDAY }, { sessions, model, variants, pool: { anthropic: { ok: true, measured: true, reason: "room" } } })
         expect((yield* open.call("subagent", "root", { sessionID: "child", prompt: "go on" })).input).toEqual({
           sessionID: "child",
           prompt: "go on",
@@ -465,7 +508,7 @@ describe("the guard", () => {
           '{"kind":"call","sessionID":"root","callID":"call","from":"build","agent":"verifier","reason":"continued","model":"anthropic/claude-opus#high","child":"child","pace":{"ok":true,"measured":true,"reason":"room"}}',
         ])
         const retryAt = Date.parse(WEDNESDAY) + 600_000
-        const held = yield* start({ now: WEDNESDAY }, { sessions, model, pool: { anthropic: { ok: false, measured: true, reason: "over the weekly line", retryAt } } })
+        const held = yield* start({ now: WEDNESDAY }, { sessions, model, variants, pool: { anthropic: { ok: false, measured: true, reason: "over the weekly line", retryAt } } })
         const call = yield* held.call("subagent", "root", { sessionID: "child", prompt: "go on" })
         expect(call.refused).toBeUndefined()
         expect(call.input).toMatchObject({ sessionID: "child", model: "anthropic/claude-opus#high" })
