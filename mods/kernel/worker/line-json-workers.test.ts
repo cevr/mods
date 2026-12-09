@@ -158,12 +158,13 @@ const LAWS: ReadonlyArray<Law> = [
     mutant: (target) => behind(target, "first-result-only"),
   },
   {
-    name: "a cut ends the cell: past its wait the call is kept as a handle and the worker retired",
+    name: "a cut ends the cell, unthrown as a Bun cut is: past its wait the call is kept as a handle and the worker retired",
     check: (target) =>
       run(target, (workers) =>
         Effect.gen(function* () {
           const result = yield* workers.evaluate(session, cell(target.cells.forever, () => Effect.never, { waitMs: 150 }))
-          expect(result.ok).toBe(false)
+          // The cell did not throw: the answer is no error, its cut lines say what happened (worker/program.ts `cut`).
+          expect(result.ok).toBe(true)
           const cut = Option.fromUndefinedOr(result.cut)
           expect(Option.map(cut, (each) => each.reason)).toEqual(Option.some("waiting"))
           expect(Option.map(cut, (each) => each.detached.map((call) => call.name))).toEqual(Option.some(["echo"]))

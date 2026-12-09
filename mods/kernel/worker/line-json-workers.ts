@@ -431,8 +431,9 @@ export const layer = (config: Config) =>
           }
           yield* kill(handle, RETIRED)
           const cut: Cut = { reason, ...calls, maps: [], sleeps: 0 }
+          // A cut cell did not throw: as on Bun (worker/program.ts `cut`), its answer is no error, and its cut lines tell it.
           return {
-            ok: false,
+            ok: true,
             display: running.display.read(),
             truncated: running.display.truncated(),
             bindings: [],
