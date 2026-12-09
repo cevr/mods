@@ -48,6 +48,11 @@ import { StoreSource } from "../../mods/pool/anthropic/store/store.ts"
 import { type Pace, poolPace } from "../../mods/pool/pace.ts"
 import { type QuotaReading, retryAfterMs } from "../../mods/pool/quota.ts"
 import { refusalScope } from "../../mods/pool/anthropic/limit.ts"
+
+/** What a refusal holds by its status, as the pool's decider read it: a 429 a limit, any other the login's sign-in. */
+const LIMIT_STATUS = new Map<number, "rate-limit">([[429, "rate-limit"]])
+const rateLimited = (status: number): "rate-limit" | "unauthorized" =>
+  Option.getOrElse(Option.fromUndefinedOr(LIMIT_STATUS.get(status)), () => "unauthorized" as const)
 import type { AccountStatus, Hold } from "../../mods/pool/status.ts"
 
 /** The login store the owner's pool plugin reads (its `sources` option in ~/.config/opencode/opencode.json). */
@@ -337,7 +342,7 @@ export class Pool {
       this.apply({
         _tag: "RefuseRequest",
         credentialID,
-        status: response.status,
+        kind: rateLimited(response.status),
         model,
         scope,
         ...Option.match(lasts, { onNone: () => ({}), onSome: (retryAfterMs) => ({ retryAfterMs }) }),
