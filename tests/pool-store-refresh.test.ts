@@ -136,7 +136,11 @@ describe.skipIf(!ready)("a store account whose refresh is rate-limited does not 
         // server writes each line as it is logged (stderr), as the log file can lose its last batch when the server is stopped.
         const logs = logsUnder(join(base, "home"))
         const lines = (pattern: RegExp) => stderr.split("\n").filter((line) => pattern.test(line))
-        expect(lines(/level=INFO .*store refresh \\?"alpha\\?": unavailable/), stderr.slice(-2000)).toHaveLength(1)
+        // The line names the account by its masked id, never by its login label.
+        const refused = lines(/level=INFO .*store refresh \S+: unavailable/)
+        expect(refused.filter((line) => /store refresh acct:[0-9a-f]{12}: unavailable/.test(line)), stderr.slice(-2000)).toHaveLength(1)
+        expect(refused, stderr.slice(-2000)).toHaveLength(1)
+        expect(refused.filter((line) => /alpha/.test(line))).toEqual([])
         expect(lines(/level=WARN .*store refresh: the token endpoint answered 429/), stderr.slice(-2000)).toHaveLength(1)
 
         for (const name of ["alpha", "beta"] as const)
