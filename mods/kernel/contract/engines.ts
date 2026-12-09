@@ -100,6 +100,37 @@ const fakeCells: Cells = {
   held: Option.none(),
 }
 
+/**
+ * The Luau worker's cells (atlas-kernel, the Ergo repository's
+ * examples/atlas/cmd/atlas-kernel): tools.NAME(args) awaits a call,
+ * tools.start.NAME(args) starts one and returns its handle, tools.all(handles)
+ * awaits them; globals are the bindings; the clock and the seed are kernel.clock
+ * and math.random's, given by open.
+ */
+const luauCells: Cells = {
+  printAndValue: { source: 'print("hello") return 6 * 7', display: "hello\n42" },
+  rawOutput: { source: 'print("raw") return 1', text: "raw\n", inDisplay: true },
+  bind: { source: "answer = 41", name: "answer" },
+  readBind: { source: "return answer + 1", display: "42" },
+  throwAfterBind: { source: 'before = 7 error("boom")', name: "before", message: "boom" },
+  readThrown: { source: "return before", display: "7" },
+  callTool: { source: "local r = tools.echo({ n = 5 }) return r.n", tool: "echo", input: { n: 5 }, display: "5" },
+  callFails: { source: "local ok, failed = pcall(tools.echo, { n = 0 }) return failed", tool: "echo" },
+  parallel: {
+    source: (count) => `local handles = {} for i = 0, ${count - 1} do handles[#handles + 1] = tools.start.echo({ i = i }) end return #tools.all(handles)`,
+    tool: "echo",
+  },
+  unknownTool: { source: "local ok = pcall(function() return tools.missing({ n = 0 }) end) return not ok", display: "true" },
+  settledValue: { source: "return { a = tools.start.echo({ n = 1 }), b = tools.start.echo({ n = 2 }) }", tool: "echo" },
+  awaitForever: { source: "return tools.echo({ n = 0 })", tool: "echo" },
+  // The worker reads the host's frames only while no cell computes, so a cell that never yields would hold it: the orphan awaits.
+  orphan: { source: "return tools.echo({ n = 0 })", tools: ["echo"] },
+  clockAndRandom: { source: 'return tostring(kernel.clock) .. " " .. tostring(math.random())' },
+  attach: Option.none(),
+  stored: Option.none(),
+  held: Option.none(),
+}
+
 /** The engines. `bun` is today's worker; `fake` the line-JSON stand-in (line-json-fake.ts). */
 export const ENGINES = {
   bun: {
@@ -116,6 +147,14 @@ export const ENGINES = {
       return Option.some(["bun", yield* path.fromFileUrl(new URL("./line-json-fake.ts", import.meta.url))])
     }).pipe(Effect.orDie),
     cells: fakeCells,
+    differs: { W20: [], W21: [] },
+  },
+  // The Luau worker: no command of its own, since its binary's path differs per host; KERNEL_WORKER names it.
+  luau: {
+    adapter: lineJson,
+    command: Effect.succeed(Option.none()),
+    cells: luauCells,
+    // Measured: replaying each transcript gave the same frames; the clock and math.random come from open alone.
     differs: { W20: [], W21: [] },
   },
 } satisfies Readonly<Record<string, Engine>>
