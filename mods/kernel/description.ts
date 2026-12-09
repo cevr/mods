@@ -1,10 +1,11 @@
 // What the model reads about the kernel tool, and the input it calls it with.
 // The words are the model's contract: they change only on purpose.
-import { Schema } from "effect"
+import { Option, Schema } from "effect"
 import { toolInput } from "@dotfiles/decider/tool-input"
 import { HOLD_MS } from "./hold.ts"
 import { MAX_DISPLAY_CHARS, MAX_PENDING_CALLS } from "./limits.ts"
-import { catalog, IMAGE_NOTE, type Reached } from "./tools.ts"
+import type { Engine } from "./engine.ts"
+import { catalog, IMAGE_NOTE, luauCatalog, type Reached } from "./tools.ts"
 
 /**
  * The kernel tool's input. `description` is the model's own label for the
@@ -20,6 +21,22 @@ export const KernelInput = toolInput(Schema.Struct({
   reset: Schema.optional(Schema.Boolean).annotate({ description: "Drop every binding and start an empty kernel first" }),
 }))
 export interface KernelInput extends Schema.Schema.Type<typeof KernelInput> {}
+
+/** The kernel tool's input on the Luau engine: the same fields, its code Luau. */
+export const LuauKernelInput = toolInput(Schema.Struct({
+  code: Schema.String.annotate({ description: "Luau to run at the kernel's top level" }),
+  description: Schema.optional(Schema.String).annotate({
+    description:
+      'A few words in the present tense saying what this cell does, shown to the user as its header, e.g. "Merge the skill-dollar worker". Give one whenever the cell calls tools or changes anything; leave it out for a quick computation.',
+  }),
+  reset: Schema.optional(Schema.Boolean).annotate({ description: "Drop every binding and start an empty kernel first" }),
+}))
+
+/** The kernel tool's input on `engine`. */
+export const kernelInputOf = (engine: Engine = "bun") => {
+  if (engine === "luau") return LuauKernelInput
+  return KernelInput
+}
 
 /** The limits the description names. */
 export interface Limits {
@@ -63,11 +80,14 @@ export interface Words extends Limits {
    * copy would cost tokens on every request.
    */
   readonly direct?: ReadonlyArray<string>
+  /** The engine the cells run on; Bun when absent. */
+  readonly engine?: Engine
 }
 
 /** What the model reads about the kernel; `tools` when it is the runtime, which reaches them. */
 export const description = (limits: Words, tools?: ReadonlyArray<Reached>) => {
   const direct = new Set(limits.direct ?? [])
+  if (limits.engine === "luau") return describeLuau(limits, direct.size > 0, tools?.filter((tool) => !direct.has(tool.name)))
   return describeWith(limits, direct.size > 0, tools?.filter((tool) => !direct.has(tool.name)))
 }
 
@@ -90,3 +110,35 @@ Use the kernel to compute, to run several tool calls in one step, in parallel wh
 ## Tools
 
 ${catalog(tools)}`}`
+
+/** How a cell calls tools on the Luau engine. */
+const LUAU_CALLS = `\`tools.<id>(input)\` calls a tool and waits for its result: the input is a table (\`tools.read({ path = "a.ts" })\`), the result a Luau value made from its JSON. A failed call raises an error; catch it with pcall: \`local ok, result = pcall(tools.read, { path = "a.ts" })\`. Calls run at the same time when started together: \`tools.start.<id>(input)\` starts one and gives its handle at once, and \`tools.all({ a, b })\` waits for every handle and returns their results in order (it raises the first failure); handles left in the returned value are awaited, so \`return { a = tools.start.x(…), b = tools.start.y(…) }\` shows both results. A call still running after ${HOLD_MS / 1000} s raises an error naming the handle its work goes on as; its end wakes this session, and \`tools["handles.get"]("<handle>")\` reads it. Permissions apply as for a direct call.`
+
+const LUAU_MISSING = "Not on this engine: attach (images: it raises an error saying so), tools.list, tools.docs, tools.map, shell and subagent handles (tools.shell and tools.subagent give their result as data), kernel.cut, kernel.bindings, and any binding across a restart."
+
+const luauRuntime = (direct: boolean) =>
+  `${runtimeOpening(direct)} is a function on \`tools\`, listed below with its input and the first sentence of its description. ${LUAU_CALLS} Read files, edit, run commands and start subagents from here. A tool that joins or leaves later is announced in a message; this list stays as it is.`
+
+/** The part of the Luau words that depends on whether the kernel is the runtime: how to call, and the catalog. */
+const luauTools = (direct: boolean, tools: Option.Option<ReadonlyArray<Reached>>) =>
+  Option.match(tools, {
+    onNone: () => ({ calling: `Calling tools: ${LUAU_CALLS}`, catalog: "" }),
+    onSome: (reached) => ({ calling: luauRuntime(direct), catalog: `\n\n## Tools\n\n${luauCatalog(reached)}` }),
+  })
+
+const describeLuau = (limits: Limits, direct: boolean, tools?: ReadonlyArray<Reached>) => {
+  const words = luauTools(direct, Option.fromUndefinedOr(tools))
+  return `Run Luau in a persistent kernel: one Luau worker process for this session.
+
+What persists: globals (names assigned without \`local\`) stay defined for the next kernel call in this session; a \`local\` lasts one call. Nothing survives a kernel restart (idle, a cut, a crash, reset): the first result after one names each global it lost. reset: true starts an empty kernel.
+
+The result is what the code printed (print), then the value the cell returns (\`return x\`; a table shows as JSON). A cell that raises an error shows it; the globals it set before the error stay.
+
+Describing a call: description is a few words in the present tense saying what the cell does ("Merge the skill-dollar worker", "Run the failing tests"); the user sees it as the call's header, over the tool calls the cell made. Give one whenever the cell calls tools or changes anything; leave it out for a quick computation.
+
+${words.calling}
+
+${LUAU_MISSING}
+
+Limits: ${limits.timeoutMs / 1000} s of compute per call, paused while tool calls run; past it the kernel is stopped and every global is lost. You see at most ${limits.viewChars.toLocaleString("en-US")} characters of output, its head and tail; ${MAX_DISPLAY_CHARS / 1024} KiB at most are kept. Kernel calls in one session run one at a time, so put independent work in one cell rather than in several kernel calls.${words.catalog}`
+}

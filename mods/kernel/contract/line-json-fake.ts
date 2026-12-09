@@ -9,7 +9,7 @@
 // `no-ready`, makes it a mutant that never answers `open` (W1).
 import { BunRuntime, BunServices } from "@effect/platform-bun"
 import { Cause, Deferred, Effect, Exit, Fiber, Option, Queue, Ref, Schema, Semaphore, Stdio, Stream } from "effect"
-import { decodeHost, encodeWorker, type HostFrame, type WorkerFrame } from "./line-json.ts"
+import { decodeHost, encodeWorker, type HostFrame, type WorkerFrame } from "../line-json.ts"
 
 const Json = Schema.Json
 const Step = Schema.Union([

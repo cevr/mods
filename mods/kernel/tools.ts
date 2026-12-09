@@ -222,6 +222,16 @@ export const catalog = (tools: ReadonlyArray<Reached>): string =>
     })
     .join("\n")
 
+/**
+ * The tools a cell reaches, as the model reads them on the Luau engine: one line each, sorted by name, with its
+ * input table's fields and the first sentence of its own description (no handles there, so no cell notes).
+ */
+export const luauCatalog = (tools: ReadonlyArray<Reached>): string =>
+  [...reachable(tools)]
+    .sort(byName)
+    .map((tool) => `- ${pathOf(tool.name)}(${typeOf(tool.input)}): ${firstSentence(tool.description)}`)
+    .join("\n")
+
 /** One part of a tool result's content: text, or a file (`uri` a data URI or a link). */
 export interface ContentPart {
   readonly type: string

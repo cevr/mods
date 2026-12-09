@@ -49,10 +49,14 @@
  * - `codeOnly`: make the kernel the agents' only tool; default true.
  * - `denyExecute`: without `codeOnly`, deny code mode's `execute` to every agent; default true.
  * - `direct`: with `codeOnly`, the tool ids offered beside the kernel; default the memory tools (`DIRECT`).
+ * - `engine`: what runs the cells, `"bun"` (the default: a Bun worker, TypeScript) or `"luau"` (a worker that
+ *   speaks the line-JSON protocol, ../../mods/kernel/worker/line-json-workers.ts: Luau, with its own description).
+ * - `worker`: with `engine: "luau"`, the worker's command as an argv list (program first); required there.
  */
 import { Plugin, Tool } from "@opencode/plugin/effect"
 import { Context, Effect, Layer, Option, Predicate, Schema, Stream } from "effect"
-import { description, KernelInput } from "@dotfiles/opencode-kernel/description"
+import { description, kernelInputOf } from "@dotfiles/opencode-kernel/description"
+import { Engine, guardForeign } from "@dotfiles/opencode-kernel/engine"
 import * as Frozen from "@dotfiles/opencode-kernel/frozen"
 import type { Reply } from "@dotfiles/opencode-kernel/attachment"
 import * as FileStoreFiles from "@dotfiles/opencode-kernel/filestore/files"
@@ -70,6 +74,7 @@ import * as OpenCodeSubagents from "@dotfiles/opencode-kernel/opencode/subagents
 import * as OpenCodeToolbox from "@dotfiles/opencode-kernel/opencode/toolbox"
 import * as ShellOutput from "@dotfiles/opencode-kernel/opencode/shell-output"
 import * as ProcessWorkers from "@dotfiles/opencode-kernel/worker/workers"
+import * as LineJsonWorkers from "@dotfiles/opencode-kernel/worker/line-json-workers"
 import * as OpenCodeCacheStatus from "./cache-status.ts"
 import * as OpenCodeCallHandles from "./call-handles.ts"
 import * as OpenCodeChildren from "./children.ts"
@@ -114,17 +119,34 @@ export const Options = Schema.Struct({
   codeOnly: Schema.Boolean.pipe(withDefault(true)),
   denyExecute: Schema.Boolean.pipe(withDefault(true)),
   direct: Schema.Array(Schema.String).pipe(withDefault<ReadonlyArray<string>>(DIRECT)),
-})
+  engine: Engine.pipe(withDefault<Engine>("bun")),
+  worker: Schema.Array(Schema.String).pipe(withDefault<ReadonlyArray<string>>([])),
+}).check(
+  Schema.makeFilter((options) => options.engine !== "luau" || options.worker.length > 0 || 'engine "luau" needs `worker`: the worker\'s command as an argv list'),
+)
 export type Options = typeof Options.Type
 
 /** The contracts the model runs on, built once; a call's tools come with the call. */
 export type Contracts = Workers | Snapshots | Sessions | Files | CellTimes | Notices
 
+/** The session workers of the chosen engine; neither is ever handed the other's stored bindings. */
+export const workersOf = (options: Options): Layer.Layer<Workers> => {
+  if (options.engine === "luau")
+    return guardForeign(LineJsonWorkers.layer({
+        command: options.worker,
+        timeoutMs: options.timeoutMs,
+        waitMs: options.waitMs,
+        atBound: options.atBound,
+        prelude: LineJsonWorkers.withAttachRefused,
+      }),)
+  return guardForeign(ProcessWorkers.layer({ timeoutMs: options.timeoutMs, waitMs: options.waitMs, askMs: options.askMs, atBound: options.atBound }))
+}
+
 /** One implementation of each contract, as OpenCode and Bun provide them. */
 export const live = (ctx: Plugin.Context, options: Options): Layer.Layer<Contracts> =>
   Layer.mergeAll(
-    ProcessWorkers.layer({ timeoutMs: options.timeoutMs, waitMs: options.waitMs, askMs: options.askMs, atBound: options.atBound }),
-    OpenCodeSnapshots.layer(ctx.storage),
+    workersOf(options),
+    OpenCodeSnapshots.layer(ctx.storage, options.engine),
     OpenCodeSessions.fromContext(ctx),
     FileStoreFiles.layer,
     OpenCodeCellTimes.layer(ctx.storage),
@@ -186,7 +208,7 @@ export const make = (
         editor.add({
           name: "kernel",
           description: description(options),
-          input: KernelInput,
+          input: kernelInputOf(options.engine),
           options: options.codeOnly ? { codemode: false, runtime: { describe: catalogs.describe, direct: options.direct } } : { codemode: false },
           execute: (input, context) => {
             // The tools the cell calls, live in the call's metadata and kept in its result's, so the

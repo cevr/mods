@@ -1,0 +1,68 @@
+// The line-JSON worker protocol (WORKER-CONTRACT.md "The line-JSON proposal"),
+// spoken by an engine other than Bun (the Luau worker): one process per
+// session, one JSON object a line on stdin (host to worker) and stdout (worker
+// to host). Every worker frame carries `seq` (one counter per session, from 1,
+// no gaps) and `cell` (`""` for a frame of the session, not of a cell). The
+// worker answers `open` with `ready` before anything else: seq 1, the
+// session's first frame, so a host can bound the start (READY_MS, as W1 does
+// for Bun). The host gives the clock and the random seed in `open`, so
+// nothing a cell observes comes from outside the frames. Field names the note
+// leaves open are chosen here: `type` names a frame's kind, and the clock and
+// seed travel as `open.clock` and `open.seed`. The one definition: the
+// plugin's host side (worker/line-json-workers.ts) and the contract suite
+// (contract/line-json.ts) both read it.
+import { Schema } from "effect"
+
+export const Limits = Schema.Struct({ computeMs: Schema.Number, outputChars: Schema.Number })
+
+/** Host to worker. */
+export const HostFrame = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("open"), session: Schema.String, limits: Limits, clock: Schema.Number, seed: Schema.Number }),
+  Schema.Struct({
+    type: Schema.Literal("eval"),
+    cell: Schema.String,
+    code: Schema.String,
+    tools: Schema.Array(Schema.Struct({ id: Schema.String, description: Schema.String })),
+    limits: Limits,
+  }),
+  Schema.Struct({ type: Schema.Literal("result"), call: Schema.String, ok: Schema.Literal(true), value: Schema.Json }),
+  Schema.Struct({ type: Schema.Literal("result"), call: Schema.String, ok: Schema.Literal(false), error: Schema.String }),
+  Schema.Struct({ type: Schema.Literal("cut"), cell: Schema.String, reason: Schema.String }),
+  Schema.Struct({ type: Schema.Literal("close") }),
+])
+export type HostFrame = typeof HostFrame.Type
+
+const envelope = { seq: Schema.Number, cell: Schema.String }
+
+/** Worker to host. */
+export const WorkerFrame = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("ready"), ...envelope, session: Schema.String }),
+  Schema.Struct({ type: Schema.Literal("started"), ...envelope }),
+  Schema.Struct({ type: Schema.Literal("output"), ...envelope, text: Schema.String }),
+  Schema.Struct({ type: Schema.Literal("call"), ...envelope, call: Schema.String, name: Schema.String, args: Schema.Json, mode: Schema.Literals(["await", "start"]) }),
+  Schema.Struct({ type: Schema.Literal("settled"), ...envelope, call: Schema.String }),
+  Schema.Struct({ type: Schema.Literal("yielded"), ...envelope, open: Schema.Array(Schema.String) }),
+  Schema.Struct({
+    type: Schema.Literal("ended"),
+    ...envelope,
+    status: Schema.Literals(["ok", "error"]),
+    value: Schema.Json,
+    bindings: Schema.Array(Schema.String),
+    lost: Schema.Array(Schema.String),
+  }),
+  Schema.Struct({ type: Schema.Literal("cut"), ...envelope, open: Schema.Array(Schema.String), maps: Schema.Array(Schema.Json) }),
+  Schema.Struct({ type: Schema.Literal("error"), ...envelope, kind: Schema.String, message: Schema.String }),
+])
+export type WorkerFrame = typeof WorkerFrame.Type
+
+export const encodeHost = Schema.encodeSync(Schema.fromJsonString(HostFrame))
+export const decodeHost = Schema.decodeUnknownExit(Schema.fromJsonString(HostFrame))
+export const encodeWorker = Schema.encodeSync(Schema.fromJsonString(WorkerFrame))
+export const decodeWorker = Schema.decodeUnknownExit(Schema.fromJsonString(WorkerFrame))
+const jsonText = Schema.encodeSync(Schema.fromJsonString(Schema.Json))
+
+/** A value as the display shows it: a string as itself, anything else as JSON. */
+export const shown = (value: Schema.Json): string => {
+  if (Schema.is(Schema.String)(value)) return value
+  return jsonText(value)
+}
