@@ -9,7 +9,8 @@
 // under `<run>/verdicts.json` (`--rerun-failed <run>` runs that run's failed ones alone). On any end, a fail or SIGINT
 // included, every server stops, every process the run started (every descendant sampled while it ran,
 // scripts/leaks.ts) is stopped, and the scratch `<run>/s` is removed. A failing scenario's scratch is kept first,
-// under `<run>/evidence/<name>-kept` (`keep`), its FAIL line naming it.
+// under `<run>/evidence/<name>-kept` (`keep`), its FAIL line naming it. A run folder the run made under TMPDIR (no
+// `--run`) goes whole as the run ends, and each start sweeps those a killed run left (scenarios/runner/temp-run.ts).
 import { Array as Arr, Boolean as Bool, Cause, Clock, Config, Console, Data, Duration, Effect, Exit, FileSystem, Match, Option, Order, Path, PubSub, Ref, Schema, Scope, Stream, SynchronizedRef } from "effect"
 import { Command, Flag } from "effect/cli"
 import { stop as stopProcs, watch } from "../../scripts/leaks.ts"
@@ -19,6 +20,7 @@ import { cachedPair, checkDisk, resume } from "./pair.ts"
 import { type Outcome, pick, type Scenario, ScenarioFailed, Scratch, unknownNames } from "./scenario.ts"
 import { scenarioFiles } from "./impact.ts"
 import { exec, placesOf, type Ports, type Server, startServer } from "./server.ts"
+import { runFolder } from "./temp-run.ts"
 
 /** How long one scenario may take. */
 const SCENARIO_LIMIT = Duration.minutes(4)
@@ -73,6 +75,8 @@ interface RunInput {
   readonly fork: string
   readonly repo: string
   readonly run: string
+  /** Whether the run made `run` under the temp dir, to remove as it ends (`--run` absent). */
+  readonly owned: boolean
   readonly bun: string
   readonly home: string
   readonly resumeFrom: Option.Option<string>
@@ -232,7 +236,7 @@ const runAll = Effect.fn("scenarios.runAll")(function* (input: RunInput, chosen:
   yield* fs.writeFileString(path.join(input.run, "seconds.json"), `${Schema.encodeSync(Seconds)(Object.fromEntries(verdicts.map((each) => [each.name, Math.round(each.ms / 100) / 10])))}\n`)
   yield* writeDurations(input.cache, { ...known, ...Object.fromEntries(verdicts.map((each) => [each.name, each.ms])) })
   const failed = verdicts.filter((each) => !each.pass).length + clashes.length
-  yield* Console.log(`scenarios: wall ${seconds((yield* Clock.currentTimeMillis) - started)} at --jobs ${input.jobs}; evidence ${evidence}`)
+  yield* Console.log(`scenarios: wall ${seconds((yield* Clock.currentTimeMillis) - started)} at --jobs ${input.jobs}; evidence ${evidence}${Bool.match(input.owned, { onTrue: () => " (removed as the run ends; --run <dir> keeps it)", onFalse: () => "" })}`)
   yield* Console.log(`scenarios: ${verdicts.length - verdicts.filter((each) => !each.pass).length} pass, ${verdicts.filter((each) => !each.pass).length} fail`)
   return failed
 })
@@ -322,10 +326,8 @@ export const runScenarios = Effect.fn("scenarios.run")(function* (all: ReadonlyA
   if (Option.isSome(flags.rerunFailed) && failedBefore.length === 0) return yield* Console.log(`scenarios: ${flags.rerunFailed.value} has no failed scenario to run again`)
   const reaches = yield* Option.match(changed, { onNone: () => Effect.succeed(new Map<string, ReadonlySet<string>>()), onSome: () => scenarioFiles(all.map((each) => each.name)) })
   const chosen = pick(all, asked, changed, reaches)
-  const run = yield* Option.match(flags.run, {
-    onNone: () => fs.makeTempDirectory({ prefix: "scenarios-" }),
-    onSome: (dir) => Effect.as(fs.makeDirectory(dir, { recursive: true }), path.resolve(dir)),
-  })
+  // Made before the scratch's cleanup, so it is removed after it (a scope's finalizers run last first).
+  const { dir: run, owned } = yield* runFolder("scenarios-", flags.run)
   const scratch = path.join(run, "s")
   if (yield* fs.exists(scratch)) return yield* Console.error(`scenarios: ${scratch} is left from another run; remove it first`).pipe(Effect.andThen(new Exited({ code: 2 })))
   yield* Effect.all([fs.makeDirectory(scratch, { recursive: true }), fs.makeDirectory(path.join(run, "evidence"), { recursive: true })])
@@ -334,7 +336,7 @@ export const runScenarios = Effect.fn("scenarios.run")(function* (all: ReadonlyA
   yield* Console.log(`scenarios: ${chosen.length} of ${all.length} (${chosen.map((each) => each.name).join(", ")}); run ${run}`)
   const cache = cacheRoot({ HOME: home, MODS_SCENARIOS_CACHE: Option.getOrUndefined(yield* Config.option(Config.String("MODS_SCENARIOS_CACHE"))), XDG_CACHE_HOME: Option.getOrUndefined(yield* Config.option(Config.String("XDG_CACHE_HOME"))) })
   const jobs = Option.getOrElse(flags.jobs, () => defaultJobs())
-  const input: RunInput = { fork: path.resolve(flags.fork), repo, run, bun: process.execPath, home, resumeFrom: Option.map(flags.resumeCompiled, (dir) => path.resolve(dir)), jobs, cache, candidate: flags.candidate, forkCommit: flags.forkCommit }
+  const input: RunInput = { fork: path.resolve(flags.fork), repo, run, owned, bun: process.execPath, home, resumeFrom: Option.map(flags.resumeCompiled, (dir) => path.resolve(dir)), jobs, cache, candidate: flags.candidate, forkCommit: flags.forkCommit }
   // A prewarm makes (or finds) the pair in the cache and runs nothing: what a land or a timer runs when the fork or main moves.
   if (flags.prewarm) return yield* pairOf(input, scratch).pipe(Effect.asVoid)
   const failed = yield* runAll(input, chosen)
