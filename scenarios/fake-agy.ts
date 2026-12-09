@@ -6,7 +6,9 @@
 // host's subagent tool opened with its preamble line runs what follows it). A prompt
 // holding HANG is never answered, so a stop has a worker to end; one holding
 // CRASH ends agy mid-turn with two lines on stderr (CRASH-ONCE only the first
-// time in its gemini dir; DIE-AFTER-CELL after its cell ran, each time). It offers the models FAKE_MODELS (session/new, `agy
+// time in its gemini dir; DIE-AFTER-CELL after its cell ran, each time). One holding WAIT-ON-SHELL runs its
+// cell (which starts a background shell) and ends its turn saying WAITING; a prompt that carries the harness's
+// background-result notice runs no cell and answers "notice said: " and what the notice carried. It offers the models FAKE_MODELS (session/new, `agy
 // models`), takes one with session/set_model, and loads a conversation it kept
 // (session/load); a prompt that says the last attempt was cut off runs that
 // conversation's last prompt again. With FAKE_AGY_LOG set it appends a JSON line
@@ -96,6 +98,11 @@ const channel = Effect.fn("FakeAgy.channel")(function* (out: Queue.Queue<string>
   return { send, ask, settle }
 })
 
+/** Where the harness's notice of a background result begins, and what it carries: its text, the tags taken out. */
+const NOTICE_START = "<background-result"
+const noticeOf = (text: string) =>
+  text.slice(text.indexOf(NOTICE_START)).replace(/<\/?background-result[^>]*>/g, " ").replace(/\s+/g, " ").trim()
+
 /** The line the host's subagent tool opens a new child's prompt with (an external agent's turn); the code follows it. */
 const SUBAGENT_PREAMBLE = "You are a subagent spawned by another session.\n"
 
@@ -141,6 +148,12 @@ const acp = (offered: ReadonlyArray<string>) => Effect.gen(function* () {
     })
     yield* fs.makeDirectory(path.dirname(kept(sessionId)), { recursive: true }).pipe(Effect.orDie)
     yield* fs.writeFileString(kept(sessionId), code).pipe(Effect.orDie)
+    // A prompt that carries the harness's notice of background work (the plugin gives a worker the results it waited on)
+    // runs no cell: agy answers with what the notice carried.
+    if (code.includes(NOTICE_START)) {
+      yield* client.send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `notice said: ${noticeOf(code)}` } } } })
+      return yield* client.send({ id, result: { stopReason: "end_turn", usage: { inputTokens: 500, outputTokens: 20, thoughtTokens: 0, cachedReadTokens: 0, totalTokens: 520 } } })
+    }
     if (code.includes("HANG")) return
     const once = path.join(geminiDir, "fake-crashed-once")
     const crashOnce = code.includes("CRASH-ONCE") && !(yield* fs.exists(once).pipe(Effect.orElseSucceed(() => false)))
@@ -182,7 +195,9 @@ const acp = (offered: ReadonlyArray<string>) => Effect.gen(function* () {
       yield* Console.error("fake agy: the model stream broke\nfake agy: out of memory")
       return yield* Deferred.succeed(crashed, true)
     }
-    yield* client.send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `cell said: ${said}` } } } })
+    // A prompt holding WAIT-ON-SHELL ends its turn waiting on the background shell its cell started.
+    const answer = Option.getOrElse(Option.as(Option.liftPredicate(code, (asked) => asked.includes("WAIT-ON-SHELL")), "WAITING for the background shell to end."), () => `cell said: ${said}`)
+    yield* client.send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: answer } } } })
     yield* client.send({ id, result: { stopReason: "end_turn", usage: { inputTokens: 2000, outputTokens: 100, thoughtTokens: 40, cachedReadTokens: 1500, totalTokens: 2140 } } })
   })
 

@@ -1,17 +1,17 @@
 // A child whose worker ends while the background shell it started is still running, and whose resumed step the pool
 // admits 0 for: four other agy workers hold the login's width when the shell's result arrives (the host's 02:38Z hold
 // had "the agy logins admit 0 now"). The fork delivers the shell's result as a synthetic message that resumes the
-// session; a child the host resumes for it must END, never start agy again for the harness's own notice nor wait on
-// the pool: its worker's answer is the one report its parent gets. Checks:
-// - the agy worker answers and its parent has one report of it;
-// - the shell's result reaches the child (so the order happened);
-// - four other agy workers run, so the pool admitted 0 when the result came (none was held);
-// - the child runs one ACP turn only (the plugin logs one "worker … ended");
-// - the parent still has exactly one report of the child, carrying its answer, and the child is settled, not running;
-// - the four holders stop (the child's own agy stays kept for its next turn, as a completed worker's does).
+// session. agy was not given that result yet, so the child's turn of it runs on agy with the result as its prompt (as a
+// regular session is woken with it), never with the task it already finished; that start waits on the pool like any
+// other, and the worker's answer to the result is the one report its parent gets. Checks:
+// - the shell's result reaches the child (so the order happened), with four other agy workers running (the pool admits 0);
+// - while the pool admits 0 the child's turn of the result is held, and its parent has no report of it yet;
+// - the four stop, the child runs agy on the result, and its parent gets a report carrying agy's answer to it;
+// - the child ran two ACP turns (the plugin logs two "worker … ended"), the parent has exactly one report once the
+//   server settled, and the child is settled, not running.
 import { Clock, DateTime, Effect, FileSystem, Option } from "effect"
 import { USAGE_SAMPLE } from "../../mods/acp-agent/memory/usage-sample.ts"
-import { cell, context, plain, printed, quote, session, until } from "../runner/drive.ts"
+import { cell, context, onceSettled, plain, printed, quote, session, until } from "../runner/drive.ts"
 import { outcomeOf, type Scenario, Scratch } from "../runner/scenario.ts"
 import { DEFAULT_KNOBS } from "../runner/server.ts"
 import { reportsOf } from "./handback-once.ts"
@@ -30,6 +30,7 @@ const SHELLS = `(async () => { const h = await tools.shell({ command: "sleep 15"
 
 /** Four agy workers that hang, filling the login's width of 4 before the shell's result resumes the child. */
 const HOLDERS = `(async () => { const out = []; for (let i = 1; i <= 4; i += 1) { const h = await tools.subagent({ agent: "agy", description: "holder " + i + " (lane: /nonexistent/loop-probe-x/holder" + i + ")", prompt: "HANG holder " + i }); out.push([h.sessionID, h.observation?.phase?._tag ?? "none"].join(" ")) } return out.join(" ||| ") })()`
+const PHASE = (child: string) => `tools.subagent.handle(${quote(child)}).then((h) => (h.observation?.phase?._tag ?? "none") + " " + (h.observation?.state ?? ""))`
 const STOP = (ids: ReadonlyArray<string>) => `Promise.all(${quote([...ids])}.map((id) => tools.subagent.handle(id).then((h) => h.stop()).then(() => "ok", (e) => "ERR " + e.message))).then((all) => all.join(","))`
 
 export const agyBackground: Scenario = {
@@ -79,20 +80,23 @@ export const agyBackground: Scenario = {
     const full = rows.length === 4 && rows.every((row) => row[1] === "Running")
     // The shell ends a few seconds later; its result goes to the child and resumes it, with the pool admitting 0.
     const arrived = yield* until(context(server, child), (text) => plain(text).includes('<background-result kind="shell"'), 90_000)
-    // Bounded: a child re-opened for the notice runs agy again within the time its shell took to end.
-    yield* until(server.logs, (logs) => turns(logs) > 1, 15_000)
-    const logs = yield* server.logs
-    const after = yield* context(server, parent)
-    const answered = yield* until(context(server, parent), (text) => reportsOf(text, child) > 0 && plain(text).includes("cell said"), 90_000)
-    const phase = yield* cell(server, parent, printed("PHASE", `tools.subagent.handle(${quote(child)}).then((h) => (h.observation?.phase?._tag ?? "none") + " " + (h.observation?.state ?? ""))`), "PHASE", 60_000)
-    const said = plain(Option.getOrElse(phase, () => ""))
+    // The result is the worker's to react to: its turn waits on the pool like any start, and the parent hears nothing yet.
+    const waiting = yield* until(cell(server, parent, printed("PHASE1", PHASE(child)), "PHASE1", 60_000), (said) => plain(Option.getOrElse(said, () => "")).includes("Held"), 60_000)
+    const before = yield* context(server, parent)
     const stopped = yield* cell(server, parent, printed("STOPS", STOP(ids)), "STOPS", 90_000)
+    // The width opens: agy is given the result on the child's own conversation, and its answer is the one report.
+    const answered = yield* until(context(server, parent), (text) => reportsOf(text, child) > 0 && plain(text).includes("notice said"), 90_000)
+    const watched = yield* onceSettled(server, context(server, parent), (text) => reportsOf(text, child) === 1)
+    const logs = yield* server.logs
+    const phase = yield* cell(server, parent, printed("PHASE", PHASE(child)), "PHASE", 60_000)
+    const said = plain(Option.getOrElse(phase, () => ""))
     return outcomeOf([
-      [child.startsWith("ses_") && answered.held, `the agy worker answers and its parent has one report of it (${child || "no child"})`],
+      [child.startsWith("ses_") && answered.held, `the agy worker reacts to its shell's result and its parent has a report of it (${child || "no child"})`],
       [arrived.held, `the shell's result reached the child (so the order happened)`],
       [full, `four other agy workers run, so the pool admitted 0 for the resume (${holders.slice(0, 300) || "none"})`],
-      [turns(logs) === 1, `the child ran one ACP turn only (${turns(logs)})`],
-      [reportsOf(after, child) === 1, `the parent still has one report of the child (${reportsOf(after, child)})`],
+      [waiting.held && reportsOf(before, child) === 0, `while the pool admits 0 the child's turn of the result is held and its parent has no report yet (${plain(Option.getOrElse(waiting.value, () => "")).slice(0, 200)}; ${reportsOf(before, child)} reports)`],
+      [turns(logs) === 2, `the child ran two ACP turns, its task and its shell's result (${turns(logs)})`],
+      [watched.held, `the parent has exactly one report of the child, once the server settled (${reportsOf(watched.value, child)})`],
       [said.includes("Settled") && !said.includes("Running") && !said.includes("Held"), `the child is settled, not running or held (${said.slice(0, 200) || "no answer"})`],
       [!Option.getOrElse(stopped, () => "ERR").includes("ERR"), `the four stop (${Option.getOrElse(stopped, () => "no answer").slice(0, 200)})`],
     ], [
