@@ -1,6 +1,6 @@
 // What the model reads about the kernel tool, and the input it calls it with.
 // The words are the model's contract: they change only on purpose.
-import { Option, Schema } from "effect"
+import { type JsonSchema, Option, Predicate, Schema } from "effect"
 import { toolInput } from "@dotfiles/decider/tool-input"
 import { HOLD_MS } from "./hold.ts"
 import { MAX_DISPLAY_CHARS, MAX_PENDING_CALLS } from "./limits.ts"
@@ -36,6 +36,21 @@ export const LuauKernelInput = toolInput(Schema.Struct({
 export const kernelInputOf = (engine: Engine = "bun") => {
   if (engine === "luau") return LuauKernelInput
   return KernelInput
+}
+
+const CodeField = Schema.Struct({ properties: Schema.Struct({ code: Schema.Json }) })
+
+/** The `code` field of the kernel's input on `engine`, as its JSON schema writes it. */
+const codeFieldOf = (engine: Engine): Option.Option<Schema.Json> =>
+  Option.map(Schema.decodeUnknownOption(CodeField)(Schema.toJsonSchemaDocument(kernelInputOf(engine)).schema), (input) => input.properties.code)
+
+/**
+ * Gives a request's copy of the kernel's input JSON schema (`input`, the host's per request) the `code` field of
+ * `engine`: the one field whose words differ between engines. An input without that field is left as it is.
+ */
+export const useCodeOf = (engine: Engine, input: JsonSchema.JsonSchema): void => {
+  if (!Predicate.hasProperty(input, "properties") || !Predicate.isObject(input.properties) || !Predicate.hasProperty(input.properties, "code")) return
+  for (const code of Option.toArray(codeFieldOf(engine))) Object.assign(input.properties, { code })
 }
 
 /** The limits the description names. */

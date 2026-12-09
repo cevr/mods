@@ -2,12 +2,97 @@
 // over frame.ts) or Luau (a worker that speaks the line-JSON protocol,
 // line-json.ts, started from the plugin's `worker` command). The model never
 // knows which: both are a `Workers` service (service.ts).
-import { Effect, Layer, Schema } from "effect"
+import { Context, Effect, Layer, Option, Schema } from "effect"
 import type { SnapshotBinding } from "./frame.ts"
-import { Workers } from "./service.ts"
+import { Snapshots, Workers } from "./service.ts"
 
 export const Engine = Schema.Literals(["bun", "luau"])
 export type Engine = typeof Engine.Type
+
+/**
+ * Each session's engine. A session takes its agent's engine (`byAgent`, else `fallback`) the first time the plugin
+ * sees it (its first request or its first kernel call, whichever comes first), and keeps it: an agent switched later
+ * does not move it, so the description the session froze and its worker never disagree. A subagent is its own
+ * session with its own agent.
+ */
+export interface Engines {
+  /** The engine `session` has, or takes now from `agent`. */
+  readonly pick: (session: string, agent: string) => Engine
+  /** The engine `session` has; the fallback for a session not seen yet. */
+  readonly of: (session: string) => Engine
+  /** Forgets a deleted session. */
+  readonly forget: (session: string) => void
+}
+
+export const enginesOf = (fallback: Engine, byAgent: Readonly<Record<string, Engine>>): Engines => {
+  const fixed = new Map<string, Engine>()
+  const of = (session: string) => Option.getOrElse(Option.fromUndefinedOr(fixed.get(session)), () => fallback)
+  return {
+    pick: (session, agent) =>
+      Option.getOrElse(Option.fromUndefinedOr(fixed.get(session)), () => {
+        const engine = Option.liftPredicate(agent, (name) => Object.hasOwn(byAgent, name)).pipe(
+          Option.flatMap((name) => Option.fromUndefinedOr(byAgent[name])),
+          Option.getOrElse(() => fallback),
+        )
+        fixed.set(session, engine)
+        return engine
+      }),
+    of,
+    forget: (session) => void fixed.delete(session),
+  }
+}
+
+/** The sessions' engines, as the plugin fixed them: what the routed workers and snapshots read. */
+export class SessionEngines extends Context.Service<SessionEngines, Engines>()("dotfiles-opencode/kernel/SessionEngines") {}
+
+/** The engines a configuration can give a session: the fallback and each one the map names, once each. */
+export const enginesIn = (fallback: Engine, byAgent: Readonly<Record<string, Engine>>): ReadonlyArray<Engine> =>
+  Engine.literals.filter((engine) => engine === fallback || Object.values(byAgent).includes(engine))
+
+/**
+ * One service routed per session: each call goes to the instance of the session's engine. `layers` gives the
+ * instance of each engine in use; a session whose engine has none (never, once the options are checked) gets the
+ * fallback's.
+ */
+const routed = <I, S>(
+  tag: Context.Service<I, S>,
+  layers: Partial<Record<Engine, Layer.Layer<I>>>,
+  route: (instances: (session: string) => S) => S,
+): Layer.Layer<I, never, SessionEngines> =>
+  Layer.effect(
+    tag,
+    Effect.gen(function* () {
+      const engines = yield* SessionEngines
+      const built = new Map<Engine, S>()
+      for (const engine of Engine.literals)
+        for (const layer of Option.toArray(Option.fromUndefinedOr(layers[engine]))) built.set(engine, Context.get(yield* Layer.build(layer), tag))
+      const first = built.values().next().value!
+      return route((session) => Option.getOrElse(Option.fromUndefinedOr(built.get(engines.of(session))), () => first))
+    }),
+  )
+
+/** The session workers, each session's on its own engine. */
+export const routedWorkers = (layers: Partial<Record<Engine, Layer.Layer<Workers>>>) =>
+  routed(Workers, layers, (of) =>
+    Workers.of({
+      alive: (session) => of(session).alive(session),
+      start: (session, directory) => of(session).start(session, directory),
+      evaluate: (session, cell) => of(session).evaluate(session, cell),
+      snapshot: (session) => of(session).snapshot(session),
+      restore: (session, bindings) => of(session).restore(session, bindings),
+      stop: (session) => of(session).stop(session),
+    }),
+  )
+
+/** The stored bindings, each session's in its own engine's encoding and tag. */
+export const routedSnapshots = (layers: Partial<Record<Engine, Layer.Layer<Snapshots>>>) =>
+  routed(Snapshots, layers, (of) =>
+    Snapshots.of({
+      load: (session) => of(session).load(session),
+      save: (session, bindings) => of(session).save(session, bindings),
+      drop: (session) => of(session).drop(session),
+    }),
+  )
 
 /**
  * A stored binding whose value no worker of this engine gets back: its name alone. It is what another engine's
