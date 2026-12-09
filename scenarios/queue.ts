@@ -44,7 +44,8 @@ const items = (money: string): Array<Record<string, string>> => [
   { id: "panes", text: "Close old Claude panes", state: "needs-you", ask: "q1" },
   // Linked: the sidebar shows the worker's live state, not `next`.
   { id: "money", text: "Money parsing worker", state: "next", session: money },
-  { id: "manna", text: "manna brainstorm", state: "waiting", owner: "other", who: "wC:p6" },
+  // Another pane's work: waiting, it says when to check on it (`at`), which its row does not show.
+  { id: "manna", text: "manna brainstorm", state: "waiting", owner: "other", who: "wC:p6", at: tomorrow.toISOString() },
   { id: "token", text: "pool-token check", state: "scheduled", at: tomorrow.toISOString() },
   { id: "daily", text: "Merge workers, run daily", state: "next" },
   { id: "folder", text: "Missing-folder fix", state: "done" },
