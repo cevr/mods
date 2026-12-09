@@ -106,9 +106,9 @@ export default OpenCodeDriver.use(
         })
       const idle = (frame: string) => !frame.includes("Executing")
 
-      // A background shell and a wake: the dock counts both, and shows no goal.
+      // A background shell and a wake: the dock counts both, the wake as an automation, and shows no goal.
       yield* ui.submit("prime-goal-fixture")
-      yield* until((frame) => frame.includes("Shell and wake set.") && frame.includes("1 job  ·  1 wake") && idle(frame))
+      yield* until((frame) => frame.includes("Shell and wake set.") && frame.includes("1 job  ·  1 automation") && idle(frame))
       yield* keep("dock")
 
       // The goal: two continued rounds, then the reviewer waits on the shell and the session idles, the goal active.

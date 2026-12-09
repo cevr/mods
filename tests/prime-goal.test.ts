@@ -1,7 +1,7 @@
 // accept: deep (29.6 s alone on a quiet host: 1-minute load 6.7–9.2 on 12 cores; it boots real OpenCode and drives its scenario through events that take that long)
 // Public UI seam: real OpenCode with the fork's /goal, the real wake server
 // plugin, Prime and a scripted model (scenarios/prime-goal.ts). Read off the
-// frames: the dock counts a background shell and a wake and shows no goal
+// frames: the dock counts a background shell and a wake (an automation) and shows no goal
 // at all; the goal line above the composer (the only place a goal shows)
 // follows the goal through active, paused, resumed and cancelled, each in its
 // state's colour.
@@ -67,10 +67,10 @@ describe.skipIf(!fork)("Prime's dock and goal line", () => {
       }
   }), hangGuard("generated-schedule"))
 
-  test("the dock: shells, then the wakes in the success colour; no goal before one is set", kept.test(() => {
+  test("the dock: shells, then the wake as an automation, in the success colour; no goal before one is set", kept.test(() => {
     const dock = frames.dock
-    expect(lineOf(dock, DOCK)).toMatch(/^◆ 0 subagents  ·  1 job  ·  1 wake$/)
-    expect(fg(dock, "1 wake", DOCK)).toBe(SUCCESS)
+    expect(lineOf(dock, DOCK)).toMatch(/^◆ 0 subagents  ·  1 job  ·  1 automation$/)
+    expect(fg(dock, "1 automation", DOCK)).toBe(SUCCESS)
     expect(fg(dock, "1 job", DOCK)).toBe(SUCCESS)
     // (The session's title, "Goal dock fixture", is the only goal-ish text.)
     expect(dock.lines.some((line) => /[●‖✓◎] goal|\/goal/i.test(line))).toBe(false)
@@ -84,7 +84,7 @@ describe.skipIf(!fork)("Prime's dock and goal line", () => {
     expect(active.lines[at + 1]!.slice(0, 108).trim()).toBe("┃")
     expect(fg(active, "● goal")).toBe(SUCCESS)
     expect(fg(active, "ship the goal dock", "● goal")).toBe(TEXT)
-    expect(lineOf(active, DOCK)).toMatch(/^◆ 0 subagents  ·  1 job  ·  1 wake$/)
+    expect(lineOf(active, DOCK)).toMatch(/^◆ 0 subagents  ·  1 job  ·  1 automation$/)
   }))
 
   test("paused: the reason and how to resume or cancel, in the warning colour", kept.test(() => {
@@ -92,7 +92,7 @@ describe.skipIf(!fork)("Prime's dock and goal line", () => {
     expect(lineOf(paused, "goal paused")).toBe("‖ goal paused · Paused by the user · /goal resume · /goal cancel")
     expect(lineOf(paused, "● goal")).toBeUndefined()
     expect(fg(paused, "‖ goal paused")).toBe(WARNING)
-    expect(lineOf(paused, DOCK)).toMatch(/^◆ 0 subagents  ·  1 job  ·  1 wake$/)
+    expect(lineOf(paused, DOCK)).toMatch(/^◆ 0 subagents  ·  1 job  ·  1 automation$/)
   }))
 
   test("resumed: active again, the round count from the resume", kept.test(() => {
@@ -105,7 +105,7 @@ describe.skipIf(!fork)("Prime's dock and goal line", () => {
   test("cancelled: the goal line is gone; the dock is unchanged", kept.test(() => {
     const cancelled = frames.cancelled
     expect(lineOf(cancelled, /^[●‖✓] goal/)).toBeUndefined()
-    expect(lineOf(cancelled, DOCK)).toMatch(/^◆ 0 subagents  ·  1 job  ·  1 wake$/)
+    expect(lineOf(cancelled, DOCK)).toMatch(/^◆ 0 subagents  ·  1 job  ·  1 automation$/)
   }))
 
   test("goal continuations draw no rows: one row per round's command and answer, no continuation text", kept.test(() => {
