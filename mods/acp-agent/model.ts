@@ -70,11 +70,24 @@ export const noticesOnly = (prompt: string): boolean =>
 /** The words a message carries: a user's task, a notice, or the reply an assistant wrote. */
 const wordsOf = (message: SessionMessage): string => Option.getOrElse(Option.fromUndefinedOr(message.text), () => "")
 
-/** What a session's own messages say its turn is: the task to run on agy, or the reply a period of only notices answers with. */
+/** A message that is one of the harness's notices of the worker's own background work ending (never the restart notice). */
+const isNotice = (message: SessionMessage): boolean =>
+  message.type !== "assistant" && message.notice !== RESTART_NOTICE && wordsOf(message).trim() !== "" && noticesOnly(wordsOf(message))
+
+/**
+ * What a session's own messages say its turn is: the task to run on agy, the results to give it, or the reply a period
+ * of nothing new answers with. `at` is the task's place among the session's messages: its runs on agy are counted
+ * together (AGY_RUNS_PER_TASK), the runs that give it results included.
+ */
 export const Decision = Schema.TaggedUnion({
   /** The latest task, which no reply follows: the turn a restart cut (or a notice woke) must run it on agy. */
-  Run: { task: Schema.String },
-  /** Only the harness's notices since the latest task's reply: the turn answers with that reply (none: no task at all). */
+  Run: { task: Schema.String, at: Schema.Number },
+  /**
+   * The results of the worker's background work that arrived after its latest reply and that agy has not been given: the
+   * turn runs on agy with them as its prompt (as a regular session is woken with them), and agy's new reply answers.
+   */
+  React: { task: Schema.String, at: Schema.Number, reply: Schema.String, notice: Schema.String },
+  /** Nothing new since the latest task's reply: the turn answers with that reply (none: no task at all, or a cancel). */
   Answer: { text: Schema.Option(Schema.String) },
 })
 export type Decision = typeof Decision.Type
@@ -83,7 +96,14 @@ export type Decision = typeof Decision.Type
  * The session's decision, read from its own messages. Its latest task (the last user message that is not one of the
  * harness's notices) governs:
  * - a reply after it (an assistant message with words whose step ended with a finish other than the host's "error") is
- *   its answer: the period since is only the host's notices, so the turn answers with that reply;
+ *   its answer. The period after the latest such reply holds only the host's notices. When one of them is a result of the
+ *   worker's own background work (a shell's, an image's, a subagent's end, the settled-handles letter), agy has not been
+ *   given it (each reply follows what it was given), so the turn runs on agy with those results, as a regular session is
+ *   woken with them: a worker that ended its turn to wait on a build goes on with the build's result. They run while
+ *   nothing settled after them or a restart notice follows the last step that settled (a restart cut their run, which
+ *   ran it once and never ended); a step that settled with no answer and no restart after it (a cancel, a failure) was
+ *   their end, and nothing is written. A period with no such result (a restart's notice, a wake with nothing new, a
+ *   result already given and answered) answers with that reply;
  * - with no such reply, the task runs on agy while nothing after it settled (the turn that runs it, or a step a restart
  *   left unfinished, which the host continues as itself), or when the host's restart notice (RESTART_NOTICE) follows the
  *   last step that settled after it: a restart cut that step (settled as interrupted, finish "error"), before agy wrote
@@ -99,16 +119,22 @@ export const decideIn = (messages: ReadonlyArray<SessionMessage>): Decision => {
   if (Option.isNone(asked)) return Decision.cases.Answer.make({ text: Option.none() })
   const after = messages.slice(at + 1)
   const finished = (message: SessionMessage) => message.type === "assistant" && Option.isSome(Option.fromUndefinedOr(message.finish))
-  const replies = after.filter((message) => finished(message) && wordsOf(message).trim() !== "" && message.finish !== "error")
-  return Option.match(Arr.last(replies), {
-    onSome: (message) => Decision.cases.Answer.make({ text: Option.some(wordsOf(message)) }),
-    onNone: () => {
-      const settled = after.findLastIndex(finished)
-      const restarted = after.slice(settled + 1).some((message) => message.notice === RESTART_NOTICE)
-      if (settled < 0 || restarted) return Decision.cases.Run.make({ task: asked.value })
-      return Decision.cases.Answer.make({ text: Option.none() })
-    },
-  })
+  // Whether a period's work is still to run: nothing in it settled, or a restart cut the step that settled last.
+  const unsettled = (period: ReadonlyArray<SessionMessage>) => {
+    const settled = period.findLastIndex(finished)
+    return settled < 0 || period.slice(settled + 1).some((message) => message.notice === RESTART_NOTICE)
+  }
+  const replied = after.findLastIndex((message) => finished(message) && wordsOf(message).trim() !== "" && message.finish !== "error")
+  if (replied < 0) {
+    if (unsettled(after)) return Decision.cases.Run.make({ task: asked.value, at })
+    return Decision.cases.Answer.make({ text: Option.none() })
+  }
+  const reply = Option.getOrElse(Option.map(Arr.get(after, replied), wordsOf), () => "")
+  const period = after.slice(replied + 1)
+  const results = period.flatMap((message) => Option.toArray(Option.map(Option.liftPredicate(message, isNotice), wordsOf)))
+  if (results.length === 0) return Decision.cases.Answer.make({ text: Option.some(reply) })
+  if (unsettled(period)) return Decision.cases.React.make({ task: asked.value, at, reply, notice: results.join("\n\n") })
+  return Decision.cases.Answer.make({ text: Option.none() })
 }
 
 interface Worker {
@@ -126,6 +152,16 @@ interface Worker {
 }
 
 /** A child's agy conversation, kept from one turn to the next, with the scope that holds its process group. */
+/** What agy is asked in a turn: `text` on the worker's own conversation, `fresh` on a new one, which has lost what came before. */
+interface Prompt {
+  readonly text: string
+  readonly fresh: string
+}
+
+/** The results given to a new conversation (the worker's own could not be loaded again): its task and its reply come first. */
+export const freshReact = (task: string, reply: string, notice: string) =>
+  `${task}\n\nYou answered that task in a conversation that is gone now:\n${reply}\n\nThis result of your background work has arrived since:\n${notice}`
+
 interface Kept {
   readonly conversation: Conversation
   readonly scope: Scope.Closeable
@@ -282,6 +318,17 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
       const cellCalls = yield* Ref.make(new Map<string, ReadonlySet<string>>())
       const cellsOf = (sessionID: string) => Effect.map(Ref.get(cellCalls), (all) => all.get(sessionID)?.size ?? 0)
       const forgetCells = (sessionID: string) => Ref.update(cellCalls, (all) => new Map(Array.from(all).filter(([id]) => id !== sessionID)))
+      // Each worker's latest task (its place among the session's messages) and its runs on agy so far, over all the turns
+      // that run it: a restart's rerun and the runs that give it results count with its own.
+      const taskRuns = yield* Ref.make(new Map<string, { readonly at: number; readonly runs: Ref.Ref<number> }>())
+      const runsOf = (sessionID: string, at: number) =>
+        Effect.gen(function* () {
+          const had = Option.filter(Option.fromUndefinedOr((yield* Ref.get(taskRuns)).get(sessionID)), (one) => one.at === at && at >= 0)
+          if (Option.isSome(had)) return had.value.runs
+          const runs = yield* Ref.make(0)
+          yield* Ref.update(taskRuns, (all) => new Map(all).set(sessionID, { at, runs }))
+          return runs
+        })
       // The model each child was asked to run on, for its later turns.
       const chosen = yield* Ref.make(new Map<string, string>())
       // The models each login's agy offers, as its last session listed them.
@@ -591,7 +638,7 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
        * login it is placed on, its reply streamed through `hooks.text`. A login whose home turns out to have no sign-in
        * is held for one and the turn placed again. A stop ends its conversation.
        */
-      const runTurn = (sessionID: string, prompt: string, cwd: string, hooks: TurnHooks, asked: Option.Option<string>, runs: Ref.Ref<number>): Effect.Effect<Ran, AgentFailed> => {
+      const runTurn = (sessionID: string, prompt: Prompt, cwd: string, hooks: TurnHooks, asked: Option.Option<string>, runs: Ref.Ref<number>): Effect.Effect<Ran, AgentFailed> => {
         const once: Effect.Effect<Ran, AgentFailed> = Effect.gen(function* () {
           // The model asked of this turn, else the one asked of the child before: kept for its later turns.
           const before = yield* Ref.get(chosen)
@@ -622,9 +669,14 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
            */
           const attempt = (restart: Option.Option<string>, deaths: number): Effect.Effect<Outcome, AgentFailed | NeedsSignIn> =>
             Effect.gen(function* () {
-              const { conversation } = yield* conversationOf(sessionID, label, cwd, restart, model).pipe(
+              const had = Option.fromUndefinedOr((yield* Ref.get(kept)).get(sessionID))
+              const made = yield* conversationOf(sessionID, label, cwd, restart, model).pipe(
                 Effect.catchTag("AgentExited", (exited) => Effect.fail(new AgentFailed({ message: exited.message }))),
               )
+              const { conversation } = made
+              // The worker's own conversation (kept from its last turn, or loaded again) has what came before; a new one
+              // is given the prompt's fresh form.
+              const asked = Option.match(Option.liftPredicate(prompt.text, () => Option.contains(had, made) || conversation.resumed), { onSome: (text) => text, onNone: () => prompt.fresh })
               const quota = yield* usage.quota
               yield* Effect.forEach(Option.toArray(conversation.tier), (tier) => usage.setQuota({ ...quota, tier }), { discard: true })
               yield* Ref.update(offered, (map) => new Map(map).set(label, conversation.models))
@@ -633,8 +685,8 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
               // The step runs on agy's model, named before anything is written: the child shows it as it runs.
               yield* Effect.forEach(Option.toArray(Option.liftPredicate(conversation.model, (one) => one !== "")), (one) => Option.match(hooks.model, { onNone: () => Effect.void, onSome: (name) => name(stepModelOf(one)) }), { discard: true })
               const text = Option.match(restart, {
-                onNone: () => prompt,
-                onSome: () => Option.getOrElse(Option.liftPredicate(CUT_OFF, () => conversation.resumed), () => `${prompt}\n\n${CUT_OFF}`),
+                onNone: () => asked,
+                onSome: () => Option.getOrElse(Option.liftPredicate(CUT_OFF, () => conversation.resumed), () => `${prompt.fresh}\n\n${CUT_OFF}`),
               })
               const cellsBefore = yield* cellsOf(sessionID)
               const wroteBefore = yield* Ref.get(streamed)
@@ -722,7 +774,7 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
           onNone: (): Decision =>
             Option.match(Option.liftPredicate(input.prompt, noticesOnly), {
               onSome: () => Decision.cases.Answer.make({ text: Option.none() }),
-              onNone: () => Decision.cases.Run.make({ task: input.prompt }),
+              onNone: () => Decision.cases.Run.make({ task: input.prompt, at: -1 }),
             }),
           onSome: decideIn,
         })
@@ -737,9 +789,14 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
           yield* wake
           return NOTHING_SPENT
         }
-        // What agy is asked: the host's own words for the task, or, when its prompt carries only the notices, the
+        // What agy is asked: the results it was not given yet, on its own conversation (a new one is told the task and
+        // its reply first); else the host's own words for the task, or, when its prompt carries only the notices, the
         // unanswered task the session's messages keep.
-        const prompt = Option.match(Option.liftPredicate(input.prompt, noticesOnly), { onSome: () => decision.task, onNone: () => input.prompt })
+        const task = Option.match(Option.liftPredicate(input.prompt, noticesOnly), { onSome: () => decision.task, onNone: () => input.prompt })
+        const prompt: Prompt = Match.value(decision).pipe(
+          Match.tag("React", (react) => ({ text: react.notice, fresh: freshReact(react.task, react.reply, react.notice) })),
+          Match.orElse(() => ({ text: task, fresh: task })),
+        )
         const known = Option.fromUndefinedOr((yield* Ref.get(workers)).get(input.sessionID))
         if (Option.isNone(known)) {
           const where = yield* sessions.info(input.sessionID).pipe(Effect.mapError((failed) => ({ message: failed.message })))
@@ -753,8 +810,8 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
         // wake or at its until, is marked on the child's session, so its observation reads it running again.
         const hold = (reason: string, until: number) =>
           input.hold(reason, until).pipe(Effect.ensuring(Effect.flatMap(Clock.currentTimeMillis, (at) => sessions.holdEnded(input.sessionID, at))))
-        // The task's runs on agy, re-placements included: AGY_RUNS_PER_TASK at most.
-        const runs = yield* Ref.make(0)
+        // The task's runs on agy, re-placements and the runs that give it results included: AGY_RUNS_PER_TASK at most.
+        const runs = yield* runsOf(input.sessionID, decision.at)
         const ran = yield* runTurn(input.sessionID, prompt, cwd, { hold, text: input.text, reasoning: Option.fromUndefinedOr(input.reasoning), tool: Option.fromUndefinedOr(input.tool), model: Option.fromUndefinedOr(input.stepModel), usage: Option.fromUndefinedOr(input.stepUsage) }, input.model, runs).pipe(
           Effect.ensuring(forgetCells(input.sessionID)),
           Effect.mapError((failed) => ({ message: `agy could not run: ${failed.message}` })),
@@ -881,7 +938,7 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
       /** The child was stopped, removed or archived: its kept agy ends, and a start admitted that never ran is withdrawn. */
       const release = (sessionID: string) =>
         Effect.andThen(
-          close(sessionID),
+          Effect.andThen(close(sessionID), Ref.update(taskRuns, (all) => new Map(Array.from(all).filter(([id]) => id !== sessionID)))),
           Effect.gen(function* () {
             const worker = Option.fromUndefinedOr((yield* Ref.get(workers)).get(sessionID))
             if (!Option.exists(worker, (kept) => kept.state === "latched")) return

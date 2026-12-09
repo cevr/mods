@@ -106,6 +106,62 @@ const play = (sequence: ReadonlyArray<Run>) =>
     }
   }).pipe(Effect.scoped, Effect.provide(TestClock.layer()), Effect.provide(Logger.layer([])))
 
+/**
+ * The task's turn over agy runs as `sequence` says, then, after its answer, the turn its shell's result wakes: one
+ * count of agy's starts runs over both, as AGY_RUNS_PER_TASK is per task, the runs that give it results included.
+ */
+const playWithResult = (sequence: ReadonlyArray<Run>) =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(WEDNESDAY_NOON)
+    const seen = yield* makeSeen
+    const workers = yield* Ref.make(Option.none<typeof Model.Workers.Service>())
+    const starts = yield* Ref.make(0)
+    const ran = yield* Ref.make<ReadonlyArray<string>>([])
+    const agents = Layer.succeed(
+      Agents,
+      Agents.of({
+        open: () =>
+          Effect.gen(function* () {
+            yield* Ref.update(seen.open, (n) => n + 1)
+            yield* Effect.addFinalizer(() => Ref.update(seen.open, (n) => n - 1))
+            return {
+              conversationId: "conv-law",
+              model: "gemini-test",
+              tier: Option.none(),
+              models: [],
+              resumed: true,
+              prompt: (_text: string, onSaid: (said: Said) => Effect.Effect<void> = () => Effect.void) =>
+                Effect.gen(function* () {
+                  // A run is a prompt: the result's run goes on the task's kept conversation, opening none.
+                  const started = yield* Ref.updateAndGet(starts, (n) => n + 1)
+                  if (started > STEP_LIMIT) return yield* Effect.die("agy was started more than " + STEP_LIMIT + " times")
+                  const run = runAt(sequence, started)
+                  if (run === "E") return yield* Effect.as(onSaid(Said.Text({ delta: "the answer" })), done("the answer", 10, 10))
+                  const code = cellOf(run, yield* Ref.get(ran), started)
+                  yield* Ref.update(ran, (all) => [...all, code])
+                  const service = yield* Effect.map(Ref.get(workers), Option.getOrThrow)
+                  yield* service.answer({ id: "call-" + started, conversationId: "conv-law", code })
+                  return yield* new AgentExited({ message: "agy exited (exit code 1)" })
+                }),
+              cancel: Effect.void,
+            }
+          }),
+      }),
+    )
+    const services = yield* Layer.build(Layer.provide(Model.layer({ place: KNOWLTON, restartBackoff: [0, 0, 0] }), Layer.merge(agents, around(seen))))
+    const service = Context.get(services, Model.Workers)
+    yield* Ref.set(workers, Option.some(service))
+    const turn = (history: ReadonlyArray<{ type: string; text?: string; finish?: string }>) =>
+      Effect.andThen(Ref.set(seen.messages, new Map([["ses_law", history]])), Effect.exit(service.turn({ model: Option.none(), sessionID: "ses_law", prompt: "the task", text: () => Effect.void, hold: () => Effect.void })))
+    const task = [{ type: "user", text: "the task" }]
+    const first = yield* turn(task)
+    const firstStarts = yield* Ref.get(starts)
+    const second = yield* turn([...task, { type: "assistant", text: "the answer", finish: "stop" }, { type: "synthetic", text: '<background-result kind="shell" id="sh_1" state="completed">\nbuilt\n</background-result>' }])
+    yield* service.release("ses_law")
+    const failed = Exit.match(second, { onSuccess: () => "", onFailure: () => String(Option.getOrUndefined(Exit.findErrorOption(second))?.message ?? "a defect") })
+    return { first: Exit.isSuccess(first), firstStarts, starts: yield* Ref.get(starts), failed }
+  }).pipe(Effect.scoped, Effect.provide(TestClock.layer()), Effect.provide(Logger.layer([])))
+
 /** Every non-empty sequence of up to `length` runs. */
 const sequences = (length: number): ReadonlyArray<ReadonlyArray<Run>> =>
   Array.from({ length }, (_, index) => index + 1).flatMap((size) =>
@@ -168,5 +224,19 @@ describe("agy's restarts mid-task", () => {
       expect(wrong.flat().slice(0, 10)).toEqual([])
     }),
     hangGuard("generated-schedule"),
+  )
+
+  effectTest(
+    "the runs that give a task its background results count toward its AGY_RUNS_PER_TASK: a task that took four starts gets four more for its result, then fails once",
+    Effect.gen(function* () {
+      const got = yield* playWithResult(["A", "A", "A", "E", "A"])
+      expect(got).toEqual({
+        first: true,
+        firstStarts: 4,
+        starts: Model.AGY_RUNS_PER_TASK,
+        failed: expect.stringContaining("the worker failed: agy was started " + Model.AGY_RUNS_PER_TASK + " times on this task and a task runs on agy at most " + Model.AGY_RUNS_PER_TASK + " times"),
+      })
+    }),
+    hangGuard("in-memory"),
   )
 })
