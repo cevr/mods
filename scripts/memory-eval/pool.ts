@@ -185,6 +185,13 @@ export class Pool {
     this.fetcher = options.fetch ?? fetch
     this.now = options.now ?? Date.now
     this.url = new URL("/v1/messages", options.baseUrl ?? OFFICIAL_API).toString()
+    // The store's accounts from the start: a caller counts them before its first pace or request.
+    this.listLogins()
+  }
+
+  /** The store's accounts, listed again. */
+  private listLogins(): void {
+    this.apply({ _tag: "ListLogins", credentials: this.options.source.list() })
   }
 
   private apply(command: Command): void {
@@ -197,7 +204,7 @@ export class Pool {
     this.state = fold(this.model, decided.success, this.state)
   }
 
-  /** The accounts the eval may use, in pool order. */
+  /** The accounts the eval may use, in pool order: the store's as last listed (at the start, then at each `refresh`). */
   get accounts(): ReadonlyArray<string> {
     return this.state.credentials
   }
@@ -209,7 +216,7 @@ export class Pool {
    * answer leaves the local state as it is.
    */
   async refresh(): Promise<void> {
-    this.apply({ _tag: "ListLogins", credentials: this.options.source.list() })
+    this.listLogins()
     this.apply({ _tag: "PruneLedger" })
     const live = await this.options.live?.status()
     if (live === undefined) return

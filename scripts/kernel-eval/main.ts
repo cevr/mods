@@ -4,8 +4,10 @@
 // engine, the totals, the failure classes and every Luau failure verbatim, and what to change.
 //
 //   KERNEL_LUAU_WORKER=<atlas-kernel> bun scripts/kernel-eval/main.ts --dry [--tasks a,b] [--engines bun,luau] [--out <dir>]
-//   KERNEL_LUAU_WORKER=<atlas-kernel> bun scripts/kernel-eval/main.ts --model claude-opus-5-5 --owner-approved-opus [--cap 20] [--store-dir <dir>]
+//   KERNEL_LUAU_WORKER=<atlas-kernel> bun scripts/kernel-eval/main.ts --model claude-opus-5-5 --owner-approved-opus [--cap 20] [--store-dir <dir>] [--check]
 //
+// --check opens the pool exactly as a run does and prints the number of accounts it may use and the pool's pace (go or
+// wait); it sends no model request and exits 0 only if a run could start now. Nothing it prints names an account.
 // --dry plays each task's scripted cells (fake/<task>.<engine>.txt) and fails unless every episode passes: the
 // harness's own check, with no model call. Without it the requests go out on the pool's Claude accounts as
 // memory-eval sends them (effort medium), the pool's pace asked before each episode; the run stops starting requests
@@ -36,6 +38,7 @@ const isEngine = (name: string): name is Engine => ENGINES.some((engine) => engi
 
 const run = Effect.fn("kernelEval.run")(function* (flags: {
   readonly dry: boolean
+  readonly check: boolean
   readonly tasks: Option.Option<string>
   readonly engines: string
   readonly out: Option.Option<string>
@@ -68,7 +71,6 @@ const run = Effect.fn("kernelEval.run")(function* (flags: {
         yield* Effect.try({ try: () => useModel(flags.model, flags.ownerApprovedOpus), catch: (cause) => new EvalFailed({ message: String(cause) }) })
         const opened = new Pool({ source: storeSource(...Option.toArray(flags.storeDir)), live: liveServer() })
         useTransport(poolTransport(opened))
-        if (opened.accounts.length === 0) return yield* new EvalFailed({ message: "the login store lists no account: pass --store-dir" })
         return Option.some(opened)
       }),
     ),
@@ -79,16 +81,24 @@ const run = Effect.fn("kernelEval.run")(function* (flags: {
       Match.when(true, () => loadScript(task, engine).pipe(Effect.mapError((error) => new EvalFailed({ message: `no script for ${task} on ${engine}: ${error.message}` })))),
       Match.orElse(() => Effect.succeed(real)),
     )
-  /** Whether the pool lets the next episode start. */
+  /** Whether the pool lets the next episode start (its reason is not printed: it names accounts). */
   const paced = Option.match(pool, {
     onNone: () => Effect.succeed(true),
     onSome: (opened) =>
       Effect.tryPromise(() => opened.pace()).pipe(
-        Effect.tap((pace) => Effect.when(Console.log(`■ the pool says wait: ${pace.reason}`), Effect.succeed(!pace.ok))),
         Effect.map((pace) => pace.ok),
         Effect.orElseSucceed(() => false),
+        Effect.tap((ok) => Effect.when(Console.log("■ the pool says wait"), Effect.succeed(!ok))),
       ),
   })
+  const accounts = Option.match(pool, { onNone: () => 0, onSome: (opened) => opened.accounts.length })
+  if (Option.isSome(pool) && accounts === 0) return yield* new EvalFailed({ message: "the login store lists no account: pass --store-dir" })
+  if (flags.check) {
+    const go = yield* paced
+    yield* Console.log(`check: ${accounts} accounts the run may use · pool pace: ${Match.value(go).pipe(Match.when(true, () => "go"), Match.orElse(() => "wait"))} · no model request sent`)
+    if (!go || Option.isNone(pool)) return yield* new EvalFailed({ message: "a run could not start now" })
+    return
+  }
 
   const results: Array<EpisodeResult> = []
   const state = { halted: false }
@@ -123,7 +133,7 @@ const run = Effect.fn("kernelEval.run")(function* (flags: {
   )
   const header = Match.value(flags.dry).pipe(
     Match.when(true, () => "Model: the scripted fake (dry run; no model call)."),
-    Match.orElse(() => `Model ${MODEL} (effort medium) via the pool (${Option.getOrElse(Option.map(pool, (opened) => opened.line()), () => "")}); ${ledger.line()}.`),
+    Match.orElse(() => `Model ${MODEL} (effort medium) via the pool (${accounts} accounts); ${ledger.line()}.`),
   )
   const text = report(results, `${header} Bounds per episode: ${LIMITS.maxCells} cells, ${LIMITS.maxRequests} requests, ${LIMITS.maxTokens} tokens, ${LIMITS.maxMinutes} minutes.`)
   yield* fs.writeFileString(path.join(out, "report.md"), text)
@@ -136,6 +146,7 @@ const command = Command.make(
   "kernel-eval",
   {
     dry: Flag.Boolean("dry").pipe(Flag.withDescription("Play the scripted fake: no model call"), Flag.withDefault(false)),
+    check: Flag.Boolean("check").pipe(Flag.withDescription("Open the pool as a run does, print how many accounts it may use and the pace; send no request"), Flag.withDefault(false)),
     tasks: Flag.String("tasks").pipe(Flag.withDescription("Task ids, comma-separated (default all)"), Flag.optional),
     engines: Flag.String("engines").pipe(Flag.withDescription("bun, luau or both"), Flag.withDefault("bun,luau")),
     out: Flag.String("out").pipe(Flag.withDescription("Where the run's files go (default out/kernel-eval/<stamp>)"), Flag.optional),

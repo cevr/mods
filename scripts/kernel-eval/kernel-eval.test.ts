@@ -8,7 +8,7 @@ import { describe, expect, test } from "bun:test"
 import { BunServices } from "@effect/platform-bun"
 import { Effect, Exit, FileSystem, Option, Path } from "effect"
 import { it } from "effect-bun-test"
-import { emptyUsage } from "../memory-eval/api.ts"
+import { emptyUsage, thinkingOf } from "../memory-eval/api.ts"
 import { classify } from "./classify.ts"
 import { type CellRecord, type EpisodeResult, LIMITS, runEpisode } from "./episode.ts"
 import { loadScript, parseScript, positionOf } from "./model.ts"
@@ -156,5 +156,12 @@ describe("the report", () => {
     expect(text.indexOf("1. **a helper the engine lacks")).toBeLessThan(text.indexOf("2. **syntax"))
     expect(text).toContain("Shown by: a cell 1, a cell 2.")
     expect(text).toContain("- a: out.txt: 1, expected 2 (stop: done)")
+  })
+})
+
+describe("the real model's request", () => {
+  test("asks for adaptive thinking at effort medium, as the fork's Anthropic protocol builds it", () => {
+    expect(thinkingOf(Option.some("medium"))).toEqual({ thinking: { type: "adaptive" }, output_config: { effort: "medium" } })
+    expect(thinkingOf(Option.none())).toEqual({})
   })
 })

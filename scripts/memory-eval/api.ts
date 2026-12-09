@@ -152,6 +152,14 @@ export const useSleep = (next: (ms: number) => Promise<void>): void => {
 const WAIT_FOR_POOL_MS = 60_000
 
 /**
+ * The body's fields for an effort: adaptive thinking, the effort in `output_config`, as the fork's Anthropic protocol
+ * sends them (packages/ai/src/protocols/anthropic-messages.ts: `applyThinkingBindingDefault` defaults thinking to
+ * adaptive, `fromRequest` puts the effort in `output_config`); none without one.
+ */
+export const thinkingOf = (effort: Option.Option<"low" | "medium" | "high">) =>
+  Option.match(effort, { onNone: () => ({}), onSome: (level) => ({ thinking: { type: "adaptive" }, output_config: { effort: level } }) })
+
+/**
  * One Messages request of the session `session`. `system` and `tools` are the static prefix: the last system block
  * carries a cache breakpoint, and the top-level `cache_control` caches the conversation as it grows.
  */
@@ -174,7 +182,7 @@ export const create = async (
     model: MODEL,
     max_tokens: body.maxTokens ?? 4096,
     cache_control: { type: "ephemeral" },
-    ...Option.match(Option.fromUndefinedOr(body.effort), { onNone: () => ({}), onSome: (effort) => ({ thinking: { type: "adaptive" }, output_config: { effort } }) }),
+    ...thinkingOf(Option.fromUndefinedOr(body.effort)),
     system,
     tools: body.tools,
     messages: body.messages,
