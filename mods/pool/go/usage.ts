@@ -42,6 +42,15 @@ export const FRESH_MS = 60_000
  */
 export const ANSWER_WAIT_MS = 4_000
 
+/**
+ * Whether a good reading still answers at `now` without asking the endpoint: under FRESH_MS old, and no window it
+ * read has reset since. A window past its reset is used up no longer (a limited rolling window reopens then), and
+ * only a new read says how it stands: the pool asks again at the reset, never a FRESH_MS later.
+ */
+export const standsAt = (reading: QuotaReading, now: number): boolean =>
+  now - reading.at < FRESH_MS &&
+  !reading.windows.some((window) => Option.exists(Option.fromUndefinedOr(window.resetAt), (reset) => reset > reading.at && reset <= now))
+
 /** A failed read answers every path for this long before the endpoint is asked again. */
 export const RECHECK_MS = 60_000
 
@@ -272,12 +281,15 @@ export const make = (options: Options) =>
         })
       })
 
-    /** The key's read: a good one under FRESH_MS old, a failed one before its recheck, else the endpoint's (shared). */
+    /**
+     * The key's read: a good one under FRESH_MS old none of whose windows has reset since (`standsAt`), a failed one
+     * before its recheck, else the endpoint's (shared).
+     */
     const current = (credentialID: string): Effect.Effect<Result.Result<QuotaReading, UnreadAnswer>> =>
       Effect.gen(function* () {
         const meter = yield* meterOf(credentialID)
         const now = yield* Clock.currentTimeMillis
-        const fresh = Option.filter(Option.fromUndefinedOr(good.get(meter)), (reading) => now - reading.at < FRESH_MS)
+        const fresh = Option.filter(Option.fromUndefinedOr(good.get(meter)), (reading) => standsAt(reading, now))
         if (Option.isSome(fresh)) return Result.succeed(fresh.value)
         const cached = Option.filter(Option.fromUndefinedOr(failed.get(meter)), (failure) => now < failure.recheckAt)
         if (Option.isSome(cached)) return Result.fail(cached.value.unread)

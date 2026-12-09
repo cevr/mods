@@ -128,6 +128,23 @@ describe("the OpenCode Go quota source", () => {
     expect(fake.reads).toHaveLength(2)
   }).pipe(Effect.scoped))
 
+  it.effect("a held reading whose window has reset since is read again at the reset, not a minute after the read", () => Effect.gen(function* () {
+    const { fake, source } = world()
+    // The rolling window is used up until 30 s from the read (the test clock starts at 0), then reopens.
+    fake.accounts.set(KEY, { rolling: meter(100, 30_000), weekly: meter(30, weekly), monthly: meter(40, monthly) })
+    const go = yield* source(Option.some(KEY))
+    const limited = yield* go.rpc.reading({ credentialID: "cred_go" })
+    expect(limited.reading?.windows.find((window) => window.name === "5h")).toMatchObject({ utilization: 1, resetAt: 30_000 })
+    yield* TestClock.adjust("29 seconds")
+    expect(yield* go.rpc.reading({ credentialID: "cred_go" })).toEqual(limited)
+    expect(fake.reads).toHaveLength(1)
+    fake.accounts.set(KEY, { rolling: meter(1, 30_000 + 5 * HOUR), weekly: meter(30, weekly), monthly: meter(40, monthly) })
+    yield* TestClock.adjust("1 second")
+    const reopened = yield* go.rpc.reading({ credentialID: "cred_go" })
+    expect(fake.reads).toHaveLength(2)
+    expect(reopened.reading?.windows.find((window) => window.name === "5h")).toMatchObject({ utilization: 0.01, resetAt: 30_000 + 5 * HOUR })
+  }).pipe(Effect.scoped))
+
   // A 500, a body that is no usage and no answer at all are one case: the last good reading stands under STANDS_MS
   // old, then the key is held until each recheck, and the first good read releases it.
   for (const mode of ["500", "junk", "hang"] as const) {
