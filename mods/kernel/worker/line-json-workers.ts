@@ -143,11 +143,13 @@ const end = (handle: Handle, reason: string): Effect.Effect<void> =>
     return Queue.end(handle.lines).pipe(Effect.andThen(Effect.forkDetach(Scope.close(handle.scope, Exit.void))), Effect.asVoid)
   })
 
-/** Kills the worker's process group, then ends the handle with `reason`. */
+/** Ends the handle with `reason`, then kills the worker's process group. */
 const kill = (handle: Handle, reason: string): Effect.Effect<void> =>
   Effect.suspend(() => {
     if (Option.isSome(handle.ended)) return Effect.void
-    return handle.kill.pipe(Effect.andThen(end(handle, reason)))
+    // Ended first, with `reason`: the kill's own exit, seen by the exit watcher, then finds it ended and cannot put
+    // "The kernel worker exited (a signal)" in its place.
+    return end(handle, reason).pipe(Effect.andThen(handle.kill))
   })
 
 const send = (handle: Handle, frame: HostFrame): Effect.Effect<void> =>

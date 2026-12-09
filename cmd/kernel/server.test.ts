@@ -18,6 +18,7 @@ import { TestClock } from "effect/testing"
 import type { Json } from "@dotfiles/opencode-kernel/frame"
 import { STATUS } from "@dotfiles/opencode-kernel/status"
 import { HOLD_MS } from "@dotfiles/opencode-kernel/hold"
+import { READY_MS } from "@dotfiles/opencode-kernel/limits"
 import { GRACE_MS } from "@dotfiles/opencode-kernel/waiting"
 import * as Handles from "@dotfiles/opencode-wake/handle"
 import { Children } from "@dotfiles/opencode-kernel/service"
@@ -1219,6 +1220,19 @@ describe("the engine per session, by its agent", () => {
         expect((yield* offer("ses_child", TOOLS, "context", "luau")).kernel).toStartWith("Run Luau")
       }),
     ))
+
+  test("a Luau worker that never answers ready: the Luau session's first cell says so in words, and a Bun session beside it is untouched", () =>
+    scenario(
+      Effect.gen(function* () {
+        const options = yield* luauOptions
+        const { call } = yield* start({ ...options, worker: [...options.worker, "no-ready"] }, { others })
+        const luau = yield* Effect.forkChild(Effect.exit(call(LUAU_CELL, { session: "ses_luau", agent: "luau" })))
+        expect(yield* call("const y = 1; y + 1")).toBe("2")
+        const failed = yield* Fiber.join(luau)
+        expect(Exit.match(failed, { onSuccess: (text) => `answered: ${text}`, onFailure: (cause) => String(cause) })).toContain(`The kernel worker did not answer open with ready within ${READY_MS / 1000} s`)
+        expect(yield* call("y + 2")).toBe("3")
+      }),
+    ), hangGuard("local-fixture"))
 
   test("a map naming an unknown engine, or Luau with no worker, is refused at load with words", () =>
     scenario(
