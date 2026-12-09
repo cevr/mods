@@ -183,7 +183,7 @@ export const make = (
       )
       const lifecycle = yield* OpenCodeChildLifecycle.make(ctx, subscribe)
       const services = yield* Layer.build(
-        Model.layer({ idleMs: options.idleMs, viewChars: options.viewChars }).pipe(
+        Model.layer({ idleMs: options.idleMs, viewChars: options.viewChars, engine: options.engine }).pipe(
           Layer.provideMerge(externals(ctx, options)),
           Layer.provide(Layer.mergeAll(OpenCodeCallHandles.fromContext(ctx), OpenCodeCacheStatus.fromContext(ctx), childrenOf(ctx, lifecycle))),
         ),

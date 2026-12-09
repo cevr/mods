@@ -3,6 +3,7 @@
 // or the reason the worker was lost.
 import type { Fold } from "@dotfiles/decider/decider"
 import { Match, Option } from "effect"
+import type { Engine } from "./engine.ts"
 import { viewOf } from "./output.ts"
 import type { CutNote, Event } from "./session.ts"
 import { statusLines } from "./status.ts"
@@ -47,15 +48,18 @@ const more = (rest: number, lead: string) => {
   return `${lead}and ${rest} more`
 }
 
+/** How a notice ends on each engine: Bun names the call that lists what the kernel holds; Luau has none (description.ts `LUAU_MISSING`). */
+const NOTICE_TAIL: Record<Engine, string> = { bun: "; kernel.bindings() lists what it holds]", luau: "]" }
+
 /**
  * A new kernel that lost bindings, in one line within `MAX_NOTICE_CHARS`: the
- * counts, as many of the first three lost names as fit, and the call that
+ * counts, as many of the first three lost names as fit, and, on Bun, the call that
  * lists what it holds. The names it restored are never listed: a session
  * holds hundreds, and a planned restart is no news.
  */
-export const startNotice = (restored: number, lost: ReadonlyArray<string>): string => {
+export const startNotice = (restored: number, lost: ReadonlyArray<string>, engine: Engine = "bun"): string => {
   const head = `[new kernel; ${plural(restored, "binding")} restored, ${lost.length} lost`
-  const tail = "; kernel.bindings() lists what it holds]"
+  const tail = NOTICE_TAIL[engine]
   for (let shown = Math.min(NOTICE_NAMES, lost.length); shown > 0; shown--) {
     const line = `${head}: ${lost.slice(0, shown).join(", ")}${more(lost.length - shown, " ")}${tail}`
     if (line.length <= MAX_NOTICE_CHARS) return line
@@ -99,17 +103,27 @@ export const keptLines = (kept: ReadonlyArray<{ readonly name: string; readonly 
  * then each kind of call the cut names, each `tools.map` in flight, and what a poll should be instead. Nothing for a
  * cell that ran to its end.
  */
-export const cutLines = (cut: Option.Option<CutNote>): ReadonlyArray<string> => Option.match(cut, { onNone: () => [], onSome: linesOf })
+export const cutLines = (cut: Option.Option<CutNote>, engine: Engine = "bun"): ReadonlyArray<string> =>
+  Option.match(cut, { onNone: () => [], onSome: (each) => linesOf(each, CUT_WORDS[engine]) })
 
-const linesOf = (cut: CutNote): ReadonlyArray<string> => {
-  const lines = [`[cut: ${WHY[cut.reason]}; the code after it did not run. Bindings kept; this kernel was retired, and kernel.cut lists the ${plural(cut.calls, "call")} it made]`]
+/** What a cut says that differs by engine: Luau keeps no global past a retired kernel and has no kernel.cut or tools.map. */
+const CUT_WORDS: Record<Engine, { readonly retired: (calls: number) => string; readonly startSeveral: string }> = {
+  bun: {
+    retired: (calls) => `Bindings kept; this kernel was retired, and kernel.cut lists the ${plural(calls, "call")} it made`,
+    startSeveral: "tools.start.<tool>(…) or tools.map(items, fn)",
+  },
+  luau: { retired: () => "This kernel was retired, and every global with it", startSeveral: "tools.start.<tool>(…)" },
+}
+
+const linesOf = (cut: CutNote, words: (typeof CUT_WORDS)[Engine]): ReadonlyArray<string> => {
+  const lines = [`[cut: ${WHY[cut.reason]}; the code after it did not run. ${words.retired(cut.calls)}]`]
   const running = Option.getOrElse(Option.fromUndefinedOr(cut.running), () => [])
   if (running.length > 0) lines.push(...statusLines(running.map((call) => ({ ...call, last: Option.fromUndefinedOr(call.last) }))))
   else if (cut.detached.length > 0) lines.push(`[still running, each a handle whose end wakes this session: ${named(cut.detached)}]`)
   if (cut.interrupted.length > 0) lines.push(`[stopped at the bound; each may have run, and nothing will wake for it: ${named(cut.interrupted)}]`)
   if (cut.finished.length > 0) lines.push(`[finished before the cut: ${named(cut.finished)}]`)
   if (cut.started.length > 0)
-    lines.push(`[started, still running; each tells its own end: ${named(cut.started)}. To start several and go on, write tools.start.<tool>(…) or tools.map(items, fn)]`)
+    lines.push(`[started, still running; each tells its own end: ${named(cut.started)}. To start several and go on, write ${words.startSeveral}]`)
   for (const map of cut.maps) {
     lines.push(`[map of ${map.items}: ${map.finished} finished, ${runningOf(map.running)}, ${map.notStarted} not started; tools.map(kernel.cut.maps[i].remaining, fn) runs the rest]`)
   }
@@ -117,7 +131,8 @@ const linesOf = (cut: CutNote): ReadonlyArray<string> => {
   return lines
 }
 
-export const CellAnswer: Fold<CellAnswerState, Event> = {
+/** The answer's fold on `engine`: the notes it writes name only what that engine's cells have. */
+export const cellAnswerOf = (engine: Engine): Fold<CellAnswerState, Event> => ({
   initial: { notes: [], outcome: { _tag: "Pending" } },
   evolve: (state, event) =>
     Match.value(event).pipe(
@@ -127,7 +142,7 @@ export const CellAnswer: Fold<CellAnswerState, Event> = {
           // A start that lost nothing is no news.
           const lost = event.lost || []
           if (lost.length === 0) return state
-          return note(state, startNotice((event.restored || []).length, lost))
+          return note(state, startNotice((event.restored || []).length, lost, engine))
         },
         CellRan: (event): CellAnswerState => {
           const noted = event.unkept.length === 0 ? state : note(state, unkeptNote(event.unkept))
@@ -140,7 +155,10 @@ export const CellAnswer: Fold<CellAnswerState, Event> = {
         KernelStopped: () => state,
       }),
     ),
-}
+})
+
+/** The answer's fold on Bun. */
+export const CellAnswer: Fold<CellAnswerState, Event> = cellAnswerOf("bun")
 
 /**
  * The answer the model reads: `ok` false is the tool's error. `attached` is
@@ -158,10 +176,10 @@ export interface Answer {
  * reason is read whole, after the notes; a call that recorded no outcome has
  * no output.
  */
-export const read = (state: CellAnswerState, viewChars: number): Answer => {
+export const read = (state: CellAnswerState, viewChars: number, engine: Engine = "bun"): Answer => {
   const { notes, outcome } = state
   if (outcome._tag === "Lost") return { ok: false, text: [...notes, outcome.message].join("\n") }
-  const parts = outcome._tag === "Ran" ? [...notes, outcome.output.trimEnd(), outcome.display, ...keptLines(outcome.kept), ...cutLines(outcome.cut)] : [...notes]
+  const parts = outcome._tag === "Ran" ? [...notes, outcome.output.trimEnd(), outcome.display, ...keptLines(outcome.kept), ...cutLines(outcome.cut, engine)] : [...notes]
   const text = parts.filter((part) => part !== "").join("\n")
   const ok = outcome._tag === "Ran" ? outcome.ok : true
   const attached = outcome._tag === "Ran" && ok && outcome.attached.length > 0 ? { attached: outcome.attached } : {}

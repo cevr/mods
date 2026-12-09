@@ -1,7 +1,7 @@
 // The CellAnswer view: what the model reads of one call's events.
 import { describe, expect, test } from "bun:test"
 import { fold } from "@dotfiles/decider/decider"
-import { CellAnswer, read } from "./answer.ts"
+import { CellAnswer, cellAnswerOf, read } from "./answer.ts"
 import { lostOf } from "./model.ts"
 import { CellRan, KernelLost, KernelReset, KernelSessionId, KernelStarted, type Event } from "./session.ts"
 
@@ -94,6 +94,40 @@ describe("a new kernel's notice", () => {
     expect(text).toContain("live_7 (live)")
     expect(text).not.toContain("live_8")
     expect(text).toContain("… and 32 more")
+  })
+})
+
+// On the Luau engine the answer names only what a Luau cell has (description.ts `LUAU_MISSING`): no kernel.bindings,
+// no kernel.cut, no tools.map, and a retired kernel keeps no global.
+describe("the answer on the Luau engine", () => {
+  const luau = (events: ReadonlyArray<Event>) => read(fold(cellAnswerOf("luau"), events), 8_000, "luau").text
+  const cut = {
+    reason: "waiting" as const,
+    calls: 2,
+    detached: [{ name: "read", handle: "h_1" }],
+    interrupted: [],
+    finished: [],
+    started: [{ name: "shell", handle: "h_2" }],
+    maps: [],
+    sleeps: 0,
+  }
+
+  test("a new kernel's notice names the lost globals and no call Luau lacks", () => {
+    expect(luau([KernelStarted.make({ session, restored: [], lost: ["counter"] }), cell({ display: "nil" })]).split("\n")[0]).toBe(
+      "[new kernel; 0 bindings restored, 1 lost: counter]",
+    )
+  })
+
+  test("a cut says the kernel was retired with its globals, and names neither kernel.cut nor tools.map", () => {
+    const text = luau([cell({ ok: true, display: "", cut })])
+    expect(text).toContain("[cut: its calls waited the kernel's waiting bound; the code after it did not run. This kernel was retired, and every global with it]")
+    expect(text).toContain("tools.start.<tool>(…)")
+    expect([text.includes("kernel.cut"), text.includes("tools.map"), text.includes("Bindings kept")]).toEqual([false, false, false])
+  })
+
+  test("on Bun the same events read as before", () => {
+    const text = answer([cell({ ok: true, display: "", cut })])
+    expect([text.text.includes("kernel.cut lists the 2 calls"), text.text.includes("tools.map(items, fn)")]).toEqual([true, true])
   })
 })
 

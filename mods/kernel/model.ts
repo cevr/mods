@@ -7,12 +7,13 @@
 // these do. The plugin calls these and nothing else.
 import { Array as Arr, Cause, Clock, Context, Deferred, Effect, Exit, Fiber, FiberMap, Layer, Option, Predicate, Random, Schema, Semaphore, Stream, SynchronizedRef } from "effect"
 import { fold } from "@dotfiles/decider/decider"
-import { CellAnswer, read, type Answer } from "./answer.ts"
+import { cellAnswerOf, read, type Answer } from "./answer.ts"
 import { imageOf, MAX_IMAGE_BYTES, replyOf, type Reply } from "./attachment.ts"
 import type { Json, SnapshotBinding } from "./frame.ts"
 import { answerOf, CellTime, CellTimed, CellTimeNoticed, NOTICE_DESCRIPTION, noticeDue, noticeText, type CellTimeState, type TimeAnswer } from "./cell-time.ts"
 import { type CutNote, KernelSession, LoseKernel, RecordCell, ResetKernel, StartKernel, StopKernel, type Command, type Event, KernelSessionId, type KernelSessionState, type StopReason } from "./session.ts"
 import { CacheClock, CallHandles, CellTimes, Children, Files, HANDLE_ACTIONS, Notices, Sessions, Snapshots, Toolbox, Wakes, Unfinished, Workers, settleOf, type Cell, type CellTools, type Cut, type Detached, type HandleAction, type How, type SessionUnreadable } from "./service.ts"
+import type { Engine } from "./engine.ts"
 import type { CutMark } from "./operations.ts"
 import { type CacheTime, type Running, STATUS_DESCRIPTION, statusDue, statusLines, warm } from "./status.ts"
 import { CallFailed } from "./tools.ts"
@@ -35,6 +36,8 @@ export interface Config {
   readonly idleMs: number
   /** The characters of output the model sees per call. */
   readonly viewChars: number
+  /** The engine the cells run on, which the answer's words follow; Bun when absent. */
+  readonly engine?: Engine
 }
 
 /**
@@ -176,6 +179,7 @@ export const layer = (config: Config) =>
   Layer.effect(
     Kernel,
     Effect.gen(function* () {
+      const engine = Option.getOrElse(Option.fromUndefinedOr(config.engine), (): Engine => "bun")
       const workers = yield* Workers
       const snapshots = yield* Snapshots
       const sessions = yield* Sessions
@@ -623,7 +627,7 @@ export const layer = (config: Config) =>
                 workers.stop(session).pipe(Effect.andThen(record(LoseKernel.make({ session, message: lost.message })))),
               ),
             )
-            return read(fold(CellAnswer, recorded), config.viewChars)
+            return read(fold(cellAnswerOf(engine), recorded), config.viewChars, engine)
           }),
         ).pipe(
           Effect.flatMap(attach),
