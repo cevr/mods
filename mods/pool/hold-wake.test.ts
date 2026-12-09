@@ -217,6 +217,16 @@ describe("what the row records", () => {
     expect(retryDelay(Number.MAX_SAFE_INTEGER)).toBe(WAKE_RETRY_MAX_MS)
   })
 
+  test("a lift by hand opens a row before its time when its request is admitted now, with the hold's one id; still held, it waits", () => {
+    const early = RETRY - 9 * MINUTE
+    const admitted = Option.some(Answer.cases.Admitted.make({}))
+    expect(decide({ row, session: "subagent", now: early, answer: admitted })).toEqual(Decision.cases.Wait.make({}))
+    expect(decide({ row, session: "subagent", now: early, answer: admitted, lifted: true })).toEqual(Decision.cases.Wake.make({ id: wakeDeliveryId("ses_child", RETRY) }))
+    expect(decide({ row, session: "subagent", now: early, answer: Option.some(Answer.cases.Held.make({ retryAt: RETRY })), lifted: true })).toEqual(Decision.cases.Wait.make({}))
+    expect(decide({ row, session: "gone", now: early, answer: Option.none(), lifted: true })).toEqual(Decision.cases.Wait.make({}))
+    expect(decide({ row: delivered(row, early), session: "subagent", now: early, answer: admitted, lifted: true })).toEqual(Decision.cases.Drop.make({}))
+  })
+
   test("a host that does not answer is a failed attempt, never a gone child", () => {
     expect(decide({ row, session: "unknown", now: RETRY, answer: Option.none() })).toEqual(Decision.cases.Retry.make({}))
     expect(decide({ row: { ...row, wakeFailures: 50 }, session: "unknown", now: RETRY, answer: Option.none() })).toEqual(Decision.cases.Retry.make({}))

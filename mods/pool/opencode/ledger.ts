@@ -119,6 +119,8 @@ const writesOf = (event: Event): ReadonlyArray<Write> => {
       ]
     case "HoldCleared":
       return [remove(holdKey(event.credentialID))]
+    case "HoldLifted":
+      return [remove(Option.match(Option.fromUndefinedOr(event.model), { onNone: () => holdKey(event.credentialID), onSome: (model) => modelHoldKey(event.credentialID, model) }))]
     case "LoginsListed":
     case "RunReleased":
     case "UsageReadFailed":

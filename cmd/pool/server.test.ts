@@ -1936,7 +1936,8 @@ describe("on the live adapters", () => {
           reading: { at: stamp(), windows: [], refusal: { kind: "rate-limit", until: stamp() + 60_000 } },
         })
         expect(state.storage.has("anthropic/hold/cred-b")).toBe(true)
-        expect(Object.keys(plugin.rpc)).toEqual(["dotfiles-opencode.pool"])
+        // The pool's status protocol, and the owner's own hand (cmd/pool/lift.ts) apart from it.
+        expect(Object.keys(plugin.rpc).toSorted()).toEqual(["dotfiles-opencode.pool", "dotfiles-opencode.pool-hand"])
       }),
     ))
 

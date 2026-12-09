@@ -107,6 +107,20 @@ export const POOL_STATUS = {
   events: {},
 } as const
 
+/**
+ * The owner's own hand on the pool (cmd/pool/lift.ts), apart from the status protocol every plugin reads: no tool offers
+ * or forwards it. `holds`: every live hold (`{ holds: HeldRow[] }`, model.ts). `lift`: a `LiftRequest`, answered
+ * with a `LiftAnswer`.
+ */
+export const POOL_HAND = {
+  id: "dotfiles-opencode.pool-hand",
+  methods: {
+    holds: { input: { type: "object" }, output: { type: "object" } },
+    lift: { input: { type: "object", properties: { pool: { type: "string" }, account: { type: "string" }, model: { type: "string" } }, required: ["pool"] }, output: { type: "object" } },
+  },
+  events: {},
+} as const
+
 /** One account as the status method reports it. */
 export const AccountStatus = Schema.Struct({
   credentialID: Schema.String,

@@ -473,7 +473,8 @@ const refuseRequest = (
     // A limit on the model (429) is a rate limit; any other refusal of it (a 403: the account may not use it) is not.
     const kind = Match.value(command.status).pipe(Match.when(429, () => "rate-limit" as const), Match.orElse(() => "unauthorized" as const))
     return Effect.succeed([ModelRefused.make({
-      credentialID: command.credentialID, model, hold: { kind, until, at: now, refusedUntil: until },
+      credentialID: command.credentialID, model,
+      hold: { kind, until, at: now, refusedUntil: until },
     })])
   }
   const current = Option.filter(Option.fromUndefinedOr(state.holds[command.credentialID]), (hold) => liveHold(hold, now))
@@ -633,6 +634,61 @@ const clearHold = (state: AccountPoolState, command: ClearHold): Effect.Effect<R
     Option.map(() => HoldCleared.make({ credentialID: command.credentialID })),
   )))
 
+// ── LiftHold ──
+// The owner lifts a hold by hand (cmd/pool/lift.ts): a login's own hold, or
+// one model's hold on it. It proves nothing of the login: the next refusing
+// answer or usage reading holds it again at once. A sign-in or an unreadable
+// record is never lifted (ClearHold's rule): only a sign-in, or the record read
+// again, ends those.
+
+export const LiftHold = Schema.TaggedStruct("LiftHold", {
+  credentialID: Schema.String,
+  /** The model whose hold on the login goes; absent: the login's own hold. */
+  model: Schema.optionalKey(Schema.String),
+})
+export interface LiftHold extends Schema.Schema.Type<typeof LiftHold> {}
+
+/** A hold lifted by hand: the login's own, or `model`'s on it, and the hold that went. */
+export const HoldLifted = Schema.TaggedStruct("HoldLifted", {
+  credentialID: Schema.String,
+  model: Schema.optionalKey(Schema.String),
+  hold: Hold,
+})
+export interface HoldLifted extends Schema.Schema.Type<typeof HoldLifted> {}
+
+/** Nothing was lifted, and why, in the owner's words. */
+export class NotLifted extends Schema.TaggedError<NotLifted>()("NotLifted", {
+  credentialID: Schema.String,
+  model: Schema.optionalKey(Schema.String),
+  reason: Schema.String,
+}) {}
+
+export declare namespace LiftHold {
+  export type Rejections = NotLifted
+}
+
+/** Why a hold of `kind` is never lifted by hand, or none when it may be. */
+export const unliftable = (kind: Hold["kind"]): Option.Option<string> =>
+  Match.value(kind).pipe(
+    Match.when("signin", () => Option.some("it is a sign-in hold: a lift proves nothing of a sign-in; only signing in again ends it (bun cmd/pool/signin.ts)")),
+    Match.when("record-unreadable", () => Option.some("its record could not be read: a lift proves nothing of that; it ends when the record reads again")),
+    Match.orElse(() => Option.none<string>()),
+  )
+
+const liftHold = (state: AccountPoolState, command: LiftHold, now: number): Effect.Effect<ReadonlyArray<HoldLifted>, NotLifted> => {
+  const model = Option.fromUndefinedOr(command.model)
+  const current = Option.match(model, {
+    onNone: () => Option.filter(Option.fromUndefinedOr(state.holds[command.credentialID]), (hold) => liveHold(hold, now)),
+    onSome: (id) => modelHold(state, command.credentialID, id, now),
+  })
+  const refuse = (reason: string) =>
+    Effect.fail(new NotLifted({ credentialID: command.credentialID, ...Option.match(model, { onNone: () => ({}), onSome: (id) => ({ model: id }) }), reason }))
+  if (Option.isNone(current)) return refuse(Option.match(model, { onNone: () => "the login holds no hold of its own", onSome: (id) => `the login holds no hold of ${id}` }))
+  const never = unliftable(current.value.kind)
+  if (Option.isSome(never)) return refuse(never.value)
+  return Effect.succeed([HoldLifted.make({ credentialID: command.credentialID, ...Option.match(model, { onNone: () => ({}), onSome: (id) => ({ model: id }) }), hold: current.value })])
+}
+
 // ── FailUsageRead ──
 // A bounded usage read failed (endpoint unavailable, timed out, or a 200 whose
 // tracked fields did not read): record when it failed and when to try again so
@@ -664,9 +720,9 @@ const failUsageRead = (command: FailUsageRead, now: number): Effect.Effect<Reado
 
 // ── The aggregate ──
 
-export type Command = ListLogins | PlaceRequest | TakeReading | FailUsageRead | RefuseRequest | RecordStep | ReleaseRun | PruneLedger | ClearHold | ReserveRecovery
-export type Event = LoginsListed | RequestPlaced | ReadingTaken | UsageReadFailed | RequestRefused | ModelRefused | StepRecorded | RunReleased | LedgerPruned | HoldCleared | RecoveryScheduled
-export type Rejection = NoAccount | AccountsHeld
+export type Command = ListLogins | PlaceRequest | TakeReading | FailUsageRead | RefuseRequest | RecordStep | ReleaseRun | PruneLedger | ClearHold | ReserveRecovery | LiftHold
+export type Event = LoginsListed | RequestPlaced | ReadingTaken | UsageReadFailed | RequestRefused | ModelRefused | StepRecorded | RunReleased | LedgerPruned | HoldCleared | RecoveryScheduled | HoldLifted
+export type Rejection = NoAccount | AccountsHeld | NotLifted
 
 const without = <A>(record: Readonly<Record<string, A>>, keys: ReadonlyArray<string>): Record<string, A> => {
   const drop = new Set(keys)
@@ -711,6 +767,8 @@ export const AccountPool = (rules: Rules): Decider<AccountPoolState, Command, Ev
         return clearHold(state, command)
       case "ReserveRecovery":
         return reserveRecovery(state, command, now)
+      case "LiftHold":
+        return liftHold(state, command, now)
     }
   },
   evolve: (state, event) => {
@@ -784,6 +842,18 @@ export const AccountPool = (rules: Rules): Decider<AccountPoolState, Command, Ev
       }
       case "HoldCleared":
         return { ...state, holds: without(state.holds, [event.credentialID]) }
+      case "HoldLifted":
+        return Option.match(Option.fromUndefinedOr(event.model), {
+          onNone: () => ({ ...state, holds: without(state.holds, [event.credentialID]) }),
+          onSome: (model) => {
+            const left = without(Option.getOrElse(Option.fromUndefinedOr(state.modelHolds[event.credentialID]), () => ({})), [model])
+            const others = without(state.modelHolds, [event.credentialID])
+            return {
+              ...state,
+              modelHolds: Option.match(Option.liftPredicate(left, (holds) => Object.keys(holds).length > 0), { onNone: () => others, onSome: (holds) => ({ ...others, [event.credentialID]: holds }) }),
+            }
+          },
+        })
     }
   },
 })

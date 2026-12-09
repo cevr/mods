@@ -15,6 +15,9 @@ import {
   everyHeld,
   ClearHold,
   FailUsageRead,
+  type HoldLifted,
+  LiftHold,
+  type NotLifted,
   ListLogins,
   PlaceRequest,
   PruneLedger,
@@ -30,7 +33,7 @@ import {
   PoolId,
   type RequestPlaced,
 } from "./account-pool.ts"
-import { answeredOn, cachedOn, held, heldFor, lastPlacedAt, placedOn, sessionAccount, status, type RequestKind, type Rules } from "./accounts.ts"
+import { answeredOn, cachedOn, held, heldFor, liveHold, lastPlacedAt, placedOn, sessionAccount, status, type RequestKind, type Rules } from "./accounts.ts"
 import * as Burn from "./burn.ts"
 import * as FleetModel from "./fleet.ts"
 import * as FleetPlans from "./fleet-plans.ts"
@@ -189,6 +192,27 @@ export interface LimitsAnswer {
   readonly forecast?: string
 }
 
+/** One live hold, as the owner's lift command lists it: the pool, the login as the log names it (`acct:…`), the model when the hold is of one model alone. */
+export interface HeldRow {
+  readonly pool: string
+  readonly account: string
+  readonly model?: string
+  readonly kind: Hold["kind"]
+  readonly until: number
+  /** "region": the provider refuses the model from this host's region; no sign-in or lift changes that. */
+  readonly cause?: "region"
+}
+
+/** What the owner asks lifted: a pool, a login as the log names it (`acct:…`), a model; no account: the model on every login. */
+export const LiftRequest = Schema.Struct({ pool: Schema.String, account: Schema.optionalKey(Schema.String), model: Schema.optionalKey(Schema.String) })
+export type LiftRequest = typeof LiftRequest.Type
+
+/** What a lift did: the holds lifted, and each one not lifted with why. */
+export interface LiftAnswer {
+  readonly lifted: ReadonlyArray<HeldRow>
+  readonly refused: ReadonlyArray<{ readonly pool: string; readonly account: string; readonly model?: string; readonly reason: string }>
+}
+
 /** The pools a config names: each integration once, in the order the providers name them, then the paced ones. */
 export const poolsOf = (config: Config): ReadonlyArray<PoolId> => [
   ...new Set([...Object.values(config.providers), ...Object.values(config.paced ?? {})]),
@@ -321,6 +345,15 @@ export class Pool extends Context.Service<
     ) => Effect.Effect<ReadonlyArray<Available.PoolAvailable>, LoginsUnavailable>
     /** How many times the pool's holds, readings or starts changed: an answer built before a change is not reused. */
     readonly changes: Effect.Effect<number>
+    /** Every live hold of every pool, for the owner's lift command (cmd/pool/lift.ts): the login as the pool log names it, never a label. */
+    readonly holds: Effect.Effect<ReadonlyArray<HeldRow>>
+    /**
+     * Lift holds by hand (cmd/pool/lift.ts, never a tool): the login's own hold, or `model`'s on it; with no account,
+     * `model`'s on every login of the pool. Each lift is recorded (the ledger forgets the hold) and folded here, and one
+     * pool log line says it was by hand and which hold went. `quiet`: another copy of the plugin lifted it and logged it;
+     * this copy only folds the same lift. A lifted login is not trusted: the next refusal or reading holds it again.
+     */
+    readonly lift: (request: LiftRequest, quiet?: boolean) => Effect.Effect<LiftAnswer>
     /** Negotiate and durably reserve one new worker before its tool executes. */
     readonly reserveLaunch: (input: LaunchRequest) => Effect.Effect<Pace>
     readonly bindLaunch: (launchID: string, sessionID: string) => Effect.Effect<void>
@@ -440,7 +473,7 @@ export const layer = (config: Config) =>
       const changed = Ref.update(changeCount, (count) => count + 1)
       // What sets or lifts a hold (a refusal, a sign-in, a reading's hold, a hold cleared): a verdict may flip on it.
       const flipsHold = (event: { readonly _tag: string; readonly hold?: unknown }) =>
-        ["RequestRefused", "ModelRefused", "HoldCleared", "RecoveryScheduled"].includes(event._tag) ||
+        ["RequestRefused", "ModelRefused", "HoldCleared", "RecoveryScheduled", "HoldLifted"].includes(event._tag) ||
         (event._tag === "ReadingTaken" && Option.isSome(Option.fromUndefinedOr(event.hold)))
 
       /**
@@ -450,7 +483,8 @@ export const layer = (config: Config) =>
        */
       const send = (pool: SynchronizedRef.SynchronizedRef<AccountPoolState>, id: PoolId, command: Command) => {
         const changesHolds = Predicate.isTagged(command, "TakeReading") || Predicate.isTagged(command, "RefuseRequest") ||
-          Predicate.isTagged(command, "PruneLedger") || Predicate.isTagged(command, "ClearHold") || Predicate.isTagged(command, "ReserveRecovery")
+          Predicate.isTagged(command, "PruneLedger") || Predicate.isTagged(command, "ClearHold") || Predicate.isTagged(command, "ReserveRecovery") ||
+          Predicate.isTagged(command, "LiftHold")
         const applyCommand = SynchronizedRef.modifyEffect(pool, (state) =>
           Effect.gen(function* () {
             let current = state
@@ -480,8 +514,8 @@ export const layer = (config: Config) =>
       }
 
       /** `send`, for a command that declares no rejection: only PlaceRequest can be refused. */
-      const apply = (pool: SynchronizedRef.SynchronizedRef<AccountPoolState>, id: PoolId, command: Exclude<Command, PlaceRequest>) =>
-        send(pool, id, command).pipe(Effect.catchTags({ NoAccount: Effect.die, AccountsHeld: Effect.die }))
+      const apply = (pool: SynchronizedRef.SynchronizedRef<AccountPoolState>, id: PoolId, command: Exclude<Command, PlaceRequest | LiftHold>) =>
+        send(pool, id, command).pipe(Effect.catchTags({ NoAccount: Effect.die, AccountsHeld: Effect.die, NotLifted: Effect.die }))
 
       const pools = new Map<PoolId, SynchronizedRef.SynchronizedRef<AccountPoolState>>()
       for (const id of poolsOf(config)) {
@@ -671,7 +705,7 @@ export const layer = (config: Config) =>
         const now = yield* Clock.currentTimeMillis
         const command = placeRequest(input, input.kind, answer)
         const events = yield* send(where.pool, where.id, command).pipe(
-          Effect.catchTag("NoAccount", () => Effect.succeed([])),
+          Effect.catchTags({ NoAccount: () => Effect.succeed([]), NotLifted: Effect.die }),
         )
         const placed = Arr.findFirst(
           events.flatMap((event): ReadonlyArray<Placed> =>
@@ -1002,6 +1036,70 @@ export const layer = (config: Config) =>
        * One log line per hold a refusal set: the pool, the login by its hashed id (never a label, email, or token),
        * the model it holds (or every model), the kind, until when, and what the provider answered.
        */
+      /** Every live hold of every pool, as the lift command lists them. */
+      const heldRows = Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis
+        const rows: Array<HeldRow> = []
+        for (const where of every) {
+          const state = yield* SynchronizedRef.get(where.pool)
+          const shared = Option.getOrElse(yield* Effect.option(ledger.holds(where.id)), () => state.holds)
+          for (const [credentialID, hold] of Object.entries(shared))
+            if (liveHold(hold, now)) rows.push({ pool: where.id, account: logAccount(credentialID), kind: hold.kind, until: hold.until })
+          for (const [credentialID, byModel] of Object.entries(state.modelHolds))
+            for (const [model, hold] of Object.entries(byModel))
+              if (hold.until > now) rows.push({ pool: where.id, account: logAccount(credentialID), model, kind: hold.kind, until: hold.until })
+        }
+        return rows
+      })
+
+      /**
+       * Lift by hand: each named hold through the aggregate (`LiftHold`), so the ledger forgets it and this copy folds it,
+       * one log line each unless `quiet` (another copy said it). A hold the aggregate will not lift is refused with why.
+       */
+      const lift = Effect.fn("Pool.lift")(function* (request: LiftRequest, quiet = false) {
+        const lifted: Array<HeldRow> = []
+        const refused: Array<LiftAnswer["refused"][number]> = []
+        const found = Option.fromUndefinedOr(poolOf(PoolId.make(request.pool)))
+        const asked = Option.getOrElse(Option.fromUndefinedOr(request.account), () => "every login")
+        const modelField = Option.match(Option.fromUndefinedOr(request.model), { onNone: () => ({}), onSome: (model) => ({ model }) })
+        if (Option.isNone(found)) return { lifted, refused: [{ pool: request.pool, account: asked, reason: "no such pool on this server" }] }
+        const where = found.value
+        const state = yield* SynchronizedRef.get(where.pool)
+        const shared = Option.getOrElse(yield* Effect.option(ledger.holds(where.id)), () => state.holds)
+        const known = Arr.dedupe([...state.credentials, ...Object.keys(shared), ...Object.keys(state.modelHolds)])
+        const model = Option.fromUndefinedOr(request.model)
+        const targets = Option.match(Option.fromUndefinedOr(request.account), {
+          // No account: the model's hold on every login that has one.
+          onNone: () => known.filter((credentialID) => Option.exists(model, (id) => Object.hasOwn(Option.getOrElse(Option.fromUndefinedOr(state.modelHolds[credentialID]), () => ({})), id))),
+          onSome: (account) => known.filter((credentialID) => logAccount(credentialID) === account),
+        })
+        if (targets.length === 0)
+          return { lifted, refused: [{ pool: request.pool, account: asked, ...modelField, reason: Option.match(Option.fromUndefinedOr(request.account), { onNone: () => "no login of the pool holds that model", onSome: () => "no login of the pool is that account" }) }] }
+        for (const credentialID of targets) {
+          const command = LiftHold.make({ credentialID, ...modelField })
+          const account = logAccount(credentialID)
+          const outcome = yield* send(where.pool, where.id, command).pipe(
+            Effect.map((events) => events.filter((event): event is HoldLifted => event._tag === "HoldLifted")),
+            Effect.catchTags({ NoAccount: Effect.die, AccountsHeld: Effect.die }),
+            Effect.result,
+          )
+          if (outcome._tag === "Failure") {
+            const notLifted: NotLifted = outcome.failure
+            refused.push({ pool: where.id, account, ...modelField, reason: notLifted.reason })
+            continue
+          }
+          for (const event of outcome.success) {
+            const row: HeldRow = { pool: where.id, account, ...Option.match(Option.fromUndefinedOr(event.model), { onNone: () => ({}), onSome: (id) => ({ model: id }) }), kind: event.hold.kind, until: event.hold.until }
+            lifted.push(row)
+            const whose = Option.getOrElse(Option.fromUndefinedOr(row.model), () => "own")
+            const why = [row.kind, ...Option.toArray(Option.fromUndefinedOr(row.cause))].join(", ")
+            if (!quiet)
+              yield* Effect.logWarning(`pool: by hand: lifted ${account}'s ${whose} hold on ${where.id} (${why}, until ${DateTime.formatIso(DateTime.makeUnsafe(row.until))}); the login is not trusted: the next refusal or reading holds it again`)
+          }
+        }
+        return { lifted, refused }
+      })
+
       const logHolds = (where: Pooled, events: ReadonlyArray<PoolEvent>, cause: string) =>
         Effect.forEach(events, (event) => {
           const held = Match.value(event).pipe(
@@ -2353,7 +2451,8 @@ export const layer = (config: Config) =>
               const shared: PoolSnapshot = { plans, history, standingsOf }
               const verdicts = yield* Effect.forEach(models, (name) => {
                 const at = name.indexOf("/")
-                const model = Option.liftPredicate(name.slice(at + 1), (id) => id !== "*")
+                // A variant (`#high`) is its model's: the model's holds and windows are the variant's too.
+                const model = Option.liftPredicate(name.slice(at + 1).replace(/#.*$/u, ""), (id) => id !== "*")
                 return Effect.map(launchQuote(where, name.slice(0, at), model, names.flat(), sessionID, Option.some(fleet), shared), (verdict) => ({ name, verdict }))
               })
               const read = accounts.flatMap((account) => Option.toArray(Option.fromUndefinedOr(account.reading)))
@@ -2664,6 +2763,8 @@ export const layer = (config: Config) =>
         reserveLaunch,
         available,
         changes: Ref.get(changeCount),
+        holds: heldRows,
+        lift,
         bindLaunch: (launchID, sessionID) => sendFleet(FleetModel.BindStart.make({ id: launchKey(launchID), sessionID })).pipe(Effect.asVoid),
         stepStarted,
         busy: Effect.map(Clock.currentTimeMillis, busyNow),

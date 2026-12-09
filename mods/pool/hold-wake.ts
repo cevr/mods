@@ -136,6 +136,8 @@ export interface WakeInput {
   readonly session: SessionRole
   readonly now: number
   readonly answer: Option.Option<Answer>
+  /** A hold was lifted by hand since the last look: a row not yet due is woken now when its request is admitted. */
+  readonly lifted?: boolean
 }
 
 /**
@@ -162,6 +164,7 @@ export const needsCheck = (row: HeldSend, now: number): boolean => Option.exists
  * Pure wake decision for one held-send row:
  * - never sent anything by the pool (`dueAt` none), or a root that was no orchestrator at its hold -> Drop
  * - an orchestrator root (`row.orchestrator`) goes on as a subagent does
+ * - not yet due -> Wait, unless a hold was lifted by hand since (`lifted`) and the request is admitted now
  * - not yet due -> Wait
  * - the host did not answer -> Retry
  * - the child is gone -> Tell its parent, or Drop when no parent is known
@@ -170,7 +173,9 @@ export const needsCheck = (row: HeldSend, now: number): boolean => Option.exists
 export const decide = (input: WakeInput): Decision => {
   const due = dueAt(input.row)
   if (Option.isNone(due) || (input.session === "root" && !wakesRoot(input.row))) return Decision.cases.Drop.make({})
-  if (input.now < due.value) return Decision.cases.Wait.make({})
+  // A lift by hand ends a hold before its time: the row is due then, but only for a request now admitted.
+  const liftedOpen = input.lifted === true && Option.exists(input.answer, Answer.guards.Admitted)
+  if (input.now < due.value && !liftedOpen) return Decision.cases.Wait.make({})
   if (input.session === "unknown") return Decision.cases.Retry.make({})
   if (input.session === "gone")
     return Option.match(Option.fromUndefinedOr(input.row.parentID), {

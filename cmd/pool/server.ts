@@ -134,7 +134,7 @@
  */
 import { hostname } from "node:os"
 import { Agent, Integration, Plugin, Tool } from "@opencode/plugin/effect"
-import { Array as Arr, Cause, Clock, Context, DateTime, Deferred, Duration, Effect, Exit, Layer, Match, Option, Queue, Record as Rec, Result, Schedule, Schema, Stream } from "effect"
+import { Array as Arr, Cause, Clock, Context, DateTime, Deferred, Duration, Effect, Exit, Layer, Match, Option, Queue, Record as Rec, Ref, Result, Schedule, Schema, Stream } from "effect"
 import { type AccountsHeld, heldMessage, PoolId } from "@dotfiles/opencode-pool/account-pool"
 import * as HoldWake from "@dotfiles/opencode-pool/hold-wake"
 import { type HoldReason, type Pace, RequestHeld, requestHeldMessage, storeHeld, nextRetryAt } from "@dotfiles/opencode-pool/pace"
@@ -172,7 +172,7 @@ import type { Tokens } from "@dotfiles/opencode-pool/limits"
 import * as LimitsLive from "@dotfiles/opencode-pool/opencode/limits"
 import { FleetStore, type Ledger, type Limits, type Logins, type Owner, type Peers, type PushStore, Quota, type ResetsStore, type Workload } from "@dotfiles/opencode-pool/service"
 import * as PeersLive from "@dotfiles/opencode-pool/ssh/peers"
-import { LaunchRequest, LoginsQuery, type MoveAnswer, POOL_STATUS, SessionQuery, StartedQuery } from "@dotfiles/opencode-pool/status"
+import { LaunchRequest, LoginsQuery, type MoveAnswer, POOL_HAND, POOL_STATUS, SessionQuery, StartedQuery } from "@dotfiles/opencode-pool/status"
 import { QUESTIONS } from "@dotfiles/opencode-questions/question"
 import type { Credential, Fleet, Meter, Started, Stores } from "./host.ts"
 import { HOSTS, NO_ROOT, registerCredentialSource, type Root, type RootHost, liveRoot, StoreSource, type StoreReach } from "./hosts.ts"
@@ -285,6 +285,25 @@ const publicHeldSend = (hold: HeldSend): HeldSend => HeldSend.make({
   ...Option.match(Option.fromUndefinedOr(hold.stepID), { onNone: () => ({}), onSome: (stepID) => ({ stepID }) }),
   ...Option.match(Option.fromUndefinedOr(hold.signIn), { onNone: () => ({}), onSome: (signIn) => ({ signIn }) }),
 })
+
+const liftCopiesKey = Symbol.for("dotfiles-opencode.pool.lift-copies")
+const isCopies = (value: unknown): value is Set<(request: Model.LiftRequest) => void> => value instanceof Set
+/**
+ * Every live pool copy in this process, told of a lift by hand another copy made: each keeps its own pool in memory,
+ * so each folds the same lift (quietly: the copy that made it logged it) and wakes what waited on it. On `globalThis`
+ * as the wake bells are.
+ */
+const liftCopies = (): Set<(request: Model.LiftRequest) => void> =>
+  Option.getOrElse(
+    Option.flatMap(Option.fromUndefinedOr(Object.getOwnPropertyDescriptor(globalThis, liftCopiesKey)), (property) =>
+      Option.liftPredicate(property.value, isCopies),
+    ),
+    () => {
+      const fresh = new Set<(request: Model.LiftRequest) => void>()
+      Object.defineProperty(globalThis, liftCopiesKey, { value: fresh })
+      return fresh
+    },
+  )
 
 const wakeBellsKey = Symbol.for("dotfiles-opencode.pool.hold-wake-bells")
 const isBells = (value: unknown): value is Set<() => void> => value instanceof Set
@@ -979,13 +998,14 @@ export const make = <R = never,>(
         seen: HeldSend,
         role: HoldWake.SessionRole,
         answer: Option.Option<HoldWake.Answer>,
+        lifted = false,
       ) {
         const current = sendHoldOf(yield* ctx.storage.get(key))
         if (Option.isNone(current)) return { decision: HoldWake.Decision.cases.Drop.make({}), next: Option.none<number>() }
         // A newer hold replaced the row since it was read: it is looked at on its own time.
         if (!HoldWake.sameHold(seen, current.value)) return { decision: HoldWake.Decision.cases.Wait.make({}), next: HoldWake.dueAt(current.value) }
         const now = yield* Clock.currentTimeMillis
-        const decision = HoldWake.decide({ row: current.value, session: role, now, answer })
+        const decision = HoldWake.decide({ row: current.value, session: role, now, answer, lifted })
         if (HoldWake.Decision.guards.Hold(decision)) {
           yield* ctx.storage.set(key, HeldSend.make({ ...current.value, recheckAt: decision.recheckAt }))
           return { decision, next: Option.some(decision.recheckAt) }
@@ -1044,17 +1064,18 @@ export const make = <R = never,>(
         return Option.some((yield* Clock.currentTimeMillis) + HoldWake.retryDelay(failures.value))
       })
       /** Look at one row: when it is next due, or none when nothing more is to be done for it. */
-      const checkHeldRow = Effect.fn("Pool.checkHeldRow")(function* (key: string, row: HeldSend) {
+      const checkHeldRow = Effect.fn("Pool.checkHeldRow")(function* (key: string, row: HeldSend, lifted = false) {
         const due = HoldWake.dueAt(row)
         if (Option.isNone(due)) return Option.none<number>()
-        if ((yield* Clock.currentTimeMillis) < due.value) return due
+        // A row not yet due is looked at early only on the pass a lift by hand rang: once per lift, never on a tick.
+        if ((yield* Clock.currentTimeMillis) < due.value && !lifted) return due
         const session = yield* hostSession(row.sessionID)
         // Asked once per due time, never on a tick, and only of a row whose session the pool wakes.
         const answer = yield* Option.match(Option.liftPredicate(row, (held) => HoldWake.wakeable(held, session.role)), {
           onNone: () => Effect.succeed(Option.none<HoldWake.Answer>()),
           onSome: (held) => Effect.asSome(heldAnswer(held)),
         })
-        const { decision, next } = yield* sendRecords.withPermits(1)(decideHeldRow(key, row, session.role, answer))
+        const { decision, next } = yield* sendRecords.withPermits(1)(decideHeldRow(key, row, session.role, answer, lifted))
         if (HoldWake.Decision.guards.Wake(decision))
           return yield* sendForRow(key, row, row.sessionID, { id: decision.id, text: HoldWake.wakeText(session.role), description: HoldWake.WAKE_DESCRIPTION, mark: HoldWake.delivered }, false)
         if (HoldWake.Decision.guards.Tell(decision))
@@ -1075,7 +1096,7 @@ export const make = <R = never,>(
         }))
       })
       /** Look at every row once: the earliest time one is due again, or none when no row waits on the pool. */
-      const wakeHeldSends = Effect.fn("Pool.wakeHeldSends")(function* () {
+      const wakeHeldSends = Effect.fn("Pool.wakeHeldSends")(function* (lifted: boolean) {
         let next = Option.none<number>()
         let after = Option.none<string>()
         do {
@@ -1089,7 +1110,7 @@ export const make = <R = never,>(
             const due = yield* Effect.gen(function* () {
               const row = yield* Option.match(sendHoldOf(value), { onNone: () => repairHeldRow(key, value), onSome: (decoded) => Effect.succeedSome(decoded) })
               if (Option.isNone(row)) return Option.none<number>()
-              return yield* checkHeldRow(key, row.value)
+              return yield* checkHeldRow(key, row.value, lifted)
             }).pipe(
               Effect.catchCause((cause) => {
                 if (Cause.hasInterrupts(cause)) return Effect.failCause(cause)
@@ -1111,6 +1132,36 @@ export const make = <R = never,>(
       const ring = () => {
         Queue.offerUnsafe(wakeBell, true)
       }
+      // A lift by hand rings a pass that also looks at rows not yet due (`checkHeldRow`): the same wake a hold's end takes.
+      const liftPass = yield* Ref.make(false)
+      const ringLift = Effect.andThen(Ref.set(liftPass, true), Effect.sync(ring))
+      // Lifts another copy made: folded here too, then this copy's waiters are looked at.
+      const liftsHeard = yield* Queue.unbounded<Model.LiftRequest>()
+      const hearLift = (request: Model.LiftRequest) => {
+        Queue.offerUnsafe(liftsHeard, request)
+      }
+      yield* Effect.acquireRelease(
+        Effect.sync(() => liftCopies().add(hearLift)),
+        () => Effect.sync(() => void liftCopies().delete(hearLift)),
+      )
+      yield* Effect.forkScoped(Effect.forever(
+        Queue.take(liftsHeard).pipe(
+          Effect.flatMap((request) => withPool((pool) => pool.lift(request, true))),
+          Effect.andThen(ringLift),
+          Effect.catchCause((cause) => {
+            if (Cause.hasInterrupts(cause)) return Effect.failCause(cause)
+            return Effect.logWarning("pool: a lift another copy made could not be folded here", cause)
+          }),
+        ),
+      ))
+      /** A lift by hand (cmd/pool/lift.ts): made and logged here, folded by every other copy, and every waiter looked at. */
+      const liftByHand = (request: Model.LiftRequest) =>
+        withPool((pool) => pool.lift(request)).pipe(
+          Effect.tap((answer) => Effect.when(
+            Effect.andThen(ringLift, Effect.sync(() => liftCopies().forEach((tell) => { if (tell !== hearLift) tell(request) }))),
+            Effect.succeed(answer.lifted.length > 0),
+          )),
+        )
       yield* Effect.acquireRelease(
         Effect.sync(() => wakeBells().add(ring)),
         () => Effect.sync(() => void wakeBells().delete(ring)),
@@ -1124,7 +1175,7 @@ export const make = <R = never,>(
             ),
         })
       const wakeScanner = Effect.forever(
-        wakeHeldSends().pipe(
+        Ref.getAndSet(liftPass, false).pipe(Effect.flatMap(wakeHeldSends)).pipe(
           Effect.catchCause((cause) => {
             if (Cause.hasInterrupts(cause)) return Effect.failCause(cause)
             return Effect.logWarning("pool hold-wake scan failed; it scans again", cause).pipe(
@@ -1879,6 +1930,17 @@ export const make = <R = never,>(
         }))
         return decision
       })
+      // The owner's hand (cmd/pool/lift.ts) on its own protocol: no tool offers or forwards it.
+      yield* ctx.rpc
+        .register(POOL_HAND, {
+          holds: () => withPool((pool) => pool.holds).pipe(Effect.map((rows) => ({ holds: rows }))),
+          lift: (input) =>
+            Option.match(Schema.decodeUnknownOption(Model.LiftRequest)(input), {
+              onNone: () => Effect.succeed<Model.LiftAnswer>({ lifted: [], refused: [{ pool: "", account: "", reason: "not a lift request: { pool, account?, model? }" }] }),
+              onSome: liftByHand,
+            }),
+        })
+        .pipe(Effect.orDie)
       yield* ctx.rpc
         .register(POOL_STATUS, {
           pace: (input) => Effect.gen(function* () {
