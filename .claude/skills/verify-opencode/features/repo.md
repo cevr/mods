@@ -34,4 +34,5 @@ An agent reads an outside repository's or package's source through one direct to
 ## Gotchas
 
 - The real fetch step needs network; the laws do not.
+- Without pilotty, send the same prompt with the fork's `opencode run --server http://127.0.0.1:$PORT` from `$ROOT/work` (the seed's password in `OPENCODE_PASSWORD`); the cell's calls show in the session's messages.
 - okra keeps its cache under `$HOME`: a server started with the owner's HOME writes the owner's cache.
