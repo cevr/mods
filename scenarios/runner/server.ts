@@ -67,6 +67,11 @@ export interface Knobs {
    * the work a previous server left (SessionRestart). Absent, a plain `serve`, which resumes nothing.
    */
   readonly service?: boolean
+  /**
+   * The kernel's engine: absent, Bun as it ships; `luau-fake`, engine "luau" with the contract's line-JSON fake as its worker
+   * (mods/kernel/contract/line-json-fake.ts, from the tree); `luau-none`, engine "luau" and no worker, which the plugin refuses.
+   */
+  readonly kernel?: "luau-fake" | "luau-none"
 }
 
 /** A binary path with nothing at it: the ledger a `missing` start gives its plugins. */
@@ -237,10 +242,18 @@ const ledgerOf = (places: Places, knobs: Knobs) => ({
   ...Option.match(Option.fromUndefinedOr(knobs.ledgerRetryMs), { onNone: () => ({}), onSome: (ledgerRetryMs) => ({ ledgerRetryMs }) }),
 })
 
+/** The kernel's engine options of a start (`Knobs.kernel`): none for Bun. */
+const kernelEngine = (knobs: Knobs, tree: string, bun: string): Record<string, Schema.Json> =>
+  Match.value(knobs.kernel).pipe(
+    Match.when("luau-fake", () => ({ engine: "luau", worker: [bun, `${tree}/opencode/mods/kernel/contract/line-json-fake.ts`] })),
+    Match.when("luau-none", () => ({ engine: "luau" })),
+    Match.orElse(() => ({})),
+  )
+
 /** The options a start sets on a plugin, over the tree's own. */
 const overrides = (name: string, places: Places, knobs: Knobs, tree: string, bun: string): Record<string, Schema.Json> =>
   Match.value(name).pipe(
-    Match.when("kernel", () => ({ waitMs: KERNEL_WAIT_MS })),
+    Match.when("kernel", () => ({ waitMs: KERNEL_WAIT_MS, ...kernelEngine(knobs, tree, bun) })),
     Match.when("acp-agent", () => ({ logins: places.logins, dir: places.acp, bun, ...agyOptions(knobs, tree, bun) })),
     Match.when("wake", () => ({ backstop: "off" })),
     // Leaf is the fake that approves with notes; the acknowledgment's command is the tree's launcher.
