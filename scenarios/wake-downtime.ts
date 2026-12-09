@@ -76,7 +76,7 @@ export default defineScript({
       yield* server.launch()
       const tui = yield* tuis.launch("before")
       yield* tui.ui.submit("downtime-fixture")
-      yield* until(tui.ui, (frame) => frame.includes("Zeta alarm set.") && tray(frame).includes("1 wake"))
+      yield* until(tui.ui, (frame) => frame.includes("Zeta alarm set.") && tray(frame).includes("1 automation"))
       yield* keep(tui.ui, "pending")
       yield* tui.close()
       yield* server.kill()

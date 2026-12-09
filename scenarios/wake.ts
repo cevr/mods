@@ -158,7 +158,7 @@ export default OpenCodeDriver.use(
 
       // A 10 min alarm wakes the idle session with its note.
       yield* ui.submit("step-wake")
-      yield* until((frame) => frame.includes("Alpha alarm set.") && tray(frame).includes("1 wake"))
+      yield* until((frame) => frame.includes("Alpha alarm set.") && tray(frame).includes("1 automation"))
       yield* keep("pending", true)
       // Its 10 min pass on the server's clock at once.
       yield* SimClock.advance(artifacts, ALARM_MS)
@@ -181,7 +181,7 @@ export default OpenCodeDriver.use(
       // A monitor wakes the session once its command prints READY.
       READY_AT.value = Math.floor(stamp() / 1000) + 4
       yield* ui.submit("step-monitor")
-      yield* until((frame) => frame.includes("Gamma monitor set.") && tray(frame).includes("1 monitor"))
+      yield* until((frame) => frame.includes("Gamma monitor set.") && tray(frame).includes("1 automation"))
       yield* keep("monitor-pending", true)
       yield* until((frame) => frame.includes("Woke on gamma."))
       yield* keep("gamma")
@@ -195,7 +195,7 @@ export default OpenCodeDriver.use(
 
       // A reload before the alarm is due: it fires once.
       yield* ui.submit("step-reload")
-      yield* until((frame) => frame.includes("Epsilon alarm set.") && tray(frame).includes("1 wake"))
+      yield* until((frame) => frame.includes("Epsilon alarm set.") && tray(frame).includes("1 automation"))
       yield* keep("reload-pending", true)
       writeFileSync(`${wrapper}/server.js`, entry(2))
       yield* readRevisions.pipe(

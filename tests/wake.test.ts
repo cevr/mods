@@ -65,7 +65,7 @@ describe.skipIf(!fork)("wakes", () => {
     const fired = wakes(sessions)
 
     // The alarm: the tray counts it while it waits; its fire is one notice row, and the model answers it.
-    expect(trayOf(read("pending.txt"))).toMatch(/^1 wake$/)
+    expect(trayOf(read("pending.txt"))).toMatch(/^1 automation$/)
     const alpha = lines(read("alpha.txt"))
     expect(alpha.some((line) => /^◈ wake w[0-9a-z]+ · ALPHA: check that the build finished$/.test(line))).toBe(true)
     expect(alpha).toContain("Woke on alpha.")
@@ -86,7 +86,7 @@ describe.skipIf(!fork)("wakes", () => {
     expect(trayOf(read("after-notice.txt"))).toBeUndefined()
 
     // The monitor: counted with its deadline while it polls, then a wake with the match, the note and the last output.
-    expect(trayOf(read("monitor-pending.txt"))).toMatch(/^1 monitor$/)
+    expect(trayOf(read("monitor-pending.txt"))).toMatch(/^1 automation$/)
     expect(lines(read("gamma.txt")).some((line) => /^◈ monitor w[0-9a-z]+ matched · GAMMA: the service is up$/.test(line))).toBe(true)
     const gamma = root.find((request) => request.text.includes("Note: GAMMA"))?.text ?? ""
     expect(gamma).toMatch(/⏰ Monitor w[0-9a-z]+ matched: `.*` printed a match for \/\^READY\$\/ after \d+ checks\./)
@@ -99,7 +99,7 @@ describe.skipIf(!fork)("wakes", () => {
     expect(fired.some((message) => textOf(message).includes("DELTA"))).toBe(false)
 
     // The reload: the plugin activated twice, the second time before the alarm was due, and the alarm fired once, from the second.
-    expect(trayOf(read("reload-pending.txt"))).toMatch(/^1 wake$/)
+    expect(trayOf(read("reload-pending.txt"))).toMatch(/^1 automation$/)
     const revisions = readFileSync(join(out, "wake-plugin.log"), "utf8").trim().split("\n")
     expect(revisions.map((line) => line.split(" ").slice(0, 2).join(" "))).toEqual(["rev 1", "rev 2"])
     const reloadedAt = Number(revisions[1]?.split(" ")[2])
@@ -118,7 +118,7 @@ describe.skipIf(!fork)("wakes", () => {
     // Start uses a file, so the restarted server finds its session and wake.
     const { stdout, read } = await scenario(out, ownedDriveScenario("scenarios/wake-downtime.ts", out, fork ?? "", `wake-downtime-${process.pid}`), "wake-downtime")
     expect(stdout).toMatch(/screenshot: .*wake-downtime-late\.png/)
-    expect(trayOf(read("pending.txt"))).toMatch(/^1 wake$/)
+    expect(trayOf(read("pending.txt"))).toMatch(/^1 automation$/)
 
     const stopped = Number(read("stopped.txt"))
     const started = Number(read("started.txt"))
