@@ -2,14 +2,22 @@
 // `kernel:<sessionID>` as `{ bindings: [{ name, value }] }`: the shape every
 // earlier version wrote, so stored sessions keep restoring. A value is the
 // worker codec's encoding (worker/codec.ts), stored as it came.
+//
+// The entry carries the engine that wrote it (engine.ts): `engine` names it,
+// and an entry without one is Bun's, as every earlier version wrote it. Bun
+// writes no tag, so its entries keep that shape. An entry written by another
+// engine is never restored: its bindings load with no value (`unrestorable`), so
+// the guard (engine.ts `guardForeign`) keeps them from the worker and the new
+// kernel names each one lost, once.
 import { Effect, Layer, Option, Schema } from "effect"
 import { SnapshotBinding, type Json } from "../frame.ts"
 import { Snapshots } from "../service.ts"
+import { type Engine, unrestorable } from "../engine.ts"
 
 export const STORAGE_PREFIX = "kernel:"
 
 /** What one session's entry holds. */
-export const Stored = Schema.Struct({ bindings: Schema.Array(SnapshotBinding) })
+export const Stored = Schema.Struct({ engine: Schema.optionalKey(Schema.String), bindings: Schema.Array(SnapshotBinding) })
 export interface Stored extends Schema.Schema.Type<typeof Stored> {}
 
 /** The plugin's storage, as the kernel uses it. The host's storage does not fail; a read that breaks counts as empty. */
@@ -21,21 +29,32 @@ export interface Store {
 
 const decodeStored = Schema.decodeUnknownOption(Stored)
 
-export const layer = (store: Store) =>
+/** The bindings an entry gives `engine`: its own, or another engine's as names alone. */
+const bindingsFor = (engine: Engine, stored: Stored): ReadonlyArray<SnapshotBinding> => {
+  const writer = Option.getOrElse(Option.fromUndefinedOr(stored.engine), () => "bun")
+  if (writer === engine) return stored.bindings
+  return stored.bindings.map(({ name }) => ({ name, value: unrestorable(writer) }))
+}
+
+/** The entry `engine` writes: Bun's without a tag, as every earlier version wrote it; another engine's tagged. */
+const entryOf = (engine: Engine, bindings: ReadonlyArray<SnapshotBinding>): Json => {
+  const list = bindings.map(({ name, value }) => ({ name, value }))
+  if (engine === "bun") return { bindings: list }
+  return { engine, bindings: list }
+}
+
+export const layer = (store: Store, engine: Engine = "bun") =>
   Layer.succeed(
     Snapshots,
     Snapshots.of({
       load: (session) =>
         store.get(STORAGE_PREFIX + session).pipe(
-          Effect.map((value) => Option.match(decodeStored(value), { onNone: () => [], onSome: (stored) => stored.bindings })),
+          Effect.map((value) => Option.match(decodeStored(value), { onNone: () => [], onSome: (stored) => bindingsFor(engine, stored) })),
           // An entry that cannot be read, or holds something else, holds no bindings: the kernel starts empty.
           Effect.catchCause(() => Effect.succeed([])),
           Effect.withSpan("Snapshots.load"),
         ),
-      save: (session, bindings) =>
-        store
-          .set(STORAGE_PREFIX + session, { bindings: bindings.map(({ name, value }) => ({ name, value })) })
-          .pipe(Effect.withSpan("Snapshots.save")),
+      save: (session, bindings) => store.set(STORAGE_PREFIX + session, entryOf(engine, bindings)).pipe(Effect.withSpan("Snapshots.save")),
       drop: (session) => store.remove(STORAGE_PREFIX + session).pipe(Effect.withSpan("Snapshots.drop")),
     }),
   )
