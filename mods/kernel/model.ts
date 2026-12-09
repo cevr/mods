@@ -36,8 +36,8 @@ export interface Config {
   readonly idleMs: number
   /** The characters of output the model sees per call. */
   readonly viewChars: number
-  /** The engine the cells run on, which the answer's words follow; Bun when absent. */
-  readonly engine?: Engine
+  /** The engine each session's cells run on, which its answers' words follow; Bun when absent. */
+  readonly engineOf?: (session: KernelSessionId) => Engine
 }
 
 /**
@@ -179,7 +179,7 @@ export const layer = (config: Config) =>
   Layer.effect(
     Kernel,
     Effect.gen(function* () {
-      const engine = Option.getOrElse(Option.fromUndefinedOr(config.engine), (): Engine => "bun")
+      const engineOf = Option.getOrElse(Option.fromUndefinedOr(config.engineOf), () => (_session: KernelSessionId): Engine => "bun")
       const workers = yield* Workers
       const snapshots = yield* Snapshots
       const sessions = yield* Sessions
@@ -627,6 +627,7 @@ export const layer = (config: Config) =>
                 workers.stop(session).pipe(Effect.andThen(record(LoseKernel.make({ session, message: lost.message })))),
               ),
             )
+            const engine = engineOf(session)
             return read(fold(cellAnswerOf(engine), recorded), config.viewChars, engine)
           }),
         ).pipe(

@@ -12,7 +12,8 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Tool } from "@opencode/plugin/effect"
-import { Array as Arr, Cause, Clock, Deferred, Effect, Exit, Fiber, Layer, Option, Queue, Schema, Scope, Stream } from "effect"
+import { BunServices } from "@effect/platform-bun"
+import { Array as Arr, Cause, Clock, Deferred, Effect, Exit, Fiber, Layer, Option, Path, Queue, Record as Rec, Schema, Scope, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import type { Json } from "@dotfiles/opencode-kernel/frame"
 import { STATUS } from "@dotfiles/opencode-kernel/status"
@@ -28,8 +29,8 @@ import * as FileStoreFiles from "@dotfiles/opencode-kernel/filestore/files"
 import * as MemorySessions from "@dotfiles/opencode-kernel/memory/sessions"
 import * as OpenCodeCellTimes from "@dotfiles/opencode-kernel/opencode/cell-times"
 import * as OpenCodeSnapshots from "@dotfiles/opencode-kernel/opencode/snapshots"
-import * as ProcessWorkers from "@dotfiles/opencode-kernel/worker/workers"
-import Kernel, { make } from "./server.ts"
+import { description, KernelInput, LuauKernelInput } from "@dotfiles/opencode-kernel/description"
+import Kernel, { make, Options, snapshotsOf, workersOf } from "./server.ts"
 import { hangGuard } from "../../tests/hang-guard.ts"
 
 /** The session's directory: a scratch directory of the scenario's own, removed when its scope closes. */
@@ -67,6 +68,9 @@ interface Listed {
 /** How a call of the kernel tool is made: a reset, the runtime it is, and whether an automation makes it. */
 interface Extra {
   readonly reset?: boolean
+  /** The session and agent that call: ses_1 under build when left out. */
+  readonly session?: string
+  readonly agent?: string
   readonly runtime?: Runtime
   readonly automation?: boolean
 }
@@ -75,6 +79,8 @@ interface World {
   readonly tools?: ReadonlyArray<Listed>
   /** The host knows no session, so none can be read. */
   readonly noSessions?: boolean
+  /** Sessions beside ses_1, each with its parent when it is a subagent's. */
+  readonly others?: Readonly<Record<string, { readonly parentID?: string }>>
   /** ses_1's parent: ses_1 is a subagent's session, whose cell is held to its whole wait (hold.ts). */
   readonly parentID?: string
   /** The wakes' handle registry (HANDLES), stood in; without it no RPC answers. */
@@ -188,16 +194,17 @@ const start = (options: Record<string, unknown> = {}, world: World = {}, stored:
       },
     } as unknown as Host
     // The host's storage: JSON in, JSON out; a removal is reported once it is done.
-    const snapshots = OpenCodeSnapshots.layer({
+    const snapshotStore: OpenCodeSnapshots.Store = {
       get: (key) => Effect.sync(() => entries.get(key)),
       set: (key, value) => Effect.sync(() => void entries.set(key, JSON.parse(JSON.stringify(value)))),
       remove: (key) => Effect.sync(() => void entries.delete(key)).pipe(Effect.andThen(Queue.offer(dropped, key))),
-    })
+    }
     yield* make((_ctx, decoded) =>
       Layer.mergeAll(
-        ProcessWorkers.layer({ timeoutMs: decoded.timeoutMs, waitMs: decoded.waitMs, askMs: decoded.askMs, atBound: decoded.atBound }),
-        snapshots,
-        MemorySessions.layer({ sessions: world.noSessions ? {} : { ses_1: { directory: work, ...Option.match(Option.fromUndefinedOr(world.parentID), { onNone: () => ({}), onSome: (parentID) => ({ parentID }) }) } }, agents: {} }),
+        // The plugin's own workers and stored bindings, each session's on its engine (the `engines` option).
+        workersOf(decoded),
+        snapshotsOf(snapshotStore, decoded),
+        MemorySessions.layer({ sessions: world.noSessions ? {} : { ses_1: { directory: work, ...Option.match(Option.fromUndefinedOr(world.parentID), { onNone: () => ({}), onSome: (parentID) => ({ parentID }) }) }, ...Rec.map(Option.getOrElse(Option.fromUndefinedOr(world.others), () => ({})), (other) => ({ directory: work, ...other })) }, agents: {} }),
         FileStoreFiles.layer,
         // The cells' times in a store of their own; cmd/kernel/cell-time.sim.test.ts checks them and their notice.
         OpenCodeCellTimes.layer({
@@ -206,7 +213,8 @@ const start = (options: Record<string, unknown> = {}, world: World = {}, stored:
           remove: (key) => Effect.sync(() => void times.delete(key)),
         }),
         OpenCodeCellTimes.notices({ parentOf: () => Effect.succeedNone, tell: () => Effect.void }),
-      ),
+        // The Luau workers spawn their processes through the platform's spawner, as the host gives it.
+      ).pipe(Layer.provide(BunServices.layer)),
       OpenCodeChildLifecycle.eventsOf,
       () => Layer.succeed(Children, Children.of({ running: (session) => Effect.succeed(Arr.filter(world.children ?? [], () => session === "ses_1")) })),
     ).effect(host)
@@ -221,8 +229,8 @@ const start = (options: Record<string, unknown> = {}, world: World = {}, stored:
           : tool.execute(
               { code, ...(extra.reset ? { reset: true } : {}) },
               {
-                sessionID: "ses_1",
-                agent: "build",
+                sessionID: Option.getOrElse(Option.fromUndefinedOr(extra.session), () => "ses_1"),
+                agent: Option.getOrElse(Option.fromUndefinedOr(extra.agent), () => "build"),
                 messageID: "msg_1",
                 id: "call_1",
                 progress: () => Effect.void,
@@ -256,7 +264,7 @@ const start = (options: Record<string, unknown> = {}, world: World = {}, stored:
      * The same request, with the definitions the fork offers beside the kernel: each of `tools`
      * the runtime names direct. The kernel's description and the names of every tool it offers.
      */
-    const offer = (sessionID: string, tools: ReadonlyArray<Reached>, hook: "context" | "compaction" = "context") =>
+    const offer = (sessionID: string, tools: ReadonlyArray<Reached>, hook: "context" | "compaction" = "context", agent = "build") =>
       Effect.gen(function* () {
         const runtime = tool?.options?.runtime
         const live = runtime?.describe(tools)
@@ -264,12 +272,12 @@ const start = (options: Record<string, unknown> = {}, world: World = {}, stored:
         const direct = tools.filter((item) => runtime?.direct?.includes(item.name))
         const event: RequestEvent = {
           sessionID,
-          agent: "build",
-          tools: { kernel: { description: live, input: {} }, ...Object.fromEntries(direct.map((item) => [item.name, { description: item.description, input: item.input }])) },
+          agent,
+          tools: { kernel: { description: live, input: Schema.toJsonSchemaDocument(KernelInput).schema }, ...Object.fromEntries(direct.map((item) => [item.name, { description: item.description, input: item.input }])) },
           messages: [{ role: "user", content: [{ type: "text", text: "PROMPT" }] }],
         }
         for (const callback of hooks.get(hook) ?? []) yield* callback(event)
-        return { kernel: event.tools.kernel!.description, tools: Object.keys(event.tools), carried: event.messages.map((message) => message.content.map((part) => part.text).join("")) }
+        return { kernel: event.tools.kernel!.description, input: schemaText(event.tools.kernel!.input), tools: Object.keys(event.tools), carried: event.messages.map((message) => message.content.map((part) => part.text).join("")) }
       })
     /** The host creates a shell: its `shell.created`. */
     const shellCreated = (info: ShellInfo) => Queue.offer(shellsCreated, { type: "shell.created", data: { info } })
@@ -292,6 +300,8 @@ interface RequestEvent {
   readonly tools: Record<string, { description: string; input: unknown }>
   readonly messages: Array<{ readonly role: string; readonly content: ReadonlyArray<{ readonly type: string; readonly text: string }> }>
 }
+
+const schemaText = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))
 
 const scenario = <A, E>(body: Effect.Effect<A, E, Scope.Scope>) => Effect.runPromise(Effect.scoped(body))
 
@@ -1120,4 +1130,101 @@ describe("a root's cell and its tool calls (kernel-never-stalls)", () => {
         expect(chosen).toBe("running function")
       }).pipe(Effect.provide(TestClock.layer())),
     ), hangGuard("process-fixture"))
+})
+
+// The engine chosen per session by its agent (the `engines` option): on one server, a session whose agent the map names
+// runs on that engine (its worker, its description and input, its answer's words) and every other session on the
+// default, Bun, offered what it was offered before the map existed, byte for byte. A session keeps the engine it took
+// first; a subagent's follows its own agent. A map naming an unknown engine, or Luau with no worker, is refused at load
+// with words. The Luau worker here is the contract's line-JSON fake (mods/kernel/contract/line-json-fake.ts).
+describe("the engine per session, by its agent", () => {
+  const TOOLS: ReadonlyArray<Reached> = [
+    { name: "read", description: "Read a file. More words.", input: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } },
+    { name: "memory_save", description: "Save a note.", input: {} },
+  ]
+  /** The options that put agent `luau` on the Luau engine, the fake as its worker. */
+  const luauOptions = Effect.gen(function* () {
+    const path = yield* Path.Path
+    const fake = yield* path.fromFileUrl(new URL("../../mods/kernel/contract/line-json-fake.ts", import.meta.url))
+    return { engines: { luau: "luau" }, worker: ["bun", fake] }
+  }).pipe(Effect.provide(BunServices.layer), Effect.orDie)
+  const others = { ses_luau: {}, ses_child: { parentID: "ses_1" } }
+  const inputOf = (input: typeof KernelInput | typeof LuauKernelInput) => schemaText(Schema.toJsonSchemaDocument(input).schema)
+  /** A Luau cell, in the fake's steps: prints, then returns 42. */
+  const LUAU_CELL = schemaText([{ print: "hello from luau" }, { show: 42 }])
+  const decoded = (options: Readonly<Record<string, Json>>) => Schema.decodeUnknownSync(Options)(options)
+  const refusal = (options: Readonly<Record<string, Json>>) =>
+    Effect.exit(start(options)).pipe(Effect.map(Exit.match({ onSuccess: () => "started", onFailure: (cause) => String(cause) })))
+
+  test("two sessions on one server: each runs a cell in its own language and reads its own description and input", () =>
+    scenario(
+      Effect.gen(function* () {
+        const options = yield* luauOptions
+        const { call, offer } = yield* start(options, { others })
+        expect(yield* call(LUAU_CELL, { session: "ses_luau", agent: "luau" })).toBe("hello from luau\n42")
+        expect(yield* call("const x = 40; x + 2")).toBe("42")
+        // The Bun session's worker is Bun's: the fake's steps are a TypeScript array there.
+        expect(yield* call(LUAU_CELL)).toStartWith("[\n  {\n    print: ")
+        const luau = yield* offer("ses_luau", TOOLS, "context", "luau")
+        expect(luau.kernel).toBe(description({ ...decoded(options), engine: "luau" }, TOOLS))
+        expect(luau.kernel).toStartWith("Run Luau in a persistent kernel")
+        expect(luau.input).toBe(inputOf(LuauKernelInput))
+        const bun = yield* offer("ses_1", TOOLS)
+        expect(bun.kernel).toStartWith("Run TypeScript in a persistent kernel")
+        expect(bun.input).toBe(inputOf(KernelInput))
+      }),
+    ))
+
+  test("with the map set, a session it does not name is offered the description and input of a server without it, byte for byte", () =>
+    scenario(
+      Effect.gen(function* () {
+        const before = yield* Effect.flatMap(start(), (plain) => plain.offer("ses_1", TOOLS))
+        const after = yield* Effect.flatMap(Effect.flatMap(luauOptions, (options) => start(options, { others })), (mapped) => mapped.offer("ses_1", TOOLS))
+        expect(after).toEqual(before)
+        expect(after.kernel).toBe(description(decoded({}), TOOLS))
+        expect(after.input).toBe(inputOf(KernelInput))
+      }),
+    ))
+
+  test("each session's answer is in its engine's words: a lost binding's notice names kernel.bindings() on Bun only", () =>
+    scenario(
+      Effect.gen(function* () {
+        const { call, entries } = yield* start(yield* luauOptions, { others })
+        entries.set("kernel:ses_luau", { bindings: [{ name: "kept", value: 1 }] })
+        entries.set("kernel:ses_1", { engine: "luau", bindings: [{ name: "kept", value: { unrestorable: "luau" } }] })
+        expect(yield* call(schemaText([{ show: "next" }]), { session: "ses_luau", agent: "luau" })).toBe("[new kernel; 0 bindings restored, 1 lost: kept]\nnext")
+        expect(yield* call("'next'")).toBe("[new kernel; 0 bindings restored, 1 lost: kept; kernel.bindings() lists what it holds]\nnext")
+      }),
+    ))
+
+  test("a session keeps the engine it took first: its agent switched later does not move it", () =>
+    scenario(
+      Effect.gen(function* () {
+        const { call, offer } = yield* start(yield* luauOptions, { others })
+        expect(yield* call(LUAU_CELL, { session: "ses_luau", agent: "luau" })).toBe("hello from luau\n42")
+        expect(yield* call(LUAU_CELL, { session: "ses_luau" })).toBe("hello from luau\n42")
+        expect((yield* offer("ses_luau", TOOLS)).kernel).toStartWith("Run Luau")
+        // A first request fixes it too: a Bun session called later under the Luau agent stays on Bun.
+        yield* offer("ses_1", TOOLS)
+        expect(yield* call("1 + 1", { agent: "luau" })).toBe("2")
+      }),
+    ))
+
+  test("a subagent's engine follows its own agent: the child of a Bun session, under the Luau agent, runs Luau", () =>
+    scenario(
+      Effect.gen(function* () {
+        const { call, offer } = yield* start(yield* luauOptions, { others })
+        expect(yield* call("1 + 1")).toBe("2")
+        expect(yield* call(LUAU_CELL, { session: "ses_child", agent: "luau" })).toBe("hello from luau\n42")
+        expect((yield* offer("ses_child", TOOLS, "context", "luau")).kernel).toStartWith("Run Luau")
+      }),
+    ))
+
+  test("a map naming an unknown engine, or Luau with no worker, is refused at load with words", () =>
+    scenario(
+      Effect.gen(function* () {
+        expect(yield* refusal({ engines: { luau: "lua" } })).toMatch(/invalid options: Expected "bun" \| "luau"\s+at \["engines"\]\["luau"\]/)
+        expect(yield* refusal({ engines: { scout: "luau" } })).toContain('engines maps "scout" to "luau", which needs `worker`')
+      }),
+    ))
 })

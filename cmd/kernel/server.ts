@@ -51,14 +51,19 @@
  * - `direct`: with `codeOnly`, the tool ids offered beside the kernel; default the memory tools (`DIRECT`).
  * - `engine`: what runs the cells, `"bun"` (the default: a Bun worker, TypeScript) or `"luau"` (a worker that
  *   speaks the line-JSON protocol, ../../mods/kernel/worker/line-json-workers.ts: Luau, with its own description).
- * - `worker`: with `engine: "luau"`, the worker's command as an argv list (program first); required there.
+ * - `engines`: an engine per agent, e.g. `{ "luau": "luau" }`; `engine` is every other agent's. A session takes its
+ *   agent's engine the first time the plugin sees it (its first request or kernel call) and keeps it; a subagent's
+ *   session follows its own agent. Each session reads its own engine's description and input (the request hooks).
+ * - `worker`: with `engine: "luau"` or an agent mapped to `"luau"`, the worker's command as an argv list (program
+ *   first); required there.
  */
 import { Plugin, Tool } from "@opencode/plugin/effect"
-import { Context, Effect, Layer, Option, Predicate, Schema, Stream } from "effect"
-import { description, kernelInputOf } from "@dotfiles/opencode-kernel/description"
-import { Engine, guardForeign } from "@dotfiles/opencode-kernel/engine"
+import { Context, Effect, type JsonSchema, Layer, Option, Predicate, Schema, Stream } from "effect"
+import { description, kernelInputOf, useCodeOf } from "@dotfiles/opencode-kernel/description"
+import { Engine, enginesIn, enginesOf, guardForeign, routedSnapshots, routedWorkers, SessionEngines } from "@dotfiles/opencode-kernel/engine"
 import * as Frozen from "@dotfiles/opencode-kernel/frozen"
 import type { Reply } from "@dotfiles/opencode-kernel/attachment"
+import type { Reached } from "@dotfiles/opencode-kernel/tools"
 import * as FileStoreFiles from "@dotfiles/opencode-kernel/filestore/files"
 import * as Model from "@dotfiles/opencode-kernel/model"
 import * as Operations from "@dotfiles/opencode-kernel/operations"
@@ -120,18 +125,34 @@ export const Options = Schema.Struct({
   denyExecute: Schema.Boolean.pipe(withDefault(true)),
   direct: Schema.Array(Schema.String).pipe(withDefault<ReadonlyArray<string>>(DIRECT)),
   engine: Engine.pipe(withDefault<Engine>("bun")),
+  engines: Schema.Record(Schema.String, Engine).pipe(withDefault<Readonly<Record<string, Engine>>>({})),
   worker: Schema.Array(Schema.String).pipe(withDefault<ReadonlyArray<string>>([])),
 }).check(
   Schema.makeFilter((options) => options.engine !== "luau" || options.worker.length > 0 || 'engine "luau" needs `worker`: the worker\'s command as an argv list'),
+  Schema.makeFilter((options) => {
+    const named = Object.keys(options.engines).filter((agent) => options.engines[agent] === "luau")
+    return named.length === 0 || options.worker.length > 0 || `engines maps ${named.map((agent) => `"${agent}"`).join(", ")} to "luau", which needs \`worker\`: the worker's command as an argv list`
+  }),
 )
 export type Options = typeof Options.Type
+
+/** The engines the options can give a session. */
+const inUse = (options: Options) => enginesIn(options.engine, options.engines)
+
+/** A model request as the request hooks see it, as much as the kernel reads and changes. */
+interface Request<M> {
+  readonly sessionID: SessionID
+  readonly agent: string
+  readonly tools: Record<string, { description: string; input: JsonSchema.JsonSchema }>
+  messages: Array<M>
+}
 
 /** The contracts the model runs on, built once; a call's tools come with the call. */
 export type Contracts = Workers | Snapshots | Sessions | Files | CellTimes | Notices
 
-/** The session workers of the chosen engine; neither is ever handed the other's stored bindings. */
-export const workersOf = (options: Options): Layer.Layer<Workers> => {
-  if (options.engine === "luau")
+/** The session workers of one engine; neither is ever handed the other's stored bindings. */
+const workersOn = (engine: Engine, options: Options): Layer.Layer<Workers> => {
+  if (engine === "luau")
     return guardForeign(LineJsonWorkers.layer({
         command: options.worker,
         timeoutMs: options.timeoutMs,
@@ -142,11 +163,22 @@ export const workersOf = (options: Options): Layer.Layer<Workers> => {
   return guardForeign(ProcessWorkers.layer({ timeoutMs: options.timeoutMs, waitMs: options.waitMs, askMs: options.askMs, atBound: options.atBound }))
 }
 
+/** Each engine in use's value of `of`. */
+const perEngine = <A>(options: Options, of: (engine: Engine) => A): Partial<Record<Engine, A>> =>
+  Object.fromEntries(inUse(options).map((engine) => [engine, of(engine)]))
+
+/** The session workers, each session's on its own engine (engine.ts `SessionEngines`). */
+export const workersOf = (options: Options): Layer.Layer<Workers, never, SessionEngines> => routedWorkers(perEngine(options, (engine) => workersOn(engine, options)))
+
+/** Each session's stored bindings, in its own engine's entry (opencode/snapshots.ts). */
+export const snapshotsOf = (store: OpenCodeSnapshots.Store, options: Options): Layer.Layer<Snapshots, never, SessionEngines> =>
+  routedSnapshots(perEngine(options, (engine) => OpenCodeSnapshots.layer(store, engine)))
+
 /** One implementation of each contract, as OpenCode and Bun provide them. */
-export const live = (ctx: Plugin.Context, options: Options): Layer.Layer<Contracts> =>
+export const live = (ctx: Plugin.Context, options: Options): Layer.Layer<Contracts, never, SessionEngines> =>
   Layer.mergeAll(
     workersOf(options),
-    OpenCodeSnapshots.layer(ctx.storage, options.engine),
+    snapshotsOf(ctx.storage, options),
     OpenCodeSessions.fromContext(ctx),
     FileStoreFiles.layer,
     OpenCodeCellTimes.layer(ctx.storage),
@@ -168,7 +200,7 @@ export const contentOf = (reply: Reply): ReadonlyArray<Tool.Content> => [
 
 /** The plugin on `externals`: OpenCode and Bun in production, memory and test Layers in the seam test. */
 export const make = (
-  externals: (ctx: Plugin.Context, options: Options) => Layer.Layer<Contracts>,
+  externals: (ctx: Plugin.Context, options: Options) => Layer.Layer<Contracts, never, SessionEngines>,
   subscribe: OpenCodeChildLifecycle.Subscribe = OpenCodeChildLifecycle.eventsOf,
   // The session's running subagents, as its status names them; the host's by default.
   childrenOf: (ctx: Plugin.Context, lifecycle: OpenCodeChildLifecycle.ChildLifecycle) => Layer.Layer<Children> = OpenCodeChildren.fromHost,
@@ -182,15 +214,42 @@ export const make = (
         Effect.orDie,
       )
       const lifecycle = yield* OpenCodeChildLifecycle.make(ctx, subscribe)
+      // Each session's engine, its agent's (`engines`) or the default (`engine`), fixed when the plugin first sees it.
+      const engines = enginesOf(options.engine, options.engines)
       const services = yield* Layer.build(
-        Model.layer({ idleMs: options.idleMs, viewChars: options.viewChars, engine: options.engine }).pipe(
-          Layer.provideMerge(externals(ctx, options)),
+        Model.layer({ idleMs: options.idleMs, viewChars: options.viewChars, engineOf: engines.of }).pipe(
+          Layer.provideMerge(externals(ctx, options).pipe(Layer.provide(Layer.succeed(SessionEngines, engines)))),
           Layer.provide(Layer.mergeAll(OpenCodeCallHandles.fromContext(ctx), OpenCodeCacheStatus.fromContext(ctx), childrenOf(ctx, lifecycle))),
         ),
       )
       const kernel = Context.get(services, Model.Kernel)
-      // Each session's runtime description, frozen at its first request (../../mods/kernel/frozen.ts).
-      const catalogs = yield* Frozen.make((tools) => description(options, tools), description(options, []), ctx.storage)
+      // Each session's runtime description, frozen at its first request (../../mods/kernel/frozen.ts), in the words of
+      // its engine. The default engine's words are the options as given, so its text is the one it always was.
+      const wordsOf = (engine: Engine): Options => ({ ...options, engine })
+      const frozen = new Map<Engine, Frozen.Catalogs>()
+      for (const engine of inUse(options)) frozen.set(engine, yield* Frozen.make((tools) => description(wordsOf(engine), tools), description(wordsOf(engine), []), ctx.storage))
+      const catalogsOf = (engine: Engine) => frozen.get(engine) ?? frozen.get(options.engine)!
+      const catalogs = catalogsOf(options.engine)
+      // The runtime describes the tools once for every session, in the default engine's words; another engine in use
+      // describes the same tools too, so its sessions' requests find their own text for the one the runtime wrote.
+      const others = inUse(options).filter((engine) => engine !== options.engine)
+      const translated = new Map<string, ReadonlyMap<Engine, string>>()
+      const describe = (tools: ReadonlyArray<Reached>): string => {
+        const text = catalogs.describe(tools)
+        translated.delete(text)
+        translated.set(text, new Map(others.map((engine) => [engine, catalogsOf(engine).describe(tools)])))
+        while (translated.size > Frozen.REMEMBERED) translated.delete(translated.keys().next().value!)
+        return text
+      }
+      /**
+       * The live text of `engine` for `text`, the one the request carries: the default engine's is that text; another's is
+       * its own for the tools the runtime described, or its description without them when the runtime wrote none it knows.
+       */
+      const liveOf = (engine: Engine, text: string) =>
+        Option.liftPredicate(text, () => engine === options.engine).pipe(
+          Option.orElse(() => Option.flatMap(Option.fromUndefinedOr(translated.get(text)), (texts) => Option.fromUndefinedOr(texts.get(engine)))),
+          Option.getOrElse(() => description(wordsOf(engine))),
+        )
       // The shells the host creates, so a kept shell call's status reads the newest line of its output.
       const shells = ShellOutput.make()
       yield* Effect.forkScoped(
@@ -209,13 +268,14 @@ export const make = (
           name: "kernel",
           description: description(options),
           input: kernelInputOf(options.engine),
-          options: options.codeOnly ? { codemode: false, runtime: { describe: catalogs.describe, direct: options.direct } } : { codemode: false },
+          options: options.codeOnly ? { codemode: false, runtime: { describe, direct: options.direct } } : { codemode: false },
           execute: (input, context) => {
             // The tools the cell calls, live in the call's metadata and kept in its result's, so the
             // transcript draws what the cell did (../../mods/kernel/operations.ts). The journal closes
             // before the call settles: the host refuses progress after that.
             const journal = Operations.journal((metadata) => context.progress(metadata))
-            return kernel
+            // The session's engine is fixed by now (its first request), or here by the agent of its first call.
+            return Effect.sync(() => engines.pick(context.sessionID, context.agent)).pipe(Effect.andThen(kernel
               .run({
                 session: KernelSessionId.make(context.sessionID),
                 agent: context.agent,
@@ -238,7 +298,7 @@ export const make = (
                     ? Effect.succeed({ content: contentOf(reply), metadata: journal.metadata() })
                     : Effect.fail(new Tool.Error({ message: reply.text })),
                 ),
-              )
+              )))
           },
         })
       })
@@ -260,13 +320,16 @@ export const make = (
         // last, and every later one carries it at that same place, byte for byte, kept in the
         // session's entry over restarts and installs (Frozen.Told). A compaction's request carries it
         // too; after one, the next request places it before its newest user message again.
-        const freeze = <M extends Frozen.Sent>(event: { readonly sessionID: SessionID; readonly tools: Record<string, { description: string }>; messages: Array<M> }, notice: (text: string) => M) =>
+        // A session on another engine than the default offers that engine's text and input (`engines`).
+        const freeze = <M extends Frozen.Sent>(event: Request<M>, notice: (text: string) => M) =>
           Effect.suspend(() =>
             Option.match(Option.fromUndefinedOr(event.tools.kernel), {
               onNone: () => Effect.void,
               onSome: (offered) => {
                 const direct = options.direct.filter((name) => Object.hasOwn(event.tools, name))
-                return catalogs.offer(event.sessionID, offered.description, direct, event.messages).pipe(
+                const engine = engines.pick(event.sessionID, event.agent)
+                if (engine !== options.engine) useCodeOf(engine, offered.input)
+                return catalogsOf(engine).offer(event.sessionID, liveOf(engine, offered.description), direct, event.messages).pipe(
                   Effect.map((offer) => {
                     offered.description = offer.description
                     const kept = Option.getOrElse(Option.fromUndefinedOr(offer.direct), (): ReadonlyArray<string> => [])
@@ -281,6 +344,21 @@ export const make = (
         yield* ctx.session.hook("context", (event) => freeze(event, notice))
         yield* ctx.session.hook("compaction", (event) => freeze(event, notice))
         yield* ctx.session.hook("generate", (event) => freeze(event, notice))
+      } else if (others.length > 0) {
+        // Without the runtime the description is the same for every request; a session on another engine than the
+        // default reads its own engine's, and its input's.
+        const retell = (event: Request<Frozen.Sent>) =>
+          Effect.sync(() => {
+            const engine = engines.pick(event.sessionID, event.agent)
+            if (engine === options.engine) return
+            for (const offered of Option.toArray(Option.fromUndefinedOr(event.tools.kernel))) {
+              useCodeOf(engine, offered.input)
+              offered.description = description(wordsOf(engine))
+            }
+          })
+        yield* ctx.session.hook("context", retell)
+        yield* ctx.session.hook("compaction", retell)
+        yield* ctx.session.hook("generate", retell)
       }
 
       // Each session's last hour in cells, for the status pane and orchestrate status. An input that is not one
@@ -322,7 +400,8 @@ export const make = (
       yield* Effect.forkScoped(
         ctx.event.subscribe({ types: ["session.deleted"] }).pipe(
           Stream.runForEach((event) =>
-            Effect.all([catalogs.forget(event.data.sessionID), kernel.deleted(KernelSessionId.make(event.data.sessionID))], { discard: true }).pipe(
+            Effect.all([...[...frozen.values()].map((each) => each.forget(event.data.sessionID)), kernel.deleted(KernelSessionId.make(event.data.sessionID))], { discard: true }).pipe(
+              Effect.ensuring(Effect.sync(() => engines.forget(event.data.sessionID))),
               Effect.ignoreCause,
             ),
           ),
