@@ -4047,7 +4047,7 @@ image tool, always offered, so the tool list never changes in a session, and
 no silent third-party default for a Claude session.
 
 ```
-image({ prompt, images?, path?, size?, format?, paid?: { model: "flare" | "sunburst", quality?, background?, n?, mask? } })
+image({ prompt, images?, path?, size?, format?, paid?: { model: "flare" | "sunburst", quality?, background?, n?, mask? }, antigravity?: true })
 ```
 
 - **Subscription (default).** The ChatGPT subscription's image tool through
@@ -4061,15 +4061,28 @@ image({ prompt, images?, path?, size?, format?, paid?: { model: "flare" | "sunbu
   stored with `<key> | bun cmd/image/key.ts set --stdin` (never printed;
   `bun cmd/image/key.ts status` says whether one is there). With no key the
   paid route answers `AUTH_MISSING`.
+- **Antigravity.** Antigravity's image tool on the Google AI plan's quota
+  (nothing billed), only when the call sets `antigravity: true`, never as a
+  fallback. One `agy --print` turn in agy's default mode with `--sandbox`, in
+  an empty folder: agy refuses any shell command or edit by itself, and the
+  instruction allows only its image tool (ACP gives back no image, so print
+  mode it is). The JPEG is read from the turn's brain folder under
+  `~/.gemini/antigravity-cli/brain/`, copied to the path, and the
+  conversations the turn started are cleaned, by an id of hex digits and
+  dashes only. One 1024x1024 JPEG, up to 3 references; a PNG or WebP ask, an
+  edit, a mask or `paid` with it is refused before agy runs. `agy` missing
+  or signed out is `AUTH_MISSING`; a turn without an image `NO_IMAGE`,
+  quoting what Antigravity said.
 - The call asks the `image` permission with the route as its resource
-  (`subscription`, or `paid: gpt-image-2.5-flare, quality high, n 1`), so a
-  rule can deny the paid route; nothing forces a prompt.
+  (`subscription`, `antigravity`, or `paid: gpt-image-2.5-flare, quality high,
+  n 1`), so a rule can deny the paid route; nothing forces a prompt.
 - It runs as a [job](#jobs) of the session, started over the wakes' `set` RPC
   (`cmd/image/run.ts` on a request file kept beside the images), so a server
   restart does not kill it. The call answers at once with the job's id, the
   path and the route; the end letter carries the saved path, its size and the
   route, or the failure's code and fix. Default path:
-  `<tmp>/opencode/images/<sessionID>/<prompt-slug>-<id>.png`.
+  `<tmp>/opencode/images/<sessionID>/<prompt-slug>-<id>.png` (`.jpeg` for
+  Antigravity).
 - The plugin adds the `image` skill from `mods/image/SKILL.md`.
 
 `cmd/image/server.test.ts` is the seam; `tests/image.test.ts` runs

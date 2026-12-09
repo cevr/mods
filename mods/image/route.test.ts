@@ -28,6 +28,12 @@ describe("route", () => {
     expect(route(request({ images: ["/a.png"], paid: Option.some(flare) }))).toEqual(Route.Paid({ paid: flare, edit: true }))
   })
 
+  test("a request with antigravity goes to Antigravity and is named so", () => {
+    const asked = request({ antigravity: true, format: "jpeg", path: "/out/cube.jpg", images: ["/a.png"] })
+    expect(route(asked)).toEqual(Route.Antigravity())
+    expect(label(route(asked))).toBe("antigravity")
+  })
+
   test("the label names the paid model, its quality and count", () => {
     expect(label(route(request({ paid: Option.some(flare) })))).toBe("paid: gpt-image-2.5-flare, quality high, n 1")
     const sunburst: Paid = { ...flare, model: "sunburst", quality: Option.none(), n: Option.some(3) }

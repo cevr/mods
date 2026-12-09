@@ -65,7 +65,12 @@ const run = (req: Request, script: Script) =>
         ],
         "/locked",
       )
-      const externals = Layer.mergeAll(backends.subscription(calls, script.subscription), backends.paid(calls, script.paid), filesLayer(world))
+      const externals = Layer.mergeAll(
+        backends.subscription(calls, script.subscription),
+        backends.paid(calls, script.paid),
+        backends.antigravity(calls, () => Effect.fail(fail("INVALID_INPUT", "the antigravity route was reached"))),
+        filesLayer(world),
+      )
       const images = yield* Layer.build(layer.pipe(Layer.provide(externals))).pipe(Effect.map((built) => Context.get(built, Images)))
       const result = yield* Effect.result(images.generate(req))
       const files = yield* Effect.forEach(["/out/cube.png", "/out/cube-1.png", "/out/cube-2.png", "/out/cube-3.png", "/locked/x.png"], (path) =>

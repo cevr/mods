@@ -7,6 +7,7 @@ import { Context, Effect, Layer, Option, Ref, Result } from "effect"
 import * as backends from "../memory/backends.ts"
 import { disk, layer as filesLayer } from "../memory/files.ts"
 import { Images, layer as model } from "../model.ts"
+import { fail } from "../outcome.ts"
 import type { Request } from "../request.ts"
 import { type PaidAsk, PaidImages } from "../service.ts"
 import { layer } from "./images.ts"
@@ -191,7 +192,12 @@ describe("the cost rule, through the image model", () => {
           const calls = yield* backends.log
           const world = yield* disk([["/refs/a.png", PNG_A]], "")
           const paid = layer({ origin: api.origin, timeoutMs: 10_000 }).pipe(Layer.provide(backends.key(calls, Option.some(KEY))))
-          const externals = Layer.mergeAll(paid, backends.subscription(calls, () => Effect.succeed(PNG_B)), filesLayer(world))
+          const externals = Layer.mergeAll(
+            paid,
+            backends.subscription(calls, () => Effect.succeed(PNG_B)),
+            backends.antigravity(calls, () => Effect.fail(fail("INVALID_INPUT", "the antigravity route was reached"))),
+            filesLayer(world),
+          )
           const imagesService = yield* Layer.build(model.pipe(Layer.provide(externals))).pipe(Effect.map((built) => Context.get(built, Images)))
           const outcomes = yield* Effect.forEach(requests, (one) => Effect.result(imagesService.generate(one)))
           return { outcomes, calls: yield* Ref.get(calls), seen: yield* Ref.get(api.seen) }

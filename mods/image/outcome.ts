@@ -85,7 +85,8 @@ export const words = (outcome: Outcome): string => {
 }
 
 const FIXES: Readonly<Record<Code, string>> = {
-  AUTH_MISSING: "Sign in with `codex login` (subscription), or set OPENAI_API_KEY / store a key with `bun cmd/image/key.ts set --stdin` (paid).",
+  AUTH_MISSING:
+    "Sign in with `codex login` (subscription), set OPENAI_API_KEY / store a key with `bun cmd/image/key.ts set --stdin` (paid), or install `agy` and sign in with Google by running it once (antigravity).",
   AUTH_EXPIRED: "Sign in again with `codex login` (subscription), or replace the OpenAI key (paid).",
   GENERATION_FAILED: "Try again later, or change the prompt.",
   NO_IMAGE: "Rephrase the prompt.",

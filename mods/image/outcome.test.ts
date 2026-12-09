@@ -42,7 +42,7 @@ describe("words", () => {
 
   test("a failure names its code, message, route and fix", () => {
     expect(failureWords("subscription", fail("AUTH_MISSING", "No codex credentials."))).toBe(
-      "[AUTH_MISSING] No codex credentials.\nRoute: subscription.\nSign in with `codex login` (subscription), or set OPENAI_API_KEY / store a key with `bun cmd/image/key.ts set --stdin` (paid).",
+      "[AUTH_MISSING] No codex credentials.\nRoute: subscription.\nSign in with `codex login` (subscription), set OPENAI_API_KEY / store a key with `bun cmd/image/key.ts set --stdin` (paid), or install `agy` and sign in with Google by running it once (antigravity).",
     )
   })
 })

@@ -6,13 +6,15 @@
 // fall-through), and notes a size it changed.
 //
 // The paid backend is a dependency here, but only `route`'s Paid branch calls
-// it; the key it needs is its own implementation's dependency.
+// it; the key it needs is its own implementation's dependency. Antigravity is
+// likewise reached only by its own branch, its references read first so a
+// missing one fails before agy runs.
 import { Array as Arr, Context, Effect, Layer, Option } from "effect"
 import { fail, type ImageFailed, type Outcome, type Saved } from "./outcome.ts"
 import { check, numbered, type Paid, paidModelId, type Request } from "./request.ts"
 import { label, Route, route } from "./route.ts"
-import { ImageFiles, PaidImages, type Part, Subscription, type SubscriptionAsk } from "./service.ts"
-import { dimensionsOf, sizeNote } from "./size.ts"
+import { Antigravity, ImageFiles, PaidImages, type Part, Subscription, type SubscriptionAsk } from "./service.ts"
+import { antigravitySizeNote, dimensionsOf, sizeNote } from "./size.ts"
 
 export class Images extends Context.Service<
   Images,
@@ -43,6 +45,7 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const subscription = yield* Subscription
     const paidImages = yield* PaidImages
+    const antigravity = yield* Antigravity
     const files = yield* ImageFiles
 
     const readAll = (paths: ReadonlyArray<string>) => Effect.forEach(paths, files.read)
@@ -92,12 +95,20 @@ export const layer = Layer.effect(
       return { saved, note: Option.none<string>() }
     })
 
+    const viaAntigravity = Effect.fn("Images.viaAntigravity")(function* (request: Request) {
+      yield* readAll(request.images)
+      const data = yield* antigravity.generate({ prompt: request.prompt, size: request.size, references: request.images })
+      const saved = yield* save(request.path, [data])
+      return { saved, note: antigravitySizeNote(request.size, dimensionsOf(data)) }
+    })
+
     const generate = Effect.fn("Images.generate")(function* (unchecked: Request) {
       const request = yield* Effect.fromResult(check(unchecked))
       const chosen = route(request)
       const result = yield* Route.$match(chosen, {
         Subscription: ({ models }) => viaSubscription(request, models),
         Paid: ({ paid }) => viaPaid(request, paid),
+        Antigravity: () => viaAntigravity(request),
       })
       return { route: label(chosen), saved: result.saved, note: result.note } satisfies Outcome
     })
