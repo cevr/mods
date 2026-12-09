@@ -490,6 +490,13 @@ interface Carrier {
 /** A handshake's headers are signed as a request's (`Carrier`): the signer reads only its headers, never this address. */
 const SOCKET_SIGNING_URL = "https://socket-handshake.invalid/"
 
+/** A placement's hold before a request records it (`recordUnplaced`): the pool's words, its reason code and its time. */
+interface Unplaced {
+  readonly reason: string
+  readonly code: HoldReason
+  readonly retryAt: number
+}
+
 /** The usage sources of the paced pools, by pool: each its provider's meter (`meterOf`). */
 const usageSources = (ctx: Plugin.Context, options: Options, host: StoreHost) =>
   Effect.gen(function* () {
@@ -1453,9 +1460,41 @@ export const make = <R = never,>(
           return yield* activeGate(input, phase, admitted).pipe(
             Effect.catchTag("RequestHeld", (held) => refuse(requestHeldMessage(held), held.reasonCode, held.retryAt)))
         })
+      // A placement's hold is recorded on the request that meets it, with that request's own scope: an HTTP request at
+      // once; a socket's exchange at its send, which carries the Step the handshake does not (a row without a Step is
+      // the pool's to wake, and the host retries a held Step itself).
+      const recordUnplaced = (event: SendEvent & { readonly sessionID: SessionID }, held: Unplaced) =>
+        recordHeld({
+          providerID: event.model.providerID, sessionID: event.sessionID, kind: event.kind, model: event.model.id,
+          ...Option.match(stepIDOf(event), { onNone: () => ({}), onSome: (stepID) => ({ stepID }) }),
+        }, held.reason, held.code, held.retryAt).pipe(Effect.map((hold): SendHold => ({ reason: hold.reason, until: hold.retryAt })))
+      // A directly signed provider's known hold, asked as its placement would answer it (`admissionQuote`, recorded
+      // nowhere): none when it would go, when its pool has no login of its own (the host's goes out, as at the send),
+      // or when its placement refuses it at the send anyway (a region refusal).
+      const knownPlacement = (event: SendEvent) => Effect.gen(function* () {
+        if (!(yield* hasDirectLogin(options.paced[event.model.providerID]))) return Option.none<Unplaced>()
+        const priority = yield* priorityOf(event)
+        return yield* withPool((pool) => pool.admissionQuote({
+          providerID: event.model.providerID, sessionID: event.sessionID, kind: event.kind, model: event.model.id, priority,
+        })).pipe(
+          Effect.as(Option.none<Unplaced>()),
+          Effect.catchTags({
+            AccountsHeld: (held) => Effect.succeed(Option.some<Unplaced>({ reason: heldMessage(held), code: "account-held", retryAt: held.retryAt })),
+            RequestHeld: (held) => Effect.succeed(Option.some<Unplaced>({ reason: requestHeldMessage(held), code: held.reasonCode, retryAt: held.retryAt })),
+            ModelUnavailable: () => Effect.succeed(Option.none<Unplaced>()),
+          }),
+        )
+      })
       yield* ctx.session.hook("experimental.model.resolve", (event) => Effect.suspend(() => {
         if (Option.isNone(stepIDOf(event))) return Effect.void
         canDeferPrimary = true
+        // A directly signed provider's Step known to be held is deferred here, as an unplaced provider's is, before its
+        // request or its socket is touched: a send refused on a socket closes it, and the retry would open another.
+        if (directSigned(event.model.providerID))
+          return knownPlacement(event).pipe(Effect.flatMap(Option.match({
+            onNone: () => Effect.void,
+            onSome: (held) => Effect.flatMap(recordUnplaced(event, held), (hold) => deferRoute(event, hold)),
+          })))
         if (placed(event.model.providerID)) return Effect.void
         return gateActive(event, "known-hold", (hold) => deferRoute(event, hold))
       }))
@@ -1469,7 +1508,8 @@ export const make = <R = never,>(
       }
       // For a directly signed provider (no separate auth plugin), confirm or place the credential where its request carries
       // its login (`Carrier`: an HTTP request's headers, or a socket's handshake), sign it in place, and record the sent
-      // placement without leaking internal headers. The hold of a placement that cannot go now is the answer.
+      // placement without leaking internal headers. The hold of a placement that cannot go now is the answer, not yet
+      // recorded (`Unplaced`): the request that meets it records it (`recordUnplaced`).
       const directPlace = (event: SendEvent & { readonly sessionID: SessionID; readonly agent: string }, carrier: Carrier) =>
         Effect.gen(function* () {
           const proposed = carrier.header(CREDENTIAL_HEADER)
@@ -1478,12 +1518,11 @@ export const make = <R = never,>(
           const found = Option.flatMap(Option.fromUndefinedOr(options.paced[event.model.providerID]), (id) =>
             Option.map(signerOf(id), (signer) => ({ poolID: id, signer })),
           )
-          if (Option.isNone(found)) return Option.none<SendHold>()
+          if (Option.isNone(found)) return Option.none<Unplaced>()
           const { poolID, signer } = found.value
-          if (Option.isNone(proposed) && !(yield* hasDirectLogin(poolID))) return Option.none<SendHold>()
+          if (Option.isNone(proposed) && !(yield* hasDirectLogin(poolID))) return Option.none<Unplaced>()
 
           const inputBase = { providerID: event.model.providerID, sessionID: event.sessionID, kind: event.kind, model: event.model.id }
-          const scope: SendScope = { ...inputBase, ...Option.match(stepIDOf(event), { onNone: () => ({}), onSome: (stepID) => ({ stepID }) }) }
           const admitted = Option.match(Option.filter(Option.some(event.sessionID), () => event.kind === "primary"), {
             onNone: () => Effect.void,
             onSome: removeHeld,
@@ -1499,22 +1538,22 @@ export const make = <R = never,>(
                 Effect.catchTag("RequestHeld", () => Effect.succeed(false)),
               )
               if (ok && carrier.sign(signer, cred.value, candidate)) {
-                return Option.none<SendHold>()
+                return Option.none<Unplaced>()
               }
             } else {
               yield* withPool((pool) => pool.refreshLogins(poolID))
-              if (!(yield* hasDirectLogin(poolID))) return Option.none<SendHold>()
+              if (!(yield* hasDirectLogin(poolID))) return Option.none<Unplaced>()
             }
           }
 
-          const placeOnce = (): Effect.Effect<Option.Option<SendHold>> =>
+          const placeOnce = (): Effect.Effect<Option.Option<Unplaced>> =>
             Effect.gen(function* () {
               const [cacheLifeMs, source, priority] = yield* Effect.all([
                 agentCacheLife(event.agent),
                 cacheOf(event.sessionID),
                 priorityOf(event),
               ])
-              const attempt = (retried: boolean): Effect.Effect<Option.Option<SendHold>> =>
+              const attempt = (retried: boolean): Effect.Effect<Option.Option<Unplaced>> =>
                 withPool((pool) =>
                   pool.place({
                     priority,
@@ -1523,9 +1562,9 @@ export const make = <R = never,>(
                     ...Option.match(Option.fromUndefinedOr(source), { onNone: () => ({}), onSome: (of) => ({ cacheOf: of }) }),
                   }),
                 ).pipe(
-                  Effect.flatMap((chosen): Effect.Effect<Option.Option<SendHold>> =>
+                  Effect.flatMap((chosen): Effect.Effect<Option.Option<Unplaced>> =>
                     Option.match(Option.fromUndefinedOr(chosen), {
-                      onNone: () => Effect.succeed(Option.none<SendHold>()),
+                      onNone: () => Effect.succeed(Option.none<Unplaced>()),
                       onSome: ({ credentialID }) =>
                         resolveKey(credentialID).pipe(
                           Effect.flatMap(Option.match({
@@ -1534,20 +1573,17 @@ export const make = <R = never,>(
                                 Effect.andThen(Effect.sync(() => {
                                   carrier.sign(signer, cred, credentialID)
                                 })),
-                                Effect.as(Option.none<SendHold>()),
+                                Effect.as(Option.none<Unplaced>()),
                               ),
                             onNone: () => {
                               if (retried) {
                                 return Clock.currentTimeMillis.pipe(
-                                  Effect.flatMap((now) =>
-                                    recordHeld(scope, "no available credential could be resolved", "placement-changed", now + HOLD_STORE_RETRY_MS),
-                                  ),
-                                  Effect.map((hold) => Option.some<SendHold>({ reason: hold.reason, until: hold.retryAt })),
+                                  Effect.map((now) => Option.some<Unplaced>({ reason: "no available credential could be resolved", code: "placement-changed", retryAt: now + HOLD_STORE_RETRY_MS })),
                                 )
                               }
                               return withPool((pool) => pool.refreshLogins(poolID)).pipe(
                                 Effect.andThen(hasDirectLogin(poolID)),
-                                Effect.flatMap((anyLeft) => Match.value(anyLeft).pipe(Match.when(true, () => attempt(true)), Match.orElse(() => Effect.succeed(Option.none<SendHold>())))),
+                                Effect.flatMap((anyLeft) => Match.value(anyLeft).pipe(Match.when(true, () => attempt(true)), Match.orElse(() => Effect.succeed(Option.none<Unplaced>())))),
                               )
                             },
                           })),
@@ -1555,14 +1591,10 @@ export const make = <R = never,>(
                     }),
                   ),
                   Effect.catchTag("AccountsHeld", (held) =>
-                    recordHeld(scope, heldMessage(held), "account-held", held.retryAt).pipe(
-                      Effect.map((hold) => Option.some<SendHold>({ reason: hold.reason, until: hold.retryAt })),
-                    ),
+                    Effect.succeed(Option.some<Unplaced>({ reason: heldMessage(held), code: "account-held", retryAt: held.retryAt })),
                   ),
                   Effect.catchTag("RequestHeld", (held) =>
-                    recordHeld(scope, requestHeldMessage(held), held.reasonCode, held.retryAt).pipe(
-                      Effect.map((hold) => Option.some<SendHold>({ reason: hold.reason, until: hold.retryAt })),
-                    ),
+                    Effect.succeed(Option.some<Unplaced>({ reason: requestHeldMessage(held), code: held.reasonCode, retryAt: held.retryAt })),
                   ),
                   // The provider refuses the model from this host's region: refused at once on the pool's words, never held.
                   Effect.catchTag("ModelUnavailable", (unavailable) => refuseUnavailable(event.model.providerID, unavailable)),
@@ -1571,8 +1603,12 @@ export const make = <R = never,>(
             })
 
           if (waitsInHook(event.kind)) {
-            yield* untilAdmitted(event, placeOnce())
-            return Option.none<SendHold>()
+            // Such a request has no Step and waits here: its hold is recorded as it waits (`recordUnplaced`).
+            yield* untilAdmitted(event, placeOnce().pipe(Effect.flatMap(Option.match({
+              onNone: () => Effect.succeed(Option.none<SendHold>()),
+              onSome: (held) => Effect.map(recordUnplaced(event, held), Option.some),
+            }))))
+            return Option.none<Unplaced>()
           }
           return yield* placeOnce()
         })
@@ -1588,13 +1624,16 @@ export const make = <R = never,>(
       })
       const directSignSend = (event: SendEvent & { readonly sessionID: SessionID; readonly agent: string; readonly request: Request; refuse?: { readonly reason: string; readonly until?: number } }) =>
         directPlace(event, requestCarrier(event.request)).pipe(
-          Effect.flatMap(Option.match({ onNone: () => Effect.void, onSome: (held) => refuseSend(event, held) })),
+          Effect.flatMap(Option.match({ onNone: () => Effect.void, onSome: (held) => Effect.flatMap(recordUnplaced(event, held), (hold) => refuseSend(event, hold)) })),
         )
 
       // A socket's auth is bound at its handshake, which the host runs for each exchange before it picks the
       // connection (headers that change open another): a directly signed provider's exchange is placed there, as its
-      // HTTP request is, and its send goes on that placement (`socketTurns`: none, placed; a hold, held at the send).
-      const socketTurns = new Map<string, Option.Option<SendHold>>()
+      // HTTP request is, and its send goes on that placement (`socketTurns`: none, placed; a hold, recorded and held at
+      // the send, whose Step it names). A held exchange keeps the headers the session's last placed one went out with
+      // (`socketHeaders`), so the host stays on the socket it has and opens none to the provider while held.
+      const socketTurns = new Map<string, Option.Option<Unplaced>>()
+      const socketHeaders = new Map<string, Record<string, string>>()
       const handshakeCarrier = (event: { readonly sessionID: string; readonly url: string; headers: Record<string, string> }): Carrier => ({
         header: (name) => Option.map(Arr.findFirst(Object.entries(event.headers), ([key]) => key.toLowerCase() === name), ([, value]) => value),
         drop: (name) => {
@@ -1609,7 +1648,11 @@ export const make = <R = never,>(
       })
       yield* ctx.session.hook("experimental.ws.handshake", (event) => Effect.suspend(() => {
         if (!directSigned(event.model.providerID)) return Effect.void
-        return directPlace(event, handshakeCarrier(event)).pipe(Effect.map((turn) => void socketTurns.set(event.sessionID, turn)))
+        return directPlace(event, handshakeCarrier(event)).pipe(Effect.map((turn) => {
+          socketTurns.set(event.sessionID, turn)
+          if (Option.isNone(turn)) socketHeaders.set(event.sessionID, { ...event.headers })
+          else Option.map(Option.fromUndefinedOr(socketHeaders.get(event.sessionID)), (headers) => void (event.headers = { ...headers }))
+        }))
       }))
 
       yield* ctx.session.hook("http.request", (event) => {
@@ -1625,7 +1668,7 @@ export const make = <R = never,>(
         socketTurns.delete(event.sessionID)
         return Option.match(turn, {
           onNone: () => gateSend(event),
-          onSome: Option.match({ onNone: () => Effect.void, onSome: (held) => refuseSend(event, held) }),
+          onSome: Option.match({ onNone: () => Effect.void, onSome: (held) => Effect.flatMap(recordUnplaced(event, held), (hold) => refuseSend(event, hold)) }),
         })
       }))
 
