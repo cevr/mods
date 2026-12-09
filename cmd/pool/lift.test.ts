@@ -21,7 +21,7 @@ const server = (output: Schema.Json, registered = true) => {
   return { asked, layer: Layer.mergeAll(files, Layer.succeed(HttpClient.HttpClient, client)) }
 }
 
-const lifting = server({ lifted: [{ pool: "anthropic", account: "acct:0123456789ab", model: "m", kind: "unauthorized", until: 0, cause: "region" }], refused: [] })
+const lifting = server({ lifted: [{ pool: "go", account: "every login", model: "m", kind: "region", until: 0, learned: 0 }], refused: [] })
 const refusing = server({ lifted: [], refused: [{ pool: "anthropic", account: "acct:0123456789ab", reason: "it is a sign-in hold" }] })
 const listing = server({ holds: [] })
 const unregistered = server({ holds: [] }, false)
@@ -41,7 +41,7 @@ describe("bun cmd/pool/lift.ts", () => {
       Effect.map((said) => {
         expect(lifting.asked).toEqual(["http://127.0.0.1:9/api/rpc/dotfiles-opencode.pool-hand/lift"])
         expect(said.code).toBe(0)
-        expect(said.lines.map((text) => [text.startsWith("lifted: anthropic acct:0123456789ab m unauthorized (the host's region"), text.endsWith("not trusted: the next refusal or reading holds it again")])).toEqual([[true, true]])
+        expect(said.lines.map((text) => [text.startsWith("lifted: go every login m region (unavailable from this host on every login, learned 1970-01-01T00:00:00.000Z)"), text.endsWith("not trusted: the next refusal or reading holds it again")])).toEqual([[true, true]])
       }),
       Effect.provide(lifting.layer),
     ))

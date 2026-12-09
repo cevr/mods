@@ -8,8 +8,9 @@
  *   bun cmd/pool/lift.ts <pool> <acct> [<model>]   lift that login's own hold, or that model's hold on it
  *   bun cmd/pool/lift.ts <pool> --model <model>    lift that model's hold on every login of the pool
  *
- * A sign-in or an unreadable record is never lifted (the answer says why), and a region refusal is the host's: lifting
- * it changes nothing the provider says. A lifted login is not trusted: the next refusal or usage reading holds it again
+ * A sign-in or an unreadable record is never lifted (the answer says why). A model the provider refuses from this host's
+ * region is marked on every login ("every login", kind `region`); `--model` lifts that mark too, and the next request
+ * of the model asks the provider again. A lifted login is not trusted: the next refusal or usage reading holds it again
  * at once. Each lift writes one pool log line. Exit 0 when every hold asked was lifted (or listed), 1 when one was not or
  * the server could not be reached, 2 on a usage error.
  */
@@ -53,7 +54,7 @@ const Row = Schema.Struct({
   model: Schema.optionalKey(Schema.String),
   kind: Schema.String,
   until: Schema.Number,
-  cause: Schema.optionalKey(Schema.String),
+  learned: Schema.optionalKey(Schema.Number),
 })
 type Row = typeof Row.Type
 const decodeHolds = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ output: Schema.Struct({ holds: Schema.Array(Row) }) })))
@@ -67,9 +68,9 @@ const decodeLift = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struc
 /** One hold in a line: never a label, an email or a token, only what the pool log prints. */
 export const rowText = (row: Row): string => {
   const model = Option.getOrElse(Option.fromUndefinedOr(row.model), () => "(the login)")
-  const region = Option.match(Option.filter(Option.fromUndefinedOr(row.cause), (cause) => cause === "region"), {
+  const region = Option.match(Option.fromUndefinedOr(row.learned), {
     onNone: () => "",
-    onSome: () => " (the host's region: no sign-in or lift changes it)",
+    onSome: (learned) => ` (unavailable from this host on every login, learned ${DateTime.formatIso(DateTime.makeUnsafe(learned))})`,
   })
   return `${row.pool} ${row.account} ${model} ${row.kind}${region} until ${DateTime.formatIso(DateTime.makeUnsafe(row.until))}`
 }
