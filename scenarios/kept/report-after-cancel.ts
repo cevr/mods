@@ -1,8 +1,11 @@
 // Fork (report after cancel), scratch scenario: a child interrupted directly while its background shell runs reports
 // cancelled once; then A3 (a new prompt answered while that shell runs, the shell ending after), A4 (the shell ending
 // inside the new prompt's turn) or B (a restart by handoff before the shell ends). A3 and A4: one more report, completed,
-// and the shell's end told to the child once. B: no further report, and the end told once.
-import { Boolean as Bool, Effect, FileSystem, Option } from "effect"
+// carrying the answer the child gave in that period (A3: its answer to the new prompt, given while the shell still ran,
+// not only what the shell's end drew after it), and the shell's end told to the child once. B: no further report, and
+// the end told once. The sim answers the newest input, so in A4 the notice that lands mid-turn replaces the prompt's
+// own say: its shell prints the word the turn then says.
+import { Effect, FileSystem, Option } from "effect"
 import { table } from "../../scripts/leaks.ts"
 import { cell, context, kernelCall, onceSettled, plain, printed, prompt, quote, session, until } from "../runner/drive.ts"
 import { outcomeOf, type Scenario, ScenarioFailed, Scratch } from "../runner/scenario.ts"
@@ -16,6 +19,11 @@ const states = (text: string, child: string) =>
 const endNotices = (text: string, command: string) =>
   [...plain(text).matchAll(/<background-result kind="shell"[^>]*>/g)].filter((found) => found[0].includes(`command="${command}"`)).length
 const SERVICE = { ...DEFAULT_KNOBS, service: true }
+/** The body of the parent's first completed report on `child`, or the empty string. */
+const completedBody = (text: string, child: string) =>
+  Option.getOrElse(Option.fromUndefinedOr(new RegExp(`<background-result kind="subagent" sessionID="${child}" state="completed"[^>]*>([\\s\\S]*?)</background-result>`).exec(plain(text))?.[1]), () => "")
+/** The word the child says in the period after its cancel, which its completed report carries: none in B. */
+const WORD = { a3: Option.some("A3_NEW_SAID"), a4: Option.some("A4_NEW_SAID"), b: Option.none<string>() } as const
 /** The states of the reports the parent is given, in order, by the order driven. */
 const WANT = { a3: ["cancelled", "completed"], a4: ["cancelled", "completed"], b: ["cancelled"] } as const
 
@@ -34,7 +42,7 @@ const afterCancel = (order: "a3" | "a4" | "b"): Scenario => ({
     const holder = `${scratch.dir}/turn.fifo`
     const later = `${scratch.dir}/later.fifo`
     for (const each of [fifo, holder, later]) yield* exec("fifo", "/usr/bin/mkfifo", [each], { cwd: scratch.dir, env: {} })
-    const command = `${blocked(fifo)}; echo CANCEL_SHELL_DONE`
+    const command = `${blocked(fifo)}; echo CANCEL_SHELL_DONE${Option.getOrElse(Option.map(Option.filter(WORD[order], () => order === "a4"), (word) => `; echo 'verify: say ${word}'`), () => "")}`
     const parent = yield* session(server)
     const start = kernelCall(`const s = await tools.shell({ command: ${quote(command)}, description: "Cancel sleeper", background: true }); console.log("SHELL=" + s.id)`)
     const hold = kernelCall(`await tools.shell({ command: ${quote(blocked(holder))}, description: "Turn holder" }); console.log("HELD")`)
@@ -72,6 +80,7 @@ const afterCancel = (order: "a3" | "a4" | "b"): Scenario => ({
       [told.held && endNotices(childText, command) === 1, `the shell's end is told to the child once (${endNotices(childText, command)})`],
       [got.join(",") === want.join(","), `the parent's reports are ${want.join(", ")} (${got.join(", ")})`],
       [!plain(parentText).includes("Subagent completed without a text response"), "no report is empty"],
+      ...Option.toArray(Option.map(WORD[order], (word): readonly [boolean, string] => [completedBody(parentText, child).includes(word), `the completed report carries the child's answer ${word} (${completedBody(parentText, child).trim().slice(0, 200)})`])),
     ], [`note: the child's session ends: ${plain(childText).slice(-2000)}`, `note: the parent's session ends: ${plain(parentText).slice(-1500)}`])
   }),
 })
