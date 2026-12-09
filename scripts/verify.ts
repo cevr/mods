@@ -111,6 +111,8 @@ const PLUGINS = {
   kernel: plain("kernel"),
   stall: plain("stall"),
   leaf: plain("leaf"),
+  // okra's cache under the run's HOME (`$HOME/.cache/repo`), never the host's.
+  repo: plain("repo"),
 } satisfies Rec.ReadonlyRecord<string, (home: string) => Entry>
 
 /** Plugins a scratch server never loads, and why. */

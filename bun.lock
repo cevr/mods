@@ -213,6 +213,14 @@
         "@dotfiles/opencode-recover": "workspace:*",
       },
     },
+    "cmd/repo": {
+      "name": "@dotfiles/opencode-cmd-repo",
+      "version": "0.0.0",
+      "dependencies": {
+        "@dotfiles/decider": "workspace:*",
+        "@dotfiles/opencode-repo": "workspace:*",
+      },
+    },
     "cmd/rex": {
       "name": "@dotfiles/opencode-cmd-rex",
       "version": "0.0.0",
@@ -458,6 +466,13 @@
       "name": "@dotfiles/opencode-recover",
       "version": "0.0.0",
     },
+    "mods/repo": {
+      "name": "@dotfiles/opencode-repo",
+      "version": "0.0.0",
+      "dependencies": {
+        "@dotfiles/decider": "workspace:*",
+      },
+    },
     "mods/rex": {
       "name": "@dotfiles/opencode-rex",
       "version": "0.0.0",
@@ -620,6 +635,8 @@
 
     "@dotfiles/opencode-cmd-recover": ["@dotfiles/opencode-cmd-recover@workspace:cmd/recover"],
 
+    "@dotfiles/opencode-cmd-repo": ["@dotfiles/opencode-cmd-repo@workspace:cmd/repo"],
+
     "@dotfiles/opencode-cmd-rex": ["@dotfiles/opencode-cmd-rex@workspace:cmd/rex"],
 
     "@dotfiles/opencode-cmd-skills": ["@dotfiles/opencode-cmd-skills@workspace:cmd/skills"],
@@ -669,6 +686,8 @@
     "@dotfiles/opencode-queue": ["@dotfiles/opencode-queue@workspace:mods/queue"],
 
     "@dotfiles/opencode-recover": ["@dotfiles/opencode-recover@workspace:mods/recover"],
+
+    "@dotfiles/opencode-repo": ["@dotfiles/opencode-repo@workspace:mods/repo"],
 
     "@dotfiles/opencode-rex": ["@dotfiles/opencode-rex@workspace:mods/rex"],
 

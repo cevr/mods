@@ -247,6 +247,8 @@ export const SERVER_PLUGINS: ReadonlyArray<string> = [
   "image",
   "skills",
   "work",
+  // Outside source from okra's one cache: the repo tool (cmd/repo) over the installed okra.
+  "repo",
   "tool-names",
   "cache",
   // Prime's reply style (cmd/prime/server.ts) goes before memory, whose digest stays last in the system prompt.

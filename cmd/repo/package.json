@@ -1,0 +1,14 @@
+{
+  "name": "@dotfiles/opencode-cmd-repo",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "The repo tool's OpenCode server plugin: the composition root of @dotfiles/opencode-repo over the installed okra binary.",
+  "exports": {
+    "./server": "./server.ts"
+  },
+  "dependencies": {
+    "@dotfiles/decider": "workspace:*",
+    "@dotfiles/opencode-repo": "workspace:*"
+  }
+}

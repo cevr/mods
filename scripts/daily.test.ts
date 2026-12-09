@@ -357,9 +357,9 @@ describe("the pool's fleet", () => {
     expect(fleetOthersOf("ci-runner")).toEqual([])
   })
 
-  test("every fleet host's server plugin list is the list before the guard's removal minus exactly the guard", () => {
-    // The list daily built before the guard plugin was removed (owner, 2026-12-03: its shell walk held the server's event loop).
-    const BEFORE = ["anthropic-auth", "pool", "digest", "orchestrate", "guard", "kernel", "acp-agent", "status", "queue", "git", "idle-compact", "model-next", "auto-title", "mail", "questions", "leaf", "wake", "image", "skills", "work", "tool-names", "cache", "prime", "memory", "stall", "rex", "pane-agent", "escape", "update"]
+  test("every fleet host's server plugin list is the list before the guard's removal minus exactly the guard, plus the repo tool", () => {
+    // The list daily built before the guard plugin was removed (owner, 2026-12-03: its shell walk held the server's event loop), with the repo tool after work (2026-12-08).
+    const BEFORE = ["anthropic-auth", "pool", "digest", "orchestrate", "guard", "kernel", "acp-agent", "status", "queue", "git", "idle-compact", "model-next", "auto-title", "mail", "questions", "leaf", "wake", "image", "skills", "work", "repo", "tool-names", "cache", "prime", "memory", "stall", "rex", "pane-agent", "escape", "update"]
     const dirs = [...FLEET.keys()].map((host) => {
       const facts = { host, tailscale: Option.some("100.64.0.2"), fleet: CHECKOUTS, catalog: CATALOG, store: Option.none(), settings: settingsFor({ host, home: "/h", state: "/s", checkout: "/repo", fork: "/fork", bun: "/bun", resident: "/r", launcher: "/l" }) }
       // Each entry names its plugin's directory, bare or as its package: /t/<name>; the built-ins turned off are not plugins.
