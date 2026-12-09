@@ -3,9 +3,11 @@
 // okra ergo/cmd/okra/main.ergo:34-35), and Git rewrites https://github.com/ to
 // local fixture repositories, as okra's own test world does
 // (parity/repo-world.ts: GIT_CONFIG_GLOBAL, url.<base>.insteadOf).
-import { describe, expect, test } from "bun:test"
-import { spawnSync } from "bun"
-import { Effect } from "effect"
+import * as BunServices from "@effect/platform-bun/BunServices"
+import { describe } from "bun:test"
+import { Config, DateTime, Effect, FileSystem, Layer } from "effect"
+import { expect, it } from "effect-bun-test"
+import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { okraLaws } from "../laws.ts"
 import { Okra } from "../service.ts"
 import { layer } from "./okra.ts"
@@ -13,79 +15,78 @@ import { layer } from "./okra.ts"
 /** okra's fetch prunes entries unused for this many days (okra ergo/cli/repo.ergo:25, autoPruneDays). */
 const OKRA_PRUNE_DAYS = 30
 
-const OKRA = Bun.which("okra") ?? `${Bun.env.HOME}/.bun/bin/okra`
+const FIXTURE_GIT = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "Fixture", GIT_AUTHOR_EMAIL: "fixture@example.invalid", GIT_COMMITTER_NAME: "Fixture", GIT_COMMITTER_EMAIL: "fixture@example.invalid" }
 
-const sh = (cwd: string, ...argv: ReadonlyArray<string>) => {
-  const ran = spawnSync([...argv], { cwd, env: { ...Bun.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } })
-  if (ran.exitCode !== 0) throw new Error(`${argv.join(" ")}: ${ran.stderr.toString()}`)
-  return ran.stdout.toString().trim()
-}
-
-/** A scratch folder for the case, removed with it. */
-const scratch = Effect.acquireRelease(
-  Effect.sync(() => sh("/", "mktemp", "-d", "-t", "repo-okra.XXXXXX")),
-  (dir) => Effect.sync(() => void spawnSync(["rm", "-rf", dir])),
-)
+/** Runs `git args` in `cwd`; a failure ends the case. */
+const git = (cwd: string, ...args: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+    const code = yield* spawner.exitCode(ChildProcess.make("git", [...args], { cwd, env: FIXTURE_GIT, extendEnv: true, stdin: "ignore", stdout: "ignore", stderr: "ignore", forceKillAfter: "5 seconds" }))
+    if (Number(code) !== 0) return yield* Effect.die(`git ${args.join(" ")} failed in ${cwd}`)
+  })
 
 /** A fixture repository at `<remotes>/<spec>.git` with one commit. */
-const fixture = (remotes: string, spec: string) => {
-  const dir = `${remotes}/${spec}.git`
-  sh("/", "mkdir", "-p", dir)
-  sh(dir, "git", "init", "-q", "-b", "main")
-  sh(dir, "sh", "-c", `echo ${spec} > README`)
-  sh(dir, "git", "add", "README")
-  sh(dir, "git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "init")
-}
+const fixture = (remotes: string, spec: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const dir = `${remotes}/${spec}.git`
+    yield* fs.makeDirectory(dir, { recursive: true })
+    yield* git(dir, "init", "-q", "-b", "main")
+    yield* fs.writeFileString(`${dir}/README`, `${spec}\n`)
+    yield* git(dir, "add", "README")
+    yield* git(dir, "commit", "-qm", "init")
+  })
 
-okraLaws(
-  "the okra binary",
-  Effect.map(scratch, (dir) => {
-    const home = `${dir}/home`
-    const remotes = `${dir}/remotes`
-    const cache = `${home}/.cache/repo`
-    const specs = ["fix/one", "fix/two"] as const
-    for (const spec of specs) fixture(remotes, spec)
-    sh("/", "mkdir", "-p", cache)
-    const env = {
-      HOME: home,
-      GIT_CONFIG_NOSYSTEM: "1",
-      GIT_CONFIG_GLOBAL: "/dev/null",
-      GIT_ALLOW_PROTOCOL: "file",
-      GIT_TERMINAL_PROMPT: "0",
-      GIT_CONFIG_COUNT: "1",
-      GIT_CONFIG_KEY_0: `url.file://${remotes}/.insteadOf`,
-      GIT_CONFIG_VALUE_0: "https://github.com/",
-    }
-    return {
-      layer: layer({ binary: OKRA, env }),
-      specs,
-      pruneDays: OKRA_PRUNE_DAYS,
-      exists: (path: string) => spawnSync(["test", "-d", path]).exitCode === 0,
-      // An entry in okra's metadata.json (okra ergo/repo/catalog.ergo:121-129) and its directory, as a fetch leaves them.
-      seed: (spec: string, at: number) =>
-        Effect.promise(async () => {
-          const path = `${cache}/${spec}`
-          sh("/", "mkdir", "-p", path)
-          const file = Bun.file(`${cache}/metadata.json`)
-          const index = (await file.exists()) ? await file.json() : { version: 1, repos: [] }
-          const stamp = new Date(at).toISOString()
-          index.repos.push({ spec: { registry: "github", name: spec }, fetchedAt: stamp, lastAccessedAt: stamp, sizeBytes: 1, path })
-          await Bun.write(file, JSON.stringify(index))
-        }),
-    }
-  }),
-)
+/** An entry of okra's metadata.json (okra ergo/repo/catalog.ergo:121-129), as a fetch writes it. */
+const entryJson = (spec: string, stamp: string, path: string) =>
+  `{"spec":{"registry":"github","name":"${spec}"},"fetchedAt":"${stamp}","lastAccessedAt":"${stamp}","sizeBytes":1,"path":"${path}"}`
+
+const bench = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem
+  const services = yield* Effect.context<FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner>()
+  const home = yield* Config.String("HOME")
+  const dir = yield* fs.makeTempDirectoryScoped({ prefix: "repo-okra-" })
+  const remotes = `${dir}/remotes`
+  const cache = `${dir}/home/.cache/repo`
+  const specs = ["fix/one", "fix/two"] as const
+  yield* Effect.forEach(specs, (spec) => fixture(remotes, spec))
+  yield* fs.makeDirectory(cache, { recursive: true })
+  const env = {
+    HOME: `${dir}/home`,
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_ALLOW_PROTOCOL: "file",
+    GIT_TERMINAL_PROMPT: "0",
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: `url.file://${remotes}/.insteadOf`,
+    GIT_CONFIG_VALUE_0: "https://github.com/",
+  }
+  const seeded: Array<string> = []
+  return {
+    layer: layer({ binaries: ["okra", `${home}/.bun/bin/okra`], env }).pipe(Layer.provide(Layer.succeedContext(services))),
+    specs,
+    pruneDays: OKRA_PRUNE_DAYS,
+    exists: (path: string) => fs.exists(path).pipe(Effect.orDie),
+    seed: (spec: string, at: number) =>
+      Effect.gen(function* () {
+        const path = `${cache}/${spec}`
+        yield* fs.makeDirectory(path, { recursive: true })
+        seeded.push(entryJson(spec, DateTime.formatIso(DateTime.makeUnsafe(at)), path))
+        yield* fs.writeFileString(`${cache}/metadata.json`, `{"version":1,"repos":[${seeded.join(",")}]}`)
+      }).pipe(Effect.orDie),
+  }
+}).pipe(Effect.provide(BunServices.layer), Effect.orDie)
+
+okraLaws("the okra binary", bench)
 
 describe("the okra binary's Okra", () => {
   // Mutant: a missing binary read as an okra failure ([OKRA] …), with no fix named.
-  test("a missing okra fails as OkraMissing, naming the install command", () =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        const okra = yield* Okra
-        const failure = yield* Effect.flip(okra.path("fix/one"))
-        expect(failure._tag).toBe("OkraMissing")
-        expect(failure.message).toStartWith("okra is not installed (/nonexistent/okra-probe: ")
-        expect(failure.message).toEndWith("Install it with `bun add -g @cvr/okra`.")
-      }).pipe(Effect.provide(layer({ binary: "/nonexistent/okra-probe" }))),
-    ))
+  it.effect("a missing okra fails as OkraMissing, naming the install command", () =>
+    Effect.gen(function* () {
+      const failure = yield* Effect.flip((yield* Okra).path("fix/one"))
+      expect(failure._tag).toBe("OkraMissing")
+      expect(failure.message).toStartWith("okra is not installed (/nonexistent/okra-probe: ")
+      expect(failure.message).toEndWith("Install it with `bun add -g @cvr/okra`.")
+    }).pipe(Effect.provide(layer({ binaries: ["/nonexistent/okra-probe"] }).pipe(Layer.provide(BunServices.layer)))),
+  )
 })

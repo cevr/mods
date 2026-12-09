@@ -2,97 +2,109 @@
 // answered in words for the agent and as data in the metadata. It runs no
 // clean of its own: okra prunes at each fetch, and a clean runs only when the
 // agent asks for one.
-import { Effect, Option } from "effect"
+import { Effect, Match, Option, Schema } from "effect"
 import { Okra, type OkraFailure } from "./service.ts"
 import type { RepoInput } from "./tool.ts"
 
 /** An action that needs a spec was given none. */
-export interface SpecMissing {
-  readonly _tag: "SpecMissing"
-  readonly action: string
-}
+export class SpecMissing extends Schema.TaggedError<SpecMissing>()("SpecMissing", { action: Schema.String }) {}
 
 /** A clean that names neither days nor maxSize. */
-export interface CleanUnbounded {
-  readonly _tag: "CleanUnbounded"
-}
+export class CleanUnbounded extends Schema.TaggedError<CleanUnbounded>()("CleanUnbounded", {}) {}
 
 export type Failure = OkraFailure | SpecMissing | CleanUnbounded
 
+/** The words the agent reads, and the same answer as data. */
 export interface Answer {
   readonly text: string
-  readonly metadata: Record<string, unknown>
+  readonly metadata: object
 }
 
 const READ_ONLY = "A shared read-only cache: read it, never edit or build inside it (copy it out first)."
 
-const bytes = (size: number) =>
-  size >= 1048576 ? `${(size / 1048576).toFixed(1)} MB` : size >= 1024 ? `${(size / 1024).toFixed(1)} KB` : `${size} B`
+const MB = 1048576
+const KB = 1024
+
+/** Bytes as okra writes them: B, KB or MB. */
+export const bytes = (size: number) => {
+  if (size >= MB) return `${(size / MB).toFixed(1)} MB`
+  if (size >= KB) return `${(size / KB).toFixed(1)} KB`
+  return `${size} B`
+}
 
 const specOf = (input: RepoInput) =>
-  Option.match(Option.fromNullishOr(input.spec?.trim() || undefined), {
-    onNone: () => Effect.fail<Failure>({ _tag: "SpecMissing", action: input.action }),
-    onSome: Effect.succeed,
+  Option.fromNullishOr(input.spec).pipe(
+    Option.map((spec) => spec.trim()),
+    Option.filter((spec) => spec !== ""),
+    Option.match({ onNone: () => Effect.fail(new SpecMissing({ action: input.action })), onSome: Effect.succeed }),
+  )
+
+const notCached = (spec: string) => `Not cached: ${spec}. Fetch it with { action: "fetch", spec: "${spec}" }.`
+
+const fetchAnswer = (input: RepoInput) =>
+  Effect.gen(function* () {
+    const spec = yield* specOf(input)
+    const fetched = yield* (yield* Okra).fetch(spec, input.force === true)
+    const how = Match.value(fetched.fresh).pipe(
+      Match.when(true, () => "fetched"),
+      Match.orElse(() => "cached, updated if unpinned"),
+    )
+    const ref = Option.getOrElse(fetched.ref, () => "none")
+    return {
+      text: [fetched.path, `${spec}: ${how}; ref ${ref}; ${bytes(fetched.size)}.`, READ_ONLY].join("\n"),
+      metadata: { path: fetched.path, ref, size: fetched.size, fresh: fetched.fresh },
+    } satisfies Answer
   })
 
-const notCached = (spec: string) => `Not cached: ${spec}. Fetch it with { action: "fetch", spec: ${JSON.stringify(spec)} }.`
+const pathAnswer = (input: RepoInput) =>
+  Effect.gen(function* () {
+    const spec = yield* specOf(input)
+    return Option.match(yield* (yield* Okra).path(spec), {
+      onNone: (): Answer => ({ text: notCached(spec), metadata: { cached: false } }),
+      onSome: (path): Answer => ({ text: `${path}\n${READ_ONLY}`, metadata: { cached: true, path } }),
+    })
+  })
+
+const listAnswer = Effect.gen(function* () {
+  const listing = yield* (yield* Okra).list
+  const lines = listing.repos.map((entry) => `${entry.spec}  ${bytes(entry.sizeBytes)}  last used ${entry.lastAccessedAt}  ${entry.path}`)
+  return { text: [`${listing.total} cached, ${bytes(listing.totalSize)}.`, ...lines].join("\n"), metadata: listing } satisfies Answer
+})
+
+const removeAnswer = (input: RepoInput) =>
+  Effect.gen(function* () {
+    const spec = yield* specOf(input)
+    return Option.match(yield* (yield* Okra).remove(spec), {
+      onNone: (): Answer => ({ text: `Not cached: ${spec}; nothing removed.`, metadata: { removed: false } }),
+      onSome: (path): Answer => ({ text: `Removed ${spec} (${path}).`, metadata: { removed: true, path } }),
+    })
+  })
+
+const cleanAnswer = (input: RepoInput) =>
+  Effect.gen(function* () {
+    const days = Option.fromNullishOr(input.days)
+    const maxSize = Option.fromNullishOr(input.maxSize)
+    if (Option.isNone(days) && Option.isNone(maxSize)) return yield* new CleanUnbounded()
+    const dryRun = input.dryRun === true
+    return { text: yield* (yield* Okra).clean({ days, maxSize, dryRun }), metadata: { dryRun } } satisfies Answer
+  })
 
 /** The tool's answer to one call. */
 export const run = (input: RepoInput): Effect.Effect<Answer, Failure, Okra> =>
-  Effect.gen(function* () {
-    const okra = yield* Okra
-    switch (input.action) {
-      case "fetch": {
-        const spec = yield* specOf(input)
-        const fetched = yield* okra.fetch(spec, input.force === true)
-        const how = fetched.fresh ? "fetched" : "cached, updated if unpinned"
-        return {
-          text: [fetched.path, `${spec}: ${how}; ref ${fetched.ref ?? "none"}; ${bytes(fetched.size)}.`, READ_ONLY].join("\n"),
-          metadata: { ...fetched },
-        }
-      }
-      case "path": {
-        const spec = yield* specOf(input)
-        return Option.match(yield* okra.path(spec), {
-          onNone: () => ({ text: notCached(spec), metadata: { path: null } }),
-          onSome: (path) => ({ text: `${path}\n${READ_ONLY}`, metadata: { path } }),
-        })
-      }
-      case "list": {
-        const listing = yield* okra.list
-        const lines = listing.repos.map((entry) => `${entry.spec}  ${bytes(entry.sizeBytes)}  last used ${entry.lastAccessedAt}  ${entry.path}`)
-        return {
-          text: [`${listing.total} cached, ${bytes(listing.totalSize)}.`, ...lines].join("\n"),
-          metadata: { ...listing },
-        }
-      }
-      case "remove": {
-        const spec = yield* specOf(input)
-        return Option.match(yield* okra.remove(spec), {
-          onNone: () => ({ text: `Not cached: ${spec}; nothing removed.`, metadata: { path: null } }),
-          onSome: (path) => ({ text: `Removed ${spec} (${path}).`, metadata: { path } }),
-        })
-      }
-      case "clean": {
-        const days = Option.fromNullishOr(input.days)
-        const maxSize = Option.fromNullishOr(input.maxSize)
-        if (Option.isNone(days) && Option.isNone(maxSize)) return yield* Effect.fail<Failure>({ _tag: "CleanUnbounded" })
-        const words = yield* okra.clean({ days, maxSize, dryRun: input.dryRun === true })
-        return { text: words, metadata: { dryRun: input.dryRun === true } }
-      }
-    }
-  })
+  Match.value(input.action).pipe(
+    Match.when("fetch", () => fetchAnswer(input)),
+    Match.when("path", () => pathAnswer(input)),
+    Match.when("list", () => listAnswer),
+    Match.when("remove", () => removeAnswer(input)),
+    Match.when("clean", () => cleanAnswer(input)),
+    Match.exhaustive,
+  )
 
 /** A failure in the words the agent reads. */
-export const explain = (failure: Failure) => {
-  switch (failure._tag) {
-    case "OkraMissing":
-      return failure.message
-    case "RepoFailed":
-      return `[${failure.code}] ${failure.message}`
-    case "SpecMissing":
-      return `${failure.action} needs a spec: owner/repo[@ref], npm:pkg[@version], pypi:pkg or crates:crate.`
-    case "CleanUnbounded":
-      return "clean needs days or maxSize (a whole wipe is okra repo clean -all, run by hand)."
-  }
-}
+export const explain = (failure: Failure) =>
+  Match.valueTags(failure, {
+    OkraMissing: (missing) => missing.message,
+    RepoFailed: (failed) => `[${failed.code}] ${failed.message}`,
+    SpecMissing: (missing) => `${missing.action} needs a spec: owner/repo[@ref], npm:pkg[@version], pypi:pkg or crates:crate.`,
+    CleanUnbounded: () => "clean needs days or maxSize (a whole wipe is okra repo clean -all, run by hand).",
+  })

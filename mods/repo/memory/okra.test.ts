@@ -13,7 +13,7 @@ okraLaws(
       layer: layer(w),
       specs: ["fix/one", "fix/two"] as const,
       pruneDays: w.pruneDays,
-      exists: (path: string) => [...w.entries.values()].some((entry) => entry.path === path),
+      exists: (path: string) => Effect.sync(() => [...w.entries.values()].some((held) => held.cached.path === path)),
       seed: (spec: string, at: number) => Effect.sync(() => seed(w, spec, at)),
     }
   }),

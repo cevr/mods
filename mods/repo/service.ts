@@ -7,7 +7,7 @@ import { Context, type Effect, type Option, Schema } from "effect"
 /** A fetch's answer, as okra's `fetch -json` gives it: the directory, its git ref (none for a registry tarball), its bytes, and whether this call put it there. */
 export interface Fetched {
   readonly path: string
-  readonly ref: string | null
+  readonly ref: Option.Option<string>
   readonly size: number
   readonly fresh: boolean
 }
@@ -65,7 +65,3 @@ export class Okra extends Context.Service<
     readonly clean: (ask: CleanAsk) => Effect.Effect<string, OkraFailure>
   }
 >()("dotfiles-opencode/repo/Okra") {}
-
-/** okra's spec text for an entry's JSON spec: `owner/repo[@ref]` on GitHub, `<registry>:<name>[@version]` elsewhere. */
-export const specText = (spec: { readonly registry: string; readonly name: string; readonly version?: string | null | undefined }) =>
-  `${spec.registry === "github" ? "" : `${spec.registry}:`}${spec.name}${spec.version ? `@${spec.version}` : ""}`

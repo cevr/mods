@@ -27,7 +27,7 @@ describe("the repo plugin on the world", () => {
       yield* world.until(() => Read.texts(world, root).length === 1 && Read.idle(world, root), 60_000)
       const directory = "/cache/repo/cevr/okra"
       expect(Read.answers(world, root, "repo")[0]).toStartWith(`${directory}\ncevr/okra: fetched;`)
-      expect([...cache.entries.values()].map((entry) => entry.path)).toEqual([directory])
+      expect([...cache.entries.values()].map((held) => held.cached.path)).toEqual([directory])
 
       yield* world.prompt(root, PATH)
       yield* world.until(() => Read.texts(world, root).length === 2 && Read.idle(world, root), 60_000)

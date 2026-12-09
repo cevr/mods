@@ -9,7 +9,7 @@
  * Options (all optional): `okra`, the binary by path (default the one on
  * PATH, else ~/.bun/bin/okra).
  */
-import path from "node:path"
+import * as BunServices from "@effect/platform-bun/BunServices"
 import * as TuiDirs from "@dotfiles/decider/tui-dirs"
 import { Plugin, Tool } from "@opencode/plugin/effect"
 import { Context, Effect, Layer, Option, Schema } from "effect"
@@ -25,11 +25,15 @@ export const Options = Schema.Struct({
 })
 export type Options = typeof Options.Type
 
-/** The okra binary the options name, else the one on PATH, else bun's global one. */
-export const okraOf = (options: Options) => options.okra ?? Bun.which("okra") ?? path.join(TuiDirs.dirs().home, ".bun", "bin", "okra")
+/** The okra binaries to try: the one the options name, else the one on PATH, then bun's global one. */
+export const okraOf = (options: Options) =>
+  Option.match(Option.fromNullishOr(options.okra), {
+    onSome: (okra) => [okra],
+    onNone: () => ["okra", `${TuiDirs.dirs().home}/.bun/bin/okra`],
+  })
 
 /** The live okra. */
-export const live = (options: Options): Layer.Layer<Okra> => ProcessOkra.layer({ binary: okraOf(options) })
+export const live = (options: Options): Layer.Layer<Okra> => ProcessOkra.layer({ binaries: okraOf(options) }).pipe(Layer.provide(BunServices.layer))
 
 /** The plugin on `externals`: the installed okra in a server, the memory store in a seam test. */
 export const make = (externals: (options: Options) => Layer.Layer<Okra>) =>
