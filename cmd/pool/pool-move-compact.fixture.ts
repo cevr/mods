@@ -1,5 +1,6 @@
 // The setup pool-move-compact.sim.test.ts and pool-move-compact-edges.sim.test.ts share, split so each file keeps its CPU budget.
-import { Effect, Schema } from "effect"
+import { Effect, Match, Option, Schema } from "effect"
+import { CHECKPOINT_WAY, handlers, wayFor } from "../../mods/orchestrate/checkpoint-way.ts"
 import * as Plugins from "../../sim/plugins.ts"
 import * as Provider from "../../sim/provider.ts"
 import * as World from "../../sim/world.ts"
@@ -27,6 +28,29 @@ export const text = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))
 export const isCompaction = (body: Provider.RequestInfo["body"]) => text(body).includes("summarize the conversation above")
 export const isTurn = (body: Provider.RequestInfo["body"]) => Array.isArray(body["tools"]) && body["tools"].length > 0
 
+/** The agent the session under test runs under: the world's default. */
+export const AGENT = "build"
+
+/**
+ * Orchestrate's checkpoint, as far as a move's compaction reads it: the real rpc and the real decision (`wayFor`) over a
+ * `checkpoint` option naming the session's agent derived, and a compaction hook that, for a derived agent, supplies the
+ * checkpoint itself (`SUMMARY`, as orchestrate's hook supplies the view of the log), so the host makes no model request.
+ */
+export const derivedCheckpoint = {
+  id: "sim.derived-checkpoint",
+  effect: (ctx: Parameters<typeof Plugins.idleCompact.effect>[0]) =>
+    Effect.gen(function* () {
+      const option = Option.some({ [AGENT]: "derived" as const })
+      yield* ctx.rpc.register(CHECKPOINT_WAY, handlers(option)).pipe(Effect.orDie)
+      yield* ctx.session.hook("compaction", (event) =>
+        Match.value(wayFor(option)(event.agent)).pipe(
+          Match.when("derived", () => Effect.sync(() => void (event.result = { summary: `${SUMMARY} ${MARK}`, metadata: { checkpoint: "derived" } }))),
+          Match.orElse(() => Effect.void),
+        ),
+      )
+    }),
+}
+
 export interface Billed {
   readonly account: string
   readonly kind: "turn" | "compaction"
@@ -45,6 +69,8 @@ export interface Scenario {
   readonly subagent: boolean
   readonly prices: World.CatalogModel["cost"]
   readonly failCompaction?: boolean
+  /** The session's checkpoint is the view of its log (orchestrate's `checkpoint` option names its agent derived); absent, no orchestrate plugin answers, as before. */
+  readonly checkpoint?: "derived"
 }
 
 /** One scenario's world, to the third turn's rest: what the provider billed, the third turn's part, and the transcript. */
@@ -109,6 +135,7 @@ export const run = (seed: number, scenario: Scenario) =>
     yield* world.load(Plugins.anthropicAuth(world.provider()), { directory: WORK })
     yield* world.load(Plugins.pool(), { directory: WORK, options: { sweepMinutes: 0, cacheLifeMs: HOUR, limitsFile: "/nonexistent/sim/limits.json" } })
     yield* world.load(Plugins.idleCompact, { directory: WORK })
+    if (scenario.checkpoint === "derived") yield* world.load(derivedCheckpoint, { directory: WORK })
     const root = yield* world.session(WORK, { title: "Root" })
     let session = root
     if (scenario.subagent) session = yield* world.session(WORK, { parentID: root, title: "Worker" })

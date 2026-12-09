@@ -3,6 +3,7 @@ import { Array as Arr, Effect, Option, Schema } from "effect"
 import * as Plugins from "../../sim/plugins.ts"
 import * as Provider from "../../sim/provider.ts"
 import * as World from "../../sim/world.ts"
+import { derivedCheckpoint } from "./pool-move-compact.fixture.ts"
 
 export const HOUR = 3_600_000
 export const WORK = "/scratch/move-compact-midturn"
@@ -46,6 +47,8 @@ export interface Scenario {
   readonly failCompaction?: boolean
   /** The first login at the hold line before the turn starts: the wake moves it (and compacts), not the step. */
   readonly beforeTurn?: boolean
+  /** The session's checkpoint is the view of its log (orchestrate's `checkpoint` option names its agent derived); absent, no orchestrate plugin answers, as before. */
+  readonly checkpoint?: "derived"
 }
 
 /** One scenario's world to the end of the turn under test: what the provider billed in it, and the transcript. */
@@ -126,6 +129,7 @@ export const run = (seed: number, scenario: Scenario) =>
     yield* world.load(Plugins.anthropicAuth(world.provider()), { directory: WORK })
     yield* world.load(Plugins.pool(), { directory: WORK, options: { sweepMinutes: 0, cacheLifeMs: HOUR, limitsFile: "/nonexistent/sim/limits.json" } })
     yield* world.load(Plugins.idleCompact, { directory: WORK })
+    if (scenario.checkpoint === "derived") yield* world.load(derivedCheckpoint, { directory: WORK })
     const root = yield* world.session(WORK, { title: "Root" })
     // A subagent's session: its work the pace holds at the line.
     const session = yield* world.session(WORK, { parentID: root, title: "Worker" })

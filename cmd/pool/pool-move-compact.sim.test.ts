@@ -60,3 +60,24 @@ seeded("a 211k-token root whose login is spent just moves where compacting uncac
     expect(sequence(third)).toEqual([["turn", "second", false]])
   }),
 )
+
+seeded("a 211k-token root whose login is spent, its checkpoint the view of its log: no request for the compaction on either login, and the moved turn goes small", ({ seed, expect }) =>
+  Effect.gen(function* () {
+    const { third, transcript } = yield* run(seed, { size: 211_000, window: 1, subagent: false, prices: FLAT, checkpoint: "derived" })
+    // No compaction request reached the provider: the checkpoint was written with no model call.
+    expect(third.filter((request) => request.kind === "compaction")).toEqual([])
+    expect(sequence(third)).toEqual([["turn", "second", true]])
+    // The moved turn's first request carries the checkpoint, not the 211k conversation.
+    expect(third[0]?.prompt).toBeLessThan(50_000)
+    expect(transcript.at(-1)).toMatchObject({ type: "assistant", text: "answered on second" })
+    expect(transcript.filter((message) => message.type === "compaction")).toMatchObject([{ status: "completed", reason: "auto" }])
+  }),
+)
+
+seeded("a 211k-token subagent the pace moves, its checkpoint the view of its log: compacted with no request on the old login, the moved turn small", ({ seed, expect }) =>
+  Effect.gen(function* () {
+    const { third } = yield* run(seed, { size: 211_000, window: 0.95, subagent: true, prices: FLAT, checkpoint: "derived" })
+    expect(sequence(third)).toEqual([["turn", "second", true]])
+    expect(third[0]?.prompt).toBeLessThan(50_000)
+  }),
+)

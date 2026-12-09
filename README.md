@@ -3001,13 +3001,25 @@ its cache lives on, the one it goes to, and whether the old one still serves
 above the idle threshold, is new work, its cache has not compacted already,
 and compacting costs less than the move writing the prompt again (`billOf`
 in `price.ts`: the summary reads the prompt from the warm cache on the old
-login, or uncached on the new one when the old is held). The compaction is
+login, or uncached on the new one when the old is held). Who writes the
+checkpoint is the host's own decision, read from where it makes it: the
+orchestrate plugin's `checkpoint` option for the agent the compaction runs
+under, asked over its rpc (`CHECKPOINT_WAY` in
+`mods/orchestrate/checkpoint-way.ts`, the one `wayFor` its compaction hook
+decides by). A derived checkpoint (the view of the session's log, the
+orchestrator's by default) is written with no model request on either login,
+so compacting costs only the next request writing the checkpoint's prompt
+(64k tokens): it pays above that, whether the old login serves or is held.
+With no orchestrate plugin, or no answer in 2 s, the way stands unread and is
+priced as a model summary, as the host's own compaction is; the decision's
+log line names the way (`checkpoint`). The compaction is
 steered ahead of the input, and the pool keeps a compaction on the login its
 cache lives on unless that login is held, so the summary request reads it
 there and the moved request carries the summary. On Opus 5.5 with an hour's
-cache, 211k tokens moved as they are write $1.69 again; compacted on the old
-login first they cost $1.19, on the new one $2.00 (no compaction then); 20k
-is under the threshold and just moves. A refused or failed compaction leaves
+cache, 211k tokens moved as they are write $1.69 again; with a model summary,
+compacted on the old login first they cost $1.19, on the new one $2.00 (no
+compaction then); with a derived checkpoint, $0.51 on either (it compacts,
+held login or not); 20k is under the threshold and just moves. A refused or failed compaction leaves
 the turn to go uncompacted, and the cache counts as compacted, so a move gets
 one attempt. A move decided inside a turn (the pinned login held, out of the
 pace, or refusing with a 429) comes to the same decision at the Step's
@@ -3020,8 +3032,9 @@ answers no move (no pool, no cache on a login). The cache line names it:
 move inside a turn), and "the pool moved it to another login mid-turn" for a
 move that did not compact. `cmd/pool/pool-move-compact.sim.test.ts` (with
 `-edges`) proves the turn's start and
-`cmd/pool/pool-move-compact-midturn.sim.test.ts` (with `-edges`) the turn's
-inside on two simulated logins.
+`cmd/pool/pool-move-compact-midturn.sim.test.ts` (with `-edges` and
+`-derived`) the turn's inside on two simulated logins, a derived checkpoint
+with the old login held among them (no compaction request on either login).
 
 The model (the domain files at the root of `mods/idle-compact`): `idle.ts`
 decides from a session's facts (`due`, `beforeMove`), `cache.ts` holds the providers'
