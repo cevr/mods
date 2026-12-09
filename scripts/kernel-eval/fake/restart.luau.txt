@@ -1,0 +1,32 @@
+=== turn
+--- cell
+people = {}
+local text = tools.read({ path = "people.csv" })
+for name, age in string.gmatch(text, "([^,\n]+),(%d+)") do
+  table.insert(people, { name = name, age = tonumber(age) })
+end
+return #people
+--- say
+There are 20 people.
+=== turn
+--- cell
+local older = {}
+for _, person in people do
+  if person.age > 40 then table.insert(older, person.name) end
+end
+return older
+--- cell
+people = {}
+local text = tools.read({ path = "people.csv" })
+for name, age in string.gmatch(text, "([^,\n]+),(%d+)") do
+  table.insert(people, { name = name, age = tonumber(age) })
+end
+local older = {}
+for _, person in people do
+  if person.age > 40 then table.insert(older, person.name) end
+end
+table.sort(older)
+tools.write({ path = "older.txt", content = table.concat(older, "\n") .. "\n" })
+return older
+--- say
+Wrote older.txt.

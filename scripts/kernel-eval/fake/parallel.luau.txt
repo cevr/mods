@@ -1,0 +1,19 @@
+=== turn
+--- cell
+local handles = {}
+for i = 1, 8 do
+  handles[i] = tools.start.read({ path = "logs/svc-" .. i .. ".log" })
+end
+local texts = tools.all(handles)
+local parts = {}
+for i, text in texts do
+  local n = 0
+  for line in string.gmatch(text, "[^\n]+") do
+    if string.find(line, "ERROR", 1, true) then n += 1 end
+  end
+  table.insert(parts, string.format('"svc-%d.log": %d', i, n))
+end
+tools.write({ path = "counts.json", content = "{" .. table.concat(parts, ", ") .. "}" })
+return parts
+--- say
+Wrote counts.json.

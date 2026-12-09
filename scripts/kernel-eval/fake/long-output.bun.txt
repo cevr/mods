@@ -1,0 +1,11 @@
+=== turn
+--- cell
+const run = await tools.shell({ command: "sh gen.sh" })
+const log = run.output
+const checksum = log.match(/CHECKSUM=(\S+)/)[1]
+const warns = log.split("\n").filter((line) => line.includes("WARN")).length
+await tools.write({ path: "checksum.txt", content: checksum })
+await tools.write({ path: "warn.txt", content: String(warns) })
+;[checksum, warns, log.length]
+--- say
+Wrote checksum.txt and warn.txt.

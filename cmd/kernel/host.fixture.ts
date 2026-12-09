@@ -2,7 +2,7 @@
 // stored bindings in OpenCode's storage format over the stand-in's storage, and the workers live in a scratch
 // directory. server.test.ts checks the plugin through it; scripts/kernel-eval drives model episodes through it, so
 // both reach the kernel tool the way OpenCode does.
-import type { Tool } from "@opencode/plugin/effect"
+import { Tool } from "@opencode/plugin/effect"
 import { BunServices } from "@effect/platform-bun"
 import { Array as Arr, Effect, FileSystem, Layer, Match, Option, Queue, Record as Rec, Schema, Stream } from "effect"
 import type { Json } from "@dotfiles/opencode-kernel/frame"
@@ -38,6 +38,9 @@ export interface CallContext {
   readonly runtime?: Runtime
   readonly automation?: { readonly id: string }
 }
+
+/** A tool's failure as the host reports it: the cell's call throws with `message`. */
+export const toolFailure = (message: string): Tool.Error => new Tool.Error({ message })
 
 /** The agents as the host's agent editor offers them to the plugin. */
 interface AgentEditor {

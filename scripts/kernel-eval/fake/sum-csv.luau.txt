@@ -1,0 +1,21 @@
+=== turn
+--- cell
+local list = tools.glob({ pattern = "data/*.csv" })
+local cents = 0
+for path in string.gmatch(list, "[^\n]+") do
+  local text = tools.read({ path = path })
+  local first = true
+  for line in string.gmatch(text, "[^\n]+") do
+    if first then
+      first = false
+    else
+      local _, qty, price = string.match(line, "([^,]+),([^,]+),([^,]+)")
+      cents += tonumber(qty) * math.floor(tonumber(price) * 100 + 0.5)
+    end
+  end
+end
+local total = string.format("%.2f", cents / 100)
+tools.write({ path = "total.txt", content = total })
+return total
+--- say
+The total is in total.txt.

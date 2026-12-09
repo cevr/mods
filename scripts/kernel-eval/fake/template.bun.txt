@@ -1,0 +1,11 @@
+=== turn
+--- cell
+let letter = await tools.read({ path: "template.txt" })
+for (const line of (await tools.read({ path: "values.txt" })).split("\n").filter(Boolean)) {
+  const at = line.indexOf("=")
+  letter = letter.split("{{" + line.slice(0, at) + "}}").join(line.slice(at + 1))
+}
+await tools.write({ path: "letter.txt", content: letter })
+letter
+--- say
+Wrote letter.txt.

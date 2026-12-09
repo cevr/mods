@@ -1,0 +1,14 @@
+=== turn
+--- cell
+slow = tools.shell({ command = "sh slow.sh", background = true })
+slow:wait()
+--- cell
+local list = tools.glob({ pattern = "notes/**/*.md" })
+local md = 0
+for _ in string.gmatch(list, "[^\n]+") do md += 1 end
+local done = tools.shell({ action = "wait", id = slow.id, ms = 20000 })
+local token = string.match(done.output, "token: (%S+)")
+tools.write({ path = "result.txt", content = token .. " " .. md })
+return token .. " " .. md
+--- say
+Wrote result.txt.

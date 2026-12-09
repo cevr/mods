@@ -1,0 +1,30 @@
+=== turn
+--- cell
+local text = tools.read({ path = "orders.tsv" })
+local totals = {}
+local first = true
+for line in string.gmatch(text, "[^\n]+") do
+  if first then
+    first = false
+  else
+    local customer, amount = string.match(line, "([^\t]+)\t([^\t]+)")
+    totals[customer] = (totals[customer] or 0) + math.floor(tonumber(amount) * 100 + 0.5)
+  end
+end
+local rows = {}
+for customer, cents in totals do
+  table.insert(rows, { customer = customer, cents = cents })
+end
+table.sort(rows, function(a, b)
+  if a.cents ~= b.cents then return a.cents > b.cents end
+  return a.customer < b.customer
+end)
+local out = { "customer,total" }
+for _, row in rows do
+  table.insert(out, row.customer .. "," .. string.format("%.2f", row.cents / 100))
+end
+local csv = table.concat(out, "\n") .. "\n"
+tools.write({ path = "totals.csv", content = csv })
+return csv
+--- say
+Wrote totals.csv.

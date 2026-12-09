@@ -1,0 +1,17 @@
+=== turn
+--- cell
+local text
+for _, path in { "config/settings.json", "config/settings.yaml", "config/app.ini" } do
+  local ok, result = pcall(tools.read, { path = path })
+  if ok then
+    text = result
+    break
+  end
+  print(path .. ": " .. tostring(result))
+end
+local section = string.match(text, "%[server%](.-)%[") or text
+local port = string.match(section, "port%s*=%s*(%d+)")
+tools.write({ path = "port.txt", content = port })
+return port
+--- say
+The port is in port.txt.

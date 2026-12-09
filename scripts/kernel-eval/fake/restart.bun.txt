@@ -1,0 +1,16 @@
+=== turn
+--- cell
+const people = (await tools.read({ path: "people.csv" })).trim().split("\n").slice(1).map((line) => {
+  const [name, age] = line.split(",")
+  return { name, age: Number(age) }
+})
+people.length
+--- say
+There are 20 people.
+=== turn
+--- cell
+const older = people.filter((person) => person.age > 40).map((person) => person.name).sort()
+await tools.write({ path: "older.txt", content: older.join("\n") + "\n" })
+older
+--- say
+Wrote older.txt.

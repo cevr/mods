@@ -1,0 +1,9 @@
+=== turn
+--- cell
+const names = Array.from({ length: 8 }, (_, i) => "svc-" + (i + 1) + ".log")
+const texts = await Promise.all(names.map((name) => tools.read({ path: "logs/" + name })))
+const counts = Object.fromEntries(names.map((name, i) => [name, texts[i].split("\n").filter((line) => line.includes("ERROR")).length]))
+await tools.write({ path: "counts.json", content: JSON.stringify(counts, null, 2) })
+counts
+--- say
+Wrote counts.json.

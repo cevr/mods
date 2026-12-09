@@ -1,0 +1,9 @@
+=== turn
+--- cell
+return tools.list()
+--- cell
+local names = { "edit", "glob", "grep", "read", "shell", "write" }
+tools.write({ path = "tools.txt", content = table.concat(names, "\n") .. "\n" })
+return names
+--- say
+Wrote tools.txt.

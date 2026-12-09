@@ -1,0 +1,10 @@
+=== turn
+--- cell
+const slow = await tools.shell({ command: "sh slow.sh", background: true })
+const md = (await tools.glob({ pattern: "notes/**/*.md" })).split("\n").filter(Boolean).length
+await slow.wait()
+const token = slow.output.match(/token: (\S+)/)[1]
+await tools.write({ path: "result.txt", content: token + " " + md })
+token + " " + md
+--- say
+Wrote result.txt.

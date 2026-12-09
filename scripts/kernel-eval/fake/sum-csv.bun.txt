@@ -1,0 +1,13 @@
+=== turn
+--- cell
+const files = (await tools.glob({ pattern: "data/*.csv" })).split("\n")
+const texts = await Promise.all(files.map((path) => tools.read({ path })))
+let cents = 0
+for (const text of texts) for (const row of text.trim().split("\n").slice(1)) {
+  const [, qty, price] = row.split(",")
+  cents += Number(qty) * Math.round(Number(price) * 100)
+}
+await tools.write({ path: "total.txt", content: (cents / 100).toFixed(2) })
+;(cents / 100).toFixed(2)
+--- say
+The total is in total.txt.

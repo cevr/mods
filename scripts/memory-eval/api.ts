@@ -5,6 +5,7 @@
 // refuses a request once the run's cap is spent.
 import { homedir } from "node:os"
 import { join } from "node:path"
+import { Option } from "effect"
 import { type Pool, PoolLimit } from "./pool.ts"
 
 /**
@@ -162,6 +163,8 @@ export const create = async (
     messages: ReadonlyArray<Message>
     maxTokens?: number
     session?: string
+    /** The model's effort (adaptive thinking at that effort); the model's default when absent. */
+    effort?: "low" | "medium" | "high"
   },
 ): Promise<Response> => {
   if (transport === undefined) throw new Error("no transport: call useTransport first (eval.ts does)")
@@ -171,6 +174,7 @@ export const create = async (
     model: MODEL,
     max_tokens: body.maxTokens ?? 4096,
     cache_control: { type: "ephemeral" },
+    ...Option.match(Option.fromUndefinedOr(body.effort), { onNone: () => ({}), onSome: (effort) => ({ thinking: { type: "adaptive" }, output_config: { effort } }) }),
     system,
     tools: body.tools,
     messages: body.messages,

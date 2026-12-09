@@ -1,0 +1,18 @@
+=== turn
+--- cell
+const records = (await tools.read({ path: "records.txt" })).trim().split("\n").slice(1).map((line) => {
+  const [id, status] = line.split(",")
+  return { id, status }
+})
+const byStatus = {}
+for (const record of records) byStatus[record.status] = (byStatus[record.status] ?? 0) + 1
+byStatus
+--- say
+Counted each status.
+=== turn
+--- cell
+const late = records.filter((record) => record.status === "late").map((record) => record.id)
+await tools.write({ path: "late.txt", content: late.join("\n") + "\n" })
+late.length
+--- say
+Wrote late.txt.

@@ -1,0 +1,30 @@
+=== turn
+--- cell
+records = {}
+local text = tools.read({ path = "records.txt" })
+local first = true
+for line in string.gmatch(text, "[^\n]+") do
+  if first then
+    first = false
+  else
+    local id, status = string.match(line, "([^,]+),([^,]+)")
+    table.insert(records, { id = id, status = status })
+  end
+end
+local counts = {}
+for _, record in records do
+  counts[record.status] = (counts[record.status] or 0) + 1
+end
+return counts
+--- say
+Counted each status.
+=== turn
+--- cell
+local late = {}
+for _, record in records do
+  if record.status == "late" then table.insert(late, record.id) end
+end
+tools.write({ path = "late.txt", content = table.concat(late, "\n") .. "\n" })
+return #late
+--- say
+Wrote late.txt.

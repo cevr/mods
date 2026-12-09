@@ -1,0 +1,14 @@
+=== turn
+--- cell
+local run = tools.shell({ command = "sh gen.sh" })
+local log = run.output
+local checksum = string.match(log, "CHECKSUM=(%S+)")
+local warns = 0
+for line in string.gmatch(log, "[^\n]+") do
+  if string.find(line, "WARN", 1, true) then warns += 1 end
+end
+tools.write({ path = "checksum.txt", content = checksum })
+tools.write({ path = "warn.txt", content = tostring(warns) })
+return { checksum = checksum, warns = warns, size = #log }
+--- say
+Wrote checksum.txt and warn.txt.

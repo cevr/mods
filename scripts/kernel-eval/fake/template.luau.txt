@@ -1,0 +1,13 @@
+=== turn
+--- cell
+local text = tools.read({ path = "template.txt" })
+local values = tools.read({ path = "values.txt" })
+for line in string.gmatch(values, "[^\n]+") do
+  local at = string.find(line, "=", 1, true)
+  local key, value = string.sub(line, 1, at - 1), string.sub(line, at + 1)
+  text = table.concat(string.split(text, "{{" .. key .. "}}"), value)
+end
+tools.write({ path = "letter.txt", content = text })
+return text
+--- say
+Wrote letter.txt.

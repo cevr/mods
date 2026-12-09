@@ -1,0 +1,7 @@
+=== turn
+--- cell
+const names = tools.list().map((tool) => tool.id).sort()
+await tools.write({ path: "tools.txt", content: names.join("\n") + "\n" })
+names
+--- say
+Wrote tools.txt.

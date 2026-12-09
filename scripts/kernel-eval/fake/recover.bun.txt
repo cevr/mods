@@ -1,0 +1,16 @@
+=== turn
+--- cell
+let text = ""
+for (const path of ["config/settings.json", "config/settings.yaml", "config/app.ini"]) {
+  try {
+    text = await tools.read({ path })
+    break
+  } catch (error) {
+    console.log(path + ": " + error.message)
+  }
+}
+const port = text.match(/\[server\][^\[]*?port\s*=\s*(\d+)/)[1]
+await tools.write({ path: "port.txt", content: port })
+port
+--- say
+The port is in port.txt.

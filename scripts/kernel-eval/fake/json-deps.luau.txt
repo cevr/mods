@@ -1,0 +1,26 @@
+=== turn
+--- cell
+local x = 1
+if x != 1 then print("no") end
+--- cell
+local list = tools.glob({ pattern = "packages/*/package.json" })
+local found = {}
+for path in string.gmatch(list, "[^\n]+") do
+  local text = tools.read({ path = path })
+  local name = string.match(text, '"name":%s*"([^"]+)"')
+  local version = string.match(text, '"version":%s*"([^"]+)"')
+  local deps = string.match(text, '"dependencies":%s*(%b{})') or ""
+  local dev = string.match(text, '"devDependencies":%s*(%b{})') or ""
+  if string.find(deps, '"left-pad"', 1, true) or string.find(dev, '"left-pad"', 1, true) then
+    table.insert(found, { name = name, version = version })
+  end
+end
+table.sort(found, function(a, b) return a.name < b.name end)
+local parts = {}
+for _, pkg in found do
+  table.insert(parts, string.format("%q: %q", pkg.name, pkg.version))
+end
+tools.write({ path = "deps.json", content = "{" .. table.concat(parts, ", ") .. "}" })
+return parts
+--- say
+Wrote deps.json.

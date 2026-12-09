@@ -1,0 +1,11 @@
+=== turn
+--- cell
+const rows = (await tools.read({ path: "orders.tsv" })).trim().split("\n").slice(1).map((line) => line.split("\t"))
+const totals = new Map()
+for (const [customer, amount] of rows) totals.set(customer, (totals.get(customer) ?? 0) + Math.round(Number(amount) * 100))
+const sorted = [...totals].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))
+const csv = ["customer,total", ...sorted.map(([customer, cents]) => customer + "," + (cents / 100).toFixed(2))].join("\n") + "\n"
+await tools.write({ path: "totals.csv", content: csv })
+csv
+--- say
+Wrote totals.csv.

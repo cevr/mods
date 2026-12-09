@@ -1,0 +1,10 @@
+=== turn
+--- cell
+for (const path of ["src/user.js", "src/api.js", "src/main.js"]) {
+  const text = await tools.read({ path })
+  await tools.write({ path, content: text.replace(/\bgetUser\b/g, "fetchUser") })
+}
+const check = await tools.shell({ command: "sh check.sh" })
+check.output
+--- say
+Renamed; check.sh prints OK.

@@ -1,0 +1,11 @@
+=== turn
+--- cell
+const paths = (await tools.glob({ pattern: "packages/*/package.json" })).split("\n")
+const packages = await Promise.all(paths.map(async (path) => JSON.parse(await tools.read({ path }))))
+const deps = {}
+for (const pkg of packages.sort((a, b) => (a.name < b.name ? -1 : 1)))
+  if ("left-pad" in (pkg.dependencies ?? {}) || "left-pad" in (pkg.devDependencies ?? {})) deps[pkg.name] = pkg.version
+await tools.write({ path: "deps.json", content: JSON.stringify(deps, null, 2) })
+deps
+--- say
+Wrote deps.json.
