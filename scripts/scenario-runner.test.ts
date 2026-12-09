@@ -25,11 +25,12 @@ const fixture = Effect.gen(function* () {
 const IDENTITY = { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t.invalid" }
 const FORK = "/nonexistent/loop-probe-x/fork"
 
-/** One run of the fake set to its end: its exit code and its output. */
+/** One run of the fake set to its end: its exit code and its output. Its TMPDIR is a scratch one: a run's start sweeps the temp dir. */
 const runOnce = (args: ReadonlyArray<string>) =>
   Effect.gen(function* () {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-    const handle = yield* spawner.spawn(ChildProcess.make(process.execPath, [yield* fixture, "--fork", FORK, ...args], { stdin: "ignore", forceKillAfter: "3 seconds" }))
+    const tmp = yield* Effect.flatMap(FileSystem.FileSystem, (fs) => fs.makeTempDirectoryScoped({ prefix: "scenario-runner-tmp-" }))
+    const handle = yield* spawner.spawn(ChildProcess.make(process.execPath, [yield* fixture, "--fork", FORK, ...args], { stdin: "ignore", env: { TMPDIR: tmp }, extendEnv: true, forceKillAfter: "3 seconds" }))
     const [said, code] = yield* Effect.all([handle.all.pipe(Stream.decodeText(), Stream.mkString), handle.exitCode], { concurrency: 2 })
     return { code: Number(code), said }
   }).pipe(Effect.scoped)
@@ -86,7 +87,7 @@ describe("the kept-scenario runner", () => {
       const fs = yield* FileSystem.FileSystem
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
       const dir = yield* fs.makeTempDirectoryScoped({ prefix: "scenario-runner-int-" })
-      const handle = yield* spawner.spawn(ChildProcess.make(process.execPath, [yield* fixture, "--fork", FORK, "--run", `${dir}/run`, "--only", "hang"], { stdin: "ignore", forceKillAfter: "3 seconds" }))
+      const handle = yield* spawner.spawn(ChildProcess.make(process.execPath, [yield* fixture, "--fork", FORK, "--run", `${dir}/run`, "--only", "hang"], { stdin: "ignore", env: { TMPDIR: dir }, extendEnv: true, forceKillAfter: "3 seconds" }))
       yield* fs.exists(`${dir}/run/s/hang/started`).pipe(
         Effect.filterOrFail((there) => there),
         Effect.retry({ schedule: Schedule.spaced("100 millis"), times: 300 }),
