@@ -9,10 +9,13 @@ import type { RepoInput } from "./tool.ts"
 /** An action that needs a spec was given none. */
 export class SpecMissing extends Schema.TaggedError<SpecMissing>()("SpecMissing", { action: Schema.String }) {}
 
+/** A spec okra would place outside its cache (a "." or ".." segment, a root or a backslash) or read as a flag. */
+export class SpecRefused extends Schema.TaggedError<SpecRefused>()("SpecRefused", { spec: Schema.String }) {}
+
 /** A clean that names neither days nor maxSize. */
 export class CleanUnbounded extends Schema.TaggedError<CleanUnbounded>()("CleanUnbounded", {}) {}
 
-export type Failure = OkraFailure | SpecMissing | CleanUnbounded
+export type Failure = OkraFailure | SpecMissing | SpecRefused | CleanUnbounded
 
 /** The words the agent reads, and the same answer as data. */
 export interface Answer {
@@ -36,8 +39,15 @@ const specOf = (input: RepoInput) =>
   Option.fromNullishOr(input.spec).pipe(
     Option.map((spec) => spec.trim()),
     Option.filter((spec) => spec !== ""),
-    Option.match({ onNone: () => Effect.fail(new SpecMissing({ action: input.action })), onSome: Effect.succeed }),
+    Option.match({
+      onNone: () => Effect.fail(new SpecMissing({ action: input.action })),
+      onSome: (spec) => Effect.filterOrFail(Effect.succeed(spec), safe, () => new SpecRefused({ spec })),
+    }),
   )
+
+/** Whether okra keeps `spec` inside its cache: okra joins a spec's name and version to the cache's path as given. */
+export const safe = (spec: string) =>
+  !/^[-/]/.test(spec) && !spec.includes("\\") && spec.split(/[/:@]/).every((segment) => segment !== "." && segment !== "..")
 
 const notCached = (spec: string) => `Not cached: ${spec}. Fetch it with { action: "fetch", spec: "${spec}" }.`
 
@@ -105,6 +115,7 @@ export const explain = (failure: Failure) =>
   Match.valueTags(failure, {
     OkraMissing: (missing) => missing.message,
     RepoFailed: (failed) => `[${failed.code}] ${failed.message}`,
+    SpecRefused: (refused) => `${refused.spec} is not a spec okra keeps inside its cache: no ".", ".." or empty root segment, no backslash, no leading "-".`,
     SpecMissing: (missing) => `${missing.action} needs a spec: owner/repo[@ref], npm:pkg[@version], pypi:pkg or crates:crate.`,
     CleanUnbounded: () => "clean needs days or maxSize (a whole wipe is okra repo clean -all, run by hand).",
   })

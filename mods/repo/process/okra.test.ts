@@ -5,10 +5,11 @@
 // (parity/repo-world.ts: GIT_CONFIG_GLOBAL, url.<base>.insteadOf).
 import * as BunServices from "@effect/platform-bun/BunServices"
 import { describe } from "bun:test"
-import { Config, DateTime, Effect, FileSystem, Layer } from "effect"
+import { Config, Context, DateTime, Effect, FileSystem, Layer } from "effect"
 import { expect, it } from "effect-bun-test"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { okraLaws } from "../laws.ts"
+import { run } from "../model.ts"
 import { Okra } from "../service.ts"
 import { layer } from "./okra.ts"
 
@@ -41,6 +42,18 @@ const fixture = (remotes: string, spec: string) =>
 const entryJson = (spec: string, stamp: string, path: string) =>
   `{"spec":{"registry":"github","name":"${spec}"},"fetchedAt":"${stamp}","lastAccessedAt":"${stamp}","sizeBytes":1,"path":"${path}"}`
 
+/** okra's environment for a scratch cache: HOME in `dir`, GitHub's remotes rewritten to the fixtures in `remotes`. */
+const okraEnv = (dir: string, remotes: string) => ({
+  HOME: `${dir}/home`,
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_ALLOW_PROTOCOL: "file",
+  GIT_TERMINAL_PROMPT: "0",
+  GIT_CONFIG_COUNT: "1",
+  GIT_CONFIG_KEY_0: `url.file://${remotes}/.insteadOf`,
+  GIT_CONFIG_VALUE_0: "https://github.com/",
+})
+
 const bench = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem
   const services = yield* Effect.context<FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner>()
@@ -51,16 +64,7 @@ const bench = Effect.gen(function* () {
   const specs = ["fix/one", "fix/two"] as const
   yield* Effect.forEach(specs, (spec) => fixture(remotes, spec))
   yield* fs.makeDirectory(cache, { recursive: true })
-  const env = {
-    HOME: `${dir}/home`,
-    GIT_CONFIG_NOSYSTEM: "1",
-    GIT_CONFIG_GLOBAL: "/dev/null",
-    GIT_ALLOW_PROTOCOL: "file",
-    GIT_TERMINAL_PROMPT: "0",
-    GIT_CONFIG_COUNT: "1",
-    GIT_CONFIG_KEY_0: `url.file://${remotes}/.insteadOf`,
-    GIT_CONFIG_VALUE_0: "https://github.com/",
-  }
+  const env = okraEnv(dir, remotes)
   const seeded: Array<string> = []
   return {
     layer: layer({ binaries: ["okra", `${home}/.bun/bin/okra`], env }).pipe(Layer.provide(Layer.succeedContext(services))),
@@ -88,5 +92,28 @@ describe("the okra binary's Okra", () => {
       expect(failure.message).toStartWith("okra is not installed (/nonexistent/okra-probe: ")
       expect(failure.message).toEndWith("Install it with `bun add -g @cvr/okra`.")
     }).pipe(Effect.provide(layer({ binaries: ["/nonexistent/okra-probe"] }).pipe(Layer.provide(BunServices.layer)))),
+  )
+})
+
+describe("the repo tool over the okra binary", () => {
+  // Mutant: a spec passed to okra as given. okra joins a GitHub spec's name to its cache, so "../victim/x" clones to
+  // $HOME/.cache/victim/x, outside the cache, and a remove or a forced fetch of it then deletes that directory.
+  it.scopedLive("a spec that climbs out of the cache is refused before okra runs, and nothing outside the cache changes", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const services = yield* Effect.context<FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner>()
+      const home = yield* Config.String("HOME")
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "repo-escape-" })
+      const remotes = `${dir}/remotes`
+      yield* fixture(remotes, "../victim/x")
+      yield* fs.makeDirectory(`${dir}/home/.cache/repo`, { recursive: true })
+      const okra = Context.get(yield* Layer.build(layer({ binaries: ["okra", `${home}/.bun/bin/okra`], env: okraEnv(dir, remotes) }).pipe(Layer.provide(Layer.succeedContext(services)))), Okra)
+      for (const spec of ["../victim/x", "fix/../../victim/x", "npm:../../victim", "crates:pkg@../../victim", "-h"])
+        for (const action of ["fetch", "path", "remove"] as const) {
+          const failure = yield* Effect.flip(run({ action, spec, force: true }).pipe(Effect.provideService(Okra, okra)))
+          expect(failure._tag).toBe("SpecRefused")
+        }
+      expect(yield* fs.exists(`${dir}/home/.cache/victim`)).toBe(false)
+    }).pipe(Effect.provide(BunServices.layer)),
   )
 })
